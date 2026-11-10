@@ -87,7 +87,7 @@ Timed-out process groups are killed on POSIX systems. Logs go directly to files.
 | Snowflake | Cortex Analyst YAML import and Ossie YAML export |
 | Holistics | Compiled dataset JSON import and AML source export; re-import of generated AML requires a Holistics compiler |
 | Ataccama, Polaris | Explicit skip: requires a provisioned live REST catalog, outside the file runner |
-| Ontology, Palantir, RelationalAI | Explicit skip: uses the ontology domain/schema, requiring a separate matrix |
+| Ontology, Palantir, RelationalAI, SAP CSN Ontology | Explicit skip: uses the ontology domain/schema, requiring a separate matrix |
 
 All adapters run in the owning converter's environment. New native-content
 inspectors count format-specific model members; these checks do not imply vendor
