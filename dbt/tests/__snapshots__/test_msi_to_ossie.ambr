@@ -49,6 +49,9 @@
     - name: order_count
       expression:
         sql: CASE WHEN order_id IS NOT NULL THEN 1 ELSE 0 END
+    - name: order_id
+      expression:
+        sql: order_id
   metrics:
   - name: revenue
     expression:
