@@ -73,7 +73,7 @@ def _build_parser():
                      help="topic whose description/AI context map onto the Ossie model "
                           "(default: the sole topic, if there is exactly one)")
 
-    def omni(name, help_text):
+    def omni(name, help_text, report_help):
         cmd = sub.add_parser(name, help=help_text)
         cmd.add_argument("--url", required=True,
                          help="the Omni instance, e.g. https://<org>.omni.co")
@@ -82,11 +82,11 @@ def _build_parser():
                          help="environment variable holding the Omni API key "
                               "(default: OMNI_API_KEY)")
         cmd.add_argument("--branch-id", help="work on this branch of the model")
-        cmd.add_argument("--report", metavar="FILE",
-                         help="write Omni's report here as JSON")
+        cmd.add_argument("--report", metavar="FILE", help=report_help)
         return cmd
 
-    pull = omni("pull", "Omni's own export: a model in Omni -> Ossie semantic model")
+    pull = omni("pull", "Omni's own export: a model in Omni -> Ossie semantic model",
+                "write Omni's export report here as JSON")
     pull.add_argument("-o", "--output", help="output Ossie file (default: stdout)")
     pull.add_argument("--scope", choices=("topics", "all", "topic"),
                       help="which views to export (Omni's default: topics)")
@@ -96,8 +96,12 @@ def _build_parser():
                            "Omni (Omni's default: full)")
     pull.add_argument("--format", choices=("yaml", "json"),
                       help="format of the Ossie model (Omni's default: yaml)")
+    pull.add_argument("--spec-version",
+                      help="the Ossie spec version to write (Omni's default: its latest)")
 
-    push = omni("push", "Omni's own import: Ossie semantic model -> a branch in Omni")
+    push = omni("push", "Omni's own import: Ossie semantic model -> a branch in Omni",
+                "write Omni's whole answer here as JSON: the files, the report "
+                "and the validation issues")
     push.add_argument("-i", "--input", required=True, help="Ossie YAML or JSON file")
     push.add_argument("--save", action="store_true",
                       help="write to the branch (default: a dry run that writes nothing)")
@@ -110,6 +114,9 @@ def _build_parser():
     push.add_argument("--files", metavar="DIR",
                       help="write the model files Omni composed into this directory")
     return parser
+
+
+_CONFLICT_CODES = ("import.conflict", "import.view_conflict")
 
 
 def _api_key(args):
@@ -129,7 +136,8 @@ def _write_json(path, value):
 def _pull(args):
     answer = fetch_ossie_model(
         args.url, args.model_id, _api_key(args), scope=args.scope, topic=args.topic,
-        extensions=args.extensions, fmt=args.format, branch_id=args.branch_id)
+        extensions=args.extensions, fmt=args.format, spec_version=args.spec_version,
+        branch_id=args.branch_id)
     report = answer.get("report") or {}
     if args.report:
         _write_json(args.report, report)
@@ -187,6 +195,12 @@ def _push(args):
         outcome = f"Dry run: Omni would write {len(files)} file(s)"
     print(f"{outcome}; {len(items)} report item(s), {left_out} object(s) left out, "
           f"{len(issues)} validation issue(s)", file=sys.stderr)
+    if answer.get("refused"):
+        # Say which objects differ: without it the refusal cannot be acted on.
+        for item in items:
+            if isinstance(item, dict) and str(item.get("code", "")) in _CONFLICT_CODES:
+                print(f"  {item.get('object', '?')}: {item.get('detail', item['code'])}",
+                      file=sys.stderr)
     return 1 if (args.save and answer.get("refused")) else 0
 
 

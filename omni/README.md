@@ -99,6 +99,7 @@ imports one into a branch, at `/api/unstable/models/{modelId}/ossie`. `pull` and
 export OMNI_API_KEY=...   # the key is read from the environment, never from a flag
 ossie-omni pull --url https://<org>.omni.co --model-id <id> -o model.yaml [--report report.json]
                 [--scope topics|all|topic] [--topic orders] [--extensions full|none]
+                [--format yaml|json] [--spec-version 0.3.0.dev0] [--branch-id <id>]
 ossie-omni push --url https://<org>.omni.co --model-id <id> -i model.yaml [--report answer.json]
                 [--save --branch-id <id>] [--on-conflict fail|replace|skip] [--files dir/]
 ```
@@ -107,7 +108,11 @@ ossie-omni push --url https://<org>.omni.co --model-id <id> -i model.yaml [--rep
 what is not portable, what was left out, and which access rules the Ossie model
 does not carry. `push` is a dry run unless `--save` is given: Omni says which
 files it would write (`--files` saves them) and writes nothing. A save goes to a
-branch, never to the shared model.
+branch, never to the shared model. When the model already says something else of
+an object, Omni refuses the import unless `--on-conflict` says otherwise; the
+command names each such object, and a refused save exits with status 1. With
+`push`, `--report` holds Omni's whole answer: the files, the report and the
+validation issues.
 
 Which to use:
 

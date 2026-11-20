@@ -138,11 +138,19 @@ def test_a_save_omni_refuses_is_reported_and_fails_the_command(omni, tmp_path, c
     src = tmp_path / "m.yaml"
     src.write_text(OSSIE)
     report = tmp_path / "answer.json"
-    refused = dict(IMPORT, dry_run=False, refused=True, files=[])
+    refused = dict(IMPORT, dry_run=False, refused=True, files=[], report={"items": [
+        {"code": "import.conflict", "object": "measure orders.total",
+         "detail": "the model already has it with another sql", "imported": False},
+        {"code": "import.renamed", "object": "field orders.A", "detail": "renamed",
+         "imported": True}]})
     omni.answers["POST"] = (409, refused)
     assert main(["push", "--url", omni.url, "--model-id", "abc", "-i", str(src),
                  "--save", "--branch-id", "b1", "--report", str(report)]) == 1
-    assert "Omni refused the import" in capsys.readouterr().err
+    err = capsys.readouterr().err
+    assert "Omni refused the import" in err
+    # The objects that differ are named; the other report items are not.
+    assert "measure orders.total: the model already has it with another sql" in err
+    assert "orders.A" not in err
     assert json.loads(report.read_text()) == refused
 
 
@@ -162,6 +170,22 @@ def test_omnis_reason_is_shown_when_it_says_no(omni, capsys):
     omni.answers["GET"] = (403, {"message": "Feature not enabled"})
     assert main(["pull", "--url", omni.url, "--model-id", "abc"]) == 1
     assert "Omni answered 403: Feature not enabled" in capsys.readouterr().err
+
+
+def test_the_reason_is_read_from_the_key_checks_error_shape_too(omni, capsys):
+    omni.answers["GET"] = (403, {"error": {"code": 403, "message": "Invalid bearer token"}})
+    assert main(["pull", "--url", omni.url, "--model-id", "abc"]) == 1
+    assert "Omni answered 403: Invalid bearer token" in capsys.readouterr().err
+
+    omni.answers["GET"] = (404, {"detail": "Branch does not exist", "status": 404})
+    assert main(["pull", "--url", omni.url, "--model-id", "abc"]) == 1
+    assert "Omni answered 404: Branch does not exist" in capsys.readouterr().err
+
+
+def test_pull_passes_the_spec_version_on(omni):
+    assert main(["pull", "--url", omni.url, "--model-id", "abc", "-o", "/dev/null",
+                 "--spec-version", "0.3.0.dev0"]) == 0
+    assert omni.calls[-1]["query"] == {"specVersion": ["0.3.0.dev0"]}
 
 
 def test_a_missing_or_wrong_key_is_an_error(omni, monkeypatch, capsys):

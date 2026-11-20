@@ -64,10 +64,13 @@ def _message(body):
         parsed = json.loads(body)
     except ValueError:
         return body.strip().splitlines()[0][:500] if body.strip() else ""
-    if isinstance(parsed, dict):
-        for key in ("message", "detail", "error"):
-            if isinstance(parsed.get(key), str):
-                return parsed[key]
+    # Omni has two shapes: a route answers {"detail": ...} or {"message": ...},
+    # and the layer that checks the key answers {"error": {"message": ...}}.
+    for holder in (parsed, parsed.get("error") if isinstance(parsed, dict) else None):
+        if isinstance(holder, dict):
+            for key in ("message", "detail", "error"):
+                if isinstance(holder.get(key), str):
+                    return holder[key]
     return ""
 
 
