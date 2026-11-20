@@ -89,6 +89,37 @@ Ossie YAML goes to stdout. `--base-view` picks the dataset the generated topic i
 rooted at (default: the FK-sink dataset). `--topic` picks which topic's
 description/AI context map onto the Ossie model when there are several.
 
+### Through a running Omni
+
+Omni can do the translation itself. It exports a model as an Ossie model, and
+imports one into a branch, at `/api/unstable/models/{modelId}/ossie`. `pull` and
+`push` call those endpoints:
+
+```bash
+export OMNI_API_KEY=...   # the key is read from the environment, never from a flag
+ossie-omni pull --url https://<org>.omni.co --model-id <id> -o model.yaml [--report report.json]
+                [--scope topics|all|topic] [--topic orders] [--extensions full|none]
+ossie-omni push --url https://<org>.omni.co --model-id <id> -i model.yaml [--report answer.json]
+                [--save --branch-id <id>] [--on-conflict fail|replace|skip] [--files dir/]
+```
+
+`pull` writes the Ossie model Omni exports, and with `--report` Omni's account of
+what is not portable, what was left out, and which access rules the Ossie model
+does not carry. `push` is a dry run unless `--save` is given: Omni says which
+files it would write (`--files` saves them) and writes nothing. A save goes to a
+branch, never to the shared model.
+
+Which to use:
+
+| | `pull` / `push` | `import` / `export` |
+|---|---|---|
+| Needs | A running Omni with the `ossie-interchange` feature, an API key, and the IDE permission on the model | Only the model's files |
+| Works from | The resolved model: column types, the warehouse's dialect, SQL views rendered for the warehouse | The files as written |
+| Reports | Omni's report, with a code per item | Warnings on stderr |
+
+The two write the same `OMNI` extension layout, so a file from either can be
+read by the other. The endpoints are marked unstable in Omni and may change.
+
 ### Python API
 
 ```python
