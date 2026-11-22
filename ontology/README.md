@@ -23,9 +23,10 @@ Converters between Ossie and Spec ontology formats.
 
 The Palantir → Ossie converter ([`palantir/`](../palantir/README.md)), the
 Ossie → RelationalAI converter ([`relationalai/`](../relationalai/README.md)),
-the LinkML ↔ Ossie converters ([`linkml/`](../linkml/README.md)) and the OWL ↔
-Ossie converters ([`owl/`](../owl/README.md)) are built on this package but
-live in their own directories.
+the LinkML ↔ Ossie converters ([`linkml/`](../linkml/README.md)), the OWL ↔
+Ossie converters ([`owl/`](../owl/README.md)) and the Ossie → SHACL converter
+([`shacl/`](../shacl/README.md)) are built on this package but live in their
+own directories.
 
 | Converter               | Direction |
 |-------------------------|-----------|

@@ -58,6 +58,7 @@ updates:
       - "/owl"
       - "/relationalai"
       - "/palantir"
+      - "/shacl"
       - "/sigma"
       - "/snowflake"
       - "/solid"
