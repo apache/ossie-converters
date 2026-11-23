@@ -160,6 +160,7 @@ class MSIToOssieConverter:
         relationships = self._build_relationships(entity_index)
 
         metric_index = self._build_metric_index(manifest.metrics)
+        dataset_index = {dataset.name: dataset for dataset in datasets}
         semantic_model_index = {sm.name: sm for sm in manifest.semantic_models}
         expression_cache: Dict[Tuple[str, Tuple[str, ...]], str] = {}
 
@@ -188,7 +189,7 @@ class MSIToOssieConverter:
                 )
                 continue
             try:
-                expr = self._resolve_metric_expression(metric, metric_index, expression_cache, semantic_model_index)
+                expr = self._resolve_metric_expression(metric, metric_index, expression_cache, dataset_index, semantic_model_index)
             except AmbiguousDerivedReferenceError:
                 # Every other unsupported shape drops one metric and records an issue;
                 # an ambiguous reference is no reason to fail the whole conversion.
@@ -375,6 +376,7 @@ class MSIToOssieConverter:
         metric: Metric,
         metric_index: Dict[str, Metric],
         cache: Dict[Tuple[str, Tuple[str, ...]], str],
+        dataset_index: Dict[str, OssieDataset],
         semantic_model_index: Dict[str, SemanticModel],
         parent_filters: Tuple[str, ...] = (),
     ) -> str:
@@ -386,13 +388,13 @@ class MSIToOssieConverter:
             return cache[cache_key]
 
         if metric.type is MetricType.SIMPLE:
-            expr = self._resolve_simple(metric, semantic_model_index, combined_filters)
+            expr = self._resolve_simple(metric, dataset_index, semantic_model_index, combined_filters)
         elif metric.type is MetricType.CUMULATIVE:
-            expr = self._resolve_cumulative(metric, metric_index, cache, semantic_model_index, combined_filters)
+            expr = self._resolve_cumulative(metric, metric_index, cache, dataset_index, semantic_model_index, combined_filters)
         elif metric.type is MetricType.RATIO:
-            expr = self._resolve_ratio(metric, metric_index, cache, semantic_model_index, combined_filters)
+            expr = self._resolve_ratio(metric, metric_index, cache, dataset_index, semantic_model_index, combined_filters)
         elif metric.type is MetricType.DERIVED:
-            expr = self._resolve_derived(metric, metric_index, cache, semantic_model_index, combined_filters)
+            expr = self._resolve_derived(metric, metric_index, cache, dataset_index, semantic_model_index, combined_filters)
         elif metric.type is MetricType.CONVERSION:
             # CONVERSION metrics are skipped in convert(); this branch should never be reached.
             raise RuntimeError(f"Unexpected CONVERSION metric in expression resolver: metric_name={metric.name!r}")
@@ -405,6 +407,7 @@ class MSIToOssieConverter:
     def _resolve_simple(
         self,
         metric: Metric,
+        dataset_index: Dict[str, OssieDataset],
         semantic_model_index: Dict[str, SemanticModel],
         filter_templates: Tuple[str, ...],
     ) -> str:
@@ -424,7 +427,9 @@ class MSIToOssieConverter:
         # Resolve inherited filters where the input metric's semantic model is known.
         filter_sql = _render_metric_filter(filter_templates, semantic_model_index.get(agg_params_obj.semantic_model))
         col = metric.type_params.expr if metric.type_params.expr is not None else metric.name
-        col = self._qualify_col(col, agg_params_obj.semantic_model)
+        dataset = dataset_index[agg_params_obj.semantic_model]
+        measure = metric.type_params.measure
+        col = self._qualify_col(col, dataset, measure.name if measure else None)
         return self._build_agg_expression(agg_params_obj.agg, col, agg_params_obj.agg_params, filter_sql)
 
     @staticmethod
@@ -441,15 +446,31 @@ class MSIToOssieConverter:
         return params.agg is AggregationType.SUM and _is_constant_expr(expr)
 
     @staticmethod
-    def _qualify_col(col: str, semantic_model: str) -> str:
+    def _matching_field(dataset: OssieDataset, source_sql: str, preferred_name: Optional[str]) -> Optional[str]:
+        matches: List[str] = []
+        for field in dataset.fields or []:
+            expression = field.expression
+            field_sql = expression.sql if expression.sql is not None else expression.nonportable_dialects[0].expression
+            if field_sql == source_sql:
+                matches.append(field.name)
+        if preferred_name in matches:
+            return preferred_name
+        if source_sql in matches:
+            return source_sql
+        return matches[0] if matches else None
+
+    def _qualify_col(self, col: str, dataset: OssieDataset, preferred_name: Optional[str]) -> str:
         """Qualify col with semantic_model if it is an unqualified identifier or a COUNT-converted expr."""
         # Quoted identifiers (e.g. "my col", `my col`) are not handled — qualifying
         # them correctly requires dialect-aware parsing and is deferred as a follow-up.
         if re.match(r"^[A-Za-z_][A-Za-z0-9_]*$", col):
-            return f"{semantic_model}.{col}"
+            field = self._matching_field(dataset, col, preferred_name) or col
+            return f"{dataset.name}.{field}"
         m = ConvertCountMetricToSumRule.COUNT_CONVERSION_RE.match(col)
         if m:
-            return f"CASE WHEN {semantic_model}.{m.group(1)} IS NOT NULL THEN 1 ELSE 0 END"
+            source_col = m.group(1)
+            field = self._matching_field(dataset, source_col, None) or source_col
+            return f"CASE WHEN {dataset.name}.{field} IS NOT NULL THEN 1 ELSE 0 END"
         return col
 
     def _resolve_cumulative(
@@ -457,6 +478,7 @@ class MSIToOssieConverter:
         metric: Metric,
         metric_index: Dict[str, Metric],
         cache: Dict[Tuple[str, Tuple[str, ...]], str],
+        dataset_index: Dict[str, OssieDataset],
         semantic_model_index: Dict[str, SemanticModel],
         filter_templates: Tuple[str, ...],
     ) -> str:
@@ -475,6 +497,7 @@ class MSIToOssieConverter:
             self._lookup_metric(metric_index, sub_input.name, f"CUMULATIVE metric '{metric.name}'"),
             metric_index,
             cache,
+            dataset_index,
             semantic_model_index,
             sub_filter,
         )
@@ -484,6 +507,7 @@ class MSIToOssieConverter:
         metric: Metric,
         metric_index: Dict[str, Metric],
         cache: Dict[Tuple[str, Tuple[str, ...]], str],
+        dataset_index: Dict[str, OssieDataset],
         semantic_model_index: Dict[str, SemanticModel],
         filter_templates: Tuple[str, ...],
     ) -> str:
@@ -504,6 +528,7 @@ class MSIToOssieConverter:
             self._lookup_metric(metric_index, num_input.name, f"RATIO metric '{metric.name}' numerator"),
             metric_index,
             cache,
+            dataset_index,
             semantic_model_index,
             num_filter,
         )
@@ -511,6 +536,7 @@ class MSIToOssieConverter:
             self._lookup_metric(metric_index, den_input.name, f"RATIO metric '{metric.name}' denominator"),
             metric_index,
             cache,
+            dataset_index,
             semantic_model_index,
             den_filter,
         )
@@ -521,6 +547,7 @@ class MSIToOssieConverter:
         metric: Metric,
         metric_index: Dict[str, Metric],
         cache: Dict[Tuple[str, Tuple[str, ...]], str],
+        dataset_index: Dict[str, OssieDataset],
         semantic_model_index: Dict[str, SemanticModel],
         filter_templates: Tuple[str, ...],
     ) -> str:
@@ -552,7 +579,7 @@ class MSIToOssieConverter:
             dep_metric = self._lookup_metric(metric_index, input_metric.name, f"DERIVED metric '{metric.name}'")
             input_filter = filter_templates + _collect_filter_templates(input_metric.filter)
             resolved = self._resolve_metric_expression(
-                dep_metric, metric_index, cache, semantic_model_index, input_filter
+                dep_metric, metric_index, cache, dataset_index, semantic_model_index, input_filter
             )
             if dep_metric.type in (MetricType.DERIVED, MetricType.RATIO):
                 resolved = f"({resolved})"
