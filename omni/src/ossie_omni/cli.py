@@ -35,6 +35,10 @@ warnings to stderr.
 Ossie endpoints: `pull` fetches a model as an Ossie model, `push` sends one for
 Omni to import (a dry run unless `--save`). Both read the API key from the
 environment variable OMNI_API_KEY.
+
+`pull` and `push` are the recommended way. `export` and `import` translate the
+files offline, in Python; that translation is frozen and gets no new
+features.
 """
 
 import argparse
@@ -54,7 +58,8 @@ def _build_parser():
     sub = parser.add_subparsers(dest="command")
     sub.required = True
 
-    exp = sub.add_parser("export", help="Ossie semantic model -> Omni model directory")
+    exp = sub.add_parser("export", help="Ossie semantic model -> Omni model directory, offline "
+                              "(frozen: prefer push)")
     exp.add_argument("-i", "--input", required=True, help="Ossie YAML file")
     exp.add_argument("-o", "--output", required=True,
                      help="output directory for the Omni model files")
@@ -65,7 +70,8 @@ def _build_parser():
                      help="preferred Ossie expression dialect (e.g. SNOWFLAKE); "
                           "defaults to ANSI_SQL with translation from supported SQL dialects")
 
-    imp = sub.add_parser("import", help="Omni model directory -> Ossie semantic model YAML")
+    imp = sub.add_parser("import", help="Omni model directory -> Ossie semantic model YAML, offline "
+                              "(frozen: prefer pull)")
     imp.add_argument("-i", "--input", required=True, help="Omni model directory")
     imp.add_argument("-o", "--output", help="output Ossie YAML file (default: stdout)")
     imp.add_argument("--name", help="Ossie model name (default: the mapped topic's name)")

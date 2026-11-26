@@ -19,12 +19,31 @@
 
 # Ossie <-> Omni converter
 
-Bidirectional, offline conversion between an Ossie semantic model and
-[Omni](https://docs.omni.co/modeling) semantic model files. No Omni connection
-required.
+Conversion between an Ossie semantic model and an
+[Omni](https://docs.omni.co/modeling) semantic model, in both directions.
+
+There are two ways to convert:
+
+- **Through Omni (recommended).** Omni translates its own models to and from
+  Ossie. `ossie-omni pull` and `ossie-omni push` call the endpoints that do it.
+  Omni reads the model the way it runs it, with the column types and the
+  warehouse's dialect, so this is the reference translation. It needs a
+  running Omni and an API key. See [Through Omni](#through-omni).
+- **Offline (frozen).** `ossie-omni export` and `ossie-omni import` translate
+  model files in Python, with no Omni connection. This translation is frozen:
+  it still works, and it gets no new features. Where the two disagree, Omni's
+  own translation is right. See [Offline (frozen)](#offline-frozen).
+
+An Omni model only runs in Omni, so translating it where it runs loses the
+least. The offline translation stays for working with the files alone, and for
+this repository's interoperability checks.
+
+Everything from here to [Usage](#usage), and from [Mapping](#mapping) on,
+describes the offline translation.
 
 An Omni model is a *directory* of YAML files rather than a single document, so
-this converter maps one Ossie YAML document to/from the Omni model layout:
+the offline translation maps one Ossie YAML document to/from the Omni model
+layout:
 
 ```
 model.yaml                  # model-wide config (restored verbatim from a prior import)
@@ -75,23 +94,9 @@ The only runtime dependency is `PyYAML`. Python 3.9+.
 
 ## Usage
 
-### Command line
+### Through Omni
 
-```bash
-ossie-omni export -i model.yaml -o omni_model/ [--base-view orders] [--dialect SNOWFLAKE]
-ossie-omni import -i omni_model/ [-o model.yaml] [--name my_model] [--topic orders]
-```
-
-`export` writes the Omni files into the `-o` directory. `import` reads a model
-directory (the [local-editor / git layout](https://docs.omni.co/guides/modeling/local-development),
-`.yaml`-suffixed or bare `.view`/`.topic` names both work); with no `-o` the
-Ossie YAML goes to stdout. `--base-view` picks the dataset the generated topic is
-rooted at (default: the FK-sink dataset). `--topic` picks which topic's
-description/AI context map onto the Ossie model when there are several.
-
-### Through a running Omni
-
-Omni can do the translation itself. It exports a model as an Ossie model, and
+Omni does the translation itself. It exports a model as an Ossie model, and
 imports one into a branch, at `/api/unstable/models/{modelId}/ossie`. `pull` and
 `push` call those endpoints:
 
@@ -114,18 +119,38 @@ command names each such object, and a refused save exits with status 1. With
 `push`, `--report` holds Omni's whole answer: the files, the report and the
 validation issues.
 
-Which to use:
+How the two ways differ:
 
-| | `pull` / `push` | `import` / `export` |
+| | `pull` / `push` | `import` / `export` (frozen) |
 |---|---|---|
-| Needs | A running Omni with the `ossie-interchange` feature, an API key, and the IDE permission on the model | Only the model's files |
+| Needs | A running Omni, an API key, and the IDE permission on the model | Only the model's files |
 | Works from | The resolved model: column types, the warehouse's dialect, SQL views rendered for the warehouse | The files as written |
 | Reports | Omni's report, with a code per item | Warnings on stderr |
 
-The two write the same `OMNI` extension layout, so a file from either can be
-read by the other. The endpoints are marked unstable in Omni and may change.
+The two do not write the same `OMNI` extension layout. Take a model back into
+Omni the same way it came out. The endpoints are marked unstable in Omni and may
+change.
 
-### Python API
+### Offline (frozen)
+
+The offline translation is frozen in favor of [Through Omni](#through-omni).
+It still works, and it gets no new features.
+
+```bash
+ossie-omni export -i model.yaml -o omni_model/ [--base-view orders] [--dialect SNOWFLAKE]
+ossie-omni import -i omni_model/ [-o model.yaml] [--name my_model] [--topic orders]
+```
+
+`export` writes the Omni files into the `-o` directory. `import` reads a model
+directory (the [local-editor / git layout](https://docs.omni.co/guides/modeling/local-development),
+`.yaml`-suffixed or bare `.view`/`.topic` names both work); with no `-o` the
+Ossie YAML goes to stdout. `--base-view` picks the dataset the generated topic is
+rooted at (default: the FK-sink dataset). `--topic` picks which topic's
+description/AI context map onto the Ossie model when there are several.
+
+### Python API (frozen)
+
+These functions are the offline translation.
 
 ```python
 from ossie_omni import convert_ossie_to_omni, convert_omni_to_ossie
