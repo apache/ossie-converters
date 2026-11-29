@@ -277,8 +277,11 @@ that reads TMDL. It needs the
 
 An existing, non-empty folder is refused. `--force` replaces `definition.pbism` and
 `definition/`, removing the documents of tables, roles and other objects that are no
-longer in the model, and keeps everything else in the folder, such as `.pbi/` and
-`diagramLayout.json`. A folder that stores its model as TMSL (`model.bim`) is never
+longer in the model. It also removes `.pbi/cache.abf`, Power BI Desktop's cache of the
+replaced model: Desktop applies the definition to the cached model when it opens the
+project, and cannot do so when, for example, the culture has changed. Desktop rebuilds
+the cache from the definition. Everything else in the folder, such as the rest of
+`.pbi/` and `diagramLayout.json`, is kept. A folder that stores its model as TMSL (`model.bim`) is never
 switched to TMDL. The `.pbip` file, the report, and the `.platform` file that Fabric
 Git integration generates are not written.
 
