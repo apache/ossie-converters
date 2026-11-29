@@ -451,11 +451,16 @@ invisible to any other consumer of the document — and each one is reported on 
 If the Apache Ossie document is edited before export, a preserved construct can name a
 metric, field or dataset that is no longer there. Export removes each such reference,
 as Power BI Desktop does when the object is deleted there, and reports it, so `--strict`
-fails instead of writing a model Power BI rejects. That covers perspective entries, role
-table and column permissions, translations, hierarchy levels (and a hierarchy with no
-level left), sort-by columns, date table variations and relationships kept aside on
-import. DAX is not parsed, so a role filter or measure that mentions a removed object is
-left as it is.
+fails instead of writing a model Power BI rejects. That covers perspective entries,
+translations, hierarchy levels (and a hierarchy with no level left), sort-by columns,
+date table variations and relationships kept aside on import. DAX is not parsed, so a
+role filter or measure that mentions a removed object is left as it is.
+
+Role table and column permissions are the exception: export stops with an error naming
+each role permission whose table or column is gone. A rename cannot be told apart from a
+deletion, and removing the permission of a renamed column would make it visible to the
+role, or lift the row filter of a renamed table. Rename or remove the permission in the
+`roles` of the model's `POWER_BI` extension, then export again.
 
 Purely presentational properties (`isHidden`, `displayFolder`, `formatString`) are
 preserved just as faithfully but are not reported: a warning on every cosmetic property

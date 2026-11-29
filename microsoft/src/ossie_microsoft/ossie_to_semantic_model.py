@@ -1006,8 +1006,9 @@ def _drop_stale_references(model):
     document that deletes or renames a metric, field or dataset, they can name an object
     that is gone; TOM rejects such a model, and a TMDL folder written from it cannot be
     read back. Each such reference is removed, as Power BI Desktop removes it when the
-    object is deleted there, and reported. DAX is not parsed, so a role filter or a
-    measure that mentions a deleted object is left as it is.
+    object is deleted there, and reported. Role permissions are the exception: see
+    :func:`_check_permissions`. DAX is not parsed, so a role filter or a measure that
+    mentions a deleted object is left as it is.
 
     The stash payloads are detached copies (see ``read_stash``), so they are edited in
     place. Power BI resolves names case-insensitively, and so does this check.
@@ -1015,6 +1016,7 @@ def _drop_stale_references(model):
     tables = [t for t in model["tables"] if isinstance(t, dict) and t.get("name")]
     columns = {_key(t["name"]): _names(t.get("columns")) for t in tables}
     measures = {_key(t["name"]): _names(t.get("measures")) for t in tables}
+    _check_permissions(_dicts(model.get("roles")), columns)
 
     for table in tables:
         _drop_stale_sort_by_columns(table, columns[_key(table["name"])])
@@ -1043,8 +1045,6 @@ def _drop_stale_references(model):
         _drop_stale_variations(table, relationship_names, hierarchies)
     for perspective in _dicts(model.get("perspectives")):
         _drop_stale_perspective_members(perspective, columns, measures, hierarchies)
-    for role in _dicts(model.get("roles")):
-        _drop_stale_permissions(role, columns)
     for culture in _dicts(model.get("cultures")):
         _drop_stale_translations(culture, columns, measures, hierarchies)
 
@@ -1170,25 +1170,36 @@ def _drop_stale_perspective_members(perspective, columns, measures, hierarchies)
     )
 
 
-def _drop_stale_permissions(role, columns):
-    scope = f"role '{role.get('name')}'"
+def _check_permissions(roles, columns):
+    """Stop on a role permission that names a table or column no longer in the model.
 
-    def permission_is_current(permission):
-        table = permission.get("name")
-        if _key(table) not in columns:
-            warn(scope, f"table '{table}' is not in the model; its permissions removed")
-            return False
-        existing = columns[_key(table)]
-        _kept(
-            permission,
-            "columnPermissions",
-            lambda column: _member_is_current(
-                column, "column", table, existing, scope, "column permission removed"
-            ),
+    A permission is security, and a rename cannot be told apart from a deletion here.
+    Removing the permission of a renamed column would show it to the role, and removing
+    that of a renamed table would lift the role's row filter, while whoever edited the
+    document cannot see the roles. So, unlike the other stale references, these stop the
+    export; all of them are named at once, so they can be fixed in one pass.
+    """
+    stale = []
+    for role in roles:
+        prefix = f"role '{role.get('name')}' has a"
+        for permission in _dicts(role.get("tablePermissions")):
+            table = permission.get("name")
+            if _key(table) not in columns:
+                stale.append(f"{prefix} table permission on '{table}'")
+                continue
+            stale.extend(
+                f"{prefix} column permission on '{table}'[{column.get('name')}]"
+                for column in _dicts(permission.get("columnPermissions"))
+                if _key(column.get("name")) not in columns[_key(table)]
+            )
+    if stale:
+        raise ConversionError(
+            "; ".join(f"{entry}, which is not in the model" for entry in stale)
+            + ". A role permission is not removed, because the object may have been "
+            "renamed rather than deleted, and removing it would lift the role's "
+            "restriction. Rename or remove the permission in the roles of the model's "
+            "POWER_BI nonportable_extensions, then export again."
         )
-        return True
-
-    _kept(role, "tablePermissions", permission_is_current)
 
 
 def _drop_stale_translations(culture, columns, measures, hierarchies):

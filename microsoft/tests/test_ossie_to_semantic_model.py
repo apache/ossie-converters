@@ -1347,6 +1347,14 @@ def _without_field(dataset, field):
     return edit
 
 
+def _renamed_field(dataset, old, new):
+    def edit(document):
+        owner = next(d for d in document["datasets"] if d["name"] == dataset)
+        next(f for f in owner["fields"] if f["name"] == old)["name"] = new
+
+    return edit
+
+
 def _without_dataset(name):
     """Delete a dataset with its relationships and the metrics that live on it."""
 
@@ -1475,22 +1483,95 @@ def test_a_relationship_kept_aside_is_removed_with_its_endpoint(
     )
 
 
-def test_a_deleted_dataset_is_removed_from_perspectives_roles_and_relationships(model):
-    bim, reports = _export_edited(model, _without_dataset("Sales"))
+def _without_role_permissions(stash):
+    stash["roles"][0]["tablePermissions"] = []
+
+
+def test_a_deleted_dataset_is_removed_from_perspectives_and_relationships(model):
+    bim, reports = _export_edited(
+        model, _with_model_stash(_without_role_permissions), _without_dataset("Sales")
+    )
 
     assert bim["model"]["perspectives"] == [{"name": "Executive", "tables": []}]
-    (role,) = bim["model"]["roles"]
-    assert role["tablePermissions"] == []
     assert _relationship_names(bim) == {"calendar-to-localdate"}
     for report in (
         "[perspective 'Executive'] table 'Sales' is not in the model; removed from the "
         "perspective",
-        "[role 'Regional Manager'] table 'Sales' is not in the model; its permissions "
-        "removed",
         "[relationship 'inactive-one'] table 'Sales' is not in the model; relationship "
         "removed",
     ):
         assert report in reports
+
+
+# A role permission is security, and a rename cannot be told apart from a deletion: once
+# the object is renamed, dropping its permission would show the renamed column to the role,
+# or lift the row filter from the renamed table. So export stops instead of removing it.
+
+
+def test_a_table_permission_on_a_dataset_that_is_gone_stops_the_export(model):
+    with pytest.raises(
+        ConversionError,
+        match=r"role 'Regional Manager' has a table permission on 'Sales', which is not "
+        r"in the model",
+    ):
+        _export_edited(model, _without_dataset("Sales"))
+
+
+def test_a_column_permission_on_a_renamed_field_stops_the_export(model):
+    def hide_the_email(stash):
+        stash["roles"][0]["tablePermissions"].append(
+            {"name": "Customer", "columnPermissions": [
+                {"name": "Email", "metadataPermission": "none"}
+            ]}
+        )
+
+    with pytest.raises(
+        ConversionError,
+        match=r"role 'Regional Manager' has a column permission on 'Customer'\[Email\], "
+        r"which is not in the model",
+    ):
+        _export_edited(
+            model,
+            _with_model_stash(hide_the_email),
+            _renamed_field("Customer", "Email", "EmailAddress"),
+        )
+
+
+def test_every_stale_role_permission_is_named_in_one_error(model):
+    def add_roles(stash):
+        stash["roles"][0]["tablePermissions"].append(
+            {"name": "Customer", "columnPermissions": [
+                {"name": "Email", "metadataPermission": "none"},
+                {"name": "Country", "metadataPermission": "none"},
+            ]}
+        )
+        stash["roles"].append(
+            {"name": "Auditor", "modelPermission": "read", "tablePermissions": [
+                {"name": "Calendar", "filterExpression": "TRUE()"},
+                {"name": "Sales", "columnPermissions": [
+                    {"name": "ShipDate", "metadataPermission": "none"}
+                ]},
+            ]}
+        )
+
+    with pytest.raises(ConversionError) as raised:
+        _export_edited(
+            model,
+            _with_model_stash(add_roles),
+            _without_field("Customer", "Email"),
+            _without_field("Sales", "ShipDate"),
+            _without_dataset("Calendar"),
+        )
+
+    message = str(raised.value)
+    for stale in (
+        "role 'Regional Manager' has a column permission on 'Customer'[Email]",
+        "role 'Auditor' has a table permission on 'Calendar'",
+        "role 'Auditor' has a column permission on 'Sales'[ShipDate]",
+    ):
+        assert stale in message
+    assert "Country" not in message
+    assert "POWER_BI" in message
 
 
 def test_a_variation_is_removed_with_its_relationship(model):
@@ -1527,12 +1608,8 @@ def test_a_variation_keeps_its_relationship_when_only_its_hierarchy_is_gone(mode
     )
 
 
-def test_column_permissions_and_translations_lose_objects_that_are_gone(model):
-    def add_permissions_and_translations(stash):
-        stash["roles"][0]["tablePermissions"][0]["columnPermissions"] = [
-            {"name": "ShipDate", "metadataPermission": "none"},
-            {"name": "Amount", "metadataPermission": "none"},
-        ]
+def test_translations_lose_objects_that_are_gone(model):
+    def add_translations(stash):
         stash["cultures"][0]["translations"] = {
             "model": {
                 "name": "Model",
@@ -1564,17 +1641,13 @@ def test_column_permissions_and_translations_lose_objects_that_are_gone(model):
 
     bim, reports = _export_edited(
         model,
-        _with_model_stash(add_permissions_and_translations),
+        _with_model_stash(add_translations),
         _without_field("Sales", "ShipDate"),
         _without_metric("Total Sales"),
         _without_field("Calendar", "FiscalYear"),
         _without_dataset("Customer"),
     )
 
-    (permission,) = bim["model"]["roles"][0]["tablePermissions"]
-    assert permission["columnPermissions"] == [
-        {"name": "Amount", "metadataPermission": "none"}
-    ]
     tables = bim["model"]["cultures"][0]["translations"]["model"]["tables"]
     assert tables == [
         {
@@ -1593,8 +1666,6 @@ def test_column_permissions_and_translations_lose_objects_that_are_gone(model):
         },
     ]
     for report in (
-        "[role 'Regional Manager'] column 'Sales'[ShipDate] is not in the model; "
-        "column permission removed",
         "[culture 'en-US'] column 'Sales'[ShipDate] is not in the model; "
         "translation removed",
         "[culture 'en-US'] measure 'Sales'[Total Sales] is not in the model; "

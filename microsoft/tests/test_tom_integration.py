@@ -35,7 +35,7 @@ from ossie_microsoft import (  # noqa: E402
     validate_bim,
     validate_tmsl,
 )
-from ossie_microsoft._common import read_stash  # noqa: E402
+from ossie_microsoft._common import read_stash, write_stash  # noqa: E402
 from ossie_microsoft.cli import main  # noqa: E402
 from ossie_microsoft.pbip import import_powerbi_project  # noqa: E402
 
@@ -331,6 +331,14 @@ def _edit_sales_model(kind, dataset, name):
         document["metrics"] = [
             m for m in document["metrics"] if read_stash(m).get("table") != dataset
         ]
+        # A role permission on a deleted dataset stops the export, as it would for a
+        # renamed one, so the role is updated along with the edit.
+        stash = read_stash(document)
+        for role in stash.get("roles", []):
+            role["tablePermissions"] = [
+                p for p in role.get("tablePermissions", []) if p["name"] != dataset
+            ]
+        write_stash(document, stash)
     return document
 
 
