@@ -63,8 +63,9 @@ def export_powerbi_project(
         require_source_bindings: Require a binding for every dataset without preserved
             Power BI partitions, as for :func:`convert_ossie_to_semantic_model`.
         force: Replace ``definition.pbism`` and ``definition/`` in an existing, non-empty
-            folder. Other files there, such as ``.pbi/`` or ``diagramLayout.json``, are
-            kept.
+            folder, and remove ``.pbi/cache.abf``, Power BI Desktop's cache of the
+            replaced model. Other files there, such as the rest of ``.pbi/`` or
+            ``diagramLayout.json``, are kept.
         assembly_dir: The TOM assembly directory, as for :func:`validate_tmsl`.
 
     Returns:
@@ -110,6 +111,10 @@ def export_powerbi_project(
 
     folder.mkdir(parents=True, exist_ok=True)
     (folder / "definition.pbism").write_text(json.dumps(PBISM, indent=2) + "\n", encoding="utf-8")
+    # Desktop opens the cached model and applies the definition to it as changes, and
+    # some changes, such as a new culture, cannot be applied to a model that already has
+    # tables. Without the cache, Desktop builds the model from the definition.
+    (folder / ".pbi" / "cache.abf").unlink(missing_ok=True)
     return folder
 
 
