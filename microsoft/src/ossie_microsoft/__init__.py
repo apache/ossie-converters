@@ -34,7 +34,7 @@ from .engine import (
 )
 from .ossie_to_semantic_model import convert_ossie_to_semantic_model
 from .pbip import import_powerbi_project
-from .pbip_export import export_powerbi_project
+from .pbit import write_pbit_from_bim, write_pbit_template
 from .semantic_model_to_ossie import build_ossie_document, convert_semantic_model_to_ossie
 from .tom import (
     TomUnavailableError,
@@ -58,9 +58,10 @@ __all__ = [
     "build_ossie_document",
     "convert_ossie_to_semantic_model",
     "convert_semantic_model_to_ossie",
-    "export_powerbi_project",
     "import_powerbi_project",
     "validate_bim",
     "validate_tmsl",
     "validate_with_engine",
+    "write_pbit_from_bim",
+    "write_pbit_template",
 ]
