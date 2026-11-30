@@ -443,6 +443,9 @@ def _build_dimensions(datasets: list[dict]) -> list[DimensionGroupModel]:
             field_name = f.get("name") or ""
             expr = _extract_expression(f.get("expression"))
             if expr is None:
+                warnings.warn(
+                    "Field with name '%s' has no expression and will be ignored." % field_name
+                )
                 continue
             # If the expression is already prefixed (contains ".") or is a complex
             # expression (contains "(" or arithmetic operators outside parens),
@@ -557,25 +560,30 @@ def _prefix_identifiers_in_expr(expr: str, source_view: str) -> str:
 def _extract_expression(expression: dict | None) -> str | None:
     """Extract the best expression string from an Ossie expression dict.
 
-    Preference order: DENODO dialect → ANSI_SQL dialect → first available.
+        Preference order: DENODO dialect → ``sql`` → OSSIE_SQL_2026 dialect →
+    ANSI_SQL dialect → first available.
     """
     if not expression or not isinstance(expression, dict):
         return None
-    dialects: list[dict] = expression.get("dialects") or []
-    if not dialects:
-        return None
 
-    by_dialect = {d.get("dialect"): d.get("expression") for d in dialects if isinstance(d, dict)}
+    dialects: list[dict] = [d for d in expression.get("dialects") or [] if isinstance(d, dict)]
+    by_dialect = {d.get("dialect"): d.get("expression") for d in dialects}
 
-    for preferred in ("DENODO", "ANSI_SQL"):
-        if preferred in by_dialect and by_dialect[preferred]:
+    if by_dialect.get("DENODO"):
+        return str(by_dialect["DENODO"])
+
+    # ``sql`` is the portable OSSIE_SQL_2026 form; the spec makes it
+    # authoritative over an OSSIE_SQL_2026 entry in ``dialects``.
+    if expression.get("sql"):
+        return str(expression["sql"])
+
+    for preferred in ("OSSIE_SQL_2026", "ANSI_SQL"):
+        if by_dialect.get(preferred):
             return str(by_dialect[preferred])
 
-    # Fall back to first available
     for d in dialects:
-        expr = d.get("expression")
-        if expr:
-            return str(expr)
+        if d.get("expression"):
+            return str(d["expression"])
 
     return None
 
