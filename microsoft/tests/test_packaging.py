@@ -57,13 +57,13 @@ MODULES = frozenset(
         "_dax_catalog",
         "_dax_parser",
         "_dax_to_sql",
-        "_report",
         "_sql_to_dax",
         "cli",
         "engine",
         "ossie_to_semantic_model",
         "pbip",
         "pbip_export",
+        "pbit",
         "semantic_model_to_ossie",
         "tom",
     }
@@ -120,6 +120,8 @@ def test_public_api_is_importable_through_the_package() -> None:
     for name in (
         "convert_semantic_model_to_ossie",
         "convert_ossie_to_semantic_model",
+        "write_pbit_from_bim",
+        "write_pbit_template",
     ):
         assert hasattr(module, name), f"{PACKAGE}.{name} is not exported"
 
