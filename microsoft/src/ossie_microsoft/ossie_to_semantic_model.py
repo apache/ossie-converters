@@ -67,7 +67,7 @@ from ._common import (
     warn,
     warn_unsupported,
 )
-from ._report import record, record_dropped_extensions, record_items
+from ._report import record, record_dropped_extensions
 
 # What happens to an Apache Ossie construct Power BI has nowhere to put: unlike the
 # import direction, there is no stash on a TMSL document, so it is genuinely dropped.
@@ -274,10 +274,12 @@ def convert_ossie_to_semantic_model(
     tables, table_columns, generated_partitions = _convert_datasets(
         datasets, source_bindings, require_source_bindings
     )
-    # Restore excluded hosts before placing model-level metrics so a metric whose
-    # home table was a calculated table retains its original table placement.
+    # Restore excluded hosts before placing metrics so a metric whose home table was a
+    # calculated table retains its original table placement.
     tables.extend(stash.get("excludedTables") or [])
-    _apply_measures(tables, semantic_model.get("metrics") or [])
+    seen_measures = {}
+    _apply_dataset_metrics(tables, datasets, seen_measures)
+    _apply_measures(tables, semantic_model.get("metrics") or [], seen_measures=seen_measures)
     _restore_excluded_measures(tables, stash.get("excludedMeasures") or [])
 
     relationships = _convert_relationships(
@@ -402,13 +404,6 @@ def _convert_dataset(dataset, source_path, source_bindings, require_source_bindi
     dropped_properties = warn_unsupported(scope, dataset, OSSIE_UNSUPPORTED, "Power BI", _DROPPED)
     record("dataset", source_path, dataset, "translated", target_name=name,
            dropped_properties=dropped_properties or None)
-    record_items(
-        "metric", f"{source_path}/metrics", dataset.get("metrics"), "dropped",
-        reason="unsupported_dataset_metric",
-    )
-    for metric in dataset.get("metrics") or []:
-        metric_name = metric.get("name", "<unnamed>") if isinstance(metric, dict) else "<unnamed>"
-        warn(scope, f"dataset-scoped metric '{metric_name}' is not supported; skipped")
 
     key_columns = _key_columns(dataset, scope, source_path)
     unique_columns = _unique_columns(dataset, scope, source_path)
@@ -887,51 +882,95 @@ def _map_datatype(datatype, scope):
 # ---------------------------------------------------------------------------
 
 
-def _column_index(tables):
+def _column_index(tables, home_table=None):
     """Map SQL-visible column references to Power BI ``(table, column)`` pairs.
 
     A name that occurs in more than one table is deliberately dropped: DAX must name
     the table, and guessing which one a metric meant would be exactly the kind of
     plausible-but-wrong output this converter refuses to produce.
+
+    When ``home_table`` is set, unqualified names and ``source.column`` resolve against
+    that table (dataset-scoped metric binding).
     """
     seen = {}
+    home_aliases = {}
     for table in tables:
         for column in table.get("columns") or []:
             target = (table["name"], column["name"])
             # A metric's SQL names the physical column, which TMSL carries as
             # `sourceColumn`; DAX addresses the same column by its model `name`.
             for key in {column.get("sourceColumn"), column["name"]}:
-                if key:
-                    seen.setdefault(key.casefold(), set()).add(target)
-                    qualified = f"{table['name']}.{key}".casefold()
-                    seen.setdefault(qualified, set()).add(target)
-    return {key: next(iter(hits)) for key, hits in seen.items() if len(hits) == 1}
+                if not key:
+                    continue
+                folded = key.casefold()
+                seen.setdefault(folded, set()).add(target)
+                qualified = f"{table['name']}.{key}".casefold()
+                seen.setdefault(qualified, set()).add(target)
+                if home_table is not None and table["name"] == home_table:
+                    home_aliases[folded] = target
+                    home_aliases[f"source.{key}".casefold()] = target
+    index = {key: next(iter(hits)) for key, hits in seen.items() if len(hits) == 1}
+    index.update(home_aliases)
+    return index
 
 
-def _translate_metric_expression(expression, dialect, tables, scope):
+def _translate_metric_expression(expression, dialect, tables, scope, home_table=None):
     """Translate a metric's SQL to DAX, or report why it could not be and return None."""
-    index = _column_index(tables)
+    index = _column_index(tables, home_table=home_table)
+
+    def resolve_table():
+        if home_table is not None:
+            return home_table
+        return tables[0]["name"] if len(tables) == 1 else None
+
     dax, reason = sql_to_dax.translate(
         expression,
         dialect,
         lambda name: index.get(name.casefold()),
-        lambda: tables[0]["name"] if len(tables) == 1 else None,
+        resolve_table,
     )
     if dax is None:
         _untranslatable(scope, "measure", dialect, reason)
     return dax
 
 
-def _apply_measures(tables, metrics):
-    """Attach Apache Ossie metrics to their home Power BI table as measures."""
+def _apply_dataset_metrics(tables, datasets, seen_measures):
+    """Export ``datasets[].metrics`` as measures on each declaring dataset's table."""
+    for index, dataset in enumerate(datasets):
+        if not isinstance(dataset, dict) or not dataset.get("name"):
+            continue
+        metrics = dataset.get("metrics") or []
+        if not metrics:
+            continue
+        _apply_measures(
+            tables,
+            metrics,
+            seen_measures=seen_measures,
+            home_table=dataset["name"],
+            source_path_prefix=f"/datasets/{index}/metrics",
+        )
+
+
+def _apply_measures(
+    tables, metrics, *, seen_measures=None, home_table=None, source_path_prefix="/metrics"
+):
+    """Attach Apache Ossie metrics to their home Power BI table as measures.
+
+    ``home_table`` places dataset-scoped metrics on that table and scopes SQL names
+    to it. ``seen_measures`` tracks ``(table, measure)`` pairs already emitted.
+    """
+    if seen_measures is None:
+        seen_measures = {}
     by_name = {table["name"]: table for table in tables}
     for index, metric in enumerate(metrics):
-        source_path = f"/metrics/{index}"
+        source_path = f"{source_path_prefix}/{index}"
         if not isinstance(metric, dict) or not metric.get("name"):
             record("metric", source_path, metric, "dropped", reason="invalid_metric")
             continue
         scope = f"metric '{metric['name']}'"
         stash = read_stash(metric)
+        measure_name = stash.get("name", metric["name"])
+
         _warn_foreign_extensions(scope, metric, source_path)
         dropped_properties = warn_unsupported(
             scope, metric, OSSIE_UNSUPPORTED, "Power BI", _DROPPED
@@ -942,26 +981,52 @@ def _apply_measures(tables, metrics):
             warn(scope, "metric has no expression; skipped")
             record("metric", source_path, metric, "dropped", reason="missing_expression")
             continue
+
+        if home_table is not None:
+            table = by_name.get(home_table)
+            if table is None:
+                warn(
+                    scope,
+                    f"home table '{home_table}' is missing; the measure was not exported",
+                )
+                record(
+                    "metric", source_path, metric, "dropped",
+                    reason="missing_home_table", target_name=measure_name,
+                )
+                continue
+        else:
+            table = by_name.get(stash.get("table"))
+            if table is None:
+                table = tables[0]
+                warn(
+                    scope,
+                    f"no home table recorded; the measure is placed on '{table['name']}'",
+                )
+
+        collision_key = (table["name"].casefold(), measure_name.casefold())
+        if collision_key in seen_measures:
+            warn(scope, f"collides with {seen_measures[collision_key]}; skipped")
+            record(
+                "metric", source_path, metric, "dropped",
+                reason="duplicate_metric", target_name=measure_name,
+                target_dataset=table["name"],
+            )
+            continue
+
         dialect, expression = _preferred_expression(expressions)
         placeholder = False
         if dialect == DIALECT_DAX:
             dax = _tmsl_text(expression)
         else:
-            dax = _translate_metric_expression(expression, dialect, tables, scope)
+            dax = _translate_metric_expression(
+                expression, dialect, tables, scope, home_table=home_table
+            )
             if dax is None:
                 dax = "BLANK()"
                 placeholder = True
 
-        table = by_name.get(stash.get("table"))
-        if table is None:
-            table = tables[0]
-            warn(
-                scope,
-                f"no home table recorded; the measure is placed on '{table['name']}'",
-            )
-
         measure = {
-            "name": stash.get("name", metric["name"]),
+            "name": measure_name,
             "expression": dax,
         }
         if metric.get("description"):
@@ -984,6 +1049,11 @@ def _apply_measures(tables, metrics):
             metadata_properties = [EXPRESSION_DIALECT_ANNOTATION, EXPRESSION_ANNOTATION]
         _apply_ai_context(measure, metric.get("ai_context"))
         table.setdefault("measures", []).append(measure)
+        if home_table is not None:
+            origin = f"dataset-scoped metric '{home_table}.{measure_name}'"
+        else:
+            origin = f"metric '{measure_name}'"
+        seen_measures[collision_key] = origin
         record(
             "metric", source_path, metric, "placeholder" if placeholder else "translated",
             target_name=measure["name"], target_dataset=table["name"],
