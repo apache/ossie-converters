@@ -1,0 +1,18 @@
+# Strict importer defaults. Load explicitly with --config lookml-import.toml.
+# Existing fixed-unit duration calculations remain floored elapsed time.
+version = 1
+
+# strict: block unverified LookML calendar-duration semantics (existing default).
+# completed_months: floored whole months, clamping anniversaries at month end;
+#                   quarters/years are floor(completed months / 3 or 12).
+# powerbi_boundaries: count crossed calendar month/quarter/year boundaries.
+# Both non-strict modes are explicit overrides, not certified LookML parity.
+calendar_duration_mode = "strict"
+
+# No timezone is assumed. Uncomment and choose values for your source.
+# query_timezone = "America/New_York"
+# database_timezone = "UTC"
+
+# Timestamp/epoch calendar durations use this zone, or database_timezone.
+# This does not change fixed-unit durations or date/datetime inputs.
+# calendar_timezone = "UTC"

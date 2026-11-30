@@ -1,0 +1,494 @@
+# Licensed to the Apache Software Foundation (ASF) under one
+# or more contributor license agreements.  See the NOTICE file
+# distributed with this work for additional information
+# regarding copyright ownership.  The ASF licenses this file
+# to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance
+# with the License.  You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+
+import json
+import sqlite3
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+import jsonschema
+import pytest
+import sqlglot
+import yaml
+
+from ossie_bigquery.cli import main
+from ossie_bigquery.lookml_to_ossie import (
+    LookMLConversionError,
+    analyze_lookml,
+    convert_lookml_to_ossie,
+)
+
+
+SCHEMA = json.loads((Path(__file__).parents[2] / "ossie/core-spec/ossie-schema.json").read_text())
+
+
+def project(fields="", explore="", settings=""):
+    return {
+        "m.model.lkml": f'connection: "test"\ninclude: "*.view.lkml"\n{settings}\nexplore: t {{ {explore} }}',
+        "t.view.lkml": f"""view: t {{
+          sql_table_name: p.d.t ;;
+          dimension: id {{ primary_key: yes type: number }}
+          dimension: amount {{ type: number }}
+          dimension: status {{ type: string }}
+          {fields}
+        }}""",
+    }
+
+
+def converted(files, **options):
+    result = analyze_lookml(files, **options)
+    assert result.complete, result.report()
+    jsonschema.validate(result.document, SCHEMA)
+    return result
+
+
+def expression(result, name, kind="metrics"):
+    items = (result.document["metrics"] if kind == "metrics"
+             else result.document["datasets"][0]["fields"])
+    return next(x for x in items if x["name"] == name)["expression"]["dialects"][0]["expression"]
+
+
+@pytest.mark.parametrize(("kind", "expected"), [
+    ("sum", "SUM(t.amount)"), ("average", "AVG(t.amount)"),
+    ("min", "MIN(t.amount)"), ("max", "MAX(t.amount)"),
+    ("count_distinct", "COUNT(DISTINCT t.amount)"), ("median", "MEDIAN(t.amount)"),
+])
+def test_aggregate_mappings(kind, expected):
+    result = converted(project(f"measure: value {{ type: {kind} sql: ${{amount}} ;; }}"))
+    assert expression(result, "value") == expected
+
+
+def test_calculated_and_filtered_measure_values():
+    result = converted(project("""
+        measure: total { type: sum sql: ${amount} ;; }
+        measure: n { type: count }
+        measure: mean { type: number sql: ${total} / NULLIF(${n}, 0) ;; }
+        measure: paid { type: sum sql: ${amount} ;; filters: [status: "paid"] }
+        measure: positive { type: yesno sql: ${total} > 0 ;; }
+    """))
+    db = sqlite3.connect(":memory:")
+    db.execute("CREATE TABLE t(id, amount, status)")
+    db.executemany("INSERT INTO t VALUES (?, ?, ?)", [(1, 10, "paid"), (2, 20, "open"), (3, None, "paid")])
+    for name, expected in (("total", 30), ("n", 3), ("mean", 10), ("paid", 10), ("positive", 1)):
+        sql = sqlglot.transpile(expression(result, name), read="bigquery", write="sqlite")[0]
+        assert db.execute(f"SELECT {sql} FROM t").fetchone()[0] == expected
+    db.execute("DELETE FROM t")
+    assert db.execute("SELECT SUM(amount) FROM t").fetchone()[0] is None
+
+
+def test_percentile_is_declared_in_ossie_not_fake_bigquery():
+    result = converted(project("measure: p90 { type: percentile percentile: 90 sql: ${amount} ;; }"))
+    metric = result.document["metrics"][0]
+    assert metric["expression"]["dialects"] == [{
+        "dialect": "OSSIE_SQL_2026",
+        "expression": "PERCENTILE_CONT(0.9) WITHIN GROUP (ORDER BY t.amount)",
+    }]
+
+
+@pytest.mark.parametrize("percentile", ["-1", "101", "nan", "not_a_number"])
+def test_invalid_percentile_blocks(percentile):
+    result = analyze_lookml(project(f"measure: p {{ type: percentile percentile: {percentile} sql: ${{amount}} ;; }}"))
+    assert not result.complete
+    assert any("percentile" in d.message for d in result.diagnostics)
+
+
+def test_default_string_and_list_measures():
+    result = converted(project("""
+        measure: last_status { sql: MAX(${status}) ;; }
+        measure: statuses { type: list list_field: status }
+    """))
+    assert "STRING_AGG(DISTINCT CAST(t.status AS STRING), ',')" == expression(result, "statuses")
+    assert all(m["datatype"] == "String" for m in result.document["metrics"])
+
+
+@pytest.mark.parametrize("kind", [
+    "sum_distinct", "average_distinct", "median_distinct", "percentile_distinct",
+    "running_total", "percent_of_total", "percent_of_previous", "period_over_period",
+])
+def test_unsupported_measures_have_explicit_reports(kind):
+    files = project(f"measure: unsupported {{ type: {kind} sql: ${{amount}} ;; sql_distinct_key: ${{id}} ;; }}")
+    result = analyze_lookml(files)
+    assert not result.complete
+    entry = next(e for e in result.entries if e["scope"] == "measure 't.unsupported'")
+    assert entry["status"] == "blocked"
+    with pytest.raises(LookMLConversionError) as error:
+        result.to_yaml()
+    assert error.value.result is result
+    partial = yaml.safe_load(result.to_yaml(allow_partial=True))
+    jsonschema.validate(partial, SCHEMA)
+    saved = json.loads(partial["custom_extensions"][-1]["data"])
+    assert saved["source_files"] == files
+    assert not saved["conversion_report"]["complete"]
+
+
+def test_dependency_failure_is_not_replaced_by_zero_or_blank():
+    result = analyze_lookml(project("""
+        measure: rolling { type: running_total sql: ${amount} ;; }
+        measure: derived { type: number sql: ${rolling} / 2 ;; }
+    """))
+    assert not result.document.get("metrics")
+    assert {e["scope"] for e in result.entries if e["status"] == "blocked"} >= {
+        "measure 't.rolling'", "measure 't.derived'",
+    }
+
+
+def test_circular_dimensions_and_measures_are_reported_together():
+    result = analyze_lookml(project("""
+        dimension: a { sql: ${b} ;; }
+        dimension: b { sql: ${a} ;; }
+        measure: x { type: number sql: ${y} ;; }
+        measure: y { type: number sql: ${x} ;; }
+    """))
+    assert not result.complete
+    assert len([e for e in result.entries if e["status"] == "blocked"]) >= 4
+
+
+def test_week_default_explicit_override_and_timeframe_types():
+    fields = """dimension_group: created {
+        type: time datatype: date timeframes: [date, week, month, year, day_of_week_index]
+        sql: ${TABLE}.created_at ;;
+    }"""
+    monday = converted(project(fields))
+    sunday = converted(project(fields, settings="week_start_day: sunday"))
+    assert "WEEK(MONDAY)" in expression(monday, "created_week", "fields")
+    # BigQuery's WEEK without an argument is Sunday; sqlglot canonicalizes it.
+    assert expression(sunday, "created_week", "fields").endswith(", WEEK)")
+    types = {f["name"]: f.get("datatype") for f in monday.document["datasets"][0]["fields"]}
+    assert types["created_month"] == "String"
+    assert types["created_year"] == "Integer"
+    assert types["created_week"] == "Date"
+
+
+def test_timezones_are_required_not_assumed():
+    files = project("""dimension_group: created {
+        type: time datatype: timestamp timeframes: [date, raw] sql: ${TABLE}.created_at ;;
+    }""")
+    assert not analyze_lookml(files).complete
+    result = converted(files, query_timezone="America/New_York")
+    assert "'America/New_York'" in expression(result, "created_date", "fields")
+    assert expression(result, "created_raw", "fields") == "created_at"
+    assert not analyze_lookml(files, query_timezone="Not/AZone").complete
+
+
+def test_duration_names_references_and_subday_precision():
+    result = converted(project("""
+        dimension_group: elapsed { type: duration datatype: timestamp
+            intervals: [second, minute, hour, day, week]
+            sql_start: ${TABLE}.started ;; sql_end: ${TABLE}.ended ;;
+        }
+        measure: total_hours { type: sum sql: ${hours_elapsed} ;; }
+        dimension: extra_hour { type: number sql: ${hours_elapsed} + 1 ;; }
+    """))
+    sql = expression(result, "hours_elapsed", "fields")
+    assert "TIMESTAMP_DIFF(ended, started, MICROSECOND)" in sql
+    assert "3600000000" in sql and "FLOOR" in sql
+    assert expression(result, "total_hours") == "SUM(t.hours_elapsed)"
+    assert "TIMESTAMP_DIFF" in expression(result, "extra_hour", "fields")
+
+
+def test_default_timeframes_are_not_silently_collapsed():
+    result = converted(project("dimension_group: created { datatype: date sql: ${TABLE}.created_at ;; }"))
+    names = {f["name"] for f in result.document["datasets"][0]["fields"]}
+    assert {"created_raw", "created_day_of_year", "created_time_of_day", "created_week_of_year",
+            "created_month_name", "created_day_of_week", "created_hour"} <= names
+
+
+def test_tier_boundaries_partial_sql_and_null_warning():
+    result = analyze_lookml(project("dimension: band { type: tier tiers: [0, 10, 20] style: integer sql: ${amount} ;; }"))
+    assert not result.complete
+    assert any(d.code == "tier_null_display" for d in result.diagnostics)
+    sql = sqlglot.transpile(expression(result, "band", "fields"), read="bigquery", write="sqlite")[0]
+    db = sqlite3.connect(":memory:")
+    for value, expected in [(-1, "Below 0"), (0, "0 to 9"), (9, "0 to 9"),
+                            (10, "10 to 19"), (20, "20 or Above"), (None, None)]:
+        assert db.execute(f"SELECT {sql} FROM (SELECT ? AS amount)", (value,)).fetchone()[0] == expected
+
+
+def test_case_dimension_is_inlined_with_its_actual_sql():
+    result = converted(project("""
+        dimension: band { case: { when: { sql: ${amount} > 10 ;; label: "high" } else: "low" } }
+        dimension: is_high { type: yesno sql: ${band} = 'high' ;; }
+    """))
+    assert "CASE WHEN" in expression(result, "is_high", "fields")
+    assert "'high'" in expression(result, "is_high", "fields")
+
+
+def star(join="relationship: many_to_one", user_measures=""):
+    files = project("measure: revenue { type: sum sql: ${amount} ;; }", explore=f"""
+        join: users {{ {join} sql_on: ${{t.id}} = ${{users.id}} ;; }}
+    """)
+    files["users.view.lkml"] = f"""view: users {{ dimension: id {{ primary_key: yes type: number }}
+        dimension: balance {{ type: number }} {user_measures} }}"""
+    return files
+
+
+def test_star_relationship_and_primary_keys():
+    result = converted(star())
+    assert result.document["relationships"] == [{
+        "from": "t", "to": "users", "from_columns": ["id"], "to_columns": ["id"], "name": "t_to_users",
+    }]
+
+
+def test_fanout_sensitive_joined_metrics_are_blocked():
+    result = analyze_lookml(star(user_measures="measure: balances { type: sum sql: ${balance} ;; }"))
+    assert not result.complete
+    assert any("symmetric aggregation" in d.message for d in result.diagnostics)
+    assert [m["name"] for m in result.document["metrics"]] == ["revenue"]
+
+
+def test_one_to_one_does_not_introduce_fanout():
+    converted(star("relationship: one_to_one", "measure: balances { type: sum sql: ${balance} ;; }"))
+
+
+@pytest.mark.parametrize("join", ["type: inner", "relationship: many_to_many"])
+def test_unsupported_relationship_behavior_is_blocking(join):
+    result = analyze_lookml(star(join))
+    assert not result.complete
+    assert any("join" in d.scope for d in result.diagnostics)
+
+
+def test_explore_filters_are_not_claimed_as_applied():
+    result = analyze_lookml(project(explore='always_filter: { filters: [t.status: "paid"] }'))
+    assert not result.complete
+    assert any("always_filter" in d.message for d in result.diagnostics)
+
+
+def test_explicit_selection_never_merges_explores():
+    files = project()
+    files["m.model.lkml"] += "\nexplore: second { from: t }"
+    assert not analyze_lookml(files).complete
+    result = converted(files, explore="second")
+    assert result.document["datasets"][0]["name"] == "second"
+
+
+def test_includes_inheritance_and_refinements():
+    files = {
+        "m.model.lkml": 'include: "/views/*.view.lkml"\nexplore: t {}',
+        "views/base.view.lkml": "view: base { extension: required dimension: id { type: number primary_key: yes } }",
+        "views/t.view.lkml": "view: t { extends: [base] sql_table_name: p.d.t ;; }",
+        "views/z.view.lkml": 'view: +t { dimension: state { type: string label: "State" } }',
+    }
+    result = converted(files)
+    assert {f["name"] for f in result.document["datasets"][0]["fields"]} == {"id", "state"}
+
+
+@pytest.mark.parametrize("extra", [
+    "dimension: id { type: string }",
+    "measure: id { type: count }",
+])
+def test_duplicate_declarations_never_pass(extra):
+    assert not analyze_lookml(project(extra)).complete
+
+
+def test_invalid_files_are_all_reported_and_partial_is_explicit():
+    files = project()
+    files["bad.view.lkml"] = "view: broken {"
+    files["also_bad.view.lkml"] = "view: other {"
+    result = analyze_lookml(files)
+    assert len([d for d in result.diagnostics if d.code == "invalid_lookml"]) == 2
+    assert not result.complete
+    with pytest.raises(LookMLConversionError):
+        convert_lookml_to_ossie(files)
+    with pytest.warns(UserWarning, match="partial"):
+        jsonschema.validate(yaml.safe_load(convert_lookml_to_ossie(files, allow_partial=True)), SCHEMA)
+
+
+@pytest.mark.parametrize("files", [{}, {"../t.lkml": "view: t {}"}, {"t.lkml": 123}, {"t.lkml": ""}])
+def test_invalid_input_is_structured(files):
+    result = analyze_lookml(files)
+    assert not result.complete
+    assert result.diagnostics
+
+
+def test_concurrent_reports_and_documents_are_isolated():
+    def run(index):
+        return converted(project(f"measure: m{index} {{ type: count }}"))
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        results = list(pool.map(run, range(12)))
+    for index, result in enumerate(results):
+        assert [m["name"] for m in result.document["metrics"]] == [f"m{index}"]
+        assert len([e for e in result.entries if e["kind"] == "measure"]) == 1
+
+
+def test_no_explore_profile_keeps_dataset_metrics():
+    result = converted({"t.view.lkml": "view: t { dimension: amount { type: number } measure: total { type: sum sql: ${amount} ;; } }"})
+    assert result.document["datasets"][0]["metrics"][0]["name"] == "total"
+    assert not result.document.get("metrics")
+
+
+def test_cli_failure_report_partial_exit_code_and_no_overwrite(tmp_path):
+    source = tmp_path / "source"
+    source.mkdir()
+    for name, content in project("measure: running { type: running_total sql: ${amount} ;; }").items():
+        (source / name).write_text(content)
+    output = tmp_path / "model.yaml"
+    output.write_text("existing output")
+    args = ["import", "-i", str(source), "-o", str(output)]
+    assert main(args) == 1
+    assert output.read_text() == "existing output"
+    assert not json.loads((tmp_path / "model.yaml.report.json").read_text())["complete"]
+    assert main([*args, "--allow-partial"]) == 2
+    jsonschema.validate(yaml.safe_load(output.read_text()), SCHEMA)
+
+
+def test_cli_success_and_original_export_interface(tmp_path):
+    source = tmp_path / "source.view.lkml"
+    source.write_text("view: t { dimension: id { type: number } }")
+    output = tmp_path / "model.yaml"
+    assert main(["import", "-i", str(source), "-o", str(output)]) == 0
+    exported = tmp_path / "exported.lkml"
+    assert main(["-i", str(output), "-o", str(exported)]) == 0
+    assert "view: t" in exported.read_text()
+
+
+def test_cross_view_aggregate_cannot_bypass_fanout_detection():
+    files = star()
+    files["t.view.lkml"] = files["t.view.lkml"].replace(
+        "sql: ${amount}", "sql: ${users.balance}")
+    result = analyze_lookml(files)
+    assert not result.complete
+    assert any(d.code == "fanout" for d in result.diagnostics)
+    assert next(e for e in result.entries if e["scope"] == "measure 't.revenue'")["status"] == "blocked"
+
+
+def test_date_and_numeric_range_measure_filters():
+    result = converted(project("""
+        dimension_group: created { datatype: date timeframes: [date] sql: ${TABLE}.dt ;; }
+        measure: day_total { type: sum sql: ${amount} ;; filters: [created_date: "2024-02-29"] }
+        measure: band_total { type: sum sql: ${amount} ;; filters: [amount: "10 to 20"] }
+    """))
+    assert "2024-02-29" in expression(result, "day_total")
+    assert "BETWEEN 10 AND 20" in expression(result, "band_total")
+
+
+def test_unsupported_dimension_dependencies_do_not_read_a_fake_column():
+    result = analyze_lookml(project("""
+        dimension: miles { type: distance start_location_field: a end_location_field: b units: miles }
+        dimension: doubled { type: number sql: ${miles} * 2 ;; }
+    """))
+    assert not result.complete
+    assert not {"miles", "doubled"} & {f["name"] for f in result.document["datasets"][0]["fields"]}
+
+
+@pytest.mark.parametrize("sql", ["", "1; 2"])
+def test_empty_or_multiple_expressions_do_not_crash(sql):
+    result = analyze_lookml(project(f"dimension: invalid {{ sql: {sql} ;; }}"))
+    assert not result.complete
+    assert any("invalid" in d.scope for d in result.diagnostics)
+
+
+def test_unknown_parameters_and_excluded_features_are_never_silent():
+    result = analyze_lookml(project("""
+        dimension: x { sql: {% parameter choice %} ;; }
+        parameter: choice { type: string default_value: "x" }
+        measure: n { type: count required_access_grants: [allowed] }
+    """, explore="sql_always_where: ${t.amount} > 0 ;;"))
+    assert not result.complete
+    assert any(d.code == "excluded_feature" for d in result.diagnostics)
+    assert "WHERE" in result.document["datasets"][0]["source"]
+
+
+def test_all_objects_in_dropped_native_derived_view_are_accounted_for():
+    result = analyze_lookml({"t.view.lkml": """
+        view: t { derived_table: { explore_source: other { column: id {} } }
+          dimension: id { type: number } measure: n { type: count }
+        }
+    """})
+    assert result.document is None
+    assert {e["kind"] for e in result.entries} == {"view", "dimension", "measure"}
+
+
+def test_sql_derived_table_is_preserved_but_pdt_execution_is_blocked():
+    files = {"t.view.lkml": """
+        view: t { derived_table: { sql: SELECT id, amount FROM p.d.source ;; }
+          dimension: id { type: number } measure: total { type: sum sql: ${TABLE}.amount ;; }
+        }
+    """}
+    converted(files)
+    files["t.view.lkml"] = files["t.view.lkml"].replace("derived_table: {", 'derived_table: { persist_for: "24 hours"')
+    result = analyze_lookml(files)
+    assert not result.complete
+    assert any(d.code == "derived_table_semantics" for d in result.diagnostics)
+
+
+def test_missing_include_and_inheritance_cycle_fail_strictly():
+    files = project()
+    files["m.model.lkml"] += '\ninclude: "missing/*.view.lkml"'
+    files["t.view.lkml"] = files["t.view.lkml"].replace("view: t {", "view: t { extends: [base]")
+    files["base.view.lkml"] = "view: base { extends: [t] }"
+    result = analyze_lookml(files)
+    assert not result.complete
+    assert any("matches no files" in d.message for d in result.diagnostics)
+    assert any("cycle" in d.message for d in result.diagnostics)
+
+
+def test_source_and_output_names_cannot_be_invalid():
+    assert not analyze_lookml({"t.view.lkml": "view: t { sql_table_name: DELETE FROM users ;; }"}).complete
+    assert not analyze_lookml(project(), model_name=123).complete
+
+
+def test_raw_timestamp_remains_unconverted_and_civil_time_needs_both_zones():
+    files = project("""dimension_group: created {
+        datatype: datetime timeframes: [date, raw] sql: ${TABLE}.created_at ;;
+    }""")
+    assert not analyze_lookml(files, query_timezone="America/New_York").complete
+    result = converted(files, query_timezone="America/New_York", database_timezone="UTC")
+    assert "'UTC'" in expression(result, "created_date", "fields")
+    assert "'America/New_York'" in expression(result, "created_date", "fields")
+
+
+def test_same_input_is_deterministic_and_report_is_not_shared():
+    files = project("measure: total { type: sum sql: ${amount} ;; }")
+    first = converted(files)
+    second = converted(dict(reversed(list(files.items()))))
+    assert first.to_yaml() == second.to_yaml()
+    first.report()["entries"].clear()
+    assert first.entries
+
+
+def test_calculated_field_reads_source_without_being_renamed():
+    result = converted(project("dimension: adjusted { type: number sql: ${TABLE}.adjusted * 2 ;; }"))
+    assert expression(result, "adjusted", "fields") == "adjusted * 2"
+    assert "adjusted_value" not in {f["name"] for f in result.document["datasets"][0]["fields"]}
+
+
+def test_quoted_source_column_gets_a_valid_helper_name():
+    result = converted(project("measure: unusual { type: sum sql: ${TABLE}.`Net Sales` ;; }"))
+    assert "source_column" in expression(result, "unusual")
+    assert expression(result, "source_column", "fields") == "`Net Sales`"
+
+
+def test_fiscal_offsets_are_model_specific():
+    fields = """dimension_group: created { datatype: date
+        timeframes: [fiscal_year, fiscal_quarter, fiscal_month_num, fiscal_quarter_of_year]
+        sql: ${TABLE}.dt ;;
+    }"""
+    result = converted(project(fields, settings="fiscal_month_offset: -3"))
+    for name in ("created_fiscal_year", "created_fiscal_quarter", "created_fiscal_month_num"):
+        tree = sqlglot.parse_one(expression(result, name, "fields"), read="bigquery")
+        shift = tree.find(sqlglot.exp.DateSub)
+        assert shift.expression.this == "-3"
+        assert shift.args["unit"].name == "MONTH"
+    assert "EXTRACT(YEAR" in expression(result, "created_fiscal_year", "fields")
+
+
+def test_yesno_null_is_no_not_a_separate_group():
+    result = converted(project("dimension: flag { type: yesno sql: ${TABLE}.flag ;; }"))
+    sql = sqlglot.transpile(expression(result, "flag", "fields"), read="bigquery", write="sqlite")[0]
+    db = sqlite3.connect(":memory:")
+    for value, expected in [(1, 1), (0, 0), (None, 0)]:
+        assert db.execute(f"SELECT {sql} FROM (SELECT ? AS flag)", (value,)).fetchone()[0] == expected
