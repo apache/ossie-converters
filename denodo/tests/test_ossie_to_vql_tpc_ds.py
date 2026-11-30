@@ -264,6 +264,27 @@ class TestTpcDsDimensions:
         vql = _convert_vql()
         assert "customer_full_name AS customer.c_first_name || ' ' || customer.c_last_name" in vql
 
+    def test_expression_sql_field_is_exported(self):
+        """customer_full_name is defined with expression.sql (plus an ANSI_SQL dialect);
+        the field must be exported and never rendered with an empty expression."""
+        vql = _convert_vql()
+        assert "customer_full_name AS customer.c_first_name || ' ' || customer.c_last_name," in vql
+        assert "customer_full_name AS ," not in vql
+
+    def test_expression_sql_only_field(self):
+        """A field with only expression.sql (no dialects) must not be dropped."""
+        ossie_yaml = FIXTURE.read_text(encoding="utf-8").replace(
+            "          dialects:\n"
+            "            - dialect: ANSI_SQL\n"
+            "              expression: c_first_name || ' ' || c_last_name\n",
+            "",
+        )
+        assert "sql: c_first_name || ' ' || c_last_name" in ossie_yaml
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            vql = convert_ossie_to_vql(ossie_yaml)
+        assert "customer_full_name AS customer.c_first_name || ' ' || customer.c_last_name" in vql
+
     def test_item_dimensions(self):
         vql = _convert_vql()
         assert "i_item_sk AS item.i_item_sk" in vql
@@ -400,6 +421,67 @@ class TestTpcDsMetrics:
         total_quantity AS SUM(store_sales.ss_quantity)
     );"""
         assert expected in vql
+
+
+# ---------------------------------------------------------------------------
+# METRICS defined through expression.sql / OSSIE_SQL_2026
+# ---------------------------------------------------------------------------
+
+SQL_METRICS_FIXTURE = (
+    pathlib.Path(__file__).parent / "tpc-ds-examples" / "example-tpc-ds-sql-metrics.yaml"
+)
+
+
+def _convert_sql_metrics_vql() -> str:
+    ossie_yaml = SQL_METRICS_FIXTURE.read_text(encoding="utf-8")
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        return convert_ossie_to_vql(ossie_yaml)
+
+
+class TestTpcDsSqlMetrics:
+    """Metrics defined with expression.sql and/or the OSSIE_SQL_2026 dialect."""
+
+    def test_no_empty_metric_expressions(self):
+        vql = _convert_sql_metrics_vql()
+        assert " AS ," not in vql
+        assert " AS \n" not in vql
+
+    def test_all_metrics_exported(self):
+        vql = _convert_sql_metrics_vql()
+        for name in (
+            "total_sales_sql",
+            "total_profit_ossie",
+            "avg_sales_sql_precedence",
+            "max_profit_ossie_precedence",
+            "customer_count_denodo_precedence",
+        ):
+            assert f"{name} AS " in vql
+
+    def test_metric_with_only_sql(self):
+        vql = _convert_sql_metrics_vql()
+        assert "total_sales_sql AS SUM(store_sales.ss_ext_sales_price)" in vql
+
+    def test_metric_with_only_ossie_sql_2026_dialect(self):
+        vql = _convert_sql_metrics_vql()
+        assert "total_profit_ossie AS SUM(store_sales.ss_net_profit)" in vql
+
+    def test_sql_takes_precedence_over_ossie_sql_2026_and_ansi(self):
+        vql = _convert_sql_metrics_vql()
+        assert "avg_sales_sql_precedence AS AVG(store_sales.ss_ext_sales_price)" in vql
+        assert "MAX(store_sales.ss_ext_sales_price)" not in vql
+        assert "MIN(store_sales.ss_ext_sales_price)" not in vql
+
+    def test_ossie_sql_2026_takes_precedence_over_ansi(self):
+        vql = _convert_sql_metrics_vql()
+        assert "max_profit_ossie_precedence AS MAX(store_sales.ss_net_profit)" in vql
+        assert "MIN(store_sales.ss_net_profit)" not in vql
+
+    def test_denodo_dialect_takes_precedence_over_sql(self):
+        vql = _convert_sql_metrics_vql()
+        assert (
+            "customer_count_denodo_precedence AS COUNT(DISTINCT customer.c_customer_sk)"
+        ) in vql
 
 
 # ---------------------------------------------------------------------------
