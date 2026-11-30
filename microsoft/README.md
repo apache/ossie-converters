@@ -275,6 +275,14 @@ the ones Power BI itself produces, and `definition.pbism` is version `4.0`, the 
 that reads TMDL. It needs the
 [optional TOM setup](#optional-tom-validation-and-tmdl-serialization).
 
+Every export, not only `--pbip`, marks the model with
+`defaultPowerBIDataSourceVersion: powerBI_V3`, the
+[enhanced metadata format](https://learn.microsoft.com/en-us/power-bi/connect-data/desktop-enhanced-dataset-metadata)
+that Power BI Desktop saves every model with. Without it, Desktop opens the model as a
+legacy one: modeling is blocked until the report is upgraded, and refresh fails. A value
+preserved from an imported model is kept, and a model at a compatibility level below
+1465, where TOM rejects the property, is written without it.
+
 An existing, non-empty folder is refused. `--force` replaces `definition.pbism` and
 `definition/`, removing the documents of tables, roles and other objects that are no
 longer in the model. It also removes `.pbi/cache.abf`, Power BI Desktop's cache of the
