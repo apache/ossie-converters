@@ -29,6 +29,7 @@ from uuid import uuid4
 
 import sqlglot
 from sqlglot import exp
+from sqlglot.errors import SqlglotError
 import yaml
 
 from .execution import succeeded
@@ -108,6 +109,34 @@ def prepare_model(text, source_schema):
     return model
 
 
+def _is_measure_binding(text, name):
+    """A rewritten metric must evaluate only its own native measure."""
+    if not isinstance(text, str):
+        return False
+    try:
+        statements = sqlglot.parse(text, read="databricks")
+    except SqlglotError:
+        return False
+    if len(statements) != 1:
+        return False
+    call = statements[0]
+    while isinstance(call, exp.Paren):
+        call = call.this
+    if not isinstance(call, exp.Anonymous) or call.name.upper() != "MEASURE":
+        return False
+    if len(call.expressions) != 1:
+        return False
+    column = call.expressions[0]
+    return (
+        isinstance(column, exp.Column)
+        and isinstance(column.this, exp.Identifier)
+        and column.name == name
+        and column.table.lower() in {"", "source"}
+        and not column.db
+        and not column.catalog
+    )
+
+
 def deployment_plan(model, directory, scratch, token):
     """Read deploy CLI artifacts, then bind them to run-owned scratch names."""
     deployed = yaml.safe_load((directory / f"{model['name']}.ossie.yaml").read_text())
@@ -128,23 +157,34 @@ def deployment_plan(model, directory, scratch, token):
         ):
             raise LiveCheckError("deployment has an unexpected source binding")
         dimensions = {d["name"] for d in view.get("dimensions", [])}
+        field_names = {f["name"] for f in dataset["fields"]}
         metrics = [m["name"] for m in dataset["metrics"]]
-        if dimensions != {f["name"] for f in dataset["fields"]} or set(metrics) != {
+        if dimensions != field_names or set(metrics) != {
             m["name"] for m in view.get("measures", [])
         }:
             raise LiveCheckError("deployment dropped dataset dimensions or measures")
+        rewritten_fields = [f["name"] for f in output.get("fields", [])]
+        if set(rewritten_fields) != field_names or len(rewritten_fields) != len(
+            field_names
+        ):
+            raise LiveCheckError("deployment changed rewritten dataset fields")
         if {m["name"] for m in output.get("metrics", [])} != set(metrics):
             raise LiveCheckError("deployment dropped rewritten dataset metrics")
         for key in ("primary_key", "unique_keys"):
             if output.get(key) != dataset.get(key):
                 raise LiveCheckError("deployment changed dataset keys")
         for metric in output.get("metrics", []):
-            dialects = metric["expression"].get("dialects", [])
-            if not any(
-                d["dialect"] == "DATABRICKS" and "MEASURE(" in d["expression"]
-                for d in dialects
+            bindings = [
+                d["expression"]
+                for d in metric["expression"].get("dialects", [])
+                if d["dialect"] == "DATABRICKS"
+            ]
+            if len(bindings) != 1 or not _is_measure_binding(
+                bindings[0], metric["name"]
             ):
-                raise LiveCheckError("deployment lacks native MEASURE bindings")
+                raise LiveCheckError(
+                    "deployment must bind each rewritten metric to its own native MEASURE"
+                )
         target = f"{scratch}.ossie_tpcds_{token}_{name}"
         output["source"] = target
         # The public fixture has identity source fields as well as a computed name.

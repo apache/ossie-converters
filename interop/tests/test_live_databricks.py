@@ -213,6 +213,94 @@ def test_deployment_artifact_regressions_are_rejected(prepared, tmp_path, mutati
         deployment_plan(prepared, tmp_path, "catalog.scratch", "test")
 
 
+@pytest.mark.parametrize("mutation", ["missing", "renamed", "extra", "duplicate"])
+def test_rewritten_fields_must_match_input_even_when_view_dimensions_are_intact(
+    prepared, tmp_path, mutation
+):
+    path = write_deployment(prepared, tmp_path)
+    deployed = yaml.safe_load(path.read_text())
+    dataset = deployed["datasets"][0]
+    if mutation == "missing":
+        dataset.pop("fields")
+    elif mutation == "renamed":
+        dataset["fields"][0]["name"] = "wrong_name"
+    elif mutation == "extra":
+        dataset["fields"].append({"name": "extra", "expression": {"sql": "extra"}})
+    else:
+        dataset["fields"].append(copy.deepcopy(dataset["fields"][0]))
+    path.write_text(yaml.safe_dump(deployed))
+    view = yaml.safe_load((tmp_path / "metric_views/customer.yaml").read_text())
+    assert {d["name"] for d in view["dimensions"]} == {"id"}
+    with pytest.raises(LiveCheckError, match="changed rewritten dataset fields"):
+        deployment_plan(prepared, tmp_path, "catalog.scratch", "test")
+    assert not (tmp_path / "live-bindings.ossie.yaml").exists()
+
+
+@pytest.mark.parametrize(
+    "binding",
+    [
+        "MEASURE(source.total_profit)",
+        "2 * MEASURE(source.total_sales)",
+        "'MEASURE(source.total_sales)'",
+        "COALESCE(MEASURE(source.total_sales), 0)",
+        "MEASURE('total_sales')",
+        "MEASURE(other.total_sales)",
+        "MEASURE(catalog.schema.source.total_sales)",
+        "MEASURE(source.total_sales, source.total_profit)",
+        "MEASURE()",
+        "MEASURE(source.total_sales); SELECT 1",
+        "SELECT MEASURE(source.total_sales)",
+        "MEASURE(source.total_sales) OVER ()",
+        "MEASURE(",
+    ],
+)
+def test_rewritten_binding_rejects_wrong_target_or_non_call_expression(
+    prepared, tmp_path, binding
+):
+    path = write_deployment(prepared, tmp_path)
+    deployed = yaml.safe_load(path.read_text())
+    dataset = next(d for d in deployed["datasets"] if d["name"] == "store_sales")
+    metric = next(m for m in dataset["metrics"] if m["name"] == "total_sales")
+    metric["expression"]["dialects"][0]["expression"] = binding
+    path.write_text(yaml.safe_dump(deployed))
+    with pytest.raises(LiveCheckError, match="its own native MEASURE"):
+        deployment_plan(prepared, tmp_path, "catalog.scratch", "test")
+    assert not (tmp_path / "live-bindings.ossie.yaml").exists()
+
+
+@pytest.mark.parametrize(
+    "binding",
+    [
+        "MEASURE(total_sales)",
+        "MEASURE(source.total_sales)",
+        "measure(SOURCE.`total_sales`)",
+        "(MEASURE(`source`.`total_sales`))",
+    ],
+)
+def test_rewritten_binding_accepts_single_call_to_own_measure(
+    prepared, tmp_path, binding
+):
+    path = write_deployment(prepared, tmp_path)
+    deployed = yaml.safe_load(path.read_text())
+    dataset = next(d for d in deployed["datasets"] if d["name"] == "store_sales")
+    metric = next(m for m in dataset["metrics"] if m["name"] == "total_sales")
+    metric["expression"]["dialects"][0]["expression"] = binding
+    path.write_text(yaml.safe_dump(deployed))
+    assert len(deployment_plan(prepared, tmp_path, "catalog.scratch", "test")) == 5
+
+
+def test_duplicate_native_bindings_cannot_hide_an_invalid_binding(prepared, tmp_path):
+    path = write_deployment(prepared, tmp_path)
+    deployed = yaml.safe_load(path.read_text())
+    metric = deployed["datasets"][0]["metrics"][0]
+    metric["expression"]["dialects"].append(
+        {"dialect": "DATABRICKS", "expression": "MEASURE(wrong_measure)"}
+    )
+    path.write_text(yaml.safe_dump(deployed))
+    with pytest.raises(LiveCheckError, match="its own native MEASURE"):
+        deployment_plan(prepared, tmp_path, "catalog.scratch", "test")
+
+
 def test_query_binding_replaces_tables_without_rewriting_literals_or_aliases(assets):
     sql = "SELECT s.id, 'tpcds.public.store_sales' AS literal FROM tpcds.public.store_sales AS s LEFT JOIN tpcds.public.customer AS c ON s.id = c.id"
     baseline = bind_query(sql, assets, deployed=False)
@@ -495,7 +583,9 @@ def test_real_cube_import_and_current_databricks_deploy_without_warehouse(tmp_pa
             )
 
 
-@pytest.mark.parametrize("failure", [None, "deploy", "compile", "params", "export"])
+@pytest.mark.parametrize(
+    "failure", [None, "deploy", "compile", "params", "export", "fields", "binding"]
+)
 def test_run_check_uses_current_deploy_before_any_remote_calls(
     model, tmp_path, monkeypatch, failure
 ):
@@ -525,7 +615,15 @@ def test_run_check_uses_current_deploy_before_any_remote_calls(
             assert argv[argv.index("--catalog") + 1] == "catalog"
             assert argv[argv.index("--schema") + 1] == "scratch"
             prepared = yaml.safe_load(Path(argv[5]).read_text())
-            write_deployment(prepared, Path(argv[-1]))
+            path = write_deployment(prepared, Path(argv[-1]))
+            deployed = yaml.safe_load(path.read_text())
+            if failure == "fields":
+                deployed["datasets"][0].pop("fields")
+            elif failure == "binding":
+                deployed["datasets"][0]["metrics"][0]["expression"]["dialects"][0][
+                    "expression"
+                ] = "2 * MEASURE(wrong_measure)"
+            path.write_text(yaml.safe_dump(deployed))
         else:
             assert argv[2] == "--databricks-queries"
             requested = json.loads(Path(argv[3]).read_text())
@@ -588,7 +686,13 @@ def test_run_check_uses_current_deploy_before_any_remote_calls(
     )
     result = run_check(runner)
     assert result["grade"] == ("FAIL" if failure else "OK"), result
-    assert len(calls) == (0 if failure == "export" else 1 if failure == "deploy" else 2)
+    assert len(calls) == (
+        0
+        if failure == "export"
+        else 1
+        if failure in {"deploy", "fields", "binding"}
+        else 2
+    )
     assert bool(remote) == (failure is None)
     if not failure:
         assert len([s for s in remote if s.startswith("CREATE")]) == 5
