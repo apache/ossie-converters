@@ -37,7 +37,7 @@ class TestExample1:
 
     def test_version_is_correct(self):
         osi_dict = self._convert(self.FIXTURE)
-        assert osi_dict.get("version") == "0.2.0.dev0"
+        assert osi_dict.get("version") == "0.3.0.dev0"
 
     def test_no_semantic_model_at_root(self):
         osi_dict = self._convert(self.FIXTURE)
@@ -138,7 +138,7 @@ class TestExample2:
 
     def test_version_is_correct(self):
         osi_dict = self._convert(self.FIXTURE)
-        assert osi_dict.get("version") == "0.2.0.dev0"
+        assert osi_dict.get("version") == "0.3.0.dev0"
 
     def test_dataset_sources_with_database_prefix(self):
         osi_dict = self._convert(self.FIXTURE)
@@ -368,7 +368,7 @@ class TestExample5:
 
     def test_version(self):
         osi_dict = self._convert(self.FIXTURE)
-        assert osi_dict["version"] == "0.2.0.dev0"
+        assert osi_dict["version"] == "0.3.0.dev0"
 
     def test_nonportable_extensions_filter(self):
         osi_dict = self._convert(self.FIXTURE)

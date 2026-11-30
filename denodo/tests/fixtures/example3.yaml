@@ -1,4 +1,4 @@
-version: 0.2.0.dev0
+version: 0.3.0.dev0
 name: sales_view_metric_condition
 description: Example of metric view
 datasets:

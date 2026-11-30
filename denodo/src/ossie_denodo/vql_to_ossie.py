@@ -20,7 +20,7 @@ Denodo VQL → Apache Ossie YAML converter.
 
 Transforms a VQL string containing CREATE OR REPLACE ASSOCIATION and
 CREATE OR REPLACE METRIC VIEW statements into a flat Ossie semantic model
-(version 0.2.0.dev0) YAML string.
+(version 0.3.0.dev0) YAML string.
 """
 
 from __future__ import annotations
@@ -38,7 +38,7 @@ from ossie_denodo.models import (
 )
 from ossie_denodo.parser import parse_vql
 
-SUPPORTED_VERSION = "0.2.0.dev0"
+SUPPORTED_VERSION = "0.3.0.dev0"
 
 
 class VqlConversionError(Exception):
@@ -59,7 +59,7 @@ def convert_vql_to_ossie(vql_str: str) -> str:
         vql_str: Denodo VQL string.
 
     Returns:
-        Ossie YAML document as a string (version 0.2.0.dev0).
+        Ossie YAML document as a string (version 0.3.0.dev0).
 
     Raises:
         VqlConversionError: If the input is invalid or cannot be converted.

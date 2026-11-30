@@ -18,7 +18,7 @@
 # Reduced TPC-DS model used to test how metric expressions are resolved:
 #   expression.sql, OSSIE_SQL_2026 dialect, and their precedence.
 
-version: "0.2.0.dev0"
+version: "0.3.0.dev0"
 
 name: tpcds_sql_metrics_model
 description: TPC-DS model with metrics defined through sql and OSSIE_SQL_2026
