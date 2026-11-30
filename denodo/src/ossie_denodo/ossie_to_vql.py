@@ -18,7 +18,7 @@
 """
 Apache Ossie YAML → Denodo VQL converter.
 
-Transforms a flat Ossie semantic model (version 0.2.0.dev0 and 0.1.1) into a VQL string
+Transforms a flat Ossie semantic model (version 0.3.0.dev0, 0.2.0.dev0 and 0.1.1) into a VQL string
 containing CREATE OR REPLACE ASSOCIATION statements followed by a
 CREATE OR REPLACE METRIC VIEW statement.
 """
@@ -43,7 +43,7 @@ from ossie_denodo.models import (
     SourceModel,
 )
 
-SUPPORTED_VERSIONS = ["0.2.0.dev0","0.1.1"]
+SUPPORTED_VERSIONS = ["0.3.0.dev0","0.2.0.dev0","0.1.1"]
 
 
 class OssieConversionError(Exception):
@@ -483,6 +483,10 @@ def _metric_to_field(metric: dict) -> MetricFieldModel:
     """Convert an Ossie metric dict to a MetricFieldModel."""
     name = metric.get("name") or ""
     expr = _extract_expression(metric.get("expression")) or ""
+    if not expr:
+        raise OssieConversionError(
+            f"Metric '{name}' has no expression that can be converted to VQL."
+        )
     return MetricFieldModel(name=name, expression=expr)
 
 

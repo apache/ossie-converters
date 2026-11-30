@@ -25,7 +25,7 @@ dev = [
 
 [project]
 name = "apache-ossie-denodo"
-version = "0.2.0.dev0"
+version = "0.3.0.dev0"
 description = "Denodo Metric View <> Apache Ossie converter"
 authors = [{ name = "Apache Software Foundation", email = "dev@ossie.apache.org" }]
 requires-python = ">=3.11"

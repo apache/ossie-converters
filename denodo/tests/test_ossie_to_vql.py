@@ -50,7 +50,7 @@ def _load_yaml(path: pathlib.Path) -> dict:
 
 def _minimal_ossie(**overrides) -> str:
     base = {
-        "version": "0.2.0.dev0", #Used the most recent version in this case. Supported 0.1.1 and 0.2.0.dev0
+        "version": "0.3.0.dev0", #Used the most recent version in this case. Supported 0.1.1 and 0.2.0.dev0
         "name": "test_view",
         "datasets": [
             {
@@ -992,7 +992,7 @@ class TestMappingFunctionCustomExtensionOsiToVql:
         if to_funcs:
             data["to_columns"] = to_funcs
         return yaml.dump({
-            "version": "0.2.0.dev0",
+            "version": "0.3.0.dev0",
             "name": "test_view",
             "datasets": [
                 {"name": "sales", "source": "dw_fact_sales", "fields": []},
@@ -1034,7 +1034,7 @@ class TestMappingFunctionCustomExtensionOsiToVql:
     def test_no_function_generates_plain_add_mapping(self):
         """When no custom_extension is present, ADD MAPPING uses plain column names."""
         ossie_yaml = yaml.dump({
-            "version": "0.2.0.dev0",
+            "version": "0.3.0.dev0",
             "name": "test_view",
             "datasets": [
                 {"name": "sales", "source": "dw_fact_sales", "fields": []},

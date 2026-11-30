@@ -1,4 +1,4 @@
-version: 0.2.0.dev0
+version: 0.3.0.dev0
 name: example10
 datasets:
 - name: psql_tpch_customer
