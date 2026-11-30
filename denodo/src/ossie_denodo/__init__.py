@@ -19,7 +19,7 @@ from ossie_denodo.converter import (
     convert_denodo_to_ossie,
     convert_ossie_to_denodo,
 )
-from ossie_denodo.osi_to_vql import convert_ossie_to_vql
+from ossie_denodo.ossie_to_vql import convert_ossie_to_vql
 
 __all__ = [
     "OssieConversionError",

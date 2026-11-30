@@ -18,7 +18,7 @@
 import yaml
 import json
 from pathlib import Path
-from ossie_denodo.vql_to_osi import convert_vql_to_ossie
+from ossie_denodo.vql_to_ossie import convert_vql_to_ossie
 
 FIXTURES = Path(__file__).parent / "fixtures_vql"
 
@@ -698,23 +698,23 @@ class TestAssociationRequired:
 
     def test_no_association_raises(self):
         import pytest
-        from ossie_denodo.vql_to_osi import VqlConversionError
+        from ossie_denodo.vql_to_ossie import VqlConversionError
         with pytest.raises(VqlConversionError, match="ASSOCIATION"):
             convert_vql_to_ossie(self._without_associations())
 
     def test_association_without_or_replace_is_accepted(self):
         import re
         vql = re.sub(r"CREATE\s+OR\s+REPLACE\s+ASSOCIATION", "CREATE ASSOCIATION", self._vql(), flags=re.I)
-        osi = yaml.safe_load(convert_vql_to_ossie(vql))
-        assert osi["relationships"]
+        ossie = yaml.safe_load(convert_vql_to_ossie(vql))
+        assert ossie["relationships"]
 
     def test_association_with_or_replace_is_accepted(self):
-        osi = yaml.safe_load(convert_vql_to_ossie(self._vql()))
-        assert osi["relationships"]
+        ossie = yaml.safe_load(convert_vql_to_ossie(self._vql()))
+        assert ossie["relationships"]
 
     def test_no_metric_view_still_raises(self):
         import pytest
-        from ossie_denodo.vql_to_osi import VqlConversionError
+        from ossie_denodo.vql_to_ossie import VqlConversionError
         with pytest.raises(VqlConversionError):
             convert_vql_to_ossie("CREATE OR REPLACE FOLDER '/x' ;")
 
@@ -723,7 +723,7 @@ class TestMissingAssociation:
     def test_missing_referenced_association_raises(self):
         import re
         import pytest
-        from ossie_denodo.vql_to_osi import VqlConversionError
+        from ossie_denodo.vql_to_ossie import VqlConversionError
         vql = (Path(__file__).parent / "fixtures_vql" / "example15.vql").read_text(encoding="utf-8")
         stmts = [
             s for s in vql.split(";")
@@ -752,8 +752,8 @@ SOURCES (
 """
 
     def test_no_associations_section_is_valid(self):
-        osi = yaml.safe_load(convert_vql_to_ossie(self.VQL))
-        assert osi["relationships"] == []
-        assert [d["name"] for d in osi["datasets"]] == ["sales"]
-        names = {m["name"] for m in osi["metrics"]}
+        ossie = yaml.safe_load(convert_vql_to_ossie(self.VQL))
+        assert ossie["relationships"] == []
+        assert [d["name"] for d in ossie["datasets"]] == ["sales"]
+        names = {m["name"] for m in ossie["metrics"]}
         assert {"total_quantity", "avg_quantity", "number_sales"} <= names

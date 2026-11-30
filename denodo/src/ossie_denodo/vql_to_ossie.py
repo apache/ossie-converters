@@ -16,7 +16,7 @@
 # under the License.
 
 """
-Denodo VQL → OSI YAML converter.
+Denodo VQL → Apache Ossie YAML converter.
 
 Transforms a VQL string containing CREATE OR REPLACE ASSOCIATION and
 CREATE OR REPLACE METRIC VIEW statements into a flat Ossie semantic model
@@ -336,7 +336,7 @@ def _resolve_from_to(
     2. If no PRINCIPAL but one endpoint has a "one" cardinality, that is "one".
     3. Otherwise keep the original order (from_alias, to_alias).
 
-    The OSI model convention is: ``from`` = many side, ``to`` = one side.
+    The Apache Ossie model convention is: ``from`` = many side, ``to`` = one side.
     """
     endpoints = assoc.endpoints
     if not endpoints:
@@ -374,7 +374,7 @@ def _resolve_from_to(
         return from_alias, to_alias
 
     # Rule 1: use PRINCIPAL to determine the many (FK) side.
-    # The PRINCIPAL endpoint is always the many (FK) side; OSI: from = many, to = one.
+    # The PRINCIPAL endpoint is always the many (FK) side; Apache Ossie: from = many, to = one.
     principal_eps = [ep for ep in [from_ep, to_ep] if ep.is_principal]
     if principal_eps:
         principal_ep = principal_eps[0]
@@ -554,7 +554,7 @@ def _build_mapping_custom_extension(
     # Resolve from/to endpoints by is_principal flag:
     # - from side = non-principal endpoint (many/FK) → default cardinality (0,*)
     # - to side = PRINCIPAL endpoint (one/PK) → default cardinality (1)
-    # These match the OSI→VQL defaults so round-trips omit them when unchanged.
+    # These match the Apache Ossie→VQL defaults so round-trips omit them when unchanged.
     _DEFAULT_FROM_CARD = "0,*"
     _DEFAULT_TO_CARD = "1"
 

@@ -16,7 +16,7 @@
 # under the License.
 
 """
-OSI YAML → Denodo VQL converter.
+Apache Ossie YAML → Denodo VQL converter.
 
 Transforms a flat Ossie semantic model (version 0.2.0.dev0 and 0.1.1) into a VQL string
 containing CREATE OR REPLACE ASSOCIATION statements followed by a
@@ -186,7 +186,7 @@ def _build_internal_models(
                     field.expression = _prefix_identifiers_in_expr(field.expression, ds_alias)
                 metric_fields.append(field)
 
-    # TAGS — read from DENODO custom_extension, not from root OSI field
+    # TAGS — read from DENODO custom_extension, not from root Apache Ossie field
     tags = [str(t) for t in tags_raw] if tags_raw else []
 
     field_descriptions: dict[str, str] = {}
@@ -313,7 +313,7 @@ def _relationship_to_association(rel: dict, alias_to_source: dict[str, str] | No
     folder = ext_data.get("folder", None)
 
     # Cardinalities: read from relation field in custom_extension, or use defaults.
-    # In OSI custom_extension:
+    # In Apache Ossie custom_extension:
     #   from_columns.relation → cardinality of the PRINCIPAL (from/many/FK) endpoint → default (1)
     #   to_columns.relation   → cardinality of the non-principal (to/one/PK) endpoint → default (0,*)
     from_col_section = ext_data.get("from_columns") or {}

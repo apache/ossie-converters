@@ -29,7 +29,7 @@ Bidirectional converter between Apache Ossie semantic model YAML and Denodo Metr
   - Running `uv sync` downloads a compatible Python version if one is not already available, then creates the project environment and installs the dependencies.
   - An internet connection is needed the first time if Python or the dependencies must be downloaded.
 - The input VQLs have to come from 9.5.x and 9.6.x Denodo versions
-- For the conversor of Denodo VQL → OSI YAML, the vql has to contains the association vqls and the metric view vql (we strongly suggest to use full export with dependencies). The conversor will ignore any other vql commands and it will only take into account the associations + metric vql commands.
+- For the conversor of Denodo VQL → Apache Ossie YAML, the vql has to contains the association vqls and the metric view vql (we strongly suggest to use full export with dependencies). The conversor will ignore any other vql commands and it will only take into account the associations + metric vql commands.
   ```
   DESC VQL VIEW <metric_view>
   ```
@@ -46,12 +46,12 @@ After that all the below commands can be executed in the same denodo path.
 
 ## Converters
 
-### OSI YAML → Denodo VQL
+### Apache Ossie YAML → Denodo VQL
 
 Converts an Apache Ossie semantic model (YAML) into Denodo VQL statements, generating `CREATE OR REPLACE ASSOCIATION` and `CREATE OR REPLACE METRIC VIEW` statements.
 
 ```bash
-uv run ossie-denodo osi-to-vql -i model.yaml -o output.vql
+uv run ossie-denodo ossie-to-vql -i model.yaml -o output.vql
 ```
 
 | Flag | Description |
@@ -59,12 +59,12 @@ uv run ossie-denodo osi-to-vql -i model.yaml -o output.vql
 | `-i`, `--input` | Input Ossie YAML file |
 | `-o`, `--output` | Output Denodo VQL file |
 
-### Denodo VQL → OSI YAML
+### Denodo VQL → Apache Ossie YAML
 
 Converts Denodo VQL (containing association and metric view statements) into an Apache Ossie semantic model YAML.
 
 ```bash
-uv run ossie-denodo vql-to-osi -i input.vql -o model.yaml
+uv run ossie-denodo vql-to-ossie -i input.vql -o model.yaml
 ```
 
 | Flag | Description |
@@ -96,7 +96,7 @@ uv run pytest -v
 ## Limitations
 
 - Denodo metric views do not support `ai_context` (a warning will be issued and it will not be included in the generated VQL).
-- OSI level limitations. These points are handled within specific `custom_extension` properties.
+- Apache Ossie level limitations. These points are handled within specific `custom_extension` properties.
 
 ### The YAML does not group dataset fields into dimensions.
 
@@ -208,7 +208,7 @@ relationships:
 ```
 The `fields_replace` entry within `from_columns` or `to_columns` is used to apply specific logic or functions to the columns.
 
-### The Denodo field properties `sourcetyperadix`, `sourcetypesize` and `sourcetypeid` have no direct OSI equivalent.
+### The Denodo field properties `sourcetyperadix`, `sourcetypesize` and `sourcetypeid` have no direct Apache Ossie equivalent.
 
 They are stored in a `nonportable_extensions` entry of the field (or metric) and read back from it when generating VQL.
 

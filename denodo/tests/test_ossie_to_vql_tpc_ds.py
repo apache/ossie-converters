@@ -15,7 +15,7 @@
 # specific language governing permissions and limitations
 # under the License.
 
-"""Tests for the OSI YAML → Denodo VQL converter using the TPC-DS example model.
+"""Tests for the Apache Ossie YAML → Denodo VQL converter using the TPC-DS example model.
 
 The fixture under test is:
     tests/tpc-ds-examples/example-tpc-ds.yaml
@@ -32,7 +32,7 @@ import warnings
 
 import pytest
 
-from ossie_denodo.osi_to_vql import convert_ossie_to_vql
+from ossie_denodo.ossie_to_vql import convert_ossie_to_vql
 
 FIXTURE = pathlib.Path(__file__).parent / "tpc-ds-examples" / "example-tpc-ds.yaml"
 

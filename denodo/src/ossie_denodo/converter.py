@@ -19,11 +19,11 @@
 Entry point for the Ossie <-> Denodo Metric View converters.
 
 Usage (CLI):
-    # OSI YAML → Denodo VQL
-    python -m ossie_denodo.converter osi-to-vql -i model.yaml -o output.vql
+    # Apache Ossie YAML → Denodo VQL
+    python -m ossie_denodo.converter Ossie-to-vql -i model.yaml -o output.vql
 
-    # Denodo VQL → OSI YAML
-    python -m ossie_denodo.converter vql-to-osi -i input.vql -o model.yaml
+    # Denodo VQL → Apache Ossie YAML
+    python -m ossie_denodo.converter vql-to-ossie -i input.vql -o model.yaml
 """
 
 from __future__ import annotations
@@ -31,8 +31,8 @@ from __future__ import annotations
 import argparse
 import sys
 
-from ossie_denodo.osi_to_vql import OssieConversionError, convert_ossie_to_vql
-from ossie_denodo.vql_to_osi import VqlConversionError, convert_vql_to_ossie
+from ossie_denodo.ossie_to_vql import OssieConversionError, convert_ossie_to_vql
+from ossie_denodo.vql_to_ossie import VqlConversionError, convert_vql_to_ossie
 
 __all__ = [
     "OssieConversionError",
@@ -45,7 +45,7 @@ __all__ = [
 def convert_ossie_to_denodo(ossie_yaml_str: str) -> str:
     """Convert an Ossie YAML string to a Denodo VQL string.
 
-    This is the primary public entry point for the OSI → VQL direction.
+    This is the primary public entry point for the Apache Ossie → VQL direction.
 
     Args:
         ossie_yaml_str: Ossie YAML document as a string.
@@ -83,20 +83,20 @@ def main() -> None:
     )
     subparsers = parser.add_subparsers(dest="command", required=True)
 
-    # osi-to-vql sub-command
-    p_osi = subparsers.add_parser("osi-to-vql", help="Convert Ossie YAML to Denodo VQL")
-    p_osi.add_argument("-i", "--input", required=True, help="Input Ossie YAML file")
-    p_osi.add_argument("-o", "--output", required=True, help="Output Denodo VQL file")
+    # ossie-to-vql sub-command
+    p_ossie = subparsers.add_parser("ossie-to-vql", help="Convert Ossie YAML to Denodo VQL")
+    p_ossie.add_argument("-i", "--input", required=True, help="Input Ossie YAML file")
+    p_ossie.add_argument("-o", "--output", required=True, help="Output Denodo VQL file")
 
-    # vql-to-osi sub-command (placeholder)
-    p_vql = subparsers.add_parser("vql-to-osi", help="Convert Denodo VQL to Ossie YAML")
+    # vql-to-ossie sub-command (placeholder)
+    p_vql = subparsers.add_parser("vql-to-ossie", help="Convert Denodo VQL to Ossie YAML")
     p_vql.add_argument("-i", "--input", required=True, help="Input Denodo VQL file")
     p_vql.add_argument("-o", "--output", required=True, help="Output Ossie YAML file")
 
     args = parser.parse_args()
 
     try:
-        if args.command == "osi-to-vql":
+        if args.command == "ossie-to-vql":
             with open(args.input, "r", encoding="utf-8") as f:
                 ossie_content = f.read()
             vql_result = convert_ossie_to_denodo(ossie_content)
@@ -104,7 +104,7 @@ def main() -> None:
                 f.write(vql_result)
             print(f"Successfully converted '{args.input}' → '{args.output}'")
 
-        elif args.command == "vql-to-osi":
+        elif args.command == "vql-to-ossie":
             with open(args.input, "r", encoding="utf-8") as f:
                 vql_content = f.read()
             ossie_result = convert_denodo_to_ossie(vql_content)
