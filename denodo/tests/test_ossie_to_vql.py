@@ -15,7 +15,7 @@
 # specific language governing permissions and limitations
 # under the License.
 
-"""Tests for the OSI YAML → Denodo VQL converter (osi_to_vql.py)."""
+"""Tests for the Apache Ossie YAML → Denodo VQL converter (osi_to_vql.py)."""
 
 from __future__ import annotations
 
@@ -25,7 +25,7 @@ import pathlib
 import pytest
 import yaml
 
-from ossie_denodo.osi_to_vql import (
+from ossie_denodo.ossie_to_vql import (
     OssieConversionError,
     _build_dimensions,
     _dataset_to_source,
@@ -651,7 +651,7 @@ class TestExample5Filter:
 
     def _convert_vql(self):
         import pathlib
-        from ossie_denodo.osi_to_vql import convert_ossie_to_vql
+        from ossie_denodo.ossie_to_vql import convert_ossie_to_vql
         text = pathlib.Path(self.FIXTURE).read_text(encoding="utf-8")
         vql = convert_ossie_to_vql(text)
         return vql
@@ -814,7 +814,7 @@ class TestExampleOsiYamlMultipleDialectsFixture:
 
     def _convert_vql(self):
         import pathlib
-        from ossie_denodo.osi_to_vql import convert_ossie_to_vql
+        from ossie_denodo.ossie_to_vql import convert_ossie_to_vql
         text = pathlib.Path(self.FIXTURE).read_text(encoding="utf-8")
         vql = convert_ossie_to_vql(text)
         return vql
@@ -881,31 +881,31 @@ class TestIsSimpleUnprefixed:
     """Tests for the _is_simple_unprefixed helper."""
 
     def test_bare_column_name_is_simple(self):
-        from ossie_denodo.osi_to_vql import _is_simple_unprefixed
+        from ossie_denodo.ossie_to_vql import _is_simple_unprefixed
         assert _is_simple_unprefixed("n_name") is True
 
     def test_prefixed_column_is_not_simple(self):
-        from ossie_denodo.osi_to_vql import _is_simple_unprefixed
+        from ossie_denodo.ossie_to_vql import _is_simple_unprefixed
         assert _is_simple_unprefixed("nation.n_name") is False
 
     def test_function_call_is_not_simple(self):
-        from ossie_denodo.osi_to_vql import _is_simple_unprefixed
+        from ossie_denodo.ossie_to_vql import _is_simple_unprefixed
         assert _is_simple_unprefixed("year(order_date)") is False
 
     def test_arithmetic_with_plus_is_not_simple(self):
-        from ossie_denodo.osi_to_vql import _is_simple_unprefixed
+        from ossie_denodo.ossie_to_vql import _is_simple_unprefixed
         assert _is_simple_unprefixed("(o_orderkey+5)") is False
 
     def test_arithmetic_with_minus_is_not_simple(self):
-        from ossie_denodo.osi_to_vql import _is_simple_unprefixed
+        from ossie_denodo.ossie_to_vql import _is_simple_unprefixed
         assert _is_simple_unprefixed("(o_orderkey-1)") is False
 
     def test_concat_function_is_not_simple(self):
-        from ossie_denodo.osi_to_vql import _is_simple_unprefixed
+        from ossie_denodo.ossie_to_vql import _is_simple_unprefixed
         assert _is_simple_unprefixed("concat(customer.c_address, '-', nation.n_name)") is False
 
     def test_pipe_concat_is_not_simple(self):
-        from ossie_denodo.osi_to_vql import _is_simple_unprefixed
+        from ossie_denodo.ossie_to_vql import _is_simple_unprefixed
         assert _is_simple_unprefixed("first_name || ' ' || last_name") is False
 
 
@@ -921,7 +921,7 @@ class TestExample6UnprefixedExpressions:
 
     def _convert_vql(self):
         import pathlib
-        from ossie_denodo.osi_to_vql import convert_ossie_to_vql
+        from ossie_denodo.ossie_to_vql import convert_ossie_to_vql
         text = pathlib.Path(self.FIXTURE).read_text(encoding="utf-8")
         vql = convert_ossie_to_vql(text)
         return vql
@@ -977,11 +977,11 @@ FOLDER = '/associations'
         assert expected in vql
 
 # ---------------------------------------------------------------------------
-# Tests for DENODO custom_extension with function mappings (OSI → VQL)
+# Tests for DENODO custom_extension with function mappings (Apache Ossie → VQL)
 # ---------------------------------------------------------------------------
 
 class TestMappingFunctionCustomExtensionOsiToVql:
-    """Tests for OSI → VQL conversion when a relationship has a DENODO
+    """Tests for Apache Ossie → VQL conversion when a relationship has a DENODO
     custom_extension with function mappings."""
 
     def _ossie_with_function_mapping(self, from_funcs=None, to_funcs=None):
@@ -1101,7 +1101,7 @@ class TestExample9CustomExtensionRelationCardinality:
 
     def _convert_vql(self):
         import pathlib
-        from ossie_denodo.osi_to_vql import convert_ossie_to_vql
+        from ossie_denodo.ossie_to_vql import convert_ossie_to_vql
         text = pathlib.Path(self.FIXTURE).read_text(encoding="utf-8")
         vql = convert_ossie_to_vql(text)
         return vql
@@ -1150,7 +1150,7 @@ class TestExample9CustomExtensionReferentialConstraint:
 
     def _convert_vql(self):
         import pathlib
-        from ossie_denodo.osi_to_vql import convert_ossie_to_vql
+        from ossie_denodo.ossie_to_vql import convert_ossie_to_vql
         text = pathlib.Path(self.FIXTURE).read_text(encoding="utf-8")
         vql = convert_ossie_to_vql(text)
         return vql
@@ -1324,9 +1324,9 @@ class TestExample15FieldDescriptions:
         )
 
     def test_roundtrip_preserves_source_types(self):
-        from ossie_denodo.vql_to_osi import convert_vql_to_ossie
-        osi = yaml.safe_load(convert_vql_to_ossie(self._vql()))
-        fields = {f["name"]: f for ds in osi["datasets"] for f in ds.get("fields", [])}
+        from ossie_denodo.vql_to_ossie import convert_vql_to_ossie
+        ossie = yaml.safe_load(convert_vql_to_ossie(self._vql()))
+        fields = {f["name"]: f for ds in ossie["datasets"] for f in ds.get("fields", [])}
         assert json.loads(fields["year"]["nonportable_extensions"][0]["data"])["sourcetypeid"] == "4"
 
     def test_no_descriptions_no_block(self):
@@ -1334,10 +1334,10 @@ class TestExample15FieldDescriptions:
         assert "(description =" not in vql
 
     def test_roundtrip_preserves_descriptions(self):
-        from ossie_denodo.vql_to_osi import convert_vql_to_ossie
-        osi = yaml.safe_load(convert_vql_to_ossie(self._vql()))
-        fields = {f["name"]: f for ds in osi["datasets"] for f in ds.get("fields", [])}
+        from ossie_denodo.vql_to_ossie import convert_vql_to_ossie
+        ossie = yaml.safe_load(convert_vql_to_ossie(self._vql()))
+        fields = {f["name"]: f for ds in ossie["datasets"] for f in ds.get("fields", [])}
         assert fields["product_name"]["description"] == "Product name"
         assert "description" not in fields["year"]
-        metric = next(m for m in osi["metrics"] if m["name"] == "total_quantity")
+        metric = next(m for m in ossie["metrics"] if m["name"] == "total_quantity")
         assert metric["description"] == "Total quantity of orders"
