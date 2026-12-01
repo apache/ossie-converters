@@ -21,6 +21,7 @@ Every projected document goes through the spec's own validator and back out thro
 `convert_ossie_to_cube`, so a shape the per-field assertions cannot see still fails.
 """
 
+import duckdb
 import pytest
 from _cube_gate import assert_cube_compiles, assert_ossie_is_valid, cube_gate
 from _roundtrip_helpers import RandomRnd, build_cube_model
@@ -1047,6 +1048,81 @@ def test_noop_multi_stage_defaults_remain_static():
 
 def test_the_multi_stage_check_covers_every_windowing_key_the_import_knows():
     assert set(_WINDOWING_KEYS) <= {"rolling_window", *_MULTI_STAGE_SHAPES}
+
+
+_SAME_GRAIN_RATIO = """
+cubes:
+  - name: orders
+    sql_table: example_db.public.orders
+    dimensions:
+      - {name: id, sql: id, type: number, primary_key: true}
+    measures:
+      - {name: count, type: count}
+      - {name: revenue, type: sum, sql: amount}
+      - name: avg_order_value
+        type: number
+        multi_stage: true
+        sql: "{revenue} / NULLIF({count}, 0)"
+views:
+  - name: sales
+    cubes:
+      - join_path: orders
+        includes: [count, revenue, avg_order_value]
+"""
+
+
+def test_same_grain_multi_stage_number_ratio_projects_like_ordinary_ratio():
+    ordinary = _SAME_GRAIN_RATIO.replace("\n        multi_stage: true", "")
+    staged_out, _, _ = _project(_SAME_GRAIN_RATIO)
+    ordinary_out, _, _ = _project(ordinary)
+    assert _metric(staged_out, "avg_order_value") == _metric(
+        ordinary_out, "avg_order_value")
+    assert _metric(staged_out, "avg_order_value") == (
+        "SUM(orders.amount) / NULLIF(COUNT(DISTINCT orders.id), 0)")
+    assert _surface(staged_out)[1] == {"count", "revenue", "avg_order_value"}
+
+
+@pytest.mark.parametrize("rows, expected", [
+    # Cases from #320 where Cube multi-stage and ordinary ratio SQL agreed.
+    ([(1, 10), (2, 20), (3, None)], 10.0),
+    ([(1, None), (2, None)], None),
+    ([], None),
+])
+def test_same_grain_ratio_sql_matches_cube_duckdb_equivalence(rows, expected):
+    out, _, _ = _project(_SAME_GRAIN_RATIO)
+    expr = _metric(out, "avg_order_value")
+    con = duckdb.connect()
+    con.execute("CREATE TABLE orders (id INTEGER, amount DOUBLE)")
+    if rows:
+        con.executemany("INSERT INTO orders VALUES (?, ?)", rows)
+    value = con.execute(f"SELECT {expr} FROM orders").fetchone()[0]
+    if expected is None:
+        assert value is None
+    else:
+        assert value == pytest.approx(expected)
+
+
+@pytest.mark.parametrize(("key", "value"), [
+    ("group_by", "[status]"),
+    ("reduce_by", "[status]"),
+    ("add_group_by", "[status]"),
+    ("time_shift", "[{time_dimension: created_at, interval: 1 day, type: prior}]"),
+    ("grain", "{include: [status]}"),
+])
+def test_number_multi_stage_with_real_stage_modifiers_is_refused(key, value):
+    text = _SAME_GRAIN_RATIO.replace(
+        "multi_stage: true\n        sql:",
+        f"multi_stage: true\n        {key}: {value}\n        sql:")
+    with pytest.raises(ConversionError, match=f"uses multi-stage {key}"):
+        _project(text)
+
+
+def test_number_multi_stage_depending_on_a_windowed_measure_is_refused():
+    text = _SAME_GRAIN_RATIO.replace(
+        "- {name: revenue, type: sum, sql: amount}",
+        "- {name: revenue, type: sum, sql: amount, rolling_window: {trailing: 7 day}}")
+    with pytest.raises(ConversionError, match="uses rolling_window"):
+        _project(text)
 
 
 # --- refusals ---------------------------------------------------------------------

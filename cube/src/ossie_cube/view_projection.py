@@ -114,6 +114,8 @@ _VIEW_KEYS = frozenset({"name", "cubes", "description", "meta", *_VISIBILITY_KEY
 # Multi-stage measure keys and the value shape Cube accepts. An empty value is Cube's own
 # default and changes nothing; anything else computes over another grain. Covers every
 # key in `_WINDOWING_KEYS` (a test checks), plus `grain`, which the import does not know.
+# A bare `multi_stage: true` on `type: number` is the same-grain exception in
+# `_refuse_windowing`.
 _MULTI_STAGE_SHAPES = {
     "multi_stage": bool,
     "group_by": list,
@@ -648,6 +650,9 @@ def _refuse_windowing(measure, scope):
 
     The lossless import parks these and carries on; a projection that did the same
     would publish a view missing a member it names.
+
+    Exception: `type: number` with only `multi_stage: true` (no stage modifiers) is a
+    same-grain calculated ratio and is allowed. Dependencies still pass through here.
     """
     if measure.get("rolling_window") is not None:
         raise ConversionError(
@@ -659,10 +664,14 @@ def _refuse_windowing(measure, scope):
         if not isinstance(measure[key], shape):
             raise ConversionError(
                 f"{scope} has malformed {key}; expected a {shape.__name__}")
-        if measure[key]:
-            raise ConversionError(
-                f"{scope} uses multi-stage {key}, which computes over a grain other "
-                f"than the query's; an Ossie expression has no form for that")
+        if not measure[key]:
+            continue
+        if (key == "multi_stage"
+                and snake(measure.get("type") or "") == "number"):
+            continue
+        raise ConversionError(
+            f"{scope} uses multi-stage {key}, which computes over a grain other "
+            f"than the query's; an Ossie expression has no form for that")
 
 
 def _primary_key_sql(inliner, cubes, cname, source_dialect=None):
