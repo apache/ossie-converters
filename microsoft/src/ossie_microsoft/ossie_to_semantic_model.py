@@ -121,6 +121,8 @@ _LOSSY_DATATYPE = {
 
 DIRECT_LAKE_COMPATIBILITY_LEVEL = 1702
 M_PARTITION_COMPATIBILITY_LEVEL = 1400
+# The first level at which TOM accepts defaultPowerBIDataSourceVersion.
+POWER_BI_V3_COMPATIBILITY_LEVEL = 1465
 DIRECT_LAKE_EXPRESSION = "DatabaseQuery"
 ONELAKE_ENDPOINT = "https://onelake.dfs.fabric.microsoft.com"
 PLACEHOLDER_DATABASE = "database"
@@ -326,6 +328,13 @@ def convert_ossie_to_semantic_model(
                 f"{compatibility_level!r}"
             )
         bim["compatibilityLevel"] = max(compatibility_level, minimum_level)
+    # Power BI Desktop saves every model with this, and opens a model without it as a
+    # legacy one: modeling is blocked, and refresh looks for each table's query in a
+    # mashup document instead of in its partition. A stashed value is kept, and an older
+    # model, which TOM would reject with it, is left as it was.
+    level = bim["compatibilityLevel"]
+    if isinstance(level, int) and level >= POWER_BI_V3_COMPATIBILITY_LEVEL:
+        model.setdefault("defaultPowerBIDataSourceVersion", "powerBI_V3")
     bim["model"] = model
     if normalized_format == "TMSL":
         return bim

@@ -985,7 +985,8 @@ def test_imported_dataset_metric_keeps_its_view_binding_when_a_key_becomes_legac
 
 
 @pytest.mark.parametrize("project", [False, True])
-def test_source_templates_and_declared_key_bindings_work_together(project):
+@pytest.mark.parametrize("unused_runtime_source", [False, True])
+def test_source_templates_and_declared_key_bindings_work_together(project, unused_runtime_source):
     original = {"cubes": [{
         "name": "base", "sql_table": "sales.public.orders",
         "dimensions": [{"name": "id", "sql": "id", "type": "string", "primary_key": True}],
@@ -1008,6 +1009,11 @@ def test_source_templates_and_declared_key_bindings_work_together(project):
         {"join_path": "orders", "includes": ["order_count"]},
         {"join_path": "orders.customers", "includes": ["city"]},
     ]}]}
+    runtime = {"name": "runtime_orders", "sql":
+               "SELECT * FROM sales.public.orders WHERE {FILTER_PARAMS.runtime_orders.id.filter('id')}",
+               "dimensions": [{"name": "id", "type": "number"}]}
+    if unused_runtime_source:
+        original["cubes"].append(runtime)
     files = {"model.yml": yaml.safe_dump(original)}
     if project:
         out, source, _ = convert_cube_view_to_ossie(files, "shop")
@@ -1032,6 +1038,11 @@ def test_source_templates_and_declared_key_bindings_work_together(project):
     else:
         assert stash_of(orders)["source_template"]["value"] == "SELECT * FROM {base.sql()}"
     exported = export(model)
+    if unused_runtime_source:
+        if project:
+            assert "runtime_orders" not in cubes(exported)
+        else:
+            assert cubes(exported)["runtime_orders"] == runtime
     expected = orders["source"] if project else "SELECT * FROM {base.sql()}"
     assert cubes(exported)["orders"]["sql"] == expected
     returned, _ = convert_cube_to_ossie(exported)

@@ -309,3 +309,66 @@ def test_pbip_export_into_a_project_semantic_model_updates_what_the_report_uses(
     through_report = yaml.safe_load(import_powerbi_project(project / "mini.pbip"))
     assert through_report["name"] == "sales_model"
     assert {d["name"] for d in through_report["datasets"]} >= {"Sales", "Customer"}
+
+
+def _one_table(compatibility_level=None):
+    document = {
+        "version": "0.3.0.dev0",
+        "name": "one_table",
+        "datasets": [
+            {
+                "name": "Sales",
+                "source": "Sales",
+                "fields": [
+                    {
+                        "name": "Amount",
+                        "datatype": "Float",
+                        "expression": {
+                            "dialects": [{"dialect": "ANSI_SQL", "expression": "Amount"}]
+                        },
+                    }
+                ],
+                "nonportable_extensions": [
+                    {
+                        "vendor_name": "POWER_BI",
+                        "data": {
+                            "partitions": [
+                                {
+                                    "name": "Sales",
+                                    "mode": "import",
+                                    "source": {
+                                        "type": "m",
+                                        "expression": 'let Source = #table(type table '
+                                        '[Amount = number], {{1200}, {90}}) in Source',
+                                    },
+                                }
+                            ]
+                        },
+                    }
+                ],
+            }
+        ],
+    }
+    if compatibility_level is not None:
+        document["nonportable_extensions"] = [
+            {
+                "vendor_name": "POWER_BI",
+                "data": {"document": {"compatibilityLevel": compatibility_level}},
+            }
+        ]
+    return document
+
+
+def test_a_written_model_uses_the_enhanced_metadata_format(tmp_path):
+    # #338: without it Power BI Desktop opens the project as a legacy model.
+    folder = export_powerbi_project(_one_table(), tmp_path, assembly_dir=ASSEMBLIES)
+    model_tmdl = (folder / "definition" / "model.tmdl").read_text(encoding="utf-8-sig")
+    assert "defaultPowerBIDataSourceVersion: powerBI_V3" in model_tmdl
+
+
+@pytest.mark.parametrize(("level", "has_version"), [(1400, False), (1465, True)])
+def test_the_enhanced_metadata_format_follows_what_tom_accepts(level, has_version):
+    exported = convert_ossie_to_semantic_model(_one_table(level))
+    assert ("defaultPowerBIDataSourceVersion" in exported["model"]) is has_version
+    result = validate_tmsl(exported, assembly_dir=ASSEMBLIES)
+    assert result.is_valid, [error.message for error in result.errors]
