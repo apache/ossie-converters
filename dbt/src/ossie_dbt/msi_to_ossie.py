@@ -39,7 +39,7 @@ from ossie import (
 from ossie_dbt.converter_issues import ConverterIssue, ConverterIssueType, ConverterResult
 from ossie_dbt.ratio_helpers import unchanged_ratio_helpers
 from ossie_dbt.expression_utils import _is_constant_expr
-from ossie_dbt.filter_utils import _collect_filter_sql, _merge_filter_sqls
+from ossie_dbt.filter_utils import _collect_filter_templates, _render_metric_filter
 
 from metricflow_semantic_interfaces.enum_extension import assert_values_exhausted
 from metricflow_semantic_interfaces.implementations.semantic_manifest import PydanticSemanticManifest
@@ -82,7 +82,6 @@ _MSI_TO_OSSIE_DATATYPE = {
 @dataclass(frozen=True)
 class _EntityEntry:
     dataset: str
-    col: str
     entity_type: EntityType
 
 
@@ -105,6 +104,10 @@ def _has_nonportable_semantics(
         return True
     if params.join_to_timespine or params.fill_nulls_with is not None:
         return True
+    # A semi-additive metric (e.g. stock on hand) is not a plain aggregate over all rows.
+    agg_params = params.metric_aggregation_params
+    if agg_params is not None and agg_params.non_additive_dimension is not None:
+        return True
 
     inputs = list(params.metrics or [])
     if params.numerator is not None:
@@ -119,14 +122,6 @@ def _has_nonportable_semantics(
         if dependency is not None and _has_nonportable_semantics(dependency, metric_index, visiting):
             return True
     return False
-
-
-@dataclass(frozen=True)
-class _RelationshipDirection:
-    from_dataset: str
-    to_dataset: str
-    from_col: str
-    to_col: str
 
 
 class AmbiguousDerivedReferenceError(Exception):
@@ -165,7 +160,8 @@ class MSIToOssieConverter:
         relationships = self._build_relationships(entity_index)
 
         metric_index = self._build_metric_index(manifest.metrics)
-        expression_cache: Dict[Tuple[str, Optional[str]], str] = {}
+        semantic_model_index = {sm.name: sm for sm in manifest.semantic_models}
+        expression_cache: Dict[Tuple[str, Tuple[str, ...]], str] = {}
 
         ossie_metrics: List[OssieMetric] = []
         for metric in manifest.metrics:
@@ -192,7 +188,7 @@ class MSIToOssieConverter:
                 )
                 continue
             try:
-                expr = self._resolve_metric_expression(metric, metric_index, expression_cache)
+                expr = self._resolve_metric_expression(metric, metric_index, expression_cache, semantic_model_index)
             except AmbiguousDerivedReferenceError:
                 # Every other unsupported shape drops one metric and records an issue;
                 # an ambiguous reference is no reason to fail the whole conversion.
@@ -354,11 +350,10 @@ class MSIToOssieConverter:
         unique_keys: List[List[str]] = []
 
         for entity in entities:
-            col = entity.expr if entity.expr is not None else entity.name
             if entity.type is EntityType.PRIMARY:
-                primary_key = [col]
+                primary_key = [entity.name]
             elif entity.type is EntityType.UNIQUE:
-                unique_keys.append([col])
+                unique_keys.append([entity.name])
 
         return primary_key, unique_keys
 
@@ -379,25 +374,25 @@ class MSIToOssieConverter:
         self,
         metric: Metric,
         metric_index: Dict[str, Metric],
-        cache: Dict[Tuple[str, Optional[str]], str],
-        parent_filter: Optional[str] = None,
+        cache: Dict[Tuple[str, Tuple[str, ...]], str],
+        semantic_model_index: Dict[str, SemanticModel],
+        parent_filters: Tuple[str, ...] = (),
     ) -> str:
         """Recursively resolve a metric to a fully-inlined SQL expression string."""
-        own_filter = _collect_filter_sql(metric.filter)
-        combined_filter = _merge_filter_sqls(parent_filter, own_filter)
+        combined_filters = parent_filters + _collect_filter_templates(metric.filter)
 
-        cache_key = (metric.name, combined_filter)
+        cache_key = (metric.name, combined_filters)
         if cache_key in cache:
             return cache[cache_key]
 
         if metric.type is MetricType.SIMPLE:
-            expr = self._resolve_simple(metric, combined_filter)
+            expr = self._resolve_simple(metric, semantic_model_index, combined_filters)
         elif metric.type is MetricType.CUMULATIVE:
-            expr = self._resolve_cumulative(metric, metric_index, cache, combined_filter)
+            expr = self._resolve_cumulative(metric, metric_index, cache, semantic_model_index, combined_filters)
         elif metric.type is MetricType.RATIO:
-            expr = self._resolve_ratio(metric, metric_index, cache, combined_filter)
+            expr = self._resolve_ratio(metric, metric_index, cache, semantic_model_index, combined_filters)
         elif metric.type is MetricType.DERIVED:
-            expr = self._resolve_derived(metric, metric_index, cache, combined_filter)
+            expr = self._resolve_derived(metric, metric_index, cache, semantic_model_index, combined_filters)
         elif metric.type is MetricType.CONVERSION:
             # CONVERSION metrics are skipped in convert(); this branch should never be reached.
             raise RuntimeError(f"Unexpected CONVERSION metric in expression resolver: metric_name={metric.name!r}")
@@ -410,7 +405,8 @@ class MSIToOssieConverter:
     def _resolve_simple(
         self,
         metric: Metric,
-        filter_sql: Optional[str] = None,
+        semantic_model_index: Dict[str, SemanticModel],
+        filter_templates: Tuple[str, ...],
     ) -> str:
         """Resolve a SIMPLE metric using metric_aggregation_params (always set after transformation).
 
@@ -425,6 +421,8 @@ class MSIToOssieConverter:
             raise ValueError(
                 f"SIMPLE metric has no metric_aggregation_params after transformation: metric_name={metric.name!r}"
             )
+        # Resolve inherited filters where the input metric's semantic model is known.
+        filter_sql = _render_metric_filter(filter_templates, semantic_model_index.get(agg_params_obj.semantic_model))
         col = metric.type_params.expr if metric.type_params.expr is not None else metric.name
         col = self._qualify_col(col, agg_params_obj.semantic_model)
         return self._build_agg_expression(agg_params_obj.agg, col, agg_params_obj.agg_params, filter_sql)
@@ -458,8 +456,9 @@ class MSIToOssieConverter:
         self,
         metric: Metric,
         metric_index: Dict[str, Metric],
-        cache: Dict[Tuple[str, Optional[str]], str],
-        filter_sql: Optional[str] = None,
+        cache: Dict[Tuple[str, Tuple[str, ...]], str],
+        semantic_model_index: Dict[str, SemanticModel],
+        filter_templates: Tuple[str, ...],
     ) -> str:
         """Resolve a CUMULATIVE metric to its base aggregation expression.
 
@@ -471,11 +470,12 @@ class MSIToOssieConverter:
                 f"CUMULATIVE metric has no sub-metric after transformation: metric_name={metric.name!r}"
             )
         sub_input = cumulative_params.metric
-        sub_filter = _merge_filter_sqls(filter_sql, _collect_filter_sql(sub_input.filter))
+        sub_filter = filter_templates + _collect_filter_templates(sub_input.filter)
         return self._resolve_metric_expression(
             self._lookup_metric(metric_index, sub_input.name, f"CUMULATIVE metric '{metric.name}'"),
             metric_index,
             cache,
+            semantic_model_index,
             sub_filter,
         )
 
@@ -483,8 +483,9 @@ class MSIToOssieConverter:
         self,
         metric: Metric,
         metric_index: Dict[str, Metric],
-        cache: Dict[Tuple[str, Optional[str]], str],
-        filter_sql: Optional[str] = None,
+        cache: Dict[Tuple[str, Tuple[str, ...]], str],
+        semantic_model_index: Dict[str, SemanticModel],
+        filter_templates: Tuple[str, ...],
     ) -> str:
         """Resolve a RATIO metric as (numerator) / NULLIF(denominator, 0), both fully inlined.
 
@@ -497,18 +498,20 @@ class MSIToOssieConverter:
             )
         num_input = metric.type_params.numerator
         den_input = metric.type_params.denominator
-        num_filter = _merge_filter_sqls(filter_sql, _collect_filter_sql(num_input.filter))
-        den_filter = _merge_filter_sqls(filter_sql, _collect_filter_sql(den_input.filter))
+        num_filter = filter_templates + _collect_filter_templates(num_input.filter)
+        den_filter = filter_templates + _collect_filter_templates(den_input.filter)
         num_expr = self._resolve_metric_expression(
             self._lookup_metric(metric_index, num_input.name, f"RATIO metric '{metric.name}' numerator"),
             metric_index,
             cache,
+            semantic_model_index,
             num_filter,
         )
         den_expr = self._resolve_metric_expression(
             self._lookup_metric(metric_index, den_input.name, f"RATIO metric '{metric.name}' denominator"),
             metric_index,
             cache,
+            semantic_model_index,
             den_filter,
         )
         return f"({num_expr}) / NULLIF({den_expr}, 0)"
@@ -517,8 +520,9 @@ class MSIToOssieConverter:
         self,
         metric: Metric,
         metric_index: Dict[str, Metric],
-        cache: Dict[Tuple[str, Optional[str]], str],
-        filter_sql: Optional[str] = None,
+        cache: Dict[Tuple[str, Tuple[str, ...]], str],
+        semantic_model_index: Dict[str, SemanticModel],
+        filter_templates: Tuple[str, ...],
     ) -> str:
         """Resolve a DERIVED metric by substituting each input metric's expression into the expr string.
 
@@ -546,8 +550,10 @@ class MSIToOssieConverter:
         for input_metric in metric.type_params.metrics or []:
             ref = input_metric.alias if input_metric.alias else input_metric.name
             dep_metric = self._lookup_metric(metric_index, input_metric.name, f"DERIVED metric '{metric.name}'")
-            input_filter = _merge_filter_sqls(filter_sql, _collect_filter_sql(input_metric.filter))
-            resolved = self._resolve_metric_expression(dep_metric, metric_index, cache, input_filter)
+            input_filter = filter_templates + _collect_filter_templates(input_metric.filter)
+            resolved = self._resolve_metric_expression(
+                dep_metric, metric_index, cache, semantic_model_index, input_filter
+            )
             if dep_metric.type in (MetricType.DERIVED, MetricType.RATIO):
                 resolved = f"({resolved})"
             distinct = resolutions.setdefault(ref, [])
@@ -590,34 +596,18 @@ class MSIToOssieConverter:
                         ConverterIssue(issue_type=ConverterIssueType.NATURAL_ENTITY_DROPPED, element_name=entity.name)
                     )
                     continue
-                col = entity.expr if entity.expr is not None else entity.name
-                index[entity.name].append(_EntityEntry(dataset=sm.name, col=col, entity_type=entity.type))
+                index[entity.name].append(_EntityEntry(dataset=sm.name, entity_type=entity.type))
         return dict(index), issues
 
-    @staticmethod
-    def _relationship_direction(
-        ds_a: str, col_a: str, type_a: EntityType, ds_b: str, col_b: str, type_b: EntityType
-    ) -> _RelationshipDirection:
-        """Return a _RelationshipDirection obeying Ossie directionality.
-
-        Ossie spec: `from` is the many-side (FK holder), `to` is the one-side (PK holder).
-        FOREIGN entities are always the many-side; PRIMARY/UNIQUE are the one-side.
-        When both sides share the same cardinality tier, break ties alphabetically by dataset name.
-        """
-        one_side_types = {EntityType.PRIMARY, EntityType.UNIQUE}
-        a_is_one_side = type_a in one_side_types
-        b_is_one_side = type_b in one_side_types
-
-        if a_is_one_side and not b_is_one_side:
-            return _RelationshipDirection(from_dataset=ds_b, to_dataset=ds_a, from_col=col_b, to_col=col_a)
-        if b_is_one_side and not a_is_one_side:
-            return _RelationshipDirection(from_dataset=ds_a, to_dataset=ds_b, from_col=col_a, to_col=col_b)
-        # Same cardinality tier — use alphabetical order for determinism.
-        if ds_a <= ds_b:
-            return _RelationshipDirection(from_dataset=ds_a, to_dataset=ds_b, from_col=col_a, to_col=col_b)
-        return _RelationshipDirection(from_dataset=ds_b, to_dataset=ds_a, from_col=col_b, to_col=col_a)
-
     _ONE_SIDE_ENTITY_TYPES = {EntityType.PRIMARY, EntityType.UNIQUE}
+
+    @classmethod
+    def _relationship_direction(cls, a: _EntityEntry, b: _EntityEntry) -> Tuple[str, str]:
+        """Put the many-side dataset first, breaking ties by dataset name."""
+        from_entry, to_entry = sorted(
+            (a, b), key=lambda entry: (entry.entity_type in cls._ONE_SIDE_ENTITY_TYPES, entry.dataset)
+        )
+        return from_entry.dataset, to_entry.dataset
 
     @staticmethod
     def _build_relationships(
@@ -639,21 +629,14 @@ class MSIToOssieConverter:
                     and entry_b.entity_type not in MSIToOssieConverter._ONE_SIDE_ENTITY_TYPES
                 ):
                     continue
-                direction = MSIToOssieConverter._relationship_direction(
-                    entry_a.dataset,
-                    entry_a.col,
-                    entry_a.entity_type,
-                    entry_b.dataset,
-                    entry_b.col,
-                    entry_b.entity_type,
-                )
+                from_dataset, to_dataset = MSIToOssieConverter._relationship_direction(entry_a, entry_b)
                 relationships.append(
                     OssieRelationship(
-                        name=f"{direction.from_dataset}__{direction.to_dataset}__{entity_name}",
-                        from_dataset=direction.from_dataset,
-                        to=direction.to_dataset,
-                        from_columns=[direction.from_col],
-                        to_columns=[direction.to_col],
+                        name=f"{from_dataset}__{to_dataset}__{entity_name}",
+                        from_dataset=from_dataset,
+                        to=to_dataset,
+                        from_columns=[entity_name],
+                        to_columns=[entity_name],
                     )
                 )
         return relationships
