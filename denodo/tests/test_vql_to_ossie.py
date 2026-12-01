@@ -15,6 +15,7 @@
 # specific language governing permissions and limitations
 # under the License.
 
+import pytest
 import yaml
 import json
 from pathlib import Path
@@ -750,6 +751,37 @@ SOURCES (
     )
 ;
 """
+
+    def test_metric_fields_added_to_datasets_with_flag(self):
+        ossie = yaml.safe_load(convert_vql_to_ossie(self.VQL))
+        fields = {f["name"]: f for f in ossie["datasets"][0]["fields"]}
+
+        assert "sale_id" in fields and "quantity" in fields
+        quantity = fields["quantity"]
+        assert quantity["expression"] == {"sql": "quantity"}
+        assert quantity["nonportable_extensions"] == [
+            {"vendor_name": "DENODO", "data": {"isMetricField": True}}
+        ]
+        assert fields["sale_id"]["nonportable_extensions"][0]["data"] == {"isMetricField": True}
+        # the real dimension is kept as-is, without support flags
+        assert "nonportable_extensions" not in fields["sales_id"]
+        names = [f["name"] for f in ossie["datasets"][0]["fields"]]
+        assert len(names) == len(set(names))
+
+    def test_association_fields_added_to_datasets_with_flag(self):
+        vql = (Path(__file__).parent / "fixtures_vql" / "example15.vql").read_text(encoding="utf-8")
+        ossie = yaml.safe_load(convert_vql_to_ossie(vql))
+        datasets = {d["name"]: d for d in ossie["datasets"]}
+        rel = ossie["relationships"][0]
+
+        for side, cols in (("from", rel["from_columns"]), ("to", rel["to_columns"])):
+            by_name = {f["name"]: f for f in datasets[rel[side]]["fields"]}
+            for col in cols:
+                assert col in by_name
+                ext = by_name[col].get("nonportable_extensions")
+                if ext:
+                    continue
+                pytest.fail(f"{rel[side]}.{col} is neither a dimension nor flagged")
 
     def test_no_associations_section_is_valid(self):
         ossie = yaml.safe_load(convert_vql_to_ossie(self.VQL))

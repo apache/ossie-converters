@@ -442,6 +442,12 @@ def _build_dimensions(datasets: list[dict]) -> list[DimensionGroupModel]:
 
         for f in fields_raw:
             field_name = f.get("name") or ""
+            f_ext = _extract_denodo_extension(f)
+            if isinstance(f_ext, dict) and (
+                f_ext.get("isMetricField") or f_ext.get("isAssociationField")
+            ):
+                # Support fields (used by metrics/associations) are not dimensions
+                continue
             expr = _extract_expression(f.get("expression"))
             if expr is None:
                 warnings.warn(
