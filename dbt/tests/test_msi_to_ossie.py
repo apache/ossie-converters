@@ -498,6 +498,38 @@ class TestDialectConfiguration:
         assert is_portable_sql("COUNT(DISTINCT orders.amount)")
         assert not is_portable_sql("COUNT(DISTINCT orders.amount, orders.quantity)")
 
+    @pytest.mark.parametrize("sql", ["orders.id IS NOT NULL", "orders.status != 'cancelled'"])
+    def test_portable_predicate_keeps_original_spelling(self, sql: str) -> None:
+        orders = semantic_model_with_guaranteed_meta(name="orders", dimensions=[_dimension("amount")])
+        metric = _metric_with_agg("filtered", AggregationType.SUM, "amount", "orders", filter_sql=sql)
+
+        output = MSIToOssieConverter().convert(_manifest([orders], [metric])).output
+
+        assert _ossie_metrics(output)[0].expression.sql == f"SUM(CASE WHEN {sql} THEN orders.amount END)"
+
+    def test_generated_ratio_with_count_input_uses_portable_sql(self) -> None:
+        orders = semantic_model_with_guaranteed_meta(
+            name="orders", dimensions=[_dimension("amount"), _dimension("order_id")]
+        )
+        amount = _metric_with_agg("amount_total", AggregationType.SUM, "amount", "orders")
+        count = _metric_with_agg("order_count", AggregationType.COUNT, "order_id", "orders")
+        ratio = PydanticMetric(
+            name="average_order",
+            type=MetricType.RATIO,
+            type_params=PydanticMetricTypeParams(
+                numerator=PydanticMetricInput(name="amount_total"),
+                denominator=PydanticMetricInput(name="order_count"),
+            ),
+            metadata=default_meta(),
+        )
+
+        output = MSIToOssieConverter().convert(_manifest([orders], [amount, count, ratio])).output
+
+        assert _ossie_metrics(output)[-1].expression.sql == (
+            "(SUM(orders.amount)) / "
+            "NULLIF(SUM(CASE WHEN orders.order_id IS NOT NULL THEN 1 ELSE 0 END), 0)"
+        )
+
     def test_generated_ratio_uses_portable_true_division(self) -> None:
         orders = semantic_model_with_guaranteed_meta(
             name="orders", dimensions=[_dimension("amount"), _dimension("quantity")]
@@ -1560,7 +1592,7 @@ class TestConverterIssues:
             ConverterIssue(ConverterIssueType.PRIVATE_METRIC_DROPPED, "count_internal"),
         ]
         assert [m.name for m in _ossie_metrics(result.output)] == ["average_revenue"]
-        assert "SUM(orders.amount)" in _ossie_metrics(result.output)[0].expression.nonportable_dialects[0].expression
+        assert "SUM(orders.amount)" in _expression_text(_ossie_metrics(result.output)[0].expression)
 
     def test_private_ratio_input_also_used_by_derived_metric_keeps_loss_warning(self) -> None:
         sm = semantic_model_with_guaranteed_meta(name="orders")

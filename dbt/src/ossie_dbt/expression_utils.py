@@ -199,10 +199,20 @@ PORTABLE_SQL_READER = "snowflake"
 def _portable_tokens(sql: str) -> list[tuple[TokenType, str]]:
     tokens = sqlglot.tokenize(sql, read=PORTABLE_SQL_READER)
     parts = []
-    for token in tokens:
+    for index, token in enumerate(tokens):
+        if (
+            token.token_type == TokenType.NOT
+            and index > 0
+            and index + 1 < len(tokens)
+            and tokens[index - 1].token_type == TokenType.IS
+            and tokens[index + 1].token_type == TokenType.NULL
+        ):
+            continue
         spelling = sql[token.start : token.end + 1]
         if token.token_type not in (TokenType.STRING, TokenType.IDENTIFIER):
             spelling = spelling.upper()
+        if token.token_type == TokenType.NEQ and spelling == "!=":
+            spelling = "<>"
         parts.append((token.token_type, spelling))
     return parts
 
@@ -227,7 +237,15 @@ def is_portable_sql(sql: str, *, generated_ratio: bool = False) -> bool:
             return False
         # For example, the reader normalizes Snowflake NVL into COALESCE. Compare
         # the token spellings so we only promote SQL already written in the portable form.
-        return _portable_tokens(sql) == _portable_tokens(tree.sql(dialect=PORTABLE_SQL_READER))
+        # SQLGlot renders IS NOT NULL as NOT ... IS NULL. Normalize that
+        # equivalent form for comparison, while retaining the original SQL.
+        normalized = tree.transform(
+            lambda node: node.this
+            if isinstance(node, exp.Not) and isinstance(node.this, exp.Is) and isinstance(node.this.expression, exp.Null)
+            else node,
+            copy=True,
+        )
+        return _portable_tokens(sql) == _portable_tokens(normalized.sql(dialect=PORTABLE_SQL_READER))
     except sqlglot.errors.SqlglotError:
         return False
 
