@@ -68,4 +68,4 @@ if __name__ == "__main__":
     # not valid Ossie. The document printed is the one ohi wrote.
     converter.to_model(spec)
 
-    print(spec.dump_yaml())
+    print(spec.to_ossie_yaml())

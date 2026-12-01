@@ -31,9 +31,9 @@ from pathlib import Path
 import pytest
 from rdflib import OWL, RDF, RDFS, Graph, Namespace, URIRef
 
+from ossie.models import OssieOntologyModel
 from ossie_ontology.converter.ossie_to_spec.converter import OssieToSpecConverter
 from ossie_ontology.model import OssieOntology
-from ossie_ontology.spec import OssieSpec
 
 from ossie_rdfs import OssieToRdfsConverter, RdfsToOssieConverter
 
@@ -112,7 +112,7 @@ def _no_warnings(convert, *args, **kwargs):
 def _people_rdfs(**options) -> Graph:
     text = _no_warnings(
         OssieToRdfsConverter.convert_spec,
-        OssieSpec.load_yaml(PEOPLE_OSSIE),
+        OssieOntologyModel.from_ossie_yaml(PEOPLE_OSSIE),
         schema_id="https://example.org/people",
         **options,
     )
@@ -133,7 +133,7 @@ def flights_rdfs(flights_model: OssieOntology) -> Graph:
 
 
 @pytest.fixture(scope="module")
-def library_spec() -> OssieSpec:
+def library_spec() -> OssieOntologyModel:
     return _no_warnings(RdfsToOssieConverter().convert_to_spec, LIBRARY_RDFS)
 
 
@@ -188,7 +188,7 @@ def test_what_rdfs_cannot_hold_is_warned_about(flights_model: OssieOntology):
 def test_n_triples():
     text = _no_warnings(
         OssieToRdfsConverter.convert_spec,
-        OssieSpec.load_yaml(PEOPLE_OSSIE),
+        OssieOntologyModel.from_ossie_yaml(PEOPLE_OSSIE),
         schema_id="https://example.org/people",
         output_format="nt",
     )
@@ -223,15 +223,15 @@ def test_convert_and_convert_spec_agree(flights_model: OssieOntology):
 # RDFS -> Ossie
 
 
-def _concept(spec: OssieSpec, name: str):
+def _concept(spec: OssieOntologyModel, name: str):
     return next(c for c in spec.ontology if c.concept == name)
 
 
-def _relationships(spec: OssieSpec, concept: str) -> dict:
+def _relationships(spec: OssieOntologyModel, concept: str) -> dict:
     return {r.name: r for r in _concept(spec, concept).relationships}
 
 
-def test_classes_become_entity_types(library_spec: OssieSpec):
+def test_classes_become_entity_types(library_spec: OssieOntologyModel):
     assert {c.concept for c in library_spec.ontology} == {"Agent", "Person", "Book"}
     assert all(c.type == "EntityType" for c in library_spec.ontology)
     assert _concept(library_spec, "Person").extends == ["Agent"]
@@ -240,7 +240,7 @@ def test_classes_become_entity_types(library_spec: OssieSpec):
     assert library_spec.prefixes == {"lib": "https://example.org/library/"}
 
 
-def test_properties_become_relationships_of_their_domain(library_spec: OssieSpec):
+def test_properties_become_relationships_of_their_domain(library_spec: OssieOntologyModel):
     book = _relationships(library_spec, "Book")
     assert set(book) == {"title", "author", "pages", "note"}
     # The range picks the role's concept: a built-in value type for a
@@ -258,10 +258,10 @@ def test_properties_become_relationships_of_their_domain(library_spec: OssieSpec
     assert all(rel.multiplicity is None for rel in book.values())
 
 
-def test_property_without_a_domain_is_dropped(library_spec: OssieSpec):
+def test_property_without_a_domain_is_dropped(library_spec: OssieOntologyModel):
     # An Ossie relationship belongs to a concept, so `lib:related` has nowhere
     # to go.
-    names = {r.name for c in library_spec.ontology for r in c.relationships}
+    names = {r.name for c in library_spec.ontology for r in c.relationships or ()}
     assert "related" not in names
 
 
@@ -282,7 +282,7 @@ def test_runtime_model_is_built(tmp_path: Path):
     assert model.ontology.lookup_concept("Book").is_entity_type
 
 
-def test_spec_then_model(library_spec: OssieSpec):
+def test_spec_then_model(library_spec: OssieOntologyModel):
     # The same model as `convert`, built in two steps.
     model = RdfsToOssieConverter().to_model(library_spec)
     assert {c.name for c in model.ontology.concepts() if not c.is_builtin} == {
@@ -307,7 +307,7 @@ def test_labels_in_another_language_are_kept():
         assert _concept(spec, "Agent").description == text
 
 
-def test_n_triples_input(library_spec: OssieSpec):
+def test_n_triples_input(library_spec: OssieOntologyModel):
     n_triples = Graph().parse(data=LIBRARY_RDFS, format="turtle").serialize(format="nt")
     from_nt = _no_warnings(RdfsToOssieConverter().convert_to_spec, n_triples)
     assert {c.concept for c in from_nt.ontology} == {c.concept for c in library_spec.ontology}
@@ -326,7 +326,7 @@ def test_ontology_name():
 def test_round_trip_keeps_classes_subtypes_and_properties():
     rdfs = _no_warnings(
         OssieToRdfsConverter.convert_spec,
-        OssieSpec.load_yaml(PEOPLE_OSSIE),
+        OssieOntologyModel.from_ossie_yaml(PEOPLE_OSSIE),
         schema_id="https://example.org/people",
     )
     back = _no_warnings(RdfsToOssieConverter().convert_to_spec, rdfs)
