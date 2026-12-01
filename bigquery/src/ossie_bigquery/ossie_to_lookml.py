@@ -824,7 +824,9 @@ def _normalize_ossie_date_function(node, original, dialect):
         # ISOWEEK) stays a column named day.
         part = _interval_part_name(node.this)
         if part and not _date_part_name(node.args.get("unit")):
-            end = _end_from_unit(node.args.get("unit"), original)
+            end = _end_from_unit(
+                node.args.get("unit"), _datediff_end_source(node, original)
+            )
             return exp.Anonymous(
                 this="DATEDIFF",
                 expressions=[
