@@ -117,6 +117,7 @@ def _build_ossie_dict(
     if mv.description:
         model["description"] = mv.description
 
+    _add_support_fields(datasets, relationships, metrics)
     model["datasets"] = datasets
     model["relationships"] = relationships
     model["metrics"] = metrics
@@ -200,6 +201,41 @@ def _build_datasets(
         datasets.append(ds)
 
     return datasets
+
+
+def _add_support_fields(datasets: list[dict], relationships: list[dict], metrics: list[dict]) -> None:
+    """Add to each dataset the fields referenced by metrics and relationships,
+    flagged with isMetricField / isAssociationField so they are not dimensions."""
+    by_name = {ds["name"]: ds for ds in datasets}
+    flags: dict[tuple[str, str], set[str]] = {}
+
+    for rel in relationships:
+        for key, side in (("from_columns", "from"), ("to_columns", "to")):
+            for col in rel.get(key) or []:
+                flags.setdefault((rel.get(side), col), set()).add("isAssociationField")
+
+    for m in metrics:
+        expr = (m.get("expression") or {}).get("sql") or ""
+        for alias, col in re.findall(r'(\w+)\.(\w+)\b(?!\s*\()', expr):
+            if alias in by_name:
+                flags.setdefault((alias, col), set()).add("isMetricField")
+
+    for (alias, col), kinds in flags.items():
+        ds = by_name.get(alias)
+        if ds is None or not isinstance(col, str) or not col:
+            continue
+        fields = ds.setdefault("fields", [])
+        existing = next((f for f in fields if f["name"] == col), None)
+        if existing is not None:
+            continue
+        fields.append({
+            "name": col,
+            "expression": {"sql": col},
+            "nonportable_extensions": [{
+                "vendor_name": "DENODO",
+                "data": {k: True for k in sorted(kinds)},
+            }],
+        })
 
 
 def _infer_alias_from_single_field(

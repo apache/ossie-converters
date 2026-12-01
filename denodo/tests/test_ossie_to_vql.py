@@ -286,6 +286,33 @@ class TestBuildDimensions:
         assert dims[0].group_name == "customer_dim"
         assert len(dims[0].fields) == 2
 
+    def test_metric_and_association_fields_are_not_dimensions(self):
+        def support(flag):
+            return [{"vendor_name": "DENODO", "data": {flag: True}}]
+
+        datasets = [
+            {
+                "name": "nation",
+                "source": "psql_tpch_nation",
+                "fields": [
+                    {"name": "nation_name", "expression": {"sql": "nation.n_name"}},
+                    {
+                        "name": "n_key",
+                        "expression": {"sql": "n_key"},
+                        "nonportable_extensions": support("isAssociationField"),
+                    },
+                    {
+                        "name": "n_total",
+                        "expression": {"sql": "n_total"},
+                        "nonportable_extensions": support("isMetricField"),
+                    },
+                ],
+            }
+        ]
+        dims = _build_dimensions(datasets)
+        names = [f.name for g in dims for f in g.fields]
+        assert names == ["nation_name"]
+
     def test_empty_fields_skipped(self):
         datasets = [{"name": "region", "source": "psql_tpch_region", "fields": []}]
         dims = _build_dimensions(datasets)
