@@ -239,6 +239,57 @@ def test_a_model_without_a_stash_gets_documented_defaults():
     bim = _convert(_minimal())
     assert bim["compatibilityLevel"] == 1702
     assert bim["model"]["culture"] == "en-US"
+    assert bim["model"]["defaultPowerBIDataSourceVersion"] == "powerBI_V3"
+
+
+def _with_m_partition(semantic_model, compatibility_level=None):
+    write_stash(
+        semantic_model["datasets"][0],
+        {
+            "partitions": [
+                {
+                    "name": "T",
+                    "mode": "import",
+                    "source": {"type": "m", "expression": "let Source = 1 in Source"},
+                }
+            ]
+        },
+    )
+    if compatibility_level is not None:
+        write_stash(
+            semantic_model, {"document": {"compatibilityLevel": compatibility_level}}
+        )
+    return semantic_model
+
+
+def test_an_import_model_uses_the_enhanced_metadata_format():
+    # Without it Power BI Desktop opens the model as legacy: modeling is blocked, and
+    # refresh looks for each table's query in a mashup document the export has none of.
+    bim = _convert(_with_m_partition(_minimal()))
+    assert bim["compatibilityLevel"] == DEFAULT_COMPATIBILITY_LEVEL
+    assert bim["model"]["defaultPowerBIDataSourceVersion"] == "powerBI_V3"
+
+
+def test_a_stashed_power_bi_data_source_version_is_kept():
+    semantic_model = _with_m_partition(_minimal())
+    write_stash(semantic_model, {"defaultPowerBIDataSourceVersion": "powerBI_V2"})
+    bim = _convert(semantic_model)
+    assert bim["model"]["defaultPowerBIDataSourceVersion"] == "powerBI_V2"
+
+
+@pytest.mark.parametrize(
+    ("stashed_level", "has_version"),
+    [(1200, False), (1400, False), (1464, False), (1465, True), (1550, True),
+     ("1550", False)],
+)
+def test_the_enhanced_metadata_format_needs_compatibility_level_1465(
+    stashed_level, has_version
+):
+    # TOM rejects the property below 1465, so a model kept at an older level, such as one
+    # imported from an Analysis Services .bim, is exported as it was.
+    bim = _convert(_with_m_partition(_minimal(), stashed_level))
+    assert bim["compatibilityLevel"] == stashed_level
+    assert ("defaultPowerBIDataSourceVersion" in bim["model"]) is has_version
 
 
 @pytest.mark.parametrize(

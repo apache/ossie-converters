@@ -206,3 +206,25 @@ def test_raw_keyword_support_field_is_a_quoted_column_not_a_boolean():
     expression = sqlglot.parse_one(expr_of(field))
     assert isinstance(expression, exp.Column)
     assert expression.this.args.get("quoted")
+
+
+@pytest.mark.parametrize("literal,dialect", [
+    ("CURRENT_DATETIME", "BIGQUERY"),
+    ("LOCALTIME", "SNOWFLAKE"),
+    ("SESSION_USER", None),
+])
+def test_literal_joins_and_runtime_source_cubes_keep_their_own_diagnostics(literal, dialect):
+    files = _files("{CUBE}.user_id = {users}.id AND {users}.active = " + literal)
+    original = parse(files["model.yml"])
+    runtime = {"name": "runtime_orders", "sql":
+               "SELECT * FROM example_db.public.orders WHERE {FILTER_PARAMS.runtime_orders.id.filter('id')}",
+               "dimensions": [{"name": "id", "type": "number"}]}
+    original["cubes"].append(runtime)
+    files["model.yml"] = dump_yaml(original)
+    _assert_parked(files, source_dialect=dialect)
+    ossie, issues = convert_cube_to_ossie(files, source_dialect=dialect)
+    assert set(by_name(model_of(ossie)["datasets"])) == {"orders", "users"}
+    [skipped] = issues.of_type(IssueType.TEMPLATED_CUBE_SKIPPED)
+    assert "FILTER_PARAMS" in skipped.detail
+    back, _ = convert_ossie_to_cube(ossie)
+    assert by_name(parse(back["model.yml"])["cubes"])["runtime_orders"] == runtime

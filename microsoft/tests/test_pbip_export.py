@@ -97,6 +97,57 @@ def test_force_replaces_the_definition_and_keeps_other_files(osi, tmp_path, writ
     assert len(written) == 2
 
 
+def _desktop_cache(folder):
+    """Add the .pbi/ files Power BI Desktop saves next to a definition it has opened."""
+    pbi = folder / ".pbi"
+    pbi.mkdir(parents=True, exist_ok=True)
+    (pbi / "cache.abf").write_bytes(b"old model")
+    (pbi / "localSettings.json").write_text('{"keep": true}', encoding="utf-8")
+    return pbi
+
+
+def test_force_removes_the_desktop_cache_of_the_replaced_model(osi, tmp_path, written):
+    # Desktop loads cache.abf and applies the definition to it as changes, which fails
+    # for changes such as a new culture, so the cache must not outlive its definition.
+    folder = export_powerbi_project(osi, tmp_path)
+    pbi = _desktop_cache(folder)
+
+    export_powerbi_project(osi, tmp_path, force=True)
+
+    assert not (pbi / "cache.abf").exists()
+    assert (pbi / "localSettings.json").read_text(encoding="utf-8") == '{"keep": true}'
+
+
+def test_force_writes_a_folder_that_has_no_desktop_cache(osi, tmp_path, written):
+    folder = export_powerbi_project(osi, tmp_path)
+    (folder / ".pbi").mkdir()
+
+    export_powerbi_project(osi, tmp_path, force=True)
+
+    assert (folder / "definition.pbism").is_file()
+
+
+def test_a_refused_export_keeps_the_desktop_cache(osi, tmp_path, written):
+    folder = export_powerbi_project(osi, tmp_path)
+    pbi = _desktop_cache(folder)
+
+    with pytest.raises(ConversionError, match="already exists and is not empty"):
+        export_powerbi_project(osi, tmp_path)
+
+    assert (pbi / "cache.abf").read_bytes() == b"old model"
+
+
+def test_a_failed_export_keeps_the_desktop_cache(osi, tmp_path, written, monkeypatch):
+    folder = export_powerbi_project(osi, tmp_path)
+    pbi = _desktop_cache(folder)
+    _failing_serializer(monkeypatch, RuntimeError("bad model"))
+
+    with pytest.raises(ConversionError, match="TOM could not write"):
+        export_powerbi_project(osi, tmp_path, force=True)
+
+    assert (pbi / "cache.abf").read_bytes() == b"old model"
+
+
 def test_export_never_switches_a_tmsl_project_to_tmdl(osi, tmp_path, written):
     folder = tmp_path / "sales_model.SemanticModel"
     folder.mkdir()

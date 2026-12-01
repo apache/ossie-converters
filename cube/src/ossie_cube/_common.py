@@ -113,8 +113,9 @@ _ESC_OPEN = "\x00ossie_lbrace\x00"
 _ESC_CLOSE = "\x00ossie_rbrace\x00"
 _SELF_MARK = "\x00ossie_self\x00"
 
-# Jinja templating in a data model has no static form at all.
-JINJA_RE = re.compile(r"{%|%}|{{|}}")
+# Only opening delimiters indicate Jinja. Closing braces also occur in static
+# YAML, e.g. a nested flow mapping: `meta: {owner: {team: example}}`.
+JINJA_RE = re.compile(r"{%|{{")
 
 
 class ConversionError(Exception):
@@ -1211,10 +1212,33 @@ def parse_source(source, dataset_name):
     s = str(source).strip()
     # Leading comments and parentheses are not part of the query's first keyword:
     # `/* note */ SELECT ...` and `(SELECT ...)` are subqueries too, and would break
-    # Cube's compile if emitted as a table reference. The source itself is kept as is.
+    # Cube's compile if emitted as a table reference. The query itself is only trimmed.
     if _SOURCE_QUERY_HEAD_RE.match(_LEADING_NOISE_RE.sub("", s)):
-        return ("sql", s)
+        return ("sql", trim_sql_source(s))
     return ("sql_table", s)
+
+
+def trim_sql_source(sql):
+    """A `sql` source without surrounding whitespace, except a final comment's newline.
+
+    Cube embeds a `sql` source as `(<sql>)`, so a last line ending in a `--` or `#`
+    comment needs its line break, or the comment swallows the closing parenthesis.
+    The check is textual: a `--` or `#` in a literal on the last line also keeps a
+    newline, which is harmless.
+    """
+    text = str(sql).strip()
+    if re.search(r"--|#", text.rsplit("\n", 1)[-1]):
+        text += "\n"
+    return text
+
+
+def skipped_files_hint(cube_name, skipped_files):
+    """Explain a missing cube that may be defined in a file the import does not parse."""
+    if not skipped_files:
+        return ""
+    return (f"; note that no cube was converted from "
+            f"{', '.join(repr(f) for f in skipped_files)} -- if "
+            f"'{cube_name}' is defined there, that is why")
 
 
 def join_source(cube, cube_name, *, default_catalog=None, default_schema=None,
@@ -1247,7 +1271,7 @@ def join_source(cube, cube_name, *, default_catalog=None, default_schema=None,
                     return f"{default_catalog}.{default_schema}.{source}"
         return source
     if sql is not None:
-        return str(sql).strip()
+        return trim_sql_source(sql)
     raise ConversionError(
         f"Cube '{cube_name}': has neither 'sql' nor 'sql_table' (an `extends`-only "
         f"cube?); Ossie datasets require a source")
