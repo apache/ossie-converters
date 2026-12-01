@@ -29,6 +29,12 @@ datasets:
     nonportable_extensions:
     - vendor_name: DENODO
       data: {"sourcetyperadix": "10", "sourcetypesize": "10", "sourcetypeid": "4"}
+  - name: date_key
+    expression:
+      sql: date_key
+    nonportable_extensions:
+    - vendor_name: DENODO
+      data: {"isAssociationField": true}
   nonportable_extensions:
   - vendor_name: DENODO
     data: {"fields_dimension": {"date_full": "dates", "year": "dates"}}
@@ -44,6 +50,12 @@ datasets:
   - name: customer_id
     expression:
       sql: customers.customer_key
+  - name: customer_key
+    expression:
+      sql: customer_key
+    nonportable_extensions:
+    - vendor_name: DENODO
+      data: {"isAssociationField": true}
   nonportable_extensions:
   - vendor_name: DENODO
     data: {"fields_dimension": {"customer_name": "customers", "customer_email": "customers", "customer_id": "customers"}}
@@ -54,6 +66,36 @@ datasets:
     expression:
       sql: (sales.unit_price||'test')
     description: unit prices per sale
+  - name: customer_key
+    expression:
+      sql: customer_key
+    nonportable_extensions:
+    - vendor_name: DENODO
+      data: {"isAssociationField": true}
+  - name: product_key
+    expression:
+      sql: product_key
+    nonportable_extensions:
+    - vendor_name: DENODO
+      data: {"isAssociationField": true}
+  - name: date_key
+    expression:
+      sql: date_key
+    nonportable_extensions:
+    - vendor_name: DENODO
+      data: {"isAssociationField": true}
+  - name: quantity
+    expression:
+      sql: quantity
+    nonportable_extensions:
+    - vendor_name: DENODO
+      data: {"isMetricField": true}
+  - name: sale_id
+    expression:
+      sql: sale_id
+    nonportable_extensions:
+    - vendor_name: DENODO
+      data: {"isMetricField": true}
 - name: products
   source: dw_dim_products
   fields:
@@ -65,6 +107,12 @@ datasets:
     expression:
       sql: products.sku
     description: product sku description
+  - name: product_key
+    expression:
+      sql: product_key
+    nonportable_extensions:
+    - vendor_name: DENODO
+      data: {"isAssociationField": true}
   nonportable_extensions:
   - vendor_name: DENODO
     data: {"fields_dimension": {"product_name": "products", "product_sku": "products"}}

@@ -24,14 +24,51 @@ datasets:
   - name: nation_name
     expression:
       sql: nation.n_name
+  - name: c_nationkey
+    expression:
+      sql: c_nationkey
+    nonportable_extensions:
+    - vendor_name: DENODO
+      data: {"isAssociationField": true}
+  - name: r_regionkey
+    expression:
+      sql: r_regionkey
+    nonportable_extensions:
+    - vendor_name: DENODO
+      data: {"isAssociationField": true}
 - name: orders
   source: vdb_tpch.psql_tpch_orders
   fields:
   - name: order_date
     expression:
       sql: orders.o_orderdate
+  - name: c_custkey
+    expression:
+      sql: c_custkey
+    nonportable_extensions:
+    - vendor_name: DENODO
+      data: {"isAssociationField": true}
+  - name: o_orderkey
+    expression:
+      sql: o_orderkey
+    nonportable_extensions:
+    - vendor_name: DENODO
+      data: {"isMetricField": true}
+  - name: o_totalprice
+    expression:
+      sql: o_totalprice
+    nonportable_extensions:
+    - vendor_name: DENODO
+      data: {"isMetricField": true}
 - name: region
   source: vdb_tpch.psql_tpch_region
+  fields:
+  - name: n_regionkey
+    expression:
+      sql: n_regionkey
+    nonportable_extensions:
+    - vendor_name: DENODO
+      data: {"isAssociationField": true}
 - name: customer
   source: vdb_tpch.psql_tpch_customer
   fields:
@@ -47,6 +84,18 @@ datasets:
   - name: customer_comment
     expression:
       sql: customer.c_comment
+  - name: n_nationkey
+    expression:
+      sql: n_nationkey
+    nonportable_extensions:
+    - vendor_name: DENODO
+      data: {"isAssociationField": true}
+  - name: o_custkey
+    expression:
+      sql: o_custkey
+    nonportable_extensions:
+    - vendor_name: DENODO
+      data: {"isAssociationField": true}
 relationships:
 - name: vdb_tpch.psql_tpch_nation_psql_tpch_customer
   from: customer

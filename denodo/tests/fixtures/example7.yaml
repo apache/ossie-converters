@@ -26,6 +26,12 @@ datasets:
   - name: product_sku
     expression:
       sql: products.sku
+  - name: product_key
+    expression:
+      sql: product_key
+    nonportable_extensions:
+    - vendor_name: DENODO
+      data: {"isAssociationField": true}
 - name: customers
   source: dw_dim_customers
   fields:
@@ -38,6 +44,12 @@ datasets:
   - name: customer_id
     expression:
       sql: customers.customer_key
+  - name: customer_key
+    expression:
+      sql: customer_key
+    nonportable_extensions:
+    - vendor_name: DENODO
+      data: {"isAssociationField": true}
 - name: dates
   source: dw_dim_date
   fields:
@@ -47,12 +59,48 @@ datasets:
   - name: year
     expression:
       sql: getyear(dates.full_date)
+  - name: date_key
+    expression:
+      sql: date_key
+    nonportable_extensions:
+    - vendor_name: DENODO
+      data: {"isAssociationField": true}
 - name: sales
   source: dw_fact_sales
   fields:
   - name: unit_price_sales
     expression:
       sql: sales.unit_price
+  - name: customer_key
+    expression:
+      sql: customer_key
+    nonportable_extensions:
+    - vendor_name: DENODO
+      data: {"isAssociationField": true}
+  - name: product_key
+    expression:
+      sql: product_key
+    nonportable_extensions:
+    - vendor_name: DENODO
+      data: {"isAssociationField": true}
+  - name: date_key
+    expression:
+      sql: date_key
+    nonportable_extensions:
+    - vendor_name: DENODO
+      data: {"isAssociationField": true}
+  - name: quantity
+    expression:
+      sql: quantity
+    nonportable_extensions:
+    - vendor_name: DENODO
+      data: {"isMetricField": true}
+  - name: sale_id
+    expression:
+      sql: sale_id
+    nonportable_extensions:
+    - vendor_name: DENODO
+      data: {"isMetricField": true}
 relationships:
 - name: dw_dim_customers_dw_fact_sales
   from: sales
