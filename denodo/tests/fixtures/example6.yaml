@@ -24,6 +24,12 @@ datasets:
   - name: nation_name
     expression:
       sql: n_name
+  - name: n_nationkey
+    expression:
+      sql: n_nationkey
+    nonportable_extensions:
+    - vendor_name: DENODO
+      data: {"isAssociationField": true}
 - name: orders
   source: psql_tpch_orders
   fields:
@@ -33,6 +39,24 @@ datasets:
   - name: order_dim_extra
     expression:
       sql: (o_orderkey+5)
+  - name: o_custkey
+    expression:
+      sql: o_custkey
+    nonportable_extensions:
+    - vendor_name: DENODO
+      data: {"isAssociationField": true}
+  - name: o_orderkey
+    expression:
+      sql: o_orderkey
+    nonportable_extensions:
+    - vendor_name: DENODO
+      data: {"isMetricField": true}
+  - name: o_totalprice
+    expression:
+      sql: o_totalprice
+    nonportable_extensions:
+    - vendor_name: DENODO
+      data: {"isMetricField": true}
   nonportable_extensions:
   - vendor_name: DENODO
     data: {"fields_dimension": {"order_date": "orders_dim", "order_dim_extra": "orders_dim"}}
@@ -54,6 +78,18 @@ datasets:
   - name: generic_attribute
     expression:
       sql: (o_orderkey-1)
+  - name: c_nationkey
+    expression:
+      sql: c_nationkey
+    nonportable_extensions:
+    - vendor_name: DENODO
+      data: {"isAssociationField": true}
+  - name: c_custkey
+    expression:
+      sql: c_custkey
+    nonportable_extensions:
+    - vendor_name: DENODO
+      data: {"isAssociationField": true}
   nonportable_extensions:
   - vendor_name: DENODO
     data: {"fields_dimension": {"customer_address_full": "customer_dim", "customer_name": "customer_dim", "customer_address": "customer_dim", "customer_comment": "customer_dim", "generic_attribute": "customer_dim"}}

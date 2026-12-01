@@ -29,18 +29,60 @@ datasets:
   - name: customer_address
     expression:
       sql: psql_tpch_customer.c_address
+  - name: n_nationkey
+    expression:
+      sql: n_nationkey
+    nonportable_extensions:
+    - vendor_name: DENODO
+      data: {"isAssociationField": true}
+  - name: o_custkey
+    expression:
+      sql: o_custkey
+    nonportable_extensions:
+    - vendor_name: DENODO
+      data: {"isAssociationField": true}
 - name: psql_tpch_nation
   source: psql_tpch_nation
   fields:
   - name: nation_name
     expression:
       sql: psql_tpch_nation.n_name
+  - name: r_regionkey
+    expression:
+      sql: r_regionkey
+    nonportable_extensions:
+    - vendor_name: DENODO
+      data: {"isAssociationField": true}
+  - name: c_nationkey
+    expression:
+      sql: c_nationkey
+    nonportable_extensions:
+    - vendor_name: DENODO
+      data: {"isAssociationField": true}
+  - name: s_nationkey
+    expression:
+      sql: s_nationkey
+    nonportable_extensions:
+    - vendor_name: DENODO
+      data: {"isAssociationField": true}
+  - name: n_nationkey
+    expression:
+      sql: n_nationkey
+    nonportable_extensions:
+    - vendor_name: DENODO
+      data: {"isMetricField": true}
 - name: psql_tpch_region
   source: psql_tpch_region
   fields:
   - name: region_name
     expression:
       sql: psql_tpch_region.r_name
+  - name: n_regionkey
+    expression:
+      sql: n_regionkey
+    nonportable_extensions:
+    - vendor_name: DENODO
+      data: {"isAssociationField": true}
 - name: psql_tpch_supplier
   source: psql_tpch_supplier
   fields:
@@ -53,6 +95,18 @@ datasets:
   - name: supplier_addres
     expression:
       sql: psql_tpch_supplier.s_address
+  - name: n_nationkey
+    expression:
+      sql: n_nationkey
+    nonportable_extensions:
+    - vendor_name: DENODO
+      data: {"isAssociationField": true}
+  - name: s_suppkey
+    expression:
+      sql: s_suppkey
+    nonportable_extensions:
+    - vendor_name: DENODO
+      data: {"isMetricField": true}
 - name: psql_tpch_lineitem
   source: psql_tpch_lineitem
   fields:
@@ -65,12 +119,42 @@ datasets:
   - name: line_status
     expression:
       sql: psql_tpch_lineitem.l_linestatus
+  - name: o_orderkey
+    expression:
+      sql: o_orderkey
+    nonportable_extensions:
+    - vendor_name: DENODO
+      data: {"isAssociationField": true}
 - name: psql_tpch_orders
   source: psql_tpch_orders
   fields:
   - name: order_id
     expression:
       sql: psql_tpch_orders.o_orderkey
+  - name: c_custkey
+    expression:
+      sql: c_custkey
+    nonportable_extensions:
+    - vendor_name: DENODO
+      data: {"isAssociationField": true}
+  - name: l_orderkey
+    expression:
+      sql: l_orderkey
+    nonportable_extensions:
+    - vendor_name: DENODO
+      data: {"isAssociationField": true}
+  - name: o_orderkey
+    expression:
+      sql: o_orderkey
+    nonportable_extensions:
+    - vendor_name: DENODO
+      data: {"isMetricField": true}
+  - name: o_totalprice
+    expression:
+      sql: o_totalprice
+    nonportable_extensions:
+    - vendor_name: DENODO
+      data: {"isMetricField": true}
 relationships:
 - name: psql_tpch_region_nation
   from: psql_tpch_nation
