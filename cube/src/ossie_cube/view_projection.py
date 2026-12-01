@@ -719,8 +719,9 @@ def _attach_dependencies(vname, tree, dependencies, cubes):
     """Join every cube a hidden dependency reads into the tree.
 
     A member reading `{accounts.x}` without the view naming a path to `accounts` is
-    joined the way Cube joins it: along the declared joins. Only a unique path is
-    followed; with two, the member's value would depend on which one a consumer took.
+    joined the way Cube joins it: along the unique shortest declared join path (Cube's
+    JoinGraph uses unit-weight shortest-path search). Equal-length ties are refused;
+    longer alternatives are ignored.
     """
     adjacency = {
         cname: [j.get("name") for j in _as_named_list(cube.get("joins"),
@@ -738,9 +739,9 @@ def _attach_dependencies(vname, tree, dependencies, cubes):
         if len(paths) > 1:
             raise ConversionError(
                 f"view '{vname}': published members depend on cube '{target}', which "
-                f"the declared joins reach through multiple declared join paths "
-                f"({' and '.join('.'.join(p) for p in paths)}); add a join_path for it "
-                f"to the view to choose one")
+                f"the declared joins reach through multiple shortest declared join "
+                f"paths ({' and '.join('.'.join(p) for p in paths)}); add a join_path "
+                f"for it to the view to choose one")
         for left, right in pairwise(paths[0]):
             _add_edge(vname, tree, cubes, left, right,
                       "reached by a hidden dependency through another join path")
@@ -749,12 +750,12 @@ def _attach_dependencies(vname, tree, dependencies, cubes):
 
 
 def _declared_join_paths(adjacency, start, target):
-    """One declared join path from `start` to `target`, plus a second when there is one.
+    """The unique shortest declared join path from `start` to `target`, or a tie.
 
-    `adjacency` is {cube: [cubes it declares a join to]}. Breadth-first, so an unreachable
-    target costs one pass over the graph rather than an enumeration of every simple path.
-    Any other path omits at least one edge of the first, so searching again with each of
-    its edges removed in turn finds it if it exists.
+    `adjacency` is {cube: [cubes it declares a join to]}. Breadth-first search finds a
+    shortest path; searching again with each of its edges removed finds an equal-length
+    alternative when one exists. Longer routes are ignored — Cube's JoinGraph picks the
+    unit-weight shortest path the same way.
     """
 
     def search(blocked=None):
@@ -776,9 +777,10 @@ def _declared_join_paths(adjacency, start, target):
     first = search()
     if first is None:
         return []
+    shortest = len(first)
     for edge in pairwise(first):
         other = search(edge)
-        if other is not None:
+        if other is not None and len(other) == shortest:
             return [first, other]
     return [first]
 

@@ -1254,7 +1254,7 @@ def test_a_needed_join_with_no_relationship_form_is_refused():
         _project(text)
 
 
-_AMBIGUOUS = """
+_UNIQUE_SHORTEST = """
 cubes:
   - name: orders
     sql_table: main.sales.orders
@@ -1287,18 +1287,73 @@ views:
 
 @pytest.mark.parametrize(("reference", "kind"), [
     ("{accounts.adjusted_value}", "max"), ("{accounts.max_value}", "number")])
-def test_implicit_dependencies_reject_ambiguous_join_paths(reference, kind):
-    base = _AMBIGUOUS.replace("REF", reference).replace("type: KIND", f"type: {kind}")
-    with pytest.raises(ConversionError, match="multiple declared join paths"):
+def test_implicit_dependencies_prefer_unique_shortest_join_path(reference, kind):
+    base = _UNIQUE_SHORTEST.replace("REF", reference).replace(
+        "type: KIND", f"type: {kind}")
+    out, _, _ = _project(base)
+    assert [(r["from"], r["to"]) for r in model_of(out)["relationships"]] == [
+        ("orders", "accounts")]
+    text = base.replace(
+        "      - {join_path: orders, includes: [value]}\n",
+        "      - {join_path: orders, includes: [value]}\n"
+        "      - {join_path: orders.users.accounts, includes: []}\n")
+    out, _, _ = _project(text)
+    assert [(r["from"], r["to"]) for r in model_of(out)["relationships"]] == [
+        ("orders", "users"), ("users", "accounts")]
+
+
+_EQUAL_LENGTH_TIE = """
+cubes:
+  - name: orders
+    sql_table: main.sales.orders
+    joins:
+      - {name: users, sql: "{CUBE}.user_id = {users}.id", relationship: many_to_one}
+      - {name: stores, sql: "{CUBE}.store_id = {stores}.id", relationship: many_to_one}
+    dimensions:
+      - {name: id, sql: id, type: number, primary_key: true}
+    measures:
+      - {name: value, sql: "REF", type: KIND}
+  - name: users
+    sql_table: main.sales.users
+    joins:
+      - {name: accounts, sql: "{CUBE}.account_id = {accounts}.id", relationship: many_to_one}
+    dimensions:
+      - {name: id, sql: id, type: number, primary_key: true}
+  - name: stores
+    sql_table: main.sales.stores
+    joins:
+      - {name: accounts, sql: "{CUBE}.account_id = {accounts}.id", relationship: many_to_one}
+    dimensions:
+      - {name: id, sql: id, type: number, primary_key: true}
+  - name: accounts
+    sql_table: main.sales.accounts
+    dimensions:
+      - {name: id, sql: id, type: number, primary_key: true}
+      - {name: adjusted_value, sql: value * 2, type: number}
+    measures:
+      - {name: max_value, sql: value, type: max}
+views:
+  - name: sales
+    cubes:
+      - {join_path: orders, includes: [value]}
+"""
+
+
+@pytest.mark.parametrize(("reference", "kind"), [
+    ("{accounts.adjusted_value}", "max"), ("{accounts.max_value}", "number")])
+def test_implicit_dependencies_reject_equal_length_join_path_ties(reference, kind):
+    base = _EQUAL_LENGTH_TIE.replace("REF", reference).replace(
+        "type: KIND", f"type: {kind}")
+    with pytest.raises(ConversionError, match="multiple shortest declared join paths"):
         _project(base)
     # Naming the path in the view settles it.
     text = base.replace(
         "      - {join_path: orders, includes: [value]}\n",
         "      - {join_path: orders, includes: [value]}\n"
-        "      - {join_path: orders.accounts, includes: []}\n")
+        "      - {join_path: orders.users.accounts, includes: []}\n")
     out, _, _ = _project(text)
     assert [(r["from"], r["to"]) for r in model_of(out)["relationships"]] == [
-        ("orders", "accounts")]
+        ("orders", "users"), ("users", "accounts")]
 
 
 def test_a_dependency_with_no_declared_path_is_refused():
