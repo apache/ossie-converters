@@ -275,10 +275,21 @@ the ones Power BI itself produces, and `definition.pbism` is version `4.0`, the 
 that reads TMDL. It needs the
 [optional TOM setup](#optional-tom-validation-and-tmdl-serialization).
 
+Every export, not only `--pbip`, marks the model with
+`defaultPowerBIDataSourceVersion: powerBI_V3`, the
+[enhanced metadata format](https://learn.microsoft.com/en-us/power-bi/connect-data/desktop-enhanced-dataset-metadata)
+that Power BI Desktop saves every model with. Without it, Desktop opens the model as a
+legacy one: modeling is blocked until the report is upgraded, and refresh fails. A value
+preserved from an imported model is kept, and a model at a compatibility level below
+1465, where TOM rejects the property, is written without it.
+
 An existing, non-empty folder is refused. `--force` replaces `definition.pbism` and
 `definition/`, removing the documents of tables, roles and other objects that are no
-longer in the model, and keeps everything else in the folder, such as `.pbi/` and
-`diagramLayout.json`. A folder that stores its model as TMSL (`model.bim`) is never
+longer in the model. It also removes `.pbi/cache.abf`, Power BI Desktop's cache of the
+replaced model: Desktop applies the definition to the cached model when it opens the
+project, and cannot do so when, for example, the culture has changed. Desktop rebuilds
+the cache from the definition. Everything else in the folder, such as the rest of
+`.pbi/` and `diagramLayout.json`, is kept. A folder that stores its model as TMSL (`model.bim`) is never
 switched to TMDL. The `.pbip` file, the report, and the `.platform` file that Fabric
 Git integration generates are not written.
 
@@ -677,9 +688,20 @@ or `decimal` always stays DAX, because DAX converts its value to a whole number 
 fixed decimal and the translator does not type numbers that finely yet; `double`,
 `string` and `boolean` columns are translated, and `automatic` or `unknown` declare
 nothing. An aggregate (which in a calculated
-column ranges over the whole table), a measure, a column of another table (`RELATED`), a
-date column, and `TRIM`, `SUBSTITUTE`, `EXACT`, `VALUE`, `FIND`, `SEARCH` and
-`CONTAINSSTRING` are refused with a reason:
+column ranges over the whole table), a measure, a column of another table (`RELATED`),
+and `TRIM`, `SUBSTITUTE`, `EXACT`, `VALUE`, `FIND`, `SEARCH` and `CONTAINSSTRING` are
+refused with a reason.
+
+Date functions, in measures and calculated columns, again only for a date that can never
+be BLANK (DAX reads BLANK as 30 December 1899, SQL gives NULL): `YEAR`, `QUARTER`,
+`MONTH` and `DAY` of a date or datetime, `HOUR`, `MINUTE` and `SECOND` of a datetime
+(a `dateTime` column with a date-only format string is a date, as on import),
+`DATE(y, m, d)` with literals for a valid date from 1900 on (-> `DATE 'YYYY-MM-DD'`),
+`EDATE(date, n)` -> `DATEADD(month, n, date)` for a date, and `EOMONTH(date, n)` -> the
+day before the first of the month `n + 1` months on. `DATEDIFF` is refused: DAX counts
+the interval boundaries crossed, and the spec does not say whether its `DATEDIFF` does (apache/ossie#743).
+In a calculated column the date parts are translated when the column is declared `double`;
+declared `int64` it stays DAX for now, like every `int64` calculated column.
 
 ```
 LEFT([Code], 2)             ->  LEFT(code, 2)          (Code: isNullable false)
@@ -688,6 +710,8 @@ LEFT([Code], 2)             ->  LEFT(code, 2)          (Code: isNullable false)
                                 declared as text and its expression is a number value
 [Amount] / 3                ->  refused in a column declared as int64: DAX stores a
                                 whole number there, amount / 3 is not one
+YEAR([Booked])              ->  YEAR(booked_on)        (Booked: a date, isNullable false)
+YEAR(MAX('Sales'[Date]))    ->  refused: a date that may be BLANK
 ```
 
 `_dax_to_sql.py` documents each rule and each refusal.
