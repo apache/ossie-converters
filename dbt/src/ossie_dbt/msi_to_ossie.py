@@ -160,14 +160,15 @@ class MSIToOssieConverter:
         relationships = self._build_relationships(entity_index)
 
         metric_index = self._build_metric_index(manifest.metrics)
+        semantic_model_index = {sm.name: sm for sm in manifest.semantic_models}
         # A SIMPLE metric can leave its time dimension to the model default, and that default is a
         # binding just as much as an explicit one is; the metric level lookup below would otherwise
         # read a conflict between the legs of a ratio as a single agreed binding (#302 review).
         model_defaults: Dict[str, Optional[str]] = {
-            sm.name: sm.defaults.agg_time_dimension if sm.defaults is not None else None
-            for sm in manifest.semantic_models
+            name: sm.defaults.agg_time_dimension if sm.defaults is not None else None
+            for name, sm in semantic_model_index.items()
         }
-        expression_cache: Dict[Tuple[str, Optional[str]], str] = {}
+        expression_cache: Dict[Tuple[str, Tuple[str, ...]], str] = {}
 
         ossie_metrics: List[OssieMetric] = []
         for metric in manifest.metrics:
