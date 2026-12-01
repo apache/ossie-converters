@@ -244,7 +244,7 @@ def _declare_key_columns(datasets, relationships, dialect):
         declared = {f["name"].casefold() for f in dataset.get("fields") or []}
         missing = [c for c in dict.fromkeys(columns) if c.casefold() not in declared]
         for column in missing:
-            field = {"name": column, "expression": {"dialects": [
+            field = {"name": column, "expression": {"nonportable_dialects": [
                 {"dialect": dialect, "expression": column_reference(column, dialect)}]}}
             write_stash(field, {"undeclared": True})
             dataset.setdefault("fields", []).append(field)
@@ -369,7 +369,7 @@ def _convert_column(column, dialect, dataset_name, taken, is_dimension):
 
     field = {
         "name": name,
-        "expression": {"dialects": [{"dialect": dialect, "expression": expression}]},
+        "expression": {"nonportable_dialects": [{"dialect": dialect, "expression": expression}]},
     }
     description = clean_text(
         column.get("description"), f"column '{dataset_name}.{raw_name}': 'description'")
@@ -575,7 +575,7 @@ def _convert_metrics(metrics, by_source, datasets, dialect):
 
         converted_metric = {
             "name": name,
-            "expression": {"dialects": [{"dialect": dialect, "expression": expression}]},
+            "expression": {"nonportable_dialects": [{"dialect": dialect, "expression": expression}]},
         }
         description = clean_text(metric.get("description"), f"metric '{raw_name}': 'description'")
         if description:

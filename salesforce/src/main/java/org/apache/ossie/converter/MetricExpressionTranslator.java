@@ -48,9 +48,9 @@ final class MetricExpressionTranslator {
         String name = getString(metric, "name");
         try {
             Map<String, Object> expression = getMap(metric, "expression");
-            List<Object> dialects = expression == null ? null : getList(expression, "dialects");
+            List<Object> dialects = expression == null ? null : getList(expression, "nonportable_dialects");
             if (dialects == null) {
-                throw new IllegalArgumentException("missing expression.dialects; provide one of " + SUPPORTED);
+                throw new IllegalArgumentException("missing expression.nonportable_dialects; provide one of " + SUPPORTED);
             }
             Map<String, String> candidates = new java.util.LinkedHashMap<>();
             for (Object entry : dialects) {

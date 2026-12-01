@@ -38,10 +38,10 @@ datasets:
     primary_key: [id]
     fields:
       - name: id
-        expression: {dialects: [{dialect: ANSI_SQL, expression: id}]}
+        expression: {nonportable_dialects: [{dialect: ANSI_SQL, expression: id}]}
         datatype: Decimal
       - name: user_id
-        expression: {dialects: [{dialect: ANSI_SQL, expression: user_id}]}
+        expression: {nonportable_dialects: [{dialect: ANSI_SQL, expression: user_id}]}
         datatype: Decimal
 
   - name: items
@@ -49,13 +49,13 @@ datasets:
     primary_key: [id]
     fields:
       - name: id
-        expression: {dialects: [{dialect: ANSI_SQL, expression: id}]}
+        expression: {nonportable_dialects: [{dialect: ANSI_SQL, expression: id}]}
         datatype: Decimal
       - name: order_id
-        expression: {dialects: [{dialect: ANSI_SQL, expression: order_id}]}
+        expression: {nonportable_dialects: [{dialect: ANSI_SQL, expression: order_id}]}
         datatype: Decimal
       - name: quantity
-        expression: {dialects: [{dialect: ANSI_SQL, expression: quantity}]}
+        expression: {nonportable_dialects: [{dialect: ANSI_SQL, expression: quantity}]}
         datatype: Decimal
 
   - name: users
@@ -63,7 +63,7 @@ datasets:
     primary_key: [id]
     fields:
       - name: id
-        expression: {dialects: [{dialect: ANSI_SQL, expression: id}]}
+        expression: {nonportable_dialects: [{dialect: ANSI_SQL, expression: id}]}
         datatype: Decimal
 
 relationships:
@@ -83,7 +83,7 @@ metrics:
     description: A plain measure on one model, which the metrics below reference
     datatype: Decimal
     expression:
-      dialects:
+      nonportable_dialects:
         - dialect: ANSI_SQL
           expression: SUM(items.quantity)
 
@@ -91,7 +91,7 @@ metrics:
     description: A body naming only another metric, so placement follows the reference
     datatype: Decimal
     expression:
-      dialects:
+      nonportable_dialects:
         - dialect: ANSI_SQL
           expression: items_quantity + 1
 
@@ -99,7 +99,7 @@ metrics:
     description: A body spanning two datasets, so AML takes it only as AQL
     datatype: Decimal
     expression:
-      dialects:
+      nonportable_dialects:
         - dialect: ANSI_SQL
           expression: SUM(items.quantity) / COUNT(users.id)
 
@@ -107,7 +107,7 @@ metrics:
     description: An AQL metric naming another AQL metric, which AQL takes by bare name
     datatype: Decimal
     expression:
-      dialects:
+      nonportable_dialects:
         - dialect: ANSI_SQL
           expression: quantity_per_customer / 2
 
@@ -115,7 +115,7 @@ metrics:
     description: An AQL metric naming a measure, which AQL takes qualified by its model
     datatype: Decimal
     expression:
-      dialects:
+      nonportable_dialects:
         - dialect: ANSI_SQL
           expression: items_quantity + COUNT(users.id)
 
@@ -123,6 +123,6 @@ metrics:
     description: A SQL body naming an AQL metric, so the body becomes AQL as well
     datatype: Decimal
     expression:
-      dialects:
+      nonportable_dialects:
         - dialect: ANSI_SQL
           expression: SUM(items.quantity) * quantity_per_customer

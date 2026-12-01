@@ -105,6 +105,6 @@ def test_invalid_metric_expression(ctx: ExportContext) -> None:
     assert problems_snapshot(ctx.problems, include_causes=True) == snapshot(
         """\
 [ERROR] Field expression references field not in semantic model: orders.missing
-Cause: ['metrics', 'bad', 'expression', 'dialects', 'OSSIE_SQL_2026']\
+Cause: ['metrics', 'bad', 'expression', 'nonportable_dialects', 'OSSIE_SQL_2026']\
 """
     )

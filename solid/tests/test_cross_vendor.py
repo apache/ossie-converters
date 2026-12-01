@@ -110,7 +110,7 @@ def _is_non_sql(obj):
     if expression.get("sql"):
         return False
     readable = set(SUPPORTED_DIALECTS) | set(PORTABLE_DIALECTS)
-    return not {e.get("dialect") for e in expression.get("dialects") or []} & readable
+    return not {e.get("dialect") for e in expression.get("nonportable_dialects") or []} & readable
 
 
 def _only_non_sql(path):

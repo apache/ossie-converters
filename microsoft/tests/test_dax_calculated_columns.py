@@ -280,7 +280,7 @@ def _field(document, dataset, name):
 
 
 def _dialects(element):
-    return {d["dialect"]: d["expression"] for d in element["expression"]["dialects"]}
+    return {d["dialect"]: d["expression"] for d in element["expression"]["nonportable_dialects"]}
 
 
 def test_default_keeps_calculated_columns_as_dax_only(bim):
@@ -295,7 +295,7 @@ def test_flag_translates_a_calculated_column_and_keeps_the_dax(bim):
          "expression": "Sales[Amount] * 1.2"},
     )
     field = _field(build_ossie_document(model, translate_dax=True), "Sales", "AmountGross")
-    assert field["expression"]["dialects"][0] == {
+    assert field["expression"]["nonportable_dialects"][0] == {
         "dialect": "OSSIE_SQL_2026",
         "expression": "amount * 1.2",  # Amount reads the source column `amount`
     }

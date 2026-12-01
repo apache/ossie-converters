@@ -78,7 +78,7 @@ def _model():
                         "description": TEXT,
                         "dimension": {"is_time": False},
                         "expression": {
-                            "dialects": [{"dialect": "ANSI_SQL", "expression": "id"}]
+                            "nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": "id"}]
                         },
                     }
                 ],

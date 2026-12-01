@@ -110,7 +110,10 @@ def portable_text(expression: Mapping[str, Any]) -> tuple[str, str] | None:
     """The portable text and its dialect: `sql`, then a portable dialect entry."""
     if expression.get("sql"):
         return expression["sql"], OSSIE
-    entries = {entry["dialect"]: entry["expression"] for entry in expression.get("dialects") or []}
+    entries = {
+        entry["dialect"]: entry["expression"]
+        for entry in expression.get("nonportable_dialects") or []
+    }
     for dialect in PORTABLE_DIALECTS:
         if dialect in entries:
             return entries[dialect], dialect
@@ -120,7 +123,10 @@ def portable_text(expression: Mapping[str, Any]) -> tuple[str, str] | None:
 def _databricks_text(
     expression: Mapping[str, Any], rename: Rename, path: str, result: Result
 ) -> str | None:
-    entries = {entry["dialect"]: entry["expression"] for entry in expression.get("dialects") or []}
+    entries = {
+        entry["dialect"]: entry["expression"]
+        for entry in expression.get("nonportable_dialects") or []
+    }
     if DATABRICKS in entries:
         return entries[DATABRICKS]
     picked = portable_text(expression) or next(

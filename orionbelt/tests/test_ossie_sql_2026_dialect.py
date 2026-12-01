@@ -85,7 +85,7 @@ _OBML: dict[str, Any] = {
 def _dialects() -> dict[str, dict[str, str]]:
     ossie = conv.OBMLtoOssie(copy.deepcopy(_OBML), "sales").convert()
     return {
-        m["name"]: {d["dialect"]: d["expression"] for d in m["expression"]["dialects"]}
+        m["name"]: {d["dialect"]: d["expression"] for d in m["expression"]["nonportable_dialects"]}
         for m in ossie["metrics"]
     }
 
@@ -152,14 +152,14 @@ class TestAnsiOnly:
         }
         obml["metrics"] = {}
         ossie = conv.OBMLtoOssie(obml, "sales").convert()
-        assert [d["dialect"] for d in ossie["metrics"][0]["expression"]["dialects"]] == ["ANSI_SQL"]
+        assert [d["dialect"] for d in ossie["metrics"][0]["expression"]["nonportable_dialects"]] == ["ANSI_SQL"]
 
 
 def _hello_world(metric_sql: str) -> dict[str, Any]:
     """The hello-world model of apache/ossie#576, tagged OSSIE_SQL_2026."""
 
     def expr(sql: str) -> dict[str, Any]:
-        return {"dialects": [{"dialect": "OSSIE_SQL_2026", "expression": sql}]}
+        return {"nonportable_dialects": [{"dialect": "OSSIE_SQL_2026", "expression": sql}]}
 
     return {
         "version": "0.3.0.dev0",
@@ -195,7 +195,7 @@ class TestRoundTrip:
         dialects = {
             d["dialect"]: d["expression"]
             for d in next(m for m in back["metrics"] if m["name"] == "total_amount")["expression"][
-                "dialects"
+                "nonportable_dialects"
             ]
         }
         assert subset_violations(dialects["OSSIE_SQL_2026"]) == []
@@ -215,7 +215,7 @@ class TestRoundTrip:
     def test_imported_functions_keep_the_tag(self, written: str, exported: str | None) -> None:
         back = conv.OBMLtoOssie(conv.OssietoOBML(_hello_world(written)).convert()).convert()
         metric = next(m for m in back["metrics"] if m["name"] == "total_amount")
-        dialects = {d["dialect"]: d["expression"] for d in metric["expression"]["dialects"]}
+        dialects = {d["dialect"]: d["expression"] for d in metric["expression"]["nonportable_dialects"]}
         assert dialects["OSSIE_SQL_2026"] == (exported or written)
 
     @pytest.mark.parametrize(
@@ -233,7 +233,7 @@ class TestRoundTrip:
         doc = _hello_world("SUM(sales.amount)")
         back = conv.OBMLtoOssie(conv.OssietoOBML(doc).convert()).convert()
         dialects = {
-            d["dialect"]: d["expression"] for d in back["metrics"][0]["expression"]["dialects"]
+            d["dialect"]: d["expression"] for d in back["metrics"][0]["expression"]["nonportable_dialects"]
         }
         assert dialects["OSSIE_SQL_2026"] == "SUM(sales.amount)"
 

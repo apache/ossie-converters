@@ -553,7 +553,7 @@ def _extract_expression(expression, field_name):
             f"Missing or malformed expression for field/metric '{field_name}'"
         )
 
-    dialects = expression.get("dialects")
+    dialects = expression.get("nonportable_dialects")
     if not dialects:
         if expression.get("sql") is not None:
             warnings.warn(
@@ -610,7 +610,7 @@ def _extract_expression(expression, field_name):
     dialect_names = [d.get("dialect", "") for d in dialects]
     warnings.warn(
         f"Skipping field/metric '{field_name}': no Snowflake-compatible expression "
-        f"(has dialects: {', '.join(dialect_names)}; requires SNOWFLAKE, ANSI_SQL, "
+        f"(has nonportable_dialects: {', '.join(dialect_names)}; requires SNOWFLAKE, ANSI_SQL, "
         f"OSSIE_SQL_2026, or translatable BIGQUERY SQL)",
         stacklevel=2,
     )

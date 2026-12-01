@@ -60,7 +60,7 @@ def _ossie(model_dict):
 def _minimal_ossie_field(name, expr, is_dimension=True, is_time=False):
     field = {
         "name": name,
-        "expression": {"dialects": [{"dialect": "ANSI_SQL", "expression": expr}]},
+        "expression": {"nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": expr}]},
     }
     if is_dimension:
         field["dimension"] = {"is_time": is_time}
@@ -235,7 +235,7 @@ def test_find_entity_in_expression(expr, entities, expected):
 
 
 def test_pick_expression_ansi_preferred():
-    expr = {"dialects": [
+    expr = {"nonportable_dialects": [
         {"dialect": "SNOWFLAKE", "expression": "col::VARCHAR"},
         {"dialect": "ANSI_SQL", "expression": "col"},
     ]}
@@ -248,16 +248,16 @@ def test_pick_expression_skips_unusable_sql(value):
         {"dialect": dialect, "expression": value}
         for dialect in ("SNOWFLAKE", "OSSIE_SQL_2026", "ANSI_SQL")
     ]
-    assert _pick_expression({"dialects": unusable}, "f") is None
+    assert _pick_expression({"nonportable_dialects": unusable}, "f") is None
     portable = {"dialect": "OSSIE_SQL_2026", "expression": "portable_col"}
-    assert _pick_expression({"dialects": [*unusable, portable]}, "f") == "portable_col"
+    assert _pick_expression({"nonportable_dialects": [*unusable, portable]}, "f") == "portable_col"
     warehouse = {"dialect": "SNOWFLAKE", "expression": "warehouse_col"}
     with pytest.warns(UserWarning, match="using first available"):
-        assert _pick_expression({"dialects": [*unusable, warehouse]}, "f") == "warehouse_col"
+        assert _pick_expression({"nonportable_dialects": [*unusable, warehouse]}, "f") == "warehouse_col"
 
 
 def test_pick_expression_fallback_warns():
-    expr = {"dialects": [{"dialect": "SNOWFLAKE", "expression": "col::VARCHAR"}]}
+    expr = {"nonportable_dialects": [{"dialect": "SNOWFLAKE", "expression": "col::VARCHAR"}]}
     with warnings.catch_warnings(record=True) as w:
         warnings.simplefilter("always")
         result = _pick_expression(expr, "f")
@@ -265,7 +265,7 @@ def test_pick_expression_fallback_warns():
     assert any("ANSI_SQL" in str(x.message) for x in w)
 
 
-@pytest.mark.parametrize("expression", [None, {"dialects": []}])
+@pytest.mark.parametrize("expression", [None, {"nonportable_dialects": []}])
 def test_pick_expression_returns_none(expression):
     assert _pick_expression(expression, "f") is None
 
@@ -339,7 +339,7 @@ def test_build_ossie_metadata_nothing_to_store():
 # ─────────────────────────────────────────────────────────────────────────────
 
 def test_assign_metrics_by_expression():
-    metrics = [{"name": "total", "expression": {"dialects": [{"dialect": "ANSI_SQL", "expression": "SUM(orders.total)"}]}}]
+    metrics = [{"name": "total", "expression": {"nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": "SUM(orders.total)"}]}}]
     result = _assign_metrics_to_entities(metrics, ["orders", "customers"])
     assert result == {"orders": [(metrics[0], "SUM(orders.total)")]}
 
@@ -347,7 +347,7 @@ def test_assign_metrics_by_expression():
 def test_assign_metrics_honeydew_hint_takes_priority():
     metrics = [{
         "name": "cnt",
-        "expression": {"dialects": [{"dialect": "ANSI_SQL", "expression": "SUM(orders.x)"}]},
+        "expression": {"nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": "SUM(orders.x)"}]},
         "nonportable_extensions": [{"vendor_name": "HONEYDEW", "data": {"entity": "customers"}}],
     }]
     result = _assign_metrics_to_entities(metrics, ["orders", "customers"])
@@ -355,14 +355,14 @@ def test_assign_metrics_honeydew_hint_takes_priority():
 
 
 def test_assign_metrics_fallback_to_first_entity():
-    metrics = [{"name": "cnt", "expression": {"dialects": [{"dialect": "ANSI_SQL", "expression": "COUNT(*)"}]}}]
+    metrics = [{"name": "cnt", "expression": {"nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": "COUNT(*)"}]}}]
     with warnings.catch_warnings(record=True):
         result = _assign_metrics_to_entities(metrics, ["orders"])
     assert result == {"orders": [(metrics[0], "COUNT(*)")]}
 
 
 def test_assign_metrics_no_entities():
-    metrics = [{"name": "m", "expression": {"dialects": [{"dialect": "ANSI_SQL", "expression": "COUNT(*)"}]}}]
+    metrics = [{"name": "m", "expression": {"nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": "COUNT(*)"}]}}]
     with warnings.catch_warnings(record=True):
         result = _assign_metrics_to_entities(metrics, [])
     assert result == {}
@@ -432,7 +432,7 @@ _REL_MODEL = {
     pytest.param(
         {"name": "m", "datasets": [{"name": "orders", "source": "db.s.orders", "fields": [{
             "name": "disc_price",
-            "expression": {"dialects": [{"dialect": "ANSI_SQL", "expression": "price * (1 - discount)"}]},
+            "expression": {"nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": "price * (1 - discount)"}]},
             "dimension": {"is_time": False},
         }]}]},
         "schema/orders/attributes/disc_price.yml",
@@ -443,7 +443,7 @@ _REL_MODEL = {
     pytest.param(
         {"name": "m", "datasets": [{"name": "orders", "source": "db.s.orders", "fields": [{
             "name": "disc_price",
-            "expression": {"dialects": [{"dialect": "ANSI_SQL", "expression": "price * (1 - discount)"}]},
+            "expression": {"nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": "price * (1 - discount)"}]},
             "dimension": {"is_time": False},
         }]}]},
         "schema/orders/datasets/orders.yml",
@@ -455,7 +455,7 @@ _REL_MODEL = {
     pytest.param(
         {"name": "m", "datasets": [{"name": "orders", "source": "db.s.orders", "fields": [{
             "name": "status",
-            "expression": {"dialects": [{"dialect": "ANSI_SQL", "expression": "status"}]},
+            "expression": {"nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": "status"}]},
             "dimension": {"is_time": False},
             "label": "sales",
         }]}]},
@@ -475,7 +475,7 @@ _REL_MODEL = {
     pytest.param(
         {"name": "m", "datasets": [{"name": "orders", "source": "db.s.orders", "fields": [{
             "name": "total",
-            "expression": {"dialects": [{"dialect": "ANSI_SQL", "expression": "total"}]},
+            "expression": {"nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": "total"}]},
             "description": "Base desc",
             "ai_context": "revenue, earnings",
         }]}]},
@@ -492,7 +492,7 @@ _REL_MODEL = {
     pytest.param(
         {"name": "m", "datasets": [{"name": "orders", "source": "db.s.orders", "fields": [{
             "name": "total",
-            "expression": {"dialects": [{"dialect": "ANSI_SQL", "expression": "total"}]},
+            "expression": {"nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": "total"}]},
             "ai_context": {"instructions": "Use for revenue", "synonyms": ["rev", "earnings"]},
         }]}]},
         "schema/orders/datasets/orders.yml",
@@ -594,7 +594,7 @@ _REL_MODEL = {
         {"name": "m",
          "datasets": [{"name": "orders", "source": "db.s.orders", "fields": []}],
          "metrics": [{"name": "total_rev", "description": "Sum of sales",
-                      "expression": {"dialects": [{"dialect": "ANSI_SQL",
+                      "expression": {"nonportable_dialects": [{"dialect": "ANSI_SQL",
                                                    "expression": "SUM(orders.total)"}]}}]},
         "schema/orders/metrics/total_rev.yml",
         {"type": "metric", "entity": "orders", "name": "total_rev",
@@ -624,13 +624,13 @@ _REL_MODEL = {
     pytest.param(
         {"name": "m", "datasets": [{"name": "orders", "source": "db.s.orders", "fields": [
             {"name": "is_rush", "datatype": "Boolean",
-             "expression": {"dialects": [{"dialect": "ANSI_SQL", "expression": "is_rush"}]}},
+             "expression": {"nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": "is_rush"}]}},
             {"name": "ordered_on", "datatype": "Date", "dimension": {"is_time": True},
-             "expression": {"dialects": [{"dialect": "ANSI_SQL", "expression": "ordered_on"}]}},
+             "expression": {"nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": "ordered_on"}]}},
             {"name": "qty", "datatype": "Integer",
-             "expression": {"dialects": [{"dialect": "ANSI_SQL", "expression": "qty"}]}},
+             "expression": {"nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": "qty"}]}},
             {"name": "note", "datatype": "Opaque", "dimension": {"is_time": False},
-             "expression": {"dialects": [{"dialect": "ANSI_SQL", "expression": "note"}]}},
+             "expression": {"nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": "note"}]}},
         ]}]},
         "schema/orders/datasets/orders.yml",
         {"type": "dataset", "entity": "orders", "name": "orders",
@@ -659,14 +659,14 @@ def test_portable_sql_drives_field_export_and_metric_placement(form):
             return {"sql": portable}
         if form == "tagged-portable":
             return {
-                "dialects": [
+                "nonportable_dialects": [
                     {"dialect": "SNOWFLAKE", "expression": alternative},
                     {"dialect": "OSSIE_SQL_2026", "expression": portable},
                 ]
             }
         return {
             "sql": portable,
-            "dialects": [
+            "nonportable_dialects": [
                 {"dialect": "ANSI_SQL", "expression": alternative},
                 {"dialect": "OSSIE_SQL_2026", "expression": alternative},
             ],
@@ -720,7 +720,7 @@ def test_ossie_to_honeydew_metric_entity_hint_overrides_expression():
         ],
         "metrics": [{
             "name": "cnt",
-            "expression": {"dialects": [{"dialect": "ANSI_SQL", "expression": "SUM(orders.x)"}]},
+            "expression": {"nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": "SUM(orders.x)"}]},
             "nonportable_extensions": [{"vendor_name": "HONEYDEW", "data": {"entity": "customers"}}],
         }]}
     files = convert_ossie_to_honeydew(_ossie(model))
@@ -758,7 +758,7 @@ def _hd_root(sm):
 
 
 def _ansi(expr):
-    return {"dialects": [{"dialect": "ANSI_SQL", "expression": expr}]}
+    return {"nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": expr}]}
 
 
 @pytest.mark.parametrize("ws_name,entities,expected_root", [
@@ -1425,8 +1425,8 @@ def test_honeydew_roundtrip_file(tmp_path, entities, path, expected):
 # ─────────────────────────────────────────────────────────────────────────────
 
 @pytest.mark.parametrize("expression", [
-    {"dialects": [{"dialect": "ANSI_SQL", "expression": ""}]},
-    {"dialects": [{"dialect": "ANSI_SQL", "expression": "   "}]},
+    {"nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": ""}]},
+    {"nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": "   "}]},
 ])
 def test_empty_or_whitespace_field_expression_skipped(expression):
     model = {"name": "m", "datasets": [{"name": "orders", "source": "db.s.orders", "fields": [{
@@ -1442,8 +1442,8 @@ def test_empty_or_whitespace_field_expression_skipped(expression):
 
 
 @pytest.mark.parametrize("expression", [
-    {"dialects": [{"dialect": "ANSI_SQL", "expression": ""}]},
-    {"dialects": [{"dialect": "ANSI_SQL", "expression": "   "}]},
+    {"nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": ""}]},
+    {"nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": "   "}]},
 ])
 def test_empty_or_whitespace_metric_expression_skipped(expression):
     model = {"name": "m",
@@ -1472,8 +1472,8 @@ def test_duplicate_metric_name_warns():
     model = {"name": "m",
         "datasets": [{"name": "orders", "source": "db.s.orders", "fields": []}],
         "metrics": [
-            {"name": "total", "expression": {"dialects": [{"dialect": "ANSI_SQL", "expression": "SUM(orders.a)"}]}},
-            {"name": "total", "expression": {"dialects": [{"dialect": "ANSI_SQL", "expression": "SUM(orders.b)"}]}},
+            {"name": "total", "expression": {"nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": "SUM(orders.a)"}]}},
+            {"name": "total", "expression": {"nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": "SUM(orders.b)"}]}},
         ]}
     with warnings.catch_warnings(record=True) as w:
         warnings.simplefilter("always")
@@ -1489,7 +1489,7 @@ def test_metric_string_ai_context_preserved_in_roundtrip(tmp_path):
     model = {"name": "m",
         "datasets": [{"name": "orders", "source": "db.s.orders", "fields": []}],
         "metrics": [{"name": "rev", "ai_context": "Use for revenue analysis",
-                     "expression": {"dialects": [{"dialect": "ANSI_SQL", "expression": "SUM(orders.total)"}]}}]}
+                     "expression": {"nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": "SUM(orders.total)"}]}}]}
     sm = _ossie_roundtrip(model, tmp_path)
     assert sm == {
         "version": OSSIE_VERSION,
@@ -1533,7 +1533,7 @@ def test_malformed_ossie_metadata_json_warns(tmp_path):
 # ─────────────────────────────────────────────────────────────────────────────
 
 def test_fields_to_honeydew_simple_identifier_goes_to_dataset():
-    fields = [{"name": "status", "expression": {"dialects": [{"dialect": "ANSI_SQL", "expression": "status"}]},
+    fields = [{"name": "status", "expression": {"nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": "status"}]},
                "dimension": {"is_time": False}}]
     dataset_attrs, calc_attrs = _fields_to_honeydew(fields, "orders")
     assert dataset_attrs == [{"column": "status", "name": "status", "datatype": "string"}]
@@ -1541,7 +1541,7 @@ def test_fields_to_honeydew_simple_identifier_goes_to_dataset():
 
 
 def test_fields_to_honeydew_complex_sql_goes_to_calc():
-    fields = [{"name": "disc", "expression": {"dialects": [{"dialect": "ANSI_SQL", "expression": "price * 0.9"}]}}]
+    fields = [{"name": "disc", "expression": {"nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": "price * 0.9"}]}}]
     dataset_attrs, calc_attrs = _fields_to_honeydew(fields, "orders")
     assert dataset_attrs == []
     assert calc_attrs == [{"type": "calculated_attribute", "entity": "orders", "name": "disc",
@@ -1551,13 +1551,13 @@ def test_fields_to_honeydew_complex_sql_goes_to_calc():
 def test_fields_to_honeydew_uses_declared_datatype():
     fields = [
         {"name": "is_active", "datatype": "Boolean",
-         "expression": {"dialects": [{"dialect": "ANSI_SQL", "expression": "is_active"}]},
+         "expression": {"nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": "is_active"}]},
          "dimension": {"is_time": False}},
         {"name": "shipped_on", "datatype": "Date",
-         "expression": {"dialects": [{"dialect": "ANSI_SQL", "expression": "shipped_on"}]},
+         "expression": {"nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": "shipped_on"}]},
          "dimension": {"is_time": True}},
         {"name": "disc", "datatype": "Float",
-         "expression": {"dialects": [{"dialect": "ANSI_SQL", "expression": "price * 0.9"}]}},
+         "expression": {"nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": "price * 0.9"}]}},
     ]
     dataset_attrs, calc_attrs = _fields_to_honeydew(fields, "orders")
     assert dataset_attrs == [
@@ -1569,13 +1569,13 @@ def test_fields_to_honeydew_uses_declared_datatype():
 
 
 def test_fields_to_honeydew_missing_name_raises():
-    fields = [{"expression": {"dialects": [{"dialect": "ANSI_SQL", "expression": "col"}]}}]
+    fields = [{"expression": {"nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": "col"}]}}]
     with pytest.raises(HoneydewConversionError, match="missing 'name'"):
         _fields_to_honeydew(fields, "orders")
 
 
 def test_fields_to_honeydew_empty_expression_skipped():
-    fields = [{"name": "bad", "expression": {"dialects": [{"dialect": "ANSI_SQL", "expression": ""}]}}]
+    fields = [{"name": "bad", "expression": {"nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": ""}]}}]
     dataset_attrs, calc_attrs = _fields_to_honeydew(fields, "orders")
     assert dataset_attrs == [] and calc_attrs == []
 

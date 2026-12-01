@@ -116,7 +116,7 @@ class TestOBMLtoOssieCumulative:
         assert m is not None
 
         # Has an approximate SQL expression
-        expr = m["expression"]["dialects"][0]["expression"]
+        expr = m["expression"]["nonportable_dialects"][0]["expression"]
         assert "OVER" in expr
         assert "UNBOUNDED PRECEDING" in expr
 
@@ -134,7 +134,7 @@ class TestOBMLtoOssieCumulative:
         m = self._find_metric(ossie, "Rolling 7d Revenue")
         assert m is not None
 
-        expr = m["expression"]["dialects"][0]["expression"]
+        expr = m["expression"]["nonportable_dialects"][0]["expression"]
         assert "6 PRECEDING" in expr
 
         ext = self._get_cumulative_ext(m)
@@ -146,7 +146,7 @@ class TestOBMLtoOssieCumulative:
         m = self._find_metric(ossie, "MTD Revenue")
         assert m is not None
 
-        expr = m["expression"]["dialects"][0]["expression"]
+        expr = m["expression"]["nonportable_dialects"][0]["expression"]
         assert "PARTITION BY" in expr
         assert "month" in expr
 
@@ -161,7 +161,7 @@ class TestOBMLtoOssieCumulative:
         ossie, _ = self._convert()
         m = self._find_metric(ossie, "Derived Metric")
         assert m is not None
-        expr = m["expression"]["dialects"][0]["expression"]
+        expr = m["expression"]["nonportable_dialects"][0]["expression"]
         # Should contain the expanded SQL, not OBML refs
         assert "{[" not in expr
 

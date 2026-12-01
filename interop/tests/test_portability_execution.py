@@ -58,7 +58,7 @@ def _bare(document):
     """
     returned = copy.deepcopy(document)
     for metric in returned["metrics"]:
-        for entry in metric["expression"].get("dialects") or []:
+        for entry in metric["expression"].get("nonportable_dialects") or []:
             entry["expression"] = entry["expression"].replace("sales.", "")
     return returned
 
@@ -69,7 +69,7 @@ def _with_metric(document, name, expression, dialect="ANSI_SQL"):
     for metric in returned["metrics"]:
         if metric["name"] == name:
             metric["expression"] = {
-                "dialects": [{"dialect": dialect, "expression": expression}]
+                "nonportable_dialects": [{"dialect": dialect, "expression": expression}]
             }
     return returned
 
@@ -87,7 +87,7 @@ def _sales(fields, metric_expression):
                     {
                         "name": n,
                         "expression": {
-                            "dialects": [{"dialect": "ANSI_SQL", "expression": str(n)}]
+                            "nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": str(n)}]
                         },
                         "datatype": d,
                     }
@@ -99,7 +99,7 @@ def _sales(fields, metric_expression):
             {
                 "name": "m",
                 "expression": {
-                    "dialects": [
+                    "nonportable_dialects": [
                         {"dialect": "ANSI_SQL", "expression": metric_expression}
                     ]
                 },
@@ -212,7 +212,7 @@ def test_the_portable_sql_form_is_executed():
 
 def test_the_sql_form_is_ossie_sql_2026_and_shadows_that_entry():
     expression = {
-        "dialects": [
+        "nonportable_dialects": [
             {"dialect": "ANSI_SQL", "expression": "SUM(a)"},
             {"dialect": "OSSIE_SQL_2026", "expression": "SUM(b)"},
         ],
@@ -381,7 +381,7 @@ def test_subquery_in_a_field_is_refused(tmp_path):
     secret = tmp_path / "secret.txt"
     secret.write_text("secret", encoding="utf-8")
     returned = _sales(AMOUNT_STATUS, "SUM(amount) + 1")
-    returned["datasets"][0]["fields"][0]["expression"]["dialects"][0]["expression"] = (
+    returned["datasets"][0]["fields"][0]["expression"]["nonportable_dialects"][0]["expression"] = (
         f"(SELECT LENGTH(content) FROM read_text('{secret.as_posix()}'))"
     )
     (finding,) = execute.check(_sales(AMOUNT_STATUS, "SUM(amount)"), returned).findings
@@ -513,7 +513,7 @@ def _scoped(authored, returned, metric_name="total"):
             {
                 "name": metric_name,
                 "expression": {
-                    "dialects": [{"dialect": "ANSI_SQL", "expression": expression}]
+                    "nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": expression}]
                 },
             }
         ]
@@ -525,7 +525,7 @@ def _scoped(authored, returned, metric_name="total"):
                     {
                         "name": "amount",
                         "expression": {
-                            "dialects": [
+                            "nonportable_dialects": [
                                 {"dialect": "ANSI_SQL", "expression": "amount"}
                             ]
                         },

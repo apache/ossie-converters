@@ -244,7 +244,7 @@ public class OssieModelParser {
         if (exprBlock == null) {
             return result;
         }
-        List<Map<String, Object>> dialects = (List<Map<String, Object>>) exprBlock.get("dialects");
+        List<Map<String, Object>> dialects = (List<Map<String, Object>>) exprBlock.get("nonportable_dialects");
         if (dialects == null) {
             return result;
         }

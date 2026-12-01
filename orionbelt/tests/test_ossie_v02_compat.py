@@ -182,7 +182,7 @@ class TestEmittedVersion:
         # Dialects live on each expression, the schema-valid home.
         ossie = conv.OBMLtoOssie(_OBML_WITH_PK_AND_LABEL).convert()
         for metric in ossie.get("metrics", []):
-            tags = [d["dialect"] for d in metric["expression"]["dialects"]]
+            tags = [d["dialect"] for d in metric["expression"]["nonportable_dialects"]]
             assert "ANSI_SQL" in tags
 
     def test_vendor_tagged_per_entity_not_root(self) -> None:
@@ -230,7 +230,7 @@ class TestPrimaryKey:
                         {
                             "name": "amount",
                             "expression": {
-                                "dialects": [
+                                "nonportable_dialects": [
                                     {"dialect": "ANSI_SQL", "expression": "amount"}
                                 ]
                             },
@@ -296,6 +296,21 @@ class TestLegacyShim:
         assert ds["primary_key"] == ["order_id"]
         assert ds["unique_keys"] == [["order_id"], ["order_number"]]
 
+    def test_v01_input_moves_dialects_to_nonportable_dialects(self) -> None:
+        converter = conv.OssietoOBML(json.loads(json.dumps(_OSSIE_V01_INPUT)))
+        converter._normalize_legacy_v01()
+        expressions = [f["expression"] for f in converter.ossie["datasets"][0]["fields"]]
+        assert expressions == [
+            {"nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": "order_id"}]},
+            {"nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": "amount"}]},
+        ]
+        obml = conv.OssietoOBML(json.loads(json.dumps(_OSSIE_V01_INPUT))).convert()
+        columns = obml["dataObjects"]["Orders"]["columns"]
+        assert {name: column["code"] for name, column in columns.items()} == {
+            "order_id": "order_id",
+            "amount": "amount",
+        }
+
     def test_v01_input_warns(self) -> None:
         converter = conv.OssietoOBML(json.loads(json.dumps(_OSSIE_V01_INPUT)))
         converter.convert()
@@ -316,7 +331,7 @@ class TestLegacyShim:
                         {
                             "name": "order_id",
                             "expression": {
-                                "dialects": [
+                                "nonportable_dialects": [
                                     {"dialect": "ANSI_SQL", "expression": "order_id"}
                                 ]
                             },
@@ -387,7 +402,7 @@ class TestMAQLDialect:
                         {
                             "name": "amount",
                             "expression": {
-                                "dialects": [
+                                "nonportable_dialects": [
                                     {"dialect": "ANSI_SQL", "expression": "amount"}
                                 ]
                             },
@@ -400,7 +415,7 @@ class TestMAQLDialect:
                 {
                     "name": "total_revenue_maql",
                     "expression": {
-                        "dialects": [
+                        "nonportable_dialects": [
                             {"dialect": "MAQL", "expression": "SELECT SUM(amount)"},
                         ]
                     },

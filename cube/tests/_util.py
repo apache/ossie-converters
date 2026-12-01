@@ -120,7 +120,7 @@ def by_name(items):
 
 def expr_of(item, dialect="ANSI_SQL"):
     """The expression string of an Ossie field or metric in a given dialect."""
-    for entry in item["expression"]["dialects"]:
+    for entry in item["expression"]["nonportable_dialects"]:
         if entry["dialect"] == dialect:
             return entry["expression"]
     raise AssertionError(f"{item['name']} has no {dialect} expression")

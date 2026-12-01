@@ -93,7 +93,7 @@ def _documents(draw):
             "source": source,
             "fields": [{
                 "name": column,
-                "expression": {"dialects": [
+                "expression": {"nonportable_dialects": [
                     {"dialect": DIALECT, "expression": f"[{dataset_name}::{column}]"}
                 ]},
             }],
@@ -129,7 +129,7 @@ def _documents(draw):
         )
         document["metrics"] = [{
             "name": "m_0",
-            "expression": {"dialects": [{"dialect": DIALECT, "expression": expression}]},
+            "expression": {"nonportable_dialects": [{"dialect": DIALECT, "expression": expression}]},
         }]
 
     return document

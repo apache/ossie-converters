@@ -104,7 +104,7 @@ def test_attribute_becomes_quoted_ansi_field(document: OssieSemanticModel) -> No
     ds = _dataset(document, "BANK_TRANSACTIONS")
     assert len(ds.fields) == 13
     field = _field(ds, "TRANSACTION_ID")
-    assert field.expression.dialects == [
+    assert field.expression.nonportable_dialects == [
         OssieDialectExpression(dialect=OssieDialect.ANSI_SQL, expression='"TRANSACTION_ID"')
     ]
     assert _ext(field)["data_type"] == "STRING"
@@ -578,7 +578,7 @@ def test_empty_attribute_name_falls_back_without_double_quoting_expression() -> 
     attr = CatalogAttribute(urn="urn:ata:t:catalog:catalog-attribute:1", name="")
     field = attribute_to_field(attr, terms={}, used=set())
     assert field.name == '"column"'
-    assert field.expression.dialects[0].expression == '"column"'
+    assert field.expression.nonportable_dialects[0].expression == '"column"'
 
 
 def test_unrecognized_datatype_is_omitted_with_a_warning() -> None:
@@ -641,7 +641,7 @@ def test_delimiting_a_name_keeps_the_physical_name_in_source_and_expressions() -
     assert dataset.source == '"TX_2022-07"'
     field = dataset.fields[0]
     assert field.name == '"Customer Name"'
-    assert field.expression.dialects[0].expression == '"Customer Name"'
+    assert field.expression.nonportable_dialects[0].expression == '"Customer Name"'
 
 
 def test_keys_reference_the_declared_field_names() -> None:

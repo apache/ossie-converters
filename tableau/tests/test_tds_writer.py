@@ -28,7 +28,7 @@ CONN = SnowflakeConn("acct.snowflakecomputing.com", "WH", "DB", "SCH", "R")
 
 
 def _ex(dialect, e):
-    return {"dialects": [{"dialect": dialect, "expression": e}]}
+    return {"nonportable_dialects": [{"dialect": dialect, "expression": e}]}
 
 
 def _doc():

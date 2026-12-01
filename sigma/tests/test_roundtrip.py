@@ -42,7 +42,7 @@ def test_sigma_osi_sigma_roundtrip_through_yaml_serialization(fixture_name):
     assert next(iter(serialized)) == "version"
     assert serialized["name"] == spec["name"]
     assert "semantic_model" not in serialized
-    assert "dialects" not in serialized
+    assert "nonportable_dialects" not in serialized
     assert "vendors" not in serialized
     reparsed_document = OssieSemanticModel.model_validate(serialized)
     reconstructed_spec = OssieToSigmaConverter().convert(reparsed_document).output

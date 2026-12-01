@@ -483,7 +483,7 @@ def test_an_ossie_sql_calculated_column_wins_over_a_vendor_expression():
     semantic_model = _minimal()
     field = {"name": "Label", "datatype": "String"}
     field["expression"] = {
-        "dialects": [
+        "nonportable_dialects": [
             {"dialect": "BIGQUERY", "expression": "UNSUPPORTED(c)"},
             {"dialect": "OSSIE_SQL_2026", "expression": "c || ' suffix'"},
         ]
@@ -938,7 +938,7 @@ def test_a_portable_sql_metric_is_translated_to_dax():
 def test_the_portable_sql_form_wins_over_an_ossie_sql_dialect_entry():
     expression = {
         "sql": "SUM(c)",
-        "dialects": [{"dialect": "OSSIE_SQL_2026", "expression": "MIN(c)"}],
+        "nonportable_dialects": [{"dialect": "OSSIE_SQL_2026", "expression": "MIN(c)"}],
     }
     assert _metric_dax_for(expression) == "SUM('T'[C])"
 
@@ -952,7 +952,7 @@ def test_the_portable_sql_form_wins_over_a_stale_ansi_sql_entry():
                 "name": "M",
                 "expression": {
                     "sql": "SUM(c)",
-                    "dialects": [{"dialect": "ANSI_SQL", "expression": "MIN(c)"}],
+                    "nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": "MIN(c)"}],
                 },
             }
         ]
@@ -973,7 +973,7 @@ def test_a_dialect_entry_named_sql_is_opaque_not_the_portable_form():
             {
                 "name": "M",
                 "expression": {
-                    "dialects": [
+                    "nonportable_dialects": [
                         {"dialect": "sql", "expression": "SUM(c)"},
                         {"dialect": "ANSI_SQL", "expression": "MIN(c)"},
                     ]
@@ -992,7 +992,7 @@ def test_a_dialect_entry_named_sql_is_opaque_not_the_portable_form():
 def test_a_dax_variant_is_still_preferred_over_the_portable_sql_form():
     expression = {
         "sql": "SUM(c)",
-        "dialects": [{"dialect": "DAX", "expression": "SUMX('T', 'T'[C])"}],
+        "nonportable_dialects": [{"dialect": "DAX", "expression": "SUMX('T', 'T'[C])"}],
     }
     assert _metric_dax_for(expression) == "SUMX('T', 'T'[C])"
 
@@ -1044,7 +1044,7 @@ def test_the_best_readable_metric_dialect_is_selected(
     dialects, expected_dax, expected_dialect
 ):
     semantic_model = _minimal(
-        metrics=[{"name": "M", "expression": {"dialects": dialects}}]
+        metrics=[{"name": "M", "expression": {"nonportable_dialects": dialects}}]
     )
     with pytest.warns(UserWarning, match="no home table recorded"):
         bim = _convert(semantic_model)
@@ -1062,7 +1062,7 @@ def test_an_untranslatable_preferred_expression_is_not_replaced_without_warning(
             {
                 "name": "M",
                 "expression": {
-                    "dialects": [
+                    "nonportable_dialects": [
                         {"dialect": "ANSI_SQL", "expression": "SUM(c + c)"},
                         {"dialect": "OSSIE_SQL_2026", "expression": "SUM(c)"},
                     ]
@@ -1100,7 +1100,7 @@ def test_dax_is_preferred_over_ossie_sql():
             {
                 "name": "M",
                 "expression": {
-                    "dialects": [
+                    "nonportable_dialects": [
                         {"dialect": "OSSIE_SQL_2026", "expression": "SUM(c)"},
                         {"dialect": "DAX", "expression": "COUNTROWS(T)"},
                     ]
@@ -1134,7 +1134,9 @@ def _sql_form(expression):
     """Use portable SQL directly, or rewrite a legacy example's ANSI_SQL entry."""
     if "sql" in expression:
         return {"sql": expression["sql"]}
-    text = next(e["expression"] for e in expression["dialects"] if e["dialect"] == "ANSI_SQL")
+    text = next(
+        e["expression"] for e in expression["nonportable_dialects"] if e["dialect"] == "ANSI_SQL"
+    )
     return {"sql": text}
 
 
@@ -1420,6 +1422,27 @@ def test_wrapped_invalid_native_json_is_rejected(payload_key):
 def test_wrapped_mixed_extension_formats_are_rejected():
     model = _minimal(custom_extensions=[], nonportable_extensions=[])
     with pytest.raises(ConversionError, match="cannot mix legacy and current extensions"):
+        convert_ossie_to_semantic_model({"version": "0.1.1", "semantic_model": [model]})
+
+
+def test_wrapped_legacy_dialects_are_read_without_mutating_input():
+    model = _minimal()
+    field = model["datasets"][0]["fields"][0]
+    field["expression"] = {"dialects": [{"dialect": "ANSI_SQL", "expression": "c_legacy"}]}
+    result = convert_ossie_to_semantic_model({"version": "0.1.1", "semantic_model": [model]})
+    assert _column(_table(result, "T"), "C")["sourceColumn"] == "c_legacy"
+    assert field["expression"] == {
+        "dialects": [{"dialect": "ANSI_SQL", "expression": "c_legacy"}]
+    }
+
+
+def test_wrapped_mixed_dialect_formats_are_rejected():
+    model = _minimal()
+    model["datasets"][0]["fields"][0]["expression"] = {
+        "dialects": [{"dialect": "ANSI_SQL", "expression": "c"}],
+        "nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": "c"}],
+    }
+    with pytest.raises(ConversionError, match="cannot mix legacy dialects"):
         convert_ossie_to_semantic_model({"version": "0.1.1", "semantic_model": [model]})
 
 

@@ -43,7 +43,7 @@ TPCDS = Path(__file__).resolve().parents[2] / "ossie" / "examples" / "tpcds_sema
 # ---------------------------------------------------------------------------
 
 def _ansi(expr, dialect="ANSI_SQL"):
-    return {"dialects": [{"dialect": dialect, "expression": expr}]}
+    return {"nonportable_dialects": [{"dialect": dialect, "expression": expr}]}
 
 
 def _field(name, expr=None, is_time=None, datatype=None, label=None, description=None, dialect="ANSI_SQL"):
@@ -216,14 +216,14 @@ class TestExtractExpression:
     def test_primary_sql_is_the_authoritative_portable_expression(self, tag):
         expression = {"sql": "refund_id"}
         if tag is not None:
-            expression["dialects"] = [{"dialect": tag, "expression": "refund_id + 1"}]
+            expression["nonportable_dialects"] = [{"dialect": tag, "expression": "refund_id + 1"}]
         assert _extract_expression(expression, "f") == ("refund_id", "OSSIE_SQL_2026")
 
     @pytest.mark.parametrize("dialect", ["BIGQUERY", "ANSI_SQL"])
     def test_selected_dialect_precedes_primary_portable_sql(self, dialect):
         expression = {
             "sql": "primary_column",
-            "dialects": [
+            "nonportable_dialects": [
                 {"dialect": dialect, "expression": "preferred_column"},
                 {"dialect": "OSSIE_SQL_2026", "expression": "legacy_column"},
             ],
@@ -234,19 +234,19 @@ class TestExtractExpression:
     def test_unusable_primary_sql_falls_back_to_tagged_portable_sql(self, primary):
         expression = {
             "sql": primary,
-            "dialects": [{"dialect": "OSSIE_SQL_2026", "expression": "legacy_column"}],
+            "nonportable_dialects": [{"dialect": "OSSIE_SQL_2026", "expression": "legacy_column"}],
         }
         assert _extract_expression(expression, "f") == ("legacy_column", "OSSIE_SQL_2026")
 
     @pytest.mark.parametrize("blank", ["", "   "])
     @pytest.mark.parametrize("dialect", ["BIGQUERY", "ANSI_SQL"])
     def test_blank_tagged_expression_falls_back_to_primary_sql(self, dialect, blank):
-        expression = {"sql": "amount", "dialects": [{"dialect": dialect, "expression": blank}]}
+        expression = {"sql": "amount", "nonportable_dialects": [{"dialect": dialect, "expression": blank}]}
         assert _extract_expression(expression, "f") == ("amount", "OSSIE_SQL_2026")
 
     def test_blank_bigquery_expression_falls_back_to_ansi(self):
         expression = {
-            "dialects": [
+            "nonportable_dialects": [
                 {"dialect": "BIGQUERY", "expression": " "},
                 {"dialect": "ANSI_SQL", "expression": "amount"},
             ]
@@ -254,7 +254,7 @@ class TestExtractExpression:
         assert _extract_expression(expression, "f") == ("amount", "ANSI_SQL")
 
     def test_blank_only_dialects_warn_and_skip(self):
-        expression = {"dialects": [{"dialect": "BIGQUERY", "expression": "  "}]}
+        expression = {"nonportable_dialects": [{"dialect": "BIGQUERY", "expression": "  "}]}
         with pytest.warns(UserWarning, match="no usable BigQuery-compatible expression"):
             assert _extract_expression(expression, "f") == (None, None)
 
@@ -265,7 +265,7 @@ class TestExtractExpression:
 
     def test_prefers_bigquery_over_ansi(self):
         expression = {
-            "dialects": [
+            "nonportable_dialects": [
                 {"dialect": "ANSI_SQL", "expression": "LOWER(email)"},
                 {"dialect": "BIGQUERY", "expression": "SAFE_CAST(LOWER(email) AS STRING)"},
             ]
@@ -273,12 +273,12 @@ class TestExtractExpression:
         assert _extract_expression(expression, "f") == ("SAFE_CAST(LOWER(email) AS STRING)", "BIGQUERY")
 
     def test_falls_back_to_ansi(self):
-        expression = {"dialects": [{"dialect": "ANSI_SQL", "expression": "x"}]}
+        expression = {"nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": "x"}]}
         assert _extract_expression(expression, "f") == ("x", "ANSI_SQL")
 
     def test_falls_back_to_ossie_sql_after_ansi(self):
         expression = {
-            "dialects": [
+            "nonportable_dialects": [
                 {"dialect": "OSSIE_SQL_2026", "expression": "ossie_expr"},
                 {"dialect": "SNOWFLAKE", "expression": "snow_expr"},
             ]
@@ -286,7 +286,7 @@ class TestExtractExpression:
         assert _extract_expression(expression, "f") == ("ossie_expr", "OSSIE_SQL_2026")
 
     def test_unsupported_only_warns_and_skips(self):
-        expression = {"dialects": [{"dialect": "SNOWFLAKE", "expression": "x"}]}
+        expression = {"nonportable_dialects": [{"dialect": "SNOWFLAKE", "expression": "x"}]}
         with pytest.warns(UserWarning, match="Skipping"):
             assert _extract_expression(expression, "f") == (None, None)
 
@@ -304,7 +304,7 @@ def test_primary_sql_preserves_fields_and_metric_ownership(with_conflicts):
     def expression(primary, legacy):
         value = {"sql": primary}
         if with_conflicts:
-            value["dialects"] = [{"dialect": "OSSIE_SQL_2026", "expression": legacy}]
+            value["nonportable_dialects"] = [{"dialect": "OSSIE_SQL_2026", "expression": legacy}]
         return value
 
     model = _model(
@@ -1023,8 +1023,8 @@ class TestInputValidation:
             ({"datasets": [{"name": "t", "source": "s", "primary_key": [1]}]}, "Dataset 't'.*'primary_key'.*non-empty strings"),
             ({"datasets": [_dataset("t", [])], "metrics": [None]}, "Metric #1.*mapping"),
             ({"datasets": [_dataset("t", [])], "relationships": ["x"]}, "Relationship #1.*mapping"),
-            ({"datasets": [_dataset("t", [{"name": "f", "expression": {"dialects": ["ANSI_SQL"]}}])]}, "Field 't.f'.*dialect #1.*mapping"),
-            ({"datasets": [_dataset("t", [{"name": "f", "expression": {"dialects": "x"}}])]}, "Field 't.f'.*'dialects' must be a list"),
+            ({"datasets": [_dataset("t", [{"name": "f", "expression": {"nonportable_dialects": ["ANSI_SQL"]}}])]}, "Field 't.f'.*dialect #1.*mapping"),
+            ({"datasets": [_dataset("t", [{"name": "f", "expression": {"nonportable_dialects": "x"}}])]}, "Field 't.f'.*'nonportable_dialects' must be a list"),
             # YAML reads `2024` as an int and `yes` / `on` as booleans.
             ({"datasets": [{"name": 2024, "source": "a.b.c"}]}, "Dataset '2024'.*not a valid LookML view name"),
             ({"datasets": [_dataset("t", [])], "metrics": [{"name": True, "expression": _ansi("COUNT(*)")}]}, "Metric 'True'.*not a valid LookML name"),
@@ -1034,7 +1034,7 @@ class TestInputValidation:
             ({"datasets": [_dataset("a", [_field("id")]), _dataset("b", [_field("id")], primary_key=["id"])],
               "relationships": [_rel("r", ["a"], "b", ["id"], ["id"])]}, "Relationship 'r'.*'from' and 'to' must be dataset names"),
             ({"datasets": [_dataset("t", [{"name": "f", "expression": _ansi(1)}])]}, "Field 't.f'.*expression must be a string"),
-            ({"datasets": [_dataset("t", [{"name": "f", "expression": {"dialects": [{"dialect": 1, "expression": "x"}]}}])]}, "Field 't.f'.*'dialect' must be a string"),
+            ({"datasets": [_dataset("t", [{"name": "f", "expression": {"nonportable_dialects": [{"dialect": 1, "expression": "x"}]}}])]}, "Field 't.f'.*'dialect' must be a string"),
             ({"datasets": [_dataset("t", [_field("f", datatype=["Integer"])])]}, "Field 't.f'.*'datatype' must be a string"),
             ({"datasets": [{"name": "t", "source": 42}]}, "Dataset 't'.*'source' must be a string"),
             ({"datasets": [_dataset("t", [])], "description": True}, "Model.*'description' must be a string"),

@@ -970,8 +970,8 @@ def _publish_surface(model, resolver, reduced, cubes, members, issues,
                     f"{scope} has no static Ossie expression"
                     + (f": {reasons[0]}" if reasons else ""))
             item = copy.deepcopy(metrics[metric_names[key]])
-            item["expression"] = {"dialects": [{
-                "dialect": item["expression"]["dialects"][0]["dialect"],
+            item["expression"] = {"nonportable_dialects": [{
+                "dialect": item["expression"]["nonportable_dialects"][0]["dialect"],
                 "expression": resolver.inlined(*key)}]}
             published_metrics.append((key, item))
         item["name"] = member.output
@@ -1003,7 +1003,7 @@ def _publish_surface(model, resolver, reduced, cubes, members, issues,
     for (cube, measure), metric in published_metrics:
         dataset = datasets[cube]
         fields = lookup_map([field["name"] for field in dataset.get("fields", [])])
-        entry = metric["expression"]["dialects"][0]
+        entry = metric["expression"]["nonportable_dialects"][0]
         local = (native_local_expression(entry["expression"], entry["dialect"], cube,
                                          bare_source=True)
                  if scope_native_metrics and not resolver.has_foreign_measure_input(cube, measure)

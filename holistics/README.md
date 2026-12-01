@@ -41,7 +41,7 @@ Both sides write SQL, and the two are not the same text.
 
 - **Holistics SQL** is an AML `@sql` body. It interpolates through `{{ ... }}`, and it resolves inside the one
   model it sits in.
-- **Ossie SQL** is the `expression` of a `dialects[]` entry. It writes a reference as `dataset.field`, and its
+- **Ossie SQL** is the `expression` of a `nonportable_dialects[]` entry. It writes a reference as `dataset.field`, and its
   dialect tag names the warehouse it was written for.
 
 **Warehouse SQL** is what Holistics generates and sends to the database. This converter reads and writes the
