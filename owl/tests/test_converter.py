@@ -31,9 +31,9 @@ from pathlib import Path
 import pytest
 from rdflib import OWL, RDF, RDFS, Graph, Literal, Namespace, URIRef
 
+from ossie.models import OssieOntologyModel
 from ossie_ontology.converter.ossie_to_spec.converter import OssieToSpecConverter
 from ossie_ontology.model import FormulaFactory, OssieOntology
-from ossie_ontology.spec import OssieSpec
 
 from ossie_owl import OssieToOwlConverter, OwlToOssieConverter
 
@@ -138,7 +138,7 @@ def _no_warnings(convert, *args, **kwargs):
 def _people_owl(**options) -> Graph:
     text = _no_warnings(
         OssieToOwlConverter.convert_spec,
-        OssieSpec.load_yaml(PEOPLE_OSSIE),
+        OssieOntologyModel.from_ossie_yaml(PEOPLE_OSSIE),
         schema_id="https://example.org/people",
         **options,
     )
@@ -172,7 +172,7 @@ def flights_owl(flights_model: OssieOntology) -> Graph:
 
 
 @pytest.fixture(scope="module")
-def library_spec() -> OssieSpec:
+def library_spec() -> OssieOntologyModel:
     return _no_warnings(OwlToOssieConverter().convert_to_spec, LIBRARY_OWL)
 
 
@@ -258,7 +258,7 @@ def test_what_owl_cannot_hold_is_warned_about(flights_model: OssieOntology):
 def test_n_triples():
     text = _no_warnings(
         OssieToOwlConverter.convert_spec,
-        OssieSpec.load_yaml(PEOPLE_OSSIE),
+        OssieOntologyModel.from_ossie_yaml(PEOPLE_OSSIE),
         schema_id="https://example.org/people",
         output_format="nt",
     )
@@ -293,15 +293,15 @@ def test_convert_and_convert_spec_agree(flights_model: OssieOntology):
 # OWL -> Ossie
 
 
-def _concept(spec: OssieSpec, name: str):
+def _concept(spec: OssieOntologyModel, name: str):
     return next(c for c in spec.ontology if c.concept == name)
 
 
-def _relationships(spec: OssieSpec, concept: str) -> dict:
+def _relationships(spec: OssieOntologyModel, concept: str) -> dict:
     return {r.name: r for r in _concept(spec, concept).relationships}
 
 
-def test_classes_become_entity_types(library_spec: OssieSpec):
+def test_classes_become_entity_types(library_spec: OssieOntologyModel):
     assert library_spec.name == "Library"
     assert library_spec.prefixes == {"lib": "https://example.org/library/"}
     assert _concept(library_spec, "Person").extends == ["Agent"]
@@ -309,7 +309,7 @@ def test_classes_become_entity_types(library_spec: OssieSpec):
     assert _concept(library_spec, "Book").iri == "lib:Book"
 
 
-def test_properties_become_relationships_of_their_domain(library_spec: OssieSpec):
+def test_properties_become_relationships_of_their_domain(library_spec: OssieOntologyModel):
     book = _relationships(library_spec, "Book")
     assert set(book) == {"isbn", "author", "pages", "format"}
     assert {name: [r.concept for r in rel.roles] for name, rel in book.items()} == {
@@ -322,7 +322,7 @@ def test_properties_become_relationships_of_their_domain(library_spec: OssieSpec
     assert book["isbn"].description == "The ISBN of the book."
 
 
-def test_cardinalities_and_keys(library_spec: OssieSpec):
+def test_cardinalities_and_keys(library_spec: OssieOntologyModel):
     book = _relationships(library_spec, "Book")
     # A functional property and `owl:maxCardinality 1` both mean one value.
     assert {name: rel.multiplicity for name, rel in book.items()} == {
@@ -336,7 +336,7 @@ def test_cardinalities_and_keys(library_spec: OssieSpec):
     assert _concept(library_spec, "Book").identify_by == ["isbn"]
 
 
-def test_value_restrictions(library_spec: OssieSpec):
+def test_value_restrictions(library_spec: OssieOntologyModel):
     # A datatype restriction becomes a value range on the relationship.
     assert _relationships(library_spec, "Book")["pages"].requires == ["Integer >= 1"]
     # A class defined by `owl:oneOf` becomes a value type that lists its values.
@@ -345,10 +345,11 @@ def test_value_restrictions(library_spec: OssieSpec):
     assert format_.requires == ["Format IN ('Hardcover', 'Paperback')"]
 
 
-def test_property_without_a_domain_is_dropped(library_spec: OssieSpec):
+def test_property_without_a_domain_is_dropped(library_spec: OssieOntologyModel):
     # An Ossie relationship belongs to a concept, so `lib:related` has nowhere
-    # to go, and this is not reported.
-    names = {r.name for c in library_spec.ontology for r in c.relationships}
+    # to go, and this is not reported. A concept with no relationships has
+    # `relationships: None`, not an empty list.
+    names = {r.name for c in library_spec.ontology for r in c.relationships or ()}
     assert "related" not in names
 
 
@@ -369,7 +370,7 @@ def test_runtime_model_is_built(tmp_path: Path):
     assert model.ontology.lookup_concept("Format").is_value_type
 
 
-def test_spec_then_model(library_spec: OssieSpec):
+def test_spec_then_model(library_spec: OssieOntologyModel):
     # The same model as `convert`, built in two steps.
     model = OwlToOssieConverter().to_model(library_spec)
     assert {c.name for c in model.ontology.concepts() if not c.is_builtin} == {
@@ -409,7 +410,7 @@ def test_pattern_is_not_parsed_yet():
     _no_warnings(OwlToOssieConverter(formula_factory=FormulaFactory()).convert, document)
 
 
-def test_n_triples_input(library_spec: OssieSpec):
+def test_n_triples_input(library_spec: OssieOntologyModel):
     n_triples = Graph().parse(data=LIBRARY_OWL, format="turtle").serialize(format="nt")
     from_nt = _no_warnings(OwlToOssieConverter().convert_to_spec, n_triples)
     assert {c.concept for c in from_nt.ontology} == {c.concept for c in library_spec.ontology}
@@ -426,7 +427,7 @@ def test_ontology_name():
 def test_round_trip_keeps_classes_subtypes_and_counts():
     owl = _no_warnings(
         OssieToOwlConverter.convert_spec,
-        OssieSpec.load_yaml(PEOPLE_OSSIE),
+        OssieOntologyModel.from_ossie_yaml(PEOPLE_OSSIE),
         schema_id="https://example.org/people",
     )
     back = _no_warnings(OwlToOssieConverter().convert_to_spec, owl)

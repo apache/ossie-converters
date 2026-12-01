@@ -33,9 +33,9 @@ from pathlib import Path
 
 import ohi_linkml
 
+from ossie.models import OssieOntologyModel
 from ossie_ontology.converter.spec_to_ossie.converter import SpecToOssieConverter
 from ossie_ontology.model import FormulaFactory, MappingFormulaFactory, OssieOntology
-from ossie_ontology.spec import OssieSpec
 
 
 class OwlToOssieConverter:
@@ -109,7 +109,7 @@ class OwlToOssieConverter:
         document: str,
         name: str | None = None,
         metadata_language: str = "en",
-    ) -> OssieSpec:
+    ) -> OssieOntologyModel:
         """Convert an ontology, stopping at the spec DTO.
 
         The shorter path when the caller only wants to write the Ossie document
@@ -117,7 +117,7 @@ class OwlToOssieConverter:
         """
         return self._to_spec(document, name, metadata_language)
 
-    def to_model(self, spec: OssieSpec) -> OssieOntology:
+    def to_model(self, spec: OssieOntologyModel) -> OssieOntology:
         """Build the runtime model from a spec DTO, such as one from
         `convert_to_spec`, with this converter's formula factories. Raises if
         the document is not valid Ossie."""
@@ -127,7 +127,7 @@ class OwlToOssieConverter:
         ).convert(spec)
 
     @staticmethod
-    def _to_spec(document: str, name: str | None, metadata_language: str) -> OssieSpec:
+    def _to_spec(document: str, name: str | None, metadata_language: str) -> OssieOntologyModel:
         # Called straight from every public method, so stacklevel=3 always
         # points the warnings at the caller's code rather than at this module.
         # No input format is passed: ohi's Turtle reader also reads N-Triples.
@@ -137,7 +137,7 @@ class OwlToOssieConverter:
                 warnings.warn(warning, UserWarning, stacklevel=3)
             # "schema" keeps what the ontology defines, and leaves out the
             # LinkML built-in types it imports (Int8, Float16, ...).
-            return OssieSpec.load_yaml(schema.ossie(
+            return OssieOntologyModel.from_ossie_yaml(schema.ossie(
                 pruning_mode="schema",
                 format="yaml",
                 metadata_language=metadata_language,
