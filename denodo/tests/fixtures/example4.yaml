@@ -7,40 +7,28 @@ datasets:
   fields:
   - name: nation_name
     expression:
-      dialects:
-      - dialect: ANSI_SQL
-        expression: '"#nation".n_name'
+      sql: '"#nation".n_name'
 - name: '"#orders"'
   source: psql_tpch_orders
   fields:
   - name: order_date
     expression:
-      dialects:
-      - dialect: ANSI_SQL
-        expression: '"#orders".o_orderdate'
+      sql: '"#orders".o_orderdate'
 - name: customer
   source: psql_tpch_customer
   fields:
   - name: customer_address_full
     expression:
-      dialects:
-      - dialect: ANSI_SQL
-        expression: concat(customer.c_address, '-', "#nation".n_name)
+      sql: concat(customer.c_address, '-', "#nation".n_name)
   - name: customer_name
     expression:
-      dialects:
-      - dialect: ANSI_SQL
-        expression: customer.c_name
+      sql: customer.c_name
   - name: '"#customer_address"'
     expression:
-      dialects:
-      - dialect: ANSI_SQL
-        expression: customer.c_address
+      sql: customer.c_address
   - name: customer_comment
     expression:
-      dialects:
-      - dialect: ANSI_SQL
-        expression: customer.c_comment
+      sql: customer.c_comment
 relationships:
 - name: psql_tpch_nation_psql_tpch_customer
   from: customer
@@ -55,14 +43,10 @@ relationships:
 metrics:
 - name: '"#count_order_keys"'
   expression:
-    dialects:
-    - dialect: ANSI_SQL
-      expression: count("#orders".o_orderkey)
+    sql: count("#orders".o_orderkey)
 - name: order_average_value
   expression:
-    dialects:
-    - dialect: ANSI_SQL
-      expression: avg("#orders".o_totalprice)
+    sql: avg("#orders".o_totalprice)
 nonportable_extensions:
 - vendor_name: DENODO
   data: '{"folder": "/3. views", "context": {"I18N": "us_pst"}, "tags": ["sales_data",

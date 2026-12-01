@@ -30,33 +30,23 @@ datasets:
     fields:
       - name: ss_item_sk
         expression:
-          dialects:
-            - dialect: ANSI_SQL
-              expression: ss_item_sk
+          sql: ss_item_sk
         datatype: Integer
       - name: ss_ticket_number
         expression:
-          dialects:
-            - dialect: ANSI_SQL
-              expression: ss_ticket_number
+          sql: ss_ticket_number
         datatype: Integer
       - name: ss_customer_sk
         expression:
-          dialects:
-            - dialect: ANSI_SQL
-              expression: ss_customer_sk
+          sql: ss_customer_sk
         datatype: Integer
       - name: ss_ext_sales_price
         expression:
-          dialects:
-            - dialect: ANSI_SQL
-              expression: ss_ext_sales_price
+          sql: ss_ext_sales_price
         datatype: Decimal
       - name: ss_net_profit
         expression:
-          dialects:
-            - dialect: ANSI_SQL
-              expression: ss_net_profit
+          sql: ss_net_profit
         datatype: Decimal
 
   - name: customer
@@ -65,9 +55,7 @@ datasets:
     fields:
       - name: c_customer_sk
         expression:
-          dialects:
-            - dialect: ANSI_SQL
-              expression: c_customer_sk
+          sql: c_customer_sk
         datatype: Integer
 
 relationships:
@@ -88,9 +76,7 @@ metrics:
   # Only OSSIE_SQL_2026 dialect
   - name: total_profit_ossie
     expression:
-      dialects:
-        - dialect: OSSIE_SQL_2026
-          expression: SUM(store_sales.ss_net_profit)
+      sql: SUM(store_sales.ss_net_profit)
     description: Metric defined only with the OSSIE_SQL_2026 dialect
     datatype: Decimal
 
@@ -98,22 +84,13 @@ metrics:
   - name: avg_sales_sql_precedence
     expression:
       sql: AVG(store_sales.ss_ext_sales_price)
-      dialects:
-        - dialect: OSSIE_SQL_2026
-          expression: MAX(store_sales.ss_ext_sales_price)
-        - dialect: ANSI_SQL
-          expression: MIN(store_sales.ss_ext_sales_price)
     description: sql must take precedence over OSSIE_SQL_2026 and ANSI_SQL
     datatype: Decimal
 
   # OSSIE_SQL_2026 wins over ANSI_SQL
   - name: max_profit_ossie_precedence
     expression:
-      dialects:
-        - dialect: ANSI_SQL
-          expression: MIN(store_sales.ss_net_profit)
-        - dialect: OSSIE_SQL_2026
-          expression: MAX(store_sales.ss_net_profit)
+      sql: MAX(store_sales.ss_net_profit)
     description: OSSIE_SQL_2026 must take precedence over ANSI_SQL
     datatype: Decimal
 
@@ -121,7 +98,7 @@ metrics:
   - name: customer_count_denodo_precedence
     expression:
       sql: COUNT(customer.c_customer_sk)
-      dialects:
+      nonportable_dialects:
         - dialect: DENODO
           expression: COUNT(DISTINCT customer.c_customer_sk)
     description: DENODO dialect must take precedence over sql

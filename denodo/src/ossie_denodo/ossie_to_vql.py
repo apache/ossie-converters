@@ -565,13 +565,15 @@ def _prefix_identifiers_in_expr(expr: str, source_view: str) -> str:
 def _extract_expression(expression: dict | None) -> str | None:
     """Extract the best expression string from an Ossie expression dict.
 
-        Preference order: DENODO dialect → ``sql`` → OSSIE_SQL_2026 dialect →
-    ANSI_SQL dialect → first available.
+    Preference order: DENODO entry in ``nonportable_dialects`` → ``sql`` →
+    first available ``nonportable_dialects`` entry.
     """
     if not expression or not isinstance(expression, dict):
         return None
 
-    dialects: list[dict] = [d for d in expression.get("dialects") or [] if isinstance(d, dict)]
+    dialects: list[dict] = [
+        d for d in expression.get("nonportable_dialects") or [] if isinstance(d, dict)
+    ]
     by_dialect = {d.get("dialect"): d.get("expression") for d in dialects}
 
     if by_dialect.get("DENODO"):

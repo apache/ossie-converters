@@ -238,11 +238,7 @@ def _dim_field_to_ossie(
 
     result = {
         "name": field_name,
-        "expression": {
-            "dialects": [
-                {"dialect": "ANSI_SQL", "expression": expr_str}
-            ]
-        },
+        "expression": {"sql": expr_str},
     }
     if description:
         result["description"] = description
@@ -404,11 +400,7 @@ def _build_metrics(mv: MetricViewModel) -> list[dict]:
         metric_name = m.name
         metric = {
             "name": metric_name,
-            "expression": {
-                "dialects": [
-                    {"dialect": "ANSI_SQL", "expression": m.expression}
-                ]
-            },
+            "expression": {"sql": m.expression},
         }
         desc = mv.field_descriptions.get(metric_name.strip('"'))
         if desc:

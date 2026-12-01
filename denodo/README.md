@@ -108,24 +108,16 @@ datasets:
     fields:
       - name: customer_address_full
         expression:
-          dialects:
-            - dialect: ANSI_SQL
-              expression: concat(customer.c_address, '-', nation.n_name)
+          sql: concat(customer.c_address, '-', nation.n_name)
       - name: customer_name
         expression:
-          dialects:
-            - dialect: ANSI_SQL
-              expression: customer.c_name
+          sql: customer.c_name
       - name: customer_address
         expression:
-          dialects:
-            - dialect: ANSI_SQL
-              expression: customer.c_address
+          sql: customer.c_address
       - name: customer_comment
         expression:
-          dialects:
-            - dialect: ANSI_SQL
-              expression: customer.c_comment
+          sql: customer.c_comment
     nonportable_extensions:
       - vendor_name: DENODO
         data: '{"fields_dimension":{"customer_address_full": "dim_customer", "customer_name":"dim_customer"}}'
@@ -217,9 +209,7 @@ Example:
 fields:
   - name: year
     expression:
-      dialects:
-        - dialect: ANSI_SQL
-          expression: getyear(dates.full_date)
+      sql: getyear(dates.full_date)
     nonportable_extensions:
       - vendor_name: DENODO
         data: '{"sourcetyperadix": "10", "sourcetypesize": "10", "sourcetypeid": "4"}'

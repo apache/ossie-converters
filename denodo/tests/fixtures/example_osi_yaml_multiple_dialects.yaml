@@ -12,28 +12,22 @@ datasets:
   fields:
   - name: order_id
     expression:
-      dialects:
-      - dialect: ANSI_SQL
-        expression: order_id
+      sql: order_id
     description: Order identifier
   - name: customer_id
     expression:
-      dialects:
-      - dialect: ANSI_SQL
-        expression: customer_id
+      sql: customer_id
     description: Customer identifier
   - name: order_date
     expression:
-      dialects:
-      - dialect: ANSI_SQL
-        expression: order_date
+      sql: order_date
     datatype: Date
     dimension:
       is_time: true
     description: Order date
   - name: order_date_year
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: SNOWFLAKE
         expression: year(order_date)
       - dialect: DATABRICKS
@@ -44,9 +38,7 @@ datasets:
     description: Order date
   - name: amount
     expression:
-      dialects:
-      - dialect: ANSI_SQL
-        expression: amount
+      sql: amount
     description: Order amount
   nonportable_extensions:
   - vendor_name: DENODO
@@ -59,23 +51,18 @@ datasets:
   fields:
   - name: id
     expression:
-      dialects:
-      - dialect: ANSI_SQL
-        expression: id
+      sql: id
     description: Customer identifier
   - name: customer_full_name
     expression:
-      dialects:
+      sql: customer_lastname || ","|| customer_name
+      nonportable_dialects:
       - dialect: DATABRICKS
         expression: concat(customer_lastname,",",customer_name)
-      - dialect: ANSI_SQL
-        expression: customer_lastname || ","|| customer_name
     description: Customer full name
   - name: email
     expression:
-      dialects:
-      - dialect: ANSI_SQL
-        expression: email
+      sql: email
     description: Customer email
   nonportable_extensions:
   - vendor_name: DENODO
@@ -90,9 +77,7 @@ relationships:
 metrics:
 - name: total_revenue
   expression:
-    dialects:
-    - dialect: ANSI_SQL
-      expression: SUM(orders.amount)
+    sql: SUM(orders.amount)
   description: Total revenue from all orders
   ai_context:
     synonyms:
@@ -100,9 +85,7 @@ metrics:
     - revenue
 - name: customer_count
   expression:
-    dialects:
-    - dialect: ANSI_SQL
-      expression: COUNT(DISTINCT customers.id)
+    sql: COUNT(DISTINCT customers.id)
   description: Total number of customers
   ai_context:
     synonyms:
