@@ -23,10 +23,10 @@ from ossie import (
     OssieDataset,
     OssieDialect,
     OssieDialectExpression,
-    OssieDocument,
     OssieExpression,
     OssieField,
     OssieMetric,
+    OssieSemanticModel,
 )
 
 from ossie import OssieRelationship
@@ -59,7 +59,7 @@ def test_foreign_origin_document_synthesizes_valid_spec():
     """An Ossie document never touched by Sigma (no SIGMA nonportable_extensions) must
     still convert to a structurally valid Sigma spec, with synthesized ids and
     formulas best-effort translated from ANSI SQL."""
-    document = OssieDocument.model_validate(
+    document = OssieSemanticModel.model_validate(
         yaml.safe_load((EXAMPLES_DIR / "tpcds_semantic_model.yaml").read_text())
     )
     result = OssieToSigmaConverter().convert(document)
@@ -73,7 +73,7 @@ def test_foreign_origin_document_synthesizes_valid_spec():
     store_sales = next(e for p in spec["pages"] for e in p["elements"] if e["name"] == "store_sales")
     assert all("id" in c and "formula" in c for c in store_sales["columns"])
     # Plain passthrough columns get no explicit `name` (matches Sigma's own convention).
-    plain_column = next(c for c in store_sales["columns"] if c["formula"] == "[ss_sold_date_sk]")
+    plain_column = next(c for c in store_sales["columns"] if c["formula"] == "[store_sales/ss_sold_date_sk]")
     assert "name" not in plain_column
 
     # Single-dataset metrics are attached to their owning element ...
@@ -85,7 +85,7 @@ def test_foreign_origin_document_synthesizes_valid_spec():
 
 
 def test_ids_are_deterministic_across_repeated_conversions():
-    document = OssieDocument.model_validate(
+    document = OssieSemanticModel.model_validate(
         yaml.safe_load((EXAMPLES_DIR / "tpcds_semantic_model.yaml").read_text())
     )
     spec_1 = OssieToSigmaConverter().convert(document).output
@@ -106,7 +106,7 @@ def test_synthesized_ids_are_stable_across_processes():
 def test_relationship_ids_are_scoped_by_owning_dataset():
     """Two unrelated relationships sharing a name, on different table pairs, must not
     collide onto the same synthesized Sigma relationship id."""
-    document = OssieDocument(
+    document = OssieSemanticModel(
         name="m",
         datasets=[
             OssieDataset(name="orders", source="db.public.orders"),
@@ -137,7 +137,7 @@ def test_relationship_ids_are_scoped_by_owning_dataset():
 
 def test_legacy_semantic_model_wrapper_is_rejected():
     with pytest.raises(ValidationError, match="semantic_model"):
-        OssieDocument(semantic_model=[])
+        OssieSemanticModel(semantic_model=[])
 
 
 def test_relationship_column_arity_mismatch_is_recorded_not_silently_truncated():
@@ -145,7 +145,7 @@ def test_relationship_column_arity_mismatch_is_recorded_not_silently_truncated()
     only needs to be non-empty), so a compound-key relationship with unequal lengths
     is legal input. zip() truncates to the shorter array; that must be a recorded
     issue, not a silent drop of the extra key column(s)."""
-    document = OssieDocument(
+    document = OssieSemanticModel(
         name="m",
         datasets=[
             OssieDataset(name="orders", source="db.public.orders"),
@@ -180,7 +180,7 @@ def test_relationship_arity_mismatch_element_names_are_scoped_by_owning_dataset(
     test_relationship_ids_are_scoped_by_owning_dataset); an arity-mismatch issue's
     element_name must be scoped the same way, or two unrelated relationships sharing a
     name on different table pairs become indistinguishable in the issue list."""
-    document = OssieDocument(
+    document = OssieSemanticModel(
         name="m",
         datasets=[
             OssieDataset(name="orders", source="db.public.orders"),
@@ -247,7 +247,7 @@ def test_sql_only_dialect_exports_fields_and_places_metrics(dialect, amount, met
     def expression(sql):
         return OssieExpression(dialects=[OssieDialectExpression(dialect=dialect, expression=sql)])
 
-    document = OssieDocument(
+    document = OssieSemanticModel(
         name="m",
         datasets=[
             OssieDataset(
@@ -269,7 +269,7 @@ def test_sql_only_dialect_exports_fields_and_places_metrics(dialect, amount, met
     result = OssieToSigmaConverter().convert(document)
     customers, element = result.output["pages"][0]["elements"]
     assert not customers.get("metrics")
-    assert [column["formula"] for column in element["columns"]] == ["[amount]", "([amount] * 0.9)"]
+    assert [column["formula"] for column in element["columns"]] == ["[orders/amount]", "([orders/amount] * 0.9)"]
     assert [metric["formula"] for metric in element["metrics"]] == ["Sum([amount])"]
     assert not result.issues
 
@@ -278,7 +278,7 @@ def test_untranslatable_expression_omits_the_column_instead_of_faking_a_formula(
     """`formula` is required on every Sigma column and the data model API validates the
     whole document before applying any of it, so a placeholder would fail the entire
     upload rather than degrade one column."""
-    document = OssieDocument(
+    document = OssieSemanticModel(
         name="m",
         datasets=[
             OssieDataset(
@@ -357,7 +357,7 @@ def test_untranslatable_expression_omits_the_column_instead_of_faking_a_formula(
 def test_null_returning_ansi_metrics_are_kept(sql, expected_formula):
     """A metric that returns NULL for some inputs (a gate or a guarded ratio) must
     reach the Sigma spec instead of being omitted as not translatable."""
-    document = OssieDocument(
+    document = OssieSemanticModel(
         name="m",
         datasets=[
             OssieDataset(
@@ -398,7 +398,7 @@ def test_authoritative_sql_exports_fields_and_places_metrics(with_sibling):
                                            expression="0")] if with_sibling else None
         return OssieExpression(sql=sql, dialects=dialects)
 
-    document = OssieDocument(
+    document = OssieSemanticModel(
         name="m",
         datasets=[
             OssieDataset(
@@ -413,7 +413,7 @@ def test_authoritative_sql_exports_fields_and_places_metrics(with_sibling):
     result = OssieToSigmaConverter().convert(document)
     element = result.output["pages"][0]["elements"][0]
 
-    assert [column["formula"] for column in element["columns"]] == ["([amount] * 2)"]
+    assert [column["formula"] for column in element["columns"]] == ["([orders/amount] * 2)"]
     assert [metric["formula"] for metric in element["metrics"]] == ["Sum([amount])"]
     assert not result.issues
 
@@ -425,7 +425,7 @@ def test_export_reports_functions_with_untranslated_options(dialect):
             dialects=[OssieDialectExpression(dialect=dialect, expression=sql)]
         ))
 
-    document = OssieDocument(name="m", datasets=[
+    document = OssieSemanticModel(name="m", datasets=[
         OssieDataset(name="orders", source="db.sch.orders", fields=[
             field("rounded", "ROUND(amount, 2)"),
             field("left_trimmed", "LTRIM(name)"),
@@ -435,7 +435,7 @@ def test_export_reports_functions_with_untranslated_options(dialect):
     ])
     result = OssieToSigmaConverter().convert(document)
     columns = result.output["pages"][0]["elements"][0]["columns"]
-    assert [column["formula"] for column in columns] == ["Round([amount])", "Trim([name])"]
+    assert [column["formula"] for column in columns] == ["Round([orders/amount])", "Trim([orders/name])"]
     assert {issue.element_name for issue in result.issues
             if issue.issue_type == ConverterIssueType.EXPRESSION_NOT_TRANSLATABLE} == {
         "orders.rounded", "orders.left_trimmed",
@@ -444,14 +444,14 @@ def test_export_reports_functions_with_untranslated_options(dialect):
 
 def test_synthesized_spec_carries_a_schema_version():
     """`schemaVersion` is required by the create/update endpoints."""
-    document = OssieDocument.model_validate(
+    document = OssieSemanticModel.model_validate(
         yaml.safe_load((EXAMPLES_DIR / "tpcds_semantic_model.yaml").read_text())
     )
     assert OssieToSigmaConverter().convert(document).output["schemaVersion"] == 1
 
 
 def test_only_numeric_datatypes_get_a_coarse_format_and_dates_never_get_kind_date():
-    document = OssieDocument(
+    document = OssieSemanticModel(
         name="m",
         datasets=[
             OssieDataset(
@@ -486,7 +486,7 @@ def test_only_numeric_datatypes_get_a_coarse_format_and_dates_never_get_kind_dat
     )
 
     columns = OssieToSigmaConverter().convert(document).output["pages"][0]["elements"][0]["columns"]
-    kinds = {c["formula"].strip("[]"): c["format"]["kind"] for c in columns if "format" in c}
+    kinds = {c["formula"].strip("[]").rsplit("/", 1)[-1]: c["format"]["kind"] for c in columns if "format" in c}
     assert kinds == {
         "integer": "number",
         "decimal": "number",
@@ -495,7 +495,7 @@ def test_only_numeric_datatypes_get_a_coarse_format_and_dates_never_get_kind_dat
     # Only number columns get a format. Date columns get none, so Sigma uses its own
     # default. We must never write the format "date": Sigma does not know that name and
     # would reject the whole model.
-    assert {c["formula"].strip("[]") for c in columns if "format" not in c} == {
+    assert {c["formula"].strip("[]").rsplit("/", 1)[-1] for c in columns if "format" not in c} == {
         "date",
         "datetime",
         "datetimetz",
@@ -510,7 +510,7 @@ def _relationship_model(
     dim_day_key: str = "date_key",
     reverse: bool = False,
     dim_day_dialect: OssieDialect = OssieDialect.ANSI_SQL,
-) -> OssieDocument:
+) -> OssieSemanticModel:
     """One fact joined to two dimensions: one on a differently named column, one on a
     column that has the same name on both sides."""
 
@@ -534,7 +534,7 @@ def _relationship_model(
         dataset("dim_day_alt", "calendar_date"),
         dataset("fact_day", "calendar_date"),
     ]
-    return OssieDocument(
+    return OssieSemanticModel(
         name="m",
         datasets=datasets[::-1] if reverse else datasets,
         relationships=[
@@ -574,6 +574,65 @@ def test_relationship_keys_use_the_column_id_of_each_side(reverse):
         assert key["targetColumnId"] == target["columns"][0]["id"]
         assert key["targetColumnId"] in {c["id"] for c in target["columns"]}
     assert not result.issues
+
+
+def _aliased_field_model(ambiguous: bool = False) -> OssieSemanticModel:
+    """A dimension whose field is named for an entity but whose expression is the
+    warehouse column, which is what msi-to-ossie emits for a MetricFlow entity with
+    an `expr`. The relationship then keys on the expression, not the field name."""
+
+    def field(name: str, expression: str) -> OssieField:
+        return OssieField(
+            name=name,
+            expression=OssieExpression(
+                dialects=[OssieDialectExpression(dialect=OssieDialect.ANSI_SQL, expression=expression)]
+            ),
+        )
+
+    dim_fields = [field("merchant_id", "merchant_1_id")]
+    if ambiguous:
+        dim_fields.append(field("merchant_id_again", "merchant_1_id"))
+    return OssieSemanticModel(
+        name="m",
+        datasets=[
+            OssieDataset(name="dim_merchant", source="db.public.dim_merchant", fields=dim_fields),
+            OssieDataset(
+                name="fact_sales",
+                source="db.public.fact_sales",
+                fields=[field("merchant_id", "merchant_id")],
+            ),
+        ],
+        relationships=[
+            OssieRelationship(
+                name="fact_sales_to_dim_merchant",
+                **{"from": "fact_sales"},
+                to="dim_merchant",
+                from_columns=["merchant_id"],
+                to_columns=["merchant_1_id"],
+            )
+        ],
+    )
+
+
+def test_relationship_key_resolves_through_a_field_expression():
+    """`to_columns` naming a field's expression rather than the field still resolves."""
+    result = OssieToSigmaConverter().convert(_aliased_field_model())
+
+    elements = {e["name"]: e for p in result.output["pages"] for e in p["elements"]}
+    [relationship] = elements["fact_sales"]["relationships"]
+    [key] = relationship["keys"]
+    assert key["targetColumnId"] == elements["dim_merchant"]["columns"][0]["id"]
+    assert not result.issues
+
+
+def test_ambiguous_field_expression_is_not_guessed_at():
+    """Two fields sharing one expression cannot identify a column, so the fallback
+    declines and the existing unresolved-column issue is reported as before."""
+    result = OssieToSigmaConverter().convert(_aliased_field_model(ambiguous=True))
+
+    unresolved = [i for i in result.issues if i.issue_type is ConverterIssueType.RELATIONSHIP_COLUMN_UNRESOLVED]
+    assert len(unresolved) == 1
+    assert "merchant_1_id" in unresolved[0].detail
 
 
 def test_relationship_column_missing_from_its_dataset_is_reported():

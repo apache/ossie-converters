@@ -15,7 +15,7 @@
 # specific language governing permissions and limitations
 # under the License.
 
-"""Sigma data model spec (JSON) -> Apache Ossie (OssieDocument)."""
+"""Sigma data model spec (JSON) -> Apache Ossie (OssieSemanticModel)."""
 
 from __future__ import annotations
 
@@ -26,11 +26,11 @@ from ossie import (
     OssieDataset,
     OssieDialect,
     OssieDialectExpression,
-    OssieDocument,
     OssieExpression,
     OssieField,
     OssieMetric,
     OssieRelationship,
+    OssieSemanticModel,
     OssieVendor,
 )
 
@@ -189,9 +189,9 @@ class _ElementIndex:
 
 
 class SigmaToOssieConverter:
-    """Converts a Sigma data model spec (as parsed JSON) into an :class:`OssieDocument`."""
+    """Converts a Sigma data model spec (as parsed JSON) into an :class:`OssieSemanticModel`."""
 
-    def convert(self, spec: dict[str, Any]) -> ConverterResult[OssieDocument]:
+    def convert(self, spec: dict[str, Any]) -> ConverterResult[OssieSemanticModel]:
         issues: list[ConverterIssue] = []
 
         elements: list[tuple[dict[str, Any], dict[str, Any]]] = []  # (page, element)
@@ -243,13 +243,22 @@ class SigmaToOssieConverter:
                 )
 
             fields: list[OssieField] = []
+            field_sources = {
+                _column_display_name(column): column.get("formula", "")
+                for column in element.get("columns") or []
+                if column.get("id")
+            } if source_kind == "warehouse-table" else None
             for column in element.get("columns") or []:
                 column_id = _require_id(column, "column", dataset_name, issues)
                 if column_id is None:
                     continue
                 formula = column.get("formula", "")
                 field_name = _column_display_name(column)
-                expression = build_expression(formula, dataset_alias=dataset_name)
+                expression = build_expression(
+                    formula, dataset_alias=dataset_name, field_sources=field_sources,
+                    field_name=field_name,
+                    source_alias=(source.get("path") or [None])[-1] if source_kind == "warehouse-table" else None,
+                )
                 if not any(d.dialect == OssieDialect.ANSI_SQL for d in expression.dialects):
                     issues.append(
                         ConverterIssue(
@@ -486,7 +495,7 @@ class SigmaToOssieConverter:
                     )
                 )
 
-        document = OssieDocument(
+        document = OssieSemanticModel(
             name=spec.get("name", "sigma_data_model"),
             description=spec.get("description"),
             datasets=datasets,

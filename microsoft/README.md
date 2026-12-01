@@ -181,14 +181,15 @@ in the Power BI stash for round trip, but not represented in the Apache Ossie do
 | Flag | Effect |
 | --- | --- |
 | `--strict` | exit non-zero if anything could not be converted faithfully |
-| `-q`, `--quiet` | suppress the report |
+| `-q`, `--quiet` | suppress conversion warnings on stderr |
+| `--report FILE` | write a JSON conversion report |
 | `--translate-dax` | `import` only: also translate DAX measures and calculated columns to `OSSIE_SQL_2026` where the translation is exact (off by default) |
 
 `--strict` exits non-zero when the converter reports a construct it could not represent.
 It does not check that every TMDL `ref` has a definition, or validate DAX expressions.
 Missing input files and invalid TMDL still fail the command. When a conversion produces
-warnings, the output file is still written so the result can be inspected. Both flags
-are accepted before or after the subcommand.
+warnings, the output file is still written so the result can be inspected. `--strict`, `--quiet`, and
+`--report` are accepted before or after the subcommand.
 
 ### Bind datasets to Snowflake Import
 
@@ -274,10 +275,21 @@ the ones Power BI itself produces, and `definition.pbism` is version `4.0`, the 
 that reads TMDL. It needs the
 [optional TOM setup](#optional-tom-validation-and-tmdl-serialization).
 
+Every export, not only `--pbip`, marks the model with
+`defaultPowerBIDataSourceVersion: powerBI_V3`, the
+[enhanced metadata format](https://learn.microsoft.com/en-us/power-bi/connect-data/desktop-enhanced-dataset-metadata)
+that Power BI Desktop saves every model with. Without it, Desktop opens the model as a
+legacy one: modeling is blocked until the report is upgraded, and refresh fails. A value
+preserved from an imported model is kept, and a model at a compatibility level below
+1465, where TOM rejects the property, is written without it.
+
 An existing, non-empty folder is refused. `--force` replaces `definition.pbism` and
 `definition/`, removing the documents of tables, roles and other objects that are no
-longer in the model, and keeps everything else in the folder, such as `.pbi/` and
-`diagramLayout.json`. A folder that stores its model as TMSL (`model.bim`) is never
+longer in the model. It also removes `.pbi/cache.abf`, Power BI Desktop's cache of the
+replaced model: Desktop applies the definition to the cached model when it opens the
+project, and cannot do so when, for example, the culture has changed. Desktop rebuilds
+the cache from the definition. Everything else in the folder, such as the rest of
+`.pbi/` and `diagramLayout.json`, is kept. A folder that stores its model as TMSL (`model.bim`) is never
 switched to TMDL. The `.pbip` file, the report, and the `.platform` file that Fabric
 Git integration generates are not written.
 
@@ -323,7 +335,7 @@ folder = export_powerbi_project(ossie_yaml, "out/")
 JSON text, or a single TMDL document as text. TMDL input and output, and
 `export_powerbi_project`, require the optional TOM setup described above.
 
-Each report is emitted twice, because the two channels answer different questions:
+Conversion warnings are available through two channels:
 
 - a `UserWarning`, so `warnings.simplefilter("error")` gives a hard, programmatic
   guarantee that a conversion was lossless;
@@ -335,6 +347,76 @@ import logging
 
 logging.getLogger("ossie_microsoft").addHandler(logging.StreamHandler())
 ```
+
+## JSON conversion report
+
+```bash
+ossie-microsoft export -i model.yaml -o model.bim --report report.json
+ossie-microsoft import -i model.bim -o model.yaml --report report.json
+```
+
+Reports are collected only by the CLI with `--report`; ordinary library calls do
+not collect entries. The report has a schema `version` of `1`, a `direction` of
+`import` or `export`,
+an `entries` array, and the text of conversion `warnings`. Each entry names the
+source object when available and includes its `kind`, `source_path`, and `status`.
+The `kind` values are `model`, `dataset`, `field`, `metric`, `relationship`, `key`,
+`source`, and `extension`. Import field and metric entries also identify their
+source `table`, including objects kept only in excluded-table metadata.
+The path is a JSON Pointer into the Ossie model on export or the parsed TMSL
+document on import. For TMDL and PBIP input, the pointers refer to the TMSL
+representation used by the converter.
+
+| Status | Meaning |
+| --- | --- |
+| `translated` | The converter emitted the object in the target model; imported DAX measures and calculated columns have a translated SQL alternative. |
+| `source_dialect` | An imported DAX measure or calculated column retains DAX only, either because translation was disabled or because it was refused. |
+| `vendor_metadata` | The complete source object is only available in the Power BI extension. |
+| `placeholder` | The converter emitted an annotated `BLANK()` expression, or a generated Direct Lake source uses placeholder ids. |
+| `dropped` | The converter omitted the source object or vendor extension. |
+
+Entries may also contain target names, a reason code, metadata property names, or
+dropped property names. For a metric inside a Snowflake extension, `source_path`
+points to the extension and `payload_path` points into its decoded JSON payload.
+A completed conversion sets `completed: true`. The report is written in quiet mode and when strict mode returns nonzero. If
+conversion aborts, it includes `completed: false`, the `error`, and any entries
+recorded before the error. This also replaces a report from an earlier successful
+run when an unexpected conversion error or an interrupt aborts the current run
+(provided the report path remains safe and writable). The empty JSON Pointer `""`
+identifies a flat root model, including its shared generated Direct Lake source.
+For wrapped Ossie 0.1.1 inputs, pointers include `/semantic_model/0` and retain
+original `custom_extensions` paths. Keys point to `primary_key` or the relevant
+`unique_keys` entry and include `columns`.
+
+The report must be separate from all conversion inputs and outputs, including
+source-binding files and project artifacts (also through symlinks or hard links).
+With `--pbip`, keep the report outside the output folder. Unsafe report paths are
+rejected before conversion writes any files.
+
+| Reason code | Meaning |
+| --- | --- |
+| `invalid_column`, `invalid_field`, `invalid_measure`, `invalid_metric`, `invalid_relationship` | The source object is malformed or missing its name. |
+| `missing_expression` | A metric has no expression. |
+| `unsupported_expression` | The expression could not be represented; an annotated placeholder was emitted. |
+| `dax_translation_disabled` | DAX translation was not requested. |
+| `dax_translation_refused` | Translation was requested but was unsafe; `detail` contains the translator's refusal reason. |
+| `excluded_table` | The source table is excluded from portable datasets. |
+| `row_number_column` | The storage-engine column is retained only as vendor metadata. |
+| `inactive_relationship`, `duplicate_relationship`, `unsupported_cardinality` | The relationship remains vendor metadata on import. |
+| `missing_endpoint`, `unsupported_column_pairs` | Relationship endpoints are missing or unsupported. |
+| `unsupported_dataset_metric` | Dataset-scoped metrics are omitted on export. |
+| `unsupported_vendor` | A foreign vendor extension is omitted. |
+| `unsupported_composite_key` | Power BI cannot mark the composite key on the table. |
+| `missing_source_ids` | A shared generated Direct Lake source uses placeholder ids; `missing_ids` identifies them. |
+
+DAX metric and calculated-column field entries include `source_dialect` and `target_dialect`.
+Unsupported model and dataset properties appear on their entries as `metadata_properties` on import
+or `dropped_properties` on export.
+
+Two error-reporting changes apply even without `--report`: conversion failures,
+including failed output writes, produce an `Error: ...` diagnostic and exit 1,
+and omitted dataset-scoped metrics
+warn individually, so `--strict` returns 1 for those omissions.
 
 ## Mapping
 
@@ -606,9 +688,20 @@ or `decimal` always stays DAX, because DAX converts its value to a whole number 
 fixed decimal and the translator does not type numbers that finely yet; `double`,
 `string` and `boolean` columns are translated, and `automatic` or `unknown` declare
 nothing. An aggregate (which in a calculated
-column ranges over the whole table), a measure, a column of another table (`RELATED`), a
-date column, and `TRIM`, `SUBSTITUTE`, `EXACT`, `VALUE`, `FIND`, `SEARCH` and
-`CONTAINSSTRING` are refused with a reason:
+column ranges over the whole table), a measure, a column of another table (`RELATED`),
+and `TRIM`, `SUBSTITUTE`, `EXACT`, `VALUE`, `FIND`, `SEARCH` and `CONTAINSSTRING` are
+refused with a reason.
+
+Date functions, in measures and calculated columns, again only for a date that can never
+be BLANK (DAX reads BLANK as 30 December 1899, SQL gives NULL): `YEAR`, `QUARTER`,
+`MONTH` and `DAY` of a date or datetime, `HOUR`, `MINUTE` and `SECOND` of a datetime
+(a `dateTime` column with a date-only format string is a date, as on import),
+`DATE(y, m, d)` with literals for a valid date from 1900 on (-> `DATE 'YYYY-MM-DD'`),
+`EDATE(date, n)` -> `DATEADD(month, n, date)` for a date, and `EOMONTH(date, n)` -> the
+day before the first of the month `n + 1` months on. `DATEDIFF` is refused: DAX counts
+the interval boundaries crossed, and the spec does not say whether its `DATEDIFF` does (apache/ossie#743).
+In a calculated column the date parts are translated when the column is declared `double`;
+declared `int64` it stays DAX for now, like every `int64` calculated column.
 
 ```
 LEFT([Code], 2)             ->  LEFT(code, 2)          (Code: isNullable false)
@@ -617,6 +710,8 @@ LEFT([Code], 2)             ->  LEFT(code, 2)          (Code: isNullable false)
                                 declared as text and its expression is a number value
 [Amount] / 3                ->  refused in a column declared as int64: DAX stores a
                                 whole number there, amount / 3 is not one
+YEAR([Booked])              ->  YEAR(booked_on)        (Booked: a date, isNullable false)
+YEAR(MAX('Sales'[Date]))    ->  refused: a date that may be BLANK
 ```
 
 `_dax_to_sql.py` documents each rule and each refusal.

@@ -15,23 +15,19 @@
 # specific language governing permissions and limitations
 # under the License.
 
-"""Backwards-compatible import path.
+"""Real CLI file I/O under a non-UTF-8 locale, including Unicode round trips."""
 
-The converter lives in `ossie_to_lookml` (named by direction, like the other
-converters) and the command line entry point in `cli`. The pre-Ossie names are
-kept as aliases.
-"""
+import pytest
+import yaml
 
-from .cli import main
-from .ossie_to_lookml import OssieConversionError, convert_ossie_to_lookml
+from test_support.cli_encoding import TEXT, _model, _run, _write
 
-OsiConversionError = OssieConversionError
-convert_osi_to_lookml = convert_ossie_to_lookml
 
-__all__ = [
-    "OsiConversionError",
-    "OssieConversionError",
-    "convert_osi_to_lookml",
-    "convert_ossie_to_lookml",
-    "main",
-]
+@pytest.mark.parametrize("encoding", ["utf-8", "utf-8-sig", "escaped"])
+def test_cli_preserves_unicode_with_locale_file_io(tmp_path, encoding):
+    source, output = tmp_path / "model.yaml", tmp_path / "output.yaml"
+    _write(source, _model(), encoding)
+    _run("ossie_snowflake.cli", "-i", source, "-o", output)
+    data = output.read_bytes()
+    assert not data.startswith(b"\xef\xbb\xbf")
+    assert yaml.safe_load(data.decode("utf-8"))["tables"][0]["description"] == TEXT
