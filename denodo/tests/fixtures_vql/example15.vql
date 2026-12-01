@@ -240,7 +240,7 @@ CREATE OR REPLACE ASSOCIATION dw_dim_customers_dw_fact_sales REFERENTIAL CONSTRA
 FOLDER = '/99. assoc'
     ENDPOINT dw_fact_sales dw_dim_customers PRINCIPAL (0,1)
     ENDPOINT dw_dim_customers dw_fact_sales (0,*)
-    ADD MAPPING round(customer_key)=customer_key;
+    ADD MAPPING customer_key=round(customer_key);
 
 CREATE OR REPLACE ASSOCIATION dw_dim_products_dw_fact_sales REFERENTIAL CONSTRAINT 
 FOLDER = '/99. assoc'

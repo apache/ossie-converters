@@ -149,7 +149,7 @@ class TestTpcDsAssociationStatements:
             "CREATE OR REPLACE ASSOCIATION store_sales_to_date REFERENTIAL CONSTRAINT\n"
             "    ENDPOINT store_sales date_dim PRINCIPAL (1)\n"
             "    ENDPOINT date_dim store_sales (0,*)\n"
-            "    ADD MAPPING ss_sold_date_sk=d_date_sk;"
+            "    ADD MAPPING d_date_sk=ss_sold_date_sk;"
         )
         assert expected in vql
 
@@ -159,7 +159,7 @@ class TestTpcDsAssociationStatements:
             "CREATE OR REPLACE ASSOCIATION store_sales_to_customer REFERENTIAL CONSTRAINT\n"
             "    ENDPOINT store_sales customer PRINCIPAL (1)\n"
             "    ENDPOINT customer store_sales (0,*)\n"
-            "    ADD MAPPING ss_customer_sk=c_customer_sk;"
+            "    ADD MAPPING c_customer_sk=ss_customer_sk;"
         )
         assert expected in vql
 
@@ -169,7 +169,7 @@ class TestTpcDsAssociationStatements:
             "CREATE OR REPLACE ASSOCIATION store_sales_to_item REFERENTIAL CONSTRAINT\n"
             "    ENDPOINT store_sales item PRINCIPAL (1)\n"
             "    ENDPOINT item store_sales (0,*)\n"
-            "    ADD MAPPING ss_item_sk=i_item_sk;"
+            "    ADD MAPPING i_item_sk=ss_item_sk;"
         )
         assert expected in vql
 
@@ -179,7 +179,7 @@ class TestTpcDsAssociationStatements:
             "CREATE OR REPLACE ASSOCIATION store_sales_to_store REFERENTIAL CONSTRAINT\n"
             "    ENDPOINT store_sales store PRINCIPAL (1)\n"
             "    ENDPOINT store store_sales (0,*)\n"
-            "    ADD MAPPING ss_store_sk=s_store_sk;"
+            "    ADD MAPPING s_store_sk=ss_store_sk;"
         )
         assert expected in vql
 

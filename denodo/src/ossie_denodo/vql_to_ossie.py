@@ -480,13 +480,13 @@ def _mapping_left_is_from(
     if not assoc.endpoints:
         return True
     first_ep = assoc.endpoints[0]
-    if first_ep.role_name == from_alias:
+    # The left side belongs to the table named by the first endpoint's second token (view_name).
+    if first_ep.view_name == from_alias:
         return True
-    # Resolve alias → view_name via sources, then match by role_name
     if sources:
         alias_to_view = {s.alias: s.view for s in sources}
         from_view = alias_to_view.get(from_alias)
-        if from_view and first_ep.role_name == from_view:
+        if from_view and first_ep.view_name == from_view:
             return True
     return False
 

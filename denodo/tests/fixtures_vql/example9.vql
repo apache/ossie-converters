@@ -21,7 +21,7 @@ CREATE OR REPLACE ASSOCIATION psql_tpch_orders_lineitem REFERENTIAL CONSTRAINT
 CREATE OR REPLACE ASSOCIATION psql_tpch_nation_supplier REFERENTIAL CONSTRAINT
     ENDPOINT psql_tpch_nation psql_tpch_supplier PRINCIPAL (1)
     ENDPOINT psql_tpch_supplier psql_tpch_nation (+)
-    ADD MAPPING s_nationkey=n_nationkey;
+    ADD MAPPING n_nationkey=s_nationkey;
 
 CREATE OR REPLACE METRIC VIEW example9_metric
     SOURCES (
