@@ -214,3 +214,37 @@ fields:
       - vendor_name: DENODO
         data: {"sourcetyperadix": "10", "sourcetypesize": "10", "sourcetypeid": "4"}
 ```
+
+### Fields used by metrics and relationships (`isMetricField` and `isAssociationField`).
+
+Since Apache Ossie `0.3.0.dev`, metric expressions, `primary_key`, `unique_keys` and relationship `from_columns`/`to_columns` refer to dataset **fields**, not to source columns. Therefore every field used by a metric or by a relationship must be declared in the `fields` of the corresponding dataset.
+
+In Denodo all the fields of a dataset are considered dimensions. To prevent these support fields from being generated as dimensions in the metric view, they are flagged in the field's `nonportable_extensions` (vendor `DENODO`) with one of these properties:
+
+- `isMetricField`: the field is only declared because a metric uses it.
+- `isAssociationField`: the field is only declared because a relationship uses it in `from_columns` or `to_columns`.
+
+Fields with either property set to `true` are ignored when generating the `DIMENSIONS` clause of the VQL. Fields without them are generated as dimensions as usual. When converting VQL to Apache Ossie, these fields are added automatically (unless a dimension with the same name already exists).
+
+Example:
+```yaml
+datasets:
+  - name: orders
+    source: psql_tpch_orders
+    fields:
+      - name: order_date
+        expression:
+          sql: orders.o_orderdate
+      - name: o_totalprice
+        expression:
+          sql: o_totalprice
+        nonportable_extensions:
+          - vendor_name: DENODO
+            data: {"isMetricField": true}
+      - name: o_custkey
+        expression:
+          sql: o_custkey
+        nonportable_extensions:
+          - vendor_name: DENODO
+            data: {"isAssociationField": true}
+```
