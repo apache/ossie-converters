@@ -23,10 +23,11 @@ from typing import Any, Dict, List, Optional
 
 import yaml
 from metricflow_semantics.model.dbt_manifest_parser import parse_manifest_from_dbt_generated_manifest
-from ossie import OssieSemanticModel
+from ossie import OssieNonportableExtension, OssieSemanticModel, OssieVendor
 from ossie_dbt.converter_issues import ConverterIssueType
 from ossie_dbt.msi_to_ossie import MSIToOssieConverter
 from ossie_dbt.ossie_to_msi import OssieToMSIConverter
+from tests.helpers import _ossie_dataset, _ossie_doc, _ossie_field, _ossie_metric
 
 SPINE = {
     "node_relation": {"schema_name": "public", "alias": "calendar"},
@@ -99,6 +100,24 @@ def _binding(manifest, name: str) -> Optional[str]:
     return _metric(manifest, name).type_params.metric_aggregation_params.agg_time_dimension
 
 
+def _dbt_data(document: OssieSemanticModel, metric_name: str) -> Dict[str, Any]:
+    """The merged `DBT` extension data of one metric of an Ossie document."""
+    metric = next(m for m in document.metrics or [] if m.name == metric_name)
+    data: Dict[str, Any] = {}
+    for extension in metric.nonportable_extensions or []:
+        if extension.vendor_name == OssieVendor.DBT.value:
+            data.update(extension.data)
+    return data
+
+
+def _loss_names(result) -> List[str]:
+    return [i.element_name for i in result.issues if i.issue_type is ConverterIssueType.AGG_TIME_DIMENSION_LOSS]
+
+
+# A metric binding without a model default behind it, for the Ossie-side tests below.
+_DBT_BINDING = OssieNonportableExtension(vendor_name=OssieVendor.DBT.value, data={"agg_time_dimension": "ordered_on"})
+
+
 class TestTimeSpineRoundTrip:
     def test_time_spine_survives(self):
         _, to_msi = _round_trip(_manifest([_simple_metric("units_sold", "ordered_on")]))
@@ -163,6 +182,70 @@ class TestAggTimeDimensionRoundTrip:
         ]
         to_ossie, _ = _round_trip(_manifest(metrics))
         assert ConverterIssueType.AGG_TIME_DIMENSION_LOSS in _issue_types(to_ossie)
+
+    def test_ratio_leg_on_a_model_default_conflicts(self):
+        """A leg that relies on the model default conflicts with the other leg's explicit binding."""
+        metrics = [
+            _simple_metric("revenue", "ordered_on", "price"),
+            _simple_metric("units_sold", None),
+            _ratio_metric(),
+        ]
+        manifest = _manifest(metrics, defaults={"agg_time_dimension": "shipped_on"})
+        to_ossie, to_msi = _round_trip(manifest)
+        # The conflict is reported (revenue -> ordered_on, units_sold -> the shipped_on default), and the
+        # ratio carries no single binding that the reverse pass would write onto both sub-metrics.
+        assert _loss_names(to_ossie) == ["unit_price"]
+        assert "agg_time_dimension" not in _dbt_data(to_ossie.output, "unit_price")
+        # The leg that used the default keeps using it instead of coming back bound to ordered_on.
+        assert to_msi.output.semantic_models[0].defaults.agg_time_dimension == "shipped_on"
+        assert _binding(to_msi.output, "units_sold") is None
+        assert _binding(to_msi.output, "unit_price_denominator") is None
+
+    def test_ratio_legs_sharing_a_model_default_are_not_reported(self):
+        metrics = [
+            _simple_metric("revenue", None, "price"),
+            _simple_metric("units_sold", None),
+            _ratio_metric(),
+        ]
+        manifest = _manifest(metrics, defaults={"agg_time_dimension": "shipped_on"})
+        to_ossie, to_msi = _round_trip(manifest)
+        assert ConverterIssueType.AGG_TIME_DIMENSION_LOSS not in _issue_types(to_ossie)
+        assert ConverterIssueType.AGG_TIME_DIMENSION_LOSS not in _issue_types(to_msi)
+        # The default already carries the binding for both legs, so no redundant entry is written.
+        assert "agg_time_dimension" not in _dbt_data(to_ossie.output, "unit_price")
+
+    def test_binding_that_overrides_the_model_default_survives(self):
+        metrics = [_simple_metric("units_sold", "shipped_on")]
+        manifest = _manifest(metrics, defaults={"agg_time_dimension": "ordered_on"})
+        to_ossie, to_msi = _round_trip(manifest)
+        assert _dbt_data(to_ossie.output, "units_sold")["agg_time_dimension"] == "shipped_on"
+        assert _binding(to_msi.output, "units_sold") == "shipped_on"
+        assert ConverterIssueType.AGG_TIME_DIMENSION_LOSS not in _issue_types(to_msi)
+
+
+class TestLossNamesTheOwningMetric:
+    """A generated sub-metric must never be reported under a metric that merely shares its prefix."""
+
+    def _doc(self, metrics) -> OssieSemanticModel:
+        dataset = _ossie_dataset(
+            "orders", fields=[_ossie_field("amount"), _ossie_field("order_id")], nonportable_extensions=[]
+        )
+        return _ossie_doc(datasets=[dataset], metrics=metrics)
+
+    def test_prefix_of_another_metric_does_not_steal_the_warning(self):
+        doc = self._doc(
+            [
+                _ossie_metric("revenue", "SUM(orders.amount)", nonportable_extensions=[_DBT_BINDING]),
+                _ossie_metric("revenue_per_order", "SUM(orders.amount) / COUNT(orders.order_id)"),
+            ]
+        )
+        result = OssieToMSIConverter().convert(doc)
+        assert _loss_names(result) == ["revenue_per_order"]
+
+    def test_sub_metrics_are_reported_once_under_the_declared_metric(self):
+        doc = self._doc([_ossie_metric("cost_per_unit", "SUM(orders.amount) / COUNT(orders.order_id)")])
+        result = OssieToMSIConverter().convert(doc)
+        assert _loss_names(result) == ["cost_per_unit"]
 
 
 class TestExtensionsDoNotDisturbMeta:

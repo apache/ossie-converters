@@ -165,6 +165,13 @@ class MSIToOssieConverter:
         relationships = self._build_relationships(entity_index)
 
         metric_index = self._build_metric_index(manifest.metrics)
+        # A SIMPLE metric can leave its time dimension to the model default, and that default is a
+        # binding just as much as an explicit one is; the metric level lookup below would otherwise
+        # read a conflict between the legs of a ratio as a single agreed binding (#302 review).
+        model_defaults: Dict[str, Optional[str]] = {
+            sm.name: sm.defaults.agg_time_dimension if sm.defaults is not None else None
+            for sm in manifest.semantic_models
+        }
         expression_cache: Dict[Tuple[str, Optional[str]], str] = {}
 
         ossie_metrics: List[OssieMetric] = []
@@ -203,17 +210,21 @@ class MSIToOssieConverter:
                     )
                 )
                 continue
-            agg_time_dimensions = self._leaf_agg_time_dimensions(metric, metric_index)
+            leaf_bindings = self._leaf_time_bindings(metric, metric_index, model_defaults)
             agg_time_extension = None
-            if len(agg_time_dimensions) == 1:
-                agg_time_extension = {"agg_time_dimension": next(iter(agg_time_dimensions))}
-            elif len(agg_time_dimensions) > 1:
+            resolved = {binding or default for binding, default in leaf_bindings if binding or default}
+            if len(resolved) > 1:
                 # One Ossie metric cannot carry several bindings, and picking one would be a guess.
                 issues.append(
                     ConverterIssue(
                         issue_type=ConverterIssueType.AGG_TIME_DIMENSION_LOSS, element_name=metric.name
                     )
                 )
+            elif len(resolved) == 1:
+                binding = next(iter(resolved))
+                # Skip the entry only when every leaf already carries the binding as its model default.
+                if not all(default == binding for _, default in leaf_bindings):
+                    agg_time_extension = {"agg_time_dimension": binding}
             # Measure annotations declare aggregate result types, including on generated metrics.
             # Preserve recognized annotations without validating SQL/type compatibility.
             ossie_metrics.append(
@@ -396,21 +407,27 @@ class MSIToOssieConverter:
         return {"time_spines": [json.loads(spine.json(exclude_none=True)) for spine in spines]}
 
     @staticmethod
-    def _leaf_agg_time_dimensions(
+    def _leaf_time_bindings(
         metric: Metric,
         metric_index: Dict[str, Metric],
+        model_defaults: Dict[str, Optional[str]],
         visiting: Optional[set[str]] = None,
-    ) -> set[str]:
-        """The explicit aggregation time dimensions of the SIMPLE metrics `metric` is built from."""
+    ) -> set[Tuple[Optional[str], Optional[str]]]:
+        """For each SIMPLE leaf under `metric`: its explicit binding and its model's default.
+
+        MetricFlow resolves a leaf without an explicit binding through `defaults.agg_time_dimension`,
+        so the default is part of the binding. Collecting only the explicit ones let one leg's binding
+        be written onto a leg that had a different default, and hid the conflict (#302 review).
+        """
         visiting = visiting if visiting is not None else set()
         if metric.name in visiting:
             return set()
         visiting.add(metric.name)
         params = metric.type_params
-        found: set[str] = set()
+        found: set[Tuple[Optional[str], Optional[str]]] = set()
         agg_params = params.metric_aggregation_params
-        if agg_params is not None and agg_params.agg_time_dimension:
-            found.add(agg_params.agg_time_dimension)
+        if agg_params is not None:
+            found.add((agg_params.agg_time_dimension, model_defaults.get(agg_params.semantic_model)))
         inputs = list(params.metrics or [])
         if params.numerator is not None:
             inputs.append(params.numerator)
@@ -419,7 +436,9 @@ class MSIToOssieConverter:
         for input_metric in inputs:
             dependency = metric_index.get(input_metric.name)
             if dependency is not None:
-                found |= MSIToOssieConverter._leaf_agg_time_dimensions(dependency, metric_index, visiting)
+                found |= MSIToOssieConverter._leaf_time_bindings(
+                    dependency, metric_index, model_defaults, visiting
+                )
         return found
 
     @staticmethod

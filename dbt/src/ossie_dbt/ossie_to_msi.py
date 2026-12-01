@@ -156,12 +156,12 @@ class OssieToMSIConverter:
             model, dataset_issues = self._convert_dataset(dataset, document)
             semantic_models.append(model)
             issues.extend(dataset_issues)
-        metrics, metric_issues = self._convert_metrics(document)
+        metrics, metric_issues, sub_metric_owners = self._convert_metrics(document)
         issues.extend(metric_issues)
 
         time_spines, spine_issues = self._time_spines_from_extensions(document.nonportable_extensions, document.name)
         issues.extend(spine_issues)
-        issues.extend(self._time_binding_issues(document, semantic_models, metrics, time_spines))
+        issues.extend(self._time_binding_issues(document, semantic_models, metrics, time_spines, sub_metric_owners))
 
         return ConverterResult(
             output=PydanticSemanticManifest(
@@ -229,27 +229,27 @@ class OssieToMSIConverter:
         semantic_models: List[PydanticSemanticModel],
         metrics: List[PydanticMetric],
         time_spines: List[PydanticTimeSpine],
+        owners: Dict[str, str],
     ) -> List[ConverterIssue]:
         """Report what MetricFlow needs to load the manifest but the Ossie model did not carry.
 
         Nothing is guessed: with several time dimensions to choose from, or none declared, the
-        converter leaves the binding out and says so.
+        converter leaves the binding out and says so. `owners` maps every generated sub-metric to
+        the metric it was generated from.
         """
         issues: List[ConverterIssue] = []
         simple = [m for m in metrics if m.type_params.metric_aggregation_params is not None]
         if simple and not time_spines:
             issues.append(ConverterIssue(ConverterIssueType.TIME_SPINE_LOSS, document.name))
         defaults = {sm.name: sm.defaults.agg_time_dimension for sm in semantic_models if sm.defaults is not None}
-        # Report under the document metric name, so ratio sub-metrics are not named individually.
-        document_names = {m.name for m in document.metrics or []}
+        # Report under the metric the author declared, so a ratio sub-metric is never named, and never
+        # under a different metric that merely shares a prefix with it.
         reported: Set[str] = set()
         for metric in simple:
             params = metric.type_params.metric_aggregation_params
             if params.agg_time_dimension or defaults.get(params.semantic_model):
                 continue
-            owner = metric.name
-            if owner not in document_names:
-                owner = next((n for n in document_names if metric.name.startswith(f"{n}_")), owner)
+            owner = owners.get(metric.name, metric.name)
             if owner not in reported:
                 reported.add(owner)
                 issues.append(ConverterIssue(ConverterIssueType.AGG_TIME_DIMENSION_LOSS, owner))
@@ -463,9 +463,13 @@ class OssieToMSIConverter:
     # Metric conversion
     # ------------------------------------------------------------------
 
-    def _convert_metrics(self, ossie_sm: OssieSemanticModel) -> Tuple[List[PydanticMetric], List[ConverterIssue]]:
+    def _convert_metrics(
+        self, ossie_sm: OssieSemanticModel
+    ) -> Tuple[List[PydanticMetric], List[ConverterIssue], Dict[str, str]]:
+        """The manifest metrics, the issues, and every generated sub-metric with the metric that owns it."""
         metrics: List[PydanticMetric] = []
         issues: List[ConverterIssue] = []
+        owners: Dict[str, str] = {}
         # Names of document metrics and of sub-metrics generated so far; generated names must not reuse them.
         taken_names: Set[str] = {metric.name for metric in ossie_sm.metrics or []}
         for metric in ossie_sm.metrics or []:
@@ -496,6 +500,7 @@ class OssieToMSIConverter:
                 mark_ratio_helpers(converted)
                 metrics.extend(converted)
                 taken_names = reserved_names
+                owners.update({m.name: metric.name for m in converted if m.name != metric.name})
             except _UnresolvedRowCountDataset:
                 # Also drops a ratio and its sub-metrics as a whole, so nothing references a missing metric.
                 issues.append(
@@ -507,7 +512,7 @@ class OssieToMSIConverter:
                 )
             else:
                 issues.extend(config_issues)
-        return metrics, issues
+        return metrics, issues, owners
 
     def _convert_metric(
         self,
