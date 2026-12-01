@@ -1,12 +1,12 @@
 CREATE OR REPLACE ASSOCIATION psql_tpch_nation_psql_tpch_customer REFERENTIAL CONSTRAINT
     ENDPOINT psql_tpch_customer psql_tpch_nation PRINCIPAL (1)
     ENDPOINT psql_tpch_nation psql_tpch_customer (0,*)
-    ADD MAPPING c_nationkey=n_nationkey;
+    ADD MAPPING n_nationkey=c_nationkey;
 
 CREATE OR REPLACE ASSOCIATION psql_tpch_customer_psql_tpch_orders REFERENTIAL CONSTRAINT
     ENDPOINT psql_tpch_orders psql_tpch_customer PRINCIPAL (1)
     ENDPOINT psql_tpch_customer psql_tpch_orders (0,*)
-    ADD MAPPING o_custkey=c_custkey;
+    ADD MAPPING c_custkey=o_custkey;
 
 CREATE OR REPLACE METRIC VIEW metric_complex_fields
     FOLDER = '/3. views'

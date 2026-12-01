@@ -341,7 +341,8 @@ def _relationship_to_association(rel: dict, alias_to_source: dict[str, str] | No
         ),
     ]
 
-    mappings = list(zip(from_columns_vql, to_columns_vql))
+    # Left side corresponds to the first endpoint (the "to"/principal side).
+    mappings = list(zip(to_columns_vql, from_columns_vql))
 
     return AssociationModel(
         name=name,

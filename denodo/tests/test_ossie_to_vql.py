@@ -173,7 +173,7 @@ class TestRelationshipToAssociation:
         assert assoc.folder is None
         assert assoc.referential_constraint is True
         assert len(assoc.endpoints) == 2
-        assert assoc.mappings == [("c_nationkey", "n_nationkey")]
+        assert assoc.mappings == [("n_nationkey", "c_nationkey")]
 
     def test_principal_endpoint_is_to_side(self):
         rel = {
@@ -220,7 +220,7 @@ class TestRelationshipToAssociation:
             "to_columns": ["col3", "col4"],
         }
         assoc = _relationship_to_association(rel)
-        assert assoc.mappings == [("col1", "col3"), ("col2", "col4")]
+        assert assoc.mappings == [("col3", "col1"), ("col4", "col2")]
 
 
 # ---------------------------------------------------------------------------
@@ -432,7 +432,7 @@ class TestConvertOssieToVql:
         )
         result = convert_ossie_to_vql(ossie_yaml)
         assert "CREATE OR REPLACE ASSOCIATION orders_customer REFERENTIAL CONSTRAINT" in result
-        assert "ADD MAPPING o_custkey=c_custkey" in result
+        assert "ADD MAPPING c_custkey=o_custkey" in result
         assert "ASSOCIATIONS" in result
         # Endpoints must use real source view names, not dataset aliases
         assert "ENDPOINT psql_orders psql_customer PRINCIPAL (1)" in result
@@ -513,7 +513,7 @@ class TestFixtureRoundTrip:
         expected_association_a = """CREATE OR REPLACE ASSOCIATION psql_tpch_nation_psql_tpch_customer REFERENTIAL CONSTRAINT
     ENDPOINT psql_tpch_customer psql_tpch_nation PRINCIPAL (1)
     ENDPOINT psql_tpch_nation psql_tpch_customer (0,*)
-    ADD MAPPING c_nationkey=n_nationkey;"""
+    ADD MAPPING n_nationkey=c_nationkey;"""
         assert expected_association_a in vql
 
     def test_example1_vql_associations_expected_b(self):
@@ -521,7 +521,7 @@ class TestFixtureRoundTrip:
         expected_association_c = """CREATE OR REPLACE ASSOCIATION psql_tpch_customer_psql_tpch_orders REFERENTIAL CONSTRAINT
     ENDPOINT psql_tpch_orders psql_tpch_customer PRINCIPAL (1)
     ENDPOINT psql_tpch_customer psql_tpch_orders (0,*)
-    ADD MAPPING o_custkey=c_custkey;"""
+    ADD MAPPING c_custkey=o_custkey;"""
         assert expected_association_c in vql
 
     def test_example1_associations_in_view(self):
@@ -932,13 +932,13 @@ class TestExample6UnprefixedExpressions:
 FOLDER = '/associations'
     ENDPOINT psql_tpch_customer psql_tpch_nation PRINCIPAL (1)
     ENDPOINT psql_tpch_nation psql_tpch_customer (0,*)
-    ADD MAPPING c_nationkey=n_nationkey;
+    ADD MAPPING n_nationkey=c_nationkey;
 
 CREATE OR REPLACE ASSOCIATION psql_tpch_customer_psql_tpch_orders REFERENTIAL CONSTRAINT
 FOLDER = '/associations'
     ENDPOINT psql_tpch_orders psql_tpch_customer PRINCIPAL (1)
     ENDPOINT psql_tpch_customer psql_tpch_orders (0,*)
-    ADD MAPPING o_custkey=c_custkey;
+    ADD MAPPING c_custkey=o_custkey;
 """
         assert expected in vql
 
@@ -1029,7 +1029,7 @@ class TestMappingFunctionCustomExtensionOsiToVql:
             from_funcs={"customer_key": "round(customer_key)"}
         )
         vql = convert_ossie_to_vql(ossie_yaml)
-        assert "ADD MAPPING round(customer_key)=customer_key" in vql
+        assert "ADD MAPPING customer_key=round(customer_key)" in vql
 
     def test_no_function_generates_plain_add_mapping(self):
         """When no custom_extension is present, ADD MAPPING uses plain column names."""
@@ -1067,13 +1067,13 @@ class TestMappingFunctionCustomExtensionOsiToVql:
             to_funcs={"customer_key": "round(customer_key)"}
         )
         vql = convert_ossie_to_vql(ossie_yaml)
-        assert "ADD MAPPING customer_key=round(customer_key)" in vql
+        assert "ADD MAPPING round(customer_key)=customer_key" in vql
 
     def test_example7_yaml_fixture_generates_function_mapping(self):
         """The example7.yaml fixture (with custom_extension) must generate round(customer_key)=customer_key."""
         ossie_yaml = (FIXTURES / "example7.yaml").read_text(encoding="utf-8")
         vql = convert_ossie_to_vql(ossie_yaml)
-        assert "ADD MAPPING round(customer_key)=customer_key" in vql
+        assert "ADD MAPPING customer_key=round(customer_key)" in vql
 
     def test_example7_yaml_fixture_plain_mappings_unchanged(self):
         """Other mappings without functions must remain plain."""
@@ -1111,20 +1111,20 @@ class TestExample9CustomExtensionRelationCardinality:
         expected_a = """CREATE OR REPLACE ASSOCIATION psql_tpch_region_nation REFERENTIAL CONSTRAINT
     ENDPOINT psql_tpch_nation psql_tpch_region PRINCIPAL (1)
     ENDPOINT psql_tpch_region psql_tpch_nation (+)
-    ADD MAPPING r_regionkey=n_regionkey;"""
+    ADD MAPPING n_regionkey=r_regionkey;"""
         assert expected_a in vql
 
         expected_b = """CREATE OR REPLACE ASSOCIATION psql_tpch_orders_lineitem REFERENTIAL CONSTRAINT
     ENDPOINT psql_tpch_lineitem psql_tpch_orders PRINCIPAL (1)
     ENDPOINT psql_tpch_orders psql_tpch_lineitem (+)
-    ADD MAPPING o_orderkey=l_orderkey;
+    ADD MAPPING l_orderkey=o_orderkey;
 """
         assert expected_b in vql
 
         expected_c = """CREATE OR REPLACE ASSOCIATION psql_tpch_nation_supplier REFERENTIAL CONSTRAINT
     ENDPOINT psql_tpch_nation psql_tpch_supplier PRINCIPAL (1)
     ENDPOINT psql_tpch_supplier psql_tpch_nation (+)
-    ADD MAPPING s_nationkey=n_nationkey;
+    ADD MAPPING n_nationkey=s_nationkey;
 """
         assert expected_c in vql
 
@@ -1133,7 +1133,7 @@ class TestExample9CustomExtensionRelationCardinality:
         expected = """CREATE OR REPLACE ASSOCIATION psql_tpch_nation_customer REFERENTIAL CONSTRAINT
     ENDPOINT psql_tpch_customer psql_tpch_nation PRINCIPAL (1)
     ENDPOINT psql_tpch_nation psql_tpch_customer (1)
-    ADD MAPPING n_nationkey=c_nationkey;"""
+    ADD MAPPING c_nationkey=n_nationkey;"""
         assert expected in vql
 
     def test_cardinality_with_one_zero(self):
@@ -1141,7 +1141,7 @@ class TestExample9CustomExtensionRelationCardinality:
         expected = """CREATE OR REPLACE ASSOCIATION psql_tpch_customer_orders REFERENTIAL CONSTRAINT
     ENDPOINT psql_tpch_orders psql_tpch_customer PRINCIPAL (1)
     ENDPOINT psql_tpch_customer psql_tpch_orders (0,1)
-    ADD MAPPING c_custkey=o_custkey;"""
+    ADD MAPPING o_custkey=c_custkey;"""
         assert expected in vql
 
 class TestExample9CustomExtensionReferentialConstraint:
@@ -1160,26 +1160,26 @@ class TestExample9CustomExtensionReferentialConstraint:
         expected_a = """CREATE OR REPLACE ASSOCIATION psql_tpch_region_nation REFERENTIAL CONSTRAINT
     ENDPOINT psql_tpch_nation psql_tpch_region PRINCIPAL (1)
     ENDPOINT psql_tpch_region psql_tpch_nation (+)
-    ADD MAPPING r_regionkey=n_regionkey;"""
+    ADD MAPPING n_regionkey=r_regionkey;"""
         assert expected_a in vql
 
         expected_b = """CREATE OR REPLACE ASSOCIATION psql_tpch_customer_orders REFERENTIAL CONSTRAINT
     ENDPOINT psql_tpch_orders psql_tpch_customer PRINCIPAL (1)
     ENDPOINT psql_tpch_customer psql_tpch_orders (+)
-    ADD MAPPING c_custkey=o_custkey;"""
+    ADD MAPPING o_custkey=c_custkey;"""
         assert expected_b in vql
 
         expected_c = """CREATE OR REPLACE ASSOCIATION psql_tpch_orders_lineitem REFERENTIAL CONSTRAINT
     ENDPOINT psql_tpch_lineitem psql_tpch_orders PRINCIPAL (1)
     ENDPOINT psql_tpch_orders psql_tpch_lineitem (+)
-    ADD MAPPING o_orderkey=l_orderkey;
+    ADD MAPPING l_orderkey=o_orderkey;
 """
         assert expected_c in vql
 
         expected_d = """CREATE OR REPLACE ASSOCIATION psql_tpch_nation_supplier REFERENTIAL CONSTRAINT
     ENDPOINT psql_tpch_nation psql_tpch_supplier PRINCIPAL (1)
     ENDPOINT psql_tpch_supplier psql_tpch_nation (+)
-    ADD MAPPING s_nationkey=n_nationkey;
+    ADD MAPPING n_nationkey=s_nationkey;
 """
         assert expected_d in vql
 
@@ -1188,7 +1188,7 @@ class TestExample9CustomExtensionReferentialConstraint:
         expected = """CREATE OR REPLACE ASSOCIATION psql_tpch_nation_customer
     ENDPOINT psql_tpch_nation psql_tpch_customer PRINCIPAL (1)
     ENDPOINT psql_tpch_customer psql_tpch_nation (1)
-    ADD MAPPING c_nationkey=n_nationkey;"""
+    ADD MAPPING n_nationkey=c_nationkey;"""
         assert expected in vql
 
 class TestExample11AssociationDiffVDB:
