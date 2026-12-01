@@ -63,7 +63,7 @@ relationships:
   to_columns: [n_regionkey]
   nonportable_extensions:
   - vendor_name: DENODO
-    data: '{"from_columns": {"relation": "+"}}'
+    data: {"from_columns": {"relation": "+"}}
 - name: psql_tpch_nation_customer
   from: psql_tpch_customer
   to: psql_tpch_nation
@@ -71,7 +71,7 @@ relationships:
   to_columns: [c_nationkey]
   nonportable_extensions:
   - vendor_name: DENODO
-    data: '{"from_columns": {"relation": "1"}}'
+    data: {"from_columns": {"relation": "1"}}
 - name: psql_tpch_customer_orders
   from: psql_tpch_orders
   to: psql_tpch_customer
@@ -79,7 +79,7 @@ relationships:
   to_columns: [o_custkey]
   nonportable_extensions:
   - vendor_name: DENODO
-    data: '{"from_columns": {"relation": "0,1"}}'
+    data: {"from_columns": {"relation": "0,1"}}
 - name: psql_tpch_orders_lineitem
   from: psql_tpch_lineitem
   to: psql_tpch_orders
@@ -87,7 +87,7 @@ relationships:
   to_columns: [l_orderkey]
   nonportable_extensions:
   - vendor_name: DENODO
-    data: '{"from_columns": {"relation": "+"}}'
+    data: {"from_columns": {"relation": "+"}}
 - name: psql_tpch_nation_supplier
   from: psql_tpch_nation
   to: psql_tpch_supplier
@@ -95,7 +95,7 @@ relationships:
   to_columns: [n_nationkey]
   nonportable_extensions:
   - vendor_name: DENODO
-    data: '{"from_columns": {"relation": "+"}}'
+    data: {"from_columns": {"relation": "+"}}
 metrics:
 - name: count_nations
   expression:

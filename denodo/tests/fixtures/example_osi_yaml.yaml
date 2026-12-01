@@ -67,4 +67,4 @@ metrics:
     - customer base
 nonportable_extensions:
 - vendor_name: SNOWFLAKE
-  data: '{"warehouse": "ANALYTICS_WH"}'
+  data: {"warehouse": "ANALYTICS_WH"}

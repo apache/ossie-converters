@@ -12,10 +12,10 @@ datasets:
       sql: getyear(dates.full_date)
     nonportable_extensions:
     - vendor_name: DENODO
-      data: '{"sourcetyperadix": "10", "sourcetypesize": "10", "sourcetypeid": "4"}'
+      data: {"sourcetyperadix": "10", "sourcetypesize": "10", "sourcetypeid": "4"}
   nonportable_extensions:
   - vendor_name: DENODO
-    data: '{"fields_dimension": {"date_full": "dates", "year": "dates"}}'
+    data: {"fields_dimension": {"date_full": "dates", "year": "dates"}}
 - name: customers
   source: dw_dim_customers
   fields:
@@ -30,8 +30,7 @@ datasets:
       sql: customers.customer_key
   nonportable_extensions:
   - vendor_name: DENODO
-    data: '{"fields_dimension": {"customer_name": "customers", "customer_email": "customers",
-      "customer_id": "customers"}}'
+    data: {"fields_dimension": {"customer_name": "customers", "customer_email": "customers", "customer_id": "customers"}}
 - name: sales
   source: dw_fact_sales
   fields:
@@ -52,7 +51,7 @@ datasets:
     description: product sku description
   nonportable_extensions:
   - vendor_name: DENODO
-    data: '{"fields_dimension": {"product_name": "products", "product_sku": "products"}}'
+    data: {"fields_dimension": {"product_name": "products", "product_sku": "products"}}
 relationships:
 - name: dw_dim_customers_dw_fact_sales
   from: sales
@@ -63,8 +62,7 @@ relationships:
   - customer_key
   nonportable_extensions:
   - vendor_name: DENODO
-    data: '{"folder": "/99. assoc", "from_columns": {"fields_replace": [{"customer_key":
-      "round(customer_key)"}]}, "to_columns": {"relation": "0,1"}}'
+    data: {"folder": "/99. assoc", "from_columns": {"fields_replace": [{"customer_key": "round(customer_key)"}]}, "to_columns": {"relation": "0,1"}}
 - name: dw_dim_products_dw_fact_sales
   from: sales
   to: products
@@ -74,7 +72,7 @@ relationships:
   - product_key
   nonportable_extensions:
   - vendor_name: DENODO
-    data: '{"folder": "/99. assoc", "to_columns": {"relation": "0,1"}}'
+    data: {"folder": "/99. assoc", "to_columns": {"relation": "0,1"}}
 - name: dw_dim_date_dw_fact_sales
   from: sales
   to: dates
@@ -84,7 +82,7 @@ relationships:
   - date_key
   nonportable_extensions:
   - vendor_name: DENODO
-    data: '{"folder": "/99. assoc", "to_columns": {"relation": "0,1"}}'
+    data: {"folder": "/99. assoc", "to_columns": {"relation": "0,1"}}
 metrics:
 - name: total_quantity
   expression:
@@ -101,4 +99,4 @@ metrics:
     sql: count(sales.sale_id)
 nonportable_extensions:
 - vendor_name: DENODO
-  data: '{"folder": "/3. views"}'
+  data: {"folder": "/3. views"}

@@ -25,7 +25,6 @@ CREATE OR REPLACE METRIC VIEW statements into a flat Ossie semantic model
 
 from __future__ import annotations
 
-import json
 import re
 
 import yaml
@@ -141,7 +140,7 @@ def _build_ossie_dict(
     if custom_data:
         ossie["nonportable_extensions"] = [{
             "vendor_name": "DENODO",
-            "data": json.dumps(custom_data)
+            "data": custom_data
         }]
 
     return ossie
@@ -195,7 +194,7 @@ def _build_datasets(
         if ds_field_dim:
             ds["nonportable_extensions"] = [{
                 "vendor_name": "DENODO",
-                "data": json.dumps({"fields_dimension": ds_field_dim})
+                "data": {"fields_dimension": ds_field_dim}
             }]
 
         datasets.append(ds)
@@ -245,7 +244,7 @@ def _dim_field_to_ossie(
     if source_types:
         result["nonportable_extensions"] = [{
             "vendor_name": "DENODO",
-            "data": json.dumps(dict(source_types)),
+            "data": dict(source_types),
         }]
     return result
 
@@ -409,7 +408,7 @@ def _build_metrics(mv: MetricViewModel) -> list[dict]:
         if st:
             metric["nonportable_extensions"] = [{
                 "vendor_name": "DENODO",
-                "data": json.dumps(dict(st)),
+                "data": dict(st),
             }]
         metrics.append(metric)
     return metrics
@@ -600,5 +599,5 @@ def _build_mapping_custom_extension(
 
     return {
         "vendor_name": "DENODO",
-        "data": json.dumps(data),
+        "data": data,
     }

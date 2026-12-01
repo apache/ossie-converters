@@ -53,4 +53,4 @@ metrics:
       END), 0)
 nonportable_extensions:
 - vendor_name: DENODO
-  data: '{"folder": "/3. views", "context": {"I18N": "us_pst"}}'
+  data: {"folder": "/3. views", "context": {"I18N": "us_pst"}}

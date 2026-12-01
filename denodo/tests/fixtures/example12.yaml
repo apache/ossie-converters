@@ -10,7 +10,7 @@ datasets:
       sql: nation.n_name
   nonportable_extensions:
   - vendor_name: DENODO
-    data: '{"fields_dimension":{"nation_name": "dim_nation"}}'
+    data: {"fields_dimension": {"nation_name": "dim_nation"}}
 - name: orders
   source: vdb_tpch.psql_tpch_orders
   fields:
@@ -36,7 +36,7 @@ datasets:
       sql: customer.c_comment
   nonportable_extensions:
   - vendor_name: DENODO
-    data: '{"fields_dimension":{"customer_address_full": "dim_customer", "customer_name":"dim_customer"}}'
+    data: {"fields_dimension": {"customer_address_full": "dim_customer", "customer_name": "dim_customer"}}
 relationships:
 - name: vdb_tpch.psql_tpch_nation_psql_tpch_customer
   from: customer
@@ -45,7 +45,7 @@ relationships:
   to_columns: [c_nationkey]
   nonportable_extensions:
   - vendor_name: DENODO
-    data: '{"isReferentialConstraint": false, "from_columns": {"relation": "1"}}'
+    data: {"isReferentialConstraint": false, "from_columns": {"relation": "1"}}
 - name: vdb_tpch.psql_tpch_region_psql_tpch_nation
   from: nation
   to: region
@@ -58,7 +58,7 @@ relationships:
   to_columns: [o_custkey]
   nonportable_extensions:
   - vendor_name: DENODO
-    data: '{"to_columns": {"relation": "0,1"}}'
+    data: {"to_columns": {"relation": "0,1"}}
 metrics:
 - name: count_order_keys
   expression:

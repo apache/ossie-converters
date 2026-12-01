@@ -50,7 +50,7 @@ class TestExample1:
         assert denodo_ext is not None
 
         import json
-        data = json.loads(denodo_ext["data"])
+        data = denodo_ext["data"]
         assert data["folder"] == "/3. views"
         assert data["context"] == {"I18N": "us_pst"}
         assert sorted(data["tags"]) == sorted(["sales_data", "sensitive"])
@@ -376,7 +376,7 @@ class TestExample5:
         denodo_ext = next((ext for ext in custom_exts if ext.get("vendor_name") == "DENODO"), None)
         assert denodo_ext is not None
 
-        data = json.loads(denodo_ext["data"])
+        data = denodo_ext["data"]
         assert data.get("filter_condition") == 'nation.n_name <> "NON_EXISTENT_NATION"'
         assert data.get("folder") == "/3. views"
         assert data.get("tags") == ["sales_data", "sensitive"]
@@ -400,7 +400,7 @@ class TestExample6:
         denodo_ext = next((ext for ext in custom_exts if ext.get("vendor_name") == "DENODO"), None)
         assert denodo_ext is not None
 
-        data = json.loads(denodo_ext["data"])
+        data = denodo_ext["data"]
         fields_dim = data.get("fields_dimension", {})
         assert fields_dim.get("order_date") == "orders_dim"
         assert fields_dim.get("order_dim_extra") == "orders_dim"
@@ -415,7 +415,7 @@ class TestExample6:
         denodo_ext = next((ext for ext in custom_exts if ext.get("vendor_name") == "DENODO"), None)
         assert denodo_ext is not None
 
-        data = json.loads(denodo_ext["data"])
+        data = denodo_ext["data"]
         fields_dim = data.get("fields_dimension", {})
         assert fields_dim.get("customer_address_full") == "customer_dim"
         assert fields_dim.get("customer_name") == "customer_dim"
@@ -432,7 +432,7 @@ class TestExample6:
         custom_exts = nation.get("nonportable_extensions", [])
         denodo_ext = next((ext for ext in custom_exts if ext.get("vendor_name") == "DENODO"), None)
         if denodo_ext:
-            data = json.loads(denodo_ext["data"])
+            data = denodo_ext["data"]
             assert "fields_dimension" not in data
 
 class TestExample6b:
@@ -452,7 +452,7 @@ class TestExample6b:
         assert customer is not None
         cust_ext = next((ext for ext in customer.get("nonportable_extensions", []) if ext.get("vendor_name") == "DENODO"), None)
         assert cust_ext is not None
-        cust_data = json.loads(cust_ext["data"])
+        cust_data = cust_ext["data"]
         assert cust_data["fields_dimension"]["customer_name"] == "customer_data"
         assert cust_data["fields_dimension"]["customer_address_full"] == "customer_data"
 
@@ -461,7 +461,7 @@ class TestExample6b:
         assert orders is not None
         ord_ext = next((ext for ext in orders.get("nonportable_extensions", []) if ext.get("vendor_name") == "DENODO"), None)
         assert ord_ext is not None
-        ord_data = json.loads(ord_ext["data"])
+        ord_data = ord_ext["data"]
         assert ord_data["fields_dimension"]["order_customer_key"] == "customer_data"
 
 class TestExample7:
@@ -485,7 +485,7 @@ class TestExample7:
         assert rel1 is not None
         ext1 = next((ext for ext in rel1.get("nonportable_extensions", []) if ext.get("vendor_name") == "DENODO"), None)
         assert ext1 is not None
-        data1 = json.loads(ext1["data"])
+        data1 = ext1["data"]
         assert data1["from_columns"] == {"relation": "1", "fields_replace": [{"customer_key": "round(customer_key)"}]}
 
         # dw_dim_products_dw_fact_sales
@@ -493,7 +493,7 @@ class TestExample7:
         assert rel2 is not None
         ext2 = next((ext for ext in rel2.get("nonportable_extensions", []) if ext.get("vendor_name") == "DENODO"), None)
         assert ext2 is not None
-        data2 = json.loads(ext2["data"])
+        data2 = ext2["data"]
         assert data2["from_columns"] == {"relation": "1"}
 
         # dw_dim_date_dw_fact_sales
@@ -501,7 +501,7 @@ class TestExample7:
         assert rel3 is not None
         ext3 = next((ext for ext in rel3.get("nonportable_extensions", []) if ext.get("vendor_name") == "DENODO"), None)
         assert ext3 is not None
-        data3 = json.loads(ext3["data"])
+        data3 = ext3["data"]
         assert data3["from_columns"] == {"relation": "1"}
 
 class TestExample9:
@@ -521,35 +521,35 @@ class TestExample9:
         assert rel is not None
         ext = next((ext for ext in rel.get("nonportable_extensions", []) if ext.get("vendor_name") == "DENODO"), None)
         assert ext is not None
-        assert json.loads(ext["data"]) == {"from_columns": {"relation": "+"}}
+        assert ext["data"] == {"from_columns": {"relation": "+"}}
 
         # psql_tpch_orders_lineitem
         rel = next((r for r in relationships if r.get("name") == "psql_tpch_orders_lineitem"), None)
         assert rel is not None
         ext = next((ext for ext in rel.get("nonportable_extensions", []) if ext.get("vendor_name") == "DENODO"), None)
         assert ext is not None
-        assert json.loads(ext["data"]) == {"from_columns": {"relation": "+"}}
+        assert ext["data"] == {"from_columns": {"relation": "+"}}
 
         # psql_tpch_nation_supplier
         rel = next((r for r in relationships if r.get("name") == "psql_tpch_nation_supplier"), None)
         assert rel is not None
         ext = next((ext for ext in rel.get("nonportable_extensions", []) if ext.get("vendor_name") == "DENODO"), None)
         assert ext is not None
-        assert json.loads(ext["data"]) == {"from_columns": {"relation": "+"}}
+        assert ext["data"] == {"from_columns": {"relation": "+"}}
 
         # psql_tpch_customer_orders
         rel = next((r for r in relationships if r.get("name") == "psql_tpch_customer_orders"), None)
         assert rel is not None
         ext = next((ext for ext in rel.get("nonportable_extensions", []) if ext.get("vendor_name") == "DENODO"), None)
         assert ext is not None
-        assert json.loads(ext["data"]) == {"from_columns": {"relation": "0,1"}}
+        assert ext["data"] == {"from_columns": {"relation": "0,1"}}
 
         # psql_tpch_nation_customer
         rel = next((r for r in relationships if r.get("name") == "psql_tpch_nation_customer"), None)
         assert rel is not None
         ext = next((ext for ext in rel.get("nonportable_extensions", []) if ext.get("vendor_name") == "DENODO"), None)
         assert ext is not None
-        assert json.loads(ext["data"]) == {"from_columns": {"relation": "1"}}
+        assert ext["data"] == {"from_columns": {"relation": "1"}}
 
 class TestExample10:
     FIXTURE = "example10.vql"
@@ -567,7 +567,7 @@ class TestExample10:
         assert rel is not None
         ext = next((ext for ext in rel.get("nonportable_extensions", []) if ext.get("vendor_name") == "DENODO"), None)
         assert ext is not None
-        data = json.loads(ext["data"])
+        data = ext["data"]
         assert data["isReferentialConstraint"] is False
         assert data["from_columns"]["relation"] == "1"
 
@@ -588,7 +588,7 @@ class TestExample13:
         assert rel1 is not None
         ext1 = next((ext for ext in rel1.get("nonportable_extensions", []) if ext.get("vendor_name") == "DENODO"), None)
         assert ext1 is not None
-        data1 = json.loads(ext1["data"])
+        data1 = ext1["data"]
         assert data1.get("join_type") == "RIGHT"
 
         # vdb_tpch.psql_tpch_customer_psql_tpch_orders -> LEFT
@@ -596,7 +596,7 @@ class TestExample13:
         assert rel2 is not None
         ext2 = next((ext for ext in rel2.get("nonportable_extensions", []) if ext.get("vendor_name") == "DENODO"), None)
         assert ext2 is not None
-        data2 = json.loads(ext2["data"])
+        data2 = ext2["data"]
         assert data2.get("join_type") == "LEFT"
 
         # vdb_tpch.psql_tpch_region_psql_tpch_nation -> NO custom_extension (or no join_type)
@@ -604,7 +604,7 @@ class TestExample13:
         assert rel3 is not None
         ext3 = next((ext for ext in rel3.get("nonportable_extensions", []) if ext.get("vendor_name") == "DENODO"), None)
         if ext3:
-            data3 = json.loads(ext3["data"])
+            data3 = ext3["data"]
             assert "join_type" not in data3
 
     def test_relationship_names_with_database_prefix(self):
@@ -632,7 +632,7 @@ class TestExample14:
         assert rel is not None
         ext = next((ext for ext in rel.get("nonportable_extensions", []) if ext.get("vendor_name") == "DENODO"), None)
         assert ext is not None
-        data = json.loads(ext["data"])
+        data = ext["data"]
         assert data.get("folder") == "/99. assoc"
         assert data["to_columns"]["relation"] == "0,1"
 
@@ -669,7 +669,7 @@ class TestExample15:
 
         ext = fields["year"]["nonportable_extensions"]
         assert ext[0]["vendor_name"] == "DENODO"
-        assert json.loads(ext[0]["data"]) == {
+        assert ext[0]["data"] == {
             "sourcetyperadix": "10",
             "sourcetypesize": "10",
             "sourcetypeid": "4",

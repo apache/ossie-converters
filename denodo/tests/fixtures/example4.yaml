@@ -49,5 +49,4 @@ metrics:
     sql: avg("#orders".o_totalprice)
 nonportable_extensions:
 - vendor_name: DENODO
-  data: '{"folder": "/3. views", "context": {"I18N": "us_pst"}, "tags": ["sales_data",
-    "sensitive"]}'
+  data: {"folder": "/3. views", "context": {"I18N": "us_pst"}, "tags": ["sales_data", "sensitive"]}

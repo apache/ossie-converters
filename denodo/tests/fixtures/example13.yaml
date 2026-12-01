@@ -39,7 +39,7 @@ relationships:
   to_columns: [c_nationkey]
   nonportable_extensions:
   - vendor_name: DENODO
-    data: '{"join_type": "RIGHT"}'
+    data: {"join_type": "RIGHT"}
 - name: vdb_tpch.psql_tpch_region_psql_tpch_nation
   from: nation
   to: region
@@ -52,7 +52,7 @@ relationships:
   to_columns: [o_custkey]
   nonportable_extensions:
   - vendor_name: DENODO
-    data: '{"join_type": "LEFT"}'
+    data: {"join_type": "LEFT"}
 metrics:
 - name: count_order_keys
   expression:

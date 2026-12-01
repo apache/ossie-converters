@@ -994,7 +994,7 @@ class TestMappingFunctionCustomExtensionOsiToVql:
                     "nonportable_extensions": [
                         {
                             "vendor_name": "DENODO",
-                            "data": json.dumps(data),
+                            "data": data,
                         }
                     ],
                 }
@@ -1309,7 +1309,7 @@ class TestExample15FieldDescriptions:
         from ossie_denodo.vql_to_ossie import convert_vql_to_ossie
         ossie = yaml.safe_load(convert_vql_to_ossie(self._vql()))
         fields = {f["name"]: f for ds in ossie["datasets"] for f in ds.get("fields", [])}
-        assert json.loads(fields["year"]["nonportable_extensions"][0]["data"])["sourcetypeid"] == "4"
+        assert fields["year"]["nonportable_extensions"][0]["data"]["sourcetypeid"] == "4"
 
     def test_no_descriptions_no_block(self):
         vql = convert_ossie_to_vql(_minimal_ossie())
