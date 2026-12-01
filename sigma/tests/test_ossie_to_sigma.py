@@ -140,26 +140,39 @@ def test_legacy_semantic_model_wrapper_is_rejected():
         OssieSemanticModel(semantic_model=[])
 
 
+def _with_relationships(document, *relationships):
+    """Attach relationships without validating them.
+
+    The spec requires from_columns and to_columns to have the same length and the SDK
+    enforces it (apache/ossie#852), so a mismatch reaches the converter only in a model
+    built past validation. model_copy is needed as well as model_construct: pydantic runs
+    a nested instance's after-validators when the document itself is constructed.
+    """
+    return document.model_copy(update={"relationships": list(relationships)})
+
+
+def _unequal_relationship(name, from_dataset, to):
+    return OssieRelationship.model_construct(
+        name=name,
+        from_dataset=from_dataset,
+        to=to,
+        from_columns=["region_id", "sub_id"],
+        to_columns=["region_id"],
+    )
+
+
 def test_relationship_column_arity_mismatch_is_recorded_not_silently_truncated():
-    """from_columns/to_columns are independently constrained in the OSI schema (each
-    only needs to be non-empty), so a compound-key relationship with unequal lengths
-    is legal input. zip() truncates to the shorter array; that must be a recorded
-    issue, not a silent drop of the extra key column(s)."""
-    document = OssieSemanticModel(
-        name="m",
-        datasets=[
-            OssieDataset(name="orders", source="db.public.orders"),
-            OssieDataset(name="regions", source="db.public.regions"),
-        ],
-        relationships=[
-            OssieRelationship(
-                name="OrderRegion",
-                **{"from": "orders"},
-                to="regions",
-                from_columns=["region_id", "sub_id"],
-                to_columns=["region_id"],
-            ),
-        ],
+    """zip() truncates to the shorter array; that must be a recorded issue, not a silent
+    drop of the extra key column(s)."""
+    document = _with_relationships(
+        OssieSemanticModel(
+            name="m",
+            datasets=[
+                OssieDataset(name="orders", source="db.public.orders"),
+                OssieDataset(name="regions", source="db.public.regions"),
+            ],
+        ),
+        _unequal_relationship("OrderRegion", "orders", "regions"),
     )
 
     result = OssieToSigmaConverter().convert(document)
@@ -180,30 +193,18 @@ def test_relationship_arity_mismatch_element_names_are_scoped_by_owning_dataset(
     test_relationship_ids_are_scoped_by_owning_dataset); an arity-mismatch issue's
     element_name must be scoped the same way, or two unrelated relationships sharing a
     name on different table pairs become indistinguishable in the issue list."""
-    document = OssieSemanticModel(
-        name="m",
-        datasets=[
-            OssieDataset(name="orders", source="db.public.orders"),
-            OssieDataset(name="customers", source="db.public.customers"),
-            OssieDataset(name="shipments", source="db.public.shipments"),
-            OssieDataset(name="carriers", source="db.public.carriers"),
-        ],
-        relationships=[
-            OssieRelationship(
-                name="Parent",
-                **{"from": "orders"},
-                to="customers",
-                from_columns=["region_id", "sub_id"],
-                to_columns=["region_id"],
-            ),
-            OssieRelationship(
-                name="Parent",
-                **{"from": "shipments"},
-                to="carriers",
-                from_columns=["region_id", "sub_id"],
-                to_columns=["region_id"],
-            ),
-        ],
+    document = _with_relationships(
+        OssieSemanticModel(
+            name="m",
+            datasets=[
+                OssieDataset(name="orders", source="db.public.orders"),
+                OssieDataset(name="customers", source="db.public.customers"),
+                OssieDataset(name="shipments", source="db.public.shipments"),
+                OssieDataset(name="carriers", source="db.public.carriers"),
+            ],
+        ),
+        _unequal_relationship("Parent", "orders", "customers"),
+        _unequal_relationship("Parent", "shipments", "carriers"),
     )
 
     result = OssieToSigmaConverter().convert(document)
