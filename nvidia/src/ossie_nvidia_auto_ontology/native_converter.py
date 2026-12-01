@@ -576,7 +576,9 @@ def convert_ossie_to_auto_ontology(
         expression_unchanged = _expression_matches(
             selected, extension.get("ossie_expression")
         )
-        physical_unchanged = _physical_matches_stored(physical, stored_sql)
+        physical_unchanged = _stored_sql_matches_metric(
+            selected, stored_sql, datasets, preserved
+        )
         if not _selected_names_current_fields(
             selected, None, refs, datasets, field_sql
         ):
@@ -2804,29 +2806,32 @@ def _expression_matches(current: str, emitted: Any) -> bool:
     return parsed_current.sql() == parsed_emitted.sql()
 
 
-def _unqualified_sql(sql: str) -> str | None:
-    """*sql* with table qualifiers stripped, for comparing catalog formulas."""
-    parsed = _parse_sql(sql)
-    if parsed is None:
-        return None
-    for column in parsed.find_all(exp.Column):
-        if column.table:
-            column.set("table", None)
-    return parsed.sql()
+def _stored_sql_matches_metric(
+    selected: str,
+    stored_sql: object,
+    datasets: Mapping[str, dict[str, Any]],
+    preserved: Mapping[str, Any],
+) -> bool:
+    """Whether *stored_sql* still names the same Ossie metric as *selected*.
 
-
-def _physical_matches_stored(physical: str, stored_sql: object) -> bool:
-    """Whether *physical* is the same formula as the stored custom-analysis SQL.
-
-    Stored SQL keeps native table aliases; *physical* uses dataset names. The
-    comparison ignores qualifiers so a display-name round trip still reuses
-    the stored SQL, while an edited field expression does not.
+    Import maps custom-analysis SQL back to fields. Reuse that form instead of
+    comparing physical SQL text, so extra parentheses on an inlined formula do
+    not rebuild the analysis and drop a native WHERE. Display-name aliases
+    become dataset names the same way import requalifies them.
     """
     if not isinstance(stored_sql, str) or not stored_sql.strip():
         return False
-    current = _unqualified_sql(physical)
-    stored = _unqualified_sql(_expression_from_sql(stored_sql))
-    return current is not None and current == stored
+    aliases = {name: name for name in datasets}
+    for name, context in datasets.items():
+        term = preserved["terms"].get((name, _source_key(context["source"])), {})
+        term_name = term.get("name")
+        if term_name:
+            aliases[str(term_name)] = name
+    ossie_form = _substitute_columns_with_fields(
+        _requalified(_expression_from_sql(stored_sql), aliases),
+        [context["original"] for context in datasets.values()],
+    )
+    return _expression_matches(selected, ossie_form)
 
 
 def _selected_names_current_fields(

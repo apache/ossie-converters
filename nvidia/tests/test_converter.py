@@ -1715,6 +1715,31 @@ def test_a_metric_that_is_exactly_a_calculated_field_imports() -> None:
     )
 
 
+def test_export_keeps_analysis_where_when_inlined_parens_differ() -> None:
+    # Export wraps an inlined formula in extra parentheses. Native SQL often
+    # omits them. Import maps both forms to the field; comparing physical text
+    # would rebuild the analysis and drop a WHERE on a no-edit round trip.
+    native = yaml.safe_load(
+        convert_ossie_to_auto_ontology(
+            yaml.safe_dump(
+                _orders_with_amount_metric("o_totalprice / 100.0"), sort_keys=False
+            )
+        )
+    )
+    native["semantic_layer"]["custom_analyses"][0]["sql"] = (
+        'SELECT SUM(orders.o_totalprice / 100.0) AS "total_amount" '
+        'FROM "analytics"."public"."orders" AS "orders" '
+        "WHERE orders.o_orderstatus = 'F'"
+    )
+    ossie = convert_auto_ontology_to_ossie(yaml.safe_dump(native, sort_keys=False))
+    restored = yaml.safe_load(convert_ossie_to_auto_ontology(ossie))
+    sql = restored["semantic_layer"]["custom_analyses"][0]["sql"]
+
+    assert "WHERE orders.o_orderstatus = 'F'" in sql
+    assert "/ 100.0" in sql
+    assert "/ 1000" not in sql
+
+
 def test_export_regenerates_analysis_sql_when_the_inlined_field_changes() -> None:
     ossie = yaml.safe_load(
         convert_auto_ontology_to_ossie(
