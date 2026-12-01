@@ -440,7 +440,7 @@ class TestEntityKeyExtraction:
         dataset = result.datasets[0]
         assert dataset.primary_key == expected_pk
         assert dataset.unique_keys == expected_uk
-        assert _fields(result)[0].expression.nonportable_dialects[0].expression == (expr or name)
+        assert _field_expr(result) == (expr or name)
 
 
 class TestFieldOrdering:
@@ -626,8 +626,8 @@ class TestRelationshipConversion:
         rel = rels[0]
         assert rel.from_columns == ["listing"]
         assert rel.to_columns == ["listing"]
-        assert _fields(result, dataset_idx=0)[0].expression.nonportable_dialects[0].expression == "lid"
-        assert _fields(result, dataset_idx=1)[0].expression.nonportable_dialects[0].expression == "fk_lid"
+        assert _expression_text(_fields(result, dataset_idx=0)[0].expression) == "lid"
+        assert _expression_text(_fields(result, dataset_idx=1)[0].expression) == "fk_lid"
 
     def test_columns_fall_back_to_name_without_expr(self) -> None:
         listings = semantic_model_with_guaranteed_meta(
