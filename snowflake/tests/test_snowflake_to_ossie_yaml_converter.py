@@ -327,6 +327,9 @@ class TestConvertNamedExpr:
             "CHAR(65)",
             "FLOAT(x)",
             "TIMESTAMP(x)",
+            "CEIL(amount, 2)",
+            "CEILING(amount, 2)",
+            "FLOOR(amount, 2)",
         ],
     )
     def test_snowflake_only_sql_keeps_the_snowflake_label(self, expr):
@@ -843,6 +846,17 @@ class TestPortableSql:
     )
     def test_standard_sql_stays_portable(self, expr):
         # The guard above must not take standard window framing with it.
+        assert is_portable_sql(expr) is True
+
+    @pytest.mark.parametrize("name", ["CEIL", "CEILING", "FLOOR"])
+    def test_snowflake_scale_argument_is_not_portable(self, name):
+        assert is_portable_sql(f"{name}(amount, 2)") is False
+
+    @pytest.mark.parametrize(
+        "expr", ["CEIL(amount)", "CEIL(ROUND(amount, 2))"]
+    )
+    def test_standard_scale_function_forms_stay_portable(self, expr):
+        # A comma inside a nested ROUND call is not an extra CEIL argument.
         assert is_portable_sql(expr) is True
 
     @pytest.mark.parametrize(

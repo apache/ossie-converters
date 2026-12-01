@@ -203,6 +203,10 @@ _ANSI_FUNCTIONS = frozenset({
     "RTRIM", "SQRT", "SUBSTRING", "SUM", "TRIM", "UPPER",
 })
 
+# Snowflake accepts an optional scale argument for these functions; standard SQL
+# does not. Expressions using that extension must keep the SNOWFLAKE dialect.
+_SCALE_FUNCTIONS = frozenset({"CEIL", "CEILING", "FLOOR"})
+
 # Date/time parts EXTRACT is portable for. Snowflake also accepts parts such as
 # `DAYOFWEEK` or `EPOCH_SECOND`, which are not standard SQL.
 _EXTRACT_PARTS = frozenset({"YEAR", "MONTH", "DAY", "HOUR", "MINUTE", "SECOND"})
@@ -314,6 +318,9 @@ def _call_is_portable(name, args):
     Snowflake-only argument form Postgres and the other spokes reject.
     """
     top_level = list(_depth0(args))
+    has_multiple_args = any(t.token_type is TokenType.COMMA for t in top_level)
+    if name in _SCALE_FUNCTIONS:
+        return not has_multiple_args
     if name == "POSITION":
         # Standard SQL is `POSITION(a IN b)`; Snowflake also accepts the comma
         # form `POSITION(a, b)`.
@@ -330,7 +337,7 @@ def _call_is_portable(name, args):
     if name == "COUNT" and top_level and top_level[0].token_type is TokenType.DISTINCT:
         # Standard SQL's `COUNT(DISTINCT x)` takes one column; Snowflake also
         # accepts `COUNT(DISTINCT a, b)`.
-        return not any(t.token_type is TokenType.COMMA for t in top_level[1:])
+        return not has_multiple_args
     return True
 
 
