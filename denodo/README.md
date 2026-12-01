@@ -120,7 +120,7 @@ datasets:
           sql: customer.c_comment
     nonportable_extensions:
       - vendor_name: DENODO
-        data: '{"fields_dimension":{"customer_address_full": "dim_customer", "customer_name":"dim_customer"}}'
+        data: {"fields_dimension": {"customer_address_full": "dim_customer", "customer_name": "dim_customer"}}
 ```
 The `fields_dimension` entry maps fields to their corresponding dimension groups.
 
@@ -138,7 +138,7 @@ relationships:
       - n_regionkey
     nonportable_extensions:
       - vendor_name: DENODO
-        data: '{"from_columns": {"relation": "+"}}'
+        data: {"from_columns": {"relation": "+"}}
 ```
 The `data` field contains a `relation` property within `from_columns` or `to_columns`. Supported values for `relation` are: `+`, `*`, `0,1`, `0`, `1`.
 
@@ -160,7 +160,7 @@ relationships:
       - c_nationkey
     nonportable_extensions:
       - vendor_name: DENODO
-        data: '{"join_type": "RIGHT"}'
+        data: {"join_type": "RIGHT"}
 ```
 Supported `join_type` values are: `RIGHT`, `LEFT`, `INNER`. If not specified, the association's default join type is used.
 
@@ -178,7 +178,7 @@ relationships:
       - n_nationkey
     nonportable_extensions:
       - vendor_name: DENODO
-        data: '{"isReferentialConstraint": false, "from_columns": {"relation": "1"}}'
+        data: {"isReferentialConstraint": false, "from_columns": {"relation": "1"}}
 ```
 `isReferentialConstraint` indicates if the association VQL should use a referential constraint. It defaults to `true`.
 
@@ -196,7 +196,7 @@ relationships:
       - customer_key
     nonportable_extensions:
       - vendor_name: DENODO
-        data: '{"from_columns": {"relation": "1", "fields_replace": [{"customer_key": "round(customer_key)"}]}}'
+        data: {"from_columns": {"relation": "1", "fields_replace": [{"customer_key": "round(customer_key)"}]}}
 ```
 The `fields_replace` entry within `from_columns` or `to_columns` is used to apply specific logic or functions to the columns.
 
@@ -212,5 +212,5 @@ fields:
       sql: getyear(dates.full_date)
     nonportable_extensions:
       - vendor_name: DENODO
-        data: '{"sourcetyperadix": "10", "sourcetypesize": "10", "sourcetypeid": "4"}'
+        data: {"sourcetyperadix": "10", "sourcetypesize": "10", "sourcetypeid": "4"}
 ```

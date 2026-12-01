@@ -45,8 +45,7 @@ relationships:
   to_columns: [customer_key]
   nonportable_extensions:
   - vendor_name: DENODO
-    data: '{"from_columns": {"relation": "1", "fields_replace": [{"customer_key":
-      "round(customer_key)"}]}}'
+    data: {"from_columns": {"relation": "1", "fields_replace": [{"customer_key": "round(customer_key)"}]}}
 - name: dw_dim_products_dw_fact_sales
   from: sales
   to: products
@@ -54,7 +53,7 @@ relationships:
   to_columns: [product_key]
   nonportable_extensions:
   - vendor_name: DENODO
-    data: '{"from_columns": {"relation": "1"}}'
+    data: {"from_columns": {"relation": "1"}}
 - name: dw_dim_date_dw_fact_sales
   from: sales
   to: dates
@@ -62,7 +61,7 @@ relationships:
   to_columns: [date_key]
   nonportable_extensions:
   - vendor_name: DENODO
-    data: '{"from_columns": {"relation": "1"}}'
+    data: {"from_columns": {"relation": "1"}}
 metrics:
 - name: total_quantity
   expression:

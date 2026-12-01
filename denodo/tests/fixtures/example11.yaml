@@ -39,7 +39,7 @@ relationships:
   to_columns: [c_nationkey]
   nonportable_extensions:
   - vendor_name: DENODO
-    data: '{"isReferentialConstraint": false, "from_columns": {"relation": "1"}}'
+    data: {"isReferentialConstraint": false, "from_columns": {"relation": "1"}}
 - name: vdb_tpch.psql_tpch_region_psql_tpch_nation
   from: nation
   to: region
@@ -52,7 +52,7 @@ relationships:
   to_columns: [o_custkey]
   nonportable_extensions:
   - vendor_name: DENODO
-    data: '{"to_columns": {"relation": "0,1"}}'
+    data: {"to_columns": {"relation": "0,1"}}
 metrics:
 - name: count_order_keys
   expression:
