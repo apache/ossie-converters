@@ -447,7 +447,7 @@ def _write_mapped_spec(
     *untyped_columns* that declare none."""
     fields: list[dict] = []
     for name, field_datatype in [("id", datatype), *((name, None) for name in untyped_columns)]:
-        field: dict = {"name": name, "expression": {"dialects": [{"dialect": "ANSI_SQL", "expression": name}]}}
+        field: dict = {"name": name, "expression": {"nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": name}]}}
         if field_datatype is not None:
             field["datatype"] = field_datatype
         fields.append(field)
@@ -538,7 +538,7 @@ def test_datatype_survives_a_round_trip(tmp_path: Path):
     """`datatype` on a field and on a metric is read, and written back out."""
     metric = {
         "name": "site_count",
-        "expression": {"dialects": [{"dialect": "ANSI_SQL", "expression": "COUNT(T.id)"}]},
+        "expression": {"nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": "COUNT(T.id)"}]},
         "datatype": "Integer",
     }
     path = _write_mapped_spec(
@@ -883,7 +883,7 @@ def test_the_top_level_sql_wins_over_an_ossie_sql_entry():
     expression = spec_to_ossie_expression(
         OssieExpression(
             sql="amount * 1.1",
-            dialects=[
+            nonportable_dialects=[
                 OssieDialectExpression(dialect="OSSIE_SQL_2026", expression="amount"),
                 OssieDialectExpression(dialect="SNOWFLAKE", expression="amount * 1.2"),
             ],

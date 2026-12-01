@@ -26,7 +26,7 @@ translate AQL into SQL, and it does not re-render warehouse SQL from one dialect
 AQL is not SQL. `count(ecommerce_orders.id) | where(...) | of_all()` is relationship-aware, so no SQL
 rendering of it is correct without the dataset's whole relationship graph.
 
-The specification defines `dialects[]` as `{dialect, expression}` pairs, so a value a converter cannot
+The specification defines `nonportable_dialects[]` as `{dialect, expression}` pairs, so a value a converter cannot
 translate still travels, tagged with the language it is valid in. `HOLISTICS_AQL` is a member of the
 `Dialect` enumeration, registered the way `THOUGHTSPOT` was in
 [#351](https://github.com/apache/ossie/pull/351). An AQL body is therefore carried rather than stashed, and

@@ -1487,7 +1487,7 @@ def _key_column_fields(
     name = str(dataset["name"])
     exposed = {
         _simple_source_column(
-            field["expression"]["dialects"][0]["expression"], name, ""
+            field["expression"]["nonportable_dialects"][0]["expression"], name, ""
         )
         for field in fields
     }
@@ -1559,7 +1559,7 @@ def _field_names_by_column(dataset: Mapping[str, Any]) -> dict[str, str]:
     names: dict[str, str] = {}
     for field in dataset.get("fields") or []:
         column = _simple_source_column(
-            field["expression"]["dialects"][0]["expression"], str(dataset["name"]), ""
+            field["expression"]["nonportable_dialects"][0]["expression"], str(dataset["name"]), ""
         )
         if column:
             names.setdefault(column, str(field["name"]))
@@ -2016,7 +2016,7 @@ def _normalize_expressions(value: Any, name: str) -> list[dict[str, str]]:
     if not isinstance(value, dict):
         raise AutoOntologyConversionError(f"{name!r} has no valid expression")
     sql = value.get("sql")
-    dialects = value.get("dialects") or []
+    dialects = value.get("nonportable_dialects") or []
     if not isinstance(dialects, list) or (not dialects and sql is None):
         raise AutoOntologyConversionError(
             f"{name!r} requires at least one expression dialect"
@@ -2498,7 +2498,7 @@ def _expression_matches(current: str, emitted: Any) -> bool:
 
 def _ossie_expression(expression: str, dialect: str = "ANSI_SQL") -> dict[str, Any]:
     return {
-        "dialects": [
+        "nonportable_dialects": [
             {
                 "dialect": dialect,
                 "expression": expression,

@@ -41,7 +41,7 @@ ThoughtSpot's own native functions with no counterpart in the Ossie specificatio
 |---|---|---|---|
 | compose | 57 | 68% | A full, portable Ossie expression is produced. |
 | partial | 0 | 0% | A real Ossie expression is produced, but it is provably incomplete. |
-| dialect | 11 | 13% | Resolves to the Ossie `dialects[]` mechanism, not a portable expression. |
+| dialect | 11 | 13% | Resolves to the Ossie `nonportable_dialects[]` mechanism, not a portable expression. |
 | stash | 16 | 19% | No Ossie expression exists at all; preserved verbatim for round-trip only. |
 | **Total** | **84** | **100%** |  |
 
@@ -107,17 +107,17 @@ Two checks apply before an ordinary lookup by name into `REVERSE`, so they are n
 | `first_value` | stash | — | `TS-EXPR-SEMI-ADDITIVE` · ERROR | The window clause itself round-trips; only the roll-up declaration is lost. |
 | `last_value_in_period` | stash | — | `TS-EXPR-SEMI-ADDITIVE` · ERROR | The window clause itself round-trips; only the roll-up declaration is lost. |
 | `first_value_in_period` | stash | — | `TS-EXPR-SEMI-ADDITIVE` · ERROR | The window clause itself round-trips; only the roll-up declaration is lost. |
-| `sql_string_op` | dialect | dynamic — see `_dispatch_sql_op` in `reverse.py` | — | Resolves to the Ossie dialects[] mechanism for the connection's own dialect, not a portable expression — the right home for raw warehouse SQL. |
-| `sql_int_op` | dialect | dynamic — see `_dispatch_sql_op` in `reverse.py` | — | Resolves to the Ossie dialects[] mechanism for the connection's own dialect, not a portable expression — the right home for raw warehouse SQL. |
-| `sql_number_op` | dialect | dynamic — see `_dispatch_sql_op` in `reverse.py` | — | Resolves to the Ossie dialects[] mechanism for the connection's own dialect, not a portable expression — the right home for raw warehouse SQL. |
-| `sql_double_op` | dialect | dynamic — see `_dispatch_sql_op` in `reverse.py` | — | Resolves to the Ossie dialects[] mechanism for the connection's own dialect, not a portable expression — the right home for raw warehouse SQL. |
-| `sql_bool_op` | dialect | dynamic — see `_dispatch_sql_op` in `reverse.py` | — | Resolves to the Ossie dialects[] mechanism for the connection's own dialect, not a portable expression — the right home for raw warehouse SQL. |
-| `sql_date_op` | dialect | dynamic — see `_dispatch_sql_op` in `reverse.py` | — | Resolves to the Ossie dialects[] mechanism for the connection's own dialect, not a portable expression — the right home for raw warehouse SQL. |
-| `sql_date_time_op` | dialect | dynamic — see `_dispatch_sql_op` in `reverse.py` | — | Resolves to the Ossie dialects[] mechanism for the connection's own dialect, not a portable expression — the right home for raw warehouse SQL. |
-| `sql_string_aggregate_op` | dialect | dynamic — see `_dispatch_sql_op` in `reverse.py` | — | Resolves to the Ossie dialects[] mechanism for the connection's own dialect, not a portable expression — the right home for raw warehouse SQL. |
-| `sql_int_aggregate_op` | dialect | dynamic — see `_dispatch_sql_op` in `reverse.py` | — | Resolves to the Ossie dialects[] mechanism for the connection's own dialect, not a portable expression — the right home for raw warehouse SQL. |
-| `sql_number_aggregate_op` | dialect | dynamic — see `_dispatch_sql_op` in `reverse.py` | — | Resolves to the Ossie dialects[] mechanism for the connection's own dialect, not a portable expression — the right home for raw warehouse SQL. |
-| `sql_date_time_aggregate_op` | dialect | dynamic — see `_dispatch_sql_op` in `reverse.py` | — | Resolves to the Ossie dialects[] mechanism for the connection's own dialect, not a portable expression — the right home for raw warehouse SQL. |
+| `sql_string_op` | dialect | dynamic — see `_dispatch_sql_op` in `reverse.py` | — | Resolves to the Ossie nonportable_dialects[] mechanism for the connection's own dialect, not a portable expression — the right home for raw warehouse SQL. |
+| `sql_int_op` | dialect | dynamic — see `_dispatch_sql_op` in `reverse.py` | — | Resolves to the Ossie nonportable_dialects[] mechanism for the connection's own dialect, not a portable expression — the right home for raw warehouse SQL. |
+| `sql_number_op` | dialect | dynamic — see `_dispatch_sql_op` in `reverse.py` | — | Resolves to the Ossie nonportable_dialects[] mechanism for the connection's own dialect, not a portable expression — the right home for raw warehouse SQL. |
+| `sql_double_op` | dialect | dynamic — see `_dispatch_sql_op` in `reverse.py` | — | Resolves to the Ossie nonportable_dialects[] mechanism for the connection's own dialect, not a portable expression — the right home for raw warehouse SQL. |
+| `sql_bool_op` | dialect | dynamic — see `_dispatch_sql_op` in `reverse.py` | — | Resolves to the Ossie nonportable_dialects[] mechanism for the connection's own dialect, not a portable expression — the right home for raw warehouse SQL. |
+| `sql_date_op` | dialect | dynamic — see `_dispatch_sql_op` in `reverse.py` | — | Resolves to the Ossie nonportable_dialects[] mechanism for the connection's own dialect, not a portable expression — the right home for raw warehouse SQL. |
+| `sql_date_time_op` | dialect | dynamic — see `_dispatch_sql_op` in `reverse.py` | — | Resolves to the Ossie nonportable_dialects[] mechanism for the connection's own dialect, not a portable expression — the right home for raw warehouse SQL. |
+| `sql_string_aggregate_op` | dialect | dynamic — see `_dispatch_sql_op` in `reverse.py` | — | Resolves to the Ossie nonportable_dialects[] mechanism for the connection's own dialect, not a portable expression — the right home for raw warehouse SQL. |
+| `sql_int_aggregate_op` | dialect | dynamic — see `_dispatch_sql_op` in `reverse.py` | — | Resolves to the Ossie nonportable_dialects[] mechanism for the connection's own dialect, not a portable expression — the right home for raw warehouse SQL. |
+| `sql_number_aggregate_op` | dialect | dynamic — see `_dispatch_sql_op` in `reverse.py` | — | Resolves to the Ossie nonportable_dialects[] mechanism for the connection's own dialect, not a portable expression — the right home for raw warehouse SQL. |
+| `sql_date_time_aggregate_op` | dialect | dynamic — see `_dispatch_sql_op` in `reverse.py` | — | Resolves to the Ossie nonportable_dialects[] mechanism for the connection's own dialect, not a portable expression — the right home for raw warehouse SQL. |
 | `<runtime parameter reference>` | stash | — | `TS-EXPR-RUNTIME-PARAMETER` · ERROR | Synthetic key — not a callable name. See stash_runtime_parameter(). |
 | `ts_username` | stash | — | `TS-EXPR-RUNTIME-IDENTITY` · ERROR | `ts_username` resolves signed-in-user identity at query time; an interchange document that carried it would describe an access-control decision, not semantics. Preserved verbatim for roundtrip. |
 | `ts_groups` | stash | — | `TS-EXPR-RUNTIME-IDENTITY` · ERROR | `ts_groups` resolves signed-in-user identity at query time; an interchange document that carried it would describe an access-control decision, not semantics. Preserved verbatim for roundtrip. |

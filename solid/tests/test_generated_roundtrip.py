@@ -254,7 +254,7 @@ def test_a_generated_model_without_its_stash_exports_what_solid_can_import(seed)
     solid = _model(seed)
     ossie, _ = convert_quietly(convert_solid_to_ossie, solid)
     stripped = _without_stash(yaml.safe_load(ossie))
-    dialect = stripped["datasets"][0]["fields"][0]["expression"]["dialects"][0]["dialect"]
+    dialect = stripped["datasets"][0]["fields"][0]["expression"]["nonportable_dialects"][0]["dialect"]
     back, warnings_ = convert_quietly(convert_ossie_to_solid, yaml.safe_dump(stripped))
     model = yaml.safe_load(back)["semantic_model"]
     problems = _solid_import_rejects(model, _catalog(solid))

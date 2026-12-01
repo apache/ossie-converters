@@ -681,4 +681,4 @@ class MSIToOssieConverter:
             assert_values_exhausted(agg)
 
     def _make_expression(self, expr: str) -> OssieExpression:
-        return OssieExpression(dialects=[OssieDialectExpression(dialect=self._dialect, expression=expr)])
+        return OssieExpression(nonportable_dialects=[OssieDialectExpression(dialect=self._dialect, expression=expr)])

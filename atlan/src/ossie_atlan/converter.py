@@ -73,7 +73,7 @@ TIME_KINDS = {"time", "date", "timestamp"}
 def _expr(text: str) -> dict:
     # The same text under both labels: OSSIE_SQL_2026 is the spec's portable dialect; Sigma, Omni
     # and ThoughtSpot read only ANSI_SQL and drop or fail on a metric without it.
-    return {"dialects": [{"dialect": OSSIE_DIALECT, "expression": text},
+    return {"nonportable_dialects": [{"dialect": OSSIE_DIALECT, "expression": text},
                          {"dialect": "ANSI_SQL", "expression": text}]}
 
 
@@ -1062,9 +1062,9 @@ def expression_text(holder: dict) -> str:
     expr = holder["expression"]
     if expr.get("sql") is not None:
         return expr["sql"]
-    dl = expr.get("dialects") or []
+    dl = expr.get("nonportable_dialects") or []
     if not dl:
-        raise NotConvertible("expression has neither sql nor dialects")
+        raise NotConvertible("expression has neither sql nor nonportable_dialects")
     for want in (OSSIE_DIALECT, "ANSI_SQL"):
         for x in dl:
             if x.get("dialect") == want:
@@ -1096,9 +1096,9 @@ def _metric(doc: dict, name: str) -> dict:
         # the dataset's own field wins; another bare metric name stays bare and is refused later
         if not c.table and (c.name in own or c.name not in others):
             c.set("table", exp.to_identifier(ds["name"]))
-    dialect = next((x["dialect"] for x in m["expression"].get("dialects") or [] if x["expression"] == text),
+    dialect = next((x["dialect"] for x in m["expression"].get("nonportable_dialects") or [] if x["expression"] == text),
                    OSSIE_DIALECT)
-    return {**m, "expression": {"dialects": [{"dialect": dialect, "expression": tree.sql()}]}}
+    return {**m, "expression": {"nonportable_dialects": [{"dialect": dialect, "expression": tree.sql()}]}}
 
 
 def metric_names(doc: dict) -> list[str]:

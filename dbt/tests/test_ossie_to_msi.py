@@ -874,7 +874,7 @@ class TestOssieToMSIMetricConversion:
 def _multi_dialect_expr(*pairs: tuple[OssieDialect, str]) -> OssieExpression:
     """Build an expression carrying more than one dialect, in the given order."""
     return OssieExpression(
-        dialects=[OssieDialectExpression(dialect=dialect, expression=expr) for dialect, expr in pairs]
+        nonportable_dialects=[OssieDialectExpression(dialect=dialect, expression=expr) for dialect, expr in pairs]
     )
 
 
@@ -962,7 +962,7 @@ class TestOssieToMSIDialectSelection:
     def test_an_unregistered_dialect_is_valid_but_the_metric_is_dropped_with_an_issue(self) -> None:
         doc = _doc_with_metric_expression(
             OssieExpression(
-                dialects=[OssieDialectExpression(dialect="FakeDB", expression="SUM(orders.amount)")]
+                nonportable_dialects=[OssieDialectExpression(dialect="FakeDB", expression="SUM(orders.amount)")]
             )
         )
 
@@ -998,7 +998,7 @@ class TestOssieToMSIDialectSelection:
         doc = _doc_with_metric_expression(
             OssieExpression(
                 sql="SUM(orders.amount)",
-                dialects=[
+                nonportable_dialects=[
                     OssieDialectExpression(
                         dialect=OssieDialect.OSSIE_SQL_2026, expression="SUM(orders.amount_other)"
                     )
@@ -1011,7 +1011,7 @@ class TestOssieToMSIDialectSelection:
         assert result.output.metrics[0].type_params.expr == "amount"
 
     def test_the_first_ossie_sql_2026_entry_wins_when_the_dialect_is_repeated(self) -> None:
-        # `dialects` has no `uniqueItems` constraint, so the same dialect may be listed twice.
+        # `nonportable_dialects` has no `uniqueItems` constraint, so the same dialect may be listed twice.
         doc = _doc_with_metric_expression(
             _multi_dialect_expr(
                 (OssieDialect.OSSIE_SQL_2026, "SUM(orders.amount)"),
@@ -1636,7 +1636,7 @@ class TestOssieToMSIRoundTrip:
             backward = MSIToOssieConverter().convert(forward.output)
             assert backward.issues == []
             assert [m.name for m in backward.output.metrics or []] == ["avg_order_value"]
-            expression = backward.output.metrics[0].expression.dialects[0].expression
+            expression = backward.output.metrics[0].expression.nonportable_dialects[0].expression
             if canonical_expression is not None:
                 assert expression == canonical_expression
             canonical_expression = expression
@@ -1711,7 +1711,7 @@ class TestOssieToMSIRoundTrip:
 
         assert backward.issues == []
         assert (
-            backward.output.metrics[0].expression.dialects[0].expression
+            backward.output.metrics[0].expression.nonportable_dialects[0].expression
             == "SUM(CASE WHEN status = 'paid' THEN amount ELSE 0 END)"
         )
 
@@ -1751,7 +1751,7 @@ class TestOssieToMSIRoundTrip:
         metrics = ossie_doc.metrics or []
         assert len(metrics) == 1
         assert metrics[0].name == "revenue"
-        assert metrics[0].expression.dialects[0].expression == "SUM(orders.amount)"
+        assert metrics[0].expression.nonportable_dialects[0].expression == "SUM(orders.amount)"
         assert ossie_doc.to_ossie_yaml() == snapshot
 
     def test_count_star_round_trips_to_a_portable_sum_one(self) -> None:
@@ -1784,7 +1784,7 @@ class TestOssieToMSIRoundTrip:
         msi = OssieToMSIConverter().convert(original).output
         ossie_doc = MSIToOssieConverter().convert(msi).output
 
-        expressions = {m.name: m.expression.dialects[0].expression for m in ossie_doc.metrics or []}
+        expressions = {m.name: m.expression.nonportable_dialects[0].expression for m in ossie_doc.metrics or []}
         assert set(expressions) == {"order_count", "avg_order_value", "avg_order_value_numerator", "avg_order_value_denominator"}
         assert expressions["order_count"] == "SUM(1)"
         assert "SUM(1)" in expressions["avg_order_value"]
@@ -1865,7 +1865,7 @@ class TestOssieToMSIRoundTrip:
             _manifest(semantic_models=[orders], metrics=[metric])
         ).output
 
-        ossie_expr = ossie_doc.metrics[0].expression.dialects[0].expression
+        ossie_expr = ossie_doc.metrics[0].expression.nonportable_dialects[0].expression
         assert ossie_expr == "PERCENTILE_DISC(0.95) WITHIN GROUP (ORDER BY orders.amount)"
 
         back = OssieToMSIConverter().convert(ossie_doc).output
@@ -1890,7 +1890,7 @@ class TestOssieToMSIRoundTrip:
         ossie_doc = MSIToOssieConverter().convert(msi).output
 
         metrics = ossie_doc.metrics or []
-        expressions = {m.name: m.expression.dialects[0].expression for m in metrics}
+        expressions = {m.name: m.expression.nonportable_dialects[0].expression for m in metrics}
         # msi_to_ossie._qualify_col re-qualifies only bare identifiers,
         # so the exported argument comes back unqualified.
         assert expressions == {

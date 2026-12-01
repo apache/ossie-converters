@@ -40,34 +40,34 @@ model:
     - name: revenue
       expression:
         sql: SUM(amount)
-        dialects:
+        nonportable_dialects:
         - dialect: DATABRICKS
           expression: MEASURE(source.revenue)
       description: Sum of the order prices
     - name: open_revenue
       expression:
         sql: SUM(amount) FILTER(WHERE status = 'O')
-        dialects:
+        nonportable_dialects:
         - dialect: DATABRICKS
           expression: MEASURE(source.open_revenue)
     - name: discount
       expression:
-        dialects:
+        nonportable_dialects:
         - dialect: DATABRICKS
           expression: MEASURE(source.discount)
     - name: big_orders
       expression:
-        dialects:
+        nonportable_dialects:
         - dialect: DATABRICKS
           expression: MEASURE(source.big_orders)
     - name: revenue_per_order
       expression:
-        dialects:
+        nonportable_dialects:
         - dialect: DATABRICKS
           expression: MEASURE(source.revenue_per_order)
     - name: trailing_revenue
       expression:
-        dialects:
+        nonportable_dialects:
         - dialect: DATABRICKS
           expression: MEASURE(source.trailing_revenue)
 warnings:

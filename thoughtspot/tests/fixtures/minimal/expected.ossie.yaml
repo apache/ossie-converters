@@ -28,7 +28,7 @@ datasets:
     label: order_id
     expression:
       sql: order_id
-      dialects:
+      nonportable_dialects:
       - dialect: THOUGHTSPOT
         expression: '[orders::order_id]'
       - dialect: ANSI_SQL
@@ -61,7 +61,7 @@ datasets:
     label: customer_name
     expression:
       sql: customer_name
-      dialects:
+      nonportable_dialects:
       - dialect: THOUGHTSPOT
         expression: '[customers::customer_name]'
       - dialect: ANSI_SQL
@@ -99,7 +99,7 @@ relationships:
 metrics:
 - name: total_order_amount
   expression:
-    dialects:
+    nonportable_dialects:
     - dialect: THOUGHTSPOT
       expression: sum ( [orders::order_total] )
   nonportable_extensions:

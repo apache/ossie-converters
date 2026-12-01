@@ -687,7 +687,7 @@ def _extract_expression(expression, context):
     if expression is None or not isinstance(expression, dict):
         raise OssieConversionError(f"Missing or malformed expression for {context}")
 
-    dialects = _require_list(expression, "dialects", context)
+    dialects = _require_list(expression, "nonportable_dialects", context)
     # The top-level sql is the authoritative OSSIE_SQL_2026 expression.
     portable_sql = expression.get("sql")
     if not isinstance(portable_sql, str) or not portable_sql.strip():
@@ -726,7 +726,7 @@ def _extract_expression(expression, context):
     dialect_names = [str(d.get("dialect", "")) for d in dialects]
     warnings.warn(
         f"Skipping {context}: no usable BigQuery-compatible expression "
-        f"(has dialects: {', '.join(dialect_names)}; requires one of "
+        f"(has nonportable_dialects: {', '.join(dialect_names)}; requires one of "
         f"{', '.join(_DIALECT_PREFERENCE)})"
     )
     return None, None

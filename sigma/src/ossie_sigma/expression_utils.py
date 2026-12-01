@@ -153,12 +153,12 @@ def build_expression(
         dialects.append(
             OssieDialectExpression(dialect=OssieDialect.ANSI_SQL, expression=sql)
         )
-    return OssieExpression(dialects=dialects)
+    return OssieExpression(nonportable_dialects=dialects)
 
 
 def sigma_dialect_text(expression: OssieExpression) -> Optional[str]:
     """Return the raw Sigma formula text from *expression*, if a ``SIGMA`` dialect entry exists."""
-    for dialect_expr in expression.dialects or []:
+    for dialect_expr in expression.nonportable_dialects or []:
         if dialect_expr.dialect == OssieDialect.SIGMA:
             return dialect_expr.expression
     return None
@@ -183,7 +183,7 @@ def preferred_sql_expression(
             dialect=OssieDialect.OSSIE_SQL_2026, expression=expression.sql
         )
     for dialect in SQL_DIALECT_READERS:
-        for candidate in expression.dialects or []:
+        for candidate in expression.nonportable_dialects or []:
             if candidate.dialect == dialect:
                 return candidate
     return None

@@ -376,7 +376,7 @@ def attribute_to_field(
     return OssieField(
         name=name,
         expression=OssieExpression(
-            dialects=[
+            nonportable_dialects=[
                 OssieDialectExpression(
                     dialect=OssieDialect.ANSI_SQL,
                     expression=_sql_identifier(attr.name if attr.name.strip() else "column"),

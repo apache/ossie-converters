@@ -324,7 +324,7 @@ def write_tds(doc: OssieSemanticModel, conn: Connection) -> TdsResult:
                 col_sql = col if not needs_quote(col) else '"' + col.replace('"', '""') + '"'
                 nf = OssieField.model_validate({
                     "name": col, "datatype": dt.value, "dimension": {},
-                    "expression": {"dialects": [{"dialect": "ANSI_SQL", "expression": col_sql}]},
+                    "expression": {"nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": col_sql}]},
                     "nonportable_extensions": [{"vendor_name": "TABLEAU", "data": {"hidden": True}}]})
                 extra.setdefault(dsn, []).append(nf)
                 declared[dsn][col.lower()] = nf

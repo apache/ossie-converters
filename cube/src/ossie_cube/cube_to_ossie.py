@@ -783,7 +783,7 @@ def _declare_key_fields(cubes, fields_by_ds, keys_by_ds, relationships, source_d
         for column in dict.fromkeys(columns):
             if column in have:
                 continue
-            field = {"name": column, "expression": {"dialects": [{
+            field = {"name": column, "expression": {"nonportable_dialects": [{
                 "dialect": source_dialect or DIALECT_ANSI, "expression": column}]}}
             datatype = _column_datatype(cubes, name, column)
             if datatype:
@@ -947,7 +947,7 @@ def _convert_dimension(cname, dname, dim, plain, issues, source_dialect=None):
         field = {
             "name": dname,
             "expression": {
-                "dialects": [{"dialect": source_dialect or DIALECT_ANSI,
+                "nonportable_dialects": [{"dialect": source_dialect or DIALECT_ANSI,
                               "expression": expr}]},
         }
         built = _finish_dimension_field(cname, dname, dim, field, stash, issues)
@@ -974,7 +974,7 @@ def _convert_dimension(cname, dname, dim, plain, issues, source_dialect=None):
 
     field = {
         "name": dname,
-        "expression": {"dialects": [{"dialect": source_dialect or DIALECT_ANSI,
+        "expression": {"nonportable_dialects": [{"dialect": source_dialect or DIALECT_ANSI,
                                      "expression": expr}]},
     }
     built = _finish_dimension_field(cname, dname, dim, field, stash, issues)
@@ -1125,7 +1125,7 @@ def _restore_expression(target, parked, member, issues, scope):
                 "meta.ossie.expression to import the current Cube definition")
         target["expression"] = parked["expression"]
     elif parked.get("dialect"):
-        target["expression"]["dialects"][0]["dialect"] = parked["dialect"]
+        target["expression"]["nonportable_dialects"][0]["dialect"] = parked["dialect"]
 
 
 def _convert_geo_dimension(cname, dname, dim, issues, source_dialect=None):
@@ -1173,7 +1173,7 @@ def _convert_geo_dimension(cname, dname, dim, issues, source_dialect=None):
         field = {
             "name": f"{dname}_{part}",
             "expression": {
-                "dialects": [{"dialect": source_dialect or DIALECT_ANSI,
+                "nonportable_dialects": [{"dialect": source_dialect or DIALECT_ANSI,
                               "expression": expr}]
             },
             "datatype": "Float",
@@ -2078,13 +2078,13 @@ def _valid_dataset_metric_expression(expression):
     Non-SQL alternatives remain opaque, but every alternative must have the
     Ossie expression shape before it can replace the native definition.
     """
-    if not isinstance(expression, dict) or not expression or expression.keys() - {"sql", "dialects"}:
+    if not isinstance(expression, dict) or not expression or expression.keys() - {"sql", "nonportable_dialects"}:
         return False
     if "sql" in expression and (not isinstance(expression["sql"], str) or not expression["sql"].strip()):
         return False
-    if "dialects" not in expression:
+    if "nonportable_dialects" not in expression:
         return True
-    entries = expression["dialects"]
+    entries = expression["nonportable_dialects"]
     dialects = {*SQL_DIALECT_READERS, DIALECT_OSSIE_SQL, "MDX", "TABLEAU", "MAQL",
                 "SIGMA", "THOUGHTSPOT", "DAX", "HOLISTICS_AQL"}
     return isinstance(entries, list) and (bool(entries) or "sql" in expression) and all(
@@ -2386,7 +2386,7 @@ def _convert_measure(cname, mname, metric_name, measure, context, *, dataset_met
 
     metric = {
         "name": metric_name,
-        "expression": {"dialects": [{"dialect": resolver.source_dialect or DIALECT_ANSI,
+        "expression": {"nonportable_dialects": [{"dialect": resolver.source_dialect or DIALECT_ANSI,
                                      "expression": expr}]},
     }
     parked = parked_of(measure.get("meta"))

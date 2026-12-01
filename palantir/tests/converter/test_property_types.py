@@ -187,7 +187,7 @@ def test_column_name_becomes_an_identifier_and_keeps_reading_its_column(tmp_path
 
     [dataset] = [ds for om in model.ontology_mappings for ds in om.semantic_model.datasets]
     expressions = {
-        field.name: field.expression.dialects[0].expression
+        field.name: field.expression.nonportable_dialects[0].expression
         for field in dataset.fields
         if field.expression is not None
     }

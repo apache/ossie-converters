@@ -25,14 +25,14 @@ datasets:
   fields:
   - name: sr_return_reason
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: OSSIE_SQL_2026
         expression: SR_RETURN_REASON
       - dialect: ANSI_SQL
         expression: SR_RETURN_REASON
   - name: sr_returned_date
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: OSSIE_SQL_2026
         expression: SR_RETURNED_DATE
       - dialect: ANSI_SQL
@@ -40,7 +40,7 @@ datasets:
 metrics:
 - name: defective_return_pct_defective_pct
   expression:
-    dialects:
+    nonportable_dialects:
     - dialect: OSSIE_SQL_2026
       expression: ROUND(COUNT(CASE WHEN store_returns.sr_return_reason = 'defective' THEN 1 END) * 100.0
         / NULLIF(COUNT(CASE WHEN store_returns.sr_return_reason IN ('defective', 'changed_mind') THEN
@@ -83,7 +83,7 @@ metrics:
           score: 7.5
 - name: defective_return_pct_classified_returns
   expression:
-    dialects:
+    nonportable_dialects:
     - dialect: OSSIE_SQL_2026
       expression: COUNT(CASE WHEN store_returns.sr_return_reason IN ('defective', 'changed_mind') THEN
         1 END)

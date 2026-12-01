@@ -23,25 +23,25 @@ datasets:
   fields:
   - name: airport_code
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: airport_code
     datatype: String
   - name: length
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: length
     datatype: Decimal
   - name: shape
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: shape
     datatype: String
   - name: designator
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: designator
     datatype: String
@@ -51,55 +51,55 @@ datasets:
   fields:
   - name: serial_nr
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: serial_nr
     datatype: String
   - name: name
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: name
     datatype: String
   - name: nr_seats
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: nr_seats
     datatype: Integer
   - name: tail_nr
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: tail_nr
     datatype: String
   - name: carrier_code
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: carrier_code
     datatype: String
   - name: manufacturer
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: manufacturer
     datatype: String
   - name: model
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: model
     datatype: String
   - name: year
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: year
     datatype: String
   - name: capacity
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: capacity
     datatype: Integer
@@ -109,54 +109,54 @@ datasets:
   fields:
   - name: state_code
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: state_code
     datatype: String
   - name: market_nm
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: market_nm
     datatype: String
   - name: longitude
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: longitude
     datatype: Decimal
   - name: opened
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: opened
   - name: state_nm
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: state_nm
     datatype: String
   - name: city_nm
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: city_nm
     datatype: String
   - name: name
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: name
     datatype: String
   - name: code
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: code
     datatype: String
   - name: latitude
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: latitude
     datatype: Decimal
@@ -166,122 +166,122 @@ datasets:
   fields:
   - name: dep_delay
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: dep_delay
     datatype: Decimal
   - name: air_time
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: air_time
   - name: nr
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: nr
     datatype: String
   - name: carrier_code
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: carrier_code
     datatype: String
   - name: duration
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: duration
   - name: scheduled_departure
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: scheduled_departure
     datatype: DateTime
   - name: arr_delay
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: arr_delay
     datatype: Decimal
   - name: cancelled
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: cancelled
     datatype: Boolean
   - name: cancel_code
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: cancel_code
     datatype: String
   - name: distance
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: distance
     datatype: Decimal
   - name: id
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: id
     datatype: String
   - name: scheduled_arrival
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: scheduled_arrival
     datatype: DateTime
   - name: wheels_on
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: wheels_on
   - name: date
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: date
     datatype: Date
   - name: wheels_off
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: wheels_off
   - name: scheduled_duration
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: scheduled_duration
   - name: tail_nr
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: tail_nr
     datatype: String
   - name: departure
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: departure
     datatype: DateTime
   - name: route_id
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: route_id
     datatype: String
   - name: diverted
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: diverted
     datatype: Boolean
   - name: arrival
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: arrival
     datatype: DateTime
@@ -291,13 +291,13 @@ datasets:
   fields:
   - name: code
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: code
     datatype: String
   - name: name
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: name
     datatype: String
@@ -308,37 +308,37 @@ datasets:
   fields:
   - name: orig_airport_code
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: orig_airport_code
     datatype: String
   - name: dest_airport_code
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: dest_airport_code
     datatype: String
   - name: distance
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: distance
     datatype: Decimal
   - name: dist_grp
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: dist_grp
     datatype: Integer
   - name: id
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: id
     datatype: String
   - name: name
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: name
     datatype: String

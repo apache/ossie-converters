@@ -27,7 +27,7 @@ datasets:
   fields:
   - name: id
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: BIGQUERY
         expression: id
     datatype: Decimal
@@ -39,7 +39,7 @@ datasets:
         type: number
   - name: user_id
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: BIGQUERY
         expression: user_id
     datatype: Decimal
@@ -51,7 +51,7 @@ datasets:
         type: number
   - name: created_at
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: BIGQUERY
         expression: created_at
     datatype: DateTime
@@ -63,7 +63,7 @@ datasets:
         type: datetime
   - name: created_date
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: BIGQUERY
         expression: CAST(created_at AS DATE)
     datatype: Date
@@ -75,7 +75,7 @@ datasets:
         type: date
   - name: created_month
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: BIGQUERY
         expression: DATE_TRUNC(created_at, month)
     datatype: Date
@@ -88,7 +88,7 @@ datasets:
         type: date
   - name: status
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: BIGQUERY
         expression: status
     datatype: String
@@ -100,7 +100,7 @@ datasets:
         type: text
   - name: delivered
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: HOLISTICS_AQL
         expression: ecommerce_orders.status == 'delivered'
     datatype: Boolean
@@ -127,7 +127,7 @@ datasets:
   fields:
   - name: id
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: BIGQUERY
         expression: id
     datatype: Decimal
@@ -139,7 +139,7 @@ datasets:
         type: number
   - name: full_name
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: BIGQUERY
         expression: full_name
     datatype: String
@@ -151,7 +151,7 @@ datasets:
         type: text
   - name: gender
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: BIGQUERY
         expression: gender
     datatype: String
@@ -163,7 +163,7 @@ datasets:
         type: text
   - name: birth_date
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: BIGQUERY
         expression: birth_date
     datatype: Date
@@ -175,7 +175,7 @@ datasets:
         type: date
   - name: age
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: BIGQUERY
         expression: extract(year from age(ecommerce_users.birth_date))
     datatype: Decimal
@@ -187,7 +187,7 @@ datasets:
         type: number
   - name: age_bucket
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: BIGQUERY
         expression: FLOOR(ecommerce_users.age / 10)
     datatype: Decimal
@@ -200,7 +200,7 @@ datasets:
         type: number
   - name: signup_month
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: BIGQUERY
         expression: DATE_TRUNC(created_at, month)
     datatype: DateTime
@@ -236,7 +236,7 @@ datasets:
   fields:
   - name: order_id
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: BIGQUERY
         expression: order_id
     datatype: Decimal
@@ -248,7 +248,7 @@ datasets:
         type: number
   - name: product_id
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: BIGQUERY
         expression: product_id
     datatype: Decimal
@@ -260,7 +260,7 @@ datasets:
         type: number
   - name: quantity
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: BIGQUERY
         expression: quantity
     datatype: Decimal
@@ -272,7 +272,7 @@ datasets:
         type: number
   - name: item_value
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: HOLISTICS_AQL
         expression: order_items.quantity * products.price
     datatype: Decimal
@@ -300,7 +300,7 @@ datasets:
   fields:
   - name: id
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: BIGQUERY
         expression: id
     datatype: Decimal
@@ -312,7 +312,7 @@ datasets:
         type: number
   - name: name
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: BIGQUERY
         expression: name
     datatype: String
@@ -324,7 +324,7 @@ datasets:
         type: text
   - name: merchant_id
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: BIGQUERY
         expression: merchant_id
     datatype: Decimal
@@ -336,7 +336,7 @@ datasets:
         type: number
   - name: price
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: BIGQUERY
         expression: price
     datatype: Decimal
@@ -364,7 +364,7 @@ datasets:
   fields:
   - name: id
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: BIGQUERY
         expression: id
     datatype: Decimal
@@ -376,7 +376,7 @@ datasets:
         type: number
   - name: name
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: BIGQUERY
         expression: name
     datatype: String
@@ -388,7 +388,7 @@ datasets:
         type: text
   - name: admin_id
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: BIGQUERY
         expression: admin_id
     datatype: Decimal
@@ -400,7 +400,7 @@ datasets:
         type: number
   - name: city_id
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: BIGQUERY
         expression: city_id
     datatype: Decimal
@@ -412,7 +412,7 @@ datasets:
         type: number
   - name: country_code
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: BIGQUERY
         expression: country_code
     datatype: String
@@ -439,7 +439,7 @@ datasets:
   fields:
   - name: id
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: BIGQUERY
         expression: id
     datatype: Decimal
@@ -451,7 +451,7 @@ datasets:
         type: number
   - name: name
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: BIGQUERY
         expression: name
     datatype: String
@@ -463,7 +463,7 @@ datasets:
         type: text
   - name: country_code
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: BIGQUERY
         expression: country_code
     datatype: String
@@ -475,7 +475,7 @@ datasets:
         type: text
   - name: in_vietnam
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: HOLISTICS_AQL
         expression: cities.country_code == 'VN'
     datatype: Boolean
@@ -503,7 +503,7 @@ datasets:
   fields:
   - name: date
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: BIGQUERY
         expression: date
     datatype: Date
@@ -515,7 +515,7 @@ datasets:
         type: date
   - name: year
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: BIGQUERY
         expression: year
     datatype: Decimal
@@ -527,7 +527,7 @@ datasets:
         type: number
   - name: is_weekend
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: BIGQUERY
         expression: is_weekend
     datatype: Boolean
@@ -560,7 +560,7 @@ datasets:
   fields:
   - name: id
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: BIGQUERY
         expression: id
     datatype: Decimal
@@ -572,7 +572,7 @@ datasets:
         type: number
   - name: user_id
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: BIGQUERY
         expression: user_id
     datatype: Decimal
@@ -584,7 +584,7 @@ datasets:
         type: number
   - name: delivery_attempts
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: BIGQUERY
         expression: delivery_attempts
     datatype: Decimal
@@ -757,7 +757,7 @@ relationships:
 metrics:
 - name: ecommerce_orders__last_created_at
   expression:
-    dialects:
+    nonportable_dialects:
     - dialect: BIGQUERY
       expression: MAX(ecommerce_orders.created_at)
   datatype: DateTime
@@ -772,7 +772,7 @@ metrics:
       type: datetime
 - name: ecommerce_orders__count_orders
   expression:
-    dialects:
+    nonportable_dialects:
     - dialect: BIGQUERY
       expression: COUNT(id)
   datatype: Decimal
@@ -787,7 +787,7 @@ metrics:
       type: number
 - name: ecommerce_orders__delivered_orders
   expression:
-    dialects:
+    nonportable_dialects:
     - dialect: HOLISTICS_AQL
       expression: count(ecommerce_orders.id) | where(ecommerce_orders.delivered)
   datatype: Decimal
@@ -803,7 +803,7 @@ metrics:
       type: number
 - name: ecommerce_users__count_users
   expression:
-    dialects:
+    nonportable_dialects:
     - dialect: BIGQUERY
       expression: COUNT(DISTINCT id)
   datatype: Decimal
@@ -818,7 +818,7 @@ metrics:
       type: number
 - name: order_items__total_quantity
   expression:
-    dialects:
+    nonportable_dialects:
     - dialect: BIGQUERY
       expression: SUM(quantity)
   datatype: Decimal
@@ -833,7 +833,7 @@ metrics:
       type: number
 - name: order_items__custom_total_quantity
   expression:
-    dialects:
+    nonportable_dialects:
     - dialect: BIGQUERY
       expression: sum(quantity)
   datatype: Decimal
@@ -848,7 +848,7 @@ metrics:
       type: number
 - name: cities__upstream_measure
   expression:
-    dialects:
+    nonportable_dialects:
     - dialect: BIGQUERY
       expression: COUNT(cities.id)
   datatype: Decimal
@@ -863,7 +863,7 @@ metrics:
       type: number
 - name: cities__downstream_measure
   expression:
-    dialects:
+    nonportable_dialects:
     - dialect: BIGQUERY
       expression: cities__upstream_measure + 1
   datatype: Decimal
@@ -878,7 +878,7 @@ metrics:
       type: number
 - name: total_revenue
   expression:
-    dialects:
+    nonportable_dialects:
     - dialect: HOLISTICS_AQL
       expression: sum(order_items.item_value)
   datatype: Decimal
@@ -891,7 +891,7 @@ metrics:
       type: number
 - name: count_orders
   expression:
-    dialects:
+    nonportable_dialects:
     - dialect: HOLISTICS_AQL
       expression: count(order_items.order_id)
   datatype: Decimal
@@ -903,7 +903,7 @@ metrics:
       type: number
 - name: revenue_share_of_all_merchants
   expression:
-    dialects:
+    nonportable_dialects:
     - dialect: HOLISTICS_AQL
       expression: 'sum(order_items.item_value)
 

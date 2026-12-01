@@ -160,10 +160,10 @@ def test_every_qualified_reference_resolves():
     def sql_expressions():
         for dataset in model["datasets"]:
             for field in dataset.get("fields") or []:
-                for entry in field["expression"]["dialects"]:
+                for entry in field["expression"]["nonportable_dialects"]:
                     yield f"field {dataset['name']}.{field['name']}", entry
         for metric in model.get("metrics") or []:
-            for entry in metric["expression"]["dialects"]:
+            for entry in metric["expression"]["nonportable_dialects"]:
                 yield f"metric {metric['name']}", entry
 
     unresolved = []
@@ -308,7 +308,7 @@ def test_a_sql_field_naming_another_dataset_is_an_error():
     has to catch this itself. No fixture reaches it, which is why it is asserted
     directly rather than through a snapshot.
     """
-    expression = {"dialects": [{"dialect": "ANSI_SQL", "expression": "CAST(b.y AS DATE)"}]}
+    expression = {"nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": "CAST(b.y AS DATE)"}]}
     document = {
         "version": aml_to_ossie.SPEC_VERSION,
         "name": "m",
@@ -326,7 +326,7 @@ def test_a_sql_field_naming_another_dataset_is_an_error():
                         "name": "y",
                         "datatype": "Date",
                         "expression": {
-                            "dialects": [{"dialect": "ANSI_SQL", "expression": "y"}]
+                            "nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": "y"}]
                         },
                     }
                 ],
@@ -347,7 +347,7 @@ def _two_dataset_document(metrics: list[dict]) -> dict:
         return {
             "name": name,
             "datatype": "Decimal",
-            "expression": {"dialects": [{"dialect": "ANSI_SQL", "expression": name}]},
+            "expression": {"nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": name}]},
         }
 
     return {
@@ -384,7 +384,7 @@ def _metric(name: str, sql: str, **stashed) -> dict:
     payload = {
         "name": name,
         "datatype": "Decimal",
-        "expression": {"dialects": [{"dialect": "ANSI_SQL", "expression": sql}]},
+        "expression": {"nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": sql}]},
     }
     if stashed:
         payload["nonportable_extensions"] = [
@@ -614,7 +614,7 @@ def test_a_field_name_aml_cannot_spell_is_still_declared():
         {
             "name": "my field",
             "datatype": "Decimal",
-            "expression": {"dialects": [{"dialect": "ANSI_SQL", "expression": "my field"}]},
+            "expression": {"nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": "my field"}]},
         }
     )
     result = ossie_to_aml.convert(document, "ANSI_SQL", data_source_name="probe")
@@ -814,7 +814,7 @@ def test_a_postgres_or_redshift_body_is_kept_for_that_warehouse(dialect, body, w
                 "fields": [
                     {
                         "name": name,
-                        "expression": {"dialects": [{"dialect": dialect, "expression": sql}]},
+                        "expression": {"nonportable_dialects": [{"dialect": dialect, "expression": sql}]},
                     }
                     for name, sql in (("id", "id"), ("derived", body))
                 ],
@@ -912,7 +912,7 @@ def _with_metric(name: str, dialect: str, body: str) -> dict:
         {
             "name": name,
             "datatype": "Decimal",
-            "expression": {"dialects": [{"dialect": dialect, "expression": body}]},
+            "expression": {"nonportable_dialects": [{"dialect": dialect, "expression": body}]},
         }
     )
     return document

@@ -350,10 +350,10 @@ def dialect_expressions(expression):
     """Return an Apache Ossie expression's {dialect: expression} mapping.
 
     The portable ``sql`` form is returned under ``PORTABLE_SQL``, apart from the
-    ``dialects`` entries, so the caller can rank it as the primary form.
+    ``nonportable_dialects`` entries, so the caller can rank it as the primary form.
     """
     result = {}
-    for entry in (expression or {}).get("dialects") or []:
+    for entry in (expression or {}).get("nonportable_dialects") or []:
         if not isinstance(entry, dict):
             continue
         dialect, expr = entry.get("dialect"), entry.get("expression")
@@ -372,7 +372,7 @@ def dialect_expressions(expression):
 
 def make_expression(expression, dialect):
     """Build an Apache Ossie single-dialect expression object."""
-    return {"dialects": [{"dialect": dialect, "expression": expression}]}
+    return {"nonportable_dialects": [{"dialect": dialect, "expression": expression}]}
 
 
 def prune(mapping):
