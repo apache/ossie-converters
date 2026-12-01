@@ -15,11 +15,37 @@
 # specific language governing permissions and limitations
 # under the License.
 
+import importlib.util
+import os
 import pytest
 import yaml
 import json
 from pathlib import Path
-from ossie_denodo.vql_to_ossie import convert_vql_to_ossie
+from ossie_denodo.vql_to_ossie import SUPPORTED_VERSION, convert_vql_to_ossie
+
+# ---------------------------------------------------------------------------
+# Validation of the importer output against apache/ossie's own validator
+# (<repo>/ossie/validation/validate.py). OSSIE_DIR overrides the location;
+# checkouts whose schema version differs from SUPPORTED_VERSION are skipped.
+# ---------------------------------------------------------------------------
+
+_HERE = Path(__file__).parent
+OSSIE = _HERE.parents[1] / "ossie"          # the apache/ossie submodule at the repository root
+_OSSIE_CANDIDATES = [
+    *([Path(os.environ["OSSIE_DIR"])] if os.environ.get("OSSIE_DIR") else []),
+    _HERE.parents[1] / "ossie",
+    _HERE.parents[2] / "ossie",
+    _HERE.parents[2] / "ossie-main" / "ossie-main",
+    ]
+
+
+def _find_ossie():
+    for c in _OSSIE_CANDIDATES:
+        schema = c / "core-spec" / "ossie-schema.json"
+        if (c / "validation" / "validate.py").exists() and schema.exists():
+            if f'"const": "{SUPPORTED_VERSION}"' in schema.read_text(encoding="utf-8"):
+                return c
+    return None
 
 FIXTURES = Path(__file__).parent / "fixtures_vql"
 
@@ -789,3 +815,23 @@ SOURCES (
         assert [d["name"] for d in ossie["datasets"]] == ["sales"]
         names = {m["name"] for m in ossie["metrics"]}
         assert {"total_quantity", "avg_quantity", "number_sales"} <= names
+
+@pytest.mark.parametrize(
+    "fixture", sorted(FIXTURES.glob("*.vql")), ids=lambda p: p.name
+)
+def test_imported_vql_passes_ossie_validator(fixture):
+    ossie_dir = _find_ossie()
+    if ossie_dir is None:
+        pytest.skip(f"no apache/ossie checkout with schema {SUPPORTED_VERSION} found")
+    spec = importlib.util.spec_from_file_location(
+        "ossie_validate", ossie_dir / "validation" / "validate.py"
+    )
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    schema = json.loads(
+        (ossie_dir / "core-spec" / "ossie-schema.json").read_text(encoding="utf-8")
+    )
+    doc = yaml.safe_load(convert_vql_to_ossie(fixture.read_text(encoding="utf-8")))
+    msgs = mod.validate_document(doc, schema)
+    errors = [m for m in msgs if not isinstance(m, mod.ValidationWarning)]
+    assert not errors, "\n".join(map(str, errors))
