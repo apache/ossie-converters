@@ -59,9 +59,7 @@ def _minimal_ossie(**overrides) -> str:
                 "fields": [
                     {
                         "name": "order_id",
-                        "expression": {
-                            "dialects": [{"dialect": "ANSI_SQL", "expression": "orders.order_id"}]
-                        },
+                        "expression": {"sql": "orders.order_id"},
                     }
                 ],
             }
@@ -70,9 +68,7 @@ def _minimal_ossie(**overrides) -> str:
         "metrics": [
             {
                 "name": "total",
-                "expression": {
-                    "dialects": [{"dialect": "ANSI_SQL", "expression": "count(orders.order_id)"}]
-                },
+                "expression": {"sql": "count(orders.order_id)"},
             }
         ],
     }
@@ -101,27 +97,27 @@ class TestConverterEntryPoint:
 
 class TestExtractExpression:
     def test_ansi_sql_dialect(self):
-        expr = {"dialects": [{"dialect": "ANSI_SQL", "expression": "orders.amount"}]}
+        expr = {"sql": "orders.amount"}
         assert _extract_expression(expr) == "orders.amount"
 
     def test_denodo_dialect_preferred(self):
         expr = {
-            "dialects": [
-                {"dialect": "ANSI_SQL", "expression": "ansi_expr"},
+            "sql": "ansi_expr",
+            "nonportable_dialects": [
                 {"dialect": "DENODO", "expression": "denodo_expr"},
             ]
         }
         assert _extract_expression(expr) == "denodo_expr"
 
     def test_fallback_to_first_when_no_preferred(self):
-        expr = {"dialects": [{"dialect": "BIGQUERY", "expression": "bq_expr"}]}
+        expr = {"nonportable_dialects": [{"dialect": "BIGQUERY", "expression": "bq_expr"}]}
         assert _extract_expression(expr) == "bq_expr"
 
     def test_none_expression_returns_none(self):
         assert _extract_expression(None) is None
 
     def test_empty_dialects_returns_none(self):
-        assert _extract_expression({"dialects": []}) is None
+        assert _extract_expression({"nonportable_dialects": []}) is None
 
 
 # ---------------------------------------------------------------------------
@@ -254,9 +250,7 @@ class TestBuildDimensions:
                 "fields": [
                     {
                         "name": "nation_name",
-                        "expression": {
-                            "dialects": [{"dialect": "ANSI_SQL", "expression": "nation.n_name"}]
-                        },
+                        "expression": {"sql": "nation.n_name"},
                     }
                 ],
             }
@@ -274,15 +268,11 @@ class TestBuildDimensions:
                 "fields": [
                     {
                         "name": "customer_name",
-                        "expression": {
-                            "dialects": [{"dialect": "ANSI_SQL", "expression": "customer.c_name"}]
-                        },
+                        "expression": {"sql": "customer.c_name"},
                     },
                     {
                         "name": "customer_address",
-                        "expression": {
-                            "dialects": [{"dialect": "ANSI_SQL", "expression": "customer.c_address"}]
-                        },
+                        "expression": {"sql": "customer.c_address"},
                     },
                 ],
                 "nonportable_extensions": [{
@@ -451,11 +441,7 @@ class TestConvertOssieToVql:
                     "fields": [
                         {
                             "name": "nation_name",
-                            "expression": {
-                                "dialects": [
-                                    {"dialect": "ANSI_SQL", "expression": '"#nation".n_name'}
-                                ]
-                            },
+                            "expression": {"sql": '"#nation".n_name'},
                         }
                     ],
                 }
@@ -470,8 +456,8 @@ class TestConvertOssieToVql:
                 {
                     "name": "total",
                     "expression": {
-                        "dialects": [
-                            {"dialect": "ANSI_SQL", "expression": "count(orders.id)"},
+                        "sql": "count(orders.id)",
+                        "nonportable_dialects": [
                             {"dialect": "DENODO", "expression": "count(orders.denodo_id)"},
                         ]
                     },
@@ -1016,9 +1002,7 @@ class TestMappingFunctionCustomExtensionOsiToVql:
             "metrics": [
                 {
                     "name": "total",
-                    "expression": {
-                        "dialects": [{"dialect": "ANSI_SQL", "expression": "count(sales.id)"}]
-                    },
+                    "expression": {"sql": "count(sales.id)"},
                 }
             ],
         }, default_flow_style=False, sort_keys=False)
@@ -1052,9 +1036,7 @@ class TestMappingFunctionCustomExtensionOsiToVql:
             "metrics": [
                 {
                     "name": "total",
-                    "expression": {
-                        "dialects": [{"dialect": "ANSI_SQL", "expression": "count(sales.id)"}]
-                    },
+                    "expression": {"sql": "count(sales.id)"},
                 }
             ],
         }, default_flow_style=False, sort_keys=False)

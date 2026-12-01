@@ -6,53 +6,37 @@ datasets:
   fields:
   - name: product_name
     expression:
-      dialects:
-      - dialect: ANSI_SQL
-        expression: product_name
+      sql: product_name
   - name: product_sku
     expression:
-      dialects:
-      - dialect: ANSI_SQL
-        expression: products.sku
+      sql: products.sku
 - name: customers
   source: dw_dim_customers
   fields:
   - name: customer_name
     expression:
-      dialects:
-      - dialect: ANSI_SQL
-        expression: concat(customers.last_name, ', ', customers.first_name)
+      sql: concat(customers.last_name, ', ', customers.first_name)
   - name: customer_email
     expression:
-      dialects:
-      - dialect: ANSI_SQL
-        expression: customers.email
+      sql: customers.email
   - name: customer_id
     expression:
-      dialects:
-      - dialect: ANSI_SQL
-        expression: customers.customer_key
+      sql: customers.customer_key
 - name: dates
   source: dw_dim_date
   fields:
   - name: date_full
     expression:
-      dialects:
-      - dialect: ANSI_SQL
-        expression: dates.full_date
+      sql: dates.full_date
   - name: year
     expression:
-      dialects:
-      - dialect: ANSI_SQL
-        expression: getyear(dates.full_date)
+      sql: getyear(dates.full_date)
 - name: sales
   source: dw_fact_sales
   fields:
   - name: unit_price_sales
     expression:
-      dialects:
-      - dialect: ANSI_SQL
-        expression: sales.unit_price
+      sql: sales.unit_price
 relationships:
 - name: dw_dim_customers_dw_fact_sales
   from: sales
@@ -82,16 +66,10 @@ relationships:
 metrics:
 - name: total_quantity
   expression:
-    dialects:
-    - dialect: ANSI_SQL
-      expression: sum(sales.quantity)
+    sql: sum(sales.quantity)
 - name: avg_quantity
   expression:
-    dialects:
-    - dialect: ANSI_SQL
-      expression: avg(sales.quantity)
+    sql: avg(sales.quantity)
 - name: number_sales
   expression:
-    dialects:
-    - dialect: ANSI_SQL
-      expression: count(sales.sale_id)
+    sql: count(sales.sale_id)

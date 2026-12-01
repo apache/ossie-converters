@@ -64,7 +64,7 @@ class TestExample1:
         field = next((f for f in customer.get("fields", []) if f.get("name") == "customer_address_full"), None)
         assert field is not None
 
-        dialect_expr = next((d for d in field.get("expression", {}).get("dialects", []) if d.get("dialect") == "ANSI_SQL"), None)
+        dialect_expr = {"expression": field.get("expression", {}).get("sql")}
         assert dialect_expr is not None
         assert dialect_expr["expression"] == "concat(customer.c_address, '-', nation.n_name)"
 
@@ -77,7 +77,7 @@ class TestExample1:
         field = next((f for f in nation.get("fields", []) if f.get("name") == "nation_name"), None)
         assert field is not None
 
-        dialect_expr = next((d for d in field.get("expression", {}).get("dialects", []) if d.get("dialect") == "ANSI_SQL"), None)
+        dialect_expr = {"expression": field.get("expression", {}).get("sql")}
         assert dialect_expr is not None
         assert dialect_expr["expression"] == "nation.n_name"
 
@@ -90,7 +90,7 @@ class TestExample1:
         field = next((f for f in orders.get("fields", []) if f.get("name") == "order_dim_extra"), None)
         assert field is not None
 
-        dialect_expr = next((d for d in field.get("expression", {}).get("dialects", []) if d.get("dialect") == "ANSI_SQL"), None)
+        dialect_expr = {"expression": field.get("expression", {}).get("sql")}
         assert dialect_expr is not None
         assert dialect_expr["expression"] == "(orders.o_orderkey+5)"
 
@@ -118,13 +118,13 @@ class TestExample1:
 
         m1 = next((m for m in metrics if m.get("name") == "count_order_keys"), None)
         assert m1 is not None
-        dialect1 = next((d for d in m1.get("expression", {}).get("dialects", []) if d.get("dialect") == "ANSI_SQL"), None)
+        dialect1 = {"expression": m1.get("expression", {}).get("sql")}
         assert dialect1 is not None
         assert dialect1["expression"] == "count(orders.o_orderkey)"
 
         m2 = next((m for m in metrics if m.get("name") == "order_average_value"), None)
         assert m2 is not None
-        dialect2 = next((d for d in m2.get("expression", {}).get("dialects", []) if d.get("dialect") == "ANSI_SQL"), None)
+        dialect2 = {"expression": m2.get("expression", {}).get("sql")}
         assert dialect2 is not None
         assert dialect2["expression"] == "avg(orders.o_totalprice)"
 
@@ -184,7 +184,7 @@ class TestExample3:
         m = next((m for m in metrics if m.get("name") == "test_metric"), None)
         assert m is not None
 
-        dialect_expr = next((d for d in m.get("expression", {}).get("dialects", []) if d.get("dialect") == "ANSI_SQL"), None)
+        dialect_expr = {"expression": m.get("expression", {}).get("sql")}
         assert dialect_expr is not None
         expected_expr = "nullif(sum(case WHEN (orders.o_totalprice > 10000) THEN 1 ELSE 0 END), 0)"
         assert dialect_expr["expression"] == expected_expr
@@ -213,7 +213,7 @@ class TestExample4:
 
         field = next((f for f in nation.get("fields", []) if f.get("name") == "nation_name"), None)
         assert field is not None
-        dialect_expr = next((d for d in field.get("expression", {}).get("dialects", []) if d.get("dialect") == "ANSI_SQL"), None)
+        dialect_expr = {"expression": field.get("expression", {}).get("sql")}
         assert dialect_expr is not None
         assert dialect_expr["expression"] == '"#nation".n_name'
 
@@ -225,7 +225,7 @@ class TestExample4:
 
         field = next((f for f in orders.get("fields", []) if f.get("name") == "order_date"), None)
         assert field is not None
-        dialect_expr = next((d for d in field.get("expression", {}).get("dialects", []) if d.get("dialect") == "ANSI_SQL"), None)
+        dialect_expr = {"expression": field.get("expression", {}).get("sql")}
         assert dialect_expr is not None
         assert dialect_expr["expression"] == '"#orders".o_orderdate'
 
@@ -238,14 +238,14 @@ class TestExample4:
         # Test concat with quoted nation
         field_full = next((f for f in customer.get("fields", []) if f.get("name") == "customer_address_full"), None)
         assert field_full is not None
-        dialect_expr_full = next((d for d in field_full.get("expression", {}).get("dialects", []) if d.get("dialect") == "ANSI_SQL"), None)
+        dialect_expr_full = {"expression": field_full.get("expression", {}).get("sql")}
         assert dialect_expr_full is not None
         assert dialect_expr_full["expression"] == "concat(customer.c_address, '-', \"#nation\".n_name)"
 
         # Test quoted field name
         field_quoted = next((f for f in customer.get("fields", []) if f.get("name") == '"#customer_address"'), None)
         assert field_quoted is not None
-        dialect_expr_quoted = next((d for d in field_quoted.get("expression", {}).get("dialects", []) if d.get("dialect") == "ANSI_SQL"), None)
+        dialect_expr_quoted = {"expression": field_quoted.get("expression", {}).get("sql")}
         assert dialect_expr_quoted is not None
         assert dialect_expr_quoted["expression"] == "customer.c_address"
 
@@ -268,7 +268,7 @@ class TestExample4:
         metric = next((m for m in metrics if m.get("name") == '"#count_order_keys"'), None)
         assert metric is not None
 
-        dialect_expr = next((d for d in metric.get("expression", {}).get("dialects", []) if d.get("dialect") == "ANSI_SQL"), None)
+        dialect_expr = {"expression": metric.get("expression", {}).get("sql")}
         assert dialect_expr is not None
         assert dialect_expr["expression"] == 'count("#orders".o_orderkey)'
 
@@ -296,7 +296,7 @@ class TestExample4b:
 
         field = next((f for f in nation.get("fields", []) if f.get("name") == "nation_name"), None)
         assert field is not None
-        dialect_expr = next((d for d in field.get("expression", {}).get("dialects", []) if d.get("dialect") == "ANSI_SQL"), None)
+        dialect_expr = {"expression": field.get("expression", {}).get("sql")}
         assert dialect_expr is not None
         assert dialect_expr["expression"] == '"nat****ion".n_name'
 
@@ -308,7 +308,7 @@ class TestExample4b:
 
         field = next((f for f in orders.get("fields", []) if f.get("name") == "order_date"), None)
         assert field is not None
-        dialect_expr = next((d for d in field.get("expression", {}).get("dialects", []) if d.get("dialect") == "ANSI_SQL"), None)
+        dialect_expr = {"expression": field.get("expression", {}).get("sql")}
         assert dialect_expr is not None
         assert dialect_expr["expression"] == '"#orders".o_orderdate'
 
@@ -321,7 +321,7 @@ class TestExample4b:
         # Test concat with quoted nation
         field_full = next((f for f in customer.get("fields", []) if f.get("name") == "customer_address_full"), None)
         assert field_full is not None
-        dialect_expr_full = next((d for d in field_full.get("expression", {}).get("dialects", []) if d.get("dialect") == "ANSI_SQL"), None)
+        dialect_expr_full = {"expression": field_full.get("expression", {}).get("sql")}
         assert dialect_expr_full is not None
         assert dialect_expr_full["expression"] == "concat(customer.c_address, '-', \"nat****ion\".n_name)"
 
@@ -350,12 +350,12 @@ class TestExample4b:
 
         metric1 = next((m for m in metrics if m.get("name") == '"#count_order_keys"'), None)
         assert metric1 is not None
-        dialect_expr1 = next((d for d in metric1.get("expression", {}).get("dialects", []) if d.get("dialect") == "ANSI_SQL"), None)
+        dialect_expr1 = {"expression": metric1.get("expression", {}).get("sql")}
         assert dialect_expr1["expression"] == 'count("#orders".o_orderkey)'
 
         metric2 = next((m for m in metrics if m.get("name") == '"metric/average+value"'), None)
         assert metric2 is not None
-        dialect_expr2 = next((d for d in metric2.get("expression", {}).get("dialects", []) if d.get("dialect") == "ANSI_SQL"), None)
+        dialect_expr2 = {"expression": metric2.get("expression", {}).get("sql")}
         assert dialect_expr2["expression"] == 'avg("#orders".o_totalprice)'
 
 class TestExample5:
