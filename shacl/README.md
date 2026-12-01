@@ -78,7 +78,7 @@ ontology = OssieParser().parse("ontology.yaml")
 print(OssieToShaclConverter.convert(ontology, schema_id="https://example.org/my-ontology"))
 ```
 
-`schema_id` is the base IRI of the shapes, classes and properties. An Ossie ontology has no IRI of its own, so without it a placeholder built from the ontology's name is used. `output_format` is `ttl` (the default) or `nt`. `convert_spec` does the same from an `OssieSpec`, without building the runtime model.
+`schema_id` is the base IRI of the shapes, classes and properties. An Ossie ontology has no IRI of its own, so without it a placeholder built from the ontology's name is used. `output_format` is `ttl` (the default) or `nt`. `convert_spec` does the same from an `OssieOntologyModel`, without building the runtime model.
 
 ## Scripts
 

@@ -30,9 +30,9 @@ from typing import Literal
 
 import ohi_linkml
 
+from ossie.models import OssieOntologyModel
 from ossie_ontology.converter.ossie_to_spec.converter import OssieToSpecConverter
 from ossie_ontology.model import OssieOntology
-from ossie_ontology.spec import OssieSpec
 
 
 class OssieToShaclConverter:
@@ -76,7 +76,7 @@ class OssieToShaclConverter:
 
     @staticmethod
     def convert_spec(
-        spec: OssieSpec,
+        spec: OssieOntologyModel,
         schema_id: str | None = None,
         output_format: Literal["ttl", "nt"] = "ttl",
         closed: bool = False,
@@ -90,7 +90,7 @@ class OssieToShaclConverter:
 
     @staticmethod
     def _convert_spec(
-        spec: OssieSpec,
+        spec: OssieOntologyModel,
         schema_id: str | None,
         output_format: Literal["ttl", "nt"],
         closed: bool,
@@ -101,7 +101,7 @@ class OssieToShaclConverter:
         # descriptions, ...) are left out: they are about the LinkML in the
         # middle, which the caller never sees. A document that cannot be
         # imported raises SchemaConversionError.
-        with ohi_linkml.load_ossie(spec.dump_yaml(), schema_id=schema_id) as schema:
+        with ohi_linkml.load_ossie(spec.to_ossie_yaml(), schema_id=schema_id) as schema:
             # One line per kind of thing LinkML has no place for, e.g. `derived_by`.
             for warning in schema.not_imported["warnings"]:
                 warnings.warn(warning, UserWarning, stacklevel=3)

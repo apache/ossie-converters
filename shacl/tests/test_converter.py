@@ -32,9 +32,9 @@ import pytest
 from pyshacl import validate
 from rdflib import RDF, SH, Graph, Literal, Namespace, URIRef
 
+from ossie.models import OssieOntologyModel
 from ossie_ontology.converter.ossie_to_spec.converter import OssieToSpecConverter
 from ossie_ontology.model import OssieOntology
-from ossie_ontology.spec import OssieSpec
 
 from ossie_shacl import OssieToShaclConverter
 
@@ -74,7 +74,7 @@ ontology:
 """
 
 
-def _convert(spec: OssieSpec, **options) -> Graph:
+def _convert(spec: OssieOntologyModel, **options) -> Graph:
     """Convert *spec* into a graph of shapes, failing on any warning: only use
     it for ontologies that SHACL can hold in full, such as People."""
     with warnings.catch_warnings():
@@ -105,8 +105,8 @@ def _property_shape(shapes: Graph, node_shape: URIRef, path: URIRef):
 
 
 @pytest.fixture(scope="module")
-def people_spec() -> OssieSpec:
-    return OssieSpec.load_yaml(PEOPLE_OSSIE)
+def people_spec() -> OssieOntologyModel:
+    return OssieOntologyModel.from_ossie_yaml(PEOPLE_OSSIE)
 
 
 @pytest.fixture(scope="module")
@@ -162,13 +162,13 @@ def test_what_shacl_cannot_hold_is_warned_about(flights_model: OssieOntology):
     assert all(w.filename == __file__ for w in record)
 
 
-def test_shapes_are_open_by_default(people_spec: OssieSpec):
+def test_shapes_are_open_by_default(people_spec: OssieOntologyModel):
     shapes = _convert(people_spec)
     closed = {shapes.value(s, SH.closed) for s in shapes.subjects(RDF.type, SH.NodeShape)}
     assert closed == {Literal(False)}
 
 
-def test_shapes_can_be_closed(people_spec: OssieSpec):
+def test_shapes_can_be_closed(people_spec: OssieOntologyModel):
     shapes = _convert(people_spec, closed=True)
     assert shapes.value(PEOPLE.Employee, SH.closed) == Literal(True)
     # A concept with subtypes stays open: an Employee has properties Person's
@@ -177,7 +177,7 @@ def test_shapes_can_be_closed(people_spec: OssieSpec):
     assert shapes.value(PEOPLE.Person, SH.closed) == Literal(False)
 
 
-def test_subtype_shape_carries_the_supertype_properties(people_spec: OssieSpec):
+def test_subtype_shape_carries_the_supertype_properties(people_spec: OssieOntologyModel):
     # The output has no rdfs:subClassOf. Instead, Employee's shape repeats
     # Person's properties, so an Employee is checked for a name too.
     shapes = _convert(people_spec)
@@ -197,14 +197,14 @@ def _data(extra: str = "") -> Graph:
     """)
 
 
-def test_open_shapes_accept_extra_properties(people_spec: OssieSpec):
+def test_open_shapes_accept_extra_properties(people_spec: OssieOntologyModel):
     shapes = _convert(people_spec)
     extra = 'p:ann <https://example.org/other/nickname> "Annie" .'
     assert validate(_data(), shacl_graph=shapes)[0]
     assert validate(_data(extra), shacl_graph=shapes)[0]
 
 
-def test_closed_shapes_reject_only_extra_properties(people_spec: OssieSpec):
+def test_closed_shapes_reject_only_extra_properties(people_spec: OssieOntologyModel):
     shapes = _convert(people_spec, closed=True)
     extra = 'p:ann <https://example.org/other/nickname> "Annie" .'
     # Valid data still passes: rdf:type is not counted as an extra property.
@@ -212,7 +212,7 @@ def test_closed_shapes_reject_only_extra_properties(people_spec: OssieSpec):
     assert not validate(_data(extra), shacl_graph=shapes)[0]
 
 
-def test_missing_mandatory_property_is_rejected(people_spec: OssieSpec):
+def test_missing_mandatory_property_is_rejected(people_spec: OssieOntologyModel):
     shapes = _convert(people_spec)
     data = Graph().parse(format="turtle", data="""
         PREFIX p: <https://example.org/people/>
@@ -221,7 +221,7 @@ def test_missing_mandatory_property_is_rejected(people_spec: OssieSpec):
     assert not validate(data, shacl_graph=shapes)[0]
 
 
-def test_n_triples(people_spec: OssieSpec):
+def test_n_triples(people_spec: OssieOntologyModel):
     text = OssieToShaclConverter.convert_spec(
         people_spec, schema_id="https://example.org/people", output_format="nt"
     )
@@ -242,7 +242,7 @@ def test_convert_and_convert_spec_agree(flights_model: OssieOntology):
     )
 
 
-def test_schema_id_defaults_to_a_placeholder(people_spec: OssieSpec):
+def test_schema_id_defaults_to_a_placeholder(people_spec: OssieOntologyModel):
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         shapes = Graph().parse(
