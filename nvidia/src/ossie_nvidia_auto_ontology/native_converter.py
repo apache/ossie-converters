@@ -600,6 +600,7 @@ def convert_ossie_to_auto_ontology(
             }
         )
 
+    generated_joins = {id(join) for join in joins}
     if native:
         foreign_keys, joins, semantic_fks = _reconcile_native_relationships(
             native,
@@ -609,6 +610,7 @@ def convert_ossie_to_auto_ontology(
             semantic_fks=semantic_fks,
             reused=native_relationships.reused if native_relationships else set(),
         )
+    joins = _one_join_per_table_pair(joins, generated_joins)
 
     output = {
         "data_layer": {
@@ -1624,7 +1626,8 @@ def _relationships_from_auto_ontology(
         ):
             add_group(from_name, to_name, columns)
 
-    covered_fk_pairs: set[tuple[str, str]] = set()
+    # The column links each table pair's joins already stand for.
+    join_links: dict[tuple[str, str], set[tuple[str, str]]] = defaultdict(set)
     for join in root["data_layer"].get("joins") or []:
         source_table_id = str(join.get("source_table_id") or "")
         target_table_id = str(join.get("target_table_id") or "")
@@ -1660,7 +1663,8 @@ def _relationships_from_auto_ontology(
             if not fallback:
                 continue
             add_links(source_table_id, target_table_id, fallback)
-        covered_fk_pairs.add((source_table_id, target_table_id))
+            source_columns = fallback
+        join_links[(source_table_id, target_table_id)].update(source_columns)
 
     fk_links: dict[tuple[str, str], list[tuple[str, str]]] = defaultdict(list)
     for foreign_key in root["data_layer"].get("foreign_keys") or []:
@@ -1669,7 +1673,7 @@ def _relationships_from_auto_ontology(
         if not source or not target:
             continue
         table_pair = (source["table_id"], target["table_id"])
-        if table_pair in covered_fk_pairs:
+        if (source["name"], target["name"]) in join_links[table_pair]:
             continue
         if table_pair[0] in datasets_by_table and table_pair[1] in datasets_by_table:
             fk_links[table_pair].append((source["name"], target["name"]))
@@ -2779,6 +2783,40 @@ class _NativeRelationships:
                 self._native, source_table_id, target_table_id, self._catalog
             )
         )
+
+
+def _one_join_per_table_pair(
+    joins: list[dict[str, Any]], generated: Set[int]
+) -> list[dict[str, Any]]:
+    """Keep one join per source and target table, as Auto Ontology stores them.
+
+    Merging the columns of two relationships between the same tables would
+    make one join that needs every column pair to match at once, so one
+    relationship keeps its join and the others are left to their foreign
+    keys. A join from the native snapshot wins; otherwise the generated join
+    with the most columns does, since the export can tell single-column
+    foreign keys apart but cannot regroup a multi-column one. *generated*
+    holds the ``id`` of each generated join.
+    """
+
+    def pair(join: Mapping[str, Any]) -> tuple[str, str]:
+        return str(join["source_table_id"]), str(join["target_table_id"])
+
+    kept: dict[tuple[str, str], dict[str, Any]] = {}
+    for join in joins:
+        current = kept.get(pair(join))
+        if current is None or (
+            id(current) in generated
+            and (
+                id(join) not in generated
+                or len(join["join_columns"]) > len(current["join_columns"])
+            )
+        ):
+            kept[pair(join)] = join
+    winners = {id(join) for join in kept.values()}
+    return [
+        join for join in joins if id(join) not in generated or id(join) in winners
+    ]
 
 
 def _reconcile_native_relationships(
