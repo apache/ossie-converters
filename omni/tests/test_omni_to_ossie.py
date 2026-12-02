@@ -56,7 +56,7 @@ def field(ds, name):
 
 
 def expr_of(obj):
-    return obj["expression"]["dialects"][0]["expression"]
+    return obj["expression"]["nonportable_dialects"][0]["expression"]
 
 
 # --- structure --------------------------------------------------------------

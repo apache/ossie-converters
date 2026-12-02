@@ -33,7 +33,7 @@ from ossie_cube.converter_issues import IssueType
 
 
 def expr(sql, dialect="ANSI_SQL"):
-    return {"dialects": [{"dialect": dialect, "expression": sql}]}
+    return {"nonportable_dialects": [{"dialect": dialect, "expression": sql}]}
 
 
 def model():

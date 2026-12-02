@@ -33,13 +33,13 @@ datasets:
     fields:
       - name: o_orderkey
         expression:
-          dialects:
+          nonportable_dialects:
             - dialect: DATABRICKS
               expression: o_orderkey
         description: Order identifier
       - name: o_orderdate
         expression:
-          dialects:
+          nonportable_dialects:
             - dialect: DATABRICKS
               expression: o_orderdate
         label: Order Date
@@ -51,7 +51,7 @@ datasets:
     fields:
       - name: c_name
         expression:
-          dialects:
+          nonportable_dialects:
             - dialect: DATABRICKS
               expression: c_name
         description: Customer name
@@ -64,7 +64,7 @@ relationships:
 metrics:
   - name: total_revenue
     expression:
-      dialects:
+      nonportable_dialects:
         - dialect: DATABRICKS
           expression: SUM(o_totalprice)   # fact columns are bare in measures
     description: Total order revenue
@@ -72,7 +72,7 @@ metrics:
       synonyms: [revenue, total revenue, sales]
   - name: order_count
     expression:
-      dialects:
+      nonportable_dialects:
         - dialect: DATABRICKS
           expression: COUNT(*)
     description: Number of orders

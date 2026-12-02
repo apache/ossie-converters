@@ -128,7 +128,7 @@ def stash_of(obj):
 
 def expression_of(obj):
     """The single dialect expression on a field or metric."""
-    dialects = obj["expression"]["dialects"]
+    dialects = obj["expression"]["nonportable_dialects"]
     assert len(dialects) == 1, "converter emits exactly one dialect per expression"
     return dialects[0]["expression"]
 

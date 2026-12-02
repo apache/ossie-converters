@@ -317,7 +317,7 @@ def _declare_legacy_columns(datasets, relationships, model_metrics, issues):
                        or resolve_identifier(lookup, field_name) is not None):
                     field_name, suffix = f"{base}_{suffix}", suffix + 1
                 aliases[key] = names[index] = field_name
-            field = {"name": field_name, "expression": {"dialects": [
+            field = {"name": field_name, "expression": {"nonportable_dialects": [
                 {"dialect": DIALECT_ANSI, "expression": name}]}}
             write_stash(field, {"raw_column": True})
             ds.setdefault("fields", []).append(field)
@@ -797,7 +797,7 @@ def _park_expression(parked, expression, used):
       have nowhere to go in Cube at all. Nothing short of the whole object brings them
       back, so a multi-dialect expression is parked entire.
     """
-    dialects = (expression or {}).get("dialects") or []
+    dialects = (expression or {}).get("nonportable_dialects") or []
     if (expression or {}).get("sql") is not None or len(dialects) > 1:
         parked["expression"] = expression
         return
@@ -1588,11 +1588,11 @@ def _restored_model_metric(metric, restored_fields, tables, cube_names):
     restored = dict(expression)
     if expression.get("sql") is not None:
         restored["sql"] = rewrite(expression["sql"], DIALECT_OSSIE_SQL)
-    if expression.get("dialects") is not None:
-        restored["dialects"] = [
+    if expression.get("nonportable_dialects") is not None:
+        restored["nonportable_dialects"] = [
             {**entry, "expression": rewrite(entry["expression"], entry["dialect"])}
             if entry["dialect"] in {*SQL_DIALECT_READERS, DIALECT_OSSIE_SQL} else dict(entry)
-            for entry in expression["dialects"]
+            for entry in expression["nonportable_dialects"]
         ]
     return {**metric, "expression": restored}
 
@@ -1679,15 +1679,15 @@ def _build_dataset_measures(datasets, cube_names, plan, tables, measures_by_cube
                 qualified, target, mname, stash, plan, refs, expression_dialect=used)
         # Store the local expression with its scope, rather than handing the
         # model-level importer an unqualified expression in the wrong namespace.
-        translated = {**metric, "expression": {"dialects": [
+        translated = {**metric, "expression": {"nonportable_dialects": [
             {"dialect": used, "expression": qualified}]}}
         _apply_measure_metadata(translated, measure, stash, used)
-        if aliases and restored_expression.get("dialects"):
+        if aliases and restored_expression.get("nonportable_dialects"):
             # Fields re-import under their sanitized Cube identifiers. A local
             # expression must name those fields too, rather than restore dangling
             # references such as "Net Amount" when its field is now net_amount.
             entries = []
-            for entry in restored_expression.get("dialects") or []:
+            for entry in restored_expression.get("nonportable_dialects") or []:
                 if entry["dialect"] not in {*SQL_DIALECT_READERS, DIALECT_OSSIE_SQL}:
                     issues.add(
                         IssueType.APPROXIMATED, scope,
@@ -1704,8 +1704,8 @@ def _build_dataset_measures(datasets, cube_names, plan, tables, measures_by_cube
                     break
                 entries.append({**entry, "expression": rewritten})
             else:
-                restored_expression = {**restored_expression, "dialects": entries}
-            if len(entries) != len(restored_expression["dialects"]):
+                restored_expression = {**restored_expression, "nonportable_dialects": entries}
+            if len(entries) != len(restored_expression["nonportable_dialects"]):
                 continue
         try:
             expression_fields(restored_expression, restored_fields[target].values(), scope)

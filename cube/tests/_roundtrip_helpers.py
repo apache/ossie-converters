@@ -358,7 +358,7 @@ def build_ossie_model(rnd):
         for fname, expr, datatype, forms, has_role in fields:
             lines.append(f"  - name: {fname}")
             lines.append("    expression:")
-            lines.append("      dialects:")
+            lines.append("      nonportable_dialects:")
             for dialect, text in forms:
                 lines.append(f"      - dialect: {dialect}")
                 lines.append(f"        expression: {text}")
@@ -437,7 +437,7 @@ def _ossie_metrics(rnd, fact, dim_names, fields_by_dataset):
     out = []
 
     def block(name, expression):
-        entry = [f"- name: {name}", "  expression:", "    dialects:"]
+        entry = [f"- name: {name}", "  expression:", "    nonportable_dialects:"]
         for dialect, text in _dialect_forms(rnd, expression):
             entry.append(f"    - dialect: {dialect}")
             entry.append(f"      expression: {text}")
@@ -560,8 +560,8 @@ def _dialected(entry):
     """Every dialect of a field or metric expression, as (dialect, expression) pairs.
 
     All of them, not just the first: Cube keeps one `sql` per member, so the alternatives
-    are exactly what a round trip can quietly drop -- and comparing `dialects[0]` alone
+    are exactly what a round trip can quietly drop -- and comparing `nonportable_dialects[0]` alone
     would not notice.
     """
     return tuple((d.get("dialect"), _normalize_refs(d.get("expression", "")))
-                 for d in entry["expression"]["dialects"])
+                 for d in entry["expression"]["nonportable_dialects"])

@@ -42,7 +42,7 @@ def test_import_qualifies_only_column_references(dialect, sql, expected):
         {"name": name} for name in ["x", "d", "date", "year", "other", "col", "decimal"]
     ] + [{"name": "calculated", "meta": {"dimension": {"sql": sql}}}]}
     result = LightdashToOssieConverter(dialect).convert({"models": [model]}, schema="public")
-    assert result.output.datasets[0].fields[-1].expression.dialects[0].expression == expected
+    assert result.output.datasets[0].fields[-1].expression.nonportable_dialects[0].expression == expected
     assert result.issues == []
 
 
@@ -52,7 +52,7 @@ def test_import_reports_unparsed_sql_without_guessing_column_positions():
         {"name": "x"}, {"name": "calculated", "meta": {"dimension": {"sql": sql}}}
     ]}
     result = LightdashToOssieConverter().convert({"models": [model]}, schema="public")
-    assert result.output.datasets[0].fields[-1].expression.dialects[0].expression == sql
+    assert result.output.datasets[0].fields[-1].expression.nonportable_dialects[0].expression == sql
     assert [(issue.issue_type, issue.element_name) for issue in result.issues] == [
         (ConverterIssueType.COLUMN_QUALIFICATION_SKIPPED, "calculated")
     ]
@@ -225,7 +225,7 @@ class TestLightdashToOssie:
     def test_typed_metric_becomes_aggregation_expression(self):
         result = LightdashToOssieConverter().convert(SCHEMA_YML, schema="marts")
         metric = _metric(result.output, "total_amount")
-        assert metric.expression.dialects[0].expression == "SUM(orders.amount)"
+        assert metric.expression.nonportable_dialects[0].expression == "SUM(orders.amount)"
         assert _lightdash_data(metric) == {"label": "Total amount", "format": "usd"}
         assert metric.ai_context == "Revenue before refunds."
 
@@ -233,7 +233,7 @@ class TestLightdashToOssie:
         result = LightdashToOssieConverter().convert(SCHEMA_YML, schema="marts")
         metric = _metric(result.output, "unique_customers")
         assert (
-            metric.expression.dialects[0].expression
+            metric.expression.nonportable_dialects[0].expression
             == "COUNT(DISTINCT orders.customer_id)"
         )
 
@@ -241,7 +241,7 @@ class TestLightdashToOssie:
         result = LightdashToOssieConverter().convert(SCHEMA_YML, schema="marts")
         metric = _metric(result.output, "p90_amount")
         assert (
-            metric.expression.dialects[0].expression
+            metric.expression.nonportable_dialects[0].expression
             == "PERCENTILE_CONT(0.9) WITHIN GROUP (ORDER BY orders.amount)"
         )
         assert _lightdash_data(metric) == {}
@@ -250,7 +250,7 @@ class TestLightdashToOssie:
         result = LightdashToOssieConverter().convert(SCHEMA_YML, schema="marts")
         metric = _metric(result.output, "conversion_rate")
         assert (
-            metric.expression.dialects[0].expression
+            metric.expression.nonportable_dialects[0].expression
             == "SUM(orders.completed_count) / NULLIF(SUM(orders.total_count), 0)"
         )
         assert _lightdash_data(metric) == {
@@ -288,7 +288,7 @@ class TestLightdashToOssie:
         result = LightdashToOssieConverter().convert(schema_yml, schema="marts")
         metric = _metric(result.output, "p90_custom")
         assert (
-            metric.expression.dialects[0].expression
+            metric.expression.nonportable_dialects[0].expression
             == "PERCENTILE_CONT(0.9) WITHIN GROUP (ORDER BY orders.amount - orders.discount)"
         )
         assert _lightdash_data(metric) == {}
@@ -313,7 +313,7 @@ class TestLightdashToOssie:
         result = LightdashToOssieConverter().convert(schema_yml, schema="marts")
         metric = _metric(result.output, "orders_per_customer")
         assert (
-            metric.expression.dialects[0].expression
+            metric.expression.nonportable_dialects[0].expression
             == "COUNT(orders.order_id) / COUNT(DISTINCT customers.customer_id)"
         )
 
@@ -378,12 +378,12 @@ class TestLightdashToOssie:
         }
         result = LightdashToOssieConverter().convert(schema_yml, schema="marts")
         assert (
-            _metric(result.output, "completion_rate").expression.dialects[0].expression
+            _metric(result.output, "completion_rate").expression.nonportable_dialects[0].expression
             == "AVG(CASE WHEN work_orders.status = 'Completed' THEN 1 ELSE 0 END)"
         )
         distinct_total = _metric(result.output, "distinct_total")
         assert (
-            distinct_total.expression.dialects[0].expression
+            distinct_total.expression.nonportable_dialects[0].expression
             == "SUM(DISTINCT work_orders.status)"
         )
         assert _lightdash_data(distinct_total) == {}
@@ -413,7 +413,7 @@ class TestLightdashToOssie:
         }
         result = LightdashToOssieConverter().convert(schema_yml, schema="marts")
         assert (
-            _metric(result.output, "amount_per_customer").expression.dialects[0].expression
+            _metric(result.output, "amount_per_customer").expression.nonportable_dialects[0].expression
             == "(SUM(orders.amount)) / NULLIF((COUNT(DISTINCT orders.customer_id)), 0)"
         )
         assert [
@@ -453,7 +453,7 @@ class TestLightdashToOssie:
         }
         result = LightdashToOssieConverter().convert(schema_yml, schema="marts")
         by_name = {
-            field.name: field.expression.dialects[0].expression
+            field.name: field.expression.nonportable_dialects[0].expression
             for field in result.output.datasets[0].fields
         }
         assert by_name["full_name"] == "customers.first_name || ' ' || customers.last_name"
@@ -549,7 +549,7 @@ class TestLightdashToOssie:
             "relationship": "many-to-one",
         }
         field = result.output.datasets[0].fields[0]
-        assert field.expression.dialects[0].expression == "date_dim.year"
+        assert field.expression.nonportable_dialects[0].expression == "date_dim.year"
         assert any(
             issue.issue_type is ConverterIssueType.ALIAS_REFERENCE_FLATTENED
             and issue.element_name == "sold_year"
@@ -561,9 +561,9 @@ class TestLightdashToOssie:
             SCHEMA_YML, schema="marts"
         )
         metric = _metric(result.output, "total_amount")
-        assert [d.dialect for d in metric.expression.dialects] == [OssieDialect.BIGQUERY]
+        assert [d.dialect for d in metric.expression.nonportable_dialects] == [OssieDialect.BIGQUERY]
         field = result.output.datasets[0].fields[0]
-        assert field.expression.dialects[0].dialect == OssieDialect.BIGQUERY
+        assert field.expression.nonportable_dialects[0].dialect == OssieDialect.BIGQUERY
 
     def test_primary_key_and_ai_hint_become_dataset_attributes(self):
         result = LightdashToOssieConverter().convert(SCHEMA_YML, schema="marts")
@@ -620,7 +620,7 @@ class TestLightdashToOssie:
         assert orders.primary_key == ["order_id"]
         assert orders.fields[0].label == "Order amount"
         assert orders.fields[0].datatype is OssieDataType.DECIMAL
-        assert _metric(result.output, "total_amount").expression.dialects[0].expression == (
+        assert _metric(result.output, "total_amount").expression.nonportable_dialects[0].expression == (
             "SUM(orders.amount)"
         )
         assert result.output.relationships[0].to == "customers"
@@ -714,15 +714,15 @@ class TestLightdashToOssie:
             ]
         }
         result = LightdashToOssieConverter().convert(schema_yml, schema="marts")
-        assert _metric(result.output, "use_percentage").expression.dialects[0].expression == (
+        assert _metric(result.output, "use_percentage").expression.nonportable_dialects[0].expression == (
             "SUM(budgets.budget_use) / NULLIF(SUM(budgets.budget_total), 0)"
         )
         # The literal is untouched; the column reference is qualified.
-        assert _metric(result.output, "mobile_share").expression.dialects[0].expression == (
+        assert _metric(result.output, "mobile_share").expression.nonportable_dialects[0].expression == (
             "SUM(CASE WHEN budgets.device_type = 'device_type' THEN 1 END) / COUNT(*)"
         )
         # A column named like a function is not qualified when called.
-        fields = {f.name: f.expression.dialects[0].expression for f in result.output.datasets[0].fields}
+        fields = {f.name: f.expression.nonportable_dialects[0].expression for f in result.output.datasets[0].fields}
         assert fields["count"] == "COUNT(budgets.budget_use) OVER ()"
 
     def test_chained_and_expression_joins_are_stashed_and_edges_derived(self):
@@ -890,7 +890,7 @@ class TestLightdashToOssie:
         result = LightdashToOssieConverter().convert(schema_yml, schema="marts")
         # The values are stashed for Lightdash, and the loss for everyone else is reported.
         paid = _metric(result.output, "paid_amount")
-        assert paid.expression.dialects[0].expression == "SUM(orders.amount)"
+        assert paid.expression.nonportable_dialects[0].expression == "SUM(orders.amount)"
         assert _lightdash_data(paid) == {"filters": [{"status": "paid"}]}
         assert [
             issue.element_name
@@ -984,12 +984,12 @@ class TestLightdashToOssie:
         fields = {f.name: f for f in orders.fields}
         assert fields["order_id"].dimension is None  # hidden
         assert fields["amount"].datatype is OssieDataType.DECIMAL
-        assert fields["amount"].expression.dialects[0].expression == "amount"  # ${TABLE}.amount collapses
+        assert fields["amount"].expression.nonportable_dialects[0].expression == "amount"  # ${TABLE}.amount collapses
         assert _lightdash_data(fields["amount"]) == {"type": "number", "format": "usd"}
-        assert fields["amount_bucket"].expression.dialects[0].expression == (
+        assert fields["amount_bucket"].expression.nonportable_dialects[0].expression == (
             "CASE WHEN orders.amount > 100 THEN 'big' ELSE 'small' END"
         )
-        assert _metric(result.output, "aov").expression.dialects[0].expression == (
+        assert _metric(result.output, "aov").expression.nonportable_dialects[0].expression == (
             "(SUM(orders.amount)) / NULLIF((COUNT(DISTINCT orders.order_id)), 0)"
         )
         assert result.output.relationships[0].to == "customers"

@@ -205,7 +205,7 @@ def _convert_dataset_field(fl: DatasetField) -> OssieField:
 def _convert_expression(es: DialectExpressionSet) -> OssieExpression:
     return OssieExpression(
         sql=es.sql,
-        dialects=[OssieDialectExpression(dialect=d.dialect, expression=d.expression) for d in es.dialects] or None,
+        nonportable_dialects=[OssieDialectExpression(dialect=d.dialect, expression=d.expression) for d in es.nonportable_dialects] or None,
     )
 
 

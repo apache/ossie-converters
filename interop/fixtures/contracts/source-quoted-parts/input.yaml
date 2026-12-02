@@ -23,19 +23,19 @@ datasets:
   fields:
   - name: order_id
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: order_id
     datatype: Integer
   - name: amount
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: amount
     datatype: Decimal
 metrics:
 - name: total_amount
   expression:
-    dialects:
+    nonportable_dialects:
     - dialect: ANSI_SQL
       expression: SUM(orders.amount)

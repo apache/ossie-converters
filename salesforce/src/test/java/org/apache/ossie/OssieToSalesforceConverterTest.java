@@ -297,7 +297,7 @@ class OssieToSalesforceConverterTest {
         Map<String, Object> ossieField = Map.of(
                 "name", "order_year",
                 "dimension", Map.of(),
-                "expression", Map.of("dialects", List.of(Map.of("expression", "YEAR(order_date)"))));
+                "expression", Map.of("nonportable_dialects", List.of(Map.of("expression", "YEAR(order_date)"))));
         Map<String, Object> sourceData = Map.of(
                 "datasets", List.of(Map.of("name", "Orders", "fields", List.of(ossieField))));
         Map<String, Object> sfDataObject = new LinkedHashMap<>(Map.of("apiName", "Orders"));
@@ -330,7 +330,7 @@ class OssieToSalesforceConverterTest {
 
     @Test
     void testCalculatedFieldWithOnlyPortableSqlIsReportedAndOmitted() {
-        // An expression may carry only `sql`, with no `dialects` list to unwrap. Its `sql` is
+        // An expression may carry only `sql`, with no `nonportable_dialects` list to unwrap. Its `sql` is
         // OSSIE_SQL_2026, and export only translates a calculation written in TABLEAU.
         Map<String, Object> ossieField = Map.of(
                 "name", "order_year",
@@ -452,7 +452,7 @@ class OssieToSalesforceConverterTest {
                     .append("    datatype: String\n")
                     .append("    dimension: {}\n")
                     .append("    expression:\n")
-                    .append("      dialects:\n")
+                    .append("      nonportable_dialects:\n")
                     .append("      - dialect: ANSI_SQL\n")
                     .append("        expression: ").append(column).append("\n");
         }
@@ -590,7 +590,7 @@ class OssieToSalesforceConverterTest {
                 + "  - name: order_id\n"
                 + "    dimension: {}\n"
                 + "    expression:\n"
-                + "      dialects:\n"
+                + "      nonportable_dialects:\n"
                 + "      - dialect: ANSI_SQL\n"
                 + "        expression: order_id\n"
                 + "- name: Products\n"
@@ -599,7 +599,7 @@ class OssieToSalesforceConverterTest {
                 + "  - name: product_id\n"
                 + "    dimension: {}\n"
                 + "    expression:\n"
-                + "      dialects:\n"
+                + "      nonportable_dialects:\n"
                 + "      - dialect: ANSI_SQL\n"
                 + "        expression: product_id\n"
                 + "relationships:\n"
@@ -867,7 +867,7 @@ class OssieToSalesforceConverterTest {
                         + "    dimension:\n"
                         + "      is_time: false\n"
                         + "    expression:\n"
-                        + "      dialects:\n"
+                        + "      nonportable_dialects:\n"
                         + "      - dialect: ANSI_SQL\n"
                         + "        expression: product_name__c\n"
                         + "    nonportable_extensions:\n"
@@ -881,7 +881,7 @@ class OssieToSalesforceConverterTest {
                         + "    dimension:\n"
                         + "      is_time: false\n"
                         + "    expression:\n"
-                        + "      dialects:\n"
+                        + "      nonportable_dialects:\n"
                         + "      - dialect: ANSI_SQL\n"
                         + "        expression: product_name__c\n"
                         + "    nonportable_extensions:\n"
@@ -1017,7 +1017,7 @@ class OssieToSalesforceConverterTest {
                         + "  name: total_revenue\n"
                         + "  datatype: Decimal\n"
                         + "  expression:\n"
-                        + "    dialects:\n"
+                        + "    nonportable_dialects:\n"
                         + "    - dialect: ANSI_SQL\n"
                         + "      expression: SUM([Orders].[amount])\n",
                 "metrics:\n"
@@ -1025,7 +1025,7 @@ class OssieToSalesforceConverterTest {
                         + "  name: total_revenue\n"
                         + "  datatype: Decimal\n"
                         + "  expression:\n"
-                        + "    dialects:\n"
+                        + "    nonportable_dialects:\n"
                         + "    - dialect: ANSI_SQL\n"
                         + "      expression: SUM([Orders].[amount])\n"
                         + "  nonportable_extensions:\n"
@@ -1077,7 +1077,7 @@ class OssieToSalesforceConverterTest {
                         + "  name: total_revenue\n"
                         + "  datatype: Decimal\n"
                         + "  expression:\n"
-                        + "    dialects:\n"
+                        + "    nonportable_dialects:\n"
                         + "    - dialect: ANSI_SQL\n"
                         + "      expression: SUM([Orders].[amount])\n",
                 "metrics:\n"
@@ -1085,7 +1085,7 @@ class OssieToSalesforceConverterTest {
                         + "  name: total_revenue\n"
                         + "  datatype: Decimal\n"
                         + "  expression:\n"
-                        + "    dialects:\n"
+                        + "    nonportable_dialects:\n"
                         + "    - dialect: ANSI_SQL\n"
                         + "      expression: SUM([Orders].[amount])\n"
                         + "    - dialect: TABLEAU\n"
@@ -1225,7 +1225,7 @@ class OssieToSalesforceConverterTest {
                     .append("    dimension:\n")
                     .append("      is_time: false\n")
                     .append("    expression:\n")
-                    .append("      dialects:\n")
+                    .append("      nonportable_dialects:\n")
                     .append("      - dialect: ANSI_SQL\n")
                     .append("        expression: id\n");
         }
@@ -1260,12 +1260,12 @@ class OssieToSalesforceConverterTest {
                 + (regionDatatype == null ? "" : "    datatype: " + regionDatatype + "\n")
                 + "    dimension: {}\n"
                 + "    expression:\n"
-                + "      dialects:\n"
+                + "      nonportable_dialects:\n"
                 + "      - dialect: ANSI_SQL\n"
                 + "        expression: region\n"
                 + "  - name: amount\n"
                 + "    expression:\n"
-                + "      dialects:\n"
+                + "      nonportable_dialects:\n"
                 + "      - dialect: ANSI_SQL\n"
                 + "        expression: amount\n";
     }
@@ -1340,7 +1340,7 @@ class OssieToSalesforceConverterTest {
         return "  - name: " + name + "\n"
                 + "    dimension: {}\n"
                 + "    expression:\n"
-                + "      dialects:\n"
+                + "      nonportable_dialects:\n"
                 + "      - dialect: ANSI_SQL\n"
                 + "        expression: " + name + "\n";
     }
@@ -1414,7 +1414,7 @@ class OssieToSalesforceConverterTest {
                 + "  - name: handling_time\n"
                 + "    datatype: Time\n"
                 + "    expression:\n"
-                + "      dialects:\n"
+                + "      nonportable_dialects:\n"
                 + "      - dialect: ANSI_SQL\n"
                 + "        expression: handling_time\n";
 

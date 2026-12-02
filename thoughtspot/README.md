@@ -106,13 +106,13 @@ for what gets declared and why.
 | `relationship` | `model_tables[].joins[]` (inline) or Table `joins_with[]` (referencing) | `from_columns`/`to_columns` are the join's equality pairs; a join with a non-equality residual (range/ASOF) narrows the same pairs, with the verbatim condition stashed — see [the payload section](#the-nonportable_extensionsthoughtspot-payload) below |
 | `dataset.primary_key` / `unique_keys` | *(not native to TML)* | TML declares no keys; Ossie's are derived from to-one relationships targeting the dataset |
 | `metric` | Model `formulas[]` + surfacing `columns[]` entry with `column_type: MEASURE` | Three TML shapes compose into one metric: a bare aggregate formula, a scalar formula plus the surfacing column's `aggregation`, or a physical column plus `aggregation` |
-| `field`/`metric` `expression.sql` / `expression.dialects` | `formulas[].expr` or a physical `db_column_name` | Read from either location, `sql` first; written to `dialects[]`, and to `sql` as well when a portable form exists. See [Expression translation](#expression-translation-what-is-not-translated-and-why) |
+| `field`/`metric` `expression.sql` / `expression.nonportable_dialects` | `formulas[].expr` or a physical `db_column_name` | Read from either location, `sql` first; written to `nonportable_dialects[]`, and to `sql` as well when a portable form exists. See [Expression translation](#expression-translation-what-is-not-translated-and-why) |
 | `nonportable_extensions[THOUGHTSPOT]` | TML fields with no Ossie equivalent | See [The `nonportable_extensions[THOUGHTSPOT]` payload](#the-nonportable_extensionsthoughtspot-payload) below |
 
 ### Where a portable expression is read from
 
 apache/ossie#617 moved the portable expression to a top-level `expression.sql`
-field. `expression.dialects[]` still carries portable expressions too, tagged, so a
+field. `expression.nonportable_dialects[]` still carries portable expressions too, tagged, so a
 document may use either location or both, and apache/ossie-converters#79 asks every
 converter to read both before any of them starts writing the new form.
 
@@ -225,7 +225,7 @@ This is a deliberate design position, not an oversight, and it is worth stating 
 rather than leaving it to be inferred from reading `tml_to_ossie.py`:
 
 1. **The specification's own default is pass-through.** `core-spec/spec.md` defines
-   `dialects[]` as a list of `{dialect, expression}` pairs precisely so a value a
+   `nonportable_dialects[]` as a list of `{dialect, expression}` pairs precisely so a value a
    converter cannot translate can still travel, tagged with the dialect it is valid in.
    Emitting an untranslated ThoughtSpot expression under `THOUGHTSPOT` and stopping
    there is using the mechanism the specification provides for exactly this case, not

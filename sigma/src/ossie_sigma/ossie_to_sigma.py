@@ -130,7 +130,7 @@ def _resolve_formula(
             return translated
         detail = f"{sql.dialect} expression {sql.expression!r} has no Sigma formula equivalent"
     else:
-        dialects = ", ".join(d.dialect for d in expression.dialects or []) or "none"
+        dialects = ", ".join(d.dialect for d in expression.nonportable_dialects or []) or "none"
         detail = f"no supported SQL dialect expression to translate from (have: {dialects})"
 
     issues.append(

@@ -37,7 +37,7 @@ def test_cli_unicode_directory_round_trip_with_locale_file_io(tmp_path, encoding
             "description": TEXT,
             "datatype": "Integer",
             "expression": {
-                "dialects": [{"dialect": "ANSI_SQL", "expression": "id + 1"}]
+                "nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": "id + 1"}]
             },
         }
     )
@@ -46,7 +46,7 @@ def test_cli_unicode_directory_round_trip_with_locale_file_io(tmp_path, encoding
             "name": "total_id",
             "description": TEXT,
             "expression": {
-                "dialects": [{"dialect": "ANSI_SQL", "expression": "SUM(orders.id)"}]
+                "nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": "SUM(orders.id)"}]
             },
         }
     ]

@@ -624,7 +624,7 @@ class OssieToMSIConverter:
         equivalent rather than left to the positional fallback.
         With ``sql_only``, non-SQL entries are excluded before applying that order.
 
-        `dialects` has no `uniqueItems` constraint, so one dialect may appear
+        `nonportable_dialects` has no `uniqueItems` constraint, so one dialect may appear
         more than once. The first entry wins in that case, as it already does
         for the converter's own dialect. The scan is not cut short on an
         OSSIE_SQL_2026 match because the converter's dialect outranks it and
@@ -638,7 +638,7 @@ class OssieToMSIConverter:
         )
         first_expr: Optional[OssieDialectExpression] = ossie_sql_expr
 
-        for dialect_expr in ossie_expr.dialects or []:
+        for dialect_expr in ossie_expr.nonportable_dialects or []:
             if sql_only and self._sql_dialect(dialect_expr.dialect) is None:
                 continue
             if first_expr is None:

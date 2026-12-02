@@ -245,7 +245,7 @@ def test_model_level_metadata_round_trips_through_ossie_and_back():
 )
 def test_sql_only_dialect_exports_fields_and_places_metrics(dialect, amount, metric_sql):
     def expression(sql):
-        return OssieExpression(dialects=[OssieDialectExpression(dialect=dialect, expression=sql)])
+        return OssieExpression(nonportable_dialects=[OssieDialectExpression(dialect=dialect, expression=sql)])
 
     document = OssieSemanticModel(
         name="m",
@@ -288,13 +288,13 @@ def test_untranslatable_expression_omits_the_column_instead_of_faking_a_formula(
                     OssieField(
                         name="ok",
                         expression=OssieExpression(
-                            dialects=[OssieDialectExpression(dialect=OssieDialect.ANSI_SQL, expression="amount")]
+                            nonportable_dialects=[OssieDialectExpression(dialect=OssieDialect.ANSI_SQL, expression="amount")]
                         ),
                     ),
                     OssieField(
                         name="untranslatable",
                         expression=OssieExpression(
-                            dialects=[
+                            nonportable_dialects=[
                                 OssieDialectExpression(
                                     dialect=OssieDialect.ANSI_SQL,
                                     expression="SUM(amount) OVER (PARTITION BY region)",
@@ -305,7 +305,7 @@ def test_untranslatable_expression_omits_the_column_instead_of_faking_a_formula(
                     OssieField(
                         name="no_usable_dialect",
                         expression=OssieExpression(
-                            dialects=[OssieDialectExpression(dialect=OssieDialect.MDX, expression="[Measures].[X]")]
+                            nonportable_dialects=[OssieDialectExpression(dialect=OssieDialect.MDX, expression="[Measures].[X]")]
                         ),
                     ),
                 ],
@@ -315,7 +315,7 @@ def test_untranslatable_expression_omits_the_column_instead_of_faking_a_formula(
             OssieMetric(
                 name="untranslatable_metric",
                 expression=OssieExpression(
-                    dialects=[
+                    nonportable_dialects=[
                         OssieDialectExpression(
                             dialect=OssieDialect.ANSI_SQL,
                             expression="SUM(orders.amount) OVER (PARTITION BY orders.region)",
@@ -367,7 +367,7 @@ def test_null_returning_ansi_metrics_are_kept(sql, expected_formula):
                     OssieField(
                         name=column,
                         expression=OssieExpression(
-                            dialects=[OssieDialectExpression(dialect=OssieDialect.ANSI_SQL, expression=column)]
+                            nonportable_dialects=[OssieDialectExpression(dialect=OssieDialect.ANSI_SQL, expression=column)]
                         ),
                     )
                     for column in ("amount", "hours")
@@ -378,7 +378,7 @@ def test_null_returning_ansi_metrics_are_kept(sql, expected_formula):
             OssieMetric(
                 name="gated",
                 expression=OssieExpression(
-                    dialects=[OssieDialectExpression(dialect=OssieDialect.ANSI_SQL, expression=sql)]
+                    nonportable_dialects=[OssieDialectExpression(dialect=OssieDialect.ANSI_SQL, expression=sql)]
                 ),
             )
         ],
@@ -396,7 +396,7 @@ def test_authoritative_sql_exports_fields_and_places_metrics(with_sibling):
     def expression(sql):
         dialects = [OssieDialectExpression(dialect=OssieDialect.OSSIE_SQL_2026,
                                            expression="0")] if with_sibling else None
-        return OssieExpression(sql=sql, dialects=dialects)
+        return OssieExpression(sql=sql, nonportable_dialects=dialects)
 
     document = OssieSemanticModel(
         name="m",
@@ -422,7 +422,7 @@ def test_authoritative_sql_exports_fields_and_places_metrics(with_sibling):
 def test_export_reports_functions_with_untranslated_options(dialect):
     def field(name, sql):
         return OssieField(name=name, expression=OssieExpression(
-            dialects=[OssieDialectExpression(dialect=dialect, expression=sql)]
+            nonportable_dialects=[OssieDialectExpression(dialect=dialect, expression=sql)]
         ))
 
     document = OssieSemanticModel(name="m", datasets=[
@@ -462,7 +462,7 @@ def test_only_numeric_datatypes_get_a_coarse_format_and_dates_never_get_kind_dat
                         name=datatype.lower(),
                         datatype=datatype,
                         expression=OssieExpression(
-                            dialects=[
+                            nonportable_dialects=[
                                 OssieDialectExpression(
                                     dialect=OssieDialect.ANSI_SQL, expression=datatype.lower()
                                 )
@@ -522,7 +522,7 @@ def _relationship_model(
                 OssieField(
                     name=f,
                     expression=OssieExpression(
-                        dialects=[OssieDialectExpression(dialect=dialect, expression=f)]
+                        nonportable_dialects=[OssieDialectExpression(dialect=dialect, expression=f)]
                     ),
                 )
                 for f in fields
@@ -585,7 +585,7 @@ def _aliased_field_model(ambiguous: bool = False) -> OssieSemanticModel:
         return OssieField(
             name=name,
             expression=OssieExpression(
-                dialects=[OssieDialectExpression(dialect=OssieDialect.ANSI_SQL, expression=expression)]
+                nonportable_dialects=[OssieDialectExpression(dialect=OssieDialect.ANSI_SQL, expression=expression)]
             ),
         )
 

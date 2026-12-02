@@ -1038,7 +1038,7 @@ def _publish_surface(model, resolver, reduced, cubes, members, issues,
             # The reduced import already restored these declared fields, including
             # geo coordinates, whose names differ from native key dimensions.
             continue
-        dialect = next((f["expression"]["dialects"][0]["dialect"]
+        dialect = next((f["expression"]["nonportable_dialects"][0]["dialect"]
                         for f in ds.get("fields") or []), None)
         registry = _ImportedFields(ds, cubes, cname, dialect)
         if "primary_key" in parked and not parked.get("key_fields"):
@@ -1168,7 +1168,7 @@ def _publish_surface(model, resolver, reduced, cubes, members, issues,
         for (cube, measure), metric in published_metrics:
             dataset = datasets[cube]
             fields = lookup_map([field["name"] for field in dataset.get("fields", [])])
-            entry = metric["expression"]["dialects"][0]
+            entry = metric["expression"]["nonportable_dialects"][0]
             entry["expression"] = published_resolver.inlined(cube, measure)
             local = None
             if scope_native_metrics and not resolver.has_foreign_measure_input(cube, measure):

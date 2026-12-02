@@ -50,7 +50,7 @@ datasets:
   fields:
   - name: ss_sold_date_sk
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: SNOWFLAKE
         expression: ss_sold_date_sk
     description: Foreign key to the date dimension.
@@ -69,7 +69,7 @@ datasets:
         role: dimension
   - name: ss_item_sk
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: SNOWFLAKE
         expression: ss_item_sk
     description: Foreign key to the item dimension.
@@ -88,7 +88,7 @@ datasets:
         role: dimension
   - name: ss_ticket_number
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: SNOWFLAKE
         expression: ss_ticket_number
     description: Ticket number identifying the sale the line item belongs to.
@@ -103,7 +103,7 @@ datasets:
         role: dimension
   - name: ss_customer_sk
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: SNOWFLAKE
         expression: ss_customer_sk
     description: Foreign key to the customer dimension.
@@ -122,7 +122,7 @@ datasets:
         role: dimension
   - name: ss_store_sk
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: SNOWFLAKE
         expression: ss_store_sk
     description: Foreign key to the store dimension.
@@ -141,7 +141,7 @@ datasets:
         role: dimension
   - name: ss_sold_at
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: SNOWFLAKE
         expression: ss_sold_at
     description: Wall-clock time the sale was rung up, in the store's local time.
@@ -156,7 +156,7 @@ datasets:
         role: dimension
   - name: ss_quantity
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: SNOWFLAKE
         expression: ss_quantity
     description: Quantity of items sold.
@@ -173,7 +173,7 @@ datasets:
         role: fact
   - name: ss_sales_price
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: SNOWFLAKE
         expression: ss_sales_price
     description: Sales price per unit.
@@ -191,7 +191,7 @@ datasets:
         role: fact
   - name: ss_ext_sales_price
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: SNOWFLAKE
         expression: ss_ext_sales_price
     description: Extended sales price (quantity * price).
@@ -208,7 +208,7 @@ datasets:
         role: fact
   - name: ss_net_profit
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: SNOWFLAKE
         expression: ss_net_profit
     description: Net profit from the sale.
@@ -225,7 +225,7 @@ datasets:
         role: fact
   - name: ss_discount_pct
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: SNOWFLAKE
         expression: 1 - (ss_sales_price / NULLIF(ss_list_price, 0))
     description: Discount applied to the line, as a fraction of list price.
@@ -258,7 +258,7 @@ datasets:
   fields:
   - name: d_date_sk
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: SNOWFLAKE
         expression: d_date_sk
     description: Surrogate key for date.
@@ -273,7 +273,7 @@ datasets:
         role: dimension
   - name: d_date
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: SNOWFLAKE
         expression: d_date
     description: Calendar date.
@@ -292,7 +292,7 @@ datasets:
         role: dimension
   - name: d_year
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: SNOWFLAKE
         expression: d_year
     description: Calendar year.
@@ -314,7 +314,7 @@ datasets:
         - '2024'
   - name: d_quarter_name
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: SNOWFLAKE
         expression: d_quarter_name
     description: Quarter name, for example 2024Q1.
@@ -336,7 +336,7 @@ datasets:
         - 2024Q2
   - name: d_month_name
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: SNOWFLAKE
         expression: d_month_name
     description: Month name.
@@ -370,7 +370,7 @@ datasets:
   fields:
   - name: c_customer_sk
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: SNOWFLAKE
         expression: c_customer_sk
     description: Surrogate key for customer.
@@ -385,7 +385,7 @@ datasets:
         role: dimension
   - name: c_customer_id
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: SNOWFLAKE
         expression: c_customer_id
     description: Business key for customer.
@@ -404,7 +404,7 @@ datasets:
         role: dimension
   - name: c_first_name
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: SNOWFLAKE
         expression: c_first_name
     description: Customer first name.
@@ -419,7 +419,7 @@ datasets:
         role: dimension
   - name: c_last_name
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: SNOWFLAKE
         expression: c_last_name
     description: Customer last name.
@@ -434,7 +434,7 @@ datasets:
         role: dimension
   - name: c_email_address
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: SNOWFLAKE
         expression: c_email_address
     description: Customer email address.
@@ -454,7 +454,7 @@ datasets:
         role: dimension
   - name: c_preferences
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: SNOWFLAKE
         expression: c_preferences
     description: Semi-structured marketing preference document.
@@ -485,7 +485,7 @@ datasets:
   fields:
   - name: i_item_sk
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: SNOWFLAKE
         expression: i_item_sk
     description: Surrogate key for item.
@@ -500,7 +500,7 @@ datasets:
         role: dimension
   - name: i_item_id
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: SNOWFLAKE
         expression: i_item_id
     description: Business key for item.
@@ -520,7 +520,7 @@ datasets:
         role: dimension
   - name: i_item_desc
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: SNOWFLAKE
         expression: i_item_desc
     description: Item description.
@@ -539,7 +539,7 @@ datasets:
         role: dimension
   - name: i_brand
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: SNOWFLAKE
         expression: i_brand
     description: Brand name.
@@ -558,7 +558,7 @@ datasets:
         role: dimension
   - name: i_category
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: SNOWFLAKE
         expression: i_category
     description: Item category.
@@ -581,7 +581,7 @@ datasets:
         - Sports
   - name: i_current_price
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: SNOWFLAKE
         expression: i_current_price
     description: Current price of the item.
@@ -614,7 +614,7 @@ datasets:
   fields:
   - name: s_store_sk
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: SNOWFLAKE
         expression: s_store_sk
     description: Surrogate key for store.
@@ -629,7 +629,7 @@ datasets:
         role: dimension
   - name: s_store_id
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: SNOWFLAKE
         expression: s_store_id
     description: Business key for store.
@@ -648,7 +648,7 @@ datasets:
         role: dimension
   - name: s_store_name
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: SNOWFLAKE
         expression: s_store_name
     description: Store name.
@@ -667,7 +667,7 @@ datasets:
         role: dimension
   - name: s_city
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: SNOWFLAKE
         expression: s_city
     description: City where the store is located.
@@ -686,7 +686,7 @@ datasets:
         role: dimension
   - name: s_state
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: SNOWFLAKE
         expression: s_state
     description: State where the store is located.
@@ -709,7 +709,7 @@ datasets:
         - TX
   - name: s_is_franchise
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: SNOWFLAKE
         expression: s_is_franchise
     description: Whether the location is franchise-operated.
@@ -724,7 +724,7 @@ datasets:
         role: dimension
   - name: s_number_employees
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: SNOWFLAKE
         expression: s_number_employees
     description: Number of employees at the store.
@@ -781,7 +781,7 @@ relationships:
 metrics:
 - name: TOTAL_SALES
   expression:
-    dialects:
+    nonportable_dialects:
     - dialect: SNOWFLAKE
       expression: SUM(store_sales.ss_ext_sales_price)
   description: Total sales revenue across all transactions.
@@ -792,7 +792,7 @@ metrics:
     - sales amount
 - name: TOTAL_PROFIT
   expression:
-    dialects:
+    nonportable_dialects:
     - dialect: SNOWFLAKE
       expression: SUM(store_sales.ss_net_profit)
   description: Total net profit from store sales.
@@ -802,13 +802,13 @@ metrics:
     - total earnings
 - name: TRANSACTION_COUNT
   expression:
-    dialects:
+    nonportable_dialects:
     - dialect: SNOWFLAKE
       expression: COUNT(DISTINCT store_sales.ss_ticket_number)
   description: Number of distinct sales tickets.
 - name: ROW_COUNT
   expression:
-    dialects:
+    nonportable_dialects:
     - dialect: SNOWFLAKE
       expression: COUNT(*)
   description: Row count, used as a denominator in coverage checks.
@@ -820,7 +820,7 @@ metrics:
       - tpcds.public.store_sales
 - name: CUSTOMER_LIFETIME_VALUE
   expression:
-    dialects:
+    nonportable_dialects:
     - dialect: SNOWFLAKE
       expression: SUM(store_sales.ss_ext_sales_price) / COUNT(DISTINCT customer.c_customer_sk)
   description: 'Average lifetime sales value per customer. Spans two tables, so Solid stores the

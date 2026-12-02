@@ -167,7 +167,7 @@ def _filter(sql: str) -> PydanticWhereFilterIntersection:
 
 
 def _ossie_expr(expression: str, dialect: OssieDialect = OssieDialect.ANSI_SQL) -> OssieExpression:
-    return OssieExpression(dialects=[OssieDialectExpression(dialect=dialect, expression=expression)])
+    return OssieExpression(nonportable_dialects=[OssieDialectExpression(dialect=dialect, expression=expression)])
 
 
 def _ossie_field(

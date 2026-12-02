@@ -33,7 +33,7 @@ from ossie_cube._common import OSSIE_VERSION
 
 
 def expression(sql):
-    return {"dialects": [{"dialect": "ANSI_SQL", "expression": sql}]}
+    return {"nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": sql}]}
 
 
 def field(name, sql):
@@ -646,7 +646,7 @@ def test_secondary_unique_key_with_no_usable_expression_is_dropped_and_reported(
         ds.pop("primary_key")
     ds["unique_keys"] = [["Order Key"], ["Customer Key"]]
     ds["fields"][1]["expression"] = {
-        "dialects": [{"dialect": "DAX", "expression": "[Customer Key]"}]
+        "nonportable_dialects": [{"dialect": "DAX", "expression": "[Customer Key]"}]
     }
     files, issues = convert_ossie_to_cube(yaml.safe_dump(model))
     assert cubes(files)["orders"]["meta"]["ossie"]["unique_keys"] == [["order_key"]]

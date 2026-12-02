@@ -160,7 +160,7 @@ class OssieToWisdomConverter:
 
     def _infer_dataset_dialect(self, dataset: OssieDataset) -> OssieDialect:
         for field in dataset.fields or []:
-            for entry in field.expression.dialects or []:
+            for entry in field.expression.nonportable_dialects or []:
                 if entry.dialect in (OssieDialect.SNOWFLAKE, OssieDialect.DATABRICKS, OssieDialect.BIGQUERY):
                     return entry.dialect
         return OssieDialect.ANSI_SQL
@@ -293,7 +293,7 @@ class OssieToWisdomConverter:
 
     def _has_dialects(self, expression: OssieExpression, element_name: str, issues: List[ConverterIssue]) -> bool:
         # An expression that carries only `sql` has no dialect entry to pick from.
-        if expression.dialects:
+        if expression.nonportable_dialects:
             return True
         issues.append(
             ConverterIssue(issue_type=ConverterIssueType.MISSING_DIALECT_EXPRESSION, element_name=element_name)
@@ -303,7 +303,7 @@ class OssieToWisdomConverter:
     def _pick_expression(
         self, expression: OssieExpression, dialect: OssieDialect, element_name: str, issues: List[ConverterIssue]
     ) -> str:
-        by_dialect = {entry.dialect: entry.expression for entry in expression.dialects}
+        by_dialect = {entry.dialect: entry.expression for entry in expression.nonportable_dialects}
         if dialect in by_dialect:
             return by_dialect[dialect]
         if OssieDialect.ANSI_SQL in by_dialect:
@@ -314,7 +314,7 @@ class OssieToWisdomConverter:
         issues.append(
             ConverterIssue(issue_type=ConverterIssueType.MISSING_DIALECT_EXPRESSION, element_name=element_name)
         )
-        return expression.dialects[0].expression
+        return expression.nonportable_dialects[0].expression
 
     def _is_bare_column(self, expression: str, name: str) -> bool:
         return expression in (name, f'"{name}"', f"`{name}`")
@@ -332,7 +332,7 @@ class OssieToWisdomConverter:
             if not self._has_dialects(metric.expression, metric.name, issues):
                 continue
             # Attach to a dataset first so the expression can be picked in that dataset's dialect.
-            reference_text = " ".join(entry.expression for entry in metric.expression.dialects)
+            reference_text = " ".join(entry.expression for entry in metric.expression.nonportable_dialects)
             dataset_name = self._find_referenced_dataset(reference_text, dataset_names)
             if dataset_name is None:
                 dataset_name = dataset_names[0]

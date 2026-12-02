@@ -343,11 +343,11 @@ def test_a_model_from_another_converter_survives_the_round_trip_exactly():
             "datasets": {ds["name"]: {
                 "primary_key": ds.get("primary_key"),
                 "unique_keys": ds.get("unique_keys"),
-                "fields": {f["name"]: (f["expression"]["dialects"][0]["dialect"],
+                "fields": {f["name"]: (f["expression"]["nonportable_dialects"][0]["dialect"],
                                        "dimension" in f, f.get("datatype"))
                            for f in ds.get("fields", [])}}
                 for ds in model["datasets"]},
-            "metrics": {m["name"]: m["expression"]["dialects"][0]["dialect"]
+            "metrics": {m["name"]: m["expression"]["nonportable_dialects"][0]["dialect"]
                         for m in model.get("metrics", [])},
         }
 
@@ -433,7 +433,7 @@ _SALES_MODEL = (
     "  primary_key:\n  - id\n"
     "  fields:\n"
     "  - name: id\n    dimension: {}\n    datatype: Integer\n"
-    "    expression:\n      dialects:\n"
+    "    expression:\n      nonportable_dialects:\n"
     "      - dialect: ANSI_SQL\n        expression: id\n"
 )
 
@@ -612,7 +612,7 @@ _COMPUTED_KEY_FIELD = (
     "  source: shop.public.orders\n"
     "  primary_key:\n  - id\n"
     "  fields:\n"
-    "  - name: id\n    expression:\n      dialects:\n"
+    "  - name: id\n    expression:\n      nonportable_dialects:\n"
     "      - dialect: ANSI_SQL\n        expression: LOWER(email)\n"
     "    datatype: String\n"
 )

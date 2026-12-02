@@ -419,7 +419,7 @@ def pick_expression(ossie_expression, preferred=None):
     """
     expression = ossie_expression or {}
     dialects = [(d.get("dialect"), d.get("expression"))
-                for d in expression.get("dialects") or []
+                for d in expression.get("nonportable_dialects") or []
                 if d.get("expression") is not None]
     by_dialect = dict(dialects)
     primary = expression.get("sql")
