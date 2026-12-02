@@ -399,4 +399,4 @@ class WisdomToOssieConverter:
         return '"' + name.replace('"', '""') + '"'
 
     def _make_expression(self, expression: str, dialect: OssieDialect) -> OssieExpression:
-        return OssieExpression(dialects=[OssieDialectExpression(dialect=dialect, expression=expression)])
+        return OssieExpression(nonportable_dialects=[OssieDialectExpression(dialect=dialect, expression=expression)])

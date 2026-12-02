@@ -65,7 +65,7 @@ def test_a_split_pbip_imports_an_inline_table(input_path, translate_dax, tmp_pat
     expected = [{"dialect": "DAX", "expression": "SUM(Orders[id])"}]
     if translate_dax:
         expected.insert(0, {"dialect": "OSSIE_SQL_2026", "expression": "SUM(Orders.id)"})
-    assert document["metrics"][0]["expression"]["dialects"] == expected
+    assert document["metrics"][0]["expression"]["nonportable_dialects"] == expected
 
     output = tmp_path / "model.yaml"
     args = ["import", "-i", str(project / input_path), "-o", str(output)]
@@ -324,7 +324,9 @@ def _one_table(compatibility_level=None):
                         "name": "Amount",
                         "datatype": "Float",
                         "expression": {
-                            "dialects": [{"dialect": "ANSI_SQL", "expression": "Amount"}]
+                            "nonportable_dialects": [
+                                {"dialect": "ANSI_SQL", "expression": "Amount"}
+                            ]
                         },
                     }
                 ],

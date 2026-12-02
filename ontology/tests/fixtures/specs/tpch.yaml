@@ -585,49 +585,49 @@ ontology_mappings:
       fields:
       - name: C_CUSTKEY
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: C_CUSTKEY
         datatype: Integer
       - name: C_NAME
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: C_NAME
         datatype: String
       - name: C_ADDRESS
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: C_ADDRESS
         datatype: String
       - name: C_NATIONKEY
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: C_NATIONKEY
         datatype: Integer
       - name: C_PHONE
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: C_PHONE
         datatype: String
       - name: C_ACCTBAL
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: C_ACCTBAL
         datatype: Decimal
       - name: C_MKTSEGMENT
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: C_MKTSEGMENT
         datatype: String
       - name: C_COMMENT
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: C_COMMENT
         datatype: String
@@ -636,55 +636,55 @@ ontology_mappings:
       fields:
       - name: O_ORDERKEY
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: O_ORDERKEY
         datatype: Integer
       - name: O_CUSTKEY
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: O_CUSTKEY
         datatype: Integer
       - name: O_ORDERSTATUS
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: O_ORDERSTATUS
         datatype: String
       - name: O_TOTALPRICE
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: O_TOTALPRICE
         datatype: Decimal
       - name: O_ORDERDATE
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: O_ORDERDATE
         datatype: Date
       - name: O_ORDERPRIORITY
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: O_ORDERPRIORITY
         datatype: String
       - name: O_CLERK
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: O_CLERK
         datatype: String
       - name: O_SHIPPRIORITY
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: O_SHIPPRIORITY
         datatype: Decimal
       - name: O_COMMENT
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: O_COMMENT
         datatype: String
@@ -693,97 +693,97 @@ ontology_mappings:
       fields:
       - name: L_ORDERKEY
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: L_ORDERKEY
         datatype: Integer
       - name: L_PARTKEY
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: L_PARTKEY
         datatype: Integer
       - name: L_SUPPKEY
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: L_SUPPKEY
         datatype: Integer
       - name: L_LINENUMBER
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: L_LINENUMBER
         datatype: Integer
       - name: L_QUANTITY
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: L_QUANTITY
         datatype: Decimal
       - name: L_EXTENDEDPRICE
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: L_EXTENDEDPRICE
         datatype: Decimal
       - name: L_DISCOUNT
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: L_DISCOUNT
         datatype: Decimal
       - name: L_TAX
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: L_TAX
         datatype: Decimal
       - name: L_RETURNFLAG
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: L_RETURNFLAG
         datatype: String
       - name: L_LINESTATUS
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: L_LINESTATUS
         datatype: String
       - name: L_SHIPDATE
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: L_SHIPDATE
         datatype: Date
       - name: L_COMMITDATE
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: L_COMMITDATE
         datatype: Date
       - name: L_RECEIPTDATE
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: L_RECEIPTDATE
         datatype: Date
       - name: L_SHIPINSTRUCT
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: L_SHIPINSTRUCT
         datatype: String
       - name: L_SHIPMODE
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: L_SHIPMODE
         datatype: String
       - name: L_COMMENT
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: L_COMMENT
         datatype: String
@@ -792,31 +792,31 @@ ontology_mappings:
       fields:
       - name: PS_PARTKEY
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: PS_PARTKEY
         datatype: Integer
       - name: PS_SUPPKEY
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: PS_SUPPKEY
         datatype: Integer
       - name: PS_AVAILQTY
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: PS_AVAILQTY
         datatype: Decimal
       - name: PS_SUPPLYCOST
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: PS_SUPPLYCOST
         datatype: Decimal
       - name: PS_COMMENT
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: PS_COMMENT
         datatype: String
@@ -825,55 +825,55 @@ ontology_mappings:
       fields:
       - name: P_PARTKEY
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: P_PARTKEY
         datatype: Integer
       - name: P_NAME
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: P_NAME
         datatype: String
       - name: P_MFGR
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: P_MFGR
         datatype: String
       - name: P_BRAND
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: P_BRAND
         datatype: String
       - name: P_TYPE
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: P_TYPE
         datatype: String
       - name: P_SIZE
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: P_SIZE
         datatype: Integer
       - name: P_CONTAINER
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: P_CONTAINER
         datatype: String
       - name: P_RETAILPRICE
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: P_RETAILPRICE
         datatype: Decimal
       - name: P_COMMENT
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: P_COMMENT
         datatype: String
@@ -882,43 +882,43 @@ ontology_mappings:
       fields:
       - name: S_SUPPKEY
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: S_SUPPKEY
         datatype: Integer
       - name: S_NAME
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: S_NAME
         datatype: String
       - name: S_ADDRESS
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: S_ADDRESS
         datatype: String
       - name: S_NATIONKEY
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: S_NATIONKEY
         datatype: Integer
       - name: S_PHONE
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: S_PHONE
         datatype: String
       - name: S_ACCTBAL
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: S_ACCTBAL
         datatype: Decimal
       - name: S_COMMENT
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: S_COMMENT
         datatype: String
@@ -927,25 +927,25 @@ ontology_mappings:
       fields:
       - name: N_NATIONKEY
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: N_NATIONKEY
         datatype: Integer
       - name: N_NAME
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: N_NAME
         datatype: String
       - name: N_REGIONKEY
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: N_REGIONKEY
         datatype: Integer
       - name: N_COMMENT
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: N_COMMENT
         datatype: String
@@ -954,19 +954,19 @@ ontology_mappings:
       fields:
       - name: R_REGIONKEY
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: R_REGIONKEY
         datatype: Integer
       - name: R_NAME
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: R_NAME
         datatype: String
       - name: R_COMMENT
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: R_COMMENT
         datatype: String

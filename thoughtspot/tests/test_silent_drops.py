@@ -65,7 +65,7 @@ def _table(name, columns):
 
 
 def _field(name, dataset, **extra):
-    field = {"name": name, "expression": {"dialects": [
+    field = {"name": name, "expression": {"nonportable_dialects": [
         {"dialect": "THOUGHTSPOT", "expression": f"[{dataset}::{name}]"},
         {"dialect": "ANSI_SQL", "expression": name},
     ]}}
@@ -105,7 +105,7 @@ class TestADatasetScopedMetricIsReported:
     def _log(self):
         return _build(_model([_dataset(
             "ORDERS", ["AMOUNT"],
-            metrics=[{"name": "total_amount", "expression": {"dialects": [
+            metrics=[{"name": "total_amount", "expression": {"nonportable_dialects": [
                 {"dialect": "ANSI_SQL", "expression": "SUM(AMOUNT)"}]}}],
         )]))
 

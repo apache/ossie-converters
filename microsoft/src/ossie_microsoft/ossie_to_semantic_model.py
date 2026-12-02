@@ -158,12 +158,23 @@ def _unwrap_ossie_0_1_1(document):
     for key in ("dialects", "vendors"):
         if key in document:
             warn("document", f"legacy root '{key}' declaration is discarded during migration")
-    return {"version": OSSIE_VERSION, **_normalize_wrapped_extensions(model)}
+    return {"version": OSSIE_VERSION, **_normalize_wrapped_object(model)}
 
 
-def _normalize_wrapped_extensions(obj):
-    """Migrate legacy extensions on model objects without changing the input."""
+def _normalize_wrapped_object(obj):
+    """Migrate legacy extensions and expression dialects on model objects without
+    changing the input."""
     normalized = dict(obj)
+    expression = obj.get("expression")
+    if isinstance(expression, dict) and "dialects" in expression:
+        if "nonportable_dialects" in expression:
+            raise ConversionError(
+                "A wrapped expression cannot mix legacy dialects and nonportable_dialects"
+            )
+        # 0.1.1 names the list `dialects`; apache/ossie#817 renames it.
+        expression = dict(expression)
+        expression["nonportable_dialects"] = expression.pop("dialects")
+        normalized["expression"] = expression
     if "custom_extensions" in obj:
         if "nonportable_extensions" in obj:
             raise ConversionError("A wrapped model object cannot mix legacy and current extensions")
@@ -190,7 +201,7 @@ def _normalize_wrapped_extensions(obj):
     for key in ("datasets", "fields", "metrics", "relationships"):
         if isinstance(children := obj.get(key), list):
             normalized[key] = [
-                _normalize_wrapped_extensions(child) if isinstance(child, dict) else child
+                _normalize_wrapped_object(child) if isinstance(child, dict) else child
                 for child in children
             ]
     return normalized

@@ -408,7 +408,7 @@ def _convert_dimension(vname, dname, dim):
 
     field = {
         "name": dname,
-        "expression": {"dialects": [{"dialect": DIALECT_ANSI, "expression": expr}]},
+        "expression": {"nonportable_dialects": [{"dialect": DIALECT_ANSI, "expression": expr}]},
     }
     if dim.get("label"):
         field["label"] = dim["label"]
@@ -645,7 +645,7 @@ def _convert_measure(vname, mname, metric_name, measure, effective_base):
 
     metric = {
         "name": metric_name,
-        "expression": {"dialects": [{"dialect": DIALECT_ANSI, "expression": expr}]},
+        "expression": {"nonportable_dialects": [{"dialect": DIALECT_ANSI, "expression": expr}]},
     }
     if measure.get("description"):
         metric["description"] = measure["description"]

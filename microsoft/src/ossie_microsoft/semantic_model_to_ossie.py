@@ -707,7 +707,7 @@ def _calculated_column_expression(dax_expression, scope, table_name, row_columns
         )
         return make_expression(dax_expression, DIALECT_DAX), "dax_translation_refused", reason
     return {
-        "dialects": [
+        "nonportable_dialects": [
             {"dialect": DIALECT_OSSIE_SQL, "expression": sql},
             {"dialect": DIALECT_DAX, "expression": dax_expression},
         ]
@@ -737,7 +737,7 @@ def _measure_expression(dax_expression, scope, translate_dax, resolve_field, mea
         return make_expression(dax_expression, DIALECT_DAX), "dax_translation_refused", reason
 
     return {
-        "dialects": [
+        "nonportable_dialects": [
             {"dialect": DIALECT_OSSIE_SQL, "expression": sql},
             {"dialect": DIALECT_DAX, "expression": dax_expression},
         ]

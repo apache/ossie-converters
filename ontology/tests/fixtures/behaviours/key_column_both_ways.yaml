@@ -114,12 +114,12 @@ ontology_mappings:
       fields:
       - name: storeNr
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: storeNr
       - name: region
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: region
     - name: SALES
@@ -127,22 +127,22 @@ ontology_mappings:
       fields:
       - name: saleNr
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: saleNr
       - name: storeNr
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: storeNr
       - name: storeRegion
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: storeRegion
       - name: amount
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: amount
   concept_mappings:

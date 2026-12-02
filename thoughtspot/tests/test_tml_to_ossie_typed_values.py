@@ -107,7 +107,7 @@ def test_non_string_aggregation_falls_back_to_none():
 
     assert "TS-METRIC-AGGREGATION-UNKNOWN" in _codes(result.issues.as_dicts())
     metric = result.model["metrics"][0]
-    thoughtspot = next(d["expression"] for d in metric["expression"]["dialects"]
+    thoughtspot = next(d["expression"] for d in metric["expression"]["nonportable_dialects"]
                        if d["dialect"] == "THOUGHTSPOT")
     assert thoughtspot == "[ORDERS::Amount]"  # NONE: no sum(...)/avg(...) wrapper
 
@@ -161,7 +161,7 @@ def test_non_string_db_column_name_emits_no_warehouse_reference():
     assert "TS-COLUMN-DB-NAME-INVALID" in _codes(result.issues.as_dicts())
     field = result.model["datasets"][0]["fields"][0]
     # No `ORDERS.42` leaked into an ANSI_SQL sibling; the invalid name is absent.
-    for dialect in field.get("expression", {}).get("dialects", []):
+    for dialect in field.get("expression", {}).get("nonportable_dialects", []):
         assert "42" not in dialect["expression"]
     _no_traceback_to_tml(result.model)
 

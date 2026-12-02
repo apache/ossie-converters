@@ -24,7 +24,7 @@ datasets:
   fields:
   - name: ss_sold_timestamp
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: OSSIE_SQL_2026
         expression: SS_SOLD_TIMESTAMP
       - dialect: ANSI_SQL
@@ -32,7 +32,7 @@ datasets:
 metrics:
 - name: last_store_sale_at
   expression:
-    dialects:
+    nonportable_dialects:
     - dialect: OSSIE_SQL_2026
       expression: MAX(store_sales.ss_sold_timestamp)
     - dialect: ANSI_SQL

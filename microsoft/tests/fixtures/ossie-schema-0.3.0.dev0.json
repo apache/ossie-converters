@@ -117,9 +117,9 @@
         "sql": {
           "type": "string",
           "minLength": 1,
-          "description": "Primary, portable expression written in OSSIE_SQL_2026. When both this field and an OSSIE_SQL_2026 entry in `dialects` are present, this field is authoritative."
+          "description": "Primary, portable expression written in OSSIE_SQL_2026. When both this field and an OSSIE_SQL_2026 entry in `nonportable_dialects` are present, this field is authoritative."
         },
-        "dialects": {
+        "nonportable_dialects": {
           "type": "array",
           "items": {
             "$ref": "#/$defs/DialectExpression"
@@ -129,7 +129,7 @@
       },
       "anyOf": [
         { "required": ["sql"] },
-        { "required": ["dialects"] }
+        { "required": ["nonportable_dialects"] }
       ],
       "additionalProperties": false
     },
@@ -219,7 +219,8 @@
             "type": "string"
           },
           "minItems": 1,
-          "description": "Dataset fields that uniquely identify rows"
+          "uniqueItems": true,
+          "description": "Dataset fields that uniquely identify rows, each named once"
         },
         "unique_keys": {
           "type": "array",
@@ -228,10 +229,11 @@
             "items": {
               "type": "string"
             },
-            "minItems": 1
+            "minItems": 1,
+            "uniqueItems": true
           },
           "minItems": 1,
-          "description": "Array of unique key definitions, each a list of dataset fields"
+          "description": "Array of unique key definitions, each a list of dataset fields naming each field once"
         },
         "description": {
           "type": "string",
@@ -252,7 +254,7 @@
           "items": {
             "$ref": "#/$defs/Metric"
           },
-          "description": "Dataset-scoped metrics: aggregations evaluated at this dataset's row level, for measures that semantically belong to the dataset. The expression references this dataset's declared fields by single-part (unqualified) name, and columns of the dataset's source as source.column. It must resolve entirely within this dataset; an expression that must reference another dataset belongs in the model-scoped metrics instead. Within the dataset, field names and metric names share one namespace and must all be unique across the two."
+          "description": "Dataset-scoped metrics: measures defined on this dataset's relation that semantically belong to the dataset. A metric aggregates the dataset's rows, or derives from measures of the dataset's source. The expression references this dataset's declared fields by single-part (unqualified) name, and columns of the dataset's source as source.column. When the source is a measure relation, it may evaluate a source measure with AGG(source.measure). It must resolve entirely within this dataset; an expression that must reference another dataset belongs in the model-scoped metrics instead. Within the dataset, field names and metric names share one namespace and must all be unique across the two."
         },
         "nonportable_extensions": {
           "type": "array",
@@ -264,9 +266,18 @@
       "required": ["name", "source"],
       "additionalProperties": false
     },
+    "Cardinality": {
+      "type": "string",
+      "enum": [
+        "ManyToOne",
+        "OneToOne",
+        "OneToMany"
+      ],
+      "description": "Relationship cardinality, from `from` to `to`. `ManyToOne`: each `from` row matches at most one `to` row. `OneToMany`: each `to` row matches at most one `from` row. `OneToOne`: both. Absent means `ManyToOne`."
+    },
     "Relationship": {
       "type": "object",
-      "description": "Foreign key relationship between datasets",
+      "description": "Equality conditions between the fields of two datasets",
       "properties": {
         "name": {
           "type": "string",
@@ -276,12 +287,12 @@
         "from": {
           "type": "string",
           "minLength": 1,
-          "description": "Dataset on the many side of the relationship"
+          "description": "Dataset containing from_columns"
         },
         "to": {
           "type": "string",
           "minLength": 1,
-          "description": "Dataset on the one side of the relationship"
+          "description": "Dataset containing to_columns"
         },
         "from_columns": {
           "type": "array",
@@ -289,7 +300,7 @@
             "type": "string"
           },
           "minItems": 1,
-          "description": "Array of field names in the 'from' dataset (foreign key fields)"
+          "description": "Array of field names in the 'from' dataset"
         },
         "to_columns": {
           "type": "array",
@@ -297,7 +308,10 @@
             "type": "string"
           },
           "minItems": 1,
-          "description": "Array of field names in the 'to' dataset (primary or unique key fields)"
+          "description": "Array of field names in the 'to' dataset"
+        },
+        "cardinality": {
+          "$ref": "#/$defs/Cardinality"
         },
         "ai_context": {
           "$ref": "#/$defs/AIContext"

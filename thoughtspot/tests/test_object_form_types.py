@@ -65,7 +65,7 @@ def _bracket_field(display, table, *, field_stash=None):
     TML -> Ossie trip produces. That is the only shape for which
     `_physical_identity` consults the stashed warehouse column name."""
     field = {"name": display,
-             "expression": {"dialects": [
+             "expression": {"nonportable_dialects": [
                  {"dialect": "THOUGHTSPOT", "expression": f"[{table}::{display}]"}]}}
     if field_stash is not None:
         field["custom_extensions"] = _object_stash(**field_stash)
@@ -80,7 +80,7 @@ def _model_with_unattributed_formula(formula):
             "name": "orders",
             "source": "SALES.PUBLIC.ORDERS",
             "fields": [{"name": "amount",
-                        "expression": {"dialects": [
+                        "expression": {"nonportable_dialects": [
                             {"dialect": "ANSI_SQL", "expression": "amount"}]}}],
             "custom_extensions": _object_stash(**{
                 DATASET_STASH_CONNECTION_NAME: "My Snowflake"}),
@@ -163,7 +163,7 @@ class TestARetypedStringIsReportedNotCrashedOn:
             "name": "orders",
             "source": "SALES.PUBLIC.ORDERS",
             "fields": [{"name": "amount",
-                        "expression": {"dialects": [
+                        "expression": {"nonportable_dialects": [
                             {"dialect": "ANSI_SQL", "expression": "amount"}]}}],
             "custom_extensions": _object_stash(**{
                 DATASET_STASH_CONNECTION_NAME: "My Snowflake",
@@ -226,7 +226,7 @@ class TestARetypedStringIsReportedNotCrashedOn:
                 "name": "orders",
                 "source": "SALES.PUBLIC.ORDERS",
                 "fields": [{"name": "amount",
-                            "expression": {"dialects": [
+                            "expression": {"nonportable_dialects": [
                                 {"dialect": "ANSI_SQL", "expression": "amount"}]}}],
                 "custom_extensions": _object_stash(**{
                     DATASET_STASH_CONNECTION_NAME: "My Snowflake"}),
@@ -284,7 +284,7 @@ def test_the_string_form_is_unaffected_by_any_of_this():
         "source": "SALES.PUBLIC.ORDERS",
         "fields": [{
             "name": "Amount",
-            "expression": {"dialects": [
+            "expression": {"nonportable_dialects": [
                 {"dialect": "THOUGHTSPOT", "expression": "[ORDERS::Amount]"}]},
             "custom_extensions": [{"vendor_name": VENDOR_KEY, "data": json.dumps({
                 "_v": 1,

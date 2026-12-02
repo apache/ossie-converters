@@ -192,7 +192,9 @@ def model_metric_reference_problems(model: Mapping[str, Any]) -> list[str]:
                 text = tree.sql(dialect="databricks")
             probe_metric = {
                 **metric,
-                "expression": {"dialects": [{"dialect": expression.dialect, "expression": text}]},
+                "expression": {
+                    "nonportable_dialects": [{"dialect": expression.dialect, "expression": text}]
+                },
             }
             probe = {**model, "metrics": [probe_metric]}
             problems.extend(str(finding) for finding in module.validate_metric_references(probe))

@@ -479,7 +479,7 @@ class TestConvertField:
         assert field is not None
         assert field["name"] == "net_amount"
         assert field["label"] == "Net Amount"
-        assert field["expression"]["dialects"] == [
+        assert field["expression"]["nonportable_dialects"] == [
             {"dialect": "THOUGHTSPOT", "expression": "[ORDERS::Amount] - [ORDERS::Discount]"},
         ]
         # Not portable (a compound expression), but still attributed and built —
@@ -503,7 +503,7 @@ class TestConvertField:
             formulas, self._table, _resolve, log,
         )
         assert field is not None  # attribution succeeded from the one column reference
-        dialects = [e["dialect"] for e in field["expression"]["dialects"]]
+        dialects = [e["dialect"] for e in field["expression"]["nonportable_dialects"]]
         assert dialects == ["THOUGHTSPOT"]  # but it is not portable
         assert any("parameter" in i["message"].lower() for i in log.as_dicts())
 
@@ -524,7 +524,7 @@ class TestConvertField:
         )
         assert field is not None
         thoughtspot_entries = [
-            e for e in field["expression"]["dialects"] if e["dialect"] == "THOUGHTSPOT"
+            e for e in field["expression"]["nonportable_dialects"] if e["dialect"] == "THOUGHTSPOT"
         ]
         assert thoughtspot_entries == [{"dialect": "THOUGHTSPOT", "expression": weird_expr}]
 

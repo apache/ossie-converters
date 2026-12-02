@@ -83,7 +83,7 @@ def local_columns(expr, dialect, fields, scope):
 
 def expression_fields(expression, fields, scope):
     """Resolve fields used by every SQL alternative; other languages are opaque."""
-    entries = expression.get("dialects") or []
+    entries = expression.get("nonportable_dialects") or []
     if expression.get("sql") is not None:
         entries = [{"dialect": DIALECT_OSSIE_SQL, "expression": expression["sql"]}, *entries]
     return {
@@ -254,4 +254,4 @@ def native_local_expression(text, dialect, cube, *, bare_source=False, fields=No
         edits.append((pos if start is None else start, pos, "" if names is not None else "source."))
     for start, end, qualifier in sorted(set(edits), reverse=True):
         text = text[:start] + qualifier + text[end:]
-    return {"dialects": [{"dialect": dialect, "expression": text}]}
+    return {"nonportable_dialects": [{"dialect": dialect, "expression": text}]}

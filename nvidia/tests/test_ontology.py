@@ -257,7 +257,7 @@ def test_mapping_expressions_quote_only_names_sql_cannot_read_bare() -> None:
                     {
                         "name": "select",
                         "expression": {
-                            "dialects": [{"dialect": "ANSI_SQL", "expression": "ID"}]
+                            "nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": "ID"}]
                         },
                         "datatype": "Integer",
                     }

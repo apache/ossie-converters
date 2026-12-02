@@ -33,7 +33,7 @@ from ossie_microsoft.semantic_model_to_ossie import build_ossie_document
 
 
 def _dialects(metric):
-    return {d["dialect"]: d["expression"] for d in metric["expression"]["dialects"]}
+    return {d["dialect"]: d["expression"] for d in metric["expression"]["nonportable_dialects"]}
 
 
 def _metric(document, name):
@@ -344,7 +344,7 @@ def test_flag_refuses_countrows_and_leaves_it_as_dax(bim):
 
 def test_flag_is_order_preserving_portable_first(bim):
     document = _build(bim, translate_dax=True)
-    first = _metric(document, "Total Sales")["expression"]["dialects"][0]
+    first = _metric(document, "Total Sales")["expression"]["nonportable_dialects"][0]
     assert first["dialect"] == "OSSIE_SQL_2026"
 
 

@@ -101,6 +101,25 @@ def _migrate_legacy_extensions(obj: Any) -> None:
         _migrate_legacy_extensions(value)
 
 
+def _migrate_legacy_dialects(obj: Any) -> None:
+    """Move a v0.1.x ``expression.dialects`` list to ``nonportable_dialects``
+    (apache/ossie#817), recursively and in place. Extension payloads are opaque
+    and stay as they are."""
+    if isinstance(obj, list):
+        for item in obj:
+            _migrate_legacy_dialects(item)
+        return
+    if not isinstance(obj, dict):
+        return
+    expression = obj.get("expression")
+    if isinstance(expression, dict) and "dialects" in expression:
+        legacy = expression.pop("dialects")
+        expression.setdefault("nonportable_dialects", legacy)
+    for key, value in obj.items():
+        if key not in ("nonportable_extensions", "custom_extensions"):
+            _migrate_legacy_dialects(value)
+
+
 class OssietoOBML:
     """Convert an Ossie semantic model YAML to OBML format."""
 
@@ -142,6 +161,7 @@ class OssietoOBML:
 
         model = self.ossie
         _migrate_legacy_extensions(model)
+        _migrate_legacy_dialects(model)
         for ds in model.get("datasets", []) or []:
             # Promote legacy primary_key / unique_keys from OBSL extras
             # only if the dataset doesn't already declare them.
@@ -547,7 +567,7 @@ class OssietoOBML:
         expr_obj = field.get("expression", {})
         code = name  # fallback
         if isinstance(expr_obj, dict):
-            dialects = expr_obj.get("dialects", [])
+            dialects = expr_obj.get("nonportable_dialects", [])
             for d in dialects:
                 if d.get("dialect") == "ANSI_SQL":
                     code = d.get("expression", name)
@@ -1257,7 +1277,7 @@ class OssietoOBML:
         """
         if not isinstance(expr_obj, dict):
             return "", ""
-        dialects = expr_obj.get("dialects", [])
+        dialects = expr_obj.get("nonportable_dialects", [])
         by_name = {
             d.get("dialect"): d.get("expression", "")
             for d in dialects
@@ -1299,7 +1319,7 @@ class OssietoOBML:
         expr = field.get("expression")
         if not isinstance(expr, dict):
             return None
-        for dialect in expr.get("dialects", []) or []:
+        for dialect in expr.get("nonportable_dialects", []) or []:
             if isinstance(dialect, dict):
                 text = dialect.get("expression")
                 if isinstance(text, str):

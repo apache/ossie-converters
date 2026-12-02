@@ -27,14 +27,14 @@ datasets:
     datatype: Integer
     expression:
       sql: refund_id
-      dialects:
+      nonportable_dialects:
       - dialect: OSSIE_SQL_2026
         expression: refund_id + 1
   - name: refund_amount
     datatype: Decimal
     expression:
       sql: amount
-      dialects:
+      nonportable_dialects:
       - dialect: OSSIE_SQL_2026
         expression: amount * 2
 - name: orders
@@ -46,21 +46,21 @@ datasets:
     datatype: Integer
     expression:
       sql: id
-      dialects:
+      nonportable_dialects:
       - dialect: OSSIE_SQL_2026
         expression: id + 1
   - name: amount
     datatype: Decimal
     expression:
       sql: amount
-      dialects:
+      nonportable_dialects:
       - dialect: OSSIE_SQL_2026
         expression: amount * 2
   - name: net_amount
     datatype: Decimal
     expression:
       sql: amount * 0.9
-      dialects:
+      nonportable_dialects:
       - dialect: OSSIE_SQL_2026
         expression: amount * 0.8
 relationships:
@@ -75,6 +75,6 @@ metrics:
 - name: total_amount
   expression:
     sql: SUM(orders.amount)
-    dialects:
+    nonportable_dialects:
     - dialect: OSSIE_SQL_2026
       expression: SUM(refunds.refund_amount)

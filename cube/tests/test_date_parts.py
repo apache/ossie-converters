@@ -32,7 +32,7 @@ from ossie_cube.expressions import (
 def _expression(text, dialect):
     if dialect == "sql":
         return {"sql": text}
-    return {"dialects": [{"dialect": dialect, "expression": text}]}
+    return {"nonportable_dialects": [{"dialect": dialect, "expression": text}]}
 
 
 def _model(text, dialect, scope):
@@ -182,7 +182,7 @@ def test_import_without_a_source_dialect_preserves_the_date_unit(model_scope):
     document = yaml.safe_load(returned)
     metric = (document if model_scope else document["datasets"][0])["metrics"][0]
     qualifier = "ticket" if model_scope else "source"
-    assert metric["expression"]["dialects"][0]["expression"] == (
+    assert metric["expression"]["nonportable_dialects"][0]["expression"] == (
         f"AVG(DATEDIFF(day, {qualifier}.created_at, {qualifier}.resolved_at))"
     )
 

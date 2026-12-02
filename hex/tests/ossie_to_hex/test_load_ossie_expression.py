@@ -65,7 +65,7 @@ def test_reports_invalid_preferred_variant(ctx: ExportContext) -> None:
     assert problems_snapshot(ctx.problems, include_causes=True) == snapshot("""\
 [ERROR] Unable to parse: Expected table name but got None. Line 1, Col: 11.
   SELECT \x1b[4mFROM\x1b[0m
-Cause: ['dialects', 'OSSIE_SQL_2026', 'expression']\
+Cause: ['nonportable_dialects', 'OSSIE_SQL_2026', 'expression']\
 """)
 
 
@@ -101,7 +101,7 @@ def test_reports_metric_expression_with_invalid_reference(ctx: ExportContext) ->
     assert result is expression
     assert problems_snapshot(ctx.problems, include_causes=True) == snapshot("""\
 [ERROR] Field expression references field not in semantic model: foo.missing
-Cause: ['dialects', 'OSSIE_SQL_2026']\
+Cause: ['nonportable_dialects', 'OSSIE_SQL_2026']\
 """)
 
 
@@ -111,14 +111,14 @@ def test_preserves_freeform_field_dialect(ctx: ExportContext) -> None:
     variant = OssieDialectExpression.model_construct(
         dialect="UNKNOWN_DIALECT", expression="id"
     )
-    expression = OssieExpression(dialects=[variant])
+    expression = OssieExpression(nonportable_dialects=[variant])
 
     with ctx.phase_scope("load"):
         result = load_ossie_field_expression(expression, ctx=ctx)
 
     assert result is expression
-    assert result.dialects is not None
-    assert result.dialects[0].dialect == "UNKNOWN_DIALECT"
+    assert result.nonportable_dialects is not None
+    assert result.nonportable_dialects[0].dialect == "UNKNOWN_DIALECT"
     assert ctx.ossie_dialect == "UNKNOWN_DIALECT"
     assert not ctx.problems
 
@@ -128,7 +128,7 @@ def test_preserves_freeform_metric_dialect(ctx: ExportContext) -> None:
     variant = OssieDialectExpression.model_construct(
         dialect="UNKNOWN_DIALECT", expression="SUM(foo.bar)"
     )
-    expression = OssieExpression(dialects=[variant])
+    expression = OssieExpression(nonportable_dialects=[variant])
 
     with ctx.phase_scope("load"):
         result = load_ossie_metric_expression(
@@ -136,6 +136,6 @@ def test_preserves_freeform_metric_dialect(ctx: ExportContext) -> None:
         )
 
     assert result is expression
-    assert result.dialects is not None
-    assert result.dialects[0].dialect == "UNKNOWN_DIALECT"
+    assert result.nonportable_dialects is not None
+    assert result.nonportable_dialects[0].dialect == "UNKNOWN_DIALECT"
     assert not ctx.problems
