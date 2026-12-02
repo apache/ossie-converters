@@ -33,6 +33,7 @@ def _names(document: dict) -> dict[str, list]:
     return {
         "datasets": sorted(d["name"] for d in datasets),
         "fields": sorted((d["name"], f["name"]) for d in datasets for f in d.get("fields") or []),
+        "dataset_metrics": sorted((d["name"], m["name"]) for d in datasets for m in d.get("metrics") or []),
         "metrics": sorted(m["name"] for m in document.get("metrics") or []),
         "relationships": sorted(r["name"] for r in document.get("relationships") or []),
     }
