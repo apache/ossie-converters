@@ -958,6 +958,70 @@ def test_relationships_emit_join_physical_fk_and_semantic_fk() -> None:
     assert restored["relationships"][0]["to"] == "customers"
 
 
+def _with_relationship(**changes: Any) -> str:
+    """The sales Ossie fixture with *changes* made to its one relationship."""
+    ossie = yaml.safe_load(_ossie_yaml())
+    ossie["relationships"][0] |= changes
+    return yaml.safe_dump(ossie, sort_keys=False)
+
+
+def _links(native: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "joins": native["data_layer"]["joins"],
+        "foreign_keys": native["data_layer"]["foreign_keys"],
+        "semantic_fks": native["semantic_layer"]["semantic_fks"],
+    }
+
+
+def test_a_one_to_many_relationship_imports_as_the_same_foreign_key() -> None:
+    expected = yaml.safe_load(convert_ossie_to_auto_ontology(_ossie_yaml()))
+    reversed_side = yaml.safe_load(
+        convert_ossie_to_auto_ontology(
+            _with_relationship(
+                **{
+                    "from": "customers",
+                    "to": "orders",
+                    "cardinality": "OneToMany",
+                }
+            )
+        )
+    )
+
+    assert _links(reversed_side) == _links(expected)
+
+
+def test_a_many_to_one_cardinality_changes_nothing() -> None:
+    assert yaml.safe_load(
+        convert_ossie_to_auto_ontology(_with_relationship(cardinality="ManyToOne"))
+    ) == yaml.safe_load(convert_ossie_to_auto_ontology(_ossie_yaml()))
+
+
+def test_an_unknown_cardinality_is_rejected() -> None:
+    with pytest.raises(AutoOntologyConversionError, match="unknown cardinality"):
+        convert_ossie_to_auto_ontology(_with_relationship(cardinality="ManyToMany"))
+
+
+def test_a_relationship_between_two_keys_exports_as_one_to_one() -> None:
+    ossie = yaml.safe_load(_with_relationship(cardinality="OneToOne"))
+    orders = next(item for item in ossie["datasets"] if item["name"] == "orders")
+    orders["primary_key"] = ["customer_id"]
+
+    restored = yaml.safe_load(
+        convert_auto_ontology_to_ossie(
+            convert_ossie_to_auto_ontology(yaml.safe_dump(ossie))
+        )
+    )
+
+    assert restored["relationships"][0]["cardinality"] == "OneToOne"
+
+
+def test_a_relationship_to_a_key_exports_without_cardinality() -> None:
+    restored = yaml.safe_load(convert_auto_ontology_to_ossie(_auto_ontology_yaml()))
+
+    # ManyToOne is what Ossie reads when a relationship states none.
+    assert "cardinality" not in restored["relationships"][0]
+
+
 def _sample_uniqueness(
     native: dict[str, Any], table_name: str, **is_unique: bool
 ) -> dict[str, Any]:
