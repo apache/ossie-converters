@@ -990,6 +990,47 @@ def test_a_one_to_many_relationship_imports_as_the_same_foreign_key() -> None:
     assert _links(reversed_side) == _links(expected)
 
 
+def test_a_one_to_many_self_relationship_leads_from_the_referencing_column() -> None:
+    # Unlike orders_to_customers, the two sides name different columns, so
+    # swapping the datasets without their columns would show.
+    ossie = yaml.safe_load(_ossie_yaml())
+    orders = next(item for item in ossie["datasets"] if item["name"] == "orders")
+    orders["fields"].append(
+        {
+            "name": "parent_order_id",
+            "expression": {
+                "nonportable_dialects": [
+                    {"dialect": "ANSI_SQL", "expression": "parent_order_id"}
+                ]
+            },
+        }
+    )
+    ossie["relationships"].append(
+        {
+            "name": "order_children",
+            "from": "orders",
+            "to": "orders",
+            "from_columns": ["order_id"],
+            "to_columns": ["parent_order_id"],
+            "cardinality": "OneToMany",
+        }
+    )
+
+    restored = yaml.safe_load(
+        convert_auto_ontology_to_ossie(
+            convert_ossie_to_auto_ontology(yaml.safe_dump(ossie))
+        )
+    )
+
+    link = next(
+        item for item in restored["relationships"] if item["from"] == item["to"]
+    )
+    assert (link["from_columns"], link["to_columns"]) == (
+        ["parent_order_id"],
+        ["order_id"],
+    )
+
+
 def test_a_many_to_one_cardinality_changes_nothing() -> None:
     assert yaml.safe_load(
         convert_ossie_to_auto_ontology(_with_relationship(cardinality="ManyToOne"))
