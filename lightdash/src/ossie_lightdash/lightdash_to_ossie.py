@@ -104,7 +104,7 @@ class _Edge:
 
 def _expression(expression: str, dialect: OssieDialect) -> OssieExpression:
     return OssieExpression(
-        dialects=[OssieDialectExpression(dialect=dialect, expression=expression)]
+        nonportable_dialects=[OssieDialectExpression(dialect=dialect, expression=expression)]
     )
 
 

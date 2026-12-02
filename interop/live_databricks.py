@@ -176,7 +176,7 @@ def deployment_plan(model, directory, scratch, token):
         for metric in output.get("metrics", []):
             bindings = [
                 d["expression"]
-                for d in metric["expression"].get("dialects", [])
+                for d in metric["expression"].get("nonportable_dialects", [])
                 if d["dialect"] == "DATABRICKS"
             ]
             if len(bindings) != 1 or not _is_measure_binding(
@@ -194,7 +194,7 @@ def deployment_plan(model, directory, scratch, token):
             expression = field["expression"]
             sql = expression.get("sql") or next(
                 d["expression"]
-                for d in expression.get("dialects", [])
+                for d in expression.get("nonportable_dialects", [])
                 if d["dialect"] in ("OSSIE_SQL_2026", "ANSI_SQL")
             )
             parsed = sqlglot.parse_one(sql, read="databricks")

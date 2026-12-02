@@ -27,12 +27,13 @@ conversion is offline and requires no Power BI or Fabric connection.
 The converter targets Ossie `0.3.0.dev0`. Vendor-specific state is stored in
 `nonportable_extensions` entries whose `data` values are structured objects, not
 JSON-encoded strings. To migrate an older document, update `version`, rename
-`custom_extensions` to `nonportable_extensions` at every level, and parse each
-JSON-encoded `data` value into an object. Flat inputs with legacy
-`custom_extensions` or string-valued Power BI extension data are rejected on export.
+`custom_extensions` to `nonportable_extensions` at every level, rename `dialects` to
+`nonportable_dialects` in every expression, and parse each JSON-encoded `data` value
+into an object. Flat inputs with legacy `custom_extensions` or string-valued Power BI
+extension data are rejected on export.
 
 Microsoft tests use a [snapshot of the 0.3 schema](tests/fixtures/ossie-schema-0.3.0.dev0.json)
-from [apache/ossie at `aa500d3`](https://github.com/apache/ossie/blob/aa500d37894c3d62c96cdce4192cbecea4d7f06a/core-spec/ossie-schema.json).
+from [apache/ossie at `35a2ea3`](https://github.com/apache/ossie/blob/35a2ea37e0d852a4da142344f743e5e6981d0598/core-spec/ossie-schema.json).
 Microsoft CI checks the snapshot and validates output with that revision's validator.
 The shared Ossie submodule remains on 0.2 for converters that have not migrated;
 cross-converter interoperability with those converters requires a spec migration.
@@ -41,8 +42,8 @@ Power BI imports write one flat Ossie model with `name`, `datasets`, `relationsh
 and `metrics` at the root alongside `version`. Power BI exports also accept an Ossie
 `0.1.1` document with one model in a `semantic_model` array, as returned by
 [Snowflake Semantic Views](https://docs.snowflake.com/en/sql-reference/functions/system_read_ossie_yaml_from_semantic_view).
-This version-specific compatibility path normalizes legacy extensions before
-export. It accepts the 0.1.1 schema's `vendor_name`/`data` properties and
+This version-specific compatibility path normalizes legacy extensions and expression
+`dialects` before export. It accepts the 0.1.1 schema's `vendor_name`/`data` properties and
 `vendor`/`content` aliases retained for older caller inputs. The test fixture is
 synthetic and uses the schema's names. Root `dialects` and `vendors` declarations
 are discarded with warnings, and malformed extension entries raise a conversion error.
@@ -275,10 +276,21 @@ the ones Power BI itself produces, and `definition.pbism` is version `4.0`, the 
 that reads TMDL. It needs the
 [optional TOM setup](#optional-tom-validation-and-tmdl-serialization).
 
+Every export, not only `--pbip`, marks the model with
+`defaultPowerBIDataSourceVersion: powerBI_V3`, the
+[enhanced metadata format](https://learn.microsoft.com/en-us/power-bi/connect-data/desktop-enhanced-dataset-metadata)
+that Power BI Desktop saves every model with. Without it, Desktop opens the model as a
+legacy one: modeling is blocked until the report is upgraded, and refresh fails. A value
+preserved from an imported model is kept, and a model at a compatibility level below
+1465, where TOM rejects the property, is written without it.
+
 An existing, non-empty folder is refused. `--force` replaces `definition.pbism` and
 `definition/`, removing the documents of tables, roles and other objects that are no
-longer in the model, and keeps everything else in the folder, such as `.pbi/` and
-`diagramLayout.json`. A folder that stores its model as TMSL (`model.bim`) is never
+longer in the model. It also removes `.pbi/cache.abf`, Power BI Desktop's cache of the
+replaced model: Desktop applies the definition to the cached model when it opens the
+project, and cannot do so when, for example, the culture has changed. Desktop rebuilds
+the cache from the definition. Everything else in the folder, such as the rest of
+`.pbi/` and `diagramLayout.json`, is kept. A folder that stores its model as TMSL (`model.bim`) is never
 switched to TMDL. The `.pbip` file, the report, and the `.platform` file that Fabric
 Git integration generates are not written.
 
@@ -608,7 +620,7 @@ when fewer than two non-blank rows remain, where SQL yields NULL or 0.
 parsed; `MDX`, `TABLEAU` and `MAQL` are not SQL and are not attempted.
 For multi-dialect expressions, export prefers `DAX`, then the portable `sql` form (read
 as `OSSIE_SQL_2026`), then an `ANSI_SQL` entry, then an `OSSIE_SQL_2026` entry, then
-another readable SQL dialect. The `sql` form ranks above the `dialects` entries because
+another readable SQL dialect. The `sql` form ranks above the `nonportable_dialects` entries because
 the spec makes it the primary form, so a stale `ANSI_SQL` copy next to an edited `sql`
 is not exported. It does not try another
 dialect after a selected expression fails translation: the failure is reported
@@ -677,9 +689,20 @@ or `decimal` always stays DAX, because DAX converts its value to a whole number 
 fixed decimal and the translator does not type numbers that finely yet; `double`,
 `string` and `boolean` columns are translated, and `automatic` or `unknown` declare
 nothing. An aggregate (which in a calculated
-column ranges over the whole table), a measure, a column of another table (`RELATED`), a
-date column, and `TRIM`, `SUBSTITUTE`, `EXACT`, `VALUE`, `FIND`, `SEARCH` and
-`CONTAINSSTRING` are refused with a reason:
+column ranges over the whole table), a measure, a column of another table (`RELATED`),
+and `TRIM`, `SUBSTITUTE`, `EXACT`, `VALUE`, `FIND`, `SEARCH` and `CONTAINSSTRING` are
+refused with a reason.
+
+Date functions, in measures and calculated columns, again only for a date that can never
+be BLANK (DAX reads BLANK as 30 December 1899, SQL gives NULL): `YEAR`, `QUARTER`,
+`MONTH` and `DAY` of a date or datetime, `HOUR`, `MINUTE` and `SECOND` of a datetime
+(a `dateTime` column with a date-only format string is a date, as on import),
+`DATE(y, m, d)` with literals for a valid date from 1900 on (-> `DATE 'YYYY-MM-DD'`),
+`EDATE(date, n)` -> `DATEADD(month, n, date)` for a date, and `EOMONTH(date, n)` -> the
+day before the first of the month `n + 1` months on. `DATEDIFF` is refused: DAX counts
+the interval boundaries crossed, and the spec does not say whether its `DATEDIFF` does (apache/ossie#743).
+In a calculated column the date parts are translated when the column is declared `double`;
+declared `int64` it stays DAX for now, like every `int64` calculated column.
 
 ```
 LEFT([Code], 2)             ->  LEFT(code, 2)          (Code: isNullable false)
@@ -688,6 +711,8 @@ LEFT([Code], 2)             ->  LEFT(code, 2)          (Code: isNullable false)
                                 declared as text and its expression is a number value
 [Amount] / 3                ->  refused in a column declared as int64: DAX stores a
                                 whole number there, amount / 3 is not one
+YEAR([Booked])              ->  YEAR(booked_on)        (Booked: a date, isNullable false)
+YEAR(MAX('Sales'[Date]))    ->  refused: a date that may be BLANK
 ```
 
 `_dax_to_sql.py` documents each rule and each refusal.

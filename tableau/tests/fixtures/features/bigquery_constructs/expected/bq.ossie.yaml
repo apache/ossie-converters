@@ -10,14 +10,14 @@ datasets:
   fields:
   - name: a
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: a
     dimension: {}
     datatype: Integer
   - name: b
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: b
     dimension: {}
@@ -27,7 +27,7 @@ datasets:
 metrics:
 - name: n
   expression:
-    dialects:
+    nonportable_dialects:
     - dialect: TABLEAU
       expression: COUNTD([events].[a])
     - dialect: BIGQUERY
@@ -47,7 +47,7 @@ metrics:
           caption: n
 - name: x
   expression:
-    dialects:
+    nonportable_dialects:
     - dialect: TABLEAU
       expression: SUM([events].[a])/ZN(SUM([events].[a]))
     - dialect: BIGQUERY

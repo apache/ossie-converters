@@ -103,7 +103,7 @@ def write_deployment(model, directory, scratch="catalog.scratch"):
         )
         dataset["source"] = f"{scratch}.{dataset['name']}"
         for metric in dataset["metrics"]:
-            metric["expression"]["dialects"] = [
+            metric["expression"]["nonportable_dialects"] = [
                 {"dialect": "DATABRICKS", "expression": f"MEASURE({metric['name']})"}
             ]
     path = directory / f"{model['name']}.ossie.yaml"
@@ -261,7 +261,7 @@ def test_rewritten_binding_rejects_wrong_target_or_non_call_expression(
     deployed = yaml.safe_load(path.read_text())
     dataset = next(d for d in deployed["datasets"] if d["name"] == "store_sales")
     metric = next(m for m in dataset["metrics"] if m["name"] == "total_sales")
-    metric["expression"]["dialects"][0]["expression"] = binding
+    metric["expression"]["nonportable_dialects"][0]["expression"] = binding
     path.write_text(yaml.safe_dump(deployed))
     with pytest.raises(LiveCheckError, match="its own native MEASURE"):
         deployment_plan(prepared, tmp_path, "catalog.scratch", "test")
@@ -284,7 +284,7 @@ def test_rewritten_binding_accepts_single_call_to_own_measure(
     deployed = yaml.safe_load(path.read_text())
     dataset = next(d for d in deployed["datasets"] if d["name"] == "store_sales")
     metric = next(m for m in dataset["metrics"] if m["name"] == "total_sales")
-    metric["expression"]["dialects"][0]["expression"] = binding
+    metric["expression"]["nonportable_dialects"][0]["expression"] = binding
     path.write_text(yaml.safe_dump(deployed))
     assert len(deployment_plan(prepared, tmp_path, "catalog.scratch", "test")) == 5
 
@@ -293,7 +293,7 @@ def test_duplicate_native_bindings_cannot_hide_an_invalid_binding(prepared, tmp_
     path = write_deployment(prepared, tmp_path)
     deployed = yaml.safe_load(path.read_text())
     metric = deployed["datasets"][0]["metrics"][0]
-    metric["expression"]["dialects"].append(
+    metric["expression"]["nonportable_dialects"].append(
         {"dialect": "DATABRICKS", "expression": "MEASURE(wrong_measure)"}
     )
     path.write_text(yaml.safe_dump(deployed))
@@ -620,9 +620,9 @@ def test_run_check_uses_current_deploy_before_any_remote_calls(
             if failure == "fields":
                 deployed["datasets"][0].pop("fields")
             elif failure == "binding":
-                deployed["datasets"][0]["metrics"][0]["expression"]["dialects"][0][
-                    "expression"
-                ] = "2 * MEASURE(wrong_measure)"
+                deployed["datasets"][0]["metrics"][0]["expression"][
+                    "nonportable_dialects"
+                ][0]["expression"] = "2 * MEASURE(wrong_measure)"
             path.write_text(yaml.safe_dump(deployed))
         else:
             assert argv[2] == "--databricks-queries"
@@ -697,3 +697,15 @@ def test_run_check_uses_current_deploy_before_any_remote_calls(
     if not failure:
         assert len([s for s in remote if s.startswith("CREATE")]) == 5
         assert len([s for s in remote if s.startswith("DROP")]) == 5
+
+
+def test_legacy_dialects_cannot_stand_in_for_current_native_bindings(
+    prepared, tmp_path
+):
+    path = write_deployment(prepared, tmp_path)
+    deployed = yaml.safe_load(path.read_text())
+    metric = deployed["datasets"][0]["metrics"][0]
+    metric["expression"]["dialects"] = metric["expression"].pop("nonportable_dialects")
+    path.write_text(yaml.safe_dump(deployed))
+    with pytest.raises(LiveCheckError, match="its own native MEASURE"):
+        deployment_plan(prepared, tmp_path, "catalog.scratch", "test")

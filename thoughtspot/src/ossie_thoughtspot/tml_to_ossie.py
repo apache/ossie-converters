@@ -443,7 +443,7 @@ def expression_entries(
 def expression_object(entries: list[dict[str, str]]) -> dict:
     """One Ossie `expression` built from its dialect entries.
 
-    The portable entry is written TWICE: once as `dialects[ANSI_SQL]`, where
+    The portable entry is written TWICE: once as `nonportable_dialects[ANSI_SQL]`, where
     it has always been, and once as the top-level `sql`, which apache/ossie#617
     made the specification's PRIMARY portable form. Both locations may stand
     alone, so a consumer that reads only `sql` -- which the spec invites --
@@ -451,7 +451,7 @@ def expression_object(entries: list[dict[str, str]]) -> dict:
 
     Additive, deliberately. Not every reader in this repository reads `sql`
     yet -- snowflake skips an expression that has only `sql` and no dialect
-    entries -- so moving the expression out of `dialects[ANSI_SQL]` rather
+    entries -- so moving the expression out of `nonportable_dialects[ANSI_SQL]` rather
     than copying it would lose it there. Why that entry is tagged `ANSI_SQL`
     and not `OSSIE_SQL_2026` is a separate question, answered at
     `PORTABLE_DIALECT`. The one string is valid in both places --
@@ -476,7 +476,7 @@ def expression_object(entries: list[dict[str, str]]) -> dict:
     )
     if portable is not None:
         expression["sql"] = portable
-    expression["dialects"] = entries
+    expression["nonportable_dialects"] = entries
     return expression
 
 
@@ -2010,16 +2010,33 @@ def _write_stash_safely(obj: dict, payload: dict, log: IssueLog, object_ref: str
                 ),
                 None,
             )
-            if offender is None:
-                raise
-            log.add(
-                code="TS-STASH-IDENTITY-DROPPED",
-                severity=Severity.WARNING,
-                message=(
+            if offender is not None:
+                code = "TS-STASH-IDENTITY-DROPPED"
+                message = (
                     f"stash field {offender!r} contains instance-local identity "
                     f"content; it is dropped rather than carried into the "
                     f"portable document"
-                ),
+                )
+            else:
+                # The writer's second refusal: a value with no JSON form, such
+                # as a YAML `.nan` or an unquoted date. Dropped and logged for
+                # the same reason an identity key is -- it is content read out
+                # of a source file, so it is expected input rather than a
+                # programming error, and expected input must not abort the
+                # conversion. Without this branch the guard would turn a
+                # silently malformed document into a dead one.
+                offender = stash.find_unserialisable_key(cleaned)
+                if offender is None:
+                    raise
+                code = "TS-STASH-UNSERIALISABLE-DROPPED"
+                message = (
+                    f"stash field {offender!r} has no JSON form, so it cannot "
+                    f"be carried into the portable document; it is dropped"
+                )
+            log.add(
+                code=code,
+                severity=Severity.WARNING,
+                message=message,
                 object_ref=object_ref,
             )
             del cleaned[offender]

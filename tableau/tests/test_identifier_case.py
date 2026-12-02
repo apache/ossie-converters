@@ -78,7 +78,7 @@ def _mixed(cls: str) -> ET.Element:
 
 
 def _field_sql(r) -> dict[str, str]:
-    return {f.name: f.expression.dialects[0].expression for d in r.document.datasets for f in d.fields}
+    return {f.name: f.expression.nonportable_dialects[0].expression for d in r.document.datasets for f in d.fields}
 
 
 def test_snowflake_mixed_case_columns_and_tables_are_quoted():
@@ -86,7 +86,7 @@ def test_snowflake_mixed_case_columns_and_tables_are_quoted():
     (d,) = r.document.datasets
     assert d.source == 'DB.PUBLIC."OrderLines"'
     assert _field_sql(r) == {"OrderId": '"OrderId"', "AMOUNT": "AMOUNT", "region": '"region"'}
-    metric = next(x.expression for x in r.document.metrics[0].expression.dialects if x.dialect == "SNOWFLAKE")
+    metric = next(x.expression for x in r.document.metrics[0].expression.nonportable_dialects if x.dialect == "SNOWFLAKE")
     assert '"OrderId"' in metric and '"AMOUNT"' not in metric
 
 
@@ -106,7 +106,7 @@ def test_snowflake_multi_table_metric_preserves_quoting():
         "<first-end-point object-id='O1'/><second-end-point object-id='O2'/></relationship></relationships></object-graph>"
         + calc("SUM([start]) + SUM([Score])") + "</datasource>")
     r = convert_datasource(xml)
-    metric = next(x.expression for x in r.document.metrics[0].expression.dialects if x.dialect == "SNOWFLAKE")
+    metric = next(x.expression for x in r.document.metrics[0].expression.nonportable_dialects if x.dialect == "SNOWFLAKE")
     assert '"OrderLines"."start"' in metric and '"Customers"."Score"' in metric
 
 

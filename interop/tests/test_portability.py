@@ -53,7 +53,7 @@ if action == 'export':
     pathlib.Path(out).write_text(json.dumps(native))
     sys.exit(0)
 data = data['ossie']
-metric = data['metrics'][0]['expression']['dialects'][0]
+metric = data['metrics'][0]['expression']['nonportable_dialects'][0]
 if mode == 'refuse-import': sys.exit(1)
 if mode == 'garbage':
     pathlib.Path(out).write_text('fields: [unclosed')

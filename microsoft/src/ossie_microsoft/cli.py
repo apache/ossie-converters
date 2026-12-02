@@ -170,7 +170,8 @@ def _build_parser():
         "--force",
         action="store_true",
         default=False,
-        help="with --pbip, replace the definition of an existing semantic model folder",
+        help="with --pbip, replace the definition of an existing semantic model folder "
+        "and remove Power BI Desktop's cache of the replaced model (.pbi/cache.abf)",
     )
     exp.add_argument(
         "--source-bindings",

@@ -44,7 +44,7 @@ datasets:
     dimension:
       is_time: false
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: customer_id__c
     nonportable_extensions:
@@ -61,7 +61,7 @@ datasets:
     dimension:
       is_time: false
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: email__c
     nonportable_extensions:
@@ -75,7 +75,7 @@ datasets:
     label: Total Purchases
     description: Lifetime purchase count
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: total_purchases__c
     nonportable_extensions:
@@ -91,7 +91,7 @@ datasets:
     label: Lifetime Value
     description: Total customer value
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: lifetime_value__c
     nonportable_extensions:
@@ -108,7 +108,7 @@ datasets:
     dimension:
       is_time: false
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: SUBSTRING([Customers].[email], POSITION('@' IN [Customers].[email])
           + 1, LENGTH([Customers].[email]))
@@ -136,7 +136,7 @@ datasets:
     dimension:
       is_time: false
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: order_id__c
     nonportable_extensions:
@@ -152,7 +152,7 @@ datasets:
     dimension:
       is_time: false
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: customer_id__c
     nonportable_extensions:
@@ -171,7 +171,7 @@ datasets:
     dimension:
       is_time: false
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: product_id__c
     nonportable_extensions:
@@ -190,7 +190,7 @@ datasets:
     dimension:
       is_time: true
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: order_date__c
     nonportable_extensions:
@@ -207,7 +207,7 @@ datasets:
     label: Amount
     description: Order amount in currency
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: amount__c
     nonportable_extensions:
@@ -222,7 +222,7 @@ datasets:
     label: Quantity
     description: Number of items ordered
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: quantity__c
     nonportable_extensions:
@@ -239,7 +239,7 @@ datasets:
     dimension:
       is_time: false
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: YEAR([Orders].[order_date])
     nonportable_extensions:
@@ -267,7 +267,7 @@ datasets:
     dimension:
       is_time: false
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: product_id__c
     nonportable_extensions:
@@ -286,7 +286,7 @@ datasets:
     dimension:
       is_time: false
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: product_name__c
     nonportable_extensions:
@@ -303,7 +303,7 @@ datasets:
     label: Unit Price
     description: Price per unit
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: unit_price__c
     nonportable_extensions:
@@ -317,7 +317,7 @@ datasets:
     label: Stock Level
     description: Current inventory count
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: stock_level__c
     nonportable_extensions:
@@ -390,13 +390,13 @@ metrics:
   name: total_revenue
   datatype: Decimal
   expression:
-    dialects:
+    nonportable_dialects:
     - dialect: ANSI_SQL
       expression: SUM([Orders].[amount])
 - description: Average amount per order
   name: avg_order_value
   datatype: Decimal
   expression:
-    dialects:
+    nonportable_dialects:
     - dialect: ANSI_SQL
       expression: AVG([Orders].[amount])

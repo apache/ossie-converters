@@ -106,10 +106,10 @@ def test_native_sql_is_qualified_tagged_and_accepted_by_core_validator(
     out = _import(_files(sql, dimension), project, source_dialect=dialect)
     assert_ossie_is_valid(out, dialect)
     model = parse(out)
-    metric = model["metrics"][0]["expression"]["dialects"][0]
+    metric = model["metrics"][0]["expression"]["nonportable_dialects"][0]
     assert metric == {"dialect": dialect, "expression": expected}
     assert (
-        model["datasets"][0]["fields"][0]["expression"]["dialects"][0]["dialect"]
+        model["datasets"][0]["fields"][0]["expression"]["nonportable_dialects"][0]["dialect"]
         == dialect
     )
     assert "orders.day" not in metric["expression"]
@@ -159,7 +159,7 @@ def test_omitting_dialect_retains_legacy_behavior_but_explicit_ansi_validates():
     files = _files(dimension_sql="{CUBE}.`order-id`")
     out = _import(files, False)
     assert (
-        parse(out)["datasets"][0]["fields"][0]["expression"]["dialects"][0]["dialect"]
+        parse(out)["datasets"][0]["fields"][0]["expression"]["nonportable_dialects"][0]["dialect"]
         == "ANSI_SQL"
     )
     with pytest.raises(ConversionError, match="orders.id.*ANSI_SQL"):
@@ -179,7 +179,7 @@ def test_restored_ossie_expression_keeps_its_original_dialects():
                         "name": "id",
                         "datatype": "Integer",
                         "expression": {
-                            "dialects": [
+                            "nonportable_dialects": [
                                 {"dialect": "OSSIE_SQL_2026", "expression": "id"},
                                 {"dialect": "SNOWFLAKE", "expression": "id"},
                             ]
@@ -218,7 +218,7 @@ def test_cli_writes_valid_output(tmp_path, project):
     assert main(args) == 0
     assert_ossie_is_valid(dest.read_text())
     assert (
-        parse(dest.read_text())["metrics"][0]["expression"]["dialects"][0]["dialect"]
+        parse(dest.read_text())["metrics"][0]["expression"]["nonportable_dialects"][0]["dialect"]
         == "BIGQUERY"
     )
 
@@ -281,7 +281,7 @@ def test_case_geo_and_count_use_the_selected_dialect():
     fields = {field["name"]: field for field in doc["datasets"][0]["fields"]}
     assert {"category", "location_latitude", "location_longitude"} <= fields.keys()
     for item in [*fields.values(), *doc["metrics"]]:
-        assert item["expression"]["dialects"][0]["dialect"] == "BIGQUERY"
+        assert item["expression"]["nonportable_dialects"][0]["dialect"] == "BIGQUERY"
 
 
 @pytest.mark.parametrize("project", [False, True])
@@ -357,7 +357,7 @@ def test_bigquery_grammar_controls_units_and_array_literals(project, sql, expect
     out = _import(_files(sql), project, source_dialect="BIGQUERY")
     assert_ossie_is_valid(out)
     assert (
-        parse(out)["metrics"][0]["expression"]["dialects"][0]["expression"] == expected
+        parse(out)["metrics"][0]["expression"]["nonportable_dialects"][0]["expression"] == expected
     )
 
 
@@ -379,7 +379,7 @@ def test_bigquery_grammar_controls_units_and_array_literals(project, sql, expect
 def test_bigquery_comments_literals_and_quoted_paths(project, sql, expected):
     out = _import(_files(sql), project, source_dialect="BIGQUERY")
     assert_ossie_is_valid(out)
-    actual = parse(out)["metrics"][0]["expression"]["dialects"][0]["expression"]
+    actual = parse(out)["metrics"][0]["expression"]["nonportable_dialects"][0]["expression"]
     assert " ".join(actual.split()) == " ".join(expected.split())
 
 
@@ -447,7 +447,7 @@ def test_composite_count_uses_a_warehouse_string_type(project, dialect, cast_typ
     model["cubes"][0]["measures"] = [{"name": "value", "type": "count"}]
     out = _import({"m.yml": dump_yaml(model)}, project, source_dialect=dialect)
     assert_ossie_is_valid(out)
-    sql = parse(out)["metrics"][0]["expression"]["dialects"][0]["expression"]
+    sql = parse(out)["metrics"][0]["expression"]["nonportable_dialects"][0]["expression"]
     assert sql == (
         f"COUNT(DISTINCT CONCAT(CAST(orders.id AS {cast_type}), "
         f"CAST(orders.tenant AS {cast_type})))"
@@ -485,7 +485,7 @@ def test_bigquery_fully_quoted_masked_alias(project, kind, alias):
         if project
         else "`payload.amount`"
     )
-    assert item["expression"]["dialects"][0]["expression"] == expected
+    assert item["expression"]["nonportable_dialects"][0]["expression"] == expected
 
 
 def _cross_dataset_composite_count(dialect):
@@ -493,7 +493,7 @@ def _cross_dataset_composite_count(dialect):
         return {
             "name": name,
             "datatype": "Integer",
-            "expression": {"dialects": [{"dialect": dialect, "expression": name}]},
+            "expression": {"nonportable_dialects": [{"dialect": dialect, "expression": name}]},
         }
 
     expression = (
@@ -535,7 +535,7 @@ def _cross_dataset_composite_count(dialect):
             {
                 "name": "ratio",
                 "expression": {
-                    "dialects": [{"dialect": dialect, "expression": expression}]
+                    "nonportable_dialects": [{"dialect": dialect, "expression": expression}]
                 },
             }
         ],
@@ -605,7 +605,7 @@ def test_cli_native_date_units_are_not_qualified(
     assert main(args) == 0
     out = dest.read_text()
     assert_ossie_is_valid(out)
-    assert parse(out)["metrics"][0]["expression"]["dialects"] == [
+    assert parse(out)["metrics"][0]["expression"]["nonportable_dialects"] == [
         {"dialect": dialect, "expression": expected}
     ]
 
@@ -620,7 +620,7 @@ def test_composite_count_uses_selected_expression_label(
     # SNOWFLAKE is absent from every expression: an export preference must not
     # override the label actually picked, including portable expression labels.
     model = _cross_dataset_composite_count(dialect)
-    expression = model["metrics"][0]["expression"]["dialects"][0]
+    expression = model["metrics"][0]["expression"]["nonportable_dialects"][0]
     expression["expression"] = expression["expression"].replace("STRING", cast_type)
     if not decomposed:
         expression["expression"] = expression["expression"].split(" / ")[1]
@@ -658,7 +658,7 @@ def test_explicit_ansi_cli_preserves_literals_and_strips_comments(tmp_path, proj
     assert main(args) == 0
     out = dest.read_text()
     assert_ossie_is_valid(out)
-    entry = parse(out)["metrics"][0]["expression"]["dialects"][0]
+    entry = parse(out)["metrics"][0]["expression"]["nonportable_dialects"][0]
     assert entry["dialect"] == "ANSI_SQL"
     assert " ".join(entry["expression"].split()) == (
         "MAX(CASE WHEN orders.amount > 0 THEN '-- literal' ELSE '/* literal */' END)"
@@ -674,7 +674,7 @@ def test_explicit_ansi_cli_preserves_literals_and_strips_comments(tmp_path, proj
 def test_emitted_scalar_expressions_validate_in_their_own_context(dialect, sql):
     model = {
         "metrics": [{"name": "value", "expression": {
-            "dialects": [{"dialect": dialect, "expression": sql}]
+            "nonportable_dialects": [{"dialect": dialect, "expression": sql}]
         }}]
     }
     validate_imported_expressions(model)
@@ -706,7 +706,7 @@ def test_emitted_scalar_expressions_validate_in_their_own_context(dialect, sql):
 def test_emitted_sql_rejects_statements_and_select_clauses(dialect, sql):
     model = {
         "metrics": [{"name": "value", "expression": {
-            "dialects": [{"dialect": dialect, "expression": sql}]
+            "nonportable_dialects": [{"dialect": dialect, "expression": sql}]
         }}]
     }
     with pytest.raises(ConversionError, match=f"metric 'value' \\({dialect}\\)"):
@@ -717,7 +717,7 @@ def test_emitted_sql_rejects_statements_and_select_clauses(dialect, sql):
 def test_non_string_restored_expression_is_a_conversion_error(sql):
     model = {
         "metrics": [{"name": "value", "expression": {
-            "dialects": [{"dialect": "ANSI_SQL", "expression": sql}]
+            "nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": sql}]
         }}]
     }
     with pytest.raises(ConversionError, match="metric 'value' .*must be a string"):
@@ -726,7 +726,7 @@ def test_non_string_restored_expression_is_a_conversion_error(sql):
 
 def test_restored_expression_without_a_dialect_stays_opaque():
     validate_imported_expressions(
-        {"metrics": [{"name": "value", "expression": {"dialects": [{"expression": "x"}]}}]}
+        {"metrics": [{"name": "value", "expression": {"nonportable_dialects": [{"expression": "x"}]}}]}
     )
 
 
@@ -751,14 +751,14 @@ def test_native_quoted_composite_metrics_keep_aggregates_on_their_own_cubes(
 ):
     model = _cross_dataset_composite_count(dialect)
     canonical = model["metrics"][0]["expression"]
-    expected = canonical["dialects"][0]["expression"]
+    expected = canonical["nonportable_dialects"][0]["expression"]
     sql = expected
     if quoted in ("own", "both"):
         sql = sql.replace("orders.amount", "orders.`amount`")
     if quoted in ("foreign", "both"):
         sql = sql.replace("users.id", "`users`.`id`")
         sql = sql.replace("users.tenant", "users.`tenant`")
-    canonical["dialects"][0]["expression"] = sql
+    canonical["nonportable_dialects"][0]["expression"] = sql
     files, _ = convert_ossie_to_cube(dump_yaml(model), dialect=preferred)
     orders = parse(files["model/cubes/orders.yml"])["cubes"][0]
     users = parse(files["model/cubes/users.yml"])["cubes"][0]
@@ -772,7 +772,7 @@ def test_native_quoted_composite_metrics_keep_aggregates_on_their_own_cubes(
     assert "`" not in own_part["sql"]  # resolves the declared dimension/column
     restored, _ = convert_cube_to_ossie(files, source_dialect=dialect)
     assert_ossie_is_valid(restored)
-    assert parse(restored)["metrics"][0]["expression"]["dialects"] == [
+    assert parse(restored)["metrics"][0]["expression"]["nonportable_dialects"] == [
         {"dialect": dialect, "expression": expected}
     ]
     second, _ = convert_ossie_to_cube(restored)
@@ -783,7 +783,7 @@ def test_native_quoted_composite_metrics_keep_aggregates_on_their_own_cubes(
 @pytest.mark.parametrize("column", ["credit score", "credit.score"])
 def test_native_raw_quoted_columns_are_qualified_on_the_part_cube(dialect, column):
     model = _cross_dataset_composite_count(dialect)
-    model["metrics"][0]["expression"]["dialects"][0]["expression"] = (
+    model["metrics"][0]["expression"]["nonportable_dialects"][0]["expression"] = (
         f"SUM(orders.`amount`) / SUM(users.`{column}`)"
     )
     files, _ = convert_ossie_to_cube(dump_yaml(model))
@@ -804,7 +804,7 @@ def test_native_raw_quoted_columns_are_qualified_on_the_part_cube(dialect, colum
 )
 def test_native_aggregate_scanning_and_reference_rewriting_preserve_literals(dialect, literal):
     model = _cross_dataset_composite_count(dialect)
-    model["metrics"][0]["expression"]["dialects"][0]["expression"] = (
+    model["metrics"][0]["expression"]["nonportable_dialects"][0]["expression"] = (
         "SUM(orders.`amount`) / COUNT(DISTINCT users.`id`) "
         f"+ SUM(orders.`amount`) + LENGTH({literal})"
     )
@@ -820,7 +820,7 @@ def test_native_aggregate_scanning_and_reference_rewriting_preserve_literals(dia
 @pytest.mark.parametrize("dialect", ["BIGQUERY", "DATABRICKS"])
 def test_native_unsplittable_foreign_aggregate_is_reported(dialect):
     model = _cross_dataset_composite_count(dialect)
-    model["metrics"][0]["expression"]["dialects"][0]["expression"] = (
+    model["metrics"][0]["expression"]["nonportable_dialects"][0]["expression"] = (
         "SUM(orders.`amount`) + UNKNOWN_AGG(users.`id`)"
     )
     _, issues = convert_ossie_to_cube(dump_yaml(model))
@@ -830,10 +830,10 @@ def test_native_unsplittable_foreign_aggregate_is_reported(dialect):
 @pytest.mark.parametrize("dialect", ["BIGQUERY", "DATABRICKS"])
 def test_native_quoted_reference_to_a_dropped_field_drops_the_metric(dialect):
     model = _cross_dataset_composite_count(dialect)
-    model["datasets"][1]["fields"][0]["expression"]["dialects"] = [
+    model["datasets"][1]["fields"][0]["expression"]["nonportable_dialects"] = [
         {"dialect": "DAX", "expression": "[id]"}
     ]
-    model["metrics"][0]["expression"]["dialects"][0]["expression"] = (
+    model["metrics"][0]["expression"]["nonportable_dialects"][0]["expression"] = (
         "SUM(orders.`amount`) + SUM(users.`id`)"
     )
     files, issues = convert_ossie_to_cube(dump_yaml(model))
@@ -845,7 +845,7 @@ def test_native_quoted_reference_to_a_dropped_field_drops_the_metric(dialect):
 @pytest.mark.parametrize("dialect", ["BIGQUERY", "DATABRICKS"])
 def test_native_quoted_composite_metric_exports_to_cube_compiler(dialect):
     model = _cross_dataset_composite_count(dialect)
-    model["metrics"][0]["expression"]["dialects"][0]["expression"] = (
+    model["metrics"][0]["expression"]["nonportable_dialects"][0]["expression"] = (
         "SUM(orders.`amount`) / COUNT(DISTINCT users.`id`)"
     )
     files, _ = convert_ossie_to_cube(dump_yaml(model))
@@ -854,7 +854,7 @@ def test_native_quoted_composite_metric_exports_to_cube_compiler(dialect):
 
 def test_bigquery_fully_quoted_export_references_keep_their_dataset():
     model = _cross_dataset_composite_count("BIGQUERY")
-    model["metrics"][0]["expression"]["dialects"][0]["expression"] = (
+    model["metrics"][0]["expression"]["nonportable_dialects"][0]["expression"] = (
         "SUM(`orders.amount`) / SUM(`users.credit score`)"
     )
     files, _ = convert_ossie_to_cube(dump_yaml(model))
@@ -868,7 +868,7 @@ def test_bigquery_fully_quoted_export_references_keep_their_dataset():
 @pytest.mark.parametrize("dialect", ["BIGQUERY", "DATABRICKS"])
 def test_native_window_aggregate_with_a_comment_is_not_split(dialect):
     model = _cross_dataset_composite_count(dialect)
-    model["metrics"][0]["expression"]["dialects"][0]["expression"] = (
+    model["metrics"][0]["expression"]["nonportable_dialects"][0]["expression"] = (
         "SUM(orders.`amount`) + SUM(users.`id`) /* keep the frame */ "
         "OVER (PARTITION BY users.`tenant`)"
     )
@@ -881,7 +881,7 @@ def test_native_window_aggregate_with_a_comment_is_not_split(dialect):
 @pytest.mark.parametrize("dialect", ["BIGQUERY", "DATABRICKS"])
 def test_native_raw_quoted_column_escapes_literal_cube_braces(dialect):
     model = _cross_dataset_composite_count(dialect)
-    model["metrics"][0]["expression"]["dialects"][0]["expression"] = (
+    model["metrics"][0]["expression"]["nonportable_dialects"][0]["expression"] = (
         "SUM(orders.`amount`) / SUM(users.`{credit}`)"
     )
     files, _ = convert_ossie_to_cube(dump_yaml(model))
@@ -893,7 +893,7 @@ def test_native_raw_quoted_column_escapes_literal_cube_braces(dialect):
 def test_native_decomposition_does_not_rewrite_references_inside_comments(dialect):
     model = _cross_dataset_composite_count(dialect)
     comment = "/* users.missing SUM(users.`tenant`) */"
-    model["metrics"][0]["expression"]["dialects"][0]["expression"] = (
+    model["metrics"][0]["expression"]["nonportable_dialects"][0]["expression"] = (
         f"SUM(orders.`amount`) / COUNT(DISTINCT users.`id`) {comment}"
     )
     files, _ = convert_ossie_to_cube(dump_yaml(model))
@@ -913,7 +913,7 @@ def test_native_decomposition_does_not_rewrite_references_inside_comments(dialec
 )
 def test_bigquery_quoted_path_export_keeps_every_part(column, expected):
     model = _cross_dataset_composite_count("BIGQUERY")
-    model["metrics"][0]["expression"]["dialects"][0]["expression"] = f"MAX({column})"
+    model["metrics"][0]["expression"]["nonportable_dialects"][0]["expression"] = f"MAX({column})"
     files, _ = convert_ossie_to_cube(dump_yaml(model))
     orders = parse(files["model/cubes/orders.yml"])["cubes"][0]
     assert orders["measures"][0]["sql"] == expected
@@ -921,7 +921,7 @@ def test_bigquery_quoted_path_export_keeps_every_part(column, expected):
 
 def test_bigquery_quoted_path_is_rewritten_beside_its_unquoted_spelling():
     model = _cross_dataset_composite_count("BIGQUERY")
-    model["metrics"][0]["expression"]["dialects"][0]["expression"] = (
+    model["metrics"][0]["expression"]["nonportable_dialects"][0]["expression"] = (
         "MAX(users.tenant || `users.tenant`)"
     )
     files, _ = convert_ossie_to_cube(dump_yaml(model))
@@ -933,7 +933,7 @@ def test_bigquery_quoted_path_is_rewritten_beside_its_unquoted_spelling():
 def test_portable_decomposition_does_not_rewrite_references_inside_comments(dialect):
     model = _cross_dataset_composite_count(dialect)
     comment = "/* users.missing SUM(users.tenant) */"
-    model["metrics"][0]["expression"]["dialects"][0]["expression"] = (
+    model["metrics"][0]["expression"]["nonportable_dialects"][0]["expression"] = (
         f"SUM(orders.amount) / COUNT(DISTINCT users.id) {comment}"
     )
     files, _ = convert_ossie_to_cube(dump_yaml(model))
@@ -943,7 +943,7 @@ def test_portable_decomposition_does_not_rewrite_references_inside_comments(dial
 
 def test_snowflake_dollar_quoted_literal_is_not_rewritten():
     model = _cross_dataset_composite_count("SNOWFLAKE")
-    model["metrics"][0]["expression"]["dialects"][0]["expression"] = (
+    model["metrics"][0]["expression"]["nonportable_dialects"][0]["expression"] = (
         "MAX(orders.amount) || $$ per users.id $$"
     )
     files, _ = convert_ossie_to_cube(dump_yaml(model))

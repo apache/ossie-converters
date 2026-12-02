@@ -425,7 +425,7 @@ def test_count_star_is_not_emitted_as_a_bare_cube_count():
         "metrics:\n"
         "- name: n\n"
         "  expression:\n"
-        "    dialects:\n"
+        "    nonportable_dialects:\n"
         "    - dialect: ANSI_SQL\n"
         "      expression: COUNT(*)\n"
     )
@@ -451,7 +451,7 @@ def test_field_and_metric_foreign_extensions_survive_the_round_trip():
         "  fields:\n"
         "  - name: status\n"
         "    expression:\n"
-        "      dialects:\n"
+        "      nonportable_dialects:\n"
         "      - dialect: ANSI_SQL\n"
         "        expression: status\n"
         "    datatype: String\n"
@@ -460,14 +460,14 @@ def test_field_and_metric_foreign_extensions_survive_the_round_trip():
         "      data: {\"collation\": \"en\"}\n"
         "  - name: amount\n"
         "    expression:\n"
-        "      dialects:\n"
+        "      nonportable_dialects:\n"
         "      - dialect: ANSI_SQL\n"
         "        expression: amount\n"
         "    datatype: Decimal\n"
         "metrics:\n"
         "- name: total\n"
         "  expression:\n"
-        "    dialects:\n"
+        "    nonportable_dialects:\n"
         "    - dialect: ANSI_SQL\n"
         "      expression: SUM(orders.amount)\n"
         "  nonportable_extensions:\n"
@@ -951,7 +951,7 @@ def test_metric_without_a_usable_dialect_is_dropped_with_an_issue():
         "metrics:\n"
         "- name: m\n"
         "  expression:\n"
-        "    dialects:\n"
+        "    nonportable_dialects:\n"
         "    - dialect: MAQL\n"
         "      expression: SELECT SUM(x)\n"
     )
@@ -1125,7 +1125,27 @@ def test_a_collection_of_the_wrong_shape_is_rejected():
 
 # --- Jinja ----------------------------------------------------------------------
 
-def test_jinja_anywhere_disqualifies_the_whole_file():
+@pytest.mark.parametrize("metadata", [
+    "    meta: {owner: {team: example}}\n",
+    "    meta:\n      owner:\n        team: example\n",
+])
+def test_static_nested_metadata_is_not_jinja(metadata):
+    files = _files(users=(
+        "cubes:\n  - name: users\n    sql_table: example_db.public.users\n"
+        + metadata
+        + "    dimensions:\n      - {name: id, sql: id, type: number, primary_key: true}\n"
+    ))
+    ossie, back, issues = _roundtrip(files)
+    model = model_of(ossie)
+    assert [ds["name"] for ds in model["datasets"]] == ["users"]
+    assert stash_of(model["datasets"][0])["cube_extras"]["meta"] == {
+        "owner": {"team": "example"}}
+    assert not issues.of_type(IssueType.TEMPLATED_FILE_SKIPPED)
+    assert parse_files(back) == parse_files(files)
+
+
+@pytest.mark.parametrize("template", ["{{ 'x' }}", "{% if true %}x{% endif %}"])
+def test_jinja_anywhere_disqualifies_the_whole_file(template):
     """Jinja is detected per *file*, not per member -- Cube's own CubeSchemaConverter
     uses the same file-level rule. So templating inside a single dimension's `sql`
     still costs the whole file, which is preserved verbatim rather than
@@ -1136,7 +1156,7 @@ def test_jinja_anywhere_disqualifies_the_whole_file():
         "    sql_table: public.orders\n"
         "    dimensions:\n"
         "      - name: dyn\n"
-        "        sql: \"{{ 'x' }}\"\n"
+        f"        sql: \"{template}\"\n"
         "        type: string\n"
     )
     files = {
@@ -1202,7 +1222,7 @@ _GEO_MODEL = (
     "  fields:\n"
     "  - name: home_latitude\n"
     "    expression:\n"
-    "      dialects:\n"
+    "      nonportable_dialects:\n"
     "      - dialect: ANSI_SQL\n"
     "        expression: lat\n"
     "    datatype: Float\n"
@@ -1212,7 +1232,7 @@ _GEO_MODEL = (
     " \"sql\": \"{CUBE}.lat\"}}\n"
     "  - name: home_longitude\n"
     "    expression:\n"
-    "      dialects:\n"
+    "      nonportable_dialects:\n"
     "      - dialect: ANSI_SQL\n"
     "        expression: lon\n"
     "    datatype: Float\n"
@@ -1223,7 +1243,7 @@ _GEO_MODEL = (
     "metrics:\n"
     "- name: avg_lat\n"
     "  expression:\n"
-    "    dialects:\n"
+    "    nonportable_dialects:\n"
     "    - dialect: ANSI_SQL\n"
     "      expression: AVG(users.home_latitude)\n"
 )
@@ -1251,7 +1271,7 @@ def _two_cube_geo_model(expression):
         "  fields:\n"
         "  - name: amount\n"
         "    expression:\n"
-        "      dialects:\n"
+        "      nonportable_dialects:\n"
         "      - dialect: ANSI_SQL\n"
         "        expression: amount\n"
         "    datatype: Decimal\n"
@@ -1319,7 +1339,7 @@ def _ossie_fields(*specs):
     for fname, expr, part in specs:
         out += (f"    - name: {fname}\n"
                 "      expression:\n"
-                "        dialects:\n"
+                "        nonportable_dialects:\n"
                 "        - dialect: ANSI_SQL\n"
                 f"          expression: {expr}\n"
                 "      datatype: String\n")
@@ -1344,7 +1364,7 @@ def _ossie_pk(primary_key, *specs):
     for fname, expr, part in specs:
         out += (f"  - name: {fname}\n"
                 "    expression:\n"
-                "      dialects:\n"
+                "      nonportable_dialects:\n"
                 "      - dialect: ANSI_SQL\n"
                 f"        expression: {expr}\n"
                 "    datatype: String\n")
@@ -1760,7 +1780,7 @@ def test_unknown_ossie_datatype_is_rejected():
         "  fields:\n"
         "  - name: f\n"
         "    expression:\n"
-        "      dialects:\n"
+        "      nonportable_dialects:\n"
         "      - dialect: ANSI_SQL\n"
         "        expression: f\n"
         "    datatype: Quaternion\n"
@@ -2095,7 +2115,7 @@ def test_a_brace_in_free_text_is_escaped():
         "  fields:\n"
         "  - name: id\n"
         "    expression:\n"
-        "      dialects:\n"
+        "      nonportable_dialects:\n"
         "      - dialect: ANSI_SQL\n"
         "        expression: id\n"
         "    datatype: Integer\n"
@@ -2126,7 +2146,7 @@ def test_a_parked_foreign_extension_is_escaped_and_restored():
         "  fields:\n"
         "  - name: id\n"
         "    expression:\n"
-        "      dialects:\n"
+        "      nonportable_dialects:\n"
         "      - dialect: ANSI_SQL\n"
         "        expression: id\n"
         "    datatype: Integer\n"
@@ -2238,12 +2258,12 @@ def test_identifiers_match_case_insensitively(reference):
         "  source: a.b.orders\n"
         "  fields:\n"
         "  - name: amount\n"
-        "    expression:\n      dialects:\n"
+        "    expression:\n      nonportable_dialects:\n"
         "      - dialect: ANSI_SQL\n        expression: amount * 2\n"
         "    datatype: Decimal\n"
         "metrics:\n"
         "- name: total\n"
-        "  expression:\n    dialects:\n"
+        "  expression:\n    nonportable_dialects:\n"
         f"    - dialect: ANSI_SQL\n      expression: SUM({reference})\n"
     )
     files, _ = convert_ossie_to_cube(ossie)
@@ -2274,7 +2294,7 @@ def test_generated_part_names_do_not_depend_on_metric_order(order):
     def metric(name):
         expr = ("SUM(orders.amount) / COUNT(DISTINCT users.id)"
                 if name == "ratio" else "SUM(orders.amount)")
-        return (f"- name: {name}\n  expression:\n    dialects:\n"
+        return (f"- name: {name}\n  expression:\n    nonportable_dialects:\n"
                 f"    - dialect: ANSI_SQL\n      expression: {expr}\n")
 
     ossie = (
@@ -2285,17 +2305,17 @@ def test_generated_part_names_do_not_depend_on_metric_order(order):
         "  source: a.b.orders\n"
         "  primary_key:\n  - id\n"
         "  fields:\n"
-        "  - name: id\n    expression:\n      dialects:\n"
+        "  - name: id\n    expression:\n      nonportable_dialects:\n"
         "      - dialect: ANSI_SQL\n        expression: id\n"
         "    datatype: Integer\n"
-        "  - name: amount\n    expression:\n      dialects:\n"
+        "  - name: amount\n    expression:\n      nonportable_dialects:\n"
         "      - dialect: ANSI_SQL\n        expression: amount\n"
         "    datatype: Decimal\n"
         "- name: users\n"
         "  source: a.b.users\n"
         "  primary_key:\n  - id\n"
         "  fields:\n"
-        "  - name: id\n    expression:\n      dialects:\n"
+        "  - name: id\n    expression:\n      nonportable_dialects:\n"
         "      - dialect: ANSI_SQL\n        expression: id\n"
         "    datatype: Integer\n"
         "relationships:\n"
@@ -2327,7 +2347,7 @@ def test_a_stashed_extra_file_may_not_overwrite_generated_output():
         "- name: orders\n"
         "  source: a.b.orders\n"
         "  fields:\n"
-        "  - name: id\n    expression:\n      dialects:\n"
+        "  - name: id\n    expression:\n      nonportable_dialects:\n"
         "      - dialect: ANSI_SQL\n        expression: id\n"
         "    datatype: Integer\n"
         "nonportable_extensions:\n"
@@ -2349,7 +2369,7 @@ def test_is_time_without_a_datatype_does_not_acquire_one():
         "  source: a.b.events\n"
         "  fields:\n"
         "  - name: occurred_at\n"
-        "    expression:\n      dialects:\n"
+        "    expression:\n      nonportable_dialects:\n"
         "      - dialect: ANSI_SQL\n        expression: occurred_at\n"
         "    dimension:\n      is_time: true\n"
     )
@@ -2432,21 +2452,21 @@ def test_a_cross_cube_member_gets_the_target_cubes_own_spelling():
         "- name: orders\n"
         "  source: a.b.orders\n"
         "  fields:\n"
-        "  - name: amount\n    expression:\n      dialects:\n"
+        "  - name: amount\n    expression:\n      nonportable_dialects:\n"
         "      - dialect: ANSI_SQL\n        expression: amount\n"
         "    datatype: Decimal\n"
         "- name: users\n"
         "  source: a.b.users\n"
         "  primary_key:\n  - id\n"
         "  fields:\n"
-        "  - name: id\n    expression:\n      dialects:\n"
+        "  - name: id\n    expression:\n      nonportable_dialects:\n"
         "      - dialect: ANSI_SQL\n        expression: id\n"
         "    datatype: Integer\n"
         "relationships:\n"
         "- name: r\n  from: orders\n  to: users\n"
         "  from_columns: [amount]\n  to_columns: [id]\n"
         "metrics:\n"
-        "- name: m\n  expression:\n    dialects:\n"
+        "- name: m\n  expression:\n    nonportable_dialects:\n"
         "    - dialect: ANSI_SQL\n      expression: SUM(orders.amount + USERS.ID)\n"
     )
     files, _ = convert_ossie_to_cube(ossie)
@@ -2546,10 +2566,10 @@ def test_a_generated_part_name_avoids_a_stashed_member():
         "  source: a.b.orders\n"
         "  primary_key:\n  - id\n"
         "  fields:\n"
-        "  - name: id\n    expression:\n      dialects:\n"
+        "  - name: id\n    expression:\n      nonportable_dialects:\n"
         "      - dialect: ANSI_SQL\n        expression: id\n"
         "    datatype: Integer\n"
-        "  - name: amount\n    expression:\n      dialects:\n"
+        "  - name: amount\n    expression:\n      nonportable_dialects:\n"
         "      - dialect: ANSI_SQL\n        expression: amount\n"
         "    datatype: Decimal\n"
         "  nonportable_extensions:\n"
@@ -2559,14 +2579,14 @@ def test_a_generated_part_name_avoids_a_stashed_member():
         "  source: a.b.users\n"
         "  primary_key:\n  - id\n"
         "  fields:\n"
-        "  - name: id\n    expression:\n      dialects:\n"
+        "  - name: id\n    expression:\n      nonportable_dialects:\n"
         "      - dialect: ANSI_SQL\n        expression: id\n"
         "    datatype: Integer\n"
         "relationships:\n"
         "- name: r\n  from: orders\n  to: users\n"
         "  from_columns: [id]\n  to_columns: [id]\n"
         "metrics:\n"
-        "- name: ratio\n  expression:\n    dialects:\n"
+        "- name: ratio\n  expression:\n    nonportable_dialects:\n"
         "    - dialect: ANSI_SQL\n"
         "      expression: SUM(orders.amount) / COUNT(DISTINCT users.id)\n"
     )
@@ -2981,7 +3001,7 @@ def test_a_falsy_stashed_measure_sql_is_restored_verbatim():
         "metrics:\n"
         "- name: zero\n"
         "  expression:\n"
-        "    dialects:\n"
+        "    nonportable_dialects:\n"
         "    - dialect: ANSI_SQL\n"
         "      expression: '0'\n"
         "  nonportable_extensions:\n"
@@ -3036,7 +3056,7 @@ def _renamed_dataset(files, old, new):
             if rel[end] == old:
                 rel[end] = new
     for metric in model.get("metrics") or []:
-        for dialect in metric["expression"]["dialects"]:
+        for dialect in metric["expression"]["nonportable_dialects"]:
             dialect["expression"] = dialect["expression"].replace(
                 f"{old}.", f"{new}.")
     return yaml.safe_dump(doc, sort_keys=False)

@@ -587,7 +587,7 @@ class TestAnOrderedWindowIsRefusedBecauseItsPartitionIsTheQuerys:
     partition over the whole result -- a running total across every category
     where ThoughtSpot computes one per category. That is a wrong number, and
     nothing in an Ossie document can mark it as approximate: `Expression` has
-    exactly two fields, `sql` and `dialects`. So the warning stayed with us
+    exactly two fields, `sql` and `nonportable_dialects`. So the warning stayed with us
     and the wrong SQL travelled.
     """
 

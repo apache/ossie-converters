@@ -181,7 +181,7 @@ def test_authoritative_sql_export(pig, with_dialects):
     model = convert(pig)
     expression = {"sql": '"ID" || \'-authoritative\''}
     if with_dialects:
-        expression["dialects"] = [
+        expression["nonportable_dialects"] = [
             {"dialect": "OSSIE_SQL_2026", "expression": "wrong_expression"},
             {"dialect": "ANSI_SQL", "expression": "another_wrong_expression"},
         ]
@@ -235,7 +235,7 @@ def test_new_ossie_model_and_sql_generation():
                         "name": "id",
                         "datatype": "Integer",
                         "expression": {
-                            "dialects": [
+                            "nonportable_dialects": [
                                 {"dialect": "ANSI_SQL", "expression": "order_id"}
                             ]
                         },
@@ -244,7 +244,7 @@ def test_new_ossie_model_and_sql_generation():
                         "name": "amount",
                         "datatype": "Decimal",
                         "expression": {
-                            "dialects": [
+                            "nonportable_dialects": [
                                 {
                                     "dialect": "ANSI_SQL",
                                     "expression": "net_amount * 1.2",
@@ -447,6 +447,21 @@ def test_incomplete_preserved_identifiers_round_trip(identifier):
     assert ossie_to_celonis(model) == pig
 
 
+def test_relationship_apache_ossie_clears_removed_or_string_context(pig):
+    model = convert(pig)
+    model["relationships"][0]["ai_context"] = {"instructions": "join rule"}
+    exported = ossie_to_celonis(model)
+    imported = convert(exported)
+    del imported["relationships"][0]["ai_context"]
+    updated = ossie_to_celonis(imported)
+    stored = json.loads(updated["relationships"][1]["attributes"]["apache_ossie"])
+    assert "ai_context" not in stored
+    assert "ai_context" not in convert(updated)["relationships"][0]
+    imported["relationships"][0]["ai_context"] = '{"instructions": "join rule"}'
+    as_text = ossie_to_celonis(imported)
+    assert convert(as_text)["relationships"][0]["ai_context"] == '{"instructions": "join rule"}'
+
+
 @pytest.mark.parametrize(
     "property,value",
     [
@@ -479,7 +494,7 @@ def test_non_ansi_metrics_and_malformed_extensions_fail(pig):
         {
             "name": "count",
             "expression": {
-                "dialects": [{"dialect": "ANSI_SQL", "expression": "COUNT(*)"}]
+                "nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": "COUNT(*)"}]
             },
         }
     ]

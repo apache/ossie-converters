@@ -46,7 +46,7 @@ def load_ossie_field_expression(
     # physical columns (on database table/view/query) and do not contain logical
     # field references (Ossie FieldExpr of any shape). So we do nothing to validate
     # the parsed output of the dialect expression(s).
-    with ctx.problem_scope("dialects"):
+    with ctx.problem_scope("nonportable_dialects"):
         choice = pick_ossie_dialect_expression(
             dialect_expressions_of(ossie_expression), ctx=ctx
         )
@@ -78,7 +78,7 @@ def load_ossie_metric_expression(
 
     Returns the original expression regardless of validation problems.
     """
-    with ctx.problem_scope("dialects"):
+    with ctx.problem_scope("nonportable_dialects"):
         choice = pick_ossie_dialect_expression(
             dialect_expressions_of(expression), ctx=ctx
         )
