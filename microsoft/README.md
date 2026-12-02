@@ -735,10 +735,13 @@ be BLANK (DAX reads BLANK as 30 December 1899, SQL gives NULL): `YEAR`, `QUARTER
 (a `dateTime` column with a date-only format string is a date, as on import),
 `DATE(y, m, d)` with literals for a valid date from 1900 on (-> `DATE 'YYYY-MM-DD'`),
 `EDATE(date, n)` -> `DATEADD(month, n, date)` for a date, and `EOMONTH(date, n)` -> the
-day before the first of the month `n + 1` months on. `DATEDIFF` is refused: DAX counts
-the interval boundaries crossed, and the spec does not say whether its `DATEDIFF` does (apache/ossie#743).
-In a calculated column the date parts are whole numbers, so they are translated in a
-column declared `int64` as well as in one declared `double`.
+day before the first of the month `n + 1` months on. `DATEDIFF(date1, date2, interval)`
+-> `DATEDIFF(part, date1, date2)`: both count the boundaries of the part crossed
+(apache/ossie#816). Both values must be of the same kind, and `HOUR`, `MINUTE` and `SECOND`
+are counted only between datetimes. `WEEK` is refused: the spec's weeks start on Monday,
+and DAX does not document the week start of `DATEDIFF`.
+In a calculated column the date parts and `DATEDIFF` are whole numbers, so they are
+translated in a column declared `int64` as well as in one declared `double`.
 
 ```
 LEFT([Code], 2)             ->  LEFT(code, 2)          (Code: isNullable false)
