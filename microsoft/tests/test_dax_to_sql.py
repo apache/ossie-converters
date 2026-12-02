@@ -36,6 +36,11 @@ def _dialects(metric):
     return {d["dialect"]: d["expression"] for d in metric["expression"]["nonportable_dialects"]}
 
 
+def _sql(element):
+    """The portable form: the translation goes into the top-level `sql`."""
+    return element["expression"].get("sql")
+
+
 def _metric(document, name):
     return next(m for m in document["metrics"] if m["name"] == name)
 
@@ -329,11 +334,11 @@ def test_default_keeps_every_measure_as_dax_only(bim):
 
 def test_flag_translates_a_single_column_aggregate_and_keeps_dax_fallback(bim):
     document = _build(bim, translate_dax=True)
-    dialects = _dialects(_metric(document, "Total Sales"))
-    # OSSIE_SQL_2026 is added as the portable rendering ...
-    assert dialects["OSSIE_SQL_2026"] == "SUM(Sales.Amount)"
-    # ... and the original DAX is preserved as a fallback, so nothing is lost.
-    assert dialects["DAX"] == "SUM ( Sales[Amount] )"
+    metric = _metric(document, "Total Sales")
+    # The translation is the portable `sql` ...
+    assert _sql(metric) == "SUM(Sales.Amount)"
+    # ... and the original DAX is preserved as the only dialect entry, so nothing is lost.
+    assert _dialects(metric) == {"DAX": "SUM ( Sales[Amount] )"}
 
 
 def test_flag_refuses_countrows_and_leaves_it_as_dax(bim):
@@ -342,10 +347,13 @@ def test_flag_refuses_countrows_and_leaves_it_as_dax(bim):
     assert list(dialects) == ["DAX"]
 
 
-def test_flag_is_order_preserving_portable_first(bim):
+def test_flag_writes_the_translation_as_sql_not_as_a_dialect_entry(bim):
     document = _build(bim, translate_dax=True)
-    first = _metric(document, "Total Sales")["expression"]["nonportable_dialects"][0]
-    assert first["dialect"] == "OSSIE_SQL_2026"
+    expression = _metric(document, "Total Sales")["expression"]
+    assert expression["sql"] == "SUM(Sales.Amount)"
+    # No OSSIE_SQL_2026 entry in the list: the top-level `sql` is the only place where
+    # the specification defines expression semantics.
+    assert [entry["dialect"] for entry in expression["nonportable_dialects"]] == ["DAX"]
 
 
 def _bim_with_measures(bim, measures):
@@ -373,14 +381,13 @@ def test_flag_expands_measure_references_across_the_model(bim):
     document = _build(model, translate_dax=True)
 
     tax = _dialects(_metric(document, "Tax"))
-    assert tax["OSSIE_SQL_2026"] == (
+    assert _sql(_metric(document, "Tax")) == (
         "CASE WHEN SUM(Sales.AmountWithTax) IS NULL AND SUM(Sales.Amount) IS NULL THEN NULL "
         "ELSE COALESCE(SUM(Sales.AmountWithTax), 0) - COALESCE(SUM(Sales.Amount), 0) END"
     )
     assert tax["DAX"] == "SUM(Sales[AmountWithTax]) - [Total Sales]"
 
-    rate = _dialects(_metric(document, "Tax Rate"))
-    assert rate["OSSIE_SQL_2026"].endswith(" / NULLIF(SUM(Sales.Amount), 0)")
+    assert _sql(_metric(document, "Tax Rate")).endswith(" / NULLIF(SUM(Sales.Amount), 0)")
 
     # Order Count is COUNTROWS, a later tier, so a measure built on it stays DAX only.
     assert list(_dialects(_metric(document, "Per Order"))) == ["DAX"]
@@ -564,7 +571,7 @@ def test_a_date_comparison_measure_stays_dax_on_import(bim):
         document = build_ossie_document(model, translate_dax=True)
     assert list(_dialects(_metric(document, "Shipped Late"))) == ["DAX"]
     assert list(_dialects(_metric(document, "Same Country"))) == ["DAX"]
-    assert _dialects(_metric(document, "Big Order"))["OSSIE_SQL_2026"] == (
+    assert _sql(_metric(document, "Big Order")) == (
         "CASE WHEN COALESCE(MAX(Sales.Amount), 0) > 1000 THEN 1 ELSE 0 END"
     )
 
@@ -706,7 +713,7 @@ def test_a_too_deep_measure_does_not_stop_the_import(bim):
     model = _bim_with_measures(bim, {"Deep": "(" * 2000 + "1" + ")" * 2000})
     document = _build(model, translate_dax=True)
     assert list(_dialects(_metric(document, "Deep"))) == ["DAX"]
-    assert _dialects(_metric(document, "Total Sales"))["OSSIE_SQL_2026"] == "SUM(Sales.Amount)"
+    assert _sql(_metric(document, "Total Sales")) == "SUM(Sales.Amount)"
 
 
 def test_a_refusal_deep_in_a_chain_names_only_the_measure_where_it_failed():
