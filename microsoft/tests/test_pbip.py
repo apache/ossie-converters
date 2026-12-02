@@ -328,10 +328,8 @@ def test_cli_import_translation_preserves_dax_and_adds_sql_only_when_requested(
         item["dialect"]: item["expression"]
         for item in metric["expression"]["nonportable_dialects"]
     }
-    expected = {"DAX": "SUM ( Sales[Amount] )"}
-    if translate_dax:
-        expected["OSSIE_SQL_2026"] = "SUM(Sales.Amount)"
-    assert dialects == expected
+    assert dialects == {"DAX": "SUM ( Sales[Amount] )"}
+    assert metric["expression"].get("sql") == ("SUM(Sales.Amount)" if translate_dax else None)
 
 
 def test_project_api_translates_measures_with_the_existing_converter(tmp_path, monkeypatch, bim):
@@ -341,10 +339,10 @@ def test_project_api_translates_measures_with_the_existing_converter(tmp_path, m
     )
     document = yaml.safe_load(import_powerbi_project(root / "mini.pbip", translate_dax=True))
     metric = next(item for item in document["metrics"] if item["name"] == "Total Sales")
-    assert metric["expression"]["nonportable_dialects"] == [
-        {"dialect": "OSSIE_SQL_2026", "expression": "SUM(Sales.Amount)"},
-        {"dialect": "DAX", "expression": "SUM ( Sales[Amount] )"},
-    ]
+    assert metric["expression"] == {
+        "sql": "SUM(Sales.Amount)",
+        "nonportable_dialects": [{"dialect": "DAX", "expression": "SUM ( Sales[Amount] )"}],
+    }
 
 
 # --- follow-ups from the #26 review ------------------------------------------
