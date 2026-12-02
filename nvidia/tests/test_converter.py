@@ -1656,7 +1656,7 @@ def test_calculated_metric_field_round_trips_on_import() -> None:
     model = yaml.safe_load(convert_auto_ontology_to_ossie(native_yaml))
 
     assert (
-        model["metrics"][0]["expression"]["dialects"][0]["expression"]
+        model["metrics"][0]["expression"]["nonportable_dialects"][0]["expression"]
         == "SUM(orders.amount)"
     )
 
@@ -1668,7 +1668,7 @@ def test_inlined_formula_maps_to_the_calculated_field_not_its_source_column() ->
         {
             "name": "price",
             "expression": {
-                "dialects": [{"dialect": "ANSI_SQL", "expression": "o_totalprice"}]
+                "nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": "o_totalprice"}]
             },
         }
     )
@@ -1676,7 +1676,7 @@ def test_inlined_formula_maps_to_the_calculated_field_not_its_source_column() ->
     model = yaml.safe_load(convert_auto_ontology_to_ossie(native_yaml))
 
     assert (
-        model["metrics"][0]["expression"]["dialects"][0]["expression"]
+        model["metrics"][0]["expression"]["nonportable_dialects"][0]["expression"]
         == "SUM(orders.amount)"
     )
 
@@ -1691,7 +1691,7 @@ def test_inlined_field_is_not_remapped_to_a_pass_through_of_the_same_name() -> N
         {
             "name": "amount_cents",
             "expression": {
-                "dialects": [{"dialect": "ANSI_SQL", "expression": "amount"}]
+                "nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": "amount"}]
             },
         }
     )
@@ -1699,19 +1699,19 @@ def test_inlined_field_is_not_remapped_to_a_pass_through_of_the_same_name() -> N
     model = yaml.safe_load(convert_auto_ontology_to_ossie(native_yaml))
 
     assert (
-        model["metrics"][0]["expression"]["dialects"][0]["expression"]
+        model["metrics"][0]["expression"]["nonportable_dialects"][0]["expression"]
         == "SUM(orders.amount)"
     )
 
 
 def test_a_metric_that_is_exactly_a_calculated_field_imports() -> None:
     ossie = _orders_with_amount_metric("o_totalprice / 100.0")
-    ossie["metrics"][0]["expression"]["dialects"][0]["expression"] = "orders.amount"
+    ossie["metrics"][0]["expression"]["nonportable_dialects"][0]["expression"] = "orders.amount"
     native_yaml = convert_ossie_to_auto_ontology(yaml.safe_dump(ossie, sort_keys=False))
     model = yaml.safe_load(convert_auto_ontology_to_ossie(native_yaml))
 
     assert (
-        model["metrics"][0]["expression"]["dialects"][0]["expression"] == "orders.amount"
+        model["metrics"][0]["expression"]["nonportable_dialects"][0]["expression"] == "orders.amount"
     )
 
 
@@ -1752,7 +1752,7 @@ def test_export_regenerates_analysis_sql_when_the_inlined_field_changes() -> Non
     )
     orders = next(dataset for dataset in ossie["datasets"] if dataset["name"] == "orders")
     amount = next(field for field in orders["fields"] if field["name"] == "amount")
-    amount["expression"]["dialects"][0]["expression"] = "o_totalprice / 1000.0"
+    amount["expression"]["nonportable_dialects"][0]["expression"] = "o_totalprice / 1000.0"
 
     regenerated = yaml.safe_load(
         convert_ossie_to_auto_ontology(yaml.safe_dump(ossie, sort_keys=False))

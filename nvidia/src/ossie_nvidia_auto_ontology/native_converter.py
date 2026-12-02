@@ -1633,7 +1633,7 @@ def _field_expression_sql(field: Mapping[str, Any]) -> str | None:
     expression = field.get("expression")
     if not isinstance(expression, dict):
         return None
-    dialects = expression.get("dialects") or []
+    dialects = expression.get("nonportable_dialects") or []
     if (
         dialects
         and isinstance(dialects[0], dict)
