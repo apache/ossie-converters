@@ -54,7 +54,7 @@ MODEL = {
                 {
                     "name": "id",
                     "expression": {
-                        "dialects": [{"dialect": "ANSI_SQL", "expression": "id"}]
+                        "nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": "id"}]
                     },
                 }
             ],

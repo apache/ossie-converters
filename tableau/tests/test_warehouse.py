@@ -35,7 +35,7 @@ def _bigquery_fixture() -> Path:
 DOC = OssieSemanticModel.model_validate({
     "name": "m",
     "datasets": [{"name": "T", "source": "DB.SCH.T", "fields": [
-        {"name": "ID", "expression": {"dialects": [{"dialect": "ANSI_SQL", "expression": "ID"}]}, "datatype": "Integer"}]}],
+        {"name": "ID", "expression": {"nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": "ID"}]}, "datatype": "Integer"}]}],
 })
 
 
@@ -114,7 +114,7 @@ def test_bigquery_fixture_translates_to_bigquery_sql():
     (r,) = convert_file(_bigquery_fixture())
     ds = r.document.datasets[0]
     assert ds.source == "synth-project.synth_dataset.ORDERS"
-    exprs = {f.name: {d.dialect: d.expression for d in f.expression.dialects} for f in ds.fields}
+    exprs = {f.name: {d.dialect: d.expression for d in f.expression.nonportable_dialects} for f in ds.fields}
     assert exprs["Order_Month"]["BIGQUERY"] == "DATETIME_TRUNC(CAST((ORDER_DATE) AS DATETIME), MONTH)"
     assert exprs["Has_Note"]["BIGQUERY"] == "(INSTR((NOTE), 'rush') > 0)"
     assert "SNOWFLAKE" not in {d for e in exprs.values() for d in e}
@@ -130,7 +130,7 @@ def test_bigquery_ansi_quoted_identifiers_are_not_string_literals(tmp_path):
     p.write_text(src)
     (r,) = convert_file(p, warehouse=warehouse.BIGQUERY)
     month = next(f for f in r.document.datasets[0].fields if f.name == "Order_Month")
-    bq = next(d.expression for d in month.expression.dialects if d.dialect == "BIGQUERY")
+    bq = next(d.expression for d in month.expression.nonportable_dialects if d.dialect == "BIGQUERY")
     assert "'Ship Date'" not in bq
     assert "Ship Date" in bq
 
@@ -144,9 +144,9 @@ def test_bigquery_round_trip_keeps_every_expression(tmp_path):
     (b,) = convert_file(out)
 
     def exprs(r):
-        return {f.name: sorted((d.dialect, d.expression) for d in f.expression.dialects)
+        return {f.name: sorted((d.dialect, d.expression) for d in f.expression.nonportable_dialects)
                 for f in r.document.datasets[0].fields} | {
-            m.name: sorted((d.dialect, d.expression) for d in m.expression.dialects) for m in r.document.metrics}
+            m.name: sorted((d.dialect, d.expression) for d in m.expression.nonportable_dialects) for m in r.document.metrics}
 
     assert exprs(a) == exprs(b)
     assert b.document.datasets[0].source == a.document.datasets[0].source
@@ -160,7 +160,7 @@ def test_bigquery_categorical_group_escapes_quotes_for_bigquery():
            "<calculation class='categorical-bin' column='[name]' new-bin='true'>"
            "<bin value='&quot;A&quot;'><value>&quot;It&apos;s&quot;</value></bin></calculation></column>")
     r = convert_datasource(ds(BASE, xml), warehouse=warehouse.BIGQUERY)
-    by = {d.dialect: d.expression for d in next(f for f in r.document.datasets[0].fields if f.name == "Grp").expression.dialects}
+    by = {d.dialect: d.expression for d in next(f for f in r.document.datasets[0].fields if f.name == "Grp").expression.nonportable_dialects}
     assert "It''s" in by["ANSI_SQL"]
     assert "It\\'s" in by["BIGQUERY"] and "''s" not in by["BIGQUERY"]
 
@@ -237,7 +237,7 @@ def test_bigquery_ansi_quoted_column_is_a_physical_column_not_a_string_literal()
     doc = OssieSemanticModel.model_validate({
         "name": "m",
         "datasets": [{"name": "T", "source": "p.d.T", "fields": [
-            {"name": "Postal Code", "expression": {"dialects": [{"dialect": "ANSI_SQL", "expression": '"Postal Code"'}]},
+            {"name": "Postal Code", "expression": {"nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": '"Postal Code"'}]},
              "datatype": "Integer"}]}],
     })
     xml = write_tds(doc, BigQueryConn("p", "d")).xml

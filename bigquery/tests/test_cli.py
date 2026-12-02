@@ -36,7 +36,7 @@ OSSIE_MODEL = {
                 {
                     "name": "order_id",
                     "expression": {
-                        "dialects": [{"dialect": "ANSI_SQL", "expression": "order_id"}]
+                        "nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": "order_id"}]
                     },
                     "datatype": "Integer",
                 }

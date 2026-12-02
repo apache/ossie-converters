@@ -68,7 +68,7 @@ def validate_imported_expressions(model):
         for ds in model.get("datasets", []) for metric in ds.get("metrics", [])
     )
     for scope, item in items:
-        for entry in item.get("expression", {}).get("dialects", []):
+        for entry in item.get("expression", {}).get("nonportable_dialects", []):
             dialect = entry.get("dialect")
             reader = _EXPRESSION_DIALECTS.get(dialect)
             if reader is None:

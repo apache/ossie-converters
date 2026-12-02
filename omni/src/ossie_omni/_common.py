@@ -349,7 +349,7 @@ def pick_expression(ossie_expression, preferred=None, *, scope="expression"):
     ossie_expression = ossie_expression or {}
     dialects = {
         d.get("dialect"): d.get("expression")
-        for d in ossie_expression.get("dialects") or []
+        for d in ossie_expression.get("nonportable_dialects") or []
     }
     primary = ossie_expression.get("sql")
     if primary is not None:
@@ -384,7 +384,7 @@ def pick_expression(ossie_expression, preferred=None, *, scope="expression"):
             if tree.find(exp.Anonymous, exp.Query, exp.Command, exp.DDL, exp.DML):
                 continue
             rendered = tree.sql(dialect=writer, unsupported_level=ErrorLevel.RAISE)
-            if not preferred and dialect in _WAREHOUSE_SQL_DIALECTS:
+            if writer is Dialect and dialect in _WAREHOUSE_SQL_DIALECTS:
                 warnings.warn(
                     f"[{scope}] translated {dialect} to generic SQL without a target "
                     "warehouse. Pass --dialect for the Omni connection before using "

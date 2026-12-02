@@ -570,14 +570,14 @@ ontology_mappings:
       fields:
       - name: address
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: C_ADDRESS
         datatype: String
         description: The customer's street address as a free-text field.
       - name: market_segment
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: C_MKTSEGMENT
         datatype: String
@@ -585,7 +585,7 @@ ontology_mappings:
           such as FURNITURE, MACHINERY, or BUILDING.
       - name: customer_name
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: C_NAME
         datatype: String
@@ -593,7 +593,7 @@ ontology_mappings:
           the 'Customer#' prefix with a zero-padded customer number.
       - name: phone_number
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: C_PHONE
         datatype: String
@@ -601,7 +601,7 @@ ontology_mappings:
           with country and area code segments.
       - name: customer_key
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: C_CUSTKEY
         datatype: Integer
@@ -609,7 +609,7 @@ ontology_mappings:
           as the primary key for the customer record.
       - name: comment
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: C_COMMENT
         datatype: String
@@ -617,14 +617,14 @@ ontology_mappings:
           about the customer.
       - name: account_balance
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: C_ACCTBAL
         datatype: Decimal
         description: The customer's account balance expressed as a monetary amount.
       - name: c_nationkey
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: C_NATIONKEY
         datatype: Integer
@@ -637,14 +637,14 @@ ontology_mappings:
       fields:
       - name: nation_name
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: N_NAME
         datatype: String
         description: The official name of the nation.
       - name: nation_key
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: N_NATIONKEY
         datatype: Integer
@@ -652,14 +652,14 @@ ontology_mappings:
           table.
       - name: nation_comment
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: N_COMMENT
         datatype: String
         description: A free-text comment or note associated with the nation.
       - name: n_regionkey
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: N_REGIONKEY
         datatype: Integer
@@ -673,7 +673,7 @@ ontology_mappings:
       fields:
       - name: receipt_date
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: L_RECEIPTDATE
         datatype: Date
@@ -681,7 +681,7 @@ ontology_mappings:
           — format: YYYY-MM-DD'
       - name: ship_mode
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: L_SHIPMODE
         datatype: String
@@ -689,7 +689,7 @@ ontology_mappings:
           truck, rail, or ship.
       - name: tax_rate
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: L_TAX
         datatype: Decimal
@@ -697,7 +697,7 @@ ontology_mappings:
           fraction.
       - name: extended_price
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: L_EXTENDEDPRICE
         datatype: Decimal
@@ -705,7 +705,7 @@ ontology_mappings:
           calculated as quantity times unit price.
       - name: line_number
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: L_LINENUMBER
         datatype: Integer
@@ -713,7 +713,7 @@ ontology_mappings:
           within an order.
       - name: discount_rate
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: L_DISCOUNT
         datatype: Decimal
@@ -721,14 +721,14 @@ ontology_mappings:
           fraction of the extended price.
       - name: quantity
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: L_QUANTITY
         datatype: Decimal
         description: The number of units of the product ordered on this line item.
       - name: line_status
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: L_LINESTATUS
         datatype: String
@@ -736,7 +736,7 @@ ontology_mappings:
           (F) or open (O).
       - name: commit_date
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: L_COMMITDATE
         datatype: Date
@@ -744,7 +744,7 @@ ontology_mappings:
           YYYY-MM-DD'
       - name: return_flag
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: L_RETURNFLAG
         datatype: String
@@ -752,7 +752,7 @@ ontology_mappings:
           item, such as returned, accepted, or not returned.
       - name: shipping_instructions
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: L_SHIPINSTRUCT
         datatype: String
@@ -760,21 +760,21 @@ ontology_mappings:
           deliver in person or collect COD.
       - name: comment
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: L_COMMENT
         datatype: String
         description: A free-text comment or note associated with the line item.
       - name: ship_date
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: L_SHIPDATE
         datatype: Date
         description: 'The date on which the line item was shipped. — format: YYYY-MM-DD'
       - name: missing_line_status
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: SNOWFLAKE
             expression: '"L_LINESTATUS" IS NULL'
         datatype: Boolean
@@ -785,7 +785,7 @@ ontology_mappings:
           items from status-based reporting.
       - name: missing_return_flag
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: SNOWFLAKE
             expression: '"L_RETURNFLAG" IS NULL'
         datatype: Boolean
@@ -796,7 +796,7 @@ ontology_mappings:
           line items whose return status is unknown.
       - name: missing_shipping_instructions
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: SNOWFLAKE
             expression: '"L_SHIPINSTRUCT" IS NULL'
         datatype: Boolean
@@ -807,19 +807,19 @@ ontology_mappings:
           setup.
       - name: l_orderkey
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: L_ORDERKEY
         datatype: Integer
       - name: l_partkey
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: L_PARTKEY
         datatype: Integer
       - name: l_suppkey
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: L_SUPPKEY
         datatype: Integer
@@ -832,42 +832,42 @@ ontology_mappings:
       fields:
       - name: clerk
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: O_CLERK
         datatype: String
         description: The identifier of the clerk who processed the order.
       - name: comment
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: O_COMMENT
         datatype: String
         description: A free-text comment or note associated with the order.
       - name: order_key
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: O_ORDERKEY
         datatype: Integer
         description: The unique numeric identifier assigned to each customer order.
       - name: total_price
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: O_TOTALPRICE
         datatype: Decimal
         description: The total monetary value of the order, including all line items.
       - name: ship_priority
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: O_SHIPPRIORITY
         datatype: Integer
         description: A numeric code indicating the shipping priority of the order.
       - name: order_status
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: O_ORDERSTATUS
         datatype: String
@@ -875,7 +875,7 @@ ontology_mappings:
           the order, such as F (fulfilled), O (open), or P (pending).
       - name: order_priority
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: O_ORDERPRIORITY
         datatype: String
@@ -883,14 +883,14 @@ ontology_mappings:
           to 5-LOW.
       - name: order_date
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: O_ORDERDATE
         datatype: Date
         description: 'The date on which the order was placed. — format: YYYY-MM-DD'
       - name: o_custkey
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: O_CUSTKEY
         datatype: Integer
@@ -903,7 +903,7 @@ ontology_mappings:
       fields:
       - name: container
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: P_CONTAINER
         datatype: String
@@ -911,14 +911,14 @@ ontology_mappings:
           packaged.
       - name: size
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: P_SIZE
         datatype: Integer
         description: The numeric size measurement of the part.
       - name: part_type
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: P_TYPE
         datatype: String
@@ -926,7 +926,7 @@ ontology_mappings:
           and material composition.
       - name: part_name
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: P_NAME
         datatype: String
@@ -934,7 +934,7 @@ ontology_mappings:
           and material descriptor words.
       - name: manufacturer
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: P_MFGR
         datatype: String
@@ -942,14 +942,14 @@ ontology_mappings:
           manufacturer code.
       - name: retail_price
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: P_RETAILPRICE
         datatype: Decimal
         description: The retail selling price of the part.
       - name: brand
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: P_BRAND
         datatype: String
@@ -957,14 +957,14 @@ ontology_mappings:
           brand code.
       - name: comment
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: P_COMMENT
         datatype: String
         description: A free-text comment or note associated with the part.
       - name: part_key
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: P_PARTKEY
         datatype: Integer
@@ -979,7 +979,7 @@ ontology_mappings:
       fields:
       - name: available_quantity
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: PS_AVAILQTY
         datatype: Integer
@@ -987,7 +987,7 @@ ontology_mappings:
           associated supplier.
       - name: comment
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: PS_COMMENT
         datatype: String
@@ -995,7 +995,7 @@ ontology_mappings:
           relationship.
       - name: supply_cost
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: PS_SUPPLYCOST
         datatype: Decimal
@@ -1003,13 +1003,13 @@ ontology_mappings:
           part.
       - name: ps_partkey
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: PS_PARTKEY
         datatype: Integer
       - name: ps_suppkey
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: PS_SUPPKEY
         datatype: Integer
@@ -1021,21 +1021,21 @@ ontology_mappings:
       fields:
       - name: comment
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: R_COMMENT
         datatype: String
         description: A free-text comment or note associated with the region.
       - name: region_key
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: R_REGIONKEY
         datatype: Integer
         description: The unique numeric identifier assigned to each region.
       - name: region_name
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: R_NAME
         datatype: String
@@ -1050,42 +1050,42 @@ ontology_mappings:
       fields:
       - name: supplier_name
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: S_NAME
         datatype: String
         description: The business name of the supplier.
       - name: phone_number
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: S_PHONE
         datatype: String
         description: The contact telephone number of the supplier.
       - name: account_balance
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: S_ACCTBAL
         datatype: Decimal
         description: The supplier's account balance, which may be positive or negative.
       - name: comment
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: S_COMMENT
         datatype: String
         description: A free-text comment or remark associated with the supplier.
       - name: address
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: S_ADDRESS
         datatype: String
         description: The street or physical address of the supplier.
       - name: supplier_key
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: S_SUPPKEY
         datatype: Integer
@@ -1093,7 +1093,7 @@ ontology_mappings:
           supplier.
       - name: s_nationkey
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: S_NATIONKEY
         datatype: Integer

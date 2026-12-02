@@ -141,7 +141,7 @@ def test_the_dialect_flag_is_honoured(tmp_path):
         "--dialect", "ANSI_SQL",
     ])
     model = yaml.safe_load(out.read_text())
-    assert model["datasets"][0]["fields"][0]["expression"]["dialects"][0]["dialect"] == (
+    assert model["datasets"][0]["fields"][0]["expression"]["nonportable_dialects"][0]["dialect"] == (
         "ANSI_SQL"
     )
 

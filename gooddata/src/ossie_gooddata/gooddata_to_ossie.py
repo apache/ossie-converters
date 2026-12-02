@@ -166,7 +166,7 @@ def _convert_attribute(attr: GdAttribute, dataset_id: str) -> dict[str, Any]:
     ossie_field: dict[str, Any] = {
         "name": attr.source_column,
         "expression": {
-            "dialects": [
+            "nonportable_dialects": [
                 {"dialect": "ANSI_SQL", "expression": attr.source_column},
                 {"dialect": "MAQL", "expression": f"{{label/{dataset_id}.{attr.id}}}"},
             ],
@@ -196,7 +196,7 @@ def _convert_fact(fact: GdFact, dataset_id: str) -> dict[str, Any]:
     ossie_field: dict[str, Any] = {
         "name": fact.source_column,
         "expression": {
-            "dialects": [
+            "nonportable_dialects": [
                 {"dialect": "ANSI_SQL", "expression": fact.source_column},
                 {"dialect": "MAQL", "expression": f"{{fact/{dataset_id}.{fact.id}}}"},
             ],

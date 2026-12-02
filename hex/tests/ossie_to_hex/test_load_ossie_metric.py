@@ -56,7 +56,7 @@ def test_preserves_metric_with_invalid_expression(ctx: ExportContext) -> None:
     assert problems_snapshot(ctx.problems, include_causes=True) == snapshot("""\
 [ERROR] Unable to parse: Expected table name but got None. Line 1, Col: 11.
   SELECT \x1b[4mFROM\x1b[0m
-Cause: ['foo', 'expression', 'dialects', 'OSSIE_SQL_2026', 'expression']\
+Cause: ['foo', 'expression', 'nonportable_dialects', 'OSSIE_SQL_2026', 'expression']\
 """)
 
 
@@ -77,7 +77,7 @@ def test_preserves_invalid_selected_expression_with_valid_alternative(
     assert problems_snapshot(ctx.problems, include_causes=True) == snapshot("""\
 [ERROR] Unable to parse: Expected table name but got None. Line 1, Col: 11.
   SELECT \x1b[4mFROM\x1b[0m
-Cause: ['foo', 'expression', 'dialects', 'OSSIE_SQL_2026', 'expression']\
+Cause: ['foo', 'expression', 'nonportable_dialects', 'OSSIE_SQL_2026', 'expression']\
 """)
 
 
@@ -109,7 +109,7 @@ def test_preserves_invalid_selected_reference_with_valid_alternative(
     assert result == foo
     assert problems_snapshot(ctx.problems, include_causes=True) == snapshot("""\
 [ERROR] Field expression references field not in semantic model: foo.amount
-Cause: ['foo', 'expression', 'dialects', 'OSSIE_SQL_2026']\
+Cause: ['foo', 'expression', 'nonportable_dialects', 'OSSIE_SQL_2026']\
 """)
 
 
@@ -124,7 +124,7 @@ def test_preserves_metric_with_invalid_reference(ctx: ExportContext) -> None:
     assert result == foo
     assert problems_snapshot(ctx.problems, include_causes=True) == snapshot("""\
 [ERROR] Field expression references field not in semantic model: foo.amount
-Cause: ['foo', 'expression', 'dialects', 'OSSIE_SQL_2026']\
+Cause: ['foo', 'expression', 'nonportable_dialects', 'OSSIE_SQL_2026']\
 """)
 
 

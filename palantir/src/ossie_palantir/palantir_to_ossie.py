@@ -897,7 +897,7 @@ class PalantirToOssieConverter:
                 DatasetField(
                     name=field_name,
                     expression=DialectExpressionSet(
-                        dialects=[
+                        nonportable_dialects=[
                             DialectExpression(
                                 dialect=_DEFAULT_DIALECT,
                                 expression=PalantirToOssieConverter._column_expression(column.name()),

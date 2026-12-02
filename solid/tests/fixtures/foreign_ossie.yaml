@@ -67,17 +67,17 @@ datasets:
     fields:
       - name: ss_item_sk
         expression:
-          dialects:
+          nonportable_dialects:
             - dialect: ANSI_SQL
               expression: ss_item_sk
       - name: ss_ticket_number
         expression:
-          dialects:
+          nonportable_dialects:
             - dialect: ANSI_SQL
               expression: ss_ticket_number
       - name: ss_sold_date_sk
         expression:
-          dialects:
+          nonportable_dialects:
             - dialect: ANSI_SQL
               expression: ss_sold_date_sk
       # Renamed: the Solid column that comes out of this is named for the alias,
@@ -85,7 +85,7 @@ datasets:
       - name: ticket_number
         description: Ticket number, exposed under a friendlier name.
         expression:
-          dialects:
+          nonportable_dialects:
             - dialect: ANSI_SQL
               expression: ss_ticket_number
         nonportable_extensions:
@@ -95,7 +95,7 @@ datasets:
       - name: ss_net_paid
         datatype: Decimal
         expression:
-          dialects:
+          nonportable_dialects:
             - dialect: ANSI_SQL
               expression: ss_net_paid
   - name: date_dim
@@ -105,14 +105,14 @@ datasets:
     fields:
       - name: d_date_sk
         expression:
-          dialects:
+          nonportable_dialects:
             - dialect: ANSI_SQL
               expression: d_date_sk
       - name: d_year
         label: Year
         datatype: Integer
         expression:
-          dialects:
+          nonportable_dialects:
             - dialect: ANSI_SQL
               expression: d_year
         ai_context:
@@ -136,7 +136,7 @@ metrics:
     description: Net sales revenue.
     datatype: Decimal
     expression:
-      dialects:
+      nonportable_dialects:
         - dialect: ANSI_SQL
           expression: SUM(ss_net_paid)
     nonportable_extensions:
@@ -147,6 +147,6 @@ metrics:
   - name: order_count
     description: Number of tickets.
     expression:
-      dialects:
+      nonportable_dialects:
         - dialect: ANSI_SQL
           expression: COUNT(*)

@@ -27,51 +27,51 @@ datasets:
     fields:
       - name: order_id
         expression:
-          dialects:
+          nonportable_dialects:
             - dialect: DATABRICKS
               expression: o_orderkey
       - name: customer_id
         expression:
-          dialects:
+          nonportable_dialects:
             - dialect: DATABRICKS
               expression: o_custkey
       - name: Order Date
         expression:
-          dialects:
+          nonportable_dialects:
             - dialect: DATABRICKS
               expression: to_date(o_orderdate)
       - name: order_week
         expression:
-          dialects:
+          nonportable_dialects:
             - dialect: DATABRICKS
               expression: date_trunc('week', `o_orderdate`)
       - name: amount
         expression:
           sql: o_totalprice
-          dialects:
+          nonportable_dialects:
             - dialect: OSSIE_SQL_2026
               expression: o_totalprice
             - dialect: DATABRICKS
               expression: o_totalprice
       - name: status
         expression:
-          dialects:
+          nonportable_dialects:
             - dialect: ANSI_SQL
               expression: o_orderstatus
     metrics:
       - name: revenue
         expression:
-          dialects:
+          nonportable_dialects:
             - dialect: DATABRICKS
               expression: SUM(amount) FILTER (WHERE status <> 'X')
       - name: big_orders
         expression:
-          dialects:
+          nonportable_dialects:
             - dialect: DATABRICKS
               expression: count_if(amount > 100)
       - name: deployed_revenue
         expression:
-          dialects:
+          nonportable_dialects:
             - dialect: DATABRICKS
               expression: MEASURE(source.revenue)
   - name: customers
@@ -79,12 +79,12 @@ datasets:
     fields:
       - name: customer_id
         expression:
-          dialects:
+          nonportable_dialects:
             - dialect: DATABRICKS
               expression: c_custkey
       - name: segment
         expression:
-          dialects:
+          nonportable_dialects:
             - dialect: OSSIE_SQL_2026
               expression: UPPER(c_mktsegment)
             - dialect: DATABRICKS
@@ -98,6 +98,6 @@ relationships:
 metrics:
   - name: revenue_per_customer
     expression:
-      dialects:
+      nonportable_dialects:
         - dialect: DATABRICKS
           expression: MEASURE(orders.revenue) / COUNT(DISTINCT customers.customer_id)

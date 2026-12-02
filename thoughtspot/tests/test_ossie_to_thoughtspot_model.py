@@ -67,11 +67,11 @@ def _expr(*pairs):
     """One whole Ossie `expression` carrying only tagged dialect entries.
 
     `to_thoughtspot_expression` takes the expression mapping, not its
-    `dialects[]` list, because a portable expression may instead sit in the
+    `nonportable_dialects[]` list, because a portable expression may instead sit in the
     top-level `sql` field (apache/ossie#617). The `sql` location has its own
     file, `test_expression_sql.py`; these cases are the tagged half.
     """
-    return {"dialects": _dialects(*pairs)}
+    return {"nonportable_dialects": _dialects(*pairs)}
 
 
 def _field(name, dialects, *, label=None, datatype=None, description=None,
@@ -79,7 +79,7 @@ def _field(name, dialects, *, label=None, datatype=None, description=None,
     field: dict = {"name": name}
     if label is not None:
         field["label"] = label
-    field["expression"] = {"dialects": dialects}
+    field["expression"] = {"nonportable_dialects": dialects}
     if datatype is not None:
         field["datatype"] = datatype
     if description is not None:
@@ -93,7 +93,7 @@ def _field(name, dialects, *, label=None, datatype=None, description=None,
 
 def _metric(name, dialects, *, datatype=None, description=None, ai_context=None,
             metric_stash=None):
-    metric: dict = {"name": name, "expression": {"dialects": dialects}}
+    metric: dict = {"name": name, "expression": {"nonportable_dialects": dialects}}
     if datatype is not None:
         metric["datatype"] = datatype
     if description is not None:

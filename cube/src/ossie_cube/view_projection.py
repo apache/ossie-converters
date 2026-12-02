@@ -182,7 +182,7 @@ def convert_cube_view_to_ossie(files, view, source=None, strict_fanout=True,
 
     # The collection's own issues are about the lossless import -- a file preserved in
     # nonportable_extensions only -- which a projection does not do.
-    cubes, _, views, _, _ = _collect(files, IssueLog())
+    cubes, _, views, _, skipped = _collect(files, IssueLog())
     if view not in views:
         raise ConversionError(
             f"requested view '{view}' not found; views present: "
@@ -228,7 +228,8 @@ def convert_cube_view_to_ossie(files, view, source=None, strict_fanout=True,
     imported = IssueLog()
     model = _build_model(reduced, {}, {view: reduced_view}, {}, {}, None, view, imported,
                          source_dialect, restore_dataset_metrics=False,
-                         default_catalog=default_catalog, default_schema=default_schema)
+                         default_catalog=default_catalog, default_schema=default_schema,
+                         source_cubes=cubes, skipped_files=sorted(skipped))
     _refuse_unjoined(view, model, imported)
     for issue in imported:
         if issue.issue_type is not IssueType.FANOUT_UNSAFE_METRIC:
@@ -969,8 +970,8 @@ def _publish_surface(model, resolver, reduced, cubes, members, issues,
                     f"{scope} has no static Ossie expression"
                     + (f": {reasons[0]}" if reasons else ""))
             item = copy.deepcopy(metrics[metric_names[key]])
-            item["expression"] = {"dialects": [{
-                "dialect": item["expression"]["dialects"][0]["dialect"],
+            item["expression"] = {"nonportable_dialects": [{
+                "dialect": item["expression"]["nonportable_dialects"][0]["dialect"],
                 "expression": resolver.inlined(*key)}]}
             published_metrics.append((key, item))
         item["name"] = member.output
@@ -1002,7 +1003,7 @@ def _publish_surface(model, resolver, reduced, cubes, members, issues,
     for (cube, measure), metric in published_metrics:
         dataset = datasets[cube]
         fields = lookup_map([field["name"] for field in dataset.get("fields", [])])
-        entry = metric["expression"]["dialects"][0]
+        entry = metric["expression"]["nonportable_dialects"][0]
         local = (native_local_expression(entry["expression"], entry["dialect"], cube,
                                          bare_source=True)
                  if scope_native_metrics and not resolver.has_foreign_measure_input(cube, measure)

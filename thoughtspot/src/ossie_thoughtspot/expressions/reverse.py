@@ -40,7 +40,7 @@ Four dispositions, not the forward module's three
 cleanly, so this module defines its own `ReverseDisposition` rather than bending it (as
 instructed): a reverse row can compose fully, compose *partially* (with a real fidelity
 loss that still deserves an issue and a preserved verbatim rendering), resolve to
-the Ossie `dialects[]` mechanism instead of a portable expression at all, or have no
+the Ossie `nonportable_dialects[]` mechanism instead of a portable expression at all, or have no
 expression whatsoever.
 
     COMPOSE   a full Ossie expression is produced. May still carry a caveat issue (locale
@@ -58,11 +58,11 @@ expression whatsoever.
 
               The disposition is kept because the CONCEPT may recur, but adopting it
               again needs an answer to the question that retired it: an Ossie
-              `Expression` has exactly two fields, `sql` and `dialects`, and no way to
+              `Expression` has exactly two fields, `sql` and `nonportable_dialects`, and no way to
               mark either as approximate — so the caveat stays in our issue log while
               the incomplete SQL travels to the consumer. Emit a partial expression only
               where that asymmetry is acceptable.
-    DIALECT   the construct's natural home is the Ossie `dialects[]` mechanism, not a
+    DIALECT   the construct's natural home is the Ossie `nonportable_dialects[]` mechanism, not a
               portable expression — the eleven `sql_*_op` / `sql_*_aggregate_op` names. No
               ANSI_SQL sibling is ever emitted for these (the document is explicit: raw
               warehouse SQL's portability is exactly what is unknown).
@@ -501,7 +501,7 @@ for _agg in ("SUM", "AVERAGE", "MAX", "MIN"):
     # not a partial answer, it is a different one: no PARTITION BY means one
     # partition over the whole result, i.e. a running total across every
     # dimension value where ThoughtSpot computes one per value. An Ossie
-    # `Expression` has exactly two fields, `sql` and `dialects`, with no way
+    # `Expression` has exactly two fields, `sql` and `nonportable_dialects`, with no way
     # to mark either as approximate -- so a warning stays in our log while
     # the wrong SQL travels to the consumer.
     REVERSE[f"moving_{_agg.lower()}"] = ReverseConstruct(
@@ -673,7 +673,7 @@ def _dispatch_sql_op(
     body (this module's argument abstraction level — see the module docstring), `args[1:]`
     are the already-resolved column expressions the template's `{0}`, `{1}`, ... refer to.
 
-    Without a known `connection_dialect` there is nothing to build a `dialects[]` entry
+    Without a known `connection_dialect` there is nothing to build a `nonportable_dialects[]` entry
     for, and — per the document — the converter must not guess a dialect label, so this
     stashes (ERROR) exactly like any other total loss. With one, the body is rendered as
     static SQL for that dialect's entry and logged as a WARNING (a pass-through is always
@@ -688,7 +688,7 @@ def _dispatch_sql_op(
             code="TS-EXPR-DIALECT-UNKNOWN",
             severity=Severity.ERROR,
             message=(
-                "sql_*_op resolves to a dialects[] entry for the connection's own dialect, "
+                "sql_*_op resolves to a nonportable_dialects[] entry for the connection's own dialect, "
                 "which could not be derived from TML here; the converter must not guess a "
                 "dialect label. Preserved verbatim for roundtrip."
             ),
@@ -705,7 +705,7 @@ def _dispatch_sql_op(
         code="TS-EXPR-DIALECT-PASSTHROUGH",
         severity=Severity.WARNING,
         message=(
-            f"Raw {connection_dialect} SQL, emitted as a dialects[] entry for that dialect; "
+            f"Raw {connection_dialect} SQL, emitted as a nonportable_dialects[] entry for that dialect; "
             "opaque to any consumer that does not implement it. No ANSI_SQL sibling is "
             "emitted — this template's portability is exactly what is unknown. Review "
             "before use."
@@ -724,7 +724,7 @@ for _name in (
         thoughtspot_name=_name,
         disposition=ReverseDisposition.DIALECT,
         dispatch_fn=_dispatch_sql_op,
-        note="Resolves to the Ossie dialects[] mechanism for the connection's own dialect, "
+        note="Resolves to the Ossie nonportable_dialects[] mechanism for the connection's own dialect, "
              "not a portable expression — the right home for raw warehouse SQL.",
     )
 
@@ -1044,7 +1044,7 @@ def translate_thoughtspot(
 # Dialect-entry and custom_extensions helpers.
 #
 # translate_thoughtspot's own return type is `str | None`, so it cannot itself hand back a
-# dialects[] entry or a custom_extensions payload — those are object-level document
+# nonportable_dialects[] entry or a custom_extensions payload — those are object-level document
 # concerns, one level above a single expression. These three helpers are what a caller
 # operating at the object level combines with translate_thoughtspot's result to guarantee
 # a lossless roundtrip.

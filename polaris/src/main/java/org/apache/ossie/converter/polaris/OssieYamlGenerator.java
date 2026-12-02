@@ -118,7 +118,7 @@ public class OssieYamlGenerator {
 
         if (!field.getExpressions().isEmpty()) {
             sb.append("        expression:\n");
-            sb.append("          dialects:\n");
+            sb.append("          nonportable_dialects:\n");
             for (DialectExpression de : field.getExpressions()) {
                 sb.append("            - dialect: ").append(de.getDialect()).append("\n");
                 sb.append("              expression: ");
@@ -169,7 +169,7 @@ public class OssieYamlGenerator {
 
         if (!metric.getExpressions().isEmpty()) {
             sb.append("    expression:\n");
-            sb.append("      dialects:\n");
+            sb.append("      nonportable_dialects:\n");
             for (DialectExpression de : metric.getExpressions()) {
                 sb.append("        - dialect: ").append(de.getDialect()).append("\n");
                 sb.append("          expression: ");

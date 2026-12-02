@@ -122,10 +122,10 @@ def needs_quote(name: str, wh: Warehouse | None = None) -> bool:
 
 
 def dialect_value(expr, name: str) -> str | None:
-    """Expression text for `name` from an OssieExpression (`expr.sql` outranks `OSSIE_SQL_2026` in `dialects`)."""
+    """Expression text for `name` from an OssieExpression (`expr.sql` outranks `OSSIE_SQL_2026` in `nonportable_dialects`)."""
     if name == OSSIE_SQL_2026 and getattr(expr, "sql", None) is not None:
         return expr.sql
-    for d in getattr(expr, "dialects", None) or ():
+    for d in getattr(expr, "nonportable_dialects", None) or ():
         if d.dialect == name:
             return d.expression
     return None

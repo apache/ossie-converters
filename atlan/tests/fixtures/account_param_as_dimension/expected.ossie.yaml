@@ -24,7 +24,7 @@ datasets:
   fields:
   - name: store
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: OSSIE_SQL_2026
         expression: SR_STORE_SK
       - dialect: ANSI_SQL
@@ -35,7 +35,7 @@ datasets:
     description: The store the return is attributed to.
   - name: return_date
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: OSSIE_SQL_2026
         expression: SR_RETURNED_DATE
       - dialect: ANSI_SQL
@@ -46,14 +46,14 @@ datasets:
     description: When the return was filed.
   - name: sr_resolved_at
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: OSSIE_SQL_2026
         expression: SR_RESOLVED_AT
       - dialect: ANSI_SQL
         expression: SR_RESOLVED_AT
   - name: sr_return_status
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: OSSIE_SQL_2026
         expression: SR_RETURN_STATUS
       - dialect: ANSI_SQL
@@ -61,7 +61,7 @@ datasets:
 metrics:
 - name: resolved_returns
   expression:
-    dialects:
+    nonportable_dialects:
     - dialect: OSSIE_SQL_2026
       expression: COUNT_IF(CASE WHEN ((NOT store_returns.sr_resolved_at IS NULL OR LOWER(store_returns.sr_return_status)
         IN ('resolved', 'closed'))) AND (COALESCE(store_returns.sr_resolved_at, store_returns.return_date)

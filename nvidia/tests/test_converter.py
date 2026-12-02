@@ -155,7 +155,7 @@ def test_round_trip_preserves_ossie_semantics_and_global_metrics() -> None:
     assert model["name"] == "analytics"
     assert datasets["orders"]["primary_key"] == ["order_id"]
     assert (
-        order_fields["net_total"]["expression"]["dialects"][0]["expression"]
+        order_fields["net_total"]["expression"]["nonportable_dialects"][0]["expression"]
         == "subtotal - discount"
     )
     assert [metric["name"] for metric in model["metrics"]] == ["revenue_per_customer"]
@@ -178,8 +178,8 @@ def test_edited_ossie_expressions_replace_preserved_native_sql() -> None:
     net_total = next(
         field for field in orders["fields"] if field["name"] == "net_total"
     )
-    net_total["expression"]["dialects"][0]["expression"] = "subtotal + discount"
-    model["metrics"][0]["expression"]["dialects"][0]["expression"] = (
+    net_total["expression"]["nonportable_dialects"][0]["expression"] = "subtotal + discount"
+    model["metrics"][0]["expression"]["nonportable_dialects"][0]["expression"] = (
         "SUM(orders.discount)"
     )
 
@@ -809,7 +809,7 @@ def test_shared_physical_source_uses_one_catalog_table_and_valid_ossie(
                 {
                     "name": "subtotal",
                     "expression": {
-                        "dialects": [{"dialect": "ANSI_SQL", "expression": "subtotal"}]
+                        "nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": "subtotal"}]
                     },
                 }
             ],
@@ -871,7 +871,7 @@ def test_cross_database_full_query_field_is_rejected() -> None:
         {
             "name": "remote_customer",
             "expression": {
-                "dialects": [
+                "nonportable_dialects": [
                     {
                         "dialect": "ANSI_SQL",
                         "expression": (
@@ -1045,7 +1045,7 @@ def test_a_filter_becomes_a_boolean_field_holding_its_condition() -> None:
     sql = 'SELECT * FROM "analytics"."public"."orders" WHERE "discount" > 0'
     field, ossie = _orders_sql_attribute(sql)
 
-    assert field["expression"]["dialects"][0]["expression"] == '"discount" > 0'
+    assert field["expression"]["nonportable_dialects"][0]["expression"] == '"discount" > 0'
     assert field["datatype"] == "Boolean"
     assert _restored_sql_attribute(ossie)["sql"] == sql
 
@@ -1100,7 +1100,7 @@ def test_a_query_that_does_more_than_filter_one_table_is_no_boolean_field(
     field, ossie = _orders_sql_attribute(sql)
 
     assert "datatype" not in field
-    assert field["expression"]["dialects"][0]["expression"] == "*"
+    assert field["expression"]["nonportable_dialects"][0]["expression"] == "*"
     assert _restored_sql_attribute(ossie)["sql"] == sql
 
 
@@ -1147,7 +1147,7 @@ def test_a_foreign_key_column_without_an_attribute_is_exported_as_a_field() -> N
         if dataset["name"] == "orders"
         for field in dataset["fields"]
     }
-    assert fields["customer_id"]["expression"]["dialects"][0]["expression"] == (
+    assert fields["customer_id"]["expression"]["nonportable_dialects"][0]["expression"] == (
         "customer_id"
     )
 
@@ -1232,7 +1232,7 @@ def test_display_names_become_identifiers_and_come_back() -> None:
     assert "ai_context" not in order_fields["order_date"]
     assert "ai_context" not in datasets["customer_orders"]
     assert (
-        model["metrics"][0]["expression"]["dialects"][0]["expression"]
+        model["metrics"][0]["expression"]["nonportable_dialects"][0]["expression"]
         == "SUM(customer_orders.subtotal) / COUNT(DISTINCT customers.customer_id)"
     )
     restored = yaml.safe_load(convert_ossie_to_auto_ontology(ossie))
@@ -1520,7 +1520,7 @@ def test_date_part_keywords_do_not_become_catalog_columns(
         {
             "name": "order_age",
             "expression": {
-                "dialects": [{"dialect": "ANSI_SQL", "expression": expression}]
+                "nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": expression}]
             },
         }
     )
@@ -1657,7 +1657,7 @@ def test_columns_named_like_units_survive_outside_the_unit_slot(
         {
             "name": "order_age",
             "expression": {
-                "dialects": [{"dialect": "ANSI_SQL", "expression": expression}]
+                "nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": expression}]
             },
         }
     )
@@ -1709,7 +1709,7 @@ def test_expression_dialect_follows_the_auto_ontology_connection() -> None:
         if dataset["name"] == "orders"
     )
     dialects = {
-        field["name"]: field["expression"]["dialects"][0]["dialect"]
+        field["name"]: field["expression"]["nonportable_dialects"][0]["dialect"]
         for field in orders["fields"]
     }
 
@@ -1732,7 +1732,7 @@ def test_dialects_ossie_cannot_name_stay_ansi() -> None:
         field for field in orders["fields"] if field["name"] == "net_total"
     )
 
-    assert net_total["expression"]["dialects"][0]["dialect"] == "ANSI_SQL"
+    assert net_total["expression"]["nonportable_dialects"][0]["dialect"] == "ANSI_SQL"
 
 
 @pytest.mark.parametrize("datatype", sorted(_SQL_TYPE_BY_OSSIE_DATATYPE))

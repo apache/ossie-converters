@@ -185,7 +185,7 @@ class TestOBMLtoOssiePoP:
         """Derived metrics are not affected by PoP handling."""
         ossie, _ = self._convert()
         m = next(m for m in ossie["metrics"] if m["name"] == "Derived Metric")
-        expr = m["expression"]["dialects"][0]["expression"]
+        expr = m["expression"]["nonportable_dialects"][0]["expression"]
         assert "{[" not in expr
 
 
@@ -230,7 +230,7 @@ class TestOssietoOBMLPoP:
             {
                 "name": "Legacy YoY",
                 "expression": {
-                    "dialects": [
+                    "nonportable_dialects": [
                         {"dialect": "ANSI_SQL", "expression": "SUM(Orders.AMOUNT) - prev.value"}
                     ]
                 },

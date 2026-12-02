@@ -309,7 +309,7 @@ class MetricFieldResolverTest {
     }
 
     private static Map<String, Object> field(String name, String datatype) {
-        return Map.of("name", name, "datatype", datatype, "expression", Map.of("dialects", List.of(
+        return Map.of("name", name, "datatype", datatype, "expression", Map.of("nonportable_dialects", List.of(
                 Map.of("dialect", "ANSI_SQL", "expression", "physical_column__c"))));
     }
 

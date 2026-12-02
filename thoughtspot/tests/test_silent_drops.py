@@ -68,7 +68,7 @@ def _table(name, columns):
 
 
 def _field(name, dataset, **extra):
-    field = {"name": name, "expression": {"dialects": [
+    field = {"name": name, "expression": {"nonportable_dialects": [
         {"dialect": "THOUGHTSPOT", "expression": f"[{dataset}::{name}]"},
         {"dialect": "ANSI_SQL", "expression": name},
     ]}}
@@ -123,7 +123,7 @@ class TestADatasetScopedMetricIsBuilt:
         return doc.body, log
 
     def test_a_metric_over_its_own_field_becomes_a_formula(self):
-        body, log = self._built({"dialects": [
+        body, log = self._built({"nonportable_dialects": [
             {"dialect": "ANSI_SQL", "expression": "SUM(AMOUNT)"}]})
         [formula] = body["formulas"]
         assert formula["name"] == "total_amount"
@@ -131,13 +131,13 @@ class TestADatasetScopedMetricIsBuilt:
         assert not log.has_errors(), log.as_dicts()
 
     def test_it_is_surfaced_as_a_measure_column(self):
-        body, _ = self._built({"dialects": [
+        body, _ = self._built({"nonportable_dialects": [
             {"dialect": "ANSI_SQL", "expression": "SUM(AMOUNT)"}]})
         [column] = [c for c in body["columns"] if c["name"] == "total_amount"]
         assert column["properties"]["column_type"] == "MEASURE"
 
     def test_the_blanket_drop_is_gone(self):
-        _, log = self._built({"dialects": [
+        _, log = self._built({"nonportable_dialects": [
             {"dialect": "ANSI_SQL", "expression": "SUM(AMOUNT)"}]})
         assert _issues(log, "TS-DATASET-METRICS-DROPPED") == []
 
@@ -146,7 +146,7 @@ class TestADatasetScopedMetricIsBuilt:
         # own declared fields, by single-part name. The qualified form is a
         # model-scoped metric's spelling and must not resolve here, or the
         # two namespaces would collapse into one.
-        _, log = self._built({"dialects": [
+        _, log = self._built({"nonportable_dialects": [
             {"dialect": "ANSI_SQL", "expression": "SUM(ORDERS.AMOUNT)"}]})
         assert _issues(log, "TS-EXPR-ANSI-UNRESOLVED") != []
         assert _issues(log, "TS-MODEL-METRIC-UNTRANSLATABLE") != []

@@ -69,7 +69,7 @@ def _ts_field(name, display, warehouse):
     """A round-tripped field: display name and warehouse name genuinely differ."""
     return {
         "name": name,
-        "expression": {"dialects": [
+        "expression": {"nonportable_dialects": [
             {"dialect": "THOUGHTSPOT", "expression": f"[ORDERS::{display}]"}]},
         "nonportable_extensions": [{"vendor_name": "THOUGHTSPOT", "data": {
             "_v": 1,

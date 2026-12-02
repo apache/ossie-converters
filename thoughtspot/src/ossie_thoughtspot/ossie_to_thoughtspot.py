@@ -223,7 +223,7 @@ def portable_expression_entries(expression: Any) -> list[dict]:
     top-level `expression.sql` folded in as the entry it already is.
 
     apache/ossie#617 moved the portable expression to a top-level `sql`
-    field, which is `OSSIE_SQL_2026` by definition; `expression.dialects[]`
+    field, which is `OSSIE_SQL_2026` by definition; `expression.nonportable_dialects[]`
     keeps carrying portable expressions too, tagged, so a document may use
     either location or both. apache/ossie-converters#79 tracks teaching every
     converter to read both, readers first, "preferring expression.sql when
@@ -275,7 +275,7 @@ def portable_expression_entries(expression: Any) -> list[dict]:
     if not isinstance(expression, dict):
         return []
 
-    entries = [e for e in (expression.get("dialects") or []) if isinstance(e, dict)]
+    entries = [e for e in (expression.get("nonportable_dialects") or []) if isinstance(e, dict)]
 
     sql = expression.get("sql")
     if not isinstance(sql, str) or not sql.strip():
@@ -1466,10 +1466,10 @@ def to_thoughtspot_expression(
 
     Takes the whole `expression` mapping, not one of its keys, because a
     portable expression lives in either of two places -- the top-level `sql`
-    field (apache/ossie#617) or a tagged `dialects[]` entry -- and choosing
+    field (apache/ossie#617) or a tagged `nonportable_dialects[]` entry -- and choosing
     between them is this function's job. `portable_expression_entries` folds
     the two into one list, with `sql` superseding every entry but
-    THOUGHTSPOT; the selection below is unchanged from when `dialects[]` was
+    THOUGHTSPOT; the selection below is unchanged from when `nonportable_dialects[]` was
     the only location. Honeydew (apache/ossie-converters#182) takes the same
     mapping for the same reason.
 

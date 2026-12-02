@@ -7,14 +7,14 @@ datasets:
   fields:
   - name: C_CUSTKEY
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: C_CUSTKEY
     label: C Custkey
     datatype: Integer
   - name: C_NAME
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: C_NAME
     dimension: {}
@@ -22,7 +22,7 @@ datasets:
     datatype: String
   - name: C_ADDRESS
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: C_ADDRESS
     dimension: {}
@@ -30,14 +30,14 @@ datasets:
     datatype: String
   - name: C_NATIONKEY
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: C_NATIONKEY
     label: C Nationkey
     datatype: Integer
   - name: C_PHONE
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: C_PHONE
     dimension: {}
@@ -45,14 +45,14 @@ datasets:
     datatype: String
   - name: C_ACCTBAL
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: C_ACCTBAL
     label: C Acctbal
     datatype: Float
   - name: C_MKTSEGMENT
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: C_MKTSEGMENT
     dimension: {}
@@ -60,7 +60,7 @@ datasets:
     datatype: String
   - name: C_COMMENT
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: C_COMMENT
     dimension: {}
@@ -68,7 +68,7 @@ datasets:
     datatype: String
   - name: customer_label
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: TABLEAU
         expression: '[C_NAME] + '' - '' + [C_MKTSEGMENT]'
       - dialect: SNOWFLAKE
@@ -98,63 +98,63 @@ datasets:
   fields:
   - name: L_ORDERKEY
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: L_ORDERKEY
     label: L Orderkey
     datatype: Integer
   - name: L_PARTKEY
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: L_PARTKEY
     label: L Partkey
     datatype: Integer
   - name: L_SUPPKEY
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: L_SUPPKEY
     label: L Suppkey
     datatype: Integer
   - name: L_LINENUMBER
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: L_LINENUMBER
     label: L Linenumber
     datatype: Integer
   - name: L_QUANTITY
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: L_QUANTITY
     label: L Quantity
     datatype: Float
   - name: L_EXTENDEDPRICE
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: L_EXTENDEDPRICE
     label: L Extendedprice
     datatype: Float
   - name: L_DISCOUNT
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: L_DISCOUNT
     label: L Discount
     datatype: Float
   - name: L_TAX
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: L_TAX
     label: L Tax
     datatype: Float
   - name: L_RETURNFLAG
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: L_RETURNFLAG
     dimension: {}
@@ -162,7 +162,7 @@ datasets:
     datatype: String
   - name: L_LINESTATUS
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: L_LINESTATUS
     dimension: {}
@@ -170,7 +170,7 @@ datasets:
     datatype: String
   - name: L_SHIPDATE
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: L_SHIPDATE
     dimension:
@@ -179,7 +179,7 @@ datasets:
     datatype: Date
   - name: L_COMMITDATE
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: L_COMMITDATE
     dimension:
@@ -188,7 +188,7 @@ datasets:
     datatype: Date
   - name: L_RECEIPTDATE
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: L_RECEIPTDATE
     dimension:
@@ -197,7 +197,7 @@ datasets:
     datatype: Date
   - name: L_SHIPINSTRUCT
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: L_SHIPINSTRUCT
     dimension: {}
@@ -205,7 +205,7 @@ datasets:
     datatype: String
   - name: L_SHIPMODE
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: L_SHIPMODE
     dimension: {}
@@ -213,7 +213,7 @@ datasets:
     datatype: String
   - name: L_COMMENT
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: L_COMMENT
     dimension: {}
@@ -229,14 +229,14 @@ datasets:
   fields:
   - name: N_NATIONKEY
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: N_NATIONKEY
     label: N Nationkey
     datatype: Integer
   - name: N_NAME
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: N_NAME
     dimension: {}
@@ -244,14 +244,14 @@ datasets:
     datatype: String
   - name: N_REGIONKEY
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: N_REGIONKEY
     label: N Regionkey
     datatype: Integer
   - name: N_COMMENT
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: N_COMMENT
     dimension: {}
@@ -267,21 +267,21 @@ datasets:
   fields:
   - name: O_ORDERKEY
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: O_ORDERKEY
     label: O Orderkey
     datatype: Integer
   - name: O_CUSTKEY
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: O_CUSTKEY
     label: O Custkey
     datatype: Integer
   - name: O_ORDERSTATUS
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: O_ORDERSTATUS
     dimension: {}
@@ -289,14 +289,14 @@ datasets:
     datatype: String
   - name: O_TOTALPRICE
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: O_TOTALPRICE
     label: O Totalprice
     datatype: Float
   - name: O_ORDERDATE
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: O_ORDERDATE
     dimension:
@@ -305,7 +305,7 @@ datasets:
     datatype: Date
   - name: O_ORDERPRIORITY
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: O_ORDERPRIORITY
     dimension: {}
@@ -313,7 +313,7 @@ datasets:
     datatype: String
   - name: O_CLERK
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: O_CLERK
     dimension: {}
@@ -321,14 +321,14 @@ datasets:
     datatype: String
   - name: O_SHIPPRIORITY
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: O_SHIPPRIORITY
     label: O Shippriority
     datatype: Integer
   - name: O_COMMENT
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: O_COMMENT
     dimension: {}
@@ -344,14 +344,14 @@ datasets:
   fields:
   - name: P_PARTKEY
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: P_PARTKEY
     label: P Partkey
     datatype: Integer
   - name: P_NAME
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: P_NAME
     dimension: {}
@@ -359,7 +359,7 @@ datasets:
     datatype: String
   - name: P_MFGR
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: P_MFGR
     dimension: {}
@@ -367,7 +367,7 @@ datasets:
     datatype: String
   - name: P_BRAND
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: P_BRAND
     dimension: {}
@@ -375,7 +375,7 @@ datasets:
     datatype: String
   - name: P_TYPE
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: P_TYPE
     dimension: {}
@@ -383,14 +383,14 @@ datasets:
     datatype: String
   - name: P_SIZE
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: P_SIZE
     label: P Size
     datatype: Integer
   - name: P_CONTAINER
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: P_CONTAINER
     dimension: {}
@@ -398,14 +398,14 @@ datasets:
     datatype: String
   - name: P_RETAILPRICE
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: P_RETAILPRICE
     label: P Retailprice
     datatype: Float
   - name: P_COMMENT
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: P_COMMENT
     dimension: {}
@@ -421,14 +421,14 @@ datasets:
   fields:
   - name: S_SUPPKEY
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: S_SUPPKEY
     label: S Suppkey
     datatype: Integer
   - name: S_NAME
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: S_NAME
     dimension: {}
@@ -436,7 +436,7 @@ datasets:
     datatype: String
   - name: S_ADDRESS
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: S_ADDRESS
     dimension: {}
@@ -444,14 +444,14 @@ datasets:
     datatype: String
   - name: S_NATIONKEY
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: S_NATIONKEY
     label: S Nationkey
     datatype: Integer
   - name: S_PHONE
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: S_PHONE
     dimension: {}
@@ -459,14 +459,14 @@ datasets:
     datatype: String
   - name: S_ACCTBAL
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: S_ACCTBAL
     label: S Acctbal
     datatype: Float
   - name: S_COMMENT
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: S_COMMENT
     dimension: {}
@@ -516,7 +516,7 @@ relationships:
 metrics:
 - name: total_revenue
   expression:
-    dialects:
+    nonportable_dialects:
     - dialect: TABLEAU
       expression: SUM([LINEITEM].[L_EXTENDEDPRICE] * (1 - [LINEITEM].[L_DISCOUNT]))
     - dialect: SNOWFLAKE
@@ -536,7 +536,7 @@ metrics:
           name: total_revenue
 - name: revenue_per_customer
   expression:
-    dialects:
+    nonportable_dialects:
     - dialect: TABLEAU
       expression: SUM([LINEITEM].[L_EXTENDEDPRICE] * (1 - [LINEITEM].[L_DISCOUNT]))
         / COUNTD([CUSTOMER].[C_CUSTKEY])

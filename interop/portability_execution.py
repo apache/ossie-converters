@@ -161,7 +161,7 @@ def _portable_text(expression_obj, prefer=None):
     """Return (tag, raw expression) under a portable tag, preferring ``prefer``.
 
     Read the way the grader reads it (apache/ossie#642): the portable ``sql`` form
-    is OSSIE_SQL_2026 and shadows an OSSIE_SQL_2026 entry in ``dialects``, and the
+    is OSSIE_SQL_2026 and shadows an OSSIE_SQL_2026 entry in ``nonportable_dialects``, and the
     OSSIE_SQL_2026 form comes ahead of an ANSI_SQL entry listed before it."""
     if not isinstance(expression_obj, dict):
         return None, None
@@ -169,7 +169,7 @@ def _portable_text(expression_obj, prefer=None):
     sql = expression_obj.get("sql")
     if isinstance(sql, str) and sql.strip():
         portable["OSSIE_SQL_2026"] = sql
-    for entry in expression_obj.get("dialects") or []:
+    for entry in expression_obj.get("nonportable_dialects") or []:
         if (
             isinstance(entry, dict)
             and entry.get("dialect") in grader().PORTABLE_DIALECTS
