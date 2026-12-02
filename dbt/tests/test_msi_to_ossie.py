@@ -29,6 +29,10 @@ from ossie import OssieDataType, OssieDialect, OssieSemanticModel
 from ossie_dbt.msi_to_ossie import MSIToOssieConverter
 from metricflow_semantics.model.dbt_manifest_parser import parse_manifest_from_dbt_generated_manifest
 from metricflow_semantic_interfaces.implementations.element_config import PydanticSemanticLayerElementConfig
+from metricflow_semantic_interfaces.implementations.elements.measure import (
+    PydanticMeasure,
+    PydanticNonAdditiveDimensionParameters,
+)
 from metricflow_semantic_interfaces.implementations.metric import (
     PydanticConversionTypeParams,
     PydanticCumulativeTypeParams,
@@ -405,8 +409,9 @@ class TestEntityKeyExtraction:
         "entity_type, name, expr, expected_pk, expected_uk",
         [
             (EntityType.PRIMARY, "order_id", None, ["order_id"], None),
-            (EntityType.PRIMARY, "order_id", "id", ["id"], None),
+            (EntityType.PRIMARY, "order_id", "id", ["order_id"], None),
             (EntityType.UNIQUE, "email", None, None, [["email"]]),
+            (EntityType.UNIQUE, "email", "LOWER(email_address)", None, [["email"]]),
             (EntityType.FOREIGN, "user_id", None, None, None),
         ],
     )
@@ -427,6 +432,7 @@ class TestEntityKeyExtraction:
         dataset = result.datasets[0]
         assert dataset.primary_key == expected_pk
         assert dataset.unique_keys == expected_uk
+        assert _fields(result)[0].expression.dialects[0].expression == (expr or name)
 
 
 class TestFieldOrdering:
@@ -485,8 +491,8 @@ class TestRelationshipConversion:
         rel = rels[0]
         assert rel.from_dataset == "bookings"
         assert rel.to == "listings"
-        assert rel.from_columns == ["listing_id"]
-        assert rel.to_columns == ["listing_id"]
+        assert rel.from_columns == ["listing"]
+        assert rel.to_columns == ["listing"]
 
     def test_same_type_entities_produce_relationship(self) -> None:
         users_a = semantic_model_with_guaranteed_meta(
@@ -502,8 +508,8 @@ class TestRelationshipConversion:
         rels = result.relationships
         assert rels is not None
         assert len(rels) == 1
-        assert rels[0].from_columns == ["user_id"]
-        assert rels[0].to_columns == ["uid"]
+        assert rels[0].from_columns == ["user"]
+        assert rels[0].to_columns == ["user"]
 
     def test_single_dataset_with_entity_produces_no_relationship(self) -> None:
         bookings = semantic_model_with_guaranteed_meta(
@@ -548,7 +554,7 @@ class TestRelationshipConversion:
         assert pairs == {("users_a", "users_b"), ("orders", "users_a"), ("orders", "users_b")}
         assert result.to_ossie_yaml() == snapshot
 
-    def test_columns_use_expr_when_present(self) -> None:
+    def test_endpoints_use_field_names_when_source_expressions_differ(self) -> None:
         listings = semantic_model_with_guaranteed_meta(
             name="listings",
             entities=[_entity("listing", entity_type=EntityType.PRIMARY, expr="lid")],
@@ -562,8 +568,10 @@ class TestRelationshipConversion:
         rels = result.relationships
         assert rels is not None
         rel = rels[0]
-        assert rel.from_columns == ["fk_lid"]
-        assert rel.to_columns == ["lid"]
+        assert rel.from_columns == ["listing"]
+        assert rel.to_columns == ["listing"]
+        assert _fields(result, dataset_idx=0)[0].expression.dialects[0].expression == "lid"
+        assert _fields(result, dataset_idx=1)[0].expression.dialects[0].expression == "fk_lid"
 
     def test_columns_fall_back_to_name_without_expr(self) -> None:
         listings = semantic_model_with_guaranteed_meta(
@@ -1616,6 +1624,50 @@ class TestConverterIssues:
         assert [i.element_name for i in derived_issues] == ["month_over_month_growth"]
         assert {m.name for m in _ossie_metrics(result.output)} == {"revenue"}
 
+    def test_non_additive_metric_is_dropped(self) -> None:
+        # Stock on hand: the last count per store, summed. A plain SUM over all rows would be wrong.
+        non_additive = PydanticNonAdditiveDimensionParameters(
+            name="counted_on", window_choice=AggregationType.MAX, window_groupings=["store"]
+        )
+        on_measure = semantic_model_with_guaranteed_meta(
+            name="inventory",
+            measures=[
+                PydanticMeasure(
+                    name="stock", agg=AggregationType.SUM, expr="stock", non_additive_dimension=non_additive
+                )
+            ],
+        )
+        on_metric = _metric_with_agg("stock_on_hand", AggregationType.SUM, "stock", "inventory")
+        assert on_metric.type_params.metric_aggregation_params is not None
+        on_metric.type_params.metric_aggregation_params.non_additive_dimension = non_additive
+        derived = PydanticMetric(
+            name="double_stock",
+            description=None,
+            type=MetricType.DERIVED,
+            type_params=PydanticMetricTypeParams(
+                expr="stock_on_hand * 2",
+                metrics=[PydanticMetricInput(name="stock_on_hand")],
+            ),
+            filter=None,
+            metadata=default_meta(),
+            config=None,
+        )
+
+        for manifest in (
+            _manifest(semantic_models=[on_measure], metrics=[_simple_metric("stock_on_hand", "stock"), derived]),
+            _manifest(
+                semantic_models=[semantic_model_with_guaranteed_meta(name="inventory")],
+                metrics=[on_metric, derived],
+            ),
+        ):
+            result = MSIToOssieConverter().convert(manifest)
+
+            assert result.output.metrics is None
+            assert result.issues == [
+                ConverterIssue(ConverterIssueType.NON_PORTABLE_METRIC_SEMANTICS, "stock_on_hand"),
+                ConverterIssue(ConverterIssueType.NON_PORTABLE_METRIC_SEMANTICS, "double_stock"),
+            ]
+
     def test_derived_metric_with_offset_to_grain_input_is_dropped(self) -> None:
         sm = semantic_model_with_guaranteed_meta(
             name="orders",
@@ -1908,25 +1960,66 @@ class TestMetricFilterFlattening:
         )
         assert result.to_ossie_yaml() == snapshot
 
-    def test_jinja_dimension_reference_rendered(self) -> None:
+    @pytest.mark.parametrize(
+        ("reference", "field"),
+        [
+            ("Dimension('order_id__country')", "orders.country"),
+            ("Dimension('country')", "orders.country"),
+            ("TimeDimension('ordered_at')", "orders.ordered_at"),
+            ("Entity('customer_id')", "orders.customer_id"),
+            ("Dimension('customer_id__country')", "customer_id__country"),
+            ("TimeDimension('ordered_at', 'week')", "ordered_at__week"),
+        ],
+    )
+    def test_jinja_filter_resolution_stays_within_the_input_dataset(self, reference: str, field: str) -> None:
         sm = semantic_model_with_guaranteed_meta(
             name="orders",
-            measures=[_measure("revenue", agg=AggregationType.SUM, expr="amount")],
+            entities=[_entity("order_id"), _entity("customer_id", EntityType.FOREIGN)],
+            dimensions=[
+                _dimension("country", expr="country_code"),
+                _dimension("ordered_at", DimensionType.TIME, granularity=TimeGranularity.DAY),
+                _dimension("amount"),
+            ],
         )
-        metric = PydanticMetric(
-            name="us_revenue",
-            description=None,
-            type=MetricType.SIMPLE,
-            type_params=PydanticMetricTypeParams(measure=PydanticMetricInputMeasure(name="revenue")),
-            filter=_filter("{{ Dimension('order__country') }} = 'US'"),
-            metadata=default_meta(),
-            config=None,
+        metric = _metric_with_agg(
+            "filtered_revenue",
+            AggregationType.SUM,
+            "amount",
+            "orders",
+            filter_sql=f"{{{{ {reference} }}}} IS NOT NULL",
         )
         result = MSIToOssieConverter().convert(_manifest(semantic_models=[sm], metrics=[metric])).output
 
         assert (
             _ossie_metrics(result)[0].expression.dialects[0].expression
-            == "SUM(CASE WHEN order__country = 'US' THEN orders.amount END)"
+            == f"SUM(CASE WHEN {field} IS NOT NULL THEN orders.amount END)"
+        )
+
+    def test_inherited_jinja_filter_uses_each_input_metrics_dataset(self) -> None:
+        models = [
+            semantic_model_with_guaranteed_meta(name=name, dimensions=[_dimension("status"), _dimension("amount")])
+            for name in ("orders", "returns")
+        ]
+        revenue = _metric_with_agg("revenue", AggregationType.SUM, "amount", "orders")
+        refunds = _metric_with_agg("refunds", AggregationType.SUM, "amount", "returns")
+        ratio = PydanticMetric(
+            name="completed_refund_ratio",
+            type=MetricType.RATIO,
+            type_params=PydanticMetricTypeParams(
+                numerator=PydanticMetricInput(name="refunds"),
+                denominator=PydanticMetricInput(name="revenue"),
+            ),
+            filter=_filter("{{ Dimension('status') }} = 'completed'"),
+            metadata=default_meta(),
+        )
+        result = (
+            MSIToOssieConverter().convert(_manifest(semantic_models=models, metrics=[revenue, refunds, ratio])).output
+        )
+
+        exported = next(metric for metric in _ossie_metrics(result) if metric.name == ratio.name)
+        assert exported.expression.dialects[0].expression == (
+            "(SUM(CASE WHEN returns.status = 'completed' THEN returns.amount END))"
+            " / NULLIF(SUM(CASE WHEN orders.status = 'completed' THEN orders.amount END), 0)"
         )
 
     def test_ratio_metric_filter_propagated_to_both_sides(self) -> None:

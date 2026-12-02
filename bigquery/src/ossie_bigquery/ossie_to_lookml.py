@@ -66,7 +66,7 @@ _DATE_PARTS = {
     "YEAR": "YEAR", "YEARS": "YEAR", "YY": "YEAR", "YYYY": "YEAR",
     "QUARTER": "QUARTER", "QUARTERS": "QUARTER",
     "MONTH": "MONTH", "MONTHS": "MONTH", "MM": "MONTH",
-    "WEEK": "WEEK", "WEEKS": "WEEK",  # DATE_ADD; DATE_DIFF uses WEEK(MONDAY)
+    "WEEK": "WEEK", "WEEKS": "WEEK",  # DATE_ADD; DATE_DIFF and DATE_TRUNC use WEEK(MONDAY)
     "DAY": "DAY", "DAYS": "DAY", "DD": "DAY", "D": "DAY",
 }
 _TIMESTAMP_PARTS = {
@@ -771,7 +771,7 @@ def _prepare_tree(tree, expr, dialect, context):
 
 
 def _rewrite_ossie_date_functions(tree, original, dialect, context):
-    """Rewrite DATEADD/DATEDIFF bottom-up so nested calls are rewritten too.
+    """Rewrite DATE_TRUNC/DATEADD/DATEDIFF bottom-up so nested calls are rewritten too.
 
     sqlglot ``transform`` does not walk children of a replaced node, so a
     DATEADD whose amount is a DATEDIFF would keep the inner call in the
@@ -790,7 +790,8 @@ def _rewrite_ossie_date_functions(tree, original, dialect, context):
 
 
 def _rewrite_ossie_date_function(node, original, dialect, context):
-    """DATEADD(part, n, d) -> DATE_ADD(d, INTERVAL n PART);
+    """DATE_TRUNC('week', d) -> DATE_TRUNC(d, WEEK(MONDAY));
+    DATEADD(part, n, d) -> DATE_ADD(d, INTERVAL n PART);
     DATEDIFF(part, start, end) -> DATE_DIFF(end, start, PART)."""
     if isinstance(node, exp.Anonymous):
         name = str(node.this).upper()
@@ -799,6 +800,13 @@ def _rewrite_ossie_date_function(node, original, dialect, context):
             return _rewrite_date_add(args[0], args[1], args[2], context) or node
         if name in _DATE_DIFF_NAMES and len(args) == 3:
             return _rewrite_date_diff(args[0], args[1], args[2], original, context) or node
+        return node
+    if isinstance(node, exp.DateTrunc) and dialect != "BIGQUERY":
+        # BigQuery bare WEEK starts Sunday; Ossie DATE_TRUNC('week', ...) is Monday.
+        if _date_part_name(node.args.get("unit")) == "WEEK":
+            updated = node.copy()
+            updated.set("unit", exp.var(_monday_week_unit("WEEK")))
+            return updated
         return node
     if isinstance(node, exp.DateDiff) and dialect != "BIGQUERY":
         # Default reader: DATEDIFF(day, start, end) has this=day (a column)
@@ -809,11 +817,13 @@ def _rewrite_ossie_date_function(node, original, dialect, context):
             return node
         part = _date_part_name(node.this)
         if part and not _date_part_name(node.args.get("unit")):
-            end = _end_from_unit(node.args.get("unit"), original)
+            end = _end_from_unit(
+                node.args.get("unit"), _datediff_end_source(node, original)
+            )
             return exp.DateDiff(
                 this=end,
                 expression=node.expression,
-                unit=exp.var(_date_diff_unit(part)),
+                unit=exp.var(_monday_week_unit(part)),
             )
     return node
 
@@ -836,7 +846,7 @@ def _rewrite_date_diff(unit, start, end, original, context):
     if not part:
         return None
     return exp.DateDiff(
-        this=end, expression=start, unit=exp.var(_date_diff_unit(part))
+        this=end, expression=start, unit=exp.var(_monday_week_unit(part))
     )
 
 
@@ -858,7 +868,7 @@ def _date_part_name(node):
     return _DATE_PARTS.get(token.upper()) if token else None
 
 
-def _date_diff_unit(part: str) -> str:
+def _monday_week_unit(part: str) -> str:
     """BigQuery ``WEEK`` starts Sunday; Ossie ``DATE_TRUNC('week', ...)`` is Monday."""
     return "WEEK(MONDAY)" if part == "WEEK" else part
 
@@ -897,8 +907,73 @@ def _end_from_unit(unit, original):
     return exp.column(match.group(0) if match else name)
 
 
+def _datediff_end_source(node, original: str) -> str:
+    """The end-date argument of this DATEDIFF as written, or the call if unknown.
+
+    sqlglot stores that argument as an upper-case Var, so a quote search over
+    the whole expression would treat ``'SHIPPED'`` as the end date of
+    ``DATEDIFF(..., shipped)``.
+    """
+    call = _call_source(node, original)
+    end = _nth_arg_source(call, 2)
+    return end if end is not None else call
+
+
+def _call_source(node, original: str) -> str:
+    """The original text of this call, from the function name through ``)``."""
+    start = node.meta.get("start") if node.meta else None
+    if isinstance(start, int) and original:
+        open_paren = original.find("(", start)
+        if open_paren >= 0:
+            depth = 0
+            for index, char in enumerate(original[open_paren:], open_paren):
+                if char == "(":
+                    depth += 1
+                elif char == ")":
+                    depth -= 1
+                    if depth == 0:
+                        return original[start : index + 1]
+    return node.sql()
+
+
+def _nth_arg_source(call: str, n: int) -> str | None:
+    """The n-th top-level argument of ``NAME(...)``, 0-based."""
+    open_paren = call.find("(")
+    if open_paren < 0 or not call.endswith(")"):
+        return None
+    inner = call[open_paren + 1 : -1]
+    args: list[str] = []
+    start = 0
+    depth = 0
+    in_single = in_double = False
+    for index, char in enumerate(inner):
+        if in_single:
+            if char == "'":
+                in_single = False
+            continue
+        if in_double:
+            if char == '"':
+                in_double = False
+            continue
+        if char == "'":
+            in_single = True
+        elif char == '"':
+            in_double = True
+        elif char == "(":
+            depth += 1
+        elif char == ")":
+            depth -= 1
+        elif char == "," and depth == 0:
+            args.append(inner[start:index].strip())
+            start = index + 1
+    args.append(inner[start:].strip())
+    if 0 <= n < len(args):
+        return args[n]
+    return None
+
+
 def _is_date_literal(name, original):
-    """True when *name* was a single-quoted string in *original*.
+    """True when *name* was a single-quoted string in the end-date argument.
 
     Double quotes delimit an identifier in ANSI_SQL and OSSIE_SQL_2026.
     """
