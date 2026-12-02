@@ -913,6 +913,29 @@ def _mint_pre_aggregated_measures(
         datatype = metric.get("datatype")
         if datatype is None:
             continue
+        try:
+            data_type = datatypes.to_tml(datatype)
+        except ValueError:
+            # The field path has always caught this and degraded to the
+            # inferred type. A measure column may not: see above -- nothing
+            # here invents a type. So the metric is refused instead, the way
+            # one with no datatype already is, and this names the cause the
+            # refusal cannot. The refusal itself is
+            # TS-METRIC-SOURCE-MEASURE-UNTYPED, raised where the metric is
+            # built, once no column has been minted for it.
+            log.add(
+                code="TS-METRIC-DATATYPE-UNKNOWN",
+                severity=Severity.WARNING,
+                message=(
+                    f"metric {metric.get('name') or '<unnamed>'!r} declares "
+                    f"datatype {datatype!r}, which is not a recognised Ossie "
+                    f"datatype; no pre-aggregated measure column can be typed "
+                    f"from it. The metric is refused rather than typed by "
+                    f"guesswork"
+                ),
+                object_ref=f"metric:{metric.get('name') or '<unnamed>'}",
+            )
+            continue
         column = {
             "name": source_measure,
             "properties": {
@@ -921,7 +944,7 @@ def _mint_pre_aggregated_measures(
                 "index_type": "DONT_INDEX",
                 "is_pre_aggregated_measure": True,
             },
-            "db_column_properties": {"data_type": datatypes.to_tml(datatype)},
+            "db_column_properties": {"data_type": data_type},
         }
         if kind == "sql_view":
             column["sql_output_column"] = source_measure
@@ -2768,11 +2791,13 @@ def build_model(semantic_model: dict, tables: Sequence[TmlDocument], log: IssueL
                             f"metric composes source measure {source_measure!r} "
                             f"with AGG(), which ThoughtSpot carries as a "
                             f"pre-aggregated measure column. No such column could "
-                            f"be built: either the metric declares no datatype, "
-                            f"and the document states one nowhere else, or "
-                            f"dataset {dataset_prefix!r} declares "
-                            f"{source_measure!r} as a field, which a source "
-                            f"measure may not be. Give the metric a datatype"
+                            f"be built: the metric declares no datatype and "
+                            f"the document states one nowhere else, or it "
+                            f"declares one Ossie does not recognise (see "
+                            f"TS-METRIC-DATATYPE-UNKNOWN), or dataset "
+                            f"{dataset_prefix!r} declares {source_measure!r} "
+                            f"as a field, which a source measure may not be. "
+                            f"Give the metric a datatype Ossie recognises"
                         ),
                         object_ref=f"metric:{metric.get('name') or '<unnamed>'}",
                     )

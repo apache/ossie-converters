@@ -201,6 +201,41 @@ class TestWhatIsRefused:
             {"name": "total_revenue", "expression": {"sql": "total_revenue"}}])
         assert "TS-METRIC-SOURCE-MEASURE-UNTYPED" in codes
 
+    def test_an_unrecognised_datatype_refuses_only_its_own_metric(self):
+        # `Double` is the TML spelling and a warehouse type name, so it is
+        # the mistake an author actually makes. It is not an Ossie datatype,
+        # and `datatypes.to_tml` raises on it. Before this, that ValueError
+        # left `_mint_pre_aggregated_measures` uncaught and took the whole
+        # document down -- where the field path has caught the same error
+        # all along. One bad metric refuses one metric.
+        mistyped = [{"name": "Revenue", "datatype": "Double",
+                     "expression": {"sql": "AGG(source.total_revenue)"}}]
+        assert "TS-METRIC-DATATYPE-UNKNOWN" in self._codes(mistyped)
+
+    def test_the_unrecognised_datatype_is_named(self):
+        mistyped = [{"name": "Revenue", "datatype": "Double",
+                     "expression": {"sql": "AGG(source.total_revenue)"}}]
+        [issue] = [i for i in _convert(mistyped).issues.as_dicts()
+                   if i["code"] == "TS-METRIC-DATATYPE-UNKNOWN"]
+        assert "'Double'" in issue["message"]
+        assert issue["object_ref"] == "metric:Revenue"
+
+    def test_nothing_is_minted_for_an_unrecognised_datatype(self):
+        # Not typed by guesswork: a column silently typed INT64 over a
+        # DECIMAL measure is the failure this converter exists to prevent.
+        mistyped = [{"name": "Revenue", "datatype": "Double",
+                     "expression": {"sql": "AGG(source.total_revenue)"}}]
+        doc = build_table(_dataset(mistyped), IssueLog())
+        assert "total_revenue" not in {c["name"] for c in doc.body["columns"]}
+
+    def test_a_mistyped_metric_leaves_its_siblings_alone(self):
+        mistyped = [{"name": "Revenue", "datatype": "Double",
+                     "expression": {"sql": "AGG(source.total_revenue)"}},
+                    {"name": "Orders", "datatype": "Integer",
+                     "expression": {"sql": "AGG(source.order_count)"}}]
+        model = _convert(mistyped).documents.model.body
+        assert "Orders" in {c["name"] for c in model["columns"]}
+
     def test_a_refused_metric_leaves_the_model_importable(self):
         untyped = [{"name": "Revenue",
                     "expression": {"sql": "AGG(source.total_revenue)"}}]
