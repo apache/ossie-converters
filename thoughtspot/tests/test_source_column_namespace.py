@@ -230,3 +230,71 @@ class TestAnUndeclaredSourceColumnIsRefusedNotInvented:
         result = convert(document)
         built = [f["name"] for f in result.documents.model.body.get("formulas") or []]
         assert built == ["tot"]
+
+
+class TestAMintedMeasureIsNotASourceColumn:
+    """A pre-aggregated measure column is not in the source-column namespace.
+
+    `_mint_pre_aggregated_measures` adds a table column for every measure a
+    metric composes with `AGG(source.x)`, and it runs before
+    `_build_source_column_index`. Sweeping every physical column therefore
+    swept those in too, and `SUM(source.x)` -- correctly refused on its own
+    -- resolved against the minted column as soon as any sibling metric
+    AGGed the same measure. Two spellings of one document then meant
+    different things depending on a metric elsewhere in it.
+
+    Metric Scoping rule 9 is explicit: a consumer MUST reject a metric that
+    refers to a source measure outside `AGG`, and MUST NOT replace `AGG`
+    with an ordinary aggregate. Building `sum([orders::total_revenue])` over
+    a column the platform holds AGGREGATE does both.
+
+    The minted columns carry `is_pre_aggregated_measure`, which is what the
+    index now skips them by.
+    """
+
+    AGG = {"name": "rev", "datatype": "Decimal",
+           "expression": {"sql": "AGG(source.total_revenue)"}}
+    SUM = {"name": "bad", "datatype": "Decimal",
+           "expression": {"sql": "SUM(source.total_revenue)"}}
+
+    def _result(self, metrics):
+        return convert(_document(
+            [_ts_field("amount", "Amount", "AMT")], metrics=metrics))
+
+    def _formulas(self, metrics):
+        body = self._result(metrics).documents.model.body
+        return {f["name"]: f["expr"] for f in body.get("formulas") or []}
+
+    def _codes(self, metrics):
+        return {i["code"] for i in self._result(metrics).issues.as_dicts()}
+
+    def test_the_minted_column_is_not_in_the_index(self):
+        table = build_table(_document(
+            [_ts_field("amount", "Amount", "AMT")],
+            metrics=[self.AGG])["datasets"][0], IssueLog())
+        minted = {c["name"] for c in table.body["columns"]}
+        assert "total_revenue" in minted, "the sibling must really mint it"
+        assert "orders.total_revenue" not in _build_source_column_index(
+            {"orders": table})
+
+    def test_an_ordinary_field_is_still_in_the_index(self):
+        # The skip must be narrow: only the minted measures leave.
+        table = build_table(_document(
+            [_ts_field("amount", "Amount", "AMT")],
+            metrics=[self.AGG])["datasets"][0], IssueLog())
+        assert "orders.AMT" in _build_source_column_index({"orders": table})
+
+    def test_sum_of_a_source_measure_is_refused_beside_its_agg_sibling(self):
+        assert "TS-METRIC-SOURCE-COLUMN-UNDECLARED" in self._codes(
+            [self.AGG, self.SUM])
+
+    def test_it_builds_no_formula_over_the_minted_column(self):
+        assert "bad" not in self._formulas([self.AGG, self.SUM])
+
+    def test_the_order_of_the_metrics_does_not_change_the_answer(self):
+        assert "TS-METRIC-SOURCE-COLUMN-UNDECLARED" in self._codes(
+            [self.SUM, self.AGG])
+
+    def test_the_agg_sibling_is_still_built(self):
+        body = self._result([self.AGG, self.SUM]).documents.model.body
+        assert "rev" in {c["name"] for c in body["columns"]}

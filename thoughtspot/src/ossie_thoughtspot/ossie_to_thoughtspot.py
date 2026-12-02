@@ -2076,6 +2076,18 @@ def _build_source_column_index(
             display_name = column.get("name")
             if not display_name:
                 continue
+            if (column.get("properties") or {}).get("is_pre_aggregated_measure"):
+                # Minted by `_mint_pre_aggregated_measures`, which runs
+                # before this index is built. It is a measure of the source,
+                # not a column of it, and a measure is not in this
+                # namespace: Metric Scoping rule 9 says a consumer MUST
+                # reject a reference to a source measure outside `AGG()`,
+                # and MUST NOT replace `AGG` with an ordinary aggregate.
+                # Indexing it did both -- `SUM(source.x)`, refused on its
+                # own, resolved here as soon as a sibling metric AGGed the
+                # same measure, and built an ordinary `sum()` over a column
+                # ThoughtSpot holds AGGREGATE.
+                continue
             source_column = (
                 column.get("db_column_name")
                 or column.get("sql_output_column")
