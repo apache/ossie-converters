@@ -656,6 +656,54 @@ def test_split_links_pick_their_dataset_from_all_links_of_the_table_pair() -> No
     }
 
 
+def test_links_a_join_leaves_pick_their_dataset_from_all_links_of_the_pair() -> None:
+    """The join covers customer_id; referrer_id alone fits both terms."""
+    native = _physical_fk_native(
+        ["referrer_id"],
+        [],
+        [("customer_id", "customer_id"), ("referrer_id", "customer_id")],
+    )
+    tables = _table_ids(native)
+    orders_columns = {
+        column["name"]: column["id"]
+        for table in native["data_layer"]["databases"][0]["schemas"][0]["tables"]
+        if table["name"] == "orders"
+        for column in table["columns"]
+    }
+    _add_attribute(native, "orders", orders_columns["referrer_id"])
+    native["semantic_layer"]["terms"].append(
+        {
+            "id": "order-summary-term",
+            "name": "order_summary",
+            "description": "",
+            "represents": [tables["orders"]],
+            "columns_attributes": [
+                {
+                    "id": "order-summary-referrer",
+                    "name": "referrer_id",
+                    "description": "",
+                    "column_id": orders_columns["referrer_id"],
+                }
+            ],
+        }
+    )
+    native["data_layer"]["joins"] = [
+        {
+            "source_table_id": tables["orders"],
+            "target_table_id": tables["customers"],
+            "join_columns": [{"source": "customer_id", "target": "customer_id"}],
+        }
+    ]
+
+    ossie = yaml.safe_load(convert_auto_ontology_to_ossie(yaml.safe_dump(native)))
+
+    # Only orders has both linking columns, so both relationships leave it.
+    assert [(item["from"], item["to"]) for item in ossie["relationships"]] == [
+        ("orders", "customers"),
+        ("orders", "customers"),
+    ]
+
+
 def test_a_composite_key_known_only_from_semantic_fks_stays_one_relationship() -> None:
     native = _physical_fk_native(["region"], ["region"], [])
     native["data_layer"]["foreign_keys"] = []

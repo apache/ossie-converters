@@ -1673,12 +1673,48 @@ def _relationships_from_auto_ontology(
         if not source or not target:
             continue
         table_pair = (source["table_id"], target["table_id"])
-        if (source["name"], target["name"]) in join_links[table_pair]:
-            continue
         if table_pair[0] in datasets_by_table and table_pair[1] in datasets_by_table:
             fk_links[table_pair].append((source["name"], target["name"]))
+
+    def remaining_dataset(table_id: str, *column_lists: list[str]) -> str | None:
+        for columns in column_lists:
+            try:
+                return dataset(table_id, columns)
+            except AutoOntologyConversionError:
+                continue
+        return None
+
     for (source_table_id, target_table_id), links in fk_links.items():
-        add_links(source_table_id, target_table_id, links)
+        covered = join_links.get((source_table_id, target_table_id))
+        if covered is None:
+            add_links(source_table_id, target_table_id, links)
+            continue
+        # The links a join leaves still belong to the datasets that all links
+        # of the pair point to, as when there is no join; failing that, to the
+        # ones the remaining links fit. Before joins stood for their own links
+        # only, a join hid every foreign key of its pair, so links that fit no
+        # one dataset are left out rather than failing the export.
+        remaining = [link for link in links if link not in covered]
+        if not remaining:
+            continue
+        from_name = remaining_dataset(
+            source_table_id,
+            [source for source, _ in links],
+            [source for source, _ in remaining],
+        )
+        to_name = remaining_dataset(
+            target_table_id,
+            [target for _, target in links],
+            [target for _, target in remaining],
+        )
+        if from_name and to_name:
+            add_links(
+                source_table_id,
+                target_table_id,
+                remaining,
+                from_name=from_name,
+                to_name=to_name,
+            )
 
     semantic_links: dict[tuple[str, str, str, str], list[tuple[str, str]]] = (
         defaultdict(list)
