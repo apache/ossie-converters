@@ -410,9 +410,8 @@ def test_import_report_distinguishes_dax_outcomes(tmp_path, translate, expressio
     assert entry["table"] == "Orders"
     metric = yaml.safe_load(output.read_text())["metrics"][0]
     dialects = metric["expression"]["nonportable_dialects"]
-    assert {e["dialect"] for e in dialects} == (
-        {"DAX", "OSSIE_SQL_2026"} if status == "translated" else {"DAX"}
-    )
+    assert {e["dialect"] for e in dialects} == {"DAX"}
+    assert ("sql" in metric["expression"]) == (status == "translated")
     if reason == "dax_translation_refused":
         assert entry["detail"]
         assert any(entry["detail"] in warning for warning in recorded["warnings"])
@@ -524,10 +523,8 @@ def test_calculated_column_translation_keeps_report_paths_and_metric_outcomes(tm
     column = yaml.safe_load(output.read_text())["datasets"][0]["fields"][1]
     dialects = {d["dialect"]: d["expression"] for d in column["expression"]["nonportable_dialects"]}
     assert dialects["DAX"] == "Orders[Amount] * 1.2"
-    if translate:
-        assert dialects["OSSIE_SQL_2026"] == "amount * 1.2"
-    else:
-        assert set(dialects) == {"DAX"}
+    assert set(dialects) == {"DAX"}
+    assert column["expression"].get("sql") == ("amount * 1.2" if translate else None)
 
 
 @pytest.mark.parametrize(
@@ -565,9 +562,8 @@ def test_calculated_column_report_distinguishes_dax_outcomes(
     assert entry["table"] == "People"
     field = yaml.safe_load(output.read_text())["datasets"][0]["fields"][1]
     dialects = field["expression"]["nonportable_dialects"]
-    assert {d["dialect"] for d in dialects} == (
-        {"DAX", "OSSIE_SQL_2026"} if status == "translated" else {"DAX"}
-    )
+    assert {d["dialect"] for d in dialects} == {"DAX"}
+    assert ("sql" in field["expression"]) == (status == "translated")
     assert next(d["expression"] for d in dialects if d["dialect"] == "DAX") == expression
     if reason == "dax_translation_refused":
         assert entry["detail"]

@@ -448,7 +448,8 @@ Concretely:
 
 - A Power BI measure becomes a metric with a `DAX` dialect expression, not a SQL one.
   With the opt-in `--translate-dax`, a measure or calculated column whose translation is
-  exact also gets an `OSSIE_SQL_2026` expression, with the DAX kept beside it (see below).
+  exact also gets the portable `sql` (`OSSIE_SQL_2026`), with the DAX kept beside it as a
+  `nonportable_dialects` entry (see below).
 - On export, a metric becomes a measure from `DAX` or a supported SQL-to-DAX
   translation. Untranslatable SQL gets a warning and an annotated `BLANK()` measure.
 - A field expression becomes a TMSL `sourceColumn` only when it is a single column
@@ -657,9 +658,10 @@ warnings and supply a DAX expression before using the exported model for analysi
 ### DAX measures and calculated columns (opt-in `--translate-dax`)
 
 By default an imported measure keeps only its DAX. With `--translate-dax`, the import
-also translates a measure to `OSSIE_SQL_2026` when the translation is exact, and keeps
-the original DAX as a second dialect, so nothing is lost and Power BI export still uses
-the DAX. A measure that cannot be translated exactly stays DAX only, with a warning that
+also translates a measure to `OSSIE_SQL_2026` when the translation is exact. The
+translation is written to the expression's top-level `sql`, the only place where the
+specification defines expression semantics, and the original DAX stays as a
+`nonportable_dialects` entry, so nothing is lost and Power BI export still uses the DAX. A measure that cannot be translated exactly stays DAX only, with a warning that
 names the reason.
 
 Translated: `SUM`, `AVERAGE`, `MIN`, `MAX`, `COUNTA` and `DISTINCTCOUNTNOBLANK` over one
