@@ -236,6 +236,65 @@ class TestWhatIsRefused:
         model = _convert(mistyped).documents.model.body
         assert "Orders" in {c["name"] for c in model["columns"]}
 
+    def test_a_mistyped_metric_is_refused_beside_a_sibling_on_the_same_measure(self):
+        # The hole the first fix left. `_mint_pre_aggregated_measures`
+        # skipped the mistyped metric, but `build_model` then found the
+        # column the SIBLING had minted and built the metric anyway --
+        # typed from the sibling's `Integer`. A column silently typed
+        # INT64 over a Double measure is the failure this file exists to
+        # prevent, and the refusal must come from the metric's own
+        # datatype, never from whether some column happens to exist.
+        both = [{"name": "Revenue", "datatype": "Double",
+                 "expression": {"sql": "AGG(source.total_revenue)"}},
+                {"name": "Orders", "datatype": "Integer",
+                 "expression": {"sql": "AGG(source.total_revenue)"}}]
+        assert "TS-METRIC-DATATYPE-UNKNOWN" in self._codes(both)
+        assert "Revenue" not in {
+            c["name"] for c in _convert(both).documents.model.body["columns"]}
+
+    def test_the_refusal_does_not_depend_on_the_metric_order(self):
+        reversed_order = [{"name": "Orders", "datatype": "Integer",
+                           "expression": {"sql": "AGG(source.total_revenue)"}},
+                          {"name": "Revenue", "datatype": "Double",
+                           "expression": {"sql": "AGG(source.total_revenue)"}}]
+        assert "TS-METRIC-DATATYPE-UNKNOWN" in self._codes(reversed_order)
+
+    def test_an_untyped_metric_is_refused_beside_such_a_sibling_too(self):
+        # Same hole, reached by the older `datatype is None` path, which
+        # predates the review. It was silent: no issue of any kind.
+        both = [{"name": "Untyped",
+                 "expression": {"sql": "AGG(source.total_revenue)"}},
+                {"name": "Orders", "datatype": "Integer",
+                 "expression": {"sql": "AGG(source.total_revenue)"}}]
+        assert "TS-METRIC-SOURCE-MEASURE-UNTYPED" in self._codes(both)
+        assert "Untyped" not in {
+            c["name"] for c in _convert(both).documents.model.body["columns"]}
+
+    def test_the_well_typed_sibling_is_still_built(self):
+        both = [{"name": "Revenue", "datatype": "Double",
+                 "expression": {"sql": "AGG(source.total_revenue)"}},
+                {"name": "Orders", "datatype": "Integer",
+                 "expression": {"sql": "AGG(source.total_revenue)"}}]
+        assert "Orders" in {
+            c["name"] for c in _convert(both).documents.model.body["columns"]}
+
+    def test_a_non_dict_properties_does_not_abort_the_document(self):
+        # `unsurfaced_columns[]` is restored verbatim from the stash, so a
+        # hand-edited document can carry a string or a list there. Both
+        # readers of `is_pre_aggregated_measure` used
+        # `column.get("properties") or {}`, which raises AttributeError and
+        # takes every dataset down.
+        dataset = _dataset(AGG_REVENUE)
+        dataset["nonportable_extensions"] = [{
+            "vendor_name": "THOUGHTSPOT",
+            "data": {"_v": 1,
+                     "unsurfaced_columns": [{"name": "junk",
+                                             "properties": "not-a-dict"}]}}]
+        result = convert({"version": "0.3.0.dev0", "name": "sales",
+                          "datasets": [dataset]})
+        assert "junk" in {c["name"]
+                          for c in result.documents.tables[0].body["columns"]}
+
     def test_a_refused_metric_leaves_the_model_importable(self):
         untyped = [{"name": "Revenue",
                     "expression": {"sql": "AGG(source.total_revenue)"}}]

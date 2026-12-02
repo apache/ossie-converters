@@ -871,6 +871,45 @@ def _pre_aggregated_source_measure(metric: dict) -> str | None:
     return None
 
 
+def _is_pre_aggregated(column: dict) -> bool:
+    """Whether a built physical column is a pre-aggregated measure column.
+
+    `properties` is restored verbatim from a stashed `unsurfaced_columns[]`
+    entry, so in a hand-edited document it can be a string or a list. Both
+    readers of this flag went through `column.get("properties") or {}`,
+    which raises `AttributeError` on either and takes the whole document
+    down. One spelling, in one place, so the guard cannot go missing from
+    one of them again.
+    """
+    properties = column.get("properties")
+    return bool(
+        isinstance(properties, dict)
+        and properties.get("is_pre_aggregated_measure")
+    )
+
+
+def _pre_aggregated_data_type(metric: dict) -> tuple[str | None, str | None]:
+    """The TML `data_type` for this metric's pre-aggregated measure column.
+
+    Returns `(data_type, None)` when the metric's own `datatype` resolves,
+    and `(None, reason)` when it does not -- `"absent"` or `"unknown"`.
+
+    The metric's own `datatype` is the only place the document states the
+    measure's type, so it is the only thing that may decide it. A sibling
+    metric AGGing the same measure must never supply it: that is how a
+    metric declaring `Double` ended up with a column typed INT64 from a
+    sibling's `Integer`, which is the exact failure
+    `_mint_pre_aggregated_measures`'s docstring exists to prevent.
+    """
+    datatype = metric.get("datatype")
+    if datatype is None:
+        return None, "absent"
+    try:
+        return datatypes.to_tml(datatype), None
+    except ValueError:
+        return None, "unknown"
+
+
 def _mint_pre_aggregated_measures(
     dataset: dict, body: dict, kind: str, log: IssueLog, *, object_ref: str,
 ) -> None:
@@ -910,31 +949,13 @@ def _mint_pre_aggregated_measures(
             # forbids for a measure. Refused where the metric is built; not
             # silently overwritten here.
             continue
-        datatype = metric.get("datatype")
-        if datatype is None:
-            continue
-        try:
-            data_type = datatypes.to_tml(datatype)
-        except ValueError:
-            # The field path has always caught this and degraded to the
-            # inferred type. A measure column may not: see above -- nothing
-            # here invents a type. So the metric is refused instead, the way
-            # one with no datatype already is, and this names the cause the
-            # refusal cannot. The refusal itself is
-            # TS-METRIC-SOURCE-MEASURE-UNTYPED, raised where the metric is
-            # built, once no column has been minted for it.
-            log.add(
-                code="TS-METRIC-DATATYPE-UNKNOWN",
-                severity=Severity.WARNING,
-                message=(
-                    f"metric {metric.get('name') or '<unnamed>'!r} declares "
-                    f"datatype {datatype!r}, which is not a recognised Ossie "
-                    f"datatype; no pre-aggregated measure column can be typed "
-                    f"from it. The metric is refused rather than typed by "
-                    f"guesswork"
-                ),
-                object_ref=f"metric:{metric.get('name') or '<unnamed>'}",
-            )
+        data_type, _reason = _pre_aggregated_data_type(metric)
+        if data_type is None:
+            # Nothing here invents a type, and nothing here reports: the
+            # refusal belongs where the metric is built, which decides it
+            # from the metric's own datatype rather than from whether a
+            # column happens to exist. Skipping quietly keeps the two in
+            # step whichever order the metrics are declared in.
             continue
         column = {
             "name": source_measure,
@@ -970,7 +991,7 @@ def _pre_aggregated_measure_columns(
         if table_doc is None or not prefix:
             continue
         for column in _physical_columns_of(table_doc):
-            if not (column.get("properties") or {}).get("is_pre_aggregated_measure"):
+            if not _is_pre_aggregated(column):
                 continue
             display_name = column.get("name")
             source_name = (
@@ -2076,7 +2097,7 @@ def _build_source_column_index(
             display_name = column.get("name")
             if not display_name:
                 continue
-            if (column.get("properties") or {}).get("is_pre_aggregated_measure"):
+            if _is_pre_aggregated(column):
                 # Minted by `_mint_pre_aggregated_measures`, which runs
                 # before this index is built. It is a measure of the source,
                 # not a column of it, and a measure is not in this
@@ -2793,25 +2814,49 @@ def build_model(semantic_model: dict, tables: Sequence[TmlDocument], log: IssueL
                 # platform's own measure function". `_build_metric`'s "always
                 # a formula" rule is the one shape that cannot express this
                 # one, so the column is built here instead.
+                # The metric's own datatype decides this, and it is checked
+                # before the index is consulted. Asking the index first let a
+                # metric ride a column minted for a SIBLING metric that AGGs
+                # the same measure, taking that sibling's type -- so the same
+                # document refused or accepted the metric depending on the
+                # order the metrics were declared in.
+                _data_type, reason = _pre_aggregated_data_type(metric)
+                metric_ref = f"metric:{metric.get('name') or '<unnamed>'}"
+                if reason == "unknown":
+                    log.add(
+                        code="TS-METRIC-DATATYPE-UNKNOWN",
+                        severity=Severity.ERROR,
+                        message=(
+                            f"metric declares datatype "
+                            f"{metric.get('datatype')!r}, which is not a "
+                            f"recognised Ossie datatype. It composes source "
+                            f"measure {source_measure!r} with AGG(), which "
+                            f"ThoughtSpot carries as a pre-aggregated measure "
+                            f"column, and that column's type can come only "
+                            f"from this metric. The metric is refused rather "
+                            f"than typed by guesswork. Give it a datatype "
+                            f"Ossie recognises"
+                        ),
+                        object_ref=metric_ref,
+                    )
+                    continue
                 column_display = pre_aggregated.get(
                     f"{dataset_prefix}.{source_measure}")
-                if column_display is None:
+                if reason == "absent" or column_display is None:
                     log.add(
                         code="TS-METRIC-SOURCE-MEASURE-UNTYPED",
                         severity=Severity.ERROR,
                         message=(
                             f"metric composes source measure {source_measure!r} "
                             f"with AGG(), which ThoughtSpot carries as a "
-                            f"pre-aggregated measure column. No such column could "
-                            f"be built: the metric declares no datatype and "
-                            f"the document states one nowhere else, or it "
-                            f"declares one Ossie does not recognise (see "
-                            f"TS-METRIC-DATATYPE-UNKNOWN), or dataset "
-                            f"{dataset_prefix!r} declares {source_measure!r} "
-                            f"as a field, which a source measure may not be. "
-                            f"Give the metric a datatype Ossie recognises"
+                            f"pre-aggregated measure column. No such column "
+                            f"could be built for this metric: it declares no "
+                            f"datatype, and the document states one nowhere "
+                            f"else, or dataset {dataset_prefix!r} declares "
+                            f"{source_measure!r} as a field, which a source "
+                            f"measure may not be. Give the metric a datatype"
                         ),
-                        object_ref=f"metric:{metric.get('name') or '<unnamed>'}",
+                        object_ref=metric_ref,
                     )
                     continue
                 table_name = dataset_prefix
