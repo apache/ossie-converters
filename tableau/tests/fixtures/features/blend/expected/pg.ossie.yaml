@@ -7,7 +7,7 @@ datasets:
   fields:
   - name: a
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: a
     dimension: {}

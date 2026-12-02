@@ -169,7 +169,7 @@ class TestObmlToOssieV26:
     def test_corr_measure_emits_two_columns(self) -> None:
         # Find Revenue Spend Corr in Ossie metrics
         m = _ossie_metric(self.ossie, "Revenue Spend Corr")
-        expr = m["expression"]["dialects"][0]["expression"]
+        expr = m["expression"]["nonportable_dialects"][0]["expression"]
         # CORR(orders.amount, orders.spend) — column order preserved
         assert expr.upper().startswith("CORR(")
         assert "AMOUNT" in expr.upper()
@@ -186,7 +186,7 @@ class TestObmlToOssieV26:
         ``CORR(orders.amount)``.
         """
         m = _ossie_metric(self.ossie, "Corr Doubled")
-        expr = m["expression"]["dialects"][0]["expression"]
+        expr = m["expression"]["nonportable_dialects"][0]["expression"]
         # Both columns from the referenced measure must appear,
         # in declaration order, inside the derived expression.
         assert "CORR(" in expr.upper()

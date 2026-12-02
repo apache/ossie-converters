@@ -50,8 +50,8 @@ def _lightdash_name(metric) -> str:
 def _expression_text(expression) -> str:
     """The SQL text of an expression: its first dialect entry, or the portable
     `sql` form when the expression carries no dialects."""
-    if expression.dialects:
-        return expression.dialects[0].expression
+    if expression.nonportable_dialects:
+        return expression.nonportable_dialects[0].expression
     return expression.sql
 
 

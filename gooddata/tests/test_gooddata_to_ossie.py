@@ -210,7 +210,7 @@ def test_maql_expressions(gooddata_tpcds_model: GdDeclarativeModel):
     store_sales = next(ds for ds in sm["datasets"] if ds["name"] == "store_sales")
     quantity_field = next(f for f in store_sales["fields"] if f["name"] == "ss_quantity")
 
-    dialects = quantity_field["expression"]["dialects"]
+    dialects = quantity_field["expression"]["nonportable_dialects"]
     assert len(dialects) == 2
 
     ansi = next(d for d in dialects if d["dialect"] == "ANSI_SQL")

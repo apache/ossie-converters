@@ -30,7 +30,7 @@ def _expression(sql, dialect):
     return (
         {"sql": sql}
         if dialect == "sql"
-        else {"dialects": [{"dialect": dialect, "expression": sql}]}
+        else {"nonportable_dialects": [{"dialect": dialect, "expression": sql}]}
     )
 
 
@@ -190,7 +190,7 @@ def test_native_formula_wins_over_portable_context_and_survives_an_import_export
     metric = model["datasets"][0]["metrics"][0]
     metric["expression"] = {
         "sql": "SUM(missing)",
-        "dialects": [
+        "nonportable_dialects": [
             {"dialect": "THOUGHTSPOT", "expression": "sum ( [orders::Amount] )"},
         ],
     }

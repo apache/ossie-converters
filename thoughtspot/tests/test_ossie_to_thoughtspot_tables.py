@@ -58,7 +58,7 @@ def _field(name, expression, *, label=None, datatype=None, description=None, fie
     field: dict = {"name": name}
     if label is not None:
         field["label"] = label
-    field["expression"] = {"dialects": expression}
+    field["expression"] = {"nonportable_dialects": expression}
     if datatype is not None:
         field["datatype"] = datatype
     if description is not None:

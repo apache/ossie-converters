@@ -46,7 +46,7 @@ TYPES = {"String": "string", "Integer": "integer", "Decimal": "real"}
 
 
 def _ex(e):
-    return {"dialects": [{"dialect": "SNOWFLAKE", "expression": e}]}
+    return {"nonportable_dialects": [{"dialect": "SNOWFLAKE", "expression": e}]}
 
 
 @st.composite

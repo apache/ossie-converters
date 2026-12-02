@@ -112,7 +112,7 @@ def test_calc_classification(formula, datatype, expected):
 def test_rawsql_becomes_snowflake_field():
     r = convert_datasource(ds(BASE, calc("RAWSQL_STR('UPPER(%1)', [name])", "string", caption="Up")))
     f = _fields_by_name(r)["Up"]
-    assert [(d.dialect, d.expression) for d in f.expression.dialects] == [("SNOWFLAKE", 'UPPER(("name"))')]
+    assert [(d.dialect, d.expression) for d in f.expression.nonportable_dialects] == [("SNOWFLAKE", 'UPPER(("name"))')]
     assert "rawsql_translated" in kinds(r) and r.stats["unconverted_calcs"] == 0
 
 
@@ -129,7 +129,7 @@ def test_calc_reference_to_other_calc():
 
 def test_metric_references_are_dataset_bracketed():
     r = convert_datasource(ds(BASE, calc("SUM([amt])")))
-    e = r.document.metrics[0].expression.dialects[0].expression
+    e = r.document.metrics[0].expression.nonportable_dialects[0].expression
     assert e == "SUM([orders].[amt])"
 
 
@@ -139,7 +139,7 @@ def test_apostrophe_and_unicode_names():
     names = [f.name for f in r.document.datasets[0].fields]
     assert names == ["Today_s_Date", "x"] or len(names) == 2
     assert all(n.isidentifier() or n == "x" for n in names)
-    assert r.document.datasets[0].fields[0].expression.dialects[0].expression == '"Today\'s Date"'
+    assert r.document.datasets[0].fields[0].expression.nonportable_dialects[0].expression == '"Today\'s Date"'
 
 
 def test_custom_sql_source_is_text():
@@ -426,9 +426,9 @@ def test_b5_row_level_calc_becomes_field_and_metric_can_use_it():
     cols = calc("[amt] * 2", name="Calculation_1", caption="Dbl") + calc("SUM([Calculation_1])", name="Calculation_2", caption="Tot")
     r = convert_datasource(ds(BASE, cols))
     f = _fields(r)["Dbl"]
-    assert f.expression.dialects[0].dialect == "TABLEAU"
-    assert f.expression.dialects[0].expression == "[amt] * 2"
-    assert r.document.metrics[0].expression.dialects[0].expression == "SUM([orders].[Dbl])"
+    assert f.expression.nonportable_dialects[0].dialect == "TABLEAU"
+    assert f.expression.nonportable_dialects[0].expression == "[amt] * 2"
+    assert r.document.metrics[0].expression.nonportable_dialects[0].expression == "SUM([orders].[Dbl])"
 
 
 def test_b5_cross_table_row_level_calc_becomes_qualified_field():
@@ -436,7 +436,7 @@ def test_b5_cross_table_row_level_calc_becomes_qualified_field():
            calc("[x] + [y]"))
     r = convert_datasource(x)
     assert "row_level_cross_dataset" in kinds(r) and "row_level_calc" not in kinds(r)
-    exprs = [d.expression for t in r.document.datasets for f in t.fields or [] for d in f.expression.dialects if "][" not in d.expression and "." in d.expression]
+    exprs = [d.expression for t in r.document.datasets for f in t.fields or [] for d in f.expression.nonportable_dialects if "][" not in d.expression and "." in d.expression]
     assert "[a].[x] + [b].[y]" in exprs
 
 
@@ -482,7 +482,7 @@ def test_inline_parameters_is_opt_in_and_recorded():
     assert "parameter_ref" in kinds(off) or "row_level_calc" in kinds(off) or off.stats["row_level_fields"] == 0
     assert "parameter_inlined" in kinds(on) and "parameter_inlined" not in kinds(off)
     (f,) = [x for x in on.document.datasets[0].fields if x.name == "C"]
-    assert f.expression.dialects[0].expression == "[amt] * (2)"
+    assert f.expression.nonportable_dialects[0].expression == "[amt] * (2)"
 
 
 def test_inline_parameters_leaves_unknown_parameter_alone():
@@ -507,7 +507,7 @@ STR2 = rel() + recs("orders", [("city", "string"), ("state", "string"), ("amt", 
 
 def _snow(r, name):
     f = _fields_by_name(r)[name]
-    return next(d.expression for d in f.expression.dialects if d.dialect == "SNOWFLAKE")
+    return next(d.expression for d in f.expression.nonportable_dialects if d.dialect == "SNOWFLAKE")
 
 
 def test_plus_on_two_string_columns_is_concatenation():
@@ -534,7 +534,7 @@ def test_plus_chain_with_literal_is_concatenation():
 
 def _fld(name, dialects, dt=None):
     from ossie_tableau.convert import OssieField, OssieExpression, OssieDialectExpression, OssieDialect
-    return OssieField(name=name, datatype=dt, expression=OssieExpression(dialects=[
+    return OssieField(name=name, datatype=dt, expression=OssieExpression(nonportable_dialects=[
         OssieDialectExpression(dialect=OssieDialect[d], expression=e) for d, e in dialects]))
 
 
@@ -568,7 +568,7 @@ def test_resolver_built_once_per_datasource(monkeypatch):
 
 
 def _snow_expr(r, name):
-    return next(d.expression for d in _fields_by_name(r)[name].expression.dialects if d.dialect == "SNOWFLAKE")
+    return next(d.expression for d in _fields_by_name(r)[name].expression.nonportable_dialects if d.dialect == "SNOWFLAKE")
 
 
 def test_rawsql_over_calc_inlines_the_calc_sql_not_its_name():
@@ -591,7 +591,7 @@ def test_rawsql_over_calc_without_sql_stays_parked(monkeypatch):
 
     def stripped(**kw):
         if kw.get("name") == "Calc_A":
-            kw["expression"] = cv.OssieExpression(dialects=[cv.OssieDialectExpression(dialect=cv.OssieDialect.TABLEAU, expression="[amt] * 2")])
+            kw["expression"] = cv.OssieExpression(nonportable_dialects=[cv.OssieDialectExpression(dialect=cv.OssieDialect.TABLEAU, expression="[amt] * 2")])
         return real(**kw)
     monkeypatch.setattr(cv, "OssieField", stripped)
     r = convert_datasource(ds(BASE, cols))
@@ -614,7 +614,7 @@ def test_tableau_internal_columns_are_not_emitted_as_fields():
 
 
 def _bq_expr(r, name):
-    return next(d.expression for d in _fields_by_name(r)[name].expression.dialects if d.dialect == "BIGQUERY")
+    return next(d.expression for d in _fields_by_name(r)[name].expression.nonportable_dialects if d.dialect == "BIGQUERY")
 
 
 def test_rawsql_on_bigquery_quotes_columns_with_backticks():

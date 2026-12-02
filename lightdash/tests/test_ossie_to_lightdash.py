@@ -41,7 +41,7 @@ from ossie_lightdash import (
 
 def _ansi(expression: str) -> OssieExpression:
     return OssieExpression(
-        dialects=[
+        nonportable_dialects=[
             OssieDialectExpression(dialect=OssieDialect.ANSI_SQL, expression=expression)
         ]
     )
@@ -200,7 +200,7 @@ def test_model_extension_cannot_override_validated_identity():
 def test_export_prefers_portable_sql_over_an_unrelated_vendor_dialect():
     document = _document()
     document.datasets[0].fields[0] = document.datasets[0].fields[0].model_copy(update={
-        "expression": OssieExpression(dialects=[
+        "expression": OssieExpression(nonportable_dialects=[
             OssieDialectExpression(dialect=OssieDialect.MDX, expression="[wrong]"),
             OssieDialectExpression(dialect=OssieDialect.OSSIE_SQL_2026, expression="order_date"),
         ])
@@ -321,7 +321,7 @@ class TestOssieToLightdash:
         orders.fields[1] = OssieField(
             name="status",
             expression=OssieExpression(
-                dialects=[
+                nonportable_dialects=[
                     OssieDialectExpression(dialect=OssieDialect.ANSI_SQL, expression="status"),
                     OssieDialectExpression(
                         dialect=OssieDialect.BIGQUERY, expression="LOWER(status)"
@@ -334,7 +334,7 @@ class TestOssieToLightdash:
             OssieField(
                 name="snowflake_only",
                 expression=OssieExpression(
-                    dialects=[
+                    nonportable_dialects=[
                         OssieDialectExpression(
                             dialect=OssieDialect.SNOWFLAKE, expression="status::VARCHAR"
                         )
@@ -1230,7 +1230,7 @@ class TestDatasetScopedMetrics:
         )
         assert reimported.issues == []
         metrics = {
-            metric.name: metric.expression.dialects[0].expression
+            metric.name: metric.expression.nonportable_dialects[0].expression
             for metric in reimported.output.metrics
         }
         assert metrics == {"orders_total_amount": "SUM(orders.amount)"}

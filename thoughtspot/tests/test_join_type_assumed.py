@@ -68,7 +68,7 @@ def _dataset(name, columns):
         "name": name,
         "source": {"database": "SALES", "schema": "PUBLIC", "table": name},
         "fields": [
-            {"name": c, "expression": {"dialects": [
+            {"name": c, "expression": {"nonportable_dialects": [
                 {"dialect": "THOUGHTSPOT", "expression": f"[{name}::{c}]"},
                 {"dialect": "ANSI_SQL", "expression": c},
             ]}}

@@ -77,7 +77,7 @@ def _expression_owners(model: dict[str, Any]) -> Iterator[tuple[str, dict[str, A
 
 def _fill(owner: dict[str, Any], path: str, dataset_metric: bool, result: Result) -> None:
     expression = owner["expression"]
-    entries = list(expression.get("dialects") or [])
+    entries = list(expression.get("nonportable_dialects") or [])
     sql = expression.get("sql")
     portable = next((entry for entry in entries if entry["dialect"] == OSSIE), None)
     if sql:
@@ -109,4 +109,4 @@ def _fill(owner: dict[str, Any], path: str, dataset_metric: bool, result: Result
 
 
 def _expression(sql: str, entries: list[dict[str, Any]]) -> dict[str, Any]:
-    return {"sql": sql, "dialects": entries} if entries else {"sql": sql}
+    return {"sql": sql, "nonportable_dialects": entries} if entries else {"sql": sql}

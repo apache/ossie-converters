@@ -28,7 +28,7 @@
 | **Top-level** | Single model at the root (`version`, `name`, `datasets`, ...) | Single model with `dataObjects`, `dimensions`, `measures`, `metrics` sections |
 | **Tables / Entities** | `datasets[]` (flat array) | `dataObjects{}` (named dictionary) |
 | **Column identifiers** | `fields[].name` (snake_case code) | `columns{}.code` (with display name as dict key) |
-| **Expressions** | `expression.dialects[]` per field (multi-dialect) | Single SQL expression via `code` (single dialect) |
+| **Expressions** | `expression.nonportable_dialects[]` per field (multi-dialect) | Single SQL expression via `code` (single dialect) |
 | **Joins / Relationships** | `relationships[]` (global, separate section) | `joins[]` (inline on each data object) |
 | **Dimensions** | `field.dimension.is_time` (inline flag on fields) | `dimensions{}` (separate top-level section) |
 | **Measures** | N/A (merged into metrics) | `measures{}` (explicit aggregation definitions) |

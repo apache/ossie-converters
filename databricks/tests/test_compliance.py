@@ -51,7 +51,9 @@ def _databricks_only(model):
     for owner in owners:
         text, dialect = portable_text(owner["expression"])
         databricks = translate(parse(text, dialect), DATABRICKS)
-        owner["expression"] = {"dialects": [{"dialect": DATABRICKS, "expression": databricks}]}
+        owner["expression"] = {
+            "nonportable_dialects": [{"dialect": DATABRICKS, "expression": databricks}]
+        }
     return model
 
 

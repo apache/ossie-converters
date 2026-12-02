@@ -25,14 +25,14 @@ datasets:
   fields:
   - name: ss_item_sk
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: OSSIE_SQL_2026
         expression: SS_ITEM_SK
       - dialect: ANSI_SQL
         expression: SS_ITEM_SK
   - name: sale_date
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: OSSIE_SQL_2026
         expression: SS_SOLD_TIMESTAMP
       - dialect: ANSI_SQL
@@ -43,7 +43,7 @@ datasets:
     description: When the sale happened.
   - name: store
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: OSSIE_SQL_2026
         expression: SS_STORE_SK
       - dialect: ANSI_SQL
@@ -54,7 +54,7 @@ datasets:
     description: The store the sale belongs to.
   - name: channel
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: OSSIE_SQL_2026
         expression: INITCAP(SS_CHANNEL)
       - dialect: ANSI_SQL
@@ -65,7 +65,7 @@ datasets:
     description: Sales channel.
   - name: ss_is_void
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: OSSIE_SQL_2026
         expression: SS_IS_VOID
       - dialect: ANSI_SQL
@@ -77,14 +77,14 @@ datasets:
   fields:
   - name: i_item_sk
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: OSSIE_SQL_2026
         expression: I_ITEM_SK
       - dialect: ANSI_SQL
         expression: I_ITEM_SK
   - name: seasonal
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: OSSIE_SQL_2026
         expression: CASE WHEN I_ITEM_TAGS LIKE '%Seasonal%' THEN 'Yes' ELSE 'No' END
       - dialect: ANSI_SQL
@@ -104,7 +104,7 @@ relationships:
 metrics:
 - name: store_sale_errors
   expression:
-    dialects:
+    nonportable_dialects:
     - dialect: OSSIE_SQL_2026
       expression: SUM(CASE WHEN store_sales.ss_is_void = TRUE THEN 1 ELSE 0 END)
     - dialect: ANSI_SQL

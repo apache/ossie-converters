@@ -249,12 +249,12 @@ def _single_field_spec(tmp_path: Path, expression: str, datatype: str, columns: 
     def plain(name, spec):
         column, dtype = spec if isinstance(spec, tuple) else (name, spec)
         return {"name": name, "datatype": dtype,
-                "expression": {"dialects": [{"dialect": "ANSI_SQL", "expression": column}]}}
+                "expression": {"nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": column}]}}
 
     flag_type = "Boolean" if datatype == "Boolean" else datatype
     fields = [plain("nr", "Integer")] + [plain(n, s) for n, s in columns.items()] + [{
         "name": "flag", "datatype": datatype,
-        "expression": {"dialects": [{"dialect": "ANSI_SQL", "expression": expression}]},
+        "expression": {"nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": expression}]},
     }]
     key = "flag" if identify_by_flag else "nr"
     document = {

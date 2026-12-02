@@ -194,7 +194,7 @@ def _split(fields, **dataset):
         "version": "0.3.0.dev0",
         "name": "m",
         "datasets": [{"name": "orders", "source": "db.s.orders", "fields": [
-            {"expression": {"dialects": [{"dialect": "ANSI_SQL",
+            {"expression": {"nonportable_dialects": [{"dialect": "ANSI_SQL",
                                           "expression": f["name"]}]}, **f}
             for f in fields
         ], **dataset}],
@@ -295,7 +295,7 @@ def test_a_computed_dimension_keeps_its_expression_until_it_is_made_plain():
 
     # Edited back to a plain reference in Apache Ossie: the edit wins.
     model = yaml.safe_load(ossie)
-    model["datasets"][0]["fields"][0]["expression"]["dialects"][0]["expression"] = name
+    model["datasets"][0]["fields"][0]["expression"]["nonportable_dialects"][0]["expression"] = name
     back, _ = convert_quietly(convert_ossie_to_solid, yaml.safe_dump(model))
     assert "expression" not in by_name(solid_model_of(back)["tables"][0]["dimensions"])[name]
 
@@ -304,7 +304,7 @@ def test_an_expression_added_to_a_plain_dimension_in_ossie_is_dropped_with_a_war
     # Solid dimensions are catalog columns. Only one that already carried an
     # expression in Solid keeps one.
     def compute(fields):
-        fields["ss_customer_sk"]["expression"]["dialects"][0]["expression"] = (
+        fields["ss_customer_sk"]["expression"]["nonportable_dialects"][0]["expression"] = (
             "ss_customer_sk + 1")
 
     dimensions, _, warnings_ = _role_edit(compute)
@@ -319,12 +319,12 @@ def test_a_metric_whose_columns_share_a_name_keeps_its_qualifiers():
         "datasets": [
             {"name": name, "source": f"db.s.{name}", "fields": [
                 {"name": "amount",
-                 "expression": {"dialects": [{"dialect": "ANSI_SQL",
+                 "expression": {"nonportable_dialects": [{"dialect": "ANSI_SQL",
                                               "expression": "amount"}]}},
             ]}
             for name in ("orders", "returns")
         ],
-        "metrics": [{"name": "net", "expression": {"dialects": [
+        "metrics": [{"name": "net", "expression": {"nonportable_dialects": [
             {"dialect": "ANSI_SQL",
              "expression": "SUM(orders.amount) - SUM(returns.amount)"}]}}],
     }
@@ -477,7 +477,7 @@ def test_an_unsupported_dialect_is_rejected():
 def test_a_dialect_listed_twice_with_different_sql_is_rejected():
     # Which of the two is read would otherwise come down to list order.
     ossie = yaml.safe_load(fixture("tpcds_ossie.yaml"))
-    by_name(ossie["metrics"])["TOTAL_SALES"]["expression"]["dialects"].append(
+    by_name(ossie["metrics"])["TOTAL_SALES"]["expression"]["nonportable_dialects"].append(
         {"dialect": "SNOWFLAKE", "expression": "AVG(store_sales.ss_ext_sales_price)"})
     with pytest.raises(ConversionError,
                        match="TOTAL_SALES.*SNOWFLAKE dialect more than once"):
@@ -486,7 +486,7 @@ def test_a_dialect_listed_twice_with_different_sql_is_rejected():
 
 def test_an_exact_repeat_of_a_dialect_is_read_once():
     ossie = yaml.safe_load(fixture("tpcds_ossie.yaml"))
-    dialects = by_name(ossie["metrics"])["TOTAL_SALES"]["expression"]["dialects"]
+    dialects = by_name(ossie["metrics"])["TOTAL_SALES"]["expression"]["nonportable_dialects"]
     dialects.append(dict(dialects[0]))
     solid, _ = convert_quietly(convert_ossie_to_solid, yaml.safe_dump(ossie))
     metric = by_name(solid_model_of(solid)["metrics"])["TOTAL_SALES"]
@@ -496,7 +496,7 @@ def test_an_exact_repeat_of_a_dialect_is_read_once():
 def test_a_missing_dialect_expression_falls_back_to_ansi_with_a_warning():
     ossie = yaml.safe_load(fixture("tpcds_ossie.yaml"))
     field = ossie["datasets"][0]["fields"][0]
-    field["expression"]["dialects"] = [
+    field["expression"]["nonportable_dialects"] = [
         {"dialect": "ANSI_SQL", "expression": "ss_sold_date_sk"}
     ]
     _, warnings_ = convert_quietly(convert_ossie_to_solid, yaml.safe_dump(ossie))
@@ -578,7 +578,7 @@ def test_an_edited_metric_is_not_bound_to_its_stashed_tables():
     # ROW_COUNT is `COUNT(*)`, so import stashed its table. Edited to read another
     # dataset, it must bind to that one rather than to the stashed table.
     def edit(ossie):
-        dialects = by_name(ossie["metrics"])["ROW_COUNT"]["expression"]["dialects"]
+        dialects = by_name(ossie["metrics"])["ROW_COUNT"]["expression"]["nonportable_dialects"]
         dialects[0]["expression"] = "COUNT(DISTINCT customer.c_customer_id)"
 
     solid, warnings_ = _export_edited(edit)
@@ -730,7 +730,7 @@ def test_the_one_to_one_note_import_writes_is_not_reported_as_a_loss():
 
 def _one_field_model(dialects, metric_dialects=None):
     """A minimal Apache Ossie document: one dataset `a` holding one Decimal field `amt`
-    whose expression carries `dialects`, plus a metric `total` when `metric_dialects`
+    whose expression carries `nonportable_dialects`, plus a metric `total` when `metric_dialects`
     is given."""
     model = {
         "version": "0.3.0.dev0",
@@ -741,13 +741,13 @@ def _one_field_model(dialects, metric_dialects=None):
             "fields": [{
                 "name": "amt",
                 "datatype": "Decimal",
-                "expression": {"dialects": dialects},
+                "expression": {"nonportable_dialects": dialects},
             }],
         }],
     }
     if metric_dialects is not None:
         model["metrics"] = [
-            {"name": "total", "expression": {"dialects": metric_dialects}}
+            {"name": "total", "expression": {"nonportable_dialects": metric_dialects}}
         ]
     return model
 
@@ -772,7 +772,7 @@ def test_ansi_sql_is_preferred_over_ossie_sql_2026():
         {"dialect": "OSSIE_SQL_2026", "expression": "SUM(a.amt)"},
         {"dialect": "ANSI_SQL", "expression": "MAX(a.amt)"},
     ])
-    ossie["datasets"][0]["fields"][0]["expression"]["dialects"] = [
+    ossie["datasets"][0]["fields"][0]["expression"]["nonportable_dialects"] = [
         {"dialect": "ANSI_SQL", "expression": "amt"}
     ]
     solid, _ = convert_quietly(convert_ossie_to_solid, yaml.safe_dump(ossie))
@@ -853,7 +853,7 @@ def test_a_field_or_metric_only_in_a_non_sql_language_is_dropped_with_what_names
     ossie = _one_field_model([{"dialect": "ANSI_SQL", "expression": "amt"}],
                              metric_dialects=[{"dialect": "MDX", "expression": "[M]"}])
     ossie["datasets"][0]["fields"].append(
-        {"name": "region", "expression": {"dialects": [
+        {"name": "region", "expression": {"nonportable_dialects": [
             {"dialect": "TABLEAU", "expression": "[Region]"}]}})
     ossie["datasets"][0]["primary_key"] = ["region"]
     solid, warnings_ = convert_quietly(convert_ossie_to_solid, yaml.safe_dump(ossie))
@@ -926,7 +926,7 @@ def test_a_datatype_given_to_a_metric_fact_in_ossie_becomes_its_type():
 
 def test_a_metric_fact_made_a_plain_reference_in_ossie_becomes_a_column():
     def plain(field):
-        field["expression"]["dialects"][0]["expression"] = "ss_discount_pct"
+        field["expression"]["nonportable_dialects"][0]["expression"] = "ss_discount_pct"
     column, warnings_ = _metric_fact_edit(plain)
     assert "expression" not in column
     assert any("is now a plain reference to the column" in w for w in warnings_)
@@ -947,7 +947,7 @@ def test_a_computed_dimension_with_no_type_gets_none_back():
 def test_a_quoted_name_with_an_escaped_quote_is_not_a_computed_field():
     ossie = {"version": "0.3.0.dev0", "name": "m", "datasets": [
         {"name": "t", "source": "db.s.t", "fields": [
-            {"name": 'a"b', "datatype": "String", "expression": {"dialects": [
+            {"name": 'a"b', "datatype": "String", "expression": {"nonportable_dialects": [
                 {"dialect": "SNOWFLAKE", "expression": '"a""b"'}]}}]}]}
     _, warnings_ = convert_quietly(convert_ossie_to_solid, yaml.safe_dump(ossie))
     assert not any("computed field" in w for w in warnings_)
@@ -980,7 +980,7 @@ def test_a_datatype_of_the_wrong_kind_beside_an_empty_dimension_block_is_rejecte
     ossie = {"version": "0.3.0.dev0", "name": "m", "datasets": [
         {"name": "t", "source": "db.s.t", "fields": [
             {"name": "a", "dimension": {}, "datatype": datatype,
-             "expression": {"dialects": [{"dialect": "ANSI_SQL", "expression": "a"}]}}]}]}
+             "expression": {"nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": "a"}]}}]}]}
     with pytest.raises(ConversionError, match="datatype must be a string"):
         convert_ossie_to_solid(yaml.safe_dump(ossie))
 
@@ -991,11 +991,11 @@ def test_a_datatype_of_the_wrong_kind_beside_an_empty_dimension_block_is_rejecte
 def _with_dataset_metrics(dataset_metrics, model_metrics=()):
     def metric(name, sql):
         return {"name": name,
-                "expression": {"dialects": [{"dialect": "ANSI_SQL", "expression": sql}]}}
+                "expression": {"nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": sql}]}}
 
     def field(name):
         return {"name": name, "datatype": "Decimal",
-                "expression": {"dialects": [{"dialect": "ANSI_SQL", "expression": name}]}}
+                "expression": {"nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": name}]}}
 
     ossie = {
         "version": "0.3.0.dev0",
@@ -1040,7 +1040,7 @@ def _struct_field_model(metric_sql):
     `customer`. The metric is declared on `orders`."""
     def field(name):
         return {"name": name,
-                "expression": {"dialects": [{"dialect": "ANSI_SQL", "expression": name}]}}
+                "expression": {"nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": name}]}}
 
     ossie = {
         "version": "0.3.0.dev0",
@@ -1048,7 +1048,7 @@ def _struct_field_model(metric_sql):
         "datasets": [
             {"name": "orders", "source": "db.s.orders",
              "fields": [field("customer"), field("amount")],
-             "metrics": [{"name": "buyers", "expression": {"dialects": [
+             "metrics": [{"name": "buyers", "expression": {"nonportable_dialects": [
                  {"dialect": "ANSI_SQL", "expression": metric_sql}]}}]},
             {"name": "customer", "source": "db.s.customer", "fields": [field("id")]},
         ],
@@ -1077,14 +1077,14 @@ def test_a_scoped_metric_keeps_a_qualifier_its_own_dataset_would_shadow():
     scoped dataset has an `amount` too."""
     def field(name):
         return {"name": name, "datatype": "Decimal",
-                "expression": {"dialects": [{"dialect": "ANSI_SQL", "expression": name}]}}
+                "expression": {"nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": name}]}}
 
     ossie = {
         "version": "0.3.0.dev0",
         "name": "m",
         "datasets": [
             {"name": "orders", "source": "db.s.orders", "fields": [field("amount")],
-             "metrics": [{"name": "net", "expression": {"dialects": [
+             "metrics": [{"name": "net", "expression": {"nonportable_dialects": [
                  {"dialect": "ANSI_SQL",
                   "expression": "SUM(amount) - SUM(returns.amount)"}]}}]},
             {"name": "returns", "source": "db.s.returns", "fields": [field("amount")]},
@@ -1114,8 +1114,8 @@ def test_a_qualifier_the_stashed_tables_would_shadow_is_kept():
         }}), dialect="SNOWFLAKE")
     model = yaml.safe_load(ossie)
     metric = model["metrics"][0]
-    assert metric["expression"]["dialects"][0]["expression"] == "SUM(amount)"
-    metric["expression"]["dialects"][0]["expression"] = "SUM(orders.amount)"
+    assert metric["expression"]["nonportable_dialects"][0]["expression"] == "SUM(amount)"
+    metric["expression"]["nonportable_dialects"][0]["expression"] = "SUM(orders.amount)"
 
     solid, warnings_ = convert_quietly(convert_ossie_to_solid, yaml.safe_dump(model))
     exported = by_name(solid_model_of(solid)["metrics"])["rev"]
@@ -1134,7 +1134,7 @@ _QUERY = "SELECT * FROM public.users WHERE deleted_at IS NULL"
 def _with_query_source(**extra):
     def field(name):
         return {"name": name, "datatype": "Decimal",
-                "expression": {"dialects": [{"dialect": "ANSI_SQL", "expression": name}]}}
+                "expression": {"nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": name}]}}
 
     ossie = {
         "version": "0.3.0.dev0",
@@ -1148,9 +1148,9 @@ def _with_query_source(**extra):
         "relationships": [{"name": "orders_users", "from": "orders", "to": "users",
                            "from_columns": ["user_id"], "to_columns": ["id"]}],
         "metrics": [
-            {"name": "revenue", "expression": {"dialects": [
+            {"name": "revenue", "expression": {"nonportable_dialects": [
                 {"dialect": "ANSI_SQL", "expression": "SUM(orders.amount)"}]}},
-            {"name": "buyers", "expression": {"dialects": [
+            {"name": "buyers", "expression": {"nonportable_dialects": [
                 {"dialect": "ANSI_SQL", "expression": "COUNT(DISTINCT users.id)"}]}},
         ],
     }
@@ -1180,7 +1180,7 @@ def test_a_metric_reading_a_query_backed_dataset_is_dropped_with_it():
 
 def test_a_query_backed_datasets_own_metrics_are_dropped_with_it():
     model, warnings_ = _with_query_source(metrics=[
-        {"name": "n", "expression": {"dialects": [
+        {"name": "n", "expression": {"nonportable_dialects": [
             {"dialect": "ANSI_SQL", "expression": "COUNT(id)"}]}}])
     assert "n" not in by_name(model["metrics"])
     assert any("the dataset and its 1 dataset-scoped metric were dropped" in w
@@ -1200,7 +1200,7 @@ def test_a_table_name_is_not_taken_for_a_query(source, table):
     ossie = {
         "version": "0.3.0.dev0", "name": "m",
         "datasets": [{"name": "t", "source": source, "fields": [
-            {"name": "x", "expression": {"dialects": [
+            {"name": "x", "expression": {"nonportable_dialects": [
                 {"dialect": "ANSI_SQL", "expression": "x"}]}}]}],
     }
     solid, warnings_ = convert_quietly(convert_ossie_to_solid, yaml.safe_dump(ossie))
@@ -1212,7 +1212,7 @@ def test_a_model_whose_every_source_is_a_query_is_rejected():
     ossie = {
         "version": "0.3.0.dev0", "name": "m",
         "datasets": [{"name": "u", "source": _QUERY, "fields": [
-            {"name": "x", "expression": {"dialects": [
+            {"name": "x", "expression": {"nonportable_dialects": [
                 {"dialect": "ANSI_SQL", "expression": "x"}]}}]}],
     }
     with pytest.raises(ConversionError, match="Every dataset's source is a SQL query"):
@@ -1241,7 +1241,7 @@ def test_top_level_sql_is_authoritative_over_an_ossie_sql_2026_entry():
     ossie["metrics"][0]["expression"]["sql"] = "SUM(a.amt)"
     solid, warnings_ = convert_quietly(convert_ossie_to_solid, yaml.safe_dump(ossie))
     assert solid_model_of(solid)["metrics"][0]["expression"] == "SUM(amt)"
-    assert any("the top-level sql and the OSSIE_SQL_2026 entry in dialects differ" in w
+    assert any("the top-level sql and the OSSIE_SQL_2026 entry in nonportable_dialects differ" in w
                for w in warnings_), warnings_
 
 
@@ -1266,7 +1266,7 @@ def test_a_top_level_sql_that_is_not_a_string_is_rejected():
 
 
 def _ansi(sql):
-    return {"dialects": [{"dialect": "ANSI_SQL", "expression": sql}]}
+    return {"nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": sql}]}
 
 
 def _alias_model():
@@ -1354,7 +1354,7 @@ def test_a_quoted_column_matches_its_field_only_as_the_dialect_folds_it(
     ossie = {
         "version": "0.3.0.dev0", "name": "m",
         "datasets": [{"name": "orders", "source": "DB.S.ORDERS", "fields": [
-            {"name": "amount", "datatype": "Decimal", "expression": {"dialects": [
+            {"name": "amount", "datatype": "Decimal", "expression": {"nonportable_dialects": [
                 {"dialect": "SNOWFLAKE", "expression": expression}]}}]}],
     }
     solid, warnings_ = convert_quietly(convert_ossie_to_solid, yaml.safe_dump(ossie))
@@ -1644,3 +1644,57 @@ def test_a_solid_column_given_a_computed_expression_stays_a_column():
     assert "ss_customer_sk" in [c["name"] for c in table["dimensions"]]
     assert any("'store_sales.ss_customer_sk' is a computed field (`ss_customer_sk + 0`); "
                "it was a column of the Solid table" in w for w in warnings_), warnings_
+
+
+@pytest.mark.parametrize("alias_first", [False, True])
+def test_an_alias_is_kept_when_the_same_named_field_is_dropped_as_computed(alias_first):
+    """If `customer_id` is dropped as computed, an alias `cust` reading `customer_id`
+    must still export `customer_id` rather than being dropped as a duplicate."""
+    computed = {"name": "customer_id", "datatype": "String",
+                "expression": _ansi("TRIM(customer_id)")}
+    alias = {"name": "cust", "datatype": "String", "expression": _ansi("customer_id")}
+    fields = [alias, computed] if alias_first else [computed, alias]
+    ossie = {"version": "0.3.0.dev0", "name": "m", "datasets": [
+        {"name": "orders", "source": "db.s.orders", "fields": fields}]}
+    model, warnings_ = _export(ossie)
+    dims = model["tables"][0]["dimensions"]
+    assert [c["name"] for c in dims] == ["customer_id"]
+    assert dims[0]["synonyms"] == ["cust"]
+    assert not any("which another field already exports" in w for w in warnings_)
+
+
+def test_an_alias_is_kept_when_the_same_named_field_is_an_unedited_undeclared_key():
+    """An unedited `undeclared` key column is omitted from the Solid table, so an alias
+    field reading that column should still export it."""
+    undeclared = {
+        "name": "customer_id",
+        "expression": _ansi("customer_id"),
+        "nonportable_extensions": [{"vendor_name": "SOLID", "data": {"undeclared": True}}],
+    }
+    alias = {"name": "cust", "datatype": "String", "expression": _ansi("customer_id")}
+    ossie = {"version": "0.3.0.dev0", "name": "m", "datasets": [
+        {"name": "orders", "source": "db.s.orders", "primary_key": ["customer_id"],
+         "fields": [undeclared, alias]}]}
+    model, warnings_ = _export(ossie)
+    dims = model["tables"][0]["dimensions"]
+    assert [c["name"] for c in dims] == ["customer_id"]
+    assert dims[0]["synonyms"] == ["cust"]
+    assert not any("which another field already exports" in w for w in warnings_)
+
+
+def test_a_primary_key_listing_an_alias_and_its_column_is_deduplicated():
+    ossie = {
+        "version": "0.3.0.dev0", "name": "m",
+        "datasets": [{
+            "name": "orders", "source": "db.s.orders",
+            "primary_key": ["cust", "customer_id"],
+            "fields": [
+                {"name": "cust", "datatype": "Integer",
+                 "expression": _ansi("customer_id")},
+                {"name": "customer_id", "datatype": "Integer",
+                 "expression": _ansi("customer_id")},
+            ],
+        }],
+    }
+    model, _ = _export(ossie)
+    assert model["tables"][0]["primary_key"] == "customer_id"

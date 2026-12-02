@@ -460,7 +460,7 @@ def _field(concept: _Concept, field_name: str) -> dict[str, Any]:
 
 def _field_column(dataset: dict[str, Any], item: dict[str, Any]) -> str | None:
     """Return the source column a field passes through, if it is one."""
-    dialects = (item.get("expression") or {}).get("dialects") or []
+    dialects = (item.get("expression") or {}).get("nonportable_dialects") or []
     if not dialects:
         return None
     return _simple_source_column(

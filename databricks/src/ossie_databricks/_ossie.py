@@ -31,6 +31,7 @@ from types import ModuleType
 from typing import Any
 
 import yaml
+from sqlglot import exp
 
 from ossie_databricks.result import ConversionError
 
@@ -120,3 +121,91 @@ def check(model: Mapping[str, Any], what: str) -> None:
     errors = validate(model)
     if errors:
         raise ConversionError(f"{what} is not a valid Ossie model:\n  " + "\n  ".join(errors))
+
+
+def _databricks_measure_argument_problem(
+    arg: exp.Expression | None,
+    fields: dict[str, set[str]],
+    dataset_metrics: dict[str, set[str]],
+    model_metrics: dict[str, str],
+) -> str | None:
+    """Why a MEASURE argument is not a single dataset.metric reference."""
+    expected = "MEASURE takes a single dataset.metric reference to a dataset-scoped metric"
+    if not isinstance(arg, exp.Column) or isinstance(arg.this, exp.Star) or arg.db:
+        return f"MEASURE({arg.sql() if arg else ''}): {expected}"
+    name, table = arg.name.casefold(), (arg.table or "").casefold()
+    written = arg.sql(dialect="databricks")
+    if not arg.table:
+        if name in model_metrics:
+            return (
+                f"MEASURE({written}) names the model-scoped metric "
+                f"'{model_metrics[name]}'; {expected}"
+            )
+        return f"MEASURE({written}) is not qualified; {expected}"
+    if table not in fields:
+        return f"MEASURE({written}) references unknown dataset '{arg.table}'"
+    if name in dataset_metrics.get(table, set()):
+        return None
+    if name in fields[table]:
+        return f"MEASURE({written}) names a field, and fields are never measures; {expected}"
+    return (
+        f"MEASURE({written}): '{arg.name}' is not a dataset-scoped metric of dataset '{arg.table}'"
+    )
+
+
+def model_metric_reference_problems(model: Mapping[str, Any]) -> list[str]:
+    """Core reference diagnostics against the members exposed by generated views.
+
+    The core checker recognizes measure evaluation only through portable AGG.
+    Check native MEASURE arguments against that same measure namespace, then
+    check the remaining expression against dimensions without widening it.
+    """
+    module = _validator()
+    fields = module.declared_fields(model, "DATABRICKS")
+    measures = module.declared_dataset_metrics(model, "DATABRICKS")
+    metric_names = {
+        metric["name"].casefold(): metric["name"] for metric in model.get("metrics") or []
+    }
+    problems = []
+    for metric in model.get("metrics") or []:
+        for expression in module.read_expressions(metric, "model_metric"):
+            text = expression.text
+            if expression.dialect == "DATABRICKS":
+                context = expression.context(model.get("name", "<unnamed>"))
+                tree = module.parse_tree(text, expression.dialect, context)
+                if tree is None:
+                    continue  # Input SQL validation already reports parse errors.
+                for call in tree.find_all(exp.Anonymous):
+                    if call.name.upper() != "MEASURE" or (
+                        isinstance(call.parent, exp.Dot) and call.parent.expression is call
+                    ):
+                        continue
+                    argument = call.expressions[0] if len(call.expressions) == 1 else None
+                    problem = _databricks_measure_argument_problem(
+                        argument, fields, measures, metric_names
+                    )
+                    if problem:
+                        problems.append(f"[Reference] {context}: {problem}")
+                    # Mask only the checked argument. Keep function syntax so
+                    # FILTER/OVER still parse and their field references are checked.
+                    call.set("expressions", [exp.Literal.number(0)])
+                text = tree.sql(dialect="databricks")
+            probe_metric = {
+                **metric,
+                "expression": {
+                    "nonportable_dialects": [{"dialect": expression.dialect, "expression": text}]
+                },
+            }
+            probe = {**model, "metrics": [probe_metric]}
+            problems.extend(str(finding) for finding in module.validate_metric_references(probe))
+    return problems
+
+
+def key_reference_problems(model: Mapping[str, Any]) -> list[str]:
+    """Missing fields in primary/unique keys or either end of a relationship."""
+    module = _validator()
+    return [
+        str(finding)
+        for finding in module.validate_references(dict(model))
+        if not isinstance(finding, module.ValidationWarning)
+    ]

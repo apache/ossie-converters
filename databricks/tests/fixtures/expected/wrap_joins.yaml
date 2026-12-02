@@ -32,18 +32,18 @@ model:
     - name: revenue
       expression:
         sql: SUM(amount)
-        dialects:
+        nonportable_dialects:
         - dialect: DATABRICKS
           expression: MEASURE(source.revenue)
     - name: segments
       expression:
         sql: COUNT(DISTINCT segment)
-        dialects:
+        nonportable_dialects:
         - dialect: DATABRICKS
           expression: MEASURE(source.segments)
     - name: quantity
       expression:
-        dialects:
+        nonportable_dialects:
         - dialect: DATABRICKS
           expression: MEASURE(source.quantity)
 warnings:

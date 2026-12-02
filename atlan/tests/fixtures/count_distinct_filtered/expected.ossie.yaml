@@ -24,21 +24,21 @@ datasets:
   fields:
   - name: i_category
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: OSSIE_SQL_2026
         expression: I_CATEGORY
       - dialect: ANSI_SQL
         expression: I_CATEGORY
   - name: i_brand
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: OSSIE_SQL_2026
         expression: I_BRAND
       - dialect: ANSI_SQL
         expression: I_BRAND
   - name: i_manufact_id
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: OSSIE_SQL_2026
         expression: I_MANUFACT_ID
       - dialect: ANSI_SQL
@@ -46,7 +46,7 @@ datasets:
 metrics:
 - name: book_manufacturer_count
   expression:
-    dialects:
+    nonportable_dialects:
     - dialect: OSSIE_SQL_2026
       expression: COUNT(DISTINCT CASE WHEN (item.i_category = 'Books') AND (NOT item.i_brand LIKE '%importo%')
         THEN item.i_manufact_id END)

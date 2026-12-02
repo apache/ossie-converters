@@ -220,7 +220,7 @@ _DISPOSITION_MEANING: dict[reverse.ReverseDisposition, str] = {
         "A real Ossie expression is produced, but it is provably incomplete."
     ),
     reverse.ReverseDisposition.DIALECT: (
-        "Resolves to the Ossie `dialects[]` mechanism, not a portable expression."
+        "Resolves to the Ossie `nonportable_dialects[]` mechanism, not a portable expression."
     ),
     reverse.ReverseDisposition.STASH: (
         "No Ossie expression exists at all; preserved verbatim for round-trip only."

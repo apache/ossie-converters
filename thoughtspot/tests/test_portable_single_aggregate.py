@@ -54,6 +54,13 @@ def _table(name, columns):
 
 #: The surfacing attribute columns. A metric's operand resolves only to a
 #: field the Model declares, so these are what make the aggregate portable.
+#:
+#: A metric references `dataset.field`, never the source column (core-spec
+#: Metric Scoping, rule 5), so the composed expressions below name `amount`
+#: and `cust` -- the identifiers these fields are built under -- and not the
+#: `AMOUNT` and `CUST_ID` columns they surface. `Cust` over `CUST_ID` is the
+#: pair that tells the two apart: a composer that merely lower-cased the
+#: column would still render `cust_id` here.
 SURFACED = [
     {"name": "Amount", "column_id": "ORDERS::AMOUNT",
      "properties": {"column_type": "ATTRIBUTE"}},
@@ -78,7 +85,7 @@ def _convert(expr, *, surfaced=True, name="Total"):
 
 def _ansi(result, metric_name):
     metric = next(m for m in result.model["metrics"] if m["name"] == metric_name)
-    return next((e["expression"] for e in metric["expression"]["dialects"]
+    return next((e["expression"] for e in metric["expression"]["nonportable_dialects"]
                  if e["dialect"] == PORTABLE_DIALECT), None)
 
 
@@ -104,7 +111,7 @@ def _convert_attribute(expr, *, name="Test"):
 def _field_ansi(result, field_name):
     dataset = next(d for d in result.model["datasets"] if d["name"] == "ORDERS")
     field = next(f for f in dataset["fields"] if f["name"] == field_name)
-    return next((e["expression"] for e in field["expression"]["dialects"]
+    return next((e["expression"] for e in field["expression"]["nonportable_dialects"]
                  if e["dialect"] == PORTABLE_DIALECT), None)
 
 
@@ -137,7 +144,7 @@ class TestASingleAggregateOverADeclaredColumnBecomesPortable:
     def test_the_verbatim_thoughtspot_entry_is_untouched(self):
         result = _convert("sum ( [ORDERS::AMOUNT] )")
         metric = next(m for m in result.model["metrics"] if m["name"] == "total")
-        [verbatim] = [e for e in metric["expression"]["dialects"]
+        [verbatim] = [e for e in metric["expression"]["nonportable_dialects"]
                       if e["dialect"] == "THOUGHTSPOT"]
         assert verbatim["expression"] == "sum ( [ORDERS::AMOUNT] )"
 

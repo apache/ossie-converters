@@ -79,7 +79,7 @@ def wrap_metric_view_in_ossie_model(
             message = f"evaluates the measure only: {error}"
             result.warn(WarningCode.METRIC_NOT_PORTABLE, item_path, message)
         evaluate = measure_reference(measure["name"], DATABRICKS)
-        expression["dialects"] = [{"dialect": DATABRICKS, "expression": evaluate}]
+        expression["nonportable_dialects"] = [{"dialect": DATABRICKS, "expression": evaluate}]
         metrics.append(_ossie_item(measure, expression, is_field=False))
 
     dataset: dict[str, Any] = {"name": name, "source": metric_view_name}
