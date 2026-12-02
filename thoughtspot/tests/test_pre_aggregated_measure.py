@@ -37,8 +37,8 @@ guesswork, and so is one whose measure a field also declares, which the
 spec forbids and which would otherwise put two model columns over one
 table column.
 
-Shape verified live (2026-11-26, simba-test) three ways: a Semantic
-View-backed Table on that cluster carries exactly these four column
+Shape verified live (2026-11-26) three ways: a Semantic View-backed
+Table on a ThoughtSpot cluster carries exactly these four column
 properties; a Model built in this shape imports; and AgentQL accepts
 `AGG()` over the resulting column and returns a row. Without the flag a
 newer build plans the column as an ATTRIBUTE and refuses `AGG()` with
