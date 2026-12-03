@@ -71,10 +71,10 @@ TIME_KINDS = {"time", "date", "timestamp"}
 
 
 def _expr(text: str) -> dict:
-    # The same text under both labels: OSSIE_SQL_2026 is the spec's portable dialect; Sigma, Omni
-    # and ThoughtSpot read only ANSI_SQL and drop or fail on a metric without it.
-    return {"nonportable_dialects": [{"dialect": OSSIE_DIALECT, "expression": text},
-                         {"dialect": "ANSI_SQL", "expression": text}]}
+    # The text is the portable form (OSSIE_SQL_2026), so it goes into the top-level sql, the only
+    # place where the specification defines expression semantics. Every converter that reads Ossie
+    # reads it there, so no dialect copy is needed.
+    return {"sql": text}
 
 
 # Labels for ai_context.instructions, in order. Generated from agent_context (the structured

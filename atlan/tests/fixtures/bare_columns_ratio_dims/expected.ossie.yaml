@@ -24,94 +24,57 @@ datasets:
   fields:
   - name: store_name
     expression:
-      nonportable_dialects:
-      - dialect: OSSIE_SQL_2026
-        expression: STORE_NAME
-      - dialect: ANSI_SQL
-        expression: STORE_NAME
+      sql: STORE_NAME
     dimension:
       is_time: false
     datatype: String
     description: Store name.
   - name: division
     expression:
-      nonportable_dialects:
-      - dialect: OSSIE_SQL_2026
-        expression: DIVISION
-      - dialect: ANSI_SQL
-        expression: DIVISION
+      sql: DIVISION
     dimension:
       is_time: false
     datatype: String
     description: Sales division.
   - name: state
     expression:
-      nonportable_dialects:
-      - dialect: OSSIE_SQL_2026
-        expression: STATE
-      - dialect: ANSI_SQL
-        expression: STATE
+      sql: STATE
     dimension:
       is_time: false
     datatype: String
     description: Store state.
   - name: segment
     expression:
-      nonportable_dialects:
-      - dialect: OSSIE_SQL_2026
-        expression: SEGMENT
-      - dialect: ANSI_SQL
-        expression: SEGMENT
+      sql: SEGMENT
     dimension:
       is_time: false
     datatype: String
     description: Store size segment.
   - name: lifecycle_stage
     expression:
-      nonportable_dialects:
-      - dialect: OSSIE_SQL_2026
-        expression: LIFECYCLE_STAGE
-      - dialect: ANSI_SQL
-        expression: LIFECYCLE_STAGE
+      sql: LIFECYCLE_STAGE
     dimension:
       is_time: false
     datatype: String
     description: Opened, mature or closing.
   - name: milestone
     expression:
-      nonportable_dialects:
-      - dialect: OSSIE_SQL_2026
-        expression: MILESTONE
-      - dialect: ANSI_SQL
-        expression: MILESTONE
+      sql: MILESTONE
     dimension:
       is_time: false
     datatype: String
     description: Latest milestone reached.
   - name: shoppers_90d
     expression:
-      nonportable_dialects:
-      - dialect: OSSIE_SQL_2026
-        expression: SHOPPERS_90D
-      - dialect: ANSI_SQL
-        expression: SHOPPERS_90D
+      sql: SHOPPERS_90D
   - name: active_shoppers
     expression:
-      nonportable_dialects:
-      - dialect: OSSIE_SQL_2026
-        expression: ACTIVE_SHOPPERS
-      - dialect: ANSI_SQL
-        expression: ACTIVE_SHOPPERS
+      sql: ACTIVE_SHOPPERS
 metrics:
 - name: active_shoppers_change_vs_60_90_days_ago
   expression:
-    nonportable_dialects:
-    - dialect: OSSIE_SQL_2026
-      expression: 100.0 * (SUM(store_monthly_snapshot.active_shoppers) - SUM(store_monthly_snapshot.shoppers_90d))
-        / NULLIF(SUM(store_monthly_snapshot.shoppers_90d), 0)
-    - dialect: ANSI_SQL
-      expression: 100.0 * (SUM(store_monthly_snapshot.active_shoppers) - SUM(store_monthly_snapshot.shoppers_90d))
-        / NULLIF(SUM(store_monthly_snapshot.shoppers_90d), 0)
+    sql: 100.0 * (SUM(store_monthly_snapshot.active_shoppers) - SUM(store_monthly_snapshot.shoppers_90d))
+      / NULLIF(SUM(store_monthly_snapshot.shoppers_90d), 0)
   datatype: Decimal
   description: Percentage change in active shoppers against the value 60 to 90 days ago
   ai_context:
