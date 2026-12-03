@@ -345,12 +345,12 @@ document_regressions:
   portable-sql-only:
     category: portable-sql
     input: interop/fixtures/contracts/portable-sql-only/input.yaml
-    targets: [bigquery, cube, databricks, dbt, honeydew, omni, sigma]
+    targets: [bigquery, cube, databricks, dbt, honeydew, omni, sigma, wisdom]
     expectations: interop/fixtures/contracts/portable-sql-only/expectations.yaml
   portable-sql-precedence:
     category: portable-sql
     input: interop/fixtures/contracts/portable-sql-precedence/input.yaml
-    targets: [bigquery, cube, databricks, dbt, honeydew, omni, sigma]
+    targets: [bigquery, cube, databricks, dbt, honeydew, omni, sigma, wisdom]
     expectations: interop/fixtures/contracts/portable-sql-precedence/expectations.yaml
 # Report-only portability scores (apache/ossie-converters#24): every fixture of the
 # core portability ladder, through every converter that can round-trip, graded by
