@@ -24,25 +24,13 @@ datasets:
   fields:
   - name: ss_customer_sk
     expression:
-      nonportable_dialects:
-      - dialect: OSSIE_SQL_2026
-        expression: ss_customer_sk
-      - dialect: ANSI_SQL
-        expression: ss_customer_sk
+      sql: ss_customer_sk
   - name: ss_quantity
     expression:
-      nonportable_dialects:
-      - dialect: OSSIE_SQL_2026
-        expression: ss_quantity
-      - dialect: ANSI_SQL
-        expression: ss_quantity
+      sql: ss_quantity
   - name: ss_net_paid
     expression:
-      nonportable_dialects:
-      - dialect: OSSIE_SQL_2026
-        expression: ss_net_paid
-      - dialect: ANSI_SQL
-        expression: ss_net_paid
+      sql: ss_net_paid
 - name: customer
   source: '`tpcds`.`public`.`customer`'
   primary_key:
@@ -50,18 +38,10 @@ datasets:
   fields:
   - name: c_customer_sk
     expression:
-      nonportable_dialects:
-      - dialect: OSSIE_SQL_2026
-        expression: c_customer_sk
-      - dialect: ANSI_SQL
-        expression: c_customer_sk
+      sql: c_customer_sk
   - name: birth_country
     expression:
-      nonportable_dialects:
-      - dialect: OSSIE_SQL_2026
-        expression: c_birth_country
-      - dialect: ANSI_SQL
-        expression: c_birth_country
+      sql: c_birth_country
     dimension:
       is_time: false
     datatype: String
@@ -77,11 +57,7 @@ relationships:
 metrics:
 - name: paid_by_birth_country
   expression:
-    nonportable_dialects:
-    - dialect: OSSIE_SQL_2026
-      expression: SUM(CASE WHEN (store_sales.ss_quantity > 0) THEN store_sales.ss_net_paid END)
-    - dialect: ANSI_SQL
-      expression: SUM(CASE WHEN (store_sales.ss_quantity > 0) THEN store_sales.ss_net_paid END)
+    sql: SUM(CASE WHEN (store_sales.ss_quantity > 0) THEN store_sales.ss_net_paid END)
   datatype: Decimal
   description: Net paid on store sales, by customer birth country
   ai_context:

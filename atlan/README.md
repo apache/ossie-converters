@@ -95,7 +95,7 @@ for issue in issues:
 | `source.table`, `joins[].to` | `datasets[].source` (one dataset per table; `primary_key` from a declared join's key) |
 | `joins[]` (`many_to_one`, with a cardinality) | `relationships[]` (`<from>_to_<to>`; a computed key becomes a field, `LEFT(ID, 15)` -> `left_id_15`) |
 | `dimensions[]`, columns in the formula, `source.timeframe_column` | `datasets[].fields[]` (`dimension.is_time` from the dimension kind; dimension values and value map as the field's `ai_context` and `nonportable_extensions[ATLAN]`) |
-| `formula` + `filters` + `mandatory_filters` + `aggregation.zero_denominator` | `metrics[].expression` under `OSSIE_SQL_2026` and `ANSI_SQL` (the same text, in the record's dialect; no translation) |
+| `formula` + `filters` + `mandatory_filters` + `aggregation.zero_denominator` | `metrics[].expression.sql`, the portable form (in the record's dialect; no translation) |
 | `output.datatype` | `metrics[].datatype` |
 | `description` | `metrics[].description` |
 | `grain`, `population`, `exclusions`, `output.unit`, `aggregation.reaggregation`, `aggregation.null_handling` | `metrics[].ai_context.instructions` (generated sentence) **and** `nonportable_extensions[ATLAN].agent_context.<key>` (the value) |

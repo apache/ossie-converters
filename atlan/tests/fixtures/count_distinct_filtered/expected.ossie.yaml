@@ -24,35 +24,18 @@ datasets:
   fields:
   - name: i_category
     expression:
-      nonportable_dialects:
-      - dialect: OSSIE_SQL_2026
-        expression: I_CATEGORY
-      - dialect: ANSI_SQL
-        expression: I_CATEGORY
+      sql: I_CATEGORY
   - name: i_brand
     expression:
-      nonportable_dialects:
-      - dialect: OSSIE_SQL_2026
-        expression: I_BRAND
-      - dialect: ANSI_SQL
-        expression: I_BRAND
+      sql: I_BRAND
   - name: i_manufact_id
     expression:
-      nonportable_dialects:
-      - dialect: OSSIE_SQL_2026
-        expression: I_MANUFACT_ID
-      - dialect: ANSI_SQL
-        expression: I_MANUFACT_ID
+      sql: I_MANUFACT_ID
 metrics:
 - name: book_manufacturer_count
   expression:
-    nonportable_dialects:
-    - dialect: OSSIE_SQL_2026
-      expression: COUNT(DISTINCT CASE WHEN (item.i_category = 'Books') AND (NOT item.i_brand LIKE '%importo%')
-        THEN item.i_manufact_id END)
-    - dialect: ANSI_SQL
-      expression: COUNT(DISTINCT CASE WHEN (item.i_category = 'Books') AND (NOT item.i_brand LIKE '%importo%')
-        THEN item.i_manufact_id END)
+    sql: COUNT(DISTINCT CASE WHEN (item.i_category = 'Books') AND (NOT item.i_brand LIKE '%importo%')
+      THEN item.i_manufact_id END)
   datatype: Integer
   description: Distinct manufacturers of items in the Books category, excluding one brand family
   ai_context:
