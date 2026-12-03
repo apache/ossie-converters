@@ -21,7 +21,10 @@ from copy import deepcopy
 
 import pytest
 from ossie_thoughtspot import stash
-from ossie_thoughtspot.constants import FIELD_STASH_FORMULA_ID
+from ossie_thoughtspot.constants import (
+    DATASET_STASH_UNSURFACED_COLUMNS,
+    FIELD_STASH_FORMULA_ID,
+)
 from ossie_thoughtspot.ossie_to_thoughtspot import convert
 from ossie_thoughtspot.tml_to_ossie import convert as import_tml
 
@@ -376,3 +379,167 @@ def test_ambiguous_source_read_cannot_fall_back_to_a_same_named_formula():
     assert "raw_amount" in formulas
     assert "absolute" not in formulas
     assert result.issues.has_errors()
+
+
+def _issues(result, code):
+    return [i for i in result.issues.as_dicts() if i["code"] == code]
+
+
+@pytest.mark.parametrize("computed_first", [True, False])
+def test_a_field_reads_the_same_whichever_order_fields_are_declared_in(computed_first):
+    # A field expression refers to source columns, not to other fields, with
+    # declared physical fields kept as a legacy fallback. Whether a reference
+    # to a computed field resolves must not depend on which is declared first.
+    model = _model()
+    fields = model["datasets"][0]["fields"]
+    reader = {
+        "name": "reader",
+        "datatype": "Decimal",
+        "expression": {"sql": "ABS(absolute)"},
+    }
+    legacy = {
+        "name": "legacy",
+        "datatype": "Decimal",
+        "expression": {"sql": "ZEROIFNULL(amount)"},
+    }
+    if computed_first:
+        fields += [reader, legacy]
+    else:
+        fields[0:0] = [legacy, reader]
+    result = convert(model)
+    formulas = _formulas(result)
+    assert "reader" not in formulas
+    [untranslatable] = [
+        i for i in _issues(result, "TS-MODEL-FIELD-UNTRANSLATABLE")
+        if i["object_ref"] == "field:reader"
+    ]
+    assert untranslatable["severity"] == "ERROR"
+    assert str(formulas["legacy"]["expr"]) == "ifnull ( [orders::Amount] , 0 )"
+    assert str(formulas["total"]["expr"]) == "sum ( [orders::Amount] )"
+
+
+@pytest.mark.parametrize("reader_first", [True, False])
+def test_a_qualified_field_read_does_not_depend_on_dataset_order(reader_first):
+    model = _model()
+    refunds = {
+        "name": "refunds",
+        "source": "db.sch.refunds",
+        "fields": [
+            {"name": "ref_amount", "label": "Ref Amount", "datatype": "Decimal",
+             "expression": {"sql": "raw_refund"}},
+            {"name": "ref_abs", "datatype": "Decimal",
+             "expression": {"sql": "ABS(raw_refund)"}},
+        ],
+    }
+    model["datasets"][0]["fields"].append(
+        {"name": "reader", "datatype": "Decimal",
+         "expression": {"sql": "ABS(refunds.ref_abs)"}}
+    )
+    if reader_first:
+        model["datasets"].append(refunds)
+    else:
+        model["datasets"].insert(0, refunds)
+    formulas = _formulas(convert(model))
+    assert "ref_abs" in formulas
+    assert "reader" not in formulas
+
+
+def test_metrics_still_read_computed_fields_by_formula_id():
+    model = _model()
+    model["datasets"][0]["fields"].reverse()
+    model["datasets"][0]["metrics"] = [
+        {"name": "total_absolute", "expression": {"sql": "SUM(absolute)"}}
+    ]
+    model["metrics"] = [
+        {"name": "global", "expression": {"sql": "SUM(orders.absolute)"}}
+    ]
+    formulas = _formulas(convert(model))
+    absolute_id = formulas["absolute"]["id"]
+    assert str(formulas["total_absolute"]["expr"]) == f"sum ( [{absolute_id}] )"
+    assert str(formulas["global"]["expr"]) == f"sum ( [{absolute_id}] )"
+
+
+@pytest.mark.parametrize(
+    "expression",
+    [{"sql": "ABS(helper)"}, {"sql": "ABS(raw_amount)"}],
+)
+def test_a_stashed_column_without_a_name_does_not_abort_the_document(expression):
+    # `unsurfaced_columns` is restored verbatim, so a hand-edited entry can
+    # lack a name. It cannot be referenced; everything else still converts.
+    model = _model()
+    dataset = model["datasets"][0]
+    dataset["fields"][1]["expression"] = expression
+    dataset["metrics"].append(
+        {"name": "helper_total", "expression": {"sql": "SUM(source.helper)"}}
+    )
+    model["datasets"][0] = stash.write_stash(
+        dataset,
+        {DATASET_STASH_UNSURFACED_COLUMNS: [
+            {"db_column_name": "helper", "data_type": "INT64"},
+        ]},
+    )
+    result = convert(model)
+    formulas = _formulas(result)
+    assert "helper_total" not in formulas
+    assert str(formulas["total"]["expr"]) == "sum ( [orders::Amount] )"
+    if expression["sql"] == "ABS(raw_amount)":
+        assert str(formulas["absolute"]["expr"]) == "abs ( [orders::Amount] )"
+    else:
+        assert "absolute" not in formulas
+
+
+@pytest.mark.parametrize("name", ["missing", None, ""])
+def test_a_field_without_a_usable_name_is_not_a_crash(name):
+    # The schema requires a non-empty name, so this document is invalid; it
+    # is still converted field by field, as it was before scoped references.
+    model = _model()
+    unnamed = {"label": "Nameless", "datatype": "Decimal",
+               "expression": {"sql": "other_col"}}
+    if name != "missing":
+        unnamed["name"] = name
+    model["datasets"][0]["fields"].append(unnamed)
+    model["datasets"][0]["metrics"].append(
+        {"name": "raw", "expression": {"sql": "SUM(source.raw_amount)"}}
+    )
+    result = convert(model)
+    formulas = _formulas(result)
+    assert str(formulas["total"]["expr"]) == "sum ( [orders::Amount] )"
+    assert str(formulas["raw"]["expr"]) == "sum ( [orders::Amount] )"
+    assert str(formulas["absolute"]["expr"]) == "abs ( [orders::Amount] )"
+    assert "Nameless" in {c["name"] for c in result.documents.model.body["columns"]}
+
+
+def test_a_dataset_without_a_name_is_not_a_crash():
+    model = _model()
+    del model["datasets"][0]["name"]
+    result = convert(model)
+    columns = {c["name"]: c for c in result.documents.model.body["columns"]}
+    assert columns["Amount"]["column_id"] == "<unnamed>::Amount"
+    assert str(_formulas(result)["absolute"]["expr"]) == "abs ( [<unnamed>::Amount] )"
+
+
+def test_an_ambiguous_source_read_in_a_metric_is_not_reported_as_undeclared():
+    model = _model()
+    model["datasets"][0]["fields"].append(
+        {"name": "other", "datatype": "Decimal", "expression": {"sql": '"RAW_AMOUNT"'}}
+    )
+    model["datasets"][0]["metrics"] = [
+        {"name": "raw", "expression": {"sql": "SUM(source.raw_amount)"}}
+    ]
+    result = convert(model)
+    assert "raw" not in _formulas(result)
+    assert _issues(result, "TS-METRIC-SOURCE-COLUMN-UNDECLARED") == []
+    assert _issues(result, "TS-EXPR-ANSI-UNRESOLVED")
+    assert _issues(result, "TS-MODEL-METRIC-UNTRANSLATABLE")
+
+
+@pytest.mark.parametrize("quote", ['"', ""])
+def test_an_undeclared_source_column_over_128_characters_is_named(quote):
+    column = "c" * 140
+    model = _model()
+    model["datasets"][0]["metrics"] = [
+        {"name": "long", "expression": {"sql": f"SUM(source.{quote}{column}{quote})"}}
+    ]
+    [issue] = _issues(convert(model), "TS-METRIC-SOURCE-COLUMN-UNDECLARED")
+    assert column in issue["message"]
+    assert "None" not in issue["message"]

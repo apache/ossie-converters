@@ -1379,6 +1379,19 @@ _SQL_REFERENCE_RE = re.compile(
 _ReferenceResolver = Callable[[tuple[str, ...]], str | None]
 
 
+def _declared_name(obj: dict) -> str | None:
+    """`obj["name"]` when it is a non-empty string, else `None`.
+
+    The schema requires a name on every dataset and field, and every Table
+    column has one. A hand-edited document, or an `unsurfaced_columns` entry
+    restored verbatim from the stash, can still lack it. Such an object cannot
+    be referenced by name, so it is left out of reference resolution rather
+    than aborting the whole conversion.
+    """
+    name = obj.get("name")
+    return name if isinstance(name, str) and name else None
+
+
 def _identifier_matches(written: str, actual: str) -> bool:
     actual_key = (
         actual.upper() if _PLAIN_IDENTIFIER_SEGMENT_RE.fullmatch(actual) else actual
@@ -1398,6 +1411,16 @@ def _scoped_reference_resolver(
     on_undeclared_source_column: Callable[[str], None] | None = None,
 ) -> _ReferenceResolver:
     """Resolve source-first field inputs and emitted metric operands."""
+    # The same prefix `build_model` gives the dataset's Table and its columns.
+    dataset_prefix = (dataset.get("name") or "<unnamed>") if dataset is not None else None
+
+    def physical_name(column: dict) -> str | None:
+        name = (
+            column.get("db_column_name")
+            or column.get("sql_output_column")
+            or column.get("name")
+        )
+        return name if isinstance(name, str) else None
 
     def source_matches(written: str) -> list[dict]:
         # Physical warehouse names retain their exact spelling; unlike declared
@@ -1410,23 +1433,20 @@ def _scoped_reference_resolver(
         return [
             column
             for column in _physical_columns_of(table_doc)
-            if not _is_pre_aggregated(column) and matches_source(
-                column.get("db_column_name")
-                or column.get("sql_output_column")
-                or column["name"],
-            )
+            # A column without a name cannot be referenced (`_declared_name`).
+            if _declared_name(column) is not None
+            and not _is_pre_aggregated(column)
+            and (actual := physical_name(column)) is not None
+            and matches_source(actual)
         ]
     def source_column(written: str) -> str | None:
         matches = source_matches(written)
-        physical_names = {
-            column.get("db_column_name") or column.get("sql_output_column") or column["name"]
-            for column in matches
-        }
+        physical_names = {physical_name(column) for column in matches}
         # Two exposed aliases of the same physical column are interchangeable.
         # Different exact warehouse names matched by an unquoted read are not.
         if len(physical_names) != 1:
             return None
-        return identifiers.format_column_ref(dataset["name"], matches[0]["name"])
+        return identifiers.format_column_ref(dataset_prefix, matches[0]["name"])
 
     def resolve(parts: tuple[str, ...]) -> str | None:
         if field_expression:
@@ -1447,18 +1467,29 @@ def _scoped_reference_resolver(
                 # The reserved source namespace is unavailable when a local field
                 # is named source (core-spec, Metric Scoping rule 3).
                 if _identifier_matches(parts[0], "source") and not any(
-                    f.get("name", "").casefold() == "source"
+                    (_declared_name(f) or "").casefold() == "source"
                     for f in dataset.get("fields") or []
                 ):
                     reference = source_column(parts[1])
-                    if reference is None and on_undeclared_source_column is not None:
-                        on_undeclared_source_column(_bare_sql_identifier(parts[1]))
+                    # Several case-variant columns matching an unquoted read
+                    # are declared, just ambiguous: only a read that matches
+                    # nothing is undeclared.
+                    if (
+                        reference is None
+                        and on_undeclared_source_column is not None
+                        and not source_matches(parts[1])
+                    ):
+                        # `_bare_sql_identifier` rejects names over 128
+                        # characters, which `_SQL_IDENTIFIER` still accepts.
+                        on_undeclared_source_column(
+                            _bare_sql_identifier(parts[1]) or parts[1]
+                        )
                     return reference
                 return None
             candidates = [
                 value
                 for (owner, name), value in field_bindings.items()
-                if owner == dataset["name"] and _identifier_matches(parts[0], name)
+                if owner == dataset_prefix and _identifier_matches(parts[0], name)
             ]
         else:
             if len(parts) != 2:
@@ -2853,11 +2884,25 @@ def build_model(semantic_model: dict, tables: Sequence[TmlDocument], log: IssueL
     source_index = _build_source_column_index(table_doc_by_prefix)
     pre_aggregated = _pre_aggregated_measure_columns(table_doc_by_prefix)
     resolve_field = field_index.get
-    field_bindings = {
-        (ds["name"], field["name"]): identifiers.format_column_ref(*binding)
-        for ds in datasets for field in ds.get("fields") or []
-        if (binding := field_index.get(f"{ds['name']}.{field['name']}")) is not None
-    }
+    # A field expression refers to source columns, not to other fields
+    # (core-spec, Name Resolution). Declared physical fields stay a legacy
+    # fallback (see `_field_expression_resolver`), so field expressions see
+    # these bindings, which are complete before any field is built. Computed
+    # fields are added only to `field_bindings`, for metrics: adding them to
+    # what field expressions see, as each field was built, let a field
+    # resolve a computed field declared before it but not one declared after.
+    physical_bindings: dict[tuple[str, str], str] = {}
+    for ds in datasets:
+        ds_name = _declared_name(ds)
+        for field in ds.get("fields") or []:
+            field_name = _declared_name(field)
+            if ds_name is None or field_name is None:
+                continue
+            binding = field_index.get(f"{ds_name}.{field_name}")
+            if binding is not None:
+                physical_bindings[(ds_name, field_name)] = (
+                    identifiers.format_column_ref(*binding))
+    field_bindings = dict(physical_bindings)
 
     allocator = _DisplayNameAllocator()
     columns: list[dict] = []
@@ -2865,13 +2910,14 @@ def build_model(semantic_model: dict, tables: Sequence[TmlDocument], log: IssueL
 
     for dataset in datasets:
         dataset_prefix = dataset.get("name") or "<unnamed>"
+        dataset_name = _declared_name(dataset)
         table_doc = table_doc_by_prefix.get(dataset_prefix)
         for field in dataset.get("fields") or []:
             built = _build_field(
                 field, dataset_prefix, table_doc, allocator,
                 _field_expression_resolver(source_index, field_index, dataset_prefix),
                 log, resolve_reference=_scoped_reference_resolver(
-                    dataset, field_bindings, table_doc, field_expression=True),
+                    dataset, physical_bindings, table_doc, field_expression=True),
             )
             if built is None:
                 continue
@@ -2884,9 +2930,13 @@ def build_model(semantic_model: dict, tables: Sequence[TmlDocument], log: IssueL
                     and stash.read_stash(field).get(FIELD_STASH_FORMULA_ID) == formulas_entry["id"],
                 )
                 formulas.append(formulas_entry)
-                field_bindings[(dataset_prefix, field["name"])] = f"[{formulas_entry['id']}]"
+            field_name = _declared_name(field)
+            if dataset_name is None or field_name is None:
+                continue
+            if formulas_entry is not None:
+                field_bindings[(dataset_name, field_name)] = f"[{formulas_entry['id']}]"
             else:
-                field_bindings[(dataset_prefix, field["name"])] = f"[{columns_entry['column_id']}]"
+                field_bindings[(dataset_name, field_name)] = f"[{columns_entry['column_id']}]"
 
     for dataset in datasets:
         dataset_metrics = dataset.get("metrics") or []

@@ -153,7 +153,9 @@ An expression with no portable form gets no `sql` and stays THOUGHTSPOT-only.
 ### Expression scopes on export
 
 Field expressions read columns of their dataset's source first. Existing fallbacks
-to declared fields and model-qualified references remain available for compatibility.
+to declared physical fields, by bare name or as `dataset.field`, remain available for
+compatibility. A field expression never reads a calculated field, whatever order the
+fields are declared in: the core spec does not support one field referring to another.
 Dataset-scoped metrics
 resolve bare names against that dataset's declared fields; `source.column` reads
 a source column, unless the dataset declares a field named `source`. Model-scoped
