@@ -601,7 +601,7 @@ class TestOssieToMSIMetricConversion:
             datasets=[
                 _ossie_dataset(
                     "orders",
-                    fields=[_ossie_field("order_id"), _ossie_field("amount")],
+                    fields=[_ossie_field("order_id"), _ossie_field("amount"), _ossie_field("ordered_on", is_time=True)],
                     primary_key=["order_id"],
                 )
             ],
@@ -1687,6 +1687,28 @@ class TestOssieToMSIRoundTrip:
         assert backward.issues == []
         assert [m.name for m in backward.output.metrics or []] == ["nested_avg"]
 
+    def test_metric_field_alias_round_trips_to_its_source_expression(self) -> None:
+        orders = semantic_model_with_guaranteed_meta(
+            name="orders",
+            measures=[_measure("distinct_names", AggregationType.COUNT_DISTINCT, expr="customer_full_name")],
+        )
+        original = _manifest([orders], [_simple_metric("unique_customer_names", "distinct_names")])
+        exported = MSIToOssieConverter().convert(original).output
+        result = OssieToMSIConverter().convert(exported)
+
+        assert result.issues == []
+        assert result.output.metrics[0].type_params.expr == "customer_full_name"
+
+    def test_compound_field_expression_expands_with_correct_precedence(self) -> None:
+        original = _ossie_doc(
+            datasets=[_ossie_dataset("orders", fields=[_ossie_field("net", "gross - tax")])],
+            metrics=[_ossie_metric("doubled_net", "SUM(2 * orders.net)")],
+        )
+        result = OssieToMSIConverter().convert(original)
+
+        assert result.issues == []
+        assert result.output.metrics[0].type_params.expr == "2 * (gross - tax)"
+
     def test_sum_over_case_round_trip_does_not_double_aggregate(self) -> None:
         expression = "SUM(CASE WHEN orders.status = 'paid' THEN amount ELSE 0 END)"
         original = _ossie_doc(
@@ -1729,10 +1751,14 @@ class TestOssieToMSIRoundTrip:
                         _ossie_field("amount"),
                     ],
                     primary_key=["order_id"],
+                    nonportable_extensions=[],
                 )
             ],
             metrics=[_ossie_metric("revenue", "SUM(orders.amount)")],
         )
+
+        # This snapshot is about structure, so leave out the time spine the builder adds.
+        original = original.model_copy(update={"nonportable_extensions": None})
 
         msi = OssieToMSIConverter().convert(original).output
         assert msi.semantic_models[0].measures == []
@@ -1827,7 +1853,11 @@ class TestOssieToMSIRoundTrip:
 
         back = OssieToMSIConverter().convert(ossie_doc)
 
-        assert back.issues == []
+        # The source manifest has no time spine or aggregation time dimension, so both are reported.
+        assert {i.issue_type for i in back.issues} == {
+            ConverterIssueType.TIME_SPINE_LOSS,
+            ConverterIssueType.AGG_TIME_DIMENSION_LOSS,
+        }
         metrics = {m.name: m for m in back.output.metrics}
         assert metrics["arpu"].type == MetricType.RATIO
         assert metrics["arpu_numerator"].type == MetricType.SIMPLE

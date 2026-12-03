@@ -325,3 +325,54 @@ def test_existing_null_handling_functions_work_in_all_expression_scopes(
             == f"sum ( ({native} ( [orders::Amount] , 0 )) )"
         )
     assert not result.issues.has_errors(), result.issues.as_dicts()
+
+
+def test_scalar_formula_bindings_preserve_pre_aggregated_measure_siblings():
+    model = _model()
+    model["datasets"][0]["metrics"] += [
+        {"name": "computed", "expression": {"sql": "SUM(absolute)"}},
+        {
+            "name": "saved",
+            "datatype": "Decimal",
+            "expression": {"sql": "AGG(source.saved_total)"},
+        },
+        {"name": "ordinary", "expression": {"sql": "SUM(source.saved_total)"}},
+    ]
+    result = convert(model)
+    formulas = _formulas(result)
+    assert (
+        str(formulas["computed"]["expr"]) == f"sum ( [{formulas['absolute']['id']}] )"
+    )
+    columns = {c["name"]: c for c in result.documents.model.body["columns"]}
+    assert columns["saved"]["column_id"] == "orders::saved_total"
+    assert columns["saved"]["properties"]["aggregation"] == "AGGREGATE"
+    assert "saved" not in formulas and "ordinary" not in formulas
+    table_columns = {c["name"]: c for c in result.documents.tables[0].body["columns"]}
+    assert (
+        table_columns["saved_total"]["properties"]["is_pre_aggregated_measure"] is True
+    )
+    assert any(
+        i["code"] == "TS-MODEL-METRIC-UNTRANSLATABLE" for i in result.issues.as_dicts()
+    )
+
+
+def test_ambiguous_source_read_cannot_fall_back_to_a_same_named_formula():
+    model = _model()
+    fields = model["datasets"][0]["fields"]
+    fields.insert(
+        1,
+        {"name": "other", "datatype": "Decimal", "expression": {"sql": '"RAW_AMOUNT"'}},
+    )
+    fields.insert(
+        2,
+        {
+            "name": "raw_amount",
+            "datatype": "Decimal",
+            "expression": {"sql": 'ABS("raw_amount")'},
+        },
+    )
+    result = convert(model)
+    formulas = _formulas(result)
+    assert "raw_amount" in formulas
+    assert "absolute" not in formulas
+    assert result.issues.has_errors()

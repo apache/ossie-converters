@@ -842,6 +842,168 @@ def _build_sql_view_body(
     return body
 
 
+def _pre_aggregated_source_measure(metric: dict) -> str | None:
+    """The source measure a metric composes with `AGG(source.measure)`, or
+    `None` when it is any other expression.
+
+    Core-spec Metric Scoping rule 7: a dataset-scoped metric MAY evaluate a
+    measure of its `source` this way when the `source` is a measure
+    relation, and the argument MUST be a single `source.measure` reference.
+    Rule 9 adds that the document does not say which source columns are
+    measures, so the call itself is the author's assertion and the only
+    thing to check is its form.
+
+    A composite such as `AGG(source.total_revenue) / COUNT(DISTINCT id)` is
+    legal Ossie and is deliberately NOT matched here: ThoughtSpot carries a
+    pre-aggregated measure as a COLUMN, and a composite is not one.
+    """
+    for entry in portable_expression_entries(metric.get("expression")):
+        expr = (entry.get("expression") or "").strip()
+        call = formula.split_call(expr)
+        if call is None:
+            continue
+        name, args = call
+        if name.upper() != "AGG" or len(args) != 1:
+            continue
+        qualifier, _, column = args[0].strip().partition(".")
+        if qualifier.casefold() == _SOURCE_QUALIFIER and column:
+            return column
+    return None
+
+
+def _is_pre_aggregated(column: dict) -> bool:
+    """Whether a built physical column is a pre-aggregated measure column.
+
+    `properties` is restored verbatim from a stashed `unsurfaced_columns[]`
+    entry, so in a hand-edited document it can be a string or a list. Both
+    readers of this flag went through `column.get("properties") or {}`,
+    which raises `AttributeError` on either and takes the whole document
+    down. One spelling, in one place, so the guard cannot go missing from
+    one of them again.
+    """
+    properties = column.get("properties")
+    return bool(
+        isinstance(properties, dict)
+        and properties.get("is_pre_aggregated_measure")
+    )
+
+
+def _pre_aggregated_data_type(metric: dict) -> tuple[str | None, str | None]:
+    """The TML `data_type` for this metric's pre-aggregated measure column.
+
+    Returns `(data_type, None)` when the metric's own `datatype` resolves,
+    and `(None, reason)` when it does not -- `"absent"` or `"unknown"`.
+
+    The metric's own `datatype` is the only place the document states the
+    measure's type, so it is the only thing that may decide it. A sibling
+    metric AGGing the same measure must never supply it: that is how a
+    metric declaring `Double` ended up with a column typed INT64 from a
+    sibling's `Integer`, which is the exact failure
+    `_mint_pre_aggregated_measures`'s docstring exists to prevent.
+    """
+    datatype = metric.get("datatype")
+    if datatype is None:
+        return None, "absent"
+    try:
+        return datatypes.to_tml(datatype), None
+    except ValueError:
+        return None, "unknown"
+
+
+def _mint_pre_aggregated_measures(
+    dataset: dict, body: dict, kind: str, log: IssueLog, *, object_ref: str,
+) -> None:
+    """Add a table column for every measure this dataset's metrics compose
+    with `AGG(source.x)`.
+
+    A source measure is NOT a field. "A field is never a measure"
+    (core-spec, Datasets), so the measure a metric AGGs has no field
+    declaring it and no column was built for it. One is added here.
+
+    The datatype comes from the metric's own `datatype`, which is the only
+    place the document states it. A metric that declares none is left alone
+    and refused where it is built: nothing here invents a type, because a
+    column silently typed INT64 over a DECIMAL measure is the failure this
+    converter exists to prevent.
+
+    ThoughtSpot carries such a column with four properties, verified against
+    a live Semantic-View-backed Table. Without
+    `is_pre_aggregated_measure` a newer build plans the column as an
+    ATTRIBUTE and refuses `AGG()` on it outright -- which is what makes
+    ThoughtSpot a conforming consumer of Metric Scoping rule 9, rather than
+    one that quietly substitutes an ordinary aggregate.
+    """
+    columns = body.get(_column_key_for(kind))
+    if columns is None:
+        return
+    existing = {
+        (column.get("db_column_name")
+         or column.get("sql_output_column")
+         or column.get("name"))
+        for column in columns
+    }
+    for metric in dataset.get("metrics") or []:
+        source_measure = _pre_aggregated_source_measure(metric)
+        if source_measure is None or source_measure in existing:
+            # Already a column means a field declares it, which the spec
+            # forbids for a measure. Refused where the metric is built; not
+            # silently overwritten here.
+            continue
+        data_type, _reason = _pre_aggregated_data_type(metric)
+        if data_type is None:
+            # Nothing here invents a type, and nothing here reports: the
+            # refusal belongs where the metric is built, which decides it
+            # from the metric's own datatype rather than from whether a
+            # column happens to exist. Skipping quietly keeps the two in
+            # step whichever order the metrics are declared in.
+            continue
+        column = {
+            "name": source_measure,
+            "properties": {
+                "column_type": "MEASURE",
+                "aggregation": "AGGREGATE",
+                "index_type": "DONT_INDEX",
+                "is_pre_aggregated_measure": True,
+            },
+            "db_column_properties": {"data_type": data_type},
+        }
+        if kind == "sql_view":
+            column["sql_output_column"] = source_measure
+        else:
+            column["db_column_name"] = source_measure
+        columns.append(column)
+        existing.add(source_measure)
+
+
+def _pre_aggregated_measure_columns(
+    table_doc_by_prefix: dict[str, TmlDocument | None],
+) -> dict[str, str]:
+    """`"dataset.source_measure" -> display name`, for columns actually
+    carrying `is_pre_aggregated_measure`.
+
+    Narrower than `_build_source_column_index` on purpose. A model column
+    at `aggregation: AGGREGATE` must sit on a table column that is AGGREGATE
+    too, so the model side asks this rather than the general source index,
+    and refuses when the answer is no.
+    """
+    index: dict[str, str] = {}
+    for prefix, table_doc in table_doc_by_prefix.items():
+        if table_doc is None or not prefix:
+            continue
+        for column in _physical_columns_of(table_doc):
+            if not _is_pre_aggregated(column):
+                continue
+            display_name = column.get("name")
+            source_name = (
+                column.get("db_column_name")
+                or column.get("sql_output_column")
+                or display_name
+            )
+            if display_name and source_name:
+                index[f"{prefix}.{source_name}"] = display_name
+    return index
+
+
 def build_table(dataset: dict, log: IssueLog, *, connection_name: str | None = None) -> TmlDocument:
     """One Ossie dataset -> one ThoughtSpot `table:`/`sql_view:` TML document.
 
@@ -881,9 +1043,11 @@ def build_table(dataset: dict, log: IssueLog, *, connection_name: str | None = N
 
     if _decide_kind(dataset, payload, log, object_ref=object_ref) == "sql_view":
         body = _build_sql_view_body(dataset, payload, connection, log, object_ref=object_ref)
+        _mint_pre_aggregated_measures(dataset, body, "sql_view", log, object_ref=object_ref)
         return TmlDocument(kind="sql_view", body=body, guid=None)
 
     body = _build_table_body(dataset, payload, connection, log, object_ref=object_ref)
+    _mint_pre_aggregated_measures(dataset, body, "table", log, object_ref=object_ref)
     return TmlDocument(kind="table", body=body, guid=None)
 
 
@@ -1231,10 +1395,11 @@ def _scoped_reference_resolver(
     table_doc: TmlDocument | None = None,
     *,
     field_expression: bool = False,
+    on_undeclared_source_column: Callable[[str], None] | None = None,
 ) -> _ReferenceResolver:
-    """Bind names to emitted fields or real source columns, never to both."""
+    """Resolve source-first field inputs and emitted metric operands."""
 
-    def source_column(written: str) -> str | None:
+    def source_matches(written: str) -> list[dict]:
         # Physical warehouse names retain their exact spelling; unlike declared
         # Ossie field identifiers they must not be normalized before a quoted read.
         def matches_source(actual: str) -> bool:
@@ -1242,15 +1407,17 @@ def _scoped_reference_resolver(
                 return _bare_sql_identifier(written) == actual
             return written.casefold() == actual.casefold()
 
-        matches = [
+        return [
             column
             for column in _physical_columns_of(table_doc)
-            if matches_source(
+            if not _is_pre_aggregated(column) and matches_source(
                 column.get("db_column_name")
                 or column.get("sql_output_column")
                 or column["name"],
             )
         ]
+    def source_column(written: str) -> str | None:
+        matches = source_matches(written)
         physical_names = {
             column.get("db_column_name") or column.get("sql_output_column") or column["name"]
             for column in matches
@@ -1263,7 +1430,18 @@ def _scoped_reference_resolver(
 
     def resolve(parts: tuple[str, ...]) -> str | None:
         if field_expression:
-            return source_column(parts[0]) if len(parts) == 1 else None
+            # Keep main's source-first lookup and legacy declared-field fallback.
+            if len(parts) == 1:
+                physical = source_column(parts[0])
+                if physical is not None:
+                    return physical
+                if source_matches(parts[0]):
+                    return None  # An ambiguous source read must not become a field read.
+            elif len(parts) == 2:
+                candidates = [value for (owner, name), value in field_bindings.items()
+                              if _identifier_matches(parts[0], owner)
+                              and _identifier_matches(parts[1], name)]
+                return candidates[0] if len(candidates) == 1 else None
         if dataset is not None:
             if len(parts) == 2:
                 # The reserved source namespace is unavailable when a local field
@@ -1272,7 +1450,10 @@ def _scoped_reference_resolver(
                     f.get("name", "").casefold() == "source"
                     for f in dataset.get("fields") or []
                 ):
-                    return source_column(parts[1])
+                    reference = source_column(parts[1])
+                    if reference is None and on_undeclared_source_column is not None:
+                        on_undeclared_source_column(_bare_sql_identifier(parts[1]))
+                    return reference
                 return None
             candidates = [
                 value
@@ -1333,20 +1514,18 @@ def _translate_ansi_sql(
 
     Recognises a column reference or a single catalog-matched function call,
     recursively. Scoped callers supply a resolver bound to the enclosing dataset
-    and to the emitted Table/Model members. Without a scoped resolver, only the
-    legacy model-level dataset.field shape is accepted. Unsupported operators
+    and to the emitted Table/Model members. Without a scoped resolver, the
+    caller's existing reference lookup is used. Unsupported operators
     and unresolved names are reported rather than approximated.
     """
     match = _SQL_REFERENCE_RE.fullmatch(expr)
-    if match is not None and (match.group(2) is not None or resolve_reference is not None):
+    if match is not None:
         parts = tuple(p for p in match.groups() if p is not None)
         if resolve_reference is not None:
             rendered = resolve_reference(parts)
-        elif len(parts) == 2:
+        else:
             resolved = resolve_field(".".join(parts))
             rendered = identifiers.format_column_ref(*resolved) if resolved else None
-        else:
-            rendered = None
         if rendered is None:
             log.add(
                 code="TS-EXPR-ANSI-UNRESOLVED",
@@ -1982,6 +2161,141 @@ def _build_field_index(
     return index
 
 
+#: How a dataset-scoped metric qualifies a column of its own `source`, as
+#: opposed to one of its declared fields (core-spec Metric Scoping, rule 2).
+#: Case insensitive there, so `SOURCE.quantity` and `source.quantity` name the
+#: same column.
+_SOURCE_QUALIFIER = "source"
+
+
+def _build_source_column_index(
+    table_doc_by_prefix: dict[str, TmlDocument | None],
+) -> dict[str, tuple[str, str]]:
+    """`"dataset.source_column" -> (TABLE, display name)`, for every physical
+    column of every built Table or SQL View.
+
+    The third namespace of apache/ossie#486, and the one `_build_field_index`
+    cannot serve. A field expression's identifiers name columns of the
+    dataset's `source`, and a dataset-scoped metric may name one as
+    `source.column`. Neither is a field: a dataset may declare the field
+    `cust` over the source column `customer_name`, and then the two
+    namespaces disagree about every key.
+
+    Built from the already-built documents rather than re-derived from the
+    fields, for the reason `_field_physical_display_name` gives for not
+    calling `_physical_identity` a second time -- `build_table` has already
+    classified each of these fields against the real log, so a second pass
+    would either repeat its findings or need a throwaway log that swallows
+    them. The built column states the answer outright, as `db_column_name`
+    for a Table and `sql_output_column` for a SQL View.
+    """
+    index: dict[str, tuple[str, str]] = {}
+    for prefix, table_doc in table_doc_by_prefix.items():
+        if table_doc is None or not prefix:
+            continue
+        for column in _physical_columns_of(table_doc):
+            display_name = column.get("name")
+            if not display_name:
+                continue
+            if _is_pre_aggregated(column):
+                # Minted by `_mint_pre_aggregated_measures`, which runs
+                # before this index is built. It is a measure of the source,
+                # not a column of it, and a measure is not in this
+                # namespace: Metric Scoping rule 9 says a consumer MUST
+                # reject a reference to a source measure outside `AGG()`,
+                # and MUST NOT replace `AGG` with an ordinary aggregate.
+                # Indexing it did both -- `SUM(source.x)`, refused on its
+                # own, resolved here as soon as a sibling metric AGGed the
+                # same measure, and built an ordinary `sum()` over a column
+                # ThoughtSpot holds AGGREGATE.
+                continue
+            source_column = (
+                column.get("db_column_name")
+                or column.get("sql_output_column")
+                or display_name
+            )
+            index[f"{prefix}.{source_column}"] = (prefix, display_name)
+    return index
+
+
+def _field_expression_resolver(
+    source_index: dict[str, tuple[str, str]],
+    field_index: dict[str, tuple[str, str]],
+    dataset_prefix: str,
+) -> Callable[[str], tuple[str, str] | None]:
+    """`resolve_field` for a field's own expression, inside `dataset_prefix`.
+
+    A field expression's identifiers refer to columns of the dataset's
+    `source`, not to other fields (core-spec, Name Resolution), so the source
+    namespace is tried first and is the only correct one.
+
+    A declared field of the same dataset is accepted after it, and a
+    model-scoped `dataset.field` after that. Neither is what the
+    specification says a field expression contains, and both are kept only
+    because this converter resolved the second of them for every field
+    expression before the source namespace existed here. Narrowing to the
+    correct namespace alone would reject documents that convert today, which
+    is a separate decision from closing the gap.
+    """
+    def resolve(key: str) -> tuple[str, str] | None:
+        if "." not in key:
+            scoped = f"{dataset_prefix}.{key}"
+            return source_index.get(scoped) or field_index.get(scoped)
+        return field_index.get(key)
+
+    return resolve
+
+
+def _dataset_scoped_resolver(
+    field_index: dict[str, tuple[str, str]],
+    dataset_prefix: str,
+    source_index: dict[str, tuple[str, str]] | None = None,
+    on_undeclared_source_column: Callable[[str], None] | None = None,
+) -> Callable[[str], tuple[str, str] | None]:
+    """`resolve_field` for an expression written inside `dataset_prefix`.
+
+    A dataset-scoped metric names its operands by single-part field name,
+    within its own dataset (core-spec Metric Scoping, rule 1). That is a
+    narrower namespace than the model-scoped `dataset.field` one, not a
+    different index: `_build_field_index` is already keyed `dataset.field`,
+    so scoping is a prefix.
+
+    A dotted key resolves to nothing here, deliberately, and the two reasons
+    are both ones the caller should hear about rather than have silently
+    rewritten:
+
+    * `other_dataset.field` is invalid in a dataset-scoped metric (rule 1); a
+      metric that must reach another dataset is model-scoped and belongs in
+      the model-root `metrics`.
+    `source.column` is the one dotted key that does resolve, through
+    `source_index`: rule 2 says a column of the dataset's own `source` is
+    qualified that way, case insensitively. Rule 3 makes that conditional --
+    a dataset that declares a field named `source` has no way left to name a
+    source column, and the qualifier is not read as one.
+    """
+    def resolve(key: str) -> tuple[str, str] | None:
+        if "." not in key:
+            return field_index.get(f"{dataset_prefix}.{key}")
+        qualifier, _, column = key.partition(".")
+        if qualifier.casefold() != _SOURCE_QUALIFIER or source_index is None:
+            return None
+        if f"{dataset_prefix}.{_SOURCE_QUALIFIER}" in field_index:
+            # Rule 3: `source` is not reserved. A dataset that declares a
+            # field called `source` has no way left to name a source column,
+            # and the qualifier must not be read as one here either.
+            return None
+        resolved = source_index.get(f"{dataset_prefix}.{column}")
+        if resolved is None and on_undeclared_source_column is not None:
+            # The caller can say what the generic "does not resolve" cannot:
+            # this names a source column the dataset never declared as a
+            # field, so no Table column was built for it and none can be,
+            # its datatype being unknowable from the document.
+            on_undeclared_source_column(column)
+        return resolved
+
+    return resolve
+
+
 #: The two spellings a source join `type` can arrive as for what
 #: ThoughtSpot calls `OUTER` (its own full outer join). Matched
 #: case/whitespace-insensitively: the stash carries whatever spelling the
@@ -2442,8 +2756,8 @@ def build_model(semantic_model: dict, tables: Sequence[TmlDocument], log: IssueL
         preserved_id
         for holder in (
             [f for d in datasets for f in d.get("fields") or []]
-            + list(semantic_model.get("metrics") or [])
             + [m for d in datasets for m in d.get("metrics") or []]
+            + list(semantic_model.get("metrics") or [])
         )
         for preserved_id in [stash.read_stash(holder).get(FIELD_STASH_FORMULA_ID)]
         if preserved_id
@@ -2535,22 +2849,29 @@ def build_model(semantic_model: dict, tables: Sequence[TmlDocument], log: IssueL
         model_tables.append(table_entry)
         model_tables_by_prefix[dataset_prefix] = table_entry
 
-    resolve_field = _build_field_index(datasets).get
+    field_index = _build_field_index(datasets)
+    source_index = _build_source_column_index(table_doc_by_prefix)
+    pre_aggregated = _pre_aggregated_measure_columns(table_doc_by_prefix)
+    resolve_field = field_index.get
+    field_bindings = {
+        (ds["name"], field["name"]): identifiers.format_column_ref(*binding)
+        for ds in datasets for field in ds.get("fields") or []
+        if (binding := field_index.get(f"{ds['name']}.{field['name']}")) is not None
+    }
 
     allocator = _DisplayNameAllocator()
     columns: list[dict] = []
     formulas: list[dict] = []
-    field_bindings: dict[tuple[str, str], str] = {}
 
     for dataset in datasets:
         dataset_prefix = dataset.get("name") or "<unnamed>"
         table_doc = table_doc_by_prefix.get(dataset_prefix)
         for field in dataset.get("fields") or []:
             built = _build_field(
-                field, dataset_prefix, table_doc, allocator, resolve_field, log,
-                resolve_reference=_scoped_reference_resolver(
-                    dataset, field_bindings, table_doc, field_expression=True,
-                ),
+                field, dataset_prefix, table_doc, allocator,
+                _field_expression_resolver(source_index, field_index, dataset_prefix),
+                log, resolve_reference=_scoped_reference_resolver(
+                    dataset, field_bindings, table_doc, field_expression=True),
             )
             if built is None:
                 continue
@@ -2563,21 +2884,143 @@ def build_model(semantic_model: dict, tables: Sequence[TmlDocument], log: IssueL
                     and stash.read_stash(field).get(FIELD_STASH_FORMULA_ID) == formulas_entry["id"],
                 )
                 formulas.append(formulas_entry)
-                reference = f"[{formulas_entry['id']}]"
+                field_bindings[(dataset_prefix, field["name"])] = f"[{formulas_entry['id']}]"
             else:
-                reference = f"[{columns_entry['column_id']}]"
-            if field.get("name"):
-                field_bindings[(dataset_prefix, field["name"])] = reference
+                field_bindings[(dataset_prefix, field["name"])] = f"[{columns_entry['column_id']}]"
 
-    scoped_metrics = [(None, metric) for metric in semantic_model.get("metrics") or []]
-    scoped_metrics += [(dataset, metric) for dataset in datasets
-                       for metric in dataset.get("metrics") or []]
-    for dataset, metric in scoped_metrics:
-        table_doc = table_doc_by_prefix.get(dataset["name"]) if dataset else None
+    for dataset in datasets:
+        dataset_metrics = dataset.get("metrics") or []
+        if not dataset_metrics:
+            continue
+        # A dataset-scoped metric is built exactly as a model-scoped one is,
+        # against a resolver scoped to its own dataset. Until
+        # apache/ossie-converters#101 these were dropped wholesale, before
+        # any expression was looked at, so a metric that resolves perfectly
+        # well went the same way as one that cannot be built at all. Each
+        # metric now reports its own outcome.
+        dataset_prefix = dataset.get("name") or "<unnamed>"
+        for metric in dataset_metrics:
+            metric_ref = f"metric:{metric.get('name') or '<unnamed>'}"
+
+            def _report_undeclared(column: str, _ref: str = metric_ref) -> None:
+                log.add(
+                    code="TS-METRIC-SOURCE-COLUMN-UNDECLARED",
+                    severity=Severity.ERROR,
+                    message=(
+                        f"source column {column!r} is referenced but dataset "
+                        f"{dataset_prefix!r} does not declare it as a field, so no "
+                        f"table column was built for it. One cannot be built here "
+                        f"either: the document states no datatype for a column it "
+                        f"never declares, and this converter does not invent one. "
+                        f"Declare it as a field to include this metric"
+                    ),
+                    object_ref=_ref,
+                )
+
+            source_measure = _pre_aggregated_source_measure(metric)
+            if source_measure is not None:
+                # A pre-aggregated measure is a COLUMN in ThoughtSpot, never
+                # a formula: there is no formula syntax for "hand this to the
+                # platform's own measure function". `_build_metric`'s "always
+                # a formula" rule is the one shape that cannot express this
+                # one, so the column is built here instead.
+                # The metric's own datatype decides this, and it is checked
+                # before the index is consulted. Asking the index first let a
+                # metric ride a column minted for a SIBLING metric that AGGs
+                # the same measure, taking that sibling's type -- so the same
+                # document refused or accepted the metric depending on the
+                # order the metrics were declared in.
+                _data_type, reason = _pre_aggregated_data_type(metric)
+                metric_ref = f"metric:{metric.get('name') or '<unnamed>'}"
+                if reason == "unknown":
+                    log.add(
+                        code="TS-METRIC-DATATYPE-UNKNOWN",
+                        severity=Severity.ERROR,
+                        message=(
+                            f"metric declares datatype "
+                            f"{metric.get('datatype')!r}, which is not a "
+                            f"recognised Ossie datatype. It composes source "
+                            f"measure {source_measure!r} with AGG(), which "
+                            f"ThoughtSpot carries as a pre-aggregated measure "
+                            f"column, and that column's type can come only "
+                            f"from this metric. The metric is refused rather "
+                            f"than typed by guesswork. Give it a datatype "
+                            f"Ossie recognises"
+                        ),
+                        object_ref=metric_ref,
+                    )
+                    continue
+                column_display = pre_aggregated.get(
+                    f"{dataset_prefix}.{source_measure}")
+                if reason == "absent" or column_display is None:
+                    log.add(
+                        code="TS-METRIC-SOURCE-MEASURE-UNTYPED",
+                        severity=Severity.ERROR,
+                        message=(
+                            f"metric composes source measure {source_measure!r} "
+                            f"with AGG(), which ThoughtSpot carries as a "
+                            f"pre-aggregated measure column. No such column "
+                            f"could be built for this metric: it declares no "
+                            f"datatype, and the document states one nowhere "
+                            f"else, or dataset {dataset_prefix!r} declares "
+                            f"{source_measure!r} as a field, which a source "
+                            f"measure may not be. Give the metric a datatype"
+                        ),
+                        object_ref=metric_ref,
+                    )
+                    continue
+                table_name = dataset_prefix
+                payload = stash.read_stash(metric)
+                live_name = metric.get("name") or "<unnamed>"
+                display_name = _restore_tml_name(
+                    payload, live_name, log, object_ref=f"metric:{live_name}",
+                )
+                metric_object_ref = f"metric:{display_name}"
+                entry = {
+                    "name": allocator.allocate(
+                        display_name, log, object_ref=metric_object_ref,
+                    ),
+                    "column_id": f"{table_name}::{column_display}",
+                    "properties": {
+                        "column_type": "MEASURE",
+                        # A model column at AGGREGATE must sit on a table
+                        # column that is AGGREGATE too, which
+                        # `_mint_pre_aggregated_measures` has just made it.
+                        "aggregation": "AGGREGATE",
+                        "index_type": "DONT_INDEX",
+                    },
+                }
+                description = metric.get("description")
+                if description:
+                    entry["description"] = description
+                columns.append(entry)
+                continue
+
+            resolve_in_dataset = _dataset_scoped_resolver(
+                field_index, dataset_prefix, source_index, _report_undeclared,
+            )
+            built = _build_metric(
+                metric, allocator, resolve_in_dataset, log,
+                resolve_reference=_scoped_reference_resolver(
+                    dataset, field_bindings, table_doc_by_prefix.get(dataset_prefix),
+                    on_undeclared_source_column=_report_undeclared),
+                dataset_name=dataset_prefix,
+            )
+            if built is None:
+                continue
+            formulas_entry, columns_entry = built
+            _allocate_formula_id(
+                formulas_entry, columns_entry, taken_formula_ids, log,
+                preserved=stash.read_stash(metric).get(FIELD_STASH_FORMULA_ID)
+                == formulas_entry["id"],
+            )
+            formulas.append(formulas_entry)
+            columns.append(columns_entry)
+
+    for metric in semantic_model.get("metrics") or []:
         built = _build_metric(
             metric, allocator, resolve_field, log,
-            resolve_reference=_scoped_reference_resolver(dataset, field_bindings, table_doc),
-            dataset_name=dataset["name"] if dataset else None,
+            resolve_reference=_scoped_reference_resolver(None, field_bindings),
         )
         if built is None:
             continue

@@ -88,6 +88,10 @@ converter/orionbelt:
   - changed-files:
       - any-glob-to-any-file: 'orionbelt/**'
 
+converter/owl:
+  - changed-files:
+      - any-glob-to-any-file: 'owl/**'
+
 converter/palantir:
   - changed-files:
       - any-glob-to-any-file: 'palantir/**'
@@ -107,6 +111,10 @@ converter/salesforce:
 converter/sigma:
   - changed-files:
       - any-glob-to-any-file: 'sigma/**'
+
+converter/slayer:
+  - changed-files:
+      - any-glob-to-any-file: 'slayer/**'
 
 converter/snowflake:
   - changed-files:

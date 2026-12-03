@@ -152,7 +152,9 @@ An expression with no portable form gets no `sql` and stays THOUGHTSPOT-only.
 
 ### Expression scopes on export
 
-Field expressions read columns of their dataset's source. Dataset-scoped metrics
+Field expressions read columns of their dataset's source first. Existing fallbacks
+to declared fields and model-qualified references remain available for compatibility.
+Dataset-scoped metrics
 resolve bare names against that dataset's declared fields; `source.column` reads
 a source column, unless the dataset declares a field named `source`. Model-scoped
 metrics use `dataset.field`. A calculated field is referenced by its emitted
@@ -174,8 +176,11 @@ single-argument calls: the existing aggregate forms, `ZEROIFNULL`, `NULLIFZERO`,
 `ABS`, `LOWER` and `UPPER`. The existing null-handling mappings preserve the distinction
 between NULL and zero: `ZEROIFNULL(x)` becomes `ifnull ( x , 0 )`, while
 `NULLIFZERO(x)` becomes `nullif ( x , 0 )`. These work in both field and metric
-expressions. Other scalar catalog rows, general arithmetic, windows and `AGG`
-composition remain unsupported and are reported rather than approximated.
+expressions. Other scalar catalog rows, general arithmetic, windows and more
+general `AGG` composition remain unsupported and are reported rather than approximated.
+A direct `AGG(source.measure)` continues to use the pre-aggregated measure-column
+path: it requires a declared metric datatype and cannot be replaced by an ordinary
+aggregate or read as a physical source column.
 
 ### What a join type is assumed to be
 
