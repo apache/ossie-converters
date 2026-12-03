@@ -213,7 +213,7 @@ class OssieToWisdomConverter:
         columns: List[dict] = []
         formulas: List[dict] = []
         for field in dataset.fields or []:
-            if not self._has_dialects(field.expression, f"{dataset.name}.{field.name}", issues):
+            if not self._has_expression(field.expression, f"{dataset.name}.{field.name}", issues):
                 continue
             expression = self._pick_expression(field.expression, dialect, f"{dataset.name}.{field.name}", issues)
             if field.ai_context is not None:
@@ -291,9 +291,9 @@ class OssieToWisdomConverter:
             return "", parts[0], parts[1]
         return "", "", source
 
-    def _has_dialects(self, expression: OssieExpression, element_name: str, issues: List[ConverterIssue]) -> bool:
-        # An expression that carries only `sql` has no dialect entry to pick from.
-        if expression.nonportable_dialects:
+    def _has_expression(self, expression: OssieExpression, element_name: str, issues: List[ConverterIssue]) -> bool:
+        # The portable top-level `sql` counts as an expression, like any dialect entry.
+        if expression.sql is not None or expression.nonportable_dialects:
             return True
         issues.append(
             ConverterIssue(issue_type=ConverterIssueType.MISSING_DIALECT_EXPRESSION, element_name=element_name)
@@ -303,12 +303,16 @@ class OssieToWisdomConverter:
     def _pick_expression(
         self, expression: OssieExpression, dialect: OssieDialect, element_name: str, issues: List[ConverterIssue]
     ) -> str:
-        by_dialect = {entry.dialect: entry.expression for entry in expression.nonportable_dialects}
+        by_dialect = {entry.dialect: entry.expression for entry in expression.nonportable_dialects or []}
         if dialect in by_dialect:
             return by_dialect[dialect]
         if OssieDialect.ANSI_SQL in by_dialect:
             return by_dialect[OssieDialect.ANSI_SQL]
-        # OSSIE_SQL_2026 is ANSI-SQL-compatible; treat it as an ANSI_SQL-equivalent fallback.
+        # The top-level sql is the portable form, OSSIE_SQL_2026 by definition, and authoritative
+        # over an OSSIE_SQL_2026 entry (apache/ossie#617). OSSIE_SQL_2026 is ANSI-SQL-compatible;
+        # treat it as an ANSI_SQL-equivalent fallback.
+        if expression.sql is not None:
+            return expression.sql
         if OssieDialect.OSSIE_SQL_2026 in by_dialect:
             return by_dialect[OssieDialect.OSSIE_SQL_2026]
         issues.append(
@@ -329,10 +333,13 @@ class OssieToWisdomConverter:
                 issues.append(
                     ConverterIssue(issue_type=ConverterIssueType.AI_CONTEXT_DROPPED, element_name=metric.name)
                 )
-            if not self._has_dialects(metric.expression, metric.name, issues):
+            if not self._has_expression(metric.expression, metric.name, issues):
                 continue
             # Attach to a dataset first so the expression can be picked in that dataset's dialect.
-            reference_text = " ".join(entry.expression for entry in metric.expression.nonportable_dialects)
+            reference_text = " ".join(
+                [metric.expression.sql or ""]
+                + [entry.expression for entry in metric.expression.nonportable_dialects or []]
+            )
             dataset_name = self._find_referenced_dataset(reference_text, dataset_names)
             if dataset_name is None:
                 dataset_name = dataset_names[0]
