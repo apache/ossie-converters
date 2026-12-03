@@ -33,7 +33,7 @@ from . import stash
 from .calc_catalog import CATALOG
 from .formula import masked, refs as formula_refs, sub_refs, tokenize
 from .losses import spec as loss_spec
-from .warehouse import DEFAULT, GENERIC, WAREHOUSES, Warehouse, by_tableau_class, needs_quote, pick_sql
+from .warehouse import DEFAULT, GENERIC, WAREHOUSES, OssieSQL, Warehouse, by_tableau_class, needs_quote, pick_sql
 
 from ossie.models import (
     OssieAIContextObject,
@@ -1409,7 +1409,7 @@ def convert_datasource(ds: ET.Element, source_file: str = "", params: list[ET.El
                     return False
                 tabs.add(et.name)
                 if matched != wh.ossie_dialect and wh.sqlglot_dialect:  # ANSI/OSSIE_SQL_2026 "x" is a string literal on BigQuery
-                    sub = sqlglot.parse_one(sub).sql(dialect=wh.sqlglot_dialect)
+                    sub = sqlglot.parse_one(sub, read=OssieSQL).sql(dialect=wh.sqlglot_dialect)
                 subs.append(f"({sub})")
             else:
                 return False
