@@ -70,7 +70,7 @@ The same conversions are available from Python as
 | Field `datatype` | Physical type of that column |
 | Computed field | SQL attribute |
 | Metric | Custom analysis |
-| Relationship | Joins and foreign keys, from the many side |
+| Relationship | Join and foreign keys, from the many side; one join per pair of tables |
 
 ## Loading into Auto Ontology
 
@@ -91,6 +91,14 @@ The instance needs a connection for every database in the document.
 ## Limitations
 
 - Each Auto Ontology term must represent exactly one table.
+- Auto Ontology keeps one join per pair of tables and records foreign keys one
+  column pair at a time. When several Ossie relationships link the same two
+  tables, one keeps the join (the one in the embedded native document, else
+  the one with the most columns) and the others get foreign keys only.
+  Converting that output back to Ossie cannot always regroup them: leftover
+  relationships into different target columns come back as one relationship
+  that needs all their column pairs to match, and a relationship whose column
+  pairs all belong to a wider one between the same tables does not come back.
 - Auto Ontology display names become `snake_case` identifiers; the original
   names are kept as synonyms.
 - `ai_context`, dimensions, synonyms and custom extensions have no
