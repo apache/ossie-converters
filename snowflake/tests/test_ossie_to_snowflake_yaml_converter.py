@@ -481,13 +481,28 @@ class TestExtractExpression:
         assert len(w) == 1
         assert "my_field" in str(w[0].message)
 
-    def test_sql_only_returns_none_with_warning(self):
+    def test_sql_only_is_used(self):
+        """The top-level sql is the portable form, OSSIE_SQL_2026 by definition."""
         with warnings.catch_warnings(record=True) as w:
             warnings.simplefilter("always")
             result = _extract_expression({"sql": "orders.amount"}, "my_field")
-        assert result is None
-        assert len(w) == 1
-        assert "my_field" in str(w[0].message)
+        assert result == "orders.amount"
+        assert not w
+
+    def test_sql_is_preferred_over_an_ossie_sql_2026_entry(self):
+        expr = {
+            "sql": "portable",
+            "nonportable_dialects": [{"dialect": "OSSIE_SQL_2026", "expression": "ossie_expr"}],
+        }
+        assert _extract_expression(expr, "f") == "portable"
+
+    @pytest.mark.parametrize("dialect", ["SNOWFLAKE", "ANSI_SQL"])
+    def test_native_and_ansi_entries_stay_ahead_of_sql(self, dialect):
+        expr = {
+            "sql": "portable",
+            "nonportable_dialects": [{"dialect": dialect, "expression": "preferred"}],
+        }
+        assert _extract_expression(expr, "f") == "preferred"
 
     def test_missing_expression_raises(self):
         with pytest.raises(OssieConversionError, match="Missing or malformed"):

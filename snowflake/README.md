@@ -41,8 +41,9 @@ uv run ossie-snowflake -i input.yaml -o output.yaml
 
 ## Expression dialects
 
-The exporter prefers `SNOWFLAKE`, `ANSI_SQL`, and tagged `OSSIE_SQL_2026`
-expressions in that order. It then translates supported `BIGQUERY` field and
+The exporter prefers `SNOWFLAKE`, `ANSI_SQL`, the portable top-level `sql`
+(`OSSIE_SQL_2026` by definition), and a tagged `OSSIE_SQL_2026` entry in that
+order, so an expression written only as `sql` is exported too. It then translates supported `BIGQUERY` field and
 metric expressions to Snowflake SQL using SQLGlot. Untranslatable expressions
 are skipped with a warning.
 
