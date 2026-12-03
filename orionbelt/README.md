@@ -114,7 +114,8 @@ OBML to Ossie export writes SQL that computes what OrionBelt computes:
   `timeGrain`, as the query groups it.
 
 Each expression is written in `ANSI_SQL` and, where it has a form in Apache
-Ossie's own expression language, also in `OSSIE_SQL_2026`. That form uses the
+Ossie's own expression language (`OSSIE_SQL_2026`), also as the expression's
+top-level `sql`, the portable form. That form uses the
 language's functions where they differ from ANSI (`CONTAINS`, `STARTSWITH` and
 `ENDSWITH` instead of `LIKE ... ESCAPE`, and a `CAST` for a timestamp literal) and
 is checked against `core-spec/expression_language.md`, both as written and as
