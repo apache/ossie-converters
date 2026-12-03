@@ -37,7 +37,7 @@ from . import stash
 from .convert import Loss
 from .calc_parser import Untranslatable, from_sql as calc_from_sql
 from .formula import tokenize
-from .warehouse import BIGQUERY, SNOWFLAKE, Connection, dialect_value, needs_quote, pick_sql
+from .warehouse import BIGQUERY, SNOWFLAKE, Connection, ReadDialect, dialect_value, needs_quote, pick_sql
 
 _REPLAYED_RAW = {
     "aliases", "semantic-values", "parameter", "filter", "drill-paths",
@@ -142,13 +142,13 @@ def _dialect(expr, *names: str) -> str | None:
     return None
 
 
-def _pick(expr, wh) -> tuple[str | None, str | type[sqlglot.Dialect] | None]:
+def _pick(expr, wh) -> tuple[str | None, ReadDialect]:
     """The preferred SQL text of `expr` and the sqlglot dialect to read it with."""
     sql, read, _ = pick_sql(expr, wh)
     return sql, read
 
 
-def _bare_column(sql: str, dialect: str | None) -> str | None:
+def _bare_column(sql: str, dialect: ReadDialect) -> str | None:
     try:
         n = sqlglot.parse_one(sql, read=dialect)
     except sqlglot.errors.SqlglotError:
@@ -207,7 +207,7 @@ def _excluding_window_to_tableau(sql: str, resolve) -> str | None:
     return None
 
 
-def _physical_column(sql: str, dialect: str | None, ds: OssieDataset) -> str | None:
+def _physical_column(sql: str, dialect: ReadDialect, ds: OssieDataset) -> str | None:
     """sourceColumn for a field: a bare identifier, or `table.column` when `table` is this dataset."""
     try:
         n = sqlglot.parse_one(sql, read=dialect)
@@ -434,7 +434,7 @@ def write_tds(doc: OssieSemanticModel, conn: Connection) -> TdsResult:
             return None
         return "".join(out)
 
-    def from_sql(label: str, sql: str, home: str | None = None, read: str | None | bool = True) -> str | None:
+    def from_sql(label: str, sql: str, home: str | None = None, read: ReadDialect | bool = True) -> str | None:
         def ref(n: exp.Column) -> str:
             c = lookup(n.table or home, n.name) or (lookup(None, n.name) if not n.table else None)
             if c is None:
@@ -577,7 +577,7 @@ def write_tds(doc: OssieSemanticModel, conn: Connection) -> TdsResult:
             folders.setdefault(ext["folder"], []).append(f"[{c.local}]")
         columns.append(_el("column", attrs, *kids))
 
-    def _metric_sql_refs(sql: str, read: str | None) -> list[tuple[str | None, str]]:
+    def _metric_sql_refs(sql: str, read: ReadDialect) -> list[tuple[str | None, str]]:
         try:
             tree = sqlglot.parse_one(sql, read=read)
         except sqlglot.errors.SqlglotError:
