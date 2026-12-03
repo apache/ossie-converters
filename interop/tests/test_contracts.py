@@ -115,6 +115,7 @@ def test_portable_sql_fixtures_pass_validation_and_their_oracles(name):
         "honeydew",
         "omni",
         "sigma",
+        "wisdom",
     }
 
 
