@@ -70,7 +70,7 @@ The same conversions are available from Python as
 | Field `datatype` | Physical type of that column |
 | Computed field | SQL attribute |
 | Metric | Custom analysis |
-| Relationship | Joins and foreign keys |
+| Relationship | Joins and foreign keys, from the many side |
 
 ## Loading into Auto Ontology
 

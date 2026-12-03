@@ -45,7 +45,7 @@ def _assert_parked(files, **kwargs):
     orders = by_name(model["datasets"])["orders"]
     assert {f["name"] for f in orders["fields"]} <= {"id", "flag"}
     assert stash_of(orders)["extra_joins"][0]["join"] == parse(files["model.yml"])["cubes"][0]["joins"][0]
-    assert any("does not resolve to two physical columns" in i.detail
+    assert any("does not resolve to two local fields or source columns" in i.detail
                for i in issues.of_type(IssueType.PARKED_IN_META))
     back, _ = convert_ossie_to_cube(ossie)
     restored = parse(back["model.yml"])["cubes"][0]["joins"]
@@ -100,6 +100,13 @@ def test_real_column_equalities_remain_portable(column, dialect):
     _assert_portable_join(model, physical)
 
 
+def _join_field_expression(model):
+    rel = model["relationships"][0]
+    dataset = by_name(model["datasets"])[rel["from"]]
+    expression = by_name(dataset["fields"])[rel["from_columns"][0]]["expression"]
+    return expression.get("sql") or expression["nonportable_dialects"][0]["expression"]
+
+
 def _assert_portable_join(model, physical):
     def strip(node):
         if isinstance(node, dict):
@@ -109,14 +116,22 @@ def _assert_portable_join(model, physical):
         return node
 
     back, _ = convert_ossie_to_cube(dump_yaml(strip(model)), base_cube="orders")
-    orders = by_name([c for text in back.values() for c in parse(text).get("cubes", [])])["orders"]
-    assert orders["joins"][0]["sql"] == f"{{CUBE}}.{physical} = {{users}}.id"
+    restored, _ = convert_cube_to_ossie(back)
+    restored_model = model_of(restored)
+    assert _join_field_expression(restored_model) == physical
+    rel = restored_model["relationships"][0]
+    datasets = by_name(restored_model["datasets"])
+    assert all(name in by_name(datasets[rel[side]]["fields"])
+               for side in ("from", "to") for name in rel[side + "_columns"])
 
 
 def test_a_quoted_keyword_is_preserved_as_a_computed_member():
-    # Quoted SQL names are not boolean literals. The conservative join resolver
-    # already parks quoted endpoints; preserve their spelling for the native hop.
-    _assert_parked(_files("{flag} = {users}.id", member_sql='"true"'))
+    # Declared fields can carry quoted column expressions without reading TRUE.
+    ossie, _ = convert_cube_to_ossie(_files("{flag} = {users}.id", member_sql='"true"'))
+    model = model_of(ossie)
+    assert model["relationships"][0]["from_columns"] == ["flag"]
+    assert _join_field_expression(model) == '"true"'
+    _assert_portable_join(model, '"true"')
 
 
 @pytest.mark.parametrize("literal,dialect", [
@@ -138,7 +153,8 @@ def test_explicit_keyword_named_member_chains_remain_columns(keyword, dialect, r
         "name": keyword, "sql": "{CUBE}.user_id", "type": "number"})
     files = {"model.yml": dump_yaml(model)}
     ossie, _ = convert_cube_to_ossie(files, source_dialect=dialect)
-    assert model_of(ossie)["relationships"][0]["from_columns"] == ["user_id"]
+    assert model_of(ossie)["relationships"][0]["from_columns"] == ["flag"]
+    assert _join_field_expression(model_of(ossie)) == "user_id"
     back, _ = convert_ossie_to_cube(ossie)
     assert parse(back["model.yml"])["cubes"][0]["joins"] == model["cubes"][0]["joins"]
 
@@ -165,7 +181,8 @@ def test_members_reading_keyword_or_sentinel_columns_remain_portable(column, dia
     ossie, _ = convert_cube_to_ossie(
         _files("{flag} = {users}.id", member_sql=column), source_dialect=dialect)
     model = model_of(ossie)
-    assert model["relationships"][0]["from_columns"] == [column]
+    assert model["relationships"][0]["from_columns"] == ["flag"]
+    assert _join_field_expression(model) == column
     _assert_portable_join(model, column)
 
 
@@ -179,7 +196,7 @@ def test_join_endpoint_detection_accepts_columns_that_parse_as_commands(column, 
     # quoting limitations for these spellings, which this PR does not change.
     cubes = by_name(parse(_files("{flag} = {users}.id", member_sql=column)["model.yml"])["cubes"])
     assert _column_of(cubes, "orders", "flag", source_dialect=dialect) == column
-    assert _ref_target(column, "orders", "users", cubes, dialect) == ("orders", column)
+    assert _ref_target(column, "orders", "users", cubes, dialect) == ("orders", column, True)
 
 
 def test_projection_through_a_keyword_column_keeps_its_join():
@@ -190,7 +207,7 @@ def test_projection_through_a_keyword_column_keeps_its_join():
     ]}]
     ossie, source, _ = convert_cube_view_to_ossie({"model.yml": dump_yaml(model)}, "sales")
     assert source == "orders"
-    assert model_of(ossie)["relationships"][0]["from_columns"] == ["comment"]
+    assert _join_field_expression(model_of(ossie)) == "comment"
 
 
 @pytest.mark.xfail(strict=True, reason=(
@@ -228,3 +245,28 @@ def test_literal_joins_and_runtime_source_cubes_keep_their_own_diagnostics(liter
     assert "FILTER_PARAMS" in skipped.detail
     back, _ = convert_ossie_to_cube(ossie)
     assert by_name(parse(back["model.yml"])["cubes"])["runtime_orders"] == runtime
+
+
+@pytest.mark.parametrize("sql", ["LOWER(email)", "COALESCE(customer_id, 0)"])
+@pytest.mark.parametrize("chain", [False, True])
+def test_computed_declared_fields_remain_portable_after_literal_filtering(sql, chain):
+    from _cube_gate import assert_ossie_is_valid
+
+    native = parse(_files("{flag} = {users.id}", member_sql=sql)["model.yml"])
+    orders, users = native["cubes"]
+    orders["dimensions"][-1]["type"] = "string"
+    users["dimensions"][0].update(sql=sql, type="string")
+    if chain:
+        orders["dimensions"][-1]["sql"] = "{CUBE.CURRENT_DATE}"
+        orders["dimensions"].append({"name": "CURRENT_DATE", "sql": sql, "type": "string"})
+    out, _ = convert_cube_to_ossie({"model.yml": dump_yaml(native)})
+    model = model_of(out)
+    assert model["relationships"][0]["from_columns"] == ["flag"]
+    assert _join_field_expression(model) == sql
+    assert_ossie_is_valid(out, "computed relationship fields combined with literal filtering")
+    _assert_portable_join(model, sql)
+
+
+@pytest.mark.parametrize("value", ["1", "-1", "'fixed'", "CURRENT_TIMESTAMP()"])
+def test_literal_valued_members_do_not_become_relationship_endpoints(value):
+    _assert_parked(_files("{flag} = {users.id}", member_sql=value))

@@ -656,6 +656,54 @@ def test_split_links_pick_their_dataset_from_all_links_of_the_table_pair() -> No
     }
 
 
+def test_links_a_join_leaves_pick_their_dataset_from_all_links_of_the_pair() -> None:
+    """The join covers customer_id; referrer_id alone fits both terms."""
+    native = _physical_fk_native(
+        ["referrer_id"],
+        [],
+        [("customer_id", "customer_id"), ("referrer_id", "customer_id")],
+    )
+    tables = _table_ids(native)
+    orders_columns = {
+        column["name"]: column["id"]
+        for table in native["data_layer"]["databases"][0]["schemas"][0]["tables"]
+        if table["name"] == "orders"
+        for column in table["columns"]
+    }
+    _add_attribute(native, "orders", orders_columns["referrer_id"])
+    native["semantic_layer"]["terms"].append(
+        {
+            "id": "order-summary-term",
+            "name": "order_summary",
+            "description": "",
+            "represents": [tables["orders"]],
+            "columns_attributes": [
+                {
+                    "id": "order-summary-referrer",
+                    "name": "referrer_id",
+                    "description": "",
+                    "column_id": orders_columns["referrer_id"],
+                }
+            ],
+        }
+    )
+    native["data_layer"]["joins"] = [
+        {
+            "source_table_id": tables["orders"],
+            "target_table_id": tables["customers"],
+            "join_columns": [{"source": "customer_id", "target": "customer_id"}],
+        }
+    ]
+
+    ossie = yaml.safe_load(convert_auto_ontology_to_ossie(yaml.safe_dump(native)))
+
+    # Only orders has both linking columns, so both relationships leave it.
+    assert [(item["from"], item["to"]) for item in ossie["relationships"]] == [
+        ("orders", "customers"),
+        ("orders", "customers"),
+    ]
+
+
 def test_a_composite_key_known_only_from_semantic_fks_stays_one_relationship() -> None:
     native = _physical_fk_native(["region"], ["region"], [])
     native["data_layer"]["foreign_keys"] = []
@@ -773,6 +821,116 @@ def test_relationship_reconciliation_preserves_catalog_only_records() -> None:
 
     assert regenerated["data_layer"]["joins"] == [audit_join]
     assert regenerated["data_layer"]["foreign_keys"] == [audit_fk]
+
+
+def _add_field(ossie: dict[str, Any], dataset_name: str, name: str) -> None:
+    dataset = next(item for item in ossie["datasets"] if item["name"] == dataset_name)
+    dataset["fields"].append(
+        {
+            "name": name,
+            "expression": {
+                "nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": name}]
+            },
+            "dimension": {"is_time": False},
+        }
+    )
+
+
+def _relationship(name: str, columns: list[tuple[str, str]]) -> dict[str, Any]:
+    return {
+        "name": name,
+        "from": "orders",
+        "to": "customers",
+        "from_columns": [source for source, _ in columns],
+        "to_columns": [target for _, target in columns],
+    }
+
+
+def _relationship_links(ossie: dict[str, Any]) -> set[tuple[tuple[str, str], ...]]:
+    return {
+        tuple(zip(item["from_columns"], item["to_columns"], strict=True))
+        for item in ossie["relationships"]
+    }
+
+
+def _join_pairs(native: dict[str, Any]) -> list[tuple[str, str]]:
+    return [
+        (join["source_table_id"], join["target_table_id"])
+        for join in native["data_layer"]["joins"]
+    ]
+
+
+def test_relationships_between_the_same_tables_share_one_join() -> None:
+    ossie = yaml.safe_load(_ossie_yaml())
+    _add_field(ossie, "orders", "bill_to_customer_id")
+    ossie["relationships"].append(
+        _relationship(
+            "orders_bill_to_customers", [("bill_to_customer_id", "customer_id")]
+        )
+    )
+
+    native = yaml.safe_load(convert_ossie_to_auto_ontology(yaml.safe_dump(ossie)))
+
+    # Auto Ontology stores one join per pair of tables; the first keeps it.
+    assert len(_join_pairs(native)) == 1
+    assert native["data_layer"]["joins"][0]["join_columns"] == [
+        {"source": "customer_id", "target": "customer_id"}
+    ]
+    assert len(native["data_layer"]["foreign_keys"]) == 2
+    restored = yaml.safe_load(convert_auto_ontology_to_ossie(yaml.safe_dump(native)))
+    assert _relationship_links(restored) == {
+        (("customer_id", "customer_id"),),
+        (("bill_to_customer_id", "customer_id"),),
+    }
+
+
+def test_the_join_a_table_pair_keeps_is_its_widest_relationship() -> None:
+    ossie = yaml.safe_load(_ossie_yaml())
+    _add_field(ossie, "orders", "bill_to_customer_id")
+    _add_field(ossie, "orders", "region")
+    _add_field(ossie, "customers", "region")
+    ossie["relationships"] = [
+        _relationship("orders_bill_to", [("bill_to_customer_id", "customer_id")]),
+        _relationship(
+            "orders_customer_in_region",
+            [("customer_id", "customer_id"), ("region", "region")],
+        ),
+    ]
+
+    native = yaml.safe_load(convert_ossie_to_auto_ontology(yaml.safe_dump(ossie)))
+
+    # A single-column link is told apart on export; a composite one is not.
+    assert native["data_layer"]["joins"][0]["join_columns"] == [
+        {"source": "customer_id", "target": "customer_id"},
+        {"source": "region", "target": "region"},
+    ]
+    assert len(_join_pairs(native)) == 1
+    restored = yaml.safe_load(convert_auto_ontology_to_ossie(yaml.safe_dump(native)))
+    assert _relationship_links(restored) == {
+        (("bill_to_customer_id", "customer_id"),),
+        (("customer_id", "customer_id"), ("region", "region")),
+    }
+
+
+def test_a_relationship_added_beside_a_native_join_keeps_that_join() -> None:
+    native = yaml.safe_load(_auto_ontology_yaml())
+    ossie = yaml.safe_load(convert_auto_ontology_to_ossie(yaml.safe_dump(native)))
+    _add_field(ossie, "orders", "bill_to_customer_id")
+    ossie["relationships"].append(
+        _relationship(
+            "orders_bill_to_customers", [("bill_to_customer_id", "customer_id")]
+        )
+    )
+
+    imported = yaml.safe_load(convert_ossie_to_auto_ontology(yaml.safe_dump(ossie)))
+
+    assert imported["data_layer"]["joins"] == native["data_layer"]["joins"]
+    restored = yaml.safe_load(
+        convert_auto_ontology_to_ossie(yaml.safe_dump(imported))
+    )
+    # The join stands for its own link only, not every link between the tables.
+    assert (("bill_to_customer_id", "customer_id"),) in _relationship_links(restored)
+    assert len(restored["relationships"]) == 2
 
 
 def test_multiple_databases_are_supported_and_name_falls_back() -> None:
@@ -956,6 +1114,70 @@ def test_relationships_emit_join_physical_fk_and_semantic_fk() -> None:
     restored = yaml.safe_load(convert_auto_ontology_to_ossie(yaml.safe_dump(native)))
     assert restored["relationships"][0]["from"] == "orders"
     assert restored["relationships"][0]["to"] == "customers"
+
+
+def _with_relationship(**changes: Any) -> str:
+    """The sales Ossie fixture with *changes* made to its one relationship."""
+    ossie = yaml.safe_load(_ossie_yaml())
+    ossie["relationships"][0] |= changes
+    return yaml.safe_dump(ossie, sort_keys=False)
+
+
+def _links(native: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "joins": native["data_layer"]["joins"],
+        "foreign_keys": native["data_layer"]["foreign_keys"],
+        "semantic_fks": native["semantic_layer"]["semantic_fks"],
+    }
+
+
+def test_a_one_to_many_relationship_imports_as_the_same_foreign_key() -> None:
+    expected = yaml.safe_load(convert_ossie_to_auto_ontology(_ossie_yaml()))
+    reversed_side = yaml.safe_load(
+        convert_ossie_to_auto_ontology(
+            _with_relationship(
+                **{
+                    "from": "customers",
+                    "to": "orders",
+                    "cardinality": "OneToMany",
+                }
+            )
+        )
+    )
+
+    assert _links(reversed_side) == _links(expected)
+
+
+def test_a_many_to_one_cardinality_changes_nothing() -> None:
+    assert yaml.safe_load(
+        convert_ossie_to_auto_ontology(_with_relationship(cardinality="ManyToOne"))
+    ) == yaml.safe_load(convert_ossie_to_auto_ontology(_ossie_yaml()))
+
+
+def test_an_unknown_cardinality_is_rejected() -> None:
+    with pytest.raises(AutoOntologyConversionError, match="unknown cardinality"):
+        convert_ossie_to_auto_ontology(_with_relationship(cardinality="ManyToMany"))
+
+
+def test_a_relationship_between_two_keys_exports_as_one_to_one() -> None:
+    ossie = yaml.safe_load(_with_relationship(cardinality="OneToOne"))
+    orders = next(item for item in ossie["datasets"] if item["name"] == "orders")
+    orders["primary_key"] = ["customer_id"]
+
+    restored = yaml.safe_load(
+        convert_auto_ontology_to_ossie(
+            convert_ossie_to_auto_ontology(yaml.safe_dump(ossie))
+        )
+    )
+
+    assert restored["relationships"][0]["cardinality"] == "OneToOne"
+
+
+def test_a_relationship_to_a_key_exports_without_cardinality() -> None:
+    restored = yaml.safe_load(convert_auto_ontology_to_ossie(_auto_ontology_yaml()))
+
+    # ManyToOne is what Ossie reads when a relationship states none.
+    assert "cardinality" not in restored["relationships"][0]
 
 
 def _sample_uniqueness(
