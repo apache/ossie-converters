@@ -117,6 +117,7 @@ _SQL_DIALECTS = (
 # What a filter query may set: one star, one table and a WHERE. sqlglot names the
 # FROM argument ``from_`` in current releases and ``from`` in older ones.
 _FILTER_SELECT_ARGS = frozenset({"expressions", "from", "from_", "where"})
+_CARDINALITIES = ("ManyToOne", "OneToOne", "OneToMany")
 _FILTER_TABLE_ARGS = frozenset({"this", "db", "catalog", "alias"})
 _DATE_PART_UNITS = frozenset(
     {
@@ -336,7 +337,11 @@ def convert_ossie_to_auto_ontology(
         datasets[name]["original"] = _keys_as_columns(item, field_columns[name])
 
     relationships = [
-        _relationship_as_columns(_validate_relationship(item, datasets), field_columns)
+        _relationship_from_many_side(
+            _relationship_as_columns(
+                _validate_relationship(item, datasets), field_columns
+            )
+        )
         for item in model.get("relationships") or []
     ]
     for relationship in relationships:
@@ -600,6 +605,7 @@ def convert_ossie_to_auto_ontology(
             }
         )
 
+    generated_joins = {id(join) for join in joins}
     if native:
         foreign_keys, joins, semantic_fks = _reconcile_native_relationships(
             native,
@@ -609,6 +615,7 @@ def convert_ossie_to_auto_ontology(
             semantic_fks=semantic_fks,
             reused=native_relationships.reused if native_relationships else set(),
         )
+    joins = _one_join_per_table_pair(joins, generated_joins)
 
     output = {
         "data_layer": {
@@ -830,6 +837,7 @@ def convert_auto_ontology_to_ossie(
         )
         if fields_by_term[term_id]:
             dataset["fields"] = fields_by_term[term_id]
+    _declare_one_to_one(datasets, relationships)
     _name_key_columns_by_field(datasets, relationships)
 
     metrics: list[dict[str, Any]] = []
@@ -1624,7 +1632,8 @@ def _relationships_from_auto_ontology(
         ):
             add_group(from_name, to_name, columns)
 
-    covered_fk_pairs: set[tuple[str, str]] = set()
+    # The column links each table pair's joins already stand for.
+    join_links: dict[tuple[str, str], set[tuple[str, str]]] = defaultdict(set)
     for join in root["data_layer"].get("joins") or []:
         source_table_id = str(join.get("source_table_id") or "")
         target_table_id = str(join.get("target_table_id") or "")
@@ -1660,7 +1669,8 @@ def _relationships_from_auto_ontology(
             if not fallback:
                 continue
             add_links(source_table_id, target_table_id, fallback)
-        covered_fk_pairs.add((source_table_id, target_table_id))
+            source_columns = fallback
+        join_links[(source_table_id, target_table_id)].update(source_columns)
 
     fk_links: dict[tuple[str, str], list[tuple[str, str]]] = defaultdict(list)
     for foreign_key in root["data_layer"].get("foreign_keys") or []:
@@ -1669,12 +1679,48 @@ def _relationships_from_auto_ontology(
         if not source or not target:
             continue
         table_pair = (source["table_id"], target["table_id"])
-        if table_pair in covered_fk_pairs:
-            continue
         if table_pair[0] in datasets_by_table and table_pair[1] in datasets_by_table:
             fk_links[table_pair].append((source["name"], target["name"]))
+
+    def remaining_dataset(table_id: str, *column_lists: list[str]) -> str | None:
+        for columns in column_lists:
+            try:
+                return dataset(table_id, columns)
+            except AutoOntologyConversionError:
+                continue
+        return None
+
     for (source_table_id, target_table_id), links in fk_links.items():
-        add_links(source_table_id, target_table_id, links)
+        covered = join_links.get((source_table_id, target_table_id))
+        if covered is None:
+            add_links(source_table_id, target_table_id, links)
+            continue
+        # The links a join leaves still belong to the datasets that all links
+        # of the pair point to, as when there is no join; failing that, to the
+        # ones the remaining links fit. Before joins stood for their own links
+        # only, a join hid every foreign key of its pair, so links that fit no
+        # one dataset are left out rather than failing the export.
+        remaining = [link for link in links if link not in covered]
+        if not remaining:
+            continue
+        from_name = remaining_dataset(
+            source_table_id,
+            [source for source, _ in links],
+            [source for source, _ in remaining],
+        )
+        to_name = remaining_dataset(
+            target_table_id,
+            [target for _, target in links],
+            [target for _, target in remaining],
+        )
+        if from_name and to_name:
+            add_links(
+                source_table_id,
+                target_table_id,
+                remaining,
+                from_name=from_name,
+                to_name=to_name,
+            )
 
     semantic_links: dict[tuple[str, str, str, str], list[tuple[str, str]]] = (
         defaultdict(list)
@@ -2010,6 +2056,62 @@ def _relationship_as_columns(
         columns = field_columns.get(str(relationship[side]), {})
         result[key] = [columns.get(str(column), column) for column in relationship[key]]
     return result
+
+
+def _relationship_from_many_side(relationship: dict[str, Any]) -> dict[str, Any]:
+    """Return *relationship* leading from the columns that reference a key.
+
+    Auto Ontology's foreign keys always lead from the referencing columns to
+    the key they reference, which Ossie calls ``ManyToOne``, its default. A
+    ``OneToMany`` relationship is the same link stated from the key's side,
+    so its sides swap. ``OneToOne`` keeps its sides and its cardinality.
+    """
+    cardinality = relationship.get("cardinality", "ManyToOne")
+    if cardinality not in _CARDINALITIES:
+        raise AutoOntologyConversionError(
+            f"Relationship {relationship['name']!r} has unknown cardinality "
+            f"{cardinality!r}; expected one of {', '.join(_CARDINALITIES)}"
+        )
+    if cardinality != "OneToMany":
+        return relationship
+    result = {
+        **relationship,
+        "from": relationship["to"],
+        "to": relationship["from"],
+        "from_columns": relationship["to_columns"],
+        "to_columns": relationship["from_columns"],
+    }
+    del result["cardinality"]
+    return result
+
+
+def _declare_one_to_one(
+    datasets: list[dict[str, Any]],
+    relationships: list[dict[str, Any]],
+) -> None:
+    """Declare ``OneToOne`` on the relationships whose two sides are keys.
+
+    Each exported relationship leads from referencing columns to a key, which
+    Ossie reads as ``ManyToOne`` while it states no cardinality. Where the
+    referencing columns are a key of their own dataset too, a row on either
+    side matches at most one row on the other.
+    """
+    keys = {
+        str(dataset["name"]): [
+            set(key)
+            for key in (
+                dataset.get("primary_key") or [],
+                *(dataset.get("unique_keys") or []),
+            )
+            if key
+        ]
+        for dataset in datasets
+    }
+    for relationship in relationships:
+        if set(relationship["from_columns"]) in keys.get(
+            relationship["from"], []
+        ) and set(relationship["to_columns"]) in keys.get(relationship["to"], []):
+            relationship["cardinality"] = "OneToOne"
 
 
 def _normalize_expressions(value: Any, name: str) -> list[dict[str, str]]:
@@ -2779,6 +2881,40 @@ class _NativeRelationships:
                 self._native, source_table_id, target_table_id, self._catalog
             )
         )
+
+
+def _one_join_per_table_pair(
+    joins: list[dict[str, Any]], generated: Set[int]
+) -> list[dict[str, Any]]:
+    """Keep one join per source and target table, as Auto Ontology stores them.
+
+    Merging the columns of two relationships between the same tables would
+    make one join that needs every column pair to match at once, so one
+    relationship keeps its join and the others are left to their foreign
+    keys. A join from the native snapshot wins; otherwise the generated join
+    with the most columns does, since the export can tell single-column
+    foreign keys apart but cannot regroup a multi-column one. *generated*
+    holds the ``id`` of each generated join.
+    """
+
+    def pair(join: Mapping[str, Any]) -> tuple[str, str]:
+        return str(join["source_table_id"]), str(join["target_table_id"])
+
+    kept: dict[tuple[str, str], dict[str, Any]] = {}
+    for join in joins:
+        current = kept.get(pair(join))
+        if current is None or (
+            id(current) in generated
+            and (
+                id(join) not in generated
+                or len(join["join_columns"]) > len(current["join_columns"])
+            )
+        ):
+            kept[pair(join)] = join
+    winners = {id(join) for join in kept.values()}
+    return [
+        join for join in joins if id(join) not in generated or id(join) in winners
+    ]
 
 
 def _reconcile_native_relationships(
