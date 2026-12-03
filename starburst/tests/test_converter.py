@@ -257,7 +257,7 @@ def test_import_marks_only_supported_cast_targets_portable(target, portable):
         field["expression"] for field in fields if field["name"] == "sale_month"
     )
     assert ("sql" in expression) == portable
-    assert expression["dialects"] == [
+    assert expression["nonportable_dialects"] == [
         {"dialect": "TRINO", "expression": dimension["sql"]}
     ]
     restored = yaml.safe_load(convert_ossie_to_starburst(ossie))
@@ -283,3 +283,54 @@ def test_export_rejects_shadowed_source_qualifier():
     )
     with pytest.raises(ConversionError, match="field named source shadows"):
         convert_ossie_to_starburst(yaml.safe_dump(model))
+
+
+def test_import_rejects_case_equivalent_column_annotations():
+    native = yaml.safe_load(FIXTURE.read_text())
+    columns = native["catalogs"][0]["schemas"][0]["tables"][0]["columns"]
+    columns.append({"name": "NET_AMOUNT"})
+    with pytest.raises(ConversionError, match="duplicate column 'NET_AMOUNT'"):
+        convert_starburst_to_ossie(yaml.safe_dump(native))
+
+
+def test_import_joins_use_declared_column_spelling():
+    native = yaml.safe_load(FIXTURE.read_text())
+    original = native["joins"][0]["from"][0]
+    native["joins"][0]["from"][0] = original.removesuffix("buyer_key") + "BUYER_KEY"
+    ossie = convert_starburst_to_ossie(yaml.safe_dump(native))
+    model = yaml.safe_load(ossie)
+    buyers = model["datasets"][1]
+    assert [field["name"] for field in buyers["fields"]] == ["buyer_key", "tenant_key"]
+    assert model["relationships"][0]["to_columns"] == ["buyer_key", "tenant_key"]
+    restored = yaml.safe_load(convert_ossie_to_starburst(ossie))
+    assert restored["joins"][0]["from"][0] == original
+
+
+@pytest.mark.parametrize(
+    ("sql", "column_name"),
+    [("CUSTOMER_ID", "customer_id"), ('"CUSTOMER_ID"', "CUSTOMER_ID")],
+)
+def test_export_keeps_uppercase_physical_fields_as_columns(sql, column_name):
+    model = yaml.safe_load(convert_starburst_to_ossie(FIXTURE.read_text()))
+    model["datasets"][0]["fields"].append(
+        {"name": "CUSTOMER_ID", "expression": {"sql": sql}}
+    )
+    native = yaml.safe_load(convert_ossie_to_starburst(yaml.safe_dump(model)))
+    columns = native["catalogs"][0]["schemas"][0]["tables"][0]["columns"]
+    assert {"name": column_name} in columns
+    assert [item["name"] for item in native["semantics"]["dimensions"]] == [
+        "sale_month"
+    ]
+
+
+def test_export_supports_portable_case_with_logical_operators():
+    model = yaml.safe_load(convert_starburst_to_ossie(FIXTURE.read_text()))
+    model["datasets"][0]["metrics"][0]["expression"] = {
+        "sql": "SUM(CASE WHEN source.status = 'completed' AND "
+        "(source.channel = 'web' OR source.channel = 'store') THEN net_amount END)"
+    }
+    native = yaml.safe_load(convert_ossie_to_starburst(yaml.safe_dump(model)))
+    assert native["semantics"]["metrics"][0]["sql"] == (
+        "SUM(CASE WHEN status = 'completed' AND "
+        "(channel = 'web' OR channel = 'store') THEN net_amount END)"
+    )

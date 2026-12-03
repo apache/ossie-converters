@@ -135,7 +135,7 @@ def parse_expression(sql, *, read="trino"):
 def select_expression(expression):
     dialects = {
         item["dialect"].upper(): item["expression"]
-        for item in expression.get("dialects", [])
+        for item in expression.get("nonportable_dialects", [])
     }
     if TRINO in dialects:
         return parse_expression(dialects[TRINO])
@@ -159,6 +159,10 @@ def check_portable(expression):
             raise ConversionError(
                 f"CAST target {render(node.to)} needs an explicit TRINO expression"
             )
+        if isinstance(node, (exp.And, exp.Or, exp.Case)):
+            continue
+        if isinstance(node, exp.If) and node.arg_key == "ifs":
+            continue
         if isinstance(node, exp.Func) and node.sql_name() not in _PORTABLE_FUNCTIONS:
             raise ConversionError(
                 f"portable function {node.sql_name()} needs an explicit TRINO expression"
@@ -195,7 +199,7 @@ def render(expression):
 
 def ossie_expression(node):
     sql = render(node)
-    result = {"dialects": [{"dialect": TRINO, "expression": sql}]}
+    result = {"nonportable_dialects": [{"dialect": TRINO, "expression": sql}]}
     try:
         check_portable(node)
     except ConversionError:

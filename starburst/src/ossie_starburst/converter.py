@@ -218,15 +218,17 @@ def _export_dataset(dataset, relation, catalogs, semantics):
         node = physical_expression(select_expression(field["expression"]), relation)
         fields[name.casefold()] = node
         extra_field = _extension(field)
+        column = _physical_column(node)
         if (
-            _physical_column(node) == name
+            column is not None
+            and column.casefold() == name.casefold()
             and extra_field.get("kind") != "dimension"
             and "label" not in field
         ):
             column_annotation = _export_annotation(field)
             if column_annotation or not extra_field.get("inferred"):
                 annotation.setdefault("columns", []).append(
-                    {"name": name, **column_annotation}
+                    {"name": column, **column_annotation}
                 )
         else:
             entry = {
@@ -368,26 +370,29 @@ def _import_catalogs(native, dataset_for):
 
 def _import_column(dataset, name, annotation=None):
     fields = dataset["fields"]
-    if any(field["name"] == name for field in fields):
-        if annotation is not None:
-            raise ConversionError(f"{dataset['source']}: duplicate column {name!r}")
-        return
+    for field in fields:
+        if field["name"].casefold() == name.casefold():
+            if annotation is not None:
+                raise ConversionError(f"{dataset['source']}: duplicate column {name!r}")
+            return field["name"]
     field = {"name": name, "expression": {"sql": render(identifier(name))}}
     _import_annotation(
         annotation or {}, field, inferred=True if annotation is None else None
     )
     fields.append(field)
+    return name
 
 
 def _import_join(join, dataset_for):
     _only_keys(join, (*SQL_ANNOTATION, "label", "from", "to", "cardinality"), "join")
     name = _name(join)
     cardinality = join.get("cardinality")
-    sides = [_join_columns(join, side) for side in ("from", "to")]
-    for columns in sides:
+    sides = []
+    for side in ("from", "to"):
+        columns = _join_columns(join, side)
         dataset = dataset_for(columns[0][:-1])
-        for column in columns:
-            _import_column(dataset, column[-1])
+        field_names = [_import_column(dataset, column[-1]) for column in columns]
+        sides.append((dataset["name"], field_names))
     if cardinality not in ("MANY_TO_ONE", "ONE_TO_MANY", "ONE_TO_ONE"):
         _warn(
             f"{name}: {cardinality or 'unspecified'} cardinality preserved in the STARBURST extension"
@@ -396,10 +401,9 @@ def _import_join(join, dataset_for):
     if cardinality == "ONE_TO_MANY":
         sides.reverse()
     result = {"name": name}
-    for side, columns in zip(("from", "to"), sides):
-        dataset = dataset_for(columns[0][:-1])
-        result[side] = dataset["name"]
-        result[f"{side}_columns"] = [column[-1] for column in columns]
+    for side, (dataset_name, field_names) in zip(("from", "to"), sides):
+        result[side] = dataset_name
+        result[f"{side}_columns"] = field_names
     _import_annotation(join, result, description=False, cardinality=cardinality)
     return result
 
