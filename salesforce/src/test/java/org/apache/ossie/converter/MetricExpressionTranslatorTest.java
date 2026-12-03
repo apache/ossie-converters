@@ -452,4 +452,31 @@ class MetricExpressionTranslatorTest {
         assertThrows(ConversionException.class, () -> MetricExpressionTranslator.translate(
                 metric("SNOWFLAKE", "SUM(orders.amount - returns.amount)"), twoSources, twoTargets));
     }
+
+    private static Map<String, Object> metricWith(Map<String, Object> expression) {
+        return new LinkedHashMap<>(Map.of("name", "net_value", "expression", expression));
+    }
+
+    @Test
+    void aMetricWrittenOnlyAsSqlIsTranslated() {
+        var result = MetricExpressionTranslator.translate(
+                metricWith(Map.of("sql", "SUM(orders.amount)")), source(), target());
+        assertEquals("SUM([orders].[amount])", result.expression());
+        assertEquals("Number", result.dataType());
+    }
+
+    @Test
+    void sqlWinsOverEveryEntryButTableau() {
+        var overSql = MetricExpressionTranslator.translate(metricWith(Map.of(
+                "sql", "SUM(orders.amount)",
+                "nonportable_dialects", List.of(
+                        Map.of("dialect", "OSSIE_SQL_2026", "expression", "MAX(orders.amount)"),
+                        Map.of("dialect", "ANSI_SQL", "expression", "MIN(orders.amount)")))), source(), target());
+        assertEquals("SUM([orders].[amount])", overSql.expression());
+        var tableau = MetricExpressionTranslator.translate(metricWith(Map.of(
+                "sql", "SUM(orders.amount)",
+                "nonportable_dialects", List.of(
+                        Map.of("dialect", "TABLEAU", "expression", "MAX([orders].[amount])")))), source(), target());
+        assertEquals("MAX([orders].[amount])", tableau.expression());
+    }
 }
