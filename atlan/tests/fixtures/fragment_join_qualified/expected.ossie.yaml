@@ -25,51 +25,31 @@ datasets:
   fields:
   - name: ss_item_sk
     expression:
-      nonportable_dialects:
-      - dialect: OSSIE_SQL_2026
-        expression: SS_ITEM_SK
-      - dialect: ANSI_SQL
-        expression: SS_ITEM_SK
+      sql: SS_ITEM_SK
   - name: sale_date
     expression:
-      nonportable_dialects:
-      - dialect: OSSIE_SQL_2026
-        expression: SS_SOLD_TIMESTAMP
-      - dialect: ANSI_SQL
-        expression: SS_SOLD_TIMESTAMP
+      sql: SS_SOLD_TIMESTAMP
     dimension:
       is_time: true
     datatype: Date
     description: When the sale happened.
   - name: store
     expression:
-      nonportable_dialects:
-      - dialect: OSSIE_SQL_2026
-        expression: SS_STORE_SK
-      - dialect: ANSI_SQL
-        expression: SS_STORE_SK
+      sql: SS_STORE_SK
     dimension:
       is_time: false
     datatype: String
     description: The store the sale belongs to.
   - name: channel
     expression:
-      nonportable_dialects:
-      - dialect: OSSIE_SQL_2026
-        expression: INITCAP(SS_CHANNEL)
-      - dialect: ANSI_SQL
-        expression: INITCAP(SS_CHANNEL)
+      sql: INITCAP(SS_CHANNEL)
     dimension:
       is_time: false
     datatype: String
     description: Sales channel.
   - name: ss_is_void
     expression:
-      nonportable_dialects:
-      - dialect: OSSIE_SQL_2026
-        expression: SS_IS_VOID
-      - dialect: ANSI_SQL
-        expression: SS_IS_VOID
+      sql: SS_IS_VOID
 - name: item
   source: TPCDS.PUBLIC.ITEM
   primary_key:
@@ -77,18 +57,10 @@ datasets:
   fields:
   - name: i_item_sk
     expression:
-      nonportable_dialects:
-      - dialect: OSSIE_SQL_2026
-        expression: I_ITEM_SK
-      - dialect: ANSI_SQL
-        expression: I_ITEM_SK
+      sql: I_ITEM_SK
   - name: seasonal
     expression:
-      nonportable_dialects:
-      - dialect: OSSIE_SQL_2026
-        expression: CASE WHEN I_ITEM_TAGS LIKE '%Seasonal%' THEN 'Yes' ELSE 'No' END
-      - dialect: ANSI_SQL
-        expression: CASE WHEN I_ITEM_TAGS LIKE '%Seasonal%' THEN 'Yes' ELSE 'No' END
+      sql: CASE WHEN I_ITEM_TAGS LIKE '%Seasonal%' THEN 'Yes' ELSE 'No' END
     dimension:
       is_time: false
     datatype: String
@@ -104,11 +76,7 @@ relationships:
 metrics:
 - name: store_sale_errors
   expression:
-    nonportable_dialects:
-    - dialect: OSSIE_SQL_2026
-      expression: SUM(CASE WHEN store_sales.ss_is_void = TRUE THEN 1 ELSE 0 END)
-    - dialect: ANSI_SQL
-      expression: SUM(CASE WHEN store_sales.ss_is_void = TRUE THEN 1 ELSE 0 END)
+    sql: SUM(CASE WHEN store_sales.ss_is_void = TRUE THEN 1 ELSE 0 END)
   datatype: Integer
   description: 'Store sales that were voided: the reliability signal store managers act on'
   ai_context:
