@@ -49,7 +49,10 @@ def _owners(model):
 
 def _forms(expression):
     """Each (dialect, text) of an expression, with `sql` read as OSSIE_SQL_2026."""
-    forms = {(entry["dialect"], entry["expression"]) for entry in expression.get("dialects", [])}
+    forms = {
+        (entry["dialect"], entry["expression"])
+        for entry in expression.get("nonportable_dialects", [])
+    }
     return forms | ({("OSSIE_SQL_2026", expression["sql"])} if "sql" in expression else set())
 
 
@@ -68,15 +71,15 @@ def test_ossie_dialect_entry_moves_into_sql():
     orders, customers = filled["datasets"]
     assert customers["fields"][1]["expression"] == {
         "sql": "UPPER(c_mktsegment)",
-        "dialects": [{"dialect": "DATABRICKS", "expression": "upper(c_mktsegment)"}],
+        "nonportable_dialects": [{"dialect": "DATABRICKS", "expression": "upper(c_mktsegment)"}],
     }
     assert orders["fields"][4]["expression"] == {
         "sql": "o_totalprice",
-        "dialects": [{"dialect": "DATABRICKS", "expression": "o_totalprice"}],
+        "nonportable_dialects": [{"dialect": "DATABRICKS", "expression": "o_totalprice"}],
     }
     assert orders["fields"][5]["expression"] == {
         "sql": "o_orderstatus",
-        "dialects": [{"dialect": "ANSI_SQL", "expression": "o_orderstatus"}],
+        "nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": "o_orderstatus"}],
     }
 
 
@@ -84,7 +87,7 @@ def test_sql_takes_precedence_over_an_ossie_dialect_entry():
     model = yaml.safe_load(fixture("sources.ossie.yaml"))
     expression = {
         "sql": "o_orderkey",
-        "dialects": [
+        "nonportable_dialects": [
             {"dialect": "OSSIE_SQL_2026", "expression": "CAST(o_orderkey AS BIGINT)"},
             {"dialect": "DATABRICKS", "expression": "o_orderkey"},
         ],

@@ -539,7 +539,7 @@ def _convert_custom_extension(ce: OssieNonportableExtension) -> CustomExtension:
 
 def _convert_expression(expr: OssieExpression) -> DialectExpressionSet:
     return DialectExpressionSet(
-        dialects=[_convert_dialect_expression(d) for d in expr.dialects or []],
+        nonportable_dialects=[_convert_dialect_expression(d) for d in expr.nonportable_dialects or []],
         sql=expr.sql,
     )
 

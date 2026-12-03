@@ -169,7 +169,7 @@ class OBMLtoOssie:
         # One model per document, its properties at the root (apache/ossie#383).
         # The root is additionalProperties:false, so there are no root-level
         # ``dialects`` / ``vendors`` arrays: dialects live per expression in
-        # ``expression.dialects[]`` and vendors per entity in
+        # ``expression.nonportable_dialects[]`` and vendors per entity in
         # ``nonportable_extensions[].vendor_name``.
         ossie.update(sem_model)
         return ossie
@@ -345,7 +345,7 @@ class OBMLtoOssie:
         field: dict[str, Any] = {
             "name": col_name,
             "expression": {
-                "dialects": [
+                "nonportable_dialects": [
                     {
                         "dialect": "ANSI_SQL",
                         "expression": code,
@@ -582,7 +582,7 @@ class OBMLtoOssie:
         a stale preserved metric also uses, skip the preserved copy (the real
         metric wins) so the Ossie output has no duplicate metric names and passes
         semantic validation. Each appended metric carries its own dialects
-        (``expression.dialects[]``) and vendors (``nonportable_extensions``)
+        (``expression.nonportable_dialects[]``) and vendors (``nonportable_extensions``)
         verbatim, which are the schema-valid homes for that metadata.
         """
         existing = {m.get("name") for m in ossie_metrics if isinstance(m, dict)}
@@ -657,7 +657,7 @@ class OBMLtoOssie:
             # language's own may differ (STARTSWITH).
             sql = ossie_sql(sql)
         if not subset_violations(sql):
-            ossie_metric["expression"]["dialects"].append(
+            ossie_metric["expression"]["nonportable_dialects"].append(
                 {"dialect": "OSSIE_SQL_2026", "expression": sql}
             )
 
@@ -720,7 +720,7 @@ class OBMLtoOssie:
         """The Ossie metric shell shared by every measure and metric."""
         return {
             "name": name,
-            "expression": {"dialects": [{"dialect": dialect, "expression": sql}]},
+            "expression": {"nonportable_dialects": [{"dialect": dialect, "expression": sql}]},
             "description": obml_obj.get("description", name),
         }
 

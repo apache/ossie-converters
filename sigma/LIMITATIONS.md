@@ -144,6 +144,9 @@ Portable SQL therefore preserves the operation rather than the original
 `Median` or legacy `Percentile` spelling. The converter still prefers a preserved
 native `SIGMA` expression when one is available.
 
+Sigma documents `0 < k < 1` for both percentile functions. The endpoints
+`k = 0` and `k = 1` have not been verified in Sigma.
+
 The reverse mapping requires exactly one ascending `WITHIN GROUP` ordering
 expression. Descending ordering is not mapped: discarding `DESC` would change
 the result. Multiple ordering expressions, standalone/two-argument SQL

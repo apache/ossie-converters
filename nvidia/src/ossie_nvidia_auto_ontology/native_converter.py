@@ -117,6 +117,7 @@ _SQL_DIALECTS = (
 # What a filter query may set: one star, one table and a WHERE. sqlglot names the
 # FROM argument ``from_`` in current releases and ``from`` in older ones.
 _FILTER_SELECT_ARGS = frozenset({"expressions", "from", "from_", "where"})
+_CARDINALITIES = ("ManyToOne", "OneToOne", "OneToMany")
 _FILTER_TABLE_ARGS = frozenset({"this", "db", "catalog", "alias"})
 _DATE_PART_UNITS = frozenset(
     {
@@ -336,7 +337,11 @@ def convert_ossie_to_auto_ontology(
         datasets[name]["original"] = _keys_as_columns(item, field_columns[name])
 
     relationships = [
-        _relationship_as_columns(_validate_relationship(item, datasets), field_columns)
+        _relationship_from_many_side(
+            _relationship_as_columns(
+                _validate_relationship(item, datasets), field_columns
+            )
+        )
         for item in model.get("relationships") or []
     ]
     for relationship in relationships:
@@ -830,6 +835,7 @@ def convert_auto_ontology_to_ossie(
         )
         if fields_by_term[term_id]:
             dataset["fields"] = fields_by_term[term_id]
+    _declare_one_to_one(datasets, relationships)
     _name_key_columns_by_field(datasets, relationships)
 
     metrics: list[dict[str, Any]] = []
@@ -1487,7 +1493,7 @@ def _key_column_fields(
     name = str(dataset["name"])
     exposed = {
         _simple_source_column(
-            field["expression"]["dialects"][0]["expression"], name, ""
+            field["expression"]["nonportable_dialects"][0]["expression"], name, ""
         )
         for field in fields
     }
@@ -1559,7 +1565,7 @@ def _field_names_by_column(dataset: Mapping[str, Any]) -> dict[str, str]:
     names: dict[str, str] = {}
     for field in dataset.get("fields") or []:
         column = _simple_source_column(
-            field["expression"]["dialects"][0]["expression"], str(dataset["name"]), ""
+            field["expression"]["nonportable_dialects"][0]["expression"], str(dataset["name"]), ""
         )
         if column:
             names.setdefault(column, str(field["name"]))
@@ -2012,11 +2018,67 @@ def _relationship_as_columns(
     return result
 
 
+def _relationship_from_many_side(relationship: dict[str, Any]) -> dict[str, Any]:
+    """Return *relationship* leading from the columns that reference a key.
+
+    Auto Ontology's foreign keys always lead from the referencing columns to
+    the key they reference, which Ossie calls ``ManyToOne``, its default. A
+    ``OneToMany`` relationship is the same link stated from the key's side,
+    so its sides swap. ``OneToOne`` keeps its sides and its cardinality.
+    """
+    cardinality = relationship.get("cardinality", "ManyToOne")
+    if cardinality not in _CARDINALITIES:
+        raise AutoOntologyConversionError(
+            f"Relationship {relationship['name']!r} has unknown cardinality "
+            f"{cardinality!r}; expected one of {', '.join(_CARDINALITIES)}"
+        )
+    if cardinality != "OneToMany":
+        return relationship
+    result = {
+        **relationship,
+        "from": relationship["to"],
+        "to": relationship["from"],
+        "from_columns": relationship["to_columns"],
+        "to_columns": relationship["from_columns"],
+    }
+    del result["cardinality"]
+    return result
+
+
+def _declare_one_to_one(
+    datasets: list[dict[str, Any]],
+    relationships: list[dict[str, Any]],
+) -> None:
+    """Declare ``OneToOne`` on the relationships whose two sides are keys.
+
+    Each exported relationship leads from referencing columns to a key, which
+    Ossie reads as ``ManyToOne`` while it states no cardinality. Where the
+    referencing columns are a key of their own dataset too, a row on either
+    side matches at most one row on the other.
+    """
+    keys = {
+        str(dataset["name"]): [
+            set(key)
+            for key in (
+                dataset.get("primary_key") or [],
+                *(dataset.get("unique_keys") or []),
+            )
+            if key
+        ]
+        for dataset in datasets
+    }
+    for relationship in relationships:
+        if set(relationship["from_columns"]) in keys.get(
+            relationship["from"], []
+        ) and set(relationship["to_columns"]) in keys.get(relationship["to"], []):
+            relationship["cardinality"] = "OneToOne"
+
+
 def _normalize_expressions(value: Any, name: str) -> list[dict[str, str]]:
     if not isinstance(value, dict):
         raise AutoOntologyConversionError(f"{name!r} has no valid expression")
     sql = value.get("sql")
-    dialects = value.get("dialects") or []
+    dialects = value.get("nonportable_dialects") or []
     if not isinstance(dialects, list) or (not dialects and sql is None):
         raise AutoOntologyConversionError(
             f"{name!r} requires at least one expression dialect"
@@ -2498,7 +2560,7 @@ def _expression_matches(current: str, emitted: Any) -> bool:
 
 def _ossie_expression(expression: str, dialect: str = "ANSI_SQL") -> dict[str, Any]:
     return {
-        "dialects": [
+        "nonportable_dialects": [
             {
                 "dialect": dialect,
                 "expression": expression,

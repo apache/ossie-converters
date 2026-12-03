@@ -38,12 +38,12 @@ def test_basic_datasets_fields_relationships_metrics():
     assert {"Order ID", "Customer ID", "Status", "Amount", "Is Closed", "Order Year", "Net Amount"} <= field_names
 
     is_closed = next(f for f in orders.fields if f.name == "Is Closed")
-    dialects = {d.dialect: d.expression for d in is_closed.expression.dialects}
+    dialects = {d.dialect: d.expression for d in is_closed.expression.nonportable_dialects}
     assert dialects[OssieDialect.SIGMA] == 'If([Status] = "closed", 1, 0)'
     assert dialects[OssieDialect.ANSI_SQL] == "CASE WHEN \"STATUS\" = 'closed' THEN 1 ELSE 0 END"
 
     net_amount = next(f for f in orders.fields if f.name == "Net Amount")
-    net_dialects = {d.dialect: d.expression for d in net_amount.expression.dialects}
+    net_dialects = {d.dialect: d.expression for d in net_amount.expression.nonportable_dialects}
     assert net_dialects[OssieDialect.SIGMA] == (
         'IfNull([Amount], 0) - SumIf([Amount], [Status] = "refunded")'
     )
@@ -177,7 +177,7 @@ def test_untranslatable_formula_keeps_sigma_dialect_only():
 
     events = next(d for d in model.datasets if d.name == "Events")
     running_total = next(f for f in events.fields if f.name == "Running Total")
-    dialects = {d.dialect for d in running_total.expression.dialects}
+    dialects = {d.dialect for d in running_total.expression.nonportable_dialects}
     assert dialects == {OssieDialect.SIGMA}
 
     issue_types = {i.issue_type for i in result.issues}

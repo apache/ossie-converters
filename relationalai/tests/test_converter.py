@@ -434,7 +434,7 @@ def test_binding_by_identifier_alone_looks_up_the_last_role(behaviours_dir: Path
 # ---------------------------------------------------------------------------
 
 def _dataset_field(name: str) -> dict:
-    return {"name": name, "expression": {"dialects": [{"dialect": "ANSI_SQL", "expression": name}]}}
+    return {"name": name, "expression": {"nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": name}]}}
 
 
 # Gadget's `ref` is an ordinary property mapped by a link; Gizmo's `ref` is its

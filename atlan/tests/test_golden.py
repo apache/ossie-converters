@@ -131,7 +131,7 @@ def test_account_parameter_becomes_a_dimension():
     m = _ossie_yaml("account_param_as_dimension")["metrics"][0]
     dims = m["nonportable_extensions"][0]["data"]["agent_context"]["dimensions"]
     assert any(x.endswith(".store") for x in dims)
-    assert ":store_sk" not in m["expression"]["dialects"][0]["expression"]
+    assert ":store_sk" not in m["expression"]["nonportable_dialects"][0]["expression"]
 
 
 def test_reverse_restores_parameters_and_the_window_is_text_only():
@@ -141,7 +141,7 @@ def test_reverse_restores_parameters_and_the_window_is_text_only():
     m0 = load(doc)["metrics"][0]
     assert A.agent_context(m0)["window"] == ["store_sales.ss_sold_timestamp >= :start_date",
                                              "store_sales.ss_sold_timestamp < DATEADD(DAY, 1, :end_date)"]
-    assert ":start_date" not in m0["expression"]["dialects"][0]["expression"]
+    assert ":start_date" not in m0["expression"]["nonportable_dialects"][0]["expression"]
     assert "Date range fixed in the source query" in m0["ai_context"]["instructions"]
     rec = convert_ossie_to_registry(doc, "sales_per_shopper")
     assert [p["name"] for p in rec["definition"]["source"]["parameters"]] == ["start_date", "end_date"]
@@ -223,7 +223,7 @@ def test_record_without_an_id_imports_as_a_new_metric_and_cannot_write_back():
 def test_cli_export_of_a_whole_file(tmp_path, capsys):
     doc = _ossie_yaml("count_filtered")
     doc["metrics"].append({**doc["metrics"][0], "name": "broken",
-                           "expression": {"dialects": [{"dialect": "ANSI_SQL", "expression": "SUM("}]}})
+                           "expression": {"nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": "SUM("}]}})
     src, out = tmp_path / "model.yaml", tmp_path / "records.json"
     src.write_text(yaml.safe_dump(doc))
     assert cli.main(["export", "-i", str(src), "-o", str(out)]) == 0
@@ -238,10 +238,10 @@ def test_cli_export_of_a_whole_file(tmp_path, capsys):
 
 def _with_dataset_metric(expression, name="total_quantity"):
     doc = _ossie_yaml("count_rows")
-    doc["datasets"][0]["fields"] = [{"name": "ss_quantity", "expression": {"dialects": [
+    doc["datasets"][0]["fields"] = [{"name": "ss_quantity", "expression": {"nonportable_dialects": [
         {"dialect": "ANSI_SQL", "expression": "SS_QUANTITY"}]}}]
     doc["datasets"][0]["metrics"] = [{"name": name, "description": "units sold", "expression": {
-        "dialects": [{"dialect": "ANSI_SQL", "expression": expression}]}}]
+        "nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": expression}]}}]
     return doc
 
 
@@ -281,7 +281,7 @@ def test_dataset_scoped_metric_reads_its_own_field_over_a_metric_of_that_name():
     is that field even when a model metric is also called `amount`"""
     doc = _with_dataset_metric("SUM(ss_quantity)")
     doc["metrics"].append({**doc["metrics"][0], "name": "ss_quantity",
-                           "expression": {"dialects": [{"dialect": "ANSI_SQL", "expression": "COUNT(store_sales.*)"}]}})
+                           "expression": {"nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": "COUNT(store_sales.*)"}]}})
     recs, issues = convert_ossie_to_records(doc)
     assert not issues
     assert {r["name"]: r["metadata"]["definition"]["formula"] for r in recs["artifacts"]}["total_quantity"] == \
@@ -290,12 +290,12 @@ def test_dataset_scoped_metric_reads_its_own_field_over_a_metric_of_that_name():
 
 def test_expression_given_as_top_level_sql():
     """apache/ossie#617: an expression may carry only `sql` (OSSIE_SQL_2026), and `sql` wins over
-    an OSSIE_SQL_2026 entry in `dialects`."""
+    an OSSIE_SQL_2026 entry in `nonportable_dialects`."""
     doc = _with_dataset_metric("SUM(ss_quantity)")
     doc["datasets"][0]["fields"][0]["expression"] = {"sql": "SS_QUANTITY"}
     doc["datasets"][0]["metrics"][0]["expression"] = {"sql": "SUM(ss_quantity)"}
     assert convert_ossie_to_registry(doc, "total_quantity")["definition"]["formula"] == "SUM(m.SS_QUANTITY)"
-    doc["datasets"][0]["metrics"][0]["expression"]["dialects"] = [{"dialect": A.OSSIE_DIALECT, "expression": "COUNT(*)"}]
+    doc["datasets"][0]["metrics"][0]["expression"]["nonportable_dialects"] = [{"dialect": A.OSSIE_DIALECT, "expression": "COUNT(*)"}]
     assert convert_ossie_to_registry(doc, "total_quantity")["definition"]["formula"] == "SUM(m.SS_QUANTITY)"
     doc = _ossie_yaml("bound_placeholder_param")
     want = convert_ossie_to_registry(doc, "csat")["definition"]
@@ -303,11 +303,11 @@ def test_expression_given_as_top_level_sql():
     text = A.expression_text(m)
     m["expression"] = {"sql": text}
     assert convert_ossie_to_registry(doc, "csat")["definition"] == want
-    m["expression"] = {"sql": text, "dialects": [{"dialect": A.OSSIE_DIALECT, "expression": "COUNT(*)"}]}
+    m["expression"] = {"sql": text, "nonportable_dialects": [{"dialect": A.OSSIE_DIALECT, "expression": "COUNT(*)"}]}
     assert convert_ossie_to_registry(doc, "csat")["definition"] == want
     m["expression"] = {}
     _, issues = convert_ossie_to_records(doc)
-    assert [(i.element_name, i.detail) for i in issues] == [("csat", "expression has neither sql nor dialects")]
+    assert [(i.element_name, i.detail) for i in issues] == [("csat", "expression has neither sql nor nonportable_dialects")]
 
 
 def test_agent_context_naming_a_removed_field_is_refused_not_a_crash(tmp_path, capsys):

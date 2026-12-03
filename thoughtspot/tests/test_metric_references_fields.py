@@ -78,7 +78,7 @@ def _metric(result, name):
 
 
 def _ansi(expression):
-    return next((e["expression"] for e in expression["dialects"]
+    return next((e["expression"] for e in expression["nonportable_dialects"]
                  if e["dialect"] == PORTABLE_DIALECT), None)
 
 
@@ -148,8 +148,8 @@ class TestTheReferenceResolvesOnTheWayBack:
     def test_a_metric_with_only_its_portable_form_converts_back(self):
         document = copy.deepcopy(_convert([REVENUE, TOTAL_REVENUE]).model)
         [metric] = document["metrics"]
-        metric["expression"]["dialects"] = [
-            e for e in metric["expression"]["dialects"] if e["dialect"] != "THOUGHTSPOT"
+        metric["expression"]["nonportable_dialects"] = [
+            e for e in metric["expression"]["nonportable_dialects"] if e["dialect"] != "THOUGHTSPOT"
         ]
         metric.pop("custom_extensions", None)
 

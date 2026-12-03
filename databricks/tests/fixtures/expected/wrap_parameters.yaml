@@ -32,13 +32,13 @@ model:
     - name: local_revenue
       expression:
         sql: SUM(amount) FILTER(WHERE order_currency = 'USD')
-        dialects:
+        nonportable_dialects:
         - dialect: DATABRICKS
           expression: MEASURE(source.local_revenue)
     - name: large_orders
       expression:
         sql: COUNT(1) FILTER(WHERE amount >= 100)
-        dialects:
+        nonportable_dialects:
         - dialect: DATABRICKS
           expression: MEASURE(source.large_orders)
 warnings:

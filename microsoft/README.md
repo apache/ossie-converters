@@ -27,12 +27,13 @@ conversion is offline and requires no Power BI or Fabric connection.
 The converter targets Ossie `0.3.0.dev0`. Vendor-specific state is stored in
 `nonportable_extensions` entries whose `data` values are structured objects, not
 JSON-encoded strings. To migrate an older document, update `version`, rename
-`custom_extensions` to `nonportable_extensions` at every level, and parse each
-JSON-encoded `data` value into an object. Flat inputs with legacy
-`custom_extensions` or string-valued Power BI extension data are rejected on export.
+`custom_extensions` to `nonportable_extensions` at every level, rename `dialects` to
+`nonportable_dialects` in every expression, and parse each JSON-encoded `data` value
+into an object. Flat inputs with legacy `custom_extensions` or string-valued Power BI
+extension data are rejected on export.
 
 Microsoft tests use a [snapshot of the 0.3 schema](tests/fixtures/ossie-schema-0.3.0.dev0.json)
-from [apache/ossie at `aa500d3`](https://github.com/apache/ossie/blob/aa500d37894c3d62c96cdce4192cbecea4d7f06a/core-spec/ossie-schema.json).
+from [apache/ossie at `35a2ea3`](https://github.com/apache/ossie/blob/35a2ea37e0d852a4da142344f743e5e6981d0598/core-spec/ossie-schema.json).
 Microsoft CI checks the snapshot and validates output with that revision's validator.
 The shared Ossie submodule remains on 0.2 for converters that have not migrated;
 cross-converter interoperability with those converters requires a spec migration.
@@ -41,8 +42,8 @@ Power BI imports write one flat Ossie model with `name`, `datasets`, `relationsh
 and `metrics` at the root alongside `version`. Power BI exports also accept an Ossie
 `0.1.1` document with one model in a `semantic_model` array, as returned by
 [Snowflake Semantic Views](https://docs.snowflake.com/en/sql-reference/functions/system_read_ossie_yaml_from_semantic_view).
-This version-specific compatibility path normalizes legacy extensions before
-export. It accepts the 0.1.1 schema's `vendor_name`/`data` properties and
+This version-specific compatibility path normalizes legacy extensions and expression
+`dialects` before export. It accepts the 0.1.1 schema's `vendor_name`/`data` properties and
 `vendor`/`content` aliases retained for older caller inputs. The test fixture is
 synthetic and uses the schema's names. Root `dialects` and `vendors` declarations
 are discarded with warnings, and malformed extension entries raise a conversion error.
@@ -619,7 +620,7 @@ when fewer than two non-blank rows remain, where SQL yields NULL or 0.
 parsed; `MDX`, `TABLEAU` and `MAQL` are not SQL and are not attempted.
 For multi-dialect expressions, export prefers `DAX`, then the portable `sql` form (read
 as `OSSIE_SQL_2026`), then an `ANSI_SQL` entry, then an `OSSIE_SQL_2026` entry, then
-another readable SQL dialect. The `sql` form ranks above the `dialects` entries because
+another readable SQL dialect. The `sql` form ranks above the `nonportable_dialects` entries because
 the spec makes it the primary form, so a stale `ANSI_SQL` copy next to an edited `sql`
 is not exported. It does not try another
 dialect after a selected expression fails translation: the failure is reported

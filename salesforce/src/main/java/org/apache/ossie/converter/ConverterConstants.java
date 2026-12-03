@@ -86,7 +86,7 @@ public final class ConverterConstants {
 
     // Expression properties
     public static final String EXPRESSION = "expression";
-    public static final String DIALECTS = "dialects";
+    public static final String NONPORTABLE_DIALECTS = "nonportable_dialects";
     public static final String DIALECT = "dialect";
     public static final String DIALECT_TABLEAU = "TABLEAU";
     public static final String DIALECT_ANSI_SQL = "ANSI_SQL";

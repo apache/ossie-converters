@@ -41,7 +41,7 @@ Ataccama Catalog API structure (public REST API, /catalog/v1):
 Ossie semantic model structure (what we produce):
   version, name, description, ai_context, nonportable_extensions[]
   └── datasets[] {name, source, description, ai_context, fields[], nonportable_extensions[]}
-      └── fields[] {name, expression{dialects[]}, dimension{is_time}, description,
+      └── fields[] {name, expression{nonportable_dialects[]}, dimension{is_time}, description,
                       ai_context, nonportable_extensions[]}
 """
 

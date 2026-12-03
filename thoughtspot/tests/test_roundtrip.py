@@ -148,7 +148,7 @@ def _metric(model: dict, name: str) -> dict:
 
 
 def _dialects(obj: dict) -> dict[str, str]:
-    return {d["dialect"]: d["expression"] for d in obj["expression"]["dialects"]}
+    return {d["dialect"]: d["expression"] for d in obj["expression"]["nonportable_dialects"]}
 
 
 def _issue_refs(issues, code: str) -> set[str]:
@@ -618,7 +618,7 @@ def _datatype_probe_document() -> dict:
                 {
                     "name": f"col_{dt.lower()}",
                     "datatype": dt,
-                    "expression": {"dialects": [{"dialect": DIALECT, "expression": f"[widgets::col_{dt.lower()}]"}]},
+                    "expression": {"nonportable_dialects": [{"dialect": DIALECT, "expression": f"[widgets::col_{dt.lower()}]"}]},
                 }
                 for dt in sorted(OSSIE_DATATYPES)
             ],
@@ -1374,7 +1374,7 @@ class TestAnAbsentAggregationDefaultsToSum:
     @staticmethod
     def _ts(result):
         metric = next(m for m in result.model["metrics"])
-        return next(d["expression"] for d in metric["expression"]["dialects"]
+        return next(d["expression"] for d in metric["expression"]["nonportable_dialects"]
                     if d["dialect"] == "THOUGHTSPOT")
 
     def test_a_raw_column_gains_the_default(self):

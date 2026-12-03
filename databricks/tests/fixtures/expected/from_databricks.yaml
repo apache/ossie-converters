@@ -25,54 +25,54 @@ model:
     - name: order_id
       expression:
         sql: o_orderkey
-        dialects:
+        nonportable_dialects:
         - dialect: DATABRICKS
           expression: o_orderkey
     - name: customer_id
       expression:
         sql: o_custkey
-        dialects:
+        nonportable_dialects:
         - dialect: DATABRICKS
           expression: o_custkey
     - name: Order Date
       expression:
         sql: TO_DATE(o_orderdate)
-        dialects:
+        nonportable_dialects:
         - dialect: DATABRICKS
           expression: to_date(o_orderdate)
     - name: order_week
       expression:
         sql: DATE_TRUNC('week', o_orderdate)
-        dialects:
+        nonportable_dialects:
         - dialect: DATABRICKS
           expression: date_trunc('week', `o_orderdate`)
     - name: amount
       expression:
         sql: o_totalprice
-        dialects:
+        nonportable_dialects:
         - dialect: DATABRICKS
           expression: o_totalprice
     - name: status
       expression:
         sql: o_orderstatus
-        dialects:
+        nonportable_dialects:
         - dialect: ANSI_SQL
           expression: o_orderstatus
     metrics:
     - name: revenue
       expression:
         sql: SUM(amount) FILTER(WHERE status <> 'X')
-        dialects:
+        nonportable_dialects:
         - dialect: DATABRICKS
           expression: SUM(amount) FILTER (WHERE status <> 'X')
     - name: big_orders
       expression:
-        dialects:
+        nonportable_dialects:
         - dialect: DATABRICKS
           expression: count_if(amount > 100)
     - name: deployed_revenue
       expression:
-        dialects:
+        nonportable_dialects:
         - dialect: DATABRICKS
           expression: MEASURE(source.revenue)
   - name: customers
@@ -81,13 +81,13 @@ model:
     - name: customer_id
       expression:
         sql: c_custkey
-        dialects:
+        nonportable_dialects:
         - dialect: DATABRICKS
           expression: c_custkey
     - name: segment
       expression:
         sql: UPPER(c_mktsegment)
-        dialects:
+        nonportable_dialects:
         - dialect: DATABRICKS
           expression: upper(c_mktsegment)
   relationships:
@@ -102,7 +102,7 @@ model:
   - name: revenue_per_customer
     expression:
       sql: AGG(orders.revenue) / COUNT(DISTINCT customers.customer_id)
-      dialects:
+      nonportable_dialects:
       - dialect: DATABRICKS
         expression: MEASURE(orders.revenue) / COUNT(DISTINCT customers.customer_id)
 warnings:

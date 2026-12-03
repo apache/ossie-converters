@@ -24,7 +24,7 @@ datasets:
   fields:
   - name: sr_returned_date
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: OSSIE_SQL_2026
         expression: SR_RETURNED_DATE
       - dialect: ANSI_SQL
@@ -35,7 +35,7 @@ datasets:
     description: Day the return was filed.
   - name: store_name
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: OSSIE_SQL_2026
         expression: STORE_NAME
       - dialect: ANSI_SQL
@@ -46,7 +46,7 @@ datasets:
     description: Store the return belongs to.
   - name: sr_return_status
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: OSSIE_SQL_2026
         expression: SR_RETURN_STATUS
       - dialect: ANSI_SQL
@@ -57,7 +57,7 @@ datasets:
     description: open, closed or void.
   - name: sr_ticket_number
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: OSSIE_SQL_2026
         expression: SR_TICKET_NUMBER
       - dialect: ANSI_SQL
@@ -65,7 +65,7 @@ datasets:
 metrics:
 - name: open_returns
   expression:
-    dialects:
+    nonportable_dialects:
     - dialect: OSSIE_SQL_2026
       expression: COUNT(DISTINCT CASE WHEN (store_returns.sr_return_status <> 'void') THEN store_returns.sr_ticket_number
         END)

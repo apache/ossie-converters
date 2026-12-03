@@ -435,7 +435,7 @@ def _pick_expression(expression: Any, element_name: str) -> str | None:
 
     portable_expr = None
     first_expr = None
-    for entry in expression.get("dialects") or []:
+    for entry in expression.get("nonportable_dialects") or []:
         if not isinstance(entry, dict):
             continue
         expr = entry.get("expression")
@@ -748,7 +748,7 @@ def _entity_to_ossie_dataset(entity_data: dict[str, Any]) -> dict[str, Any]:
 
             field: dict[str, Any] = {
                 "name": aname,
-                "expression": {"dialects": [{"dialect": "ANSI_SQL", "expression": col}]},
+                "expression": {"nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": col}]},
             }
             datatype = attr.get("datatype") or "string"
             dim = _honeydew_datatype_to_ossie_dimension(datatype)
@@ -804,7 +804,7 @@ def _entity_to_ossie_dataset(entity_data: dict[str, Any]) -> dict[str, Any]:
 
         field = {
             "name": aname,
-            "expression": {"dialects": [{"dialect": "ANSI_SQL", "expression": sql}]},
+            "expression": {"nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": sql}]},
         }
         dim = _honeydew_datatype_to_ossie_dimension(datatype)
         if dim is not None:
@@ -919,7 +919,7 @@ def _honeydew_metric_to_ossie(metric: dict[str, Any], entity_name: str) -> dict[
 
     ossie_m: dict[str, Any] = {
         "name": mname,
-        "expression": {"dialects": [{"dialect": "ANSI_SQL", "expression": sql}]},
+        "expression": {"nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": sql}]},
         "nonportable_extensions": [
             {"vendor_name": HONEYDEW_VENDOR, "data": {"entity": entity_name}}
         ],

@@ -241,7 +241,7 @@ class TestTpcdsFixtureCoversItsRequiredConstructs:
     def test_store_has_a_display_name_differing_from_its_db_column_name(self, dataset):
         store = next(d for d in dataset["datasets"] if d["name"] == "store")
         field = next(f for f in store["fields"] if f["name"] == "s_store_name")
-        dialects = {d["dialect"]: d["expression"] for d in field["expression"]["dialects"]}
+        dialects = {d["dialect"]: d["expression"] for d in field["expression"]["nonportable_dialects"]}
         assert dialects[PORTABLE_DIALECT] == "STORE_NM"
 
     def test_the_on_column_survives_as_a_string_not_a_boolean(self, dataset):
@@ -252,7 +252,7 @@ class TestTpcdsFixtureCoversItsRequiredConstructs:
 
     def test_a_brace_carrying_window_formula_round_trips_verbatim(self, dataset):
         metric = next(m for m in dataset["metrics"] if m["name"] == "prior_period_profit")
-        dialects = {d["dialect"]: d["expression"] for d in metric["expression"]["dialects"]}
+        dialects = {d["dialect"]: d["expression"] for d in metric["expression"]["nonportable_dialects"]}
         assert dialects[DIALECT] == (
             "last_value ( sum ( [store_sales::ss_net_profit] ) , query_groups ( ) , "
             "{ [date_dim::d_date] } )"
@@ -260,7 +260,7 @@ class TestTpcdsFixtureCoversItsRequiredConstructs:
 
     def test_a_formula_cross_reference_is_preserved(self, dataset):
         metric = next(m for m in dataset["metrics"] if m["name"] == "profit_margin")
-        dialects = {d["dialect"]: d["expression"] for d in metric["expression"]["dialects"]}
+        dialects = {d["dialect"]: d["expression"] for d in metric["expression"]["nonportable_dialects"]}
         assert dialects[DIALECT] == "[formula_total_profit] / [formula_total_sales]"
         assert PORTABLE_DIALECT not in dialects  # a cross-reference is never portable
 
@@ -273,7 +273,7 @@ class TestTpcdsFixtureCoversItsRequiredConstructs:
     def test_a_sql_view_is_present_with_a_differing_output_alias(self, dataset):
         sv = next(d for d in dataset["datasets"] if d["name"] == "store_returns_sv")
         field = next(f for f in sv["fields"] if f["name"] == "sr_return_amt")
-        dialects = {d["dialect"]: d["expression"] for d in field["expression"]["dialects"]}
+        dialects = {d["dialect"]: d["expression"] for d in field["expression"]["nonportable_dialects"]}
         assert dialects[PORTABLE_DIALECT] == "RETURN_AMT"
 
     def test_a_physical_column_the_model_does_not_surface_is_stashed(self, dataset):

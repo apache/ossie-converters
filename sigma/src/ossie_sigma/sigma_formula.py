@@ -110,7 +110,7 @@ _TOKEN_RE = re.compile(
     (?P<ws>\s+)
     |(?P<column>\[[^\[\]]+\])
     |(?P<string>"(?:[^"]|"")*")
-    |(?P<number>\d+\.\d+|\d+)
+    |(?P<number>\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)
     |(?P<le><=)|(?P<ge>>=)|(?P<ne><>)
     |(?P<lparen>\()|(?P<rparen>\))|(?P<comma>,)
     |(?P<op>[+\-*/&=<>^])
@@ -267,6 +267,9 @@ class _Parser:
 
         if tok.kind == "number":
             self._advance()
+            if "e" in tok.text.lower():
+                # Pass the original digits to SQLGlot without float rounding.
+                return Literal(tok.text, "number")
             value: Union[int, float] = float(tok.text) if "." in tok.text else int(tok.text)
             return Literal(value, "number")
 

@@ -36,7 +36,7 @@ def _ossie_field(name: str, **extra: Any) -> dict[str, Any]:
     field = {
         "name": name,
         "data_type": "string",
-        "expression": {"dialects": [{"dialect": "ANSI_SQL", "expression": name}]},
+        "expression": {"nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": name}]},
     }
     field.update(extra)
     return field
@@ -158,7 +158,7 @@ class TestForeignVendorRoundtrip:
                         {"vendor_name": "LOOKER", "data": {"view": "sales"}}
                     ],
                     "expression": {
-                        "dialects": [
+                        "nonportable_dialects": [
                             {"dialect": "ANSI_SQL", "expression": "SUM(sales.amount)"}
                         ]
                     },

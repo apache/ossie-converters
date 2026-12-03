@@ -30,7 +30,7 @@ def _model(expression="calendar_date", dialect="sql"):
     expr = (
         {"sql": expression}
         if dialect == "sql"
-        else {"dialects": [{"dialect": dialect, "expression": expression}]}
+        else {"nonportable_dialects": [{"dialect": dialect, "expression": expression}]}
     )
     return {
         "version": "0.3.0.dev0",
@@ -130,7 +130,7 @@ def test_non_warehouse_sources_keep_their_existing_formula_context(kind):
 def test_native_sigma_text_and_native_column_overrides_keep_precedence():
     model = _model("missing_column")
     field = model["datasets"][0]["fields"][0]
-    field["expression"]["dialects"] = [
+    field["expression"]["nonportable_dialects"] = [
         {"dialect": "SIGMA", "expression": "[Native/Date]"}
     ]
     assert _element(_export(model))["columns"][0]["formula"] == "[Native/Date]"
@@ -147,7 +147,7 @@ def test_generated_reference_survives_round_trip_with_only_portable_sql_remainin
     field = document["datasets"][0]["fields"][0]
     portable = next(
         e["expression"]
-        for e in field["expression"]["dialects"]
+        for e in field["expression"]["nonportable_dialects"]
         if e["dialect"] == "ANSI_SQL"
     )
     field["expression"] = {"sql": portable}
@@ -259,7 +259,7 @@ def test_portable_only_import_inlines_renamed_and_computed_siblings_to_source_co
     for field in dataset["fields"]:
         portable = next(
             d["expression"]
-            for d in field["expression"]["dialects"]
+            for d in field["expression"]["nonportable_dialects"]
             if d["dialect"] == "ANSI_SQL"
         )
         assert '"renamed"' not in portable and '"twice"' not in portable
@@ -297,7 +297,7 @@ def test_cyclic_sigma_siblings_keep_native_text_without_claiming_portable_sql():
     result = SigmaToOssieConverter().convert(spec)
     assert result.issues
     assert all(
-        [d.dialect for d in f.expression.dialects] == ["SIGMA"]
+        [d.dialect for d in f.expression.nonportable_dialects] == ["SIGMA"]
         for f in result.output.datasets[0].fields
     )
 
@@ -328,13 +328,13 @@ def test_metrics_that_read_pruned_siblings_are_reported_and_omitted(native):
     ]
     expression = {"sql": "COUNT(calendar_alias.a)"}
     if native:
-        expression["dialects"] = [{"dialect": "SIGMA", "expression": "Count([a])"}]
+        expression["nonportable_dialects"] = [{"dialect": "SIGMA", "expression": "Count([a])"}]
     model["metrics"] = [
         {"name": "bad", "expression": expression},
         {
             "name": "good",
             "expression": {
-                "dialects": [
+                "nonportable_dialects": [
                     {"dialect": "SIGMA", "expression": 'If("[a]" = "x", 1, 0)'},
                 ]
             },
@@ -397,8 +397,8 @@ def test_branching_sibling_expansion_is_bounded_and_retains_native_formulas():
     _element(spec)["columns"] = columns
     imported = SigmaToOssieConverter().convert(spec)
     last = imported.output.datasets[0].fields[-1]
-    assert [entry.dialect for entry in last.expression.dialects] == ["SIGMA"]
-    assert last.expression.dialects[0].expression == "[c15] + [c15]"
+    assert [entry.dialect for entry in last.expression.nonportable_dialects] == ["SIGMA"]
+    assert last.expression.nonportable_dialects[0].expression == "[c15] + [c15]"
     assert imported.issues
 
 
@@ -417,7 +417,7 @@ def test_native_and_portable_dependencies_are_checked_together(
         {"name": "a", "expression": {"sql": sql}},
         {
             "name": "b",
-            "expression": {"dialects": [{"dialect": "SIGMA", "expression": "[a] + 1"}]},
+            "expression": {"nonportable_dialects": [{"dialect": "SIGMA", "expression": "[a] + 1"}]},
         },
     ]
     if native_override:

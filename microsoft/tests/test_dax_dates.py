@@ -181,7 +181,7 @@ def _with_columns(bim, *columns):
 
 
 def _dialects(element):
-    return {d["dialect"]: d["expression"] for d in element["expression"]["dialects"]}
+    return {d["dialect"]: d["expression"] for d in element["expression"]["nonportable_dialects"]}
 
 
 def _field(document, name):

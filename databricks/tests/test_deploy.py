@@ -47,7 +47,7 @@ def test_query_source():
 
 def test_object_without_sql_is_kept():
     model = yaml.safe_load(fixture("sources.ossie.yaml"))
-    dax = {"dialects": [{"dialect": "DAX", "expression": "COUNTROWS(orders)"}]}
+    dax = {"nonportable_dialects": [{"dialect": "DAX", "expression": "COUNTROWS(orders)"}]}
     model["datasets"][0]["metrics"] = [{"name": "rows", "expression": dax}]
     result = _deploy(model)
     deployed = yaml.safe_load(result.value["sources.ossie.yaml"])
@@ -150,7 +150,7 @@ def test_model_metric_cannot_read_an_unexposed_view_member(dialect, missing):
         dataset["fields"].append(
             {
                 "name": "hidden_value",
-                "expression": {"dialects": [{"dialect": "DAX", "expression": "1"}]},
+                "expression": {"nonportable_dialects": [{"dialect": "DAX", "expression": "1"}]},
             }
         )
         expression = "SUM(orders.hidden_value)"
@@ -159,7 +159,7 @@ def test_model_metric_cannot_read_an_unexposed_view_member(dialect, missing):
         dataset["metrics"].append(
             {
                 "name": "hidden_measure",
-                "expression": {"dialects": [{"dialect": "DAX", "expression": "1"}]},
+                "expression": {"nonportable_dialects": [{"dialect": "DAX", "expression": "1"}]},
             }
         )
         expression = (
@@ -174,7 +174,7 @@ def test_model_metric_cannot_read_an_unexposed_view_member(dialect, missing):
             "expression": (
                 {"sql": expression}
                 if dialect is None
-                else {"dialects": [{"dialect": dialect, "expression": expression}]}
+                else {"nonportable_dialects": [{"dialect": dialect, "expression": expression}]}
             ),
         }
     ]
@@ -200,7 +200,7 @@ def test_non_sql_model_metric_is_retained_without_an_omission_warning():
         {
             "name": "dax",
             "expression": {
-                "dialects": [{"dialect": "DAX", "expression": "COUNTROWS(Orders)"}],
+                "nonportable_dialects": [{"dialect": "DAX", "expression": "COUNTROWS(Orders)"}],
             },
         }
     ]
@@ -224,7 +224,7 @@ def test_non_sql_model_metric_is_retained_without_an_omission_warning():
 )
 def test_native_model_metric_can_evaluate_generated_measures(expression):
     model = yaml.safe_load(fixture("databricks_first.ossie.yaml"))
-    model["metrics"][0]["expression"]["dialects"][0]["expression"] = expression
+    model["metrics"][0]["expression"]["nonportable_dialects"][0]["expression"] = expression
     result = _deploy(model)
     rewritten = yaml.safe_load(result.value["databricks_first.ossie.yaml"])
     assert rewritten["metrics"] == model["metrics"]
@@ -233,7 +233,7 @@ def test_native_model_metric_can_evaluate_generated_measures(expression):
 
 def test_model_metric_reference_check_honors_portable_expression_precedence():
     model = yaml.safe_load(fixture("retail.ossie.yaml"))
-    model["metrics"][1]["expression"]["dialects"] = [
+    model["metrics"][1]["expression"]["nonportable_dialects"] = [
         {"dialect": "OSSIE_SQL_2026", "expression": "AVG(orders.missing_source_column)"}
     ]
     result = _deploy(model)
@@ -259,7 +259,9 @@ def test_native_measure_calls_do_not_make_measures_readable_as_columns(expressio
     model["metrics"] = [
         {
             "name": "native",
-            "expression": {"dialects": [{"dialect": "DATABRICKS", "expression": expression}]},
+            "expression": {
+                "nonportable_dialects": [{"dialect": "DATABRICKS", "expression": expression}]
+            },
         }
     ]
     with pytest.raises(ConversionError, match="cannot be evaluated over the metric views"):
@@ -272,7 +274,7 @@ def test_native_measure_call_does_not_hide_other_missing_columns():
         {
             "name": "native",
             "expression": {
-                "dialects": [
+                "nonportable_dialects": [
                     {
                         "dialect": "DATABRICKS",
                         "expression": "MEASURE(orders.revenue) + orders.absent",
@@ -307,7 +309,7 @@ def test_relationship_and_dataset_keys_must_remain_exposed(case, expected):
         if case == "unique":
             dataset["unique_keys"] = [["order_id", "customer_id"]]
     next(f for f in dataset["fields"] if f["name"] == name)["expression"] = {
-        "dialects": [{"dialect": "DAX", "expression": "1"}]
+        "nonportable_dialects": [{"dialect": "DAX", "expression": "1"}]
     }
     with pytest.raises(ConversionError, match="cannot be evaluated over the metric views") as error:
         _deploy(model)

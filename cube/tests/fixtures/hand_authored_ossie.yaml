@@ -40,19 +40,19 @@ datasets:
   fields:
   - name: id
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: id
     datatype: Integer
   - name: customer_id
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: customer_id
     datatype: Integer
   - name: ordered_at
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: ordered_at
     datatype: Date
@@ -66,13 +66,13 @@ datasets:
   fields:
   - name: id
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: id
     datatype: Integer
   - name: email
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: LOWER(email)
     datatype: String
@@ -87,7 +87,7 @@ relationships:
 metrics:
 - name: total_revenue
   expression:
-    dialects:
+    nonportable_dialects:
     - dialect: ANSI_SQL
       expression: SUM(orders.amount)
   description: Total revenue

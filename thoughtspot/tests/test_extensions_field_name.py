@@ -218,7 +218,7 @@ def test_a_dataset_carrying_the_new_name_converts_the_same_as_the_old():
             "name": "orders",
             "source": "SALES.PUBLIC.ORDERS",
             "fields": [{"name": "amount",
-                        "expression": {"dialects": [
+                        "expression": {"nonportable_dialects": [
                             {"dialect": "ANSI_SQL", "expression": "amount"}]}}],
             field: _entry(json.dumps({
                 "_v": STASH_VERSION,

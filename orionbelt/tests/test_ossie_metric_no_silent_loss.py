@@ -60,13 +60,13 @@ def _ossie_model(metrics: list[dict[str, Any]]) -> dict[str, Any]:
 
 
 def _expr(sql: str) -> dict[str, Any]:
-    return {"dialects": [{"dialect": "ANSI_SQL", "expression": sql}]}
+    return {"nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": sql}]}
 
 
 def _metric(name: str, dialect: str, expression: str, **extra: Any) -> dict[str, Any]:
     m: dict[str, Any] = {
         "name": name,
-        "expression": {"dialects": [{"dialect": dialect, "expression": expression}]},
+        "expression": {"nonportable_dialects": [{"dialect": dialect, "expression": expression}]},
     }
     m.update(extra)
     return m
@@ -190,7 +190,7 @@ class TestDialectCatching:
                 {
                     "name": "Total Amount",
                     "expression": {
-                        "dialects": [
+                        "nonportable_dialects": [
                             {"dialect": "SNOWFLAKE", "expression": "SUM(Orders.amount)"},
                             {"dialect": "ANSI_SQL", "expression": "SUM(Orders.id)"},
                         ]
@@ -208,7 +208,7 @@ class TestDialectCatching:
                 {
                     "name": "Total Amount",
                     "expression": {
-                        "dialects": [
+                        "nonportable_dialects": [
                             {"dialect": "SNOWFLAKE", "expression": "SUM(Orders.amount)"},
                             {"dialect": "OSSIE_SQL_2026", "expression": "SUM(Orders.id)"},
                         ]
@@ -250,7 +250,7 @@ class TestNoSilentLoss:
         preserved = next((m for m in _unconverted_stash(obml) if m["name"] == "Total Profit"), None)
         assert preserved is not None
         # Verbatim: the MAQL expression survives untouched for the round trip.
-        assert preserved["expression"]["dialects"][0]["expression"] == maql
+        assert preserved["expression"]["nonportable_dialects"][0]["expression"] == maql
         assert any(w.startswith("LOSSY:") and "Total Profit" in w for w in converter.warnings)
 
     def test_undecomposable_sql_is_preserved_not_dropped(self) -> None:
@@ -286,7 +286,7 @@ class TestNoSilentLoss:
         assert "Adjusted" not in obml.get("metrics", {})
         assert not obml.get("measures")
         stash = _unconverted_stash(obml)
-        assert [m["expression"]["dialects"][0]["expression"] for m in stash] == [expression]
+        assert [m["expression"]["nonportable_dialects"][0]["expression"] for m in stash] == [expression]
         assert any(w.startswith("LOSSY:") and "Adjusted" in w for w in converter.warnings)
 
     def test_roundtrip_restores_preserved_metric(self) -> None:
@@ -301,7 +301,7 @@ class TestNoSilentLoss:
         assert restored is not None
         # Verbatim: expression dialect + description survive the round trip.
         assert restored["description"] == "from cube"
-        assert restored["expression"]["dialects"][0]["dialect"] == "MDX"
+        assert restored["expression"]["nonportable_dialects"][0]["dialect"] == "MDX"
 
     def test_mixed_model_keeps_convertible_and_preserves_rest(self) -> None:
         ossie = _ossie_model(
@@ -325,7 +325,7 @@ class TestRestoredMetricMetadata:
 
     def test_preserved_metric_keeps_dialect_and_vendor_on_the_metric(self) -> None:
         # MDX metric carrying a GOODDATA custom extension. After Ossie -> OBML ->
-        # Ossie the metric round-trips with its dialect on expression.dialects[]
+        # Ossie the metric round-trips with its dialect on expression.nonportable_dialects[]
         # and its vendor on nonportable_extensions - the schema-valid homes.
         metric = _metric("Cube Metric", "MDX", "[Measures].[Amount]")
         metric["nonportable_extensions"] = [{"vendor_name": "GOODDATA", "data": "{}"}]
@@ -337,7 +337,7 @@ class TestRestoredMetricMetadata:
         restored = next(
             m for m in ossie_again["metrics"] if m["name"] == "Cube Metric"
         )
-        assert [d["dialect"] for d in restored["expression"]["dialects"]] == ["MDX"]
+        assert [d["dialect"] for d in restored["expression"]["nonportable_dialects"]] == ["MDX"]
         assert any(e["vendor_name"] == "GOODDATA" for e in restored["nonportable_extensions"])
 
     def test_no_root_dialects_or_vendors_emitted(self) -> None:
@@ -351,7 +351,7 @@ class TestRestoredMetricMetadata:
         )
         obml = conv.OssietoOBML(ossie).convert()
         ossie_again = conv.OBMLtoOssie(obml, "sales").convert()
-        assert "dialects" not in ossie_again
+        assert "nonportable_dialects" not in ossie_again
         assert "vendors" not in ossie_again
 
 
@@ -381,7 +381,7 @@ class TestStaleStashNameCollision:
         # Exactly one "Revenue" — no duplicate that would fail validation.
         assert len(revenue) == 1
         # The queryable (converted) one wins: it has a real SQL expression.
-        assert revenue[0]["expression"]["dialects"][0]["dialect"] == "ANSI_SQL"
+        assert revenue[0]["expression"]["nonportable_dialects"][0]["dialect"] == "ANSI_SQL"
         # And the drop is reported.
         assert any("Revenue" in w and "dropped on export" in w for w in converter.warnings)
 

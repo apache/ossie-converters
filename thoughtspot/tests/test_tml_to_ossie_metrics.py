@@ -48,7 +48,7 @@ class TestConvertMetric:
             {}, self._table, _resolve, log,
         )
         assert metric is not None
-        dialects = metric["expression"]["dialects"]
+        dialects = metric["expression"]["nonportable_dialects"]
         assert {"dialect": "THOUGHTSPOT", "expression": "sum ( [ORDERS::AMOUNT] )"} in dialects
         assert {"dialect": "ANSI_SQL", "expression": "SUM(orders.amount)"} in dialects
         assert log.as_dicts() == []
@@ -63,7 +63,7 @@ class TestConvertMetric:
             formulas, self._table, _resolve, log,
         )
         assert metric is not None
-        dialects = metric["expression"]["dialects"]
+        dialects = metric["expression"]["nonportable_dialects"]
         assert {"dialect": "THOUGHTSPOT", "expression": "average ( [A::x] - [A::y] )"} in dialects
         # [A::x] - [A::y] is compound, not a bare reference, so it is not portable
         # on its own — no ANSI_SQL sibling can be composed around it either, and
@@ -83,7 +83,7 @@ class TestConvertMetric:
              "properties": {"column_type": "MEASURE", "aggregation": "AVERAGE"}},
             formulas, self._table, _resolve, log,
         )
-        dialects = metric["expression"]["dialects"]
+        dialects = metric["expression"]["nonportable_dialects"]
         assert {"dialect": "THOUGHTSPOT", "expression": "average ( [ORDERS::AMOUNT] )"} in dialects
         assert {"dialect": "ANSI_SQL", "expression": "AVG(orders.amount)"} in dialects
         assert log.as_dicts() == []
@@ -102,7 +102,7 @@ class TestConvertMetric:
              "properties": {"column_type": "MEASURE", "aggregation": "MAX"}},
             formulas, self._table, _resolve, log,
         )
-        dialects = metric["expression"]["dialects"]
+        dialects = metric["expression"]["nonportable_dialects"]
         assert {"dialect": "THOUGHTSPOT", "expression": "sum ( [A::x] )"} in dialects
         assert not any("MAX" in d["expression"] for d in dialects)
         assert not any(i["severity"] == "WARNING" for i in log.as_dicts())
@@ -114,7 +114,7 @@ class TestConvertMetric:
              "properties": {"column_type": "MEASURE", "aggregation": "COUNT_DISTINCT"}},
             {}, self._table, _resolve, log,
         )
-        dialects = metric["expression"]["dialects"]
+        dialects = metric["expression"]["nonportable_dialects"]
         assert {"dialect": "THOUGHTSPOT", "expression": "unique count ( [ORDERS::AMOUNT] )"} \
             in dialects
         assert {"dialect": "ANSI_SQL", "expression": "COUNT(DISTINCT orders.amount)"} in dialects
@@ -126,7 +126,7 @@ class TestConvertMetric:
              "properties": {"column_type": "MEASURE", "aggregation": "NONE"}},
             {}, self._table, _resolve, log,
         )
-        assert metric["expression"]["dialects"] == [
+        assert metric["expression"]["nonportable_dialects"] == [
             {"dialect": "THOUGHTSPOT", "expression": "[ORDERS::AMOUNT]"},
             {"dialect": "ANSI_SQL", "expression": "orders.amount"},
         ]
@@ -145,13 +145,13 @@ class TestConvertMetric:
             {}, self._table, _resolve, log,
         )
         assert {"dialect": "THOUGHTSPOT", "expression": "stddev ( [ORDERS::AMOUNT] )"} \
-            in stddev_metric["expression"]["dialects"]
+            in stddev_metric["expression"]["nonportable_dialects"]
         assert {"dialect": "ANSI_SQL", "expression": "STDDEV(orders.amount)"} \
-            in stddev_metric["expression"]["dialects"]
+            in stddev_metric["expression"]["nonportable_dialects"]
         assert {"dialect": "THOUGHTSPOT", "expression": "variance ( [ORDERS::AMOUNT] )"} \
-            in variance_metric["expression"]["dialects"]
+            in variance_metric["expression"]["nonportable_dialects"]
         assert {"dialect": "ANSI_SQL", "expression": "VARIANCE(orders.amount)"} \
-            in variance_metric["expression"]["dialects"]
+            in variance_metric["expression"]["nonportable_dialects"]
 
     @pytest.mark.parametrize("expr", [
         "sum(   [A::x]  )",
@@ -171,7 +171,7 @@ class TestConvertMetric:
             formulas, self._table, _resolve, log,
         )
         thoughtspot_entries = [
-            d for d in metric["expression"]["dialects"] if d["dialect"] == "THOUGHTSPOT"
+            d for d in metric["expression"]["nonportable_dialects"] if d["dialect"] == "THOUGHTSPOT"
         ]
         assert thoughtspot_entries == [{"dialect": "THOUGHTSPOT", "expression": expr}]
 
@@ -309,7 +309,7 @@ class TestConvertMetric:
             {}, self._table, _resolve, log,
         )
         assert metric is not None
-        assert metric["expression"]["dialects"] == [
+        assert metric["expression"]["nonportable_dialects"] == [
             {"dialect": "THOUGHTSPOT", "expression": "[ORDERS::AMOUNT]"},
             {"dialect": "ANSI_SQL", "expression": "orders.amount"},
         ]
@@ -366,7 +366,7 @@ class TestConvertMetric:
             formulas, self._table, _resolve, log,
         )
         thoughtspot_entries = [
-            d for d in metric["expression"]["dialects"] if d["dialect"] == "THOUGHTSPOT"
+            d for d in metric["expression"]["nonportable_dialects"] if d["dialect"] == "THOUGHTSPOT"
         ]
         assert thoughtspot_entries == [{"dialect": "THOUGHTSPOT", "expression": expr}]
         assert not any(i["severity"] == "WARNING" for i in log.as_dicts())
@@ -384,7 +384,7 @@ class TestConvertMetric:
             formulas, self._table, _resolve, log,
         )
         thoughtspot_entries = [
-            d for d in metric["expression"]["dialects"] if d["dialect"] == "THOUGHTSPOT"
+            d for d in metric["expression"]["nonportable_dialects"] if d["dialect"] == "THOUGHTSPOT"
         ]
         assert thoughtspot_entries == [
             {"dialect": "THOUGHTSPOT", "expression": "round ( sum ( [T::x] ) , 2 )"}
@@ -409,13 +409,13 @@ class TestConvertMetric:
             formulas, self._table, _resolve, log,
         )
         thoughtspot_entries = [
-            d for d in metric["expression"]["dialects"] if d["dialect"] == "THOUGHTSPOT"
+            d for d in metric["expression"]["nonportable_dialects"] if d["dialect"] == "THOUGHTSPOT"
         ]
         assert thoughtspot_entries == [
             {"dialect": "THOUGHTSPOT", "expression": formulas["formula_GA"]["expr"]}
         ]
         assert not any(
-            d["expression"].startswith("average (") for d in metric["expression"]["dialects"]
+            d["expression"].startswith("average (") for d in metric["expression"]["nonportable_dialects"]
         )
         warnings = [i for i in log.as_dicts() if i["severity"] == "WARNING"]
         assert len(warnings) == 1
@@ -431,7 +431,7 @@ class TestConvertMetric:
             formulas, self._table, _resolve, log,
         )
         thoughtspot_entries = [
-            d for d in metric["expression"]["dialects"] if d["dialect"] == "THOUGHTSPOT"
+            d for d in metric["expression"]["nonportable_dialects"] if d["dialect"] == "THOUGHTSPOT"
         ]
         assert thoughtspot_entries == [
             {"dialect": "THOUGHTSPOT", "expression": "average ( [A::x] - [A::y] )"}
@@ -609,7 +609,7 @@ class TestEveryGroupedAggregateIsRecognisedAsAlreadyAggregated:
                          "properties": {"column_type": "MEASURE", "aggregation": "SUM"}}]})
         result = convert(DocumentSet(model=model, tables=(table,)))
         for metric in result.model.get("metrics") or []:
-            for entry in metric["expression"]["dialects"]:
+            for entry in metric["expression"]["nonportable_dialects"]:
                 if entry["dialect"] == "THOUGHTSPOT":
                     return entry["expression"]
         raise AssertionError("no THOUGHTSPOT dialect entry was emitted")
@@ -646,7 +646,7 @@ class TestTheSumDefaultOnlyAppliesWhereSumMeansSomething:
     @staticmethod
     def _thoughtspot(metric):
         return next(
-            e["expression"] for e in metric["expression"]["dialects"]
+            e["expression"] for e in metric["expression"]["nonportable_dialects"]
             if e["dialect"] == "THOUGHTSPOT"
         )
 
@@ -778,7 +778,7 @@ class TestTheSummabilityAllowListIsComplete:
              "properties": {"column_type": "MEASURE"}},
             {}, lookup, _resolve, IssueLog(),
         )
-        emitted = next(e["expression"] for e in metric["expression"]["dialects"]
+        emitted = next(e["expression"] for e in metric["expression"]["nonportable_dialects"]
                        if e["dialect"] == "THOUGHTSPOT")
         assert emitted == "sum ( [ORDERS::C] )", emitted
 
@@ -798,7 +798,7 @@ class TestTheSummabilityAllowListIsComplete:
              "properties": {"column_type": "MEASURE"}},
             {}, lookup, _resolve, log,
         )
-        emitted = next(e["expression"] for e in metric["expression"]["dialects"]
+        emitted = next(e["expression"] for e in metric["expression"]["nonportable_dialects"]
                        if e["dialect"] == "THOUGHTSPOT")
         assert emitted == "sum ( [ORDERS::C] )", emitted
         assert not [i for i in log.as_dicts() if "NOT-SUMMABLE" in i["code"]]
@@ -829,7 +829,7 @@ class TestAnUntypedFormulaSaysSoWhenItTakesTheDefault:
     def test_a_defaulted_scalar_formula_composes_and_reports(self):
         log = IssueLog()
         metric = self._convert({"column_type": "MEASURE"}, log)
-        emitted = next(e["expression"] for e in metric["expression"]["dialects"]
+        emitted = next(e["expression"] for e in metric["expression"]["nonportable_dialects"]
                        if e["dialect"] == "THOUGHTSPOT")
         assert emitted == "sum ( concat ( [ORDERS::First] , 'x' ) )"
         codes = [i["code"] for i in log.as_dicts()]

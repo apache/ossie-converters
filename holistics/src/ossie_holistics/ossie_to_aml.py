@@ -193,23 +193,23 @@ def dialects_of(expression: Any) -> dict[str, str]:
     if not isinstance(expression, dict):
         raise ConversionError(
             f"expression is {type(expression).__name__}, and the specification defines it "
-            f"as a mapping holding 'sql' or a 'dialects' list"
+            f"as a mapping holding 'sql' or a 'nonportable_dialects' list"
         )
     sql = expression.get("sql")
-    dialects = expression.get("dialects") or []
+    dialects = expression.get("nonportable_dialects") or []
     if not dialects and sql is None:
-        raise ConversionError("expression has neither sql nor dialects")
+        raise ConversionError("expression has neither sql nor nonportable_dialects")
     if sql is not None and not isinstance(sql, str):
         raise ConversionError(f"expression.sql is {type(sql).__name__}, and must be a string")
     if not isinstance(dialects, list):
         raise ConversionError(
-            f"expression.dialects is {type(dialects).__name__}, and must be a list"
+            f"expression.nonportable_dialects is {type(dialects).__name__}, and must be a list"
         )
     available: dict[str, str] = {}
     for index, entry in enumerate(dialects):
         if not isinstance(entry, dict):
             raise ConversionError(
-                f"expression.dialects[{index}] is {type(entry).__name__}, and must be a "
+                f"expression.nonportable_dialects[{index}] is {type(entry).__name__}, and must be a "
                 f"mapping holding 'dialect' and 'expression'"
             )
         available[entry.get("dialect", "ANSI_SQL")] = entry.get("expression", "")

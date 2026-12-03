@@ -18,7 +18,7 @@
 """The two places a portable expression lives.
 
 apache/ossie#617 moved the portable expression to a top-level `expression.sql`
-field; `expression.dialects[]` keeps carrying it too, tagged. apache/ossie-
+field; `expression.nonportable_dialects[]` keeps carrying it too, tagged. apache/ossie-
 converters#79 tracks the migration across every converter and is explicitly
 readers-first:
 
@@ -29,7 +29,7 @@ readers-first:
     and newer versions.
 
 This file is stage 1 and only stage 1. The reader takes both locations from
-now; the writer still emits `dialects[]` and nothing here lets it move --
+now; the writer still emits `nonportable_dialects[]` and nothing here lets it move --
 `TestTheWriterHasNotMoved` is what holds that line.
 
 Precedence follows the merged databricks reader (#189,
@@ -112,7 +112,7 @@ class TestTheReaderTakesEitherLocation:
         # that proves a stage-1 reader did not become a sql-only reader.
         log = IssueLog()
         result = to_thoughtspot_expression(
-            {"dialects": _dialects(("ANSI_SQL", "SUM(orders.amount)"))},
+            {"nonportable_dialects": _dialects(("ANSI_SQL", "SUM(orders.amount)"))},
             _resolve(), log, object_ref="metric:m",
         )
         assert result == "sum ( [orders::Amount] )"
@@ -135,7 +135,7 @@ class TestPrimarySqlOutranksATaggedSibling:
         # built on the wrong column, so the two must not be interchangeable.
         log = IssueLog()
         result = to_thoughtspot_expression(
-            {"sql": "orders.amount", "dialects": _dialects((tagged, "orders.wrong"))},
+            {"sql": "orders.amount", "nonportable_dialects": _dialects((tagged, "orders.wrong"))},
             _resolve(), log, object_ref="field:f",
         )
         assert result == "[orders::Amount]"
@@ -145,7 +145,7 @@ class TestPrimarySqlOutranksATaggedSibling:
         log = IssueLog()
         result = to_thoughtspot_expression(
             {"sql": "orders.amount",
-             "dialects": _dialects((DIALECT, "sum (   [orders::Amount]  )"))},
+             "nonportable_dialects": _dialects((DIALECT, "sum (   [orders::Amount]  )"))},
             _resolve(), log, object_ref="metric:m",
         )
         assert result == "sum (   [orders::Amount]  )"
@@ -160,7 +160,7 @@ class TestAnUnusableSqlFallsBackRatherThanWinning:
         log = IssueLog()
         result = to_thoughtspot_expression(
             {"sql": unusable,
-             "dialects": _dialects(("ANSI_SQL", "SUM(orders.amount)"))},
+             "nonportable_dialects": _dialects(("ANSI_SQL", "SUM(orders.amount)"))},
             _resolve(), log, object_ref="metric:m",
         )
         assert result == "sum ( [orders::Amount] )"
@@ -202,7 +202,7 @@ class TestASqlOnlyFieldBecomesATableColumn:
         log = IssueLog()
         table = build_table(_dataset([_field(
             "amount",
-            {"sql": "amount", "dialects": _dialects((tagged, "superseded_column"))},
+            {"sql": "amount", "nonportable_dialects": _dialects((tagged, "superseded_column"))},
         )]), log)
         assert [c["db_column_name"] for c in table.body["columns"]] == ["amount"]
 
@@ -217,7 +217,7 @@ class TestASqlEntrySupersedesEveryOtherDialect:
         log = IssueLog()
         table = build_table(_dataset([_field(
             "amount",
-            {"sql": "amount", "dialects": _dialects((vendor, "legacy_amt"))},
+            {"sql": "amount", "nonportable_dialects": _dialects((vendor, "legacy_amt"))},
         )]), log)
         assert [c["db_column_name"] for c in table.body["columns"]] == ["amount"]
 
@@ -228,7 +228,7 @@ class TestASqlEntrySupersedesEveryOtherDialect:
         log = IssueLog()
         table = build_table(_dataset([_field(
             "revenue",
-            {"sql": "SUM(orders.qty)", "dialects": _dialects(("DATABRICKS", "amt"))},
+            {"sql": "SUM(orders.qty)", "nonportable_dialects": _dialects(("DATABRICKS", "amt"))},
         )]), log)
         assert table.body["columns"] == []
 
@@ -236,7 +236,7 @@ class TestASqlEntrySupersedesEveryOtherDialect:
         log = IssueLog()
         table = build_table(_dataset([_field(
             "amount",
-            {"sql": "other", "dialects": _dialects((DIALECT, "[orders::Amount]"))},
+            {"sql": "other", "nonportable_dialects": _dialects((DIALECT, "[orders::Amount]"))},
         )]), log)
         assert [c["name"] for c in table.body["columns"]] == ["Amount"]
 
@@ -245,7 +245,7 @@ class TestASqlEntrySupersedesEveryOtherDialect:
         # without it this raises AttributeError instead of converting.
         log = IssueLog()
         result = to_thoughtspot_expression(
-            {"dialects": ["amount", None, {"dialect": "ANSI_SQL",
+            {"nonportable_dialects": ["amount", None, {"dialect": "ANSI_SQL",
                                            "expression": "SUM(orders.amount)"}]},
             _resolve(), log, object_ref="metric:m",
         )
@@ -256,16 +256,16 @@ class TestASupersededSiblingIsNotAFallback:
     """A declared loss, not a quiet conversion through the losing entry."""
 
     def test_an_untranslatable_sql_drops_the_field_rather_than_using_the_sibling(self):
-        # On the `dialects`-only reader this document converted: the tagged
+        # On the `nonportable_dialects`-only reader this document converted: the tagged
         # `REVENUE` is a bare identifier, so the field became a physical
         # column. Now `sql` is authoritative and says something this
         # converter cannot translate, so the field is reported and dropped.
         # Converting through `REVENUE` would build a model on an expression
         # the document itself marks as not authoritative.
         result = ossie_to_tml_convert(_document([
-            _field("qty", {"dialects": _dialects(("ANSI_SQL", "QTY"))}),
+            _field("qty", {"nonportable_dialects": _dialects(("ANSI_SQL", "QTY"))}),
             _field("revenue", {"sql": "orders.qty * orders.price",
-                               "dialects": _dialects(("ANSI_SQL", "REVENUE"))}),
+                               "nonportable_dialects": _dialects(("ANSI_SQL", "REVENUE"))}),
         ]))
         codes = [i["code"] for i in result.issues.as_dicts()]
         assert "TS-MODEL-FIELD-UNTRANSLATABLE" in codes
@@ -279,7 +279,7 @@ class TestMetricsReadTheSqlLocationToo:
     """`_build_metric` has its own call site; fields passing proves nothing."""
 
     def test_a_model_scoped_metric_reads_sql(self):
-        document = _document([_field("amount", {"dialects": _dialects(("ANSI_SQL", "amount"))})])
+        document = _document([_field("amount", {"nonportable_dialects": _dialects(("ANSI_SQL", "amount"))})])
         document["metrics"] = [{"name": "total", "expression": {"sql": "SUM(orders.amount)"}}]
         result = ossie_to_tml_convert(document)
 
@@ -289,40 +289,58 @@ class TestMetricsReadTheSqlLocationToo:
             i["code"] for i in result.issues.as_dicts()
         ]
 
-    def test_a_dataset_scoped_metric_is_not_read_at_all_yet(self):
-        """Pinning a PRE-EXISTING gap, not one this change introduced.
+    def test_a_dataset_scoped_metric_reads_sql_too(self):
+        """The positive form of a gap this file used to pin.
 
-        This converter has no dataset-scoped metric path: every metric it
-        reads comes from the document root. A metric under `datasets[].metrics`
-        is dropped silently -- no formula, and no issue saying so -- whichever
-        location its expression uses. Reading `sql` cannot help a metric that
-        is never looked at.
+        Every metric this converter read once came from the document root, so
+        a metric under `datasets[].metrics` was dropped before its expression
+        was looked at and reading `sql` could not help it. The dataset-scoped
+        path exists now (apache/ossie-converters#101), and it picks the
+        expression location the same way the model-scoped path does.
 
-        Pinned here so the limit is recorded next to the location work, and
-        so whoever adds the dataset-scoped path (apache/ossie-converters#30,
-        replanned around apache/ossie#633) is told by a failing test to read
-        both locations there too.
+        The name is single-part because that is the only spelling Metric
+        Scoping rule 1 allows here. `SUM(orders.amount)`, which this test used
+        while the path was missing, is the model-scoped spelling and is
+        refused below.
         """
-        document = _document([_field("amount", {"dialects": _dialects(("ANSI_SQL", "amount"))})])
+        document = _document([_field("amount", {"nonportable_dialects": _dialects(("ANSI_SQL", "amount"))})])
+        document["datasets"][0]["metrics"] = [
+            {"name": "total", "expression": {"sql": "SUM(amount)"}}
+        ]
+        result = ossie_to_tml_convert(document)
+
+        formulas = {f["name"]: f["expr"] for f in result.documents.model.body["formulas"]}
+        assert formulas["total"] == "sum ( [orders::amount] )"
+        # The same convention note the model-scoped path raises, which is the
+        # point: the two paths differ in namespace, not in treatment.
+        assert [i["code"] for i in result.issues.as_dicts()] == [
+            "TS-DATASET-CONNECTION-MISSING",
+            "TS-MODEL-METRIC-AGGREGATION-CONVENTION",
+        ]
+
+    def test_a_dataset_scoped_metric_does_not_read_the_qualified_spelling(self):
+        # Rule 1 again, from the other side: letting `dataset.field` resolve
+        # inside a dataset-scoped metric would collapse the two namespaces,
+        # and a metric that reaches another dataset would silently become
+        # legal here instead of being moved to the model root.
+        document = _document([_field("amount", {"nonportable_dialects": _dialects(("ANSI_SQL", "amount"))})])
         document["datasets"][0]["metrics"] = [
             {"name": "total", "expression": {"sql": "SUM(orders.amount)"}}
         ]
         result = ossie_to_tml_convert(document)
 
         assert "formulas" not in result.documents.model.body
-        # TS-DATASET-METRICS-DROPPED is the other half of this fact, added
-        # alongside. The metric is still not built; it is no longer dropped
-        # in silence, which is what made this test's own point hard to see.
         assert [i["code"] for i in result.issues.as_dicts()] == [
             "TS-DATASET-CONNECTION-MISSING",
-            "TS-DATASET-METRICS-DROPPED",
+            "TS-EXPR-ANSI-UNRESOLVED",
+            "TS-MODEL-METRIC-UNTRANSLATABLE",
         ]
 
     def test_a_computed_field_reads_sql(self):
         # The end-to-end case below uses physical fields only, which never
         # reach `_build_field`'s computed branch.
         document = _document([
-            _field("amount", {"dialects": _dialects(("ANSI_SQL", "amount"))}),
+            _field("amount", {"nonportable_dialects": _dialects(("ANSI_SQL", "amount"))}),
             _field("doubled", {"sql": "SUM(orders.amount)"}),
         ])
         result = ossie_to_tml_convert(document)
@@ -335,13 +353,13 @@ def test_a_sql_only_field_survives_end_to_end():
 
     Before stage 1 the `sql`-only field was dropped from the model with
     TS-EXPR-NO-USABLE-DIALECT + TS-MODEL-FIELD-UNTRANSLATABLE, both ERROR,
-    while the `dialects` control beside it converted cleanly. Asserted end to
+    while the `nonportable_dialects` control beside it converted cleanly. Asserted end to
     end rather than at the expression boundary, because that is where the
     loss was visible.
     """
     result = ossie_to_tml_convert(_document([
         _field("amount", {"sql": "amount"}, datatype="Decimal"),
-        _field("region", {"dialects": _dialects(("ANSI_SQL", "region"))}, datatype="String"),
+        _field("region", {"nonportable_dialects": _dialects(("ANSI_SQL", "region"))}, datatype="String"),
     ]))
 
     assert [i["code"] for i in result.issues.as_dicts() if i["severity"] == "ERROR"] == []
@@ -356,14 +374,14 @@ def test_a_sql_only_field_survives_end_to_end():
 class TestTheWriterNowEmitsBoth:
     """Stage 2. The reader above came first and is unchanged by this.
 
-    Until this branch the writer emitted `dialects` only, and the test here
+    Until this branch the writer emitted `nonportable_dialects` only, and the test here
     pinned that deliberately -- apache/ossie-converters#79 stages the
     migration readers-first, so a converter must be able to READ both
     locations before any converter starts WRITING the new one. #203 is that
     reader for ThoughtSpot. With it in place the writer can move.
 
     `test_expression_sql_emitted.py` carries the rest of this behaviour; what
-    is pinned here is the pairing -- `sql` arrives beside `dialects`, never
+    is pinned here is the pairing -- `sql` arrives beside `nonportable_dialects`, never
     instead of it.
     """
 
@@ -397,5 +415,5 @@ class TestTheWriterNowEmitsBoth:
         fields = [f for d in ossie.model["datasets"] for f in (d.get("fields") or [])]
         assert fields
         for field in fields:
-            assert "dialects" in field["expression"]
+            assert "nonportable_dialects" in field["expression"]
             assert field["expression"]["sql"] == "O_AMOUNT"

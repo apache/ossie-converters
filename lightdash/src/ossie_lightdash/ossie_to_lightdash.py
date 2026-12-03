@@ -275,14 +275,14 @@ class OssieToLightdashConverter:
     ) -> str:
         by_dialect = {
             dialect_expression.dialect: dialect_expression.expression
-            for dialect_expression in expression.dialects or []
+            for dialect_expression in expression.nonportable_dialects or []
         }
         for dialect in (self._dialect, OssieDialect.OSSIE_SQL_2026, OssieDialect.ANSI_SQL):
             if dialect in by_dialect:
                 return by_dialect[dialect]
         if expression.sql is not None:
             return expression.sql
-        if not expression.dialects:
+        if not expression.nonportable_dialects:
             return ""
         issues.append(
             ConverterIssue(
@@ -290,7 +290,7 @@ class OssieToLightdashConverter:
                 element_name=element_name,
             )
         )
-        return expression.dialects[0].expression
+        return expression.nonportable_dialects[0].expression
 
     def _convert_semantic_model(
         self, semantic_model: OssieSemanticModel, issues: List[ConverterIssue]

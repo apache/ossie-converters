@@ -85,7 +85,7 @@ def _binding_key(binding):
 
 
 def _expression(text):
-    return {"dialects": [{"dialect": "ANSI_SQL", "expression": text}]}
+    return {"nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": text}]}
 
 
 def _extension(kind, **data):
@@ -417,7 +417,7 @@ def _sql(expression):
     if "sql" in expression:
         return _text(expression["sql"], "field expression.sql")
     for dialect in ("OSSIE_SQL_2026", "ANSI_SQL"):
-        for entry in expression.get("dialects", []):
+        for entry in expression.get("nonportable_dialects", []):
             if entry["dialect"] == dialect:
                 return _text(entry["expression"], "field expression")
     raise ConversionError(

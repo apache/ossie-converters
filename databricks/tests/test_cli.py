@@ -106,7 +106,7 @@ def test_deploy_rejects_invalid_references_before_writing_files(tmp_path, capsys
     else:
         model["metrics"] = []
         field = next(f for f in model["datasets"][0]["fields"] if f["name"] == "customer_id")
-        field["expression"] = {"dialects": [{"dialect": "DAX", "expression": "1"}]}
+        field["expression"] = {"nonportable_dialects": [{"dialect": "DAX", "expression": "1"}]}
         expected = ("orders_to_customers", "customer_id")
     source.write_text(yaml.safe_dump(model))
     folder = tmp_path / "deployment"
