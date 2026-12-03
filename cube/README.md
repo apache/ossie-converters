@@ -456,7 +456,8 @@ surface. The round-trip import is unchanged.
   measure, a dimension referencing another dimension (a `case` dimension becomes its
   `CASE`), a measure reading another cube's dimension or raw column, and the join a
   selected member needs. A cube the view names no path to is joined along the unique
-  declared join path from the view's root. A bare `type: count` counts the distinct
+  shortest declared join path from the view's root (matching Cube's unit-weight
+  JoinGraph); equal-length ties are refused. A bare `type: count` counts the distinct
   values of its primary key's own SQL.
 - Every column in a metric expression is qualified by its dataset (`orders.amount`,
   `orders.payload.amount` for a struct field), so none is mistaken for another
@@ -478,7 +479,8 @@ surface. The round-trip import is unchanged.
 - a view with several join roots, a cube reached through two join paths, a join path
   step its cube does not declare (or declares twice), a split entry, or no `cubes`
   entries (the legacy view-level `includes` form);
-- a hidden dependency on a cube with no declared join path from the root, or several;
+- a hidden dependency on a cube with no declared join path from the root, or several
+  equally short ones;
 - cubes from different Cube `data_source`s, which Cube cannot join;
 - two published names that collide, case-insensitively;
 - an included or excluded member the cube does not have, an include written as a path,
