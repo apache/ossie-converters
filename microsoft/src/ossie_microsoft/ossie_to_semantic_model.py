@@ -21,7 +21,8 @@ Datasets become tables, fields become columns, metrics become measures and relat
 become TMSL relationships. When the document was produced by
 :mod:`semantic_model_to_ossie`, the ``POWER_BI``
 ``nonportable_extensions`` object is replayed so the original Power BI model is restored rather
-than approximated.
+than approximated. Replayed references to a metric, field or dataset the document no longer
+has are removed and reported.
 
 Power BI evaluates DAX. An expression that cannot be translated is emitted as
 ``BLANK()`` so its calculated column or measure remains in the model, while its original
@@ -293,7 +294,7 @@ def convert_ossie_to_semantic_model(
     _apply_measures(tables, semantic_model.get("metrics") or [])
     _restore_excluded_measures(tables, stash.get("excludedMeasures") or [])
 
-    relationships = _convert_relationships(
+    relationships, skipped_relationships = _convert_relationships(
         semantic_model.get("relationships") or [], table_columns
     )
     relationships.extend(stash.get("excludedRelationships") or [])
@@ -318,6 +319,7 @@ def convert_ossie_to_semantic_model(
     for key, value in stash.items():
         if key not in _STASH_CONTROL_KEYS:
             model.setdefault(key, value)
+    _drop_stale_references(model, skipped_relationships)
     model.setdefault("culture", "en-US")
     _apply_ai_context(model, semantic_model.get("ai_context"))
 
@@ -1064,7 +1066,14 @@ def _restore_excluded_measures(tables, excluded_measures):
 
 
 def _convert_relationships(relationships, table_columns):
+    """Convert the Apache Ossie relationships to TMSL.
+
+    Also returns the relationships skipped because they name a dataset or field that is
+    not in the document, each with the missing object, so :func:`_check_roles` can stop
+    on one that would carry a role's filter.
+    """
     converted = []
+    skipped = []
     for index, relationship in enumerate(relationships):
         source_path = f"/relationships/{index}"
         if not isinstance(relationship, dict):
@@ -1097,9 +1106,13 @@ def _convert_relationships(relationships, table_columns):
         from_table = relationship.get("from")
         to_table = relationship.get("to")
         from_column, to_column = from_columns[0], to_columns[0]
-        if not _endpoints_exist(scope, table_columns, from_table, from_column,
-                                to_table, to_column):
+        missing = _missing_ossie_endpoint(
+            table_columns, from_table, from_column, to_table, to_column
+        )
+        if missing is not None:
+            warn(scope, f"{missing} is not in the model; relationship skipped")
             record("relationship", source_path, relationship, "dropped", reason="missing_endpoint")
+            skipped.append((_skipped_relationship(relationship, stash), missing))
             continue
 
         endpoints = [from_table, from_column, to_table, to_column]
@@ -1134,7 +1147,26 @@ def _convert_relationships(relationships, table_columns):
             "relationship", source_path, relationship, "translated",
             target_name=tmsl["name"], dropped_properties=dropped_properties or None,
         )
-    return converted
+    return converted, skipped
+
+
+def _skipped_relationship(relationship, stash):
+    """The filtering properties of a skipped relationship, for :func:`_check_roles`.
+
+    The endpoints stay in Apache Ossie orientation, where ``to`` is the one side, so a
+    filter flows from ``toTable`` to ``fromTable`` as in TMSL. A rename does not change
+    how the relationship filters, so the stashed properties are used even though the
+    endpoints they were recorded for no longer match.
+    """
+    skipped = {
+        "name": relationship.get("name", "<unnamed>"),
+        "fromTable": relationship.get("from"),
+        "toTable": relationship.get("to"),
+    }
+    for key in ("fromCardinality", "toCardinality", "isActive", "securityFilteringBehavior"):
+        if key in stash:
+            skipped[key] = stash[key]
+    return skipped
 
 
 def _relationship_name(relationship, stash, endpoints):
@@ -1158,18 +1190,376 @@ def _generated_relationship_name(endpoints):
     return f"{endpoints[0]}_{endpoints[1]}_to_{endpoints[2]}_{endpoints[3]}"
 
 
-def _endpoints_exist(scope, table_columns, from_table, from_column, to_table, to_column):
+def _missing_ossie_endpoint(table_columns, from_table, from_column, to_table, to_column):
     for table, column in ((from_table, from_column), (to_table, to_column)):
         if table not in table_columns:
-            warn(scope, f"table '{table}' is not in the model; relationship skipped")
-            return False
+            return f"table '{table}'"
         if column not in table_columns[table]:
+            return f"column '{table}'[{column}]"
+    return None
+
+
+# ---------------------------------------------------------------------------
+# Stashed references
+# ---------------------------------------------------------------------------
+
+
+def _drop_stale_references(model, skipped_relationships=()):
+    """Remove replayed Power BI objects that name an object no longer in the model.
+
+    Perspectives, roles, hierarchies and the other objects Apache Ossie cannot represent
+    are replayed from the stash as the import saw them. After an edit to the Ossie
+    document that deletes or renames a metric, field or dataset, they can name an object
+    that is gone; TOM rejects such a model, and a TMDL folder written from it cannot be
+    read back. Each such reference is removed, as Power BI Desktop removes it when the
+    object is deleted there, and reported. Role permissions, and relationships that
+    carry a role's filter, are the exception: see :func:`_check_roles`, which also
+    checks the Apache Ossie relationships ``_convert_relationships`` skipped
+    (``skipped_relationships``, pairs of a relationship and the object it is missing).
+    DAX is not parsed, so a role filter or a measure that mentions a deleted object is
+    left as it is.
+
+    The stash payloads are detached copies (see ``read_stash``), so they are edited in
+    place. Power BI resolves names case-insensitively, and so does this check.
+    """
+    tables = [t for t in model["tables"] if isinstance(t, dict) and t.get("name")]
+    columns = {_key(t["name"]): _names(t.get("columns")) for t in tables}
+    measures = {_key(t["name"]): _names(t.get("measures")) for t in tables}
+    checked_relationships = [
+        (r, _missing_endpoint(r, columns)) for r in _dicts(model.get("relationships"))
+    ]
+    checked_relationships.extend(skipped_relationships)
+    _check_roles(_dicts(model.get("roles")), checked_relationships, columns)
+
+    for table in tables:
+        _drop_stale_sort_by_columns(table, columns[_key(table["name"])])
+        _drop_stale_levels(table, columns[_key(table["name"])])
+    hierarchies = {
+        _key(t["name"]): {
+            _key(h.get("name")): _names(h.get("levels"))
+            for h in t.get("hierarchies") or []
+            if isinstance(h, dict)
+        }
+        for t in tables
+    }
+
+    relationships = [
+        r
+        for r in model.get("relationships") or []
+        if not isinstance(r, dict) or not _stale_relationship(r, columns)
+    ]
+    if relationships:
+        model["relationships"] = relationships
+    else:
+        model.pop("relationships", None)
+    relationship_names = _names(relationships)
+
+    for table in tables:
+        _drop_stale_variations(table, relationship_names, hierarchies)
+    for perspective in _dicts(model.get("perspectives")):
+        _drop_stale_perspective_members(perspective, columns, measures, hierarchies)
+    for culture in _dicts(model.get("cultures")):
+        _drop_stale_translations(culture, columns, measures, hierarchies)
+
+
+def _key(name):
+    return name.casefold() if isinstance(name, str) else name
+
+
+def _names(objects):
+    return {_key(o.get("name")) for o in _dicts(objects)}
+
+
+def _dicts(objects):
+    return [o for o in objects or [] if isinstance(o, dict)]
+
+
+def _kept(owner, key, is_current):
+    """Keep only the entries of ``owner[key]`` that ``is_current`` accepts."""
+    if isinstance(owner.get(key), list):
+        owner[key] = [o for o in owner[key] if not isinstance(o, dict) or is_current(o)]
+
+
+def _drop_stale_sort_by_columns(table, own_columns):
+    for column in _dicts(table.get("columns")):
+        sort_by = column.get("sortByColumn")
+        if sort_by is not None and _key(sort_by) not in own_columns:
             warn(
-                scope,
-                f"column '{table}'[{column}] is not in the model; relationship skipped",
+                f"table '{table['name']}' column '{column.get('name')}'",
+                f"sort-by column '{sort_by}' is not in the model; sortByColumn removed",
             )
-            return False
+            del column["sortByColumn"]
+
+
+def _drop_stale_levels(table, own_columns):
+    def level_is_current(level, scope):
+        column = level.get("column")
+        if column is None or _key(column) in own_columns:
+            return True
+        warn(
+            scope,
+            f"column '{column}' is not in the model; level '{level.get('name')}' removed",
+        )
+        return False
+
+    def hierarchy_is_current(hierarchy):
+        scope = f"table '{table['name']}' hierarchy '{hierarchy.get('name')}'"
+        if not hierarchy.get("levels"):
+            return True
+        _kept(hierarchy, "levels", lambda level: level_is_current(level, scope))
+        if hierarchy["levels"]:
+            return True
+        # Power BI Desktop removes a hierarchy with its last level.
+        warn(scope, "no level is left; hierarchy removed")
+        return False
+
+    _kept(table, "hierarchies", hierarchy_is_current)
+
+
+def _stale_relationship(relationship, columns):
+    """Report and return True when a relationship names a missing table or column."""
+    missing = _missing_endpoint(relationship, columns)
+    if missing is None:
+        return False
+    warn(
+        f"relationship '{relationship.get('name', '<unnamed>')}'",
+        f"{missing} is not in the model; relationship removed",
+    )
     return True
+
+
+def _missing_endpoint(relationship, columns):
+    """Describe the first table or column a relationship names that is not in the model."""
+    for side in ("from", "to"):
+        table = relationship.get(f"{side}Table")
+        column = relationship.get(f"{side}Column")
+        if table is None:
+            continue
+        if _key(table) not in columns:
+            return f"table '{table}'"
+        if column is not None and _key(column) not in columns[_key(table)]:
+            return f"column '{table}'[{column}]"
+    return None
+
+
+def _drop_stale_variations(table, relationship_names, hierarchies):
+    for column in _dicts(table.get("columns")):
+
+        def variation_is_current(variation, column=column):
+            scope = (
+                f"table '{table['name']}' column '{column.get('name')}' "
+                f"variation '{variation.get('name')}'"
+            )
+            relationship = variation.get("relationship")
+            if relationship is not None and _key(relationship) not in relationship_names:
+                warn(
+                    scope,
+                    f"relationship '{relationship}' is not in the model; variation removed",
+                )
+                return False
+            default = variation.get("defaultHierarchy")
+            if isinstance(default, dict) and _key(default.get("hierarchy")) not in (
+                hierarchies.get(_key(default.get("table"))) or {}
+            ):
+                # The default hierarchy is optional; the variation still works without it.
+                warn(
+                    scope,
+                    f"hierarchy '{default.get('table')}'[{default.get('hierarchy')}] is "
+                    "not in the model; default hierarchy removed",
+                )
+                del variation["defaultHierarchy"]
+            return True
+
+        had_variations = bool(column.get("variations"))
+        _kept(column, "variations", variation_is_current)
+        if had_variations and column["variations"] == []:
+            del column["variations"]
+
+
+def _drop_stale_perspective_members(perspective, columns, measures, hierarchies):
+    scope = f"perspective '{perspective.get('name')}'"
+    action = "removed from the perspective"
+    _kept(
+        perspective,
+        "tables",
+        lambda entry: _table_entry_is_current(
+            entry, scope, action, columns, measures, hierarchies
+        ),
+    )
+
+
+def _check_roles(roles, relationships, columns):
+    """Stop on a stale reference that a role's restriction depends on.
+
+    A role permission that names a table or column no longer in the model, and a stale
+    active relationship that carries a role's row filter to another table, are security,
+    and a rename cannot be told apart from a deletion here. Removing the permission of a
+    renamed column would show it to the role; removing that of a renamed table, or a
+    relationship whose column was renamed, would lift the role's row filter from a table,
+    while whoever edited the document cannot see the roles. So, unlike the other stale
+    references, these stop the export; all of them are named at once, so they can be
+    fixed in one pass.
+    """
+    stale = _stale_permissions(roles, columns) + _stale_filter_relationships(
+        roles, relationships, columns
+    )
+    if stale:
+        raise ConversionError(
+            "; ".join(stale)
+            + ". A role permission, or a relationship that carries a role's filter, is "
+            "not removed, because the object it names may have been renamed rather than "
+            "deleted, and removing it would lift the role's restriction. Rename or remove "
+            "it, then export again: role permissions are in the roles, and relationships "
+            "kept aside on import in the excludedRelationships, of the model's POWER_BI "
+            "nonportable_extensions; other relationships are in the document's "
+            "relationships."
+        )
+
+
+def _stale_permissions(roles, columns):
+    stale = []
+    for role in roles:
+        prefix = f"role '{role.get('name')}' has a"
+        for permission in _dicts(role.get("tablePermissions")):
+            table = permission.get("name")
+            if _key(table) not in columns:
+                stale.append(f"{prefix} table permission on '{table}', which is not in the model")
+                continue
+            stale.extend(
+                f"{prefix} column permission on '{table}'[{column.get('name')}], which is "
+                "not in the model"
+                for column in _dicts(permission.get("columnPermissions"))
+                if _key(column.get("name")) not in columns[_key(table)]
+            )
+    return stale
+
+
+def _stale_filter_relationships(roles, relationships, columns):
+    """Name each stale relationship that carries a role's row filter to another table.
+
+    A role's filter reaches every table that active relationships filter from a table
+    the role filters: from the one side to the many side (from ``toTable`` to
+    ``fromTable``, as for a many-to-many relationship), and both ways for a one-to-one
+    relationship or one that filters security both ways. Stale relationships are
+    followed too, so every one on the way is named. Inactive relationships carry no
+    filter, so they are removed as other stale references are.
+
+    ``relationships`` are pairs of a TMSL-shaped relationship and the table or column it
+    names that is not in the model, or None.
+    """
+    directions = []
+    for relationship, missing in relationships:
+        if relationship.get("isActive", True) is False:
+            continue
+        from_table = relationship.get("fromTable")
+        to_table = relationship.get("toTable")
+        if from_table is None or to_table is None:
+            continue
+        directions.append((to_table, from_table, relationship, missing))
+        if _filters_security_both_ways(relationship):
+            directions.append((from_table, to_table, relationship, missing))
+
+    stale = []
+    for role in roles:
+        filtered = [
+            permission.get("name")
+            for permission in _dicts(role.get("tablePermissions"))
+            if permission.get("filterExpression") and _key(permission.get("name")) in columns
+        ]
+        reached = {_key(table) for table in filtered}
+        named = set()
+        while filtered:
+            table = filtered.pop(0)
+            for source, target, relationship, missing in directions:
+                if _key(source) != _key(table):
+                    continue
+                if missing is not None and id(relationship) not in named:
+                    named.add(id(relationship))
+                    stale.append(
+                        f"relationship '{relationship.get('name', '<unnamed>')}' carries "
+                        f"the filter of role '{role.get('name')}' from '{source}' to "
+                        f"'{target}', and {missing} is not in the model"
+                    )
+                if _key(target) not in reached:
+                    reached.add(_key(target))
+                    filtered.append(target)
+    return stale
+
+
+def _filters_security_both_ways(relationship):
+    one_to_one = (
+        relationship.get("fromCardinality", "many") == "one"
+        and relationship.get("toCardinality", "one") == "one"
+    )
+    return one_to_one or relationship.get("securityFilteringBehavior") == "bothDirections"
+
+
+def _drop_stale_translations(culture, columns, measures, hierarchies):
+    translations = culture.get("translations")
+    translated_model = translations.get("model") if isinstance(translations, dict) else None
+    if not isinstance(translated_model, dict):
+        return
+    scope = f"culture '{culture.get('name')}'"
+    action = "translation removed"
+    _kept(
+        translated_model,
+        "tables",
+        lambda entry: _table_entry_is_current(
+            entry, scope, action, columns, measures, hierarchies, levels=True
+        ),
+    )
+
+
+def _table_entry_is_current(
+    entry, scope, action, columns, measures, hierarchies, levels=False
+):
+    """Check a perspective or translation entry for a table, and prune its members."""
+    table = entry.get("name")
+    if _key(table) not in columns:
+        warn(scope, f"table '{table}' is not in the model; {action}")
+        return False
+    for key, kind, existing in (
+        ("columns", "column", columns[_key(table)]),
+        ("measures", "measure", measures[_key(table)]),
+        ("hierarchies", "hierarchy", hierarchies[_key(table)]),
+    ):
+        _kept(
+            entry,
+            key,
+            lambda member, kind=kind, existing=existing: _member_is_current(
+                member, kind, table, existing, scope, action
+            ),
+        )
+    if levels:
+        for hierarchy in _dicts(entry.get("hierarchies")):
+            existing = hierarchies[_key(table)][_key(hierarchy.get("name"))]
+            _kept(
+                hierarchy,
+                "levels",
+                lambda level, hierarchy=hierarchy, existing=existing: _level_is_current(
+                    level, table, hierarchy.get("name"), existing, scope, action
+                ),
+            )
+    return True
+
+
+def _member_is_current(member, kind, table, existing, scope, action):
+    name = member.get("name")
+    if _key(name) in existing:
+        return True
+    warn(scope, f"{kind} '{table}'[{name}] is not in the model; {action}")
+    return False
+
+
+def _level_is_current(level, table, hierarchy, existing, scope, action):
+    name = level.get("name")
+    if _key(name) in existing:
+        return True
+    warn(
+        scope,
+        f"level '{name}' of hierarchy '{table}'[{hierarchy}] is not in the model; {action}",
+    )
+    return False
 
 
 # ---------------------------------------------------------------------------
