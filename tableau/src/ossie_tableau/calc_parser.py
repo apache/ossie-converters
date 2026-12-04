@@ -1024,6 +1024,9 @@ def emit_tableau(tree: exp.Expression, ref: Callable[[exp.Column], str] | None =
             return f"DATEADD('{_unit(n)}', {e(amount)}, {e(_uncast(n.this))})"
         if t in (exp.DateDiff, exp.DatetimeDiff):
             return f"DATEDIFF('{_unit(n)}', {e(_uncast(n.expression))}, {e(_uncast(n.this))})"
+        # sqlglot >= 30.35 parses ST_GEOGPOINT(lon, lat) as exp.StGeogPoint; older releases leave it Anonymous.
+        if t is getattr(exp, "StGeogPoint", None):
+            return fn("MAKEPOINT", n.expression, n.this)
         if t is exp.Anonymous and n.name.upper() == "ST_GEOGPOINT" and len(n.expressions) == 2:
             return fn("MAKEPOINT", n.expressions[1], n.expressions[0])
         if t is exp.SafeFunc and isinstance(n.this, exp.ParseDatetime) and isinstance(n.this.args.get("format"), exp.Literal):
