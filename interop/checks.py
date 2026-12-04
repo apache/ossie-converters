@@ -68,7 +68,8 @@ def inventory(data):
     return {
         "datasets": len(datasets),
         "fields": sum(len(ds.get("fields") or []) for ds in datasets),
-        "metrics": len(data.get("metrics") or []),
+        "metrics": len(data.get("metrics") or [])
+        + sum(len(ds.get("metrics") or []) for ds in datasets),
         "relationships": len(data.get("relationships") or []),
         "primary_keys": sum(bool(ds.get("primary_key")) for ds in datasets),
         "unique_keys": sum(len(ds.get("unique_keys") or []) for ds in datasets),
@@ -331,6 +332,9 @@ def compare_inventory(before, after):
                 result[("primary_key", name, *sorted(ds["primary_key"]))] += 1
             for key in ds.get("unique_keys") or []:
                 result[("unique_key", name, *sorted(key))] += 1
+            for metric in ds.get("metrics") or []:
+                result[("metric", name, metric["name"])] += 1
+                extensions(metric, "metric", name, metric["name"])
         for metric in data.get("metrics") or []:
             result[("metric", metric["name"])] += 1
             extensions(metric, "metric", metric["name"])
