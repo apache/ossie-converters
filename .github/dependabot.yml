@@ -57,6 +57,7 @@ updates:
       - "/orionbelt"
       - "/owl"
       - "/relationalai"
+      - "/sap-csn-ontology"
       - "/palantir"
       - "/shacl"
       - "/sigma"

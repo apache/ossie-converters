@@ -52,6 +52,7 @@ body:
         - polaris
         - relationalai
         - salesforce
+        - sap-csn-ontology
         - shacl
         - sigma
         - slayer
