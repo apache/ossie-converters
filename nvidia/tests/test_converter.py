@@ -1740,6 +1740,26 @@ def test_export_keeps_analysis_where_when_inlined_parens_differ() -> None:
     assert "/ 1000" not in sql
 
 
+def test_export_reuses_stored_sql_when_a_sql_only_field_is_added() -> None:
+    native_yaml = convert_ossie_to_auto_ontology(
+        yaml.safe_dump(
+            _orders_with_amount_metric("o_totalprice / 100.0"), sort_keys=False
+        )
+    )
+    stored = yaml.safe_load(native_yaml)["semantic_layer"]["custom_analyses"][0]["sql"]
+    ossie = yaml.safe_load(convert_auto_ontology_to_ossie(native_yaml))
+    customers = next(
+        dataset for dataset in ossie["datasets"] if dataset["name"] == "customers"
+    )
+    customers["fields"].append({"name": "segment", "expression": {"sql": "segment"}})
+
+    restored = yaml.safe_load(
+        convert_ossie_to_auto_ontology(yaml.safe_dump(ossie, sort_keys=False))
+    )
+
+    assert restored["semantic_layer"]["custom_analyses"][0]["sql"] == stored
+
+
 def test_export_regenerates_analysis_sql_when_the_inlined_field_changes() -> None:
     ossie = yaml.safe_load(
         convert_auto_ontology_to_ossie(

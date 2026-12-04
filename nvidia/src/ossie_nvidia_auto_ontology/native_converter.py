@@ -1513,12 +1513,12 @@ def _key_column_fields(
     mappings can reference a dataset only through its fields.
     """
     name = str(dataset["name"])
-    exposed = {
-        _simple_source_column(
-            field["expression"]["nonportable_dialects"][0]["expression"], name, ""
-        )
-        for field in fields
-    }
+    exposed = set()
+    for field in fields:
+        field_expr = _field_expression_sql(field)
+        if field_expr is None:
+            continue
+        exposed.add(_simple_source_column(field_expr, name, ""))
     key_columns = [
         *(dataset.get("primary_key") or []),
         *(column for key in dataset.get("unique_keys") or [] for column in key),
@@ -1585,10 +1585,14 @@ def _name_key_columns_by_field(
 def _field_names_by_column(dataset: Mapping[str, Any]) -> dict[str, str]:
     """Name the first field of *dataset* that passes each source column through."""
     names: dict[str, str] = {}
+    dataset_name = str(dataset["name"])
     for field in dataset.get("fields") or []:
-        column = _simple_source_column(
-            field["expression"]["nonportable_dialects"][0]["expression"], str(dataset["name"]), ""
-        )
+        if not isinstance(field, dict) or not field.get("name"):
+            continue
+        field_expr = _field_expression_sql(field)
+        if field_expr is None:
+            continue
+        column = _simple_source_column(field_expr, dataset_name, "")
         if column:
             names.setdefault(column, str(field["name"]))
     return names
@@ -1640,6 +1644,9 @@ def _field_expression_sql(field: Mapping[str, Any]) -> str | None:
         and dialects[0].get("expression") is not None
     ):
         return str(dialects[0]["expression"])
+    sql = expression.get("sql")
+    if sql is not None:
+        return str(sql)
     return None
 
 
