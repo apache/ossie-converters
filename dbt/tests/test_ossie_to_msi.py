@@ -1696,7 +1696,11 @@ class TestOssieToMSIRoundTrip:
         exported = MSIToOssieConverter().convert(original).output
         result = OssieToMSIConverter().convert(exported)
 
-        assert result.issues == []
+        # The source manifest has no time spine or aggregation time dimension, so both are reported (#309).
+        assert {i.issue_type for i in result.issues} == {
+            ConverterIssueType.TIME_SPINE_LOSS,
+            ConverterIssueType.AGG_TIME_DIMENSION_LOSS,
+        }
         assert result.output.metrics[0].type_params.expr == "customer_full_name"
 
     def test_compound_field_expression_expands_with_correct_precedence(self) -> None:
