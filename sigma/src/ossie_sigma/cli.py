@@ -28,6 +28,7 @@ import sys
 from pathlib import Path
 
 import yaml
+from pydantic import ValidationError
 
 from ossie import OssieSemanticModel
 from ossie_sigma.ossie_to_sigma import OssieToSigmaConverter
@@ -53,7 +54,14 @@ def _cmd_ossie_to_sigma(args: argparse.Namespace) -> None:
     output_path = Path(args.output)
 
     raw = yaml.safe_load(input_path.read_text(encoding="utf-8-sig"))
-    document = OssieSemanticModel.model_validate(raw)
+    try:
+        document = OssieSemanticModel.model_validate(raw)
+    except ValidationError as exc:
+        print(f"[ERROR] {input_path} is not a valid Ossie document:", file=sys.stderr)
+        for error in exc.errors():
+            location = ".".join(str(part) for part in error["loc"]) or "document"
+            print(f"  {location}: {error['msg']}", file=sys.stderr)
+        sys.exit(1)
     result = OssieToSigmaConverter().convert(document)
 
     for issue in result.issues:

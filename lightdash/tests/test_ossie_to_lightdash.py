@@ -407,14 +407,14 @@ class TestOssieToLightdash:
     def test_mismatched_relationship_columns_are_skipped(self):
         document = _document()
         tampered = document.model_copy(deep=True)
-        relationship = OssieRelationship.model_validate(
-            {
-                "name": "broken",
-                "from": "orders",
-                "to": "customers",
-                "from_columns": ["customer_id", "order_id"],
-                "to_columns": ["customer_id"],
-            }
+        # The SDK rejects unequal column lists (apache/ossie#852), so build one
+        # past validation to check that the converter still skips it.
+        relationship = OssieRelationship.model_construct(
+            name="broken",
+            from_dataset="orders",
+            to="customers",
+            from_columns=["customer_id", "order_id"],
+            to_columns=["customer_id"],
         )
         tampered.relationships[0] = relationship
         result = OssieToLightdashConverter().convert(tampered)
