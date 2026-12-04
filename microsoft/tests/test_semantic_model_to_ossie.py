@@ -46,7 +46,11 @@ def _metric(model, name):
 
 
 def _expression(node, dialect):
-    return next(d["expression"] for d in node["expression"]["dialects"] if d["dialect"] == dialect)
+    return next(
+        d["expression"]
+        for d in node["expression"]["nonportable_dialects"]
+        if d["dialect"] == dialect
+    )
 
 
 # --- public API ------------------------------------------------------------

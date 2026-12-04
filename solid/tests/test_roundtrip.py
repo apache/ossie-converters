@@ -176,7 +176,7 @@ def test_ossie_to_solid_to_ossie_preserves_metric_expressions():
 
     def expressions(model):
         return {
-            m["name"]: m["expression"]["dialects"][0]["expression"]
+            m["name"]: m["expression"]["nonportable_dialects"][0]["expression"]
             for m in model["metrics"]
         }
 
@@ -255,10 +255,10 @@ def test_the_dialect_survives_a_round_trip(name, dialect):
     ossie, _ = convert_quietly(convert_solid_to_ossie, fixture(name))
     model = model_of(ossie)
     for field in model["datasets"][0]["fields"]:
-        assert field["expression"]["dialects"][0]["dialect"] == dialect
+        assert field["expression"]["nonportable_dialects"][0]["dialect"] == dialect
     restored, _ = convert_quietly(convert_ossie_to_solid, ossie)
     again, _ = convert_quietly(convert_solid_to_ossie, restored)
-    assert model_of(again)["datasets"][0]["fields"][0]["expression"]["dialects"][0][
+    assert model_of(again)["datasets"][0]["fields"][0]["expression"]["nonportable_dialects"][0][
         "dialect"
     ] == dialect
 
@@ -312,9 +312,9 @@ def test_a_struct_path_is_qualified_at_its_head_and_comes_back_bare():
     take `customer` for a dataset -- here, wrongly, the `customer` table."""
     ossie, warnings_ = convert_quietly(convert_solid_to_ossie, STRUCT_COLUMNS)
     metrics = {m["name"]: m for m in model_of(ossie)["metrics"]}
-    assert metrics["buyers"]["expression"]["dialects"][0]["expression"] == (
+    assert metrics["buyers"]["expression"]["nonportable_dialects"][0]["expression"] == (
         "COUNT(DISTINCT orders.customer.id)")
-    assert metrics["mobile_revenue"]["expression"]["dialects"][0]["expression"] == (
+    assert metrics["mobile_revenue"]["expression"]["nonportable_dialects"][0]["expression"] == (
         "SUM(CASE WHEN orders.device.category = 'mobile' THEN orders.amount END)")
     assert warnings_ == []
 

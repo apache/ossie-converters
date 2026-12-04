@@ -22,13 +22,13 @@ import pytest
 from ossie.models import OssieSemanticModel, OssieField
 from ossie_tableau.convert import convert_file
 from ossie_tableau.losses import KNOWN_KINDS
-from ossie_tableau.tds_writer import SnowflakeConn, write_tds
+from ossie_tableau.tds_writer import BigQueryConn, SnowflakeConn, write_tds
 
 CONN = SnowflakeConn("acct.snowflakecomputing.com", "WH", "DB", "SCH", "R")
 
 
 def _ex(dialect, e):
-    return {"dialects": [{"dialect": dialect, "expression": e}]}
+    return {"nonportable_dialects": [{"dialect": dialect, "expression": e}]}
 
 
 def _doc():
@@ -340,3 +340,54 @@ def test_portable_sql_only_expressions_write_to_tds(tmp_path):
     back = convert_file(p)[0]
     assert back.document is not None
     assert {m.name for m in back.document.metrics or []} == {"TOTAL_AMT"}
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("conn,dialect,due,avg", [
+    (CONN, "OSSIE_SQL_2026", "DATEADD(day, 3, order_date)", "AVG(DATEDIFF(day, sales.order_date, sales.ship_date))"),
+    (CONN, "TABLEAU", "DATEADD('day', 3, [sales].[order_date])", "AVG(DATEDIFF('day', [sales].[order_date], [sales].[ship_date]))"),
+    (BigQueryConn("p", "d"), "BIGQUERY", "DATE_ADD(order_date, INTERVAL 3 DAY)", "AVG(DATE_DIFF(sales.ship_date, sales.order_date, DAY))"),
+], ids=["ossie_sql-snowflake", "tableau-snowflake", "bigquery-bigquery"])
+def test_date_functions_read_part_first(conn, dialect, due, avg, tmp_path):
+    # The generic sqlglot reader takes DATEDIFF(end, start, part), but Ossie SQL and Tableau expect
+    # DATEDIFF(part, start, end). BigQuery's own DATE_DIFF(end, start, part) is read part-last.
+    doc = OssieSemanticModel.model_validate({
+        "name": "dates",
+        "datasets": [{"name": "sales", "source": "DB.SCH.SALES", "fields": [
+            {"name": "order_date", "expression": _ex("OSSIE_SQL_2026", "order_date"), "datatype": "Date"},
+            {"name": "ship_date", "expression": _ex("OSSIE_SQL_2026", "ship_date"), "datatype": "Date"},
+            {"name": "due_date", "expression": _ex(dialect, due), "datatype": "Date"},
+        ]}],
+        "metrics": [{"name": "avg_days", "expression": _ex(dialect, avg)}],
+    })
+    res = write_tds(doc, conn)
+    assert "untranslatable_expression" not in {l.kind for l in res.losses}
+    formulas = {c.get("caption"): c.find("calculation").get("formula")
+                for c in ET.fromstring(res.xml).findall("column") if c.find("calculation") is not None}
+    assert formulas["avg_days"] == "AVG(DATEDIFF('day', [order_date], [ship_date]))"
+    assert formulas["due_date"] == "DATEADD('day', 3, [order_date])"
+    p = tmp_path / "dates.tds"
+    p.write_text(res.xml)
+    back = convert_file(p)[0].document
+    assert back is not None
+    (m,) = back.metrics or []
+    tab = {d.dialect: d.expression for d in m.expression.nonportable_dialects or []}["TABLEAU"]
+    assert tab == "AVG(DATEDIFF('day', [sales].[order_date], [sales].[ship_date]))"
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("fn", ["DATE_DIFF", "DATEDIFF"])
+def test_bigquery_date_diff_reads_part_last(fn):
+    doc = OssieSemanticModel.model_validate({
+        "name": "dates",
+        "datasets": [{"name": "sales", "source": "p.d.sales", "fields": [
+            {"name": "order_date", "expression": _ex("BIGQUERY", "order_date"), "datatype": "Date"},
+            {"name": "ship_date", "expression": _ex("BIGQUERY", "ship_date"), "datatype": "Date"},
+        ]}],
+        "metrics": [{"name": "avg_days", "expression": _ex("BIGQUERY", f"AVG({fn}(sales.ship_date, sales.order_date, DAY))")}],
+    })
+    res = write_tds(doc, BigQueryConn("p", "d"))
+    assert "untranslatable_expression" not in {l.kind for l in res.losses}
+    formulas = {c.get("caption"): c.find("calculation").get("formula")
+                for c in ET.fromstring(res.xml).findall("column") if c.find("calculation") is not None}
+    assert formulas["avg_days"] == "AVG(DATEDIFF('day', [order_date], [ship_date]))"

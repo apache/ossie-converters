@@ -36,6 +36,7 @@ import dataclasses
 import re
 
 from ._common import (
+    _CUBE_REF_RE,
     AGG_TO_OSSIE_FUNC,
     AGG_TO_RESULT_DATATYPE,
     CALCULATED_MEASURE_TYPES,
@@ -60,12 +61,12 @@ from ._common import (
     lookup_map,
     match_keys,
     sanitize_name,
+    skipped_files_hint,
     uncollided_view_name,
     normalize_identifier,
     native_expression_signature,
     resolve_identifier,
     referenced_datasets,
-    join_source,
     load_yaml,
     primary_key_count_expression,
     primary_key_operand,
@@ -79,6 +80,7 @@ from ._common import (
     validate_source_defaults,
     view_file,
     read_stash,
+    relationship_binding,
     write_stash,
 )
 from ._dataset_metric import (count_key_signature, expression_fields, field_signatures,
@@ -94,6 +96,7 @@ from .expressions import (
     UnattributableSQL,
 )
 from .import_dialect import validate_imported_expressions, validate_source_dialect
+from .source_sql import SourceResolver, unresolvable_sources
 
 # Cube keys the converter maps natively at the cube level; everything else is
 # stashed verbatim in the dataset's `cube_extras` and restored on export.
@@ -162,10 +165,11 @@ def convert_cube_to_ossie(files, model_name=None, view=None, strict_fanout=False
     cubes, cube_paths, views, view_paths, extra_files = _collect(files, issues)
     if not cubes:
         raise ConversionError(_no_cubes_message(views))
+    set_aside = _set_aside_unresolvable_sources(cubes, sorted(extra_files), issues)
     model = _build_model(cubes, cube_paths, views, view_paths, extra_files,
                          model_name, view, issues, source_dialect,
                          default_catalog=default_catalog, default_schema=default_schema,
-                         scope_native_metrics=scope_native_metrics)
+                         scope_native_metrics=scope_native_metrics, set_aside=set_aside)
     if source_dialect is not None:
         validate_imported_expressions(model)
     return dump_yaml({"version": OSSIE_VERSION, **model}), issues
@@ -173,13 +177,21 @@ def convert_cube_to_ossie(files, model_name=None, view=None, strict_fanout=False
 
 def _build_model(cubes, cube_paths, views, view_paths, extra_files, model_name,
                  view, issues, source_dialect=None, *, restore_dataset_metrics=True,
-                 default_catalog=None, default_schema=None, scope_native_metrics=True):
+                 default_catalog=None, default_schema=None, scope_native_metrics=True,
+                 source_cubes=None, skipped_files=None, set_aside=None):
     """The Ossie model (a dict, without `version`) for the collected Cube model.
 
     Split from `convert_cube_to_ossie` so view projection can run the same import over
     the reduced cube set it builds, rather than serializing that set to YAML only to
     parse it straight back.
+
+    `skipped_files` names the files no cube was converted from (default: the
+    `extra_files` names), for errors about a cube one of them may define.
+    `set_aside` maps each cube `_set_aside_unresolvable_sources` removed from `cubes`
+    to `(definition, reason)`.
     """
+    skipped_files = sorted(extra_files) if skipped_files is None else skipped_files
+    set_aside = set_aside or {}
     default_catalog, default_schema = validate_source_defaults(
         default_catalog, default_schema, source_dialect)
     # The mapped view supplies the Ossie model's identity. Cube users are
@@ -212,45 +224,72 @@ def _build_model(cubes, cube_paths, views, view_paths, extra_files, model_name,
     elif carried.get("ai_context"):
         model["ai_context"] = carried["ai_context"]
 
-    # Anything a cube's stash has to carry is worked out before the dataset is
-    # built: joins with no Ossie form, and measures with no static Ossie
-    # expression. Primary keys are read straight off the dimensions so this
-    # ordering does not depend on the datasets existing yet.
-    relationships, extra_joins = _convert_joins(cubes, sorted(extra_files), issues)
-    if relationships:
-        model["relationships"] = relationships
-    fanned_out = _fanned_out_datasets(relationships, extra_joins)
-    pk_by_cube = {cname: _primary_key_of(cube, cname)
-                  for cname, cube in cubes.items()}
     # Which members regenerate from a bare column name, worked out once per cube:
     # both the measure and the dimension stage need the same answer.
     plain_by_cube = {cname: _plain_members(cube, cname)
                      for cname, cube in cubes.items()}
 
+    sources = SourceResolver(cubes if source_cubes is None else source_cubes,
+                             skipped_files=skipped_files,
+                             default_catalog=default_catalog, default_schema=default_schema,
+                             source_dialect=source_dialect)
+    datasets = {cname: _convert_cube(cname, cube, plain_by_cube[cname], issues, source_dialect,
+                                    sources=sources)
+                for cname, cube in cubes.items()}
+    fields = {cname: _ImportedFields(ds, cubes, cname, source_dialect)
+              for cname, ds in datasets.items()}
+    pk_by_cube = {}
+    for cname, ds in datasets.items():
+        parked = parked_of(cubes[cname].get("meta"))
+        legacy = "primary_key" in parked and not parked.get("key_fields")
+        key = fields[cname].constraint(_primary_key_of(cubes[cname], cname),
+                                      "primary_key", issues, legacy=legacy)
+        pk_by_cube[cname] = key
+        if not key and parked.get("primary_key"):
+            # Stale parked constraints do not change the key Cube actually uses
+            # for row counts. Keep that native binding for measures while dropping
+            # the stale Ossie constraint itself.
+            pk_by_cube[cname] = fields[cname].constraint(
+                _primary_key_of(cubes[cname], cname, native=True), "native primary_key", issues)
+        if ds.get("primary_key"):
+            ds.pop("primary_key")
+            if key:
+                ds["primary_key"] = key
+        if ds.get("unique_keys"):
+            unique_keys = [resolved for index, k in enumerate(ds.pop("unique_keys"))
+                           if (resolved := fields[cname].constraint(
+                               k, f"unique_keys[{index}]", issues,
+                               legacy=not parked.get("key_fields")))]
+            if unique_keys:
+                ds["unique_keys"] = unique_keys
+
+    # Raw join columns may need additional declared fields. Build them before
+    # metrics so keys, joins and aggregate attribution share the same namespace.
+    relationships, extra_joins = _convert_joins(
+        cubes, skipped_files, issues, fields,
+        set_aside={name: reason for name, (_, reason) in set_aside.items()})
+    if relationships:
+        model["relationships"] = relationships
+    fanned_out = _fanned_out_datasets(relationships, extra_joins)
+
     metrics, extra_measures, dataset_metrics = _convert_measures(
         cubes, pk_by_cube, plain_by_cube, fanned_out, relationships, issues,
         source_dialect, restore_dataset_metrics=restore_dataset_metrics,
+        declared_fields={name: {f["name"] for f in ds.get("fields") or []}
+                         for name, ds in datasets.items()},
         scope_native_metrics=scope_native_metrics)
 
-    model["datasets"] = [
-        _convert_cube(cname, cube, plain_by_cube[cname], extra_joins.get(cname),
-                      extra_measures.get(cname), issues, source_dialect,
-                      default_catalog=default_catalog, default_schema=default_schema)
-        for cname, cube in cubes.items()
-    ]
-    for ds in model["datasets"]:
-        if dataset_metrics.get(ds["name"]):
-            ds["metrics"] = dataset_metrics[ds["name"]]
+    for cname, ds in datasets.items():
+        stash = read_stash(ds)
+        for key, values in (("extra_joins", extra_joins), ("extra_measures", extra_measures)):
+            if values.get(cname):
+                stash[key] = values[cname]
+        write_stash(ds, stash)
+        if dataset_metrics.get(cname):
+            ds["metrics"] = dataset_metrics[cname]
+    model["datasets"] = list(datasets.values())
     if metrics:
         model["metrics"] = metrics
-    _declare_key_fields(
-        cubes, {ds["name"]: ds.setdefault("fields", []) for ds in model["datasets"]},
-        {ds["name"]: ds.get("primary_key") for ds in model["datasets"]},
-        relationships, source_dialect)
-    for ds in model["datasets"]:
-        if not ds["fields"]:
-            del ds["fields"]
-
     # Model-level stash: the views verbatim (minus natively mapped properties),
     # the mapped view's identity, non-canonical file paths, and any file with no
     # Ossie form. `views` is stashed even when empty, so a lossless re-export does
@@ -287,6 +326,8 @@ def _build_model(cubes, cube_paths, views, view_paths, extra_files, model_name,
         stash["cube_files"] = off_layout_cubes
     if extra_files:
         stash["extra_files"] = extra_files
+    if set_aside:
+        stash["templated_cubes"] = {name: cube for name, (cube, _) in set_aside.items()}
     write_stash(model, stash)
 
     # Foreign-vendor extensions a previous export parked on the mapped view are
@@ -349,6 +390,26 @@ def _collect(files, issues):
             views[name] = entry
             view_paths[name] = fname
     return cubes, cube_paths, views, view_paths, extra_files
+
+
+def _set_aside_unresolvable_sources(cubes, skipped_files, issues):
+    """Remove the cubes whose source has no static form; return {name: (cube, reason)}.
+
+    A runtime template such as `{FILTER_PARAMS...}` is a Cube feature, not an error,
+    so one such cube should not cost the rest of the model its conversion. Like a file
+    with no static form, the cube is preserved verbatim, and export restores it into
+    its file. Only an import does this: a projection publishes the portable surface,
+    so it still refuses a published cube whose source has no static form.
+    """
+    reasons = unresolvable_sources(cubes, skipped_files)
+    if reasons and len(reasons) == len(cubes):
+        raise ConversionError(
+            "no cube has a static source, so there is nothing to convert: "
+            + "; ".join(f"cube '{name}': {reason}" for name, reason in reasons.items()))
+    for name, reason in reasons.items():
+        issues.add(IssueType.TEMPLATED_CUBE_SKIPPED, f"cube '{name}'",
+                   f"{reason}; preserved in nonportable_extensions only")
+    return {name: (cubes.pop(name), reason) for name, reason in reasons.items()}
 
 
 def _reject_duplicate_members(cname, cube):
@@ -686,26 +747,21 @@ def _plain_members(cube, cname):
     return plain
 
 
-def _primary_key_of(cube, cname):
-    """A cube's primary key, as the *columns* Ossie names it by.
+def _primary_key_of(cube, cname, *, native=False):
+    """Key fields from native dimension flags, or the list parked by a prior export.
 
-    Read off the cube rather than the built dataset, so the stages that need it -- the
-    dataset, measures, and the fan-out check -- all get the same answer without waiting
-    for each other.
-
-    A recorded column list wins over the dimension names. The two differ whenever the key
-    is not a same-named scalar dimension: a field `order_id` reading column `id` carries
-    the key, and export synthesizes `id_pk` when a computed field shadows the column. Using
-    the dimension name then put that name in the rebuilt `COUNT(DISTINCT ...)` too, so the
-    metric referenced a member that does not exist on the Ossie side.
+    New metadata names declared fields (`key_fields: true`). Older metadata
+    names physical source columns; the import's field registry migrates those
+    references before converting measures and relationships.
     """
     parked = parked_of(cube.get("meta"))
-    if "primary_key" in parked:
+    if not native and "primary_key" in parked:
         # Presence, not truthiness: a recorded `[]` is an export saying the Ossie
         # model declared no key, and reading it as "absent" reinstated one from the
         # dimension flags -- reintroducing a key the model had deliberately dropped.
         return [str(column) for column in parked["primary_key"] or []]
-    return [require_str(dim, "name", f"cube '{cname}': dimension")
+    return [parked_of(dim.get("meta")).get("key_field")
+            or require_str(dim, "name", f"cube '{cname}': dimension")
             for dim in _as_named_list(cube.get("dimensions"),
                                       f"cube '{cname}' dimensions")
             if dim.get("primary_key") and _yields_a_same_named_field(dim)]
@@ -724,55 +780,88 @@ def _yields_a_same_named_field(dim):
                 or dim.get("sub_query"))
 
 
-def _declare_key_fields(cubes, fields_by_ds, keys_by_ds, relationships, source_dialect):
-    """Declare a field for every key and join column no field of that name covers.
+class _ImportedFields:
+    """Resolve native members and source columns to declared Ossie fields.
 
-    Ossie's `primary_key` and relationship columns name dataset *fields*, but a Cube
-    join can read a raw column no dimension exposes. Each such column becomes a bare
-    key-only field named after the column, typed like the dimension that reads it and
-    marked in the stash so export does not turn it into a dimension. A field already
-    carrying the column's name, such as a computed key dimension, stands for it as is.
-
-    `fields_by_ds` maps each dataset name to its field list, which is extended in place.
+    A raw join column need not be a Cube dimension. Such a column gets a field
+    without inventing a datatype or a native dimension on the return trip.
     """
-    needed = {name: list(columns or ()) for name, columns in keys_by_ds.items()}
-    for rel in relationships or ():
-        needed.setdefault(rel["from"], []).extend(rel["from_columns"])
-        needed.setdefault(rel["to"], []).extend(rel["to_columns"])
-    for name, columns in needed.items():
-        fields = fields_by_ds[name]
-        have = {f["name"] for f in fields}
-        for column in dict.fromkeys(columns):
-            if column in have:
-                continue
-            field = {"name": column, "expression": {"dialects": [{
-                "dialect": source_dialect or DIALECT_ANSI, "expression": column}]}}
-            datatype = _column_datatype(cubes, name, column)
-            if datatype:
-                field["datatype"] = datatype
-            write_stash(field, {"key_only": True})
-            fields.append(field)
-            have.add(column)
+
+    def __init__(self, dataset, cubes, cname, dialect=None):
+        self.dataset, self.cubes, self.cname = dataset, cubes, cname
+        self.dialect = dialect or DIALECT_ANSI
+
+    def member(self, name):
+        names = lookup_map(f["name"] for f in self.dataset.get("fields") or [])
+        found = resolve_identifier(names, name)
+        if found is None:
+            raise ConversionError(f"cube '{self.cname}': key/member '{name}' has no declared field")
+        native = next((d for d in _as_named_list(self.cubes[self.cname].get("dimensions"),
+                                                f"cube '{self.cname}' dimensions")
+                       if d.get("name") == found), None)
+        uses_members = native is not None and any(
+            body not in ("CUBE", "TABLE", self.cname)
+            for body in cube_reference_bodies(" ".join(_dimension_sql_strings(native))))
+        if uses_members and _field_member(self.cubes, self.cname, found):
+            expression = _local_dimension_expression(self.cubes, self.cname, found)
+            if expression is not None:
+                field = next(f for f in self.dataset["fields"] if f["name"] == found)
+                if not parked_of(native.get("meta")).get("expression"):
+                    field["expression"]["nonportable_dialects"][0]["expression"] = expression
+        return found
+
+    def key(self, name, *, legacy=False):
+        if legacy:
+            return self.column(name)
+        return self.member(name)
+
+    def constraint(self, names, label, issues, *, legacy=False):
+        """Resolve a whole key, dropping stale field metadata without guessing SQL."""
+        if not legacy:
+            fields = lookup_map(f["name"] for f in self.dataset.get("fields") or [])
+            missing = [str(n) for n in names if resolve_identifier(fields, str(n)) is None]
+            if missing:
+                issues.add(IssueType.DROPPED_INVALID_REFERENCE,
+                           f"cube '{self.cname}': {label}",
+                           f"stale key dropped: no declared field for {', '.join(missing)}; "
+                           "the entire constraint is dropped")
+                return []
+        return [self.key(n, legacy=legacy) for n in names]
+
+    def column(self, column):
+        fields = self.dataset.get("fields") or []
+        matches = [f["name"] for f in fields
+                   if _column_of(self.cubes, self.cname, f["name"]) == column
+                   or (read_stash(f).get("raw_column")
+                       and f["expression"]["nonportable_dialects"][0]["expression"] == column)]
+        if matches:
+            chosen = column if column in matches else matches[0]
+            return self.member(chosen)
+        taken = {f["name"].lower() for f in fields}
+        taken.update(m["name"].lower() for m in _as_named_list(
+            self.cubes[self.cname].get("measures"), f"cube '{self.cname}' measures"))
+        base = sanitize_name(column, f"cube '{self.cname}': source column", set())
+        name, suffix = base, 2
+        if name.lower() in taken:
+            base = name = "source__" + base
+        while name.lower() in taken:
+            name, suffix = f"{base}_{suffix}", suffix + 1
+        field = {"name": name, "expression": {"nonportable_dialects": [
+            {"dialect": self.dialect, "expression": column}]}}
+        write_stash(field, {"raw_column": True})
+        self.dataset.setdefault("fields", []).append(field)
+        return name
 
 
-def _column_datatype(cubes, cname, column):
-    """The Ossie datatype of the dimension reading `column`, or None when none does."""
-    for dim in _as_named_list(cubes[cname].get("dimensions"),
-                              f"cube '{cname}' dimensions"):
-        if _column_of(cubes, cname, dim["name"]) == column:
-            return DIM_TYPE_TO_DATATYPE.get(snake(dim.get("type") or "string"))
-    return None
-
-
-def _convert_cube(cname, cube, plain, extra_joins, extra_measures, issues,
-                  source_dialect=None, *, default_catalog=None, default_schema=None):
+def _convert_cube(cname, cube, plain, issues, source_dialect=None, *, sources):
     """Build one Ossie dataset from a Cube cube."""
     scope = f"cube '{cname}'"
     ds = {"name": cname}
     stash = {}
 
-    ds["source"] = join_source(cube, cname, default_catalog=default_catalog,
-                               default_schema=default_schema, source_dialect=source_dialect)
+    ds["source"] = sources.resolve(cname)
+    if cname in sources.templates:
+        stash["source_template"] = sources.templates[cname]
     parts = (source_part_count(ds["source"], source_dialect)
              if cube.get("sql_table") is not None else None)
     if parts is not None and parts < 3:
@@ -842,33 +931,14 @@ def _convert_cube(cname, cube, plain, extra_joins, extra_measures, issues,
         ds["fields"] = fields
     if extra_dimensions:
         stash["extra_dimensions"] = extra_dimensions
+    key_dimensions = {parked_of(d.get("meta"))["key_field"]: d["name"]
+                      for d in _as_named_list(cube.get("dimensions"), f"{scope} dimensions")
+                      if parked_of(d.get("meta")).get("key_field")}
+    if key_dimensions:
+        stash["key_dimensions"] = key_dimensions
     primary_key = _primary_key_of(cube, cname)
     if primary_key and not parked.get("key_from_unique_keys"):
         ds["primary_key"] = primary_key
-        # Ossie's `primary_key` names columns, but a Cube key can be an expression
-        # (`CONCAT(tenant_id, id)`), and then the only name there is to write is the
-        # dimension's. Which of the two an entry is cannot be told from the Ossie
-        # document afterwards -- a hand-authored model may name a real column that a
-        # computed field happens to share a name with -- so it is recorded here rather
-        # than guessed on the way back.
-        #
-        # Not inferred when `meta.ossie.primary_key` supplied the key: those entries are
-        # Ossie *columns* by construction, and reading them as dimension names moved the
-        # key onto a computed dimension of the same name on the next cycle -- changing what
-        # Cube deduplicates on, and so the counts it returns.
-        if not parked.get("primary_key"):
-            computed = [n for n in primary_key if n not in plain]
-            if computed:
-                stash["computed_primary_key"] = computed
-    if extra_joins:
-        stash["extra_joins"] = extra_joins
-    if extra_measures:
-        # Measures with no static Ossie expression (multi-stage ones) ride here with
-        # their original positions, so export can put them back among the measures it
-        # rebuilds from metrics. Without this they would be lost outright: `measures`
-        # is a natively-mapped key, so `cube_extras` does not carry it.
-        stash["extra_measures"] = extra_measures
-
     extras = {snake(k): v for k, v in cube.items()
               if snake(k) not in _CUBE_NATIVE_KEYS}
     leftover_meta = _meta_without_ai_context(cube.get("meta"))
@@ -908,7 +978,7 @@ def _convert_dimension(cname, dname, dim, plain, issues, source_dialect=None):
         field = {
             "name": dname,
             "expression": {
-                "dialects": [{"dialect": source_dialect or DIALECT_ANSI,
+                "nonportable_dialects": [{"dialect": source_dialect or DIALECT_ANSI,
                               "expression": expr}]},
         }
         built = _finish_dimension_field(cname, dname, dim, field, stash, issues)
@@ -935,7 +1005,7 @@ def _convert_dimension(cname, dname, dim, plain, issues, source_dialect=None):
 
     field = {
         "name": dname,
-        "expression": {"dialects": [{"dialect": source_dialect or DIALECT_ANSI,
+        "expression": {"nonportable_dialects": [{"dialect": source_dialect or DIALECT_ANSI,
                                      "expression": expr}]},
     }
     built = _finish_dimension_field(cname, dname, dim, field, stash, issues)
@@ -952,10 +1022,12 @@ def _finish_dimension_field(cname, dname, dim, field, stash, issues):
     # A precise datatype parked by a previous export wins over the default the Cube
     # type maps to, since Cube itself cannot hold the distinction.
     parked = parked_of(dim.get("meta"))
+    if parked.get("key_field"):
+        return None  # The key's declared field is emitted by its own dimension/geo half.
     if parked.get("synthetic_key"):
-        # A dimension export added only to carry Cube's primary key; the Ossie model had
-        # no field for that column, so it gets none back.
-        return None
+        # Older exports synthesized a dimension for an undeclared key column.
+        # Keep its field now: Ossie keys must reference declared dataset fields.
+        stash["synthetic_key"] = True
     _restore_expression(field, parked, dim, issues, f"{cname}.{dname}")
     # A field that carried no datatype keeps carrying none: Ossie says not to infer a
     # scalar type from `is_time` alone, so emitting DateTime for a `type: time`
@@ -1086,7 +1158,7 @@ def _restore_expression(target, parked, member, issues, scope):
                 "meta.ossie.expression to import the current Cube definition")
         target["expression"] = parked["expression"]
     elif parked.get("dialect"):
-        target["expression"]["dialects"][0]["dialect"] = parked["dialect"]
+        target["expression"]["nonportable_dialects"][0]["dialect"] = parked["dialect"]
 
 
 def _convert_geo_dimension(cname, dname, dim, issues, source_dialect=None):
@@ -1134,7 +1206,7 @@ def _convert_geo_dimension(cname, dname, dim, issues, source_dialect=None):
         field = {
             "name": f"{dname}_{part}",
             "expression": {
-                "dialects": [{"dialect": source_dialect or DIALECT_ANSI,
+                "nonportable_dialects": [{"dialect": source_dialect or DIALECT_ANSI,
                               "expression": expr}]
             },
             "datatype": "Float",
@@ -1159,19 +1231,21 @@ def _convert_geo_dimension(cname, dname, dim, issues, source_dialect=None):
 
 # --- joins ----------------------------------------------------------------------
 
-def _convert_joins(cubes, skipped_files, issues):
+def _convert_joins(cubes, skipped_files, issues, fields, *, set_aside=None):
     """Turn every cube's `joins` into Ossie relationships.
 
     Ossie's `from` is always the many side. A `many_to_one` join declared on cube
     A points A(many) -> B(one) directly; a `one_to_many` join is flipped, and the
     declared side and type are stashed so export restores the original.
 
-    `skipped_files` names the input files that held no convertible cube, so a join
-    pointing into one of them explains itself rather than just reporting a missing
-    cube.
+    `skipped_files` names the input files that held no convertible cube, and
+    `set_aside` maps each cube whose source has no static form to the reason, so a
+    join pointing at one of them explains itself rather than just reporting a
+    missing cube.
 
     Returns (relationships, {cube name: [unconvertible join, ...]}).
     """
+    set_aside = set_aside or {}
     relationships = []
     extra_joins = {}
     taken = set()
@@ -1180,14 +1254,14 @@ def _convert_joins(cubes, skipped_files, issues):
                 _as_named_list(cube.get("joins"), f"cube '{cname}' joins")):
             target = require_str(join, "name", f"cube '{cname}': join")
             what = f"join '{cname}' -> '{target}'"
-            if target not in cubes:
-                hint = ""
-                if skipped_files:
-                    hint = (f"; note that no cube was converted from "
-                            f"{', '.join(repr(f) for f in skipped_files)} -- if "
-                            f"'{target}' is defined there, that is why")
+            if target in set_aside:
                 raise ConversionError(
-                    f"{what}: '{target}' is not a cube in this model{hint}")
+                    f"{what}: cube '{target}' is not converted ({set_aside[target]}), "
+                    f"so the join has no Ossie dataset to point at")
+            if target not in cubes:
+                raise ConversionError(
+                    f"{what}: '{target}' is not a cube in this model"
+                    + skipped_files_hint(target, skipped_files))
             raw_rel = snake(require_str(join, "relationship", what))
             rel_type = _RELATIONSHIP_ALIASES.get(raw_rel)
             if rel_type is None:
@@ -1200,6 +1274,10 @@ def _convert_joins(cubes, skipped_files, issues):
                 extra_joins.setdefault(cname, []).append(
                     {"index": index, "join": join})
                 continue
+
+            pairs = [(fields[cname].column(a) if a_raw else fields[cname].member(a),
+                      fields[target].column(b) if b_raw else fields[target].member(b))
+                     for (a, a_raw), (b, b_raw) in pairs]
 
             from_cube, to_cube = cname, target
             from_cols = [p[0] for p in pairs]
@@ -1241,6 +1319,9 @@ def _convert_joins(cubes, skipped_files, issues):
 
             rel = {"name": name, "from": from_cube, "to": to_cube,
                    "from_columns": from_cols, "to_columns": to_cols}
+            if "sql" in stash:
+                stash["field_binding"] = relationship_binding(
+                    rel, {n: registry.dataset for n, registry in fields.items()})
             write_stash(rel, stash)
             # Foreign-vendor extensions a previous export parked on the declaring
             # cube, keyed by join target -- a Cube join entry has no `meta` of its own.
@@ -1253,7 +1334,7 @@ def _convert_joins(cubes, skipped_files, issues):
 
 
 def _decompose_join_sql(sql, own_cube, target, what, cubes, issues):
-    """Split a Cube join `sql` into (own_column, target_column) pairs.
+    """Split a Cube join into pairs of member or raw-column references.
 
     Only an AND-chain of equalities between one own-cube reference and one
     target-cube reference has an Ossie relationship form. Anything else -- a
@@ -1273,15 +1354,14 @@ def _decompose_join_sql(sql, own_cube, target, what, cubes, issues):
         if left is None or right is None:
             issues.add(IssueType.PARKED_IN_META, what,
                        f"join clause '{clause.strip()}' does not resolve to two "
-                       f"physical columns -- Ossie relationship columns are columns, so "
-                       f"a member reading an expression has none to name; preserved in "
+                       f"local fields or source columns; preserved in "
                        f"nonportable_extensions only")
             return None
-        (lcube, lcol), (rcube, rcol) = left, right
+        (lcube, lcol, lraw), (rcube, rcol, rraw) = left, right
         if lcube == own_cube and rcube == target:
-            pairs.append((lcol, rcol))
+            pairs.append(((lcol, lraw), (rcol, rraw)))
         elif lcube == target and rcube == own_cube:
-            pairs.append((rcol, lcol))
+            pairs.append(((rcol, rraw), (lcol, lraw)))
         else:
             issues.add(IssueType.PARKED_IN_META, what,
                        f"join clause '{clause.strip()}' references cubes other than "
@@ -1331,6 +1411,8 @@ def _column_of(cubes, cname, member, seen=()):
         sql = dim.get("sql")
         if sql is None:
             return member
+        if is_simple_identifier(str(sql).strip()):
+            return str(sql).strip()  # bare SQL is a source column, even if a member shadows it
         alias = _ALIAS_COLUMN_RE.match(str(sql).strip())
         if alias:
             # The explicit raw-column form (`{CUBE}.tenant_user_id`) names a column, full
@@ -1364,19 +1446,16 @@ def _is_member(cubes, cname, name):
 
 
 def _ref_target(side, own_cube, target, cubes):
-    """Resolve one side of a join equality to (cube_name, physical column), or None.
+    """Return (cube, name, is_raw_column) for one side of an equality.
 
-    Ossie's `from_columns`/`to_columns` name *columns*, so the two Cube reference forms
-    cannot be treated alike. `{CUBE}.user_id` is a raw column and passes straight
-    through; `{CUBE.user_key}` names a *member*, whose own sql is what Cube joins on --
-    so it has to be resolved to the column that member reads. A member that reads an
-    expression rather than a column has no Ossie column to name at all, and returning
-    None here parks the whole join instead of inventing one.
+    Member references name declared fields, including local computed fields.
+    Alias-dot references name source columns, which the field registry maps to
+    an existing scalar field or declares as a new column-only field.
     """
     text = str(side).strip()
     if is_simple_identifier(text):
         # Bare SQL, no reference: a column of the cube the join is declared on.
-        return (own_cube, text)
+        return (own_cube, text, True)
     m = _JOIN_SIDE_RE.match(text)
     if not m:
         return None
@@ -1389,28 +1468,97 @@ def _ref_target(side, own_cube, target, cubes):
         if rest or head not in aliases | {target}:
             return None
         cube = own_cube if head in aliases else target
-        return (cube, suffix)
+        return (cube, suffix, True)
 
     if rest:
         # `{X.member}` -- a member reference.
         cube = own_cube if head in aliases else head if head == target else None
         if cube is None:
             return None
-        column = _column_of(cubes, cube, rest)
-        return (cube, column) if column else None
+        return (cube, rest, False) if _field_member(cubes, cube, rest) else None
 
     # `{member}` -- an unqualified member of the declaring cube.
     if body in aliases:
         return None  # a bare alias with no column means nothing here
-    column = _column_of(cubes, own_cube, body)
-    return (own_cube, column) if column else None
+    return (own_cube, body, False) if _field_member(cubes, own_cube, body) else None
+
+
+def _dimension_sql_strings(dim):
+    def sql_strings(value):
+        if isinstance(value, dict):
+            for k, v in value.items():
+                if k == "sql":
+                    yield str(v)
+                else:
+                    yield from sql_strings(v)
+        elif isinstance(value, list):
+            for item in value:
+                yield from sql_strings(item)
+    yield from sql_strings({"sql": dim.get("sql"), "case": dim.get("case")})
+
+
+def _field_member(cubes, cname, name, seen=()):
+    """A local, acyclic dimension expression can be a relationship field."""
+    key = (cname, name)
+    if key in seen:
+        return False
+    dim = next((d for d in _as_named_list(cubes[cname].get("dimensions"),
+                                         f"cube '{cname}' dimensions")
+                if d.get("name") == name), None)
+    if dim is None or not _yields_a_same_named_field(dim):
+        return False
+    for body in cube_reference_bodies(" ".join(_dimension_sql_strings(dim))):
+        head, dot, tail = body.partition(".")
+        if head in ("CUBE", "TABLE", cname):
+            if not dot:
+                continue  # own alias in a raw-column reference
+            member = tail
+        elif dot:
+            return False  # a field cannot read another dataset
+        else:
+            member = head
+        if not _field_member(cubes, cname, member, seen + (key,)):
+            return False
+    return True
+
+
+def _local_dimension_expression(cubes, cname, name, *, _nested=False):
+    """Inline a local member chain into source SQL for a declared key/join field."""
+    dim = next(d for d in _as_named_list(cubes[cname].get("dimensions"),
+                                        f"cube '{cname}' dimensions") if d.get("name") == name)
+    def replace(match):
+        body = match.group(1).strip()
+        head, dot, tail = body.partition(".")
+        if head in ("CUBE", "TABLE", cname) and not dot:
+            return match.group(0)  # alias before a raw source column
+        member = tail if dot else head
+        nested = _local_dimension_expression(cubes, cname, member, _nested=True)
+        if nested is None:
+            return member
+        return f"({nested})" if has_top_level_operator(nested) else nested
+    def expand(sql):
+        protected = str(sql).replace("\\{", "\x00lb\x00").replace("\\}", "\x00rb\x00")
+        return _CUBE_REF_RE.sub(replace, protected)
+    if dim.get("case") is not None:
+        expanded = _case_expression(cname, name, dim["case"], expand,
+                                    lambda s: s.replace("\\{", "\x00lb\x00")
+                                               .replace("\\}", "\x00rb\x00"))
+    elif dim.get("sql") is None:
+        return None
+    else:
+        expanded = expand(dim["sql"])
+    if _nested:
+        return expanded
+    expanded = expanded.replace("\x00lb\x00", "\\{").replace("\x00rb\x00", "\\}")
+    return cube_sql_to_ossie(expanded, cname)[0]
 
 
 def _rebuild_join_sql(target, pairs):
-    """The canonical form export emits, used to decide whether the original has to
-    be stashed. The own side is always `{CUBE}` so the join keeps working when the
-    cube is extended, and both sides use the alias-dot raw-column form because
-    Ossie's from_columns/to_columns name columns, not members."""
+    """Canonical SQL for same-named scalar fields; other spellings are saved.
+
+    Computed fields and aliases need their original member/column bindings kept.
+    The saved SQL is guarded against later edits to those declared fields.
+    """
     return " AND ".join(
         "{CUBE}." + own + " = {" + target + "}." + other
         for own, other in pairs
@@ -2037,13 +2185,13 @@ def _valid_dataset_metric_expression(expression):
     Non-SQL alternatives remain opaque, but every alternative must have the
     Ossie expression shape before it can replace the native definition.
     """
-    if not isinstance(expression, dict) or not expression or expression.keys() - {"sql", "dialects"}:
+    if not isinstance(expression, dict) or not expression or expression.keys() - {"sql", "nonportable_dialects"}:
         return False
     if "sql" in expression and (not isinstance(expression["sql"], str) or not expression["sql"].strip()):
         return False
-    if "dialects" not in expression:
+    if "nonportable_dialects" not in expression:
         return True
-    entries = expression["dialects"]
+    entries = expression["nonportable_dialects"]
     dialects = {*SQL_DIALECT_READERS, DIALECT_OSSIE_SQL, "MDX", "TABLEAU", "MAQL",
                 "SIGMA", "THOUGHTSPOT", "DAX", "HOLISTICS_AQL"}
     return isinstance(entries, list) and (bool(entries) or "sql" in expression) and all(
@@ -2165,7 +2313,7 @@ def _metric_names_of(resolver, decomposed, *, scoped=()):
 
 def _convert_measures(cubes, pk_by_cube, plain_by_cube, fanned_out, relationships,
                       issues, source_dialect=None, *, restore_dataset_metrics=True,
-                      scope_native_metrics=True):
+                      declared_fields=None, scope_native_metrics=True):
     """Convert measures, restoring explicitly parked dataset-scoped metrics.
 
     A metric name is the measure name when globally unique, else
@@ -2183,14 +2331,15 @@ def _convert_measures(cubes, pk_by_cube, plain_by_cube, fanned_out, relationship
                                 source_dialect=source_dialect)
     member_names = _member_names_of(cubes)
     decomposed = _decomposed_measure_names(cubes)
-    origins = (_dataset_metric_origins(cubes, resolver, member_names)
+    local_fields = declared_fields or member_names
+    origins = (_dataset_metric_origins(cubes, resolver, local_fields)
                if restore_dataset_metrics else {})
     native = {}
     if scope_native_metrics and restore_dataset_metrics:
         local_resolver = _MeasureResolver(cubes, pk_by_cube, issues,
                                           source_dialect=source_dialect, dataset_scope=True)
         local_names = {name: set(fields) | set(pk_by_cube[name] or [])
-                       for name, fields in member_names.items()}
+                       for name, fields in local_fields.items()}
         for relationship in relationships:
             local_names[relationship["from"]].update(relationship["from_columns"])
             local_names[relationship["to"]].update(relationship["to_columns"])
@@ -2218,7 +2367,7 @@ def _convert_measures(cubes, pk_by_cube, plain_by_cube, fanned_out, relationship
                 # The local binding must be proven even when legacy model import
                 # allows opaque SQL. Retain that existing model-level fallback.
                 continue
-            local = (native_local_expression(expr, dialect, cname, fields=member_names[cname])
+            local = (native_local_expression(expr, dialect, cname, fields=local_fields[cname])
                      if expr is not None else None)
             if local:
                 native[key] = local
@@ -2345,7 +2494,7 @@ def _convert_measure(cname, mname, metric_name, measure, context, *, dataset_met
 
     metric = {
         "name": metric_name,
-        "expression": {"dialects": [{"dialect": resolver.source_dialect or DIALECT_ANSI,
+        "expression": {"nonportable_dialects": [{"dialect": resolver.source_dialect or DIALECT_ANSI,
                                      "expression": expr}]},
     }
     parked = parked_of(measure.get("meta"))

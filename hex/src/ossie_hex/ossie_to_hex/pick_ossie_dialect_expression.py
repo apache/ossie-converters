@@ -35,15 +35,15 @@ def dialect_expressions_of(
     dialect entry from it, letting the rest of the exporter treat every
     expression uniformly.
     """
-    if ossie_expression.dialects:
-        return ossie_expression.dialects
+    if ossie_expression.nonportable_dialects:
+        return ossie_expression.nonportable_dialects
     if ossie_expression.sql is not None:
         return [
             OssieDialectExpression(
                 dialect=PORTABLE_OSSIE_DIALECT, expression=ossie_expression.sql
             )
         ]
-    return ossie_expression.dialects
+    return ossie_expression.nonportable_dialects
 
 
 def pick_ossie_dialect_expression(

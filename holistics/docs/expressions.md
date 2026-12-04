@@ -26,7 +26,7 @@ translate AQL into SQL, and it does not re-render warehouse SQL from one dialect
 AQL is not SQL. `count(ecommerce_orders.id) | where(...) | of_all()` is relationship-aware, so no SQL
 rendering of it is correct without the dataset's whole relationship graph.
 
-The specification defines `dialects[]` as `{dialect, expression}` pairs, so a value a converter cannot
+The specification defines `nonportable_dialects[]` as `{dialect, expression}` pairs, so a value a converter cannot
 translate still travels, tagged with the language it is valid in. `HOLISTICS_AQL` is a member of the
 `Dialect` enumeration, registered the way `THOUGHTSPOT` was in
 [#351](https://github.com/apache/ossie/pull/351). An AQL body is therefore carried rather than stashed, and
@@ -108,7 +108,8 @@ is the closest thing to it, and it is an instance-local connection name chosen b
 connection.
 
 `to-ossie` therefore requires `--sql-dialect`. Its value is one of `ANSI_SQL`, `OSSIE_SQL_2026`, `BIGQUERY`,
-`DATABRICKS` or `SNOWFLAKE`, the Ossie dialects sqlglot can parse. The reverse path parses the expression to
-restore its field references, so a dialect outside that set would convert in one direction only.
+`CLICKHOUSE`, `DATABRICKS`, `POSTGRES`, `REDSHIFT`, `SNOWFLAKE` or `TRINO`, the Ossie dialects sqlglot can
+parse. The reverse path parses the expression to restore its field references, so a dialect outside that set
+would convert in one direction only.
 
 Part of the [Apache Ossie Holistics converter](../README.md). See also [the fixture](fixture.md), [the mapping](mapping.md), [measures](measures.md), [the HOLISTICS payload](vendor-payload.md), [Ossie to AML](reverse.md), [Ossie SQL to AQL](aql.md) and [limitations](limitations.md).

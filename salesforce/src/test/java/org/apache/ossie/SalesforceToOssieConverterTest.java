@@ -171,7 +171,7 @@ class SalesforceToOssieConverterTest {
 
         // Verify expression dialect structure
         Map<String, Object> expression = (Map<String, Object>) customerIdField.get("expression");
-        List<Map<String, Object>> dialects = (List<Map<String, Object>>) expression.get("dialects");
+        List<Map<String, Object>> dialects = (List<Map<String, Object>>) expression.get("nonportable_dialects");
         assertNotNull(dialects);
         assertEquals(1, dialects.size());
         assertEquals("TABLEAU", dialects.get(0).get("dialect"));
@@ -280,7 +280,7 @@ class SalesforceToOssieConverterTest {
         assertNotNull(metric1.get("expression"));
 
         Map<String, Object> expression = (Map<String, Object>) metric1.get("expression");
-        List<Map<String, Object>> dialects = (List<Map<String, Object>>) expression.get("dialects");
+        List<Map<String, Object>> dialects = (List<Map<String, Object>>) expression.get("nonportable_dialects");
         assertNotNull(dialects);
         assertEquals("TABLEAU", dialects.get(0).get("dialect"));
         assertEquals("SUM([Orders].[amount])", dialects.get(0).get("expression"));

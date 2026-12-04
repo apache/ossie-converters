@@ -23,25 +23,25 @@ datasets:
   fields:
   - name: order_id
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: order_id
     datatype: Integer
   - name: tenant_id
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: tenant_id
     datatype: Integer
   - name: external_order_id
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: external_order_id
     datatype: Integer
   - name: amount
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: amount
     datatype: Decimal
@@ -51,6 +51,6 @@ datasets:
 metrics:
 - name: total_amount
   expression:
-    dialects:
+    nonportable_dialects:
     - dialect: ANSI_SQL
       expression: SUM(orders.amount)

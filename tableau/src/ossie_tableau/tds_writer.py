@@ -142,8 +142,8 @@ def _dialect(expr, *names: str) -> str | None:
     return None
 
 
-def _pick(expr, wh) -> tuple[str | None, str | None]:
-    """The preferred SQL text of `expr` and the sqlglot dialect to read it with (None = generic ANSI)."""
+def _pick(expr, wh) -> tuple[str | None, str | type[sqlglot.Dialect] | None]:
+    """The preferred SQL text of `expr` and the sqlglot dialect to read it with."""
     sql, read, _ = pick_sql(expr, wh)
     return sql, read
 
@@ -324,7 +324,7 @@ def write_tds(doc: OssieSemanticModel, conn: Connection) -> TdsResult:
                 col_sql = col if not needs_quote(col) else '"' + col.replace('"', '""') + '"'
                 nf = OssieField.model_validate({
                     "name": col, "datatype": dt.value, "dimension": {},
-                    "expression": {"dialects": [{"dialect": "ANSI_SQL", "expression": col_sql}]},
+                    "expression": {"nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": col_sql}]},
                     "nonportable_extensions": [{"vendor_name": "TABLEAU", "data": {"hidden": True}}]})
                 extra.setdefault(dsn, []).append(nf)
                 declared[dsn][col.lower()] = nf
@@ -579,7 +579,7 @@ def write_tds(doc: OssieSemanticModel, conn: Connection) -> TdsResult:
 
     def _metric_sql_refs(sql: str, read: str | None) -> list[tuple[str | None, str]]:
         try:
-            tree = sqlglot.parse_one(sql, read=wh.sqlglot_dialect if read else read)
+            tree = sqlglot.parse_one(sql, read=read)
         except sqlglot.errors.SqlglotError:
             return [(a, b) for a, b in re.findall(r"\b([A-Za-z_][\w]*)\.([A-Za-z_][\w]*)\b", sql)]
         return [(c.table or None, c.name) for c in tree.find_all(exp.Column)]

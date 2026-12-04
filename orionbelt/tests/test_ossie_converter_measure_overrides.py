@@ -281,7 +281,7 @@ class TestMeasureAggregationRoundtrip:
         ossie = conv.OBMLtoOssie(obml).convert()
         metrics = {m["name"]: m for m in self._ossie_metrics(ossie)}
         assert "Total Revenue" in metrics
-        expr = metrics["Total Revenue"]["expression"]["dialects"][0]["expression"]
+        expr = metrics["Total Revenue"]["expression"]["nonportable_dialects"][0]["expression"]
         assert expr == 'MEASURE("Total Revenue")'
 
     def test_obml_to_ossie_stashes_aggregation_marker(self):

@@ -289,7 +289,7 @@ class MetricExpressionSemanticsTest {
         Map<String, Object> metric = Map.of(
                 "name", "fixture_metric",
                 "datatype", "Decimal",
-                "expression", Map.of("dialects", List.of(Map.of("dialect", dialect, "expression", sql))));
+                "expression", Map.of("nonportable_dialects", List.of(Map.of("dialect", dialect, "expression", sql))));
         Map<String, Object> source = Map.of("datasets", List.of(Map.of(
                 "name", "orders",
                 "fields", List.of(

@@ -63,7 +63,7 @@ datasets:
           sql: COUNT(*) FILTER (WHERE "Order Date" >= DATE '2024-01-01')
       - name: big_orders
         expression:
-          dialects:
+          nonportable_dialects:
             - dialect: DATABRICKS
               expression: count_if(amount > 100)
   - name: customers

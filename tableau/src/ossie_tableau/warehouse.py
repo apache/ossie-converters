@@ -25,8 +25,34 @@ import re
 
 from dataclasses import dataclass, field
 
+import sqlglot
+from sqlglot import exp
+
 ANSI_SQL = "ANSI_SQL"
 OSSIE_SQL_2026 = "OSSIE_SQL_2026"
+
+
+def _part_first(name: str, kind: type[exp.Expression]):
+    def build(args: list[exp.Expression]) -> exp.Expression:
+        if len(args) != 3:
+            return exp.Anonymous(this=name, expressions=args)
+        unit, mid, last = args
+        return kind(this=last, expression=mid, unit=exp.var(unit.name.upper()))
+    return build
+
+
+class OssieSQL(sqlglot.Dialect):
+    """Reader for OSSIE_SQL_2026: the generic grammar with the spec's part-first DATEDIFF/DATEADD.
+
+    The generic reader takes DATEDIFF(day, start, end) end-first with the last operand as the part, and leaves DATEADD
+    unparsed."""
+
+    class Parser(sqlglot.Parser):
+        FUNCTIONS = {
+            **sqlglot.Parser.FUNCTIONS,
+            "DATEDIFF": _part_first("DATEDIFF", exp.DateDiff),
+            "DATEADD": _part_first("DATEADD", exp.DateAdd),
+        }
 
 
 @dataclass(frozen=True)
@@ -122,19 +148,19 @@ def needs_quote(name: str, wh: Warehouse | None = None) -> bool:
 
 
 def dialect_value(expr, name: str) -> str | None:
-    """Expression text for `name` from an OssieExpression (`expr.sql` outranks `OSSIE_SQL_2026` in `dialects`)."""
+    """Expression text for `name` from an OssieExpression (`expr.sql` outranks `OSSIE_SQL_2026` in `nonportable_dialects`)."""
     if name == OSSIE_SQL_2026 and getattr(expr, "sql", None) is not None:
         return expr.sql
-    for d in getattr(expr, "dialects", None) or ():
+    for d in getattr(expr, "nonportable_dialects", None) or ():
         if d.dialect == name:
             return d.expression
     return None
 
 
-def pick_sql(expr, wh: Warehouse) -> tuple[str | None, str | None, str | None]:
+def pick_sql(expr, wh: Warehouse) -> tuple[str | None, str | type[sqlglot.Dialect] | None, str | None]:
     """Return `(sql, sqlglot_read_dialect, matched_ossie_dialect)` for `expr` on `wh`."""
     for name in (*wh.dialect_preference, OSSIE_SQL_2026):
         sql = dialect_value(expr, name)
         if sql is not None:
-            return sql, (wh.sqlglot_dialect if name == wh.ossie_dialect else None), name
+            return sql, ((wh.sqlglot_dialect or OssieSQL) if name == wh.ossie_dialect else OssieSQL), name
     return None, None, None
