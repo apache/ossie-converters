@@ -887,7 +887,7 @@ class TestMetricConversion:
         output = MSIToOssieConverter().convert(_manifest([orders], [metric])).output
 
         assert [field.name for field in _fields(output)] == [name for name, _ in fields]
-        assert _ossie_metrics(output)[0].expression.nonportable_dialects[0].expression == f"SUM({sql})"
+        assert _expression_text(_ossie_metrics(output)[0].expression) == f"SUM({sql})"
 
     @pytest.mark.parametrize("agg", [AggregationType.COUNT, AggregationType.SUM])
     def test_a_row_count_always_comes_back_as_portable_sum_1(self, agg: AggregationType) -> None:
