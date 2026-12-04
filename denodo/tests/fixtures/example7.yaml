@@ -1,0 +1,138 @@
+# Licensed to the Apache Software Foundation (ASF) under one
+# or more contributor license agreements.  See the NOTICE file
+# distributed with this work for additional information
+# regarding copyright ownership.  The ASF licenses this file
+# to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance
+# with the License.  You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+version: 0.3.0.dev0
+name: products_view_example_1
+datasets:
+- name: products
+  source: dw_dim_products
+  fields:
+  - name: product_name
+    expression:
+      sql: product_name
+  - name: product_sku
+    expression:
+      sql: products.sku
+  - name: product_key
+    expression:
+      sql: product_key
+    nonportable_extensions:
+    - vendor_name: DENODO
+      data: {"isAssociationField": true}
+- name: customers
+  source: dw_dim_customers
+  fields:
+  - name: customer_name
+    expression:
+      sql: concat(customers.last_name, ', ', customers.first_name)
+  - name: customer_email
+    expression:
+      sql: customers.email
+  - name: customer_id
+    expression:
+      sql: customers.customer_key
+  - name: customer_key
+    expression:
+      sql: customer_key
+    nonportable_extensions:
+    - vendor_name: DENODO
+      data: {"isAssociationField": true}
+- name: dates
+  source: dw_dim_date
+  fields:
+  - name: date_full
+    expression:
+      sql: dates.full_date
+  - name: year
+    expression:
+      sql: getyear(dates.full_date)
+  - name: date_key
+    expression:
+      sql: date_key
+    nonportable_extensions:
+    - vendor_name: DENODO
+      data: {"isAssociationField": true}
+- name: sales
+  source: dw_fact_sales
+  fields:
+  - name: unit_price_sales
+    expression:
+      sql: sales.unit_price
+  - name: customer_key
+    expression:
+      sql: customer_key
+    nonportable_extensions:
+    - vendor_name: DENODO
+      data: {"isAssociationField": true}
+  - name: product_key
+    expression:
+      sql: product_key
+    nonportable_extensions:
+    - vendor_name: DENODO
+      data: {"isAssociationField": true}
+  - name: date_key
+    expression:
+      sql: date_key
+    nonportable_extensions:
+    - vendor_name: DENODO
+      data: {"isAssociationField": true}
+  - name: quantity
+    expression:
+      sql: quantity
+    nonportable_extensions:
+    - vendor_name: DENODO
+      data: {"isMetricField": true}
+  - name: sale_id
+    expression:
+      sql: sale_id
+    nonportable_extensions:
+    - vendor_name: DENODO
+      data: {"isMetricField": true}
+relationships:
+- name: dw_dim_customers_dw_fact_sales
+  from: sales
+  to: customers
+  from_columns: [customer_key]
+  to_columns: [customer_key]
+  nonportable_extensions:
+  - vendor_name: DENODO
+    data: {"from_columns": {"relation": "1", "fields_replace": [{"customer_key": "round(customer_key)"}]}}
+- name: dw_dim_products_dw_fact_sales
+  from: sales
+  to: products
+  from_columns: [product_key]
+  to_columns: [product_key]
+  nonportable_extensions:
+  - vendor_name: DENODO
+    data: {"from_columns": {"relation": "1"}}
+- name: dw_dim_date_dw_fact_sales
+  from: sales
+  to: dates
+  from_columns: [date_key]
+  to_columns: [date_key]
+  nonportable_extensions:
+  - vendor_name: DENODO
+    data: {"from_columns": {"relation": "1"}}
+metrics:
+- name: total_quantity
+  expression:
+    sql: sum(sales.quantity)
+- name: avg_quantity
+  expression:
+    sql: avg(sales.quantity)
+- name: number_sales
+  expression:
+    sql: count(sales.sale_id)

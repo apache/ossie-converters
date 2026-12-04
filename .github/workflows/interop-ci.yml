@@ -58,6 +58,7 @@ on:
       - 'shacl/**'
       - 'polaris/**'
       - 'salesforce/**'
+      - 'denodo/**'
   pull_request:
     branches: [main]
     paths:
@@ -98,6 +99,7 @@ on:
       - 'shacl/**'
       - 'polaris/**'
       - 'salesforce/**'
+      - 'denodo/**'
   workflow_dispatch:
 
 permissions:
