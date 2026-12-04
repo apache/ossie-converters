@@ -1727,6 +1727,35 @@ def test_a_stale_relationship_that_carries_no_role_filter_is_removed(model):
         assert report in reports
 
 
+def test_an_ossie_relationship_on_a_renamed_field_that_carries_a_role_filter_stops_the_export(
+    model,
+):
+    # The relationship itself is in the Apache Ossie document, and skipped on export
+    # because the field it names is gone.
+    with pytest.raises(
+        ConversionError,
+        match=r"relationship 'Sales_CustomerKey_to_Customer_CustomerKey' carries the filter "
+        r"of role 'By Customer' from 'Customer' to 'Sales', and column "
+        r"'Sales'\[CustomerKey\] is not in the model",
+    ):
+        _export_edited(
+            model,
+            _with_role_filter("Customer", role="By Customer"),
+            _renamed_field("Sales", "CustomerKey", "CustKey"),
+        )
+
+
+def test_an_ossie_relationship_that_carries_no_role_filter_is_skipped(model):
+    # The role filters Sales, the many side, so the relationship carries no filter.
+    bim, reports = _export_edited(model, _renamed_field("Sales", "CustomerKey", "CustKey"))
+
+    assert "a1b2c3d4" not in _relationship_names(bim)
+    assert (
+        "[relationship 'Sales_CustomerKey_to_Customer_CustomerKey'] column "
+        "'Sales'[CustomerKey] is not in the model; relationship skipped" in reports
+    )
+
+
 def test_stale_permissions_and_relationships_are_named_in_one_error(model):
     with pytest.raises(ConversionError) as raised:
         _export_edited(

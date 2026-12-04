@@ -294,7 +294,7 @@ def convert_ossie_to_semantic_model(
     _apply_measures(tables, semantic_model.get("metrics") or [])
     _restore_excluded_measures(tables, stash.get("excludedMeasures") or [])
 
-    relationships = _convert_relationships(
+    relationships, skipped_relationships = _convert_relationships(
         semantic_model.get("relationships") or [], table_columns
     )
     relationships.extend(stash.get("excludedRelationships") or [])
@@ -319,7 +319,7 @@ def convert_ossie_to_semantic_model(
     for key, value in stash.items():
         if key not in _STASH_CONTROL_KEYS:
             model.setdefault(key, value)
-    _drop_stale_references(model)
+    _drop_stale_references(model, skipped_relationships)
     model.setdefault("culture", "en-US")
     _apply_ai_context(model, semantic_model.get("ai_context"))
 
@@ -1066,7 +1066,14 @@ def _restore_excluded_measures(tables, excluded_measures):
 
 
 def _convert_relationships(relationships, table_columns):
+    """Convert the Apache Ossie relationships to TMSL.
+
+    Also returns the relationships skipped because they name a dataset or field that is
+    not in the document, each with the missing object, so :func:`_check_roles` can stop
+    on one that would carry a role's filter.
+    """
     converted = []
+    skipped = []
     for index, relationship in enumerate(relationships):
         source_path = f"/relationships/{index}"
         if not isinstance(relationship, dict):
@@ -1099,9 +1106,13 @@ def _convert_relationships(relationships, table_columns):
         from_table = relationship.get("from")
         to_table = relationship.get("to")
         from_column, to_column = from_columns[0], to_columns[0]
-        if not _endpoints_exist(scope, table_columns, from_table, from_column,
-                                to_table, to_column):
+        missing = _missing_ossie_endpoint(
+            table_columns, from_table, from_column, to_table, to_column
+        )
+        if missing is not None:
+            warn(scope, f"{missing} is not in the model; relationship skipped")
             record("relationship", source_path, relationship, "dropped", reason="missing_endpoint")
+            skipped.append((_skipped_relationship(relationship, stash), missing))
             continue
 
         endpoints = [from_table, from_column, to_table, to_column]
@@ -1136,7 +1147,26 @@ def _convert_relationships(relationships, table_columns):
             "relationship", source_path, relationship, "translated",
             target_name=tmsl["name"], dropped_properties=dropped_properties or None,
         )
-    return converted
+    return converted, skipped
+
+
+def _skipped_relationship(relationship, stash):
+    """The filtering properties of a skipped relationship, for :func:`_check_roles`.
+
+    The endpoints stay in Apache Ossie orientation, where ``to`` is the one side, so a
+    filter flows from ``toTable`` to ``fromTable`` as in TMSL. A rename does not change
+    how the relationship filters, so the stashed properties are used even though the
+    endpoints they were recorded for no longer match.
+    """
+    skipped = {
+        "name": relationship.get("name", "<unnamed>"),
+        "fromTable": relationship.get("from"),
+        "toTable": relationship.get("to"),
+    }
+    for key in ("fromCardinality", "toCardinality", "isActive", "securityFilteringBehavior"):
+        if key in stash:
+            skipped[key] = stash[key]
+    return skipped
 
 
 def _relationship_name(relationship, stash, endpoints):
@@ -1160,18 +1190,13 @@ def _generated_relationship_name(endpoints):
     return f"{endpoints[0]}_{endpoints[1]}_to_{endpoints[2]}_{endpoints[3]}"
 
 
-def _endpoints_exist(scope, table_columns, from_table, from_column, to_table, to_column):
+def _missing_ossie_endpoint(table_columns, from_table, from_column, to_table, to_column):
     for table, column in ((from_table, from_column), (to_table, to_column)):
         if table not in table_columns:
-            warn(scope, f"table '{table}' is not in the model; relationship skipped")
-            return False
+            return f"table '{table}'"
         if column not in table_columns[table]:
-            warn(
-                scope,
-                f"column '{table}'[{column}] is not in the model; relationship skipped",
-            )
-            return False
-    return True
+            return f"column '{table}'[{column}]"
+    return None
 
 
 # ---------------------------------------------------------------------------
@@ -1179,7 +1204,7 @@ def _endpoints_exist(scope, table_columns, from_table, from_column, to_table, to
 # ---------------------------------------------------------------------------
 
 
-def _drop_stale_references(model):
+def _drop_stale_references(model, skipped_relationships=()):
     """Remove replayed Power BI objects that name an object no longer in the model.
 
     Perspectives, roles, hierarchies and the other objects Apache Ossie cannot represent
@@ -1188,9 +1213,11 @@ def _drop_stale_references(model):
     that is gone; TOM rejects such a model, and a TMDL folder written from it cannot be
     read back. Each such reference is removed, as Power BI Desktop removes it when the
     object is deleted there, and reported. Role permissions, and relationships that
-    carry a role's filter, are the exception: see :func:`_check_roles`. DAX is not
-    parsed, so a role filter or a measure that
-    mentions a deleted object is left as it is.
+    carry a role's filter, are the exception: see :func:`_check_roles`, which also
+    checks the Apache Ossie relationships ``_convert_relationships`` skipped
+    (``skipped_relationships``, pairs of a relationship and the object it is missing).
+    DAX is not parsed, so a role filter or a measure that mentions a deleted object is
+    left as it is.
 
     The stash payloads are detached copies (see ``read_stash``), so they are edited in
     place. Power BI resolves names case-insensitively, and so does this check.
@@ -1198,7 +1225,11 @@ def _drop_stale_references(model):
     tables = [t for t in model["tables"] if isinstance(t, dict) and t.get("name")]
     columns = {_key(t["name"]): _names(t.get("columns")) for t in tables}
     measures = {_key(t["name"]): _names(t.get("measures")) for t in tables}
-    _check_roles(_dicts(model.get("roles")), _dicts(model.get("relationships")), columns)
+    checked_relationships = [
+        (r, _missing_endpoint(r, columns)) for r in _dicts(model.get("relationships"))
+    ]
+    checked_relationships.extend(skipped_relationships)
+    _check_roles(_dicts(model.get("roles")), checked_relationships, columns)
 
     for table in tables:
         _drop_stale_sort_by_columns(table, columns[_key(table["name"])])
@@ -1378,8 +1409,10 @@ def _check_roles(roles, relationships, columns):
             + ". A role permission, or a relationship that carries a role's filter, is "
             "not removed, because the object it names may have been renamed rather than "
             "deleted, and removing it would lift the role's restriction. Rename or remove "
-            "it in the roles or excludedRelationships of the model's POWER_BI "
-            "nonportable_extensions, then export again."
+            "it, then export again: role permissions are in the roles, and relationships "
+            "kept aside on import in the excludedRelationships, of the model's POWER_BI "
+            "nonportable_extensions; other relationships are in the document's "
+            "relationships."
         )
 
 
@@ -1410,16 +1443,18 @@ def _stale_filter_relationships(roles, relationships, columns):
     relationship or one that filters security both ways. Stale relationships are
     followed too, so every one on the way is named. Inactive relationships carry no
     filter, so they are removed as other stale references are.
+
+    ``relationships`` are pairs of a TMSL-shaped relationship and the table or column it
+    names that is not in the model, or None.
     """
     directions = []
-    for relationship in relationships:
+    for relationship, missing in relationships:
         if relationship.get("isActive", True) is False:
             continue
         from_table = relationship.get("fromTable")
         to_table = relationship.get("toTable")
         if from_table is None or to_table is None:
             continue
-        missing = _missing_endpoint(relationship, columns)
         directions.append((to_table, from_table, relationship, missing))
         if _filters_security_both_ways(relationship):
             directions.append((from_table, to_table, relationship, missing))

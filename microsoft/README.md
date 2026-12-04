@@ -582,17 +582,19 @@ date table variations and relationships kept aside on import. DAX is not parsed,
 role filter or measure that mentions a removed object is left as it is.
 
 Role security is the exception: export stops with an error naming each role permission
-whose table or column is gone, and each relationship kept aside on import whose table or
-column is gone while it carries a role's row filter to another table. A role's filter
-follows active relationships from the tables it filters, from the one side to the many
-side (for a many-to-many relationship, from its `toTable` to its `fromTable`), and both
-ways for a one-to-one relationship or one with `securityFilteringBehavior:
-bothDirections`. A rename cannot be told apart from a deletion, and removing the
-permission of a renamed column would make it visible to the role, while removing the
-permission of a renamed table, or a relationship that carries the filter, would lift the
-row filter from a table. Rename or remove the permission or relationship in the `roles`
-or `excludedRelationships` of the model's `POWER_BI` extension, then export again. Other
-stale relationships kept aside, such as inactive ones, are removed and reported.
+whose table or column is gone, and each relationship whose table or column is gone while
+it carries a role's row filter to another table, whether it was kept aside on import or
+is in the Apache Ossie document. A role's filter follows active relationships from the
+tables it filters, from the one side to the many side (for a many-to-many relationship,
+from its `toTable` to its `fromTable`), and both ways for a one-to-one relationship or
+one with `securityFilteringBehavior: bothDirections`. A rename cannot be told apart from
+a deletion, and removing the permission of a renamed column would make it visible to the
+role, while removing the permission of a renamed table, or a relationship that carries
+the filter, would lift the row filter from a table. Rename or remove the permission or
+relationship, then export again: permissions are in the `roles`, and relationships kept
+aside in the `excludedRelationships`, of the model's `POWER_BI` extension; the others
+are in the document's `relationships`. Other stale relationships, such as inactive ones
+or ones that carry no role's filter, are removed and reported.
 
 Purely presentational properties (`isHidden`, `displayFolder`, `formatString`) are
 preserved just as faithfully but are not reported: a warning on every cosmetic property
