@@ -581,11 +581,18 @@ translations, hierarchy levels (and a hierarchy with no level left), sort-by col
 date table variations and relationships kept aside on import. DAX is not parsed, so a
 role filter or measure that mentions a removed object is left as it is.
 
-Role table and column permissions are the exception: export stops with an error naming
-each role permission whose table or column is gone. A rename cannot be told apart from a
-deletion, and removing the permission of a renamed column would make it visible to the
-role, or lift the row filter of a renamed table. Rename or remove the permission in the
-`roles` of the model's `POWER_BI` extension, then export again.
+Role security is the exception: export stops with an error naming each role permission
+whose table or column is gone, and each relationship kept aside on import whose table or
+column is gone while it carries a role's row filter to another table. A role's filter
+follows active relationships from the tables it filters, from the one side to the many
+side (for a many-to-many relationship, from its `toTable` to its `fromTable`), and both
+ways for a one-to-one relationship or one with `securityFilteringBehavior:
+bothDirections`. A rename cannot be told apart from a deletion, and removing the
+permission of a renamed column would make it visible to the role, while removing the
+permission of a renamed table, or a relationship that carries the filter, would lift the
+row filter from a table. Rename or remove the permission or relationship in the `roles`
+or `excludedRelationships` of the model's `POWER_BI` extension, then export again. Other
+stale relationships kept aside, such as inactive ones, are removed and reported.
 
 Purely presentational properties (`isHidden`, `displayFolder`, `formatString`) are
 preserved just as faithfully but are not reported: a warning on every cosmetic property

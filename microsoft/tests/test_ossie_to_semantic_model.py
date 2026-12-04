@@ -1627,6 +1627,125 @@ def test_every_stale_role_permission_is_named_in_one_error(model):
     assert "POWER_BI" in message
 
 
+# Row-level security filters travel through active relationships, so removing a stale
+# relationship that carries a role's filter would lift it from the table it reaches. As
+# with permissions, a rename cannot be told apart from a deletion, so export stops.
+
+
+def _with_role_filter(table, role="By Table"):
+    def add_role(stash):
+        stash["roles"].append(
+            {"name": role, "modelPermission": "read", "tablePermissions": [
+                {"name": table, "filterExpression": "TRUE()"}
+            ]}
+        )
+
+    return _with_model_stash(add_role)
+
+
+def _with_relationship_kept_aside(name, **properties):
+    def change(stash):
+        next(r for r in stash["excludedRelationships"] if r["name"] == name).update(
+            properties
+        )
+
+    return _with_model_stash(change)
+
+
+def test_a_stale_relationship_that_carries_a_role_filter_stops_the_export(model):
+    with pytest.raises(
+        ConversionError,
+        match=r"relationship 'many-to-many' carries the filter of role 'By Country' from "
+        r"'Customer' to 'Sales', and column 'Sales'\[Amount\] is not in the model",
+    ):
+        _export_edited(
+            model,
+            _with_role_filter("Customer", role="By Country"),
+            _renamed_field("Sales", "Amount", "Revenue"),
+        )
+
+
+@pytest.mark.parametrize(
+    "properties",
+    [
+        {"securityFilteringBehavior": "bothDirections"},
+        {"fromCardinality": "one", "toCardinality": "one"},
+    ],
+    ids=["both-directions", "one-to-one"],
+)
+def test_a_relationship_that_filters_both_ways_carries_a_filter_from_the_many_side(
+    model, properties
+):
+    with pytest.raises(
+        ConversionError,
+        match=r"relationship 'many-to-many' carries the filter of role 'Regional Manager' "
+        r"from 'Sales' to 'Customer', and column 'Customer'\[Country\] is not in the model",
+    ):
+        _export_edited(
+            model,
+            _with_relationship_kept_aside("many-to-many", **properties),
+            _without_field("Customer", "Country"),
+        )
+
+
+def test_a_role_filter_is_followed_through_the_tables_it_reaches(model):
+    # Calendar filters Sales through an Apache Ossie relationship, and Sales filters
+    # Customer through the many-to-many relationship kept aside on import.
+    with pytest.raises(
+        ConversionError,
+        match=r"relationship 'many-to-many' carries the filter of role 'By Calendar' from "
+        r"'Sales' to 'Customer'",
+    ):
+        _export_edited(
+            model,
+            _with_model_stash(_without_role_permissions),
+            _with_role_filter("Calendar", role="By Calendar"),
+            _with_relationship_kept_aside(
+                "many-to-many", securityFilteringBehavior="bothDirections"
+            ),
+            _without_field("Customer", "Country"),
+        )
+
+
+def test_a_stale_relationship_that_carries_no_role_filter_is_removed(model):
+    # The inactive relationship carries no filter, and the many-to-many one filters
+    # Sales from Customer, not the other way, so neither carries the role's filter.
+    bim, reports = _export_edited(
+        model,
+        _with_role_filter("Calendar"),
+        _without_field("Sales", "ShipDate"),
+        _without_field("Customer", "Country"),
+    )
+
+    assert not {"inactive-one", "many-to-many"} & _relationship_names(bim)
+    for report in (
+        "[relationship 'inactive-one'] column 'Sales'[ShipDate] is not in the model; "
+        "relationship removed",
+        "[relationship 'many-to-many'] column 'Customer'[Country] is not in the model; "
+        "relationship removed",
+    ):
+        assert report in reports
+
+
+def test_stale_permissions_and_relationships_are_named_in_one_error(model):
+    with pytest.raises(ConversionError) as raised:
+        _export_edited(
+            model,
+            _with_role_filter("Customer", role="By Country"),
+            _with_role_filter("Calendar", role="By Calendar"),
+            _renamed_field("Sales", "Amount", "Revenue"),
+            _without_dataset("Calendar"),
+        )
+
+    message = str(raised.value)
+    for stale in (
+        "role 'By Calendar' has a table permission on 'Calendar', which is not in the model",
+        "relationship 'many-to-many' carries the filter of role 'By Country'",
+    ):
+        assert stale in message
+    assert "excludedRelationships" in message
+
+
 def test_a_variation_is_removed_with_its_relationship(model):
     def remove_the_local_date_table(stash):
         stash["excludedTables"].remove(

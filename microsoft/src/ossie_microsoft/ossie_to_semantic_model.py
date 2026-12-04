@@ -1187,8 +1187,9 @@ def _drop_stale_references(model):
     document that deletes or renames a metric, field or dataset, they can name an object
     that is gone; TOM rejects such a model, and a TMDL folder written from it cannot be
     read back. Each such reference is removed, as Power BI Desktop removes it when the
-    object is deleted there, and reported. Role permissions are the exception: see
-    :func:`_check_permissions`. DAX is not parsed, so a role filter or a measure that
+    object is deleted there, and reported. Role permissions, and relationships that
+    carry a role's filter, are the exception: see :func:`_check_roles`. DAX is not
+    parsed, so a role filter or a measure that
     mentions a deleted object is left as it is.
 
     The stash payloads are detached copies (see ``read_stash``), so they are edited in
@@ -1197,7 +1198,7 @@ def _drop_stale_references(model):
     tables = [t for t in model["tables"] if isinstance(t, dict) and t.get("name")]
     columns = {_key(t["name"]): _names(t.get("columns")) for t in tables}
     measures = {_key(t["name"]): _names(t.get("measures")) for t in tables}
-    _check_permissions(_dicts(model.get("roles")), columns)
+    _check_roles(_dicts(model.get("roles")), _dicts(model.get("relationships")), columns)
 
     for table in tables:
         _drop_stale_sort_by_columns(table, columns[_key(table["name"])])
@@ -1286,23 +1287,28 @@ def _drop_stale_levels(table, own_columns):
 
 def _stale_relationship(relationship, columns):
     """Report and return True when a relationship names a missing table or column."""
+    missing = _missing_endpoint(relationship, columns)
+    if missing is None:
+        return False
+    warn(
+        f"relationship '{relationship.get('name', '<unnamed>')}'",
+        f"{missing} is not in the model; relationship removed",
+    )
+    return True
+
+
+def _missing_endpoint(relationship, columns):
+    """Describe the first table or column a relationship names that is not in the model."""
     for side in ("from", "to"):
         table = relationship.get(f"{side}Table")
         column = relationship.get(f"{side}Column")
         if table is None:
             continue
         if _key(table) not in columns:
-            missing = f"table '{table}'"
-        elif column is not None and _key(column) not in columns[_key(table)]:
-            missing = f"column '{table}'[{column}]"
-        else:
-            continue
-        warn(
-            f"relationship '{relationship.get('name', '<unnamed>')}'",
-            f"{missing} is not in the model; relationship removed",
-        )
-        return True
-    return False
+            return f"table '{table}'"
+        if column is not None and _key(column) not in columns[_key(table)]:
+            return f"column '{table}'[{column}]"
+    return None
 
 
 def _drop_stale_variations(table, relationship_names, hierarchies):
@@ -1351,36 +1357,106 @@ def _drop_stale_perspective_members(perspective, columns, measures, hierarchies)
     )
 
 
-def _check_permissions(roles, columns):
-    """Stop on a role permission that names a table or column no longer in the model.
+def _check_roles(roles, relationships, columns):
+    """Stop on a stale reference that a role's restriction depends on.
 
-    A permission is security, and a rename cannot be told apart from a deletion here.
-    Removing the permission of a renamed column would show it to the role, and removing
-    that of a renamed table would lift the role's row filter, while whoever edited the
-    document cannot see the roles. So, unlike the other stale references, these stop the
-    export; all of them are named at once, so they can be fixed in one pass.
+    A role permission that names a table or column no longer in the model, and a stale
+    active relationship that carries a role's row filter to another table, are security,
+    and a rename cannot be told apart from a deletion here. Removing the permission of a
+    renamed column would show it to the role; removing that of a renamed table, or a
+    relationship whose column was renamed, would lift the role's row filter from a table,
+    while whoever edited the document cannot see the roles. So, unlike the other stale
+    references, these stop the export; all of them are named at once, so they can be
+    fixed in one pass.
     """
+    stale = _stale_permissions(roles, columns) + _stale_filter_relationships(
+        roles, relationships, columns
+    )
+    if stale:
+        raise ConversionError(
+            "; ".join(stale)
+            + ". A role permission, or a relationship that carries a role's filter, is "
+            "not removed, because the object it names may have been renamed rather than "
+            "deleted, and removing it would lift the role's restriction. Rename or remove "
+            "it in the roles or excludedRelationships of the model's POWER_BI "
+            "nonportable_extensions, then export again."
+        )
+
+
+def _stale_permissions(roles, columns):
     stale = []
     for role in roles:
         prefix = f"role '{role.get('name')}' has a"
         for permission in _dicts(role.get("tablePermissions")):
             table = permission.get("name")
             if _key(table) not in columns:
-                stale.append(f"{prefix} table permission on '{table}'")
+                stale.append(f"{prefix} table permission on '{table}', which is not in the model")
                 continue
             stale.extend(
-                f"{prefix} column permission on '{table}'[{column.get('name')}]"
+                f"{prefix} column permission on '{table}'[{column.get('name')}], which is "
+                "not in the model"
                 for column in _dicts(permission.get("columnPermissions"))
                 if _key(column.get("name")) not in columns[_key(table)]
             )
-    if stale:
-        raise ConversionError(
-            "; ".join(f"{entry}, which is not in the model" for entry in stale)
-            + ". A role permission is not removed, because the object may have been "
-            "renamed rather than deleted, and removing it would lift the role's "
-            "restriction. Rename or remove the permission in the roles of the model's "
-            "POWER_BI nonportable_extensions, then export again."
-        )
+    return stale
+
+
+def _stale_filter_relationships(roles, relationships, columns):
+    """Name each stale relationship that carries a role's row filter to another table.
+
+    A role's filter reaches every table that active relationships filter from a table
+    the role filters: from the one side to the many side (from ``toTable`` to
+    ``fromTable``, as for a many-to-many relationship), and both ways for a one-to-one
+    relationship or one that filters security both ways. Stale relationships are
+    followed too, so every one on the way is named. Inactive relationships carry no
+    filter, so they are removed as other stale references are.
+    """
+    directions = []
+    for relationship in relationships:
+        if relationship.get("isActive", True) is False:
+            continue
+        from_table = relationship.get("fromTable")
+        to_table = relationship.get("toTable")
+        if from_table is None or to_table is None:
+            continue
+        missing = _missing_endpoint(relationship, columns)
+        directions.append((to_table, from_table, relationship, missing))
+        if _filters_security_both_ways(relationship):
+            directions.append((from_table, to_table, relationship, missing))
+
+    stale = []
+    for role in roles:
+        filtered = [
+            permission.get("name")
+            for permission in _dicts(role.get("tablePermissions"))
+            if permission.get("filterExpression") and _key(permission.get("name")) in columns
+        ]
+        reached = {_key(table) for table in filtered}
+        named = set()
+        while filtered:
+            table = filtered.pop(0)
+            for source, target, relationship, missing in directions:
+                if _key(source) != _key(table):
+                    continue
+                if missing is not None and id(relationship) not in named:
+                    named.add(id(relationship))
+                    stale.append(
+                        f"relationship '{relationship.get('name', '<unnamed>')}' carries "
+                        f"the filter of role '{role.get('name')}' from '{source}' to "
+                        f"'{target}', and {missing} is not in the model"
+                    )
+                if _key(target) not in reached:
+                    reached.add(_key(target))
+                    filtered.append(target)
+    return stale
+
+
+def _filters_security_both_ways(relationship):
+    one_to_one = (
+        relationship.get("fromCardinality", "many") == "one"
+        and relationship.get("toCardinality", "one") == "one"
+    )
+    return one_to_one or relationship.get("securityFilteringBehavior") == "bothDirections"
 
 
 def _drop_stale_translations(culture, columns, measures, hierarchies):
