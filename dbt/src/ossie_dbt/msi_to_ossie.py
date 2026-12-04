@@ -22,6 +22,10 @@ from dataclasses import dataclass
 from itertools import combinations
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
+import sqlglot
+from sqlglot import exp
+from sqlglot.errors import SqlglotError
+
 from ossie import (
     OssieNonportableExtension,
     OssieDataType,
@@ -38,7 +42,7 @@ from ossie import (
 )
 from ossie_dbt.converter_issues import ConverterIssue, ConverterIssueType, ConverterResult
 from ossie_dbt.ratio_helpers import unchanged_ratio_helpers
-from ossie_dbt.expression_utils import _is_constant_expr
+from ossie_dbt.expression_utils import _is_constant_expr, column_span, replace_columns_in_sql
 from ossie_dbt.filter_utils import _collect_filter_templates, _render_metric_filter
 
 from metricflow_semantic_interfaces.enum_extension import assert_values_exhausted
@@ -522,8 +526,10 @@ class MSIToOssieConverter:
         col = metric.type_params.expr if metric.type_params.expr is not None else metric.name
         dataset = dataset_index[agg_params_obj.semantic_model]
         measure = metric.type_params.measure
-        col = self._qualify_col(col, dataset, measure.name if measure else None)
-        return self._build_agg_expression(agg_params_obj.agg, col, agg_params_obj.agg_params, filter_sql)
+        qualified = self._qualify_col(col, dataset, measure.name if measure else None)
+        if qualified == col:
+            qualified = self._qualify_compound_input(col, dataset)
+        return self._build_agg_expression(agg_params_obj.agg, qualified, agg_params_obj.agg_params, filter_sql)
 
     @staticmethod
     def _aggregates_a_constant(metric: Metric) -> bool:
@@ -565,6 +571,51 @@ class MSIToOssieConverter:
             field = self._matching_field(dataset, source_col, None) or source_col
             return f"CASE WHEN {dataset.name}.{field} IS NOT NULL THEN 1 ELSE 0 END"
         return col
+
+    def _sql_reader(self) -> str:
+        # SQLGlot's Snowflake reader handles Ossie's unit-first DATEADD and DATEDIFF.
+        if self._dialect in (None, OssieDialect.ANSI_SQL, OssieDialect.OSSIE_SQL_2026):
+            return "snowflake"
+        reader = self._dialect.lower()
+        try:
+            sqlglot.Dialect.get_or_raise(reader)
+        except ValueError:
+            return "snowflake"
+        return reader
+
+    def _qualify_compound_input(self, sql: str, dataset: OssieDataset) -> str:
+        """Qualify a compound input when every column has a matching declared field."""
+        reader = self._sql_reader()
+        try:
+            statements = sqlglot.parse(sql, read=reader)
+        except SqlglotError:
+            return sql
+        if len(statements) != 1 or statements[0] is None:
+            return sql
+        tree = statements[0]
+        if isinstance(tree, exp.Column) or tree.find(exp.Query, exp.Alias, exp.AggFunc, exp.Window, exp.Star):
+            return sql
+
+        fields = {field.name: field.expression for field in dataset.fields or []}
+        dataset_sql = exp.to_identifier(dataset.name).sql(dialect=reader)
+        replacements: dict[tuple[int, int], str] = {}
+        for column in tree.find_all(exp.Column):
+            field = fields.get(column.name)
+            if field is None or column.db or column.catalog or (column.table and column.table != dataset.name):
+                return sql
+            field_sql = field.sql if field.sql is not None else field.nonportable_dialects[0].expression
+            if field_sql.strip() != column.this.sql(dialect=reader):
+                return sql
+            if not column.table:
+                span = column_span(column)
+                if span is None:
+                    return sql
+                start, end = span
+                replacements[span] = f"{dataset_sql}.{sql[start:end]}"
+        try:
+            return replace_columns_in_sql(sql, replacements)
+        except ValueError:
+            return sql
 
     def _resolve_cumulative(
         self,
