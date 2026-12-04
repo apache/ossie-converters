@@ -220,7 +220,7 @@ ontology:
 
 # ---- Mapping: data-product dataset → ontology ----------------------------
 # The logical layer below is a minimal BDC-data-product-shaped semantic model;
-# expressions use the OSI_SQL_2026 core subset.
+# field expressions are canonical `sql`, the portable OSSIE_SQL_2026 form.
 
 ontology_mappings:
 
@@ -241,33 +241,23 @@ ontology_mappings:
           fields:
             - name: BUSINESS_PARTNER
               expression:
-                dialects:
-                  - dialect: ANSI_SQL
-                    expression: "BUSINESS_PARTNER"
+                sql: "BUSINESS_PARTNER"
               datatype: String
             - name: SALES_ORG
               expression:
-                dialects:
-                  - dialect: ANSI_SQL
-                    expression: "SALES_ORG"
+                sql: "SALES_ORG"
               datatype: String
             - name: DISTR_CHANNEL
               expression:
-                dialects:
-                  - dialect: ANSI_SQL
-                    expression: "DISTR_CHANNEL"
+                sql: "DISTR_CHANNEL"
               datatype: String
             - name: DIVISION
               expression:
-                dialects:
-                  - dialect: ANSI_SQL
-                    expression: "DIVISION"
+                sql: "DIVISION"
               datatype: String
             - name: DELIVERY_BLOCK
               expression:
-                dialects:
-                  - dialect: ANSI_SQL
-                    expression: "DELIVERY_BLOCK"
+                sql: "DELIVERY_BLOCK"
               datatype: String
         - name: BUSINESS_PARTNER
           source: "master_data.business_partner"
@@ -275,27 +265,19 @@ ontology_mappings:
           fields:
             - name: BP_NUMBER
               expression:
-                dialects:
-                  - dialect: ANSI_SQL
-                    expression: "BP_NUMBER"
+                sql: "BP_NUMBER"
               datatype: String
             - name: BP_CATEGORY
               expression:
-                dialects:
-                  - dialect: ANSI_SQL
-                    expression: "BP_CATEGORY"
+                sql: "BP_CATEGORY"
               datatype: String
             - name: BP_FULL_NAME
               expression:
-                dialects:
-                  - dialect: ANSI_SQL
-                    expression: "BP_FULL_NAME"
+                sql: "BP_FULL_NAME"
               datatype: String
             - name: COUNTRY
               expression:
-                dialects:
-                  - dialect: ANSI_SQL
-                    expression: "COUNTRY"
+                sql: "COUNTRY"
               datatype: String
         - name: CUSTOMER
           description: "Customer role records (I_Customer-shaped): one row per business partner that acts as a customer."
@@ -304,15 +286,11 @@ ontology_mappings:
           fields:
             - name: CUSTOMER
               expression:
-                dialects:
-                  - dialect: ANSI_SQL
-                    expression: "CUSTOMER"
+                sql: "CUSTOMER"
               datatype: String
             - name: BUSINESS_PARTNER
               expression:
-                dialects:
-                  - dialect: ANSI_SQL
-                    expression: "BUSINESS_PARTNER"
+                sql: "BUSINESS_PARTNER"
               datatype: String
     concept_mappings:
 
