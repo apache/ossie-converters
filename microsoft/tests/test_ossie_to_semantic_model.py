@@ -836,6 +836,164 @@ def test_a_metric_returns_to_its_home_table(bim_out):
     assert "annotations" not in measures["Total Sales"]
 
 
+def test_a_dataset_scoped_metric_becomes_a_measure_on_its_dataset():
+    semantic_model = {
+        "name": "shop",
+        "datasets": [
+            {
+                "name": "orders",
+                "source": "shop.orders",
+                "primary_key": ["order_id"],
+                "fields": [
+                    {
+                        "name": "order_id",
+                        "expression": {"sql": "order_id"},
+                        "datatype": "Integer",
+                        "dimension": {"is_time": False},
+                    },
+                    {
+                        "name": "customer_id",
+                        "expression": {"sql": "customer_id"},
+                        "datatype": "Integer",
+                        "dimension": {"is_time": False},
+                    },
+                    {
+                        "name": "amount",
+                        "expression": {"sql": "amount"},
+                        "datatype": "Decimal",
+                    },
+                ],
+                "metrics": [
+                    {"name": "total_amount", "expression": {"sql": "SUM(amount)"}},
+                ],
+            },
+            {
+                "name": "customers",
+                "source": "shop.customers",
+                "primary_key": ["customer_id"],
+                "fields": [
+                    {
+                        "name": "customer_id",
+                        "expression": {"sql": "customer_id"},
+                        "datatype": "Integer",
+                        "dimension": {"is_time": False},
+                    },
+                ],
+            },
+        ],
+        "relationships": [
+            {
+                "name": "orders_to_customers",
+                "from": "orders",
+                "to": "customers",
+                "from_columns": ["customer_id"],
+                "to_columns": ["customer_id"],
+            }
+        ],
+        "metrics": [
+            {"name": "order_count", "expression": {"sql": "COUNT(orders.order_id)"}},
+        ],
+    }
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        bim = _convert(semantic_model)
+    assert not any("dataset-scoped metric" in str(w.message) for w in caught)
+    orders_measures = {m["name"]: m for m in _table(bim, "orders").get("measures") or []}
+    assert orders_measures["total_amount"]["expression"] == "SUM('orders'[amount])"
+    assert _annotation(orders_measures["total_amount"], "OssieExpression") == "SUM(amount)"
+    assert "total_amount" not in {
+        m["name"] for m in (_table(bim, "customers").get("measures") or [])
+    }
+    assert "order_count" in {
+        m["name"] for table in bim["model"]["tables"] for m in table.get("measures") or []
+    }
+
+
+def test_dataset_scoped_unqualified_names_prefer_the_home_table():
+    semantic_model = {
+        "name": "shop",
+        "datasets": [
+            {
+                "name": "orders",
+                "source": "shop.orders",
+                "fields": [
+                    {
+                        "name": "amount",
+                        "expression": {"sql": "amount"},
+                        "datatype": "Decimal",
+                    },
+                ],
+                "metrics": [
+                    {"name": "order_amount", "expression": {"sql": "SUM(amount)"}},
+                    {"name": "order_rows", "expression": {"sql": "COUNT(*)"}},
+                ],
+            },
+            {
+                "name": "refunds",
+                "source": "shop.refunds",
+                "fields": [
+                    {
+                        "name": "amount",
+                        "expression": {"sql": "amount"},
+                        "datatype": "Decimal",
+                    },
+                ],
+                "metrics": [
+                    {"name": "refund_amount", "expression": {"sql": "SUM(amount)"}},
+                ],
+            },
+        ],
+    }
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        bim = _convert(semantic_model)
+    assert _table(bim, "orders")["measures"] == [
+        {
+            "name": "order_amount",
+            "expression": "SUM('orders'[amount])",
+            "annotations": [
+                {"name": "OssieExpressionDialect", "value": "OSSIE_SQL_2026"},
+                {"name": "OssieExpression", "value": "SUM(amount)"},
+            ],
+        },
+        {
+            "name": "order_rows",
+            "expression": "COUNTROWS('orders')",
+            "annotations": [
+                {"name": "OssieExpressionDialect", "value": "OSSIE_SQL_2026"},
+                {"name": "OssieExpression", "value": "COUNT(*)"},
+            ],
+        },
+    ]
+    assert _table(bim, "refunds")["measures"][0]["expression"] == "SUM('refunds'[amount])"
+
+
+def test_dataset_scoped_source_column_resolves_on_the_home_table():
+    semantic_model = _minimal()
+    semantic_model["datasets"][0]["metrics"] = [
+        {"name": "total", "expression": {"sql": "SUM(source.c)"}},
+    ]
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        bim = _convert(semantic_model)
+    assert _table(bim, "T")["measures"][0]["expression"] == "SUM('T'[C])"
+
+
+def test_a_root_metric_that_reuses_a_dataset_metric_name_is_skipped():
+    semantic_model = _minimal(
+        metrics=[{"name": "total", "expression": make_expression("SUM(C)", "ANSI_SQL")}]
+    )
+    semantic_model["datasets"][0]["metrics"] = [
+        {"name": "total", "expression": {"sql": "SUM(c)"}},
+    ]
+    with pytest.warns(UserWarning, match="collides with dataset-scoped metric 'T.total'"):
+        bim = _convert(semantic_model)
+    measures = _table(bim, "T")["measures"]
+    assert len(measures) == 1
+    assert measures[0]["name"] == "total"
+    assert measures[0]["expression"] == "SUM('T'[C])"
+
+
 def test_malformed_excluded_measures_are_skipped_or_restored_safely():
     semantic_model = _minimal()
     write_stash(

@@ -282,7 +282,7 @@ def test_report_file_write_error_is_reported(tmp_path, capsys):
 
 
 @pytest.mark.parametrize("quiet", [False, True])
-def test_strict_export_reports_and_warns_for_every_dropped_dataset_metric(tmp_path, capsys, quiet):
+def test_strict_export_exports_dataset_scoped_metrics(tmp_path, capsys, quiet):
     model = {"name": "shop", "version": OSSIE_VERSION, "datasets": [{
         "name": "Sales", "source": "Sales", "fields": [{"name": "id", "datatype": "Integer"}],
         "metrics": [{"name": name, "expression": make_expression("COUNTROWS(Sales)", "DAX")}
@@ -290,21 +290,29 @@ def test_strict_export_reports_and_warns_for_every_dropped_dataset_metric(tmp_pa
     }]}
     write_stash(model["datasets"][0], {"partitions": [{"name": "Sales", "mode": "import",
                 "source": {"type": "m", "expression": "#table({\"id\"}, {{1}})"}}]})
-    source, report = tmp_path / "source.yaml", tmp_path / "report.json"
+    source, output, report = (
+        tmp_path / "source.yaml", tmp_path / "model.bim", tmp_path / "report.json"
+    )
     source.write_text(yaml.safe_dump(model), encoding="utf-8")
-    args = ["export", "-i", str(source), "--strict", "--report", str(report)]
+    args = ["export", "-i", str(source), "-o", str(output), "--strict", "--report", str(report)]
     if quiet:
         args.append("--quiet")
-    assert main(args) == 1
+    assert main(args) == 0
+    bim = json.loads(output.read_text(encoding="utf-8"))
+    measures = {m["name"] for m in bim["model"]["tables"][0].get("measures") or []}
+    assert measures == {"line_count", "other_count"}
     recorded = json.loads(report.read_text())
     assert recorded["completed"] is True
-    assert len(recorded["warnings"]) == 2
     for name in ("line_count", "other_count"):
-        assert any(name in warning for warning in recorded["warnings"])
-        assert any(e.get("name") == name and e["status"] == "dropped"
-                   for e in recorded["entries"])
+        assert any(
+            e.get("name") == name and e["status"] == "translated"
+            and e.get("target_dataset") == "Sales"
+            for e in recorded["entries"]
+        )
     stderr = capsys.readouterr().err
-    assert ("dataset-scoped metric" not in stderr) if quiet else ("dataset-scoped metric" in stderr)
+    assert "dataset-scoped metric" not in stderr
+    if quiet:
+        assert stderr == ""
 
 
 @pytest.mark.parametrize("direction", ["import", "export"])
