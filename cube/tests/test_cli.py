@@ -28,7 +28,7 @@ import subprocess
 import sys
 
 import pytest
-from _util import REPO_ROOT, load_fixture_dir, parse
+from _util import FIXTURES, load_fixture_dir, parse
 
 from ossie_cube.cli import main
 
@@ -271,7 +271,7 @@ def test_fanout_warns_by_default_and_the_flag_exits_nonzero(tmp_path, capsys):
     assert main(["import", "-i", str(model)]) == 0
     captured = capsys.readouterr()
     assert "FANOUT_UNSAFE_METRIC" in captured.err
-    assert parse(captured.out)["metrics"]
+    assert parse(captured.out)["datasets"][1]["metrics"]
 
     assert main(["import", "-i", str(model), "--strict-fanout"]) == 1
     assert "FANOUT_UNSAFE_METRIC" in capsys.readouterr().err
@@ -299,7 +299,7 @@ def test_view_and_name_flags_take_effect(tmp_path, capsys):
 def test_export_writes_the_model_directory(tmp_path, capsys):
     out = tmp_path / "out"
     assert main(["export", "-i",
-                 str(REPO_ROOT / "examples" / "tpcds_semantic_model.yaml"),
+                 str(FIXTURES / "tpcds_ossie.yaml"),
                  "-o", str(out)]) == 0
     assert (out / "model" / "cubes" / "store_sales.yml").is_file()
     assert (out / "model" / "views" / "tpcds_retail_model.yml").is_file()
@@ -318,7 +318,7 @@ def test_a_cli_round_trip_reproduces_the_fixture(tmp_path, capsys):
                                       for k, v in fixture.items()})
     ossie = tmp_path / "model.yaml"
     back = tmp_path / "back"
-    assert main(["import", "-i", str(src), "-o", str(ossie)]) == 0
+    assert main(["import", "-i", str(src), "-o", str(ossie), "--model-scoped-metrics"]) == 0
     assert main(["export", "-i", str(ossie), "-o", str(back)]) == 0
     capsys.readouterr()
     for rel in fixture:

@@ -29,7 +29,7 @@ from typing import Sequence
 
 import yaml
 
-from ossie import OssieDocument
+from ossie import OssieSemanticModel
 from ossie_dbt.converter_issues import ConverterIssue, ConverterIssueType
 from ossie_dbt.msi_to_ossie import MSIToOssieConverter
 from ossie_dbt.ossie_to_msi import OssieToMSIConverter
@@ -42,7 +42,7 @@ _ISSUE_REASON: dict[ConverterIssueType, str] = {
     ConverterIssueType.NATURAL_ENTITY_DROPPED: "Ossie has no natural-key entity type",
     ConverterIssueType.CUMULATIVE_SEMANTICS_LOSS: "Ossie expressions cannot represent window or grain semantics; the base aggregation was preserved",
     ConverterIssueType.NON_PORTABLE_METRIC_SEMANTICS: (
-        "the metric uses window, grain, offset, time-spine, or conversion semantics "
+        "the metric uses window, grain, offset, time-spine, non-additive dimension, or conversion semantics "
         "that Ossie cannot represent in an expression string"
     ),
     ConverterIssueType.CONSTANT_METRIC_SEMANTIC_MODEL_LOSS: (
@@ -70,6 +70,14 @@ _ISSUE_REASON: dict[ConverterIssueType, str] = {
         "more than one DBT nonportable_extensions entry carried meta, so only the first "
         "was restored to config.meta"
     ),
+    ConverterIssueType.TIME_SPINE_LOSS: (
+        "the Ossie model carries no DBT time spine, so the manifest has none and MetricFlow cannot load it; "
+        "add a time spine to the project configuration"
+    ),
+    ConverterIssueType.AGG_TIME_DIMENSION_LOSS: (
+        "no single aggregation time dimension could be carried across, and the converter does not guess one, "
+        "so MetricFlow cannot tell which time dimension the metric aggregates on"
+    ),
 }
 
 _DROPPED_ISSUE_TYPES = {
@@ -94,12 +102,12 @@ def _cmd_msi_to_ossie(args: argparse.Namespace) -> None:
     input_path = Path(args.input)
     output_path = Path(args.output)
 
-    manifest = parse_manifest_from_dbt_generated_manifest(input_path.read_text())
+    manifest = parse_manifest_from_dbt_generated_manifest(input_path.read_text(encoding="utf-8-sig"))
     result = MSIToOssieConverter().convert(manifest, ossie_model_name=args.model_name)
 
     _print_issues(result.issues)
 
-    output_path.write_text(result.output.to_ossie_yaml())
+    output_path.write_text(result.output.to_ossie_yaml(), encoding="utf-8")
     print(f"Written to {output_path}", file=sys.stderr)
 
 
@@ -107,14 +115,16 @@ def _cmd_ossie_to_msi(args: argparse.Namespace) -> None:
     input_path = Path(args.input)
     output_path = Path(args.output)
 
-    raw = yaml.safe_load(input_path.read_text())
-    document = OssieDocument.model_validate(raw)
+    raw = yaml.safe_load(input_path.read_text(encoding="utf-8-sig"))
+    document = OssieSemanticModel.model_validate(raw)
     result = OssieToMSIConverter().convert(document)
     _print_issues(result.issues)
 
     # PydanticSemanticManifest subclasses pydantic.v1.BaseModel, whose JSON
     # serializer is .json(), not the pydantic v2 .model_dump_json().
-    output_path.write_text(result.output.json(by_alias=True, exclude_none=True, indent=2))
+    output_path.write_text(
+        result.output.json(by_alias=True, exclude_none=True, indent=2), encoding="utf-8"
+    )
     print(f"Written to {output_path}", file=sys.stderr)
 
 

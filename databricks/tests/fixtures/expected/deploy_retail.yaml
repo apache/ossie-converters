@@ -98,7 +98,7 @@ files:
       - name: revenue
         expression:
           sql: SUM(amount)
-          dialects:
+          nonportable_dialects:
           - dialect: DATABRICKS
             expression: MEASURE(source.revenue)
         description: Sum of the order prices
@@ -108,18 +108,18 @@ files:
           - turnover
       - name: discount
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: DATABRICKS
             expression: MEASURE(source.discount)
       - name: recent_orders
         expression:
           sql: COUNT(*) FILTER (WHERE "Order Date" >= DATE '2024-01-01')
-          dialects:
+          nonportable_dialects:
           - dialect: DATABRICKS
             expression: MEASURE(source.recent_orders)
       - name: big_orders
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: DATABRICKS
             expression: MEASURE(source.big_orders)
     - name: customers

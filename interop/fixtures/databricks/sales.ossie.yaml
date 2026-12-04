@@ -27,14 +27,14 @@ datasets:
     fields:
       - name: amount
         expression:
-          dialects:
+          nonportable_dialects:
             - dialect: DATABRICKS
               expression: amount
         datatype: Decimal
 metrics:
   - name: total_amount
     expression:
-      dialects:
+      nonportable_dialects:
         - dialect: DATABRICKS
           expression: SUM(sales.amount)
     datatype: Decimal

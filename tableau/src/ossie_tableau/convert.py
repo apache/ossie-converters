@@ -33,7 +33,7 @@ from . import stash
 from .calc_catalog import CATALOG
 from .formula import masked, refs as formula_refs, sub_refs, tokenize
 from .losses import spec as loss_spec
-from .warehouse import DEFAULT, GENERIC, WAREHOUSES, Warehouse, by_tableau_class, needs_quote, pick_sql
+from .warehouse import DEFAULT, GENERIC, WAREHOUSES, OssieSQL, Warehouse, by_tableau_class, needs_quote, pick_sql
 
 from ossie.models import (
     OssieAIContextObject,
@@ -42,12 +42,12 @@ from ossie.models import (
     OssieDialect,
     OssieDialectExpression,
     OssieDimension,
-    OssieDocument,
     OssieExpression,
     OssieField,
     OssieMetric,
     OssieNonportableExtension,
     OssieRelationship,
+    OssieSemanticModel,
 )
 
 
@@ -358,7 +358,7 @@ class Loss:
 
 @dataclass
 class Result:
-    document: OssieDocument | None
+    document: OssieSemanticModel | None
     losses: list[Loss] = field(default_factory=list)
     source_file: str = ""
     datasource: str = ""
@@ -1095,7 +1095,7 @@ def convert_datasource(ds: ET.Element, source_file: str = "", params: list[ET.El
             caption = info.get("caption") if info is not None else None
             fields.append(OssieField(
                 name=fname,
-                expression=OssieExpression(dialects=[OssieDialectExpression(dialect=OssieDialect.ANSI_SQL, expression=_sql_col(remote, wh))]),
+                expression=OssieExpression(nonportable_dialects=[OssieDialectExpression(dialect=OssieDialect.ANSI_SQL, expression=_sql_col(remote, wh))]),
                 dimension=dimension,
                 label=final_label,
                 description=_description(info) if info is not None else None,
@@ -1277,7 +1277,7 @@ def convert_datasource(ds: ET.Element, source_file: str = "", params: list[ET.El
         flabel = c.get("caption") if c.get("caption") and c.get("caption") != fname else None
         ds_fields[t.name].append(OssieField(
             name=fname,
-            expression=OssieExpression(dialects=dialects),
+            expression=OssieExpression(nonportable_dialects=dialects),
             dimension=(OssieDimension(is_time=dt in TEMPORAL) if c.get("role") == "dimension" else None),
             label=flabel,
             description=_description(c),
@@ -1409,7 +1409,7 @@ def convert_datasource(ds: ET.Element, source_file: str = "", params: list[ET.El
                     return False
                 tabs.add(et.name)
                 if matched != wh.ossie_dialect and wh.sqlglot_dialect:  # ANSI/OSSIE_SQL_2026 "x" is a string literal on BigQuery
-                    sub = sqlglot.parse_one(sub).sql(dialect=wh.sqlglot_dialect)
+                    sub = sqlglot.parse_one(sub, read=OssieSQL).sql(dialect=wh.sqlglot_dialect)
                 subs.append(f"({sub})")
             else:
                 return False
@@ -1528,7 +1528,7 @@ def convert_datasource(ds: ET.Element, source_file: str = "", params: list[ET.El
                 metrics.append(OssieMetric(
                     name=mname,
                     description=_description(c),
-                    expression=OssieExpression(dialects=[OssieDialectExpression(
+                    expression=OssieExpression(nonportable_dialects=[OssieDialectExpression(
                         dialect=OssieDialect.TABLEAU, expression="COUNT(*)")] + extra),
                     datatype=TYPE_MAP.get(c.get("datatype") or ""),
                     ai_context=_with_caption_synonym(_read_ai_context(c), mname, c.get("caption")),
@@ -1647,7 +1647,7 @@ def convert_datasource(ds: ET.Element, source_file: str = "", params: list[ET.El
                             hname = _unique(f"{_ident(label)}_EXPR", t0.used_fields)
                             ds_fields[t0.name].append(OssieField(
                                 name=hname,
-                                expression=OssieExpression(dialects=[OssieDialectExpression(dialect=OssieDialect.TABLEAU, expression=inner), sq_in]),
+                                expression=OssieExpression(nonportable_dialects=[OssieDialectExpression(dialect=OssieDialect.TABLEAU, expression=inner), sq_in]),
                                 datatype=TYPE_MAP.get("real"),
                             ))
                             losses.append(Loss("aggregate_expression_helper", label, f"aggregate of an expression emitted as {agg} of helper field {t0.name}.{hname}"))
@@ -1710,7 +1710,7 @@ def convert_datasource(ds: ET.Element, source_file: str = "", params: list[ET.El
             metrics.append(OssieMetric(
                 name=mname,
                 description=_description(c),
-                expression=OssieExpression(dialects=[OssieDialectExpression(dialect=OssieDialect.TABLEAU, expression=out)] + extra),
+                expression=OssieExpression(nonportable_dialects=[OssieDialectExpression(dialect=OssieDialect.TABLEAU, expression=out)] + extra),
                 datatype=TYPE_MAP.get(c.get("datatype") or ""),
                 ai_context=_with_caption_synonym(_read_ai_context(c), mname, c.get("caption")),
                 nonportable_extensions=_combine_exts(mext, take_foreign(f"metric:{mname}")),
@@ -1829,7 +1829,7 @@ def convert_datasource(ds: ET.Element, source_file: str = "", params: list[ET.El
     }
     if raw:
         ext["raw"] = stash.pack("raw_xml", sorted(t.name for t in tables), raw)
-    doc = OssieDocument(
+    doc = OssieSemanticModel(
         name=_ident(ds_name),
         description=f"Converted from Tableau datasource {ds_name}",
         ai_context=_read_ai_context(ds),

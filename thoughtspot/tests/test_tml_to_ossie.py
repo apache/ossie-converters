@@ -172,7 +172,7 @@ class TestMinimalConversion:
         assert len(semantic_model["metrics"]) == 1
         metric = semantic_model["metrics"][0]
         assert metric["name"] == "total_revenue"
-        dialects = {d["dialect"]: d["expression"] for d in metric["expression"]["dialects"]}
+        dialects = {d["dialect"]: d["expression"] for d in metric["expression"]["nonportable_dialects"]}
         assert dialects["THOUGHTSPOT"] == "sum ( [ORDERS::Amount] )"
 
     def test_dataset_source_is_db_schema_table(self):
@@ -229,14 +229,13 @@ class TestAliasPrefix:
         # proof `resolve()` keys off the alias end to end, not just the
         # column_id -> field mapping. The dataset qualifier preserves the
         # alias's exact case (Dataset-level mapping's "name...exactly,
-        # case-sensitive" rule); the column itself is the WAREHOUSE name
-        # ("CITY", from _column("City", "CITY", ...)), not the Ossie
-        # field's own display-derived identifier ("ship_city") -- a bare
-        # reference's portable sibling names the physical column, per the
-        # mapping document.
+        # case-sensitive" rule). The second half is the Ossie FIELD
+        # ("ship_city"), not the warehouse column ("CITY", from
+        # _column("City", "CITY", ...)): a model-scoped metric references
+        # `dataset.field` and cannot reference source columns.
         metric = semantic_model["metrics"][0]
-        dialects = {d["dialect"]: d["expression"] for d in metric["expression"]["dialects"]}
-        assert dialects["ANSI_SQL"] == "COUNT(DISTINCT ShippingAddress.CITY)"
+        dialects = {d["dialect"]: d["expression"] for d in metric["expression"]["nonportable_dialects"]}
+        assert dialects["ANSI_SQL"] == "COUNT(DISTINCT ShippingAddress.ship_city)"
 
         # No unresolved-reference issue should have fired for the aliased column.
         assert not any(i["code"] == "TS-EXPR-UNRESOLVED" for i in result.issues.as_dicts())
@@ -1462,7 +1461,7 @@ class TestPhysicalColumnReferences:
         model = _model(model_tables=[{"name": "ORDERS"}], columns=[_attribute("Amount", "ORDERS::Amount")])
         result = convert(_document_set(model, orders))
         field = result.model["datasets"][0]["fields"][0]
-        dialects = {d["dialect"]: d["expression"] for d in field["expression"]["dialects"]}
+        dialects = {d["dialect"]: d["expression"] for d in field["expression"]["nonportable_dialects"]}
         assert dialects["ANSI_SQL"] == "AMT_RAW"
 
     def test_an_equal_db_column_name_still_resolves(self):
@@ -1470,7 +1469,7 @@ class TestPhysicalColumnReferences:
         model = _model(model_tables=[{"name": "ORDERS"}], columns=[_attribute("Amount", "ORDERS::Amount")])
         result = convert(_document_set(model, orders))
         field = result.model["datasets"][0]["fields"][0]
-        dialects = {d["dialect"]: d["expression"] for d in field["expression"]["dialects"]}
+        dialects = {d["dialect"]: d["expression"] for d in field["expression"]["nonportable_dialects"]}
         assert dialects["ANSI_SQL"] == "Amount"
 
     def test_a_sql_view_reference_uses_sql_output_column_not_db_column_name(self):
@@ -1478,7 +1477,7 @@ class TestPhysicalColumnReferences:
         model = _model(model_tables=[{"name": "VW"}], columns=[_attribute("Cid", "VW::CID")])
         result = convert(_document_set(model, vw))
         field = result.model["datasets"][0]["fields"][0]
-        dialects = {d["dialect"]: d["expression"] for d in field["expression"]["dialects"]}
+        dialects = {d["dialect"]: d["expression"] for d in field["expression"]["nonportable_dialects"]}
         assert dialects["ANSI_SQL"] == "c_id"
 
     def test_a_computed_field_referencing_a_renamed_column_still_resolves(self):
@@ -1494,7 +1493,7 @@ class TestPhysicalColumnReferences:
         )
         result = convert(_document_set(model, orders))
         fields = {f["name"]: f for f in result.model["datasets"][0]["fields"]}
-        doubled_dialects = {d["dialect"]: d["expression"] for d in fields["doubled"]["expression"]["dialects"]}
+        doubled_dialects = {d["dialect"]: d["expression"] for d in fields["doubled"]["expression"]["nonportable_dialects"]}
         assert doubled_dialects["ANSI_SQL"] == "AMT_RAW"
         assert result.issues.as_dicts() == []
 

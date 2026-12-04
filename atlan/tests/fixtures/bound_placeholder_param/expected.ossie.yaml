@@ -24,7 +24,7 @@ datasets:
   fields:
   - name: answer_date
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: OSSIE_SQL_2026
         expression: ANSWERED_AT
       - dialect: ANSI_SQL
@@ -35,14 +35,14 @@ datasets:
     description: When the survey was answered.
   - name: score
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: OSSIE_SQL_2026
         expression: SCORE
       - dialect: ANSI_SQL
         expression: SCORE
   - name: channel
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: OSSIE_SQL_2026
         expression: CHANNEL
       - dialect: ANSI_SQL
@@ -50,7 +50,7 @@ datasets:
 metrics:
 - name: csat
   expression:
-    dialects:
+    nonportable_dialects:
     - dialect: OSSIE_SQL_2026
       expression: ROUND(COUNT(CASE WHEN (customer_survey.score IN ('good', 'bad')) AND (customer_survey.answer_date
         >= DATEADD(DAY, -30, CURRENT_TIMESTAMP())) AND (customer_survey.channel = 'store') THEN CASE WHEN

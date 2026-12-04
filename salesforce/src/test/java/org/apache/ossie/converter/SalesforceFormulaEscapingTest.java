@@ -200,7 +200,7 @@ class SalesforceFormulaEscapingTest {
     private static String tableauExpression(Map<String, Object> item) {
         Map<String, Object> expression = (Map<String, Object>) item.get("expression");
         assertNotNull(expression, "expression missing from " + item.keySet());
-        List<Object> dialects = (List<Object>) expression.get("dialects");
+        List<Object> dialects = (List<Object>) expression.get("nonportable_dialects");
         return (String) ((Map<String, Object>) dialects.get(0)).get("expression");
     }
 

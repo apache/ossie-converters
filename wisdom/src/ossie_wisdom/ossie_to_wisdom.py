@@ -39,7 +39,6 @@ from ossie import (
     OssieNonportableExtension,
     OssieDataset,
     OssieDialect,
-    OssieDocument,
     OssieExpression,
     OssieRelationship,
     OssieSemanticModel,
@@ -68,7 +67,7 @@ def _stable_id(prefix: str, value: str) -> str:
 class OssieToWisdomConverter:
     """Converts an Ossie Document into a wisdom domain export dict."""
 
-    def convert(self, document: OssieDocument, exported_at: Optional[str] = None) -> ConverterResult[dict]:
+    def convert(self, document: OssieSemanticModel, exported_at: Optional[str] = None) -> ConverterResult[dict]:
         issues: List[ConverterIssue] = []
 
         model = document
@@ -153,7 +152,7 @@ class OssieToWisdomConverter:
         for metric in model.metrics or []:
             elements.append((metric.name, metric.nonportable_extensions))
         for name, extensions in elements:
-            # Entries already read by _convert_relationships (keyed by id) are not dropped.
+            # Entries _convert_relationships used or already reported (keyed by id) are skipped.
             if any(id(extension) not in consumed for extension in extensions or []):
                 issues.append(
                     ConverterIssue(issue_type=ConverterIssueType.CUSTOM_EXTENSION_DROPPED, element_name=name)
@@ -161,7 +160,7 @@ class OssieToWisdomConverter:
 
     def _infer_dataset_dialect(self, dataset: OssieDataset) -> OssieDialect:
         for field in dataset.fields or []:
-            for entry in field.expression.dialects or []:
+            for entry in field.expression.nonportable_dialects or []:
                 if entry.dialect in (OssieDialect.SNOWFLAKE, OssieDialect.DATABRICKS, OssieDialect.BIGQUERY):
                     return entry.dialect
         return OssieDialect.ANSI_SQL
@@ -294,7 +293,7 @@ class OssieToWisdomConverter:
 
     def _has_dialects(self, expression: OssieExpression, element_name: str, issues: List[ConverterIssue]) -> bool:
         # An expression that carries only `sql` has no dialect entry to pick from.
-        if expression.dialects:
+        if expression.nonportable_dialects:
             return True
         issues.append(
             ConverterIssue(issue_type=ConverterIssueType.MISSING_DIALECT_EXPRESSION, element_name=element_name)
@@ -304,7 +303,7 @@ class OssieToWisdomConverter:
     def _pick_expression(
         self, expression: OssieExpression, dialect: OssieDialect, element_name: str, issues: List[ConverterIssue]
     ) -> str:
-        by_dialect = {entry.dialect: entry.expression for entry in expression.dialects}
+        by_dialect = {entry.dialect: entry.expression for entry in expression.nonportable_dialects}
         if dialect in by_dialect:
             return by_dialect[dialect]
         if OssieDialect.ANSI_SQL in by_dialect:
@@ -315,7 +314,7 @@ class OssieToWisdomConverter:
         issues.append(
             ConverterIssue(issue_type=ConverterIssueType.MISSING_DIALECT_EXPRESSION, element_name=element_name)
         )
-        return expression.dialects[0].expression
+        return expression.nonportable_dialects[0].expression
 
     def _is_bare_column(self, expression: str, name: str) -> bool:
         return expression in (name, f'"{name}"', f"`{name}`")
@@ -333,7 +332,7 @@ class OssieToWisdomConverter:
             if not self._has_dialects(metric.expression, metric.name, issues):
                 continue
             # Attach to a dataset first so the expression can be picked in that dataset's dialect.
-            reference_text = " ".join(entry.expression for entry in metric.expression.dialects)
+            reference_text = " ".join(entry.expression for entry in metric.expression.nonportable_dialects)
             dataset_name = self._find_referenced_dataset(reference_text, dataset_names)
             if dataset_name is None:
                 dataset_name = dataset_names[0]
@@ -384,14 +383,18 @@ class OssieToWisdomConverter:
             relationship_type = None
             extension = self._wisdom_extension(relationship)
             if extension is not None:
-                consumed.add(id(extension))
                 relationship_type = self._stored_relationship_type(extension, relationship)
+                if relationship_type is not None:
+                    consumed.add(id(extension))
             if relationship_type is None and isinstance(relationship.ai_context, str):
                 # Fall back to the note for documents written before the WISDOM extension,
-                # and for entries that are stale or unreadable.
+                # and for entries that are stale or unreadable. An entry the note replaces
+                # stays unconsumed, so it is reported as dropped.
                 relationship_type = _NOTE_RELATIONSHIP_TYPES.get(relationship.ai_context.strip())
             if relationship_type is None:
                 if extension is not None:
+                    # Reported once, as unresolved, rather than also as dropped.
+                    consumed.add(id(extension))
                     issues.append(
                         ConverterIssue(
                             issue_type=ConverterIssueType.RELATIONSHIP_TYPE_UNRESOLVED,

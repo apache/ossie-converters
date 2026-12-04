@@ -49,7 +49,9 @@ targeted unit tests, which assert the converter *rejects* or *reports* those.
 import random
 import string
 
-from ossie_cube import convert_cube_to_ossie, convert_ossie_to_cube
+from _util import import_model_scoped as convert_cube_to_ossie
+from _util import parse_files
+from ossie_cube import convert_ossie_to_cube
 from ossie_cube._common import OSSIE_VERSION, dump_yaml, load_yaml
 
 # Aggregates whose value survives duplicate rows, so they are safe on any cube.
@@ -245,18 +247,11 @@ def _build_dimension(rnd, name):
     return dim
 
 
-def _parse_files(files):
-    # Same documented normalization the fixture tests use; see _util.canon_sql.
-    from _util import canon_sql
-    return {name: canon_sql(load_yaml(text, name))
-            for name, text in files.items()}
-
-
 def assert_cube_roundtrip_is_lossless(files):
     """Cube -> Ossie -> Cube reproduces the model structurally."""
     ossie, _ = convert_cube_to_ossie(files)
     files2, _ = convert_ossie_to_cube(ossie)
-    assert _parse_files(files2) == _parse_files(files), (
+    assert parse_files(files2) == parse_files(files), (
         "Cube -> Ossie -> Cube changed the model")
 
 
@@ -363,7 +358,7 @@ def build_ossie_model(rnd):
         for fname, expr, datatype, forms, has_role in fields:
             lines.append(f"  - name: {fname}")
             lines.append("    expression:")
-            lines.append("      dialects:")
+            lines.append("      nonportable_dialects:")
             for dialect, text in forms:
                 lines.append(f"      - dialect: {dialect}")
                 lines.append(f"        expression: {text}")
@@ -442,7 +437,7 @@ def _ossie_metrics(rnd, fact, dim_names, fields_by_dataset):
     out = []
 
     def block(name, expression):
-        entry = [f"- name: {name}", "  expression:", "    dialects:"]
+        entry = [f"- name: {name}", "  expression:", "    nonportable_dialects:"]
         for dialect, text in _dialect_forms(rnd, expression):
             entry.append(f"    - dialect: {dialect}")
             entry.append(f"      expression: {text}")
@@ -565,8 +560,8 @@ def _dialected(entry):
     """Every dialect of a field or metric expression, as (dialect, expression) pairs.
 
     All of them, not just the first: Cube keeps one `sql` per member, so the alternatives
-    are exactly what a round trip can quietly drop -- and comparing `dialects[0]` alone
+    are exactly what a round trip can quietly drop -- and comparing `nonportable_dialects[0]` alone
     would not notice.
     """
     return tuple((d.get("dialect"), _normalize_refs(d.get("expression", "")))
-                 for d in entry["expression"]["dialects"])
+                 for d in entry["expression"]["nonportable_dialects"])

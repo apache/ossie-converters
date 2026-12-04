@@ -63,7 +63,7 @@ def _minimal_model(**overrides):
                     {
                         "name": "col1",
                         "expression": {
-                            "dialects": [
+                            "nonportable_dialects": [
                                 {"dialect": "ANSI_SQL", "expression": "col1"}
                             ]
                         },
@@ -81,7 +81,7 @@ def _metric(name, expr, dialect="ANSI_SQL"):
     return {
         "name": name,
         "expression": {
-            "dialects": [{"dialect": dialect, "expression": expr}]
+            "nonportable_dialects": [{"dialect": dialect, "expression": expr}]
         },
     }
 
@@ -90,7 +90,7 @@ def _typed_field(name, datatype, dimension=None):
     field = {
         "name": name,
         "expression": {
-            "dialects": [{"dialect": "ANSI_SQL", "expression": name}]
+            "nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": name}]
         },
         "datatype": datatype,
     }
@@ -407,7 +407,7 @@ class TestClassifyField:
 class TestExtractExpression:
     def test_snowflake_preferred_over_ansi(self):
         expr = {
-            "dialects": [
+            "nonportable_dialects": [
                 {"dialect": "ANSI_SQL", "expression": "ansi_expr"},
                 {"dialect": "SNOWFLAKE", "expression": "snow_expr"},
             ]
@@ -416,20 +416,20 @@ class TestExtractExpression:
 
     def test_ansi_fallback(self):
         expr = {
-            "dialects": [{"dialect": "ANSI_SQL", "expression": "ansi_expr"}]
+            "nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": "ansi_expr"}]
         }
         assert _extract_expression(expr, "f") == "ansi_expr"
 
     def test_ossie_sql_2026_fallback(self):
         """OSSIE_SQL_2026 is used when it is the only dialect present (#442)."""
         expr = {
-            "dialects": [{"dialect": "OSSIE_SQL_2026", "expression": "ossie_expr"}]
+            "nonportable_dialects": [{"dialect": "OSSIE_SQL_2026", "expression": "ossie_expr"}]
         }
         assert _extract_expression(expr, "f") == "ossie_expr"
 
     def test_snowflake_preferred_over_ossie_sql_2026(self):
         expr = {
-            "dialects": [
+            "nonportable_dialects": [
                 {"dialect": "OSSIE_SQL_2026", "expression": "ossie_expr"},
                 {"dialect": "SNOWFLAKE", "expression": "snow_expr"},
             ]
@@ -438,7 +438,7 @@ class TestExtractExpression:
 
     def test_ansi_preferred_over_ossie_sql_2026(self):
         expr = {
-            "dialects": [
+            "nonportable_dialects": [
                 {"dialect": "OSSIE_SQL_2026", "expression": "ossie_expr"},
                 {"dialect": "ANSI_SQL", "expression": "ansi_expr"},
             ]
@@ -447,7 +447,7 @@ class TestExtractExpression:
 
     @pytest.mark.parametrize("dialect", ["SNOWFLAKE", "ANSI_SQL", "OSSIE_SQL_2026"])
     def test_bigquery_fallback_preserves_existing_preference(self, dialect):
-        expression = {"dialects": [
+        expression = {"nonportable_dialects": [
             {"dialect": "BIGQUERY", "expression": "CAST(amount AS FLOAT64)"},
             {"dialect": dialect, "expression": "preferred"},
         ]}
@@ -460,19 +460,19 @@ class TestExtractExpression:
         "SAFE_CAST(zip_code AS INT64)", "COUNTIF(is_paid IS NOT TRUE)",
     ])
     def test_successful_bigquery_translation_warns_about_changed_semantics(self, sql):
-        expression = {"dialects": [{"dialect": "BIGQUERY", "expression": sql}]}
+        expression = {"nonportable_dialects": [{"dialect": "BIGQUERY", "expression": sql}]}
         with pytest.warns(UserWarning, match="'checked'.*BIGQUERY to SNOWFLAKE.*change results"):
             assert _extract_expression(expression, "checked")
 
     @pytest.mark.parametrize("sql", ["SELECT amount", "amount; SELECT 1", "my_udf(amount)", "CAST("])
     def test_untranslatable_bigquery_expression_warns_and_is_omitted(self, sql):
-        expression = {"dialects": [{"dialect": "BIGQUERY", "expression": sql}]}
+        expression = {"nonportable_dialects": [{"dialect": "BIGQUERY", "expression": sql}]}
         with pytest.warns(UserWarning, match="'amount'.*could not translate BIGQUERY"):
             assert _extract_expression(expression, "amount") is None
 
     def test_unsupported_dialect_returns_none_with_warning(self):
         expr = {
-            "dialects": [{"dialect": "DAX", "expression": "dax_expr"}]
+            "nonportable_dialects": [{"dialect": "DAX", "expression": "dax_expr"}]
         }
         with warnings.catch_warnings(record=True) as w:
             warnings.simplefilter("always")
@@ -495,11 +495,11 @@ class TestExtractExpression:
 
     def test_missing_dialects_raises(self):
         with pytest.raises(OssieConversionError, match="Missing expression"):
-            _extract_expression({"dialects": []}, "f")
+            _extract_expression({"nonportable_dialects": []}, "f")
 
     def test_empty_dialects_raises(self):
         with pytest.raises(OssieConversionError, match="Missing expression"):
-            _extract_expression({"dialects": None}, "f")
+            _extract_expression({"nonportable_dialects": None}, "f")
 
 
 # ---------------------------------------------------------------------------
@@ -511,7 +511,7 @@ class TestConvertNamedExpr:
         entry = {
             "name": "col1",
             "expression": {
-                "dialects": [{"dialect": "ANSI_SQL", "expression": "col1"}]
+                "nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": "col1"}]
             },
             "description": "Column one",
             "ai_context": {"synonyms": ["c1"]},
@@ -526,13 +526,13 @@ class TestConvertNamedExpr:
 
     def test_missing_name_raises(self):
         with pytest.raises(OssieConversionError, match="Missing required 'name'"):
-            _convert_named_expr({"expression": {"dialects": []}}, "field")
+            _convert_named_expr({"expression": {"nonportable_dialects": []}}, "field")
 
     def test_no_description_or_synonyms(self):
         entry = {
             "name": "col1",
             "expression": {
-                "dialects": [{"dialect": "ANSI_SQL", "expression": "col1"}]
+                "nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": "col1"}]
             },
         }
         result = _convert_named_expr(entry, "field")
@@ -543,7 +543,7 @@ class TestConvertNamedExpr:
         entry = {
             "name": "col1",
             "expression": {
-                "dialects": [{"dialect": "DAX", "expression": "x"}]
+                "nonportable_dialects": [{"dialect": "DAX", "expression": "x"}]
             },
         }
         with warnings.catch_warnings(record=True):
@@ -631,14 +631,14 @@ class TestConvertDataset:
                 {
                     "name": "id",
                     "expression": {
-                        "dialects": [{"dialect": "ANSI_SQL", "expression": "id"}]
+                        "nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": "id"}]
                     },
                     "dimension": {"is_time": False},
                 },
                 {
                     "name": "created_at",
                     "expression": {
-                        "dialects": [
+                        "nonportable_dialects": [
                             {"dialect": "ANSI_SQL", "expression": "created_at"}
                         ]
                     },
@@ -647,7 +647,7 @@ class TestConvertDataset:
                 {
                     "name": "amount",
                     "expression": {
-                        "dialects": [
+                        "nonportable_dialects": [
                             {"dialect": "ANSI_SQL", "expression": "amount"}
                         ]
                     },
@@ -756,7 +756,7 @@ class TestConvertDataset:
                 {
                     "name": "c",
                     "expression": {
-                        "dialects": [{"dialect": "ANSI_SQL", "expression": "c"}]
+                        "nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": "c"}]
                     },
                     "dimension": {"is_time": False},
                 }
@@ -858,13 +858,118 @@ class TestConvertOssieToSnowflake:
 
     def test_dataset_metric_foreign_qualifier_is_skipped(self):
         model = _minimal_model()
-        model["datasets"][0]["metrics"] = [_metric("total", "SUM(source.quantity)")]
+        model["datasets"][0]["metrics"] = [_metric("total", "SUM(customers.quantity)")]
         with pytest.warns(
             UserWarning,
-            match=r"dataset-scoped metric 'my_table\.total': expression names source\.quantity",
+            match=r"dataset-scoped metric 'my_table\.total': expression names customers\.quantity",
         ):
             result = yaml.safe_load(convert_ossie_to_snowflake(_wrap_ossie(model)))
         assert "metrics" not in result["tables"][0]
+
+    def test_dataset_metric_source_column_is_unqualified(self):
+        model = _minimal_model()
+        model["datasets"][0]["metrics"] = [_metric("total_qty", "SUM(source.quantity)")]
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            result = yaml.safe_load(convert_ossie_to_snowflake(_wrap_ossie(model)))
+        assert result["tables"][0]["metrics"] == [{"name": "total_qty", "expr": "SUM(quantity)"}]
+
+    def test_dataset_metric_uppercase_source_column_is_unqualified(self):
+        model = _minimal_model()
+        model["datasets"][0]["metrics"] = [_metric("total_qty", "SUM(SOURCE.quantity)")]
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            result = yaml.safe_load(convert_ossie_to_snowflake(_wrap_ossie(model)))
+        assert result["tables"][0]["metrics"] == [{"name": "total_qty", "expr": "SUM(quantity)"}]
+
+    def test_dataset_metric_source_column_shadowed_by_source_field_is_skipped(self):
+        model = _minimal_model()
+        model["datasets"][0]["fields"].append(_metric("source", "src_col"))
+        model["datasets"][0]["metrics"] = [_metric("total_qty", "SUM(source.quantity)")]
+        with pytest.warns(
+            UserWarning, match=r"source\.quantity is shadowed by the field 'source'"
+        ):
+            result = yaml.safe_load(convert_ossie_to_snowflake(_wrap_ossie(model)))
+        assert "metrics" not in result["tables"][0]
+
+    def test_dataset_metric_source_column_shadowed_by_a_field_is_skipped(self):
+        # `quantity` in a Snowflake table metric would read as the field, not the column.
+        model = _minimal_model()
+        model["datasets"][0]["fields"].append(_metric("quantity", "quantity * 12"))
+        model["datasets"][0]["metrics"] = [_metric("total_qty", "SUM(source.quantity)")]
+        with pytest.warns(
+            UserWarning, match=r"source\.quantity would read as the field 'quantity'"
+        ):
+            result = yaml.safe_load(convert_ossie_to_snowflake(_wrap_ossie(model)))
+        assert "metrics" not in result["tables"][0]
+
+    def test_dataset_metric_source_column_with_a_same_named_field_is_unqualified(self):
+        model = _minimal_model()
+        model["datasets"][0]["metrics"] = [_metric("n", "COUNT(source.col1)")]
+        result = yaml.safe_load(convert_ossie_to_snowflake(_wrap_ossie(model)))
+        assert result["tables"][0]["metrics"] == [{"name": "n", "expr": "COUNT(col1)"}]
+
+    def test_dataset_metric_with_agg_is_skipped(self):
+        model = _minimal_model()
+        model["datasets"][0]["metrics"] = [_metric("rev", "AGG(source.total_revenue)")]
+        with pytest.warns(UserWarning, match=r"'my_table\.rev': AGG\(source\.measure\)"):
+            result = yaml.safe_load(convert_ossie_to_snowflake(_wrap_ossie(model)))
+        assert "metrics" not in result["tables"][0]
+
+    def test_root_metric_agg_of_a_dataset_metric_references_the_table_metric(self):
+        model = _minimal_model(
+            metrics=[_metric("avg_value", "AGG(my_table.total) / COUNT(DISTINCT my_table.col1)")]
+        )
+        model["datasets"][0]["metrics"] = [_metric("total", "SUM(col1)")]
+        result = yaml.safe_load(convert_ossie_to_snowflake(_wrap_ossie(model)))
+        assert result["metrics"] == [
+            {"name": "avg_value", "expr": "my_table.total / COUNT(DISTINCT my_table.col1)"}
+        ]
+
+    def test_root_metric_that_is_only_agg_of_a_dataset_metric(self):
+        model = _minimal_model(metrics=[_metric("all_total", "agg(my_table.total)")])
+        model["datasets"][0]["metrics"] = [_metric("total", "SUM(col1)")]
+        result = yaml.safe_load(convert_ossie_to_snowflake(_wrap_ossie(model)))
+        assert result["metrics"] == [{"name": "all_total", "expr": "my_table.total"}]
+
+    def test_root_metric_agg_of_a_skipped_dataset_metric_is_skipped(self):
+        model = _minimal_model(metrics=[_metric("avg_qty", "AGG(my_table.qty) / 2")])
+        model["datasets"][0]["metrics"] = [_metric("qty", "SUM(customers.quantity)")]
+        with pytest.warns(UserWarning) as record:
+            result = yaml.safe_load(convert_ossie_to_snowflake(_wrap_ossie(model)))
+        messages = [str(w.message) for w in record]
+        assert any("'my_table.qty': expression names customers.quantity" in m for m in messages)
+        assert any("'avg_qty': AGG(my_table.qty) refers to" in m for m in messages)
+        assert "metrics" not in result
+
+    @pytest.mark.parametrize(
+        "bad_expr",
+        ["AGG(total)", "AGG(db.my_table.total)", "AGG(my_table.*)", "AGG(my_table.col1 + 1)"],
+    )
+    def test_root_metric_malformed_agg_is_skipped(self, bad_expr):
+        model = _minimal_model(metrics=[_metric("bad_agg", bad_expr)])
+        model["datasets"][0]["metrics"] = [_metric("total", "SUM(col1)")]
+        with pytest.warns(
+            UserWarning, match=r"is not a single AGG\(dataset\.metric\) reference"
+        ):
+            result = yaml.safe_load(convert_ossie_to_snowflake(_wrap_ossie(model)))
+        assert "metrics" not in result
+
+    def test_root_metric_multiple_missing_agg_references_warning(self):
+        model = _minimal_model(
+            metrics=[
+                _metric(
+                    "ratio",
+                    "AGG(my_table.a) / NULLIF(AGG(my_table.a) + AGG(my_table.b), 0)",
+                )
+            ]
+        )
+        with pytest.warns(
+            UserWarning,
+            match=r"Skipping metric 'ratio': AGG\(my_table\.a\), AGG\(my_table\.b\) refers to",
+        ):
+            result = yaml.safe_load(convert_ossie_to_snowflake(_wrap_ossie(model)))
+        assert "metrics" not in result
 
     def test_invalid_yaml_root_raises(self):
         with pytest.raises(OssieConversionError, match="expected a mapping"):
@@ -908,7 +1013,7 @@ class TestConvertOssieToSnowflake:
                         {
                             "name": "c",
                             "expression": {
-                                "dialects": [
+                                "nonportable_dialects": [
                                     {"dialect": "ANSI_SQL", "expression": "ansi_c"},
                                     {"dialect": "SNOWFLAKE", "expression": "snow_c"},
                                 ]
@@ -933,7 +1038,7 @@ class TestConvertOssieToSnowflake:
                         {
                             "name": "good",
                             "expression": {
-                                "dialects": [
+                                "nonportable_dialects": [
                                     {"dialect": "ANSI_SQL", "expression": "good"}
                                 ]
                             },
@@ -942,7 +1047,7 @@ class TestConvertOssieToSnowflake:
                         {
                             "name": "bad",
                             "expression": {
-                                "dialects": [
+                                "nonportable_dialects": [
                                     {"dialect": "DAX", "expression": "bad"}
                                 ]
                             },
@@ -970,7 +1075,7 @@ class TestConvertOssieToSnowflake:
                         {
                             "name": "c",
                             "expression": {
-                                "dialects": [
+                                "nonportable_dialects": [
                                     {"dialect": "ANSI_SQL", "expression": "c"}
                                 ]
                             },
@@ -985,7 +1090,7 @@ class TestConvertOssieToSnowflake:
 
     def test_holistics_bigquery_fields_and_metrics_survive_export(self):
         def expression(sql):
-            return {"dialects": [{"dialect": "BIGQUERY", "expression": sql}]}
+            return {"nonportable_dialects": [{"dialect": "BIGQUERY", "expression": sql}]}
 
         model = _minimal_model(
             name="interop_orders",
@@ -1034,7 +1139,7 @@ class TestConvertOssieToSnowflake:
                         {
                             "name": "region",
                             "expression": {
-                                "dialects": [
+                                "nonportable_dialects": [
                                     {"dialect": "OSSIE_SQL_2026", "expression": "o_region"}
                                 ]
                             },
@@ -1057,7 +1162,7 @@ class TestConvertOssieToSnowflake:
                 {
                     "name": "rev",
                     "expression": {
-                        "dialects": [
+                        "nonportable_dialects": [
                             {"dialect": "OSSIE_SQL_2026", "expression": "SUM(amount)"}
                         ]
                     },
@@ -1085,7 +1190,7 @@ class TestConvertOssieToSnowflake:
                         {
                             "name": "c",
                             "expression": {
-                                "dialects": [
+                                "nonportable_dialects": [
                                     {"dialect": "ANSI_SQL", "expression": "c"}
                                 ]
                             },
@@ -1247,7 +1352,7 @@ class TestDroppedFieldsEndToEnd:
                         {
                             "name": "c",
                             "expression": {
-                                "dialects": [
+                                "nonportable_dialects": [
                                     {"dialect": "ANSI_SQL", "expression": "c"}
                                 ]
                             },
@@ -1276,7 +1381,7 @@ class TestDroppedFieldsEndToEnd:
                             "description": "A column",
                             "ai_context": "always filter on this",
                             "expression": {
-                                "dialects": [
+                                "nonportable_dialects": [
                                     {"dialect": "ANSI_SQL", "expression": "c"}
                                 ]
                             },
@@ -1325,7 +1430,7 @@ class TestDroppedFieldsEndToEnd:
                             "name": "c",
                             "label": "My Column",
                             "expression": {
-                                "dialects": [
+                                "nonportable_dialects": [
                                     {"dialect": "ANSI_SQL", "expression": "c"}
                                 ]
                             },

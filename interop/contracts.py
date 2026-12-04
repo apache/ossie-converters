@@ -36,6 +36,9 @@ _DIALECTS = {
     "SNOWFLAKE": "snowflake",
     "BIGQUERY": "bigquery",
     "CLICKHOUSE": "clickhouse",
+    "POSTGRES": "postgres",
+    "REDSHIFT": "redshift",
+    "TRINO": "trino",
 }
 
 
@@ -172,7 +175,7 @@ def check_document(data, category, oracle, *, input_stage=False, native_dialect=
     ]
     for path, expected_sql, element, metric in elements:
         expression = (element or {}).get("expression", {})
-        dialects = list(expression.get("dialects") or [])
+        dialects = list(expression.get("nonportable_dialects") or [])
         # The primary `sql` slot is the OSSIE_SQL_2026 form. A converter may fill it instead
         # of leaving an OSSIE_SQL_2026 dialect entry, so treat it as one for the comparison.
         if expression.get("sql"):
@@ -180,7 +183,7 @@ def check_document(data, category, oracle, *, input_stage=False, native_dialect=
         if input_stage:
             _check(
                 checks,
-                path + ".dialects",
+                path + ".nonportable_dialects",
                 [oracle["dialect"]],
                 [item["dialect"] for item in dialects],
             )
@@ -282,7 +285,7 @@ def _check_portable_expression(
     require_qualifier=False,
 ):
     expression = (element or {}).get("expression") or {}
-    dialects = expression.get("dialects") or []
+    dialects = expression.get("nonportable_dialects") or []
     primary = expression.get("sql")
     try:
         expected = _expression(expected_sql, "OSSIE_SQL_2026", dataset, metric)
@@ -291,7 +294,7 @@ def _check_portable_expression(
                 ["OSSIE_SQL_2026"] if input_form == "sql-with-conflicts" else []
             )
             tags = [item["dialect"] for item in dialects]
-            _check(checks, path + ".dialects", expected_tags, tags)
+            _check(checks, path + ".nonportable_dialects", expected_tags, tags)
             if tags and tags == expected_tags and primary is not None:
                 legacy = _expression(
                     dialects[0]["expression"], "OSSIE_SQL_2026", None, metric
@@ -306,7 +309,7 @@ def _check_portable_expression(
             variants = []
         else:
             variants = [
-                (f"dialects[{index}]", item["dialect"], item["expression"])
+                (f"nonportable_dialects[{index}]", item["dialect"], item["expression"])
                 for index, item in enumerate(dialects)
                 if item["dialect"] != native_dialect
             ]
@@ -340,7 +343,7 @@ def check_lookml_portable_sql(path: Path, oracle):
                     return member if "." in member else f"{dataset}.{member}"
 
                 sql = re.sub(r"\$\{([^}]+)\}", reference, sql)
-                return {"dialects": [{"dialect": "BIGQUERY", "expression": sql}]}
+                return {"nonportable_dialects": [{"dialect": "BIGQUERY", "expression": sql}]}
 
             table = sqlglot.parse_one(view["sql_table_name"], read="bigquery", into=exp.Table)
             fields = [

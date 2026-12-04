@@ -36,7 +36,8 @@ from _cube_gate import (
 from _util import (REPO_ROOT, canon, load_fixture, load_fixture_dir, parse,
                    parse_files)
 
-from ossie_cube import IssueType, convert_cube_to_ossie, convert_ossie_to_cube
+from _util import import_model_scoped as convert_cube_to_ossie
+from ossie_cube import IssueType, convert_ossie_to_cube
 from ossie_cube._common import OSSIE_VERSION
 
 FIXTURES = ["fixtureA_cube", "tpcds_cube"]
@@ -342,11 +343,11 @@ def test_a_model_from_another_converter_survives_the_round_trip_exactly():
             "datasets": {ds["name"]: {
                 "primary_key": ds.get("primary_key"),
                 "unique_keys": ds.get("unique_keys"),
-                "fields": {f["name"]: (f["expression"]["dialects"][0]["dialect"],
+                "fields": {f["name"]: (f["expression"]["nonportable_dialects"][0]["dialect"],
                                        "dimension" in f, f.get("datatype"))
                            for f in ds.get("fields", [])}}
                 for ds in model["datasets"]},
-            "metrics": {m["name"]: m["expression"]["dialects"][0]["dialect"]
+            "metrics": {m["name"]: m["expression"]["nonportable_dialects"][0]["dialect"]
                         for m in model.get("metrics", [])},
         }
 
@@ -432,7 +433,7 @@ _SALES_MODEL = (
     "  primary_key:\n  - id\n"
     "  fields:\n"
     "  - name: id\n    dimension: {}\n    datatype: Integer\n"
-    "    expression:\n      dialects:\n"
+    "    expression:\n      nonportable_dialects:\n"
     "      - dialect: ANSI_SQL\n        expression: id\n"
 )
 
@@ -603,7 +604,7 @@ def test_a_model_from_another_converter_is_stable_after_one_cycle():
     assert second == first
 
 
-_SHADOWED_KEY_COLUMN = (
+_COMPUTED_KEY_FIELD = (
     f"version: {OSSIE_VERSION}\n"
     "name: shop\n"
     "datasets:\n"
@@ -611,7 +612,7 @@ _SHADOWED_KEY_COLUMN = (
     "  source: shop.public.orders\n"
     "  primary_key:\n  - id\n"
     "  fields:\n"
-    "  - name: id\n    expression:\n      dialects:\n"
+    "  - name: id\n    expression:\n      nonportable_dialects:\n"
     "      - dialect: ANSI_SQL\n        expression: LOWER(email)\n"
     "    datatype: String\n"
 )
@@ -624,28 +625,46 @@ def _two_export_cycles(ossie):
 
 
 def test_two_export_cycles_produce_the_same_cube_model():
-    """`Ossie -> Cube -> Ossie -> Cube`, on the collision that made the first differ from
-    the second: a key column `id` alongside a computed field also named `id`.
-
-    Comparing only the Ossie ends cannot see this class. A record meant to be read one way
-    that the next export reads another leaves both Ossie documents identical while the Cube
-    model changes -- here the key moved off the column and onto `LOWER(email)`, so Cube
-    deduplicated on a different value and returned different counts.
-
-    Ungated: comparing two exports needs no Cube installation, and putting the whole test
-    behind the optional gate meant the regression it exists for went unchecked on every
-    machine without a built Cube checkout -- including CI.
-    """
-    first, second = _two_export_cycles(_SHADOWED_KEY_COLUMN)
+    """Repeated exports keep a declared computed field as the key, without
+    replacing it with a same-named source column on the second cycle."""
+    first, second = _two_export_cycles(_COMPUTED_KEY_FIELD)
     assert parse_files(second) == parse_files(first)
 
     keys = [d for d in parse_files(first)["model/cubes/orders.yml"]["cubes"][0][
         "dimensions"] if d.get("primary_key")]
-    assert [(d["name"], d["sql"]) for d in keys] == [("id_pk", "id")]
+    assert [(d["name"], d["sql"]) for d in keys] == [("id", "LOWER(email)")]
 
 
 @cube_gate
 def test_the_second_export_cycle_still_compiles():
     """The half of the above that genuinely needs Cube."""
-    _, second = _two_export_cycles(_SHADOWED_KEY_COLUMN)
+    _, second = _two_export_cycles(_COMPUTED_KEY_FIELD)
     assert_cube_compiles(second, "second export cycle")
+
+
+def test_default_dataset_scope_roundtrip_keeps_native_metadata_and_documents_normalization():
+    from ossie_cube import convert_cube_to_ossie as import_default
+
+    files = load_fixture_dir("fixtureA_cube")
+    original = parse_files(files)
+    for content in original.values():
+        for cube in content.get("cubes", []):
+            for measure in cube.get("measures", []):
+                if measure["name"] == "total_amount":
+                    measure["drill_members"] = ["id"]
+                    measure["meta"] = {"custom": {"owner": "finance"}}
+    files = {path: yaml.safe_dump(content) for path, content in original.items()}
+    imported, _ = import_default(files)
+    exported, _ = convert_ossie_to_cube(imported)
+    actual = parse_files(exported)
+    measures = {m["name"]: m for c in actual.values() for cube in c.get("cubes", [])
+                for m in cube.get("measures", [])}
+    assert measures["total_amount"]["format"] == "currency"
+    assert measures["total_amount"]["drill_members"] == ["id"]
+    assert measures["total_amount"]["meta"]["custom"] == {"owner": "finance"}
+    assert "dataset_metric" in measures["total_amount"]["meta"]["ossie"]
+    assert measures["avg_order_value"]["sql"].replace("{CUBE}.", "") == "SUM(amount) / COUNT(DISTINCT id)"
+    # Confirm the normalized default representation stabilizes after one round trip.
+    imported_again, _ = import_default(exported)
+    exported_again, _ = convert_ossie_to_cube(imported_again)
+    assert parse_files(exported_again) == actual

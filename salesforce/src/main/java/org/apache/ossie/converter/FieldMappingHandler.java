@@ -261,7 +261,7 @@ public class FieldMappingHandler implements PipelineStep {
     }
 
     /**
-     * Wraps a simple expression string in Ossie's expression.dialects structure.
+     * Wraps a simple expression string in Ossie's expression.nonportable_dialects structure.
      * Tags expressions with TABLEAU dialect as they come from Salesforce (Tableau CRM).
      */
     private Map<String, Object> wrapExpression(String expressionValue) {
@@ -273,7 +273,7 @@ public class FieldMappingHandler implements PipelineStep {
         dialects.add(dialect);
 
         Map<String, Object> expression = new LinkedHashMap<>();
-        expression.put(DIALECTS, dialects);
+        expression.put(NONPORTABLE_DIALECTS, dialects);
 
         return expression;
     }
@@ -529,7 +529,7 @@ public class FieldMappingHandler implements PipelineStep {
 
     /**
      * Extracts the expression value and dialect from Ossie field's expression: a TABLEAU entry,
-     * then the top-level sql, then expression.dialects[0].expression.
+     * then the top-level sql, then expression.nonportable_dialects[0].expression.
      * This unwraps the nested structure to get the simple column reference and its dialect.
      *
      * @param ossieField The Ossie field containing expression structure
@@ -539,7 +539,7 @@ public class FieldMappingHandler implements PipelineStep {
         Object expressionObj = ossieField.get(EXPRESSION);
 
         Map<String, Object> expression = asMap(expressionObj);
-        Object dialectsObj = expression.get(DIALECTS);
+        Object dialectsObj = expression.get(NONPORTABLE_DIALECTS);
 
         // An expression that carries only `sql` has no dialect entries.
         List<Object> dialects = dialectsObj == null ? List.of() : asList(dialectsObj);

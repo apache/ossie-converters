@@ -240,6 +240,57 @@ def test_a_model_without_a_stash_gets_documented_defaults():
     bim = _convert(_minimal())
     assert bim["compatibilityLevel"] == 1702
     assert bim["model"]["culture"] == "en-US"
+    assert bim["model"]["defaultPowerBIDataSourceVersion"] == "powerBI_V3"
+
+
+def _with_m_partition(semantic_model, compatibility_level=None):
+    write_stash(
+        semantic_model["datasets"][0],
+        {
+            "partitions": [
+                {
+                    "name": "T",
+                    "mode": "import",
+                    "source": {"type": "m", "expression": "let Source = 1 in Source"},
+                }
+            ]
+        },
+    )
+    if compatibility_level is not None:
+        write_stash(
+            semantic_model, {"document": {"compatibilityLevel": compatibility_level}}
+        )
+    return semantic_model
+
+
+def test_an_import_model_uses_the_enhanced_metadata_format():
+    # Without it Power BI Desktop opens the model as legacy: modeling is blocked, and
+    # refresh looks for each table's query in a mashup document the export has none of.
+    bim = _convert(_with_m_partition(_minimal()))
+    assert bim["compatibilityLevel"] == DEFAULT_COMPATIBILITY_LEVEL
+    assert bim["model"]["defaultPowerBIDataSourceVersion"] == "powerBI_V3"
+
+
+def test_a_stashed_power_bi_data_source_version_is_kept():
+    semantic_model = _with_m_partition(_minimal())
+    write_stash(semantic_model, {"defaultPowerBIDataSourceVersion": "powerBI_V2"})
+    bim = _convert(semantic_model)
+    assert bim["model"]["defaultPowerBIDataSourceVersion"] == "powerBI_V2"
+
+
+@pytest.mark.parametrize(
+    ("stashed_level", "has_version"),
+    [(1200, False), (1400, False), (1464, False), (1465, True), (1550, True),
+     ("1550", False)],
+)
+def test_the_enhanced_metadata_format_needs_compatibility_level_1465(
+    stashed_level, has_version
+):
+    # TOM rejects the property below 1465, so a model kept at an older level, such as one
+    # imported from an Analysis Services .bim, is exported as it was.
+    bim = _convert(_with_m_partition(_minimal(), stashed_level))
+    assert bim["compatibilityLevel"] == stashed_level
+    assert ("defaultPowerBIDataSourceVersion" in bim["model"]) is has_version
 
 
 @pytest.mark.parametrize(
@@ -433,7 +484,7 @@ def test_an_ossie_sql_calculated_column_wins_over_a_vendor_expression():
     semantic_model = _minimal()
     field = {"name": "Label", "datatype": "String"}
     field["expression"] = {
-        "dialects": [
+        "nonportable_dialects": [
             {"dialect": "BIGQUERY", "expression": "UNSUPPORTED(c)"},
             {"dialect": "OSSIE_SQL_2026", "expression": "c || ' suffix'"},
         ]
@@ -888,7 +939,7 @@ def test_a_portable_sql_metric_is_translated_to_dax():
 def test_the_portable_sql_form_wins_over_an_ossie_sql_dialect_entry():
     expression = {
         "sql": "SUM(c)",
-        "dialects": [{"dialect": "OSSIE_SQL_2026", "expression": "MIN(c)"}],
+        "nonportable_dialects": [{"dialect": "OSSIE_SQL_2026", "expression": "MIN(c)"}],
     }
     assert _metric_dax_for(expression) == "SUM('T'[C])"
 
@@ -902,7 +953,7 @@ def test_the_portable_sql_form_wins_over_a_stale_ansi_sql_entry():
                 "name": "M",
                 "expression": {
                     "sql": "SUM(c)",
-                    "dialects": [{"dialect": "ANSI_SQL", "expression": "MIN(c)"}],
+                    "nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": "MIN(c)"}],
                 },
             }
         ]
@@ -923,7 +974,7 @@ def test_a_dialect_entry_named_sql_is_opaque_not_the_portable_form():
             {
                 "name": "M",
                 "expression": {
-                    "dialects": [
+                    "nonportable_dialects": [
                         {"dialect": "sql", "expression": "SUM(c)"},
                         {"dialect": "ANSI_SQL", "expression": "MIN(c)"},
                     ]
@@ -942,7 +993,7 @@ def test_a_dialect_entry_named_sql_is_opaque_not_the_portable_form():
 def test_a_dax_variant_is_still_preferred_over_the_portable_sql_form():
     expression = {
         "sql": "SUM(c)",
-        "dialects": [{"dialect": "DAX", "expression": "SUMX('T', 'T'[C])"}],
+        "nonportable_dialects": [{"dialect": "DAX", "expression": "SUMX('T', 'T'[C])"}],
     }
     assert _metric_dax_for(expression) == "SUMX('T', 'T'[C])"
 
@@ -994,7 +1045,7 @@ def test_the_best_readable_metric_dialect_is_selected(
     dialects, expected_dax, expected_dialect
 ):
     semantic_model = _minimal(
-        metrics=[{"name": "M", "expression": {"dialects": dialects}}]
+        metrics=[{"name": "M", "expression": {"nonportable_dialects": dialects}}]
     )
     with pytest.warns(UserWarning, match="no home table recorded"):
         bim = _convert(semantic_model)
@@ -1012,7 +1063,7 @@ def test_an_untranslatable_preferred_expression_is_not_replaced_without_warning(
             {
                 "name": "M",
                 "expression": {
-                    "dialects": [
+                    "nonportable_dialects": [
                         {"dialect": "ANSI_SQL", "expression": "SUM(c + c)"},
                         {"dialect": "OSSIE_SQL_2026", "expression": "SUM(c)"},
                     ]
@@ -1050,7 +1101,7 @@ def test_dax_is_preferred_over_ossie_sql():
             {
                 "name": "M",
                 "expression": {
-                    "dialects": [
+                    "nonportable_dialects": [
                         {"dialect": "OSSIE_SQL_2026", "expression": "SUM(c)"},
                         {"dialect": "DAX", "expression": "COUNTROWS(T)"},
                     ]
@@ -1084,7 +1135,9 @@ def _sql_form(expression):
     """Use portable SQL directly, or rewrite a legacy example's ANSI_SQL entry."""
     if "sql" in expression:
         return {"sql": expression["sql"]}
-    text = next(e["expression"] for e in expression["dialects"] if e["dialect"] == "ANSI_SQL")
+    text = next(
+        e["expression"] for e in expression["nonportable_dialects"] if e["dialect"] == "ANSI_SQL"
+    )
     return {"sql": text}
 
 
@@ -1769,6 +1822,27 @@ def test_wrapped_invalid_native_json_is_rejected(payload_key):
 def test_wrapped_mixed_extension_formats_are_rejected():
     model = _minimal(custom_extensions=[], nonportable_extensions=[])
     with pytest.raises(ConversionError, match="cannot mix legacy and current extensions"):
+        convert_ossie_to_semantic_model({"version": "0.1.1", "semantic_model": [model]})
+
+
+def test_wrapped_legacy_dialects_are_read_without_mutating_input():
+    model = _minimal()
+    field = model["datasets"][0]["fields"][0]
+    field["expression"] = {"dialects": [{"dialect": "ANSI_SQL", "expression": "c_legacy"}]}
+    result = convert_ossie_to_semantic_model({"version": "0.1.1", "semantic_model": [model]})
+    assert _column(_table(result, "T"), "C")["sourceColumn"] == "c_legacy"
+    assert field["expression"] == {
+        "dialects": [{"dialect": "ANSI_SQL", "expression": "c_legacy"}]
+    }
+
+
+def test_wrapped_mixed_dialect_formats_are_rejected():
+    model = _minimal()
+    model["datasets"][0]["fields"][0]["expression"] = {
+        "dialects": [{"dialect": "ANSI_SQL", "expression": "c"}],
+        "nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": "c"}],
+    }
+    with pytest.raises(ConversionError, match="cannot mix legacy dialects"):
         convert_ossie_to_semantic_model({"version": "0.1.1", "semantic_model": [model]})
 
 

@@ -242,7 +242,7 @@ def _bin_ds(calc_xml: str, params: str = ""):
 
 def _expr(r, name, dialect="TABLEAU"):
     f = next(f for f in r.document.datasets[0].fields if f.name == name)
-    return next(d.expression for d in f.expression.dialects if d.dialect == dialect)
+    return next(d.expression for d in f.expression.nonportable_dialects if d.dialect == dialect)
 
 
 def test_bin_with_literal_size_becomes_floor_field():
@@ -312,8 +312,8 @@ def _numrec_ds(unique: bool):
 def test_record_count_emits_count_star_when_key_is_known():
     r = convert_datasource(_numrec_ds(unique=True))
     (m,) = r.document.metrics
-    assert m.expression.dialects[0].expression == "COUNT(*)"
-    assert any(d.expression == "COUNT(*)" for d in m.expression.dialects if d.dialect != "TABLEAU")
+    assert m.expression.nonportable_dialects[0].expression == "COUNT(*)"
+    assert any(d.expression == "COUNT(*)" for d in m.expression.nonportable_dialects if d.dialect != "TABLEAU")
     (loss,) = [x for x in r.losses if x.kind == "record_count"]
     assert loss.severity == "info"
     assert not any(f.name.endswith("_ONE") for d in r.document.datasets for f in d.fields)
@@ -322,7 +322,7 @@ def test_record_count_emits_count_star_when_key_is_known():
 def test_record_count_emits_count_star_without_a_key():
     r = convert_datasource(_numrec_ds(unique=False))
     (m,) = r.document.metrics
-    assert m.expression.dialects[0].expression == "COUNT(*)"
+    assert m.expression.nonportable_dialects[0].expression == "COUNT(*)"
     assert "record_count" in {x.kind for x in r.losses}
     assert not any(f.name.endswith("_ONE") for d in r.document.datasets for f in d.fields)
 
@@ -361,7 +361,7 @@ def test_aggregate_over_expression_uses_helper_field():
     from .test_units import calc
     r = convert_datasource(ds(BASE, calc("SUM([amt] * 2)", caption="Dbl")))
     (m,) = r.document.metrics
-    tab = m.expression.dialects[0].expression
+    tab = m.expression.nonportable_dialects[0].expression
     assert "SUM" in tab
     assert "aggregate_over_expression" not in {x.kind for x in r.losses}
 
@@ -376,10 +376,10 @@ def test_metric_referencing_metric_keeps_a_bare_name():
     from .test_units import calc
     body = calc("SUM([amt])", name="Calculation_1", caption="Base") + calc("SUM([amt]) / [Calculation_1]", name="Calculation_2", caption="Twice")
     r = convert_datasource(ds(BASE, body))
-    exprs = {m.name: m.expression.dialects[0].expression for m in r.document.metrics}
+    exprs = {m.name: m.expression.nonportable_dialects[0].expression for m in r.document.metrics}
     assert exprs.get("Twice") == "SUM([orders].[amt]) / Base"
     assert not any(x.kind == "metric_inlined" for x in r.losses)
-    sqls = {m.name: next((d.expression for d in m.expression.dialects if d.dialect != "TABLEAU"), None)
+    sqls = {m.name: next((d.expression for d in m.expression.nonportable_dialects if d.dialect != "TABLEAU"), None)
             for m in r.document.metrics}
     assert sqls.get("Twice") and "Base" in sqls["Twice"] and "SUM" in sqls["Twice"]
 
@@ -402,7 +402,7 @@ def test_countd_of_if_is_metric():
     from .test_units import calc
     r = convert_datasource(ds(BASE, calc("COUNTD(IF [amt] > 1 THEN [name] END)", datatype="integer", caption="Uniq")))
     (m,) = r.document.metrics
-    tab = m.expression.dialects[0].expression
+    tab = m.expression.nonportable_dialects[0].expression
     assert "COUNTD" in tab
     assert "aggregate_over_expression" not in {x.kind for x in r.losses}
 
@@ -539,12 +539,12 @@ def test_dataset_source_table_is_a_synonym_when_it_differs_from_the_name():
 
 
 def test_ai_context_round_trips_instructions_and_examples():
-    from ossie.models import OssieDocument
-    doc = OssieDocument.model_validate({
+    from ossie.models import OssieSemanticModel
+    doc = OssieSemanticModel.model_validate({
         "name": "m",
         "ai_context": {"instructions": "prefer sales", "examples": ["show revenue"]},
         "datasets": [{"name": "ORDERS", "source": "DB.SCH.ORDERS", "fields": [
-            {"name": "AMT", "expression": {"dialects": [{"dialect": "ANSI_SQL", "expression": "AMT"}]},
+            {"name": "AMT", "expression": {"nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": "AMT"}]},
              "datatype": "Decimal", "ai_context": {"instructions": "order amount", "examples": ["sum of AMT"]}},
         ]}],
     })
@@ -605,9 +605,9 @@ def _two_table_ds(formula, caption="Ratio"):
 def test_cross_dataset_sum_ratio_has_warehouse_sql():
     r = convert_datasource(_two_table_ds("SUM([a].[x]) / SUM([b].[y])"))
     (m,) = r.document.metrics
-    tab = m.expression.dialects[0].expression
+    tab = m.expression.nonportable_dialects[0].expression
     assert tab == "SUM([a].[x]) / SUM([b].[y])"
-    sql = next(d.expression for d in m.expression.dialects if d.dialect != "TABLEAU")
+    sql = next(d.expression for d in m.expression.nonportable_dialects if d.dialect != "TABLEAU")
     assert "SUM" in sql and "x" in sql and "y" in sql
     assert "sql_untranslated" not in {x.kind for x in r.losses}
 
@@ -615,8 +615,8 @@ def test_cross_dataset_sum_ratio_has_warehouse_sql():
 def test_cross_dataset_untranslated_keeps_tableau_only():
     r = convert_datasource(_two_table_ds("SUM([a].[x]) / MYFUNC(SUM([b].[y]))"))
     (m,) = r.document.metrics
-    assert m.expression.dialects[0].expression.startswith("SUM([a].[x])")
-    assert not any(d.dialect in ("SNOWFLAKE", "ANSI_SQL", "BIGQUERY") for d in m.expression.dialects)
+    assert m.expression.nonportable_dialects[0].expression.startswith("SUM([a].[x])")
+    assert not any(d.dialect in ("SNOWFLAKE", "ANSI_SQL", "BIGQUERY") for d in m.expression.nonportable_dialects)
     assert "sql_untranslated" in {x.kind for x in r.losses}
 
 
@@ -626,7 +626,7 @@ def test_bare_aggregate_without_bigquery_form_records_sql_untranslated(formula):
                       + calc(formula) + "</datasource>")
     r = convert_datasource(x)
     m = next(m for m in r.document.metrics if m.name == "C")
-    assert [d.dialect for d in m.expression.dialects] == ["TABLEAU"]
+    assert [d.dialect for d in m.expression.nonportable_dialects] == ["TABLEAU"]
     assert ("sql_untranslated", "C") in {(x.kind, x.name) for x in r.losses}
 
 
@@ -644,11 +644,11 @@ def test_unknown_datasource_child_survives_round_trip():
 
 
 def test_snowflake_field_extension_survives_to_tds():
-    from ossie.models import OssieDocument
-    doc = OssieDocument.model_validate({
+    from ossie.models import OssieSemanticModel
+    doc = OssieSemanticModel.model_validate({
         "name": "m",
         "datasets": [{"name": "ORDERS", "source": "DB.SCH.ORDERS", "fields": [
-            {"name": "AMT", "expression": {"dialects": [{"dialect": "ANSI_SQL", "expression": "AMT"}]},
+            {"name": "AMT", "expression": {"nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": "AMT"}]},
              "datatype": "Decimal",
              "nonportable_extensions": [{"vendor_name": "SNOWFLAKE", "data": {"role": "measure"}}]},
         ]}],

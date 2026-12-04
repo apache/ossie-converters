@@ -36,8 +36,8 @@ import org.slf4j.LoggerFactory;
  *
  * <p>Supports both conversion directions:
  * <ul>
- *   <li>Ossie → Salesforce: unwrap expression from dialects structure</li>
- *   <li>Salesforce → Ossie: wrap expression in dialects structure</li>
+ *   <li>Ossie → Salesforce: unwrap expression from nonportable_dialects structure</li>
+ *   <li>Salesforce → Ossie: wrap expression in nonportable_dialects structure</li>
  * </ul>
  *
  */
@@ -202,7 +202,7 @@ public class MetricMappingHandler implements PipelineStep {
     }
 
     /**
-     * Wraps a simple expression string in Ossie's expression.dialects structure.
+     * Wraps a simple expression string in Ossie's expression.nonportable_dialects structure.
      * Tags expressions with TABLEAU dialect as they come from Salesforce (Tableau CRM).
      */
     private Map<String, Object> wrapExpression(String expressionValue) {
@@ -214,7 +214,7 @@ public class MetricMappingHandler implements PipelineStep {
         dialects.add(dialect);
 
         Map<String, Object> expression = new LinkedHashMap<>();
-        expression.put(DIALECTS, dialects);
+        expression.put(NONPORTABLE_DIALECTS, dialects);
 
         return expression;
     }

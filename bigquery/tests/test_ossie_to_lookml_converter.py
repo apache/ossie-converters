@@ -43,7 +43,7 @@ TPCDS = Path(__file__).resolve().parents[2] / "ossie" / "examples" / "tpcds_sema
 # ---------------------------------------------------------------------------
 
 def _ansi(expr, dialect="ANSI_SQL"):
-    return {"dialects": [{"dialect": dialect, "expression": expr}]}
+    return {"nonportable_dialects": [{"dialect": dialect, "expression": expr}]}
 
 
 def _field(name, expr=None, is_time=None, datatype=None, label=None, description=None, dialect="ANSI_SQL"):
@@ -165,13 +165,6 @@ class TestEnvelope:
             warnings.simplefilter("error")
             convert_ossie_to_lookml(_wrap_ossie(_minimal_model()))
 
-    def test_legacy_names_are_aliases(self):
-        from ossie_bigquery import converter
-
-        assert converter.OsiConversionError is OssieConversionError
-        assert converter.convert_osi_to_lookml is convert_ossie_to_lookml
-        assert converter.convert_ossie_to_lookml is convert_ossie_to_lookml
-
 
 # ---------------------------------------------------------------------------
 # _convert_source
@@ -223,14 +216,14 @@ class TestExtractExpression:
     def test_primary_sql_is_the_authoritative_portable_expression(self, tag):
         expression = {"sql": "refund_id"}
         if tag is not None:
-            expression["dialects"] = [{"dialect": tag, "expression": "refund_id + 1"}]
+            expression["nonportable_dialects"] = [{"dialect": tag, "expression": "refund_id + 1"}]
         assert _extract_expression(expression, "f") == ("refund_id", "OSSIE_SQL_2026")
 
     @pytest.mark.parametrize("dialect", ["BIGQUERY", "ANSI_SQL"])
     def test_selected_dialect_precedes_primary_portable_sql(self, dialect):
         expression = {
             "sql": "primary_column",
-            "dialects": [
+            "nonportable_dialects": [
                 {"dialect": dialect, "expression": "preferred_column"},
                 {"dialect": "OSSIE_SQL_2026", "expression": "legacy_column"},
             ],
@@ -241,19 +234,19 @@ class TestExtractExpression:
     def test_unusable_primary_sql_falls_back_to_tagged_portable_sql(self, primary):
         expression = {
             "sql": primary,
-            "dialects": [{"dialect": "OSSIE_SQL_2026", "expression": "legacy_column"}],
+            "nonportable_dialects": [{"dialect": "OSSIE_SQL_2026", "expression": "legacy_column"}],
         }
         assert _extract_expression(expression, "f") == ("legacy_column", "OSSIE_SQL_2026")
 
     @pytest.mark.parametrize("blank", ["", "   "])
     @pytest.mark.parametrize("dialect", ["BIGQUERY", "ANSI_SQL"])
     def test_blank_tagged_expression_falls_back_to_primary_sql(self, dialect, blank):
-        expression = {"sql": "amount", "dialects": [{"dialect": dialect, "expression": blank}]}
+        expression = {"sql": "amount", "nonportable_dialects": [{"dialect": dialect, "expression": blank}]}
         assert _extract_expression(expression, "f") == ("amount", "OSSIE_SQL_2026")
 
     def test_blank_bigquery_expression_falls_back_to_ansi(self):
         expression = {
-            "dialects": [
+            "nonportable_dialects": [
                 {"dialect": "BIGQUERY", "expression": " "},
                 {"dialect": "ANSI_SQL", "expression": "amount"},
             ]
@@ -261,7 +254,7 @@ class TestExtractExpression:
         assert _extract_expression(expression, "f") == ("amount", "ANSI_SQL")
 
     def test_blank_only_dialects_warn_and_skip(self):
-        expression = {"dialects": [{"dialect": "BIGQUERY", "expression": "  "}]}
+        expression = {"nonportable_dialects": [{"dialect": "BIGQUERY", "expression": "  "}]}
         with pytest.warns(UserWarning, match="no usable BigQuery-compatible expression"):
             assert _extract_expression(expression, "f") == (None, None)
 
@@ -272,7 +265,7 @@ class TestExtractExpression:
 
     def test_prefers_bigquery_over_ansi(self):
         expression = {
-            "dialects": [
+            "nonportable_dialects": [
                 {"dialect": "ANSI_SQL", "expression": "LOWER(email)"},
                 {"dialect": "BIGQUERY", "expression": "SAFE_CAST(LOWER(email) AS STRING)"},
             ]
@@ -280,12 +273,12 @@ class TestExtractExpression:
         assert _extract_expression(expression, "f") == ("SAFE_CAST(LOWER(email) AS STRING)", "BIGQUERY")
 
     def test_falls_back_to_ansi(self):
-        expression = {"dialects": [{"dialect": "ANSI_SQL", "expression": "x"}]}
+        expression = {"nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": "x"}]}
         assert _extract_expression(expression, "f") == ("x", "ANSI_SQL")
 
     def test_falls_back_to_ossie_sql_after_ansi(self):
         expression = {
-            "dialects": [
+            "nonportable_dialects": [
                 {"dialect": "OSSIE_SQL_2026", "expression": "ossie_expr"},
                 {"dialect": "SNOWFLAKE", "expression": "snow_expr"},
             ]
@@ -293,7 +286,7 @@ class TestExtractExpression:
         assert _extract_expression(expression, "f") == ("ossie_expr", "OSSIE_SQL_2026")
 
     def test_unsupported_only_warns_and_skips(self):
-        expression = {"dialects": [{"dialect": "SNOWFLAKE", "expression": "x"}]}
+        expression = {"nonportable_dialects": [{"dialect": "SNOWFLAKE", "expression": "x"}]}
         with pytest.warns(UserWarning, match="Skipping"):
             assert _extract_expression(expression, "f") == (None, None)
 
@@ -311,7 +304,7 @@ def test_primary_sql_preserves_fields_and_metric_ownership(with_conflicts):
     def expression(primary, legacy):
         value = {"sql": primary}
         if with_conflicts:
-            value["dialects"] = [{"dialect": "OSSIE_SQL_2026", "expression": legacy}]
+            value["nonportable_dialects"] = [{"dialect": "OSSIE_SQL_2026", "expression": legacy}]
         return value
 
     model = _model(
@@ -364,17 +357,39 @@ class TestFields:
         assert "sql: ${TABLE}.customer_id ;;" in dim
 
     def test_time_field_becomes_dimension_group(self):
-        view = self._view(_field("order_date", is_time=True))
+        view = self._view(_field("order_date", datatype="DateTimeTz"))
         group = _block(view, "dimension_group: order")
         assert "type: time" in group
         assert "timeframes: [raw, time, date, week, month, quarter, year]" in group
         assert "sql: ${TABLE}.order_date ;;" in group
-        assert "datatype:" not in group
 
-    def test_is_time_without_datatype_warns(self):
-        model = _model([_dataset("t", [_field("order_date", is_time=True)])])
-        with pytest.warns(UserWarning, match="Field 't.order_date'.*is_time without a datatype"):
-            convert_ossie_to_lookml(model)
+    @pytest.mark.parametrize("name", ["d_moy", "d_quarter_name"])
+    def test_is_time_without_datatype_is_a_string_dimension_with_warning(self, name):
+        # is_time is a role, not a type (TPC-DS sets it on an integer month
+        # and a '2024Q1' string); a dimension_group would cast them as TIMESTAMPs.
+        model = _model([_dataset("t", [_field(name, is_time=True)])])
+        with pytest.warns(UserWarning, match=f"Field 't.{name}'.*is_time without a datatype"):
+            out = convert_ossie_to_lookml(model)
+        assert "dimension_group:" not in out
+        assert "type: string" in _block(out, f"dimension: {name}")
+
+    @pytest.mark.parametrize("datatype", ["Date", "DateTime", "DateTimeTz"])
+    def test_is_time_false_keeps_a_temporal_field_off_the_time_axis(self, datatype):
+        # Explicit is_time always wins (Ossie spec): an audit `created_at` with
+        # is_time: false is a regular dimension.
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            out = convert_ossie_to_lookml(
+                _model([_dataset("t", [_field("created_at", is_time=False, datatype=datatype)])])
+            )
+        assert "dimension_group:" not in out
+        dim = _block(out, "dimension: created_at")
+        assert "type: string" in dim
+        assert "sql: ${TABLE}.created_at ;;" in dim
+
+    def test_is_time_true_on_a_temporal_field_is_a_dimension_group(self):
+        view = self._view(_field("created_at", is_time=True, datatype="Date"))
+        assert "datatype: date" in _block(view, "dimension_group: created_at")
 
     def test_strip_time_suffix(self):
         assert _strip_time_suffix("order_date") == "order"
@@ -384,12 +399,12 @@ class TestFields:
     def test_dimension_group_keeps_name_on_collision(self):
         # Both would strip to `ship`; LookML names must be unique, so keep the
         # original names.
-        view = self._view(_field("ship_date", is_time=True), _field("ship_time", is_time=True))
+        view = self._view(_field("ship_date", datatype="DateTimeTz"), _field("ship_time", datatype="DateTimeTz"))
         assert "dimension_group: ship_date {" in view
         assert "dimension_group: ship_time {" in view
 
     def test_dimension_group_keeps_name_when_it_shadows_a_field(self):
-        view = self._view(_field("created"), _field("created_date", is_time=True))
+        view = self._view(_field("created"), _field("created_date", datatype="DateTimeTz"))
         assert "dimension: created {" in view
         assert "dimension_group: created_date {" in view
 
@@ -506,7 +521,7 @@ class TestPrimaryKey:
     def test_time_column_key_becomes_hidden_dimension(self):
         # A dimension_group cannot carry primary_key, so fall back to a hidden
         # dimension over the raw column.
-        ds = _dataset("t", [_field("created_at", is_time=True)], primary_key=["created_at"])
+        ds = _dataset("t", [_field("created_at", datatype="DateTimeTz")], primary_key=["created_at"])
         out = _convert(_model([ds]))
         pk = _block(out, "dimension: primary_key")
         assert "sql: CAST(${TABLE}.created_at AS STRING) ;;" in pk
@@ -520,7 +535,7 @@ class TestPrimaryKey:
         assert "sql: CONCAT(CAST(${TABLE}.customer_id AS STRING), '|', CAST(${TABLE}.b AS STRING)) ;;" in pk
 
     def test_time_key_uses_the_groups_expression(self):
-        ds = _dataset("t", [_field("created", expr="created_at", is_time=True)], primary_key=["created"])
+        ds = _dataset("t", [_field("created", expr="created_at", datatype="DateTimeTz")], primary_key=["created"])
         out = _convert(_model([ds]))
         pk = _block(out, "dimension: primary_key")
         assert "sql: CAST(${TABLE}.created_at AS STRING) ;;" in pk
@@ -601,12 +616,51 @@ class TestMetrics:
         assert "sql: ${orders.amount} * 1.1 ;;" in measure
 
     def test_untypeable_aggregate_stays_inline_with_warning(self):
-        model = _model([ORDERS], metrics=[_metric("n", "COUNT(orders.amount)")])
-        with pytest.warns(UserWarning, match="Metric 'n'.*cannot type natively"):
+        model = _model([ORDERS], metrics=[_metric("sd", "STDDEV(orders.amount)")])
+        with pytest.warns(UserWarning, match="Metric 'sd'.*cannot type natively"):
             out = convert_ossie_to_lookml(model)
-        measure = _block(out, "measure: n")
+        measure = _block(out, "measure: sd")
         assert "type: number" in measure
-        assert "sql: COUNT(${orders.amount}) ;;" in measure
+        assert "sql: STDDEV(${orders.amount}) ;;" in measure
+
+    def test_count_of_a_column_is_a_native_sum_of_non_null_flags(self):
+        # An inline COUNT(x) would count fanned-out rows; a native sum keeps
+        # symmetric aggregates.
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            out = convert_ossie_to_lookml(_model([ORDERS], metrics=[_metric("n", "COUNT(orders.amount)")]))
+        measure = _block(out, "measure: n")
+        assert "type: sum" in measure
+        assert "sql: IF(${orders.amount} IS NOT NULL, 1, 0) ;;" in measure
+
+    @pytest.mark.parametrize(
+        "arg, sql",
+        [
+            # IS binds tighter than NOT, AND and OR: unparenthesized, NOT x IS
+            # NOT NULL would count the rows where x is NULL.
+            ("NOT orders.flag", "(NOT ${orders.flag})"),
+            ("orders.flag OR orders.done", "(${orders.flag} OR ${orders.done})"),
+            ("orders.amount + 1", "(${orders.amount} + 1)"),
+            ("(orders.amount)", "(${orders.amount})"),
+            ("IF(orders.flag, orders.amount, NULL)", "IF(${orders.flag}, ${orders.amount}, NULL)"),
+        ],
+    )
+    def test_count_of_an_expression_parenthesizes_operators(self, arg, sql):
+        ds = _dataset("orders", [_field("id"), _field("flag"), _field("done"), _field("amount")], primary_key=["id"])
+        measure = _block(_convert(_model([ds], metrics=[_metric("n", f"COUNT({arg})")])), "measure: n")
+        assert "type: sum" in measure
+        assert f"sql: IF({sql} IS NOT NULL, 1, 0) ;;" in measure
+
+    def test_count_of_a_literal_is_a_count(self):
+        ds = _dataset("orders", [_field("id")], primary_key=["id"], metrics=[_metric("n", "COUNT(1)")])
+        measure = _block(_convert(_model([ds])), "measure: n")
+        assert "type: count" in measure
+        assert "sql:" not in measure
+
+    def test_count_of_a_column_inside_arithmetic_is_hoisted(self):
+        out = _convert(_model([ORDERS], metrics=[_metric("r", "SUM(orders.amount) / COUNT(orders.amount)")]))
+        assert "sql: ${r_sum_1} / ${r_sum_2} ;;" in _block(out, "measure: r")
+        assert "sql: IF(${orders.amount} IS NOT NULL, 1, 0) ;;" in _block(out, "measure: r_sum_2")
 
     def test_window_function_warns_and_stays_inline(self):
         expr = "SUM(SUM(orders.amount)) OVER (ORDER BY orders.order_id)"
@@ -644,8 +698,50 @@ class TestMetrics:
         with pytest.warns(UserWarning, match="Metric 'rpc'.*customers"):
             out = convert_ossie_to_lookml(model)
         measure = _block(_block(out, "view: orders"), "measure: rpc")
-        assert "sql: ${rpc_sum_1} / ${rpc_count_distinct_2} ;;" in measure
-        assert "sql: ${customers.id} ;;" in _block(out, "measure: rpc_count_distinct_2")
+        assert "sql: ${rpc_sum_1} / ${customers.rpc_count_distinct_2} ;;" in measure
+        helper = _block(_block(out, "view: customers"), "measure: rpc_count_distinct_2")
+        assert "sql: ${customers.id} ;;" in helper
+
+    def test_helper_over_another_dataset_goes_in_that_datasets_view(self):
+        # TPC-DS store_productivity: Looker counts each row of a measure's own
+        # view once, so the employee sum must live in `store` to count each
+        # store once rather than once per sales row.
+        sales = _dataset("sales", [_field("id"), _field("store_id"), _field("price")], primary_key=["id"])
+        store = _dataset("store", [_field("id"), _field("employees")], primary_key=["id"])
+        expr = "SUM(sales.price) / NULLIF(SUM(store.employees), 0)"
+        model = _model([sales, store], [_rel("s2s", "sales", "store", ["store_id"], ["id"])], metrics=[_metric("p", expr)])
+        out = _convert(model)
+        sales_view, store_view = _block(out, "view: sales"), _block(out, "view: store")
+        assert "sql: ${p_sum_1} / NULLIF(${store.p_sum_2}, 0) ;;" in _block(sales_view, "measure: p")
+        assert "sql: ${sales.price} ;;" in _block(sales_view, "measure: p_sum_1")
+        helper = _block(store_view, "measure: p_sum_2")
+        assert "hidden: yes" in helper
+        assert "sql: ${store.employees} ;;" in helper
+        assert "measure: p_sum_2" not in sales_view
+
+    def test_helper_in_another_view_avoids_that_views_names(self):
+        customers = _dataset("customers", [_field("id"), _field("rpc_count_distinct_2")], primary_key=["id"])
+        expr = "SUM(orders.amount) / COUNT(DISTINCT customers.id)"
+        out = _convert(_model([customers, ORDERS], metrics=[_metric("rpc", expr)]))
+        assert "sql: ${rpc_sum_1} / ${customers.rpc_count_distinct_3} ;;" in _block(out, "measure: rpc")
+        assert "sql: ${customers.id} ;;" in _block(out, "measure: rpc_count_distinct_3")
+
+    def test_helper_over_several_datasets_stays_in_the_home_view(self):
+        expr = "SUM(orders.amount * customers.id) / COUNT(*)"
+        out = _convert(_model([ORDERS, CUSTOMERS], metrics=[_metric("x", expr)]))
+        orders_view = _block(out, "view: orders")
+        assert "sql: ${orders.amount} * ${customers.id} ;;" in _block(orders_view, "measure: x_sum_1")
+        assert "sql: ${x_sum_1} / ${x_count_2} ;;" in _block(orders_view, "measure: x")
+
+    def test_bare_columns_several_datasets_expose_go_to_the_first_that_does(self):
+        # The first dataset in the model does not expose `id`.
+        calendar = _dataset("calendar", [_field("day")], primary_key=["day"])
+        customers2 = _dataset("customers2", [_field("id"), _field("region_id")], primary_key=["id"])
+        model = _model([calendar, CUSTOMERS, customers2], metrics=[_metric("n", "COUNT(DISTINCT region_id)")])
+        with pytest.warns(UserWarning, match="Metric 'n'.*several datasets expose.*emitted in view 'customers'"):
+            out = convert_ossie_to_lookml(model)
+        assert "measure: n {" in _block(out, "view: customers")
+        assert "measure: n {" not in _block(out, "view: calendar")
 
     def test_unparseable_metric_is_verbatim_with_warning(self):
         model = _model([ORDERS], metrics=[_metric("bad", "SUM((")])
@@ -784,8 +880,8 @@ class TestRelationships:
         assert "join: a {" not in _block(out, "explore: a")
 
     def test_sql_on_uses_raw_timeframe_for_dimension_groups(self):
-        events = _dataset("events", [_field("id"), _field("created_timestamp", is_time=True)], primary_key=["id"])
-        days = _dataset("days", [_field("day_ts", is_time=True)], primary_key=["day_ts"])
+        events = _dataset("events", [_field("id"), _field("created_timestamp", datatype="DateTimeTz")], primary_key=["id"])
+        days = _dataset("days", [_field("day_ts", datatype="DateTimeTz")], primary_key=["day_ts"])
         model = _model([events, days], [_rel("e2d", "events", "days", ["created_timestamp"], ["day_ts"])])
         out = _convert(model)
         assert "sql_on: ${events.created_raw} = ${days.day_ts_raw} ;;" in out
@@ -845,10 +941,10 @@ class TestExplores:
 class TestEntityDescription:
     def test_combines_description_and_synonyms(self):
         entity = {"description": "Orders", "ai_context": {"synonyms": ["purchases", "sales"]}}
-        assert _entity_description(entity) == "Orders (synonyms: purchases, sales)"
+        assert _entity_description(entity, "e") == "Orders (synonyms: purchases, sales)"
 
     def test_string_ai_context_appended(self):
-        assert _entity_description({"description": "A", "ai_context": "B"}) == "A B"
+        assert _entity_description({"description": "A", "ai_context": "B"}, "e") == "A B"
 
 
 # ---------------------------------------------------------------------------
@@ -889,7 +985,17 @@ class TestEndToEnd:
         assert "type: sum" in _block(store_sales, "measure: total_sales")
         assert "sql: ${store_sales.ss_ext_sales_price} ;;" in _block(store_sales, "measure: total_sales")
         # d_year is an Integer marked is_time: a number dimension, not a group.
-        assert "type: number" in _block(_block(out, "view: date_dim"), "dimension: d_year")
+        date_dim = _block(out, "view: date_dim")
+        assert "type: number" in _block(date_dim, "dimension: d_year")
+        # d_moy and d_quarter_name set is_time with no datatype: plain dimensions.
+        for name in ("d_moy", "d_quarter_name"):
+            assert f"dimension_group: {name} {{" not in date_dim
+            assert "type: string" in _block(date_dim, f"dimension: {name}")
+        # The employee sum is counted per store, in the store view.
+        assert "NULLIF(${store.store_productivity_sum_2}, 0)" in _block(store_sales, "measure: store_productivity")
+        assert "sql: ${store.s_number_employees} ;;" in _block(
+            _block(out, "view: store"), "measure: store_productivity_sum_2"
+        )
         explore = _block(out, "explore: store_sales")
         for target in ("date_dim", "item", "customer", "store"):
             assert f"join: {target} {{" in explore
@@ -917,8 +1023,8 @@ class TestInputValidation:
             ({"datasets": [{"name": "t", "source": "s", "primary_key": [1]}]}, "Dataset 't'.*'primary_key'.*non-empty strings"),
             ({"datasets": [_dataset("t", [])], "metrics": [None]}, "Metric #1.*mapping"),
             ({"datasets": [_dataset("t", [])], "relationships": ["x"]}, "Relationship #1.*mapping"),
-            ({"datasets": [_dataset("t", [{"name": "f", "expression": {"dialects": ["ANSI_SQL"]}}])]}, "Field 't.f'.*dialect #1.*mapping"),
-            ({"datasets": [_dataset("t", [{"name": "f", "expression": {"dialects": "x"}}])]}, "Field 't.f'.*'dialects' must be a list"),
+            ({"datasets": [_dataset("t", [{"name": "f", "expression": {"nonportable_dialects": ["ANSI_SQL"]}}])]}, "Field 't.f'.*dialect #1.*mapping"),
+            ({"datasets": [_dataset("t", [{"name": "f", "expression": {"nonportable_dialects": "x"}}])]}, "Field 't.f'.*'nonportable_dialects' must be a list"),
             # YAML reads `2024` as an int and `yes` / `on` as booleans.
             ({"datasets": [{"name": 2024, "source": "a.b.c"}]}, "Dataset '2024'.*not a valid LookML view name"),
             ({"datasets": [_dataset("t", [])], "metrics": [{"name": True, "expression": _ansi("COUNT(*)")}]}, "Metric 'True'.*not a valid LookML name"),
@@ -928,9 +1034,14 @@ class TestInputValidation:
             ({"datasets": [_dataset("a", [_field("id")]), _dataset("b", [_field("id")], primary_key=["id"])],
               "relationships": [_rel("r", ["a"], "b", ["id"], ["id"])]}, "Relationship 'r'.*'from' and 'to' must be dataset names"),
             ({"datasets": [_dataset("t", [{"name": "f", "expression": _ansi(1)}])]}, "Field 't.f'.*expression must be a string"),
-            ({"datasets": [_dataset("t", [{"name": "f", "expression": {"dialects": [{"dialect": 1, "expression": "x"}]}}])]}, "Field 't.f'.*'dialect' must be a string"),
+            ({"datasets": [_dataset("t", [{"name": "f", "expression": {"nonportable_dialects": [{"dialect": 1, "expression": "x"}]}}])]}, "Field 't.f'.*'dialect' must be a string"),
             ({"datasets": [_dataset("t", [_field("f", datatype=["Integer"])])]}, "Field 't.f'.*'datatype' must be a string"),
             ({"datasets": [{"name": "t", "source": 42}]}, "Dataset 't'.*'source' must be a string"),
+            ({"datasets": [_dataset("t", [])], "description": True}, "Model.*'description' must be a string"),
+            ({"datasets": [{**_dataset("t", []), "description": 2024}]}, "Dataset 't'.*'description' must be a string"),
+            ({"datasets": [_dataset("t", [_field("f", description=True)])]}, "Field 't.f'.*'description' must be a string"),
+            ({"datasets": [_dataset("t", [])], "metrics": [_metric("m", "COUNT(*)", description=["x"])]},
+             "Metric 'm'.*'description' must be a string"),
         ],
     )
     def test_wrongly_typed_containers_are_conversion_errors(self, model, message):
@@ -1008,7 +1119,7 @@ class TestNotSilentlyDropped:
 
     def test_entity_instructions_join_the_description(self):
         entity = {"description": "Orders", "ai_context": {"instructions": "Use for sales.", "synonyms": ["purchases"]}}
-        assert _entity_description(entity) == "Orders Use for sales. (synonyms: purchases)"
+        assert _entity_description(entity, "e") == "Orders Use for sales. (synonyms: purchases)"
 
     def test_other_ai_context_keys_are_reported(self):
         field = _field("a")
@@ -1043,6 +1154,364 @@ class TestSourceDialects:
     def test_ansi_date_trunc_is_transpiled(self):
         view = self._view(_field("m", expr="DATE_TRUNC('month', order_date)", dialect="OSSIE_SQL_2026"))
         assert "sql: DATE_TRUNC(${TABLE}.order_date, MONTH) ;;" in view
+
+    @pytest.mark.parametrize("dialect", ["ANSI_SQL", "OSSIE_SQL_2026"])
+    def test_ansi_date_trunc_week_uses_monday_start(self, dialect):
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            view = self._view(_field("w", expr="DATE_TRUNC('week', order_date)", dialect=dialect))
+        assert "sql: DATE_TRUNC(${TABLE}.order_date, WEEK(MONDAY)) ;;" in view
+
+    def test_primary_sql_date_trunc_week_uses_monday_start(self):
+        field = {"name": "w", "expression": {"sql": "DATE_TRUNC('week', order_date)"}}
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            view = self._view(field)
+        assert "sql: DATE_TRUNC(${TABLE}.order_date, WEEK(MONDAY)) ;;" in view
+
+    def test_nested_date_trunc_week_uses_monday_start(self):
+        ds = _dataset(
+            "t",
+            [_field("id"), _field("start_date"), _field("end_date")],
+            primary_key=["id"],
+        )
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            out = convert_ossie_to_lookml(
+                _model(
+                    [ds],
+                    metrics=[
+                        _metric(
+                            "span",
+                            "SUM(DATEDIFF(week, DATE_TRUNC('week', t.start_date), t.end_date))",
+                        )
+                    ],
+                )
+            )
+        measure = _block(out, "measure: span")
+        assert (
+            "sql: DATE_DIFF(${t.end_date}, DATE_TRUNC(${t.start_date}, WEEK(MONDAY)), WEEK(MONDAY)) ;;"
+            in measure
+        )
+
+    def test_bigquery_date_trunc_week_is_preserved(self):
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            view = self._view(_field("w", expr="DATE_TRUNC(order_date, WEEK)", dialect="BIGQUERY"))
+        assert "sql: DATE_TRUNC(${TABLE}.order_date, WEEK) ;;" in view
+
+    @pytest.mark.parametrize("dialect", ["ANSI_SQL", "OSSIE_SQL_2026"])
+    @pytest.mark.parametrize(
+        "expr, sql",
+        [
+            ("DATEADD(day, 7, order_date)", "DATE_ADD(${TABLE}.order_date, INTERVAL 7 DAY)"),
+            ("DATEADD(month, -1, order_date)", "DATE_ADD(${TABLE}.order_date, INTERVAL -1 MONTH)"),
+            ("DATEADD(year, 1, order_date)", "DATE_ADD(${TABLE}.order_date, INTERVAL 1 YEAR)"),
+            ("DATEADD(week, 1, order_date)", "DATE_ADD(${TABLE}.order_date, INTERVAL 1 WEEK)"),
+            ("DATEADD('day', 7, order_date)", "DATE_ADD(${TABLE}.order_date, INTERVAL 7 DAY)"),
+            (
+                "DATEADD(month, 1, DATE '2024-01-31')",
+                "DATE_ADD(CAST('2024-01-31' AS DATE), INTERVAL 1 MONTH)",
+            ),
+            (
+                "DATEADD(quarter, 1, DATE '2024-01-31')",
+                "DATE_ADD(CAST('2024-01-31' AS DATE), INTERVAL 1 QUARTER)",
+            ),
+            (
+                "DATEADD(year, 1, DATE '2024-01-31')",
+                "DATE_ADD(CAST('2024-01-31' AS DATE), INTERVAL 1 YEAR)",
+            ),
+            (
+                "DATEDIFF(day, start_date, end_date)",
+                "DATE_DIFF(${TABLE}.end_date, ${TABLE}.start_date, DAY)",
+            ),
+            (
+                "DATEDIFF(week, start_date, end_date)",
+                "DATE_DIFF(${TABLE}.end_date, ${TABLE}.start_date, WEEK(MONDAY))",
+            ),
+            (
+                "DATEDIFF(month, start_date, end_date)",
+                "DATE_DIFF(${TABLE}.end_date, ${TABLE}.start_date, MONTH)",
+            ),
+            (
+                "DATEDIFF(year, start_date, end_date)",
+                "DATE_DIFF(${TABLE}.end_date, ${TABLE}.start_date, YEAR)",
+            ),
+            (
+                "DATEADD(day, DATEDIFF(day, start_date, end_date), start_date)",
+                "DATE_ADD(${TABLE}.start_date, INTERVAL (DATE_DIFF(${TABLE}.end_date, ${TABLE}.start_date, DAY)) DAY)",
+            ),
+            (
+                "DATEADD(day, -1, DATEADD(month, 1, order_date))",
+                "DATE_ADD(DATE_ADD(${TABLE}.order_date, INTERVAL 1 MONTH), INTERVAL -1 DAY)",
+            ),
+            (
+                "DATEDIFF(day, start_date, '2024-12-31')",
+                "DATE_DIFF('2024-12-31', ${TABLE}.start_date, DAY)",
+            ),
+            (
+                'DATEDIFF(day, "ORDER_DATE", "SHIP_DATE")',
+                "DATE_DIFF(${TABLE}.`SHIP_DATE`, ${TABLE}.`ORDER_DATE`, DAY)",
+            ),
+            (
+                "CASE WHEN status = 'SHIPPED' THEN DATEDIFF(day, order_date, shipped) END",
+                "CASE WHEN ${TABLE}.status = 'SHIPPED' THEN DATE_DIFF(${TABLE}.shipped, ${TABLE}.order_date, DAY) END",
+            ),
+        ],
+    )
+    def test_ossie_date_arithmetic_is_transpiled(self, dialect, expr, sql):
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            view = self._view(_field("d", expr=expr, dialect=dialect))
+        assert f"sql: {sql} ;;" in view
+
+    def test_primary_sql_date_arithmetic_is_transpiled(self):
+        plus_week = {"name": "plus_week", "expression": {"sql": "DATEADD(day, 7, order_date)"}}
+        span_days = {
+            "name": "span_days",
+            "expression": {"sql": "DATEDIFF(day, start_date, end_date)"},
+        }
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            view = self._view(plus_week, span_days)
+        assert "sql: DATE_ADD(${TABLE}.order_date, INTERVAL 7 DAY) ;;" in view
+        assert "sql: DATE_DIFF(${TABLE}.end_date, ${TABLE}.start_date, DAY) ;;" in view
+
+    def test_datediff_metric_keeps_native_sum(self):
+        ds = _dataset(
+            "t",
+            [_field("id"), _field("start_date"), _field("end_date")],
+            primary_key=["id"],
+        )
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            out = convert_ossie_to_lookml(
+                _model([ds], metrics=[_metric("span", "SUM(DATEDIFF(day, t.start_date, t.end_date))")])
+            )
+        measure = _block(out, "measure: span")
+        assert "type: sum" in measure
+        assert "sql: DATE_DIFF(${t.end_date}, ${t.start_date}, DAY) ;;" in measure
+
+    def test_datediff_metric_home_ignores_the_unit_token(self):
+        other = _dataset("other", [_field("id")], primary_key=["id"])
+        t = _dataset(
+            "t",
+            [_field("id"), _field("start_date"), _field("end_date")],
+            primary_key=["id"],
+        )
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            out = convert_ossie_to_lookml(
+                _model(
+                    [other, t],
+                    metrics=[_metric("span", "SUM(DATEDIFF(day, start_date, end_date))")],
+                )
+            )
+        assert "measure: span" in _block(out, "view: t")
+        assert "measure: span" not in _block(out, "view: other")
+
+    def test_unknown_function_warns_and_is_emitted(self):
+        model = _model([_dataset("t", [_field("x", expr="FOO(order_date)")])])
+        with pytest.warns(UserWarning, match="Field 't.x'.*FOO was not translated to BigQuery"):
+            out = convert_ossie_to_lookml(model)
+        assert "sql: FOO(${TABLE}.order_date) ;;" in _block(out, "view: t")
+
+    @pytest.mark.parametrize("expr", ["DATEADD(hour, 1, created_at)", "DATEDIFF(hour, start_at, end_at)"])
+    def test_time_unit_dateadd_datediff_warn_and_are_not_date_add(self, expr):
+        model = _model([_dataset("t", [_field("d", expr=expr)])])
+        with pytest.warns(UserWarning, match="HOUR has no BigQuery DATE_ADD/DATE_DIFF spelling"):
+            out = convert_ossie_to_lookml(model)
+        sql = _block(out, "dimension: d")
+        assert "INTERVAL 1 HOUR" not in sql
+        assert "${TABLE}.hour" not in sql
+        assert "DATE_ADD(" not in sql
+        assert "DATE_DIFF(" not in sql
+        assert "TIMESTAMP_DIFF(" not in sql
+        assert "hour" in sql.lower()
+
+    def test_datetime_tz_dateadd_hour_is_timestamp_add(self):
+        view = self._view(
+            _field("created_at", datatype="DateTimeTz"),
+            _field("d", expr="DATEADD(hour, 1, created_at)"),
+        )
+        assert "sql: TIMESTAMP_ADD(${TABLE}.created_at, INTERVAL 1 HOUR) ;;" in view
+
+    def test_pass_through_column_drives_dateadd_family(self):
+        view = self._view(
+            _field("created_at", expr="created_ts", datatype="DateTimeTz"),
+            _field("d", expr="DATEADD(hour, 1, created_ts)"),
+        )
+        assert "sql: TIMESTAMP_ADD(${TABLE}.created_ts, INTERVAL 1 HOUR) ;;" in view
+
+    @pytest.mark.parametrize("unit", ["day", "month"])
+    @pytest.mark.parametrize("datatype, expr", [
+        ("DateTime", "CAST(order_date AS DATETIME)"),
+        ("DateTimeTz", "TIMESTAMP(order_date)"),
+    ])
+    def test_computed_field_does_not_type_the_source_column_it_shadows(self, datatype, expr, unit):
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            out = convert_ossie_to_lookml(_model([_dataset("t", [
+                _field("order_date", expr=expr, datatype=datatype, dialect="BIGQUERY"),
+                _field("d", expr=f"DATEADD({unit}, 1, order_date)"),
+            ])]))
+        assert f"sql: DATE_ADD(${{TABLE}}.order_date, INTERVAL 1 {unit.upper()}) ;;" in out
+
+    def test_pass_through_field_types_the_column_a_computed_field_shadows(self):
+        view = self._view(
+            _field("raw_created", expr="created_at", datatype="DateTimeTz"),
+            _field("created_at", expr="CAST(created_at AS DATE)", datatype="Date"),
+            _field("d", expr="DATEADD(hour, 1, created_at)"),
+        )
+        assert "sql: TIMESTAMP_ADD(${TABLE}.created_at, INTERVAL 1 HOUR) ;;" in view
+
+    def test_swapped_names_type_each_source_column(self):
+        view = self._view(
+            _field("a", expr="b", datatype="DateTimeTz"),
+            _field("b", expr="a", datatype="Date"),
+            _field("d", expr="DATEADD(day, 1, b)"),
+            _field("e", expr="DATEADD(day, 1, a)"),
+        )
+        assert "sql: TIMESTAMP_ADD(${TABLE}.b, INTERVAL 1 DAY) ;;" in view
+        assert "sql: DATE_ADD(${TABLE}.a, INTERVAL 1 DAY) ;;" in view
+
+    @pytest.mark.parametrize("column, dialect", [
+        ("created_ts", "ANSI_SQL"),
+        ("`created_ts`", "BIGQUERY"),
+        ("`created_ts`", "ANSI_SQL"),
+        ('"created_ts"', "OSSIE_SQL_2026"),
+    ])
+    def test_pass_through_column_types_a_field_declared_before_it(self, column, dialect):
+        view = self._view(
+            _field("d", expr="DATEADD(hour, 1, created_ts)"),
+            _field("created_at", expr=column, datatype="DateTimeTz", dialect=dialect),
+        )
+        assert "sql: TIMESTAMP_ADD(${TABLE}.created_ts, INTERVAL 1 HOUR) ;;" in view
+
+    def test_metric_types_a_computed_field_by_its_own_datatype(self):
+        model = _model(
+            [_dataset("t", [
+                _field("order_date", expr="TIMESTAMP(order_date)", datatype="DateTimeTz", dialect="BIGQUERY"),
+            ])],
+            metrics=[_metric("m", "MAX(DATEADD(hour, 1, t.order_date))")],
+        )
+        assert "sql: TIMESTAMP_ADD(${t.order_raw}, INTERVAL 1 HOUR) ;;" in _convert(model)
+
+    def test_metric_field_is_not_typed_by_a_column_of_the_same_name(self):
+        model = _model(
+            [_dataset("t", [
+                _field("created_at", expr="created_ts", datatype="DateTimeTz"),
+                _field("created_ts", expr="FORMAT_TIMESTAMP('%F', created_ts)", datatype="String", dialect="BIGQUERY"),
+            ])],
+            metrics=[_metric("m", "MAX(DATEADD(hour, 1, t.created_ts))")],
+        )
+        with pytest.warns(UserWarning, match="Metric 'm': DATEADD HOUR has no BigQuery"):
+            out = convert_ossie_to_lookml(model)
+        assert "TIMESTAMP_ADD(" not in out
+
+    def test_datetime_dateadd_hour_is_datetime_add(self):
+        view = self._view(
+            _field("created_at", datatype="DateTime"),
+            _field("d", expr="DATEADD(hour, 1, created_at)"),
+        )
+        assert "sql: DATETIME_ADD(${TABLE}.created_at, INTERVAL 1 HOUR) ;;" in view
+
+    def test_date_dateadd_hour_is_left_as_is(self):
+        model = _model([_dataset("t", [
+            _field("order_date", datatype="Date"),
+            _field("d", expr="DATEADD(hour, 1, order_date)"),
+        ])])
+        with pytest.warns(UserWarning, match="HOUR has no BigQuery DATE_ADD spelling"):
+            out = convert_ossie_to_lookml(model)
+        sql = _block(out, "dimension: d")
+        assert "DATE_ADD(" not in sql
+        assert "${TABLE}.hour" not in sql
+
+    def test_datetime_tz_dateadd_day_is_timestamp_add(self):
+        view = self._view(
+            _field("created_at", datatype="DateTimeTz"),
+            _field("d", expr="DATEADD(day, 1, created_at)"),
+        )
+        assert "sql: TIMESTAMP_ADD(${TABLE}.created_at, INTERVAL 1 DAY) ;;" in view
+
+    def test_datetime_tz_dateadd_month_is_left_as_is(self):
+        model = _model([_dataset("t", [
+            _field("created_at", datatype="DateTimeTz"),
+            _field("d", expr="DATEADD(month, 1, created_at)"),
+        ])])
+        with pytest.warns(UserWarning, match="MONTH has no BigQuery TIMESTAMP_ADD spelling"):
+            out = convert_ossie_to_lookml(model)
+        sql = _block(out, "dimension: d")
+        assert "DATE_ADD(" not in sql
+        assert "TIMESTAMP_ADD(" not in sql
+
+    def test_datetime_dateadd_month_is_datetime_add(self):
+        view = self._view(
+            _field("created_at", datatype="DateTime"),
+            _field("d", expr="DATEADD(month, 1, created_at)"),
+        )
+        assert "sql: DATETIME_ADD(${TABLE}.created_at, INTERVAL 1 MONTH) ;;" in view
+
+    def test_datetime_tz_datediff_day_is_timestamp_diff(self):
+        view = self._view(
+            _field("start_at", datatype="DateTimeTz"),
+            _field("end_at", datatype="DateTimeTz"),
+            _field("d", expr="DATEDIFF(day, start_at, end_at)"),
+        )
+        assert "sql: TIMESTAMP_DIFF(${TABLE}.end_at, ${TABLE}.start_at, DAY) ;;" in view
+
+    @pytest.mark.parametrize("unit, part", [
+        ("hour", "HOUR"), ("day", "DAY"), ("week", "WEEK(MONDAY)"), ("month", "MONTH"),
+    ])
+    def test_datetime_datediff_is_datetime_diff(self, unit, part):
+        view = self._view(
+            _field("start_at", datatype="DateTime"),
+            _field("end_at", datatype="DateTime"),
+            _field("d", expr=f"DATEDIFF({unit}, start_at, end_at)"),
+        )
+        assert f"sql: DATETIME_DIFF(${{TABLE}}.end_at, ${{TABLE}}.start_at, {part}) ;;" in view
+
+    @pytest.mark.parametrize("start_type, end_type", [("DateTimeTz", None), (None, "DateTimeTz")])
+    def test_one_typed_datediff_operand_selects_the_family(self, start_type, end_type):
+        view = self._view(
+            _field("start_at", datatype=start_type),
+            _field("end_at", datatype=end_type),
+            _field("d", expr="DATEDIFF(hour, start_at, end_at)"),
+        )
+        assert "sql: TIMESTAMP_DIFF(${TABLE}.end_at, ${TABLE}.start_at, HOUR) ;;" in view
+
+    @pytest.mark.parametrize("unit", ["hour", "day", "month"])
+    def test_date_and_datetime_datediff_casts_the_date(self, unit):
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            out = convert_ossie_to_lookml(_model([_dataset("t", [
+                _field("d0", datatype="Date"),
+                _field("dt", datatype="DateTime"),
+                _field("x", expr=f"DATEDIFF({unit}, d0, dt)"),
+                _field("y", expr=f"DATEDIFF({unit}, dt, d0)"),
+            ])]))
+        part = unit.upper()
+        assert f"sql: DATETIME_DIFF(${{TABLE}}.dt, CAST(${{TABLE}}.d0 AS DATETIME), {part}) ;;" in out
+        assert f"sql: DATETIME_DIFF(CAST(${{TABLE}}.d0 AS DATETIME), ${{TABLE}}.dt, {part}) ;;" in out
+
+    @pytest.mark.parametrize("other", ["Date", "DateTime"])
+    def test_datediff_of_a_datetime_tz_and_another_type_is_left_as_is(self, other):
+        model = _model([_dataset("t", [
+            _field("a", datatype=other),
+            _field("b", datatype="DateTimeTz"),
+            _field("d", expr="DATEDIFF(day, a, b)"),
+        ])])
+        with pytest.warns(UserWarning, match=f"DATEDIFF operands have datatypes {other} and DateTimeTz"):
+            out = convert_ossie_to_lookml(model)
+        assert "sql: DATEDIFF(day, ${TABLE}.a, ${TABLE}.b) ;;" in out
+
+    def test_bigquery_date_diff_with_date_part_column_is_not_repaired(self):
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            view = self._view(
+                _field("d", expr="DATE_DIFF(day, first_day, ISOWEEK)", dialect="BIGQUERY")
+            )
+        assert "sql: DATE_DIFF(${TABLE}.day, ${TABLE}.first_day, ISOWEEK) ;;" in view
 
     def test_ansi_count_distinct_of_quoted_identifier(self):
         ds = _dataset("t", [_field("id"), _field("cid", expr='"customer id"')], primary_key=["id"])
@@ -1085,11 +1554,60 @@ class TestFilterClause:
         assert "type: sum" in measure
         assert "sql: IF(${t.status} = 'x', 1, 0) ;;" in measure
 
+    def test_filtered_count_of_a_literal_is_a_native_sum_of_matches(self):
+        measure = self._measure("COUNT(1) FILTER (WHERE t.status = 'x')")
+        assert "type: sum" in measure
+        assert "sql: IF(${t.status} = 'x', 1, 0) ;;" in measure
+
     def test_filtered_aggregate_inside_arithmetic_hoists_the_filter(self):
         out = _convert(_model([self.DS], metrics=[_metric("r", "SUM(t.amount) FILTER (WHERE t.status = 'x') / SUM(t.amount)")]))
         helper = _block(out, "measure: r_sum_1")
         assert "sql: IF(${t.status} = 'x', ${t.amount}, NULL) ;;" in helper
         assert "sql: ${r_sum_1} / ${r_sum_2} ;;" in _block(out, "measure: r")
+
+    @pytest.mark.parametrize("count", ["COUNT(*)", "COUNT(1)"])
+    def test_filtered_row_count_on_another_dataset_stays_in_the_metric_view(self, count):
+        # The condition only filters the metric's rows: this is EU sales per
+        # EU order, so the count must not move to `customers` (which would
+        # count each EU customer once).
+        customers = _dataset("customers", [_field("id"), _field("region")], primary_key=["id"])
+        cond = "FILTER (WHERE customers.region = 'EU')"
+        expr = f"SUM(orders.amount) {cond} / {count} {cond}"
+        out = _convert(_model([ORDERS, customers], metrics=[_metric("eu_avg", expr)]))
+        orders_view = _block(out, "view: orders")
+        assert "sql: ${eu_avg_sum_1} / ${eu_avg_sum_2} ;;" in _block(orders_view, "measure: eu_avg")
+        assert "sql: IF(${customers.region} = 'EU', 1, 0) ;;" in _block(orders_view, "measure: eu_avg_sum_2")
+        assert "measure:" not in _block(out, "view: customers")
+
+    def test_filtered_aggregate_of_another_datasets_field_goes_in_that_view(self):
+        customers = _dataset("customers", [_field("id"), _field("region"), _field("credit")], primary_key=["id"])
+        expr = "SUM(orders.amount) / SUM(customers.credit) FILTER (WHERE customers.region = 'EU')"
+        out = _convert(_model([ORDERS, customers], metrics=[_metric("r", expr)]))
+        assert "sql: ${r_sum_1} / ${customers.r_sum_2} ;;" in _block(out, "measure: r")
+        helper = _block(_block(out, "view: customers"), "measure: r_sum_2")
+        assert "sql: IF(${customers.region} = 'EU', ${customers.credit}, NULL) ;;" in helper
+
+
+class TestFilterOverBigQueryFallback:
+    """A filtered aggregate read as BIGQUERY after the tagged read failed is
+    still treated as BIGQUERY once its FILTER is unwrapped."""
+
+    def _convert(self, expr):
+        ds = _dataset("t", [_field("day"), _field("first_day"), _field("x")])
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            out = convert_ossie_to_lookml(_model([ds], metrics=[_metric("m", expr)]))
+        return _block(out, "measure: m"), [str(w.message) for w in caught]
+
+    def test_date_diff_operands_are_not_reordered(self):
+        measure, _ = self._convert("SUM(DATE_DIFF(`day`, first_day, ISOWEEK)) FILTER (WHERE x > 1)")
+        assert "sql: IF(${TABLE}.x > 1, DATE_DIFF(${TABLE}.`day`, ${TABLE}.first_day, ISOWEEK), NULL) ;;" in measure
+
+    def test_bigquery_function_is_not_reported_as_untranslated(self):
+        measure, messages = self._convert("SUM(MY_UDF(`x`)) FILTER (WHERE x > 1)")
+        assert "MY_UDF(${TABLE}.`x`)" in measure
+        assert any("read as BIGQUERY" in m for m in messages)
+        assert not any("was not translated" in m for m in messages)
 
 
 class TestUnparseable:
@@ -1150,6 +1668,30 @@ class TestDatasetMetrics:
         assert "type: sum" in measure
         assert "sql: ${TABLE}.amount ;;" in measure
 
+    def test_dataset_metric_dateadd_does_not_treat_unit_as_a_field(self):
+        ds = _dataset(
+            "t",
+            [_field("id"), _field("created_at", datatype="DateTimeTz")],
+            primary_key=["id"],
+            metrics=[_metric("later", "SUM(DATEADD(hour, 1, created_at))")],
+        )
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            out = convert_ossie_to_lookml(_model([ds]))
+        measure = _block(_block(out, "view: t"), "measure: later")
+        assert "TIMESTAMP_ADD" in measure
+        assert "${TABLE}.hour" not in measure
+
+    def test_dataset_metric_datediff_checks_the_end_argument(self):
+        ds = _dataset(
+            "t",
+            [_field("id"), _field("start_date")],
+            primary_key=["id"],
+            metrics=[_metric("span", "SUM(DATEDIFF(day, start_date, end_date))")],
+        )
+        with pytest.warns(UserWarning, match="Metric 't.span'.*'end_date' matches no field"):
+            convert_ossie_to_lookml(_model([ds]))
+
     def test_dataset_metric_is_placed_in_its_dataset_even_when_another_exposes_the_field(self):
         a = _dataset("a", [_field("id"), _field("amount")], primary_key=["id"])
         b = _dataset("b", [_field("id"), _field("amount")], primary_key=["id"], metrics=[_metric("total", "SUM(amount)")])
@@ -1175,6 +1717,7 @@ class TestDatasetMetrics:
         with pytest.raises(OssieConversionError, match="Dataset 't'.*duplicate metric name 'n'"):
             convert_ossie_to_lookml(_model([ds]))
 
+    @pytest.mark.skipif(not TPCDS.exists(), reason="TPC-DS example not found")
     def test_tpcds_dataset_metric_is_converted(self):
         out = _convert(TPCDS.read_text())
         measure = _block(_block(out, "view: store_sales"), "measure: total_quantity")

@@ -129,7 +129,7 @@ def test_convert_parks_brace_lod_metric(formula):
     assert len(r.document.metrics) == 1
     ks = {x.kind for x in r.losses}
     assert not ks & {"lod", "metric_unsupported_binding", "lod_translated", "sql_unreconciled"}
-    assert "{" in r.document.metrics[0].expression.dialects[0].expression
+    assert "{" in r.document.metrics[0].expression.nonportable_dialects[0].expression
 
 
 @pytest.mark.parametrize("formula", [
@@ -172,7 +172,7 @@ def test_convert_keeps_viz_dependent_shapes_as_losses(formula):
         assert "sql_unreconciled" in ks
     if formula.startswith("{FIXED [amt] : [amt]}"):  # Tableau rejects a non-aggregate FIXED body (golden truth)
         assert any("FIXED body is not an aggregate" in x.detail for x in r.losses if x.kind == "sql_unreconciled")
-    dialects = {str(getattr(d.dialect, "value", d.dialect)) for d in r.document.metrics[0].expression.dialects}
+    dialects = {str(getattr(d.dialect, "value", d.dialect)) for d in r.document.metrics[0].expression.nonportable_dialects}
     assert "TABLEAU" in dialects and "SNOWFLAKE" in dialects and "ANSI_SQL" in dialects and "BIGQUERY" in dialects
 
 
@@ -186,12 +186,12 @@ def test_convert_narrow_table_calcs_are_metrics(formula, kind):
     assert len(r.document.metrics) == 1
     assert "table_calc" not in {x.kind for x in r.losses}
     assert "table_calc_translated" not in {x.kind for x in r.losses}
-    assert kind in r.document.metrics[0].expression.dialects[0].expression
+    assert kind in r.document.metrics[0].expression.nonportable_dialects[0].expression
 
 
 def test_convert_window_metric_carries_tableau_and_sql_dialects():
     r = _convert_calc("TOTAL(SUM([amt]))")
-    ex = {d.dialect.value if hasattr(d.dialect, "value") else d.dialect: d.expression for d in r.document.metrics[0].expression.dialects}
+    ex = {d.dialect.value if hasattr(d.dialect, "value") else d.dialect: d.expression for d in r.document.metrics[0].expression.nonportable_dialects}
     assert ex["TABLEAU"] == "TOTAL(SUM([orders].[amt]))" or "TOTAL" in ex["TABLEAU"]
     assert any("OVER" in e for k, e in ex.items() if k != "TABLEAU")
 
@@ -200,7 +200,7 @@ def test_convert_single_dataset_fixed_becomes_field_with_window_sql():
     r = _convert_calc("{FIXED [name] : SUM([amt])}")
     fs = {f.name: f for f in r.document.datasets[0].fields}
     f = next(v for k, v in fs.items() if k not in ("amt", "name", "when", "odd_col", "odd col"))
-    ex = {str(getattr(d.dialect, "value", d.dialect)): d.expression for d in f.expression.dialects}
+    ex = {str(getattr(d.dialect, "value", d.dialect)): d.expression for d in f.expression.nonportable_dialects}
     assert "FIXED" in ex["TABLEAU"] and "OVER" in ex["SNOWFLAKE"] and "PARTITION BY" in ex["SNOWFLAKE"]
     assert "lod_translated" in {x.kind for x in r.losses} and not r.document.metrics
 
@@ -219,8 +219,10 @@ def test_fixed_field_round_trips_byte_stable():
 
 
 def test_first_is_one_minus_row_number():
+    # Snowflake (the default warehouse) requires ORDER BY in a ROW_NUMBER
+    # window, so sqlglot fills an empty one with ORDER BY NULL.
     sql = re.sub(r"\s+", "", translate("FIRST()").sql)
-    assert sql == "1-ROW_NUMBER()OVER()"
+    assert sql == "1-ROW_NUMBER()OVER(ORDERBYNULL)"
 
 
 def test_rank_unwraps_sum_and_brace_has_no_order():
@@ -444,7 +446,7 @@ def _convert_twb(tmp_path, formula, attrs="ordering-type='Columns'", kids=""):
     p = tmp_path / "w.twb"
     p.write_text(_TC_TWB.format(ds=ds_xml, attrs=attrs, kids=kids))
     r = convert_file(p)[0]
-    sf = next(d.expression for d in r.document.metrics[0].expression.dialects
+    sf = next(d.expression for d in r.document.metrics[0].expression.nonportable_dialects
               if str(getattr(d.dialect, "value", d.dialect)) == "SNOWFLAKE")
     return r, sf
 

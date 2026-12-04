@@ -24,7 +24,7 @@ datasets:
   fields:
   - name: c_preferred_cust_flag
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: OSSIE_SQL_2026
         expression: C_PREFERRED_CUST_FLAG
       - dialect: ANSI_SQL
@@ -32,7 +32,7 @@ datasets:
 metrics:
 - name: preferred_customer_count
   expression:
-    dialects:
+    nonportable_dialects:
     - dialect: OSSIE_SQL_2026
       expression: COUNT(CASE WHEN (customer.c_preferred_cust_flag = 'Y') THEN 1 END)
     - dialect: ANSI_SQL

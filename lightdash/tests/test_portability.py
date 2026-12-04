@@ -28,7 +28,7 @@ import is told that is what the Lightdash SQL is written in.
 
 import pytest
 
-from ossie import OssieDialect, OssieDocument
+from ossie import OssieDialect, OssieSemanticModel
 
 from ossie_lightdash import LightdashToOssieConverter, OssieToLightdashConverter
 from ossie_lightdash.datatype_utils import datatype_to_lightdash_type
@@ -36,7 +36,7 @@ from ossie_lightdash.dbt_project import model_file_to_dbt_model
 
 
 def _expression(sql: str, dialect: str = "OSSIE_SQL_2026"):
-    return {"dialects": [{"dialect": dialect, "expression": sql}]}
+    return {"nonportable_dialects": [{"dialect": dialect, "expression": sql}]}
 
 
 def _field(name: str, sql: str, datatype: str = "Decimal", dialect: str = "OSSIE_SQL_2026"):
@@ -48,7 +48,7 @@ def _metric(name: str, sql: str, dialect: str = "OSSIE_SQL_2026"):
 
 
 def _model(fields, metrics):
-    return OssieDocument.model_validate(
+    return OssieSemanticModel.model_validate(
         {
             "version": "0.3.0.dev0",
             "name": "portability",
@@ -89,7 +89,7 @@ M3 = _model(
 FIXTURES = {"M0": M0_QUALIFIED, "M0-ansi": M0_ANSI, "M1": M1, "M2": M2, "M3": M3}
 
 
-def _round_trip(document: OssieDocument, import_dialect=OssieDialect.ANSI_SQL):
+def _round_trip(document: OssieSemanticModel, import_dialect=OssieDialect.ANSI_SQL):
     exported = OssieToLightdashConverter().convert_models(document)
     assert exported.issues == [], exported.issues
     reimported = LightdashToOssieConverter(import_dialect).convert(
@@ -119,12 +119,12 @@ def test_every_metric_survives_with_its_expression(fixture, assert_valid_ossie):
     assert set(by_name) == {metric.name for metric in original.metrics}
     for metric in original.metrics:
         assert by_name[metric.name].name == f"orders_{metric.name}"
-        assert by_name[metric.name].expression.dialects[0].expression == metric.expression.dialects[0].expression
+        assert by_name[metric.name].expression.nonportable_dialects[0].expression == metric.expression.nonportable_dialects[0].expression
 
     fields = {field.name: field for field in returned.datasets[0].fields}
     for field in original.datasets[0].fields:
         assert field.name in fields
-        assert fields[field.name].expression.dialects[0].expression == field.expression.dialects[0].expression
+        assert fields[field.name].expression.nonportable_dialects[0].expression == field.expression.nonportable_dialects[0].expression
         # Lightdash's `number` covers Integer, Decimal and Float, so a datatype
         # round-trips by category (see "Types" in the README), not by member.
         assert datatype_to_lightdash_type(fields[field.name].datatype) == datatype_to_lightdash_type(field.datatype)
@@ -138,7 +138,7 @@ def test_expressions_come_back_portable(fixture):
     tags = {
         dialect.dialect
         for element in [*returned.metrics, *returned.datasets[0].fields]
-        for dialect in element.expression.dialects
+        for dialect in element.expression.nonportable_dialects
     }
     assert tags == {OssieDialect.ANSI_SQL}
 
@@ -149,7 +149,7 @@ def test_the_portable_tag_is_kept_when_the_import_is_told_the_sql_is_portable(fi
     tags = {
         dialect.dialect
         for element in [*returned.metrics, *returned.datasets[0].fields]
-        for dialect in element.expression.dialects
+        for dialect in element.expression.nonportable_dialects
     }
     assert tags == {OssieDialect.OSSIE_SQL_2026}
 
@@ -160,4 +160,4 @@ def test_a_bare_column_reference_is_qualified_on_the_way_back():
     bare = _model([_field("amount", "amount")], [_metric("total_amount", "SUM(amount)")])
     returned = _round_trip(bare)
     (metric,) = returned.metrics
-    assert metric.expression.dialects[0].expression == "SUM(orders.amount)"
+    assert metric.expression.nonportable_dialects[0].expression == "SUM(orders.amount)"

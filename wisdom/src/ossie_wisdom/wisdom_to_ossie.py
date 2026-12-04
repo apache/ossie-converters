@@ -31,11 +31,11 @@ from ossie import (
     OssieDialect,
     OssieDialectExpression,
     OssieDimension,
-    OssieDocument,
     OssieExpression,
     OssieField,
     OssieMetric,
     OssieRelationship,
+    OssieSemanticModel,
     OssieVendor,
 )
 from ossie_wisdom.converter_issues import ConverterIssue, ConverterIssueType, ConverterResult
@@ -55,10 +55,10 @@ _TIME_DATA_TYPES = {"DATE", "DATETIME", "TIMESTAMP"}
 _SIMPLE_IDENTIFIER = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
 # Relationship `ai_context` notes for the Wisdom types Ossie direction can't express.
-# The type itself is kept in a WISDOM custom extension; the notes are for readers.
-# ONE_TO_MANY's note is no longer written (the edge is flipped, so it would contradict
-# the direction), but ossie_to_wisdom still reads all three, matched exactly, from
-# documents that carry no WISDOM extension.
+# The type itself is kept in a WISDOM custom extension. ONE_TO_MANY's note is no longer
+# written (the edge is flipped, so it would contradict the direction), but ossie_to_wisdom
+# still reads all three, matched exactly, when a relationship has no usable WISDOM
+# extension: documents written before it, and entries that are malformed or stale.
 RELATIONSHIP_TYPE_NOTES = {
     "ONE_TO_MANY": "one-to-many relationship",
     "ONE_TO_ONE": "one-to-one relationship",
@@ -90,7 +90,7 @@ def decode_extension_data(data: dict) -> dict | None:
 class WisdomToOssieConverter:
     """Converts a wisdom domain export dict into an Ossie Document."""
 
-    def convert(self, export: dict) -> ConverterResult[OssieDocument]:
+    def convert(self, export: dict) -> ConverterResult[OssieSemanticModel]:
         issues: List[ConverterIssue] = []
 
         domain = export.get("domain", {}).get("zsheet_json", {})
@@ -110,7 +110,7 @@ class WisdomToOssieConverter:
         dataset_names = {d.name for d in datasets}
         relationships = self._convert_relationships(domain, dataset_names, issues)
 
-        document = OssieDocument(
+        document = OssieSemanticModel(
             name=domain.get("ref", {}).get("name") or export.get("export_metadata", {}).get("domain_name", "domain"),
             description=domain.get("description") or None,
             ai_context=self._build_ai_context(domain),
@@ -399,4 +399,4 @@ class WisdomToOssieConverter:
         return '"' + name.replace('"', '""') + '"'
 
     def _make_expression(self, expression: str, dialect: OssieDialect) -> OssieExpression:
-        return OssieExpression(dialects=[OssieDialectExpression(dialect=dialect, expression=expression)])
+        return OssieExpression(nonportable_dialects=[OssieDialectExpression(dialect=dialect, expression=expression)])

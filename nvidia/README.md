@@ -70,7 +70,7 @@ The same conversions are available from Python as
 | Field `datatype` | Physical type of that column |
 | Computed field | SQL attribute |
 | Metric | Custom analysis |
-| Relationship | Joins and foreign keys |
+| Relationship | Joins and foreign keys, from the many side |
 
 ## Loading into Auto Ontology
 
@@ -98,6 +98,15 @@ The instance needs a connection for every database in the document.
 - Import embeds the full native document in an `NVIDIA_AUTO_ONTOLOGY`
   extension to keep the round trip intact, so Ossie files from large catalogs
   are large.
+- Auto Ontology joins and foreign keys carry no cardinality, and lead from
+  the referencing columns to a key. A `OneToMany` relationship therefore
+  comes back as `ManyToOne`, with `from` and `to` swapped.
+- Export states `OneToOne` for a relationship whose two sides are keys of
+  their datasets, and no cardinality, which Ossie reads as `ManyToOne`,
+  otherwise. Auto Ontology marks columns unique from a sample of their rows,
+  so export keeps a unique key only for a single column that a relationship
+  leads to. A `OneToOne` relationship whose `from` side is a unique key
+  rather than the primary key therefore comes back as `ManyToOne`.
 
 ## Tests
 

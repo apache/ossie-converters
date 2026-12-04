@@ -48,7 +48,8 @@ from _cube_gate import (
 )
 from _util import by_name, expr_of, model_of, parse_files, stash_of
 
-from ossie_cube import IssueType, convert_cube_to_ossie, convert_ossie_to_cube
+from _util import import_model_scoped as convert_cube_to_ossie
+from ossie_cube import IssueType, convert_ossie_to_cube
 
 _FEATURES = pathlib.Path(__file__).resolve().parent / "fixtures" / "features"
 _FIXTURES = sorted(p.name for p in _FEATURES.glob("*.yml"))
@@ -150,7 +151,8 @@ def test_a_computed_primary_key_returns_to_its_own_dimension():
     assert dataset["primary_key"] == ["line_key"]
     # Recorded, because the Ossie document alone cannot tell a dimension name from a
     # column name afterwards.
-    assert stash_of(dataset)["computed_primary_key"] == ["line_key"]
+    assert dataset["primary_key"] == ["line_key"]
+    assert "computed_primary_key" not in stash_of(dataset)
     cube = parse_files(back)["model/cubes/computed_primary_key.yml"]["cubes"][0]
     keys = [d for d in cube["dimensions"] if d.get("primary_key")]
     assert [d["name"] for d in keys] == ["line_key"]

@@ -89,10 +89,10 @@ for issue in result.issues:
 Path("semantic_model.yaml").write_text(result.output.to_ossie_yaml())
 
 # Ossie -> Sigma
-from ossie import OssieDocument
+from ossie import OssieSemanticModel
 import yaml
 
-document = OssieDocument.model_validate(yaml.safe_load(Path("semantic_model.yaml").read_text()))
+document = OssieSemanticModel.model_validate(yaml.safe_load(Path("semantic_model.yaml").read_text()))
 result = OssieToSigmaConverter().convert(document)
 Path("data_model.json").write_text(json.dumps(result.output, indent=2))
 ```
@@ -101,7 +101,7 @@ Path("data_model.json").write_text(json.dumps(result.output, indent=2))
 
 | Sigma concept | Ossie concept | Notes |
 |---|---|---|
-| Data model (`name`, `description`) | `OssieDocument` root | `dataModelId`, `folderId`, `documentVersion`, `schemaVersion`, `createdAt`, `createdBy`, `updatedAt`, `updatedBy`, `ownerId`, `url` preserved in `nonportable_extensions` and written back on export |
+| Data model (`name`, `description`) | `OssieSemanticModel` root | `dataModelId`, `folderId`, `documentVersion`, `schemaVersion`, `createdAt`, `createdBy`, `updatedAt`, `updatedBy`, `ownerId`, `url` preserved in `nonportable_extensions` and written back on export |
 | Page | *(none)* | Ossie has no page/folder-of-elements concept, but `pages` is a required part of the spec, so page membership is preserved per-dataset in `nonportable_extensions` and rebuilt on export |
 | Element (`kind: table`) | `OssieDataset` | `source` = warehouse path joined with `.` for `warehouse-table`; the other five source kinds get a marker plus the native `source` block in `nonportable_extensions` |
 | Element (any other `kind`) | *not modeled* | Preserved verbatim in a model-level `nonportable_extensions` entry so `ossie-to-sigma` restores it unchanged |
@@ -142,6 +142,49 @@ translation fails, the column or metric is **omitted** and flagged in `Converter
 (`ConverterIssueType.EXPRESSION_NOT_TRANSLATABLE`). `formula` is a required property and the data
 model API validates the whole document before applying any of it, so emitting a placeholder would
 fail the entire upload rather than degrade one field.
+
+For warehouse-table sources, field formulas qualify source columns with the
+physical table name: `source: db.schema.dim_date_vw` and `sql: calendar_date`
+produce `[dim_date_vw/calendar_date]`. This also applies inside calculated field
+expressions and when the Ossie dataset has a different name. An aliased field
+keeps its own modeled name while its formula reads the source column.
+Metrics continue to reference modeled columns, so `COUNT(calendar_alias.calendar_date)`
+becomes `Count([calendar_date])`. Native Sigma formulas and column overrides keep
+precedence. Other source kinds retain their existing formula context.
+
+Explicit `dataset.sibling` dependencies in legacy field expressions remain
+modeled Sigma references (`[sibling]`) when that sibling can be emitted. Missing
+or cyclic dependencies are reported and omitted. Bare names in Ossie field
+expressions continue to read source columns, including when a modeled sibling
+has the same name.
+
+For warehouse-table imports, portable field SQL expands references to renamed or
+calculated Sigma siblings into their source-column expressions. This keeps a
+portable-only round trip meaningful after the native formulas and extensions are
+removed. Native Sigma text stays unchanged; cyclic or excessively expanding
+calculations retain only that native form and produce a translation issue. Metrics
+that read omitted modeled columns are also reported and omitted.
+
+#### Median and percentile aggregates
+
+The translator supports these ordered-set aggregates:
+
+| Sigma formula | Portable SQL |
+| --- | --- |
+| `Median(x)` | `PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY x)` |
+| `PercentileCont(x, k)` | `PERCENTILE_CONT(k) WITHIN GROUP (ORDER BY x)` |
+| `PercentileDisc(x, k)` | `PERCENTILE_DISC(k) WITHIN GROUP (ORDER BY x)` |
+| `Percentile(x, k)` (legacy alias) | Same as `PercentileCont(x, k)` |
+
+The reverse direction maps SQL `MEDIAN(x)` to `Median(x)` and ordered-set
+percentiles to `PercentileCont(x, k)` or `PercentileDisc(x, k)`. When only the
+portable SQL remains, a `Median(x)` round trip returns `PercentileCont(x, 0.5)`;
+the original Sigma spelling is retained when its `SIGMA` expression is present.
+
+Only a single ascending ordering expression is translated. Descending or
+multiple ordering expressions, window/filter modifiers, and other unsupported
+forms remain untranslatable. See [Median and percentile limits](LIMITATIONS.md#median-and-percentile-limits)
+for details. `Count()` / `COUNT(*)` behavior is unchanged.
 
 ### Relationship resolution
 

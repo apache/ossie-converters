@@ -31,7 +31,7 @@ _AGG_NAMES = sorted(e.name for e in CATALOG if e.group == "aggregate")
 
 
 def _sql(r, dialect="SNOWFLAKE"):
-    ex = r.document.metrics[0].expression.dialects
+    ex = r.document.metrics[0].expression.nonportable_dialects
     return next(d.expression for d in ex if str(getattr(d.dialect, "value", d.dialect)) == dialect)
 
 

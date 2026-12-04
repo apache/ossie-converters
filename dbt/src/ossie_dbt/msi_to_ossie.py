@@ -20,7 +20,11 @@ import re
 from collections import defaultdict
 from dataclasses import dataclass
 from itertools import combinations
-from typing import Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
+
+import sqlglot
+from sqlglot import exp
+from sqlglot.errors import SqlglotError
 
 from ossie import (
     OssieNonportableExtension,
@@ -29,17 +33,17 @@ from ossie import (
     OssieDialect,
     OssieDialectExpression,
     OssieDimension,
-    OssieDocument,
     OssieExpression,
     OssieField,
     OssieMetric,
     OssieRelationship,
+    OssieSemanticModel,
     OssieVendor,
 )
 from ossie_dbt.converter_issues import ConverterIssue, ConverterIssueType, ConverterResult
 from ossie_dbt.ratio_helpers import unchanged_ratio_helpers
-from ossie_dbt.expression_utils import _is_constant_expr
-from ossie_dbt.filter_utils import _collect_filter_sql, _merge_filter_sqls
+from ossie_dbt.expression_utils import _is_constant_expr, column_span, replace_columns_in_sql
+from ossie_dbt.filter_utils import _collect_filter_templates, _render_metric_filter
 
 from metricflow_semantic_interfaces.enum_extension import assert_values_exhausted
 from metricflow_semantic_interfaces.implementations.semantic_manifest import PydanticSemanticManifest
@@ -82,7 +86,6 @@ _MSI_TO_OSSIE_DATATYPE = {
 @dataclass(frozen=True)
 class _EntityEntry:
     dataset: str
-    col: str
     entity_type: EntityType
 
 
@@ -105,6 +108,10 @@ def _has_nonportable_semantics(
         return True
     if params.join_to_timespine or params.fill_nulls_with is not None:
         return True
+    # A semi-additive metric (e.g. stock on hand) is not a plain aggregate over all rows.
+    agg_params = params.metric_aggregation_params
+    if agg_params is not None and agg_params.non_additive_dimension is not None:
+        return True
 
     inputs = list(params.metrics or [])
     if params.numerator is not None:
@@ -119,14 +126,6 @@ def _has_nonportable_semantics(
         if dependency is not None and _has_nonportable_semantics(dependency, metric_index, visiting):
             return True
     return False
-
-
-@dataclass(frozen=True)
-class _RelationshipDirection:
-    from_dataset: str
-    to_dataset: str
-    from_col: str
-    to_col: str
 
 
 class AmbiguousDerivedReferenceError(Exception):
@@ -149,7 +148,7 @@ class MSIToOssieConverter:
 
     def convert(
         self, manifest: PydanticSemanticManifest, ossie_model_name: str = "semantic_model"
-    ) -> ConverterResult[OssieDocument]:
+    ) -> ConverterResult[OssieSemanticModel]:
         helper_families = unchanged_ratio_helpers(manifest.metrics, manifest.saved_queries)
         manifest = PydanticSemanticManifestTransformer.transform(manifest)
         issues: List[ConverterIssue] = []
@@ -165,7 +164,16 @@ class MSIToOssieConverter:
         relationships = self._build_relationships(entity_index)
 
         metric_index = self._build_metric_index(manifest.metrics)
-        expression_cache: Dict[Tuple[str, Optional[str]], str] = {}
+        dataset_index = {dataset.name: dataset for dataset in datasets}
+        semantic_model_index = {sm.name: sm for sm in manifest.semantic_models}
+        # A SIMPLE metric can leave its time dimension to the model default, and that default is a
+        # binding just as much as an explicit one is; the metric level lookup below would otherwise
+        # read a conflict between the legs of a ratio as a single agreed binding (#302 review).
+        model_defaults: Dict[str, Optional[str]] = {
+            name: sm.defaults.agg_time_dimension if sm.defaults is not None else None
+            for name, sm in semantic_model_index.items()
+        }
+        expression_cache: Dict[Tuple[str, Tuple[str, ...]], str] = {}
 
         ossie_metrics: List[OssieMetric] = []
         for metric in manifest.metrics:
@@ -192,7 +200,7 @@ class MSIToOssieConverter:
                 )
                 continue
             try:
-                expr = self._resolve_metric_expression(metric, metric_index, expression_cache)
+                expr = self._resolve_metric_expression(metric, metric_index, expression_cache, dataset_index, semantic_model_index)
             except AmbiguousDerivedReferenceError:
                 # Every other unsupported shape drops one metric and records an issue;
                 # an ambiguous reference is no reason to fail the whole conversion.
@@ -203,6 +211,21 @@ class MSIToOssieConverter:
                     )
                 )
                 continue
+            leaf_bindings = self._leaf_time_bindings(metric, metric_index, model_defaults)
+            agg_time_extension = None
+            resolved = {binding or default for binding, default in leaf_bindings if binding or default}
+            if len(resolved) > 1:
+                # One Ossie metric cannot carry several bindings, and picking one would be a guess.
+                issues.append(
+                    ConverterIssue(
+                        issue_type=ConverterIssueType.AGG_TIME_DIMENSION_LOSS, element_name=metric.name
+                    )
+                )
+            elif len(resolved) == 1:
+                binding = next(iter(resolved))
+                # Skip the entry only when every leaf already carries the binding as its model default.
+                if not all(default == binding for _, default in leaf_bindings):
+                    agg_time_extension = {"agg_time_dimension": binding}
             # Measure annotations declare aggregate result types, including on generated metrics.
             # Preserve recognized annotations without validating SQL/type compatibility.
             ossie_metrics.append(
@@ -211,7 +234,10 @@ class MSIToOssieConverter:
                     expression=self._make_expression(expr),
                     description=metric.description,
                     datatype=self._resolve_datatype(metric.datatype, metric.config),
-                    nonportable_extensions=self._custom_extensions_from_meta(metric.config),
+                    nonportable_extensions=self._with_dbt_extension(
+                        self._custom_extensions_from_meta(metric.config),
+                        agg_time_extension,
+                    ),
                 )
             )
             if len(manifest.semantic_models) > 1 and self._aggregates_a_constant(metric):
@@ -237,12 +263,15 @@ class MSIToOssieConverter:
         ossie_metrics = [metric for metric in ossie_metrics if metric.name not in helpers]
 
         return ConverterResult(
-            output=OssieDocument(
+            output=OssieSemanticModel(
                 version="0.3.0.dev0",
                 name=ossie_model_name,
                 datasets=datasets,
                 relationships=relationships if relationships else None,
                 metrics=ossie_metrics if ossie_metrics else None,
+                nonportable_extensions=self._with_dbt_extension(
+                    None, self._time_spine_extension(manifest.project_configuration)
+                ),
             ),
             issues=issues,
         )
@@ -265,7 +294,12 @@ class MSIToOssieConverter:
             unique_keys=unique_keys if unique_keys else None,
             description=sm.description,
             fields=fields if fields else None,
-            nonportable_extensions=self._custom_extensions_from_meta(sm.config),
+            nonportable_extensions=self._with_dbt_extension(
+                self._custom_extensions_from_meta(sm.config),
+                {"defaults": {"agg_time_dimension": sm.defaults.agg_time_dimension}}
+                if sm.defaults is not None and sm.defaults.agg_time_dimension
+                else None,
+            ),
         )
 
     def _convert_dimension(self, dim: Dimension) -> OssieField:
@@ -349,16 +383,75 @@ class MSIToOssieConverter:
         ]
 
     @staticmethod
+    def _with_dbt_extension(
+        extensions: Optional[List[OssieNonportableExtension]],
+        data: Optional[Dict[str, Any]],
+    ) -> Optional[List[OssieNonportableExtension]]:
+        """Append one `DBT` entry holding `data`, kept apart from the entry that carries `config.meta`.
+
+        Ossie -> dbt reads `meta` only from entries that have a `meta` key, so a separate entry
+        for the time spine and aggregation time dimension cannot collide with it.
+        """
+        if not data:
+            return extensions
+        entry = OssieNonportableExtension(
+            vendor_name=OssieVendor.DBT.value, data=json.loads(json.dumps(data, default=str))
+        )
+        return [*(extensions or []), entry]
+
+    @staticmethod
+    def _time_spine_extension(project_configuration: Any) -> Optional[Dict[str, Any]]:
+        """The project's time spines as JSON, or None when there are none (#302)."""
+        spines = list(getattr(project_configuration, "time_spines", None) or [])
+        if not spines:
+            return None
+        return {"time_spines": [json.loads(spine.json(exclude_none=True)) for spine in spines]}
+
+    @staticmethod
+    def _leaf_time_bindings(
+        metric: Metric,
+        metric_index: Dict[str, Metric],
+        model_defaults: Dict[str, Optional[str]],
+        visiting: Optional[set[str]] = None,
+    ) -> set[Tuple[Optional[str], Optional[str]]]:
+        """For each SIMPLE leaf under `metric`: its explicit binding and its model's default.
+
+        MetricFlow resolves a leaf without an explicit binding through `defaults.agg_time_dimension`,
+        so the default is part of the binding. Collecting only the explicit ones let one leg's binding
+        be written onto a leg that had a different default, and hid the conflict (#302 review).
+        """
+        visiting = visiting if visiting is not None else set()
+        if metric.name in visiting:
+            return set()
+        visiting.add(metric.name)
+        params = metric.type_params
+        found: set[Tuple[Optional[str], Optional[str]]] = set()
+        agg_params = params.metric_aggregation_params
+        if agg_params is not None:
+            found.add((agg_params.agg_time_dimension, model_defaults.get(agg_params.semantic_model)))
+        inputs = list(params.metrics or [])
+        if params.numerator is not None:
+            inputs.append(params.numerator)
+        if params.denominator is not None:
+            inputs.append(params.denominator)
+        for input_metric in inputs:
+            dependency = metric_index.get(input_metric.name)
+            if dependency is not None:
+                found |= MSIToOssieConverter._leaf_time_bindings(
+                    dependency, metric_index, model_defaults, visiting
+                )
+        return found
+
+    @staticmethod
     def _extract_keys(entities: Sequence[Entity]) -> Tuple[Optional[List[str]], List[List[str]]]:
         primary_key: Optional[List[str]] = None
         unique_keys: List[List[str]] = []
 
         for entity in entities:
-            col = entity.expr if entity.expr is not None else entity.name
             if entity.type is EntityType.PRIMARY:
-                primary_key = [col]
+                primary_key = [entity.name]
             elif entity.type is EntityType.UNIQUE:
-                unique_keys.append([col])
+                unique_keys.append([entity.name])
 
         return primary_key, unique_keys
 
@@ -379,25 +472,26 @@ class MSIToOssieConverter:
         self,
         metric: Metric,
         metric_index: Dict[str, Metric],
-        cache: Dict[Tuple[str, Optional[str]], str],
-        parent_filter: Optional[str] = None,
+        cache: Dict[Tuple[str, Tuple[str, ...]], str],
+        dataset_index: Dict[str, OssieDataset],
+        semantic_model_index: Dict[str, SemanticModel],
+        parent_filters: Tuple[str, ...] = (),
     ) -> str:
         """Recursively resolve a metric to a fully-inlined SQL expression string."""
-        own_filter = _collect_filter_sql(metric.filter)
-        combined_filter = _merge_filter_sqls(parent_filter, own_filter)
+        combined_filters = parent_filters + _collect_filter_templates(metric.filter)
 
-        cache_key = (metric.name, combined_filter)
+        cache_key = (metric.name, combined_filters)
         if cache_key in cache:
             return cache[cache_key]
 
         if metric.type is MetricType.SIMPLE:
-            expr = self._resolve_simple(metric, combined_filter)
+            expr = self._resolve_simple(metric, dataset_index, semantic_model_index, combined_filters)
         elif metric.type is MetricType.CUMULATIVE:
-            expr = self._resolve_cumulative(metric, metric_index, cache, combined_filter)
+            expr = self._resolve_cumulative(metric, metric_index, cache, dataset_index, semantic_model_index, combined_filters)
         elif metric.type is MetricType.RATIO:
-            expr = self._resolve_ratio(metric, metric_index, cache, combined_filter)
+            expr = self._resolve_ratio(metric, metric_index, cache, dataset_index, semantic_model_index, combined_filters)
         elif metric.type is MetricType.DERIVED:
-            expr = self._resolve_derived(metric, metric_index, cache, combined_filter)
+            expr = self._resolve_derived(metric, metric_index, cache, dataset_index, semantic_model_index, combined_filters)
         elif metric.type is MetricType.CONVERSION:
             # CONVERSION metrics are skipped in convert(); this branch should never be reached.
             raise RuntimeError(f"Unexpected CONVERSION metric in expression resolver: metric_name={metric.name!r}")
@@ -410,7 +504,9 @@ class MSIToOssieConverter:
     def _resolve_simple(
         self,
         metric: Metric,
-        filter_sql: Optional[str] = None,
+        dataset_index: Dict[str, OssieDataset],
+        semantic_model_index: Dict[str, SemanticModel],
+        filter_templates: Tuple[str, ...],
     ) -> str:
         """Resolve a SIMPLE metric using metric_aggregation_params (always set after transformation).
 
@@ -425,9 +521,15 @@ class MSIToOssieConverter:
             raise ValueError(
                 f"SIMPLE metric has no metric_aggregation_params after transformation: metric_name={metric.name!r}"
             )
+        # Resolve inherited filters where the input metric's semantic model is known.
+        filter_sql = _render_metric_filter(filter_templates, semantic_model_index.get(agg_params_obj.semantic_model))
         col = metric.type_params.expr if metric.type_params.expr is not None else metric.name
-        col = self._qualify_col(col, agg_params_obj.semantic_model)
-        return self._build_agg_expression(agg_params_obj.agg, col, agg_params_obj.agg_params, filter_sql)
+        dataset = dataset_index[agg_params_obj.semantic_model]
+        measure = metric.type_params.measure
+        qualified = self._qualify_col(col, dataset, measure.name if measure else None)
+        if qualified == col:
+            qualified = self._qualify_compound_input(col, dataset)
+        return self._build_agg_expression(agg_params_obj.agg, qualified, agg_params_obj.agg_params, filter_sql)
 
     @staticmethod
     def _aggregates_a_constant(metric: Metric) -> bool:
@@ -443,23 +545,86 @@ class MSIToOssieConverter:
         return params.agg is AggregationType.SUM and _is_constant_expr(expr)
 
     @staticmethod
-    def _qualify_col(col: str, semantic_model: str) -> str:
+    def _matching_field(dataset: OssieDataset, source_sql: str, preferred_name: Optional[str]) -> Optional[str]:
+        matches: List[str] = []
+        for field in dataset.fields or []:
+            expression = field.expression
+            field_sql = expression.sql if expression.sql is not None else expression.nonportable_dialects[0].expression
+            if field_sql == source_sql:
+                matches.append(field.name)
+        if preferred_name in matches:
+            return preferred_name
+        if source_sql in matches:
+            return source_sql
+        return matches[0] if matches else None
+
+    def _qualify_col(self, col: str, dataset: OssieDataset, preferred_name: Optional[str]) -> str:
         """Qualify col with semantic_model if it is an unqualified identifier or a COUNT-converted expr."""
         # Quoted identifiers (e.g. "my col", `my col`) are not handled — qualifying
         # them correctly requires dialect-aware parsing and is deferred as a follow-up.
         if re.match(r"^[A-Za-z_][A-Za-z0-9_]*$", col):
-            return f"{semantic_model}.{col}"
+            field = self._matching_field(dataset, col, preferred_name) or col
+            return f"{dataset.name}.{field}"
         m = ConvertCountMetricToSumRule.COUNT_CONVERSION_RE.match(col)
         if m:
-            return f"CASE WHEN {semantic_model}.{m.group(1)} IS NOT NULL THEN 1 ELSE 0 END"
+            source_col = m.group(1)
+            field = self._matching_field(dataset, source_col, None) or source_col
+            return f"CASE WHEN {dataset.name}.{field} IS NOT NULL THEN 1 ELSE 0 END"
         return col
+
+    def _sql_reader(self) -> str:
+        # SQLGlot's Snowflake reader handles Ossie's unit-first DATEADD and DATEDIFF.
+        if self._dialect in (None, OssieDialect.ANSI_SQL, OssieDialect.OSSIE_SQL_2026):
+            return "snowflake"
+        reader = self._dialect.lower()
+        try:
+            sqlglot.Dialect.get_or_raise(reader)
+        except ValueError:
+            return "snowflake"
+        return reader
+
+    def _qualify_compound_input(self, sql: str, dataset: OssieDataset) -> str:
+        """Qualify a compound input when every column has a matching declared field."""
+        reader = self._sql_reader()
+        try:
+            statements = sqlglot.parse(sql, read=reader)
+        except SqlglotError:
+            return sql
+        if len(statements) != 1 or statements[0] is None:
+            return sql
+        tree = statements[0]
+        if isinstance(tree, exp.Column) or tree.find(exp.Query, exp.Alias, exp.AggFunc, exp.Window, exp.Star):
+            return sql
+
+        fields = {field.name: field.expression for field in dataset.fields or []}
+        dataset_sql = exp.to_identifier(dataset.name).sql(dialect=reader)
+        replacements: dict[tuple[int, int], str] = {}
+        for column in tree.find_all(exp.Column):
+            field = fields.get(column.name)
+            if field is None or column.db or column.catalog or (column.table and column.table != dataset.name):
+                return sql
+            field_sql = field.sql if field.sql is not None else field.nonportable_dialects[0].expression
+            if field_sql.strip() != column.this.sql(dialect=reader):
+                return sql
+            if not column.table:
+                span = column_span(column)
+                if span is None:
+                    return sql
+                start, end = span
+                replacements[span] = f"{dataset_sql}.{sql[start:end]}"
+        try:
+            return replace_columns_in_sql(sql, replacements)
+        except ValueError:
+            return sql
 
     def _resolve_cumulative(
         self,
         metric: Metric,
         metric_index: Dict[str, Metric],
-        cache: Dict[Tuple[str, Optional[str]], str],
-        filter_sql: Optional[str] = None,
+        cache: Dict[Tuple[str, Tuple[str, ...]], str],
+        dataset_index: Dict[str, OssieDataset],
+        semantic_model_index: Dict[str, SemanticModel],
+        filter_templates: Tuple[str, ...],
     ) -> str:
         """Resolve a CUMULATIVE metric to its base aggregation expression.
 
@@ -471,11 +636,13 @@ class MSIToOssieConverter:
                 f"CUMULATIVE metric has no sub-metric after transformation: metric_name={metric.name!r}"
             )
         sub_input = cumulative_params.metric
-        sub_filter = _merge_filter_sqls(filter_sql, _collect_filter_sql(sub_input.filter))
+        sub_filter = filter_templates + _collect_filter_templates(sub_input.filter)
         return self._resolve_metric_expression(
             self._lookup_metric(metric_index, sub_input.name, f"CUMULATIVE metric '{metric.name}'"),
             metric_index,
             cache,
+            dataset_index,
+            semantic_model_index,
             sub_filter,
         )
 
@@ -483,8 +650,10 @@ class MSIToOssieConverter:
         self,
         metric: Metric,
         metric_index: Dict[str, Metric],
-        cache: Dict[Tuple[str, Optional[str]], str],
-        filter_sql: Optional[str] = None,
+        cache: Dict[Tuple[str, Tuple[str, ...]], str],
+        dataset_index: Dict[str, OssieDataset],
+        semantic_model_index: Dict[str, SemanticModel],
+        filter_templates: Tuple[str, ...],
     ) -> str:
         """Resolve a RATIO metric as (numerator) / NULLIF(denominator, 0), both fully inlined.
 
@@ -497,18 +666,22 @@ class MSIToOssieConverter:
             )
         num_input = metric.type_params.numerator
         den_input = metric.type_params.denominator
-        num_filter = _merge_filter_sqls(filter_sql, _collect_filter_sql(num_input.filter))
-        den_filter = _merge_filter_sqls(filter_sql, _collect_filter_sql(den_input.filter))
+        num_filter = filter_templates + _collect_filter_templates(num_input.filter)
+        den_filter = filter_templates + _collect_filter_templates(den_input.filter)
         num_expr = self._resolve_metric_expression(
             self._lookup_metric(metric_index, num_input.name, f"RATIO metric '{metric.name}' numerator"),
             metric_index,
             cache,
+            dataset_index,
+            semantic_model_index,
             num_filter,
         )
         den_expr = self._resolve_metric_expression(
             self._lookup_metric(metric_index, den_input.name, f"RATIO metric '{metric.name}' denominator"),
             metric_index,
             cache,
+            dataset_index,
+            semantic_model_index,
             den_filter,
         )
         return f"({num_expr}) / NULLIF({den_expr}, 0)"
@@ -517,8 +690,10 @@ class MSIToOssieConverter:
         self,
         metric: Metric,
         metric_index: Dict[str, Metric],
-        cache: Dict[Tuple[str, Optional[str]], str],
-        filter_sql: Optional[str] = None,
+        cache: Dict[Tuple[str, Tuple[str, ...]], str],
+        dataset_index: Dict[str, OssieDataset],
+        semantic_model_index: Dict[str, SemanticModel],
+        filter_templates: Tuple[str, ...],
     ) -> str:
         """Resolve a DERIVED metric by substituting each input metric's expression into the expr string.
 
@@ -546,8 +721,10 @@ class MSIToOssieConverter:
         for input_metric in metric.type_params.metrics or []:
             ref = input_metric.alias if input_metric.alias else input_metric.name
             dep_metric = self._lookup_metric(metric_index, input_metric.name, f"DERIVED metric '{metric.name}'")
-            input_filter = _merge_filter_sqls(filter_sql, _collect_filter_sql(input_metric.filter))
-            resolved = self._resolve_metric_expression(dep_metric, metric_index, cache, input_filter)
+            input_filter = filter_templates + _collect_filter_templates(input_metric.filter)
+            resolved = self._resolve_metric_expression(
+                dep_metric, metric_index, cache, dataset_index, semantic_model_index, input_filter
+            )
             if dep_metric.type in (MetricType.DERIVED, MetricType.RATIO):
                 resolved = f"({resolved})"
             distinct = resolutions.setdefault(ref, [])
@@ -590,34 +767,18 @@ class MSIToOssieConverter:
                         ConverterIssue(issue_type=ConverterIssueType.NATURAL_ENTITY_DROPPED, element_name=entity.name)
                     )
                     continue
-                col = entity.expr if entity.expr is not None else entity.name
-                index[entity.name].append(_EntityEntry(dataset=sm.name, col=col, entity_type=entity.type))
+                index[entity.name].append(_EntityEntry(dataset=sm.name, entity_type=entity.type))
         return dict(index), issues
 
-    @staticmethod
-    def _relationship_direction(
-        ds_a: str, col_a: str, type_a: EntityType, ds_b: str, col_b: str, type_b: EntityType
-    ) -> _RelationshipDirection:
-        """Return a _RelationshipDirection obeying Ossie directionality.
-
-        Ossie spec: `from` is the many-side (FK holder), `to` is the one-side (PK holder).
-        FOREIGN entities are always the many-side; PRIMARY/UNIQUE are the one-side.
-        When both sides share the same cardinality tier, break ties alphabetically by dataset name.
-        """
-        one_side_types = {EntityType.PRIMARY, EntityType.UNIQUE}
-        a_is_one_side = type_a in one_side_types
-        b_is_one_side = type_b in one_side_types
-
-        if a_is_one_side and not b_is_one_side:
-            return _RelationshipDirection(from_dataset=ds_b, to_dataset=ds_a, from_col=col_b, to_col=col_a)
-        if b_is_one_side and not a_is_one_side:
-            return _RelationshipDirection(from_dataset=ds_a, to_dataset=ds_b, from_col=col_a, to_col=col_b)
-        # Same cardinality tier — use alphabetical order for determinism.
-        if ds_a <= ds_b:
-            return _RelationshipDirection(from_dataset=ds_a, to_dataset=ds_b, from_col=col_a, to_col=col_b)
-        return _RelationshipDirection(from_dataset=ds_b, to_dataset=ds_a, from_col=col_b, to_col=col_a)
-
     _ONE_SIDE_ENTITY_TYPES = {EntityType.PRIMARY, EntityType.UNIQUE}
+
+    @classmethod
+    def _relationship_direction(cls, a: _EntityEntry, b: _EntityEntry) -> Tuple[str, str]:
+        """Put the many-side dataset first, breaking ties by dataset name."""
+        from_entry, to_entry = sorted(
+            (a, b), key=lambda entry: (entry.entity_type in cls._ONE_SIDE_ENTITY_TYPES, entry.dataset)
+        )
+        return from_entry.dataset, to_entry.dataset
 
     @staticmethod
     def _build_relationships(
@@ -639,21 +800,14 @@ class MSIToOssieConverter:
                     and entry_b.entity_type not in MSIToOssieConverter._ONE_SIDE_ENTITY_TYPES
                 ):
                     continue
-                direction = MSIToOssieConverter._relationship_direction(
-                    entry_a.dataset,
-                    entry_a.col,
-                    entry_a.entity_type,
-                    entry_b.dataset,
-                    entry_b.col,
-                    entry_b.entity_type,
-                )
+                from_dataset, to_dataset = MSIToOssieConverter._relationship_direction(entry_a, entry_b)
                 relationships.append(
                     OssieRelationship(
-                        name=f"{direction.from_dataset}__{direction.to_dataset}__{entity_name}",
-                        from_dataset=direction.from_dataset,
-                        to=direction.to_dataset,
-                        from_columns=[direction.from_col],
-                        to_columns=[direction.to_col],
+                        name=f"{from_dataset}__{to_dataset}__{entity_name}",
+                        from_dataset=from_dataset,
+                        to=to_dataset,
+                        from_columns=[entity_name],
+                        to_columns=[entity_name],
                     )
                 )
         return relationships
@@ -698,4 +852,4 @@ class MSIToOssieConverter:
             assert_values_exhausted(agg)
 
     def _make_expression(self, expr: str) -> OssieExpression:
-        return OssieExpression(dialects=[OssieDialectExpression(dialect=self._dialect, expression=expr)])
+        return OssieExpression(nonportable_dialects=[OssieDialectExpression(dialect=self._dialect, expression=expr)])
