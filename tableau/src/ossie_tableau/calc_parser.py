@@ -33,7 +33,7 @@ from sqlglot import exp
 
 from .calc_catalog import BY_NAME, for_dialect
 from .formula import tokenize
-from .warehouse import DEFAULT, Warehouse, needs_quote
+from .warehouse import DEFAULT, ReadDialect, Warehouse, needs_quote
 
 UNITS = {"year", "quarter", "month", "week", "day", "hour", "minute", "second"}
 Resolver = Callable[[str | None, str], "tuple[exp.Expression, str] | None"]
@@ -1070,7 +1070,7 @@ def emit_tableau(tree: exp.Expression, ref: Callable[[exp.Column], str] | None =
     return go(tree)
 
 
-def from_sql(sql: str, ref: Callable[[exp.Column], str] | None = None, wh: Warehouse = DEFAULT, read: str | None | bool = True, count_star: str | None = None) -> str:
+def from_sql(sql: str, ref: Callable[[exp.Column], str] | None = None, wh: Warehouse = DEFAULT, read: ReadDialect | bool = True, count_star: str | None = None) -> str:
     """`read` is the sqlglot dialect of `sql`; the default (True) means the warehouse's own, None means generic ANSI."""
     try:
         tree = sqlglot.parse_one(sql, read=wh.sqlglot_dialect if read is True else read)

@@ -33,7 +33,7 @@ from . import stash
 from .calc_catalog import CATALOG
 from .formula import masked, refs as formula_refs, sub_refs, tokenize
 from .losses import spec as loss_spec
-from .warehouse import DEFAULT, GENERIC, WAREHOUSES, OssieSQL, Warehouse, by_tableau_class, needs_quote, pick_sql
+from .warehouse import DEFAULT, GENERIC, WAREHOUSES, OssieSQL, ReadDialect, Warehouse, by_tableau_class, needs_quote, pick_sql
 
 from ossie.models import (
     OssieAIContextObject,
@@ -795,7 +795,7 @@ def _make_sql_resolver(ds_fields: dict, wh: Warehouse = DEFAULT, addressing: dic
     from .calc_parser import Untranslatable, translate
     import sqlglot
     from sqlglot import exp
-    sql_of: dict[tuple[str, str], tuple[str, str | None]] = {}
+    sql_of: dict[tuple[str, str], tuple[str, ReadDialect]] = {}
     type_of: dict[tuple[str, str], str] = {}
     by_name: dict[str, set[tuple[str, str]]] = {}
     seen: dict[str, int] = {}
@@ -902,7 +902,7 @@ def _make_sql_resolver(ds_fields: dict, wh: Warehouse = DEFAULT, addressing: dic
         if t.notes and not quiet:
             losses.append(Loss("expression_approximated", label, "; ".join(t.notes)[:300]))
         out.append(OssieDialectExpression(dialect=OssieDialect.SNOWFLAKE, expression=t.tree.sql("snowflake")))
-        out.append(OssieDialectExpression(dialect=OssieDialect.ANSI_SQL, expression=t.tree.sql()))
+        out.append(OssieDialectExpression(dialect=OssieDialect.ANSI_SQL, expression=t.tree.sql(dialect=OssieSQL)))
         try:
             tb = translate(tab, resolve, BQ_WH, order=order, metric_names=metric_names, rank_desc=rank_desc)
             bq_sql = tb.sql

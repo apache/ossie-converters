@@ -391,3 +391,45 @@ def test_bigquery_date_diff_reads_part_last(fn):
     formulas = {c.get("caption"): c.find("calculation").get("formula")
                 for c in ET.fromstring(res.xml).findall("column") if c.find("calculation") is not None}
     assert formulas["avg_days"] == "AVG(DATEDIFF('day', [order_date], [ship_date]))"
+
+
+def _date_doc(dialect, avg, due):
+    return OssieSemanticModel.model_validate({
+        "name": "dates",
+        "datasets": [{"name": "sales", "source": "DB.SCH.SALES", "fields": [
+            {"name": "order_date", "expression": _ex("OSSIE_SQL_2026", "order_date"), "datatype": "Date"},
+            {"name": "ship_date", "expression": _ex("OSSIE_SQL_2026", "ship_date"), "datatype": "Date"},
+            {"name": "due_date", "expression": _ex(dialect, due), "datatype": "Date"},
+        ]}],
+        "metrics": [{"name": "avg_days", "expression": _ex(dialect, avg)}],
+    })
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("part,tableau", [
+    ("dd", "day"), ("days", "day"), ("mm", "month"), ("mon", "month"), ("yy", "year"), ("yyyy", "year"),
+    ("qtr", "quarter"), ("wk", "week"), ("hr", "hour"), ("mi", "minute"), ("sec", "second"),
+])
+def test_date_part_aliases_read_as_tableau_parts(part, tableau):
+    doc = _date_doc("OSSIE_SQL_2026", f"AVG(DATEDIFF({part}, sales.order_date, sales.ship_date))", f"DATEADD({part}, 3, order_date)")
+    res = write_tds(doc, CONN)
+    assert "untranslatable_expression" not in {l.kind for l in res.losses}
+    formulas = {c.get("caption"): c.find("calculation").get("formula")
+                for c in ET.fromstring(res.xml).findall("column") if c.find("calculation") is not None}
+    assert formulas["avg_days"] == f"AVG(DATEDIFF('{tableau}', [order_date], [ship_date]))"
+    assert formulas["due_date"] == f"DATEADD('{tableau}', 3, [order_date])"
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("conn", [CONN, BigQueryConn("p", "d")], ids=["snowflake", "bigquery"])
+@pytest.mark.parametrize("dialect,avg,due", [
+    ("OSSIE_SQL_2026", "AVG(DATEDIFF(CURRENT_DATE, sales.order_date, DAY))", "DATEADD(CURRENT_DATE, 3, order_date)"),
+    ("ANSI_SQL", "AVG(DATEDIFF(COALESCE(sales.ship_date, sales.order_date), sales.order_date, DAY))",
+     "DATEADD(NULL, 3, order_date)"),
+    ("OSSIE_SQL_2026", "AVG(DATEDIFF(WEEK(MONDAY), sales.order_date, sales.ship_date))", "DATEADD(WEEK(MONDAY), 3, order_date)"),
+], ids=["current_date", "coalesce-null", "week-start"])
+def test_date_function_without_a_date_part_is_a_loss(conn, dialect, avg, due):
+    # Something other than a date part in the first operand (unit-last text, a call) is an untranslatable part, not a crash.
+    res = write_tds(_date_doc(dialect, avg, due), conn)
+    lost = {l.name for l in res.losses if l.kind == "untranslatable_expression"}
+    assert {"avg_days", "sales.due_date"} <= lost

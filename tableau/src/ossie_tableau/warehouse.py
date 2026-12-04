@@ -32,26 +32,59 @@ ANSI_SQL = "ANSI_SQL"
 OSSIE_SQL_2026 = "OSSIE_SQL_2026"
 
 
+ReadDialect = str | type[sqlglot.Dialect] | None
+"""A sqlglot dialect to read SQL with: a dialect name, a Dialect class such as `OssieSQL`, or None for generic."""
+
+
+def _date_part(unit: exp.Expression) -> exp.Expression:
+    """A date-part operand by its canonical name (`dd`, `days` -> DAY).
+
+    Any other operand (CURRENT_DATE, a call, a qualified column) is kept as written, so the date function still parses
+    and the caller reports the part as untranslatable."""
+    if isinstance(unit, exp.Column) and unit.table:
+        return unit
+    if isinstance(unit, (exp.Column, exp.Identifier, exp.Var)) or (isinstance(unit, exp.Literal) and unit.is_string):
+        name = unit.name.upper()
+        if name:
+            return exp.var(sqlglot.Dialect.DATE_PART_MAPPING.get(name, name))
+    return unit
+
+
 def _part_first(name: str, kind: type[exp.Expression]):
+    default = sqlglot.Parser.FUNCTIONS.get(name)
+
     def build(args: list[exp.Expression]) -> exp.Expression:
         if len(args) != 3:
-            return exp.Anonymous(this=name, expressions=args)
+            return default(args) if default else exp.Anonymous(this=name, expressions=args)
         unit, mid, last = args
-        return kind(this=last, expression=mid, unit=exp.var(unit.name.upper()))
+        return kind(this=last, expression=mid, unit=_date_part(unit))
     return build
 
 
+def _part_first_sql(name: str):
+    def sql(self: sqlglot.Generator, e: exp.Expression) -> str:
+        return self.func(name, e.args.get("unit") or exp.var("DAY"), e.expression, e.this)
+    return sql
+
+
 class OssieSQL(sqlglot.Dialect):
-    """Reader for OSSIE_SQL_2026: the generic grammar with the spec's part-first DATEDIFF/DATEADD.
+    """OSSIE_SQL_2026 (and ANSI_SQL, its legacy name): the generic grammar with the spec's part-first DATEDIFF/DATEADD.
 
     The generic reader takes DATEDIFF(day, start, end) end-first with the last operand as the part, and leaves DATEADD
-    unparsed."""
+    unparsed; the generic writer gives DATEDIFF(end, start, DAY) and DATE_ADD(date, n, 'DAY')."""
 
     class Parser(sqlglot.Parser):
         FUNCTIONS = {
             **sqlglot.Parser.FUNCTIONS,
             "DATEDIFF": _part_first("DATEDIFF", exp.DateDiff),
             "DATEADD": _part_first("DATEADD", exp.DateAdd),
+        }
+
+    class Generator(sqlglot.Generator):
+        TRANSFORMS = {
+            **sqlglot.Generator.TRANSFORMS,
+            exp.DateDiff: _part_first_sql("DATEDIFF"),
+            exp.DateAdd: _part_first_sql("DATEADD"),
         }
 
 
@@ -157,7 +190,7 @@ def dialect_value(expr, name: str) -> str | None:
     return None
 
 
-def pick_sql(expr, wh: Warehouse) -> tuple[str | None, str | type[sqlglot.Dialect] | None, str | None]:
+def pick_sql(expr, wh: Warehouse) -> tuple[str | None, ReadDialect, str | None]:
     """Return `(sql, sqlglot_read_dialect, matched_ossie_dialect)` for `expr` on `wh`."""
     for name in (*wh.dialect_preference, OSSIE_SQL_2026):
         sql = dialect_value(expr, name)
