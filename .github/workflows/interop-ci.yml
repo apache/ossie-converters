@@ -55,6 +55,7 @@ on:
       - 'palantir/**'
       - 'owl/**'
       - 'relationalai/**'
+      - 'shacl/**'
       - 'polaris/**'
       - 'salesforce/**'
   pull_request:
@@ -94,6 +95,7 @@ on:
       - 'palantir/**'
       - 'owl/**'
       - 'relationalai/**'
+      - 'shacl/**'
       - 'polaris/**'
       - 'salesforce/**'
   workflow_dispatch:

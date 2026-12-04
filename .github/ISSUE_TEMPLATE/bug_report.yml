@@ -52,6 +52,7 @@ body:
         - polaris
         - relationalai
         - salesforce
+        - shacl
         - sigma
         - slayer
         - snowflake
