@@ -117,8 +117,9 @@ _SQL_DIALECTS = (
 # What a filter query may set: one star, one table and a WHERE. sqlglot names the
 # FROM argument ``from_`` in current releases and ``from`` in older ones.
 _FILTER_SELECT_ARGS = frozenset({"expressions", "from", "from_", "where"})
-_CARDINALITIES = ("ManyToOne", "OneToOne", "OneToMany")
 _FILTER_TABLE_ARGS = frozenset({"this", "db", "catalog", "alias"})
+# The relationship cardinalities Ossie defines; ``ManyToOne`` is the default.
+_CARDINALITIES = ("ManyToOne", "OneToOne", "OneToMany")
 _DATE_PART_UNITS = frozenset(
     {
         "year",
