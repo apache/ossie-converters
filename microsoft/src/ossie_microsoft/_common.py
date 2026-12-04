@@ -375,6 +375,20 @@ def make_expression(expression, dialect):
     return {"nonportable_dialects": [{"dialect": dialect, "expression": expression}]}
 
 
+def make_translated_expression(sql, dax_expression):
+    """Build the expression of a translated DAX body.
+
+    The translation is the portable form, so it goes into the top-level ``sql``, which
+    is the only place where the specification defines expression semantics. The original
+    DAX stays as a ``nonportable_dialects`` entry, so a reader that trusts only DAX still
+    has it and the round trip back to Power BI keeps the source text.
+    """
+    return {
+        "sql": sql,
+        "nonportable_dialects": [{"dialect": DIALECT_DAX, "expression": dax_expression}],
+    }
+
+
 def prune(mapping):
     """Drop keys whose value is None or an empty string/list/dict.
 

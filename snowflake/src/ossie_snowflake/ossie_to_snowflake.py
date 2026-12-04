@@ -545,22 +545,20 @@ def _convert_relationship(rel):
 def _extract_expression(expression, field_name):
     """Selects the best dialect expression for Snowflake.
 
-    Prefer SNOWFLAKE, ANSI_SQL, and tagged OSSIE_SQL_2026 in that order, then
-    translate a BIGQUERY alternative. Return None when no usable dialect exists.
+    Prefer SNOWFLAKE, ANSI_SQL, the portable top-level ``sql`` (OSSIE_SQL_2026 by
+    definition), and a tagged OSSIE_SQL_2026 entry in that order, then translate a
+    BIGQUERY alternative. Return None when no usable dialect exists.
     """
     if expression is None or not isinstance(expression, dict):
         raise OssieConversionError(
             f"Missing or malformed expression for field/metric '{field_name}'"
         )
 
-    dialects = expression.get("nonportable_dialects")
+    portable_sql = expression.get("sql")
+    dialects = expression.get("nonportable_dialects") or []
     if not dialects:
-        if expression.get("sql") is not None:
-            warnings.warn(
-                f"Skipping field/metric '{field_name}': it has only a portable sql "
-                f"expression and no dialect entries"
-            )
-            return None
+        if portable_sql is not None:
+            return portable_sql
         raise OssieConversionError(
             f"Missing expression for field/metric '{field_name}'"
         )
@@ -586,6 +584,9 @@ def _extract_expression(expression, field_name):
         return snowflake_expr
     if ansi_expr is not None:
         return ansi_expr
+    # The top-level sql is authoritative over an OSSIE_SQL_2026 entry (apache/ossie#617).
+    if portable_sql is not None:
+        return portable_sql
     if ossie_sql_expr is not None:
         return ossie_sql_expr
     if bigquery_expr is not None:
