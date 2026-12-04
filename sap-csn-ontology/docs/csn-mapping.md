@@ -274,18 +274,22 @@ v1 emits the embedded form, which the schema still accepts, and the split is
 future work.
 
 `ontology_mappings` binds concepts to datasets. Dataset names, sources, primary
-keys and field names come from the overlay; the converter wraps each field in a
-portable multi-dialect expression and derives the mapping structure:
+keys and field names come from the overlay; the converter writes each field's
+column as the canonical `sql` expression and derives the mapping structure:
 
 ```yaml
 fields:
   - name: BUSINESS_PARTNER
     expression:
-      dialects:
-        - dialect: ANSI_SQL
-          expression: "BUSINESS_PARTNER"
+      sql: "BUSINESS_PARTNER"
     datatype: String
 ```
+
+`sql` is the portable `OSSIE_SQL_2026` form, and a column reference is portable.
+The pinned spec defines semantics only for `OSSIE_SQL_2026` and lets
+implementations ignore any other dialect, so a column is not wrapped in
+`nonportable_dialects`. An overlay field that supplies its own `expression`
+object is passed through unchanged.
 
 Identity bindings become `object_mappings`; attribute bindings become
 `link_mappings` whose children are qualified by their concept. A concept with no
@@ -294,7 +298,9 @@ one concept mapping: the first binding supplies its `object_mappings`, and each
 later binding adds `link_mappings` only, identifying its subject in its own
 dataset. That is how a role dataset such as `CUSTOMER` feeds one relationship of
 an entity whose population comes from elsewhere. A later binding with no
-attributes is an error. Expressions are emitted in the portable ANSI SQL core.
+attributes is an error. The `expression` strings in `object_mappings` and
+`link_mappings` are ontology-schema expressions (plain strings), not core-spec
+expression objects, and are unchanged.
 
 ## 9a · CDS scalar types
 

@@ -33,9 +33,6 @@ from typing import Any
 
 from .csn_to_ossie import ConceptPlan, Conversion, ConversionError, RelationshipPlan
 
-#: Mapping expressions are emitted in the portable ANSI SQL core.
-DEFAULT_DIALECT = "ANSI_SQL"
-
 #: Core-spec version stamped on the semantic model embedded in each ontology map.
 CORE_SPEC_VERSION = "0.3.0.dev0"
 
@@ -145,7 +142,14 @@ def _referent_mappings(
 
 
 def _render_field(field: dict[str, Any]) -> dict[str, Any]:
-    """Render a dataset field, expanding a bare column into a dialect expression."""
+    """Render a dataset field, expanding a bare column into a portable expression.
+
+    A string is written as the canonical ``sql`` form, the portable
+    OSSIE_SQL_2026 expression: the overlay supplies column names, and a column
+    reference is portable. Ossie treats every other dialect as opaque, so a bare
+    column is not wrapped in ``nonportable_dialects``. An expression object from
+    the overlay is passed through unchanged.
+    """
     name = field.get("name")
     if not name:
         raise ConversionError(f"dataset field is missing a name: {field!r}")
@@ -154,9 +158,7 @@ def _render_field(field: dict[str, Any]) -> dict[str, Any]:
     if isinstance(expression, dict):
         rendered["expression"] = expression
     else:
-        rendered["expression"] = {
-            "dialects": [{"dialect": DEFAULT_DIALECT, "expression": expression}]
-        }
+        rendered["expression"] = {"sql": expression}
     for key in ("datatype", "description"):
         if field.get(key) is not None:
             rendered[key] = field[key]

@@ -888,14 +888,26 @@ class TestOntologyMappings:
             ]
         }
 
-    def test_bare_field_names_become_ansi_sql_dialect_expressions(self):
+    def test_bare_field_names_become_canonical_sql_expressions(self):
         document = build(self.MODEL, self._curation())
         field = document["ontology_mappings"][0]["semantic_model"]["datasets"][0]["fields"][0]
         assert field == {
             "name": "BP_NUMBER",
-            "expression": {"dialects": [{"dialect": "ANSI_SQL", "expression": "BP_NUMBER"}]},
+            "expression": {"sql": "BP_NUMBER"},
             "datatype": "String",
         }
+
+    def test_an_expression_object_from_the_overlay_passes_through(self):
+        curation = self._curation()
+        explicit = {
+            "sql": "BP_NUMBER",
+            "nonportable_dialects": [{"dialect": "HANA", "expression": "LTRIM(BP_NUMBER, '0')"}],
+        }
+        fields = curation["ontology_mappings"][0]["semantic_model"]["datasets"][0]["fields"]
+        fields[0]["expression"] = explicit
+        document = build(self.MODEL, curation)
+        field = document["ontology_mappings"][0]["semantic_model"]["datasets"][0]["fields"][0]
+        assert field["expression"] == explicit
 
     def test_dataset_source_and_primary_key_pass_through(self):
         dataset = build(self.MODEL, self._curation())["ontology_mappings"][0]["semantic_model"][
