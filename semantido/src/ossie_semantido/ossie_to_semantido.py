@@ -233,8 +233,17 @@ def _emit_dataset(
     ctx = _ai(dataset)
 
     decorator_kwargs = []
+    # semantic_table() requires a description, but it is optional on an Ossie
+    # dataset. Emit a placeholder and record the gap rather than generate a
+    # module that fails to import.
     if dataset.description:
-        decorator_kwargs.append(f"    description={dataset.description!r},")
+        description = dataset.description
+    else:
+        description = f"TODO: add a description for '{dataset.name}'."
+        issues.append(
+            ConverterIssue(ConverterIssueType.MISSING_DESCRIPTION, dataset.name)
+        )
+    decorator_kwargs.append(f"    description={description!r},")
     # Prefer the vendor payload's authored split (v0.5.2 converter);
     # fall back to ai_context.instructions for documents produced by
     # other tools or older converter versions.

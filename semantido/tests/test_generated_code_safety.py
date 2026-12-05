@@ -132,6 +132,16 @@ def test_missing_primary_key_is_synthesized_and_reported():
     assert _issues_of(result, ConverterIssueType.MISSING_PRIMARY_KEY) == {"t:a"}
 
 
+def test_missing_dataset_description_is_synthesized_and_reported():
+    # description is optional on an Ossie dataset but required by
+    # semantic_table(); a description-less dataset must still produce a module
+    # that imports, not a missing-argument TypeError.
+    document = _doc("desc_less", "DESC_LESS_TBL", [_field("id")])
+    result = ossie_to_semantido_source(document)
+    exec(compile(result.output, "<generated>", "exec"), {})  # import must succeed
+    assert _issues_of(result, ConverterIssueType.MISSING_DESCRIPTION) == {"desc_less"}
+
+
 def test_unknown_privacy_level_reported_not_emitted():
     document = _doc(
         "t",
