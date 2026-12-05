@@ -93,6 +93,17 @@ def test_parse_rejects_non_column_equality():
     assert _parse_join("a.x = b.y AND 1 = 1", "a") is None
 
 
+def test_parse_accepts_schema_qualified_columns():
+    # semantido writes schema.table.column for tables in a schema; the parser
+    # consumes the qualifier prefix and still yields (table, column).
+    assert _parse_join(
+        "sales.orders.party_id = sales.party.id", "orders"
+    ) == (["party_id"], ["id"])
+    assert _parse_join(
+        "db.sales.orders.party_id = db.sales.party.id", "orders"
+    ) == (["party_id"], ["id"])
+
+
 # --- semantido -> Ossie: relationships built from foreign-key columns ------
 
 
@@ -217,6 +228,37 @@ def test_back_populates_pair_is_not_duplicated_or_reversed():
     # The many-side relationship()'s description is the one carried onto the key.
     assert rel.ai_context is not None
     assert rel.ai_context.instructions == "The party this order belongs to."
+
+
+def test_schema_qualified_join_still_attaches_description():
+    # For a table in a schema, the relationship()'s join is schema-qualified;
+    # its description must still be carried onto the FK-derived relationship
+    # (the relationship itself comes from the foreign key, not the join).
+    layer = _layer(
+        [
+            _table(
+                "orders",
+                [_col("id"), _col("party_id", references="sales.party.id")],
+                foreign_keys=[_fk(["party_id"], ["sales.party.id"])],
+            ),
+            _table("party", [_col("id")]),
+        ],
+        relationships=[
+            Relationship(
+                from_table="orders",
+                to_table="party",
+                join_condition="sales.orders.party_id = sales.party.id",
+                relationship_type=RelationshipType.MANY_TO_ONE,
+                description="The party this order belongs to.",
+            ),
+        ],
+    )
+    rels = _foreign_key_relationships(layer)
+    assert len(rels) == 1
+    assert rels[0].from_dataset == "orders"
+    assert rels[0].to == "party"
+    assert rels[0].ai_context is not None
+    assert rels[0].ai_context.instructions == "The party this order belongs to."
 
 
 def test_foreign_key_without_relationship_is_still_exported():

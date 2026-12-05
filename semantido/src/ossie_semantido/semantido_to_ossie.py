@@ -52,7 +52,10 @@ from ossie_semantido.converter_issues import (
     ConverterResult,
 )
 
-_EQUALITY_RE = re.compile(r"^\s*(\w+)\.(\w+)\s*=\s*(\w+)\.(\w+)\s*$")
+# Each side is ``[qualifier. ...]table.column``; any leading qualifiers
+# (schema, database) are consumed non-capturing so a schema-qualified join such
+# as ``sales.orders.party_id = sales.party.id`` still yields (table, column).
+_EQUALITY_RE = re.compile(r"^\s*(?:\w+\.)*(\w+)\.(\w+)\s*=\s*(?:\w+\.)*(\w+)\.(\w+)\s*$")
 _AND_SPLIT_RE = re.compile(r"\s+AND\s+", re.IGNORECASE)
 
 
