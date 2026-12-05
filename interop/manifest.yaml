@@ -208,6 +208,9 @@ converters:
     output: file
     fixtures:
       orders: salesforce/src/test/resources/examples/salesforceToOssie.json
+  semantido:
+    cwd: semantido
+    skip: semantido's native format is executable SQLAlchemy Python whose import relies on a process-global model registry, so the file-based pairwise matrix cannot round-trip generated modules. Dataset, relationship, and metadata conversion is tested in semantido/tests and converter-semantido-ci.
   sigma:
     cwd: sigma
     toolchain: uv
