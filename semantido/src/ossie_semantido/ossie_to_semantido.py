@@ -30,7 +30,6 @@ When an identifier has to be rewritten, the original column name is still
 carried to the database through ``Column("original", ...)``.
 """
 
-import json
 import keyword
 import re
 from collections import defaultdict
@@ -40,8 +39,8 @@ from ossie import (
     OssieDataset,
     OssieDataType,
     OssieDialect,
-    OssieDocument,
     OssieField,
+    OssieSemanticModel,
 )
 from semantido.generators.semantic_layer import PrivacyLevel, TimeGrain
 
@@ -159,34 +158,31 @@ def _parse_source(source: str) -> tuple[str, Optional[str]]:
 
 
 def _is_plain_column_ref(field: OssieField) -> bool:
-    """True when the field's ANSI expression is just a reference to its column.
+    """True when the field's expression is just a reference to its column.
 
     semantido models a field as a bare SQLAlchemy ``Column``; it cannot carry a
     computed expression. A field whose expression is anything other than its own
     (optionally qualified) column name loses that logic, and a field with no
-    ANSI_SQL dialect at all cannot be represented portably either.
+    portable ``sql`` and no ANSI_SQL dialect at all cannot be represented either.
     """
-    ansi = next(
+    expression = field.expression.sql or next(
         (
             d.expression
-            for d in field.expression.dialects
+            for d in field.expression.nonportable_dialects or []
             if d.dialect == OssieDialect.ANSI_SQL
         ),
         None,
     )
-    if ansi is None:
+    if expression is None:
         return False
-    token = ansi.strip().split(".")[-1].strip().strip('"').strip("`")
+    token = expression.strip().split(".")[-1].strip().strip('"').strip("`")
     return token == field.name
 
 
 def _vendor_payload(entity) -> dict:
-    for ext in entity.custom_extensions or []:
-        if ext.vendor_name == VENDOR_NAME:
-            try:
-                return json.loads(ext.data)
-            except (TypeError, ValueError):
-                return {}
+    for ext in entity.nonportable_extensions or []:
+        if ext.vendor_name == VENDOR_NAME and isinstance(ext.data, dict):
+            return ext.data
     return {}
 
 
@@ -507,7 +503,7 @@ def _emit_registry(registry: dict, issues: List[ConverterIssue]) -> str:
     return "\n".join(lines)
 
 
-def _relationship_fks(document: OssieDocument, issues: List[ConverterIssue]):
+def _relationship_fks(document: OssieSemanticModel, issues: List[ConverterIssue]):
     """Index the document's relationships by the dataset that owns the FK.
 
     Returns ``(single_by_dataset, composite_by_dataset)``: single-column joins
@@ -534,13 +530,13 @@ def _relationship_fks(document: OssieDocument, issues: List[ConverterIssue]):
     return single, composite
 
 
-def ossie_to_semantido_source(document: OssieDocument) -> ConverterResult[str]:
+def ossie_to_semantido_source(document: OssieSemanticModel) -> ConverterResult[str]:
     """Generate semantido model source code from an Ossie document."""
     issues: List[ConverterIssue] = []
     blocks = []
 
-    # OssieDocument is itself a single semantic model: datasets, metrics,
-    # relationships and custom_extensions are read directly from the document
+    # An OssieSemanticModel is a single semantic model: datasets, metrics,
+    # relationships and nonportable_extensions are read directly from the document
     # root. semantido has no metric concept, so metrics at either scope are
     # dropped with a recorded issue (model-scoped unqualified; dataset-scoped
     # qualified by dataset name).

@@ -15,18 +15,16 @@
 # specific language governing permissions and limitations
 # under the License.
 
-import json
-
-from ossie import OssieDocument
+from ossie import OssieSemanticModel
 
 from ossie_semantido.semantido_to_ossie import VENDOR_NAME, semantic_layer_to_ossie
 from tests.helpers import load_emir_layer
 
 
 def _vendor_data(entity):
-    for ext in entity.custom_extensions or []:
-        if ext.vendor_name == VENDOR_NAME:
-            return json.loads(ext.data)
+    for ext in entity.nonportable_extensions or []:
+        if ext.vendor_name == VENDOR_NAME and isinstance(ext.data, dict):
+            return ext.data
     return {}
 
 
@@ -37,14 +35,57 @@ def test_converts_all_tables_to_datasets():
     assert {d.name for d in model.datasets} == set(layer.tables)
 
 
-def test_relationships_are_parsed_not_dropped():
+def test_relationships_built_from_foreign_keys_once_and_oriented():
     layer = load_emir_layer()
     result = semantic_layer_to_ossie(layer, model_name="emir_reporting")
     model = result.output
-    assert model.relationships, "expected FK relationships in the fixture"
     assert not result.issues, f"unexpected conversion issues: {result.issues}"
-    rel = model.relationships[0]
-    assert rel.from_columns and rel.to_columns
+
+    # One relationship per foreign-key column, each oriented from the key
+    # holder (the many side) to the referenced table — no reversed duplicate
+    # from the back_populates reciprocal, and FK columns with no relationship()
+    # attribute (collateral_report, submission_log) are still present.
+    # Scope to the EMIR tables: semantido syncs a process-global registry, so
+    # models declared by other test modules may also be present.
+    emir_tables = {
+        "counterparty",
+        "trade",
+        "trade_state",
+        "counterparty_trade_role",
+        "collateral_report",
+        "submission_log",
+    }
+    edges = {
+        (r.from_dataset, tuple(r.from_columns), r.to, tuple(r.to_columns))
+        for r in model.relationships
+        if r.from_dataset in emir_tables
+    }
+    assert edges == {
+        ("trade_state", ("uti",), "trade", ("uti",)),
+        ("counterparty_trade_role", ("uti",), "trade", ("uti",)),
+        ("counterparty_trade_role", ("lei",), "counterparty", ("lei",)),
+        ("collateral_report", ("uti",), "trade", ("uti",)),
+        ("submission_log", ("uti",), "trade", ("uti",)),
+    }
+    # The parent side (trade, counterparty) never holds a foreign key.
+    assert {r.from_dataset for r in model.relationships}.isdisjoint(
+        {"trade", "counterparty"}
+    )
+
+
+def test_round_trip_does_not_put_a_foreign_key_on_a_primary_key():
+    # Regression: the reversed one-to-many copy used to regenerate as a
+    # ForeignKey on trade.uti, the primary key. The generated trade class must
+    # declare uti as a plain primary key with no ForeignKey.
+    from ossie_semantido.ossie_to_semantido import ossie_to_semantido_source
+
+    layer = load_emir_layer()
+    document = semantic_layer_to_ossie(layer, model_name="emir_reporting").output
+    source = ossie_to_semantido_source(document).output
+    compile(source, "<generated>", "exec")
+    assert "uti = Column(String, primary_key=True)" in source
+    assert "ForeignKey('trade_state" not in source
+    assert "ForeignKey('counterparty_trade_role" not in source
 
 
 def test_governance_metadata_preserved_in_extensions():
@@ -77,6 +118,9 @@ def test_yaml_output_is_valid_document():
     yaml_text = semantic_layer_to_ossie(
         layer, model_name="emir_reporting"
     ).output.to_ossie_yaml()
-    import yaml as pyyaml
 
-    OssieDocument.model_validate(pyyaml.safe_load(yaml_text))
+    # from_ossie_yaml applies the document-level rules model_validate skips
+    # (required version, JSON-only extension data), so this checks the emitted
+    # YAML is spec-conformant, not merely model-shaped.
+    document = OssieSemanticModel.from_ossie_yaml(yaml_text)
+    assert document.version == "0.3.0.dev0"

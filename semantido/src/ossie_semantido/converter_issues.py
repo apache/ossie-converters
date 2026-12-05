@@ -25,9 +25,6 @@ from typing import Generic, List, TypeVar
 class ConverterIssueType(Enum):
     """Identifies the kind of information loss that occurred during conversion."""
 
-    # semantido -> Ossie
-    RELATIONSHIP_JOIN_UNPARSED = "RELATIONSHIP_JOIN_UNPARSED"
-
     # Ossie -> semantido
     METRIC_DROPPED = "METRIC_DROPPED"
     RELATIONSHIP_DROPPED = "RELATIONSHIP_DROPPED"

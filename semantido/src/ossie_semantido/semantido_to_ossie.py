@@ -20,31 +20,28 @@
 Builds the Ossie model through the typed ``apache-ossie`` objects, so the
 output is schema-conformant by construction. Governance metadata that has
 no Ossie core field (privacy levels, SQL filters, time grain, the primary
-time axis) is preserved losslessly in ``custom_extensions`` under the
-``SEMANTIDO`` vendor name, with ``data`` as a serialized JSON string as
-the specification requires.
+time axis) is preserved losslessly in ``nonportable_extensions`` under the
+``SEMANTIDO`` vendor name, with ``data`` as a structured object.
 """
 
-import json
 import re
 from typing import List, Optional
 
 from ossie import (
     OssieAIContextObject,
-    OssieCustomExtension,
     OssieDataset,
     OssieDataType,
     OssieDialect,
     OssieDialectExpression,
     OssieDimension,
-    OssieDocument,
     OssieExpression,
     OssieField,
+    OssieNonportableExtension,
     OssieRelationship,
+    OssieSemanticModel,
 )
 from semantido.generators.semantic_layer import (
     Column,
-    Relationship,
     SemanticLayer,
     Table,
 )
@@ -52,7 +49,6 @@ from semantido.generators.semantic_layer import (
 from ossie_semantido.constants import VENDOR_NAME
 from ossie_semantido.converter_issues import (
     ConverterIssue,
-    ConverterIssueType,
     ConverterResult,
 )
 
@@ -126,17 +122,14 @@ def _ossie_datatype(data_type: Optional[str]) -> Optional[OssieDataType]:
     return _OSSIE_DATATYPE_BY_SQL.get(base)
 
 
-def _extension(payload: dict) -> OssieCustomExtension:
-    """Wrap semantido-specific metadata as a spec-conformant custom extension."""
-    return OssieCustomExtension(
-        vendor_name=VENDOR_NAME,
-        data=json.dumps(payload, sort_keys=True, default=str),
-    )
+def _extension(payload: dict) -> OssieNonportableExtension:
+    """Wrap semantido-specific metadata as a spec-conformant nonportable extension."""
+    return OssieNonportableExtension(vendor_name=VENDOR_NAME, data=payload)
 
 
 def _ansi(expression: str) -> OssieExpression:
     return OssieExpression(
-        dialects=[
+        nonportable_dialects=[
             OssieDialectExpression(dialect=OssieDialect.ANSI_SQL, expression=expression)
         ]
     )
@@ -175,7 +168,7 @@ def _column_to_field(column: Column) -> OssieField:
         datatype=_ossie_datatype(column.data_type),
         description=column.description or None,
         ai_context=OssieAIContextObject(**ai_kwargs) if ai_kwargs else None,
-        custom_extensions=[_extension(extension_payload)]
+        nonportable_extensions=[_extension(extension_payload)]
         if extension_payload
         else None,
     )
@@ -216,69 +209,97 @@ def _table_to_dataset(table: Table) -> OssieDataset:
         description=table.description or None,
         ai_context=OssieAIContextObject(**ai_kwargs) if ai_kwargs else None,
         fields=[_column_to_field(c) for c in table.columns] or None,
-        custom_extensions=[_extension(extension_payload)]
+        nonportable_extensions=[_extension(extension_payload)]
         if extension_payload
         else None,
     )
 
 
-def _relationship_to_ossie(
-    rel: Relationship, issues: List[ConverterIssue]
-) -> Optional[OssieRelationship]:
-    parsed = _parse_join(rel.join_condition, rel.from_table)
-    if parsed is None:
-        # Unparseable (aliases, functions, non-equi) — report rather than
-        # silently swapping or losing columns.
-        issues.append(
-            ConverterIssue(
-                issue_type=ConverterIssueType.RELATIONSHIP_JOIN_UNPARSED,
-                element_name=f"{rel.from_table}->{rel.to_table}",
-            )
+def _parse_reference(reference: str) -> tuple[str, str]:
+    """Split a semantido column reference (``[schema.]table.column``) into
+    ``(table, column)``.
+
+    The bare table name is returned, since that is what ``_table_to_dataset``
+    uses as the Ossie dataset name and therefore what a relationship's ``to``
+    must name.
+    """
+    qualified_table, _, column = reference.rpartition(".")
+    return qualified_table.split(".")[-1], column
+
+
+def _foreign_key_relationships(layer: SemanticLayer) -> List[OssieRelationship]:
+    """Build Ossie relationships from the model's foreign-key columns.
+
+    Each foreign-key column becomes exactly one relationship whose ``from`` is
+    the table that holds the key — the many side, as the Ossie spec requires —
+    and whose ``to`` is the referenced table. Deriving relationships from the
+    keys, rather than from SQLAlchemy ``relationship()`` attributes, is what
+    keeps the direction right and the set complete:
+
+    - a ``relationship()`` pair linked by ``back_populates`` describes one join
+      from both ends, and the one-to-many end reports the parent as its
+      ``from`` — which on a round trip marks the parent's primary key as the
+      foreign key;
+    - the same pair reports the join twice;
+    - a foreign key with no ``relationship()`` attribute is not reported at all.
+
+    semantido flattens a composite key to one ``references`` per column with no
+    grouping, which is indistinguishable from two single-column keys to the
+    same table (``buyer_id`` and ``seller_id`` both to ``party``). Each column
+    therefore becomes its own single-column relationship rather than risk
+    merging unrelated keys.
+    """
+    # A declared relationship()'s description still travels with its key:
+    # index descriptions by the oriented foreign key (holding table, key
+    # columns, referenced table) so the many side — the end a foreign key
+    # actually matches — is the one whose text is kept.
+    descriptions: dict = {}
+    for rel in layer.relationships:
+        if not rel.description:
+            continue
+        parsed = _parse_join(rel.join_condition, rel.from_table)
+        if parsed is None:
+            continue
+        from_columns, _ = parsed
+        descriptions[(rel.from_table, tuple(from_columns), rel.to_table)] = (
+            rel.description
         )
-        return None
 
-    from_columns, to_columns = parsed
-
-    ai_kwargs = {}
-    if rel.description:
-        ai_kwargs["instructions"] = rel.description
-
-    # Include the FK columns so two relationships between the same pair of
-    # tables (e.g. buyer_id and seller_id both -> party), and each column of a
-    # composite key, get distinct names — the duplicate-name validation would
-    # otherwise reject the document.
-    name = f"{rel.from_table}__{rel.to_table}__" + "_".join(from_columns)
-
-    return OssieRelationship.model_validate(
-        {
-            "name": name,
-            "from": rel.from_table,
-            "to": rel.to_table,
-            "from_columns": from_columns,
-            "to_columns": to_columns,
-            "ai_context": ai_kwargs or None,
-            "custom_extensions": [
-                _extension(
-                    {"relationship_type": rel.relationship_type.value}
-                ).model_dump()
-            ],
-        }
-    )
+    relationships: List[OssieRelationship] = []
+    for table in layer.tables.values():
+        for column in table.columns:
+            if not column.references:
+                continue
+            to_table, to_column = _parse_reference(column.references)
+            description = descriptions.get((table.name, (column.name,), to_table))
+            relationships.append(
+                OssieRelationship(
+                    name=f"{table.name}__{to_table}__{column.name}",
+                    from_dataset=table.name,
+                    to=to_table,
+                    from_columns=[column.name],
+                    to_columns=[to_column],
+                    # A foreign key is many-to-one; that is the Ossie default,
+                    # so cardinality is left unset rather than written out.
+                    ai_context=(
+                        OssieAIContextObject(instructions=description)
+                        if description
+                        else None
+                    ),
+                )
+            )
+    return relationships
 
 
 def semantic_layer_to_ossie(
     layer: SemanticLayer, model_name: str, description: Optional[str] = None
-) -> ConverterResult[OssieDocument]:
+) -> ConverterResult[OssieSemanticModel]:
     """Convert a synced semantido SemanticLayer into an Ossie document."""
     issues: List[ConverterIssue] = []
 
     datasets = [_table_to_dataset(t) for t in layer.tables.values()]
 
-    relationships = []
-    for rel in layer.relationships:
-        converted = _relationship_to_ossie(rel, issues)
-        if converted is not None:
-            relationships.append(converted)
+    relationships = _foreign_key_relationships(layer)
 
     model_payload = {}
     if layer.application_glossary:
@@ -290,13 +311,13 @@ def semantic_layer_to_ossie(
         model_payload["concept_registry"] = layer.concept_registry.to_dict()
     model_extensions = [_extension(model_payload)] if model_payload else None
 
-    # OssieDocument is itself a single semantic model: datasets,
-    # relationships, metrics, and custom_extensions live at the root.
-    document = OssieDocument(
+    # An OssieSemanticModel is a single semantic model: datasets,
+    # relationships, metrics, and nonportable_extensions live at the root.
+    document = OssieSemanticModel(
         name=model_name,
         description=description,
         datasets=datasets,
         relationships=relationships or None,
-        custom_extensions=model_extensions,
+        nonportable_extensions=model_extensions,
     )
     return ConverterResult(output=document, issues=issues)

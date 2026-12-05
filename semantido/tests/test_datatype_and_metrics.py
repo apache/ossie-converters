@@ -18,7 +18,7 @@
 """Portable `datatype` conformance (both directions) and metric dropping
 at both the document and dataset scopes."""
 
-from ossie import OssieDataType, OssieDocument
+from ossie import OssieDataType, OssieSemanticModel
 
 from ossie_semantido.converter_issues import ConverterIssueType
 from ossie_semantido.ossie_to_semantido import ossie_to_semantido_source
@@ -27,17 +27,17 @@ from tests.helpers import load_emir_layer
 
 
 def _expr(expression: str) -> dict:
-    return {"dialects": [{"dialect": "ANSI_SQL", "expression": expression}]}
+    return {"nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": expression}]}
 
 
-def _doc(fields, dataset_metrics=None, model_metrics=None) -> OssieDocument:
+def _doc(fields, dataset_metrics=None, model_metrics=None) -> OssieSemanticModel:
     dataset = {"name": "t", "source": "s.t", "primary_key": ["id"], "fields": fields}
     if dataset_metrics:
         dataset["metrics"] = dataset_metrics
     document: dict = {"name": "m", "datasets": [dataset]}
     if model_metrics:
         document["metrics"] = model_metrics
-    return OssieDocument.model_validate(document)
+    return OssieSemanticModel.model_validate(document)
 
 
 def _unmapped(result):

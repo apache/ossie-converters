@@ -21,7 +21,7 @@ import argparse
 import sys
 
 import yaml
-from ossie import OssieDocument
+from ossie import OssieSemanticModel
 
 from ossie_semantido.loaders import load_from_module
 from ossie_semantido.ossie_to_semantido import ossie_to_semantido_source
@@ -45,7 +45,7 @@ def _cmd_semantido_to_ossie(args: argparse.Namespace) -> None:
 
 def _cmd_ossie_to_semantido(args: argparse.Namespace) -> None:
     with open(args.input, "r", encoding="utf-8") as handle:
-        document = OssieDocument.model_validate(yaml.safe_load(handle))
+        document = OssieSemanticModel.model_validate(yaml.safe_load(handle))
     result = ossie_to_semantido_source(document)
     _report_issues(result.issues)
     with open(args.output, "w", encoding="utf-8") as handle:

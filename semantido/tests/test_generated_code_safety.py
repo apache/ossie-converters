@@ -19,16 +19,14 @@
 class-name casing/collisions, a synthesized primary key, enum validation,
 computed-expression reporting, and registry hardening."""
 
-import json
-
-from ossie import OssieDocument
+from ossie import OssieSemanticModel
 
 from ossie_semantido.converter_issues import ConverterIssueType
 from ossie_semantido.ossie_to_semantido import _emit_registry, ossie_to_semantido_source
 
 
 def _expr(expression: str) -> dict:
-    return {"dialects": [{"dialect": "ANSI_SQL", "expression": expression}]}
+    return {"nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": expression}]}
 
 
 def _field(name, datatype="Integer", expression=None, extension=None):
@@ -36,8 +34,8 @@ def _field(name, datatype="Integer", expression=None, extension=None):
     if datatype is not None:
         field["datatype"] = datatype
     if extension is not None:
-        field["custom_extensions"] = [
-            {"vendor_name": "SEMANTIDO", "data": json.dumps(extension)}
+        field["nonportable_extensions"] = [
+            {"vendor_name": "SEMANTIDO", "data": extension}
         ]
     return field
 
@@ -46,7 +44,7 @@ def _doc(name, source, fields, primary_key=("id",)):
     dataset = {"name": name, "source": source, "fields": fields}
     if primary_key is not None:
         dataset["primary_key"] = list(primary_key)
-    return OssieDocument.model_validate({"name": "m", "datasets": [dataset]})
+    return OssieSemanticModel.model_validate({"name": "m", "datasets": [dataset]})
 
 
 def _issues_of(result, kind):
@@ -94,7 +92,7 @@ def test_foreign_key_value_is_repr_escaped():
 
 
 def test_class_name_preserves_casing_and_avoids_collision():
-    document = OssieDocument.model_validate(
+    document = OssieSemanticModel.model_validate(
         {
             "name": "m",
             "datasets": [

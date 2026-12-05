@@ -19,25 +19,47 @@
 naming (semantido -> Ossie), and foreign keys regenerated from relationships
 (Ossie -> semantido)."""
 
-from ossie import OssieDocument
-from semantido.generators.semantic_layer import Relationship, RelationshipType
+from ossie import OssieSemanticModel
+from semantido.generators.semantic_layer import (
+    Column,
+    Relationship,
+    RelationshipType,
+    SemanticLayer,
+    Table,
+)
 
 from ossie_semantido.converter_issues import ConverterIssueType
 from ossie_semantido.ossie_to_semantido import ossie_to_semantido_source
-from ossie_semantido.semantido_to_ossie import _parse_join, _relationship_to_ossie
+from ossie_semantido.semantido_to_ossie import (
+    _foreign_key_relationships,
+    _parse_join,
+    _parse_reference,
+)
 
 
 def _expr(expression: str) -> dict:
-    return {"dialects": [{"dialect": "ANSI_SQL", "expression": expression}]}
+    return {"nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": expression}]}
 
 
-def _rel(join, from_table="orders", to_table="party"):
-    return Relationship(
-        from_table=from_table,
-        to_table=to_table,
-        join_condition=join,
-        relationship_type=RelationshipType.MANY_TO_ONE,
+def _col(name, references=None):
+    return Column(
+        name=name,
+        data_type="INTEGER",
         description="",
+        privacy_level=None,
+        references=references,
+    )
+
+
+def _table(name, columns, primary_key=("id",)):
+    return Table(
+        name=name, description="", columns=columns, primary_key=list(primary_key)
+    )
+
+
+def _layer(tables, relationships=()):
+    return SemanticLayer(
+        tables={t.name: t for t in tables}, relationships=list(relationships)
     )
 
 
@@ -62,42 +84,110 @@ def test_parse_rejects_non_column_equality():
     assert _parse_join("a.x = b.y AND 1 = 1", "a") is None
 
 
-def test_relationship_name_includes_columns():
-    issues = []
-    rel = _relationship_to_ossie(_rel("orders.buyer_id = party.id"), issues)
-    assert rel.from_columns == ["buyer_id"]
-    assert rel.to_columns == ["id"]
-    assert "buyer_id" in rel.name
-    assert not issues
+# --- semantido -> Ossie: relationships built from foreign-key columns ------
 
 
-def test_two_fks_between_same_pair_get_distinct_names():
-    issues = []
-    r1 = _relationship_to_ossie(_rel("orders.buyer_id = party.id"), issues)
-    r2 = _relationship_to_ossie(_rel("orders.seller_id = party.id"), issues)
-    assert r1.name != r2.name
-    assert not issues
+def test_parse_reference_strips_schema():
+    assert _parse_reference("party.id") == ("party", "id")
+    assert _parse_reference("sales.party.id") == ("party", "id")
 
 
-def test_composite_relationship_has_matching_arity():
-    issues = []
-    rel = _relationship_to_ossie(
-        _rel(
-            "line.product_id = variant.id AND line.variant_id = variant.variant_id",
-            from_table="line",
-            to_table="variant",
-        ),
-        issues,
+def test_foreign_key_column_becomes_one_oriented_relationship():
+    layer = _layer(
+        [
+            _table("orders", [_col("id"), _col("party_id", references="party.id")]),
+            _table("party", [_col("id")]),
+        ]
     )
-    assert len(rel.from_columns) == len(rel.to_columns) == 2
-    assert not issues
+    rels = _foreign_key_relationships(layer)
+    assert len(rels) == 1
+    rel = rels[0]
+    # `from` is the key holder (the many side), not the referenced parent.
+    assert rel.from_dataset == "orders"
+    assert rel.to == "party"
+    assert rel.from_columns == ["party_id"]
+    assert rel.to_columns == ["id"]
+    assert "party_id" in rel.name
+
+
+def test_two_fks_between_same_pair_stay_distinct():
+    # buyer_id and seller_id both target party.id: two keys, not one composite.
+    layer = _layer(
+        [
+            _table(
+                "orders",
+                [
+                    _col("id"),
+                    _col("buyer_id", references="party.id"),
+                    _col("seller_id", references="party.id"),
+                ],
+            ),
+            _table("party", [_col("id")]),
+        ]
+    )
+    rels = _foreign_key_relationships(layer)
+    assert len(rels) == 2
+    assert {r.name for r in rels} == {
+        "orders__party__buyer_id",
+        "orders__party__seller_id",
+    }
+    assert all(len(r.from_columns) == 1 for r in rels)
+
+
+def test_back_populates_pair_is_not_duplicated_or_reversed():
+    # A back_populates pair yields both a MANY_TO_ONE and its ONE_TO_MANY
+    # reciprocal over one join; only the key holder (orders) carries the FK.
+    layer = _layer(
+        [
+            _table("orders", [_col("id"), _col("party_id", references="party.id")]),
+            _table("party", [_col("id")]),
+        ],
+        relationships=[
+            Relationship(
+                from_table="orders",
+                to_table="party",
+                join_condition="orders.party_id = party.id",
+                relationship_type=RelationshipType.MANY_TO_ONE,
+                description="The party this order belongs to.",
+            ),
+            Relationship(
+                from_table="party",
+                to_table="orders",
+                join_condition="party.id = orders.party_id",
+                relationship_type=RelationshipType.ONE_TO_MANY,
+                description="Orders placed by this party.",
+            ),
+        ],
+    )
+    rels = _foreign_key_relationships(layer)
+    assert len(rels) == 1
+    rel = rels[0]
+    assert rel.from_dataset == "orders"
+    assert rel.to == "party"
+    # The many-side relationship()'s description is the one carried onto the key.
+    assert rel.ai_context is not None
+    assert rel.ai_context.instructions == "The party this order belongs to."
+
+
+def test_foreign_key_without_relationship_is_still_exported():
+    # No relationship() attribute at all, only the FK column.
+    layer = _layer(
+        [
+            _table("log", [_col("id"), _col("order_id", references="orders.id")]),
+            _table("orders", [_col("id")]),
+        ]
+    )
+    rels = _foreign_key_relationships(layer)
+    assert [r.name for r in rels] == ["log__orders__order_id"]
+    assert rels[0].from_dataset == "log"
+    assert rels[0].ai_context is None
 
 
 # --- Ossie -> semantido: foreign keys from relationships -------------------
 
 
 def test_reverse_emits_single_fk_from_relationship_without_extension():
-    document = OssieDocument.model_validate(
+    document = OssieSemanticModel.model_validate(
         {
             "name": "m",
             "datasets": [
@@ -140,7 +230,7 @@ def test_reverse_emits_single_fk_from_relationship_without_extension():
 
 
 def test_reverse_emits_composite_foreign_key_constraint():
-    document = OssieDocument.model_validate(
+    document = OssieSemanticModel.model_validate(
         {
             "name": "m",
             "datasets": [
@@ -196,7 +286,7 @@ def test_reverse_emits_composite_foreign_key_constraint():
 
 
 def test_reverse_reports_relationship_with_unknown_source_dataset():
-    document = OssieDocument.model_validate(
+    document = OssieSemanticModel.model_validate(
         {
             "name": "m",
             "datasets": [
