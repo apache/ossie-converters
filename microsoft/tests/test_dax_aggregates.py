@@ -49,11 +49,15 @@ def _parses_everywhere(sql):
         ("COUNT('Sales'[Amount])", "COUNT(Sales.Amount)"),
         ("COUNT('Sales'[Customer])", "COUNT(Sales.Customer)"),
         ("COUNT('Sales'[OrderDate])", "COUNT(Sales.OrderDate)"),
-        ("DISTINCTCOUNT('Sales'[Customer])",
-         "COUNT(DISTINCT Sales.Customer) "
-         "+ MAX(CASE WHEN Sales.Customer IS NULL THEN 1 ELSE 0 END)"),
-        ("DISTINCTCOUNT('Sales'[Paid])",
-         "COUNT(DISTINCT Sales.Paid) + MAX(CASE WHEN Sales.Paid IS NULL THEN 1 ELSE 0 END)"),
+        (
+            "DISTINCTCOUNT('Sales'[Customer])",
+            "(COUNT(DISTINCT Sales.Customer) "
+            "+ MAX(CASE WHEN Sales.Customer IS NULL THEN 1 ELSE 0 END))",
+        ),
+        (
+            "DISTINCTCOUNT('Sales'[Paid])",
+            "(COUNT(DISTINCT Sales.Paid) + MAX(CASE WHEN Sales.Paid IS NULL THEN 1 ELSE 0 END))",
+        ),
         ("MEDIAN('Sales'[Amount])", "MEDIAN(Sales.Amount)"),
         ("PERCENTILE.INC('Sales'[Amount], 0.9)",
          "PERCENTILE_CONT(0.9) WITHIN GROUP (ORDER BY Sales.Amount)"),
@@ -68,11 +72,45 @@ def _parses_everywhere(sql):
          "SUM(Sales.Amount) / NULLIF(COUNT(Sales.Customer), 0)"),
         ("IF(MEDIAN('Sales'[Amount]) > 10, 1, 0)",
          "CASE WHEN COALESCE(MEDIAN(Sales.Amount), 0) > 10 THEN 1 ELSE 0 END"),
+        # The DISTINCTCOUNT sum binds as one value: * multiplies the whole count.
+        (
+            "DISTINCTCOUNT('Sales'[Customer]) * 10",
+            "(COUNT(DISTINCT Sales.Customer) "
+            "+ MAX(CASE WHEN Sales.Customer IS NULL THEN 1 ELSE 0 END)) * 10",
+        ),
     ],
 )
 def test_aggregates_translated_by_rule(dax, sql):
     assert translate_measure(dax, resolve) == (sql, None)
     _parses_everywhere(sql)
+
+
+# Measures for the composition test: a DISTINCTCOUNT measure used by * and DIVIDE.
+COMPOSED_MEASURES = {
+    "Customers": "DISTINCTCOUNT('Sales'[Customer])",
+    "Lines": "COUNTA('Sales'[Amount])",
+}
+
+
+@pytest.mark.parametrize(
+    ("dax", "value"),
+    [
+        # Customer holds 'a', 'b' and BLANK: DISTINCTCOUNT is 3, COUNTA(Amount) is 1.
+        ("DISTINCTCOUNT('Sales'[Customer]) * 10", 30),
+        ("[Customers] * 10", 30),
+        ("DIVIDE([Customers], [Lines])", 3),
+        ("DIVIDE([Customers] * 10, [Lines])", 30),
+    ],
+)
+def test_distinctcount_composes_as_one_value(dax, value):
+    # Runs the emitted expression on SQLite; the BLANK row is the one the MAX term counts.
+    sql, reason = translate_measure(dax, resolve, COMPOSED_MEASURES)
+    assert reason is None, reason
+    connection = sqlite3.connect(":memory:")
+    connection.execute("CREATE TABLE Sales (Customer TEXT, Amount NUMERIC)")
+    rows = [("a", 1), ("b", None), (None, None)]
+    connection.executemany("INSERT INTO Sales VALUES (?, ?)", rows)
+    assert connection.execute(f"SELECT {sql} FROM Sales").fetchone()[0] == value
 
 
 @pytest.mark.parametrize(

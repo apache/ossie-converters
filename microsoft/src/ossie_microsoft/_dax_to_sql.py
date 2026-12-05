@@ -262,9 +262,10 @@ _COLUMN_AGGREGATES = {
     "COUNT": ("COUNT({c})", frozenset({"number", "text", "date", "datetime"}), "number"),
     # DAX DISTINCTCOUNT counts BLANK as one more distinct value; SQL COUNT(DISTINCT) skips
     # NULL. Adding 1 when the column holds a NULL is exact, and over no rows the MAX is NULL,
-    # so the whole is NULL, as DAX's BLANK.
+    # so the whole is NULL, as DAX's BLANK. The sum is parenthesised because the fragment is
+    # an atom: `DISTINCTCOUNT(x) * 10` must multiply the whole count, not only the MAX term.
     "DISTINCTCOUNT": (
-        "COUNT(DISTINCT {c}) + MAX(CASE WHEN {c} IS NULL THEN 1 ELSE 0 END)",
+        "(COUNT(DISTINCT {c}) + MAX(CASE WHEN {c} IS NULL THEN 1 ELSE 0 END))",
         frozenset({"number", "text", "date", "datetime", "boolean"}),
         "number",
     ),
