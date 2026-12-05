@@ -34,6 +34,7 @@ legacy `semantic_model` wrappers before conversion; see the
 - **Ossie → GoodData**: Convert an Ossie semantic model YAML to GoodData declarative LDM JSON
 - Preserves GoodData-specific metadata (labels, date granularities, geo types) via Ossie nonportable_extensions
 - Generates dual-dialect expressions (ANSI_SQL + MAQL) for fields
+- On export, takes a field's source column from its ANSI_SQL entry, else from the portable top-level `sql`
 
 ## Usage
 
