@@ -45,6 +45,33 @@ Single-column aggregates, the exact reverses of what ``_sql_to_dax`` emits::
     COUNTA('Sales'[Customer])            ->  COUNT(Sales.Customer)
     DISTINCTCOUNTNOBLANK('Sales'[Cust])  ->  COUNT(DISTINCT Sales.Cust)
 
+and, each by a rule that makes it exact:
+
+* ``COUNT(col)`` -> ``COUNT(col)`` for a typed column that is not boolean: DAX ``COUNT``
+  documents ``TRUE``/``FALSE`` values as unsupported, and counts the non-blank values of
+  any other type, as SQL ``COUNT`` counts the non-NULL ones.
+* ``DISTINCTCOUNT(col)`` -> ``COUNT(DISTINCT col) + MAX(CASE WHEN col IS NULL THEN 1 ELSE
+  0 END)``: DAX counts BLANK as one more distinct value, SQL ``COUNT(DISTINCT)`` skips NULL,
+  so 1 is added when the column holds a NULL. Over no rows the ``MAX`` is NULL, so the
+  result is NULL, as DAX's BLANK.
+* ``MEDIAN``, ``STDEV.S`` (-> ``STDDEV_SAMP``) and ``VAR.S`` (-> ``VAR_SAMP``) over a
+  numeric column, and ``PERCENTILE.INC(col, k)`` -> ``PERCENTILE_CONT(k) WITHIN GROUP
+  (ORDER BY col)`` for a literal ``k`` between 0 and 1 (both interpolate at position
+  ``k * (n - 1) + 1``). Where DAX raises an error for too few values (one value for
+  ``STDEV.S`` and ``VAR.S``), SQL's sample forms return NULL: neither side produces a
+  number. ``STDEV.P`` and ``VAR.P`` are refused, because SQL's population forms return 0
+  for one value where DAX fails (see ``_SEMANTIC_MISMATCH``).
+
+and the X-iterators over a table named directly: ``SUMX(T, e)`` -> ``SUM(e)``, likewise
+``AVERAGEX`` (``AVG``), ``MINX`` / ``MAXX``, ``COUNTX`` (``COUNT``, not over TRUE/FALSE),
+``MEDIANX``, ``PERCENTILEX.INC`` (``PERCENTILE_CONT ... WITHIN GROUP``), ``STDEVX.S`` and
+``VARX.S``. ``STDEVX.P`` and ``VARX.P`` are refused for the same reason as ``STDEV.P``.
+The row expression ``e`` is translated in the row context of ``T``:
+``T[col]`` is the column's value on the row, and the BLANK rules above apply per row. DAX
+skips BLANK results as SQL skips NULL. ``e`` may read only columns of ``T`` (another table
+needs ``RELATED``) and no measure (context transition) or aggregate (nested aggregation),
+and must read at least one column, so the aggregate reads exactly one dataset.
+
 and composition over them:
 
 * ``DIVIDE(a, b)`` -> ``a / NULLIF(b, 0)``. DAX returns BLANK when ``b`` is zero or
@@ -147,14 +174,14 @@ of its own table (row context). The same rules apply, plus:
 
 What is refused (and why, so the refusal is defensible)
 -------------------------------------------------------
-* ``COUNT`` and ``DISTINCTCOUNT``. DAX ``COUNT`` documents ``TRUE``/``FALSE``
-  values as unsupported, so it is not the equivalent of SQL ``COUNT(x)`` for an
-  arbitrary column, and ``DISTINCTCOUNT`` counts BLANK as a distinct value where
-  SQL ``COUNT(DISTINCT x)`` excludes NULL. These are refused rather than guessed.
-  Their counterparts ``COUNTA`` and ``DISTINCTCOUNTNOBLANK`` are what
-  ``_sql_to_dax`` emits for SQL ``COUNT`` and ``COUNT(DISTINCT)``, and are translated.
-  As ``_sql_to_dax`` notes, a DAX count over an empty set is BLANK where SQL gives 0;
-  that convention is accepted in both directions.
+* ``COUNT`` over a boolean column or a column the model gives no type for, and the
+  statistics over a column that is not numeric. As ``_sql_to_dax`` notes, a DAX count
+  over an empty set is BLANK where SQL gives 0; that convention is accepted in both
+  directions (``COUNTA``, ``COUNT``).
+* ``COUNTROWS`` and ``COUNTBLANK``: both need ``COUNT(*)``, which reads no dataset, and a
+  model-scoped metric whose aggregate reads no dataset has no defined grain in the spec.
+  ``PERCENTILE.EXC`` (it interpolates at ``k * (n + 1)``; the spec has no exclusive
+  form), and ``AVERAGEA`` / ``MINA`` / ``MAXA`` (text counts as 0, ``TRUE`` as 1).
 * The ``/`` operator over anything but a non-zero literal: DAX returns Infinity or
   NaN when dividing by zero or BLANK, which has no portable form (``DIVIDE`` does).
 * ``DIVIDE`` with an alternate result, ``^``, and ``-`` applied to an expression: later
@@ -215,6 +242,7 @@ from ._dax_parser import (
     Number,
     Row,
     String,
+    Table,
     TableConstructor,
     Unary,
     Var,
@@ -236,13 +264,57 @@ _AGGREGATES = {
 #: Aggregates that return a count, a number whatever the column's type.
 _COUNTS = frozenset({"COUNTA", "DISTINCTCOUNTNOBLANK"})
 
+#: Column aggregates beyond the six reverses of _sql_to_dax, each with the rule that makes
+#: it exact: name -> (SQL template, kinds of column it accepts, result kind or None for
+#: the column's own kind).
+_NUMERIC_KINDS = frozenset({"number"})
+_COLUMN_AGGREGATES = {
+    # DAX COUNT counts the non-blank values of a column of any type except boolean
+    # (TRUE/FALSE are documented as unsupported), so a typed, non-boolean column is SQL COUNT.
+    "COUNT": ("COUNT({c})", frozenset({"number", "text", "date", "datetime"}), "number"),
+    # DAX DISTINCTCOUNT counts BLANK as one more distinct value; SQL COUNT(DISTINCT) skips
+    # NULL. Adding 1 when the column holds a NULL is exact, and over no rows the MAX is NULL,
+    # so the whole is NULL, as DAX's BLANK. The sum is parenthesised because the fragment is
+    # an atom: `DISTINCTCOUNT(x) * 10` must multiply the whole count, not only the MAX term.
+    "DISTINCTCOUNT": (
+        "(COUNT(DISTINCT {c}) + MAX(CASE WHEN {c} IS NULL THEN 1 ELSE 0 END))",
+        frozenset({"number", "text", "date", "datetime", "boolean"}),
+        "number",
+    ),
+    # Statistics over the non-blank numbers, as in SQL over the non-NULL ones.
+    "MEDIAN": ("MEDIAN({c})", _NUMERIC_KINDS, "number"),
+    "STDEV.S": ("STDDEV_SAMP({c})", _NUMERIC_KINDS, "number"),
+    "VAR.S": ("VAR_SAMP({c})", _NUMERIC_KINDS, "number"),
+}
+
 #: Functions whose DAX semantics differ from the SQL function of the same name, so a
 #: generic catalog reason would understate why they are refused.
 _SEMANTIC_MISMATCH = {
-    "COUNT": "DAX COUNT does not support TRUE/FALSE values, so it is not the equivalent "
-    "of SQL COUNT(x) for an arbitrary column (COUNTA is)",
-    "DISTINCTCOUNT": "DAX DISTINCTCOUNT counts BLANK as a distinct value; SQL "
-    "COUNT(DISTINCT x) excludes NULL, so the two differ by one on a nullable column",
+    "COUNTROWS": "COUNTROWS becomes COUNT(*), which reads no dataset: a model-scoped metric "
+    "whose aggregate reads no dataset has no defined grain in the spec (COUNTA over a key "
+    "column is the portable form)",
+    "COUNTBLANK": "COUNTBLANK needs COUNT(*) minus COUNT(x), and COUNT(*) reads no dataset, "
+    "so the metric has no defined grain in the spec",
+    "PERCENTILE.EXC": "DAX PERCENTILE.EXC interpolates at position k * (n + 1); the spec's "
+    "PERCENTILE_CONT interpolates at k * (n - 1) + 1, and has no exclusive form",
+    "AVERAGEA": "DAX AVERAGEA counts text as 0 and TRUE as 1, which SQL AVG does not",
+    "MINA": "DAX MINA counts text as 0 and TRUE as 1, which SQL MIN does not",
+    "MAXA": "DAX MAXA counts text as 0 and TRUE as 1, which SQL MAX does not",
+    # DAX STDEV.P and VAR.P return an error when the column has fewer than two non-blank
+    # rows (https://learn.microsoft.com/en-us/dax/stdev-p-function-dax and
+    # https://learn.microsoft.com/en-us/dax/var-p-function-dax), while SQL's population
+    # forms return 0 for one value. A one-row population would be a number where DAX fails.
+    "STDEV.P": "DAX STDEV.P raises an error below two non-blank rows, where SQL STDDEV_POP "
+    "returns 0 for one row, so the population form is refused (STDEV.S is translated)",
+    "VAR.P": "DAX VAR.P raises an error below two non-blank rows, where SQL VAR_POP returns "
+    "0 for one row, so the population form is refused (VAR.S is translated)",
+    # DAX STDEVX.P and VARX.P return the same error below two non-blank values
+    # (https://learn.microsoft.com/en-us/dax/stdevx-p-function-dax and
+    # https://learn.microsoft.com/en-us/dax/varx-p-function-dax).
+    "STDEVX.P": "DAX STDEVX.P raises an error below two non-blank rows, where SQL STDDEV_POP "
+    "returns 0 for one row, so the population form is refused (STDEVX.S is translated)",
+    "VARX.P": "DAX VARX.P raises an error below two non-blank rows, where SQL VAR_POP returns "
+    "0 for one row, so the population form is refused (VARX.S is translated)",
 }
 
 #: Every DAX function this module emits a translation for.
@@ -256,7 +328,9 @@ TRANSLATED_FUNCTIONS = frozenset(_AGGREGATES) | frozenset(
     "LEFT", "RIGHT", "MID", "LEN", "UPPER", "LOWER", "CONCATENATE",
     "YEAR", "QUARTER", "MONTH", "DAY", "HOUR", "MINUTE", "SECOND", "DATE", "EDATE",
     "EOMONTH",
-}
+} | frozenset(("COUNT", "DISTINCTCOUNT", "MEDIAN", "PERCENTILE.INC", "STDEV.S", "VAR.S")) | (
+    frozenset(("SUMX", "AVERAGEX", "MINX", "MAXX", "COUNTX", "MEDIANX", "PERCENTILEX.INC",
+               "STDEVX.S", "VARX.S")))
 
 # A simple identifier: a letter or underscore, then letters, digits, underscores.
 _IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
@@ -403,8 +477,12 @@ def translate_column(expression, table, columns, kind=None):
 
 
 class _Translator:
-    def __init__(self, resolve, measures, row_table=None, row_columns=None):
+    def __init__(self, resolve, measures, row_table=None, row_columns=None, iter_table=None):
         self.resolve = resolve
+        # Iterator row context: set while translating the row expression of SUMX and the
+        # other X-iterators over ``iter_table``; ``reads`` counts the columns it reads.
+        self.iter_table = iter_table
+        self.reads = 0
         self.measures = {name.upper(): dax for name, dax in (measures or {}).items()}
         self.expanding = []
         # Row context: set when translating a calculated column of ``row_table``.
@@ -423,6 +501,11 @@ class _Translator:
         if isinstance(node, Unary):
             return self.unary(node, variables)
         if isinstance(node, Bracket):
+            if self.iter_table is not None:
+                raise _RefusedError(
+                    f"[{node.name}] inside an iterator's row expression: a measure there is "
+                    "evaluated with context transition, and a column must name its table"
+                )
             if self.row_table is not None:
                 return self.row_column(node.name)
             return self.measure_reference(node.name)
@@ -432,6 +515,8 @@ class _Translator:
             return self.variable(node.name, variables)
         if isinstance(node, Var):
             return self.var_block(node, variables)
+        if isinstance(node, Column) and self.iter_table is not None:
+            return self.iter_column(node)
         if isinstance(node, Column) and self.row_table is not None:
             if node.table.upper() != self.row_table.upper():
                 raise _RefusedError(
@@ -453,6 +538,21 @@ class _Translator:
     # --- functions --------------------------------------------------------------
 
     def call(self, node, variables):
+        if self.iter_table is not None and (
+            node.name in _AGGREGATES or node.name in _COLUMN_AGGREGATES
+            or node.name in _ITERATORS or node.name == "PERCENTILE.INC"
+        ):
+            raise _RefusedError(
+                f"{node.name} inside an iterator's row expression is a nested aggregation, "
+                "a later tier"
+            )
+        if node.name in _ITERATORS:
+            if self.row_table is not None:
+                raise _RefusedError(
+                    f"{node.name} in a calculated column ranges over a whole table, "
+                    "which a field expression cannot express"
+                )
+            return self.iterator(node, variables)
         if node.name in _AGGREGATES:
             if self.row_table is not None:
                 raise _RefusedError(
@@ -460,6 +560,15 @@ class _Translator:
                     "which a field expression cannot express"
                 )
             return self.aggregate(node)
+        if node.name in _COLUMN_AGGREGATES or node.name == "PERCENTILE.INC":
+            if self.row_table is not None:
+                raise _RefusedError(
+                    f"{node.name} in a calculated column ranges over the whole table, "
+                    "which a field expression cannot express"
+                )
+            if node.name == "PERCENTILE.INC":
+                return self.percentile(node, variables)
+            return self.column_aggregate(node)
         if node.name == "DIVIDE":
             return self.divide(node, variables)
         if node.name in _LOGIC_FUNCTIONS:
@@ -500,6 +609,122 @@ class _Translator:
         return _Sql(
             _AGGREGATES[node.name].format(f"{dataset}.{field}"), _ATOM, nullable=True, kind=kind
         )
+
+    def column_field(self, node, function):
+        """Resolve the one ``Table[Column]`` argument of an aggregate to (sql, kind)."""
+        column = node.args[0] if node.args else None
+        if not isinstance(column, Column):
+            raise _RefusedError(
+                f"{function} is translated only over one fully qualified column (Table[Column])"
+            )
+        resolved = self.resolve(column.table, column.column)
+        if resolved is None:
+            raise _RefusedError(
+                f"column '{column.table}'[{column.column}] does not resolve to exactly one "
+                "dataset field"
+            )
+        dataset, field, datatype = resolved
+        if not _is_simple_identifier(dataset) or not _is_simple_identifier(field):
+            raise _RefusedError("a dataset or field name needing SQL quoting is a later tier")
+        return f"{dataset}.{field}", _column_kind(datatype)
+
+    def column_aggregate(self, node):
+        template, accepted, result = _COLUMN_AGGREGATES[node.name]
+        if len(node.args) != 1:
+            raise _RefusedError(
+                f"{node.name} is translated only over one fully qualified column (Table[Column])"
+            )
+        field, kind = self.column_field(node, node.name)
+        if kind not in accepted:
+            raise _RefusedError(_aggregate_kind_reason(node.name, kind))
+        return _Sql(template.format(c=field), _ATOM, nullable=True, kind=result)
+
+    def percentile(self, node, variables):
+        """PERCENTILE.INC(column, k) -> PERCENTILE_CONT(k) WITHIN GROUP (ORDER BY column).
+
+        Both interpolate linearly between the values at position k * (n - 1) + 1 (the
+        inclusive definition). ``k`` must be a literal between 0 and 1: DAX raises an error
+        outside that range.
+        """
+        if len(node.args) != 2:
+            raise _RefusedError("PERCENTILE.INC takes 2 arguments")
+        field, kind = self.column_field(node, "PERCENTILE.INC")
+        if kind != _NUM:
+            raise _RefusedError(_aggregate_kind_reason("PERCENTILE.INC", kind))
+        k = node.args[1]
+        if not isinstance(k, Number) or not 0 <= float(k.text) <= 1:
+            raise _RefusedError(
+                "PERCENTILE.INC is translated only with a literal k between 0 and 1 (DAX "
+                "raises an error outside that range)"
+            )
+        return _Sql(f"PERCENTILE_CONT({k.text}) WITHIN GROUP (ORDER BY {field})", _ATOM, True)
+
+    def iterator(self, node, variables):
+        """SUMX(Table, expression) and the other X-iterators -> the aggregate of the row
+        expression, translated in the row context of ``Table``.
+
+        DAX evaluates the expression once per row of the table (in the current filter
+        context) and aggregates the results, skipping BLANK; SQL evaluates it per row of the
+        dataset and skips NULL. Within the row, the same BLANK rules as everywhere else
+        apply (``BLANK * x`` is BLANK, ``BLANK + x`` is ``x``). The expression may read
+        only columns of the iterated table, so the aggregate reads exactly one dataset.
+        """
+        template, accepted = _ITERATORS[node.name]
+        expected = 3 if node.name == "PERCENTILEX.INC" else 2
+        if len(node.args) != expected:
+            raise _RefusedError(f"{node.name} takes {expected} arguments")
+        table = node.args[0]
+        if isinstance(table, (Table, Name)) and not (
+            isinstance(table, Name) and table.name.upper() in variables
+        ):
+            table_name = table.name
+        else:
+            raise _RefusedError(
+                f"{node.name} is translated only over a table named directly; a table "
+                "expression (FILTER, VALUES, ...) is a later tier"
+            )
+        inner = _Translator(self.resolve, None, iter_table=table_name)
+        value = inner.translate(node.args[1], {})
+        if inner.reads == 0:
+            raise _RefusedError(
+                f"the row expression of {node.name} reads no column of '{table_name}', so "
+                "the aggregate reads no dataset and has no defined grain"
+            )
+        if value.kind not in accepted:
+            raise _RefusedError(
+                f"{node.name} of a {value.kind} row expression is not translated"
+            )
+        if node.name == "PERCENTILEX.INC":
+            k = node.args[2]
+            if not isinstance(k, Number) or not 0 <= float(k.text) <= 1:
+                raise _RefusedError(
+                    "PERCENTILEX.INC is translated only with a literal k between 0 and 1 "
+                    "(DAX raises an error outside that range)"
+                )
+            text = f"PERCENTILE_CONT({k.text}) WITHIN GROUP (ORDER BY {value.text})"
+        else:
+            text = template.format(value.text)
+        result = value.kind if node.name in ("MINX", "MAXX") else _NUM
+        return _Sql(text, _ATOM, nullable=True, kind=result)
+
+    def iter_column(self, node):
+        """A column read in an iterator's row expression: the value on the current row."""
+        if node.table.upper() != self.iter_table.upper():
+            raise _RefusedError(
+                f"'{node.table}'[{node.column}] is a column of another table than the "
+                f"iterated '{self.iter_table}'; reading it needs RELATED, a later tier"
+            )
+        resolved = self.resolve(node.table, node.column)
+        if resolved is None:
+            raise _RefusedError(
+                f"column '{node.table}'[{node.column}] does not resolve to exactly one "
+                "dataset field"
+            )
+        dataset, field, datatype = resolved
+        if not _is_simple_identifier(dataset) or not _is_simple_identifier(field):
+            raise _RefusedError("a dataset or field name needing SQL quoting is a later tier")
+        self.reads += 1
+        return _Sql(f"{dataset}.{field}", _ATOM, nullable=True, kind=_column_kind(datatype))
 
     def divide(self, node, variables):
         if len(node.args) == 3:
@@ -1087,6 +1312,31 @@ _DATE_REFUSED = {
     "DATEDIFF counts boundaries or whole elapsed units is not specified, and engines "
     "differ (31 December to 1 January is 1 month or 0; apache/ossie#743)",
 }
+
+
+#: X-iterators: name -> (SQL aggregate template, kinds of row expression it accepts).
+_ITERATORS = {
+    "SUMX": ("SUM({})", frozenset({_NUM})),
+    "AVERAGEX": ("AVG({})", frozenset({_NUM})),
+    "MINX": ("MIN({})", frozenset({_NUM, _DATE, _DATETIME})),
+    "MAXX": ("MAX({})", frozenset({_NUM, _DATE, _DATETIME})),
+    # DAX COUNTX counts the non-blank results that are not TRUE/FALSE, as COUNT does.
+    "COUNTX": ("COUNT({})", frozenset({_NUM, _TEXT, _DATE, _DATETIME})),
+    "MEDIANX": ("MEDIAN({})", frozenset({_NUM})),
+    "PERCENTILEX.INC": (None, frozenset({_NUM})),
+    "STDEVX.S": ("STDDEV_SAMP({})", frozenset({_NUM})),
+    "VARX.S": ("VAR_SAMP({})", frozenset({_NUM})),
+}
+
+
+def _aggregate_kind_reason(function, kind):
+    if kind == _UNTYPED:
+        return (f"{function} over a column whose type the model does not give is not "
+                "translated (whether DAX accepts its values cannot be checked)")
+    if function == "COUNT" and kind == _BOOL:
+        return ("DAX COUNT does not support TRUE/FALSE values, so it is not SQL COUNT over "
+                "a boolean column (COUNTA is)")
+    return f"{function} over a {kind} column is not translated"
 
 
 def _integer_literal(node, function):
