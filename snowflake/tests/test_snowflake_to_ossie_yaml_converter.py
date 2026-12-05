@@ -303,7 +303,7 @@ class TestConvertNamedExpr:
         with warnings.catch_warnings():
             warnings.simplefilter("error")
             result = _convert_named_expr({"name": "f", "expr": expr}, "field")
-        assert result["expression"]["dialects"] == [
+        assert result["expression"]["nonportable_dialects"] == [
             {"dialect": "ANSI_SQL", "expression": expr}
         ]
 
@@ -335,7 +335,10 @@ class TestConvertNamedExpr:
     def test_snowflake_only_sql_keeps_the_snowflake_label(self, expr):
         with pytest.warns(UserWarning, match="Snowflake-specific SQL"):
             result = _convert_named_expr({"name": "f", "expr": expr}, "field")
-        assert result["expression"]["dialects"][0]["dialect"] == "SNOWFLAKE"
+        assert (
+            result["expression"]["nonportable_dialects"][0]["dialect"]
+            == "SNOWFLAKE"
+        )
 
     def test_the_warning_says_what_a_snowflake_label_costs(self):
         # A SNOWFLAKE-only label does not merely lose fidelity: every exporter that
@@ -359,11 +362,11 @@ class TestConvertNamedExpr:
         # `0` is a valid (if unusual) constant expression, and falsy in Python --
         # a plain truthiness check would otherwise mistake it for absent.
         result = _convert_named_expr({"name": "f", "expr": 0}, "field")
-        assert result["expression"]["dialects"][0]["expression"] == "0"
+        assert result["expression"]["nonportable_dialects"][0]["expression"] == "0"
 
     def test_a_numeric_expr_is_converted_to_text(self):
         result = _convert_named_expr({"name": "f", "expr": 3.5}, "field")
-        assert result["expression"]["dialects"][0]["expression"] == "3.5"
+        assert result["expression"]["nonportable_dialects"][0]["expression"] == "3.5"
 
     @pytest.mark.parametrize("expr", [True, ["X"], {"a": 1}])
     def test_an_expr_of_the_wrong_type_is_rejected(self, expr):
@@ -628,7 +631,8 @@ class TestLiftedMetrics:
             )
         )
         assert [
-            m["expression"]["dialects"][0]["expression"] for m in ossie["metrics"]
+            m["expression"]["nonportable_dialects"][0]["expression"]
+            for m in ossie["metrics"]
         ] == ["SUM(orders.amount)", "SUM(refunds.amount)"]
 
     def test_lifting_leaves_an_already_qualified_column_alone(self):
@@ -646,7 +650,7 @@ class TestLiftedMetrics:
             )
         )
         assert (
-            ossie["metrics"][0]["expression"]["dialects"][0]["expression"]
+            ossie["metrics"][0]["expression"]["nonportable_dialects"][0]["expression"]
             == "SUM(orders.amount)"
         )
 
@@ -669,7 +673,7 @@ class TestLiftedMetrics:
             )
         )
         expressions = {
-            m["name"]: m["expression"]["dialects"][0]["expression"]
+            m["name"]: m["expression"]["nonportable_dialects"][0]["expression"]
             for m in ossie["metrics"]
         }
         assert expressions["revenue"] == "SUM(orders.revenue)"
@@ -681,7 +685,7 @@ class TestLiftedMetrics:
             _minimal_snowflake(metrics=[{"name": "total", "expr": "SUM(a)"}])
         )
         assert (
-            ossie["metrics"][0]["expression"]["dialects"][0]["expression"]
+            ossie["metrics"][0]["expression"]["nonportable_dialects"][0]["expression"]
             == "SUM(a)"
         )
 
@@ -703,7 +707,7 @@ class TestLiftedMetrics:
             ),
         )
         assert (
-            ossie["metrics"][0]["expression"]["dialects"][0]["expression"]
+            ossie["metrics"][0]["expression"]["nonportable_dialects"][0]["expression"]
             == "DIV0( orders.revenue , orders.cost )"
         )
 
@@ -723,7 +727,7 @@ class TestLiftedMetrics:
             ),
         )
         assert (
-            ossie["metrics"][0]["expression"]["dialects"][0]["expression"]
+            ossie["metrics"][0]["expression"]["nonportable_dialects"][0]["expression"]
             == "DATEDIFF(day, orders.start_at, orders.end_at)"
         )
 
@@ -740,7 +744,7 @@ class TestLiftedMetrics:
         with pytest.warns(UserWarning, match="could not be located"):
             ossie = yaml.safe_load(convert_snowflake_to_ossie(yaml.dump(model)))
         assert (
-            ossie["metrics"][0]["expression"]["dialects"][0]["expression"]
+            ossie["metrics"][0]["expression"]["nonportable_dialects"][0]["expression"]
             == "SUM(amount"
         )
 
@@ -1235,10 +1239,10 @@ class TestInterop:
         labels = set()
         for dataset in rich_ossie["datasets"]:
             for field in dataset.get("fields") or []:
-                for dialect in field["expression"]["dialects"]:
+                for dialect in field["expression"]["nonportable_dialects"]:
                     labels.add(dialect["dialect"])
         for metric in rich_ossie.get("metrics") or []:
-            for dialect in metric["expression"]["dialects"]:
+            for dialect in metric["expression"]["nonportable_dialects"]:
                 labels.add(dialect["dialect"])
         assert labels == {"ANSI_SQL"}
 

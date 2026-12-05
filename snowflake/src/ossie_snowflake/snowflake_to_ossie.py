@@ -411,7 +411,11 @@ def _convert_named_expr(entry, kind, qualify_with=None, sibling_renames=None):
 
     result = {
         "name": name,
-        "expression": {"dialects": [{"dialect": dialect, "expression": expr}]},
+        "expression": {
+            "nonportable_dialects": [
+                {"dialect": dialect, "expression": expr}
+            ]
+        },
     }
 
     description = entry.get("description")
