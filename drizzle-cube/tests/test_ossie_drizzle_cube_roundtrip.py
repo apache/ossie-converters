@@ -48,15 +48,6 @@ SKIPPED_WINDOW_METRICS = {
     "flights": set(),
 }
 
-# drizzle-cube 0.17.0 names an exported relationship `<from>_to_<to>` and does
-# not keep the original Ossie name through import. Listed exactly, so that a
-# drizzle-cube release that keeps the name fails here until this is removed.
-RENAMED_RELATIONSHIPS = {
-    "tpcds": {"store_sales_to_date": "store_sales_to_date_dim"},
-    "flights": {},
-}
-
-
 def _cli(*arguments: str) -> subprocess.CompletedProcess:
     result = subprocess.run(
         [sys.executable, "-m", "ossie_drizzle_cube.cli", *arguments],
@@ -103,8 +94,6 @@ def test_core_example_keeps_every_named_element(tmp_path: Path, example: str) ->
     document = yaml.safe_load(returned.read_text(encoding="utf-8"))
     expected = _names(yaml.safe_load(source.read_text(encoding="utf-8")))
     expected["metrics"] -= SKIPPED_WINDOW_METRICS[example]
-    renames = RENAMED_RELATIONSHIPS[example]
-    expected["relationships"] = {renames.get(name, name) for name in expected["relationships"]}
     assert _names(document) == expected
     assert _validation_errors(document) == []
 

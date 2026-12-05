@@ -43,7 +43,7 @@ drizzle-cube itself is at [try.drizzle-cube.dev](https://try.drizzle-cube.dev).
 ## Install
 
 The converter needs Node.js 20 or later and uv. `package.json` and `package-lock.json` pin `drizzle-cube`
-0.17.0, `drizzle-orm` (which the cubes import) and `tsx` (which loads TypeScript cubes).
+0.17.2, `drizzle-orm` (which the cubes import) and `tsx` (which loads TypeScript cubes).
 
 ```bash
 npm ci          # or: uv run ossie-drizzle-cube setup
@@ -92,8 +92,6 @@ A drizzle-cube → Ossie → drizzle-cube → Ossie cycle reproduces the Ossie d
 
 - Window metrics (`OVER (...)`) are skipped on export to drizzle-cube, with a `window_metric_skipped` warning.
   The TPC-DS example has three: `cumulative_sales`, `brand_rank_in_store` and `monthly_sales_change`.
-- drizzle-cube 0.17.0 names relationships `<from>_to_<to>` when it writes Ossie, so a relationship with any
-  other name comes back renamed (TPC-DS `store_sales_to_date` returns as `store_sales_to_date_dim`).
 - `belongsToMany` joins, joins with a custom comparator, and rolling and running-total measures are not
   written to Ossie; each produces a warning.
 - Datasets with a SQL (`SELECT`) source are skipped, with any relationship that points to them.
@@ -105,7 +103,7 @@ A drizzle-cube → Ossie → drizzle-cube → Ossie cycle reproduces the Ossie d
   lists those cubes.
 - Other vendors' `nonportable_extensions` cannot be written into TypeScript and are dropped, with a warning
   naming each vendor.
-- drizzle-cube 0.17.0 targets Ossie `0.3.0.dev0` at apache/ossie `0ed36d9`. A dimension or measure with a
+- drizzle-cube 0.17.2 targets Ossie `0.3.0.dev0` at apache/ossie `0ed36d9`. A dimension or measure with a
   `title` or `shown: false` exports as `display_name` or `extended_metadata`, which the `ossie` submodule
   pinned here predates, so the validator rejects them until the pin moves.
 
@@ -119,7 +117,7 @@ uv run pytest
 
 The tests round-trip the core TPC-DS and Flights examples from the `ossie` submodule (Ossie → drizzle-cube →
 Ossie) and check that every dataset, field, metric and relationship comes back under the same name, except the
-window metrics and the relationship rename listed above. Each returned document must pass
+window metrics listed above. Each returned document must pass
 `ossie/validation/validate.py`. A hand-written drizzle-cube model (`tests/fixtures/hr`, also the native fixture
 in `interop/manifest.yaml`) must survive drizzle-cube → Ossie → drizzle-cube → Ossie unchanged, tenant filters
 included.

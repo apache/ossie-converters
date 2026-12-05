@@ -5,7 +5,7 @@
   "description": "Apache Ossie round trip through drizzle-cube's CLI",
   "license": "Apache-2.0",
   "dependencies": {
-    "drizzle-cube": "0.17.0",
+    "drizzle-cube": "0.17.2",
     "drizzle-orm": "0.45.4",
     "tsx": "4.23.15"
   }
