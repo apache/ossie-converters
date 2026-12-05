@@ -41,7 +41,6 @@ from .native_converter import (
     _keys_as_columns,
     _relationship_as_columns,
     _relationship_from_many_side,
-    _simple_source_column,
     convert_auto_ontology_to_ossie,
 )
 
@@ -465,12 +464,7 @@ def _field(concept: _Concept, field_name: str) -> dict[str, Any]:
 
 def _field_column(dataset: dict[str, Any], item: dict[str, Any]) -> str | None:
     """Return the source column a field passes through, if it is one."""
-    dialects = (item.get("expression") or {}).get("nonportable_dialects") or []
-    if not dialects:
-        return None
-    return _simple_source_column(
-        str(dialects[0].get("expression") or ""), str(dataset["name"]), ""
-    )
+    return _field_columns({"fields": [item]}, str(dataset["name"]), "").get(str(item["name"]))
 
 
 def _field_expression(dataset: dict[str, Any], item: dict[str, Any]) -> str:

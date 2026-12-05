@@ -184,6 +184,11 @@ def _dialects(element):
     return {d["dialect"]: d["expression"] for d in element["expression"]["nonportable_dialects"]}
 
 
+def _sql(element):
+    """The portable form: the translation goes into the top-level `sql`."""
+    return element["expression"].get("sql")
+
+
 def _field(document, name):
     sales = next(d for d in document["datasets"] if d["name"] == "Sales")
     return next(f for f in sales["fields"] if f["name"] == name)
@@ -211,8 +216,8 @@ def test_import_reads_date_and_datetime_columns_from_the_format_string(bim):
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         document = build_ossie_document(_with_columns(bim, *_DATE_COLUMNS), translate_dax=True)
-    assert _dialects(_field(document, "BookedYear"))["OSSIE_SQL_2026"] == "YEAR(booked_on)"
-    assert _dialects(_field(document, "LoggedHour"))["OSSIE_SQL_2026"] == "HOUR(logged_at)"
+    assert _sql(_field(document, "BookedYear")) == "YEAR(booked_on)"
+    assert _sql(_field(document, "LoggedHour")) == "HOUR(logged_at)"
     assert list(_dialects(_field(document, "BookedHour"))) == ["DAX"]
     assert list(_dialects(_field(document, "BookedYearWhole"))) == ["DAX"]
 

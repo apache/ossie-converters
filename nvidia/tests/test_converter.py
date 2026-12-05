@@ -37,7 +37,9 @@ from ossie_nvidia_auto_ontology.converter import (
 )
 from ossie_nvidia_auto_ontology.native_converter import (
     _SQL_TYPE_BY_OSSIE_DATATYPE,
+    _field_names_by_column,
     _index_native_document,
+    _key_column_fields,
     _ossie_datatype,
     _parse_source,
     _reconcile_native_relationships,
@@ -2229,6 +2231,20 @@ def test_parse_source(
 )
 def test_simple_source_column(expression: str, expected: str | None) -> None:
     assert _simple_source_column(expression, "orders", "orders") == expected
+
+
+def test_field_names_by_column_reads_a_field_written_only_as_sql() -> None:
+    dataset = {
+        "name": "orders",
+        "fields": [{"name": "order_key", "expression": {"sql": "order_id"}}],
+    }
+    assert _field_names_by_column(dataset) == {"order_id": "order_key"}
+
+
+def test_key_column_fields_treats_a_key_exposed_only_as_sql_as_exposed() -> None:
+    dataset = {"name": "orders", "primary_key": ["order_id"]}
+    fields = [{"name": "order_key", "expression": {"sql": "orders.order_id"}}]
+    assert _key_column_fields(dataset, fields, [], []) == []
 
 
 def test_cli_converts_native_files(

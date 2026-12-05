@@ -209,6 +209,13 @@ class TestLegacyStashesFollowTheRename:
         sql, _ = self._metric('"Orders"."amount" * 2')
         assert sql == '"Orders"."Net Amount" * 2'
 
+    def test_preserved_metric_written_as_sql_references_the_fields(self) -> None:
+        legacy = _legacy_export()
+        legacy["metrics"] = [{"name": "m", "expression": {"sql": '"Orders"."amount" * 2'}}]
+        ossie = conv.OBMLtoOssie(conv.OssietoOBML(legacy).convert()).convert()
+        metric = next(m for m in ossie["metrics"] if m["name"] == "m")
+        assert metric["expression"]["sql"] == '"Orders"."Net Amount" * 2'
+
     def test_unquoted_reference_matches_regardless_of_case(self) -> None:
         sql, _ = self._metric("Orders.AMOUNT * 2")
         assert sql == 'Orders."Net Amount" * 2'

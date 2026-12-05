@@ -24,11 +24,7 @@ datasets:
 metrics:
 - name: store_sales_count
   expression:
-    nonportable_dialects:
-    - dialect: OSSIE_SQL_2026
-      expression: COUNT(store_sales.*)
-    - dialect: ANSI_SQL
-      expression: COUNT(store_sales.*)
+    sql: COUNT(store_sales.*)
   datatype: Integer
   description: Count all rows in the store sales fact table
   ai_context:

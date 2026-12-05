@@ -624,7 +624,8 @@ def test_metric_only_ossie_sql_2026_is_exported_without_missing_issue():
     assert _issues_of(result, ConverterIssueType.MISSING_DIALECT_EXPRESSION) == []
 
 
-def test_sql_only_field_and_metric_are_dropped_with_missing_issues():
+def test_sql_only_field_and_metric_are_exported():
+    """The top-level sql is the portable form, OSSIE_SQL_2026 by definition (apache/ossie#617)."""
     from ossie import OssieMetric
 
     document = OssieSemanticModel(
@@ -640,14 +641,35 @@ def test_sql_only_field_and_metric_are_dropped_with_missing_issues():
     )
     result = OssieToWisdomConverter().convert(document, exported_at="2026-07-10T00:00:00+00:00")
     table = _table(result.output, "orders")
-    assert table["columns"] == []
-    assert "formulas" not in table
-    assert "measures" not in table
-    assert sorted(issue.element_name for issue in _issues_of(result, ConverterIssueType.MISSING_DIALECT_EXPRESSION)) == [
-        "orders.region",
-        "total_amount",
-    ]
+    exported = [c.get("name") for c in table["columns"]] + [f.get("name") for f in table.get("formulas", [])]
+    assert "region" in exported
+    assert [m.get("name") for m in table.get("measures", [])] == ["total_amount"]
+    assert _issues_of(result, ConverterIssueType.MISSING_DIALECT_EXPRESSION) == []
     assert _issues_of(result, ConverterIssueType.METRIC_TABLE_UNRESOLVED) == []
+
+
+def test_sql_is_preferred_over_an_ossie_sql_2026_entry():
+    from ossie import OssieMetric
+
+    document = OssieSemanticModel(
+        name="m",
+        datasets=[OssieDataset(name="orders", source="analytics.sales.orders", fields=[])],
+        metrics=[
+            OssieMetric(
+                name="total_amount",
+                expression=OssieExpression(
+                    sql="SUM(orders.amount)",
+                    nonportable_dialects=[
+                        OssieDialectExpression(dialect=OssieDialect.OSSIE_SQL_2026, expression="COUNT(*)")
+                    ],
+                ),
+            )
+        ],
+    )
+    result = OssieToWisdomConverter().convert(document, exported_at="2026-07-10T00:00:00+00:00")
+    measures = _table(result.output, "orders").get("measures", [])
+    assert "SUM(orders.amount)" in json.dumps(measures)
+    assert "COUNT(*)" not in json.dumps(measures)
 
 
 def test_ansi_sql_preferred_over_ossie_sql_2026():
