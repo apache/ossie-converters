@@ -22,6 +22,7 @@ from ossie_lightdash.expression_utils import (
     ossie_sql_to_lightdash,
     parse_aggregation,
     referenced_datasets,
+    unqualify_own_columns,
 )
 
 
@@ -92,3 +93,27 @@ def test_percentile_fraction_is_free_of_float_noise():
     parsed = parse_aggregation("PERCENTILE_CONT(0.07) WITHIN GROUP (ORDER BY x)")
     assert parsed.percentile == 7
     assert isinstance(parsed.percentile, int)
+
+
+@pytest.mark.parametrize(
+    "expression,dialect,expected",
+    [
+        ("ds.x + 1", "ANSI_SQL", "x + 1"),
+        ("ds . x + y", "ANSI_SQL", "x + y"),
+        ("COALESCE(ds.x, 'ds.y') /* ds.z */ -- c\n", "ANSI_SQL", "COALESCE(x, 'ds.y') /* ds.z */ -- c\n"),
+        ("ds.x::date", "SNOWFLAKE", "x::date"),
+        ("ds.address.city", "BIGQUERY", "address.city"),
+        ("ds.`date` + ds.`year`", "BIGQUERY", "`date` + `year`"),
+        ("other.col + ds.x", "ANSI_SQL", "other.col + x"),
+        ("db.ds.x", "ANSI_SQL", "db.ds.x"),
+        # A correlated reference to the outer row keeps its qualifier; a bare
+        # name would bind to the nested query's own table.
+        (
+            "(SELECT COUNT(*) FROM orders WHERE orders.customer_id = ds.customer_id)",
+            "ANSI_SQL",
+            "(SELECT COUNT(*) FROM orders WHERE orders.customer_id = ds.customer_id)",
+        ),
+    ],
+)
+def test_unqualify_own_columns_drops_only_the_outer_dataset_qualifier(expression, dialect, expected):
+    assert unqualify_own_columns(expression, "ds", dialect=dialect) == expected
