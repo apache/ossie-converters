@@ -519,8 +519,18 @@ def _relationship_fks(document: OssieSemanticModel, issues: List[ConverterIssue]
     become inline ``ForeignKey`` targets keyed by column; composite joins become
     ``ForeignKeyConstraint`` argument tuples. Honoring these keeps joins from
     being silently dropped for a document that carries no SEMANTIDO extension.
+
+    The target is schema-qualified (``schema.table.column``) when the referenced
+    dataset has a schema, so the ``ForeignKey`` resolves to the table emitted
+    under that ``__table_args__`` schema instead of raising
+    ``NoReferencedTableError``.
     """
-    table_by_dataset = {ds.name: _parse_source(ds.source)[0] for ds in document.datasets}
+
+    def _qualified_table(source: str) -> str:
+        table, schema = _parse_source(source)
+        return f"{schema}.{table}" if schema else table
+
+    table_by_dataset = {ds.name: _qualified_table(ds.source) for ds in document.datasets}
     single: dict = defaultdict(dict)
     composite: dict = defaultdict(list)
     for rel in document.relationships or []:

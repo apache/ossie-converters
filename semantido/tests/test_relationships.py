@@ -339,6 +339,59 @@ def test_reverse_emits_composite_foreign_key_constraint():
     )
 
 
+def test_reverse_schema_qualifies_foreign_key_target():
+    # A relationship-derived FK must name the target's schema, since the target
+    # table is emitted under __table_args__={"schema": ...}; a bare target
+    # raises NoReferencedTableError when SQLAlchemy resolves the key.
+    document = OssieSemanticModel.model_validate(
+        {
+            "name": "m",
+            "datasets": [
+                {
+                    "name": "sales",
+                    "source": "db.public.sales_tbl",
+                    "primary_key": ["sk"],
+                    "fields": [
+                        {"name": "sk", "expression": _expr("sk"), "datatype": "Integer"},
+                        {
+                            "name": "day_sk",
+                            "expression": _expr("day_sk"),
+                            "datatype": "Integer",
+                        },
+                    ],
+                },
+                {
+                    "name": "day",
+                    "source": "db.public.day_tbl",
+                    "primary_key": ["d_sk"],
+                    "fields": [
+                        {
+                            "name": "d_sk",
+                            "expression": _expr("d_sk"),
+                            "datatype": "Integer",
+                        }
+                    ],
+                },
+            ],
+            "relationships": [
+                {
+                    "name": "sales__day__day_sk",
+                    "from": "sales",
+                    "to": "day",
+                    "from_columns": ["day_sk"],
+                    "to_columns": ["d_sk"],
+                }
+            ],
+        }
+    )
+    result = ossie_to_semantido_source(document)
+    assert "ForeignKey('public.day_tbl.d_sk')" in result.output
+    # The key must actually resolve, not just compile.
+    namespace: dict = {}
+    exec(compile(result.output, "<generated>", "exec"), namespace)
+    namespace["SemanticDeclarativeBase"].sync_semantic_layer()
+
+
 def test_reverse_reports_relationship_with_unknown_source_dataset():
     document = OssieSemanticModel.model_validate(
         {
