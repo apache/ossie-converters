@@ -340,3 +340,66 @@ class TestSubsetChecker:
     )
     def test_rejected(self, sql: str, reason: str) -> None:
         assert any(reason in v for v in subset_violations(sql))
+
+
+def _sql_only(metric_sql: str, **fields: dict[str, Any]) -> dict[str, Any]:
+    """The hello-world model with every expression written as the top-level ``sql`` only."""
+    doc = _hello_world(metric_sql)
+    for field in doc["datasets"][0]["fields"]:
+        field["expression"] = {"sql": field["expression"]["nonportable_dialects"][0]["expression"]}
+        field["expression"].update(fields.get(field["name"], {}))
+    doc["metrics"][0]["expression"] = {"sql": metric_sql}
+    return doc
+
+
+class TestTopLevelSqlRead:
+    """The import reads the portable ``sql``, not only the dialect entries."""
+
+    def test_field_written_only_as_sql_keeps_its_code(self) -> None:
+        doc = _sql_only("SUM(sales.amount)")
+        doc["datasets"][0]["fields"][1]["expression"] = {"sql": "INITCAP(status)"}
+        obml = conv.OssietoOBML(doc).convert()
+        assert obml["dataObjects"]["sales"]["columns"]["status"]["code"] == "INITCAP(status)"
+
+    def test_sql_wins_over_a_non_sql_first_entry(self) -> None:
+        # A field translated from another language keeps that text as the only
+        # dialect entry; the column code comes from the portable `sql`.
+        doc = _sql_only("SUM(sales.amount)")
+        doc["datasets"][0]["fields"][0]["expression"] = {
+            "sql": "amount * 1.2",
+            "nonportable_dialects": [{"dialect": "DAX", "expression": "Sales[Amount] * 1.2"}],
+        }
+        obml = conv.OssietoOBML(doc).convert()
+        assert obml["dataObjects"]["sales"]["columns"]["amount"]["code"] == "amount * 1.2"
+
+    def test_ansi_entry_still_wins_for_a_field(self) -> None:
+        doc = _sql_only("SUM(sales.amount)")
+        doc["datasets"][0]["fields"][0]["expression"]["nonportable_dialects"] = [
+            {"dialect": "ANSI_SQL", "expression": "AMT"}
+        ]
+        obml = conv.OssietoOBML(doc).convert()
+        assert obml["dataObjects"]["sales"]["columns"]["amount"]["code"] == "AMT"
+
+    @pytest.mark.parametrize(
+        "entries",
+        [[], [{"dialect": "DAX", "expression": "SUM(Sales[Amount])"}]],
+        ids=["sql-only", "sql-and-non-sql-entry"],
+    )
+    def test_metric_written_as_sql_converts(self, entries: list[dict[str, str]]) -> None:
+        doc = _sql_only("SUM(sales.amount)")
+        if entries:
+            doc["metrics"][0]["expression"]["nonportable_dialects"] = entries
+        converter = conv.OssietoOBML(doc)
+        obml = converter.convert()
+        assert "total_amount" in obml["measures"]
+        assert not any("total_amount" in w and "LOSSY" in w for w in converter.warnings)
+
+    def test_sql_wins_over_an_ossie_sql_2026_entry(self) -> None:
+        doc = _sql_only("SUM(sales.amount)")
+        doc["metrics"][0]["expression"]["nonportable_dialects"] = [
+            {"dialect": "OSSIE_SQL_2026", "expression": "SUM(sales.status)"}
+        ]
+        obml = conv.OssietoOBML(doc).convert()
+        assert obml["measures"]["total_amount"]["columns"] == [
+            {"dataObject": "sales", "column": "amount"}
+        ]
