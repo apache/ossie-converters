@@ -533,6 +533,19 @@ class OssieToLightdashConverter:
                             element_name=field.name,
                         )
                     )
+                # A field expression names its dataset's columns bare. In an
+                # explore with joins a bare name can match a joined table's
+                # column too, so the model's own columns are written
+                # `${TABLE}.col`, as a dataset-scoped metric's are.
+                try:
+                    expression = qualify_bare_columns(
+                        expression,
+                        dataset.name,
+                        [other.name for other in dataset.fields or []],
+                        dialect=self._dialect.name,
+                    )
+                except (ValueError, SqlglotError):
+                    pass
                 dimension["sql"] = ossie_sql_to_lightdash(
                     expression, dataset.name, references
                 )

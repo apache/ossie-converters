@@ -265,6 +265,7 @@ class RewriteResult:
     expression: str
     inlined_metrics: List[str] = field(default_factory=list)
     flattened_aliases: List[str] = field(default_factory=list)
+    inlined_dimensions: List[str] = field(default_factory=list)
 
 
 def lightdash_sql_to_ossie(
@@ -273,8 +274,9 @@ def lightdash_sql_to_ossie(
     *,
     aliases: Optional[Dict[str, str]] = None,
     resolve_metric: Optional[Callable[[str], Optional[str]]] = None,
+    resolve_dimension: Optional[Callable[[str], Optional[str]]] = None,
 ) -> RewriteResult:
-    """Rewrites Lightdash references into Ossie ``dataset.column`` references.
+    """Rewrites Lightdash references into Ossie references.
 
     ``${TABLE}.column`` and bare ``${column}`` refer to the current model.
     ``${other_table.column}`` refers to a joined model and becomes a
@@ -282,9 +284,28 @@ def lightdash_sql_to_ossie(
     model. ``${metric}`` is replaced by that metric's expression when
     ``resolve_metric`` returns one. Parameter and user-attribute references
     are left unchanged; call ``has_non_portable_reference`` first.
+
+    A metric expression refers to fields. Passing ``resolve_dimension``
+    rewrites a field expression instead, where a reference can't name
+    another field (Ossie spec, Name Resolution): ``${dimension}`` (or
+    ``${model.dimension}`` naming the current model) becomes what
+    ``resolve_dimension`` returns for it, that dimension's own expression in
+    parentheses, as Lightdash compiles the reference. A dimension that is
+    its plain column, or a name it returns None for, stays
+    ``dataset.column``. Either way the current model's columns are still
+    qualified here; ``unqualify_own_columns`` then drops the qualifier
+    where a bare name means the same column.
     """
     alias_map = aliases or {}
     result = RewriteResult(expression="")
+    field_expression = resolve_dimension is not None
+
+    def dimension(name: str) -> str:
+        resolved = resolve_dimension(name)
+        if resolved is None or resolved == name:
+            return f"{dataset}.{name}"
+        result.inlined_dimensions.append(name)
+        return f"({resolved})"
 
     def replace(match: "re.Match[str]") -> str:
         reference = match.group(1)
@@ -299,7 +320,11 @@ def lightdash_sql_to_ossie(
             if table in alias_map:
                 result.flattened_aliases.append(table)
                 return f"{alias_map[table]}.{column}"
+            if field_expression and table == dataset and "." not in column:
+                return dimension(column)
             return reference
+        if field_expression:
+            return dimension(reference)
         if resolve_metric is not None:
             resolved = resolve_metric(reference)
             if resolved is not None:
@@ -346,6 +371,41 @@ def qualify_bare_columns(sql: str, dataset: str, columns, *, dialect: str = "ANS
         offsets.add(start)
     for start in sorted(offsets, reverse=True):
         sql = sql[:start] + dataset + "." + sql[start:]
+    return sql
+
+
+def unqualify_own_columns(sql: str, dataset: str, *, dialect: str = "ANSI_SQL") -> str:
+    """Drops the dataset qualifier from the model's own column references.
+
+    An Ossie field expression refers to its dataset's source columns by
+    unqualified name, so ``orders.amount * 1.1`` on ``orders`` becomes
+    ``amount * 1.1``, and ``orders.address.city`` becomes ``address.city``.
+    A reference inside a nested query keeps the qualifier: there it is a
+    correlated reference to the outer row, and a bare name would bind to the
+    nested query's own table. The qualifier is cut at its original offsets,
+    so dialect syntax, comments, and whitespace are preserved.
+
+    Raises:
+        ValueError: If the SQL is not a single expression or an identifier
+            has no source position. sqlglot raises its own error for syntax
+            it can't parse. The caller reports either instead of guessing.
+    """
+    statements = sqlglot.parse(sql, read=_SQLGLOT_DIALECTS.get(dialect))
+    if len(statements) != 1 or statements[0] is None:
+        raise ValueError("Expected a single SQL expression")
+    cuts = set()
+    for column in statements[0].find_all(exp.Column):
+        parts = column.parts
+        if len(parts) < 2 or parts[0].name != dataset or parts[0].quoted:
+            continue
+        if column.find_ancestor(exp.Query):
+            continue
+        start, end = parts[0].meta.get("start"), parts[1].meta.get("start")
+        if start is None or end is None:
+            raise ValueError("Column source position is unavailable")
+        cuts.add((start, end))
+    for start, end in sorted(cuts, reverse=True):
+        sql = sql[:start] + sql[end:]
     return sql
 
 

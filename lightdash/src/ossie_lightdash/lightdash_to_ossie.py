@@ -61,6 +61,8 @@ from ossie_lightdash.expression_utils import (
     has_non_portable_reference,
     lightdash_sql_to_ossie,
     qualify_bare_columns,
+    referenced_datasets,
+    unqualify_own_columns,
 )
 
 LIGHTDASH_VENDOR_NAME = "LIGHTDASH"
@@ -235,11 +237,85 @@ class _ModelContext:
         self.column_names: List[str] = []
         # Datatypes from --catalog, used when a column has no authored type.
         self.catalog_datatypes: Dict[str, "OssieDataType"] = {}
+        # The Lightdash `sql` of each column that has one, by column name.
+        self.dimension_sql: Dict[str, str] = {}
         self._expressions: Dict[str, Optional[str]] = {}
         self._resolving: Set[str] = set()
+        self._field_expressions: Dict[str, Optional[str]] = {}
+        self._resolving_fields: Set[str] = set()
+
+    def dimension_expression(self, name: str) -> Optional[str]:
+        """Gets the Ossie field expression of one of this model's columns.
+
+        A column with no Lightdash `sql` is the bare column. A column with
+        `sql` is that SQL rewritten as a field expression: the model's own
+        columns unqualified, and each `${dimension}` it references replaced
+        by that dimension's expression, since an Ossie field can't refer to
+        another field. Issues are recorded once, under the column's name.
+
+        Returns:
+            The expression, or None when ``name`` is not a column of the
+            model, its SQL is not portable, or it references itself.
+        """
+        if name not in self.dimension_sql:
+            return name if name in self.column_names else None
+        if name in self._field_expressions:
+            return self._field_expressions[name]
+        if name in self._resolving_fields:
+            return None
+        self._resolving_fields.add(name)
+        expression = self._rewrite_field(self.dimension_sql[name], name)
+        self._resolving_fields.discard(name)
+        self._field_expressions[name] = expression
+        return expression
+
+    def _rewrite_field(self, sql: str, element_name: str) -> Optional[str]:
+        if has_non_portable_reference(sql):
+            self.issues.append(
+                ConverterIssue(
+                    issue_type=ConverterIssueType.EXPRESSION_NOT_PORTABLE,
+                    element_name=element_name,
+                )
+            )
+            return None
+        result = lightdash_sql_to_ossie(
+            sql,
+            self.dataset_name,
+            aliases=self.aliases,
+            resolve_dimension=self.dimension_expression,
+        )
+        try:
+            result.expression = unqualify_own_columns(
+                result.expression, self.dataset_name, dialect=self.dialect.value
+            )
+        except (SqlglotError, ValueError):
+            if referenced_datasets(result.expression, {self.dataset_name}):
+                self.issues.append(
+                    ConverterIssue(
+                        issue_type=ConverterIssueType.COLUMN_QUALIFICATION_SKIPPED,
+                        element_name=element_name,
+                    )
+                )
+        for _ in result.inlined_dimensions:
+            self.issues.append(
+                ConverterIssue(
+                    issue_type=ConverterIssueType.DIMENSION_REFERENCE_INLINED,
+                    element_name=element_name,
+                )
+            )
+        for _ in result.flattened_aliases:
+            self.issues.append(
+                ConverterIssue(
+                    issue_type=ConverterIssueType.ALIAS_REFERENCE_FLATTENED,
+                    element_name=element_name,
+                )
+            )
+        return result.expression
 
     def rewrite(self, sql: str, element_name: str) -> Optional[str]:
-        """Rewrites Lightdash SQL into an Ossie expression.
+        """Rewrites Lightdash metric SQL into an Ossie metric expression.
+
+        The model's own columns become `dataset.column` field references.
 
         Returns:
             The expression, or None when the SQL references parameters or
@@ -504,6 +580,8 @@ class LightdashToOssieConverter:
             dimension_meta = _mapping(
                 lightdash_meta(column).get("dimension"), f"dimension of column {column['name']} of model {name}"
             )
+            if dimension_meta.get("sql"):
+                context.dimension_sql[column["name"]] = dimension_meta["sql"]
             # An authored type expresses intent and wins. The catalog supplies
             # the rest.
             if dimension_meta.get("type"):
@@ -587,15 +665,10 @@ class LightdashToOssieConverter:
             label = dimension_meta.get("label")
             ai_context = _ai_context(dimension_meta.get("ai_hint"))
             if dimension_meta.get("sql"):
-                rewritten = context.rewrite(dimension_meta["sql"], column_name)
-                if rewritten is None:
-                    return None
                 # `${TABLE}.col` on column `col` is the plain column.
-                expression = (
-                    column_name
-                    if rewritten == f"{context.dataset_name}.{column_name}"
-                    else rewritten
-                )
+                expression = context.dimension_expression(column_name)
+                if expression is None:
+                    return None
             datatype = lightdash_type_to_datatype(dimension_meta.get("type"))
             if datatype is None:
                 datatype = context.catalog_datatypes.get(column_name.lower())
