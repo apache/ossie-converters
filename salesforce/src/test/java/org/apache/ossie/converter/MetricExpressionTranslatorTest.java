@@ -53,7 +53,7 @@ class MetricExpressionTranslatorTest {
     }
 
     private static Map<String, Object> metric(String dialect, String expression) {
-        return new LinkedHashMap<>(Map.of("name", "net_value", "expression", Map.of("dialects",
+        return new LinkedHashMap<>(Map.of("name", "net_value", "expression", Map.of("nonportable_dialects",
                 List.of(Map.of("dialect", dialect, "expression", expression)))));
     }
 
@@ -232,7 +232,7 @@ class MetricExpressionTranslatorTest {
     void vendorDialectsArePreferredOverPortableOssieSql() {
         Map<String, Object> metric = metric("OSSIE_SQL_2026", "SUM(orders.amount)");
         for (String preferred : List.of("TABLEAU", "SNOWFLAKE", "ANSI_SQL")) {
-            metric.put("expression", Map.of("dialects", List.of(
+            metric.put("expression", Map.of("nonportable_dialects", List.of(
                     Map.of("dialect", "OSSIE_SQL_2026", "expression", "SUM(orders.amount)"),
                     Map.of("dialect", preferred, "expression", preferred.equals("TABLEAU")
                             ? "SUM([orders].[profit])" : "SUM(orders.profit)"))));
@@ -252,7 +252,7 @@ class MetricExpressionTranslatorTest {
     @Test
     void selectedDialectFailureNeverFallsBack() {
         Map<String, Object> metric = metric("TABLEAU", "SUM([orders].[missing])");
-        metric.put("expression", Map.of("dialects", List.of(
+        metric.put("expression", Map.of("nonportable_dialects", List.of(
                 Map.of("dialect", "ANSI_SQL", "expression", "SUM(orders.amount)"),
                 Map.of("dialect", "TABLEAU", "expression", "SUM([orders].[missing])"))));
         assertThrows(ConversionException.class, () -> MetricExpressionTranslator.translate(metric, source(), target()));
@@ -262,10 +262,10 @@ class MetricExpressionTranslatorTest {
     void rejectsDuplicateDialectAndMissingOrEmptyExpressions() {
         Map<String, Object> metric = metric("SNOWFLAKE", "SUM(orders.amount)");
         Map<String, Object> entry = Map.of("dialect", "SNOWFLAKE", "expression", "SUM(orders.amount)");
-        metric.put("expression", Map.of("dialects", List.of(entry, entry)));
+        metric.put("expression", Map.of("nonportable_dialects", List.of(entry, entry)));
         assertThrows(ConversionException.class, () -> MetricExpressionTranslator.translate(metric, source(), target()));
-        for (Object expression : List.of(Map.of(), Map.of("dialects", List.of()),
-                Map.of("dialects", List.of(Map.of("dialect", "BIGQUERY", "expression", "1"))))) {
+        for (Object expression : List.of(Map.of(), Map.of("nonportable_dialects", List.of()),
+                Map.of("nonportable_dialects", List.of(Map.of("dialect", "BIGQUERY", "expression", "1"))))) {
             metric.put("expression", expression);
             assertThrows(ConversionException.class, () -> MetricExpressionTranslator.translate(metric, source(), target()));
         }
@@ -403,7 +403,7 @@ class MetricExpressionTranslatorTest {
         Map<String, Object> metric = metric("SNOWFLAKE", expression);
         metric.put("datatype", "Integer");
         String output = MetricExpressionTranslator.translate(metric, source(), target()).expression();
-        metric.put("expression", Map.of("dialects", List.of(Map.of("dialect", "TABLEAU", "expression", output))));
+        metric.put("expression", Map.of("nonportable_dialects", List.of(Map.of("dialect", "TABLEAU", "expression", output))));
         assertEquals(output, MetricExpressionTranslator.translate(metric, source(), target()).expression());
     }
 

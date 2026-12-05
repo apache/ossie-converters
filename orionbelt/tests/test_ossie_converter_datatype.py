@@ -34,7 +34,7 @@ from ossie_orionbelt._common import obml_datatype_to_ossie, obml_decimal_default
 def _ossie_field(name: str, **extra: Any) -> dict[str, Any]:
     field: dict[str, Any] = {
         "name": name,
-        "expression": {"dialects": [{"dialect": "ANSI_SQL", "expression": name}]},
+        "expression": {"nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": name}]},
     }
     field.update(extra)
     return field
@@ -42,7 +42,7 @@ def _ossie_field(name: str, **extra: Any) -> dict[str, Any]:
 
 def _ossie_model(fields: list[dict[str, Any]]) -> dict[str, Any]:
     return {
-        "version": "0.2.0.dev0",
+        "version": "0.3.0.dev0",
         "name": "sales",
         "datasets": [{"name": "Orders", "source": "ANALYTICS.PUBLIC.ORDERS", "fields": fields}],
     }
@@ -162,7 +162,7 @@ class TestRoundtripLossless:
 
 def _ossie_model_with_metric(datatype: str) -> dict[str, Any]:
     return {
-        "version": "0.2.0.dev0",
+        "version": "0.3.0.dev0",
         "name": "sales",
         "datasets": [
             {"name": "Orders", "source": "A.P.ORDERS", "fields": [_ossie_field("amount")]}
@@ -171,7 +171,7 @@ def _ossie_model_with_metric(datatype: str) -> dict[str, Any]:
             {
                 "name": "Total",
                 "expression": {
-                    "dialects": [{"dialect": "ANSI_SQL", "expression": "SUM(Orders.amount)"}]
+                    "nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": "SUM(Orders.amount)"}]
                 },
                 "datatype": datatype,
             }
@@ -262,7 +262,7 @@ class TestMalformedDatatype:
         model = ossie
         model["datasets"][0]["fields"] = [_ossie_field("price", datatype=["Integer"])]
         model["metrics"][0]["datatype"] = 7
-        model["metrics"][0]["expression"]["dialects"][0]["expression"] = "SUM(Orders.price)"
+        model["metrics"][0]["expression"]["nonportable_dialects"][0]["expression"] = "SUM(Orders.price)"
         obml = conv.OssietoOBML(ossie).convert()
         assert _obml_columns(obml)["price"]["abstractType"] == "float"
         assert "dataType" not in obml["measures"]["Total"]

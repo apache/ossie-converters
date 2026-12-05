@@ -27,7 +27,6 @@ Validates that:
 
 from __future__ import annotations
 
-import json
 from typing import Any
 
 import ossie_orionbelt.converter as conv
@@ -128,9 +127,9 @@ def _ossie_metric(ossie: dict, name: str) -> dict:
 
 
 def _extras(ossie_metric: dict) -> dict:
-    for ext in ossie_metric.get("custom_extensions", []):
+    for ext in ossie_metric.get("nonportable_extensions", []):
         if ext.get("vendor_name") == "ORIONBELT":
-            return json.loads(ext["data"])
+            return ext["data"]
     return {}
 
 
@@ -170,7 +169,7 @@ class TestObmlToOssieV26:
     def test_corr_measure_emits_two_columns(self) -> None:
         # Find Revenue Spend Corr in Ossie metrics
         m = _ossie_metric(self.ossie, "Revenue Spend Corr")
-        expr = m["expression"]["dialects"][0]["expression"]
+        expr = m["expression"]["nonportable_dialects"][0]["expression"]
         # CORR(orders.amount, orders.spend) — column order preserved
         assert expr.upper().startswith("CORR(")
         assert "AMOUNT" in expr.upper()
@@ -187,7 +186,7 @@ class TestObmlToOssieV26:
         ``CORR(orders.amount)``.
         """
         m = _ossie_metric(self.ossie, "Corr Doubled")
-        expr = m["expression"]["dialects"][0]["expression"]
+        expr = m["expression"]["nonportable_dialects"][0]["expression"]
         # Both columns from the referenced measure must appear,
         # in declaration order, inside the derived expression.
         assert "CORR(" in expr.upper()

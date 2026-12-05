@@ -35,7 +35,7 @@ import yaml
 from sqlglot import exp, parse_one
 from sqlglot.errors import ParseError, TokenError
 
-OSSIE_VERSION = "0.2.0.dev0"
+OSSIE_VERSION = "0.3.0.dev0"
 # Any release in this major.minor series is accepted on input. The spec is
 # still on a .dev line, so pinning the exact string would reject every real
 # model as soon as the patch or dev suffix moves.
@@ -118,6 +118,8 @@ _SQL_DIALECTS = (
 # FROM argument ``from_`` in current releases and ``from`` in older ones.
 _FILTER_SELECT_ARGS = frozenset({"expressions", "from", "from_", "where"})
 _FILTER_TABLE_ARGS = frozenset({"this", "db", "catalog", "alias"})
+# The relationship cardinalities Ossie defines; ``ManyToOne`` is the default.
+_CARDINALITIES = ("ManyToOne", "OneToOne", "OneToMany")
 _DATE_PART_UNITS = frozenset(
     {
         "year",
@@ -336,7 +338,11 @@ def convert_ossie_to_auto_ontology(
         datasets[name]["original"] = _keys_as_columns(item, field_columns[name])
 
     relationships = [
-        _relationship_as_columns(_validate_relationship(item, datasets), field_columns)
+        _relationship_from_many_side(
+            _relationship_as_columns(
+                _validate_relationship(item, datasets), field_columns
+            )
+        )
         for item in model.get("relationships") or []
     ]
     for relationship in relationships:
@@ -600,6 +606,7 @@ def convert_ossie_to_auto_ontology(
             }
         )
 
+    joins = _one_join_per_table_pair(joins)
     if native:
         foreign_keys, joins, semantic_fks = _reconcile_native_relationships(
             native,
@@ -788,7 +795,7 @@ def convert_auto_ontology_to_ossie(
             }
             if condition is not None:
                 field["datatype"] = "Boolean"
-            field["custom_extensions"] = [
+            field["nonportable_extensions"] = [
                 _auto_ontology_extension(
                     {
                         "entity": "sql_attribute",
@@ -830,6 +837,7 @@ def convert_auto_ontology_to_ossie(
         )
         if fields_by_term[term_id]:
             dataset["fields"] = fields_by_term[term_id]
+    _declare_one_to_one(datasets, relationships)
     _name_key_columns_by_field(datasets, relationships)
 
     metrics: list[dict[str, Any]] = []
@@ -854,7 +862,7 @@ def convert_auto_ontology_to_ossie(
                 ossie_expression,
                 _ossie_dialect(dialects, sql_databases),
             ),
-            "custom_extensions": [
+            "nonportable_extensions": [
                 _auto_ontology_extension(
                     {
                         "entity": "custom_analysis",
@@ -883,7 +891,7 @@ def convert_auto_ontology_to_ossie(
     semantic_model: dict[str, Any] = {
         "name": inferred_name,
         "datasets": datasets,
-        "custom_extensions": [
+        "nonportable_extensions": [
             _auto_ontology_extension(
                 {
                     "model_name": inferred_name,
@@ -1487,7 +1495,7 @@ def _key_column_fields(
     name = str(dataset["name"])
     exposed = {
         _simple_source_column(
-            field["expression"]["dialects"][0]["expression"], name, ""
+            field["expression"]["nonportable_dialects"][0]["expression"], name, ""
         )
         for field in fields
     }
@@ -1515,7 +1523,7 @@ def _key_column_fields(
         datatype = _ossie_datatype(catalog_columns.get(column, {}).get("type"))
         if datatype:
             field["datatype"] = datatype
-        field["custom_extensions"] = [
+        field["nonportable_extensions"] = [
             _auto_ontology_extension({"entity": "key_column"})
         ]
         key_fields.append(field)
@@ -1559,7 +1567,7 @@ def _field_names_by_column(dataset: Mapping[str, Any]) -> dict[str, str]:
     names: dict[str, str] = {}
     for field in dataset.get("fields") or []:
         column = _simple_source_column(
-            field["expression"]["dialects"][0]["expression"], str(dataset["name"]), ""
+            field["expression"]["nonportable_dialects"][0]["expression"], str(dataset["name"]), ""
         )
         if column:
             names.setdefault(column, str(field["name"]))
@@ -1624,7 +1632,8 @@ def _relationships_from_auto_ontology(
         ):
             add_group(from_name, to_name, columns)
 
-    covered_fk_pairs: set[tuple[str, str]] = set()
+    # The column links each table pair's joins already stand for.
+    join_links: dict[tuple[str, str], set[tuple[str, str]]] = defaultdict(set)
     for join in root["data_layer"].get("joins") or []:
         source_table_id = str(join.get("source_table_id") or "")
         target_table_id = str(join.get("target_table_id") or "")
@@ -1660,7 +1669,8 @@ def _relationships_from_auto_ontology(
             if not fallback:
                 continue
             add_links(source_table_id, target_table_id, fallback)
-        covered_fk_pairs.add((source_table_id, target_table_id))
+            source_columns = fallback
+        join_links[(source_table_id, target_table_id)].update(source_columns)
 
     fk_links: dict[tuple[str, str], list[tuple[str, str]]] = defaultdict(list)
     for foreign_key in root["data_layer"].get("foreign_keys") or []:
@@ -1669,12 +1679,48 @@ def _relationships_from_auto_ontology(
         if not source or not target:
             continue
         table_pair = (source["table_id"], target["table_id"])
-        if table_pair in covered_fk_pairs:
-            continue
         if table_pair[0] in datasets_by_table and table_pair[1] in datasets_by_table:
             fk_links[table_pair].append((source["name"], target["name"]))
+
+    def remaining_dataset(table_id: str, *column_lists: list[str]) -> str | None:
+        for columns in column_lists:
+            try:
+                return dataset(table_id, columns)
+            except AutoOntologyConversionError:
+                continue
+        return None
+
     for (source_table_id, target_table_id), links in fk_links.items():
-        add_links(source_table_id, target_table_id, links)
+        covered = join_links.get((source_table_id, target_table_id))
+        if covered is None:
+            add_links(source_table_id, target_table_id, links)
+            continue
+        # The links a join leaves still belong to the datasets that all links
+        # of the pair point to, as when there is no join; failing that, to the
+        # ones the remaining links fit. Before joins stood for their own links
+        # only, a join hid every foreign key of its pair, so links that fit no
+        # one dataset are left out rather than failing the export.
+        remaining = [link for link in links if link not in covered]
+        if not remaining:
+            continue
+        from_name = remaining_dataset(
+            source_table_id,
+            [source for source, _ in links],
+            [source for source, _ in remaining],
+        )
+        to_name = remaining_dataset(
+            target_table_id,
+            [target for _, target in links],
+            [target for _, target in remaining],
+        )
+        if from_name and to_name:
+            add_links(
+                source_table_id,
+                target_table_id,
+                remaining,
+                from_name=from_name,
+                to_name=to_name,
+            )
 
     semantic_links: dict[tuple[str, str, str, str], list[tuple[str, str]]] = (
         defaultdict(list)
@@ -1889,7 +1935,7 @@ def _parse_ossie(value: str) -> dict[str, Any]:
         )
     unknown = sorted(set(root) - {
         "version", "name", "description", "ai_context",
-        "datasets", "relationships", "metrics", "custom_extensions",
+        "datasets", "relationships", "metrics", "nonportable_extensions",
     })
     if unknown:
         raise AutoOntologyConversionError(
@@ -2012,11 +2058,68 @@ def _relationship_as_columns(
     return result
 
 
+def _relationship_from_many_side(relationship: dict[str, Any]) -> dict[str, Any]:
+    """Return *relationship* leading from the columns that reference a key.
+
+    Auto Ontology's foreign keys always lead from the referencing columns to
+    the key they reference, which Ossie calls ``ManyToOne``, its default. A
+    ``OneToMany`` relationship is the same link stated from the key's side,
+    so its sides swap. ``OneToOne`` keeps its sides and its cardinality.
+    """
+    cardinality = relationship.get("cardinality", "ManyToOne")
+    if cardinality not in _CARDINALITIES:
+        raise AutoOntologyConversionError(
+            f"Relationship {relationship['name']!r} has unknown cardinality "
+            f"{cardinality!r}; expected one of {', '.join(_CARDINALITIES)}"
+        )
+    if cardinality != "OneToMany":
+        return relationship
+    result = {
+        **relationship,
+        "from": relationship["to"],
+        "to": relationship["from"],
+        "from_columns": relationship["to_columns"],
+        "to_columns": relationship["from_columns"],
+    }
+    del result["cardinality"]
+    return result
+
+
+def _declare_one_to_one(
+    datasets: list[dict[str, Any]],
+    relationships: list[dict[str, Any]],
+) -> None:
+    """Declare ``OneToOne`` on the relationships whose two sides are keys.
+
+    Each exported relationship leads from referencing columns to a key, which
+    Ossie reads as ``ManyToOne`` while it states no cardinality. Where the
+    referencing columns are a key of their own dataset too, a row on either
+    side matches at most one row on the other.
+    """
+    keys = {
+        str(dataset["name"]): [
+            set(key)
+            for key in (
+                dataset.get("primary_key") or [],
+                *(dataset.get("unique_keys") or []),
+            )
+            if key
+        ]
+        for dataset in datasets
+    }
+    for relationship in relationships:
+        if set(relationship["from_columns"]) in keys.get(
+            relationship["from"], []
+        ) and set(relationship["to_columns"]) in keys.get(relationship["to"], []):
+            relationship["cardinality"] = "OneToOne"
+
+
 def _normalize_expressions(value: Any, name: str) -> list[dict[str, str]]:
     if not isinstance(value, dict):
         raise AutoOntologyConversionError(f"{name!r} has no valid expression")
-    dialects = value.get("dialects")
-    if not isinstance(dialects, list) or not dialects:
+    sql = value.get("sql")
+    dialects = value.get("nonportable_dialects") or []
+    if not isinstance(dialects, list) or (not dialects and sql is None):
         raise AutoOntologyConversionError(
             f"{name!r} requires at least one expression dialect"
         )
@@ -2030,6 +2133,13 @@ def _normalize_expressions(value: Any, name: str) -> list[dict[str, str]]:
         and item.get("dialect")
         and item.get("expression") is not None
     ]
+    if sql is not None:
+        # The top-level `sql` is written in OSSIE_SQL_2026 and wins over an
+        # OSSIE_SQL_2026 entry. It goes first, so it is read when there is no
+        # ANSI_SQL entry.
+        result = [{"dialect": "OSSIE_SQL_2026", "expression": str(sql)}] + [
+            item for item in result if item["dialect"].upper() != "OSSIE_SQL_2026"
+        ]
     if not result:
         raise AutoOntologyConversionError(f"{name!r} has no usable expression dialect")
     return result
@@ -2490,7 +2600,7 @@ def _expression_matches(current: str, emitted: Any) -> bool:
 
 def _ossie_expression(expression: str, dialect: str = "ANSI_SQL") -> dict[str, Any]:
     return {
-        "dialects": [
+        "nonportable_dialects": [
             {
                 "dialect": dialect,
                 "expression": expression,
@@ -2773,6 +2883,36 @@ class _NativeRelationships:
         )
 
 
+def _join_table_pair(join: Mapping[str, Any]) -> tuple[str, str]:
+    return (
+        str(join.get("source_table_id") or ""),
+        str(join.get("target_table_id") or ""),
+    )
+
+
+def _one_join_per_table_pair(joins: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Keep one generated join per source and target table.
+
+    Auto Ontology stores one join per pair of tables. Merging the columns of
+    two relationships between the same tables would make one join that needs
+    every column pair to match at once, so one relationship keeps its join and
+    the others are left to their foreign keys. The join with the most columns
+    wins, the first one on a tie: Auto Ontology → Ossie tells single-column
+    foreign keys apart but cannot regroup a multi-column one. A join from the
+    native snapshot wins over all of them; see
+    ``_reconcile_native_relationships``.
+    """
+    best: dict[tuple[str, str], int] = {}
+    for index, join in enumerate(joins):
+        pair = _join_table_pair(join)
+        if pair not in best or len(join["join_columns"]) > len(
+            joins[best[pair]]["join_columns"]
+        ):
+            best[pair] = index
+    kept = set(best.values())
+    return [join for index, join in enumerate(joins) if index in kept]
+
+
 def _reconcile_native_relationships(
     native: dict[str, Any],
     *,
@@ -2792,6 +2932,11 @@ def _reconcile_native_relationships(
             and str(item.get("target_table_id") or "") in represented_table_ids
         )
     ]
+    # Auto Ontology holds one join per pair of tables, and a kept native join
+    # takes its pair; the relationships of a dropped generated join keep their
+    # foreign keys.
+    native_join_pairs = {_join_table_pair(item) for item in native_joins}
+    joins = [join for join in joins if _join_table_pair(join) not in native_join_pairs]
     native_foreign_keys = []
     for item in native.get("data_layer", {}).get("foreign_keys") or []:
         source = catalog["columns"].get(str(item.get("source_column_id") or ""))
@@ -2854,15 +2999,12 @@ def _stable_id(kind: str, *parts: str) -> str:
 
 
 def _auto_ontology_extension_data(item: Mapping[str, Any]) -> dict[str, Any]:
-    for extension in item.get("custom_extensions") or []:
+    for extension in item.get("nonportable_extensions") or []:
         if not isinstance(extension, dict):
             continue
         if extension.get("vendor_name") not in AUTO_ONTOLOGY_VENDOR_ALIASES:
             continue
-        try:
-            data = json.loads(str(extension.get("data") or "{}"))
-        except json.JSONDecodeError:
-            continue
+        data = extension.get("data") or {}
         if isinstance(data, dict):
             return data
     return {}
@@ -2873,10 +3015,10 @@ def _native_snapshot(model: Mapping[str, Any]) -> dict[str, Any] | None:
     return snapshot if isinstance(snapshot, dict) else None
 
 
-def _auto_ontology_extension(data: Mapping[str, Any]) -> dict[str, str]:
+def _auto_ontology_extension(data: Mapping[str, Any]) -> dict[str, Any]:
     return {
         "vendor_name": NVIDIA_AUTO_ONTOLOGY_VENDOR,
-        "data": json.dumps(data, separators=(",", ":"), sort_keys=True),
+        "data": json.loads(json.dumps(data, sort_keys=True)),
     }
 
 

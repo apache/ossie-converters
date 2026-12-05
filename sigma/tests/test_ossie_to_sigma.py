@@ -23,10 +23,12 @@ from ossie import (
     OssieDataset,
     OssieDialect,
     OssieDialectExpression,
-    OssieDocument,
     OssieExpression,
     OssieField,
     OssieMetric,
+    OssieNonportableExtension,
+    OssieSemanticModel,
+    OssieVendor,
 )
 
 from ossie import OssieRelationship
@@ -56,10 +58,10 @@ def test_roundtrip_fixture_b_is_byte_identical():
 
 
 def test_foreign_origin_document_synthesizes_valid_spec():
-    """An Ossie document never touched by Sigma (no SIGMA custom_extensions) must
+    """An Ossie document never touched by Sigma (no SIGMA nonportable_extensions) must
     still convert to a structurally valid Sigma spec, with synthesized ids and
     formulas best-effort translated from ANSI SQL."""
-    document = OssieDocument.model_validate(
+    document = OssieSemanticModel.model_validate(
         yaml.safe_load((EXAMPLES_DIR / "tpcds_semantic_model.yaml").read_text())
     )
     result = OssieToSigmaConverter().convert(document)
@@ -73,7 +75,7 @@ def test_foreign_origin_document_synthesizes_valid_spec():
     store_sales = next(e for p in spec["pages"] for e in p["elements"] if e["name"] == "store_sales")
     assert all("id" in c and "formula" in c for c in store_sales["columns"])
     # Plain passthrough columns get no explicit `name` (matches Sigma's own convention).
-    plain_column = next(c for c in store_sales["columns"] if c["formula"] == "[ss_sold_date_sk]")
+    plain_column = next(c for c in store_sales["columns"] if c["formula"] == "[store_sales/ss_sold_date_sk]")
     assert "name" not in plain_column
 
     # Single-dataset metrics are attached to their owning element ...
@@ -85,7 +87,7 @@ def test_foreign_origin_document_synthesizes_valid_spec():
 
 
 def test_ids_are_deterministic_across_repeated_conversions():
-    document = OssieDocument.model_validate(
+    document = OssieSemanticModel.model_validate(
         yaml.safe_load((EXAMPLES_DIR / "tpcds_semantic_model.yaml").read_text())
     )
     spec_1 = OssieToSigmaConverter().convert(document).output
@@ -106,7 +108,7 @@ def test_synthesized_ids_are_stable_across_processes():
 def test_relationship_ids_are_scoped_by_owning_dataset():
     """Two unrelated relationships sharing a name, on different table pairs, must not
     collide onto the same synthesized Sigma relationship id."""
-    document = OssieDocument(
+    document = OssieSemanticModel(
         name="m",
         datasets=[
             OssieDataset(name="orders", source="db.public.orders"),
@@ -137,7 +139,7 @@ def test_relationship_ids_are_scoped_by_owning_dataset():
 
 def test_legacy_semantic_model_wrapper_is_rejected():
     with pytest.raises(ValidationError, match="semantic_model"):
-        OssieDocument(semantic_model=[])
+        OssieSemanticModel(semantic_model=[])
 
 
 def test_relationship_column_arity_mismatch_is_recorded_not_silently_truncated():
@@ -145,7 +147,7 @@ def test_relationship_column_arity_mismatch_is_recorded_not_silently_truncated()
     only needs to be non-empty), so a compound-key relationship with unequal lengths
     is legal input. zip() truncates to the shorter array; that must be a recorded
     issue, not a silent drop of the extra key column(s)."""
-    document = OssieDocument(
+    document = OssieSemanticModel(
         name="m",
         datasets=[
             OssieDataset(name="orders", source="db.public.orders"),
@@ -180,7 +182,7 @@ def test_relationship_arity_mismatch_element_names_are_scoped_by_owning_dataset(
     test_relationship_ids_are_scoped_by_owning_dataset); an arity-mismatch issue's
     element_name must be scoped the same way, or two unrelated relationships sharing a
     name on different table pairs become indistinguishable in the issue list."""
-    document = OssieDocument(
+    document = OssieSemanticModel(
         name="m",
         datasets=[
             OssieDataset(name="orders", source="db.public.orders"),
@@ -232,11 +234,53 @@ def test_model_level_metadata_round_trips_through_ossie_and_back():
         assert reconstructed[key] == spec[key]
 
 
+@pytest.mark.parametrize(
+    ("dialect", "amount", "metric_sql"),
+    [
+        (OssieDialect.OSSIE_SQL_2026, "amount", "SUM(orders.amount)"),
+        (OssieDialect.DATABRICKS, "`amount`", "SUM(`orders`.`amount`)"),
+        (OssieDialect.SNOWFLAKE, '"amount"', 'SUM("orders"."amount")'),
+        (OssieDialect.BIGQUERY, "`amount`", "SUM(`orders`.`amount`)"),
+        (OssieDialect.SNOWFLAKE, '"amount"', 'SUM("customers"."public"."orders"."amount")'),
+        (OssieDialect.BIGQUERY, "`amount`", "SUM(`customers.public.orders`.amount)"),
+    ],
+)
+def test_sql_only_dialect_exports_fields_and_places_metrics(dialect, amount, metric_sql):
+    def expression(sql):
+        return OssieExpression(nonportable_dialects=[OssieDialectExpression(dialect=dialect, expression=sql)])
+
+    document = OssieSemanticModel(
+        name="m",
+        datasets=[
+            OssieDataset(
+                name="customers",
+                source="db.public.customers",
+                fields=[OssieField(name="customer_id", expression=expression("customer_id"))],
+            ),
+            OssieDataset(
+                name="orders",
+                source="db.public.orders",
+                fields=[
+                    OssieField(name="amount", expression=expression(amount)),
+                    OssieField(name="discount", expression=expression(f"{amount} * 0.9")),
+                ],
+            )
+        ],
+        metrics=[OssieMetric(name="total", expression=expression(metric_sql))],
+    )
+    result = OssieToSigmaConverter().convert(document)
+    customers, element = result.output["pages"][0]["elements"]
+    assert not customers.get("metrics")
+    assert [column["formula"] for column in element["columns"]] == ["[orders/amount]", "([orders/amount] * 0.9)"]
+    assert [metric["formula"] for metric in element["metrics"]] == ["Sum([amount])"]
+    assert not result.issues
+
+
 def test_untranslatable_expression_omits_the_column_instead_of_faking_a_formula():
     """`formula` is required on every Sigma column and the data model API validates the
     whole document before applying any of it, so a placeholder would fail the entire
     upload rather than degrade one column."""
-    document = OssieDocument(
+    document = OssieSemanticModel(
         name="m",
         datasets=[
             OssieDataset(
@@ -246,13 +290,13 @@ def test_untranslatable_expression_omits_the_column_instead_of_faking_a_formula(
                     OssieField(
                         name="ok",
                         expression=OssieExpression(
-                            dialects=[OssieDialectExpression(dialect=OssieDialect.ANSI_SQL, expression="amount")]
+                            nonportable_dialects=[OssieDialectExpression(dialect=OssieDialect.ANSI_SQL, expression="amount")]
                         ),
                     ),
                     OssieField(
                         name="untranslatable",
                         expression=OssieExpression(
-                            dialects=[
+                            nonportable_dialects=[
                                 OssieDialectExpression(
                                     dialect=OssieDialect.ANSI_SQL,
                                     expression="SUM(amount) OVER (PARTITION BY region)",
@@ -263,7 +307,7 @@ def test_untranslatable_expression_omits_the_column_instead_of_faking_a_formula(
                     OssieField(
                         name="no_usable_dialect",
                         expression=OssieExpression(
-                            dialects=[OssieDialectExpression(dialect=OssieDialect.MDX, expression="[Measures].[X]")]
+                            nonportable_dialects=[OssieDialectExpression(dialect=OssieDialect.MDX, expression="[Measures].[X]")]
                         ),
                     ),
                 ],
@@ -273,7 +317,7 @@ def test_untranslatable_expression_omits_the_column_instead_of_faking_a_formula(
             OssieMetric(
                 name="untranslatable_metric",
                 expression=OssieExpression(
-                    dialects=[
+                    nonportable_dialects=[
                         OssieDialectExpression(
                             dialect=OssieDialect.ANSI_SQL,
                             expression="SUM(orders.amount) OVER (PARTITION BY orders.region)",
@@ -315,7 +359,7 @@ def test_untranslatable_expression_omits_the_column_instead_of_faking_a_formula(
 def test_null_returning_ansi_metrics_are_kept(sql, expected_formula):
     """A metric that returns NULL for some inputs (a gate or a guarded ratio) must
     reach the Sigma spec instead of being omitted as not translatable."""
-    document = OssieDocument(
+    document = OssieSemanticModel(
         name="m",
         datasets=[
             OssieDataset(
@@ -325,7 +369,7 @@ def test_null_returning_ansi_metrics_are_kept(sql, expected_formula):
                     OssieField(
                         name=column,
                         expression=OssieExpression(
-                            dialects=[OssieDialectExpression(dialect=OssieDialect.ANSI_SQL, expression=column)]
+                            nonportable_dialects=[OssieDialectExpression(dialect=OssieDialect.ANSI_SQL, expression=column)]
                         ),
                     )
                     for column in ("amount", "hours")
@@ -336,7 +380,7 @@ def test_null_returning_ansi_metrics_are_kept(sql, expected_formula):
             OssieMetric(
                 name="gated",
                 expression=OssieExpression(
-                    dialects=[OssieDialectExpression(dialect=OssieDialect.ANSI_SQL, expression=sql)]
+                    nonportable_dialects=[OssieDialectExpression(dialect=OssieDialect.ANSI_SQL, expression=sql)]
                 ),
             )
         ],
@@ -349,16 +393,67 @@ def test_null_returning_ansi_metrics_are_kept(sql, expected_formula):
     assert not any(i.issue_type is ConverterIssueType.EXPRESSION_NOT_TRANSLATABLE for i in result.issues)
 
 
+@pytest.mark.parametrize("with_sibling", [False, True])
+def test_authoritative_sql_exports_fields_and_places_metrics(with_sibling):
+    def expression(sql):
+        dialects = [OssieDialectExpression(dialect=OssieDialect.OSSIE_SQL_2026,
+                                           expression="0")] if with_sibling else None
+        return OssieExpression(sql=sql, nonportable_dialects=dialects)
+
+    document = OssieSemanticModel(
+        name="m",
+        datasets=[
+            OssieDataset(
+                name="orders",
+                source="db.sch.orders",
+                fields=[OssieField(name="amount", expression=expression("amount * 2"))],
+            )
+        ],
+        metrics=[OssieMetric(name="revenue", expression=expression("SUM(orders.amount)"))],
+    )
+
+    result = OssieToSigmaConverter().convert(document)
+    element = result.output["pages"][0]["elements"][0]
+
+    assert [column["formula"] for column in element["columns"]] == ["([orders/amount] * 2)"]
+    assert [metric["formula"] for metric in element["metrics"]] == ["Sum([amount])"]
+    assert not result.issues
+
+
+@pytest.mark.parametrize("dialect", [OssieDialect.ANSI_SQL, OssieDialect.DATABRICKS])
+def test_export_reports_functions_with_untranslated_options(dialect):
+    def field(name, sql):
+        return OssieField(name=name, expression=OssieExpression(
+            nonportable_dialects=[OssieDialectExpression(dialect=dialect, expression=sql)]
+        ))
+
+    document = OssieSemanticModel(name="m", datasets=[
+        OssieDataset(name="orders", source="db.sch.orders", fields=[
+            field("rounded", "ROUND(amount, 2)"),
+            field("left_trimmed", "LTRIM(name)"),
+            field("whole_amount", "ROUND(amount)"),
+            field("trimmed", "TRIM(name)"),
+        ]),
+    ])
+    result = OssieToSigmaConverter().convert(document)
+    columns = result.output["pages"][0]["elements"][0]["columns"]
+    assert [column["formula"] for column in columns] == ["Round([orders/amount])", "Trim([orders/name])"]
+    assert {issue.element_name for issue in result.issues
+            if issue.issue_type == ConverterIssueType.EXPRESSION_NOT_TRANSLATABLE} == {
+        "orders.rounded", "orders.left_trimmed",
+    }
+
+
 def test_synthesized_spec_carries_a_schema_version():
     """`schemaVersion` is required by the create/update endpoints."""
-    document = OssieDocument.model_validate(
+    document = OssieSemanticModel.model_validate(
         yaml.safe_load((EXAMPLES_DIR / "tpcds_semantic_model.yaml").read_text())
     )
     assert OssieToSigmaConverter().convert(document).output["schemaVersion"] == 1
 
 
-def test_datatypes_only_ever_emit_the_two_documented_format_kinds():
-    document = OssieDocument(
+def test_only_numeric_datatypes_get_a_coarse_format_and_dates_never_get_kind_date():
+    document = OssieSemanticModel(
         name="m",
         datasets=[
             OssieDataset(
@@ -369,7 +464,7 @@ def test_datatypes_only_ever_emit_the_two_documented_format_kinds():
                         name=datatype.lower(),
                         datatype=datatype,
                         expression=OssieExpression(
-                            dialects=[
+                            nonportable_dialects=[
                                 OssieDialectExpression(
                                     dialect=OssieDialect.ANSI_SQL, expression=datatype.lower()
                                 )
@@ -393,15 +488,400 @@ def test_datatypes_only_ever_emit_the_two_documented_format_kinds():
     )
 
     columns = OssieToSigmaConverter().convert(document).output["pages"][0]["elements"][0]["columns"]
-    kinds = {c["formula"].strip("[]"): c["format"]["kind"] for c in columns if "format" in c}
+    kinds = {c["formula"].strip("[]").rsplit("/", 1)[-1]: c["format"]["kind"] for c in columns if "format" in c}
     assert kinds == {
         "integer": "number",
         "decimal": "number",
         "float": "number",
-        "date": "date",
-        "datetime": "date",
-        "datetimetz": "date",
     }
-    # String/Boolean/Time have no Sigma display format; emitting an invented `kind`
-    # would be rejected by the data model API for the whole document.
-    assert {c["formula"].strip("[]") for c in columns if "format" not in c} == {"string", "boolean", "time"}
+    # Only number columns get a format. Date columns get none, so Sigma uses its own
+    # default. We must never write the format "date": Sigma does not know that name and
+    # would reject the whole model.
+    assert {c["formula"].strip("[]").rsplit("/", 1)[-1] for c in columns if "format" not in c} == {
+        "date",
+        "datetime",
+        "datetimetz",
+        "string",
+        "boolean",
+        "time",
+    }
+    assert all(c["format"]["kind"] != "date" for c in columns if "format" in c)
+
+
+def _relationship_model(
+    dim_day_key: str = "date_key",
+    reverse: bool = False,
+    dim_day_dialect: OssieDialect = OssieDialect.ANSI_SQL,
+) -> OssieSemanticModel:
+    """One fact joined to two dimensions: one on a differently named column, one on a
+    column that has the same name on both sides."""
+
+    def dataset(name: str, *fields: str, dialect: OssieDialect = OssieDialect.ANSI_SQL) -> OssieDataset:
+        return OssieDataset(
+            name=name,
+            source=f"db.public.{name}",
+            fields=[
+                OssieField(
+                    name=f,
+                    expression=OssieExpression(
+                        nonportable_dialects=[OssieDialectExpression(dialect=dialect, expression=f)]
+                    ),
+                )
+                for f in fields
+            ],
+        )
+
+    datasets = [
+        dataset("dim_day", "date_key", dialect=dim_day_dialect),
+        dataset("dim_day_alt", "calendar_date"),
+        dataset("fact_day", "calendar_date"),
+    ]
+    return OssieSemanticModel(
+        name="m",
+        datasets=datasets[::-1] if reverse else datasets,
+        relationships=[
+            OssieRelationship(
+                name="fact_day_to_dim_day",
+                **{"from": "fact_day"},
+                to="dim_day",
+                from_columns=["calendar_date"],
+                to_columns=[dim_day_key],
+            ),
+            OssieRelationship(
+                name="fact_day_to_dim_day_alt",
+                **{"from": "fact_day"},
+                to="dim_day_alt",
+                from_columns=["calendar_date"],
+                to_columns=["calendar_date"],
+            ),
+        ],
+    )
+
+
+@pytest.mark.parametrize("reverse", [False, True], ids=["targets_first", "targets_last"])
+def test_relationship_keys_use_the_column_id_of_each_side(reverse):
+    """The target key must be a column id of the target element. Looking it up in the
+    source element wrote the bare name when the names differed, and the source column's
+    id when they matched; Sigma rejects both. Relationships are built after every
+    element, so a target that comes later in `datasets` resolves too."""
+    result = OssieToSigmaConverter().convert(_relationship_model(reverse=reverse))
+
+    elements = {e["name"]: e for p in result.output["pages"] for e in p["elements"]}
+    fact = elements["fact_day"]
+    fact_column_id = fact["columns"][0]["id"]
+    for relationship in fact["relationships"]:
+        target = next(e for e in elements.values() if e["id"] == relationship["targetElementId"])
+        [key] = relationship["keys"]
+        assert key["sourceColumnId"] == fact_column_id
+        assert key["targetColumnId"] == target["columns"][0]["id"]
+        assert key["targetColumnId"] in {c["id"] for c in target["columns"]}
+    assert not result.issues
+
+
+def _aliased_field_model(ambiguous: bool = False) -> OssieSemanticModel:
+    """A dimension whose field is named for an entity but whose expression is the
+    warehouse column, which is what msi-to-ossie emits for a MetricFlow entity with
+    an `expr`. The relationship then keys on the expression, not the field name."""
+
+    def field(name: str, expression: str) -> OssieField:
+        return OssieField(
+            name=name,
+            expression=OssieExpression(
+                nonportable_dialects=[OssieDialectExpression(dialect=OssieDialect.ANSI_SQL, expression=expression)]
+            ),
+        )
+
+    dim_fields = [field("merchant_id", "merchant_1_id")]
+    if ambiguous:
+        dim_fields.append(field("merchant_id_again", "merchant_1_id"))
+    return OssieSemanticModel(
+        name="m",
+        datasets=[
+            OssieDataset(name="dim_merchant", source="db.public.dim_merchant", fields=dim_fields),
+            OssieDataset(
+                name="fact_sales",
+                source="db.public.fact_sales",
+                fields=[field("merchant_id", "merchant_id")],
+            ),
+        ],
+        relationships=[
+            OssieRelationship(
+                name="fact_sales_to_dim_merchant",
+                **{"from": "fact_sales"},
+                to="dim_merchant",
+                from_columns=["merchant_id"],
+                to_columns=["merchant_1_id"],
+            )
+        ],
+    )
+
+
+def test_relationship_key_resolves_through_a_field_expression():
+    """`to_columns` naming a field's expression rather than the field still resolves."""
+    result = OssieToSigmaConverter().convert(_aliased_field_model())
+
+    elements = {e["name"]: e for p in result.output["pages"] for e in p["elements"]}
+    [relationship] = elements["fact_sales"]["relationships"]
+    [key] = relationship["keys"]
+    assert key["targetColumnId"] == elements["dim_merchant"]["columns"][0]["id"]
+    assert not result.issues
+
+
+def test_ambiguous_field_expression_is_not_guessed_at():
+    """Two fields sharing one expression cannot identify a column, so the fallback
+    declines and the existing unresolved-column issue is reported as before."""
+    result = OssieToSigmaConverter().convert(_aliased_field_model(ambiguous=True))
+
+    unresolved = [i for i in result.issues if i.issue_type is ConverterIssueType.RELATIONSHIP_COLUMN_UNRESOLVED]
+    assert len(unresolved) == 1
+    assert "merchant_1_id" in unresolved[0].detail
+
+
+def test_relationship_column_missing_from_its_dataset_is_reported():
+    result = OssieToSigmaConverter().convert(_relationship_model(dim_day_key="no_such_column"))
+
+    unresolved = [i for i in result.issues if i.issue_type is ConverterIssueType.RELATIONSHIP_COLUMN_UNRESOLVED]
+    assert len(unresolved) == 1
+    assert "no_such_column" in unresolved[0].detail
+    assert "dim_day" in unresolved[0].detail
+
+
+def test_relationship_to_an_omitted_column_is_dropped_and_reported():
+    """A field with no usable expression gets no Sigma column. A key pointing at it can
+    never resolve, so the relationship is dropped and the converter says why."""
+    result = OssieToSigmaConverter().convert(_relationship_model(dim_day_dialect=OssieDialect.MDX))
+
+    elements = {e["name"]: e for p in result.output["pages"] for e in p["elements"]}
+    dim_day_id = elements["dim_day"]["id"]
+    fact = elements["fact_day"]
+    assert [r["targetElementId"] for r in fact["relationships"]] != []
+    assert all(r["targetElementId"] != dim_day_id for r in fact["relationships"])
+    unresolved = [i for i in result.issues if i.issue_type is ConverterIssueType.RELATIONSHIP_COLUMN_UNRESOLVED]
+    assert len(unresolved) == 1
+    assert "date_key" in unresolved[0].detail
+    assert "omitted" in unresolved[0].detail
+
+
+def _ansi(sql: str) -> OssieExpression:
+    return OssieExpression(nonportable_dialects=[OssieDialectExpression(dialect=OssieDialect.ANSI_SQL, expression=sql)])
+
+
+def test_format_defaults_apply_to_numeric_and_temporal_columns_and_metrics():
+    document = OssieSemanticModel(
+        name="m",
+        datasets=[
+            OssieDataset(
+                name="t",
+                source="db.public.t",
+                fields=[
+                    OssieField(name=datatype.lower(), datatype=datatype, expression=_ansi(datatype.lower()))
+                    for datatype in (
+                        "Integer",
+                        "Decimal",
+                        "Float",
+                        "Date",
+                        "DateTime",
+                        "DateTimeTz",
+                        "Time",
+                        "String",
+                        "Boolean",
+                        "Opaque",
+                    )
+                ],
+            )
+        ],
+        metrics=[
+            OssieMetric(name="m_untyped", expression=_ansi("SUM(t.integer)")),
+            OssieMetric(name="m_decimal", datatype="Decimal", expression=_ansi("SUM(t.decimal)")),
+            OssieMetric(name="m_date", datatype="Date", expression=_ansi("MAX(t.date)")),
+            OssieMetric(name="m_string", datatype="String", expression=_ansi("MAX(t.string)")),
+        ],
+    )
+
+    defaults = {
+        "number": {"displayNullAs": "-"},
+        "datetime": {"formatString": "%Y-%m-%d"},
+    }
+    result = OssieToSigmaConverter(format_defaults=defaults).convert(document)
+    element = result.output["pages"][0]["elements"][0]
+
+    col_formats = {c["formula"].strip("[]").split("/")[-1]: c.get("format") for c in element["columns"]}
+    assert col_formats["integer"] == {"kind": "number", "displayNullAs": "-"}
+    assert col_formats["decimal"] == {"kind": "number", "displayNullAs": "-"}
+    assert col_formats["float"] == {"kind": "number", "displayNullAs": "-"}
+    assert col_formats["date"] == {"kind": "datetime", "formatString": "%Y-%m-%d"}
+    assert col_formats["datetime"] == {"kind": "datetime", "formatString": "%Y-%m-%d"}
+    assert col_formats["datetimetz"] == {"kind": "datetime", "formatString": "%Y-%m-%d"}
+    assert col_formats["time"] is None
+    assert col_formats["string"] is None
+    assert col_formats["boolean"] is None
+    assert col_formats["opaque"] is None
+
+    metric_formats = {m["name"]: m.get("format") for m in element["metrics"]}
+    assert metric_formats == {
+        "m_untyped": {"kind": "number", "displayNullAs": "-"},
+        "m_decimal": {"kind": "number", "displayNullAs": "-"},
+        "m_date": {"kind": "datetime", "formatString": "%Y-%m-%d"},
+        "m_string": None,
+    }
+    assert any(i.issue_type is ConverterIssueType.OPAQUE_DATATYPE for i in result.issues)
+
+
+def test_format_defaults_yield_to_per_field_and_per_metric_overrides():
+    def sigma_ext(payload: dict) -> list[OssieNonportableExtension]:
+        return [OssieNonportableExtension(vendor_name=OssieVendor.SIGMA.value, data=payload)]
+
+    document = OssieSemanticModel(
+        name="m",
+        datasets=[
+            OssieDataset(
+                name="orders",
+                source="db.public.orders",
+                fields=[
+                    OssieField(
+                        name="custom_amount",
+                        datatype="Decimal",
+                        expression=_ansi("custom_amount"),
+                        nonportable_extensions=sigma_ext(
+                            {"format": {"kind": "number", "formatString": "#,##0.00", "currencySymbol": "$"}}
+                        ),
+                    ),
+                    OssieField(
+                        name="native_amount",
+                        datatype="Integer",
+                        expression=_ansi("native_amount"),
+                        nonportable_extensions=sigma_ext(
+                            {"native": {"format": {"kind": "number", "prefix": "€"}}}
+                        ),
+                    ),
+                    OssieField(name="plain_qty", datatype="Integer", expression=_ansi("plain_qty")),
+                    OssieField(
+                        name="custom_date",
+                        datatype="DateTime",
+                        expression=_ansi("custom_date"),
+                        nonportable_extensions=sigma_ext(
+                            {"format": {"kind": "datetime", "formatString": "%b %d, %Y"}}
+                        ),
+                    ),
+                    OssieField(name="plain_date", datatype="Date", expression=_ansi("plain_date")),
+                ],
+            )
+        ],
+        metrics=[
+            OssieMetric(
+                name="custom_metric",
+                expression=_ansi("SUM(orders.custom_amount)"),
+                nonportable_extensions=sigma_ext(
+                    {
+                        "explicit_name": True,
+                        "native": {"format": {"kind": "number", "formatString": "#,##0"}},
+                    }
+                ),
+            ),
+            OssieMetric(name="plain_metric", expression=_ansi("SUM(orders.plain_qty)")),
+        ],
+    )
+
+    defaults = {
+        "number": {"displayNullAs": "-"},
+        "datetime": {"formatString": "%Y-%m-%d"},
+    }
+    element = OssieToSigmaConverter(format_defaults=defaults).convert(document).output["pages"][0]["elements"][0]
+
+    col_formats = {c["formula"].strip("[]").split("/")[-1]: c["format"] for c in element["columns"]}
+    assert col_formats["custom_amount"] == {"kind": "number", "formatString": "#,##0.00", "currencySymbol": "$"}
+    assert col_formats["native_amount"] == {"kind": "number", "prefix": "€"}
+    assert col_formats["plain_qty"] == {"kind": "number", "displayNullAs": "-"}
+    assert col_formats["custom_date"] == {"kind": "datetime", "formatString": "%b %d, %Y"}
+    assert col_formats["plain_date"] == {"kind": "datetime", "formatString": "%Y-%m-%d"}
+
+    metric_formats = {m["name"]: m["format"] for m in element["metrics"]}
+    assert metric_formats["custom_metric"] == {"kind": "number", "formatString": "#,##0"}
+    assert metric_formats["plain_metric"] == {"kind": "number", "displayNullAs": "-"}
+
+
+def test_format_defaults_built_in_fallback_when_number_omitted():
+    document = OssieSemanticModel(
+        name="m",
+        datasets=[
+            OssieDataset(
+                name="orders",
+                source="db.public.orders",
+                fields=[
+                    OssieField(name="qty", datatype="Integer", expression=_ansi("qty")),
+                    OssieField(name="created_at", datatype="Date", expression=_ansi("created_at")),
+                ],
+            )
+        ],
+        metrics=[OssieMetric(name="total_qty", expression=_ansi("SUM(orders.qty)"))],
+    )
+
+    element = (
+        OssieToSigmaConverter(format_defaults={"datetime": {"formatString": "%Y-%m-%d"}})
+        .convert(document)
+        .output["pages"][0]["elements"][0]
+    )
+    col_formats = {c["formula"].strip("[]").split("/")[-1]: c.get("format") for c in element["columns"]}
+    assert col_formats["qty"] == {"kind": "number"}
+    assert col_formats["created_at"] == {"kind": "datetime", "formatString": "%Y-%m-%d"}
+    assert "format" not in element["metrics"][0]
+
+
+def test_format_defaults_preserve_fixture_overrides_while_filling_unformatted_metrics():
+    spec = load_fixture("fixtureA_sigma.json")
+    document = SigmaToOssieConverter().convert(spec).output
+    reconstructed = OssieToSigmaConverter(
+        format_defaults={"number": {"displayNullAs": "-"}}
+    ).convert(document).output
+
+    orders = reconstructed["pages"][0]["elements"][0]
+    by_id = {c["id"]: c for c in orders["columns"]}
+    # Original column formats stay untouched (no displayNullAs merge).
+    assert by_id["colAmount"]["format"]["displayNullAs"] == "—"
+    assert by_id["colCreatedAt"]["format"] == {"kind": "datetime", "formatString": "%Y-%m-%d"}
+    # Columns without a format or datatype stay unformatted.
+    assert "format" not in by_id["colOrderId"]
+
+    metrics_by_id = {m["id"]: m for m in orders["metrics"]}
+    # Preserved metric native format wins over defaults.
+    assert metrics_by_id["metricTotalAmount"]["format"] == {
+        "kind": "number",
+        "formatString": "#,##0",
+        "currencySymbol": "$",
+    }
+    # Metrics without a preserved format receive the number default.
+    assert metrics_by_id["metricOrderCount"]["format"] == {"kind": "number", "displayNullAs": "-"}
+    assert metrics_by_id["metricUnnamed"]["format"] == {"kind": "number", "displayNullAs": "-"}
+
+
+@pytest.mark.parametrize(
+    ("bad_defaults", "match"),
+    [
+        (["number"], "mapping"),
+        ({"date": {"formatString": "%Y-%m-%d"}}, "Unsupported format kind"),
+        ({"number": "bad"}, "must be a mapping"),
+        ({"number": {"kind": "datetime"}}, "conflicting kind"),
+    ],
+)
+def test_format_defaults_rejects_invalid_input(bad_defaults, match):
+    with pytest.raises(ValueError, match=match):
+        OssieToSigmaConverter(format_defaults=bad_defaults)
+
+
+def test_format_defaults_allows_explicit_matching_kind_and_copies_input():
+    defaults = {"number": {"kind": "number", "displayNullAs": "-"}}
+    converter = OssieToSigmaConverter(format_defaults=defaults)
+    defaults["number"]["displayNullAs"] = "MUTATED"
+
+    document = OssieSemanticModel(
+        name="m",
+        datasets=[
+            OssieDataset(
+                name="t",
+                source="db.public.t",
+                fields=[OssieField(name="n", datatype="Integer", expression=_ansi("n"))],
+            )
+        ],
+    )
+    col = converter.convert(document).output["pages"][0]["elements"][0]["columns"][0]
+    assert col["format"] == {"kind": "number", "displayNullAs": "-"}

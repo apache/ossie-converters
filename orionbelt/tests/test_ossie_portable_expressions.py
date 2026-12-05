@@ -29,7 +29,6 @@ Other Ossie consumers read only the expression, not our extension, so:
 from __future__ import annotations
 
 import copy
-import json
 from typing import Any
 
 import pytest
@@ -184,7 +183,7 @@ def _export(obml: dict[str, Any] = _MODEL) -> tuple[dict[str, Any], list[str]]:
 
 def _sql(ossie: dict[str, Any]) -> dict[str, str]:
     return {
-        m["name"]: m["expression"]["dialects"][0]["expression"] for m in ossie.get("metrics", [])
+        m["name"]: m["expression"]["nonportable_dialects"][0]["expression"] for m in ossie.get("metrics", [])
     }
 
 
@@ -332,7 +331,7 @@ class TestSemanticsSpelledOut:
         obml["measures"] = {"Delegated": {"aggregation": "measure"}}
         obml["metrics"] = {}
         ossie, _ = _export(obml)
-        dialect = ossie["metrics"][0]["expression"]["dialects"][0]
+        dialect = ossie["metrics"][0]["expression"]["nonportable_dialects"][0]
         assert dialect == {"dialect": "DATABRICKS", "expression": 'MEASURE("Delegated")'}
 
 
@@ -365,7 +364,7 @@ class TestExportedSqlRuns:
         """The dataset as a subquery projecting each field from its expression."""
         ds = next(d for d in ossie["datasets"] if d["name"] == name)
         fields = ", ".join(
-            f"{f['expression']['dialects'][0]['expression']} AS {sql_ident(f['name'])}"
+            f"{f['expression']['nonportable_dialects'][0]['expression']} AS {sql_ident(f['name'])}"
             for f in ds["fields"]
         )
         return f"(SELECT {fields} FROM {table}) AS {sql_ident(name)}"
@@ -469,8 +468,8 @@ class TestRoundTrip:
 
     def test_left_out_entities_ride_in_the_model_extension(self) -> None:
         ossie, _ = _export()
-        ext = next(e for e in ossie["custom_extensions"] if e["vendor_name"] == "ORIONBELT")
-        kept = json.loads(ext["data"])["obml_unexported"]
+        ext = next(e for e in ossie["nonportable_extensions"] if e["vendor_name"] == "ORIONBELT")
+        kept = ext["data"]["obml_unexported"]
         assert set(kept["metrics"]) == {"Sales MoM", "Fixed Grain Share"}
         assert set(kept["measures"]) == {"Sales At Fixed Grain"}
 
@@ -506,7 +505,7 @@ def _run_on_duckdb(ossie: dict[str, Any]) -> dict[str, Any]:
     con.execute("INSERT INTO fct VALUES (1, 10), (2, 20)")
     ds = ossie["datasets"][0]
     fields = ", ".join(
-        f"{f['expression']['dialects'][0]['expression']} AS {sql_ident(f['name'])}"
+        f"{f['expression']['nonportable_dialects'][0]['expression']} AS {sql_ident(f['name'])}"
         for f in ds["fields"]
     )
     source = f"(SELECT {fields} FROM fct) AS {sql_ident(ds['name'])}"
@@ -538,7 +537,7 @@ class TestParserKeywordsStayQuoted:
         del obml["measures"][f"Total {name}"]["resultType"]
         ossie, _ = _export(obml)
         for metric in ossie["metrics"]:
-            metric["custom_extensions"] = []
+            metric["nonportable_extensions"] = []
         back = conv.OssietoOBML(ossie).convert()
         columns = [c for m in back["measures"].values() for c in m.get("columns", [])]
         assert columns == [{"dataObject": "Orders", "column": name}]

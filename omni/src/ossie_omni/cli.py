@@ -31,7 +31,7 @@ import argparse
 import os
 import sys
 
-from ._common import ConversionError
+from ._common import ConversionError, contained_output_path
 from .omni_to_ossie import convert_omni_to_ossie
 from .ossie_to_omni import convert_ossie_to_omni
 
@@ -51,7 +51,7 @@ def _build_parser():
                           "(default: the FK-sink dataset)")
     exp.add_argument("-d", "--dialect",
                      help="preferred Ossie expression dialect (e.g. SNOWFLAKE); "
-                          "ANSI_SQL is always the fallback")
+                          "defaults to ANSI_SQL with translation from supported SQL dialects")
 
     imp = sub.add_parser("import", help="Omni model directory -> Ossie semantic model YAML")
     imp.add_argument("-i", "--input", required=True, help="Omni model directory")
@@ -81,7 +81,7 @@ def _read_model_dir(path):
             if not (base.endswith((".yaml", ".yml", ".view", ".topic"))
                     or base in ("model", "relationships")):
                 continue
-            with open(os.path.join(dirpath, fname)) as fh:
+            with open(os.path.join(dirpath, fname), encoding="utf-8-sig") as fh:
                 files[rel] = fh.read()
     return files
 
@@ -90,21 +90,24 @@ def main(argv=None):
     args = _build_parser().parse_args(argv)
     try:
         if args.command == "export":
-            with open(args.input) as fh:
+            with open(args.input, encoding="utf-8-sig") as fh:
                 ossie_yaml = fh.read()
             files = convert_ossie_to_omni(ossie_yaml, base_view=args.base_view,
                                         dialect=args.dialect)
+            # Resolve every destination before writing, so a path that escapes
+            # the output directory fails the export without a partial write.
+            dests = {rel: contained_output_path(args.output, rel) for rel in files}
             for rel, text in files.items():
-                dest = os.path.join(args.output, *rel.split("/"))
+                dest = dests[rel]
                 os.makedirs(os.path.dirname(dest) or ".", exist_ok=True)
-                with open(dest, "w") as fh:
+                with open(dest, "w", encoding="utf-8") as fh:
                     fh.write(text)
             print(f"Wrote {len(files)} file(s) to {args.output}", file=sys.stderr)
         else:
             files = _read_model_dir(args.input)
             out = convert_omni_to_ossie(files, model_name=args.name, topic=args.topic)
             if args.output:
-                with open(args.output, "w") as fh:
+                with open(args.output, "w", encoding="utf-8") as fh:
                     fh.write(out)
             else:
                 sys.stdout.write(out)

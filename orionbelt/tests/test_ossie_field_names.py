@@ -31,7 +31,7 @@ import ossie_orionbelt.converter as conv
 
 
 def _expr(sql: str) -> dict[str, Any]:
-    return {"dialects": [{"dialect": "ANSI_SQL", "expression": sql}]}
+    return {"nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": sql}]}
 
 
 def _ossie() -> dict[str, Any]:
@@ -73,13 +73,13 @@ class TestOssieFirstRoundTrip:
         fields = _fields(back)
         assert set(fields) == {"id", "amount", "amount_with_tax"}
         calc = fields["amount_with_tax"]
-        assert calc["expression"]["dialects"][0]["expression"] == "amount * 1.1"
+        assert calc["expression"]["nonportable_dialects"][0]["expression"] == "amount * 1.1"
         assert "description" not in calc
         assert "ai_context" not in calc
 
     def test_renamed_field_keeps_its_name_and_primary_key(self) -> None:
         back = conv.OBMLtoOssie(conv.OssietoOBML(_ossie()).convert()).convert()
-        assert _fields(back)["id"]["expression"]["dialects"][0]["expression"] == "order_id"
+        assert _fields(back)["id"]["expression"]["nonportable_dialects"][0]["expression"] == "order_id"
         assert _dataset(back)["primary_key"] == ["id"]
 
     def test_primary_key_matches_the_field_name(self) -> None:
@@ -89,13 +89,13 @@ class TestOssieFirstRoundTrip:
     def test_metric_references_the_calculated_field(self) -> None:
         back = conv.OBMLtoOssie(conv.OssietoOBML(_ossie()).convert()).convert()
         metric = next(m for m in back["metrics"] if m["name"] == "taxed_revenue")
-        assert metric["expression"]["dialects"][0]["expression"] == ("SUM(orders.amount_with_tax)")
+        assert metric["expression"]["nonportable_dialects"][0]["expression"] == ("SUM(orders.amount_with_tax)")
 
     def test_no_column_name_stash(self) -> None:
         back = conv.OBMLtoOssie(conv.OssietoOBML(_ossie()).convert()).convert()
         for field in _dataset(back)["fields"]:
-            for ext in field.get("custom_extensions", []):
-                assert "obml_column_name" not in json.loads(ext["data"])
+            for ext in field.get("nonportable_extensions", []):
+                assert "obml_column_name" not in ext["data"]
 
 
 class TestLegacyCodeNamedExport:
@@ -114,10 +114,10 @@ class TestLegacyCodeNamedExport:
                         {
                             "name": "order_id",
                             "expression": _expr("order_id"),
-                            "custom_extensions": [
+                            "nonportable_extensions": [
                                 {
                                     "vendor_name": "ORIONBELT",
-                                    "data": json.dumps({"obml_column_name": "Order ID"}),
+                                    "data": {"obml_column_name": "Order ID"},
                                 }
                             ],
                         }
@@ -136,8 +136,8 @@ def _legacy_field(code: str, column: str) -> dict[str, Any]:
     return {
         "name": code,
         "expression": _expr(code),
-        "custom_extensions": [
-            {"vendor_name": "ORIONBELT", "data": json.dumps({"obml_column_name": column})}
+        "nonportable_extensions": [
+            {"vendor_name": "ORIONBELT", "data": {"obml_column_name": column}}
         ],
     }
 
@@ -189,12 +189,12 @@ class TestLegacyStashesFollowTheRename:
     def _metric(sql: str, dialect: str = "ANSI_SQL") -> tuple[str, list[str]]:
         legacy = _legacy_export()
         legacy["metrics"] = [
-            {"name": "m", "expression": {"dialects": [{"dialect": dialect, "expression": sql}]}}
+            {"name": "m", "expression": {"nonportable_dialects": [{"dialect": dialect, "expression": sql}]}}
         ]
         importer = conv.OssietoOBML(legacy)
         ossie = conv.OBMLtoOssie(importer.convert()).convert()
         metric = next(m for m in ossie["metrics"] if m["name"] == "m")
-        return metric["expression"]["dialects"][0]["expression"], importer.warnings
+        return metric["expression"]["nonportable_dialects"][0]["expression"], importer.warnings
 
     def test_unique_keys_name_the_fields(self) -> None:
         obml = conv.OssietoOBML(_legacy_export()).convert()
@@ -241,7 +241,7 @@ class TestLegacyStashesFollowTheRename:
         dataset = ossie["datasets"][0]
         assert dataset["unique_keys"] == [["Net Amount"], ["amount"]]
         metric = ossie["metrics"][0]
-        assert metric["expression"]["dialects"][0]["expression"] == (
+        assert metric["expression"]["nonportable_dialects"][0]["expression"] == (
             'Orders."Net Amount" - Orders.amount'
         )
 
@@ -322,7 +322,7 @@ class TestSavedByOlderVersion:
         model = ossie
         assert model["datasets"][1]["unique_keys"] == [["Customer ID"]]
         metric = next(m for m in model["metrics"] if m["name"] == "m")
-        assert metric["expression"]["dialects"][0]["expression"] == (
+        assert metric["expression"]["nonportable_dialects"][0]["expression"] == (
             'SUM("Orders"."Net Amount") OVER ()'
         )
         back = conv.OssietoOBML(ossie).convert()
@@ -389,7 +389,7 @@ class TestRenamedFieldsDifferingOnlyByCase:
 
     @staticmethod
     def _sql(ossie: dict[str, Any]) -> dict[str, str]:
-        return {m["name"]: m["expression"]["dialects"][0]["expression"] for m in ossie["metrics"]}
+        return {m["name"]: m["expression"]["nonportable_dialects"][0]["expression"] for m in ossie["metrics"]}
 
     def test_import_of_an_older_export(self) -> None:
         ossie = conv.OBMLtoOssie(conv.OssietoOBML(self._legacy()).convert()).convert()

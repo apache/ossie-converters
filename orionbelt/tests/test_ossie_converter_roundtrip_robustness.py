@@ -65,7 +65,7 @@ class TestMetricRoundTripCodeVsName:
         # Ossie resolves ``<dataset>.<field>``: the dataset and field are named
         # after the OBML data object and column, not their physical codes.
         ossie = conv.OBMLtoOssie(self._OBML).convert()
-        sql = ossie["metrics"][0]["expression"]["dialects"][0]["expression"]
+        sql = ossie["metrics"][0]["expression"]["nonportable_dialects"][0]["expression"]
         assert sql == "SUM(Orders.Amount)"
 
     def test_measure_survives_round_trip(self) -> None:
@@ -87,7 +87,7 @@ class TestMetricRoundTripCodeVsName:
         # Snowflake-style Ossie: field display name != physical column code, and
         # the metric references the physical code. Must resolve, not drop.
         ossie = {
-            "version": "0.2.0.dev0",
+            "version": "0.3.0.dev0",
             "name": "sales",
             "datasets": [
                 {
@@ -97,7 +97,7 @@ class TestMetricRoundTripCodeVsName:
                         {
                             "name": "Amount",
                             "expression": {
-                                "dialects": [
+                                "nonportable_dialects": [
                                     {"dialect": "ANSI_SQL", "expression": "amount"}
                                 ]
                             },
@@ -110,7 +110,7 @@ class TestMetricRoundTripCodeVsName:
                 {
                     "name": "Revenue",
                     "expression": {
-                        "dialects": [
+                        "nonportable_dialects": [
                             {"dialect": "ANSI_SQL", "expression": "SUM(fact_orders.amount)"}
                         ]
                     },
@@ -129,7 +129,7 @@ class TestMetricRoundTripCodeVsName:
         # (column "Net Amount"), not a broken "{[Orders].[Net]} Amount" that
         # fails query resolution.
         ossie = {
-            "version": "0.2.0.dev0",
+            "version": "0.3.0.dev0",
             "name": "sales",
             "datasets": [
                 {
@@ -139,7 +139,7 @@ class TestMetricRoundTripCodeVsName:
                         {
                             "name": "Net Amount",
                             "expression": {
-                                "dialects": [
+                                "nonportable_dialects": [
                                     {"dialect": "ANSI_SQL", "expression": "net_amount"}
                                 ]
                             },
@@ -152,7 +152,7 @@ class TestMetricRoundTripCodeVsName:
                 {
                     "name": "Net Revenue",
                     "expression": {
-                        "dialects": [
+                        "nonportable_dialects": [
                             {
                                 "dialect": "ANSI_SQL",
                                 "expression": "SUM(fact_orders.net_amount)",
@@ -175,7 +175,7 @@ class TestMetricRoundTripCodeVsName:
         # are quoted identifiers. A metric referencing the bare physical code
         # must still resolve to a queryable measure, not fall through to LOSSY.
         ossie = {
-            "version": "0.2.0.dev0",
+            "version": "0.3.0.dev0",
             "name": "sales",
             "datasets": [
                 {
@@ -185,7 +185,7 @@ class TestMetricRoundTripCodeVsName:
                         {
                             "name": "Amount",
                             "expression": {
-                                "dialects": [
+                                "nonportable_dialects": [
                                     {"dialect": "ANSI_SQL", "expression": '"net_amount"'}
                                 ]
                             },
@@ -198,7 +198,7 @@ class TestMetricRoundTripCodeVsName:
                 {
                     "name": "Revenue",
                     "expression": {
-                        "dialects": [
+                        "nonportable_dialects": [
                             {
                                 "dialect": "ANSI_SQL",
                                 "expression": "SUM(fact_orders.net_amount)",
@@ -227,7 +227,7 @@ def _dim_dataset(name: str, source: str) -> dict[str, Any]:
         "fields": [
             {
                 "name": "order_date",
-                "expression": {"dialects": [{"dialect": "ANSI_SQL", "expression": "order_date"}]},
+                "expression": {"nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": "order_date"}]},
                 "data_type": "date",
                 "dimension": {},
             }
@@ -238,7 +238,7 @@ def _dim_dataset(name: str, source: str) -> dict[str, Any]:
 class TestDimensionNameCollision:
     def test_both_dimensions_survive(self) -> None:
         ossie = {
-            "version": "0.2.0.dev0",
+            "version": "0.3.0.dev0",
             "name": "sales",
             "datasets": [
                 _dim_dataset("Orders", "WH.PUBLIC.orders"),
@@ -274,7 +274,7 @@ class TestValidateOssieRobustness:
     def test_malformed_fields_does_not_raise(self) -> None:
         r = conv.validate_ossie(
             {
-                "version": "0.2.0.dev0",
+                "version": "0.3.0.dev0",
                 "name": "x", "datasets": [{"name": "D", "fields": "nope"}],
             }
         )
@@ -284,7 +284,7 @@ class TestValidateOssieRobustness:
         # The robustness guards must not suppress real semantic errors.
         r = conv.validate_ossie(
             {
-                "version": "0.2.0.dev0",
+                "version": "0.3.0.dev0",
                 "name": "m",
                 "datasets": [
                     {"name": "D", "source": "a.b.d", "fields": []},

@@ -28,7 +28,7 @@
 #   * LargeSale is derived and extends nothing, so the formula emitter takes its
 #     ref-scheme branch rather than the subtype branch that CardPayment in
 #     retail.yaml covers.
-version: 0.2.0.dev0
+version: 0.3.0.dev0
 name: RefScheme
 ontology:
 - concept: StoreNr
@@ -95,7 +95,7 @@ ontology:
 ontology_mappings:
 - name: ref_scheme_mapping
   semantic_model:
-    version: 0.2.0.dev0
+    version: 0.3.0.dev0
     name: Ref scheme semantic model
     datasets:
     - name: STORES
@@ -103,12 +103,12 @@ ontology_mappings:
       fields:
       - name: storeNr
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: storeNr
       - name: region
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: region
     - name: SALES
@@ -116,22 +116,22 @@ ontology_mappings:
       fields:
       - name: saleNr
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: saleNr
       - name: storeNr
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: storeNr
       - name: storeRegion
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: storeRegion
       - name: amount
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: amount
   concept_mappings:

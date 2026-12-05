@@ -34,8 +34,8 @@ def minimal_ossie_input(tmp_path: Path) -> Path:
               - name: id
                 datatype: Integer
                 expression:
-                  dialects:
-                    - dialect: ANSI_SQL
+                  nonportable_dialects:
+                    - dialect: OSSIE_SQL_2026
                       expression: id
         """
     )

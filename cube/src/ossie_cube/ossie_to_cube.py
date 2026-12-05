@@ -23,7 +23,7 @@ itself, plus -- when a prior import stashed them -- the original file paths and
 every Cube-only construct restored verbatim.
 
 Ossie features Cube has no field for (`unique_keys`, foreign-vendor
-`custom_extensions`, the structured form of `ai_context`) are parked under
+`nonportable_extensions`, the structured form of `ai_context`) are parked under
 `meta.ossie` rather than dropped, since Cube has a `meta` field at every level.
 That keeps `Ossie -> Cube -> Ossie` lossless as well.
 
@@ -47,6 +47,7 @@ from ._common import (
     DIALECT_ANSI,
     DIALECT_OSSIE_SQL,
     OSSIE_VERSION,
+    SQL_DIALECT_READERS,
     ConversionError,
     classify_metric_expression,
     cube_file,
@@ -56,6 +57,7 @@ from ._common import (
     foreign_vendor_extensions,
     generated_view_cubes,
     instructions_of,
+    is_referenceable_name,
     is_simple_identifier,
     load_yaml,
     ReferenceTables,
@@ -65,10 +67,13 @@ from ._common import (
     primary_key_operand,
     requalify_self_refs,
     read_stash,
+    write_stash,
+    relationship_binding,
     DOTTED_REF_RE,
     lookup_map,
     match_keys,
     normalize_identifier,
+    native_expression_signature,
     resolve_identifier,
     quoted_runs,
     split_dotted_ref,
@@ -77,13 +82,18 @@ from ._common import (
     sanitize_name,
     synonyms_of,
     uncollided_view_name,
+    unescape_braces_from_cube,
     view_file,
 )
+from ._dataset_metric import (count_key_signature, expression_fields, field_signatures,
+                              local_columns, origin_signature)
 from .converter_issues import IssueLog, IssueType
-from .expressions import (UnattributableSQL, aggregate_spans, native_tokens,
+from .expressions import (UnattributableSQL, aggregate_spans, date_unit_spans, native_tokens,
                           parse as parse_expression, qualify_bare_columns,
                           replace_bare_identifiers, unqualified_column_names,
                           unsplittable_aggregate_datasets)
+
+from .source_sql import restore_source_templates
 
 # The order Cube's own YAML documentation and generators use, so exported files
 # read the way a hand-authored model does.
@@ -133,9 +143,43 @@ def _convert_model(model, dialect, base_cube, issues):
         cube_names[ds_name] = sanitize_name(
             ds_name, f"Model '{name}': dataset", taken)
         taken.add(cube_names[ds_name].lower())
+    # Earlier imports use key_only fields for physical key and join columns.
+    # Rebuild those columns through the legacy resolver below.
+    for ds in dataset_list:
+        if ds.get("fields"):
+            ds["fields"] = [f for f in ds["fields"]
+                            if not read_stash(f).get("key_only")]
     datasets = {ds["name"]: ds for ds in dataset_list}
-
     relationships = model.get("relationships") or []
+    _declare_legacy_columns(datasets, relationships, model.get("metrics") or [], issues)
+    local_fields = {}
+    for ds_name, metric, scope in _dataset_metrics(datasets):
+        fields = datasets[ds_name].get("fields") or []
+        if not any(read_stash(field).get("raw_column") for field in fields):
+            continue
+        if pick_expression(metric.get("expression"), dialect)[0] is None:
+            continue
+        try:
+            used_fields = expression_fields(metric["expression"], [f["name"] for f in fields], scope)
+        except ConversionError:
+            continue  # The measure builder reports unusable local expressions.
+        local_fields.setdefault(ds_name, set()).update(used_fields)
+    for ds in dataset_list:
+        for field in ds.get("fields") or []:
+            stash = read_stash(field)
+            if not stash.get("raw_column"):
+                continue
+            expr, _ = pick_expression(field.get("expression"), dialect)
+            described = set(field) - {"name", "expression", "nonportable_extensions"}
+            if (described or set(stash) - {"raw_column"} or foreign_vendor_extensions(field)
+                    or field["name"] in local_fields.get(ds["name"], ())
+                    or (expr is not None and not is_simple_identifier(expr))):
+                # A local metric needs its field to survive import even if the
+                # join that originally declared the raw column is later removed.
+                stash.pop("raw_column")
+                stash.setdefault("public", False)
+                write_stash(field, stash)
+
     for rel in relationships:
         scope = f"Model '{name}': relationship '{rel.get('name', '<unnamed>')}'"
         if (require_str(rel, "from", scope) not in datasets
@@ -149,16 +193,17 @@ def _convert_model(model, dialect, base_cube, issues):
     # about which members exist, and so about `{CUBE.member}` vs `{CUBE}.column` and
     # where a measure lands.
     plan = {cube_names[ds_name]: _CubePlan.of(ds, cube_names[ds_name], dialect,
-                                              f"Model '{name}': dataset '{ds_name}'")
+                                              f"Model '{name}': dataset '{ds_name}'", issues)
             for ds_name, ds in datasets.items()}
 
     tables = _reference_tables(plan, cube_names)
 
-    joins_by_cube, join_parked_by_cube = _build_joins(
-        relationships, cube_names, issues)
+    base_relationships = relationships
+    joins_by_cube, join_parked_by_cube, relationships = _build_joins(
+        relationships, cube_names, issues, datasets, plan)
     measures_by_cube = _build_measures(
         model, cube_names, plan, tables, datasets, relationships, base_cube, dialect,
-        issues)
+        issues, joins_by_cube, base_relationships=base_relationships)
 
     # Cubes, grouped by the file they belong in: several datasets can share one
     # stashed original path, in which case they go back into the same file.
@@ -184,13 +229,40 @@ def _convert_model(model, dialect, base_cube, issues):
             for m in _member_entries(cube.get(key))
             if isinstance(m, dict) and m.get("name")]
 
+    restore_source_templates(cubes_by_name, datasets, cube_names)
+
+    # Cubes a previous import set aside because their source has no static form (a
+    # runtime template) go back verbatim, into the file they came from.
+    for cname, cube in (model_stash.get("templated_cubes") or {}).items():
+        if cname.lower() in {emitted.lower() for emitted in cubes_by_name}:
+            # Cube refuses two cubes of one name, so the stashed one cannot ride along.
+            raise ConversionError(
+                f"stashed cube '{cname}' has the name of a dataset in this model; "
+                f"rename the dataset or remove the stashed cube")
+        stashed = stashed_paths.get(cname)
+        path = (safe_relative_path(stashed, f"cube '{cname}'") if stashed
+                else cube_file(cname))
+        files_content.setdefault(path, {}).setdefault("cubes", []).append(cube)
+
     for vpath, views in _build_views(model, model_stash, cube_names, relationships,
                                      datasets, base_cube, emitted_members,
-                                     issues).items():
+                                     issues, base_relationships=base_relationships).items():
+        if any(p.dropped for p in plan.values()):
+            _drop_unavailable_view_members(views, cubes_by_name, emitted_members, issues)
         files_content.setdefault(vpath, {}).setdefault("views", []).extend(views)
 
     if not _a_view_carries_the_model(model_stash):
         _carry_model_on_a_cube(model, cubes_by_name, issues)
+
+    # Snapshot the final native definition, after key flags and stash overrides.
+    # Import can then report a Cube edit before restoring an authoritative saved
+    # expression. Presentation-only edits do not invalidate this record.
+    for cube in cubes_by_name.values():
+        for key in ("dimensions", "measures"):
+            for member in _member_entries(cube.get(key)):
+                parked = (member.get("meta") or {}).get("ossie") or {}
+                if parked.get("expression"):
+                    parked["expression_signature"] = native_expression_signature(member)
 
     files = {path: dump_yaml(content) for path, content in files_content.items()}
 
@@ -206,6 +278,101 @@ def _convert_model(model, dialect, base_cube, issues):
                 f"file of the same name; rename the dataset or the stashed file.")
         files[path] = text
     return files, issues
+
+
+def _declare_legacy_columns(datasets, relationships, model_metrics, issues):
+    """Keep accepting older warehouse documents whose keys name source columns.
+
+    Declared fields always win. Only an undeclared bare identifier receives the
+    old source-column interpretation; no datatype or calculation is inferred.
+    """
+    legacy_fields = {}
+    # Model metric placement depends on the declared fields. Reserve its possible
+    # measure names before creating any legacy fields.
+    model_metric_names = _model_metric_measure_names(model_metrics)
+
+    def declare(ds_name, names, scope):
+        ds = datasets.get(ds_name)
+        if ds is None or not isinstance(names, list):
+            return  # The ordinary structural validation diagnoses this.
+        lookup = lookup_map(f["name"] for f in ds.get("fields") or [])
+        aliases = legacy_fields.setdefault(ds_name, {})
+        metrics = ds.get("metrics")
+        metrics = metrics if isinstance(metrics, list) else []
+        metric_names = model_metric_names | _model_metric_measure_names(metrics) | {
+            sanitize_name(m["name"], "metric", set()).lower() for m in metrics
+            if isinstance(m, dict) and isinstance(m.get("name"), str)}
+        for index, name in enumerate(names):
+            if not is_simple_identifier(name) or resolve_identifier(lookup, name) is not None:
+                continue
+            key = normalize_identifier(name)
+            if key in aliases:
+                names[index] = aliases[key]
+                continue
+            field_name = name
+            if sanitize_name(name, scope, set()).lower() in metric_names:
+                base, suffix = f"source__{name}", 2
+                field_name = base
+                while (sanitize_name(field_name, scope, set()).lower() in metric_names
+                       or resolve_identifier(lookup, field_name) is not None):
+                    field_name, suffix = f"{base}_{suffix}", suffix + 1
+                aliases[key] = names[index] = field_name
+            field = {"name": field_name, "expression": {"nonportable_dialects": [
+                {"dialect": DIALECT_ANSI, "expression": name}]}}
+            write_stash(field, {"raw_column": True})
+            ds.setdefault("fields", []).append(field)
+            lookup = lookup_map(f["name"] for f in ds["fields"])
+            issues.add(IssueType.APPROXIMATED, scope,
+                       f"undeclared field '{ds_name}.{name}' interpreted as a legacy source "
+                       "column; declared a column-only field (key dimensions are private)")
+
+    for ds_name, ds in datasets.items():
+        declare(ds_name, ds.get("primary_key"), f"dataset '{ds_name}': primary_key")
+        if isinstance(ds.get("unique_keys"), list):
+            for index, key in enumerate(ds["unique_keys"]):
+                declare(ds_name, key, f"dataset '{ds_name}': unique_keys[{index}]")
+    for rel in relationships:
+        for side in ("from", "to"):
+            declare(rel.get(side), rel.get(side + "_columns"),
+                    f"relationship '{rel.get('name', '<unnamed>')}'")
+
+
+def _drop_unavailable_view_members(views, cubes, emitted_members, issues):
+    """A restored view must not reference fields or joins just dropped by export."""
+    for view in views:
+        if not isinstance(view.get("cubes"), list):
+            continue
+        kept = []
+        for entry in view.get("cubes") or []:
+            path = str(entry.get("join_path", "")).split(".")
+            if any(name not in cubes for name in path):
+                # Cubes in verbatim JS/Jinja files have no static member inventory.
+                kept.append(entry)
+                continue
+            unavailable = any(
+                right not in {j["name"] for j in cubes[left].get("joins") or []}
+                for left, right in zip(path, path[1:]))
+            if unavailable:
+                issues.add(IssueType.DROPPED_INVALID_REFERENCE, f"view '{view['name']}'",
+                           f"join_path '{entry.get('join_path')}' dropped because its join "
+                           "is unavailable after dropping fields without a usable dialect")
+                continue
+            members = set(emitted_members[path[-1]])
+            entry = dict(entry)
+            for key in ("includes", "excludes"):
+                values = entry.get(key)
+                if not isinstance(values, list):
+                    continue
+                retained = [v for v in values if (v.get("name") if isinstance(v, dict) else v)
+                            in members | {"*"}]
+                if retained != values:
+                    issues.add(IssueType.DROPPED_INVALID_REFERENCE, f"view '{view['name']}'",
+                               f"{key} on '{entry['join_path']}' dropped references to "
+                               "members that did not export")
+                entry[key] = retained
+            if entry.get("includes") != []:
+                kept.append(entry)
+        view["cubes"] = kept
 
 
 # --- ai_context -----------------------------------------------------------------
@@ -301,18 +468,25 @@ def _build_cube(ds, plan, tables, joins, measures, join_extensions, dialect,
     cube = {"name": cname}
 
     kind, value = parse_source(ds.get("source"), ds_name)
-    cube[kind] = value
+    cube[kind] = escape_braces_for_cube(value)
     if ds.get("description"):
         cube["description"] = escape_braces_for_cube(ds["description"])
 
     parked = {}
-    if ds.get("unique_keys"):
-        parked["unique_keys"] = [list(k) for k in ds["unique_keys"]]
+    if plan.unique_keys:
+        parked["unique_keys"] = [[plan.restored_fields[n] for n in k]
+                                 for k in plan.unique_keys]
+        # Same-named source columns retain the legacy spelling. Aliases,
+        # calculations, geo halves and column-only fields need explicit field
+        # semantics so import cannot reinterpret a field name as a column.
+        if any(n in plan.references or n in plan.inline_sql
+               for key in plan.unique_keys for n in key):
+            parked["key_fields"] = True
         issues.add(IssueType.PARKED_IN_META, scope,
                    "unique_keys have no Cube field; parked under meta.ossie")
     foreign = foreign_vendor_extensions(ds)
     if foreign:
-        parked["custom_extensions"] = foreign
+        parked["nonportable_extensions"] = foreign
     if plan.key_from_unique_keys:
         # Recorded before the meta is assembled, so re-import does not hand back a
         # `primary_key` the Ossie model never declared: `unique_keys` is restored on its
@@ -323,7 +497,7 @@ def _build_cube(ds, plan, tables, joins, measures, join_extensions, dialect,
         parked["join_extensions"] = join_extensions
         issues.add(IssueType.PARKED_IN_META, scope,
                    f"a Cube join carries no metadata field, so relationship "
-                   f"custom_extensions for {', '.join(sorted(join_extensions))} are "
+                   f"nonportable_extensions for {', '.join(sorted(join_extensions))} are "
                    f"parked under meta.ossie.join_extensions")
     cube_extras = dict(stash.get("cube_extras") or {})
     stashed_meta = cube_extras.pop("meta", None)
@@ -335,65 +509,47 @@ def _build_cube(ds, plan, tables, joins, measures, join_extensions, dialect,
     for item in sorted(stash.get("extra_joins") or [], key=lambda x: x.get("index", 0)):
         output_joins.insert(min(item.get("index", 0), len(output_joins)), item["join"])
 
-    dimensions, by_name_scalar, by_column, by_name_computed = _build_dimensions(
-        ds, plan, tables, dialect, issues)
-    # Resolve each `primary_key` entry to the dimension Cube should mark. A
-    # dimension only qualifies when it is *scalar* -- backed by a single source
-    # column -- because `primary_key: true` in Cube declares that dimension's own
-    # sql to be the key. A computed dimension would declare the wrong expression,
-    # and a merged geo dimension has no single sql at all, so neither counts even
-    # when its name matches. Anything left uncovered gets a private dimension.
+    dimensions = _build_dimensions(ds, plan, tables, dialect, issues)
+    # Keys name declared fields, including computed fields. A geo coordinate is
+    # the exception: its merged Cube dimension has no scalar SQL to mark as a key.
     pk_names = []
-    computed_keys = set(stash.get("computed_primary_key") or [])
     taken = {d["name"].lower() for d in dimensions}
+    # Measures have already been allocated. A private key dimension can choose a
+    # new name, whereas renaming those measures here would break view references.
+    taken.update(m["name"].lower() for m in (measures or []))
+    taken.update(n.lower() for n in plan.members)
     # `plan.primary_key`, not the dataset's own field: the plan is where the fallback to
     # `unique_keys` is resolved, and every stage has to agree on the answer.
     for entry in plan.primary_key:
-        entry = str(entry)
-        # Import records the *dimension name*, so the name match is checked first;
-        # a hand-authored model naming the source column resolves by column.
-        match = by_name_scalar.get(entry) or by_column.get(entry)
+        field = entry
+        if field in plan.dropped:
+            raise ConversionError(f"{scope}: key field '{entry}' has no usable expression")
+        member = plan.names.get(field)
+        match = next((d["name"] for d in dimensions if d["name"] == member
+                      and d.get("type") != "geo"), None)
         if match:
             pk_names.append(match)
             continue
-        # A dimension name import recorded because the Cube key was an expression:
-        # `primary_key: true` goes back on that dimension, so Cube keys on the same
-        # expression the source model did. Synthesizing one instead would read a column
-        # that does not exist. Only entries import flagged qualify -- for anything else
-        # a name match is not evidence, since Ossie `primary_key` names columns.
-        if entry in computed_keys and entry in by_name_computed:
-            pk_names.append(by_name_computed[entry])
-            continue
-        name = _unique_pk_dimension_name(entry, taken)
+        preferred = (stash.get("key_dimensions") or {}).get(plan.restored_fields[field], entry)
+        name = _unique_pk_dimension_name(preferred, taken)
         taken.add(name.lower())
-        detail = (f"primary key '{entry}' is not backed by a scalar dimension; "
-                  f"emitted as a non-public dimension with type 'string' (Cube "
-                  f"requires a type and Ossie carries none here)")
-        if name != entry:
-            detail += f", named '{name}' to avoid colliding with the existing member"
-        issues.add(IssueType.APPROXIMATED, scope, detail)
+        field_def = next(f for f in ds["fields"] if f["name"] == field)
+        ctype = _dimension_type(field_def, read_stash(field_def), f"{ds_name}.{field}", issues)
         dimensions.append({
-            "name": name, "sql": entry, "type": "string",
+            "name": name, "sql": plan.inline_sql[field], "type": ctype,
             "primary_key": True, "public": False,
-            # This dimension exists only to carry Cube's primary key; the Ossie model
-            # had no field for the column. Marked so re-import does not invent one.
-            "meta": {"ossie": {"synthetic_key": True}},
+            "meta": {"ossie": {"key_field": plan.restored_fields[field]}},
         })
         pk_names.append(name)
     for dim in dimensions:
         if dim["name"] in pk_names:
             dim["primary_key"] = True
-    # Whichever way the key arrived -- declared, or promoted from `unique_keys` -- what
-    # matters is whether the columns can be read back off the dimensions carrying them.
-    key_columns = list(plan.primary_key)
-    if key_columns and pk_names != key_columns:
-        # Import rebuilds the key from Cube *dimension* names, which are the columns only
-        # when they happen to coincide: a field `order_id` reading column `id` is marked
-        # as the key and comes back named `order_id`, and a synthesized `id_pk` comes back
-        # as `id_pk`. Both name something the table need not have, so the column list is
-        # recorded -- and only then, so a model whose names already agree keeps a clean
-        # round trip.
-        parked["primary_key"] = key_columns
+    # Native dimension names normally recover the field key directly. A merged
+    # geo coordinate needs the coordinate field name recorded instead.
+    key_fields = [plan.restored_fields[n] for n in plan.primary_key]
+    if key_fields and pk_names != key_fields:
+        parked["primary_key"] = key_fields
+        parked["key_fields"] = True
     if plan.key_from_unique_keys and pk_names:
         issues.add(IssueType.APPROXIMATED, scope,
                    f"no primary_key, so the first unique_keys entry "
@@ -426,6 +582,20 @@ def _build_cube(ds, plan, tables, joins, measures, join_extensions, dialect,
     if output_joins:
         cube["joins"] = output_joins
     measures = [_ordered(m, _MEASURE_KEY_ORDER) for m in (measures or [])]
+    bindings = None
+    for measure in measures:
+        parked = (measure.get("meta") or {}).get("ossie") or {}
+        origin = parked.get("dataset_metric")
+        if isinstance(origin, dict) and "signature" not in origin:
+            if bindings is None:
+                bindings = field_signatures(dimensions, cname)
+            origin = unescape_braces_from_cube(origin)
+            used_fields = expression_fields(origin["expression"], bindings, f"{cname}.{measure['name']}")
+            origin["bindings"] = {f: bindings[f] for f in sorted(used_fields)}
+            if key_signature := count_key_signature(measure, cube, dimensions):
+                origin["key_signature"] = key_signature
+            origin["signature"] = origin_signature(measure, origin)
+            parked["dataset_metric"] = escape_braces_for_cube(origin)
     # Measures a prior import could not express in Ossie (multi-stage ones) go back
     # at their original indices, interleaved with the ones rebuilt from metrics.
     for item in sorted(stash.get("extra_measures") or [],
@@ -477,6 +647,7 @@ class _CubePlan:
     all answers about the same cube, so they travel together.
 
     `names`     Ossie field name -> the Cube dimension name it becomes.
+    `restored_fields` the field names import emits (geo dimensions split again).
     `inline_sql` Ossie field name -> Cube SQL to substitute for it (a split geo half,
                 which exists only in Ossie and so has no member to reference).
     `references` the members that must be addressed as `{CUBE.member}`, keyed by every
@@ -486,34 +657,45 @@ class _CubePlan:
     `members`   every member name the cube will carry, stashed ones included -- what a
                 generated name has to avoid.
     `dropped`   fields with no expression in a usable dialect, which become no dimension.
-    `primary_key` the dataset's declared key columns.
+    `primary_key` the dataset's declared key fields.
+    `unique_keys` every canonical unique-key entry, including secondary keys.
+    `key_fields`  all fields needed to preserve either kind of key.
     """
 
     cname: str
     names: dict
     inline_sql: dict
+    restored_fields: dict
     references: dict
     lookup: dict
     members: frozenset
     dropped: frozenset
     primary_key: tuple
+    unique_keys: tuple
+    key_fields: frozenset
     key_from_unique_keys: bool
 
     @classmethod
-    def of(cls, ds, cname, dialect, scope):
+    def of(cls, ds, cname, dialect, scope, issues):
         names, inline_sql = _resolve_dimension_names(ds, dialect, scope)
         stash = read_stash(ds)
-        key, from_unique = _primary_key_columns(ds)
+        dropped = frozenset(_undialected_fields(ds, dialect))
+        key, unique_keys, from_unique = _primary_key_fields(ds, dropped, issues)
+        key_fields = frozenset(key) | frozenset(n for k in unique_keys for n in k)
         lookup = dict(names)
         lookup.update({dname: dname for dname in names.values()})
         return cls(
             cname=cname,
             names=names,
             inline_sql=inline_sql,
+            restored_fields={f["name"]: (f"{names[f['name']]}_{read_stash(f)['geo']['part']}"
+                                        if read_stash(f).get("geo") else names[f["name"]])
+                             for f in ds.get("fields") or []},
             references=_reference_members(ds, names, dialect),
             lookup=lookup,
             members=frozenset(
-                set(names.values())
+                {names[f["name"]] for f in ds.get("fields") or []
+                 if not read_stash(f).get("raw_column") or f["name"] in key_fields}
                 | {str(item["dimension"]["name"])
                    for item in (stash.get("extra_dimensions") or [])
                    if (item.get("dimension") or {}).get("name")}
@@ -521,14 +703,16 @@ class _CubePlan:
                    for item in (stash.get("extra_measures") or [])
                    if (item.get("measure") or {}).get("name")}
                 | _stashed_segment_names(stash)),
-            dropped=frozenset(_undialected_fields(ds, dialect)),
+            dropped=dropped,
             primary_key=key,
+            unique_keys=unique_keys,
+            key_fields=key_fields,
             key_from_unique_keys=from_unique,
         )
 
 
-def _primary_key_columns(ds):
-    """(key columns, whether they came from `unique_keys`).
+def _primary_key_fields(ds, dropped, issues):
+    """(canonical primary key, unique keys, whether primary came from unique keys).
 
     Cube needs a primary key on any cube that declares a join, and several source
     formats have no primary-key concept at all -- a Databricks metric view does not --
@@ -536,14 +720,38 @@ def _primary_key_columns(ds):
     just as well. Without that fallback the information sat parked in `meta.ossie` while
     Cube refused the model for want of exactly it.
     """
-    declared = [str(c) for c in (ds.get("primary_key") or [])]
+    names = lookup_map(f["name"] for f in ds.get("fields") or [])
+    def checked(key, label):
+        if not isinstance(key, list):
+            raise ConversionError(f"Dataset '{ds['name']}': {label} must be a list of field names")
+        resolved = []
+        for name in key:
+            field = resolve_identifier(names, name) if isinstance(name, str) else None
+            if field is None:
+                raise ConversionError(f"Dataset '{ds['name']}': {label} references undeclared "
+                                      f"field '{name}'")
+            resolved.append(field)
+        unavailable = [n for n in resolved if n in dropped]
+        if unavailable:
+            issues.add(IssueType.NO_USABLE_DIALECT, f"dataset '{ds['name']}': {label}",
+                       f"key dropped: fields {', '.join(unavailable)} have no usable "
+                       "expression; the entire constraint is dropped")
+            return []
+        return resolved
+    declared = checked(ds.get("primary_key") if ds.get("primary_key") is not None else [],
+                       "primary_key")
+    unique_keys = ds.get("unique_keys") if ds.get("unique_keys") is not None else []
+    if not isinstance(unique_keys, list):
+        raise ConversionError(f"Dataset '{ds['name']}': unique_keys must be a list of field lists")
+    unique = tuple(key for index, k in enumerate(unique_keys)
+                   if (key := tuple(checked(k, f"unique_keys[{index}]"))))
     if declared:
-        return tuple(declared), False
-    for candidate in (ds.get("unique_keys") or []):
-        columns = [str(c) for c in (candidate or [])]
+        return tuple(declared), unique, False
+    for candidate in unique:
+        columns = candidate
         if columns:
-            return tuple(columns), True
-    return (), False
+            return tuple(columns), unique, True
+    return (), unique, False
 
 
 def _reference_members(ds, dim_names, dialect):
@@ -559,6 +767,8 @@ def _reference_members(ds, dim_names, dialect):
         fname = field.get("name")
         dname = dim_names.get(fname)
         if not dname:
+            continue
+        if read_stash(field).get("raw_column"):
             continue
         expr, _ = pick_expression(field.get("expression"), dialect)
         if expr is None:
@@ -587,8 +797,8 @@ def _park_expression(parked, expression, used):
       have nowhere to go in Cube at all. Nothing short of the whole object brings them
       back, so a multi-dialect expression is parked entire.
     """
-    dialects = (expression or {}).get("dialects") or []
-    if len(dialects) > 1:
+    dialects = (expression or {}).get("nonportable_dialects") or []
+    if (expression or {}).get("sql") is not None or len(dialects) > 1:
         parked["expression"] = expression
         return
     if used is None and len(dialects) == 1:
@@ -636,7 +846,7 @@ def _geo_half_sql(field, geo, dialect, scope):
     the alias as it crosses)."""
     if geo.get("sql") is not None:
         return geo["sql"]
-    expr, _ = pick_expression(field.get("expression"), dialect)
+    expr, used = pick_expression(field.get("expression"), dialect)
     if expr is None:
         raise ConversionError(
             f"{scope}: geo half '{field.get('name')}' has no stashed sql and no "
@@ -644,7 +854,7 @@ def _geo_half_sql(field, geo, dialect, scope):
     expr = expr.strip()
     if is_simple_identifier(expr):
         return "{CUBE}." + expr
-    return qualify_bare_columns(expr)
+    return qualify_bare_columns(expr, used)
 
 
 def _resolve_dimension_names(ds, dialect, scope):
@@ -666,7 +876,9 @@ def _resolve_dimension_names(ds, dialect, scope):
     names, inline_sql = {}, {}
     taken = set()
     geo_halves = {}  # base -> {part: field name}, for validating the pair
-    for field in (ds.get("fields") or []):
+    # Real members keep their names; column-only dependencies take an unused
+    # private member name if materializing one would otherwise collide.
+    for field in sorted(ds.get("fields") or [], key=lambda f: bool(read_stash(f).get("raw_column"))):
         fname = require_str(field, "name", f"{scope}: field")
         geo = read_stash(field).get("geo")
         if geo:
@@ -696,9 +908,15 @@ def _resolve_dimension_names(ds, dialect, scope):
             names[fname] = base
             inline_sql[fname] = _geo_half_sql(field, geo, dialect, scope)
             continue
-        dname = sanitize_name(fname, f"{scope}: field", taken)
+        dname = (_unique_pk_dimension_name(fname, taken) if read_stash(field).get("raw_column")
+                 else sanitize_name(fname, f"{scope}: field", taken))
         taken.add(dname.lower())
         names[fname] = dname
+        if read_stash(field).get("raw_column"):
+            expr, _ = pick_expression(field.get("expression"), dialect)
+            if expr is not None:
+                inline_sql[fname] = ("{CUBE}." + expr if is_simple_identifier(expr)
+                                     else qualify_bare_columns(expr))
     for base, seen in geo_halves.items():
         missing = {"latitude", "longitude"} - set(seen)
         if missing:
@@ -711,14 +929,6 @@ def _resolve_dimension_names(ds, dialect, scope):
 def _build_dimensions(ds, plan, tables, dialect, issues):
     """Build a cube's dimensions from an Ossie dataset's fields.
 
-    Returns (dimensions, by_name_scalar, by_column, by_name_computed).
-
-    The first two maps hold only *scalar* dimensions (those whose expression is a
-    single source column), which are the ones Cube's `primary_key: true` can mark
-    without declaring something other than the column Ossie named. `by_name_computed`
-    holds the rest by name, except merged geo dimensions -- a computed dimension is
-    still the right thing to mark when Ossie's `primary_key` names it, because import
-    writes dimension *names* there and a computed key has no column to name instead.
     Fields carrying a `geo` stash are re-merged into the single Cube dimension they
     were split from.
     Dimension names come from `plan.names` (see `_resolve_dimension_names`) rather
@@ -727,7 +937,6 @@ def _build_dimensions(ds, plan, tables, dialect, issues):
     ds_name = ds["name"]
     cname = plan.cname
     dim_names = plan.names
-    by_name_scalar, by_column, by_name_computed = {}, {}, {}
     # Built by target dimension name rather than by list position: a geo dimension
     # is assembled from two fields that may appear in either order and need not be
     # adjacent, so an insertion index computed mid-loop is not a safe way to hold
@@ -738,6 +947,11 @@ def _build_dimensions(ds, plan, tables, dialect, issues):
         fname = require_str(field, "name", f"dataset '{ds_name}': field")
         stash = read_stash(field)
         dname = dim_names[fname]
+        if stash.get("raw_column"):
+            if fname not in plan.key_fields and fname not in plan.dropped:
+                continue
+            stash = {k: v for k, v in stash.items() if k != "raw_column"}
+            stash["public"] = False
         if dname not in order:
             order.append(dname)
         if "geo" in stash:
@@ -779,7 +993,7 @@ def _build_dimensions(ds, plan, tables, dialect, issues):
             # recommends -- and, unlike a `{member}` reference, it means the same
             # thing whether or not a field shadows the column's name.
             dim["sql"] = qualify_bare_columns(
-                ossie_expr_to_cube_sql(expr, cname, tables))
+                ossie_expr_to_cube_sql(expr, cname, tables), used)
         if stash.get("case") is not None:
             # A `case` dimension carries its conditions instead of `sql`, and Cube
             # rejects a dimension declaring both ("dimensions.size does not match any
@@ -792,9 +1006,11 @@ def _build_dimensions(ds, plan, tables, dialect, issues):
         if field.get("description"):
             dim["description"] = escape_braces_for_cube(field["description"])
         parked = {}
+        if stash.get("synthetic_key"):
+            parked["synthetic_key"] = True
         foreign = foreign_vendor_extensions(field)
         if foreign:
-            parked["custom_extensions"] = foreign
+            parked["nonportable_extensions"] = foreign
         # Cube's `type` is coarser than Ossie's `datatype` (Integer/Decimal/Float all
         # become `number`), so the precise one is parked whenever importing would not
         # recover it. `meta.ossie` is Cube-side, so this costs the Ossie document
@@ -818,7 +1034,7 @@ def _build_dimensions(ds, plan, tables, dialect, issues):
         # `sql`/`type` are an older stash shape, `dim_type` supplies the Cube type,
         # and `geo` was used to merge the halves back together.
         extras = {k: v for k, v in stash.items()
-                  if k not in ("sql", "type", "dim_type", "meta", "geo")}
+                  if k not in ("sql", "type", "dim_type", "meta", "geo", "synthetic_key")}
         meta = _build_meta(field.get("ai_context"), stash.get("meta"), parked)
         if meta:
             dim["meta"] = meta
@@ -826,14 +1042,6 @@ def _build_dimensions(ds, plan, tables, dialect, issues):
             dim[key] = value
 
         built[dname] = dim
-        if is_simple_identifier(expr):
-            # Scalar: this dimension is exactly one source column, so Cube can mark
-            # it as the key. Reachable by its own name and by that column's name.
-            by_name_scalar[dname] = dname
-            by_column.setdefault(expr.strip(), dname)
-        else:
-            by_name_computed[dname] = dname
-
     # Both halves are guaranteed present by _resolve_dimension_names, which
     # validates the pair before anything is built.
     for base, slot in geo_parts.items():
@@ -847,8 +1055,7 @@ def _build_dimensions(ds, plan, tables, dialect, issues):
 
     # A name in `order` with nothing built is a field dropped for want of a usable
     # dialect; it simply does not appear.
-    return ([built[n] for n in order if n in built], by_name_scalar, by_column,
-            by_name_computed)
+    return [built[n] for n in order if n in built]
 
 
 def _unique_pk_dimension_name(entry, taken):
@@ -934,7 +1141,7 @@ def _stashed_segment_names(stash):
             if isinstance(seg, dict) and seg.get("name")}
 
 
-def _build_joins(relationships, cube_names, issues):
+def _build_joins(relationships, cube_names, issues, datasets, plan):
     """Group Ossie relationships into per-cube `joins` lists.
 
     A stashed `declared_on`/`relationship` restores the original declaring side and
@@ -949,6 +1156,7 @@ def _build_joins(relationships, cube_names, issues):
     joins_by_cube = {}
     parked_by_cube = {}
     declared_targets = {}
+    kept_relationships = []
     for rel in relationships:
         rname = rel.get("name", "<unnamed>")
         from_cols = rel.get("from_columns") or []
@@ -962,6 +1170,19 @@ def _build_joins(relationships, cube_names, issues):
             raise ConversionError(
                 f"Relationship '{rname}': from_columns ({len(from_cols)}) and "
                 f"to_columns ({len(to_cols)}) must have the same length")
+
+        unavailable = []
+        for side, columns in (("from", from_cols), ("to", to_cols)):
+            target = plan[cube_names[rel[side]]]
+            for column in columns:
+                field = resolve_identifier(lookup_map(list(target.names)), str(column))
+                if field in target.dropped:
+                    unavailable.append(f"{rel[side]}.{field}")
+        if unavailable:
+            issues.add(IssueType.NO_USABLE_DIALECT, f"relationship '{rname}'",
+                       f"relationship dropped: fields {', '.join(unavailable)} have no "
+                       "usable expression; the entire join is dropped")
+            continue
 
         stash = read_stash(rel)
         from_cube = cube_names[rel["from"]]
@@ -993,15 +1214,46 @@ def _build_joins(relationships, cube_names, issues):
             own, other = from_cube, to_cube
             own_cols, other_cols = from_cols, to_cols
 
+        own_ds = rel["to"] if declared_on == to_cube else rel["from"]
+        other_ds = rel["from"] if declared_on == to_cube else rel["to"]
+        ds = datasets[own_ds]
+        if (not plan[own].primary_key and plan[own].dropped
+                and (ds.get("primary_key") or ds.get("unique_keys"))):
+            issues.add(IssueType.NO_USABLE_DIALECT, f"relationship '{rname}'",
+                       "join dropped: the declaring cube's required key was dropped "
+                       "because it has no usable expression")
+            continue
+
         join = {"name": other, "relationship": relationship}
-        if "sql" in stash:
-            join["sql"] = stash["sql"]
-        else:
-            join["sql"] = " AND ".join(
-                "{CUBE}." + str(a) + " = {" + other + "}." + str(b)
-                for a, b in zip(own_cols, other_cols))
+        def reference(dataset_name, column):
+            ds = datasets[dataset_name]
+            field = resolve_identifier(lookup_map(f["name"] for f in ds.get("fields") or []),
+                                       str(column))
+            if field is None:
+                raise ConversionError(f"Relationship '{rname}': '{column}' is not a "
+                                      f"declared field of '{dataset_name}'")
+            target = cube_names[dataset_name]
+            if field in plan[target].dropped:
+                raise ConversionError(f"Relationship '{rname}': field '{dataset_name}.{field}' "
+                                      "has no usable expression")
+            if field in plan[target].inline_sql:
+                sql = plan[target].inline_sql[field]
+                return sql if target == own else requalify_self_refs(sql, target)
+            alias = "CUBE" if target == own else target
+            member = plan[target].names[field]
+            return ("{" + alias + "." + member + "}" if field in plan[target].references
+                    else "{" + alias + "}." + member)
+        generated_sql = " AND ".join(
+            reference(own_ds, a) + " = " + reference(other_ds, b)
+            for a, b in zip(own_cols, other_cols))
+        unchanged = ("field_binding" not in stash
+                     or stash["field_binding"] == relationship_binding(rel, datasets))
+        join["sql"] = stash["sql"] if "sql" in stash and unchanged else generated_sql
+        if "sql" in stash and not unchanged:
+            issues.add(IssueType.APPROXIMATED, f"relationship '{rname}'",
+                       "declared field bindings changed; regenerated the native join SQL")
         for key, value in stash.items():
-            if key not in ("declared_on", "relationship", "sql"):
+            if key not in ("declared_on", "relationship", "sql", "field_binding"):
                 join[key] = value
         if rel.get("ai_context"):
             # A Cube join entry takes only name/sql/relationship -- no `meta` -- so
@@ -1030,38 +1282,59 @@ def _build_joins(relationships, cube_names, issues):
         existing[other] = rname
         joins_by_cube.setdefault(own, []).append(
             _ordered(join, ["name", "sql", "relationship"]))
-    return joins_by_cube, parked_by_cube
+        kept_relationships.append(rel)
+    return joins_by_cube, parked_by_cube, kept_relationships
 
 
 # --- measures -------------------------------------------------------------------
 
+def _model_metric_measure_names(metrics):
+    names = set()
+    for metric in metrics:
+        if not isinstance(metric, dict) or not isinstance(metric.get("name"), str):
+            continue
+        stash = read_stash(metric)
+        # Dataset imports record their native member separately from a name
+        # override. Use the same precedence as _build_dataset_measures so a
+        # legacy key cannot claim the member selected by a saved view.
+        pinned = stash.get("name") or stash.get("dataset_metric_member")
+        names.add((pinned or sanitize_name(metric["name"], "metric", set())).lower())
+        measure = stash.get("measure")
+        if isinstance(measure, dict) and measure.get("name"):
+            names.add(str(measure["name"]).lower())
+    return names
+
+
+def _joined_datasets(joins_by_cube, root):
+    """The cubes reachable through the joins actually emitted for this export."""
+    seen, pending = set(), [root]
+    while pending:
+        cube = pending.pop()
+        if cube not in seen:
+            seen.add(cube)
+            pending.extend(join["name"] for join in joins_by_cube.get(cube, ()))
+    return seen
+
+
 def _build_measures(model, cube_names, plan, tables, datasets, relationships,
-                    base_cube, dialect, issues):
+                    base_cube, dialect, issues, joins_by_cube, *, base_relationships=None):
     """Group Ossie metrics into per-cube `measures` lists."""
     name = model.get("name", "<unnamed>")
     base_cache = []
     def resolve_base():
         if not base_cache:
             base_cache.append(cube_names[_pick_base_cube(
-                name, datasets, relationships, base_cube)])
+                name, datasets, (relationships if base_relationships is None
+                                 else base_relationships), base_cube)])
         return base_cache[0]
 
     # Every measure name the metrics will produce, reserved up front. Allocating part
     # names against only the measures built *so far* made the conversion order-
     # dependent: a composite `ratio` ahead of a metric named `ratio_part_1` took that
     # name first and the later metric then collided, while the reverse order worked.
-    reserved = set()
-    for metric in (model.get("metrics") or []):
-        mstash = read_stash(metric)
-        raw = metric.get("name")
-        if not isinstance(raw, str):
-            continue
-        reserved.add((mstash.get("name")
-                      or sanitize_name(raw, "metric", set())).lower())
-        if isinstance(mstash.get("measure"), dict):
-            stashed_name = mstash["measure"].get("name")
-            if stashed_name:
-                reserved.add(str(stashed_name).lower())
+    reserved = _model_metric_measure_names(model.get("metrics") or [])
+    for _, metric, scope in _dataset_metrics(datasets):
+        reserved.add(sanitize_name(metric["name"], scope, set()).lower())
 
     # Which datasets declare each field name, for attributing an unqualified
     # column in a metric expression. Both spellings count -- the Ossie field name
@@ -1075,7 +1348,11 @@ def _build_measures(model, cube_names, plan, tables, datasets, relationships,
     refs = _MetricReferences(model, dialect, tables, resolve_base, name,
                              field_owners, set(cube_names.values()), issues)
 
+    restored_fields = _restored_field_names(datasets, cube_names, plan)
     measures_by_cube = {}
+    _build_dataset_measures(datasets, cube_names, plan, tables, measures_by_cube,
+                            dialect, issues, name, refs)
+    refs.reserve_dataset_members(measures_by_cube, plan, reserved)
     for metric in (model.get("metrics") or []):
         mname_raw = require_str(metric, "name", "metric")
         scope = f"metric '{mname_raw}'"
@@ -1090,9 +1367,11 @@ def _build_measures(model, cube_names, plan, tables, datasets, relationships,
             # only the spellings regeneration would not reproduce); restore it
             # verbatim and re-inject the natively mapped metadata.
             measure = dict(stash["measure"])
-            measure["name"] = mname
-            _apply_measure_metadata(metric, measure, stash)
             target = refs.cube_of_metric(mname_raw)
+            measure["name"] = refs.native_name(mname_raw)
+            _apply_measure_metadata(
+                _restored_model_metric(metric, restored_fields, tables, cube_names), measure, stash)
+            _record_model_metric_name(measure, mname_raw, mname, stash, issues, target)
             _place(measures_by_cube, target, measure, name)
             continue
 
@@ -1126,14 +1405,15 @@ def _build_measures(model, cube_names, plan, tables, datasets, relationships,
             continue
         referenced = refs.datasets_pointed_at(expr, expression_dialect)
         target = refs.cube_of_metric(mname_raw)
+        original_name, mname = mname, refs.native_name(mname_raw)
 
-        if len(referenced) > 1:
+        if len(referenced) > 1 and not (
+            stash.get("sql") and referenced <= _joined_datasets(joins_by_cube, target)
+        ):
             # Cube resolves a cross-cube member reference by adding an implicit join,
             # so the model needs a join path between these cubes -- which Ossie's
             # expression does not state and this converter cannot verify. Reported for
-            # every shape the measure can take: it used to be raised only from the
-            # calculated-measure fallback, so a decomposed metric (the shape with the
-            # *most* cross-cube references) reported nothing at all.
+            # generated measures and for restored SQL whose joins cannot be verified.
             issues.add(IssueType.APPROXIMATED, scope,
                        f"expression spans datasets {', '.join(sorted(referenced))}; "
                        f"Cube reaches the others from '{target}' through an implicit "
@@ -1167,16 +1447,297 @@ def _build_measures(model, cube_names, plan, tables, datasets, relationships,
             measure = _measure_from_expression(
                 expr, target, mname, stash, plan, refs,
                 expression_dialect=expression_dialect)
-        _apply_measure_metadata(metric, measure, stash, expression_dialect,
-                                decomposed=decomposed)
+        _apply_measure_metadata(_restored_model_metric(metric, restored_fields, tables, cube_names),
+                                measure, stash, expression_dialect, decomposed=decomposed)
         # Cube-only keys import found on the measure (`format`, `drill_members`,
         # `public`, ...) ride flat in the stash -- the same protocol dimensions
         # use -- and go back onto the rebuilt measure as written.
         for key, value in stash.items():
             if key not in _METRIC_STASH_CONSUMED:
                 measure[key] = value
+        _record_model_metric_name(measure, mname_raw, original_name, stash, issues, target)
         _place(measures_by_cube, target, measure, name)
     return measures_by_cube
+
+
+def _record_model_metric_name(measure, raw_name, requested_name, stash, issues, target):
+    """Keep the Ossie name when its native slot belongs to a dataset metric."""
+    native_name = measure["name"]
+    parked = measure.setdefault("meta", {}).setdefault("ossie", {})
+    parked["model_scoped"] = True
+    if native_name != requested_name or stash.get("model_metric_name"):
+        parked["model_metric_name"] = escape_braces_for_cube(raw_name)
+    if native_name != requested_name:
+        issues.add(IssueType.APPROXIMATED, f"metric '{raw_name}'",
+                   f"dataset metric keeps its Cube member name; model metric exported as "
+                   f"'{target}.{native_name}'")
+
+
+def _dataset_metrics(datasets):
+    """Dataset metrics have a local namespace shared with the dataset's fields."""
+    for ds_name, ds in datasets.items():
+        metrics = ds.get("metrics", [])
+        if metrics is None:
+            metrics = []
+        if not isinstance(metrics, list):
+            raise ConversionError(f"Dataset '{ds_name}': 'metrics' must be a list")
+        taken = {normalize_identifier(f["name"]) for f in ds.get("fields") or []}
+        for metric in metrics:
+            scope = f"dataset '{ds_name}' metric"
+            if not isinstance(metric, dict):
+                raise ConversionError(f"{scope} must be a mapping")
+            raw = require_str(metric, "name", scope)
+            scope += f" '{raw}'"
+            key = normalize_identifier(raw)
+            if key in taken:
+                raise ConversionError(
+                    f"{scope}: fields and metrics share one dataset namespace; "
+                    f"name '{raw}' is declared more than once")
+            taken.add(key)
+            yield ds_name, metric, scope
+
+
+def _qualify_dataset_metric(expr, dialect, dataset, fields, scope, renamed_fields=None,
+                            raw_columns=None):
+    """Rewrite only parsed column spans, preserving literals and SQL spelling."""
+    expr = expr.strip()
+    quote = "`" if dialect in BACKTICK_DIALECTS else '"'
+
+    def reference(name, quoted=False):
+        return (name if not quoted and is_referenceable_name(name)
+                else quote + name.replace(quote, quote * 2) + quote)
+
+    replacements = {}
+    for column, field in local_columns(expr, dialect, fields, scope):
+        ident = column.this
+        start, end = ident.meta.get("start"), ident.meta.get("end")
+        if field is None:
+            if raw_columns is None:
+                continue  # Preserve source.column in the restored Ossie expression.
+            first = column.parts[0].meta.get("start")
+            if not all(isinstance(i, int) for i in (first, start, end)):
+                raise ConversionError(f"{scope}: cannot resolve '{column.sql()}' in SQL")
+            sentinel = f"__ossie_source_{len(raw_columns)}__"
+            while sentinel.casefold() in expr.casefold():
+                sentinel += "_"
+            raw_columns[sentinel] = "{CUBE}." + escape_braces_for_cube(expr[start:end + 1])
+            replacements[first, end + 1] = sentinel
+            continue
+        if not isinstance(start, int) or not isinstance(end, int):
+            raise ConversionError(f"{scope}: cannot resolve field '{ident.name}' in SQL")
+        field = (renamed_fields or {}).get(field, field)
+        replacements[start, end + 1] = (
+            reference(dataset) + "." + reference(field) if dataset is not None
+            else reference(field, quoted=bool(ident.args.get("quoted"))))
+    for (start, end), replacement in sorted(replacements.items(), reverse=True):
+        expr = expr[:start] + replacement + expr[end:]
+    return expr
+
+
+def _restored_field_names(datasets, cube_names, plan):
+    # The field resolver also knows declared keys, legacy columns and split geo
+    # fields. Use the same final aliases for dataset and saved model metrics.
+    return {cname: {field: member for field, member in p.restored_fields.items()
+                    if field not in p.dropped}
+            for cname, p in plan.items()}
+
+
+def _restored_model_metric(metric, restored_fields, tables, cube_names):
+    """Rebind saved SQL to the field and dataset names emitted on re-import."""
+    renamed_datasets = lookup_map({name: cube for name, cube in cube_names.items() if name != cube})
+
+    def rewrite(sql, dialect):
+        tree = parse_expression(sql, dialect)
+        if tree is None:
+            return sql
+        replacements = {}
+        leading = len(sql) - len(sql.lstrip())
+        for column in tree.find_all(sqlglot.exp.Column):
+            if len(column.parts) != 2:
+                continue
+            owner, field = column.parts
+            def written(identifier):
+                return ('"' + identifier.name.replace('"', '""') + '"'
+                        if identifier.args.get("quoted") else identifier.name)
+            cube = resolve_identifier(tables.datasets, written(owner))
+            names = restored_fields.get(cube)
+            if names is None:
+                continue
+            original = resolve_identifier(lookup_map(names.keys()), written(field))
+            if original is None:
+                continue
+            replacements_to_make = []
+            if names[original] != original:
+                replacements_to_make.append((field, names[original]))
+            renamed_owner = resolve_identifier(renamed_datasets, written(owner))
+            if renamed_owner is not None:
+                replacements_to_make.append((owner, renamed_owner))
+            for identifier, replacement in replacements_to_make:
+                start, end = identifier.meta.get("start"), identifier.meta.get("end")
+                if not isinstance(start, int) or not isinstance(end, int):
+                    continue
+                quote = "`" if dialect in BACKTICK_DIALECTS else '"'
+                if identifier.args.get("quoted") or not is_referenceable_name(replacement):
+                    replacement = quote + replacement.replace(quote, quote * 2) + quote
+                replacements[start + leading, end + leading + 1] = replacement
+        for (start, end), replacement in sorted(replacements.items(), reverse=True):
+            sql = sql[:start] + replacement + sql[end:]
+        return sql
+
+    expression = metric.get("expression") or {}
+    restored = dict(expression)
+    if expression.get("sql") is not None:
+        restored["sql"] = rewrite(expression["sql"], DIALECT_OSSIE_SQL)
+    if expression.get("nonportable_dialects") is not None:
+        restored["nonportable_dialects"] = [
+            {**entry, "expression": rewrite(entry["expression"], entry["dialect"])}
+            if entry["dialect"] in {*SQL_DIALECT_READERS, DIALECT_OSSIE_SQL} else dict(entry)
+            for entry in expression["nonportable_dialects"]
+        ]
+    return {**metric, "expression": restored}
+
+
+def _build_dataset_measures(datasets, cube_names, plan, tables, measures_by_cube,
+                            dialect, issues, model_name, model_refs):
+    # Local expressions contain no metric references, so model-level metric names
+    # must never shadow their fields. Ownership comes from the declaring dataset,
+    # including COUNT(*) and other expressions with no field reference.
+    # Import splits merged geo dimensions back into coordinate fields. Those
+    # names, rather than the merged member name, define the restored namespace.
+    restored_fields = _restored_field_names(datasets, cube_names, plan)
+    restored_names = {c: {normalize_identifier(n) for n in fields.values()}
+                      for c, fields in restored_fields.items()}
+    pinned_members = {}
+    for ds_name, metric, _ in _dataset_metrics(datasets):
+        stash = read_stash(metric)
+        if pinned := stash.get("name") or stash.get("dataset_metric_member"):
+            pinned_members.setdefault(ds_name, set()).add(pinned.lower())
+    for ds_name, metric, scope in _dataset_metrics(datasets):
+        target = cube_names[ds_name]
+        fields = [f["name"] for f in datasets[ds_name].get("fields") or []]
+        aliases = {field: member for field, member in restored_fields[target].items()
+                   if field != member}
+        expression = metric["expression"]
+        restored_expression = expression
+        if expression.get("sql") is not None:
+            try:
+                sql = _qualify_dataset_metric(expression["sql"], DIALECT_OSSIE_SQL,
+                                              None, fields, scope, aliases)
+            except ConversionError as exc:
+                expression = {key: value for key, value in expression.items() if key != "sql"}
+                restored_expression = expression
+                issues.add(IssueType.APPROXIMATED, scope,
+                           f"{exc}; ignored the primary SQL expression")
+            else:
+                if aliases:
+                    restored_expression = {**expression, "sql": sql}
+        expr, used = pick_expression(expression, dialect)
+        if expr is None:
+            issues.add(IssueType.NO_USABLE_DIALECT, scope,
+                       "no ANSI_SQL expression and no warehouse dialect Cube could "
+                       "pass through; metric dropped")
+            continue
+        _report_dialect_fallback(issues, scope, used, dialect)
+        raw_columns = {}
+        try:
+            qualified = _qualify_dataset_metric(expr, used, ds_name, fields, scope,
+                                                raw_columns=raw_columns)
+        except ConversionError as exc:
+            issues.add(IssueType.DROPPED_NO_CUBE_EQUIVALENT, scope, f"{exc}; metric dropped")
+            continue
+        refs = _MetricReferences({}, dialect, tables, lambda: None, model_name,
+                                 {}, set(cube_names.values()), issues, raw_columns=raw_columns)
+        missing = _references_a_dropped_field(qualified, tables, cube_names, plan, used)
+        if missing:
+            issues.add(IssueType.NO_USABLE_DIALECT, scope,
+                       f"references {', '.join(sorted(missing))}, which has no "
+                       "expression in a usable dialect; metric dropped")
+            continue
+        stash = read_stash(metric)
+        pinned = stash.get("name") or stash.get("dataset_metric_member")
+        mname = pinned or sanitize_name(metric["name"], scope, set())
+        taken = {m["name"].lower() for m in measures_by_cube.get(target, [])}
+        taken.update(n.lower() for n in plan[target].members)
+        if not pinned:
+            taken.update(pinned_members.get(ds_name, ()))
+
+        def occupied(candidate):
+            return (candidate.lower() in taken or
+                    (not pinned and model_refs.requests_member(target, candidate)))
+
+        # A restored local identity has priority. For newly authored names keep
+        # the original rule: a model-level measure gets its requested slot.
+        if occupied(mname):
+            base = f"{target}__{mname}"
+            mname, suffix = base, 2
+            while occupied(mname):
+                mname, suffix = f"{base}_{suffix}", suffix + 1
+        if "measure" in stash:
+            measure = {**stash["measure"], "name": mname}
+        else:
+            measure = _measure_from_expression(
+                qualified, target, mname, stash, plan, refs, expression_dialect=used)
+        # Store the local expression with its scope, rather than handing the
+        # model-level importer an unqualified expression in the wrong namespace.
+        translated = {**metric, "expression": {"nonportable_dialects": [
+            {"dialect": used, "expression": qualified}]}}
+        _apply_measure_metadata(translated, measure, stash, used)
+        if aliases and restored_expression.get("nonportable_dialects"):
+            # Fields re-import under their sanitized Cube identifiers. A local
+            # expression must name those fields too, rather than restore dangling
+            # references such as "Net Amount" when its field is now net_amount.
+            entries = []
+            for entry in restored_expression.get("nonportable_dialects") or []:
+                if entry["dialect"] not in {*SQL_DIALECT_READERS, DIALECT_OSSIE_SQL}:
+                    issues.add(
+                        IssueType.APPROXIMATED, scope,
+                        f"field names were sanitized, but the opaque "
+                        f"{entry['dialect']} alternative cannot be rewritten; "
+                        "preserved unchanged for review")
+                    entries.append(entry)
+                    continue
+                try:
+                    rewritten = _qualify_dataset_metric(entry["expression"], entry["dialect"],
+                                                        None, fields, scope, aliases)
+                except ConversionError as exc:
+                    issues.add(IssueType.DROPPED_NO_CUBE_EQUIVALENT, scope, f"{exc}; metric dropped")
+                    break
+                entries.append({**entry, "expression": rewritten})
+            else:
+                restored_expression = {**restored_expression, "nonportable_dialects": entries}
+            if len(entries) != len(restored_expression["nonportable_dialects"]):
+                continue
+        try:
+            expression_fields(restored_expression, restored_fields[target].values(), scope)
+        except ConversionError as exc:
+            issues.add(IssueType.DROPPED_NO_CUBE_EQUIVALENT, scope, f"{exc}; metric dropped")
+            continue
+        for key, value in stash.items():
+            if key not in _METRIC_STASH_CONSUMED:
+                measure[key] = value
+        local_name = metric["name"]
+        if normalize_identifier(local_name) in restored_names[target]:
+            local_name, suffix = mname, 2
+            while normalize_identifier(local_name) in restored_names[target]:
+                local_name, suffix = f"{mname}_{suffix}", suffix + 1
+            issues.add(
+                IssueType.APPROXIMATED, scope,
+                f"restored field names would collide with this metric's name; "
+                f"the restored dataset metric is named '{local_name}'")
+        restored_names[target].add(normalize_identifier(local_name))
+        origin = {"name": local_name, "expression": restored_expression}
+        overrides = {k: stash[k] for k in ("name", "sql", "type", "filters", "measure")
+                     if k in stash}
+        if local_name != metric["name"] and local_name != mname:
+            # A restored field (for example a geo half) can occupy the original
+            # local metric name without occupying its Cube measure name. Keep
+            # that native identity when the Ossie-only name must change.
+            overrides.setdefault("name", mname)
+        if overrides:
+            origin["overrides"] = overrides
+        measure.setdefault("meta", {}).setdefault("ossie", {})["dataset_metric"] = (
+            escape_braces_for_cube(origin))
+        _place(measures_by_cube, target, measure, model_name)
 
 
 # Metric stash keys the exporter consumes itself rather than writing onto the
@@ -1184,7 +1745,8 @@ def _build_measures(model, cube_names, plan, tables, datasets, relationships,
 # (`sql`, `filters`, `type`), natively mapped metadata (`title`, `meta`), and the
 # legacy whole-measure record (`measure`).
 _METRIC_STASH_CONSUMED = frozenset(
-    {"cube", "measure", "sql", "filters", "type", "name", "title", "meta"})
+    {"cube", "measure", "sql", "filters", "type", "name", "title", "meta",
+     "model_metric_name", "dataset_metric_member", "integer_sum_grain", "integer_sum_keys"})
 
 
 def _pinned_cube(stash, metric_name, known_cubes, issues):
@@ -1267,14 +1829,18 @@ class _MetricReferences:
     """
 
     def __init__(self, model, dialect, tables, resolve_base, model_name,
-                 field_owners, known_cubes, issues):
+                 field_owners, known_cubes, issues, *, raw_columns=None):
         self._tables = tables
+        self._raw_columns = raw_columns or {}
         self._resolve_base = resolve_base
         self._model_name = model_name
         self._field_owners = field_owners  # match key -> {cubes declaring the field}
         self._index = {}     # match key -> canonical key
         self._native_masks = {}  # (text, target, dialect) -> native reference masks
         self._details = {}   # canonical key -> {measure, stash_cube, expr, cube}
+        self._local_members = {}
+        self._reserved_names = set()
+        self._allocated_names = {}
         for metric in (model.get("metrics") or []):
             raw = metric.get("name")
             if not isinstance(raw, str):
@@ -1298,6 +1864,41 @@ class _MetricReferences:
                 "verbatim": "measure" in stash,
                 "cube": None,
             }
+
+    def requests_member(self, target, name):
+        """Whether an unallocated model metric wants this native slot."""
+        return any(detail["measure"].lower() == name.lower()
+                   and (detail["expr"] is not None or detail["verbatim"])
+                   and self._cube_of(key, ()) == target
+                   for key, detail in self._details.items())
+
+    def reserve_dataset_members(self, measures_by_cube, plan, reserved):
+        self._local_members = {c: {m["name"].lower() for m in measures}
+                               for c, measures in measures_by_cube.items()}
+        self._reserved_names = reserved
+        reserved.update(n for members in self._local_members.values() for n in members)
+        self._occupied_members = {c: {n.lower() for n in p.members} for c, p in plan.items()}
+
+    def native_name(self, written_name):
+        return self._native_name(resolve_identifier(self._index, written_name))
+
+    def _native_name(self, key):
+        name = self._details[key]["measure"]
+        if not self._local_members:
+            return name
+        target = self._cube_of(key, ())
+        if name.lower() not in self._local_members.get(target, ()):
+            return name
+        slot = (target, name.lower())
+        if slot not in self._allocated_names:
+            base = f"{target}__{name}"
+            alias, suffix = base, 2
+            while (alias.lower() in self._reserved_names
+                   or alias.lower() in self._occupied_members[target]):
+                alias, suffix = f"{base}_{suffix}", suffix + 1
+            self._allocated_names[slot] = alias
+            self._reserved_names.add(alias.lower())
+        return self._allocated_names[slot]
 
     def _referenced_in(self, text, source_dialect=None):
         """{bare identifier -> canonical metric key} for `text`'s metric references.
@@ -1473,7 +2074,7 @@ class _MetricReferences:
             f"Model '{self._model_name}': metric reference cycle: {named}. Cube "
             f"refuses cyclic member references; break the cycle in the Ossie model.")
 
-    def to_cube_sql(self, text, target, context=None, source_dialect=None):
+    def to_cube_sql(self, text, target, context=None, source_dialect=None, context_offset=None):
         """`ossie_expr_to_cube_sql`, with metric references rendered as measures.
 
         Each referenced name is masked with a sentinel identifier first, so the
@@ -1499,25 +2100,44 @@ class _MetricReferences:
         is, while a genuine bare column in glue text still qualifies.
         """
         whole = context if context is not None else text
+        units = date_unit_spans(whole, source_dialect) if context_offset is not None else []
         attributed = {name: f"{cube}.{name}"
                       for name, cube in self._fields_in(whole, source_dialect).items()}
+        unit_marker = "__ossie_unit_"
+        if units:
+            # Avoid markers present in the expression or introduced by field/reference rewriting.
+            avoid = [
+                whole,
+                *attributed.values(),
+                *self._tables.datasets.values(),
+                *(v for mapping in (self._tables.references, self._tables.columns,
+                                    self._tables.inline_sql)
+                  for fields in mapping.values() for v in fields.values()),
+            ]
+            while any(unit_marker in s for s in avoid):
+                unit_marker += "alt_"
         masks, substitutions = {}, {}
         for i, (written, key) in enumerate(
                 sorted(self._referenced_in(whole, source_dialect).items())):
             sentinel = f"__ossie_mref_{i}__"
             masks[written] = sentinel
-            detail = self._details[key]
             cube = self._cube_of(key, ())
+            member = self._native_name(key)
             substitutions[sentinel] = (
-                "{" + detail["measure"] + "}" if cube == target
-                else "{" + cube + "." + detail["measure"] + "}")
+                "{" + member + "}" if cube == target else "{" + cube + "." + member + "}")
 
         native = self._native_reference_masks(whole, target, source_dialect)
         native_pattern = (re.compile("|".join(map(re.escape, sorted(native, key=len,
                                                                   reverse=True))))
                           if native else None)
 
-        def convert(fragment):
+        def convert(fragment, offset=None):
+            if offset is not None:
+                for start, end in reversed(units):
+                    if offset <= start and end <= offset + len(fragment):
+                        sentinel = f"{unit_marker}{start}__"
+                        substitutions[sentinel] = whole[start:end]
+                        fragment = fragment[:start - offset] + sentinel + fragment[end - offset:]
             if native_pattern:
                 # Token starts exclude text inside native (including raw/triple)
                 # literals, even if it contains an otherwise identical reference.
@@ -1530,20 +2150,23 @@ class _MetricReferences:
                     return sentinel
                 fragment = native_pattern.sub(replace, fragment)
             fragment = _mask_native_literals(fragment, source_dialect, substitutions)
-            fragment = replace_bare_identifiers(fragment, attributed)
-            fragment = replace_bare_identifiers(fragment, masks)
+            fragment = replace_bare_identifiers(fragment, attributed, source_dialect)
+            fragment = replace_bare_identifiers(fragment, masks, source_dialect)
             return ossie_expr_to_cube_sql(fragment, target, self._tables)
 
-        out = convert(text)
+        out = convert(text, context_offset)
         # Whatever bare identifiers remain are raw columns (the metric references
         # are sentinels at this point), so they get the same `{CUBE}.column`
         # qualification every other generated member SQL does. The names are taken
         # from the converted whole and only *applied* to the fragment, which is the
         # part `qualify_bare_columns` cannot do for itself.
         names = unqualified_column_names(
-            out if context is None else convert(whole), source_dialect)
+            out if context is None else convert(whole, 0), source_dialect)
         out = replace_bare_identifiers(
-            out, {name: "{CUBE}." + name for name in names or ()})
+            out, {name: "{CUBE}." + name for name in names or ()}, source_dialect)
+        for sentinel, raw in self._raw_columns.items():
+            substitutions[f"{{CUBE}}.{sentinel}"] = raw
+            substitutions[sentinel] = raw
         if substitutions:
             # One pass keeps restored literal data from being rewritten again.
             pattern = "|".join(map(re.escape, sorted(substitutions, key=len, reverse=True)))
@@ -1668,14 +2291,14 @@ def _decompose_measure(expr, spans, mname, fallback, measures_by_cube, plan,
         _place(measures_by_cube, part_target, part, model_name)
 
         out.append(refs.to_cube_sql(expr[cursor:start], fallback, context=expr,
-                                    source_dialect=expression_dialect))
+                                    source_dialect=expression_dialect, context_offset=cursor))
         # `{CUBE.x}` for a part on the same cube as the public measure: an explicit
         # name pins the reference to this cube and breaks if it is extended.
         qualifier = "CUBE" if part_target == fallback else part_target
         out.append("{" + f"{qualifier}.{part_name}" + "}")
         cursor = end
     out.append(refs.to_cube_sql(expr[cursor:], fallback, context=expr,
-                                source_dialect=expression_dialect))
+                                source_dialect=expression_dialect, context_offset=cursor))
     return "".join(out)
 
 
@@ -1771,7 +2394,7 @@ def _apply_measure_metadata(metric, measure, stash, used_dialect=None,
     parked = {}
     foreign = foreign_vendor_extensions(metric)
     if foreign:
-        parked["custom_extensions"] = foreign
+        parked["nonportable_extensions"] = foreign
     # Cube has no field for a measure's result type. Import infers one only for the
     # count family, whose result type does not depend on the operand, so anything else
     # (a `Decimal` sum) would be lost without parking it.
@@ -1874,7 +2497,7 @@ def _record_model_name(parked, model, view_name, issues, collided=False):
 
 
 def _build_views(model, model_stash, cube_names, relationships, datasets,
-                 base_cube, emitted_members, issues):
+                 base_cube, emitted_members, issues, *, base_relationships=None):
     """Return {file path: [view dict, ...]}.
 
     A list per path, not a single view: several views can share one YAML file, and
@@ -1890,7 +2513,7 @@ def _build_views(model, model_stash, cube_names, relationships, datasets,
     parked = {}
     foreign = foreign_vendor_extensions(model)
     if foreign:
-        parked["custom_extensions"] = foreign
+        parked["nonportable_extensions"] = foreign
 
     # Cube keeps cubes and views in one global namespace, so a view may not share a
     # name with a cube. The model name and a dataset name being equal is not exotic --
@@ -1921,7 +2544,7 @@ def _build_views(model, model_stash, cube_names, relationships, datasets,
             vendors = ", ".join(
                 sorted({str(e.get("vendor_name")) for e in foreign}))
             raise ConversionError(
-                f"Model carries custom_extensions for {vendors}, which have no Cube "
+                f"Model carries nonportable_extensions for {vendors}, which have no Cube "
                 f"field and ride on the view representing the model -- but no view "
                 f"is mapped, so there is nowhere to put them without losing them. "
                 f"Re-import naming the view the model maps to (`--view <name>`), or "
@@ -1952,7 +2575,8 @@ def _build_views(model, model_stash, cube_names, relationships, datasets,
     view["cubes"] = generated_view_cubes(
         cube_names, relationships,
         cube_names[_pick_base_cube(model.get("name", "<unnamed>"), datasets,
-                                  relationships, base_cube)],
+                                  (relationships if base_relationships is None
+                                   else base_relationships), base_cube)],
         emitted_members, vname, issues)
     out[view_file(vname)] = [view]
     return out
