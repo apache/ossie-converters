@@ -189,6 +189,26 @@ def test_computed_expression_is_reported():
     }
 
 
+def test_portable_sql_only_expression_is_handled():
+    # A field may carry only the top-level portable `sql` and no dialects at
+    # all; reading it must not require a dialects list to iterate.
+    document = _doc(
+        "t",
+        "t",
+        [
+            _field("id", expression={"sql": "id"}),
+            _field("email_lower", datatype="String", expression={"sql": "LOWER(email)"}),
+        ],
+    )
+    result = ossie_to_semantido_source(document)
+    compile(result.output, "<generated>", "exec")
+    # A bare column ref stays a plain Column; a computed one is still reported.
+    assert "id = Column(Integer, primary_key=True)" in result.output
+    assert _issues_of(result, ConverterIssueType.NON_ANSI_EXPRESSION_DROPPED) == {
+        "t.email_lower"
+    }
+
+
 # --- registry hardening ----------------------------------------------------
 
 
