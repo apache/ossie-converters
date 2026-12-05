@@ -37,8 +37,8 @@ drizzle-cube names its commands from its own side, so they read the other way ro
 offline, with no database.
 
 The full mapping is in drizzle-cube's
-[Ossie documentation](https://github.com/cliftonc/drizzle-cube/blob/main/docs/ossie.md). To try a conversion
-in the browser, use the [Ossie playground](https://try.drizzle-cube.dev/ossie).
+[Ossie documentation](https://github.com/cliftonc/drizzle-cube/blob/main/docs/ossie.md). A live demo of
+drizzle-cube itself is at [try.drizzle-cube.dev](https://try.drizzle-cube.dev).
 
 ## Install
 
