@@ -53,7 +53,6 @@ dev = [
     # So the core-spec schema validation in test_roundtrip.py runs rather than
     # skipping; the converter itself needs neither.
     "jsonschema>=4.0",
-    "duckdb>=2.0.1",
 ]
 
 [project.scripts]

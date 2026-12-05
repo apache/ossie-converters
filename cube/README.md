@@ -486,12 +486,13 @@ surface. The round-trip import is unchanged.
 - a selected segment or hierarchy, a `geo`, `switch` or `sub_query` dimension, or a
   measure generated as part of a decomposed metric;
 - a measure with an active `rolling_window`, `group_by`, `reduce_by`, `add_group_by`,
-  `time_shift` or `grain`, published or hidden (Cube's no-op defaults -- `false`,
-  `[]`, `{}` -- are allowed; a malformed one is refused). A bare `multi_stage: true`
-  on a `type: number` calculation with none of those modifiers is allowed: it is a
-  same-grain ratio over ordinary measures, and projects like the same SQL without the
-  flag. `multi_stage` on any other measure type, or together with a real stage
-  modifier, is still refused;
+  `time_shift`, `grain` or `filter`, published or hidden (Cube's no-op defaults --
+  `false`, `[]`, `{}` -- are allowed; a malformed one is refused). A bare
+  `multi_stage: true` on a `type: number` calculation with none of those modifiers is
+  allowed: it is a same-grain ratio over ordinary measures, and projects like the same
+  SQL without the flag (`multi_stage` is reported as `DROPPED_FROM_PROJECTION`).
+  `multi_stage` on any other measure type, or together with a real stage modifier, is
+  still refused;
 - a reference to an unknown cube or member, a dimension referencing a measure, a
   reference cycle, or a referenced `geo`/`switch`/`sub_query` dimension;
 - SQL whose source columns cannot be proven statically: it does not parse, it has a

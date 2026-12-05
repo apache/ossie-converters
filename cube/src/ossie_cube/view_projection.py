@@ -114,10 +114,10 @@ _CONSUMED_MEMBER_KEYS = frozenset({"case", *_VISIBILITY_KEYS, *_PRESENTATION_KEY
 _VIEW_KEYS = frozenset({"name", "cubes", "description", "meta", *_VISIBILITY_KEYS})
 
 # Multi-stage measure keys and the value shape Cube accepts. An empty value is Cube's own
-# default and changes nothing; anything else computes over another grain. Covers every
-# key in `_WINDOWING_KEYS` (a test checks), plus `grain`, which the import does not know.
-# A bare `multi_stage: true` on `type: number` is the same-grain exception in
-# `_refuse_windowing`.
+# default and changes nothing; anything else changes the query grain or filter context.
+# Covers every key in `_WINDOWING_KEYS` (a test checks), plus `grain` and `filter`, which
+# the import does not know. A bare `multi_stage: true` on `type: number` is the
+# same-grain exception in `_refuse_windowing`.
 _MULTI_STAGE_SHAPES = {
     "multi_stage": bool,
     "group_by": list,
@@ -125,6 +125,7 @@ _MULTI_STAGE_SHAPES = {
     "add_group_by": list,
     "time_shift": list,
     "grain": dict,
+    "filter": dict,
 }
 
 
@@ -648,7 +649,7 @@ def _reduced_measure(inliner, cubes, measure, cname, mname):
 
 
 def _refuse_windowing(measure, scope):
-    """Refuse a measure computed over a grain other than the query's.
+    """Refuse a measure whose stage modifiers Ossie cannot express statically.
 
     The lossless import parks these and carries on; a projection that did the same
     would publish a view missing a member it names.
@@ -671,6 +672,10 @@ def _refuse_windowing(measure, scope):
         if (key == "multi_stage"
                 and snake(measure.get("type") or "") == "number"):
             continue
+        if key == "filter":
+            raise ConversionError(
+                f"{scope} uses multi-stage filter, which overrides the query's "
+                f"filter context; an Ossie expression has no form for that")
         raise ConversionError(
             f"{scope} uses multi-stage {key}, which computes over a grain other "
             f"than the query's; an Ossie expression has no form for that")
@@ -1234,6 +1239,9 @@ def _dropped_member_keys(member):
     dropped = [k for k in definition if k not in native
                and k not in _CONSUMED_MEMBER_KEYS and k not in _MULTI_STAGE_SHAPES
                and k != "rolling_window"]
+    if (definition.get("multi_stage") is True
+            and snake(definition.get("type") or "") == "number"):
+        dropped.append("multi_stage")
     meta = definition.get("meta")
     if isinstance(meta, dict) and any(k not in ("ai_context", "ossie") for k in meta):
         dropped.append("meta")
