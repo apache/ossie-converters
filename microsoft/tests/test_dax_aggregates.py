@@ -64,9 +64,7 @@ def _parses_everywhere(sql):
         ("PERCENTILE.INC('Sales'[Amount], 1)",
          "PERCENTILE_CONT(1) WITHIN GROUP (ORDER BY Sales.Amount)"),
         ("STDEV.S('Sales'[Amount])", "STDDEV_SAMP(Sales.Amount)"),
-        ("STDEV.P('Sales'[Amount])", "STDDEV_POP(Sales.Amount)"),
         ("VAR.S('Sales'[Amount])", "VAR_SAMP(Sales.Amount)"),
-        ("VAR.P('Sales'[Amount])", "VAR_POP(Sales.Amount)"),
         # They compose like the other aggregates: a count is a number that may be BLANK.
         ("DIVIDE(SUM('Sales'[Amount]), COUNT('Sales'[Customer]))",
          "SUM(Sales.Amount) / NULLIF(COUNT(Sales.Customer), 0)"),
@@ -153,6 +151,9 @@ def test_the_distinctcount_rule_counts_blank_once(values, distinct):
         ("AVERAGEA('Sales'[Amount])", "text as 0"),
         ("MINA('Sales'[Amount])", "text as 0"),
         ("MAXA('Sales'[Amount])", "text as 0"),
+        # DAX errors below two non-blank rows; SQL's population forms give 0 for one row.
+        ("STDEV.P('Sales'[Amount])", "STDEV.P raises an error below two non-blank rows"),
+        ("VAR.P('Sales'[Amount])", "VAR.P raises an error below two non-blank rows"),
     ],
 )
 def test_aggregate_refusals(dax, reason):

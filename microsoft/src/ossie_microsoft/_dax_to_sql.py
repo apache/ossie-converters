@@ -54,12 +54,13 @@ and, each by a rule that makes it exact:
   0 END)``: DAX counts BLANK as one more distinct value, SQL ``COUNT(DISTINCT)`` skips NULL,
   so 1 is added when the column holds a NULL. Over no rows the ``MAX`` is NULL, so the
   result is NULL, as DAX's BLANK.
-* ``MEDIAN``, ``STDEV.S`` / ``STDEV.P`` (-> ``STDDEV_SAMP`` / ``STDDEV_POP``) and ``VAR.S``
-  / ``VAR.P`` (-> ``VAR_SAMP`` / ``VAR_POP``) over a numeric column, and
-  ``PERCENTILE.INC(col, k)`` -> ``PERCENTILE_CONT(k) WITHIN GROUP (ORDER BY col)`` for a
-  literal ``k`` between 0 and 1 (both interpolate at position ``k * (n - 1) + 1``). Where
-  DAX raises an error for too few values (one value for ``STDEV.S``), SQL returns NULL:
-  neither side produces a number.
+* ``MEDIAN``, ``STDEV.S`` (-> ``STDDEV_SAMP``) and ``VAR.S`` (-> ``VAR_SAMP``) over a
+  numeric column, and ``PERCENTILE.INC(col, k)`` -> ``PERCENTILE_CONT(k) WITHIN GROUP
+  (ORDER BY col)`` for a literal ``k`` between 0 and 1 (both interpolate at position
+  ``k * (n - 1) + 1``). Where DAX raises an error for too few values (one value for
+  ``STDEV.S`` and ``VAR.S``), SQL's sample forms return NULL: neither side produces a
+  number. ``STDEV.P`` and ``VAR.P`` are refused, because SQL's population forms return 0
+  for one value where DAX fails (see ``_SEMANTIC_MISMATCH``).
 
 and composition over them:
 
@@ -272,9 +273,7 @@ _COLUMN_AGGREGATES = {
     # Statistics over the non-blank numbers, as in SQL over the non-NULL ones.
     "MEDIAN": ("MEDIAN({c})", _NUMERIC_KINDS, "number"),
     "STDEV.S": ("STDDEV_SAMP({c})", _NUMERIC_KINDS, "number"),
-    "STDEV.P": ("STDDEV_POP({c})", _NUMERIC_KINDS, "number"),
     "VAR.S": ("VAR_SAMP({c})", _NUMERIC_KINDS, "number"),
-    "VAR.P": ("VAR_POP({c})", _NUMERIC_KINDS, "number"),
 }
 
 #: Functions whose DAX semantics differ from the SQL function of the same name, so a
@@ -290,6 +289,14 @@ _SEMANTIC_MISMATCH = {
     "AVERAGEA": "DAX AVERAGEA counts text as 0 and TRUE as 1, which SQL AVG does not",
     "MINA": "DAX MINA counts text as 0 and TRUE as 1, which SQL MIN does not",
     "MAXA": "DAX MAXA counts text as 0 and TRUE as 1, which SQL MAX does not",
+    # DAX STDEV.P and VAR.P return an error when the column has fewer than two non-blank
+    # rows (https://learn.microsoft.com/en-us/dax/stdev-p-function-dax and
+    # https://learn.microsoft.com/en-us/dax/var-p-function-dax), while SQL's population
+    # forms return 0 for one value. A one-row population would be a number where DAX fails.
+    "STDEV.P": "DAX STDEV.P raises an error below two non-blank rows, where SQL STDDEV_POP "
+    "returns 0 for one row, so the population form is refused (STDEV.S is translated)",
+    "VAR.P": "DAX VAR.P raises an error below two non-blank rows, where SQL VAR_POP returns "
+    "0 for one row, so the population form is refused (VAR.S is translated)",
 }
 
 #: Every DAX function this module emits a translation for.
@@ -303,8 +310,7 @@ TRANSLATED_FUNCTIONS = frozenset(_AGGREGATES) | frozenset(
     "LEFT", "RIGHT", "MID", "LEN", "UPPER", "LOWER", "CONCATENATE",
     "YEAR", "QUARTER", "MONTH", "DAY", "HOUR", "MINUTE", "SECOND", "DATE", "EDATE",
     "EOMONTH",
-} | frozenset(("COUNT", "DISTINCTCOUNT", "MEDIAN", "PERCENTILE.INC", "STDEV.S", "STDEV.P",
-               "VAR.S", "VAR.P"))
+} | frozenset(("COUNT", "DISTINCTCOUNT", "MEDIAN", "PERCENTILE.INC", "STDEV.S", "VAR.S"))
 
 # A simple identifier: a letter or underscore, then letters, digits, underscores.
 _IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
