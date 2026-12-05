@@ -1,0 +1,73 @@
+# Licensed to the Apache Software Foundation (ASF) under one
+# or more contributor license agreements.  See the NOTICE file
+# distributed with this work for additional information
+# regarding copyright ownership.  The ASF licenses this file
+# to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance
+# with the License.  You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+
+ossie_metabase_bundle: 1
+name: shop
+database: Shop DB
+tables:
+- name: ORDERS
+  schema: PUBLIC
+  description: Customer orders for the shop.
+  fields:
+  - name: ID
+    base_type: type/BigInteger
+    database_type: BIGINT
+    semantic_type: type/PK
+  - name: CUSTOMER_ID
+    base_type: type/Integer
+    database_type: INTEGER
+    semantic_type: type/FK
+    fk_target_field_id:
+    - Shop DB
+    - PUBLIC
+    - CUSTOMERS
+    - ID
+  - name: TOTAL
+    base_type: type/Float
+    database_type: DOUBLE PRECISION
+- name: CUSTOMERS
+  schema: PUBLIC
+  description: Shop customers.
+  fields:
+  - name: ID
+    base_type: type/BigInteger
+    database_type: BIGINT
+    semantic_type: type/PK
+  - name: EMAIL
+    base_type: type/Text
+    database_type: VARCHAR
+    semantic_type: type/Email
+measures:
+- name: Order Count
+  entity_id: aBcDeFgHiJkLmNoPqRsTu
+  creator_id: converter@example.com
+  table_id:
+  - Shop DB
+  - PUBLIC
+  - ORDERS
+  definition:
+    "lib/type": mbql/query
+    database: Shop DB
+    stages:
+    - "lib/type": mbql.stage/mbql
+      source-table:
+      - Shop DB
+      - PUBLIC
+      - ORDERS
+      aggregation:
+      - - count
+        - {}
