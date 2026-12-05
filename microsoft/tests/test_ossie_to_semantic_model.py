@@ -928,19 +928,64 @@ def test_dataset_scoped_source_column_resolves_on_the_home_table():
     assert _table(bim, "T")["measures"][0]["expression"] == "SUM('T'[C])"
 
 
-def test_a_root_metric_that_reuses_a_dataset_metric_name_is_skipped():
+def test_a_root_metric_that_reuses_a_dataset_metric_name_is_renamed():
     semantic_model = _minimal(
         metrics=[{"name": "total", "expression": make_expression("SUM(C)", "ANSI_SQL")}]
     )
     semantic_model["datasets"][0]["metrics"] = [
         {"name": "total", "expression": {"sql": "SUM(c)"}},
     ]
-    with pytest.warns(UserWarning, match="collides with dataset-scoped metric 'T.total'"):
+    with pytest.warns(
+        UserWarning,
+        match=r"measure name 'total' collides with dataset-scoped metric 'T.total'; "
+        r"renamed to 'total_2'",
+    ):
         bim = _convert(semantic_model)
-    measures = _table(bim, "T")["measures"]
-    assert len(measures) == 1
-    assert measures[0]["name"] == "total"
-    assert measures[0]["expression"] == "SUM('T'[C])"
+    measures = {m["name"]: m for m in _table(bim, "T")["measures"]}
+    assert measures["total"]["expression"] == "SUM('T'[C])"
+    assert measures["total_2"]["expression"] == "SUM('T'[C])"
+
+
+def test_cross_table_dataset_metric_name_collisions_are_renamed():
+    semantic_model = {
+        "name": "shop",
+        "datasets": [
+            {
+                "name": "orders",
+                "source": "shop.orders",
+                "fields": [
+                    {
+                        "name": "amount",
+                        "expression": {"sql": "amount"},
+                        "datatype": "Decimal",
+                    },
+                ],
+                "metrics": [{"name": "total", "expression": {"sql": "SUM(amount)"}}],
+            },
+            {
+                "name": "refunds",
+                "source": "shop.refunds",
+                "fields": [
+                    {
+                        "name": "amount",
+                        "expression": {"sql": "amount"},
+                        "datatype": "Decimal",
+                    },
+                ],
+                "metrics": [{"name": "total", "expression": {"sql": "SUM(amount)"}}],
+            },
+        ],
+    }
+    with pytest.warns(
+        UserWarning,
+        match=r"measure name 'total' collides with dataset-scoped metric 'orders.total'; "
+        r"renamed to 'total_2'",
+    ):
+        bim = _convert(semantic_model)
+    assert _table(bim, "orders")["measures"][0]["name"] == "total"
+    assert _table(bim, "orders")["measures"][0]["expression"] == "SUM('orders'[amount])"
+    assert _table(bim, "refunds")["measures"][0]["name"] == "total_2"
+    assert _table(bim, "refunds")["measures"][0]["expression"] == "SUM('refunds'[amount])"
 
 
 def test_malformed_excluded_measures_are_skipped_or_restored_safely():

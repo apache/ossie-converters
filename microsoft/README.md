@@ -396,7 +396,6 @@ rejected before conversion writes any files.
 | `row_number_column` | The storage-engine column is retained only as vendor metadata. |
 | `inactive_relationship`, `duplicate_relationship`, `unsupported_cardinality` | The relationship remains vendor metadata on import. |
 | `missing_endpoint`, `unsupported_column_pairs` | Relationship endpoints are missing or unsupported. |
-| `duplicate_metric` | A later metric reuses a measure name already emitted on the same table. |
 | `missing_home_table` | A dataset-scoped metric's declaring dataset has no exported table. |
 | `unsupported_vendor` | A foreign vendor extension is omitted. |
 | `unsupported_composite_key` | Power BI cannot mark the composite key on the table. |
@@ -422,7 +421,7 @@ including failed output writes, produce an `Error: ...` diagnostic and exit 1.
 | `column.dataType` | field `datatype` |
 | `column.isKey` / `column.isUnique` | `primary_key` / `unique_keys` |
 | temporal `dataType` or `dataCategory: Time` | `field.dimension.is_time` |
-| `table.measures[]` | `datasets[].metrics` when the measure aggregates one dataset; otherwise model-root `metrics[]` (`DAX` dialect). Export places each dataset-scoped metric on its declaring table and resolves unqualified SQL names there. |
+| `table.measures[]` | `datasets[].metrics` when the measure aggregates one dataset; otherwise model-root `metrics[]` (`DAX` dialect). Export places each dataset-scoped metric on its declaring table and resolves unqualified SQL names there. Measure names are unique model-wide in Power BI; export renames collisions `_2`, `_3`, … |
 | `model.relationships[]` | `relationships[]` |
 | everything else | `nonportable_extensions` (vendor `POWER_BI`, object-valued `data`) |
 

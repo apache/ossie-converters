@@ -951,13 +951,24 @@ def _apply_dataset_metrics(tables, datasets, seen_measures):
         )
 
 
+def _unique_measure_name(base, seen_measures):
+    """Return ``base``, or ``base_2`` / ``base_3`` / ... free of model-wide collisions."""
+    name = base
+    n = 2
+    while name.casefold() in seen_measures:
+        name = f"{base}_{n}"
+        n += 1
+    return name
+
+
 def _apply_measures(
     tables, metrics, *, seen_measures=None, home_table=None, source_path_prefix="/metrics"
 ):
     """Attach Apache Ossie metrics to their home Power BI table as measures.
 
     ``home_table`` places dataset-scoped metrics on that table and scopes SQL names
-    to it. ``seen_measures`` tracks ``(table, measure)`` pairs already emitted.
+    to it. ``seen_measures`` tracks measure names already emitted model-wide; collisions
+    are renamed ``_2``, ``_3``, ...
     """
     if seen_measures is None:
         seen_measures = {}
@@ -1003,15 +1014,13 @@ def _apply_measures(
                     f"no home table recorded; the measure is placed on '{table['name']}'",
                 )
 
-        collision_key = (table["name"].casefold(), measure_name.casefold())
-        if collision_key in seen_measures:
-            warn(scope, f"collides with {seen_measures[collision_key]}; skipped")
-            record(
-                "metric", source_path, metric, "dropped",
-                reason="duplicate_metric", target_name=measure_name,
-                target_dataset=table["name"],
+        exported_name = _unique_measure_name(measure_name, seen_measures)
+        if exported_name != measure_name:
+            warn(
+                scope,
+                f"measure name '{measure_name}' collides with "
+                f"{seen_measures[measure_name.casefold()]}; renamed to '{exported_name}'",
             )
-            continue
 
         dialect, expression = _preferred_expression(expressions)
         placeholder = False
@@ -1026,7 +1035,7 @@ def _apply_measures(
                 placeholder = True
 
         measure = {
-            "name": measure_name,
+            "name": exported_name,
             "expression": dax,
         }
         if metric.get("description"):
@@ -1053,7 +1062,7 @@ def _apply_measures(
             origin = f"dataset-scoped metric '{home_table}.{measure_name}'"
         else:
             origin = f"metric '{measure_name}'"
-        seen_measures[collision_key] = origin
+        seen_measures[exported_name.casefold()] = origin
         record(
             "metric", source_path, metric, "placeholder" if placeholder else "translated",
             target_name=measure["name"], target_dataset=table["name"],
@@ -1067,7 +1076,7 @@ def _restore_excluded_measures(tables, excluded_measures):
     """Restore measures that could not become Apache Ossie metrics."""
     by_name = {table["name"]: table for table in tables}
     current = {
-        (table["name"].casefold(), measure["name"].casefold())
+        measure["name"].casefold()
         for table in tables
         for measure in table.get("measures") or []
         if isinstance(measure, dict) and measure.get("name")
@@ -1091,7 +1100,7 @@ def _restore_excluded_measures(tables, excluded_measures):
         if not measure_name:
             warn(scope, "the preserved measure has no name; it was not restored")
             continue
-        key = (table["name"].casefold(), measure_name.casefold())
+        key = measure_name.casefold()
         if key in current:
             continue
         current.add(key)
