@@ -19,6 +19,7 @@
 
 from __future__ import annotations
 
+import re
 from typing import Any, Optional, Union
 from uuid import NAMESPACE_URL, uuid5
 
@@ -38,7 +39,9 @@ from ossie_sigma.expression_utils import (
     preferred_sql_expression,
     sigma_dialect_text,
 )
-from ossie_sigma.sigma_formula import sql_to_sigma_formula
+from ossie_sigma.sigma_formula import (
+    FormulaParseError, column_references, is_plain_column_ref, sql_to_sigma_formula,
+)
 from ossie_sigma.spec_keys import MODEL_LEVEL_SPEC_KEYS
 
 # Objects a `SIGMA` nonportable_extensions vendor entry can be attached to.
@@ -55,18 +58,54 @@ _SCHEMA_VERSION = 1
 # not know a kind called "date" (it only knows "number" and "datetime"). When Sigma sees
 # a kind it does not know, it rejects the whole model, not just that column.
 #
-# This is a small, safe fix. Only number columns get a `format.kind` from us. Date,
-# DateTime and DateTimeTz columns now get no `format`, so Sigma shows them its own
-# default way. That always works. Whether we should pick a date format ourselves (for
-# example "2026-11-10") is a separate decision for later; see apache/ossie-converters#147.
+# By default, only number columns get a `format.kind` from us. Date, DateTime and
+# DateTimeTz columns (and metrics) get no `format` unless `--format-defaults`
+# (`format_defaults=`) is passed, so Sigma shows them its own default way.
 #
 # If the model already carries a format of its own (kept in nonportable_extensions), that one
-# is still used.
+# is still used and always wins over `--format-defaults`.
 _NUMERIC_DATATYPE_TO_FORMAT_KIND = {
     "Integer": "number",
     "Decimal": "number",
     "Float": "number",
 }
+
+_TEMPORAL_DATATYPE_TO_FORMAT_KIND = {
+    "Date": "datetime",
+    "DateTime": "datetime",
+    "DateTimeTz": "datetime",
+}
+
+_DATATYPE_TO_FORMAT_KIND = {
+    **_NUMERIC_DATATYPE_TO_FORMAT_KIND,
+    **_TEMPORAL_DATATYPE_TO_FORMAT_KIND,
+}
+
+_SUPPORTED_FORMAT_KINDS = frozenset({"number", "datetime"})
+
+
+def _validate_format_defaults(
+    format_defaults: Optional[dict[str, dict[str, Any]]],
+) -> dict[str, dict[str, Any]]:
+    """Validate and normalize user-supplied per-kind Sigma format defaults."""
+    if format_defaults is None:
+        return {}
+    if not isinstance(format_defaults, dict):
+        raise ValueError("format_defaults must be a mapping of format kinds to option objects.")
+
+    normalized: dict[str, dict[str, Any]] = {}
+    for kind, options in format_defaults.items():
+        if kind not in _SUPPORTED_FORMAT_KINDS:
+            supported = ", ".join(sorted(_SUPPORTED_FORMAT_KINDS))
+            raise ValueError(f"Unsupported format kind {kind!r}; expected one of: {supported}.")
+        if not isinstance(options, dict):
+            raise ValueError(f"Format options for {kind!r} must be a mapping/object.")
+        if "kind" in options and options["kind"] != kind:
+            raise ValueError(
+                f"Format options for {kind!r} specify conflicting kind {options['kind']!r}."
+            )
+        normalized[kind] = {"kind": kind, **options}
+    return normalized
 
 
 def _stable_id(*parts: str) -> str:
@@ -100,7 +139,9 @@ def _emit_name(name: Optional[str], ext: dict[str, Any]) -> bool:
 
 
 def _resolve_formula(
-    expression, dataset_alias: str, element_name: str, issues: list[ConverterIssue]
+    expression, dataset_alias: str, element_name: str, issues: list[ConverterIssue],
+    *, source_alias: Optional[str] = None, modeled_fields: Optional[set[str]] = None,
+    modeled_dependencies: Optional[set[str]] = None,
 ) -> Optional[str]:
     """Prefer native Sigma formula text, then translate the preferred SQL dialect.
 
@@ -117,13 +158,15 @@ def _resolve_formula(
     sql = preferred_sql_expression(expression)
     if sql is not None:
         translated = sql_to_sigma_formula(
-            sql.expression, dataset_alias=dataset_alias, dialect=SQL_DIALECT_READERS[sql.dialect]
+            sql.expression, dataset_alias=dataset_alias, dialect=SQL_DIALECT_READERS[sql.dialect],
+            source_alias=source_alias, modeled_fields=modeled_fields,
+            modeled_dependencies=modeled_dependencies,
         )
         if translated is not None:
             return translated
         detail = f"{sql.dialect} expression {sql.expression!r} has no Sigma formula equivalent"
     else:
-        dialects = ", ".join(d.dialect for d in expression.dialects or []) or "none"
+        dialects = ", ".join(d.dialect for d in expression.nonportable_dialects or []) or "none"
         detail = f"no supported SQL dialect expression to translate from (have: {dialects})"
 
     issues.append(
@@ -139,6 +182,22 @@ def _resolve_formula(
 
 class OssieToSigmaConverter:
     """Converts an :class:`OssieSemanticModel` into a Sigma data model spec (as plain JSON)."""
+
+    def __init__(self, format_defaults: Optional[dict[str, dict[str, Any]]] = None) -> None:
+        self._format_defaults = _validate_format_defaults(format_defaults)
+
+    def _default_format(
+        self, datatype: Optional[str], *, default_to_number: bool = False
+    ) -> Optional[dict[str, Any]]:
+        """Resolve a default Sigma format from ``format_defaults`` or built-in rules."""
+        kind = _DATATYPE_TO_FORMAT_KIND.get(datatype) if datatype is not None else None
+        if kind is None and datatype is None and default_to_number:
+            kind = "number"
+        if kind is not None and kind in self._format_defaults:
+            return dict(self._format_defaults[kind])
+        if not default_to_number and datatype in _NUMERIC_DATATYPE_TO_FORMAT_KIND:
+            return {"kind": "number"}
+        return None
 
     def convert(self, document: OssieSemanticModel) -> ConverterResult[dict[str, Any]]:
         issues: list[ConverterIssue] = []
@@ -212,10 +271,14 @@ class OssieToSigmaConverter:
         # A relationship key names a column on each side, so every dataset's column ids
         # have to exist before any relationship is built.
         field_ids_by_dataset: dict[str, dict[str, str]] = {}
+        # field expression -> column id, as a fallback for relationship keys that
+        # name a field's expression instead of the field. None means ambiguous.
+        expr_ids_by_dataset: dict[str, dict[str, Optional[str]]] = {}
         built_elements: list[tuple[OssieDataset, dict[str, Any]]] = []
         for dataset in model.datasets:
             element = self._build_element(
-                dataset, dataset_element_id, metrics_by_element, field_ids_by_dataset, issues
+                dataset, dataset_element_id, metrics_by_element, field_ids_by_dataset,
+                expr_ids_by_dataset, issues
             )
             built_elements.append((dataset, element))
             ext = _sigma_ext(dataset) or {}
@@ -227,7 +290,8 @@ class OssieToSigmaConverter:
             relationships = relationships_by_element.get(dataset_element_id[dataset.name], [])
             built = [
                 self._build_relationship(
-                    r, dataset.name, dataset_element_id, field_ids_by_dataset, declared_fields, issues
+                    r, dataset.name, dataset_element_id, field_ids_by_dataset,
+                    expr_ids_by_dataset, declared_fields, issues
                 )
                 for r in relationships
             ]
@@ -249,6 +313,7 @@ class OssieToSigmaConverter:
         dataset_element_id: dict[str, str],
         metrics_by_element: dict[str, list[OssieMetric]],
         field_ids_by_dataset: dict[str, dict[str, str]],
+        expr_ids_by_dataset: dict[str, dict[str, Optional[str]]],
         issues: list[ConverterIssue],
     ) -> dict[str, Any]:
         ext = _sigma_ext(dataset) or {}
@@ -267,14 +332,72 @@ class OssieToSigmaConverter:
 
         field_ids: dict[str, str] = field_ids_by_dataset.setdefault(dataset.name, {})
         columns = []
+        dependencies_by_field: dict[str, set[str]] = {}
+        columns_by_field: dict[str, dict[str, Any]] = {}
         for field in dataset.fields or []:
+            dependencies: set[str] = set()
             field_ext = _sigma_ext(field) or {}
             col_id = field_ext.get("id") or _stable_id("column", dataset.name, field.name)
-            column = self._build_column(dataset, field, col_id, field_ext, issues)
+            column = self._build_column(
+                dataset, field, col_id, field_ext, issues,
+                source_alias=source["path"][-1] if source.get("kind") == "warehouse-table" else None,
+                modeled_fields={sibling.name for sibling in dataset.fields or [] if sibling.name != field.name},
+                modeled_dependencies=dependencies,
+            )
             if column is None:
                 continue
+            if (sigma_dialect_text(field.expression) is not None
+                    or "formula" in (field_ext.get("native") or {})):
+                # Native formulas can close a dependency cycle through a newly
+                # translated field. Inspect only bracket tokens, never reparse
+                # an entire potentially deep calculation.
+                try:
+                    native_refs = column_references(column["formula"])
+                except FormulaParseError:
+                    native_refs = []  # Unsupported native syntax remains opaque.
+                plain = is_plain_column_ref(column["formula"]) if re.fullmatch(
+                    r"\[[^\[\]]+\]", column["formula"].strip(),
+                ) else None
+                for ref in native_refs:
+                    if source.get("kind") == "warehouse-table" and ref.table == source["path"][-1]:
+                        continue
+                    if ref.table not in (None, dataset.name):
+                        continue
+                    for sibling in dataset.fields or []:
+                        if sibling.name.casefold() == ref.column.casefold():
+                            if sibling.name == field.name and plain is not None:
+                                continue  # Legacy bare passthrough columns.
+                            dependencies.add(sibling.name)
             field_ids[field.name] = col_id
+            expr_ids = expr_ids_by_dataset.setdefault(dataset.name, {})
+            preferred = preferred_sql_expression(field.expression)
+            field_expr = preferred.expression if preferred is not None else None
+            if field_expr and field_expr != field.name:
+                # A producer may key a relationship on the field's expression rather
+                # than its name (msi-to-ossie emits a MetricFlow entity's `expr`).
+                # None marks an ambiguous expression so it is never guessed at.
+                expr_ids[field_expr] = None if field_expr in expr_ids else col_id
             columns.append(column)
+            columns_by_field[field.name] = column
+            dependencies_by_field[field.name] = dependencies
+
+        # Resolve explicit modeled dependencies independent of declaration order.
+        # Anything left cannot reach emitted inputs (missing members or a cycle).
+        remaining, resolved = set(columns_by_field), set()
+        while remaining:
+            ready = {name for name in remaining if dependencies_by_field[name] <= resolved}
+            if not ready:
+                break
+            resolved.update(ready)
+            remaining.difference_update(ready)
+        for name in sorted(remaining):
+            columns.remove(columns_by_field[name])
+            field_ids.pop(name, None)
+            issues.append(ConverterIssue(
+                ConverterIssueType.EXPRESSION_NOT_TRANSLATABLE,
+                f"{dataset.name}.{name}",
+                "Modeled sibling dependencies are missing or cyclic; the column was omitted.",
+            ))
 
         element: dict[str, Any] = {
             "id": element_id,
@@ -299,6 +422,27 @@ class OssieToSigmaConverter:
 
         metrics = [self._build_metric(m, dataset.name, issues) for m in metrics_by_element.get(element_id, [])]
         metrics = [m for m in metrics if m is not None]
+        if remaining:
+            valid_metrics = []
+            for metric in metrics:
+                try:
+                    references = column_references(metric["formula"])
+                    missing = any(
+                        ref.table in (None, dataset.name)
+                        and ref.column.casefold() in {name.casefold() for name in remaining}
+                        for ref in references
+                    )
+                except FormulaParseError:
+                    missing = True  # Cannot verify it after removing modeled columns.
+                if missing:
+                    issues.append(ConverterIssue(
+                        ConverterIssueType.EXPRESSION_NOT_TRANSLATABLE,
+                        f"{dataset.name}.{metric.get('name', metric['id'])}",
+                        "Metric depends on an omitted column or cannot be checked after pruning; omitted.",
+                    ))
+                else:
+                    valid_metrics.append(metric)
+            metrics = valid_metrics
         if metrics:
             element["metrics"] = metrics
 
@@ -311,13 +455,28 @@ class OssieToSigmaConverter:
         col_id: str,
         field_ext: dict[str, Any],
         issues: list[ConverterIssue],
+        *,
+        source_alias: Optional[str] = None,
+        modeled_fields: Optional[set[str]] = None,
+        modeled_dependencies: Optional[set[str]] = None,
     ) -> Optional[dict[str, Any]]:
-        formula = _resolve_formula(field.expression, dataset.name, f"{dataset.name}.{field.name}", issues)
+        formula = _resolve_formula(
+            field.expression, dataset.name, f"{dataset.name}.{field.name}", issues,
+            source_alias=source_alias, modeled_fields=modeled_fields,
+            modeled_dependencies=modeled_dependencies,
+        )
         if formula is None:
             return None
 
         column: dict[str, Any] = {"id": col_id, "formula": formula}
-        needs_name = f"/{field.name}]" not in formula and f"[{field.name}]" != formula
+        # Only parse a single bracket reference here. Re-parsing a generated,
+        # deeply nested calculated formula can exhaust the Sigma parser's stack.
+        plain_reference = (
+            is_plain_column_ref(formula)
+            if re.fullmatch(r"\[[^\[\]]+\]", formula.strip())
+            else None
+        )
+        needs_name = plain_reference is None or plain_reference.column != field.name
         if field.name and (needs_name or field_ext.get("explicit_name")):
             column["name"] = field.name
         if field.description:
@@ -327,18 +486,23 @@ class OssieToSigmaConverter:
         # currencySymbol, ...) that the coarse datatype mapping cannot reconstruct.
         if "format" in field_ext:
             column["format"] = field_ext["format"]
-        elif field.datatype in _NUMERIC_DATATYPE_TO_FORMAT_KIND:
-            column["format"] = {"kind": _NUMERIC_DATATYPE_TO_FORMAT_KIND[field.datatype]}
-        elif field.datatype == "Opaque":
-            issues.append(
-                ConverterIssue(
-                    ConverterIssueType.OPAQUE_DATATYPE,
-                    f"{dataset.name}.{field.name}",
-                    "Field has an Opaque datatype with no preserved native Sigma format; "
-                    "no format was emitted.",
+        else:
+            default_fmt = self._default_format(field.datatype)
+            if default_fmt is not None:
+                column["format"] = default_fmt
+            elif field.datatype == "Opaque":
+                issues.append(
+                    ConverterIssue(
+                        ConverterIssueType.OPAQUE_DATATYPE,
+                        f"{dataset.name}.{field.name}",
+                        "Field has an Opaque datatype with no preserved native Sigma format; "
+                        "no format was emitted.",
+                    )
                 )
-            )
         column.update(field_ext.get("native") or {})
+        if "formula" in (field_ext.get("native") or {}) and modeled_dependencies is not None:
+            # The effective native formula supersedes the SQL-derived dependencies.
+            modeled_dependencies.clear()
         return column
 
     def _build_metric(
@@ -357,6 +521,12 @@ class OssieToSigmaConverter:
             result["name"] = metric.name
         if metric.description:
             result["description"] = metric.description
+        if "format" in ext:
+            result["format"] = ext["format"]
+        else:
+            default_fmt = self._default_format(metric.datatype, default_to_number=True)
+            if default_fmt is not None:
+                result["format"] = default_fmt
         result.update(ext.get("native") or {})
         return result
 
@@ -366,6 +536,7 @@ class OssieToSigmaConverter:
         dataset_name: str,
         dataset_element_id: dict[str, str],
         field_ids_by_dataset: dict[str, dict[str, str]],
+        expr_ids_by_dataset: dict[str, dict[str, Optional[str]]],
         declared_fields: dict[str, set[str]],
         issues: list[ConverterIssue],
     ) -> Optional[dict[str, Any]]:
@@ -403,10 +574,18 @@ class OssieToSigmaConverter:
                 )
             keys = []
             omitted = False
+            def resolved(side: str, column: str, ids: dict[str, str]) -> Optional[str]:
+                """Field name first, then an unambiguous field expression."""
+                if column in ids:
+                    return ids[column]
+                return (expr_ids_by_dataset.get(side) or {}).get(column)
+
             for from_col, to_col in zip(rel.from_columns, rel.to_columns):
                 # Each side is a column of its own dataset: the target key must carry the
                 # target element's column id, not a lookup in the source element.
                 for side, column, ids in ((dataset_name, from_col, source_ids), (rel.to, to_col, target_ids)):
+                    if resolved(side, column, ids) is not None:
+                        continue
                     if column not in ids and column in declared_fields.get(side, set()):
                         # A declared field with no usable expression gets no Sigma column, so
                         # no key can point at it and Sigma would reject the whole spec.
@@ -432,8 +611,8 @@ class OssieToSigmaConverter:
                         )
                 keys.append(
                     {
-                        "sourceColumnId": source_ids.get(from_col, from_col),
-                        "targetColumnId": target_ids.get(to_col, to_col),
+                        "sourceColumnId": resolved(dataset_name, from_col, source_ids) or from_col,
+                        "targetColumnId": resolved(rel.to, to_col, target_ids) or to_col,
                     }
                 )
             if omitted:

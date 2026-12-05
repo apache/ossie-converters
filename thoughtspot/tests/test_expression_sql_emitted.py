@@ -25,7 +25,7 @@ asked to read back.
 portable expression and does not put it there is conformant but quiet about
 it: a consumer reading `sql` alone -- which the spec invites, since either
 location may stand alone -- sees nothing. Every portable expression this
-converter produced lived only in `dialects[ANSI_SQL]`.
+converter produced lived only in `nonportable_dialects[ANSI_SQL]`.
 
 **Additive, never a replacement.** The `ANSI_SQL` entry stays exactly where
 it was, because not every reader in this repository reads `sql` yet:
@@ -84,7 +84,7 @@ def _metrics(result):
 
 
 def _ansi(expression):
-    return next((e["expression"] for e in expression.get("dialects") or []
+    return next((e["expression"] for e in expression.get("nonportable_dialects") or []
                  if e["dialect"] == PORTABLE_DIALECT), None)
 
 
@@ -111,7 +111,7 @@ class TestAPortableFieldExpressionReachesSql:
 
     def test_the_verbatim_thoughtspot_entry_is_untouched(self):
         expression = _fields(_convert(PHYSICAL))["Amount"]["expression"]
-        [verbatim] = [e for e in expression["dialects"] if e["dialect"] == "THOUGHTSPOT"]
+        [verbatim] = [e for e in expression["nonportable_dialects"] if e["dialect"] == "THOUGHTSPOT"]
         assert verbatim["expression"] == "[ORDERS::AMOUNT]"
 
     def test_a_name_needing_quotes_is_quoted_in_sql_too(self):

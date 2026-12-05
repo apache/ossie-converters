@@ -27,7 +27,7 @@ import sys
 import pytest
 import yaml
 
-from interop.checks import ContentError, Validator, compare_inventory, native_content
+from interop.checks import ContentError, Validator, compare_inventory, inventory, native_content
 from interop.execution import diagnostics, run_command
 from interop.manifest import Converter, Manifest, ManifestError, expand, load_manifest
 from interop.report import _link, write_report
@@ -54,7 +54,7 @@ MODEL = {
                 {
                     "name": "id",
                     "expression": {
-                        "dialects": [{"dialect": "ANSI_SQL", "expression": "id"}]
+                        "nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": "id"}]
                     },
                 }
             ],
@@ -201,6 +201,28 @@ def test_equal_counts_do_not_hide_removed_fields_or_changed_keys():
     assert ["field", "orders", "id"] in changes["removed"]
     assert ["primary_key", "orders", "id"] in changes["removed"]
     assert changes["unchecked"]
+
+
+def test_dataset_scoped_metrics_are_counted_and_compared_by_owner():
+    before = deepcopy(MODEL)
+    before["datasets"][0]["name"] = "sales"
+    before["datasets"].append(
+        {
+            "name": "refunds",
+            "source": "analytics.public.refunds",
+            "fields": [],
+            "metrics": [{"name": "total_amount"}],
+        }
+    )
+    before["datasets"][0]["metrics"] = [{"name": "total_amount"}]
+    after = deepcopy(before)
+    del after["datasets"][0]["metrics"]
+
+    assert inventory(before)["metrics"] == 2
+    assert inventory(after)["metrics"] == 1
+    assert compare_inventory(before, after)["removed"] == [
+        ["metric", "sales", "total_amount"]
+    ]
 
 
 @pytest.mark.parametrize(

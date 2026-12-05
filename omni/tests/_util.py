@@ -79,7 +79,7 @@ def _canonical_expression(expr):
         return expr
     if expr.get("sql") is not None:
         return {"sql": expr["sql"]}
-    dialects = expr.get("dialects") or []
+    dialects = expr.get("nonportable_dialects") or []
     if len(dialects) == 1 and dialects[0].get("dialect") == "ANSI_SQL":
         return {"sql": dialects[0].get("expression")}
     return expr

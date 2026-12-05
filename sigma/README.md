@@ -66,6 +66,28 @@ ossie-sigma ossie-to-sigma -i semantic_model.yaml -o data_model.json
 The output is a Sigma data model spec JSON document suitable for
 `sigcli data-models spec create`/`update`.
 
+#### Default column & metric formats (`--format-defaults`)
+
+To apply default Sigma display formatting by format kind (`number`, `datetime`)
+across exported columns and metrics without adding `SIGMA` `nonportable_extensions` to
+every field, pass a JSON file via `--format-defaults`:
+
+```bash
+ossie-sigma ossie-to-sigma -i semantic_model.yaml -o data_model.json --format-defaults formats.json
+```
+
+```json
+{
+  "number": {"displayNullAs": "-"},
+  "datetime": {"formatString": "%Y-%m-%d"}
+}
+```
+
+Precedence:
+1. Per-field or per-metric `SIGMA` `nonportable_extensions` (`format` or `native`) always wins.
+2. Matching entry in `--format-defaults` (`Integer`/`Decimal`/`Float` and numeric/untyped metrics use `"number"`; `Date`/`DateTime`/`DateTimeTz` use `"datetime"`).
+3. Built-in fallback (`{"kind": "number"}` for numeric columns; no `format` emitted for dates or metrics).
+
 ### Help
 
 ```bash
@@ -93,7 +115,9 @@ from ossie import OssieSemanticModel
 import yaml
 
 document = OssieSemanticModel.model_validate(yaml.safe_load(Path("semantic_model.yaml").read_text()))
-result = OssieToSigmaConverter().convert(document)
+result = OssieToSigmaConverter(
+    format_defaults={"number": {"displayNullAs": "-"}}
+).convert(document)
 Path("data_model.json").write_text(json.dumps(result.output, indent=2))
 ```
 
@@ -110,7 +134,7 @@ Path("data_model.json").write_text(json.dumps(result.output, indent=2))
 | Element `metrics[]` | `OssieMetric` | Promoted to model level (Ossie metrics are not dataset-scoped); the formula is re-qualified with the owning dataset name |
 | `relationships[]` (join keys) | `OssieRelationship` | See [Relationship resolution](#relationship-resolution) |
 | Column/element/relationship native `id` | *(preserved, not surfaced)* | Stashed in `nonportable_extensions` (`vendor_name: SIGMA`) so re-export can reuse Sigma's own stable ids rather than minting new ones — see [Stable ids](#stable-ids) |
-| Column `format` | `datatype` (coarse) + `nonportable_extensions` | Sigma has no column datatype, only a display format with two kinds (`number`, `datetime`); anything else becomes `Opaque`. Ossie → Sigma writes a `number` kind for numeric columns only; date columns get no `format`, so Sigma uses its own default. The native format object is always preserved |
+| Column `format` | `datatype` (coarse) + `nonportable_extensions` | Sigma has no column datatype, only a display format with two kinds (`number`, `datetime`); anything else becomes `Opaque`. By default, Ossie → Sigma writes a `number` kind for numeric columns only, and date columns and metrics get no `format`; pass `--format-defaults` (`format_defaults=`) to set defaults for `number` and `datetime`. The native format object is always preserved |
 | `filters`, `folders`, `order`, `sort`, `summary`, `groupings`, `columnSecurities`, `visibleAsSource`, `hidden`, metric `timeline`/`isHighlighted`/`format`, `relationshipType` | *not modeled* | Presentation/governance state with no Ossie equivalent, preserved verbatim under a `native` key in `nonportable_extensions`. Captured by subtraction, so fields added by a future `schemaVersion` round-trip too |
 
 ### Expression translation
@@ -142,6 +166,49 @@ translation fails, the column or metric is **omitted** and flagged in `Converter
 (`ConverterIssueType.EXPRESSION_NOT_TRANSLATABLE`). `formula` is a required property and the data
 model API validates the whole document before applying any of it, so emitting a placeholder would
 fail the entire upload rather than degrade one field.
+
+For warehouse-table sources, field formulas qualify source columns with the
+physical table name: `source: db.schema.dim_date_vw` and `sql: calendar_date`
+produce `[dim_date_vw/calendar_date]`. This also applies inside calculated field
+expressions and when the Ossie dataset has a different name. An aliased field
+keeps its own modeled name while its formula reads the source column.
+Metrics continue to reference modeled columns, so `COUNT(calendar_alias.calendar_date)`
+becomes `Count([calendar_date])`. Native Sigma formulas and column overrides keep
+precedence. Other source kinds retain their existing formula context.
+
+Explicit `dataset.sibling` dependencies in legacy field expressions remain
+modeled Sigma references (`[sibling]`) when that sibling can be emitted. Missing
+or cyclic dependencies are reported and omitted. Bare names in Ossie field
+expressions continue to read source columns, including when a modeled sibling
+has the same name.
+
+For warehouse-table imports, portable field SQL expands references to renamed or
+calculated Sigma siblings into their source-column expressions. This keeps a
+portable-only round trip meaningful after the native formulas and extensions are
+removed. Native Sigma text stays unchanged; cyclic or excessively expanding
+calculations retain only that native form and produce a translation issue. Metrics
+that read omitted modeled columns are also reported and omitted.
+
+#### Median and percentile aggregates
+
+The translator supports these ordered-set aggregates:
+
+| Sigma formula | Portable SQL |
+| --- | --- |
+| `Median(x)` | `PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY x)` |
+| `PercentileCont(x, k)` | `PERCENTILE_CONT(k) WITHIN GROUP (ORDER BY x)` |
+| `PercentileDisc(x, k)` | `PERCENTILE_DISC(k) WITHIN GROUP (ORDER BY x)` |
+| `Percentile(x, k)` (legacy alias) | Same as `PercentileCont(x, k)` |
+
+The reverse direction maps SQL `MEDIAN(x)` to `Median(x)` and ordered-set
+percentiles to `PercentileCont(x, k)` or `PercentileDisc(x, k)`. When only the
+portable SQL remains, a `Median(x)` round trip returns `PercentileCont(x, 0.5)`;
+the original Sigma spelling is retained when its `SIGMA` expression is present.
+
+Only a single ascending ordering expression is translated. Descending or
+multiple ordering expressions, window/filter modifiers, and other unsupported
+forms remain untranslatable. See [Median and percentile limits](LIMITATIONS.md#median-and-percentile-limits)
+for details. `Count()` / `COUNT(*)` behavior is unchanged.
 
 ### Relationship resolution
 

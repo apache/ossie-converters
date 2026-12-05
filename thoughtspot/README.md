@@ -106,13 +106,13 @@ for what gets declared and why.
 | `relationship` | `model_tables[].joins[]` (inline) or Table `joins_with[]` (referencing) | `from_columns`/`to_columns` are the join's equality pairs; a join with a non-equality residual (range/ASOF) narrows the same pairs, with the verbatim condition stashed — see [the payload section](#the-nonportable_extensionsthoughtspot-payload) below |
 | `dataset.primary_key` / `unique_keys` | *(not native to TML)* | TML declares no keys; Ossie's are derived from to-one relationships targeting the dataset |
 | `metric` | Model `formulas[]` + surfacing `columns[]` entry with `column_type: MEASURE` | Three TML shapes compose into one metric: a bare aggregate formula, a scalar formula plus the surfacing column's `aggregation`, or a physical column plus `aggregation` |
-| `field`/`metric` `expression.sql` / `expression.dialects` | `formulas[].expr` or a physical `db_column_name` | Read from either location, `sql` first; written to `dialects[]`, and to `sql` as well when a portable form exists. See [Expression translation](#expression-translation-what-is-not-translated-and-why) |
+| `field`/`metric` `expression.sql` / `expression.nonportable_dialects` | `formulas[].expr` or a physical `db_column_name` | Read from either location, `sql` first; written to `nonportable_dialects[]`, and to `sql` as well when a portable form exists. See [Expression translation](#expression-translation-what-is-not-translated-and-why) |
 | `nonportable_extensions[THOUGHTSPOT]` | TML fields with no Ossie equivalent | See [The `nonportable_extensions[THOUGHTSPOT]` payload](#the-nonportable_extensionsthoughtspot-payload) below |
 
 ### Where a portable expression is read from
 
 apache/ossie#617 moved the portable expression to a top-level `expression.sql`
-field. `expression.dialects[]` still carries portable expressions too, tagged, so a
+field. `expression.nonportable_dialects[]` still carries portable expressions too, tagged, so a
 document may use either location or both, and apache/ossie-converters#79 asks every
 converter to read both before any of them starts writing the new form.
 
@@ -149,6 +149,40 @@ That is stage 2 of #79. The reader above came first, so documents produced by ol
 newer versions both keep converting. The `ANSI_SQL` entry stays because not every reader
 in this repository reads `sql` yet (snowflake skips an expression that has only `sql`).
 An expression with no portable form gets no `sql` and stays THOUGHTSPOT-only.
+
+### Expression scopes on export
+
+Field expressions read columns of their dataset's source first. Existing fallbacks
+to declared physical fields, by bare name or as `dataset.field`, remain available for
+compatibility. A field expression never reads a calculated field, whatever order the
+fields are declared in: the core spec does not support one field referring to another.
+Dataset-scoped metrics
+resolve bare names against that dataset's declared fields; `source.column` reads
+a source column, unless the dataset declares a field named `source`. Model-scoped
+metrics use `dataset.field`. A calculated field is referenced by its emitted
+ThoughtSpot formula id, so a metric does not accidentally read a same-named raw column.
+
+Source-column references must resolve to columns present in the emitted Table or
+SQL View document. The converter does not discover warehouse columns or invent
+missing column types. Unresolved or ambiguous references are reported and the
+unsupported field or metric is omitted. Regular identifiers are normalized to uppercase; quoted references match the
+normalized name exactly, following the core spec.
+
+Both metric scopes produce Model measures. ThoughtSpot has a model-wide namespace,
+so colliding display names are allocated distinct names and formula ids, with a
+warning. Import continues to produce model-scoped Ossie metrics. Native
+`THOUGHTSPOT` expressions still take precedence and are preserved verbatim.
+
+Portable translation remains limited to reference expressions and catalogued
+single-argument calls: the existing aggregate forms, `ZEROIFNULL`, `NULLIFZERO`,
+`ABS`, `LOWER` and `UPPER`. The existing null-handling mappings preserve the distinction
+between NULL and zero: `ZEROIFNULL(x)` becomes `ifnull ( x , 0 )`, while
+`NULLIFZERO(x)` becomes `nullif ( x , 0 )`. These work in both field and metric
+expressions. Other scalar catalog rows, general arithmetic, windows and more
+general `AGG` composition remain unsupported and are reported rather than approximated.
+A direct `AGG(source.measure)` continues to use the pre-aggregated measure-column
+path: it requires a declared metric datatype and cannot be replaced by an ordinary
+aggregate or read as a physical source column.
 
 ### What a join type is assumed to be
 
@@ -225,7 +259,7 @@ This is a deliberate design position, not an oversight, and it is worth stating 
 rather than leaving it to be inferred from reading `tml_to_ossie.py`:
 
 1. **The specification's own default is pass-through.** `core-spec/spec.md` defines
-   `dialects[]` as a list of `{dialect, expression}` pairs precisely so a value a
+   `nonportable_dialects[]` as a list of `{dialect, expression}` pairs precisely so a value a
    converter cannot translate can still travel, tagged with the dialect it is valid in.
    Emitting an untranslated ThoughtSpot expression under `THOUGHTSPOT` and stopping
    there is using the mechanism the specification provides for exactly this case, not

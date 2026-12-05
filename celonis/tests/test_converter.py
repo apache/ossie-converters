@@ -181,7 +181,7 @@ def test_authoritative_sql_export(pig, with_dialects):
     model = convert(pig)
     expression = {"sql": '"ID" || \'-authoritative\''}
     if with_dialects:
-        expression["dialects"] = [
+        expression["nonportable_dialects"] = [
             {"dialect": "OSSIE_SQL_2026", "expression": "wrong_expression"},
             {"dialect": "ANSI_SQL", "expression": "another_wrong_expression"},
         ]
@@ -235,7 +235,7 @@ def test_new_ossie_model_and_sql_generation():
                         "name": "id",
                         "datatype": "Integer",
                         "expression": {
-                            "dialects": [
+                            "nonportable_dialects": [
                                 {"dialect": "ANSI_SQL", "expression": "order_id"}
                             ]
                         },
@@ -244,7 +244,7 @@ def test_new_ossie_model_and_sql_generation():
                         "name": "amount",
                         "datatype": "Decimal",
                         "expression": {
-                            "dialects": [
+                            "nonportable_dialects": [
                                 {
                                     "dialect": "ANSI_SQL",
                                     "expression": "net_amount * 1.2",
@@ -494,7 +494,7 @@ def test_non_ansi_metrics_and_malformed_extensions_fail(pig):
         {
             "name": "count",
             "expression": {
-                "dialects": [{"dialect": "ANSI_SQL", "expression": "COUNT(*)"}]
+                "nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": "COUNT(*)"}]
             },
         }
     ]

@@ -37,12 +37,12 @@ FIXTURE = Path(__file__).parent / "fixtures" / "sample_export.json"
 
 
 def _snowflake(expression):
-    return OssieExpression(dialects=[OssieDialectExpression(dialect=OssieDialect.SNOWFLAKE, expression=expression)])
+    return OssieExpression(nonportable_dialects=[OssieDialectExpression(dialect=OssieDialect.SNOWFLAKE, expression=expression)])
 
 
 def _expr(*dialect_expressions):
     return OssieExpression(
-        dialects=[
+        nonportable_dialects=[
             OssieDialectExpression(dialect=dialect, expression=expression)
             for dialect, expression in dialect_expressions
         ]

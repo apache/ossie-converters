@@ -400,7 +400,8 @@ def test_import_report_distinguishes_dax_outcomes(tmp_path, translate, expressio
     assert entry["status"] == status
     assert entry.get("reason") == reason
     assert entry["table"] == "Orders"
-    dialects = yaml.safe_load(output.read_text())["metrics"][0]["expression"]["dialects"]
+    metric = yaml.safe_load(output.read_text())["metrics"][0]
+    dialects = metric["expression"]["nonportable_dialects"]
     assert {e["dialect"] for e in dialects} == (
         {"DAX", "OSSIE_SQL_2026"} if status == "translated" else {"DAX"}
     )
@@ -513,7 +514,7 @@ def test_calculated_column_translation_keeps_report_paths_and_metric_outcomes(tm
         "translated" if translate else "source_dialect"
     )
     column = yaml.safe_load(output.read_text())["datasets"][0]["fields"][1]
-    dialects = {d["dialect"]: d["expression"] for d in column["expression"]["dialects"]}
+    dialects = {d["dialect"]: d["expression"] for d in column["expression"]["nonportable_dialects"]}
     assert dialects["DAX"] == "Orders[Amount] * 1.2"
     if translate:
         assert dialects["OSSIE_SQL_2026"] == "amount * 1.2"
@@ -555,7 +556,7 @@ def test_calculated_column_report_distinguishes_dax_outcomes(
     assert entry["target_dialect"] == ("OSSIE_SQL_2026" if status == "translated" else "DAX")
     assert entry["table"] == "People"
     field = yaml.safe_load(output.read_text())["datasets"][0]["fields"][1]
-    dialects = field["expression"]["dialects"]
+    dialects = field["expression"]["nonportable_dialects"]
     assert {d["dialect"] for d in dialects} == (
         {"DAX", "OSSIE_SQL_2026"} if status == "translated" else {"DAX"}
     )

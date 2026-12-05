@@ -156,7 +156,7 @@ ossieToSf.convert(Paths.get("input/model.yaml"), Paths.get("output/"));
 - **Schema-validated** - Input is validated against JSON Schema before processing
 - **Lossless conversion** - Unmapped properties are preserved in `nonportable_extensions`
 - **Bidirectional** - Supports both directions, with direction-specific limits documented below
-- **Supports Ossie Specification v0.2.0.dev0**
+- **Supports Ossie Specification v0.3.0.dev0**
 
 ## Mapping Reference
 
@@ -169,7 +169,7 @@ ossieToSf.convert(Paths.get("input/model.yaml"), Paths.get("output/"));
 | `semanticDataObjects[].apiName` | `datasets[].name` |
 | `semanticDataObjects[].dataObjectName` | `datasets[].source` |
 | `semanticDimensions[]` + `semanticMeasurements[]` | `fields[]` |
-| `dataObjectFieldName` | `expression.dialects[].expression` |
+| `dataObjectFieldName` | `expression.nonportable_dialects[].expression` |
 | Field `dataType` | Field `datatype` |
 | `semanticRelationships[]` | `relationships[]` |
 | `criteria[]` | `from_columns` + `to_columns` |
@@ -193,7 +193,7 @@ the Ossie expression reads as it was written.
 | `datasets[].source` | `semanticDataObjects[].dataObjectName` |
 | Direct `fields[]` | Split into `semanticDimensions[]` and `semanticMeasurements[]` based on `dimension` presence |
 | Calculated Tableau fields | `semanticCalculatedDimensions[]` through the existing expression-analysis path |
-| `expression.dialects[].expression` | `dataObjectFieldName` |
+| `expression.nonportable_dialects[].expression` | `dataObjectFieldName` |
 | Field `datatype` | Field `dataType` when a safe mapping exists |
 | `datasets[].primary_key` | A `semanticDimensions[]` entry for each key column no field declares |
 | `relationships[]` | `semanticRelationships[]` |
@@ -350,7 +350,7 @@ metrics:
   - name: margin
     datatype: Decimal
     expression:
-      dialects:
+      nonportable_dialects:
         - dialect: SNOWFLAKE
           expression: SUM(orders.profit) / NULLIF(SUM(orders.revenue), 0)
 ```

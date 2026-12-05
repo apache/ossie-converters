@@ -182,7 +182,9 @@ def _deployed_metric(
 
     old = metric["expression"]
     portable = [
-        e for e in old.get("dialects") or [] if e["dialect"] in metric_view.PORTABLE_DIALECTS
+        e
+        for e in old.get("nonportable_dialects") or []
+        if e["dialect"] in metric_view.PORTABLE_DIALECTS
     ]
     deployed: dict[str, Any] = {}
     if old.get("sql") and holds(old["sql"], OSSIE):
@@ -196,5 +198,5 @@ def _deployed_metric(
             "expose; the metric only evaluates the measure",
         )
     evaluate = {"dialect": DATABRICKS, "expression": measure_reference(metric["name"], DATABRICKS)}
-    deployed["dialects"] = [*kept, evaluate]
+    deployed["nonportable_dialects"] = [*kept, evaluate]
     return deployed

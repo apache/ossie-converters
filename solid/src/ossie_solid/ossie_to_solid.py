@@ -403,7 +403,7 @@ def _resolve_dialect(explicit, stash, ossie):
     # hand a non-SQL formula to sqlglot and to Solid as though it were SQL.
     found, unreadable = set(), set()
     for expression in _all_expressions(ossie):
-        entries = expression.get("dialects") if isinstance(expression, dict) else None
+        entries = expression.get("nonportable_dialects") if isinstance(expression, dict) else None
         for entry in entries if isinstance(entries, list) else []:
             dialect = entry.get("dialect") if isinstance(entry, dict) else None
             if not isinstance(dialect, str) or dialect in PORTABLE_DIALECTS:

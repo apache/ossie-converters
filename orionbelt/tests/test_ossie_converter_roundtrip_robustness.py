@@ -65,7 +65,7 @@ class TestMetricRoundTripCodeVsName:
         # Ossie resolves ``<dataset>.<field>``: the dataset and field are named
         # after the OBML data object and column, not their physical codes.
         ossie = conv.OBMLtoOssie(self._OBML).convert()
-        sql = ossie["metrics"][0]["expression"]["dialects"][0]["expression"]
+        sql = ossie["metrics"][0]["expression"]["nonportable_dialects"][0]["expression"]
         assert sql == "SUM(Orders.Amount)"
 
     def test_measure_survives_round_trip(self) -> None:
@@ -97,7 +97,7 @@ class TestMetricRoundTripCodeVsName:
                         {
                             "name": "Amount",
                             "expression": {
-                                "dialects": [
+                                "nonportable_dialects": [
                                     {"dialect": "ANSI_SQL", "expression": "amount"}
                                 ]
                             },
@@ -110,7 +110,7 @@ class TestMetricRoundTripCodeVsName:
                 {
                     "name": "Revenue",
                     "expression": {
-                        "dialects": [
+                        "nonportable_dialects": [
                             {"dialect": "ANSI_SQL", "expression": "SUM(fact_orders.amount)"}
                         ]
                     },
@@ -139,7 +139,7 @@ class TestMetricRoundTripCodeVsName:
                         {
                             "name": "Net Amount",
                             "expression": {
-                                "dialects": [
+                                "nonportable_dialects": [
                                     {"dialect": "ANSI_SQL", "expression": "net_amount"}
                                 ]
                             },
@@ -152,7 +152,7 @@ class TestMetricRoundTripCodeVsName:
                 {
                     "name": "Net Revenue",
                     "expression": {
-                        "dialects": [
+                        "nonportable_dialects": [
                             {
                                 "dialect": "ANSI_SQL",
                                 "expression": "SUM(fact_orders.net_amount)",
@@ -185,7 +185,7 @@ class TestMetricRoundTripCodeVsName:
                         {
                             "name": "Amount",
                             "expression": {
-                                "dialects": [
+                                "nonportable_dialects": [
                                     {"dialect": "ANSI_SQL", "expression": '"net_amount"'}
                                 ]
                             },
@@ -198,7 +198,7 @@ class TestMetricRoundTripCodeVsName:
                 {
                     "name": "Revenue",
                     "expression": {
-                        "dialects": [
+                        "nonportable_dialects": [
                             {
                                 "dialect": "ANSI_SQL",
                                 "expression": "SUM(fact_orders.net_amount)",
@@ -227,7 +227,7 @@ def _dim_dataset(name: str, source: str) -> dict[str, Any]:
         "fields": [
             {
                 "name": "order_date",
-                "expression": {"dialects": [{"dialect": "ANSI_SQL", "expression": "order_date"}]},
+                "expression": {"nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": "order_date"}]},
                 "data_type": "date",
                 "dimension": {},
             }

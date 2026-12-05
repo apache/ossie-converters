@@ -117,17 +117,17 @@ def test_portable_sql_fixtures_pass_validation_and_their_oracles(name):
     "mutation",
     [
         lambda data: data["datasets"][0]["fields"].pop(2),
-        lambda data: data["datasets"][0]["fields"][2]["expression"]["dialects"][
+        lambda data: data["datasets"][0]["fields"][2]["expression"]["nonportable_dialects"][
             0
         ].update(expression="discounted_amount"),
         lambda data: data.update(metrics=[]),
-        lambda data: data["metrics"][0]["expression"]["dialects"][0].update(
+        lambda data: data["metrics"][0]["expression"]["nonportable_dialects"][0].update(
             expression="0"
         ),
-        lambda data: data["metrics"][0]["expression"]["dialects"][0].update(
+        lambda data: data["metrics"][0]["expression"]["nonportable_dialects"][0].update(
             expression="SUM(other.amount)"
         ),
-        lambda data: data["metrics"][0]["expression"]["dialects"][0].update(
+        lambda data: data["metrics"][0]["expression"]["nonportable_dialects"][0].update(
             dialect="DAX"
         ),
     ],
@@ -148,11 +148,11 @@ def test_returned_dialect_labels_and_self_qualification_may_normalize(dialect):
     name = "dialect-databricks-only"
     data = document(name)
     for field in data["datasets"][0]["fields"]:
-        field["expression"]["dialects"][0]["dialect"] = dialect
-    data["datasets"][0]["fields"][2]["expression"]["dialects"][0]["expression"] = (
+        field["expression"]["nonportable_dialects"][0]["dialect"] = dialect
+    data["datasets"][0]["fields"][2]["expression"]["nonportable_dialects"][0]["expression"] = (
         "orders.amount * 0.9"
     )
-    data["metrics"][0]["expression"]["dialects"][0].update(
+    data["metrics"][0]["expression"]["nonportable_dialects"][0].update(
         dialect=dialect, expression="sum(amount)"
     )
     assert check_document(data, "dialect", regression(name).assertions)["grade"] == "OK"
@@ -166,9 +166,9 @@ def test_sigma_return_requires_matching_sql_beside_native_formula(sql, expected)
     name = "dialect-databricks-only"
     data = document(name)
     field = data["datasets"][0]["fields"][1]
-    field["expression"]["dialects"] = [{"dialect": "SIGMA", "expression": "[amount]"}]
+    field["expression"]["nonportable_dialects"] = [{"dialect": "SIGMA", "expression": "[amount]"}]
     if sql is not None:
-        field["expression"]["dialects"].append(
+        field["expression"]["nonportable_dialects"].append(
             {"dialect": "ANSI_SQL", "expression": sql}
         )
     result = check_document(
@@ -186,10 +186,10 @@ def test_self_qualifier_ownership_normalizes_unquoted_case(dialect, qualifier):
         qualifier = qualifier.replace('"', "`")
     name = "dialect-databricks-only"
     data = document(name)
-    data["metrics"][0]["expression"]["dialects"][0].update(
+    data["metrics"][0]["expression"]["nonportable_dialects"][0].update(
         dialect=dialect, expression=f"SUM({qualifier}.AMOUNT)"
     )
-    data["datasets"][0]["fields"][2]["expression"]["dialects"][0].update(
+    data["datasets"][0]["fields"][2]["expression"]["nonportable_dialects"][0].update(
         dialect=dialect, expression=f"{qualifier}.AMOUNT * 0.9"
     )
     assert check_document(data, "dialect", regression(name).assertions)["grade"] == "OK"
@@ -206,7 +206,7 @@ def test_qualifier_case_normalization_cannot_hide_other_owners(dialect, qualifie
         qualifier = qualifier.replace('"', "`")
     name = "dialect-databricks-only"
     data = document(name)
-    data["metrics"][0]["expression"]["dialects"][0].update(
+    data["metrics"][0]["expression"]["nonportable_dialects"][0].update(
         dialect=dialect, expression=f"SUM({qualifier}.amount)"
     )
     result = check_document(data, "dialect", regression(name).assertions)
@@ -220,7 +220,7 @@ def test_qualifier_case_normalization_cannot_hide_other_owners(dialect, qualifie
 def test_input_with_an_accidental_ansi_fallback_cannot_claim_dialect_only_coverage():
     name = "dialect-databricks-only"
     data = document(name)
-    data["datasets"][0]["fields"][0]["expression"]["dialects"].append(
+    data["datasets"][0]["fields"][0]["expression"]["nonportable_dialects"].append(
         {"dialect": "ANSI_SQL", "expression": "order_id"}
     )
     assert (
@@ -274,7 +274,7 @@ def test_portable_sql_metric_can_return_with_its_binding_in_dataset_scope(owner)
     data = document(name)
     metric = data.pop("metrics")[0]
     metric["expression"] = {
-        "dialects": [{"dialect": "ANSI_SQL", "expression": "SUM(amount)"}]
+        "nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": "SUM(amount)"}]
     }
     next(dataset for dataset in data["datasets"] if dataset["name"] == owner)[
         "metrics"
@@ -354,7 +354,7 @@ def test_lookml_export_contract_is_checked_without_an_importer(
 def test_portable_sql_precedence_fixture_requires_a_distinct_legacy_expression():
     name = "portable-sql-precedence"
     data = document(name)
-    data["metrics"][0]["expression"]["dialects"][0]["expression"] = "sum(ORDERS.amount)"
+    data["metrics"][0]["expression"]["nonportable_dialects"][0]["expression"] = "sum(ORDERS.amount)"
     result = check_document(
         data, "portable-sql", regression(name).assertions, input_stage=True
     )
@@ -627,7 +627,7 @@ def test_document_runner_retains_failures_snapshots_and_strict_status(
         "else:\n"
         "    if mode == 'drop-key': data['datasets'][0].pop('primary_key')\n"
         "    if mode == 'wrong-source': data['datasets'][0]['source'] = 'other.public.orders'\n"
-        "    if mode == 'wrong-expression': data['metrics'][0]['expression']['dialects'][0]['expression'] = '0'\n"
+        "    if mode == 'wrong-expression': data['metrics'][0]['expression']['nonportable_dialects'][0]['expression'] = '0'\n"
         "pathlib.Path(out).write_text(json.dumps(data))\n"
     )
     prefix = [sys.executable, str(helper)]
