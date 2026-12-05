@@ -228,13 +228,19 @@ def _parse_reference(reference: str) -> tuple[str, str]:
 
 
 def _foreign_key_relationships(layer: SemanticLayer) -> List[OssieRelationship]:
-    """Build Ossie relationships from the model's foreign-key columns.
+    """Build Ossie relationships from the model's foreign keys.
 
-    Each foreign-key column becomes exactly one relationship whose ``from`` is
-    the table that holds the key — the many side, as the Ossie spec requires —
-    and whose ``to`` is the referenced table. Deriving relationships from the
-    keys, rather than from SQLAlchemy ``relationship()`` attributes, is what
-    keeps the direction right and the set complete:
+    Each foreign key becomes exactly one relationship whose ``from`` is the
+    table that holds the key — the many side, as the Ossie spec requires — and
+    whose ``to`` is the referenced table. A composite key stays a single
+    relationship with aligned multi-column ``from_columns``/``to_columns``.
+
+    The keys come from semantido's grouped ``table.foreign_keys`` (v0.6.0+),
+    which preserves which columns belong to one constraint — so a composite key
+    is not split, and two single-column keys to the same table are not merged.
+    Deriving relationships from the keys, rather than from SQLAlchemy
+    ``relationship()`` attributes, is what keeps the direction right and the
+    set complete:
 
     - a ``relationship()`` pair linked by ``back_populates`` describes one join
       from both ends, and the one-to-many end reports the parent as its
@@ -242,12 +248,6 @@ def _foreign_key_relationships(layer: SemanticLayer) -> List[OssieRelationship]:
       foreign key;
     - the same pair reports the join twice;
     - a foreign key with no ``relationship()`` attribute is not reported at all.
-
-    semantido flattens a composite key to one ``references`` per column with no
-    grouping, which is indistinguishable from two single-column keys to the
-    same table (``buyer_id`` and ``seller_id`` both to ``party``). Each column
-    therefore becomes its own single-column relationship rather than risk
-    merging unrelated keys.
     """
     # A declared relationship()'s description still travels with its key:
     # index descriptions by the oriented foreign key (holding table, key
@@ -267,18 +267,22 @@ def _foreign_key_relationships(layer: SemanticLayer) -> List[OssieRelationship]:
 
     relationships: List[OssieRelationship] = []
     for table in layer.tables.values():
-        for column in table.columns:
-            if not column.references:
-                continue
-            to_table, to_column = _parse_reference(column.references)
-            description = descriptions.get((table.name, (column.name,), to_table))
+        for fk in table.foreign_keys or []:
+            parsed_refs = [_parse_reference(ref) for ref in fk.references]
+            # Every column of one constraint targets the same table.
+            to_table = parsed_refs[0][0]
+            to_columns = [column for _, column in parsed_refs]
+            from_columns = list(fk.columns)
+            description = descriptions.get(
+                (table.name, tuple(from_columns), to_table)
+            )
             relationships.append(
                 OssieRelationship(
-                    name=f"{table.name}__{to_table}__{column.name}",
+                    name=f"{table.name}__{to_table}__{'_'.join(from_columns)}",
                     from_dataset=table.name,
                     to=to_table,
-                    from_columns=[column.name],
-                    to_columns=[to_column],
+                    from_columns=from_columns,
+                    to_columns=to_columns,
                     # A foreign key is many-to-one; that is the Ossie default,
                     # so cardinality is left unset rather than written out.
                     ai_context=(

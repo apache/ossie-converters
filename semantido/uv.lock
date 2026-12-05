@@ -40,7 +40,7 @@ dependencies = [
     { name = "sqlalchemy" },
 ]
 
-[package.optional-dependencies]
+[package.dev-dependencies]
 dev = [
     { name = "pytest" },
     { name = "ruff" },
@@ -49,13 +49,16 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "apache-ossie", editable = "../ossie/python" },
-    { name = "pytest", marker = "extra == 'dev'", specifier = ">=8.0" },
     { name = "pyyaml", specifier = ">=6.0" },
-    { name = "ruff", marker = "extra == 'dev'", specifier = ">=0.15.0" },
-    { name = "semantido", specifier = ">=0.5.2" },
+    { name = "semantido", specifier = ">=0.6.0" },
     { name = "sqlalchemy", specifier = ">=2.0" },
 ]
-provides-extras = ["dev"]
+
+[package.metadata.requires-dev]
+dev = [
+    { name = "pytest", specifier = ">=8.0" },
+    { name = "ruff", specifier = ">=0.15.0" },
+]
 
 [[package]]
 name = "colorama"
@@ -317,15 +320,15 @@ wheels = [
 
 [[package]]
 name = "semantido"
-version = "0.5.4"
+version = "0.6.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "sqlalchemy" },
     { name = "typing-extensions" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/7e/96/4b2b6006cbaf4476cdcd7e562a4a63d5f5ed686579eb22436a9804756224/semantido-0.5.4.tar.gz", hash = "sha256:10d8d802f3230bdce8f78ef5793ca1d995cb2510a28ba711e81069dc9a8a69a2", size = 137448, upload-time = "2026-09-26T19:10:45.09Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/18/06/dffc0fc885befa68348a57c2943cc084a4c9ed312fdb4fe8a49eb2cecbe3/semantido-0.6.0.tar.gz", hash = "sha256:d18978053080a60dc99398ff87355b1b42a301d8b9830ea1699a145eeb82a40f", size = 138842, upload-time = "2026-12-05T23:15:51.687Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/d3/2a/402708e4c477fc59600129da38fb0b700ed7b002b07649ae5f17a979199f/semantido-0.5.4-py3-none-any.whl", hash = "sha256:cfe937b4fc5988e7c00e42fc9dcf336c2092a84b2874382349caf1365f593be1", size = 68148, upload-time = "2026-09-26T19:10:43.74Z" },
+    { url = "https://files.pythonhosted.org/packages/22/e6/84ebcdad7367b08b576e1dd7458ac0b2f2ac5c003b9f59cf4a9964c6e5dc/semantido-0.6.0-py3-none-any.whl", hash = "sha256:abda13bb859baf542042480697cf9f903b880884e2a4d826818cb7186326b7a6", size = 69379, upload-time = "2026-12-05T23:15:50.431Z" },
 ]
 
 [[package]]

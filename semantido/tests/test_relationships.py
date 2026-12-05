@@ -22,6 +22,7 @@ naming (semantido -> Ossie), and foreign keys regenerated from relationships
 from ossie import OssieSemanticModel
 from semantido.generators.semantic_layer import (
     Column,
+    ForeignKeyInfo,
     Relationship,
     RelationshipType,
     SemanticLayer,
@@ -51,9 +52,17 @@ def _col(name, references=None):
     )
 
 
-def _table(name, columns, primary_key=("id",)):
+def _fk(columns, references):
+    return ForeignKeyInfo(columns=list(columns), references=list(references))
+
+
+def _table(name, columns, primary_key=("id",), foreign_keys=None):
     return Table(
-        name=name, description="", columns=columns, primary_key=list(primary_key)
+        name=name,
+        description="",
+        columns=columns,
+        primary_key=list(primary_key),
+        foreign_keys=foreign_keys,
     )
 
 
@@ -95,7 +104,11 @@ def test_parse_reference_strips_schema():
 def test_foreign_key_column_becomes_one_oriented_relationship():
     layer = _layer(
         [
-            _table("orders", [_col("id"), _col("party_id", references="party.id")]),
+            _table(
+                "orders",
+                [_col("id"), _col("party_id", references="party.id")],
+                foreign_keys=[_fk(["party_id"], ["party.id"])],
+            ),
             _table("party", [_col("id")]),
         ]
     )
@@ -121,6 +134,10 @@ def test_two_fks_between_same_pair_stay_distinct():
                     _col("buyer_id", references="party.id"),
                     _col("seller_id", references="party.id"),
                 ],
+                foreign_keys=[
+                    _fk(["buyer_id"], ["party.id"]),
+                    _fk(["seller_id"], ["party.id"]),
+                ],
             ),
             _table("party", [_col("id")]),
         ]
@@ -134,12 +151,45 @@ def test_two_fks_between_same_pair_stay_distinct():
     assert all(len(r.from_columns) == 1 for r in rels)
 
 
+def test_composite_foreign_key_is_one_multicolumn_relationship():
+    # A composite key stays one relationship with aligned column arrays,
+    # not two single-column ones.
+    layer = _layer(
+        [
+            _table(
+                "line",
+                [_col("pk"), _col("product_id"), _col("variant_id")],
+                primary_key=("pk",),
+                foreign_keys=[
+                    _fk(
+                        ["product_id", "variant_id"],
+                        ["variant.id", "variant.variant_id"],
+                    )
+                ],
+            ),
+            _table("variant", [_col("id"), _col("variant_id")], primary_key=("id",)),
+        ]
+    )
+    rels = _foreign_key_relationships(layer)
+    assert len(rels) == 1
+    rel = rels[0]
+    assert rel.from_dataset == "line"
+    assert rel.to == "variant"
+    assert rel.from_columns == ["product_id", "variant_id"]
+    assert rel.to_columns == ["id", "variant_id"]
+    assert rel.name == "line__variant__product_id_variant_id"
+
+
 def test_back_populates_pair_is_not_duplicated_or_reversed():
     # A back_populates pair yields both a MANY_TO_ONE and its ONE_TO_MANY
     # reciprocal over one join; only the key holder (orders) carries the FK.
     layer = _layer(
         [
-            _table("orders", [_col("id"), _col("party_id", references="party.id")]),
+            _table(
+                "orders",
+                [_col("id"), _col("party_id", references="party.id")],
+                foreign_keys=[_fk(["party_id"], ["party.id"])],
+            ),
             _table("party", [_col("id")]),
         ],
         relationships=[
@@ -173,7 +223,11 @@ def test_foreign_key_without_relationship_is_still_exported():
     # No relationship() attribute at all, only the FK column.
     layer = _layer(
         [
-            _table("log", [_col("id"), _col("order_id", references="orders.id")]),
+            _table(
+                "log",
+                [_col("id"), _col("order_id", references="orders.id")],
+                foreign_keys=[_fk(["order_id"], ["orders.id"])],
+            ),
             _table("orders", [_col("id")]),
         ]
     )

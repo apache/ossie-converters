@@ -30,22 +30,25 @@ classifiers = [
 ]
 dependencies = [
     "apache-ossie>=0.3.0.dev0",
-    "semantido>=0.5.2",
+    "semantido>=0.6.0",
     "SQLAlchemy>=2.0",
     "PyYAML>=6.0",
-]
-
-[project.optional-dependencies]
-dev = [
-    "pytest>=8.0",
-    "ruff>=0.15.0",
 ]
 
 [project.scripts]
 ossie-semantido = "ossie_semantido.cli:main"
 
+[dependency-groups]
+dev = [
+    "pytest>=8.0",
+    "ruff>=0.15.0",
+]
+
 [tool.hatch.build.targets.wheel]
 packages = ["src/ossie_semantido"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
 
 [tool.uv.sources]
 apache-ossie = { path = "../ossie/python", editable = true }
