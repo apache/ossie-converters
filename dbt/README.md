@@ -116,6 +116,13 @@ manifest_json = result.output.model_dump_json(by_alias=True, exclude_none=True, 
 
 ### Conversion notes
 
+Relationship cardinality determines which side becomes a FOREIGN entity. A
+`OneToMany` relationship uses its `to` side, while `ManyToOne` and omitted
+cardinality use the `from` side. PRIMARY and UNIQUE entities follow the declared
+dataset keys. On conversion back to Ossie, a shared entity that is PRIMARY or
+UNIQUE in both datasets produces `OneToOne`. A FOREIGN-to-PRIMARY/UNIQUE pair
+uses the default `ManyToOne` direction.
+
 A RATIO metric becomes `(numerator) / NULLIF(denominator, 0)`: MetricFlow returns NULL for a group whose
 denominator is 0, and the Ossie expression does the same rather than leave division by zero to the engine.
 
