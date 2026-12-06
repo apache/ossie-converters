@@ -168,22 +168,41 @@ def _object_columns(root):
     return {c.get("caption"): c for c in root.findall("column") if c.get("datatype") == "table"}
 
 
-def _count_doc(count_name):
-    def ds(name, metrics):
-        return {"name": name, "source": f"DB.SCH.{name}", "primary_key": ["ID"], "fields": [
-            {"name": "ID", "expression": {"sql": "ID"}, "datatype": "Integer"},
-            {"name": "AMT", "expression": {"sql": "AMT"}, "datatype": "Decimal"}], "metrics": metrics}
+def _ds(name, metrics=None, fields=()):
+    return {"name": name, "source": f"DB.SCH.{name}", "primary_key": ["ID"], "fields": [
+        {"name": "ID", "expression": {"sql": "ID"}, "datatype": "Integer"},
+        {"name": "AMT", "expression": {"sql": "AMT"}, "datatype": "Decimal"}, *fields], "metrics": metrics}
+
+
+def _two_datasets(a_metrics=None, b_metrics=None, metrics=None, b_fields=()):
     return OssieSemanticModel.model_validate({
         "name": "m",
-        "datasets": [ds("A", [{"name": count_name, "expression": {"sql": "COUNT(*)"}, "description": "rows of A"}]), ds("B", None)],
+        "datasets": [_ds("A", a_metrics), _ds("B", b_metrics, b_fields)],
         "relationships": [{"name": "r", "from": "A", "to": "B", "from_columns": ["ID"], "to_columns": ["ID"]}],
-        "metrics": [{"name": "per_a", "expression": {"sql": f"SUM(B.AMT) / A.{count_name}"}}]})
+        "metrics": metrics})
+
+
+def _count_doc(count_name, per_a="SUM(B.AMT) / AGG(A.{})"):
+    return _two_datasets([{"name": count_name, "expression": {"sql": "COUNT(*)"}, "description": "rows of A"}],
+                         metrics=[{"name": "per_a", "expression": {"sql": per_a.format(count_name)}}])
+
+
+def _round_trip(doc, tmp_path):
+    p = tmp_path / "m.tds"
+    p.write_text(write_tds(doc, CONN).xml)
+    return convert_file(p)[0]
+
+
+def _formulas(res):
+    return {c.get("caption"): c.find("calculation").get("formula") for c in ET.fromstring(res.xml).findall("column") if c.find("calculation") is not None}
 
 
 @pytest.mark.unit
-def test_dataset_count_star_is_the_object_column(tmp_path):
-    res = write_tds(_count_doc("a_rows"), CONN)
-    assert "untranslatable_expression" not in {l.kind for l in res.losses}
+# AGG(dataset.metric) is the spec's form; the bare dataset.metric form is kept for documents written before it.
+@pytest.mark.parametrize("per_a", ["SUM(B.AMT) / AGG(A.{})", "SUM(B.AMT) / A.{}"])
+def test_dataset_count_star_is_the_object_column(tmp_path, per_a):
+    res = write_tds(_count_doc("a_rows", per_a), CONN)
+    assert not res.losses
     root = ET.fromstring(res.xml)
     objects = _object_columns(root)
     assert objects["A"].get("{http://www.tableausoftware.com/xml/user}ossie-name") == "a_rows"
@@ -195,11 +214,13 @@ def test_dataset_count_star_is_the_object_column(tmp_path):
 
     p = tmp_path / "m.tds"
     p.write_text(res.xml)
-    back = convert_file(p)[0].document
+    result = convert_file(p)[0]
+    back = result.document
     metrics = {d.name: {m.name: (m.expression.nonportable_dialects[0].expression, m.description) for m in d.metrics or []} for d in back.datasets}
     assert metrics == {"A": {"a_rows": ("COUNT(*)", "rows of A")}, "B": {"B_Count": ("COUNT(*)", None)}}
     model = {m.name: m.expression.nonportable_dialects[0].expression for m in back.metrics or []}
     assert model["per_a"] == "SUM([B].[AMT]) / [A].[a_rows]"
+    assert (result.stats["metrics"], result.stats["dataset_metrics"]) == (1, 2)
 
 
 @pytest.mark.unit
@@ -210,6 +231,74 @@ def test_dataset_count_star_named_as_tableau_has_no_ossie_name(tmp_path):
     p.write_text(res.xml)
     back = convert_file(p)[0].document
     assert [m.name for m in back.datasets[0].metrics] == ["A_Count"]
+
+
+@pytest.mark.unit
+def test_count_metric_names_do_not_rename_model_metrics(tmp_path):
+    doc = _two_datasets(metrics=[{"name": "A_Count", "expression": {"sql": "COUNT(DISTINCT A.ID)"}}])
+    back = _round_trip(doc, tmp_path).document
+    assert [m.name for m in back.metrics] == ["A_Count"]
+    assert [m.name for m in back.datasets[0].metrics] == ["A_Count"]
+
+
+@pytest.mark.unit
+def test_count_metrics_of_two_datasets_keep_the_same_name(tmp_path):
+    count = [{"name": "n_rows", "expression": {"sql": "COUNT(*)"}}]
+    doc = _two_datasets(count, count, [{"name": "ratio", "expression": {"sql": "AGG(B.n_rows) / AGG(A.n_rows)"}}])
+    back = _round_trip(doc, tmp_path).document
+    assert {d.name: [m.name for m in d.metrics] for d in back.datasets} == {"A": ["n_rows"], "B": ["n_rows"]}
+    assert back.metrics[0].expression.nonportable_dialects[0].expression == "[B].[n_rows] / [A].[n_rows]"
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("column", ["B_Count", "B_COUNT"])
+def test_count_metric_name_does_not_clash_with_a_field(tmp_path, column):
+    # Fields and dataset metrics share a dataset's namespace, and identifiers are case insensitive,
+    # so the count metric takes the suffix.
+    doc = _two_datasets(b_fields=[{"name": "B_Count", "expression": {"sql": column}, "datatype": "Integer"}])
+    back = _round_trip(doc, tmp_path).document
+    b = back.datasets[1]
+    assert [f.name for f in b.fields] == ["ID", "AMT", column]
+    assert [m.name for m in b.metrics] == ["B_Count_2"]
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("doc,label", [
+    # A qualified name is only that dataset's count: B's `n` is not written, and A's count must not stand in for it.
+    (_two_datasets([{"name": "n", "expression": {"sql": "COUNT(*)"}}], [{"name": "n", "expression": {"sql": "COUNT(DISTINCT ID)"}}],
+                   [{"name": "x", "expression": {"sql": "SUM(B.AMT) / B.n"}}]), "x"),
+    (_two_datasets([{"name": "n", "expression": {"sql": "COUNT(*)"}}], [{"name": "n", "expression": {"sql": "COUNT(DISTINCT ID)"}}],
+                   [{"name": "x", "expression": {"sql": "SUM(B.AMT) / AGG(B.n)"}}]), "x"),
+    # In a field expression a bare name is a source column, never another dataset's count.
+    (_two_datasets([{"name": "row_count", "expression": {"sql": "COUNT(*)"}}],
+                   b_fields=[{"name": "rc2", "expression": {"sql": "row_count * 2"}, "datatype": "Integer"}]), "B.rc2"),
+    (_two_datasets([{"name": "row_count", "expression": {"sql": "COUNT(*)"}}],
+                   b_fields=[{"name": "rc2", "expression": {"nonportable_dialects": [{"dialect": "TABLEAU", "expression": "[row_count] * 2"}]}, "datatype": "Integer"}]), "B.rc2"),
+    # A bare name that several datasets' counts share is ambiguous.
+    (_two_datasets([{"name": "row_count", "expression": {"sql": "COUNT(*)"}}], [{"name": "row_count", "expression": {"sql": "COUNT(*)"}}],
+                   [{"name": "x", "expression": {"sql": "SUM(B.AMT) / row_count"}}]), "x"),
+])
+def test_a_count_is_never_taken_from_another_dataset(doc, label):
+    res = write_tds(doc, CONN)
+    assert label in {l.name for l in res.losses if l.kind == "untranslatable_expression"}
+    assert not any("__tableau_internal_object_id__" in f for f in _formulas(res).values())
+
+
+@pytest.mark.unit
+def test_a_bare_count_name_resolves_when_one_dataset_has_it():
+    doc = _two_datasets([{"name": "a_rows", "expression": {"sql": "COUNT(*)"}}], metrics=[{"name": "x", "expression": {"sql": "SUM(B.AMT) / a_rows"}}])
+    res = write_tds(doc, CONN)
+    assert not res.losses
+    assert _formulas(res)["x"].startswith("SUM([AMT (B)]) / COUNT([__tableau_internal_object_id__].[A_")
+
+
+@pytest.mark.unit
+def test_dataset_metrics_that_are_not_written_are_reported():
+    doc = _two_datasets([{"name": "n", "expression": {"sql": "COUNT(*)"}}, {"name": "total", "expression": {"sql": "SUM(AMT)"}},
+                         {"name": "n2", "expression": {"sql": "COUNT(*)"}}])
+    res = write_tds(doc, CONN)
+    assert [(l.kind, l.name) for l in res.losses] == [("dataset_metric", "A.total"), ("dataset_metric", "A.n2")]
+    assert {l.severity for l in res.losses} == {"error"}
 
 
 _CUMULATIVE = """SUM(orders.total_sales) OVER (
