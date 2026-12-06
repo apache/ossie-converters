@@ -1,0 +1,12 @@
+{
+  "name": "apache-ossie-drizzle-cube",
+  "version": "0.1.0-dev.0",
+  "private": true,
+  "description": "Apache Ossie round trip through drizzle-cube's CLI",
+  "license": "Apache-2.0",
+  "dependencies": {
+    "drizzle-cube": "0.17.2",
+    "drizzle-orm": "0.45.4",
+    "tsx": "4.23.15"
+  }
+}
