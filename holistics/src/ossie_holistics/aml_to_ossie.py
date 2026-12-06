@@ -31,6 +31,7 @@ is the metric's own name, because that is what each one resolves against.
 """
 from __future__ import annotations
 
+import re
 from collections import Counter
 from typing import Any
 
@@ -53,6 +54,11 @@ ISSUE_UNKNOWN_DATATYPE = "HOLISTICS_UNKNOWN_DATATYPE"
 ISSUE_UNKNOWN_AGGREGATION = "HOLISTICS_UNKNOWN_AGGREGATION"
 ISSUE_UNRESOLVED_REFERENCE = "HOLISTICS_UNRESOLVED_REFERENCE"
 ISSUE_PARAM_DROPPED = "HOLISTICS_PARAM_DROPPED"
+ISSUE_SIBLING_INLINED = "HOLISTICS_SIBLING_INLINED"
+
+#: What a resolved interpolation is when it needs no parentheses: a column, or
+#: a `dataset.field` or metric reference.
+_REFERENCE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)?")
 
 
 class Result:
@@ -120,6 +126,21 @@ class _Converter:
                 d.name for d in extra
             }
             self.model_measures[model.fqn] = {m.name for m in model.measures}
+
+        #: Every dimension of a model by name, for inlining `{{ field }}` in a
+        #: dimension body.
+        self.dimensions_by_name: dict[str, dict[str, aml.Field]] = {
+            model.fqn: {
+                d.name: d for d in (*model.dimensions, *self.extra_dimensions.get(model.fqn, []))
+            }
+            for model in dataset.models
+        }
+        #: The Ossie expression of each `@sql` dimension body, by (model, name).
+        self._dimension_sql: dict[tuple[str, str], str] = {}
+        #: The dimension bodies being resolved, innermost last.
+        self._resolving: list[tuple[str, str]] = []
+        #: The dimensions whose body inlined a sibling, by (model, name).
+        self.inlined_into: set[tuple[str, str]] = set()
 
     # -- names ------------------------------------------------------------
 
@@ -191,13 +212,44 @@ class _Converter:
             return field_name
         return self.resolve_reference(target, field_name, scope)
 
+    def inline_sibling(self, model_fqn: str, name: str) -> str | None:
+        """`{{ name }}` in a dimension body, as that dimension's own expression.
+
+        Returns None when `name` is not a dimension of the model, its body is
+        AQL, or the reference closes a cycle. The caller then writes the
+        `dataset.field` reference.
+        """
+        field = self.dimensions_by_name.get(model_fqn, {}).get(name)
+        if field is None:
+            return None
+        definition = field.definition
+        if definition is None:
+            return name
+        if definition.is_aql or (model_fqn, name) in self._resolving:
+            return None
+        return self.dimension_sql(model_fqn, field)
+
     def resolve_interpolation(
-        self, model_fqn: str, part: interpolation.Interpolation, scope: str
+        self,
+        model_fqn: str,
+        part: interpolation.Interpolation,
+        scope: str,
+        inline_siblings: bool = False,
     ) -> str:
-        """One interpolation as the Ossie text that replaces it."""
+        """One interpolation as the Ossie text that replaces it.
+
+        With `inline_siblings`, for a dimension body, a `{{ field }}` naming a
+        dimension is that dimension's own expression rather than a reference.
+        """
         if isinstance(part, interpolation.Source):
             return part.column
         if isinstance(part, interpolation.Sibling):
+            if inline_siblings:
+                inlined = self.inline_sibling(model_fqn, part.field)
+                if inlined is not None:
+                    if self._resolving:
+                        self.inlined_into.add(self._resolving[-1])
+                    return inlined
             return self.resolve_reference(model_fqn, part.field, scope)
         if isinstance(part, interpolation.ModelField):
             return self.resolve_model_field(model_fqn, part.model, part.field, scope)
@@ -210,14 +262,28 @@ class _Converter:
         )
         return part.to_aml()
 
-    def translate_sql(self, model_fqn: str, body: str, scope: str) -> str:
-        """A `@sql` body with its interpolations replaced by Ossie references."""
-        return "".join(
-            part if isinstance(part, str) else self.resolve_interpolation(model_fqn, part, scope)
-            for part in interpolation.parse_sql_body(body)
-        )
+    def translate_sql(
+        self, model_fqn: str, body: str, scope: str, inline_siblings: bool = False
+    ) -> str:
+        """A `@sql` body with its interpolations replaced by Ossie references.
 
-    def sql_body(self, model_fqn: str, body: str, scope: str) -> str:
+        An inlined dimension body that is more than a name is parenthesised, so
+        `FLOOR({{ age }} / 10)` keeps the precedence Holistics gives it.
+        """
+        out = []
+        for part in interpolation.parse_sql_body(body):
+            if isinstance(part, str):
+                out.append(part)
+                continue
+            text = self.resolve_interpolation(model_fqn, part, scope, inline_siblings)
+            if isinstance(part, interpolation.Sibling) and not _REFERENCE.fullmatch(text):
+                text = f"({text})"
+            out.append(text)
+        return "".join(out)
+
+    def sql_body(
+        self, model_fqn: str, body: str, scope: str, inline_siblings: bool = False
+    ) -> str:
         """A `@sql` body as an Ossie expression, with its references resolved.
 
         Every `@sql` body is tagged `--sql-dialect`, including one that is a
@@ -227,8 +293,30 @@ class _Converter:
         """
         sole = interpolation.sole_reference(body)
         if sole is not None:
-            return self.resolve_interpolation(model_fqn, sole, scope)
-        return self.translate_sql(model_fqn, body, scope)
+            return self.resolve_interpolation(model_fqn, sole, scope, inline_siblings)
+        return self.translate_sql(model_fqn, body, scope, inline_siblings)
+
+    def dimension_sql(self, model_fqn: str, field: aml.Field) -> str:
+        """A `@sql` dimension body as an Ossie field expression.
+
+        A field expression refers to its dataset's source columns, and this
+        version of the specification does not let it refer to another field
+        (spec.md, Name Resolution). Holistics compiles `{{ field }}` by pasting
+        in that dimension's body, so a sibling dimension is inlined the same
+        way. The result is memoised, so the issues a body raises are recorded
+        once, under the dimension that owns it.
+        """
+        key = (model_fqn, field.name)
+        if key not in self._dimension_sql:
+            self._resolving.append(key)
+            try:
+                text = self.sql_body(
+                    model_fqn, field.definition.content, f"{model_fqn}.{field.name}", True
+                )
+            finally:
+                self._resolving.pop()
+            self._dimension_sql[key] = text
+        return self._dimension_sql[key]
 
     def field_expression(self, model_fqn: str, field: aml.Field, scope: str) -> dict[str, Any]:
         """The `expression` for one dimension.
@@ -243,7 +331,7 @@ class _Converter:
         if definition.is_aql:
             self._note_aql(scope)
             return _expression(definition.content, AQL_DIALECT)
-        return _expression(self.sql_body(model_fqn, definition.content, scope), self.sql_dialect)
+        return _expression(self.dimension_sql(model_fqn, field), self.sql_dialect)
 
     def measure_expression(self, model_fqn: str, measure: aml.Field, scope: str) -> dict[str, Any]:
         """The `expression` for one measure, aggregation and body composed.
@@ -339,6 +427,24 @@ class _Converter:
         data = self.field_stash(field)
         if dataset_level:
             data["scope"] = "dataset"
+        if (model_fqn, field.name) in self.inlined_into:
+            # The reverse path writes the AML body back while the expression
+            # still reads as it was inlined, so `{{ field }}` survives a round trip.
+            inlined_as = self._dimension_sql[(model_fqn, field.name)]
+            data["definition"] = field.definition.content
+            data["inlined_as"] = inlined_as
+            self.issues.add(
+                code=ISSUE_SIBLING_INLINED,
+                severity=Severity.INFO,
+                message=(
+                    "the body references another dimension, which an Ossie field cannot, so that "
+                    f"dimension's body is inlined: {field.definition.content.strip()!r} became "
+                    f"{inlined_as!r}. The AML body is stashed and written back while the "
+                    "expression is unchanged"
+                ),
+                object_ref=scope,
+                remedy="none needed; edit the referenced dimension in AML, not the inlined copy",
+            )
         stash.attach(out, data)
         return out
 

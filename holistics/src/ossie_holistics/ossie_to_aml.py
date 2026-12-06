@@ -516,8 +516,28 @@ class _Reverse:
         )
         return fallback, available[fallback]
 
-    def definition(self, block: Block, expression: Any, model: Model, scope: str) -> None:
-        """Write a `definition` property for a field or a measure."""
+    def definition(
+        self,
+        block: Block,
+        expression: Any,
+        model: Model,
+        scope: str,
+        data: dict[str, Any] | None = None,
+    ) -> None:
+        """Write a `definition` property for a field or a measure.
+
+        A dimension whose body the forward path inlined a sibling into stashes
+        the AML body. It is written back while the expression in
+        `--sql-dialect` still reads as the forward path left it, so
+        `{{ field }}` survives a round trip and an edit made in Ossie wins.
+        """
+        stashed = (data or {}).get("definition")
+        if (
+            isinstance(stashed, str)
+            and dialects_of(expression).get(self.sql_dialect) == (data or {}).get("inlined_as")
+        ):
+            block.heredoc("definition", "sql", stashed)
+            return
         dialect, text = self.pick_body(expression, scope)
         if dialect == AQL_DIALECT:
             block.heredoc("definition", "aql", text)
@@ -695,7 +715,7 @@ class _Reverse:
         data = stash.read(payload)
         block = Block(f"dimension {self.name_in_aml(name, scope)}")
         self.common_properties(block, payload, data, scope, model)
-        self.definition(block, payload.get("expression"), model, scope)
+        self.definition(block, payload.get("expression"), model, scope, data)
         block.text("format", data.get("format"))
         block.flag("primary_key", name in primary_key)
         return block
@@ -708,7 +728,7 @@ class _Reverse:
         block = Block(f"dimension {self.name_in_aml(name, scope)}")
         block.property("model", model.reference)
         self.common_properties(block, payload, data, scope, model)
-        self.definition(block, payload.get("expression"), model, scope)
+        self.definition(block, payload.get("expression"), model, scope, data)
         block.text("format", data.get("format"))
         return block
 
