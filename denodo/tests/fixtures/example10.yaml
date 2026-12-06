@@ -1,0 +1,211 @@
+# Licensed to the Apache Software Foundation (ASF) under one
+# or more contributor license agreements.  See the NOTICE file
+# distributed with this work for additional information
+# regarding copyright ownership.  The ASF licenses this file
+# to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance
+# with the License.  You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+version: 0.3.0.dev0
+name: example10
+datasets:
+- name: psql_tpch_customer
+  source: psql_tpch_customer
+  fields:
+  - name: customer_name
+    expression:
+      sql: psql_tpch_customer.c_name
+  - name: full_name
+    expression:
+      sql: concat(psql_tpch_customer.c_name, '_', psql_tpch_customer.c_address)
+  - name: customer_address
+    expression:
+      sql: psql_tpch_customer.c_address
+  - name: n_nationkey
+    expression:
+      sql: n_nationkey
+    nonportable_extensions:
+    - vendor_name: DENODO
+      data: {"isAssociationField": true}
+  - name: o_custkey
+    expression:
+      sql: o_custkey
+    nonportable_extensions:
+    - vendor_name: DENODO
+      data: {"isAssociationField": true}
+- name: psql_tpch_nation
+  source: psql_tpch_nation
+  fields:
+  - name: nation_name
+    expression:
+      sql: psql_tpch_nation.n_name
+  - name: r_regionkey
+    expression:
+      sql: r_regionkey
+    nonportable_extensions:
+    - vendor_name: DENODO
+      data: {"isAssociationField": true}
+  - name: c_nationkey
+    expression:
+      sql: c_nationkey
+    nonportable_extensions:
+    - vendor_name: DENODO
+      data: {"isAssociationField": true}
+  - name: s_nationkey
+    expression:
+      sql: s_nationkey
+    nonportable_extensions:
+    - vendor_name: DENODO
+      data: {"isAssociationField": true}
+  - name: n_nationkey
+    expression:
+      sql: n_nationkey
+    nonportable_extensions:
+    - vendor_name: DENODO
+      data: {"isMetricField": true}
+- name: psql_tpch_region
+  source: psql_tpch_region
+  fields:
+  - name: region_name
+    expression:
+      sql: psql_tpch_region.r_name
+  - name: n_regionkey
+    expression:
+      sql: n_regionkey
+    nonportable_extensions:
+    - vendor_name: DENODO
+      data: {"isAssociationField": true}
+- name: psql_tpch_supplier
+  source: psql_tpch_supplier
+  fields:
+  - name: id_supplier
+    expression:
+      sql: psql_tpch_supplier.s_suppkey
+  - name: supplier_name
+    expression:
+      sql: psql_tpch_supplier.s_name
+  - name: supplier_addres
+    expression:
+      sql: psql_tpch_supplier.s_address
+  - name: n_nationkey
+    expression:
+      sql: n_nationkey
+    nonportable_extensions:
+    - vendor_name: DENODO
+      data: {"isAssociationField": true}
+  - name: s_suppkey
+    expression:
+      sql: s_suppkey
+    nonportable_extensions:
+    - vendor_name: DENODO
+      data: {"isMetricField": true}
+- name: psql_tpch_lineitem
+  source: psql_tpch_lineitem
+  fields:
+  - name: line_number
+    expression:
+      sql: psql_tpch_lineitem.l_linenumber
+  - name: return_flag
+    expression:
+      sql: psql_tpch_lineitem.l_returnflag
+  - name: line_status
+    expression:
+      sql: psql_tpch_lineitem.l_linestatus
+  - name: o_orderkey
+    expression:
+      sql: o_orderkey
+    nonportable_extensions:
+    - vendor_name: DENODO
+      data: {"isAssociationField": true}
+- name: psql_tpch_orders
+  source: psql_tpch_orders
+  fields:
+  - name: order_id
+    expression:
+      sql: psql_tpch_orders.o_orderkey
+  - name: c_custkey
+    expression:
+      sql: c_custkey
+    nonportable_extensions:
+    - vendor_name: DENODO
+      data: {"isAssociationField": true}
+  - name: l_orderkey
+    expression:
+      sql: l_orderkey
+    nonportable_extensions:
+    - vendor_name: DENODO
+      data: {"isAssociationField": true}
+  - name: o_orderkey
+    expression:
+      sql: o_orderkey
+    nonportable_extensions:
+    - vendor_name: DENODO
+      data: {"isMetricField": true}
+  - name: o_totalprice
+    expression:
+      sql: o_totalprice
+    nonportable_extensions:
+    - vendor_name: DENODO
+      data: {"isMetricField": true}
+relationships:
+- name: psql_tpch_region_nation
+  from: psql_tpch_nation
+  to: psql_tpch_region
+  from_columns: [r_regionkey]
+  to_columns: [n_regionkey]
+  nonportable_extensions:
+  - vendor_name: DENODO
+    data: {"from_columns": {"relation": "+"}}
+- name: psql_tpch_nation_customer
+  from: psql_tpch_nation
+  to: psql_tpch_customer
+  from_columns: [c_nationkey]
+  to_columns: [n_nationkey]
+  nonportable_extensions:
+  - vendor_name: DENODO
+    data: {"isReferentialConstraint": false, "from_columns": {"relation": "1"}}
+- name: psql_tpch_customer_orders
+  from: psql_tpch_orders
+  to: psql_tpch_customer
+  from_columns: [c_custkey]
+  to_columns: [o_custkey]
+  nonportable_extensions:
+  - vendor_name: DENODO
+    data: {"from_columns": {"relation": "+"}}
+- name: psql_tpch_orders_lineitem
+  from: psql_tpch_lineitem
+  to: psql_tpch_orders
+  from_columns: [o_orderkey]
+  to_columns: [l_orderkey]
+  nonportable_extensions:
+  - vendor_name: DENODO
+    data: {"from_columns": {"relation": "+"}}
+- name: psql_tpch_nation_supplier
+  from: psql_tpch_nation
+  to: psql_tpch_supplier
+  from_columns: [s_nationkey]
+  to_columns: [n_nationkey]
+  nonportable_extensions:
+  - vendor_name: DENODO
+    data: {"from_columns": {"relation": "+"}}
+metrics:
+- name: count_nations
+  expression:
+    sql: count(psql_tpch_nation.n_nationkey)
+- name: count_orders
+  expression:
+    sql: count(psql_tpch_orders.o_orderkey)
+- name: total_order_price
+  expression:
+    sql: sum(psql_tpch_orders.o_totalprice)
+- name: n_supplier
+  expression:
+    sql: count(psql_tpch_supplier.s_suppkey)
