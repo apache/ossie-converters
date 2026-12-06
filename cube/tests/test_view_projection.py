@@ -1166,6 +1166,62 @@ def test_multi_stage_filter_measures_are_refused(hidden_dependency, filter_value
         _project(text)
 
 
+_CASE_MEASURE = (
+    "      - {{name: count, type: count}}\n"
+    "      - name: conditional\n"
+    "        type: number\n"
+    "        multi_stage: true\n"
+    "{sql}"
+    "        case:\n"
+    '          switch: "{{CUBE.mode}}"\n'
+    "          when:\n"
+    '            - {{value: double, sql: "2 * {{revenue}} / NULLIF({{count}}, 0)"}}\n'
+    '          else: {{sql: "{{revenue}} / NULLIF({{count}}, 0)"}}\n')
+
+
+@pytest.mark.parametrize("hidden_dependency", [False, True])
+@pytest.mark.parametrize("sql", [
+    "",
+    '        sql: "{revenue} / NULLIF({count}, 0)"\n',
+], ids=["case_only", "case_and_sql"])
+def test_case_measures_are_refused(hidden_dependency, sql):
+    # Cube renders a measure's `case` and ignores any `sql` next to it, so
+    # publishing the `sql` would give other values than Cube.
+    published = ('      - {name: published, sql: "{conditional} * 100", '
+                 "type: number, multi_stage: true}\n"
+                 if hidden_dependency else "")
+    text = _single_cube(
+        dimensions="      - {name: mode, type: switch, values: [single, double]}\n",
+        measures=_CASE_MEASURE.format(sql=sql) + published,
+        includes="[published]" if hidden_dependency else "[conditional]")
+    with pytest.raises(ConversionError, match="uses case"):
+        _project(text)
+
+
+def test_multi_stage_dimension_keys_are_reported_as_dropped():
+    text = _single_cube(
+        dimensions=("      - name: first_status\n"
+                    "        sql: status\n"
+                    "        type: string\n"
+                    "        multi_stage: true\n"
+                    "        add_group_by: [id]\n"
+                    "        filter: {exclude: [first_status]}\n"),
+        includes="[revenue, first_status]")
+    _, _, issues = _project(text)
+    dropped = {i.element_name: i.detail
+               for i in issues.of_type(IssueType.DROPPED_FROM_PROJECTION)}
+    assert "add_group_by, filter, multi_stage" in dropped["orders.first_status"]
+
+
+def test_noop_multi_stage_dimension_keys_are_not_reported():
+    text = _single_cube(
+        dimensions=("      - {name: status, sql: status, type: string, "
+                    "multi_stage: false, filter: {}}\n"),
+        includes="[revenue, status]")
+    _, _, issues = _project(text)
+    assert not issues.of_type(IssueType.DROPPED_FROM_PROJECTION)
+
+
 @pytest.mark.parametrize(("key", "value"), [
     ("multi_stage", "'false'"), ("group_by", "{}"), ("reduce_by", "false"),
     ("add_group_by", "status"), ("time_shift", "{}"), ("grain", "[]"),

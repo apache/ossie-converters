@@ -656,11 +656,17 @@ def _refuse_windowing(measure, scope):
 
     Exception: `type: number` with only `multi_stage: true` (no stage modifiers) is a
     same-grain calculated ratio and is allowed. Dependencies still pass through here.
+    A measure `case` is refused even next to `sql`: Cube renders the `case` and
+    ignores the `sql`.
     """
     if measure.get("rolling_window") is not None:
         raise ConversionError(
             f"{scope} uses rolling_window, which aggregates over a trailing range "
             f"rather than the query's grain; an Ossie expression has no form for that")
+    if measure.get("case") is not None:
+        raise ConversionError(
+            f"{scope} uses case, which picks its SQL by the value of a switch "
+            f"dimension; an Ossie expression has no form for that")
     for key, shape in _MULTI_STAGE_SHAPES.items():
         if key not in measure:
             continue
@@ -1236,10 +1242,13 @@ def _dropped_member_keys(member):
     """The Cube keys of a published member with no place in the published model."""
     native = _DIM_NATIVE_KEYS if member.kind == "dimension" else _MEASURE_NATIVE_KEYS
     definition = member.definition
+    # A measure's stage keys are refused unless empty (`_refuse_windowing`). Nothing
+    # checks a dimension's, so a set one is reported like any other Cube-only key.
     dropped = [k for k in definition if k not in native
-               and k not in _CONSUMED_MEMBER_KEYS and k not in _MULTI_STAGE_SHAPES
-               and k != "rolling_window"]
-    if (definition.get("multi_stage") is True
+               and k not in _CONSUMED_MEMBER_KEYS and k != "rolling_window"
+               and not (k in _MULTI_STAGE_SHAPES
+                        and (member.kind == "measure" or not definition[k]))]
+    if (member.kind == "measure" and definition.get("multi_stage") is True
             and snake(definition.get("type") or "") == "number"):
         dropped.append("multi_stage")
     meta = definition.get("meta")

@@ -493,6 +493,8 @@ surface. The round-trip import is unchanged.
   SQL without the flag (`multi_stage` is reported as `DROPPED_FROM_PROJECTION`).
   `multi_stage` on any other measure type, or together with a real stage modifier, is
   still refused;
+- a measure with a `case` (a conditional measure over a `switch` dimension), even
+  next to `sql`, which Cube then ignores;
 - a reference to an unknown cube or member, a dimension referencing a measure, a
   reference cycle, or a referenced `geo`/`switch`/`sub_query` dimension;
 - SQL whose source columns cannot be proven statically: it does not parse, it has a
