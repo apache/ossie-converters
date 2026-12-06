@@ -58,6 +58,7 @@ updates:
       - "/owl"
       - "/rdfs"
       - "/relationalai"
+      - "/sap-csn-ontology"
       - "/palantir"
       - "/shacl"
       - "/sigma"
