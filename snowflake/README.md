@@ -98,3 +98,16 @@ field or metric. A translation that parses successfully can still change results
 including failed-cast behavior and NULL handling; review the generated SQL before use.
 Existing Snowflake, ANSI_SQL and OSSIE_SQL_2026 alternatives retain their precedence
 and do not produce this translation warning.
+
+### Relationship cardinality
+
+`ManyToOne` (also the default when `cardinality` is absent) keeps the Ossie
+`from` table on the left. `OneToMany` reverses both tables and every join-column
+pair, so Snowflake receives the foreign-key side as `left_table`. `OneToOne`
+keeps the declared direction and warns that Snowflake infers this constraint
+from keys on both tables. The converter does not invent or modify table keys.
+Invalid cardinalities are rejected.
+
+The [semantic-view YAML specification](https://docs.snowflake.com/en/user-guide/views-semantic/semantic-view-yaml-spec)
+defines `left_table` as the foreign-key table and infers relationship types;
+the converter therefore does not emit the legacy `relationship_type` property.

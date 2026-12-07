@@ -517,8 +517,11 @@ def _convert_relationship(rel):
         raise OssieConversionError(
             f"Relationship '{rel_name}': missing required 'to' field"
         )
-    result["left_table"] = left_table
-    result["right_table"] = right_table
+    cardinality = rel.get("cardinality", "ManyToOne")
+    if cardinality not in ("ManyToOne", "OneToMany", "OneToOne"):
+        raise OssieConversionError(
+            f"Relationship '{rel_name}': cardinality must be ManyToOne, OneToMany, or OneToOne"
+        )
 
     from_cols = rel.get("from_columns", [])
     to_cols = rel.get("to_columns", [])
@@ -528,6 +531,19 @@ def _convert_relationship(rel):
             f"Relationship '{rel_name}': from_columns and to_columns must have the "
             f"same length (got {len(from_cols)} and {len(to_cols)})"
         )
+
+    # Semantic views require the foreign-key side on the left. They infer
+    # one-to-one from table keys, rather than accepting a relationship_type.
+    if cardinality == "OneToMany":
+        left_table, right_table = right_table, left_table
+        from_cols, to_cols = to_cols, from_cols
+    elif cardinality == "OneToOne":
+        warnings.warn(
+            f"Relationship '{rel_name}': Snowflake infers OneToOne from primary_key "
+            "definitions on both tables; the cardinality is not encoded separately"
+        )
+    result["left_table"] = left_table
+    result["right_table"] = right_table
 
     relationship_columns = [
         {"left_column": fc, "right_column": tc}
