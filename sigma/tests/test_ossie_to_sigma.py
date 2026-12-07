@@ -86,6 +86,45 @@ def test_foreign_origin_document_synthesizes_valid_spec():
     assert ConverterIssueType.CROSS_DATASET_METRIC_DROPPED in issue_types
 
 
+def test_dataset_scoped_metrics_stay_on_their_declaring_element():
+    """The M2 bare-reference fixture has only dataset-scoped metrics.
+
+    In particular, do not promote them to the model-level collection before
+    export: their bare field names are valid only in the declaring dataset.
+    """
+    document = OssieSemanticModel.model_validate(
+        yaml.safe_load(
+            (EXAMPLES_DIR.parent / "compliance" / "portability" / "m2" / "m2_aggregates_bare.ossie.yaml")
+            .read_text()
+        )
+    )
+
+    result = OssieToSigmaConverter().convert(document)
+    elements = {
+        element["name"]: element
+        for page in result.output["pages"]
+        for element in page["elements"]
+    }
+
+    metrics = elements["sales"]["metrics"]
+    assert [metric["name"] for metric in metrics] == [
+        "sum_amount",
+        "count_orders",
+        "distinct_customers",
+        "avg_amount",
+        "min_amount",
+        "max_amount",
+    ]
+    assert [metric["formula"] for metric in metrics] == [
+        "Sum([amount])",
+        "Count([order_id])",
+        "CountDistinct([customer_id])",
+        "Avg([amount])",
+        "Min([amount])",
+        "Max([amount])",
+    ]
+
+
 def test_ids_are_deterministic_across_repeated_conversions():
     document = OssieSemanticModel.model_validate(
         yaml.safe_load((EXAMPLES_DIR / "tpcds_semantic_model.yaml").read_text())
