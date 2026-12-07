@@ -50,7 +50,7 @@ from ._common import (
     DIALECT_ANSI,
     DIALECT_DAX,
     DIALECT_OSSIE_SQL,
-    IDENTIFIER_RE,
+    DOUBLE_QUOTED_IDENTIFIER_DIALECTS,
     OSSIE_TO_TMSL_DATATYPE,
     OSSIE_UNSUPPORTED,
     OSSIE_VERSION,
@@ -64,6 +64,8 @@ from ._common import (
     foreign_vendor_extensions,
     prune,
     read_stash,
+    sql_identifier,
+    sql_identifier_name,
     warn,
     warn_unsupported,
 )
@@ -818,8 +820,8 @@ def _dataset_column_index(dataset):
         if expressions:
             dialect, expression = _preferred_expression(expressions)
             if dialect != DIALECT_DAX:
-                candidate = expression.strip().strip('"').strip("`").strip("[]")
-                if IDENTIFIER_RE.match(candidate):
+                candidate = sql_identifier_name(expression, dialect)
+                if candidate is not None:
                     aliases.add(candidate)
         for alias in aliases:
             for key in (alias, f"{table}.{alias}"):
@@ -856,15 +858,20 @@ def _source_column(expressions, name, stash):
     dialect, expression = _preferred_expression(expressions)
     if dialect == DIALECT_DAX:
         return None
-    if stash.get("sourceColumn") == expression:
+    stashed = stash.get("sourceColumn")
+    if (
+        dialect in DOUBLE_QUOTED_IDENTIFIER_DIALECTS
+        and isinstance(stashed, str)
+        and stashed
+        and (stashed == expression or sql_identifier(stashed) == expression.strip())
+    ):
         # A preserved source column the source query exposes under a name that is not a
-        # bare SQL identifier, still unedited. Replay it rather than reparse it.
-        return expression
+        # bare SQL identifier, still unedited. Restrict stash matching to double-quoted
+        # SQL dialects so string literals in other dialects cannot replay an old stash,
+        # while accepting both current quoted and legacy unquoted imports.
+        return stashed
 
-    candidate = expression.strip().strip('"').strip("`").strip("[]")
-    if IDENTIFIER_RE.match(candidate):
-        return candidate
-    return None
+    return sql_identifier_name(expression, dialect)
 
 
 def _preferred_expression(expressions):
