@@ -20,6 +20,8 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 
 import pytest
+import sqlglot
+from sqlglot import exp
 
 from ossie.models import OssieSemanticModel
 from ossie_tableau import warehouse
@@ -243,3 +245,23 @@ def test_bigquery_ansi_quoted_column_is_a_physical_column_not_a_string_literal()
     xml = write_tds(doc, BigQueryConn("p", "d")).xml
     assert "<remote-name>Postal Code</remote-name>" in xml
     assert "formula=\"'Postal Code'\"" not in xml
+
+
+@pytest.mark.parametrize("sql", ["DATEDIFF(DAY, a, b)", "DATEDIFF(WEEK, a, CURRENT_DATE)", "DATEADD(MONTH, -1, a)"])
+def test_ossie_sql_writes_date_functions_part_first(sql):
+    tree = sqlglot.parse_one(sql, read=warehouse.OssieSQL)
+    assert tree.sql(dialect=warehouse.OssieSQL) == sql
+    # the generic writer puts the part last: DATEDIFF(b, a, DAY), DATE_ADD(a, -1, 'MONTH')
+    assert tree.sql() != sql
+
+
+@pytest.mark.parametrize("sql", ["DATEDIFF(CURRENT_DATE, a, DAY)", "DATEDIFF(WEEK(MONDAY), a, b)",
+                                 "DATEADD(COALESCE(a, b), 1, c)", "DATEDIFF(NULL, a, b)", "DATEDIFF('', a, b)"])
+def test_ossie_sql_reads_any_first_operand(sql):
+    tree = sqlglot.parse_one(sql, read=warehouse.OssieSQL)
+    assert isinstance(tree, (exp.DateDiff, exp.DateAdd))
+
+
+def test_ossie_sql_keeps_the_default_reading_for_other_arities():
+    assert isinstance(sqlglot.parse_one("DATEDIFF(b, a)", read=warehouse.OssieSQL), exp.DateDiff)
+    assert isinstance(sqlglot.parse_one("DATEADD(a, 1)", read=warehouse.OssieSQL), exp.Anonymous)

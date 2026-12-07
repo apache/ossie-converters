@@ -125,6 +125,11 @@ The operand field's `Date` / `DateTime` / `DateTimeTz` datatype selects
 `HOUR` / `MINUTE` / `SECOND` map on DateTime and DateTimeTz; they stay as-is
 (unit not qualified as a column) on Date or untyped operands.
 `TIMESTAMP_ADD` / `TIMESTAMP_DIFF` take no WEEK, MONTH, QUARTER or YEAR.
+In a field expression the operand is a source column, so its datatype comes
+from a field that just selects that column, not from a computed field of the
+same name. A `DATEDIFF` between a Date and a DateTime becomes `DATETIME_DIFF`
+with the Date cast to `DATETIME`; mixing either with a DateTimeTz is left
+as-is with a warning.
 A portable function with no BigQuery spelling is emitted as-is with a warning.
 Blank expressions are ignored, so a blank tagged entry falls back to the next
 supported expression. If only unsupported or blank dialect entries remain, the

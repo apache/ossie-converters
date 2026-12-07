@@ -44,6 +44,7 @@ on:
       - 'ontology/**'
       - 'orionbelt/**'
       - 'sigma/**'
+      - 'slayer/**'
       - 'snowflake/**'
       - 'solid/**'
       - 'tableau/**'
@@ -52,7 +53,10 @@ on:
       - 'wisdom-semantic-view/**'
       - 'linkml/**'
       - 'palantir/**'
+      - 'owl/**'
+      - 'rdfs/**'
       - 'relationalai/**'
+      - 'shacl/**'
       - 'polaris/**'
       - 'salesforce/**'
   pull_request:
@@ -81,6 +85,7 @@ on:
       - 'ontology/**'
       - 'orionbelt/**'
       - 'sigma/**'
+      - 'slayer/**'
       - 'snowflake/**'
       - 'solid/**'
       - 'tableau/**'
@@ -89,7 +94,10 @@ on:
       - 'wisdom-semantic-view/**'
       - 'linkml/**'
       - 'palantir/**'
+      - 'owl/**'
+      - 'rdfs/**'
       - 'relationalai/**'
+      - 'shacl/**'
       - 'polaris/**'
       - 'salesforce/**'
   workflow_dispatch:
@@ -130,7 +138,7 @@ jobs:
             salesforce/pom.xml
 
       - name: Install uv
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: '0.12.19'
           enable-cache: true
