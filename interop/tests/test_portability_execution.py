@@ -544,6 +544,32 @@ def _scoped(authored, returned, metric_name="total"):
 
 
 @requires_engine
+@pytest.mark.parametrize("qualifier", ["source", "SOURCE"])
+def test_scoped_source_column_does_not_read_a_dataset_named_source(qualifier):
+    src, returned, _ = _scoped(
+        f"SUM({qualifier}.amount)", f"SUM({qualifier}.amount * 2)"
+    )
+    for doc in (src, returned):
+        other = doc["datasets"][1]
+        other["name"] = "source"
+        # Comparing on this dataset would make both sums zero.
+        other["fields"][0]["expression"] = {"sql": "amount * 0"}
+
+    (finding,) = execute.check(src, returned).findings
+    assert finding.outcome == execute.NOT_RUN
+    assert "source column" in finding.detail
+
+
+@requires_engine
+def test_model_metric_can_read_a_dataset_named_source():
+    src = _sales(AMOUNT_STATUS, "SUM(source.amount)")
+    src["datasets"][0]["name"] = "source"
+    returned = _with_metric(src, "m", "SUM(source.amount * 2)")
+    (finding,) = execute.check(src, returned).findings
+    assert finding.outcome == execute.DIFFERENT
+
+
+@requires_engine
 def test_a_dataset_scoped_metric_is_found_and_run():
     # A bare name in a dataset-scoped metric is the home dataset's, even though
     # ``refunds`` declares ``amount`` too.
