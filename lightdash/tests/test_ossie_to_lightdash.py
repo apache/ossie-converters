@@ -1256,6 +1256,51 @@ class TestDatasetScopedMetrics:
         }
         assert result.issues == []
 
+    @pytest.mark.parametrize(
+        ("expression", "expected_sql"),
+        [
+            ("SUM(source . amount)", "${TABLE}.amount"),
+            ("SUM(source.\"amount\")", '${TABLE}."amount"'),
+        ],
+    )
+    def test_source_columns_rewrite_whitespace_and_quoted_identifiers(
+        self, expression, expected_sql
+    ):
+        document = self._document(
+            OssieMetric(name="source_amount", expression=_ansi(expression))
+        )
+
+        result = OssieToLightdashConverter().convert(document)
+
+        assert _model(result.output, "orders")["meta"]["metrics"] == {
+            "source_amount": {"type": "sum", "sql": expected_sql}
+        }
+        assert result.issues == []
+
+    @pytest.mark.parametrize("literal", ["$$source.amount$$", "$q$source.amount$q$"])
+    def test_source_columns_preserve_dollar_quoted_literals(self, literal):
+        document = self._document(
+            OssieMetric(
+                name="source_status_amount",
+                expression=_ansi(
+                    f"SUM(CASE WHEN source.status = {literal} THEN source.amount ELSE 0 END)"
+                ),
+            )
+        )
+
+        result = OssieToLightdashConverter().convert(document)
+
+        assert _model(result.output, "orders")["meta"]["metrics"] == {
+            "source_status_amount": {
+                "type": "sum",
+                "sql": (
+                    f"CASE WHEN ${{TABLE}}.status = {literal} "
+                    "THEN ${TABLE}.amount ELSE 0 END"
+                ),
+            }
+        }
+        assert result.issues == []
+
     def test_source_named_dataset_keeps_source_column_off_calculated_field(self):
         """The source qualifier wins even when the dataset is named `source`."""
         source = OssieDataset(
