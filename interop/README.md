@@ -436,12 +436,16 @@ loading off and its configuration locked. Division by zero is NULL
 DuckDB 2), so a rewrite that only adds a `NULLIF(..., 0)` guard agrees. `/` stays
 floating-point division.
 
-**Scope.** Top-level metrics over one dataset, in the portable `sql` form or under
-`ANSI_SQL` or `OSSIE_SQL_2026`. The `sql` form is read as `OSSIE_SQL_2026` and
+**Scope.** The check covers model-scoped and dataset-scoped metrics over a single
+dataset, in the portable `sql` form or under `ANSI_SQL` or `OSSIE_SQL_2026`.
+In a dataset-scoped metric, a bare field name resolves to the declaring dataset.
+For example, `SUM(amount)` in `sales.total_amount` reads `sales.amount` even if
+`refunds` also declares an `amount` field.
+The `sql` form is read as `OSSIE_SQL_2026` and
 shadows an `OSSIE_SQL_2026` dialect entry, as the grader reads it.
 An expression must be a single expression with no subquery or statement. Field
-rewrites, metrics over several datasets or over other metrics, dataset-scoped
-metrics, window functions, the `DateTimeTz` and `Opaque` datatypes, numeric
+rewrites, metrics over several datasets or over other metrics, window functions,
+the `DateTimeTz` and `Opaque` datatypes, numeric
 literals that do not fit the column, and fields whose names differ only in case
 are not covered. Numbers match within `|a - b| <= 1e-9 * max(|a|, |b|, 1)`. Agreement on test data is
 not an equivalence proof, and the results are DuckDB's, not every warehouse's.
