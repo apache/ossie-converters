@@ -405,7 +405,7 @@ rejected before conversion writes any files.
 | `row_number_column` | The storage-engine column is retained only as vendor metadata. |
 | `inactive_relationship`, `duplicate_relationship`, `unsupported_cardinality` | The relationship remains vendor metadata on import. |
 | `missing_endpoint`, `unsupported_column_pairs` | Relationship endpoints are missing or unsupported. |
-| `unsupported_dataset_metric` | Dataset-scoped metrics are omitted on export. |
+| `missing_home_table` | A dataset-scoped metric's declaring dataset has no exported table. |
 | `unsupported_vendor` | A foreign vendor extension is omitted. |
 | `unsupported_composite_key` | Power BI cannot mark the composite key on the table. |
 | `missing_source_ids` | A shared generated Direct Lake source uses placeholder ids; `missing_ids` identifies them. |
@@ -415,9 +415,7 @@ Unsupported model and dataset properties appear on their entries as `metadata_pr
 or `dropped_properties` on export.
 
 Two error-reporting changes apply even without `--report`: conversion failures,
-including failed output writes, produce an `Error: ...` diagnostic and exit 1,
-and omitted dataset-scoped metrics
-warn individually, so `--strict` returns 1 for those omissions.
+including failed output writes, produce an `Error: ...` diagnostic and exit 1.
 
 ## Mapping
 
@@ -432,7 +430,7 @@ warn individually, so `--strict` returns 1 for those omissions.
 | `column.dataType` | field `datatype` |
 | `column.isKey` / `column.isUnique` | `primary_key` / `unique_keys` |
 | temporal `dataType` or `dataCategory: Time` | `field.dimension.is_time` |
-| `table.measures[]` | `metrics[]` (`DAX` dialect) |
+| `table.measures[]` | `datasets[].metrics` when the measure aggregates one dataset; otherwise model-root `metrics[]` (`DAX` dialect). Export places each dataset-scoped metric on its declaring table and resolves unqualified SQL names there. Measure names are unique model-wide in Power BI; export renames collisions `_2`, `_3`, … |
 | `model.relationships[]` | `relationships[]` |
 | everything else | `nonportable_extensions` (vendor `POWER_BI`, object-valued `data`) |
 
