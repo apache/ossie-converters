@@ -28,7 +28,7 @@ import subprocess
 import sys
 
 import pytest
-from _util import FIXTURES, load_fixture_dir, parse
+from _util import FIXTURES, load_fixture, load_fixture_dir, parse
 
 from ossie_cube.cli import main
 
@@ -310,6 +310,21 @@ def test_export_of_a_missing_input_is_reported(tmp_path, capsys):
     assert main(["export", "-i", str(tmp_path / "nope.yaml"),
                  "-o", str(tmp_path / "out")]) == 1
     assert "Error:" in capsys.readouterr().err
+
+
+def test_export_rejects_duplicate_explicit_ossie_keys(tmp_path, capsys):
+    """The CLI must not silently choose an expression from a malformed model."""
+    source = tmp_path / "duplicate-expression.ossie.yaml"
+    source.write_text(load_fixture("tpcds_ossie.yaml").replace(
+        "          expression: SUM(ss_ext_sales_price)\n",
+        "          expression: SUM(ss_ext_sales_price)\n"
+        "          expression: MAX(ss_ext_sales_price)\n",
+        1))
+
+    assert main(["export", "-i", str(source), "-o", str(tmp_path / "out")]) == 1
+    error = capsys.readouterr().err
+    assert "Invalid YAML in Ossie model" in error
+    assert "duplicate key 'expression'" in error
 
 
 def test_a_cli_round_trip_reproduces_the_fixture(tmp_path, capsys):
