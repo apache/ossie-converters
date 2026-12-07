@@ -19,6 +19,7 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from typing import Any, Optional
 
 from ossie import (
@@ -220,6 +221,15 @@ class SigmaToOssieConverter:
         relationships: list[OssieRelationship] = []
         metrics: list[OssieMetric] = []
 
+        # Reserve even names on later tables before assigning model-level aliases.
+        metric_counts = Counter(
+            metric.get("name") or metric["id"]
+            for _, table in table_elements
+            for metric in table.get("metrics") or []
+            if metric.get("id")
+        )
+        reserved_names = set(metric_counts)
+
         for page, element in table_elements:
             dataset_name = element.get("name", element["id"])
             source = element.get("source") or {}
@@ -392,6 +402,25 @@ class SigmaToOssieConverter:
                 metric_ext: dict[str, Any] = {"id": metric_id, "element_id": element["id"]}
                 if metric.get("name"):
                     metric_ext["explicit_name"] = True
+                if metric_counts[metric_name] > 1:
+                    base = f"{dataset_name}_{metric_name}"
+                    alias = base
+                    suffix = 2
+                    while alias in reserved_names:
+                        alias = f"{base}_{suffix}"
+                        suffix += 1
+                    reserved_names.add(alias)
+                    metric_ext["imported_name"] = alias
+                    if metric.get("name"):
+                        metric_ext["original_name"] = metric_name
+                    issues.append(
+                        ConverterIssue(
+                            ConverterIssueType.METRIC_RENAMED,
+                            f"{dataset_name}.{metric_name}",
+                            f"Multiple metrics use this name. Imported as '{alias}' at model scope.",
+                        )
+                    )
+                    metric_name = alias
                 native = _native_residue(metric, _MAPPED_METRIC_KEYS)
                 if native:
                     metric_ext["native"] = native
