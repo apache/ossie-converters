@@ -48,8 +48,11 @@ _COLUMN_REFERENCE_RE = re.compile(r"^[A-Za-z_]\w*(?:\.\w+)?$")
 # In a dataset-scoped Ossie metric, the unquoted, case-insensitive `source`
 # qualifier denotes a raw column of the dataset's source relation.  It is not
 # a semantic-model dataset reference.  `source` inside a longer path is a
-# schema/table component, and quoted text is handled by `_sub_outside_literals`.
-_SOURCE_COLUMN_REFERENCE_RE = re.compile(r"(?<![\w.])source\.(\w+)", re.IGNORECASE)
+# schema/table component.  A column identifier can be quoted, and whitespace
+# around the dot is valid SQL.
+_SOURCE_COLUMN_REFERENCE_RE = re.compile(
+    r'(?<![\w.])(?i:source)\s*\.\s*(?P<source_column>\w+|"(?:[^"]|"")*")'
+)
 
 # Lightdash metric types that the Ossie expression encodes as an aggregation.
 # Any other type exports as a `number` metric with raw SQL.
@@ -195,10 +198,21 @@ def qualifier_of(column_ref: str) -> Optional[str]:
     return None
 
 
-# A single-quoted SQL string literal, or a double-quoted segment: a string
-# literal in BigQuery, a quoted identifier elsewhere. A doubled quote is an
-# escaped quote. Neither kind holds a dataset reference.
-_QUOTED_RE = re.compile(r"'(?:[^']|'')*'|\"(?:[^\"]|\"\")*\"")
+# A single-quoted SQL string literal, a double-quoted segment (a string
+# literal in BigQuery or an identifier elsewhere), or a PostgreSQL
+# dollar-quoted literal. A doubled quote is an escaped quote. None holds a
+# dataset reference. Dollar tags must have matching opening and closing tags.
+_QUOTED_RE = re.compile(
+    r"'(?:[^']|'')*'"
+    r'|"(?:[^\"]|\"\")*"'
+    r"|\$\$.*?\$\$"
+    r"|\$(?P<dollar_tag>[A-Za-z_][A-Za-z0-9_]*)\$.*?\$(?P=dollar_tag)\$",
+    re.DOTALL,
+)
+_SOURCE_COLUMN_OR_LITERAL_RE = re.compile(
+    rf"(?P<literal>{_QUOTED_RE.pattern})|{_SOURCE_COLUMN_REFERENCE_RE.pattern}",
+    re.DOTALL,
+)
 
 
 def _reference_pattern(dataset_names) -> "re.Pattern[str]":
@@ -229,6 +243,21 @@ def _sub_outside_literals(
     return "".join(parts)
 
 
+def _sub_source_column_references(expression: str) -> str:
+    """Rewrites source columns while retaining SQL literals and quoted identifiers.
+
+    The alternation consumes literals before their contents can be considered
+    source references. A quoted source column, such as ``source."amount"``,
+    is instead consumed by the source-reference branch as one replacement.
+    """
+    def replace(match: "re.Match[str]") -> str:
+        if match.group("literal") is not None:
+            return match.group(0)
+        return f"${{TABLE}}.{match.group('source_column')}"
+
+    return _SOURCE_COLUMN_OR_LITERAL_RE.sub(replace, expression)
+
+
 def ossie_sql_to_lightdash(
     expression: str,
     dataset: str,
@@ -248,11 +277,7 @@ def ossie_sql_to_lightdash(
     (``warehouse.orders.id``) are left as they are.
     """
     if source_columns:
-        expression = _sub_outside_literals(
-            _SOURCE_COLUMN_REFERENCE_RE,
-            lambda match: f"${{TABLE}}.{match.group(1)}",
-            expression,
-        )
+        expression = _sub_source_column_references(expression)
 
     # The dataset's own mapping is applied last, so a join reference can't
     # override it. In a self-join (`employees` joined as `manager`), the
