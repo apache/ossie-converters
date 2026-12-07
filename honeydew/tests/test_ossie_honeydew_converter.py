@@ -1674,3 +1674,47 @@ def test_main_path_traversal_rejected(tmp_path):
     assert result.returncode == 1
     assert "refusing to write" in result.stderr
     assert not (tmp_path / "evil.yml").exists()
+
+
+@pytest.mark.parametrize("cardinality,native", [
+    (None, "many-to-one"), ("ManyToOne", "many-to-one"), ("OneToMany", "one-to-many"),
+])
+def test_export_relationship_cardinality_and_composite_keys(cardinality, native, tmp_path):
+    rel = {"name": "customer_orders", "from": "customers", "to": "orders",
+           "from_columns": ["tenant", "id"], "to_columns": ["tenant_id", "customer_id"]}
+    if cardinality is not None:
+        rel["cardinality"] = cardinality
+    model = {"name": "m", "datasets": [
+        {"name": "customers", "source": "db.s.customers", "fields": []},
+        {"name": "orders", "source": "db.s.orders", "fields": []},
+    ], "relationships": [rel]}
+    files = convert_ossie_to_honeydew(_ossie(model))
+    entity = yaml.safe_load(files["schema/customers/customers.yml"])
+    assert entity["relations"] == [{
+        "name": "customer_orders", "target_entity": "orders", "rel_type": native,
+        "connection": [{"src_field": "tenant", "target_field": "tenant_id"},
+                       {"src_field": "id", "target_field": "customer_id"}],
+    }]
+    for name, content in files.items():
+        path = tmp_path / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content)
+    restored = yaml.safe_load(convert_honeydew_to_ossie(str(tmp_path)))["relationships"][0]
+    if cardinality == "OneToMany":
+        # Honeydew import canonicalizes one-to-many as an equivalent many-to-one.
+        assert (restored["from"], restored["to"]) == ("orders", "customers")
+        assert restored["from_columns"] == rel["to_columns"]
+        assert restored["to_columns"] == rel["from_columns"]
+    else:
+        assert restored["from"] == "customers"
+        assert restored["from_columns"] == rel["from_columns"]
+
+
+@pytest.mark.parametrize("cardinality", ["OneToOne", "ManyToMany", None, [], {}])
+def test_export_rejects_unrepresentable_relationship_cardinality(cardinality):
+    model = {"name": "m", "datasets": [{"name": "a", "source": "db.s.a", "fields": []}],
+             "relationships": [{"name": "r", "from": "a", "to": "b",
+                                "from_columns": ["id"], "to_columns": ["id"],
+                                "cardinality": cardinality}]}
+    with pytest.raises(HoneydewConversionError, match="Relationship 'r'.*cardinality"):
+        convert_ossie_to_honeydew(_ossie(model))
