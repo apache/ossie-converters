@@ -60,8 +60,7 @@ def _render_structure(model: OssieOntology) -> str:
     lines.append("")
     lines.append("concepts:")
     for concept in sorted(ontology.concepts(exclude_builtin=True), key=lambda c: c.name):
-        type_name = concept.type.name if concept.type else "None"
-        lines.append(f"  {concept.name} ({type_name})")
+        lines.append(f"  {concept.name} ({type(concept).__name__})")
         if concept.extends:
             lines.append(f"    extends: {', '.join(p.name for p in concept.extends)}")
         if concept.identify_by:

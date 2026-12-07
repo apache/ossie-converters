@@ -66,7 +66,7 @@ def _documents(native: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
 
 
 def _concept(ontology: dict[str, Any], name: str) -> dict[str, Any]:
-    return next(item for item in ontology["ontology"] if item["concept"] == name)
+    return next(item for item in ontology["entity_types"] if item["name"] == name)
 
 
 def _relationships(concept: dict[str, Any]) -> dict[str, dict[str, Any]]:

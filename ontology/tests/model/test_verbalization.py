@@ -31,7 +31,7 @@ import re
 
 import pytest
 
-from ossie_ontology.model import Concept, Relationship, _parse_verbalization as parse_verbalization
+from ossie_ontology.model import Concept, EntityType, Relationship, ValueType, _parse_verbalization as parse_verbalization
 
 
 def _rel(name: str, container: Concept, relates: list[tuple[Concept, str | None]], verbalization: str) -> Relationship:
@@ -39,9 +39,9 @@ def _rel(name: str, container: Concept, relates: list[tuple[Concept, str | None]
 
 
 def test_all_possible_postfixes_prefixes():
-    store_concept = Concept("Store")
-    item_concept = Concept("Item")
-    amount_concept = Concept("Amount")
+    store_concept = EntityType("Store")
+    item_concept = EntityType("Item")
+    amount_concept = ValueType("Amount")
     verbalization = (
         "every chain- super {Store} reports returns of {Item}"
         " big -box for average- {Amount:amt}"
@@ -81,7 +81,7 @@ def test_all_possible_postfixes_prefixes():
 
 def test_no_text_decoration():
     verbalization = "{Person} earns {Salary} annually"
-    rel = _rel("earns", Concept("Person"), [(Concept("Salary"), None)], verbalization)
+    rel = _rel("earns", EntityType("Person"), [(ValueType("Salary"), None)], verbalization)
     roles = parse_verbalization(rel, verbalization).roles
     assert roles[0].following_text == "earns"
     assert roles[0].prefix is None
@@ -91,7 +91,7 @@ def test_no_text_decoration():
 
 def test_single_word_prefix():
     verbalization = "big- {Store} sells {Item}"
-    rel = _rel("sells", Concept("Store"), [(Concept("Item"), None)], verbalization)
+    rel = _rel("sells", EntityType("Store"), [(EntityType("Item"), None)], verbalization)
     roles = parse_verbalization(rel, verbalization).roles
     assert roles[0].prefix == "big"
     assert roles[0].preceding_text is None
@@ -99,7 +99,7 @@ def test_single_word_prefix():
 
 def test_multi_word_prefix_before_first_concept():
     verbalization = "every chain- super {Store}"
-    rel = _rel("r", Concept("Store"), [], verbalization)
+    rel = _rel("r", EntityType("Store"), [], verbalization)
     roles = parse_verbalization(rel, verbalization).roles
     assert roles[0].preceding_text == "every"
     assert roles[0].prefix == "chain super"
@@ -107,7 +107,7 @@ def test_multi_word_prefix_before_first_concept():
 
 def test_multi_word_postfix_before_end():
     verbalization = "{Item} big -box end"
-    rel = _rel("r", Concept("Item"), [], verbalization)
+    rel = _rel("r", EntityType("Item"), [], verbalization)
     roles = parse_verbalization(rel, verbalization).roles
     assert roles[0].postfix == "big box"
     assert roles[0].following_text == "end"
@@ -115,7 +115,7 @@ def test_multi_word_postfix_before_end():
 
 def test_postfix_directly_after_last_concept():
     verbalization = "{Person} big -city"
-    rel = _rel("r", Concept("Person"), [], verbalization)
+    rel = _rel("r", EntityType("Person"), [], verbalization)
     roles = parse_verbalization(rel, verbalization).roles
     assert roles[-1].postfix == "big city"
     assert roles[-1].following_text is None
@@ -123,7 +123,7 @@ def test_postfix_directly_after_last_concept():
 
 def test_only_following_text_after_last_concept():
     verbalization = "{Person} is active"
-    rel = _rel("r", Concept("Person"), [], verbalization)
+    rel = _rel("r", EntityType("Person"), [], verbalization)
     roles = parse_verbalization(rel, verbalization).roles
     assert roles[0].following_text == "is active"
     assert roles[0].postfix is None
@@ -135,8 +135,8 @@ def test_ternary_relationship():
     verbalization = "{Supplier} delivers- {Item} to- {Warehouse} on {Date}"
     rel = _rel(
         "delivers",
-        Concept("Supplier"),
-        [(Concept("Item"), None), (Concept("Warehouse"), None), (Concept("Date"), None)],
+        EntityType("Supplier"),
+        [(EntityType("Item"), None), (EntityType("Warehouse"), None), (ValueType("Date"), None)],
         verbalization,
     )
     roles = parse_verbalization(rel, verbalization).roles
@@ -153,23 +153,23 @@ def test_verbalization_role_concept_not_in_model_raises():
     """Verbalization says {Invalid} but the relationship role plays Ghost."""
     verbalization = "{Invalid} haunts {Person}"
     with pytest.raises(ValueError, match=re.escape("Invalid")):
-        _rel("r", Concept("Ghost"), [(Concept("Person"), None)], verbalization)
+        _rel("r", EntityType("Ghost"), [(EntityType("Person"), None)], verbalization)
 
 
 def test_builtin_number_concept_resolves():
     """Number(p,s) is a valid concept name with parentheses."""
-    number_concept = Concept("Number(12,4)")
+    number_concept = ValueType("Number(12,4)")
     verbalization = "{Order} has total {Number(12,4)}"
-    rel = _rel("has_total", Concept("Order"), [(number_concept, None)], verbalization)
+    rel = _rel("has_total", EntityType("Order"), [(number_concept, None)], verbalization)
     roles = parse_verbalization(rel, verbalization).roles
     assert len(roles) == 2
     assert roles[1].concept.name == "Number(12,4)"
 
 
 def test_builtin_integer_concept_resolves():
-    integer_concept = Concept("Integer")
+    integer_concept = ValueType("Integer")
     verbalization = "{Product} has quantity {Integer}"
-    rel = _rel("has_qty", Concept("Product"), [(integer_concept, None)], verbalization)
+    rel = _rel("has_qty", EntityType("Product"), [(integer_concept, None)], verbalization)
     roles = parse_verbalization(rel, verbalization).roles
     assert roles[1].concept.name == "Integer"
 
@@ -178,20 +178,20 @@ def test_wrong_concept_name_in_token_raises():
     """Verbalization says {Item} but the relationship role plays Store."""
     verbalization = "{Item}"
     with pytest.raises(ValueError, match="No role of relationship"):
-        _rel("r", Concept("Store"), [], verbalization)
+        _rel("r", EntityType("Store"), [], verbalization)
 
 
 def test_wrong_role_name_in_token_raises():
     """Verbalization says {Store:wrong} but the relationship role name is unset."""
     verbalization = "{Store:wrong}"
     with pytest.raises(ValueError, match="No role of relationship"):
-        _rel("r", Concept("Store"), [], verbalization)
+        _rel("r", EntityType("Store"), [], verbalization)
 
 
 def test_same_concept_different_roles_valid():
     """Same concept (Person) playing two roles with distinct names is valid as
     long as the verbalization tokens match the relationship roles."""
-    person = Concept("Person")
+    person = EntityType("Person")
     verbalization = "{Person} has parent {Person:parent}"
     rel = _rel("parenthood", person, [(person, "parent")], verbalization)
     roles = parse_verbalization(rel, verbalization).roles
@@ -203,8 +203,8 @@ def test_same_concept_different_roles_valid():
 
 def test_reverse_reading_accepted():
     """A reading may list the roles in a different order from the declaration."""
-    person = Concept("Person")
-    company = Concept("Company")
+    person = EntityType("Person")
+    company = EntityType("Company")
     rel = Relationship(
         "works for",
         person,
@@ -222,7 +222,7 @@ def test_reverse_reading_accepted():
 
 def test_reverse_reading_ternary():
     verbalization = "{Warehouse} receives {Item} from {Supplier}"
-    supplier, item, warehouse = Concept("Supplier"), Concept("Item"), Concept("Warehouse")
+    supplier, item, warehouse = EntityType("Supplier"), EntityType("Item"), EntityType("Warehouse")
     rel = _rel("delivers", supplier, [(item, None), (warehouse, None)], verbalization)
     roles = parse_verbalization(rel, verbalization).roles
     assert [r.concept for r in roles] == [warehouse, item, supplier]
@@ -234,19 +234,19 @@ def test_reading_with_repeated_role_raises():
     """Using one role twice leaves another out, which is rejected."""
     verbalization = "{Person} works with {Person}"
     with pytest.raises(ValueError, match="more than once"):
-        _rel("works for", Concept("Person"), [(Concept("Company"), None)], verbalization)
+        _rel("works for", EntityType("Person"), [(EntityType("Company"), None)], verbalization)
 
 
 def test_ring_reading_missing_role_name_points_to_unused_role():
     """A ring token that lacks a role name names the unused role in the error."""
-    person = Concept("Person")
+    person = EntityType("Person")
     with pytest.raises(ValueError, match=re.escape("did you mean '{Person:parent}'?")):
         _rel("parenthood", person, [(person, "parent")], "{Person} has parent {Person}")
 
 
 def test_ring_reading_without_role_names_is_positional():
     """When a concept plays two unnamed roles, tokens take them in declared order."""
-    person = Concept("Person")
+    person = EntityType("Person")
     verbalization = "{Person} manages {Person}"
     rel = _rel("manages", person, [(person, None)], verbalization)
     roles = parse_verbalization(rel, verbalization).roles
@@ -256,7 +256,7 @@ def test_ring_reading_without_role_names_is_positional():
 
 def test_ring_reverse_reading_with_role_names():
     """Role names disambiguate a ring, so its reverse reading is accepted."""
-    person = Concept("Person")
+    person = EntityType("Person")
     rel = Relationship(
         "parenthood",
         person,

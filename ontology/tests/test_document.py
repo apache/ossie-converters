@@ -24,20 +24,19 @@ import json
 from pathlib import Path
 
 import pytest
-from ossie.models import OssieConceptType, OssieOntologyModel
+from ossie.models import OssieOntologyModel
 
 from ossie_ontology.converter.ossie_to_spec.converter import OssieToSpecConverter
 from ossie_ontology.converter.spec_to_ossie.converter import SpecToOssieConverter
-from ossie_ontology.model import Concept, ConceptType, OssieOntology, Relationship
+from ossie_ontology.model import EntityType, OssieOntology, Relationship
 
 # The embedded mapping is unnamed and its field carries only the portable
 # `sql` form, both of which the schema allows.
 _DOCUMENT = """
 version: 0.3.0.dev0
 name: Sales
-ontology:
-- concept: Order
-  type: EntityType
+entity_types:
+- name: Order
   identify_by: [id]
   relationships:
   - name: id
@@ -84,16 +83,16 @@ def test_converters_round_trip_the_document():
     assert OssieOntologyModel.from_ossie_yaml(exported.to_ossie_yaml()) == document.model_copy(
         update={"ontology_mappings": named}
     )
-    assert exported.ontology[0].type is OssieConceptType.ENTITY_TYPE
+    assert exported.entity_types[0].name == "Order"
+    assert exported.value_types is None
 
 
 def test_export_omits_empty_optional_lists_but_keeps_required_ones():
     document = OssieOntologyModel.from_ossie_yaml("""
 version: 0.3.0.dev0
 name: Empty
-ontology:
-- concept: Thing
-  type: EntityType
+entity_types:
+- name: Thing
   relationships:
   - name: flag
     verbalizes: []
@@ -104,13 +103,71 @@ ontology:
     assert exported == {
         "version": "0.3.0.dev0",
         "name": "Empty",
-        "ontology": [{
-            "concept": "Thing",
-            "type": "EntityType",
+        "entity_types": [{
+            "name": "Thing",
             # Required by the schema, so an empty one is still written.
             "relationships": [{"name": "flag", "verbalizes": []}],
         }],
     }
+
+
+def test_each_concept_is_read_from_and_written_to_the_list_of_its_type():
+    document = OssieOntologyModel.from_ossie_yaml("""
+version: 0.3.0.dev0
+name: Codes
+entity_types:
+- name: Airport
+  identify_by: [code]
+  relationships:
+  - name: code
+    roles:
+    - concept: AirportCode
+    verbalizes: ['{Airport} has {AirportCode}']
+    multiplicity: OneToOne
+value_types:
+- name: AirportCode
+  extends: [String]
+""")
+
+    model = SpecToOssieConverter().convert(document)
+    assert model.ontology.lookup_concept("Airport").is_entity_type
+    assert model.ontology.lookup_concept("AirportCode").is_value_type
+
+    exported = _export(model)
+    assert [concept["name"] for concept in exported["entity_types"]] == ["Airport"]
+    assert exported["value_types"] == [{"name": "AirportCode", "extends": ["String"]}]
+
+
+def test_an_entity_type_extending_a_value_type_is_rejected():
+    document = OssieOntologyModel.from_ossie_yaml("""
+version: 0.3.0.dev0
+name: Mixed
+entity_types:
+- name: Gadget
+  extends: [Code]
+value_types:
+- name: Code
+  extends: [String]
+""")
+
+    with pytest.raises(ValueError, match="EntityTypes extend only EntityTypes, but 'Gadget' extends 'Code'"):
+        SpecToOssieConverter().convert(document)
+
+
+@pytest.mark.parametrize("parent", ["Gadget", "Any"])
+def test_a_value_type_extending_an_entity_type_is_rejected(parent: str):
+    document = OssieOntologyModel.from_ossie_yaml(f"""
+version: 0.3.0.dev0
+name: Mixed
+entity_types:
+- name: Gadget
+value_types:
+- name: Code
+  extends: [{parent}]
+""")
+
+    with pytest.raises(ValueError, match=f"ValueTypes extend only ValueTypes, but 'Code' extends '{parent}'"):
+        SpecToOssieConverter().convert(document)
 
 
 def test_portable_sql_expression_survives_the_round_trip():
@@ -141,9 +198,8 @@ annotations:
   meta:
     nested: true
     empty: null
-ontology:
-- concept: Person
-  type: EntityType
+entity_types:
+- name: Person
   annotations:
     rdfs:label: Person
   relationships:
@@ -192,7 +248,7 @@ def test_foaf_example_with_annotations_round_trips():
 
 
 def test_relationship_rejects_mismatched_role_annotations():
-    person = Concept(name="Person", type=ConceptType.ENTITY_TYPE)
+    person = EntityType(name="Person")
     with pytest.raises(ValueError, match="role_annotations"):
         Relationship(
             name="knows",

@@ -24,102 +24,102 @@ ontology requires:
   - COUNT[Carrier] > 0
 
 concepts:
-  Aircraft (ENTITY_TYPE)
+  Aircraft (EntityType)
     identify_by: Aircraft.tailnum
-  Airport (ENTITY_TYPE)
+  Airport (EntityType)
     identify_by: Airport.code
     requires: Airport.latitude
     requires: Airport.longitude
-  AirportCode (VALUE_TYPE)
+  AirportCode (ValueType)
     extends: String
-  AirportId (VALUE_TYPE)
+  AirportId (ValueType)
     extends: String
-  AirportName (VALUE_TYPE)
+  AirportName (ValueType)
     extends: String
-  CancelationCode (VALUE_TYPE)
+  CancelationCode (ValueType)
     extends: String
     requires: CancelationCode == 'A' OR CancelationCode == 'B' OR CancelationCode == 'C' OR CancelationCode == 'D'
-  CancelationReason (ENTITY_TYPE)
+  CancelationReason (EntityType)
     identify_by: CancelationReason.code
-  Capacity (VALUE_TYPE)
+  Capacity (ValueType)
     extends: NrPounds
-  Carrier (ENTITY_TYPE)
+  Carrier (EntityType)
     identify_by: Carrier.code
-  CarrierCode (VALUE_TYPE)
+  CarrierCode (ValueType)
     extends: String
-  CarrierName (VALUE_TYPE)
+  CarrierName (ValueType)
     extends: String
-  City (ENTITY_TYPE)
+  City (EntityType)
     identify_by: City.name, City.state
-  CityName (VALUE_TYPE)
+  CityName (ValueType)
     extends: String
-  DegreesLatitude (VALUE_TYPE)
+  DegreesLatitude (ValueType)
     extends: Decimal
     requires: DegreesLatitude <= 90
     requires: DegreesLatitude >= -90
-  DegreesLongitude (VALUE_TYPE)
+  DegreesLongitude (ValueType)
     extends: Decimal
     requires: DegreesLongitude <= 180
     requires: DegreesLongitude >= -180
-  Delay (VALUE_TYPE)
+  Delay (ValueType)
     extends: NrMinutes
-  Distance (VALUE_TYPE)
+  Distance (ValueType)
     extends: NrMiles
-  DistanceGroup (VALUE_TYPE)
+  DistanceGroup (ValueType)
     extends: Integer
     requires: 1 <= DistanceGroup
     requires: DistanceGroup <= 10
-  Flight (ENTITY_TYPE)
+  Flight (EntityType)
     identify_by: Flight.id
-  FlightId (VALUE_TYPE)
+  FlightId (ValueType)
     extends: String
-  FlightNr (VALUE_TYPE)
+  FlightNr (ValueType)
     extends: String
-  Manufacturer (ENTITY_TYPE)
+  Manufacturer (EntityType)
     identify_by: Manufacturer.name
-  ManufacturerName (VALUE_TYPE)
+  ManufacturerName (ValueType)
     extends: String
-  Market (ENTITY_TYPE)
+  Market (EntityType)
     identify_by: Market.name
-  MarketName (VALUE_TYPE)
+  MarketName (ValueType)
     extends: String
-  Model (ENTITY_TYPE)
+  Model (EntityType)
     identify_by: Model.manufacturer, Model.name
-  ModelName (VALUE_TYPE)
+  ModelName (ValueType)
     extends: String
-  NrFeet (VALUE_TYPE)
+  NrFeet (ValueType)
     extends: Decimal
-  NrMiles (VALUE_TYPE)
+  NrMiles (ValueType)
     extends: Decimal
-  NrMinutes (VALUE_TYPE)
+  NrMinutes (ValueType)
     extends: Decimal
-  NrPounds (VALUE_TYPE)
+  NrPounds (ValueType)
     extends: Integer
-  Polygon (VALUE_TYPE)
+  Polygon (ValueType)
     extends: String
-  Route (ENTITY_TYPE)
+  Route (EntityType)
     identify_by: Route.id
-  RouteId (VALUE_TYPE)
+  RouteId (ValueType)
     extends: String
-  Runway (ENTITY_TYPE)
+  Runway (EntityType)
     identify_by: Runway.airport, Runway.designator
-  RunwayDesignator (VALUE_TYPE)
+  RunwayDesignator (ValueType)
     extends: String
-  RunwayGeometry (VALUE_TYPE)
+  RunwayGeometry (ValueType)
     extends: Polygon
-  RunwayLength (VALUE_TYPE)
+  RunwayLength (ValueType)
     extends: NrFeet
-  SerialNr (VALUE_TYPE)
+  SerialNr (ValueType)
     extends: String
-  State (ENTITY_TYPE)
+  State (EntityType)
     identify_by: State.code
-  StateCode (VALUE_TYPE)
+  StateCode (ValueType)
     extends: String
-  StateName (VALUE_TYPE)
+  StateName (ValueType)
     extends: String
-  TailNr (VALUE_TYPE)
+  TailNr (ValueType)
     extends: String
-  Year (VALUE_TYPE)
+  Year (ValueType)
     extends: String
 
 relationships:

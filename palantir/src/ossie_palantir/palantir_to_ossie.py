@@ -44,8 +44,8 @@ from ossie_ontology.model import (
     sanitize_identifier,
     Concept,
     ConceptMapping,
-    ConceptType,
     Dataset,
+    EntityType,
     DataType as OssieDataType,
     DatasetField,
     DialectExpression,
@@ -336,10 +336,10 @@ class PalantirToOssieConverter:
                         f"Widen the allowed object-type statuses, or narrow the subtype-relation "
                         f"statuses, so the two agree."
                     )
-                concept = Concept(name=concept_name, type=ConceptType.ENTITY_TYPE, extends=[parent])
+                concept = EntityType(name=concept_name, extends=[parent])
                 consumed_subtype_relation_id = subtype_relation.guid()  # type: ignore[union-attr]
             else:
-                concept = Concept(name=concept_name, type=ConceptType.ENTITY_TYPE)
+                concept = EntityType(name=concept_name)
             ontology.add_concept(concept)
 
             for prop in relevant_props:

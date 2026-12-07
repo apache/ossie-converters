@@ -17,7 +17,7 @@
 
 import pytest
 
-from ossie_ontology.model import Concept, ConceptType, OntologyComponent, Relationship
+from ossie_ontology.model import Concept, EntityType, OntologyComponent, Relationship, ValueType
 from ossie_ontology.expr.formula.model import ConceptRefHandle, DotJoinHandle, RelationshipRefHandle
 from ossie_ontology.expr.formula.validator import FormulaValidator
 from ossie_ontology.reasoner import OntologyReasoner
@@ -41,9 +41,9 @@ class TestFormulaValidatorDotJoin:
         return reasoner
 
     def test_dot_join_container_type_mismatch_raises(self):
-        person = Concept(name="Person", type=ConceptType.ENTITY_TYPE)
-        salary = Concept(name="Salary", type=ConceptType.VALUE_TYPE)
-        company = Concept(name="Company", type=ConceptType.ENTITY_TYPE)  # unrelated to Person
+        person = EntityType(name="Person")
+        salary = ValueType(name="Salary")
+        company = EntityType(name="Company")  # unrelated to Person
         earns = Relationship(name="earns", container=person, relates=[(salary, None)])
 
         reasoner = self._reasoner_with(person, salary, company)
@@ -59,9 +59,9 @@ class TestFormulaValidatorDotJoin:
             FormulaValidator._validate_dot_join(OntologyComponent(), reasoner, [dot_join], {}, "Company.earns")
 
     def test_dot_join_container_subtype_is_allowed(self):
-        person = Concept(name="Person", type=ConceptType.ENTITY_TYPE)
-        salary = Concept(name="Salary", type=ConceptType.VALUE_TYPE)
-        employee = Concept(name="Employee", type=ConceptType.ENTITY_TYPE, extends=[person])
+        person = EntityType(name="Person")
+        salary = ValueType(name="Salary")
+        employee = EntityType(name="Employee", extends=[person])
         earns = Relationship(name="earns", container=person, relates=[(salary, None)])
 
         reasoner = self._reasoner_with(person, salary, employee)

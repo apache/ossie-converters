@@ -24,9 +24,8 @@ from pydantic import ValidationError
 
 from ossie_ontology.converter.ossie_to_spec.converter import OssieToSpecConverter
 from ossie_ontology.model import (
-    Concept,
-    ConceptType,
     Dataset,
+    EntityType,
     OntologyComponent,
     OntologyMapping,
     OssieOntology,
@@ -48,7 +47,7 @@ def test_requires_datasets_at_export_but_allows_incremental_construction(version
     )
     # The schema requires at least one concept, so export needs one to reach
     # the datasets check.
-    ontology.ontology.add_concept(Concept(name="Order", type=ConceptType.ENTITY_TYPE))
+    ontology.ontology.add_concept(EntityType(name="Order"))
     ontology.add_ontology_mapping(
         OntologyMapping(
             name="sales_mapping", ontology=ontology.ontology, semantic_model=model

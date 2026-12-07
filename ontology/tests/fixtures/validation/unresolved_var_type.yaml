@@ -17,9 +17,8 @@
 
 version: 0.3.0.dev0
 name: Sample model
-ontology:
-  - concept: Person
-    type: EntityType
+entity_types:
+  - name: Person
     identify_by: [ssn]
     relationships:
       - name: ssn
@@ -33,9 +32,8 @@ ontology:
         verbalizes: ['{Person} has {Salary}']
         multiplicity: ManyToOne
         derived_by: ['s > 0 AND Person.earns(Salary)']
-  - concept: SocialSecurityNr
-    type: ValueType
+value_types:
+  - name: SocialSecurityNr
     extends: [Integer]
-  - concept: Salary
-    type: ValueType
+  - name: Salary
     extends: [Decimal]

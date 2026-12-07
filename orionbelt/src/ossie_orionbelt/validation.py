@@ -331,28 +331,50 @@ def validate_ossie(ossie_dict: dict[str, Any], schema_path: Path | None = None) 
     return result
 
 
+# The root lists that declare an ontology's concepts.
+_CONCEPT_LISTS = ("entity_types", "value_types")
+
+
 def validate_ossie_ontology(onto_dict: dict[str, Any]) -> ValidationResult:
     """Validate an Ossie ontology dict against semantic rules.
 
-    Ossie ships no Ossie ontology schema (the converter emits ontology documents
-    but never consumes them), so JSON-Schema conformance is not checked here.
-    Runs the converter-owned semantic checks:
-    1. **Unique concept names** across the ``ontology`` components.
-    2. **Reference integrity** — relationship roles and concept_mappings
+    JSON-Schema conformance against Ossie's ``ontology/ontology.json`` is not
+    checked here (the converter emits ontology documents but never consumes
+    them). Runs the converter-owned semantic checks:
+    1. **Concept lists** — concepts are declared under ``entity_types`` and/or
+       ``value_types`` (at least one, neither empty), not the legacy
+       ``ontology`` list.
+    2. **Unique concept names** across both lists.
+    3. **Reference integrity** — relationship roles and concept_mappings
        reference concepts defined in the ontology.
     """
     result = ValidationResult("Ossie-ONTOLOGY")
 
-    # 1. Unique concept names + collect the defined set.
-    concept_names = [
-        comp.get("concept", {}).get("name", "") for comp in onto_dict.get("ontology", [])
-    ]
+    # 1. Concept lists — the list holding a concept gives its kind.
+    if "ontology" in onto_dict:
+        result.semantic_errors.append(
+            "[LEGACY_ONTOLOGY] The 'ontology' list is not supported; declare "
+            "concepts under 'entity_types' and 'value_types'"
+        )
+    for key in _CONCEPT_LISTS:
+        if key in onto_dict and not onto_dict[key]:
+            result.semantic_errors.append(
+                f"[EMPTY_CONCEPT_LIST] '{key}' must not be empty; omit it instead"
+            )
+    if not any(key in onto_dict for key in _CONCEPT_LISTS):
+        result.semantic_errors.append(
+            "[MISSING_CONCEPTS] Ontology declares neither 'entity_types' nor 'value_types'"
+        )
+    components = [comp for key in _CONCEPT_LISTS for comp in onto_dict.get(key) or []]
+
+    # 2. Unique concept names + collect the defined set.
+    concept_names = [comp.get("name", "") for comp in components]
     for name in _find_duplicates(concept_names):
         result.semantic_errors.append(f"[DUPLICATE_CONCEPT] Duplicate concept name '{name}'")
     defined: set[str] = {name for name in concept_names if isinstance(name, str)}
 
-    # 2. Reference integrity — roles reference defined concepts.
-    for comp in onto_dict.get("ontology", []):
+    # 3. Reference integrity — roles reference defined concepts.
+    for comp in components:
         for rel in comp.get("relationships", []):
             rel_name = rel.get("name", "<unnamed>")
             for role in rel.get("roles", []):

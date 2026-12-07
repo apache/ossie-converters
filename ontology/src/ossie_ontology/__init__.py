@@ -24,12 +24,12 @@ Consumers should import from here rather than from deep sub-paths.
 from ossie_ontology.model import (
     Concept,
     ConceptMapping,
-    ConceptType,
     CustomExtension,
     Dataset,
     DatasetField,
     DialectExpression,
     DialectExpressionSet,
+    EntityType,
     Formula,
     FormulaFactory,
     JoinPath,
@@ -44,6 +44,7 @@ from ossie_ontology.model import (
     RelationshipMultiplicity,
     Role,
     SemanticModel,
+    ValueType,
 )
 from ossie_ontology.reasoner import OntologyReasoner
 from ossie_ontology.parser import OssieParser
@@ -54,7 +55,8 @@ from ossie_ontology.converter.ossie_to_spec.converter import OssieToSpecConverte
 __all__ = [
     # Model — ontology layer
     "Concept",
-    "ConceptType",
+    "EntityType",
+    "ValueType",
     "Relationship",
     "RelationshipMultiplicity",
     "Role",

@@ -48,7 +48,6 @@ from ossie_ontology.reasoner import OntologyReasoner
 from ossie_ontology.model import (
     Concept,
     ConceptMapping,
-    ConceptType,
     CustomExtension,
     DataType,
     Dataset,
@@ -56,6 +55,7 @@ from ossie_ontology.model import (
     DialectExpression,
     DialectExpressionSet,
     Dimension,
+    EntityType,
     Formula,
     FormulaFactory,
     MappingFormulaFactory,
@@ -70,6 +70,7 @@ from ossie_ontology.model import (
     Relationship,
     RelationshipMultiplicity,
     OssieOntology,
+    ValueType,
     BUILTIN_CONCEPTS
 )
 Container = Concept | Relationship
@@ -120,23 +121,31 @@ class SpecToOssieConverter:
 
     def _populate_ontology(self, ontology: OntologyComponent, spec: OssieOntologyModel) -> None:
 
-        concept_specs = {cc.concept: cc for cc in spec.ontology}
-        sorted_names = self._sort_spec_dependency_graph(list(concept_specs.values()))
-        for name in sorted_names:
+        entity_types = spec.entity_types or []
+        value_types = spec.value_types or []
+        components = [*entity_types, *value_types]
+        value_type_names = {cc.name for cc in value_types}
+
+        # One sort over both lists, so each concept comes after every concept it
+        # extends, of either kind: a parent not created by then is not declared.
+        concept_specs = {cc.name: cc for cc in components}
+        for name in self._sort_spec_dependency_graph(components):
             concept_spec = concept_specs[name]
+            kind = ValueType if name in value_type_names else EntityType
             extends: list[Concept] = []
-            if concept_spec.extends:
-                for ext in concept_spec.extends:
-                    parent = ontology.ensure_builtin_concept(ext)
-                    if not parent:
-                        raise ValueError(
-                            f"Subtype '{ext}' is not declared in ontology '{spec.name}'."
-                        )
-                    extends.append(parent)
+            for ext in concept_spec.extends or []:
+                parent = ontology.ensure_builtin_concept(ext)
+                if parent is None:
+                    raise ValueError(f"Subtype '{ext}' is not declared in ontology '{spec.name}'.")
+                if not isinstance(parent, kind):
+                    raise ValueError(
+                        f"{kind.__name__}s extend only {kind.__name__}s, but '{name}' extends '{ext}' "
+                        f"in ontology '{spec.name}'."
+                    )
+                extends.append(parent)
             ontology.add_concept(
-                Concept(
-                    name=concept_spec.concept,
-                    type=ConceptType.from_value(concept_spec.type.value),
+                kind(
+                    name=concept_spec.name,
                     description=concept_spec.description,
                     extends=extends,
                     iri=concept_spec.iri,
@@ -144,16 +153,16 @@ class SpecToOssieConverter:
                 )
             )
 
-        for concept_component in spec.ontology:
-            container = ontology.lookup_concept(concept_component.concept)
+        for concept_component in components:
+            container = ontology.lookup_concept(concept_component.name)
             if container is None:
-                raise ValueError(f"Internal: container concept '{concept_component.concept}' not found")
+                raise ValueError(f"Internal: container concept '{concept_component.name}' not found")
             for rel_spec in concept_component.relationships or []:
                 self._convert_relationship(ontology, container, rel_spec)
 
         # Identifiers: now that all relationships exist, resolve identify_by.
-        for concept_component in spec.ontology:
-            concept = ontology.lookup_concept(concept_component.concept)
+        for concept_component in components:
+            concept = ontology.lookup_concept(concept_component.name)
             if concept is None:
                 continue
             identifiers: dict[str, Relationship] = {}
@@ -168,8 +177,8 @@ class SpecToOssieConverter:
             concept.set_identify_by(identifiers)
 
         # Formulas: derived_by + requires (after concepts/relationships exist).
-        for concept_component in spec.ontology:
-            concept = ontology.lookup_concept(concept_component.concept)
+        for concept_component in components:
+            concept = ontology.lookup_concept(concept_component.name)
             if concept is None:
                 continue
             for raw in concept_component.requires or []:
@@ -477,7 +486,7 @@ class SpecToOssieConverter:
         nodes: list[str] = []
         edges: list[tuple[str, str]] = []
         for concept in concepts:
-            name = concept.concept
+            name = concept.name
             nodes.append(name)
             if concept.extends:
                 for ext in concept.extends:

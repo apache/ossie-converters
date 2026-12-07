@@ -18,6 +18,7 @@
 from __future__ import annotations
 
 import re
+from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any, Protocol, Sequence, get_args
@@ -33,9 +34,11 @@ def _copy_annotations(annotations: dict[str, Any] | None) -> dict[str, Any] | No
 # Builtin concept names.
 # ---------------------------------------------------------------------------
 
-BUILTIN_CONCEPTS: frozenset[str] = frozenset({
-    "Any", "AnyEntity", "Boolean", "Date", "DateTime", "Decimal", "Float", "Integer", "String"
+BUILTIN_ENTITY_TYPES: frozenset[str] = frozenset({"Any"})
+BUILTIN_VALUE_TYPES: frozenset[str] = frozenset({
+    "Boolean", "Date", "DateTime", "Decimal", "Float", "Integer", "String"
 })
+BUILTIN_CONCEPTS: frozenset[str] = BUILTIN_ENTITY_TYPES | BUILTIN_VALUE_TYPES
 
 
 class DataType(str, Enum):
@@ -85,22 +88,6 @@ class CustomExtension:
 # Ontology (concepts + relationships grouped by container)
 # ---------------------------------------------------------------------------
 
-class ConceptType(str, Enum):
-    ENTITY_TYPE = "EntityType"
-    VALUE_TYPE = "ValueType"
-
-    @classmethod
-    def from_value(cls, value: str | None) -> ConceptType | None:
-        if value is None:
-            return None
-        if not isinstance(value, str):
-            raise TypeError("value must be a string")
-        for member in cls:
-            if member.value == value:
-                return member
-        raise ValueError(f"Unknown concept type: {value}")
-
-
 class RelationshipMultiplicity(str, Enum):
     """Spec-level multiplicity declared on a relationship.
 
@@ -123,12 +110,13 @@ class RelationshipMultiplicity(str, Enum):
         raise ValueError(f"Unknown relationship multiplicity value: {value}")
 
 
-class Concept:
-    """Type-like ontology node. May be an EntityType (real-world object,
-    referenced via identifying relationships) or a ValueType (primitive-ish,
-    transitively extending a built-in value type)."""
+class Concept(ABC):
+    """Type-like ontology node: what EntityType and ValueType share.
+
+    Every concept is created as one of the two subclasses, and its class is
+    its kind.
+    """
     _name: str
-    _type: ConceptType | None
     _description: str | None
     _builtin: bool
     _extends: list[Concept]
@@ -142,7 +130,6 @@ class Concept:
     def __init__(
         self,
         name: str,
-        type: ConceptType | None = None,
         description: str | None = None,
         builtin: bool = False,
         extends: list[Concept] | None = None,
@@ -154,7 +141,6 @@ class Concept:
         annotations: dict[str, Any] | None = None,
     ):
         self._name = name
-        self._type = type
         self._description = description
         self._builtin = builtin
         self._extends = extends if extends else []
@@ -182,10 +168,6 @@ class Concept:
         return self._name
 
     @property
-    def type(self) -> ConceptType | None:
-        return self._type
-
-    @property
     def description(self) -> str | None:
         return self._description
 
@@ -207,12 +189,12 @@ class Concept:
         return self._is_component
 
     @property
-    def is_value_type(self) -> bool:
-        return self._type == ConceptType.VALUE_TYPE
+    @abstractmethod
+    def is_value_type(self) -> bool: ...
 
     @property
     def is_entity_type(self) -> bool:
-        return self._type == ConceptType.ENTITY_TYPE
+        return not self.is_value_type
 
     @property
     def is_primitive(self) -> bool:
@@ -255,6 +237,24 @@ class Concept:
 
     def __str__(self) -> str:
         return self._name
+
+
+class EntityType(Concept):
+    """A concept whose objects are real-world things, referenced through their
+    identifying relationships."""
+
+    @property
+    def is_value_type(self) -> bool:
+        return False
+
+
+class ValueType(Concept):
+    """A concept whose objects are values; it transitively extends a builtin
+    value type such as `Integer` or `String`."""
+
+    @property
+    def is_value_type(self) -> bool:
+        return True
 
 
 class Relationship:
@@ -1109,7 +1109,10 @@ class OntologyComponent:
         if existing is not None:
             return existing
         if name in BUILTIN_CONCEPTS:
-            concept = Concept(name=name, builtin=True, is_component=False)
+            if name in BUILTIN_ENTITY_TYPES:
+                concept = EntityType(name=name, builtin=True, is_component=False)
+            else:
+                concept = ValueType(name=name, builtin=True, is_component=False)
             self.add_concept(concept)
             return concept
         return None

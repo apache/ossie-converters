@@ -17,9 +17,8 @@
 
 version: 0.3.0.dev0
 name: Sample model
-ontology:
-  - concept: Person
-    type: EntityType
+entity_types:
+  - name: Person
     identify_by: [ssn]
     requires:
       - 'Person.name AND EXISTS(Company.turnover > 0)'
@@ -32,8 +31,7 @@ ontology:
         roles: [{concept: PersonName}]
         verbalizes: ['{Person} has {PersonName}']
         multiplicity: ManyToOne
-  - concept: Company
-    type: EntityType
+  - name: Company
     identify_by: [taxId]
     relationships:
       - name: taxId
@@ -44,15 +42,12 @@ ontology:
         roles: [{concept: Revenue}]
         verbalizes: ['{Company} has {Revenue}']
         multiplicity: ManyToOne
-  - concept: SocialSecurityNr
-    type: ValueType
+value_types:
+  - name: SocialSecurityNr
     extends: [Integer]
-  - concept: PersonName
-    type: ValueType
+  - name: PersonName
     extends: [String]
-  - concept: TaxId
-    type: ValueType
+  - name: TaxId
     extends: [Integer]
-  - concept: Revenue
-    type: ValueType
+  - name: Revenue
     extends: [Decimal]

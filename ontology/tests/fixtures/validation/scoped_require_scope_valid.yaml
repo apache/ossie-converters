@@ -17,9 +17,8 @@
 
 version: 0.3.0.dev0
 name: Sample model
-ontology:
-  - concept: Person
-    type: EntityType
+entity_types:
+  - name: Person
     identify_by: [ssn]
     requires:
       # `Company` is a second concept, but it is connected to the Person scope
@@ -75,8 +74,7 @@ ontology:
         roles: [{concept: Company}, {concept: Position}]
         verbalizes: ['{Person} has {Company} has {Position}']
         multiplicity: ManyToOne
-  - concept: Company
-    type: EntityType
+  - name: Company
     identify_by: [taxId]
     relationships:
       - name: taxId
@@ -91,8 +89,7 @@ ontology:
         roles: [{concept: Subsidiary}]
         verbalizes: ['{Company} has {Subsidiary}']
         multiplicity: ManyToOne
-  - concept: Subsidiary
-    type: EntityType
+  - name: Subsidiary
     identify_by: [subId]
     relationships:
       - name: subId
@@ -103,8 +100,7 @@ ontology:
         roles: [{concept: Headcount}]
         verbalizes: ['{Subsidiary} has {Headcount}']
         multiplicity: ManyToOne
-  - concept: Position
-    type: EntityType
+  - name: Position
     identify_by: [title]
     relationships:
       - name: title
@@ -115,16 +111,14 @@ ontology:
         roles: [{concept: Headcount}]
         verbalizes: ['{Position} has {Headcount}']
         multiplicity: ManyToOne
-  - concept: Product
-    type: EntityType
+  - name: Product
     identify_by: [sku]
     relationships:
       - name: sku
         roles: [{concept: Sku}]
         verbalizes: ['{Product} has {Sku}']
         multiplicity: OneToOne
-  - concept: Payment
-    type: EntityType
+  - name: Payment
     identify_by: [paymentId]
     relationships:
       - name: paymentId
@@ -135,40 +129,30 @@ ontology:
         roles: [{concept: PaymentType}]
         verbalizes: ['{Payment} has {PaymentType}']
         multiplicity: ManyToOne
-  - concept: Card
-    type: EntityType
+  - name: Card
     extends: [Payment]
     # `Card` is defined by carving from its supertype `Payment`; `Payment` is
     # in scope even though it is not the parent concept.
     derived_by:
       - "Payment.type == 'card'"
-  - concept: Money
-    type: ValueType
+value_types:
+  - name: Money
     extends: [Decimal]
-  - concept: PersonName
-    type: ValueType
+  - name: PersonName
     extends: [String]
-  - concept: PositionTitle
-    type: ValueType
+  - name: PositionTitle
     extends: [String]
-  - concept: Headcount
-    type: ValueType
+  - name: Headcount
     extends: [Integer]
-  - concept: Sku
-    type: ValueType
+  - name: Sku
     extends: [Integer]
-  - concept: SocialSecurityNr
-    type: ValueType
+  - name: SocialSecurityNr
     extends: [Integer]
-  - concept: TaxId
-    type: ValueType
+  - name: TaxId
     extends: [Integer]
-  - concept: Revenue
-    type: ValueType
+  - name: Revenue
     extends: [Decimal]
-  - concept: PaymentId
-    type: ValueType
+  - name: PaymentId
     extends: [Integer]
-  - concept: PaymentType
-    type: ValueType
+  - name: PaymentType
     extends: [String]

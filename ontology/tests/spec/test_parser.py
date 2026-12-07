@@ -38,15 +38,15 @@ from ossie_ontology.converter.spec_to_ossie.converter import (
 )
 from ossie_ontology.expr.sql import field_expression
 from ossie_ontology.model import (
-    Concept,
-    ConceptType,
     DatasetField,
     DataType,
+    EntityType,
     Formula,
     OntologyComponent,
     OssieOntology,
     Relationship,
     RelationshipMultiplicity,
+    ValueType,
 )
 from ossie_ontology.parser import OssieParser
 
@@ -197,7 +197,7 @@ def test_concept_requires(flights_model, concept_name, expected):
 def test_value_type_extends(flights_model, concept_name, parent_name):
     concept = flights_model.ontology.lookup_concept(concept_name)
     assert concept is not None
-    assert concept.type == ConceptType.VALUE_TYPE
+    assert isinstance(concept, ValueType)
     assert [p.name for p in concept.extends] == [parent_name]
 
 
@@ -206,7 +206,7 @@ def test_value_type_extends(flights_model, concept_name, parent_name):
 def test_identify_by(flights_model):
     airport = flights_model.ontology.lookup_concept("Airport")
     assert airport is not None
-    assert airport.type == ConceptType.ENTITY_TYPE
+    assert isinstance(airport, EntityType)
     assert list(airport.identify_by.keys()) == ["Airport.code"]
 
 
@@ -236,7 +236,7 @@ def test_ontology_mapping(flights_model):
 _MINIMAL_SPEC = {
     "version": "0.3.0.dev0",
     "name": "Minimal",
-    "ontology": [{"concept": "Thing", "type": "EntityType"}],
+    "entity_types": [{"name": "Thing"}],
 }
 
 
@@ -325,16 +325,18 @@ def test_to_ossie_yaml_is_deterministic_for_fixed_input(flights_path):
 
 # ----- concept dependency errors ----------------------------------------
 
-def _write_spec(tmp_path: Path, concepts: list[dict]) -> Path:
+def _write_spec(tmp_path: Path, entity_types: list[dict], value_types: list[dict] | None = None) -> Path:
+    document: dict = {"version": "0.3.0.dev0", "name": "Demo", "entity_types": entity_types}
+    if value_types:
+        document["value_types"] = value_types
     path = tmp_path / "spec.yaml"
-    path.write_text(yaml.safe_dump({"version": "0.3.0.dev0", "name": "Demo", "ontology": concepts}))
+    path.write_text(yaml.safe_dump(document))
     return path
 
 
 def _concept(name: str, *, extends: list[str] | None = None) -> dict:
     concept: dict = {
-        "concept": name,
-        "type": "EntityType",
+        "name": name,
         "relationships": [{
             "name": f"{name.lower()}_id",
             "roles": [{"concept": "String"}],
@@ -370,7 +372,7 @@ def test_extends_in_a_cycle_is_still_reported_as_a_cycle(tmp_path: Path):
 
 def test_extends_a_builtin_is_not_a_dependency(tmp_path: Path):
     """Builtins are never declared in the document, and never sorted."""
-    path = _write_spec(tmp_path, [_concept("Code", extends=["String"])])
+    path = _write_spec(tmp_path, [_concept("Gadget")], value_types=[{"name": "Code", "extends": ["String"]}])
 
     model = OssieParser().parse(path)
 
@@ -390,9 +392,9 @@ def test_relationships_are_grouped_under_their_own_container():
     order within each group.
     """
     ontology = OntologyComponent()
-    alpha = Concept(name="Alpha", type=ConceptType.ENTITY_TYPE)
-    beta = Concept(name="Beta", type=ConceptType.ENTITY_TYPE)
-    hidden = Concept(name="Hidden", type=ConceptType.ENTITY_TYPE, is_component=False)
+    alpha = EntityType(name="Alpha")
+    beta = EntityType(name="Beta")
+    hidden = EntityType(name="Hidden", is_component=False)
     for concept in (alpha, beta, hidden):
         ontology.add_concept(concept)
     for container, name in [
@@ -402,9 +404,9 @@ def test_relationships_are_grouped_under_their_own_container():
             Relationship(name=name, container=container, relates=[(beta, None)])
         )
 
-    components = _convert_ontology_concepts(ontology)
+    entity_types, _ = _convert_ontology_concepts(ontology)
 
-    assert {c.concept: [r.name for r in c.relationships] for c in components} == {
+    assert {c.name: [r.name for r in c.relationships] for c in entity_types} == {
         "Alpha": ["a1", "a2"],
         "Beta": ["b1", "b2"],
     }
@@ -414,8 +416,7 @@ def test_relationships_are_grouped_under_their_own_container():
 
 def _keyed_entity(name: str, key_type: str, *extra: dict) -> dict:
     return {
-        "concept": name,
-        "type": "EntityType",
+        "name": name,
         "identify_by": ["nr"],
         "relationships": [
             {
@@ -430,14 +431,15 @@ def _keyed_entity(name: str, key_type: str, *extra: dict) -> dict:
 
 
 _KEY_TYPES = [
-    {"concept": "StoreNr", "type": "ValueType", "extends": ["Integer"]},
-    {"concept": "WarehouseNr", "type": "ValueType", "extends": ["Integer"]},
+    {"name": "StoreNr", "extends": ["Integer"]},
+    {"name": "WarehouseNr", "extends": ["Integer"]},
 ]
 
 
 def _write_mapped_spec(
     tmp_path: Path,
-    concepts: list[dict],
+    value_types: list[dict],
+    entity_types: list[dict],
     concept_mappings: list[dict],
     datatype: str | None = None,
     metrics: list[dict] | None = None,
@@ -462,7 +464,8 @@ def _write_mapped_spec(
     path.write_text(yaml.safe_dump({
         "version": "0.3.0.dev0",
         "name": "Demo",
-        "ontology": concepts,
+        "entity_types": entity_types,
+        "value_types": value_types,
         "ontology_mappings": [{"name": "m", "semantic_model": semantic_model, "concept_mappings": concept_mappings}],
     }))
     return path
@@ -525,7 +528,7 @@ def test_one_column_can_key_two_value_types(tmp_path: Path, datatype: str | None
     builtin both key types extend."""
     path = _write_mapped_spec(
         tmp_path,
-        [*_KEY_TYPES, _keyed_entity("Store", "StoreNr"), _keyed_entity("Warehouse", "WarehouseNr")],
+        _KEY_TYPES, [_keyed_entity("Store", "StoreNr"), _keyed_entity("Warehouse", "WarehouseNr")],
         [_key("Store"), _key("Warehouse")],
         datatype=datatype,
     )
@@ -542,7 +545,7 @@ def test_datatype_survives_a_round_trip(tmp_path: Path):
         "datatype": "Integer",
     }
     path = _write_mapped_spec(
-        tmp_path, [*_KEY_TYPES, _keyed_entity("Store", "StoreNr")], [_key("Store")],
+        tmp_path, _KEY_TYPES, [_keyed_entity("Store", "StoreNr")], [_key("Store")],
         datatype="Integer", metrics=[metric],
     )
 
@@ -571,7 +574,7 @@ def test_each_datatype_names_the_builtin_it_holds(datatype: DataType, builtin: s
 
 
 def test_an_unknown_datatype_is_rejected(tmp_path: Path):
-    path = _write_mapped_spec(tmp_path, [*_KEY_TYPES, _keyed_entity("Store", "StoreNr")], [_key("Store")],
+    path = _write_mapped_spec(tmp_path, _KEY_TYPES, [_keyed_entity("Store", "StoreNr")], [_key("Store")],
                               datatype="Long")
 
     with pytest.raises(ValidationError, match="datatype"):
@@ -583,7 +586,7 @@ def test_a_bare_key_must_match_the_column_datatype(tmp_path: Path, datatype: str
     """Store is keyed by `StoreNr`, an `Integer`; a column declared otherwise
     cannot key it."""
     path = _write_mapped_spec(
-        tmp_path, [*_KEY_TYPES, _keyed_entity("Store", "StoreNr")], [_key("Store")], datatype=datatype,
+        tmp_path, _KEY_TYPES, [_keyed_entity("Store", "StoreNr")], [_key("Store")], datatype=datatype,
     )
 
     with pytest.raises(ValueError) as excinfo:
@@ -599,7 +602,7 @@ def test_a_timestamp_column_can_key_a_datetime_value_type(tmp_path: Path, dataty
     """`DateTimeTz` is read as `DateTime`, as pyrel declares the column."""
     path = _write_mapped_spec(
         tmp_path,
-        [{"concept": "Opened", "type": "ValueType", "extends": ["DateTime"]}, _keyed_entity("Store", "Opened")],
+        [{"name": "Opened", "extends": ["DateTime"]}], [_keyed_entity("Store", "Opened")],
         [_key("Store")],
         datatype=datatype,
     )
@@ -611,7 +614,7 @@ def test_a_referent_key_must_match_the_column_datatype(tmp_path: Path):
     """A referent mapping reads its column as the identifying role's player."""
     referent = {"referent_mappings": [{"relationship": "nr", "expression": "T.id"}]}
     path = _write_mapped_spec(
-        tmp_path, [*_KEY_TYPES, _keyed_entity("Store", "StoreNr")], [_key("Store", referent)], datatype="String",
+        tmp_path, _KEY_TYPES, [_keyed_entity("Store", "StoreNr")], [_key("Store", referent)], datatype="String",
     )
 
     with pytest.raises(ValueError, match=(
@@ -631,7 +634,8 @@ def _store_with_code(code_mapping: dict, datatype: str) -> list:
         "multiplicity": "ManyToOne",
     }
     return [
-        [*_KEY_TYPES, _keyed_entity("Store", "StoreNr", code)],
+        _KEY_TYPES,
+        [_keyed_entity("Store", "StoreNr", code)],
         [{
             "concept": "Store",
             "link_mappings": [{
@@ -655,8 +659,8 @@ def _store_with_code(code_mapping: dict, datatype: str) -> list:
 def test_a_concept_does_not_exempt_the_column_from_its_datatype(tmp_path: Path, code_mapping: dict, read_as: str):
     """Naming the type does not make a `String` column hold `Integer`s: even
     the cast `StoreNr(T.id)` needs a column of StoreNr's base type."""
-    concepts, mappings, datatype = _store_with_code(code_mapping, "String")
-    path = _write_mapped_spec(tmp_path, concepts, mappings, datatype=datatype, untyped_columns=("key",))
+    value_types, entity_types, mappings, datatype = _store_with_code(code_mapping, "String")
+    path = _write_mapped_spec(tmp_path, value_types, entity_types, mappings, datatype=datatype, untyped_columns=("key",))
 
     with pytest.raises(ValueError, match=rf"^Field 'T\.id' is declared 'String' but this mapping reads it as '{read_as}'"):
         OssieParser().parse(path)
@@ -668,8 +672,8 @@ def test_a_concept_does_not_exempt_the_column_from_its_datatype(tmp_path: Path, 
     ids=["no-concept", "custom-value-type", "builtin"],
 )
 def test_a_concept_of_the_column_base_type_is_accepted(tmp_path: Path, code_mapping: dict):
-    concepts, mappings, datatype = _store_with_code(code_mapping, "Integer")
-    path = _write_mapped_spec(tmp_path, concepts, mappings, datatype=datatype, untyped_columns=("key",))
+    value_types, entity_types, mappings, datatype = _store_with_code(code_mapping, "Integer")
+    path = _write_mapped_spec(tmp_path, value_types, entity_types, mappings, datatype=datatype, untyped_columns=("key",))
 
     OssieParser().parse(path)
 
@@ -678,7 +682,7 @@ def test_an_entity_concept_checks_the_column_against_its_key_type(tmp_path: Path
     """`concept: Store` names the entity the column identifies, so the column
     is read as Store's key type, `StoreNr`, not as `Store`."""
     path = _write_mapped_spec(
-        tmp_path, [*_KEY_TYPES, _keyed_entity("Store", "StoreNr")],
+        tmp_path, _KEY_TYPES, [_keyed_entity("Store", "StoreNr")],
         [_key("Store", {"concept": "Store", "expression": "T.id"})], datatype="String",
     )
 
@@ -689,7 +693,7 @@ def test_an_entity_concept_checks_the_column_against_its_key_type(tmp_path: Path
 @pytest.mark.parametrize("datatype", [None, "Opaque"], ids=["no-datatype", "opaque"])
 def test_a_column_without_a_portable_datatype_is_not_checked(tmp_path: Path, datatype: str | None):
     path = _write_mapped_spec(
-        tmp_path, [*_KEY_TYPES, _keyed_entity("Store", "StoreNr")],
+        tmp_path, _KEY_TYPES, [_keyed_entity("Store", "StoreNr")],
         [_key("Store", {"concept": "Store", "expression": "T.id"})], datatype=datatype,
     )
 
@@ -698,13 +702,13 @@ def test_a_column_without_a_portable_datatype_is_not_checked(tmp_path: Path, dat
 
 # ----- value-type wrappers in mapping expressions ------------------------
 
-_FLAGSHIP_NR = {"concept": "FlagshipNr", "type": "ValueType", "extends": ["StoreNr"]}
+_FLAGSHIP_NR = {"name": "FlagshipNr", "extends": ["StoreNr"]}
 
 
 def _wrapped_key_spec(tmp_path: Path, expression: str, datatype: str | None = "Integer") -> Path:
     return _write_mapped_spec(
         tmp_path,
-        [*_KEY_TYPES, _FLAGSHIP_NR, _keyed_entity("Store", "StoreNr")],
+        [*_KEY_TYPES, _FLAGSHIP_NR], [_keyed_entity("Store", "StoreNr")],
         [_key("Store", {"expression": expression})],
         datatype=datatype,
     )
@@ -774,8 +778,8 @@ def test_is_primitive_terminates_on_a_cyclic_extends_chain():
     (`spec_to_ossie` rejects them, `palantir_to_ossie` breaks them), but
     `Concept.extend()` is public API.
     """
-    a = Concept(name="A", type=ConceptType.ENTITY_TYPE)
-    b = Concept(name="B", type=ConceptType.ENTITY_TYPE, extends=[a])
+    a = EntityType(name="A")
+    b = EntityType(name="B", extends=[a])
     a.extend(b)  # A extends B extends A
 
     # No builtin anywhere on the cycle, so neither is primitive.
@@ -789,13 +793,13 @@ def test_is_primitive_still_follows_a_chain_to_its_builtin_root():
     string = ontology.ensure_builtin_concept("String")
     assert string is not None
 
-    code = Concept(name="Code", type=ConceptType.VALUE_TYPE, extends=[string])
-    sku = Concept(name="Sku", type=ConceptType.VALUE_TYPE, extends=[code])
+    code = ValueType(name="Code", extends=[string])
+    sku = ValueType(name="Sku", extends=[code])
 
     assert code.is_primitive is True
     assert sku.is_primitive is True
     # Two parents is not a chain, so not primitive — unchanged by the guard.
-    assert Concept(name="Pair", type=ConceptType.VALUE_TYPE, extends=[code, sku]).is_primitive is False
+    assert ValueType(name="Pair", extends=[code, sku]).is_primitive is False
 
 
 # ----- Global identifiers -----------------------------------------------
@@ -804,10 +808,9 @@ _IRI_SPEC = {
     "version": "0.3.0.dev0",
     "name": "Demo",
     "prefixes": {"foaf": "http://xmlns.com/foaf/0.1/"},
-    "ontology": [
+    "entity_types": [
         {
-            "concept": "Person",
-            "type": "EntityType",
+            "name": "Person",
             "iri": "foaf:Person",
             "identify_by": ["person_name"],
             "relationships": [

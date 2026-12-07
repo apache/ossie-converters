@@ -19,9 +19,8 @@ version: 0.3.0.dev0
 name: Sample model
 requires:
   - 'EXISTS(Person.ssn(s) AND s > 0)'
-ontology:
-  - concept: Person
-    type: EntityType
+entity_types:
+  - name: Person
     identify_by: [ssn]
     relationships:
       - name: ssn
@@ -29,6 +28,6 @@ ontology:
           - concept: SocialSecurityNr
         verbalizes: ['{Person} has {SocialSecurityNr}']
         multiplicity: OneToOne
-  - concept: SocialSecurityNr
-    type: ValueType
+value_types:
+  - name: SocialSecurityNr
     extends: [Integer]

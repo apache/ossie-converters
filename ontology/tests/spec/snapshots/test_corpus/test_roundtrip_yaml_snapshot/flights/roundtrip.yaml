@@ -21,9 +21,8 @@ description: Ontology of flights into and out of airports.
 requires:
 - COUNT[Airport] > 0
 - COUNT[Carrier] > 0
-ontology:
-- concept: Route
-  type: EntityType
+entity_types:
+- name: Route
   identify_by:
   - id
   relationships:
@@ -83,15 +82,7 @@ ontology:
     - NOT Route.destination(Airport)
     verbalizes:
     - '{Route} connects to departure- {Airport}'
-- concept: RouteId
-  type: ValueType
-  description: A unique identifier for a route between two airports. Constructed by
-    concatenating the IATA codes of the departure and destination airports (e.g.,
-    'ATL -> DCA')
-  extends:
-  - String
-- concept: Carrier
-  type: EntityType
+- name: Carrier
   identify_by:
   - code
   relationships:
@@ -107,17 +98,7 @@ ontology:
     multiplicity: ManyToOne
     verbalizes:
     - '{Carrier} has {CarrierName}'
-- concept: CarrierName
-  type: ValueType
-  extends:
-  - String
-- concept: CarrierCode
-  type: ValueType
-  description: The two-letter IATA code for the airline carrier.
-  extends:
-  - String
-- concept: Flight
-  type: EntityType
+- name: Flight
   identify_by:
   - id
   relationships:
@@ -231,19 +212,7 @@ ontology:
     multiplicity: ManyToOne
     verbalizes:
     - '{Flight} is operated by {Carrier}'
-- concept: FlightId
-  type: ValueType
-  description: A unique identifier for an instance of a flight
-  extends:
-  - String
-- concept: FlightNr
-  type: ValueType
-  description: The IATA flight number, which is typically a combination of the airline's
-    IATA code and a numeric code (e.g., 'AA1234').
-  extends:
-  - String
-- concept: Market
-  type: EntityType
+- name: Market
   identify_by:
   - name
   relationships:
@@ -253,12 +222,7 @@ ontology:
     multiplicity: OneToOne
     verbalizes:
     - '{Market} is identified by {MarketName}'
-- concept: MarketName
-  type: ValueType
-  extends:
-  - String
-- concept: Airport
-  type: EntityType
+- name: Airport
   identify_by:
   - code
   requires:
@@ -319,22 +283,7 @@ ontology:
     multiplicity: ManyToOne
     verbalizes:
     - '{Airport} centers at {DegreesLatitude}'
-- concept: AirportId
-  type: ValueType
-  description: Five digit number used as an alternate identifier for airports.
-  extends:
-  - String
-- concept: AirportCode
-  type: ValueType
-  description: The three-letter IATA code for the airport.
-  extends:
-  - String
-- concept: AirportName
-  type: ValueType
-  extends:
-  - String
-- concept: Aircraft
-  type: EntityType
+- name: Aircraft
   identify_by:
   - tailnum
   relationships:
@@ -386,8 +335,7 @@ ontology:
     multiplicity: ManyToOne
     verbalizes:
     - '{Aircraft} is operated by {Carrier}'
-- concept: Model
-  type: EntityType
+- name: Model
   identify_by:
   - name
   - manufacturer
@@ -404,12 +352,7 @@ ontology:
     multiplicity: ManyToOne
     verbalizes:
     - '{Model} is manufactured by {Manufacturer}'
-- concept: ModelName
-  type: ValueType
-  extends:
-  - String
-- concept: Manufacturer
-  type: EntityType
+- name: Manufacturer
   identify_by:
   - name
   relationships:
@@ -419,12 +362,7 @@ ontology:
     multiplicity: OneToOne
     verbalizes:
     - '{Manufacturer} is identified by {ManufacturerName}'
-- concept: ManufacturerName
-  type: ValueType
-  extends:
-  - String
-- concept: Runway
-  type: EntityType
+- name: Runway
   identify_by:
   - designator
   - airport
@@ -453,8 +391,7 @@ ontology:
     multiplicity: ManyToOne
     verbalizes:
     - '{Runway} has {RunwayGeometry}'
-- concept: City
-  type: EntityType
+- name: City
   identify_by:
   - name
   - state
@@ -471,8 +408,7 @@ ontology:
     multiplicity: ManyToOne
     verbalizes:
     - '{City} is located in {State}'
-- concept: State
-  type: EntityType
+- name: State
   identify_by:
   - code
   relationships:
@@ -488,8 +424,7 @@ ontology:
     multiplicity: ManyToOne
     verbalizes:
     - '{State} has {StateName}'
-- concept: CancelationReason
-  type: EntityType
+- name: CancelationReason
   description: A curated set of reasons that explain why a flight is canceled
   identify_by:
   - code
@@ -506,33 +441,69 @@ ontology:
     multiplicity: ManyToOne
     verbalizes:
     - '{CancelationReason} has description- {String}'
-- concept: Year
-  type: ValueType
+value_types:
+- name: RouteId
+  description: A unique identifier for a route between two airports. Constructed by
+    concatenating the IATA codes of the departure and destination airports (e.g.,
+    'ATL -> DCA')
   extends:
   - String
-- concept: TailNr
-  type: ValueType
+- name: CarrierName
   extends:
   - String
-- concept: StateName
-  type: ValueType
+- name: CarrierCode
+  description: The two-letter IATA code for the airline carrier.
   extends:
   - String
-- concept: StateCode
-  type: ValueType
+- name: FlightId
+  description: A unique identifier for an instance of a flight
   extends:
   - String
-- concept: SerialNr
-  type: ValueType
+- name: FlightNr
+  description: The IATA flight number, which is typically a combination of the airline's
+    IATA code and a numeric code (e.g., 'AA1234').
   extends:
   - String
-- concept: RunwayDesignator
-  type: ValueType
+- name: MarketName
+  extends:
+  - String
+- name: AirportId
+  description: Five digit number used as an alternate identifier for airports.
+  extends:
+  - String
+- name: AirportCode
+  description: The three-letter IATA code for the airport.
+  extends:
+  - String
+- name: AirportName
+  extends:
+  - String
+- name: ModelName
+  extends:
+  - String
+- name: ManufacturerName
+  extends:
+  - String
+- name: Year
+  extends:
+  - String
+- name: TailNr
+  extends:
+  - String
+- name: StateName
+  extends:
+  - String
+- name: StateCode
+  extends:
+  - String
+- name: SerialNr
+  extends:
+  - String
+- name: RunwayDesignator
   description: Used to distinguish runways within a given airport.
   extends:
   - String
-- concept: DistanceGroup
-  type: ValueType
+- name: DistanceGroup
   description: A number used to group distances of different lengths, where 1 groups
     the shortest and 10 the longest.
   extends:
@@ -540,78 +511,64 @@ ontology:
   requires:
   - 1 <= DistanceGroup
   - DistanceGroup <= 10
-- concept: CityName
-  type: ValueType
+- name: CityName
   extends:
   - String
-- concept: Polygon
-  type: ValueType
+- name: Polygon
   description: A polygon represented as a list of vertices, where each vertex is a
     pair of latitude and longitude coordinates.
   extends:
   - String
-- concept: RunwayGeometry
-  type: ValueType
+- name: RunwayGeometry
   description: A polygon that models the shape of a runway.
   extends:
   - Polygon
-- concept: DegreesLongitude
-  type: ValueType
+- name: DegreesLongitude
   extends:
   - Decimal
   requires:
   - DegreesLongitude <= 180
   - DegreesLongitude >= -180
-- concept: DegreesLatitude
-  type: ValueType
+- name: DegreesLatitude
   extends:
   - Decimal
   requires:
   - DegreesLatitude <= 90
   - DegreesLatitude >= -90
-- concept: CancelationCode
-  type: ValueType
+- name: CancelationCode
   description: The single character code that identifies the reason a flight is canceled
   extends:
   - String
   requires:
   - CancelationCode == 'A' OR CancelationCode == 'B' OR CancelationCode == 'C' OR
     CancelationCode == 'D'
-- concept: NrMinutes
-  type: ValueType
+- name: NrMinutes
   description: Unit of measure for time in minutes
   extends:
   - Decimal
-- concept: Delay
-  type: ValueType
+- name: Delay
   extends:
   - NrMinutes
-- concept: NrMiles
-  type: ValueType
+- name: NrMiles
   description: Unit of measure for distance in miles
   extends:
   - Decimal
-- concept: Distance
-  type: ValueType
+- name: Distance
   extends:
   - NrMiles
-- concept: NrPounds
-  type: ValueType
+- name: NrPounds
   description: Unit of measure for weight in pounds
   extends:
   - Integer
-- concept: Capacity
-  type: ValueType
+- name: Capacity
   description: The capacity of an aircraft, measured in pounds.
   extends:
   - NrPounds
-- concept: NrFeet
-  type: ValueType
+- name: NrFeet
   description: Unit of measure for distance in feet
   extends:
   - Decimal
-- concept: RunwayLength
-  type: ValueType
+- name: RunwayLength
   description: The unit for measuring the lengths of runways in American airports.
   extends:
   - NrFeet

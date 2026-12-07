@@ -26,15 +26,8 @@
 #     `id` and `cap` are `Integer`, the base type of both wrappers.
 version: 0.3.0.dev0
 name: ValueTypeWrapper
-ontology:
-- concept: StoreNr
-  type: ValueType
-  extends: [Integer]
-- concept: Seats
-  type: ValueType
-  extends: [Integer]
-- concept: Store
-  type: EntityType
+entity_types:
+- name: Store
   identify_by: [nr]
   relationships:
   - name: nr
@@ -55,8 +48,7 @@ ontology:
       name: s
     verbalizes: ['{Store} has extra {Seats:s}']
     multiplicity: ManyToOne
-- concept: Depot
-  type: EntityType
+- name: Depot
   identify_by: [nr]
   relationships:
   - name: nr
@@ -65,6 +57,11 @@ ontology:
       name: n
     verbalizes: ['{Depot} has {StoreNr:n}']
     multiplicity: OneToOne
+value_types:
+- name: StoreNr
+  extends: [Integer]
+- name: Seats
+  extends: [Integer]
 ontology_mappings:
 - name: value_type_wrapper_mapping
   semantic_model:

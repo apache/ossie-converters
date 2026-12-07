@@ -22,21 +22,21 @@ description: Business concepts of the tpch semantic model
 ontology requires:
 
 concepts:
-  Customer (ENTITY_TYPE)
+  Customer (EntityType)
     identify_by: Customer.customer_key
-  Nation (ENTITY_TYPE)
+  Nation (EntityType)
     identify_by: Nation.nation_key
-  Order (ENTITY_TYPE)
+  Order (EntityType)
     identify_by: Order.order_key
-  OrderLineItem (ENTITY_TYPE)
+  OrderLineItem (EntityType)
     identify_by: OrderLineItem.line_number, OrderLineItem.order
-  Part (ENTITY_TYPE)
+  Part (EntityType)
     identify_by: Part.part_key
-  PartSupplier (ENTITY_TYPE)
+  PartSupplier (EntityType)
     identify_by: PartSupplier.part, PartSupplier.supplier
-  Region (ENTITY_TYPE)
+  Region (EntityType)
     identify_by: Region.region_key
-  Supplier (ENTITY_TYPE)
+  Supplier (EntityType)
     identify_by: Supplier.supplier_key
 
 relationships:

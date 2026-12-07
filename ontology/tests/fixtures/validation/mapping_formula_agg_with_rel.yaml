@@ -17,12 +17,8 @@
 
 version: 0.3.0.dev0
 name: Sample model with agg formula referencing a relationship
-ontology:
-  - concept: TotalSales
-    type: ValueType
-    extends: [Decimal]
-  - concept: Item
-    type: EntityType
+entity_types:
+  - name: Item
     identify_by: [itemId]
     relationships:
       - name: itemId
@@ -41,8 +37,7 @@ ontology:
           - concept: TotalSales
         verbalizes: ['{Item} has {TotalSales}']
         multiplicity: ManyToOne
-  - concept: Store
-    type: EntityType
+  - name: Store
     identify_by: [storeId]
     relationships:
       - name: storeId
@@ -50,6 +45,9 @@ ontology:
           - concept: Integer
         verbalizes: ['{Store} has {Integer}']
         multiplicity: OneToOne
+value_types:
+  - name: TotalSales
+    extends: [Decimal]
 ontology_mappings:
   - name: mapping
     semantic_model:

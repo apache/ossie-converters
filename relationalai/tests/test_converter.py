@@ -442,13 +442,14 @@ def _dataset_field(name: str) -> dict:
 _RESERVED_NAME_SPEC = {
     "version": "0.3.0.dev0",
     "name": "Reserved",
-    "ontology": [
-        {"concept": "GadgetId", "type": "ValueType", "extends": ["Integer"]},
-        {"concept": "Label", "type": "ValueType", "extends": ["String"]},
-        {"concept": "GizmoId", "type": "ValueType", "extends": ["Integer"]},
+    "value_types": [
+        {"name": "GadgetId", "extends": ["Integer"]},
+        {"name": "Label", "extends": ["String"]},
+        {"name": "GizmoId", "extends": ["Integer"]},
+    ],
+    "entity_types": [
         {
-            "concept": "Gadget",
-            "type": "EntityType",
+            "name": "Gadget",
             "identify_by": ["id"],
             "relationships": [
                 {"name": "id", "roles": [{"concept": "GadgetId"}], "multiplicity": "OneToOne",
@@ -460,8 +461,7 @@ _RESERVED_NAME_SPEC = {
             ],
         },
         {
-            "concept": "Gizmo",
-            "type": "EntityType",
+            "name": "Gizmo",
             "identify_by": ["ref"],
             "relationships": [
                 {"name": "ref", "roles": [{"concept": "GizmoId"}], "multiplicity": "OneToOne",
@@ -551,11 +551,12 @@ def test_mappings_over_a_reserved_relationship_are_skipped_with_a_warning(tmp_pa
 _NESTED_REFERENTS_SPEC = {
     "version": "0.3.0.dev0",
     "name": "Nested",
-    "ontology": [
-        {"concept": "EmpNr", "type": "ValueType", "extends": ["Integer"]},
+    "value_types": [
+        {"name": "EmpNr", "extends": ["Integer"]},
+    ],
+    "entity_types": [
         {
-            "concept": "Employee",
-            "type": "EntityType",
+            "name": "Employee",
             "identify_by": ["nr"],
             "relationships": [
                 {"name": "nr", "roles": [{"concept": "EmpNr"}], "multiplicity": "OneToOne",
@@ -563,8 +564,7 @@ _NESTED_REFERENTS_SPEC = {
             ],
         },
         {
-            "concept": "Desk",
-            "type": "EntityType",
+            "name": "Desk",
             "identify_by": ["owner"],
             "relationships": [
                 {"name": "owner", "roles": [{"concept": "Employee"}], "multiplicity": "OneToOne",

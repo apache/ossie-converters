@@ -18,9 +18,8 @@
 version: 0.3.0.dev0
 name: tpch_ontology
 description: Business concepts of the tpch semantic model
-ontology:
-- concept: Supplier
-  type: EntityType
+entity_types:
+- name: Supplier
   description: A business entity that provides goods or services, including its contact
     information and account standing.
   identify_by:
@@ -74,8 +73,7 @@ ontology:
     multiplicity: ManyToOne
     verbalizes:
     - '{Supplier} has {Nation}'
-- concept: Region
-  type: EntityType
+- name: Region
   description: A geographic region used to group nations.
   identify_by:
   - region_key
@@ -101,8 +99,7 @@ ontology:
     multiplicity: ManyToOne
     verbalizes:
     - '{Region} has region name {String}'
-- concept: PartSupplier
-  type: EntityType
+- name: PartSupplier
   description: Represents the supply relationship between a part and a supplier, including
     availability, cost, and notes.
   identify_by:
@@ -144,8 +141,7 @@ ontology:
     multiplicity: ManyToOne
     verbalizes:
     - '{PartSupplier} has {Supplier}'
-- concept: Part
-  type: EntityType
+- name: Part
   description: A part in the product catalog, including its identification, classification,
     packaging, and pricing details.
   identify_by:
@@ -218,8 +214,7 @@ ontology:
     multiplicity: OneToOne
     verbalizes:
     - '{Part} is identified by part key {Integer}'
-- concept: Order
-  type: EntityType
+- name: Order
   description: A customer order capturing its status, total value, priority, and processing
     details.
   identify_by:
@@ -289,8 +284,7 @@ ontology:
     multiplicity: ManyToOne
     verbalizes:
     - '{Order} has {Customer}'
-- concept: OrderLineItem
-  type: EntityType
+- name: OrderLineItem
   description: An individual line within an order representing a specific product
     quantity, pricing, shipping, and fulfillment details.
   identify_by:
@@ -453,8 +447,7 @@ ontology:
     multiplicity: ManyToOne
     verbalizes:
     - '{OrderLineItem} has {Supplier}'
-- concept: Nation
-  type: EntityType
+- name: Nation
   description: A country or nation entity with its identifier, name, and descriptive
     comment.
   identify_by:
@@ -487,8 +480,7 @@ ontology:
     multiplicity: ManyToOne
     verbalizes:
     - '{Nation} has {Region}'
-- concept: Customer
-  type: EntityType
+- name: Customer
   description: A customer entity including identity, contact information, account
     balance, and market segment classification.
   identify_by:

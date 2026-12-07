@@ -89,6 +89,10 @@ def _data_projection(model):
     }
 
 
+def _components(ontology):
+    return [*ontology.get("entity_types", []), *ontology.get("value_types", [])]
+
+
 def _column(dataset, field):
     return f"{_quote(dataset)}.{_quote(field)}"
 
@@ -140,8 +144,8 @@ def validate_ontology_documents(model, ontology, mapping):
             "Mapping semantic_model_ref.name does not match the core model"
         )
     concepts = {}
-    for component in ontology["ontology"]:
-        name = component["concept"]
+    for component in _components(ontology):
+        name = component["name"]
         if not name.strip() or name in concepts or name in BUILTINS:
             raise ConversionError(f"Duplicate or reserved ontology concept: {name}")
         concepts[name] = component
@@ -276,7 +280,7 @@ def build_ontology_documents(model, *, semantic_model_iri=None, ontology_iri=Non
                 )
             return by_identity[key]
         name = _unique("_".join(identity[:2]), taken)
-        component = {"concept": name, "type": "EntityType", "extends": ["Any"]}
+        component = {"name": name, "extends": ["Any"]}
         description = (
             dataset.get("description") if dataset else entity.get("description")
         )
@@ -514,7 +518,7 @@ def build_ontology_documents(model, *, semantic_model_iri=None, ontology_iri=Non
     ontology = {
         "version": model["version"],
         "name": model["name"] + "_ontology",
-        "ontology": list(concepts.values()),
+        "entity_types": list(concepts.values()),
     }
     mapping = {
         "version": model["version"],
@@ -578,8 +582,9 @@ def apply_ontology_documents(
         raise ConversionError(
             "Editing mapping expressions is not supported; edit the core model and regenerate its ontology/mapping"
         )
-    before = {c["concept"]: c for c in metadata["projection"]["ontology"]}
-    after = {c["concept"]: c for c in ontology["ontology"]}
+    before = {c["name"]: c for c in _components(metadata["projection"])}
+    after = {c["name"]: c for c in _components(ontology)}
+    entity_types = {c["name"] for c in ontology.get("entity_types", [])}
     if set(before) != set(after):
         raise ConversionError(
             "Add, remove or rename dataset concepts in the core model, then regenerate the ontology/mapping"
@@ -587,11 +592,11 @@ def apply_ontology_documents(
     if {
         k: v
         for k, v in ontology.items()
-        if k not in ("ontology", "name", "description", "ai_context")
+        if k not in ("entity_types", "value_types", "name", "description", "ai_context")
     } != {
         k: v
         for k, v in metadata["projection"].items()
-        if k not in ("ontology", "name", "description", "ai_context")
+        if k not in ("entity_types", "value_types", "name", "description", "ai_context")
     } or any(
         k in ontology for k in ("description", "ai_context")
     ):
@@ -631,7 +636,10 @@ def apply_ontology_documents(
         stripped = lambda c: {
             k: v for k, v in c.items() if k not in ("description", "relationships")
         }
-        if stripped(before[concept]) != stripped(after[concept]):
+        if (
+            stripped(before[concept]) != stripped(after[concept])
+            or concept not in entity_types
+        ):
             raise ConversionError(
                 f"Unsupported identity, type, inheritance or rule edit in {concept}; edit core fields/keys instead"
             )
@@ -711,11 +719,7 @@ def apply_ontology_documents(
                 f"Only description and target edits are supported for native type relationships: {key}"
             )
         roles = relation.get("roles", [])
-        if (
-            len(roles) != 1
-            or roles[0]["concept"] not in records
-            or after[roles[0]["concept"]]["type"] != "EntityType"
-        ):
+        if len(roles) != 1 or roles[0]["concept"] not in entity_types:
             raise ConversionError(
                 f"A Celonis type relationship needs one EntityType target: {key}"
             )
@@ -739,11 +743,7 @@ def apply_ontology_documents(
         source, name = key
         relation = relations_after[key]
         roles = relation.get("roles", [])
-        if (
-            len(roles) != 1
-            or roles[0]["concept"] not in records
-            or after[roles[0]["concept"]]["type"] != "EntityType"
-        ):
+        if len(roles) != 1 or roles[0]["concept"] not in entity_types:
             raise ConversionError(
                 f"A new Celonis type relationship needs one EntityType target: {key}"
             )
