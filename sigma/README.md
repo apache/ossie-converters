@@ -140,7 +140,9 @@ Path("data_model.json").write_text(json.dumps(result.output, indent=2))
 When multiple metrics share a name, the importer prefixes each conflicting name
 with its dataset (for example, `Orders_total`) and reports `METRIC_RENAMED`.
 If that name is taken, it appends `_2`, `_3`, and so on. Export restores the
-original Sigma name unless you renamed the metric in Ossie.
+original Sigma name unless you renamed the metric in Ossie. For unnamed metrics
+and relationships, export omits `name` until you edit the generated alias or
+ID-based name in Ossie.
 
 ### Expression translation
 

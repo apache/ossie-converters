@@ -127,15 +127,16 @@ def _sigma_ext(item: _SigmaExtensionHost) -> Optional[dict[str, Any]]:
     return None
 
 
-def _emit_name(name: Optional[str], ext: dict[str, Any]) -> bool:
-    """Whether to write a `name` key back onto a Sigma metric/relationship.
-
-    `name` is optional in Sigma, and an unnamed object was given its own id as the
-    Ossie name on the way in. Re-emitting that would invent a name the model never
-    had, so it is written back only when the original had one (`explicit_name`) or
-    when the object did not come from Sigma at all (no vendor extension).
-    """
-    return bool(name) and (bool(ext.get("explicit_name")) or not ext)
+def _export_name(name: Optional[str], ext: dict[str, Any]) -> Optional[str]:
+    """Restore the optional Sigma name unless the user edited it in Ossie."""
+    if not name:
+        return None
+    if "imported_name" in ext:
+        return ext.get("original_name") if name == ext["imported_name"] else name
+    if not ext or ext.get("explicit_name"):
+        return name
+    # Without an alias, the importer used the ID as the unnamed object's name.
+    return name if ext.get("id") and name != ext["id"] else None
 
 
 def _resolve_formula(
@@ -517,13 +518,9 @@ class OssieToSigmaConverter:
             "id": ext.get("id") or _stable_id("metric", dataset_name, metric.name),
             "formula": formula,
         }
-        if _emit_name(metric.name, ext):
-            # Restore the Sigma name only while the generated Ossie alias is unchanged.
-            result["name"] = (
-                ext["original_name"]
-                if ext.get("imported_name") == metric.name and ext.get("original_name")
-                else metric.name
-            )
+        name = _export_name(metric.name, ext)
+        if name is not None:
+            result["name"] = name
         if metric.description:
             result["description"] = metric.description
         if "format" in ext:
@@ -556,8 +553,9 @@ class OssieToSigmaConverter:
             "id": ext.get("id") or _stable_id("relationship", dataset_name, rel.name),
             "targetElementId": target_element_id,
         }
-        if _emit_name(rel.name, ext):
-            result["name"] = rel.name
+        name = _export_name(rel.name, ext)
+        if name is not None:
+            result["name"] = name
         if ext.get("description"):
             result["description"] = ext["description"]
 

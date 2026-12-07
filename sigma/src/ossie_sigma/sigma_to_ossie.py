@@ -410,8 +410,9 @@ class SigmaToOssieConverter:
                         alias = f"{base}_{suffix}"
                         suffix += 1
                     reserved_names.add(alias)
+                    metric_ext["imported_name"] = alias
                     if metric.get("name"):
-                        metric_ext.update(original_name=metric_name, imported_name=alias)
+                        metric_ext["original_name"] = metric_name
                     issues.append(
                         ConverterIssue(
                             ConverterIssueType.METRIC_RENAMED,
