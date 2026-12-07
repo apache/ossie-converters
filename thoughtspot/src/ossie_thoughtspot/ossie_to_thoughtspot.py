@@ -2458,7 +2458,7 @@ def _join_entry_for_relationship(
     The same witness pattern governs whether this relationship's endpoints
     get un-swapped before any of the above runs. `TML -> Ossie` swaps a
     `ONE_TO_MANY` join's `from`/`to`/`from_columns`/`to_columns` so the
-    emitted relationship satisfies core-spec/spec.yaml's many-side/one-side
+    emitted relationship uses the historical many-side/one-side
     convention (see `tml_to_ossie._relationship_from_join`) -- which means
     recovering TML's own declared join direction here means undoing that
     swap first, before `from_prefix`/`to_prefix`/`from_columns`/`to_columns`
@@ -2563,10 +2563,9 @@ def _join_entry_for_relationship(
         on_expression = _restore_relationship_condition(
             from_physical, to_physical, from_columns, to_columns
         )
-    # Gated on the SAME witness as the endpoint swap, because it states the same
-    # fact. An Ossie relationship carries no cardinality field: `from` is the many
-    # side and `to` is the one side, so direction IS cardinality. When the witness
-    # is stale the swap above is deliberately not undone and the orientation is
+    # Legacy imports normalize ONE_TO_MANY to an equivalent ManyToOne
+    # relationship and stash the original orientation. When the witness is
+    # stale the swap above is deliberately not undone and the orientation is
     # taken live -- and a stashed `ONE_TO_MANY` read alongside that live
     # orientation declares the join backwards, which ThoughtSpot uses for
     # fan-out, so the model returns multiplied rows.
@@ -2584,6 +2583,29 @@ def _join_entry_for_relationship(
         "MANY_TO_ONE" if stashed_swap_is_stale
         else (payload.get(RELATIONSHIP_STASH_CARDINALITY) or "MANY_TO_ONE")
     )
+
+    if "cardinality" in rel:
+        portable_cardinality = rel["cardinality"]
+        portable_to_native = {
+            "ManyToOne": "MANY_TO_ONE", "OneToMany": "ONE_TO_MANY", "OneToOne": "ONE_TO_ONE",
+        }
+        if not isinstance(portable_cardinality, str) or portable_cardinality not in portable_to_native:
+            log.add(
+                code="TS-JOIN-CARDINALITY-INVALID",
+                severity=Severity.ERROR,
+                message=(f"relationship {rel.get('name')!r} has invalid Ossie cardinality "
+                         f"{portable_cardinality!r}; expected ManyToOne, OneToMany, or OneToOne; "
+                         "no join is written for it"),
+                object_ref=f"relationship:{rel.get('name')}",
+            )
+            return from_prefix, None, None
+        cardinality = portable_to_native[portable_cardinality]
+        if endpoints_swapped:
+            # Cardinality is relative to the live Ossie endpoints. Restoring
+            # legacy TML direction also reverses the portable constraint.
+            cardinality = {
+                "MANY_TO_ONE": "ONE_TO_MANY", "ONE_TO_MANY": "MANY_TO_ONE", "ONE_TO_ONE": "ONE_TO_ONE",
+            }[cardinality]
 
     if from_physical == to_physical:
         # ONE table on both ends. Ossie allows it; ThoughtSpot has no

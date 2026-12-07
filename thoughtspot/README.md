@@ -190,9 +190,9 @@ An Ossie relationship carries no join type. ThoughtSpot requires one on every
 join. So a document this converter did not write has none to recover, and a
 value has to be chosen.
 
-The choice keeps the many side, because measures live there. `from` is the many
-side and `to` is the one side, so a `MANY_TO_ONE` or `ONE_TO_ONE` relationship
-becomes `LEFT_OUTER` and a `ONE_TO_MANY` one becomes `RIGHT_OUTER`. An inner
+The choice follows cardinality: a `MANY_TO_ONE` or `ONE_TO_ONE` relationship
+becomes `LEFT_OUTER` and a `ONE_TO_MANY` one becomes `RIGHT_OUTER`, keeping the
+many side (where measures typically live). An inner
 join would drop every many-side row matching nothing on the one side, and lower
 every measure computed over it with nothing on screen to say so.
 
@@ -405,3 +405,18 @@ over time. `expressions/reverse.py`'s classified inventory of ThoughtSpot-only f
 is a candidate foundation for a future, more ambitious `TML → Ossie` composition
 strategy, once that expansion is deliberately taken on rather than folded into this
 release.
+
+### Relationship cardinality
+
+Export maps explicit Ossie `ManyToOne`, `OneToMany`, and `OneToOne` to native
+TML cardinality, taking precedence over older ThoughtSpot metadata. Invalid
+portable values produce `TS-JOIN-CARDINALITY-INVALID` and no join is written.
+Without an explicit value, existing native round-trip metadata is retained;
+a relationship with no metadata defaults to `MANY_TO_ONE`.
+
+Import exposes native `ONE_TO_ONE` as portable `OneToOne`. Native `ONE_TO_MANY`
+continues to normalize to an equivalent many-to-one Ossie relationship with
+endpoints and key pairs reversed, preserving existing names and round trips.
+When export restores this historical TML direction, an explicit Ossie
+cardinality is reversed with it so its meaning remains relative to the live
+Ossie endpoints. Existing witnesses still guard stale endpoint metadata.

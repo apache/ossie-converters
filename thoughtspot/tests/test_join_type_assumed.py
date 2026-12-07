@@ -300,3 +300,77 @@ class TestManyToManyIsNotWritableAtAll:
             join, log = _build({"cardinality": cardinality})
             assert join["cardinality"] == cardinality
             assert _issues(log, "TS-JOIN-CARDINALITY-UNWRITABLE") == [], cardinality
+
+
+class TestPortableCardinality:
+    def test_declared_cardinalities_override_legacy_metadata(self):
+        from ossie_thoughtspot.ossie_to_thoughtspot import _join_entry_for_relationship
+
+        for portable, native in [("ManyToOne", "MANY_TO_ONE"),
+                                 ("OneToMany", "ONE_TO_MANY"),
+                                 ("OneToOne", "ONE_TO_ONE")]:
+            rel = _model()["relationships"][0]
+            rel["cardinality"] = portable
+            rel["nonportable_extensions"] = _stash_ext(cardinality="MANY_TO_ONE")
+            owner, join, _ = _join_entry_for_relationship(rel, IssueLog())
+            assert owner == "ORDERS"
+            assert join["with"] == "CUSTOMERS"
+            assert join["cardinality"] == native
+            assert "[ORDERS::CUSTOMER_ID]" in join["on"]
+
+    def test_portable_cardinality_is_relative_to_live_endpoints_after_legacy_unswap(self):
+        from ossie_thoughtspot.constants import (
+            RELATIONSHIP_STASH_ENDPOINTS_SWAPPED,
+            RELATIONSHIP_STASH_ENDPOINTS_SWAPPED_WITNESS,
+        )
+        from ossie_thoughtspot.ossie_to_thoughtspot import _join_entry_for_relationship
+
+        for portable, native in [("ManyToOne", "ONE_TO_MANY"),
+                                 ("OneToMany", "MANY_TO_ONE"),
+                                 ("OneToOne", "ONE_TO_ONE")]:
+            rel = _model()["relationships"][0]
+            rel["cardinality"] = portable
+            rel["nonportable_extensions"] = _stash_ext(**{
+                "cardinality": "ONE_TO_MANY",
+                RELATIONSHIP_STASH_ENDPOINTS_SWAPPED: True,
+                RELATIONSHIP_STASH_ENDPOINTS_SWAPPED_WITNESS: [
+                    rel["from"], rel["to"], rel["from_columns"], rel["to_columns"],
+                ],
+            })
+            owner, join, _ = _join_entry_for_relationship(rel, IssueLog())
+            assert owner == "CUSTOMERS"
+            assert join["with"] == "ORDERS"
+            assert join["cardinality"] == native
+
+    def test_invalid_portable_cardinality_does_not_write_a_join(self):
+        from ossie_thoughtspot.ossie_to_thoughtspot import _join_entry_for_relationship
+
+        for invalid in ["ManyToMany", "ONE_TO_MANY", None, [], {}]:
+            rel = _model()["relationships"][0]
+            rel["cardinality"] = invalid
+            log = IssueLog()
+            _, join, table_join = _join_entry_for_relationship(rel, log)
+            assert join is None and table_join is None
+            assert _issues(log, "TS-JOIN-CARDINALITY-INVALID")
+
+    def test_public_export_and_import_preserve_cardinality_semantics(self):
+        from ossie_thoughtspot.tml import DocumentSet
+        from ossie_thoughtspot.tml_to_ossie import convert
+
+        for portable, native in [("ManyToOne", "MANY_TO_ONE"),
+                                 ("OneToMany", "ONE_TO_MANY"),
+                                 ("OneToOne", "ONE_TO_ONE")]:
+            model = _model()
+            model["relationships"][0]["cardinality"] = portable
+            tables = [_table("ORDERS", ["CUSTOMER_ID", "AMOUNT"]),
+                      _table("CUSTOMERS", ["CUSTOMER_ID", "NAME"])]
+            doc = build_model(model, tables, IssueLog())
+            orders = next(t for t in doc.body["model_tables"] if t["name"] == "ORDERS")
+            assert orders["joins"][0]["cardinality"] == native
+            restored = convert(DocumentSet(model=doc, tables=tuple(tables))).model["relationships"][0]
+            if portable == "OneToMany":
+                assert (restored["from"], restored["to"]) == ("CUSTOMERS", "ORDERS")
+                assert restored.get("cardinality", "ManyToOne") == "ManyToOne"
+            else:
+                assert (restored["from"], restored["to"]) == ("ORDERS", "CUSTOMERS")
+                assert restored.get("cardinality", "ManyToOne") == portable

@@ -2476,12 +2476,12 @@ def _relationship_from_join(
         "to_columns": resolved_to_columns,
     }
 
-    # core-spec/spec.yaml requires a Relationship's `from` to name the many
-    # side and `to` the one side. TML's own `from`/`to` -- the model_tables[]
+    # Keep the established many-to-one normalization for ONE_TO_MANY input.
+    # TML's own `from`/`to` -- the model_tables[]
     # entry a join is declared under, and its `with`/`destination` target --
     # do not themselves encode which side is which; `cardinality` does, and
     # ONE_TO_MANY is the one value where TML's `from` names the one side and
-    # `to` names the many side: the wrong way around for Ossie's spec. So a
+    # `to` names the many side: the reverse of this canonical orientation. So a
     # ONE_TO_MANY join's endpoints are swapped here to compensate; MANY_TO_ONE
     # and ONE_TO_ONE are already oriented correctly and are left alone.
     endpoints_swapped = cardinality == "ONE_TO_MANY"
@@ -2500,6 +2500,9 @@ def _relationship_from_join(
             relationship["name"] = f"{relationship['from']}_to_{relationship['to']}"
         name = relationship["name"]
         object_ref = f"relationship:{name}"
+
+    if cardinality == "ONE_TO_ONE":
+        relationship["cardinality"] = "OneToOne"
 
     rel_stash: dict = {RELATIONSHIP_STASH_JOIN_SHAPE: join_shape}
     if join_type:

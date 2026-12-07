@@ -520,6 +520,7 @@ class TestOneToManyEndpointSwap:
         assert rel["to_columns"] == ["ID"]
 
         rel_stash = _own_stash(rel)
+        assert rel["cardinality"] == "OneToOne"
         assert rel_stash[RELATIONSHIP_STASH_CARDINALITY] == "ONE_TO_ONE"
         assert RELATIONSHIP_STASH_ENDPOINTS_SWAPPED not in rel_stash
 
