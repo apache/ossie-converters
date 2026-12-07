@@ -1209,6 +1209,98 @@ class TestDatasetScopedMetrics:
         }
         assert result.issues == []
 
+    def test_source_columns_remain_raw_table_columns_not_calculated_fields(self):
+        """`source.amount` is the raw source column, not the `amount` field.
+
+        Lightdash has no separate source-column namespace.  Rendering it as
+        `${TABLE}.amount` preserves the raw warehouse binding; attaching the
+        metric to the calculated field would instead aggregate that field's
+        expression.
+        """
+        document = self._document(
+            OssieMetric(name="total_source_amount", expression=_ansi("SUM(SOURCE.amount)"))
+        ).model_copy(deep=True)
+        document.datasets[0].fields[2] = document.datasets[0].fields[2].model_copy(
+            update={"expression": _ansi("amount_cents / 100")}
+        )
+
+        result = OssieToLightdashConverter().convert(document)
+
+        orders = _model(result.output, "orders")
+        assert "metrics" not in _column(orders, "amount").get("meta", {})
+        assert orders["meta"]["metrics"] == {
+            "total_source_amount": {"type": "sum", "sql": "${TABLE}.amount"}
+        }
+        assert result.issues == []
+
+    def test_source_columns_rewrite_only_outside_literals(self):
+        document = self._document(
+            OssieMetric(
+                name="source_status_amount",
+                expression=_ansi(
+                    "SUM(CASE WHEN source.status = 'source.amount' THEN source.amount ELSE 0 END)"
+                ),
+            )
+        )
+
+        result = OssieToLightdashConverter().convert(document)
+
+        assert _model(result.output, "orders")["meta"]["metrics"] == {
+            "source_status_amount": {
+                "type": "sum",
+                "sql": (
+                    "CASE WHEN ${TABLE}.status = 'source.amount' "
+                    "THEN ${TABLE}.amount ELSE 0 END"
+                ),
+            }
+        }
+        assert result.issues == []
+
+    def test_model_metric_named_source_remains_a_dataset_reference(self):
+        """A model-level `source.amount` is a real dataset reference, not a source column."""
+        document = _document().model_copy(deep=True)
+        source = OssieDataset(
+            name="source",
+            source="analytics_db.marts.source",
+            fields=[OssieField(name="amount", expression=_ansi("amount"))],
+        )
+        document = document.model_copy(
+            update={
+                "datasets": [*document.datasets, source],
+                "relationships": [
+                    *document.relationships,
+                    OssieRelationship.model_validate(
+                        {
+                            "name": "orders_to_source",
+                            "from": "orders",
+                            "to": "source",
+                            "from_columns": ["customer_id"],
+                            "to_columns": ["amount"],
+                        }
+                    ),
+                ],
+                "metrics": [
+                    OssieMetric(
+                        name="orders_source_amount",
+                        expression=_ansi("SUM(source.amount)"),
+                        nonportable_extensions=[
+                            OssieNonportableExtension(
+                                vendor_name="LIGHTDASH",
+                                data={"model": "orders"},
+                            )
+                        ],
+                    )
+                ],
+            }
+        )
+
+        result = OssieToLightdashConverter().convert(document)
+
+        assert _model(result.output, "orders")["meta"]["metrics"] == {
+            "source_amount": {"type": "sum", "sql": "${source.amount}"}
+        }
+        assert result.issues == []
+
     def test_dataset_scoped_metric_stays_on_its_dataset(self):
         """Even with no dataset reference in the expression, and more than one
         dataset in the document, the metric is placed, not dropped."""
