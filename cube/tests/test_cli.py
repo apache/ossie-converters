@@ -313,21 +313,23 @@ def test_export_of_a_missing_input_is_reported(tmp_path, capsys):
     assert "Error:" in capsys.readouterr().err
 
 
-def test_export_rejects_duplicate_explicit_ossie_keys(tmp_path, capsys):
+@pytest.mark.parametrize("key", ["expression", "!!value expression", '!!str "expression"'])
+def test_export_rejects_duplicate_explicit_ossie_keys(tmp_path, capsys, key):
     """The CLI must not silently choose an expression from a malformed model."""
     source = tmp_path / "duplicate-expression.ossie.yaml"
     text = load_fixture("tpcds_ossie.yaml").replace(
         "      expression: SUM(store_sales.ss_ext_sales_price)\n",
         "      expression: SUM(store_sales.ss_ext_sales_price)\n"
-        "      expression: MAX(store_sales.ss_ext_sales_price)\n",
+        f"      {key}: MAX(store_sales.ss_ext_sales_price)\n",
         1)
-    assert "      expression: MAX(store_sales.ss_ext_sales_price)\n" in text
+    assert f"      {key}: MAX(store_sales.ss_ext_sales_price)\n" in text
     source.write_text(text)
 
     assert main(["export", "-i", str(source), "-o", str(tmp_path / "out")]) == 1
     error = capsys.readouterr().err
     assert "Invalid YAML in Ossie model" in error
     assert "duplicate key 'expression'" in error
+    assert not (tmp_path / "out").exists()
 
 
 def test_ossie_loader_keeps_yaml12_merge_overrides_and_aliases():
