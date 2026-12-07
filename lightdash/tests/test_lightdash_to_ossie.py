@@ -1028,3 +1028,32 @@ def test_unsupported_join_cardinality_is_stashed_without_portable_edge(native):
     assert any(i.issue_type is ConverterIssueType.JOIN_CARDINALITY_UNSUPPORTED for i in result.issues)
     restored = OssieToLightdashConverter().convert(result.output).output
     assert next(m for m in restored["models"] if m["name"] == "a")["meta"]["joins"] == [join]
+
+
+@pytest.mark.parametrize("alias", ["assigned_roles", None])
+def test_unsupported_cardinality_keeps_reference_for_later_chained_join(alias):
+    from ossie_lightdash import OssieToLightdashConverter
+
+    reference = alias or "roles"
+    roles_join = {"join": "roles", "relationship": "many-to-many",
+                  "sql_on": f"${{users.role_id}} = ${{{reference}.id}}"}
+    if alias:
+        roles_join["alias"] = alias
+    projects_join = {"join": "projects", "relationship": "many-to-one",
+                     "sql_on": f"${{{reference}.project_id}} = ${{projects.id}}"}
+    schema = {"models": [
+        {"name": "users", "columns": [{"name": "role_id"}],
+         "meta": {"joins": [roles_join, projects_join]}},
+        {"name": "roles", "columns": [{"name": "id"}, {"name": "project_id"}]},
+        {"name": "projects", "columns": [{"name": "id"}]},
+    ]}
+    result = LightdashToOssieConverter().convert(schema, schema="public")
+    [rel] = result.output.relationships
+    assert (rel.from_dataset, rel.to) == ("roles", "projects")
+    assert rel.from_columns == ["project_id"]
+    assert rel.to_columns == ["id"]
+    assert any(i.issue_type is ConverterIssueType.JOIN_CARDINALITY_UNSUPPORTED for i in result.issues)
+    assert not any(i.issue_type is ConverterIssueType.JOIN_SQL_UNPARSED for i in result.issues)
+    restored = OssieToLightdashConverter().convert(result.output).output
+    users = next(m for m in restored["models"] if m["name"] == "users")
+    assert users["meta"]["joins"] == [roles_join, projects_join]

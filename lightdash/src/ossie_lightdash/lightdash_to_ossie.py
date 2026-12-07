@@ -732,6 +732,10 @@ class LightdashToOssieConverter:
             if not to_model:
                 stashed.append(join)
                 continue
+            # Even a native-only join introduces a reference that later
+            # chained joins may use; it need not create a portable edge itself.
+            reference = join.get("alias") or to_model
+            joined.add(reference)
             native_cardinality = join.get("relationship")
             if native_cardinality is not None and native_cardinality not in (
                 "many-to-one", "one-to-many", "one-to-one"
@@ -742,8 +746,6 @@ class LightdashToOssieConverter:
                 ))
                 stashed.append(join)
                 continue
-            reference = join.get("alias") or to_model
-            joined.add(reference)
             pairs = _JOIN_PAIR_RE.findall(join.get("sql_on") or "")
             direct_columns: Tuple[List[str], List[str]] = ([], [])
             chained: Dict[str, Tuple[List[str], List[str]]] = {}
