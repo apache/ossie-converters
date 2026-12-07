@@ -518,7 +518,12 @@ class OssieToSigmaConverter:
             "formula": formula,
         }
         if _emit_name(metric.name, ext):
-            result["name"] = metric.name
+            # Restore the Sigma name only while the generated Ossie alias is unchanged.
+            result["name"] = (
+                ext["original_name"]
+                if ext.get("imported_name") == metric.name and ext.get("original_name")
+                else metric.name
+            )
         if metric.description:
             result["description"] = metric.description
         if "format" in ext:

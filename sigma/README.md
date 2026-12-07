@@ -137,6 +137,11 @@ Path("data_model.json").write_text(json.dumps(result.output, indent=2))
 | Column `format` | `datatype` (coarse) + `nonportable_extensions` | Sigma has no column datatype, only a display format with two kinds (`number`, `datetime`); anything else becomes `Opaque`. By default, Ossie → Sigma writes a `number` kind for numeric columns only, and date columns and metrics get no `format`; pass `--format-defaults` (`format_defaults=`) to set defaults for `number` and `datetime`. The native format object is always preserved |
 | `filters`, `folders`, `order`, `sort`, `summary`, `groupings`, `columnSecurities`, `visibleAsSource`, `hidden`, metric `timeline`/`isHighlighted`/`format`, `relationshipType` | *not modeled* | Presentation/governance state with no Ossie equivalent, preserved verbatim under a `native` key in `nonportable_extensions`. Captured by subtraction, so fields added by a future `schemaVersion` round-trip too |
 
+When multiple metrics share a name, the importer prefixes each conflicting name
+with its dataset (for example, `Orders_total`) and reports `METRIC_RENAMED`.
+If that name is taken, it appends `_2`, `_3`, and so on. Export restores the
+original Sigma name unless you renamed the metric in Ossie.
+
 ### Expression translation
 
 Sigma's formula language is not SQL, so `ossie_sigma.sigma_formula` tokenizes and parses formulas
