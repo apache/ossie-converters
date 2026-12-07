@@ -144,6 +144,10 @@ def _export_name(name: Optional[str], ext: dict[str, Any]) -> Optional[str]:
 
 def _has_scoped_source_column(metric: OssieMetric) -> bool:
     """Whether a dataset metric reads `source.column`, which Sigma cannot safely model."""
+    native = (_sigma_ext(metric) or {}).get("native") or {}
+    formula = native.get("formula") if isinstance(native, dict) else None
+    if isinstance(formula, str) and formula.strip():
+        return False
     if sigma_dialect_text(metric.expression) is not None:
         return False
     sql = preferred_sql_expression(metric.expression)
@@ -374,6 +378,7 @@ class OssieToSigmaConverter:
         columns = []
         dependencies_by_field: dict[str, set[str]] = {}
         columns_by_field: dict[str, dict[str, Any]] = {}
+        omitted_fields: set[str] = set()
         for field in dataset.fields or []:
             dependencies: set[str] = set()
             field_ext = _sigma_ext(field) or {}
@@ -385,6 +390,7 @@ class OssieToSigmaConverter:
                 modeled_dependencies=dependencies,
             )
             if column is None:
+                omitted_fields.add(field.name)
                 continue
             if (sigma_dialect_text(field.expression) is not None
                     or "formula" in (field_ext.get("native") or {})):
@@ -433,6 +439,7 @@ class OssieToSigmaConverter:
         for name in sorted(remaining):
             columns.remove(columns_by_field[name])
             field_ids.pop(name, None)
+            omitted_fields.add(name)
             issues.append(ConverterIssue(
                 ConverterIssueType.EXPRESSION_NOT_TRANSLATABLE,
                 f"{dataset.name}.{name}",
@@ -462,10 +469,33 @@ class OssieToSigmaConverter:
 
         metrics = [self._build_metric(m, dataset.name, issues) for m in metrics_by_element.get(element_id, [])]
         metrics = [m for m in metrics if m is not None]
+        if omitted_fields:
+            omitted_names = {name.casefold() for name in omitted_fields}
+            valid_metrics = []
+            for metric in metrics:
+                try:
+                    references = column_references(metric["formula"])
+                    missing = any(
+                        ref.table in (None, dataset.name)
+                        and ref.column.casefold() in omitted_names
+                        for ref in references
+                    )
+                except FormulaParseError:
+                    missing = True  # Cannot verify it after removing modeled columns.
+                if missing:
+                    issues.append(ConverterIssue(
+                        ConverterIssueType.EXPRESSION_NOT_TRANSLATABLE,
+                        f"{dataset.name}.{metric.get('name', metric['id'])}",
+                        "Metric depends on an omitted column or cannot be checked after pruning; omitted.",
+                    ))
+                else:
+                    valid_metrics.append(metric)
+            metrics = valid_metrics
         # A native id is Sigma's identity for a metric. A model-scoped metric and a
         # dataset-scoped metric can target the same element and synthesize the same
         # id, so do not emit a document Sigma cannot distinguish. The first metric is
-        # retained deterministically (model-scoped metrics preserve their prior order).
+        # retained deterministically after invalid metrics are pruned (model-scoped
+        # metrics preserve their prior order).
         metric_ids: set[str] = set()
         unique_metrics: list[dict[str, Any]] = []
         for metric in metrics:
@@ -481,27 +511,6 @@ class OssieToSigmaConverter:
             metric_ids.add(metric_id)
             unique_metrics.append(metric)
         metrics = unique_metrics
-        if remaining:
-            valid_metrics = []
-            for metric in metrics:
-                try:
-                    references = column_references(metric["formula"])
-                    missing = any(
-                        ref.table in (None, dataset.name)
-                        and ref.column.casefold() in {name.casefold() for name in remaining}
-                        for ref in references
-                    )
-                except FormulaParseError:
-                    missing = True  # Cannot verify it after removing modeled columns.
-                if missing:
-                    issues.append(ConverterIssue(
-                        ConverterIssueType.EXPRESSION_NOT_TRANSLATABLE,
-                        f"{dataset.name}.{metric.get('name', metric['id'])}",
-                        "Metric depends on an omitted column or cannot be checked after pruning; omitted.",
-                    ))
-                else:
-                    valid_metrics.append(metric)
-            metrics = valid_metrics
         if metrics:
             element["metrics"] = metrics
 
