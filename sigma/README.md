@@ -248,3 +248,15 @@ cd sigma
 uv sync
 uv run pytest
 ```
+
+### Relationship cardinality
+
+Sigma `relationshipType` values `N:1`, `1:N`, and `1:1` map to portable Ossie
+`ManyToOne`, `OneToMany`, and `OneToOne`. Endpoints and composite key pairs keep
+their declared order. Export honors explicit Ossie cardinality over older
+Sigma native metadata; relationships created without a cardinality default
+to `N:1`. Existing native imports with no type keep their original omission.
+
+Unsupported native cardinalities produce a `RELATIONSHIP_DROPPED` issue instead
+of silently claiming a many-to-one constraint. Other relationships continue
+converting. These mappings use Sigma's [data-model spec API](https://help.sigmacomputing.com/reference/get-data-model-spec).

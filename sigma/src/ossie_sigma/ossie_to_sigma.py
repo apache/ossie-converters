@@ -619,4 +619,11 @@ class OssieToSigmaConverter:
                 return None
             result["keys"] = keys
         result.update(ext.get("native") or {})
+        # Explicit Ossie cardinality wins over metadata from an earlier import.
+        if rel.cardinality is not None:
+            result["relationshipType"] = {
+                "ManyToOne": "N:1", "OneToMany": "1:N", "OneToOne": "1:1",
+            }[rel.cardinality]
+        elif "relationshipType" not in result and not ext.get("id"):
+            result["relationshipType"] = "N:1"
         return result
