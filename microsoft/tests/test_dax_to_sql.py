@@ -758,3 +758,36 @@ def test_a_table_constructor_is_refused_by_name(dax):
 def test_divide_by_a_short_literal_is_normalised_too():
     sql, reason = translate_measure("DIVIDE(SUM('Sales'[Amount]), .5)", resolve, MEASURES)
     assert (sql, reason) == ("SUM(Sales.Amount) / NULLIF(0.5, 0)", None)
+
+
+# --- Fixed-decimal rounding: documented in README and _dax_to_sql, not reproduced ---
+
+
+@pytest.mark.parametrize(
+    "dax, expected",
+    [
+        # DAX rounds these to four decimal places; the SQL keeps full precision, as
+        # documented under "Fixed-decimal rounding" (no ROUND, no warning).
+        ("SUM('Sales'[Amount]) * 1.2", "SUM(Sales.Amount) * 1.2"),
+        ("SUM('Sales'[Amount]) / 3", "SUM(Sales.Amount) / 3"),
+        ("DIVIDE(SUM('Sales'[Amount]), 3)", "SUM(Sales.Amount) / NULLIF(3, 0)"),
+        # A whole-number factor is exact in DAX too, so it is translated as it is.
+        ("SUM('Sales'[Amount]) * 2", "SUM(Sales.Amount) * 2"),
+    ],
+)
+def test_fixed_decimal_measures_are_translated_without_rounding(dax, expected):
+    sql, reason = translate_measure(dax, resolve)
+    assert reason is None, reason
+    assert sql == expected
+    assert "ROUND" not in sql.upper()
+
+
+def test_fixed_decimal_measure_keeps_dax_and_emits_no_rounding_warning(bim):
+    model = _bim_with_measures(bim, {"Scaled Amount": "SUM('Sales'[Amount]) * 1.2"})
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        document = build_ossie_document(model, translate_dax=True)
+    dialects = _dialects(_metric(document, "Scaled Amount"))
+    assert dialects["OSSIE_SQL_2026"] == "SUM(Sales.Amount) * 1.2"
+    assert dialects["DAX"] == "SUM('Sales'[Amount]) * 1.2"
+    assert not [w for w in caught if "Scaled Amount" in str(w.message)]

@@ -153,6 +153,28 @@ of its own table (row context). The same rules apply, plus:
   that is not text, number, boolean, date or datetime (a later tier). A ``dateTime``
   column with a date-only format string is a date, as on import.
 
+Fixed-decimal rounding (not reproduced)
+---------------------------------------
+A Power BI ``decimal`` ("Fixed Decimal Number", Currency) has four decimal places, and
+DAX rounds some arithmetic on it to four places: a fixed decimal times a non-whole number
+(``[Price] * 1.2``), and a fixed decimal divided by a number (``[Price] / 3``). The
+translated SQL does not round, so a measure translated here can differ from DAX from the
+fifth decimal place on. The difference is at most 0.00005 per rounded operation, and a
+chain of such operations can add up. For example, a price of 10.0001 times 1.2 is
+12.00012 in SQL and 12.0001 in DAX.
+
+A measure declares no type, and the typing above does not reach measures: an aggregate
+over a ``decimal`` column is only a number here. So the converter neither rounds these
+results nor warns about them, and the translation stays exact to the precision of the
+SQL engine. A calculated column does not have this gap: it declares its type, and a
+``decimal`` column whose expression would need the rounding is refused (see above).
+``ROUND(x, 4)`` is not emitted to reproduce DAX: the spec's ``ROUND`` does not say how
+ties are broken, so it would not match DAX's rounding for certain.
+Multiplying a fixed decimal by a whole number, and multiplying two fixed decimals (which
+DAX types as a floating-point number), are not rounded to four places, so they agree.
+``DIVIDE`` is translated to the same SQL as ``/`` by a literal; whether DAX rounds its
+result the way it rounds ``/`` is not verified.
+
 What is refused (and why, so the refusal is defensible)
 -------------------------------------------------------
 * ``COUNT`` and ``DISTINCTCOUNT``. DAX ``COUNT`` documents ``TRUE``/``FALSE``

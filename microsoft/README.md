@@ -670,6 +670,24 @@ stays DAX. `ROUND` is not translated: DAX rounds ties half away from zero, which
 spec's `ROUND` does not guarantee. `SUBSTITUTE` and `EXACT` are not translated either:
 both are case-sensitive in DAX, and whether `REPLACE` or a text comparison is depends on
 the engine's collation, which the spec does not fix.
+
+**Fixed-decimal rounding is not reproduced.** A Power BI `decimal` column ("Fixed Decimal
+Number") has four decimal places, and DAX rounds some arithmetic on it to four places: a
+fixed decimal times a non-whole number (`[Price] * 1.2`), and a fixed decimal divided by a
+number (`[Price] / 3`). The translated SQL does not round. So a translated measure such as
+`SUM('Sales'[Price]) * 1.2`, which becomes `SUM(Sales.Price) * 1.2`, can differ from the DAX
+result from the fifth decimal place on: by at most 0.00005 per rounded operation, and a
+chain of such operations can add up. For example, a price of 10.0001 times 1.2 is 12.00012
+in SQL and 12.0001 in DAX.
+
+The converter does not warn about these measures and does not add `ROUND`. A measure
+declares no type, so the converter does not know that an aggregate over a `decimal` column
+is a fixed decimal; the difference is documented here instead. Calculated columns are
+stricter: a `decimal` column whose expression would need this rounding stays DAX (see
+below). Multiplying a fixed decimal by a whole number, and multiplying two fixed decimals,
+are not rounded to four places by DAX, so they agree with the SQL. `DIVIDE` is translated to
+the same SQL as `/`; whether DAX rounds its result the same way is not verified.
+
 Every other DAX function is refused with a reason, most of them from a per-function
 registry, for example:
 
