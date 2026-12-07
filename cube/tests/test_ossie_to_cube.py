@@ -17,7 +17,8 @@
 
 """Apache Ossie semantic model -> Cube data model."""
 
-from textwrap import dedent
+from pathlib import Path
+from textwrap import dedent, indent
 
 import pytest
 from _util import by_name, expr_of, model_of, parse
@@ -373,6 +374,77 @@ def test_relationship_lands_on_the_many_side_as_many_to_one():
                     "relationship": "many_to_one"}
     # The one side declares nothing; Cube needs the join on one side only.
     assert "joins" not in _cubes(files, "model/cubes/users.yml")["users"]
+
+
+def test_credit_metric_join_preserves_one_to_many():
+    """Cube needs the one-to-many join to sum each qualifying customer's credit once.
+
+    A customer with 1,000 in credit and three qualifying orders plus a
+    customer with 2,000 in credit and one order should total 3,000.
+    """
+    model = Path(__file__).with_name("fixtures") / "credit_fanout.ossie.yaml"
+    files, _ = convert_ossie_to_cube(model.read_text(encoding="utf-8"))
+    customer = _cubes(files, "model/cubes/customer.yml")["customer"]
+    assert customer["joins"] == [{
+        "name": "orders",
+        "sql": "{CUBE}.customer_id = {orders}.order_customer_id",
+        "relationship": "one_to_many",
+    }]
+    credit = by_name(customer["measures"])["total_credit"]
+    assert (credit["type"], credit["sql"]) == ("sum", "{CUBE}.credit_limit")
+
+
+@pytest.mark.parametrize(("cardinality", "expected"), [
+    ("ManyToOne", "many_to_one"),
+    ("OneToOne", "one_to_one"),
+])
+def test_portable_cardinality_is_relative_to_from(cardinality, expected):
+    rel = _REL + f"    cardinality: {cardinality}\n"
+    files, _ = convert_ossie_to_cube(_ossie(_TWO_DATASETS, rel))
+    assert _cubes(files)["orders"]["joins"][0]["relationship"] == expected
+
+
+@pytest.mark.parametrize(("cardinality", "expected"), [
+    ("ManyToOne", "one_to_many"),
+    ("OneToMany", "many_to_one"),
+    ("OneToOne", "one_to_one"),
+])
+def test_portable_cardinality_follows_restored_cube_join_direction(cardinality, expected):
+    rel = _REL + indent(dedent(f"""\
+        cardinality: {cardinality}
+        nonportable_extensions:
+          - vendor_name: CUBE
+            data:
+              declared_on: users
+              relationship: has_many
+        """), "    ")
+    files, _ = convert_ossie_to_cube(_ossie(_TWO_DATASETS, rel))
+    assert _cubes(files, "model/cubes/users.yml")["users"]["joins"] == [{
+        "name": "orders",
+        "sql": "{CUBE}.id = {orders}.user_id",
+        "relationship": expected,
+    }]
+
+
+def test_renamed_native_declaring_cube_does_not_hide_portable_cardinality():
+    rel = _REL + indent(dedent("""\
+        cardinality: OneToOne
+        nonportable_extensions:
+          - vendor_name: CUBE
+            data:
+              declared_on: old_users
+              relationship: has_many
+        """), "    ")
+    files, issues = convert_ossie_to_cube(_ossie(_TWO_DATASETS, rel))
+    assert _cubes(files)["orders"]["joins"][0]["relationship"] == "one_to_one"
+    assert issues.of_type(IssueType.APPROXIMATED)
+
+
+@pytest.mark.parametrize("value", ["[OneToMany]", "ManyToMany", "null"])
+def test_invalid_portable_cardinality_is_rejected(value):
+    rel = _REL + f"    cardinality: {value}\n"
+    with pytest.raises(ConversionError, match="cardinality"):
+        convert_ossie_to_cube(_ossie(_TWO_DATASETS, rel))
 
 
 def test_composite_relationship_becomes_an_and_chain():
