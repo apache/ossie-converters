@@ -396,10 +396,8 @@ RELATIONSHIP_STASH_TYPE = "type"
 #: ThoughtSpot's join cardinality (`MANY_TO_ONE`, `ONE_TO_ONE`, `ONE_TO_MANY`,
 #: `MANY_TO_MANY`). Always the exact TML value, verbatim, regardless of
 #: whether `RELATIONSHIP_STASH_ENDPOINTS_SWAPPED` (below) also fired for this
-#: relationship -- the two facts are independent: this one is never stale
-#: (TML's cardinality has no Ossie-side counterpart to disagree with), while
-#: whether the endpoint swap it triggered is still trustworthy is a separate,
-#: witnessed question.
+#: relationship. Explicit portable cardinality overrides this legacy fallback,
+#: with direction inverted when a witnessed endpoint swap is restored.
 RELATIONSHIP_STASH_CARDINALITY = "cardinality"
 
 #: The join type written when nothing in the document declares one.
