@@ -192,3 +192,69 @@ metrics:
         d.dialect: d.expression for d in reimported.output.metrics[0].expression.nonportable_dialects
     }
     assert expressions["ANSI_SQL"] == sql
+
+
+def test_same_named_metrics_roundtrip_without_model_name_collisions():
+    spec = load_fixture("fixtureA_sigma.json")
+    orders, customers = [e for p in spec["pages"] for e in p["elements"] if e["kind"] == "table"]
+    orders["metrics"] = [{"id": "sales", "name": "total", "formula": "Sum([Amount])"}]
+    customers["metrics"] = [
+        {"id": "buyers", "name": "total", "formula": "Count([Customer ID])"},
+        {"id": "reserved", "name": "Orders_total", "formula": "Count([Customer Name])"},
+    ]
+
+    result = SigmaToOssieConverter().convert(spec)
+    assert [issue.issue_type.value for issue in result.issues] == ["METRIC_RENAMED", "METRIC_RENAMED"]
+    model = result.output
+    assert [m.name for m in model.metrics] == ["Orders_total_2", "Customers_total", "Orders_total"]
+    serialized = yaml.safe_load(model.to_ossie_yaml())
+    reparsed = OssieSemanticModel.model_validate(serialized)
+    assert OssieToSigmaConverter().convert(reparsed).output == spec
+
+    serialized["metrics"][0]["name"] = "revenue"
+    edited = OssieSemanticModel.model_validate(serialized)
+    exported = OssieToSigmaConverter().convert(edited).output
+    assert exported["pages"][0]["elements"][0]["metrics"][0]["name"] == "revenue"
+
+
+@pytest.mark.parametrize(
+    "collision, expected_names, edited_name",
+    [
+        (False, ["total"], "revenue"),
+        (True, ["Orders_total", "Orders_total_2"], "revenue"),
+        (True, ["Orders_total", "Orders_total_2"], "total"),
+    ],
+)
+def test_unnamed_metric_roundtrips_and_keeps_edits(collision, expected_names, edited_name):
+    spec = load_fixture("fixtureA_sigma.json")
+    orders = spec["pages"][0]["elements"][0]
+    orders["metrics"] = [{"id": "total", "formula": "Sum([Amount])"}]
+    if collision:
+        orders["metrics"].append({"id": "other", "name": "total", "formula": "Count([Order ID])"})
+
+    model = SigmaToOssieConverter().convert(spec).output
+    assert [m.name for m in model.metrics] == expected_names
+    serialized = yaml.safe_load(model.to_ossie_yaml())
+    reparsed = OssieSemanticModel.model_validate(serialized)
+    assert OssieToSigmaConverter().convert(reparsed).output == spec
+
+    serialized["metrics"][0]["name"] = edited_name
+    edited = OssieSemanticModel.model_validate(serialized)
+    exported = OssieToSigmaConverter().convert(edited).output
+    orders["metrics"][0]["name"] = edited_name
+    assert exported == spec
+
+
+def test_editing_an_unnamed_relationship_survives_export():
+    spec = load_fixture("fixtureA_sigma.json")
+    relationship = spec["pages"][0]["elements"][0]["relationships"][0]
+    del relationship["name"]
+    model = SigmaToOssieConverter().convert(spec).output
+    assert OssieToSigmaConverter().convert(model).output == spec
+
+    serialized = yaml.safe_load(model.to_ossie_yaml())
+    serialized["relationships"][0]["name"] = "buyer"
+    edited = OssieSemanticModel.model_validate(serialized)
+    exported = OssieToSigmaConverter().convert(edited).output
+    relationship["name"] = "buyer"
+    assert exported == spec
