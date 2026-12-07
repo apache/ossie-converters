@@ -47,6 +47,7 @@ from ._common import (
     DIALECT_ANSI,
     DIALECT_OSSIE_SQL,
     OSSIE_VERSION,
+    _OssieYamlLoader,
     SQL_DIALECT_READERS,
     ConversionError,
     classify_metric_expression,
@@ -117,7 +118,7 @@ def convert_ossie_to_cube(ossie_yaml_str, dialect=None, base_cube=None):
     `base_cube` names the dataset a generated view is rooted at, and is only
     consulted for a hand-authored Ossie model with no stashed views.
     """
-    root = load_yaml(ossie_yaml_str, "Ossie model")
+    root = load_yaml(ossie_yaml_str, "Ossie model", loader=_OssieYamlLoader)
     if not isinstance(root, dict):
         raise ConversionError("Invalid Ossie YAML: expected a mapping at the root")
     version = str(root.get("version", ""))

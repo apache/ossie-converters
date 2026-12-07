@@ -134,3 +134,27 @@ def test_cli_ossie_to_sigma_invalid_format_defaults_exits_nonzero(
     assert exc_info.value.code != 0
     assert "invalid --format-defaults" in capsys.readouterr().err
     assert not out_path.exists()
+
+
+def test_cli_ossie_to_sigma_rejects_duplicate_ossie_yaml_keys(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    model_path = tmp_path / "duplicate-expression.yaml"
+    fixture = Path(__file__).parents[2] / "ossie/compliance/portability/m0/m0_ansi_qualified.ossie.yaml"
+    model_path.write_text(
+        fixture.read_text(encoding="utf-8").replace(
+            "          expression: SUM(sales.amount)\n",
+            "          expression: SUM(sales.amount)\n          expression: MAX(sales.amount)\n",
+        ),
+        encoding="utf-8",
+    )
+    out_path = tmp_path / "out.json"
+
+    with pytest.raises(SystemExit) as error:
+        main(["ossie-to-sigma", "-i", str(model_path), "-o", str(out_path)])
+
+    captured = capsys.readouterr()
+    assert error.value.code == 1
+    assert "not valid Ossie YAML" in captured.err
+    assert "duplicate key 'expression'" in captured.err
+    assert not out_path.exists()

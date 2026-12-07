@@ -30,6 +30,7 @@ import sys
 import pytest
 from _util import FIXTURES, load_fixture, load_fixture_dir, parse
 
+from ossie_cube._common import _OssieYamlLoader, load_yaml
 from ossie_cube.cli import main
 
 _ORDERS = (
@@ -315,16 +316,41 @@ def test_export_of_a_missing_input_is_reported(tmp_path, capsys):
 def test_export_rejects_duplicate_explicit_ossie_keys(tmp_path, capsys):
     """The CLI must not silently choose an expression from a malformed model."""
     source = tmp_path / "duplicate-expression.ossie.yaml"
-    source.write_text(load_fixture("tpcds_ossie.yaml").replace(
-        "          expression: SUM(ss_ext_sales_price)\n",
-        "          expression: SUM(ss_ext_sales_price)\n"
-        "          expression: MAX(ss_ext_sales_price)\n",
-        1))
+    text = load_fixture("tpcds_ossie.yaml").replace(
+        "      expression: SUM(store_sales.ss_ext_sales_price)\n",
+        "      expression: SUM(store_sales.ss_ext_sales_price)\n"
+        "      expression: MAX(store_sales.ss_ext_sales_price)\n",
+        1)
+    assert "      expression: MAX(store_sales.ss_ext_sales_price)\n" in text
+    source.write_text(text)
 
     assert main(["export", "-i", str(source), "-o", str(tmp_path / "out")]) == 1
     error = capsys.readouterr().err
     assert "Invalid YAML in Ossie model" in error
     assert "duplicate key 'expression'" in error
+
+
+def test_ossie_loader_keeps_yaml12_merge_overrides_and_aliases():
+    document = load_yaml(
+        "defaults: &defaults {label: on, note: original}\n"
+        "inherited: &inherited {<<: *defaults}\n"
+        "alias: *inherited\n"
+        "overridden: {<<: *inherited, note: replacement}\n",
+        loader=_OssieYamlLoader)
+
+    assert document["inherited"] == {"label": "on", "note": "original"}
+    assert document["alias"] == document["inherited"]
+    assert document["overridden"] == {"label": "on", "note": "replacement"}
+
+
+def test_import_keeps_legacy_duplicate_cube_key_handling(tmp_path, capsys):
+    model = _write(tmp_path / "model", **{
+        "orders.yml": _ORDERS.replace(
+            "        type: count\n",
+            "        type: count\n        title: first\n        title: last\n")})
+
+    assert main(["import", "-i", str(model)]) == 0
+    parse(capsys.readouterr().out)
 
 
 def test_a_cli_round_trip_reproduces_the_fixture(tmp_path, capsys):
