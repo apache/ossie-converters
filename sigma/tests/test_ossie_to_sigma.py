@@ -142,26 +142,27 @@ def test_legacy_semantic_model_wrapper_is_rejected():
         OssieSemanticModel(semantic_model=[])
 
 
+def _unequal_relationship(name, from_dataset, to):
+    return OssieRelationship.model_construct(
+        name=name,
+        from_dataset=from_dataset,
+        to=to,
+        from_columns=["region_id", "sub_id"],
+        to_columns=["region_id"],
+    )
+
+
 def test_relationship_column_arity_mismatch_is_recorded_not_silently_truncated():
-    """from_columns/to_columns are independently constrained in the OSI schema (each
-    only needs to be non-empty), so a compound-key relationship with unequal lengths
-    is legal input. zip() truncates to the shorter array; that must be a recorded
-    issue, not a silent drop of the extra key column(s)."""
+    """zip() truncates to the shorter array; that must be a recorded issue, not a silent
+    drop of the extra key column(s)."""
     document = OssieSemanticModel(
         name="m",
         datasets=[
             OssieDataset(name="orders", source="db.public.orders"),
             OssieDataset(name="regions", source="db.public.regions"),
         ],
-        relationships=[
-            OssieRelationship(
-                name="OrderRegion",
-                **{"from": "orders"},
-                to="regions",
-                from_columns=["region_id", "sub_id"],
-                to_columns=["region_id"],
-            ),
-        ],
+    ).model_copy(
+        update={"relationships": [_unequal_relationship("OrderRegion", "orders", "regions")]}
     )
 
     result = OssieToSigmaConverter().convert(document)
@@ -190,22 +191,13 @@ def test_relationship_arity_mismatch_element_names_are_scoped_by_owning_dataset(
             OssieDataset(name="shipments", source="db.public.shipments"),
             OssieDataset(name="carriers", source="db.public.carriers"),
         ],
-        relationships=[
-            OssieRelationship(
-                name="Parent",
-                **{"from": "orders"},
-                to="customers",
-                from_columns=["region_id", "sub_id"],
-                to_columns=["region_id"],
-            ),
-            OssieRelationship(
-                name="Parent",
-                **{"from": "shipments"},
-                to="carriers",
-                from_columns=["region_id", "sub_id"],
-                to_columns=["region_id"],
-            ),
-        ],
+    ).model_copy(
+        update={
+            "relationships": [
+                _unequal_relationship("Parent", "orders", "customers"),
+                _unequal_relationship("Parent", "shipments", "carriers"),
+            ]
+        }
     )
 
     result = OssieToSigmaConverter().convert(document)
