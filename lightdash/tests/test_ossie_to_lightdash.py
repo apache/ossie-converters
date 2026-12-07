@@ -1256,6 +1256,56 @@ class TestDatasetScopedMetrics:
         }
         assert result.issues == []
 
+    def test_source_named_dataset_keeps_source_column_off_calculated_field(self):
+        """The source qualifier wins even when the dataset is named `source`."""
+        source = OssieDataset(
+            name="source",
+            source="analytics_db.marts.raw_source",
+            fields=[
+                OssieField(
+                    name="amount",
+                    expression=_ansi("amount_cents / 100"),
+                    dimension=OssieDimension(),
+                )
+            ],
+            metrics=[
+                OssieMetric(
+                    name="total_source_amount",
+                    expression=_ansi("SUM(source.amount)"),
+                )
+            ],
+        )
+        document = OssieSemanticModel(
+            version="0.3.0.dev0", name="source_model", datasets=[source]
+        )
+
+        exported = OssieToLightdashConverter().convert(document)
+
+        model = _model(exported.output, "raw_source")
+        assert "metrics" not in _column(model, "amount").get("meta", {})
+        assert model["meta"]["metrics"] == {
+            "total_source_amount": {"type": "sum", "sql": "${TABLE}.amount"}
+        }
+
+        reimported = LightdashToOssieConverter().convert(
+            exported.output,
+            database="analytics_db",
+            schema="marts",
+            semantic_model_name="source_model",
+        )
+        assert reimported.issues == []
+        assert [
+            metric.expression.nonportable_dialects[0].expression
+            for metric in reimported.output.metrics
+        ] == ["SUM(raw_source.amount)"]
+
+        # Qualifying a bare field adds the same prefix internally. It must
+        # still bind to the calculated dimension, not to the raw column.
+        source.metrics[0] = source.metrics[0].model_copy(update={"expression": _ansi("SUM(amount)")})
+        bare = OssieToLightdashConverter().convert(document)
+        column = _column(_model(bare.output, "raw_source"), "amount")
+        assert column["meta"]["metrics"] == {"total_source_amount": {"type": "sum"}}
+
     def test_model_metric_named_source_remains_a_dataset_reference(self):
         """A model-level `source.amount` is a real dataset reference, not a source column."""
         document = _document().model_copy(deep=True)

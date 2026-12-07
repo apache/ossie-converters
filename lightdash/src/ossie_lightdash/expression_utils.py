@@ -45,6 +45,11 @@ _NON_PORTABLE_SYNTAX_RE = re.compile(
     r"\{%|\{\{|(?<![\w.])(?:lightdash|ld)\.(?:parameters|query|user)\."
 )
 _COLUMN_REFERENCE_RE = re.compile(r"^[A-Za-z_]\w*(?:\.\w+)?$")
+# In a dataset-scoped Ossie metric, the unquoted, case-insensitive `source`
+# qualifier denotes a raw column of the dataset's source relation.  It is not
+# a semantic-model dataset reference.  `source` inside a longer path is a
+# schema/table component, and quoted text is handled by `_sub_outside_literals`.
+_SOURCE_COLUMN_REFERENCE_RE = re.compile(r"(?<![\w.])source\.(\w+)", re.IGNORECASE)
 
 # Lightdash metric types that the Ossie expression encodes as an aggregation.
 # Any other type exports as a `number` metric with raw SQL.
@@ -225,17 +230,30 @@ def _sub_outside_literals(
 
 
 def ossie_sql_to_lightdash(
-    expression: str, dataset: str, references: Optional[Dict[str, str]] = None
+    expression: str,
+    dataset: str,
+    references: Optional[Dict[str, str]] = None,
+    *,
+    source_columns: bool = False,
 ) -> str:
     """Rewrites Ossie column references into Lightdash references.
 
     ``dataset.column`` becomes ``${TABLE}.column``. A dataset in
     ``references`` (joined from ``dataset``) becomes
     ``${<join reference>.column}``, where the join reference is the joined
-    model's name or its alias. Text inside string literals and a dataset
-    name that is part of a longer path (``warehouse.orders.id``) are left as
-    they are.
+    model's name or its alias. When ``source_columns`` is true,
+    case-insensitive ``source.column`` is a raw column of a dataset-scoped
+    metric's source relation and becomes ``${TABLE}.column``. Text inside
+    string literals and a dataset name that is part of a longer path
+    (``warehouse.orders.id``) are left as they are.
     """
+    if source_columns:
+        expression = _sub_outside_literals(
+            _SOURCE_COLUMN_REFERENCE_RE,
+            lambda match: f"${{TABLE}}.{match.group(1)}",
+            expression,
+        )
+
     # The dataset's own mapping is applied last, so a join reference can't
     # override it. In a self-join (`employees` joined as `manager`), the
     # model's own columns stay `${TABLE}.col`.
