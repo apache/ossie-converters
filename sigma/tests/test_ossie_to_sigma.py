@@ -125,6 +125,108 @@ def test_dataset_scoped_metrics_stay_on_their_declaring_element():
     ]
 
 
+def test_dataset_scoped_metric_homonyms_are_scoped_by_declaring_element():
+    def dataset(name: str) -> OssieDataset:
+        return OssieDataset(
+            name=name,
+            source=f"db.public.{name}",
+            fields=[OssieField(name="amount", expression=_ansi("amount"))],
+            metrics=[OssieMetric(name="total", expression=_ansi("SUM(amount)"))],
+        )
+
+    result = OssieToSigmaConverter().convert(
+        OssieSemanticModel(name="m", datasets=[dataset("orders"), dataset("refunds")])
+    )
+    elements = {
+        element["name"]: element
+        for page in result.output["pages"]
+        for element in page["elements"]
+    }
+
+    assert elements["orders"]["metrics"][0]["name"] == "total"
+    assert elements["refunds"]["metrics"][0]["name"] == "total"
+    assert elements["orders"]["metrics"][0]["id"] != elements["refunds"]["metrics"][0]["id"]
+    assert not result.issues
+
+
+def test_same_element_metric_id_collision_is_reported_without_duplicate_export():
+    document = OssieSemanticModel(
+        name="m",
+        datasets=[
+            OssieDataset(
+                name="orders",
+                source="db.public.orders",
+                fields=[OssieField(name="amount", expression=_ansi("amount"))],
+                metrics=[OssieMetric(name="total", expression=_ansi("SUM(amount)"))],
+            )
+        ],
+        metrics=[OssieMetric(name="total", expression=_ansi("SUM(orders.amount)"))],
+    )
+
+    result = OssieToSigmaConverter().convert(document)
+    metrics = result.output["pages"][0]["elements"][0]["metrics"]
+
+    assert len(metrics) == 1
+    assert [issue.issue_type for issue in result.issues] == [ConverterIssueType.METRIC_COLLISION_DROPPED]
+
+
+def test_untranslatable_dataset_scoped_metric_is_reported_and_omitted():
+    expression = OssieExpression(
+        nonportable_dialects=[
+            OssieDialectExpression(
+                dialect=OssieDialect.ANSI_SQL,
+                expression="SUM(amount) OVER (PARTITION BY region)",
+            )
+        ]
+    )
+    document = OssieSemanticModel(
+        name="m",
+        datasets=[
+            OssieDataset(
+                name="orders",
+                source="db.public.orders",
+                metrics=[OssieMetric(name="running_total", expression=expression)],
+            )
+        ],
+    )
+
+    result = OssieToSigmaConverter().convert(document)
+
+    assert "metrics" not in result.output["pages"][0]["elements"][0]
+    assert [issue.issue_type for issue in result.issues] == [ConverterIssueType.EXPRESSION_NOT_TRANSLATABLE]
+
+
+def test_dataset_metric_source_column_is_reported_and_omitted():
+    """Do not write the invalid Sigma reference `[source/amount]`."""
+    document = OssieSemanticModel(
+        name="m0_sales",
+        datasets=[
+            OssieDataset(
+                name="sales",
+                source="samples.sales.orders",
+                fields=[OssieField(name="amount", expression=_ansi("amount"))],
+                metrics=[OssieMetric(name="total_amount", expression=OssieExpression(sql="SUM(source.amount)"))],
+            )
+        ],
+    )
+
+    result = OssieToSigmaConverter().convert(document)
+
+    assert "metrics" not in result.output["pages"][0]["elements"][0]
+    assert len(result.issues) == 1
+    assert result.issues[0].issue_type == ConverterIssueType.EXPRESSION_NOT_TRANSLATABLE
+    assert "source.column" in result.issues[0].detail
+
+    # A native formula takes precedence over the SQL fallback.
+    metric = document.datasets[0].metrics[0]
+    native = OssieDialectExpression(dialect=OssieDialect.SIGMA, expression="Sum([amount])")
+    expression = OssieExpression(sql="SUM(source.amount)", nonportable_dialects=[native])
+    document.datasets[0].metrics[0] = metric.model_copy(update={"expression": expression})
+    result = OssieToSigmaConverter().convert(document)
+    assert result.output["pages"][0]["elements"][0]["metrics"][0]["formula"] == "Sum([amount])"
+    assert not result.issues
+
+
 def test_ids_are_deterministic_across_repeated_conversions():
     document = OssieSemanticModel.model_validate(
         yaml.safe_load((EXAMPLES_DIR / "tpcds_semantic_model.yaml").read_text())

@@ -23,6 +23,8 @@ import re
 from typing import Any, Optional, Union
 from uuid import NAMESPACE_URL, uuid5
 
+import sqlglot
+from sqlglot.errors import ParseError, TokenError
 from ossie import (
     OssieDataset,
     OssieField,
@@ -138,6 +140,23 @@ def _export_name(name: Optional[str], ext: dict[str, Any]) -> Optional[str]:
     # Without an alias, the importer used the ID as the unnamed object's name.
     # Only imported objects carry an `id`, so any other name was written in Ossie.
     return None if ext.get("id") and name == ext["id"] else name
+
+
+def _has_scoped_source_column(metric: OssieMetric) -> bool:
+    """Whether a dataset metric reads `source.column`, which Sigma cannot safely model."""
+    if sigma_dialect_text(metric.expression) is not None:
+        return False
+    sql = preferred_sql_expression(metric.expression)
+    if sql is None:
+        return False
+    try:
+        tree = sqlglot.parse_one(sql.expression, read=SQL_DIALECT_READERS[sql.dialect])
+    except (ParseError, TokenError):
+        return False
+    return any(
+        len(column.parts) == 2 and column.table.casefold() == "source"
+        for column in tree.find_all(sqlglot.exp.Column)
+    )
 
 
 def _resolve_formula(
@@ -263,6 +282,25 @@ class OssieToSigmaConverter:
                     )
                     continue
             metrics_by_element.setdefault(element_id, []).append(metric)
+
+        # A Sigma metric belongs to one table element. Dataset-scoped Ossie metrics
+        # already name that element, and their bare field references are meaningful
+        # only there. Keep model-scoped metrics above on their existing placement
+        # path; this only adds the dataset-scoped collection to its declaring element.
+        for dataset in model.datasets:
+            for metric in dataset.metrics or []:
+                if _has_scoped_source_column(metric):
+                    issues.append(
+                        ConverterIssue(
+                            ConverterIssueType.EXPRESSION_NOT_TRANSLATABLE,
+                            f"{dataset.name}.{metric.name}",
+                            "Metric references source.column. Sigma metrics must reference modeled "
+                            "element columns, and this converter cannot prove which physical column "
+                            "the source reference denotes, so the metric was omitted.",
+                        )
+                    )
+                    continue
+                metrics_by_element.setdefault(dataset_element_id[dataset.name], []).append(metric)
 
         relationships_by_element: dict[str, list[OssieRelationship]] = {}
         for rel in model.relationships or []:
@@ -424,6 +462,25 @@ class OssieToSigmaConverter:
 
         metrics = [self._build_metric(m, dataset.name, issues) for m in metrics_by_element.get(element_id, [])]
         metrics = [m for m in metrics if m is not None]
+        # A native id is Sigma's identity for a metric. A model-scoped metric and a
+        # dataset-scoped metric can target the same element and synthesize the same
+        # id, so do not emit a document Sigma cannot distinguish. The first metric is
+        # retained deterministically (model-scoped metrics preserve their prior order).
+        metric_ids: set[str] = set()
+        unique_metrics: list[dict[str, Any]] = []
+        for metric in metrics:
+            metric_id = metric["id"]
+            if metric_id in metric_ids:
+                issues.append(ConverterIssue(
+                    ConverterIssueType.METRIC_COLLISION_DROPPED,
+                    f"{dataset.name}.{metric.get('name', metric_id)}",
+                    f"Multiple metrics targeting Sigma element {element_id!r} have id {metric_id!r}; "
+                    "the later metric was omitted because Sigma metric ids must be unique within an element.",
+                ))
+                continue
+            metric_ids.add(metric_id)
+            unique_metrics.append(metric)
+        metrics = unique_metrics
         if remaining:
             valid_metrics = []
             for metric in metrics:
