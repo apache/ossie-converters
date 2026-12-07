@@ -948,3 +948,33 @@ def test_fresh_relationship_exports_cardinality_and_composite_keys(cardinality, 
         {"sourceColumnId": a_ids["[a/tenant]"], "targetColumnId": b_ids["[b/id]"]},
         {"sourceColumnId": a_ids["[a/id]"], "targetColumnId": b_ids["[b/tenant]"]},
     ]
+
+
+@pytest.mark.parametrize("cardinality,native", [
+    ("ManyToOne", "N:1"), ("OneToMany", "1:N"), ("OneToOne", "1:1"),
+])
+def test_imported_omitted_relationship_type_survives_yaml_and_explicit_edit(cardinality, native):
+    spec = load_fixture("fixtureA_sigma.json")
+    original = next(r for p in spec["pages"] for e in p["elements"]
+                    for r in e.get("relationships", []))
+    del original["relationshipType"]
+    imported = SigmaToOssieConverter().convert(spec).output
+    # Exercise serialization, not only the in-memory model: absence must survive
+    # without being confused with a fresh relationship's default N:1.
+    serialized = yaml.safe_dump(imported.model_dump(mode="json", by_alias=True, exclude_none=True))
+    document = OssieSemanticModel.model_validate(yaml.safe_load(serialized))
+    assert document.relationships[0].cardinality is None
+    reconstructed = OssieToSigmaConverter().convert(document).output
+    assert normalize(reconstructed) == normalize(spec)
+    emitted = next(r for p in reconstructed["pages"] for e in p["elements"]
+                   for r in e.get("relationships", []))
+    assert "relationshipType" not in emitted
+
+    rel = document.relationships[0]
+    document.relationships[0] = OssieRelationship.model_validate({
+        **rel.model_dump(mode="json", by_alias=True), "cardinality": cardinality,
+    })
+    edited = OssieToSigmaConverter().convert(document).output
+    emitted = next(r for p in edited["pages"] for e in p["elements"]
+                   for r in e.get("relationships", []))
+    assert emitted == {**original, "relationshipType": native}
