@@ -18,6 +18,7 @@
 import re
 
 import pytest
+import sqlglot
 
 from ossie_tableau.calc_parser import Untranslatable, from_sql, translate
 
@@ -174,6 +175,25 @@ def test_convert_keeps_viz_dependent_shapes_as_losses(formula):
         assert any("FIXED body is not an aggregate" in x.detail for x in r.losses if x.kind == "sql_unreconciled")
     dialects = {str(getattr(d.dialect, "value", d.dialect)) for d in r.document.metrics[0].expression.nonportable_dialects}
     assert "TABLEAU" in dialects and "SNOWFLAKE" in dialects and "ANSI_SQL" in dialects and "BIGQUERY" in dialects
+
+
+@pytest.mark.parametrize("formula,ansi", [
+    ("DATEDIFF('day', [when], TODAY())", 'SUM((DATEDIFF(DAY, ("when"), CURRENT_DATE))) OVER (PARTITION BY ("name"))'),
+    ("DATEDIFF('month', [when], DATEADD('day', 3, [when]))",
+     'SUM((DATEDIFF(MONTH, ("when"), DATEADD(DAY, 3, ("when"))))) OVER (PARTITION BY ("name"))'),
+])
+def test_convert_writes_ansi_sql_date_functions_part_first(formula, ansi):
+    from ossie_tableau.convert import convert_datasource
+    from ossie_tableau.warehouse import OssieSQL
+    from .test_units import BASE, calc, ds
+    r = convert_datasource(ds(BASE, calc(formula, "integer", "Calculation_d", "D")
+                              + calc("{INCLUDE [name] : SUM([Calculation_d])}", "real", "Calculation_m", "M")))
+    (m,) = r.document.metrics
+    by = {str(getattr(d.dialect, "value", d.dialect)): d.expression for d in m.expression.nonportable_dialects}
+    assert by["ANSI_SQL"] == ansi
+    # read back part-first, the ANSI_SQL means what the SNOWFLAKE text means
+    assert (sqlglot.parse_one(ansi, read=OssieSQL).sql("snowflake")
+            == sqlglot.parse_one(by["SNOWFLAKE"], read="snowflake").sql("snowflake"))
 
 
 @pytest.mark.parametrize("formula,kind", [

@@ -117,8 +117,9 @@ _SQL_DIALECTS = (
 # What a filter query may set: one star, one table and a WHERE. sqlglot names the
 # FROM argument ``from_`` in current releases and ``from`` in older ones.
 _FILTER_SELECT_ARGS = frozenset({"expressions", "from", "from_", "where"})
-_CARDINALITIES = ("ManyToOne", "OneToOne", "OneToMany")
 _FILTER_TABLE_ARGS = frozenset({"this", "db", "catalog", "alias"})
+# The relationship cardinalities Ossie defines; ``ManyToOne`` is the default.
+_CARDINALITIES = ("ManyToOne", "OneToOne", "OneToMany")
 _DATE_PART_UNITS = frozenset(
     {
         "year",
@@ -605,7 +606,7 @@ def convert_ossie_to_auto_ontology(
             }
         )
 
-    generated_joins = {id(join) for join in joins}
+    joins = _one_join_per_table_pair(joins)
     if native:
         foreign_keys, joins, semantic_fks = _reconcile_native_relationships(
             native,
@@ -615,7 +616,6 @@ def convert_ossie_to_auto_ontology(
             semantic_fks=semantic_fks,
             reused=native_relationships.reused if native_relationships else set(),
         )
-    joins = _one_join_per_table_pair(joins, generated_joins)
 
     output = {
         "data_layer": {
@@ -2883,38 +2883,34 @@ class _NativeRelationships:
         )
 
 
-def _one_join_per_table_pair(
-    joins: list[dict[str, Any]], generated: Set[int]
-) -> list[dict[str, Any]]:
-    """Keep one join per source and target table, as Auto Ontology stores them.
+def _join_table_pair(join: Mapping[str, Any]) -> tuple[str, str]:
+    return (
+        str(join.get("source_table_id") or ""),
+        str(join.get("target_table_id") or ""),
+    )
 
-    Merging the columns of two relationships between the same tables would
-    make one join that needs every column pair to match at once, so one
-    relationship keeps its join and the others are left to their foreign
-    keys. A join from the native snapshot wins; otherwise the generated join
-    with the most columns does, since the export can tell single-column
-    foreign keys apart but cannot regroup a multi-column one. *generated*
-    holds the ``id`` of each generated join.
+
+def _one_join_per_table_pair(joins: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Keep one generated join per source and target table.
+
+    Auto Ontology stores one join per pair of tables. Merging the columns of
+    two relationships between the same tables would make one join that needs
+    every column pair to match at once, so one relationship keeps its join and
+    the others are left to their foreign keys. The join with the most columns
+    wins, the first one on a tie: Auto Ontology → Ossie tells single-column
+    foreign keys apart but cannot regroup a multi-column one. A join from the
+    native snapshot wins over all of them; see
+    ``_reconcile_native_relationships``.
     """
-
-    def pair(join: Mapping[str, Any]) -> tuple[str, str]:
-        return str(join["source_table_id"]), str(join["target_table_id"])
-
-    kept: dict[tuple[str, str], dict[str, Any]] = {}
-    for join in joins:
-        current = kept.get(pair(join))
-        if current is None or (
-            id(current) in generated
-            and (
-                id(join) not in generated
-                or len(join["join_columns"]) > len(current["join_columns"])
-            )
+    best: dict[tuple[str, str], int] = {}
+    for index, join in enumerate(joins):
+        pair = _join_table_pair(join)
+        if pair not in best or len(join["join_columns"]) > len(
+            joins[best[pair]]["join_columns"]
         ):
-            kept[pair(join)] = join
-    winners = {id(join) for join in kept.values()}
-    return [
-        join for join in joins if id(join) not in generated or id(join) in winners
-    ]
+            best[pair] = index
+    kept = set(best.values())
+    return [join for index, join in enumerate(joins) if index in kept]
 
 
 def _reconcile_native_relationships(
@@ -2936,6 +2932,11 @@ def _reconcile_native_relationships(
             and str(item.get("target_table_id") or "") in represented_table_ids
         )
     ]
+    # Auto Ontology holds one join per pair of tables, and a kept native join
+    # takes its pair; the relationships of a dropped generated join keep their
+    # foreign keys.
+    native_join_pairs = {_join_table_pair(item) for item in native_joins}
+    joins = [join for join in joins if _join_table_pair(join) not in native_join_pairs]
     native_foreign_keys = []
     for item in native.get("data_layer", {}).get("foreign_keys") or []:
         source = catalog["columns"].get(str(item.get("source_column_id") or ""))

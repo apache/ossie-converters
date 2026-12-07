@@ -58,18 +58,54 @@ _SCHEMA_VERSION = 1
 # not know a kind called "date" (it only knows "number" and "datetime"). When Sigma sees
 # a kind it does not know, it rejects the whole model, not just that column.
 #
-# This is a small, safe fix. Only number columns get a `format.kind` from us. Date,
-# DateTime and DateTimeTz columns now get no `format`, so Sigma shows them its own
-# default way. That always works. Whether we should pick a date format ourselves (for
-# example "2026-11-10") is a separate decision for later; see apache/ossie-converters#147.
+# By default, only number columns get a `format.kind` from us. Date, DateTime and
+# DateTimeTz columns (and metrics) get no `format` unless `--format-defaults`
+# (`format_defaults=`) is passed, so Sigma shows them its own default way.
 #
 # If the model already carries a format of its own (kept in nonportable_extensions), that one
-# is still used.
+# is still used and always wins over `--format-defaults`.
 _NUMERIC_DATATYPE_TO_FORMAT_KIND = {
     "Integer": "number",
     "Decimal": "number",
     "Float": "number",
 }
+
+_TEMPORAL_DATATYPE_TO_FORMAT_KIND = {
+    "Date": "datetime",
+    "DateTime": "datetime",
+    "DateTimeTz": "datetime",
+}
+
+_DATATYPE_TO_FORMAT_KIND = {
+    **_NUMERIC_DATATYPE_TO_FORMAT_KIND,
+    **_TEMPORAL_DATATYPE_TO_FORMAT_KIND,
+}
+
+_SUPPORTED_FORMAT_KINDS = frozenset({"number", "datetime"})
+
+
+def _validate_format_defaults(
+    format_defaults: Optional[dict[str, dict[str, Any]]],
+) -> dict[str, dict[str, Any]]:
+    """Validate and normalize user-supplied per-kind Sigma format defaults."""
+    if format_defaults is None:
+        return {}
+    if not isinstance(format_defaults, dict):
+        raise ValueError("format_defaults must be a mapping of format kinds to option objects.")
+
+    normalized: dict[str, dict[str, Any]] = {}
+    for kind, options in format_defaults.items():
+        if kind not in _SUPPORTED_FORMAT_KINDS:
+            supported = ", ".join(sorted(_SUPPORTED_FORMAT_KINDS))
+            raise ValueError(f"Unsupported format kind {kind!r}; expected one of: {supported}.")
+        if not isinstance(options, dict):
+            raise ValueError(f"Format options for {kind!r} must be a mapping/object.")
+        if "kind" in options and options["kind"] != kind:
+            raise ValueError(
+                f"Format options for {kind!r} specify conflicting kind {options['kind']!r}."
+            )
+        normalized[kind] = {"kind": kind, **options}
+    return normalized
 
 
 def _stable_id(*parts: str) -> str:
@@ -91,15 +127,16 @@ def _sigma_ext(item: _SigmaExtensionHost) -> Optional[dict[str, Any]]:
     return None
 
 
-def _emit_name(name: Optional[str], ext: dict[str, Any]) -> bool:
-    """Whether to write a `name` key back onto a Sigma metric/relationship.
-
-    `name` is optional in Sigma, and an unnamed object was given its own id as the
-    Ossie name on the way in. Re-emitting that would invent a name the model never
-    had, so it is written back only when the original had one (`explicit_name`) or
-    when the object did not come from Sigma at all (no vendor extension).
-    """
-    return bool(name) and (bool(ext.get("explicit_name")) or not ext)
+def _export_name(name: Optional[str], ext: dict[str, Any]) -> Optional[str]:
+    """Restore the optional Sigma name unless the user edited it in Ossie."""
+    if not name:
+        return None
+    if "imported_name" in ext:
+        return ext.get("original_name") if name == ext["imported_name"] else name
+    if not ext or ext.get("explicit_name"):
+        return name
+    # Without an alias, the importer used the ID as the unnamed object's name.
+    return name if ext.get("id") and name != ext["id"] else None
 
 
 def _resolve_formula(
@@ -146,6 +183,22 @@ def _resolve_formula(
 
 class OssieToSigmaConverter:
     """Converts an :class:`OssieSemanticModel` into a Sigma data model spec (as plain JSON)."""
+
+    def __init__(self, format_defaults: Optional[dict[str, dict[str, Any]]] = None) -> None:
+        self._format_defaults = _validate_format_defaults(format_defaults)
+
+    def _default_format(
+        self, datatype: Optional[str], *, default_to_number: bool = False
+    ) -> Optional[dict[str, Any]]:
+        """Resolve a default Sigma format from ``format_defaults`` or built-in rules."""
+        kind = _DATATYPE_TO_FORMAT_KIND.get(datatype) if datatype is not None else None
+        if kind is None and datatype is None and default_to_number:
+            kind = "number"
+        if kind is not None and kind in self._format_defaults:
+            return dict(self._format_defaults[kind])
+        if not default_to_number and datatype in _NUMERIC_DATATYPE_TO_FORMAT_KIND:
+            return {"kind": "number"}
+        return None
 
     def convert(self, document: OssieSemanticModel) -> ConverterResult[dict[str, Any]]:
         issues: list[ConverterIssue] = []
@@ -434,17 +487,19 @@ class OssieToSigmaConverter:
         # currencySymbol, ...) that the coarse datatype mapping cannot reconstruct.
         if "format" in field_ext:
             column["format"] = field_ext["format"]
-        elif field.datatype in _NUMERIC_DATATYPE_TO_FORMAT_KIND:
-            column["format"] = {"kind": _NUMERIC_DATATYPE_TO_FORMAT_KIND[field.datatype]}
-        elif field.datatype == "Opaque":
-            issues.append(
-                ConverterIssue(
-                    ConverterIssueType.OPAQUE_DATATYPE,
-                    f"{dataset.name}.{field.name}",
-                    "Field has an Opaque datatype with no preserved native Sigma format; "
-                    "no format was emitted.",
+        else:
+            default_fmt = self._default_format(field.datatype)
+            if default_fmt is not None:
+                column["format"] = default_fmt
+            elif field.datatype == "Opaque":
+                issues.append(
+                    ConverterIssue(
+                        ConverterIssueType.OPAQUE_DATATYPE,
+                        f"{dataset.name}.{field.name}",
+                        "Field has an Opaque datatype with no preserved native Sigma format; "
+                        "no format was emitted.",
+                    )
                 )
-            )
         column.update(field_ext.get("native") or {})
         if "formula" in (field_ext.get("native") or {}) and modeled_dependencies is not None:
             # The effective native formula supersedes the SQL-derived dependencies.
@@ -463,10 +518,17 @@ class OssieToSigmaConverter:
             "id": ext.get("id") or _stable_id("metric", dataset_name, metric.name),
             "formula": formula,
         }
-        if _emit_name(metric.name, ext):
-            result["name"] = metric.name
+        name = _export_name(metric.name, ext)
+        if name is not None:
+            result["name"] = name
         if metric.description:
             result["description"] = metric.description
+        if "format" in ext:
+            result["format"] = ext["format"]
+        else:
+            default_fmt = self._default_format(metric.datatype, default_to_number=True)
+            if default_fmt is not None:
+                result["format"] = default_fmt
         result.update(ext.get("native") or {})
         return result
 
@@ -491,8 +553,9 @@ class OssieToSigmaConverter:
             "id": ext.get("id") or _stable_id("relationship", dataset_name, rel.name),
             "targetElementId": target_element_id,
         }
-        if _emit_name(rel.name, ext):
-            result["name"] = rel.name
+        name = _export_name(rel.name, ext)
+        if name is not None:
+            result["name"] = name
         if ext.get("description"):
             result["description"] = ext["description"]
 
