@@ -37,9 +37,14 @@ from .checks import (
     meaningful_ossie,
     native_content,
 )
-from .contracts import check_document, check_lookml_portable_sql, check_native_sources
+from .contracts import (
+    check_document,
+    check_lookml_portable_sql,
+    check_metric_view_chain,
+    check_native_sources,
+)
 from .execution import diagnostics, has_degradation, run_command, succeeded
-from .manifest import Manifest, expand
+from .manifest import Manifest, UniqueLoader, expand
 from . import portability_execution
 from .portability import GRADER, as_dict, diagnostics_text, load_grader
 
@@ -185,6 +190,7 @@ class Runner:
             "cases": [],
             "regressions": [],
             "document_regressions": [],
+            "chains": [],
             "portability": [],
             "harness_errors": [],
         }
@@ -538,6 +544,8 @@ class Runner:
                 self.report["document_regressions"].append(
                     self.document_regression(name, regression, target)
                 )
+        for name, chain in self.manifest.chains.items():
+            self.report["chains"].append(self.chain(name, chain))
         if self.manifest.portability:
             # Converters come before their modes, so a mode finds its export here.
             exports = {}
@@ -785,6 +793,83 @@ class Runner:
             result.update(grade="LOSSY", reason=reason)
         return result
 
+    def chain(self, name, chain):
+        """A source import (with its flag), then the target's metric view export, per measure."""
+        directory = self.output / "chains" / name
+        directory.mkdir(parents=True)
+        source = self.manifest.converters[chain.source]
+        target = self.manifest.converters[chain.target]
+        ossie = directory / "ossie.yaml"
+        views = directory / "metric-views"
+        result = {
+            **_result(),
+            "id": name,
+            "source": chain.source,
+            "fixture": chain.fixture,
+            "target": chain.target,
+            "expectations": str(directory / "expectations.yaml"),
+            "ossie": str(ossie),
+            "views": str(views),
+            "assertions": None,
+            "known_losses": [],
+        }
+        shutil.copyfile(chain.expectations, result["expectations"])
+        for converter in (source, target):
+            preparation = self.report["preparations"][converter.name]
+            if preparation["grade"] != "OK":
+                return _skip(
+                    result,
+                    f"{converter.name} preparation {preparation['grade']}: {preparation['reason']}",
+                    because=preparation,
+                )
+        imported = self.command(
+            result,
+            expand(chain.import_command, self.root, source.fixtures[chain.fixture], ossie),
+            source.cwd,
+            directory / "import",
+            source.name,
+        )
+        if not succeeded(imported):
+            result.update(grade="FAIL", reason="import failed; see logs")
+            return result
+        data = self.validate(result, ossie)
+        if data is None:
+            result["reason"] = "imported Ossie document: " + result["reason"]
+            return result
+        exported = self.command(
+            result,
+            expand(chain.export_command, self.root, ossie, views),
+            target.cwd,
+            directory / "deploy",
+            target.name,
+        )
+        if not succeeded(exported):
+            result.update(grade="FAIL", reason="metric view export failed; see logs")
+            return result
+        documents = {
+            path.stem: yaml.load(path.read_text(encoding="utf-8"), Loader=UniqueLoader)
+            for path in sorted((views / "metric_views").glob("*.yaml"))
+        }
+        stderr = Path(imported["stderr"]).read_text(encoding="utf-8", errors="replace")
+        result["assertions"] = check_metric_view_chain(
+            data, documents, stderr, {"measures": chain.measures}
+        )
+        result["known_losses"] = result["assertions"]["known_losses"]
+        if result["assertions"]["grade"] != "OK":
+            result.update(
+                grade="FAIL",
+                reason="measure assertions failed; see expected/actual evidence",
+            )
+        elif result["known_losses"]:
+            result.update(
+                grade="LOSSY",
+                reason="known losses: "
+                + "; ".join(
+                    f"{item['measure']} ({item['reason']})" for item in result["known_losses"]
+                ),
+            )
+        return result
+
     def binding_regression(self, name, regression):
         directory = self.output / "regressions" / name
         directory.mkdir(parents=True)
@@ -883,6 +968,7 @@ def exit_code(report, strict=False):
             + report["cases"]
             + report.get("regressions", [])
             + report.get("document_regressions", [])
+            + report.get("chains", [])
         )
         if any(
             result["grade"] in ("FAIL", "EMPTY")
@@ -895,6 +981,7 @@ def exit_code(report, strict=False):
             for case in report["cases"]
             + report.get("regressions", [])
             + report.get("document_regressions", [])
+            + report.get("chains", [])
         ):
             return 1
     return 0

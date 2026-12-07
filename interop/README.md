@@ -150,6 +150,15 @@ Databricks, and dbt. The dialect cases also run against Omni and Sigma. Document
 regressions and any native binding regressions are reported separately from
 the broad acceptance matrix. Each fixture has a versioned assertion file.
 
+A **metric-view chain** (`chains:` in the manifest) runs one native fixture through a
+source import command, then through a target's export command, and asserts each measure
+against its expectations file. Its `pbi-measures-to-metric-view` entry takes the Power BI
+`sales` fixture through `ossie-microsoft import --translate-dax` and `ossie-databricks deploy`.
+Each measure is `survives` (its Ossie `sql` reaches a metric view with an equal expression),
+`lost` (a declared known loss, listed with its reason and graded `LOSSY` while it stays
+absent; it fails once a view carries it), or `refused` (the import reports it and no view
+carries it). Undeclared measures in either stage fail the chain.
+
 | Grade | Meaning |
 |---|---|
 | `OK` | Applicable checks passed with no detected degradation |

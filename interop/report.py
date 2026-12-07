@@ -113,6 +113,12 @@ def write_report(report, output):
         (directory / "result.json").write_text(
             json.dumps(_portable(regression, output), indent=2) + "\n", encoding="utf-8"
         )
+    for chain in report.get("chains", []):
+        directory = Path(chain["expectations"]).parent
+        directory.mkdir(parents=True, exist_ok=True)
+        (directory / "result.json").write_text(
+            json.dumps(_portable(chain, output), indent=2) + "\n", encoding="utf-8"
+        )
     for case in report.get("portability", []):
         directory = Path(case["input"]).parent
         directory.mkdir(parents=True, exist_ok=True)
@@ -271,6 +277,33 @@ def write_report(report, output):
                     f"| {name} | {stage}: {_cell(check['path'])} | {_cell(json.dumps(check['expected']))} "
                     f"| {_cell(json.dumps(check['actual']))} {_cell(check['error'] or '')} |"
                 )
+    if report.get("chains"):
+        lines += [
+            "",
+            "## Power BI measures in metric views",
+            "",
+            (
+                "Each measure of the source model is checked against its chain expectations. "
+                "`survives` must reach the metric view with an equal expression, `lost` is a known "
+                "loss that is listed while it stays absent, and `refused` must be reported by the "
+                "import."
+            ),
+            "",
+            "| Chain | Source → target | Result | Reason / evidence |",
+            "|---|---|---|---|",
+        ]
+        for chain in report["chains"]:
+            evidence = _link(Path(chain["expectations"]).parent / "result.json", output)
+            lines.append(
+                f"| {chain['id']} | {chain['source']} → {chain['target']} | {chain['grade']} "
+                f"| {_cell(chain['reason'])} {evidence} |"
+            )
+            for check in (chain.get("assertions") or {}).get("checks", []):
+                if check["grade"] == "FAIL":
+                    lines.append(
+                        f"| | {_cell(check['path'])} | expected {_cell(json.dumps(check['expected']))} "
+                        f"| actual {_cell(json.dumps(check['actual']))} {_cell(check['error'] or '')} |"
+                    )
     if report.get("portability"):
         lines += _portability_section(report["portability"], output)
     for error in report["harness_errors"]:

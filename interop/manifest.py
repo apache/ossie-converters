@@ -102,12 +102,26 @@ class Portability:
 
 
 @dataclass(frozen=True)
+class MetricViewChain:
+    """A native fixture imported with a source command, exported to metric views by a target."""
+
+    source: str
+    fixture: str
+    target: str
+    import_command: list[str]
+    export_command: list[str]
+    expectations: Path
+    measures: dict[str, dict]
+
+
+@dataclass(frozen=True)
 class Manifest:
     converters: dict[str, Converter]
     canonical: dict[str, Path]
     regressions: dict[str, BindingRegression] = field(default_factory=dict)
     document_regressions: dict[str, DocumentRegression] = field(default_factory=dict)
     portability: Portability | None = None
+    chains: dict[str, MetricViewChain] = field(default_factory=dict)
 
 
 # Format names describe exported artifacts, independently of the converter name.
@@ -312,7 +326,7 @@ def load_manifest(path: Path, root: Path) -> Manifest:
     _keys(
         data,
         {"version", "canonical", "converters"},
-        {"regressions", "document_regressions", "portability"},
+        {"regressions", "document_regressions", "portability", "chains"},
         "manifest",
     )
     if type(data["version"]) is not int or data["version"] != 1:
@@ -525,7 +539,66 @@ def load_manifest(path: Path, root: Path) -> Manifest:
         if "portability" in data
         else None
     )
-    return Manifest(converters, canonical, regressions, documents, portability)
+    chains = {}
+    entries = data.get("chains", {})
+    if not isinstance(entries, dict):
+        raise ManifestError("chains must be a mapping")
+    for name, entry in entries.items():
+        chains[_name(name)] = _chain(name, entry, root, converters)
+    return Manifest(converters, canonical, regressions, documents, portability, chains)
+
+
+_MEASURE_OUTCOMES = {
+    "survives": ({"table", "outcome", "sql", "view"}, set()),
+    "lost": ({"table", "outcome", "sql", "reason"}, set()),
+    "refused": ({"table", "outcome", "reason"}, set()),
+}
+
+
+def _chain(name, entry, root, converters):
+    _keys(
+        entry,
+        {"source", "fixture", "target", "import", "export", "expectations"},
+        set(),
+        f"chains.{name}",
+    )
+    source, target = entry["source"], entry["target"]
+    if source not in converters or target not in converters:
+        raise ManifestError(f"chains.{name}: source and target must be registered converters")
+    if converters[source].skip or converters[target].skip:
+        raise ManifestError(f"chains.{name}: a skipped converter cannot form a chain")
+    if entry["fixture"] not in converters[source].fixtures:
+        raise ManifestError(f"chains.{name}: unknown source fixture {entry['fixture']}")
+    path = _path(root, entry["expectations"])
+    try:
+        expectations = yaml.load(path.read_text(encoding="utf-8"), Loader=UniqueLoader)
+    except (OSError, yaml.YAMLError) as error:
+        raise ManifestError(str(error)) from error
+    _keys(expectations, {"version", "measures"}, set(), str(path))
+    if type(expectations["version"]) is not int or expectations["version"] != 1:
+        raise ManifestError(f"chains.{name}: unsupported chain expectations version")
+    measures = expectations["measures"]
+    if not isinstance(measures, dict) or not measures:
+        raise ManifestError(f"chains.{name}: expected non-empty measure assertions")
+    for measure, expected in measures.items():
+        where = f"chains.{name}.{measure}"
+        if not isinstance(measure, str) or not measure or not isinstance(expected, dict):
+            raise ManifestError(f"{where}: expected a measure name with a mapping")
+        if expected.get("outcome") not in _MEASURE_OUTCOMES:
+            raise ManifestError(f"{where}: unsupported outcome {expected.get('outcome')!r}")
+        required, optional = _MEASURE_OUTCOMES[expected["outcome"]]
+        _keys(expected, required, optional, where)
+        if any(not isinstance(value, str) or not value for value in expected.values()):
+            raise ManifestError(f"{where}: values must be non-empty strings")
+    return MetricViewChain(
+        source,
+        entry["fixture"],
+        target,
+        _command(entry["import"], {"root", "input", "output"}, {"input", "output"}),
+        _command(entry["export"], {"root", "input", "output"}, {"input", "output"}),
+        path,
+        measures,
+    )
 
 
 # A variant id names a directory under the run's output: no separators.

@@ -479,3 +479,82 @@ def check_native_sources(path: Path, native_format, oracle):
     ) as error:
         _check(checks, "native.sources", oracle["sources"], actual, str(error))
     return _result(checks)
+
+
+def check_metric_view_chain(ossie, views, import_stderr, expectations):
+    """Each measure of an Ossie document against the metric views it must reach.
+
+    `ossie` is the parsed model after import, `views` maps a metric view name to its parsed
+    YAML, `import_stderr` is the import stage's diagnostics text, and `expectations` is the
+    chain's oracle. A declared `lost` measure is a known loss: it is listed, not failed, while
+    it stays absent. Once a metric view carries it, the chain fails until the oracle changes.
+    """
+    checks = []
+    entries = expectations["measures"]
+    ossie_measures = {}
+    for metric in ossie.get("metrics") or []:
+        ossie_measures.setdefault(metric["name"], metric)
+    for dataset in ossie.get("datasets") or []:
+        for metric in dataset.get("metrics") or []:
+            ossie_measures.setdefault(metric["name"], metric)
+    view_measures = {
+        view: {measure["name"]: measure for measure in doc.get("measures") or []}
+        for view, doc in views.items()
+    }
+    _check(checks, "measures.names", sorted(entries), sorted(ossie_measures))
+    survivors = sorted(name for name, e in entries.items() if e["outcome"] == "survives")
+    in_views = sorted(name for measures in view_measures.values() for name in measures)
+    _check(checks, "views.measures", survivors, in_views)
+    known_losses = []
+    for name, entry in entries.items():
+        path = f"measures.{name}"
+        table = entry["table"]
+        actual_sql = ((ossie_measures.get(name) or {}).get("expression") or {}).get("sql")
+        expected_sql = entry.get("sql")
+        try:
+            expected = (
+                None
+                if expected_sql is None
+                else _expression(expected_sql, "OSSIE_SQL_2026", table, True)
+            )
+            actual = (
+                None
+                if actual_sql is None
+                else _expression(actual_sql, "OSSIE_SQL_2026", table, True)
+            )
+            _check(checks, path + ".sql", expected, actual)
+        except (ValueError, SqlglotError) as error:
+            _check(checks, path + ".sql", expected_sql, actual_sql, str(error))
+        found = [view for view, measures in view_measures.items() if name in measures]
+        expected_views = [entry["view"]] if entry["outcome"] == "survives" else []
+        _check(checks, path + ".views", expected_views, found)
+        if entry["outcome"] == "survives":
+            measure = view_measures.get(entry["view"], {}).get(name)
+            try:
+                expected_expr = _expression(expected_sql, "OSSIE_SQL_2026", table, True)
+                actual_expr = (
+                    None
+                    if measure is None
+                    else _expression(measure.get("expr"), "DATABRICKS", table, True)
+                )
+                _check(
+                    checks,
+                    f"views.{entry['view']}.measures.{name}.expr",
+                    expected_expr,
+                    actual_expr,
+                    None if measure is not None else "measure missing from the metric view",
+                )
+            except (ValueError, SqlglotError, TypeError) as error:
+                _check(
+                    checks,
+                    f"views.{entry['view']}.measures.{name}.expr",
+                    expected_sql,
+                    None,
+                    str(error),
+                )
+        elif entry["outcome"] == "refused":
+            reported = any(f"measure '{name}'" in line for line in import_stderr.splitlines())
+            _check(checks, path + ".reported", True, reported)
+        elif not found:
+            known_losses.append({"measure": name, "reason": entry["reason"]})
+    return {**_result(checks), "known_losses": known_losses}

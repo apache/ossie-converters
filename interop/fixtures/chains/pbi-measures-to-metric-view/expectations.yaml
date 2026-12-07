@@ -1,0 +1,45 @@
+# Licensed to the Apache Software Foundation (ASF) under one
+# or more contributor license agreements.  See the NOTICE file
+# distributed with this work for additional information
+# regarding copyright ownership.  The ASF licenses this file
+# to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance
+# with the License.  You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+
+# Every measure of sales_model.bim, after `ossie-microsoft import --translate-dax` and then
+# `ossie-databricks deploy` (one metric view per dataset under metric_views/).
+#
+# Outcomes:
+#   survives  the Ossie `sql` is written and the metric view `<view>` carries a measure with an
+#             equal expression (compared after normalisation).
+#   lost      the Ossie `sql` is written, but no metric view carries the measure. This is a known
+#             loss, reported with its reason. If the measure starts to appear, the chain fails
+#             until this entry is changed to `survives`.
+#   refused   the import writes no `sql` and reports the refusal in its diagnostics, and no metric
+#             view carries the measure.
+version: 1
+measures:
+  Total Sales:
+    table: Sales
+    sql: SUM(Sales.Amount)
+    outcome: lost
+    reason: >-
+      ossie-databricks deploy promotes only dataset-level measures (deploy.py:85); the
+      microsoft converter writes every measure at model level (semantic_model_to_ossie.py:226),
+      so the measure stays in the rewritten model and no metric view receives it. Silent: deploy
+      emits no warning for it.
+  Order Count:
+    table: Sales
+    outcome: refused
+    reason: >-
+      COUNTROWS has no OSSIE_SQL_2026 form yet (ossie-microsoft reports it as kept as DAX), so the
+      measure has no portable expression and no metric view expression.
