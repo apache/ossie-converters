@@ -158,3 +158,10 @@ Things this converter does not do yet, in rough order of value:
 - **Explore-level descriptions and `ai_context`**: relationship and model `ai_context` could feed Looker's explore `description` or `sql_always_where`-style hints once Looker exposes a stable place for agent context.
 - **Vendor extension passthrough**: a `LOOKER` (or `BIGQUERY`) `nonportable_extensions` vendor could carry LookML-only settings such as `value_format`, `drill_fields`, `group_label` and `view_label` on round trips.
 - **Join cardinality**: if the spec grows a cardinality or join-type hint on relationships, map it to `relationship:` and `type:` instead of assuming `many_to_one` / `left_outer`.
+
+### Relationship cardinality
+
+Explore joins map Ossie `ManyToOne`, `OneToMany`, and `OneToOne` to LookML
+`many_to_one`, `one_to_many`, and `one_to_one`, respectively. When absent,
+`cardinality` defaults to `ManyToOne`. The declared direction, aliases, and
+join-column pairs are preserved; unsupported cardinalities are rejected.
