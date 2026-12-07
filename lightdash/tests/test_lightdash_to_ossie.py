@@ -994,3 +994,37 @@ class TestLightdashToOssie:
         )
         assert result.output.relationships[0].to == "customers"
         assert not any(i.issue_type is ConverterIssueType.SOURCE_UNQUALIFIED for i in result.issues)
+
+
+@pytest.mark.parametrize("native,cardinality", [
+    ("many-to-one", "ManyToOne"), ("one-to-many", "OneToMany"), ("one-to-one", "OneToOne"),
+])
+def test_import_promotes_join_cardinality(native, cardinality, assert_valid_ossie):
+    schema = {"models": [
+        {"name": "customers", "meta": {"joins": [{
+            "join": "orders", "alias": "purchases", "relationship": native,
+            "sql_on": "${customers.tenant} = ${purchases.tenant_id} AND ${customers.id} = ${purchases.customer_id}",
+        }]}, "columns": [{"name": "tenant"}, {"name": "id"}]},
+        {"name": "orders", "columns": [{"name": "tenant_id"}, {"name": "customer_id"}]},
+    ]}
+    model = LightdashToOssieConverter().convert(schema, schema="public").output
+    rel = model.relationships[0]
+    assert rel.cardinality == cardinality
+    assert (rel.from_dataset, rel.to) == ("customers", "orders")
+    assert rel.from_columns == ["tenant", "id"]
+    assert rel.to_columns == ["tenant_id", "customer_id"]
+    assert_valid_ossie(model)
+
+
+@pytest.mark.parametrize("native", ["many-to-many", "invalid", [], {}])
+def test_unsupported_join_cardinality_is_stashed_without_portable_edge(native):
+    from ossie_lightdash import OssieToLightdashConverter
+
+    join = {"join": "b", "relationship": native, "sql_on": "${a.id} = ${b.id}"}
+    schema = {"models": [{"name": "a", "meta": {"joins": [join]}, "columns": [{"name": "id"}]},
+                         {"name": "b", "columns": [{"name": "id"}]}]}
+    result = LightdashToOssieConverter().convert(schema, schema="public")
+    assert not result.output.relationships
+    assert any(i.issue_type is ConverterIssueType.JOIN_CARDINALITY_UNSUPPORTED for i in result.issues)
+    restored = OssieToLightdashConverter().convert(result.output).output
+    assert next(m for m in restored["models"] if m["name"] == "a")["meta"]["joins"] == [join]

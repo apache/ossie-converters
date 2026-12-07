@@ -409,6 +409,11 @@ class LightdashToOssieConverter:
                         "to": edge.to_model,
                         "from_columns": edge.from_columns,
                         "to_columns": edge.to_columns,
+                        "cardinality": {
+                            "many-to-one": "ManyToOne",
+                            "one-to-many": "OneToMany",
+                            "one-to-one": "OneToOne",
+                        }.get(edge.extras.get("relationship")),
                         "nonportable_extensions": _lightdash_extension(edge.extras) or None,
                     }
                 )
@@ -725,6 +730,16 @@ class LightdashToOssieConverter:
         for join in joins:
             to_model = join.get("join")
             if not to_model:
+                stashed.append(join)
+                continue
+            native_cardinality = join.get("relationship")
+            if native_cardinality is not None and native_cardinality not in (
+                "many-to-one", "one-to-many", "one-to-one"
+            ):
+                issues.append(ConverterIssue(
+                    issue_type=ConverterIssueType.JOIN_CARDINALITY_UNSUPPORTED,
+                    element_name=f"{from_model} -> {to_model}",
+                ))
                 stashed.append(join)
                 continue
             reference = join.get("alias") or to_model

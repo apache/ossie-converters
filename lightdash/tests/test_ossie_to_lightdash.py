@@ -1234,3 +1234,38 @@ class TestDatasetScopedMetrics:
             for metric in reimported.output.metrics
         }
         assert metrics == {"orders_total_amount": "SUM(orders.amount)"}
+
+
+@pytest.mark.parametrize("cardinality,native", [
+    ("ManyToOne", "many-to-one"), ("OneToMany", "one-to-many"), ("OneToOne", "one-to-one"),
+])
+@pytest.mark.parametrize("models_format", [False, True])
+@pytest.mark.parametrize("residual", ["", " AND ${orders.amount} > 0"])
+def test_relationship_cardinality_overrides_stale_native_metadata(cardinality, native, models_format, residual):
+    document = _document()
+    rel = document.relationships[0].model_dump(mode="json", by_alias=True)
+    rel["cardinality"] = cardinality
+    rel["nonportable_extensions"] = [{"vendor_name": "LIGHTDASH", "data": {
+        "relationship": "many-to-one", "alias": "buyer", "label": "Buyer",
+    }}]
+    document.relationships[0] = OssieRelationship.model_validate(rel)
+    if residual:
+        document.datasets[0] = document.datasets[0].model_copy(update={"nonportable_extensions": [
+            OssieNonportableExtension(vendor_name="LIGHTDASH", data={"joins": [{
+                "join": "customers", "alias": "buyer", "label": "Buyer",
+                "relationship": "many-to-one",
+                "sql_on": "${orders.customer_id} = ${buyer.customer_id}" + residual,
+            }]})
+        ]})
+    converter = OssieToLightdashConverter()
+    if models_format:
+        output = converter.convert_models(document).output
+        join = next(m for m in output if m["name"] == "orders")["joins"][0]
+    else:
+        output = converter.convert(document).output
+        join = _model(output, "orders")["meta"]["joins"][0]
+    assert join["relationship"] == native
+    assert join["join"] == "customers"
+    assert join["alias"] == "buyer"
+    assert join["label"] == "Buyer"
+    assert join["sql_on"] == "${orders.customer_id} = ${buyer.customer_id}" + residual
