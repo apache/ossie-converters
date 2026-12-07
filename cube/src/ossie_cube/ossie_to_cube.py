@@ -59,6 +59,7 @@ from ._common import (
     instructions_of,
     is_referenceable_name,
     is_simple_identifier,
+    join_roots,
     load_yaml,
     ReferenceTables,
     ossie_expr_to_cube_sql,
@@ -1333,7 +1334,7 @@ def _build_measures(model, cube_names, plan, tables, datasets, relationships,
         if not base_cache:
             base_cache.append(cube_names[_pick_base_cube(
                 name, datasets, (relationships if base_relationships is None
-                                 else base_relationships), base_cube)])
+                                 else base_relationships), base_cube, cube_names)])
         return base_cache[0]
 
     # Every measure name the metrics will produce, reserved up front. Allocating part
@@ -2584,15 +2585,20 @@ def _build_views(model, model_stash, cube_names, relationships, datasets,
         cube_names, relationships,
         cube_names[_pick_base_cube(model.get("name", "<unnamed>"), datasets,
                                   (relationships if base_relationships is None
-                                   else base_relationships), base_cube)],
+                                   else base_relationships), base_cube, cube_names)],
         emitted_members, vname, issues)
     out[view_file(vname)] = [view]
     return out
 
 
-def _pick_base_cube(model_name, datasets, relationships, hint):
+def _pick_base_cube(model_name, datasets, relationships, hint, cube_names):
     """Choose the cube a generated view is rooted at: an explicit hint, else the
-    dataset that is never a relationship `to` (the FK sink of a many-to-one star)."""
+    one dataset that no Cube join targets.
+
+    A join is declared on `from` unless the CUBE stash puts it on `to`
+    (`declared_join_ends`), so for plain many-to-one relationships this is the FK
+    sink of the star. Counting `to` instead rooted the view on the wrong side of a
+    join declared on `to`, and Cube cannot follow that join from there."""
     if hint is not None:
         if hint not in datasets:
             raise ConversionError(
@@ -2604,14 +2610,11 @@ def _pick_base_cube(model_name, datasets, relationships, hint):
         raise ConversionError(
             f"Model '{model_name}': {len(datasets)} datasets but no relationships; "
             f"name the view's base cube with --base-cube.")
-    incoming = {name: 0 for name in datasets}
-    for rel in relationships:
-        incoming[rel["to"]] += 1
-    roots = [n for n in datasets if incoming[n] == 0]
+    roots = join_roots(datasets, relationships, cube_names)
     if not roots:
         raise ConversionError(
-            f"Model '{model_name}': every dataset is a relationship target (the "
-            f"graph has a cycle); name the view's base cube with --base-cube.")
+            f"Model '{model_name}': every dataset is the target of a Cube join (the "
+            f"join graph has a cycle); name the view's base cube with --base-cube.")
     if len(roots) > 1:
         raise ConversionError(
             f"Model '{model_name}': multiple candidate base cubes {sorted(roots)}; "

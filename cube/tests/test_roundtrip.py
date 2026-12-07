@@ -303,6 +303,34 @@ def test_an_edited_generated_view_is_stashed_verbatim_again():
     assert stash["mapped_view"] == "ecommerce"
 
 
+def test_a_one_to_many_relationship_does_not_freeze_the_generated_view():
+    """Export declares `customer -> orders` (OneToMany) on customer and roots the
+    view there. Import flips the join so `from` is orders, the many side. Predicting
+    the root from `to` then expected orders, so the unedited view was stashed as if
+    a user had curated it, and a dataset added afterwards never reached it."""
+    from _util import stash_of
+    files, _ = convert_ossie_to_cube(load_fixture("credit_fanout.ossie.yaml"))
+    view = parse(files["model/views/credit_fanout.yml"])["views"][0]
+    assert view["cubes"][0] == {"join_path": "customer", "includes": "*"}
+
+    ossie2, _ = convert_cube_to_ossie(files)
+    doc = parse(ossie2)
+    assert "views" not in stash_of(doc)
+
+    doc["datasets"].append({
+        "name": "region", "source": "analytics.public.region",
+        "primary_key": ["region_id"],
+        "fields": [{"name": "region_id", "expression": {"sql": "region_id"}}]})
+    customer = next(d for d in doc["datasets"] if d["name"] == "customer")
+    customer["fields"].append({"name": "region_id", "expression": {"sql": "region_id"}})
+    doc["relationships"].append({
+        "name": "customer_to_region", "from": "customer", "from_columns": ["region_id"],
+        "to": "region", "to_columns": ["region_id"]})
+    files2, _ = convert_ossie_to_cube(yaml.safe_dump(doc, sort_keys=False))
+    view2 = parse(files2["model/views/credit_fanout.yml"])["views"][0]
+    assert "customer.region" in [c["join_path"] for c in view2["cubes"]]
+
+
 def test_ossie_only_constructs_are_parked_not_dropped():
     """`unique_keys` and a foreign vendor's extensions have no Cube field, so they
     ride under `meta.ossie` and come back intact."""

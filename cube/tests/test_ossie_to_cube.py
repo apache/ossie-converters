@@ -972,6 +972,74 @@ def test_unknown_base_cube_is_rejected():
         convert_ossie_to_cube(_ossie(_TWO_DATASETS, _REL), base_cube="nope")
 
 
+_REL_DECLARED_ON_USERS = _REL + indent(dedent("""\
+    nonportable_extensions:
+      - vendor_name: CUBE
+        data:
+          declared_on: users
+          relationship: one_to_many
+    """), "    ")
+
+
+def test_generated_view_follows_a_join_declared_on_to():
+    """Cube follows a join only from the cube it is declared on. Rooted at `from`,
+    this view's `orders.users` path ran against the join, and Cube 1.7.22 rejected
+    every query on it ("Can't find join path")."""
+    files, _ = convert_ossie_to_cube(_ossie(_TWO_DATASETS, _REL_DECLARED_ON_USERS))
+    assert _cubes(files, "model/cubes/users.yml")["users"]["joins"][0]["name"] == "orders"
+    view = parse(files["model/views/shop.yml"])["views"][0]
+    assert view["cubes"] == [
+        {"join_path": "users", "includes": "*"},
+        {"join_path": "users.orders", "includes": "*", "prefix": True},
+    ]
+
+
+def test_a_cross_cube_model_metric_lands_on_the_view_root():
+    """The model's base cube hosts a metric spanning several cubes, and it is the
+    root of the generated view, so both follow the declared join direction."""
+    metrics = ("  metrics:\n  - name: amount_per_user\n    expression:\n"
+               "      sql: SUM(orders.amount) / COUNT(users.id)\n")
+    files, _ = convert_ossie_to_cube(
+        _ossie(_TWO_DATASETS, _REL_DECLARED_ON_USERS, metrics))
+    users = _cubes(files, "model/cubes/users.yml")["users"]
+    assert "amount_per_user" in by_name(users["measures"])
+    orders = _cubes(files)["orders"]
+    assert "amount_per_user" not in by_name(orders.get("measures") or [])
+
+
+def test_a_base_cube_against_the_join_direction_leaves_the_cube_out_and_says_so():
+    """`--base-cube users` with the join declared on orders: a `users.orders` path
+    runs against the join and Cube cannot query it, so orders is left out of the
+    view, with an issue rather than silently."""
+    files, issues = convert_ossie_to_cube(_ossie(_TWO_DATASETS, _REL), base_cube="users")
+    view = parse(files["model/views/shop.yml"])["views"][0]
+    assert view["cubes"] == [{"join_path": "users", "includes": "*"}]
+    [issue] = [i for i in issues.of_type(IssueType.APPROXIMATED)
+               if i.element_name == "view 'shop'"]
+    assert "orders" in issue.detail and "declared" in issue.detail
+
+
+def test_two_one_to_many_dimensions_still_need_a_base_cube():
+    """Both joins are declared on the `from` (one) side, so no cube reaches the
+    other two along them, and no single view root exists."""
+    datasets = _TWO_DATASETS + (
+        "  - name: products\n"
+        "    source: sales.public.products\n"
+        "    primary_key: [id]\n"
+        "    fields:\n"
+        "    - name: id\n"
+        "      expression: {sql: id}\n")
+    rels = ("  relationships:\n"
+            "  - name: users_to_orders\n    from: users\n    to: orders\n"
+            "    from_columns: [id]\n    to_columns: [user_id]\n"
+            "    cardinality: OneToMany\n"
+            "  - name: products_to_orders\n    from: products\n    to: orders\n"
+            "    from_columns: [id]\n    to_columns: [id]\n"
+            "    cardinality: OneToMany\n")
+    with pytest.raises(ConversionError, match="multiple candidate base cubes"):
+        convert_ossie_to_cube(_ossie(datasets, rels))
+
+
 def test_synonyms_reach_cube_as_prose_and_are_parked_structurally():
     """Cube has no synonyms field; its docs express them as ai_context prose. The
     structured list is parked so the Ossie round trip stays exact."""

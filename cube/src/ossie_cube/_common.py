@@ -1061,10 +1061,41 @@ def ossie_expr_to_cube_sql(expr, own_cube, tables):
 # produces on its own -- the same predict-what-export-does pattern the measure
 # classification uses.
 
+def declared_join_ends(rel, cube_names):
+    """(declaring, target): the datasets a relationship's Cube join goes between.
+
+    Export declares the join on `from` unless the CUBE stash records it on `to`
+    (an imported `one_to_many` join, or a `one_to_one` declared there). A stash
+    naming neither endpoint is ignored, as the join builder ignores it. Cube follows
+    a join only from the cube it is declared on, so the root of a generated view and
+    its join paths have to follow this direction too.
+    """
+    declared_on = read_stash(rel).get("declared_on")
+    if declared_on is not None and declared_on == cube_names[rel["to"]]:
+        return rel["to"], rel["from"]
+    return rel["from"], rel["to"]
+
+
+def join_roots(names, relationships, cube_names):
+    """The datasets in `names` that no Cube join targets, in `names` order.
+
+    These are the candidate roots of a generated view: a view's join paths start
+    at its root and follow joins from their declaring cube, so a dataset that some
+    join targets is reached from that join's declaring side instead.
+    """
+    targeted = {declared_join_ends(rel, cube_names)[1] for rel in relationships}
+    return [name for name in names if name not in targeted]
+
+
 def generated_view_cubes(cube_names, relationships, base, emitted_members, view_name,
                 issues):
     """Build a generated view's `cubes:` list: the base cube plus every cube
     reachable from it, each addressed by its full `join_path`.
+
+    A join path follows each join from the cube it is declared on, the only
+    direction Cube can follow: Cube rejects every query on a view whose path runs
+    the other way ("Can't find join path"). A cube that is related to the base only
+    against that direction is left out and reported.
 
     A view flattens every included member into one namespace, and Cube refuses one
     where two members collide ("Included member 'id' conflicts with existing member").
@@ -1073,10 +1104,13 @@ def generated_view_cubes(cube_names, relationships, base, emitted_members, view_
     its members to `<cube>_<member>` within the view only.
     """
     adjacency = {}
+    linked = {}
     for rel in relationships:
-        a, b = cube_names[rel["from"]], cube_names[rel["to"]]
+        own, other = declared_join_ends(rel, cube_names)
+        a, b = cube_names[own], cube_names[other]
         adjacency.setdefault(a, []).append(b)
-        adjacency.setdefault(b, []).append(a)
+        linked.setdefault(a, set()).add(b)
+        linked.setdefault(b, set()).add(a)
 
     def members(cname):
         return emitted_members.get(cname) or []
@@ -1121,6 +1155,23 @@ def generated_view_cubes(cube_names, relationships, base, emitted_members, view_
             queue.append(neighbor)
     # A cube no relationship reaches cannot be addressed by a join path, so it is
     # simply not part of the generated view; it is still exported and joinable.
+    # One that is related to the base, but only against a join's declared
+    # direction, is left out too. That one is reported: the model relates it, and
+    # without a note it would vanish from the view silently.
+    related, pending = {base}, [base]
+    while pending:
+        for neighbor in linked.get(pending.pop(), ()):
+            if neighbor not in related:
+                related.add(neighbor)
+                pending.append(neighbor)
+    unreachable = sorted(related - set(paths))
+    if unreachable:
+        issues.add(
+            IssueType.APPROXIMATED, f"view '{view_name}'",
+            f"dataset(s) {', '.join(unreachable)} are left out of the generated view: "
+            f"they relate to its base '{base}' only against the direction a Cube join "
+            f"is declared in, and a view's join path can follow a join only from its "
+            f"declaring cube. They remain queryable on their own cubes.")
     return entries
 
 
