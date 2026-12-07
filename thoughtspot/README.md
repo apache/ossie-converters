@@ -104,6 +104,7 @@ for what gets declared and why.
 | `dataset.source` | `db`.`schema`.`db_table`, or `sql_query` for a SQL View | A dotted part is stashed individually (`source_parts`) when the joined form would be ambiguous |
 | `dataset.fields` | Table `columns[]` (physical) or Model `formulas[]` + surfacing `columns[]` entry (computed) | A computed field is attributed to the one dataset every column reference in its expression resolves to; ambiguous or cross-dataset references raise an issue instead of guessing |
 | `relationship` | `model_tables[].joins[]` (inline) or Table `joins_with[]` (referencing) | `from_columns`/`to_columns` are the join's equality pairs; a join with a non-equality residual (range/ASOF) narrows the same pairs, with the verbatim condition stashed — see [the payload section](#the-nonportable_extensionsthoughtspot-payload) below |
+| `relationship.cardinality` | the join's `cardinality` | `ManyToOne`, `OneToMany` and `OneToOne` map to `MANY_TO_ONE`, `ONE_TO_MANY` and `ONE_TO_ONE`; a missing value is `MANY_TO_ONE` unless an earlier import stashed one. Import writes `OneToOne` only: a `ONE_TO_MANY` join becomes a many-to-one relationship with its endpoints swapped. See [Relationship cardinality](#relationship-cardinality) |
 | `dataset.primary_key` / `unique_keys` | *(not native to TML)* | TML declares no keys; Ossie's are derived from to-one relationships targeting the dataset and both sides of one-to-one relationships, excluding joins with residual predicates |
 | `metric` | Model `formulas[]` + surfacing `columns[]` entry with `column_type: MEASURE` | Three TML shapes compose into one metric: a bare aggregate formula, a scalar formula plus the surfacing column's `aggregation`, or a physical column plus `aggregation` |
 | `field`/`metric` `expression.sql` / `expression.nonportable_dialects` | `formulas[].expr` or a physical `db_column_name` | Read from either location, `sql` first; written to `nonportable_dialects[]`, and to `sql` as well when a portable form exists. See [Expression translation](#expression-translation-what-is-not-translated-and-why) |
@@ -183,6 +184,32 @@ general `AGG` composition remain unsupported and are reported rather than approx
 A direct `AGG(source.measure)` continues to use the pre-aggregated measure-column
 path: it requires a declared metric datatype and cannot be replaced by an ordinary
 aggregate or read as a physical source column.
+
+### Relationship cardinality
+
+Export maps explicit Ossie `ManyToOne`, `OneToMany`, and `OneToOne` to native
+TML cardinality, taking precedence over older ThoughtSpot metadata. Invalid
+portable values produce `TS-JOIN-CARDINALITY-INVALID` and no join is written.
+
+Without an explicit value, the cardinality stashed by an earlier import is
+used, and a relationship with none defaults to `MANY_TO_ONE`. The stash is
+checked against the portable value the import wrote beside it (the
+`cardinality_portable_witness` key). If an imported `cardinality: OneToOne` has
+since been deleted, which means `ManyToOne`, the stashed `ONE_TO_ONE` is
+dropped, `MANY_TO_ONE` is written, and `TS-JOIN-CARDINALITY-STALE` reports it.
+A document imported before this witness existed has none and keeps its stashed
+cardinality.
+
+Import exposes native `ONE_TO_ONE` as portable `OneToOne`. Native `ONE_TO_MANY`
+continues to normalize to an equivalent many-to-one Ossie relationship with
+endpoints and key pairs reversed, preserving existing names and round trips.
+When export restores this historical TML direction, an explicit Ossie
+cardinality is reversed with it so its meaning remains relative to the live
+Ossie endpoints. Existing witnesses still guard stale endpoint metadata.
+
+Key preservation follows the one side of the emitted cardinality. Wholly equi
+one-to-one imports derive key candidates on both datasets; residual predicates
+still prevent inferring an unconditional uniqueness constraint.
 
 ### What a join type is assumed to be
 
@@ -405,22 +432,3 @@ over time. `expressions/reverse.py`'s classified inventory of ThoughtSpot-only f
 is a candidate foundation for a future, more ambitious `TML → Ossie` composition
 strategy, once that expansion is deliberately taken on rather than folded into this
 release.
-
-### Relationship cardinality
-
-Export maps explicit Ossie `ManyToOne`, `OneToMany`, and `OneToOne` to native
-TML cardinality, taking precedence over older ThoughtSpot metadata. Invalid
-portable values produce `TS-JOIN-CARDINALITY-INVALID` and no join is written.
-Without an explicit value, existing native round-trip metadata is retained;
-a relationship with no metadata defaults to `MANY_TO_ONE`.
-
-Import exposes native `ONE_TO_ONE` as portable `OneToOne`. Native `ONE_TO_MANY`
-continues to normalize to an equivalent many-to-one Ossie relationship with
-endpoints and key pairs reversed, preserving existing names and round trips.
-When export restores this historical TML direction, an explicit Ossie
-cardinality is reversed with it so its meaning remains relative to the live
-Ossie endpoints. Existing witnesses still guard stale endpoint metadata.
-
-Key preservation follows the one side of the emitted cardinality. Wholly equi
-one-to-one imports derive key candidates on both datasets; residual predicates
-still prevent inferring an unconditional uniqueness constraint.
