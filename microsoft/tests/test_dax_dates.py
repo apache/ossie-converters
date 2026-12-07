@@ -103,6 +103,16 @@ def _parses_everywhere(sql):
         ("DATEDIFF([Stamp], [Stamp], SECOND)", "DATEDIFF(second, created_at, created_at)"),
         ("DATEDIFF([Placed], DATE(2026, 1, 1), MONTH) + 1",
          "DATEDIFF(month, placed_on, DATE '2026-01-01') + 1"),
+        # DATEDIFF is a function call, so it is an atom: it composes under *, DIVIDE and
+        # the right operand of - without parentheses.
+        ("DATEDIFF([Placed], DATE(2026, 1, 1), MONTH) * 2",
+         "DATEDIFF(month, placed_on, DATE '2026-01-01') * 2"),
+        ("2 * DATEDIFF([Placed], DATE(2026, 1, 1), MONTH)",
+         "2 * DATEDIFF(month, placed_on, DATE '2026-01-01')"),
+        ("1 - DATEDIFF([Placed], DATE(2026, 1, 1), MONTH)",
+         "1 - DATEDIFF(month, placed_on, DATE '2026-01-01')"),
+        ("DIVIDE(DATEDIFF([Placed], DATE(2026, 1, 1), DAY), 7)",
+         "DATEDIFF(day, placed_on, DATE '2026-01-01') / NULLIF(7, 0)"),
     ],
 )
 def test_date_functions_in_calculated_columns(dax, sql):
@@ -130,6 +140,15 @@ def test_date_functions_in_calculated_columns(dax, sql):
          "COALESCE(MAX('Sales'[OrderDate]), DATE(2000, 1, 1)), DAY)",
          "DATEDIFF(day, COALESCE(MIN(Sales.OrderDate), DATE '2000-01-01'), "
          "COALESCE(MAX(Sales.OrderDate), DATE '2000-01-01'))"),
+        # Composition: the boundary count in a product, and under DIVIDE.
+        ("DATEDIFF(COALESCE(MIN('Sales'[OrderDate]), DATE(2000, 1, 1)), "
+         "COALESCE(MAX('Sales'[OrderDate]), DATE(2000, 1, 1)), DAY) * 2",
+         "DATEDIFF(day, COALESCE(MIN(Sales.OrderDate), DATE '2000-01-01'), "
+         "COALESCE(MAX(Sales.OrderDate), DATE '2000-01-01')) * 2"),
+        ("DIVIDE(DATEDIFF(COALESCE(MIN('Sales'[OrderDate]), DATE(2000, 1, 1)), "
+         "COALESCE(MAX('Sales'[OrderDate]), DATE(2000, 1, 1)), DAY), 7)",
+         "DATEDIFF(day, COALESCE(MIN(Sales.OrderDate), DATE '2000-01-01'), "
+         "COALESCE(MAX(Sales.OrderDate), DATE '2000-01-01')) / NULLIF(7, 0)"),
     ],
 )
 def test_date_functions_in_measures(dax, sql):
