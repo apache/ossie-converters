@@ -136,7 +136,8 @@ def _export_name(name: Optional[str], ext: dict[str, Any]) -> Optional[str]:
     if not ext or ext.get("explicit_name"):
         return name
     # Without an alias, the importer used the ID as the unnamed object's name.
-    return name if ext.get("id") and name != ext["id"] else None
+    # Only imported objects carry an `id`, so any other name was written in Ossie.
+    return None if ext.get("id") and name == ext["id"] else name
 
 
 def _resolve_formula(

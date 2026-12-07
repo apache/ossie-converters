@@ -413,11 +413,16 @@ class SigmaToOssieConverter:
                     metric_ext["imported_name"] = alias
                     if metric.get("name"):
                         metric_ext["original_name"] = metric_name
+                    clash = (
+                        "Multiple metrics use this name."
+                        if metric.get("name")
+                        else "This unnamed metric's ID is also the name or ID of another metric."
+                    )
                     issues.append(
                         ConverterIssue(
                             ConverterIssueType.METRIC_RENAMED,
                             f"{dataset_name}.{metric_name}",
-                            f"Multiple metrics use this name. Imported as '{alias}' at model scope.",
+                            f"{clash} Imported as '{alias}' at model scope.",
                         )
                     )
                     metric_name = alias
