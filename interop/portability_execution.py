@@ -268,6 +268,8 @@ def _resolve_dataset(tree, datasets, home=None):
                 f"bare reference {column.name!r} matches {len(owners)} datasets"
             )
         used.add(owners[0])
+    if not used and home is not None:
+        used.add(home)
     if not used and len(datasets) == 1:
         used = set(datasets)
     if len(used) != 1:

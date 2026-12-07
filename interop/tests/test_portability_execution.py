@@ -556,6 +556,25 @@ def test_a_dataset_scoped_metric_is_found_and_run():
 
 
 @requires_engine
+def test_scoped_count_star_uses_its_declaring_dataset():
+    src, returned, _ = _scoped("COUNT(*)", "COUNT(amount)")
+    (finding,) = execute.check(src, returned).findings
+    assert finding.name == "sales.total"
+    assert finding.outcome == execute.DIFFERENT
+    assert (finding.authored_result, finding.returned_result) == (1, 0)
+
+
+@requires_engine
+def test_model_scoped_count_star_still_needs_an_unambiguous_dataset():
+    src, returned, _ = _scoped("COUNT(*)", "COUNT(sales.amount)")
+    for document in (src, returned):
+        document["metrics"] = document["datasets"][0].pop("metrics")
+    (finding,) = execute.check(src, returned).findings
+    assert finding.outcome == execute.NOT_RUN
+    assert "metric references no dataset" in finding.detail
+
+
+@requires_engine
 def test_a_dataset_scoped_metric_requalified_is_same():
     src, returned, graded = _scoped("SUM(amount)", "SUM(sales.amount)")
     (finding,) = execute.check(src, returned, graded=graded).findings
