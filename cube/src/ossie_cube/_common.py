@@ -169,11 +169,17 @@ class _OssieYamlLoader(_Yaml12Loader):
                 continue
             if not isinstance(key_node, yaml.ScalarNode):
                 continue
-            key = (key_node.tag, key_node.value)
+            # SafeLoader normalizes `!!value` keys to strings while flattening
+            # mappings, so compare them as strings here as well.  Constructing
+            # every other scalar preserves YAML's normal key equivalence.
+            if key_node.tag == "tag:yaml.org,2002:value":
+                key = self.construct_scalar(key_node)
+            else:
+                key = self.construct_object(key_node, deep=True)
             if key in seen:
                 raise yaml.constructor.ConstructorError(
                     "while composing a mapping", node.start_mark,
-                    f"found duplicate key {key_node.value!r}", key_node.start_mark)
+                    f"found duplicate key {key!r}", key_node.start_mark)
             seen.add(key)
         return node
 
