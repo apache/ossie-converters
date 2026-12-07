@@ -145,7 +145,6 @@ class _Side:
     """One document's half of a check: its metric and its dataset view."""
 
     dataset: str
-    tag: str
     metric_sql: str
     fields: dict  # field name -> DuckDB SQL over the physical columns
     columns: dict  # physical column -> Ossie datatype (or None)
@@ -322,14 +321,22 @@ def _literals(tree):
     return numbers, strings
 
 
-def _prepare(document, metric_name, prefer=None):
+def _rewrite_tag(authored, returned):
+    """Match the grader's first changed shared dialect, otherwise use each primary."""
+    core = grader()
+    before = core._dialect_map(authored)
+    after = core._dialect_map(returned)
+    for tag, text in before.items():
+        if tag in core.PORTABLE_DIALECTS and tag in after and text != after[tag]:
+            return tag
+    return None
+
+
+def _prepare(document, metric_name, expression, home, prefer):
     """Resolve one document's metric to a single dataset and build that dataset's view."""
     from sqlglot import exp
 
-    metric, home = _find_metric(document, metric_name)
-    if metric is None:
-        raise NotRunnable("not returned under the same name")
-    tag, text = _portable_text(metric.get("expression"), prefer)
+    _, text = _portable_text(expression, prefer)
     if text is None:
         raise NotRunnable("vendor dialect: no ANSI_SQL or OSSIE_SQL_2026 expression")
     tree = _parse(text, f"metric {metric_name!r}")
@@ -343,7 +350,7 @@ def _prepare(document, metric_name, prefer=None):
             )
         _strip_qualifier(column)
     return _Side(
-        dataset_name, tag, tree.sql(dialect="duckdb"), view, columns, *_literals(tree)
+        dataset_name, tree.sql(dialect="duckdb"), view, columns, *_literals(tree)
     )
 
 
@@ -650,8 +657,15 @@ def _check_metric(name, input_document, returned_document):
     except ImportError as exc:
         return Check(name, NOT_RUN, f"{exc.name or 'a dependency'} is not installed")
     try:
-        authored = _prepare(input_document, name)
-        returned = _prepare(returned_document, name, prefer=authored.tag)
+        before, before_home = _find_metric(input_document, name)
+        after, after_home = _find_metric(returned_document, name)
+        if before is None or after is None:
+            raise NotRunnable("not returned under the same name")
+        source_expr = before.get("expression")
+        returned_expr = after.get("expression")
+        prefer = _rewrite_tag(source_expr, returned_expr)
+        authored = _prepare(input_document, name, source_expr, before_home, prefer)
+        returned = _prepare(returned_document, name, returned_expr, after_home, prefer)
         if authored.dataset.lower() != returned.dataset.lower():
             raise NotRunnable(
                 f"authored over {authored.dataset!r}, returned over {returned.dataset!r}"
