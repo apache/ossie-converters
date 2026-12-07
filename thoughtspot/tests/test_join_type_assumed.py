@@ -374,3 +374,53 @@ class TestPortableCardinality:
             else:
                 assert (restored["from"], restored["to"]) == ("ORDERS", "CUSTOMERS")
                 assert restored.get("cardinality", "ManyToOne") == portable
+
+
+class TestCardinalityKeyEvidence:
+    def test_only_one_side_keys_are_preserved(self):
+        for cardinality, unused in [("ManyToOne", {"ORDERS"}),
+                                    ("OneToMany", {"CUSTOMERS"}),
+                                    ("OneToOne", set())]:
+            model = _model()
+            model["datasets"][1] = _dataset("CUSTOMERS", ["ID", "NAME"])
+            model["relationships"][0]["to_columns"] = ["ID"]
+            model["relationships"][0]["cardinality"] = cardinality
+            for dataset in model["datasets"]:
+                key = ["ID"] if dataset["name"] == "CUSTOMERS" else ["CUSTOMER_ID"]
+                dataset["primary_key"] = key
+                dataset["unique_keys"] = [list(key)]
+            log = IssueLog()
+            build_model(model, [_table("ORDERS", ["CUSTOMER_ID", "AMOUNT"]),
+                                _table("CUSTOMERS", ["ID", "NAME"])], log)
+            issues = _issues(log, "TS-MODEL-DATASET-KEY-UNUSED")
+            assert {i["object_ref"].split(":", 1)[1] for i in issues} == unused
+            assert len(issues) == 2 * len(unused)  # Both primary and unique keys.
+
+    def test_legacy_endpoint_restoration_keeps_live_one_side_key_evidence(self):
+        from ossie_thoughtspot.constants import (
+            RELATIONSHIP_STASH_ENDPOINTS_SWAPPED,
+            RELATIONSHIP_STASH_ENDPOINTS_SWAPPED_WITNESS,
+        )
+
+        for cardinality, unused in [("ManyToOne", {"ORDERS"}),
+                                    ("OneToMany", {"CUSTOMERS"}),
+                                    ("OneToOne", set())]:
+            model = _model()
+            model["datasets"][1] = _dataset("CUSTOMERS", ["ID", "NAME"])
+            model["relationships"][0]["to_columns"] = ["ID"]
+            rel = model["relationships"][0]
+            rel["cardinality"] = cardinality
+            rel["nonportable_extensions"] = _stash_ext(**{
+                "cardinality": "ONE_TO_MANY",
+                RELATIONSHIP_STASH_ENDPOINTS_SWAPPED: True,
+                RELATIONSHIP_STASH_ENDPOINTS_SWAPPED_WITNESS: [
+                    rel["from"], rel["to"], rel["from_columns"], rel["to_columns"],
+                ],
+            })
+            for dataset in model["datasets"]:
+                dataset["primary_key"] = ["ID"] if dataset["name"] == "CUSTOMERS" else ["CUSTOMER_ID"]
+            log = IssueLog()
+            build_model(model, [_table("ORDERS", ["CUSTOMER_ID", "AMOUNT"]),
+                                _table("CUSTOMERS", ["ID", "NAME"])], log)
+            issues = _issues(log, "TS-MODEL-DATASET-KEY-UNUSED")
+            assert {i["object_ref"].split(":", 1)[1] for i in issues} == unused

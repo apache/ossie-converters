@@ -1771,3 +1771,31 @@ class TestRelationshipNamesAreUniqueAcrossTheModel:
     def test_the_rename_is_reported(self):
         codes = [i["code"] for i in self._convert_two_joins_between_one_pair().issues.as_dicts()]
         assert "TS-RELATIONSHIP-NAME-COLLISION" in codes
+
+
+def test_one_to_one_derives_source_key_alongside_existing_inbound_key():
+    for residual in ["", " AND [PROFILES::Id] > 0"]:
+        people = _table("PEOPLE", columns=[_column("Id", "ID", "INT64")])
+        profiles = _table("PROFILES", columns=[_column("Id", "ID", "INT64"),
+                                                _column("Person Id", "PERSON_ID", "INT64")])
+        visits = _table("VISITS", columns=[_column("Profile Id", "PROFILE_ID", "INT64")])
+        model = _model(model_tables=[
+            {"name": "VISITS", "joins": [{"with": "PROFILES", "type": "LEFT_OUTER",
+                "cardinality": "MANY_TO_ONE", "on": "[VISITS::Profile Id] = [PROFILES::Id]"}]},
+            {"name": "PROFILES", "joins": [{"with": "PEOPLE", "type": "LEFT_OUTER",
+                "cardinality": "ONE_TO_ONE", "on": "[PROFILES::Person Id] = [PEOPLE::Id]" + residual}]},
+            {"name": "PEOPLE"},
+        ])
+        converted = convert(_document_set(model, visits, profiles, people))
+        datasets = {ds["name"]: ds for ds in converted.model["datasets"]}
+        assert datasets["PROFILES"]["unique_keys"] == ([["ID"]] if residual else [["ID"], ["PERSON_ID"]])
+        if residual:
+            # The equality columns of a conditional 1:1 do not prove uniqueness.
+            assert datasets["PROFILES"]["primary_key"] == ["ID"]
+            assert not datasets["PEOPLE"].get("unique_keys")
+        else:
+            assert "primary_key" not in datasets["PROFILES"]
+            assert datasets["PEOPLE"]["primary_key"] == ["ID"]
+            rel = next(r for r in converted.model["relationships"] if r["from"] == "PROFILES")
+            assert rel["cardinality"] == "OneToOne"
+            assert any(set(key) <= set(rel["from_columns"]) for key in datasets["PROFILES"]["unique_keys"])

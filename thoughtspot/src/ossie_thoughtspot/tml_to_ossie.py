@@ -3307,6 +3307,17 @@ def convert(document_set: DocumentSet) -> OssieConversion:
                 model_stash.setdefault(MODEL_STASH_UNREPRESENTABLE_JOINS, []).append(unrepresentable)
             if candidate is not None:
                 key_candidates.append(candidate)
+                if relationship is not None and relationship.get("cardinality") == "OneToOne":
+                    # A wholly equi 1:1 proves keys on both datasets. Reuse
+                    # the residual flag so a narrowed join cannot manufacture
+                    # an unconditional source-side uniqueness constraint.
+                    key_candidates.append(keys.Relationship(
+                        name=relationship["name"],
+                        to_dataset=relationship["from"],
+                        to_columns=relationship["from_columns"],
+                        cardinality="ONE_TO_ONE",
+                        has_residual_predicates=candidate.has_residual_predicates,
+                    ))
 
     # -- Phase 5: keys -----------------------------------------------------
     for prefix in dataset_order:
