@@ -138,6 +138,10 @@ and date functions, only for a date that can never be BLANK (DAX reads a BLANK d
 December 1899, so ``YEAR(BLANK())`` is 1899, where SQL gives NULL): ``YEAR``, ``QUARTER``,
 ``MONTH`` and ``DAY`` of a date or datetime, and ``HOUR``, ``MINUTE`` and ``SECOND`` of a
 datetime (DAX gives 0 for a date-only value, while the spec's ``HOUR`` takes a timestamp);
+``WEEKDAY(date, t)`` for a date that can never be BLANK and a literal ``t`` of 1, 2 or 3
+(default 1), by the spec's ``EXTRACT(DAYOFWEEK FROM date)``, the ISO day number (Monday 1 ..
+Sunday 7): ``t`` = 2 is that day, ``t`` = 3 is that day minus 1, and ``t`` = 1 is
+``MOD(day, 7) + 1`` (Sunday 1 .. Saturday 7); the other return types are refused;
 ``DATE(y, m, d)`` with integer literals for a valid date from 1900 on -> ``DATE 'YYYY-MM-DD'``
 (DAX shifts earlier years and rolls out-of-range months and days over);
 ``EDATE(date, n)`` -> ``DATEADD(month, n, date)`` for a date-only value and an integer
@@ -167,7 +171,8 @@ of its own table (row context). The same rules apply, plus:
 * A column declared ``int64`` holds a whole number and one declared ``decimal`` a fixed
   decimal (four decimal places). Such a column is translated only when its expression
   is one already, by DAX's own typing, so that no conversion is needed: an integer
-  literal, an ``int64`` column, ``LEN`` and the date parts are whole numbers, a
+  literal, an ``int64`` column, ``LEN``, the date parts, ``DATEDIFF`` and ``WEEKDAY`` are
+  whole numbers, a
   ``decimal`` column is a fixed decimal, ``+``, ``-`` and ``*`` of whole numbers give a
   whole number, and ``+`` and ``-`` of fixed decimals and whole numbers, and ``*`` of a
   fixed decimal and a whole number, give a fixed decimal. A whole number also fits a
@@ -358,7 +363,7 @@ TRANSLATED_FUNCTIONS = frozenset(_AGGREGATES) | frozenset(
     "TRUE", "FALSE", "AND", "OR", "NOT",
     "LEFT", "RIGHT", "MID", "LEN", "UPPER", "LOWER", "CONCATENATE",
     "YEAR", "QUARTER", "MONTH", "DAY", "HOUR", "MINUTE", "SECOND", "DATE", "EDATE",
-    "EOMONTH", "DATEDIFF",
+    "EOMONTH", "DATEDIFF", "WEEKDAY",
 } | frozenset(("COUNT", "DISTINCTCOUNT", "MEDIAN", "PERCENTILE.INC", "STDEV.S", "VAR.S")) | (
     frozenset(("SUMX", "AVERAGEX", "MINX", "MAXX", "COUNTX", "MEDIANX", "PERCENTILEX.INC",
                "STDEVX.S", "VARX.S"))) | frozenset(("EVEN", "ISO.CEILING", "SQRTPI", "COUNTAX"))
@@ -1182,6 +1187,38 @@ class _Translator:
                 f"DATE_TRUNC('month', {value.text}))) AS DATE)")
         return _Sql(text, _ATOM, False, _DATE)
 
+    def weekday(self, node, variables):
+        """WEEKDAY(date, return_type) from the spec's ISO day number, DAYOFWEEK.
+
+        DAYOFWEEK is Monday 1 .. Sunday 7 (apache/ossie#848). DAX return type 2 is the same
+        numbering; type 3 (Monday 0) is that minus 1; type 1 (Sunday 1 .. Saturday 7) is
+        MOD(ISO, 7) + 1: Sunday's ISO 7 gives 0 + 1, Saturday's 6 gives 6 + 1. MOD is only
+        taken over these positive values, so the sign convention of MOD does not matter.
+        """
+        if len(node.args) not in (1, 2):
+            raise _RefusedError("WEEKDAY takes 1 or 2 arguments")
+        return_type = 1
+        if len(node.args) == 2:
+            arg = node.args[1]
+            if not (isinstance(arg, Number) and _INTEGER.fullmatch(arg.text)):
+                raise _RefusedError(
+                    "WEEKDAY is translated only with a literal return_type (1, 2 or 3)"
+                )
+            return_type = int(arg.text)
+        if return_type not in (1, 2, 3):
+            raise _RefusedError(
+                f"WEEKDAY return_type {return_type} is not translated: only 1, 2 and 3 are, "
+                "and the 11 to 17 numbering is a later tier"
+            )
+        value = self.date_value(node.args[0], variables, "WEEKDAY")
+        iso_day = f"EXTRACT(DAYOFWEEK FROM {value.text})"
+        # Every return type is a whole number: EXTRACT and MOD of integers are integers.
+        if return_type == 2:
+            return _Sql(iso_day, _ATOM, False, _NUM, _WHOLE)
+        if return_type == 3:
+            return _Sql(f"{iso_day} - 1", _ADD, False, _NUM, _WHOLE)
+        return _Sql(f"MOD({iso_day}, 7) + 1", _ADD, False, _NUM, _WHOLE)
+
     # --- row context ------------------------------------------------------------
 
     def row_column(self, name):
@@ -1504,6 +1541,7 @@ _DATE_FUNCTIONS = {
     "EDATE": "edate",
     "EOMONTH": "eomonth",
     "DATEDIFF": "datediff",
+    "WEEKDAY": "weekday",
 }
 
 #: DAX DATEDIFF intervals and the part of the spec's DATEDIFF for each. Both count the

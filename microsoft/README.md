@@ -785,8 +785,12 @@ day before the first of the month `n + 1` months on. `DATEDIFF(date1, date2, int
 (apache/ossie#816). Both values must be of the same kind, and `HOUR`, `MINUTE` and `SECOND`
 are counted only between datetimes. `WEEK` is refused: the spec's weeks start on Monday,
 and DAX does not document the week start of `DATEDIFF`.
-In a calculated column the date parts and `DATEDIFF` are whole numbers, so they are
-translated in a column declared `int64` as well as in one declared `double`.
+`WEEKDAY(date, t)` for a literal `t` of 1, 2 or 3 (default 1) is built on the spec's
+`EXTRACT(DAYOFWEEK FROM date)`, the ISO day number (Monday 1 to Sunday 7): `t` = 2 is that
+number, `t` = 3 is that number minus 1, and `t` = 1 is `MOD(number, 7) + 1`, which is Sunday
+1 to Saturday 7. The 11 to 17 return types are refused.
+In a calculated column the date parts, `DATEDIFF` and `WEEKDAY` are whole numbers, so they
+are translated in a column declared `int64` as well as in one declared `double`.
 
 ```
 LEFT([Code], 2)             ->  LEFT(code, 2)          (Code: isNullable false)
@@ -800,6 +804,8 @@ LEFT([Code], 2)             ->  LEFT(code, 2)          (Code: isNullable false)
 [Price] * 1.2               ->  refused in a column declared as decimal: DAX rounds
                                 the product to four decimal places
 YEAR([Booked])              ->  YEAR(booked_on)        (Booked: a date, isNullable false)
+WEEKDAY([Booked], 2)        ->  EXTRACT(DAYOFWEEK FROM booked_on)
+WEEKDAY([Booked])           ->  MOD(EXTRACT(DAYOFWEEK FROM booked_on), 7) + 1
 YEAR(MAX('Sales'[Date]))    ->  refused: a date that may be BLANK
 ```
 
