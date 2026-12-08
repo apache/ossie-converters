@@ -300,7 +300,16 @@ def test_unquoted_source_reads_cannot_choose_between_case_sensitive_columns():
 
 
 @pytest.mark.parametrize(
-    "function,native", [("ZEROIFNULL", "ifnull"), ("NULLIFZERO", "nullif")]
+    "function,native",
+    [
+        ("ZEROIFNULL", "ifnull ( [orders::Amount] , 0 )"),
+        # Not a mirror of the above: ThoughtSpot has no nullif (live-probed
+        # se-thoughtspot 2026-10-06), so NULLIFZERO composes a conditional.
+        (
+            "NULLIFZERO",
+            "if ( [orders::Amount] = 0 ) then null else [orders::Amount]",
+        ),
+    ],
 )
 @pytest.mark.parametrize("dialect", ["sql", "ANSI_SQL", "OSSIE_SQL_2026"])
 def test_existing_null_handling_functions_work_in_all_expression_scopes(
@@ -321,12 +330,9 @@ def test_existing_null_handling_functions_work_in_all_expression_scopes(
     ]
     result = convert(model)
     formulas = _formulas(result)
-    assert str(formulas["absolute"]["expr"]) == f"{native} ( [orders::Amount] , 0 )"
+    assert str(formulas["absolute"]["expr"]) == native
     for name in ("total", "global"):
-        assert (
-            str(formulas[name]["expr"])
-            == f"sum ( ({native} ( [orders::Amount] , 0 )) )"
-        )
+        assert str(formulas[name]["expr"]) == f"sum ( ({native}) )"
     assert not result.issues.has_errors(), result.issues.as_dicts()
 
 

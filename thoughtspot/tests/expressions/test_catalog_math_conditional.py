@@ -246,17 +246,24 @@ def test_nvl_is_alias_for_two_argument_coalesce_via_ifnull():
 
 
 def test_nvl2_has_no_native_three_way_null_function():
-    # No native three-way null function; the composition using isnotnull is
-    # exact.
+    # No native three-way null function, so the composition is exact. It
+    # negates isnull rather than calling isnotnull, which ThoughtSpot does not
+    # have: live-probed se-thoughtspot 2026-10-06, isnotnull ( [x] ) rejected
+    # with Search did not find "isnotnull (".
     row = CATALOG["NVL2(expr, not_null_result, null_result)"]
     assert row.classification is Classification.DIRECT
-    assert "isnotnull (" in row.template
+    assert "not ( isnull (" in row.template
+    assert "isnotnull" not in row.template
 
 
 def test_zeroifnull_and_nullifzero_are_mirror_images():
+    # Mirror images in meaning, not in shape. ifnull is native; nullif is not
+    # (same probe), so NULLIFZERO composes a conditional with a null branch,
+    # which the probe confirmed is accepted as a branch value.
     zeroifnull = CATALOG["ZEROIFNULL(expr)"]
     nullifzero = CATALOG["NULLIFZERO(expr)"]
     assert zeroifnull.classification is Classification.DIRECT
     assert nullifzero.classification is Classification.DIRECT
     assert "ifnull (" in zeroifnull.template
-    assert "nullif (" in nullifzero.template
+    assert "then null else" in nullifzero.template
+    assert "nullif (" not in nullifzero.template

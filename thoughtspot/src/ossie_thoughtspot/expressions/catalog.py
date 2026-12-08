@@ -854,7 +854,13 @@ CATALOG.update(
         ),
         "NULLIF(expr1, expr2)": Construct(
             "NULLIF(expr1, expr2)", Classification.DIRECT,
-            template="nullif ( {0} , {1} )",
+            template="if ( {0} = {1} ) then null else {0}",
+            note=(
+                "ThoughtSpot has no nullif: live-probed se-thoughtspot "
+                "2026-10-06, both nullif ( x , 0 ) and null_if rejected with "
+                "Search did not find \"nullif (\". null IS accepted as a "
+                "branch value, so the conditional is the native form."
+            ),
         ),
         "COALESCE(expr1, expr2, ...)": Construct(
             "COALESCE(expr1, expr2, ...)", Classification.DIRECT,
@@ -877,8 +883,13 @@ CATALOG.update(
         ),
         "NVL2(expr, not_null_result, null_result)": Construct(
             "NVL2(expr, not_null_result, null_result)", Classification.DIRECT,
-            template="if ( isnotnull ( {0} ) ) then {1} else {2}",
-            note="No native three-way null function; the composition is exact.",
+            template="if ( not ( isnull ( {0} ) ) ) then {1} else {2}",
+            note=(
+                "No native three-way null function; the composition is exact. "
+                "Negated isnull rather than isnotnull, which ThoughtSpot does "
+                "not have: live-probed se-thoughtspot 2026-10-06, rejected "
+                "with Search did not find \"isnotnull (\"."
+            ),
         ),
         "ZEROIFNULL(expr)": Construct(
             "ZEROIFNULL(expr)", Classification.DIRECT,
@@ -886,7 +897,12 @@ CATALOG.update(
         ),
         "NULLIFZERO(expr)": Construct(
             "NULLIFZERO(expr)", Classification.DIRECT,
-            template="nullif ( {0} , 0 )",
+            template="if ( {0} = 0 ) then null else {0}",
+            note=(
+                "Same reason as NULLIF: ThoughtSpot has no nullif. Not "
+                "safe_divide's zero handling either, which returns 0 rather "
+                "than null."
+            ),
         ),
     }
 )
@@ -1085,8 +1101,13 @@ CATALOG.update(
             "IS NULL", Classification.DIRECT, template="isnull ( {0} )",
         ),
         "IS NOT NULL": Construct(
-            "IS NOT NULL", Classification.DIRECT, template="isnotnull ( {0} )",
-            note="Native, so not composed as not ( isnull ( ) ).",
+            "IS NOT NULL", Classification.DIRECT,
+            template="not ( isnull ( {0} ) )",
+            note=(
+                "Composed, because ThoughtSpot has no isnotnull: live-probed "
+                "se-thoughtspot 2026-10-06, isnotnull ( [x] ) rejected with "
+                "Search did not find \"isnotnull (\"."
+            ),
         ),
         "IS DISTINCT FROM": Construct(
             "IS DISTINCT FROM", Classification.DIRECT,
