@@ -53,6 +53,7 @@ body:
         - rdfs
         - relationalai
         - salesforce
+        - semantido
         - shacl
         - sigma
         - slayer

@@ -2458,7 +2458,7 @@ def _join_entry_for_relationship(
     The same witness pattern governs whether this relationship's endpoints
     get un-swapped before any of the above runs. `TML -> Ossie` swaps a
     `ONE_TO_MANY` join's `from`/`to`/`from_columns`/`to_columns` so the
-    emitted relationship satisfies core-spec/spec.yaml's many-side/one-side
+    emitted relationship uses the historical many-side/one-side
     convention (see `tml_to_ossie._relationship_from_join`) -- which means
     recovering TML's own declared join direction here means undoing that
     swap first, before `from_prefix`/`to_prefix`/`from_columns`/`to_columns`
@@ -2563,10 +2563,9 @@ def _join_entry_for_relationship(
         on_expression = _restore_relationship_condition(
             from_physical, to_physical, from_columns, to_columns
         )
-    # Gated on the SAME witness as the endpoint swap, because it states the same
-    # fact. An Ossie relationship carries no cardinality field: `from` is the many
-    # side and `to` is the one side, so direction IS cardinality. When the witness
-    # is stale the swap above is deliberately not undone and the orientation is
+    # Legacy imports normalize ONE_TO_MANY to an equivalent ManyToOne
+    # relationship and stash the original orientation. When the witness is
+    # stale the swap above is deliberately not undone and the orientation is
     # taken live -- and a stashed `ONE_TO_MANY` read alongside that live
     # orientation declares the join backwards, which ThoughtSpot uses for
     # fan-out, so the model returns multiplied rows.
@@ -2584,6 +2583,29 @@ def _join_entry_for_relationship(
         "MANY_TO_ONE" if stashed_swap_is_stale
         else (payload.get(RELATIONSHIP_STASH_CARDINALITY) or "MANY_TO_ONE")
     )
+
+    if "cardinality" in rel:
+        portable_cardinality = rel["cardinality"]
+        portable_to_native = {
+            "ManyToOne": "MANY_TO_ONE", "OneToMany": "ONE_TO_MANY", "OneToOne": "ONE_TO_ONE",
+        }
+        if not isinstance(portable_cardinality, str) or portable_cardinality not in portable_to_native:
+            log.add(
+                code="TS-JOIN-CARDINALITY-INVALID",
+                severity=Severity.ERROR,
+                message=(f"relationship {rel.get('name')!r} has invalid Ossie cardinality "
+                         f"{portable_cardinality!r}; expected ManyToOne, OneToMany, or OneToOne; "
+                         "no join is written for it"),
+                object_ref=f"relationship:{rel.get('name')}",
+            )
+            return from_prefix, None, None
+        cardinality = portable_to_native[portable_cardinality]
+        if endpoints_swapped:
+            # Cardinality is relative to the live Ossie endpoints. Restoring
+            # legacy TML direction also reverses the portable constraint.
+            cardinality = {
+                "MANY_TO_ONE": "ONE_TO_MANY", "ONE_TO_MANY": "MANY_TO_ONE", "ONE_TO_ONE": "ONE_TO_ONE",
+            }[cardinality]
 
     if from_physical == to_physical:
         # ONE table on both ends. Ossie allows it; ThoughtSpot has no
@@ -3269,10 +3291,18 @@ def build_model(semantic_model: dict, tables: Sequence[TmlDocument], log: IssueL
             from_table_doc = table_doc_by_prefix.get(from_prefix)
             if from_table_doc is not None:
                 from_table_doc.body.setdefault("joins_with", []).append(joins_with_entry)
-        to_prefix = rel.get("to")
-        to_columns = rel.get("to_columns")
-        if to_prefix and to_columns:
-            covered_columns_by_dataset.setdefault(to_prefix, []).append(set(to_columns))
+        # Read the cardinality actually emitted, including native metadata
+        # fallbacks. A witnessed legacy swap reverses the arrays as well as
+        # the endpoints, so attach each key to its emitted one side.
+        native_join = joins_with_entry or join_entry
+        cardinality = native_join["cardinality"]
+        swapped = from_prefix != rel.get("from")
+        source_columns = rel.get("to_columns" if swapped else "from_columns")
+        target_columns = rel.get("from_columns" if swapped else "to_columns")
+        if cardinality in ("ONE_TO_MANY", "ONE_TO_ONE") and source_columns:
+            covered_columns_by_dataset.setdefault(from_prefix, []).append(set(source_columns))
+        if cardinality in ("MANY_TO_ONE", "ONE_TO_ONE") and target_columns:
+            covered_columns_by_dataset.setdefault(join_entry["with"], []).append(set(target_columns))
 
     for entry in model_payload.get(MODEL_STASH_UNREPRESENTABLE_JOINS) or []:
         from_prefix, join_entry = _join_entry_for_unrepresentable(entry, log)
@@ -3292,7 +3322,7 @@ def build_model(semantic_model: dict, tables: Sequence[TmlDocument], log: IssueL
 
     # Dataset-level mapping's `primary_key`/`unique_keys` rows: TML has no key
     # declaration anywhere (neither Table nor Model), so a declared key's only
-    # possible home on the way back is a relationship whose `to_columns`
+    # possible home on the way back is a relationship whose one-side columns
     # cover it -- see the construct-mapping document's own worked example,
     # where a single-dataset model's unused `primary_key` is exactly this
     # loss. A key a relationship *does* cover needs no issue: the
@@ -3316,7 +3346,7 @@ def build_model(semantic_model: dict, tables: Sequence[TmlDocument], log: IssueL
                 severity=Severity.WARNING,
                 message=(
                     f"dataset {dataset_prefix!r} declares {key_label} "
-                    f"{key_columns!r}, but no relationship's to_columns cover it; "
+                    f"{key_columns!r}, but no emitted relationship's one-side join columns cover it; "
                     f"TML has no key declaration anywhere, so this key has nowhere "
                     f"to go and is dropped"
                 ),

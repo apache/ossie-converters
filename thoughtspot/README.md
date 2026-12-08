@@ -104,7 +104,7 @@ for what gets declared and why.
 | `dataset.source` | `db`.`schema`.`db_table`, or `sql_query` for a SQL View | A dotted part is stashed individually (`source_parts`) when the joined form would be ambiguous |
 | `dataset.fields` | Table `columns[]` (physical) or Model `formulas[]` + surfacing `columns[]` entry (computed) | A computed field is attributed to the one dataset every column reference in its expression resolves to; ambiguous or cross-dataset references raise an issue instead of guessing |
 | `relationship` | `model_tables[].joins[]` (inline) or Table `joins_with[]` (referencing) | `from_columns`/`to_columns` are the join's equality pairs; a join with a non-equality residual (range/ASOF) narrows the same pairs, with the verbatim condition stashed — see [the payload section](#the-nonportable_extensionsthoughtspot-payload) below |
-| `dataset.primary_key` / `unique_keys` | *(not native to TML)* | TML declares no keys; Ossie's are derived from to-one relationships targeting the dataset |
+| `dataset.primary_key` / `unique_keys` | *(not native to TML)* | TML declares no keys; Ossie's are derived from to-one relationships targeting the dataset and both sides of one-to-one relationships, excluding joins with residual predicates |
 | `metric` | Model `formulas[]` + surfacing `columns[]` entry with `column_type: MEASURE` | Three TML shapes compose into one metric: a bare aggregate formula, a scalar formula plus the surfacing column's `aggregation`, or a physical column plus `aggregation` |
 | `field`/`metric` `expression.sql` / `expression.nonportable_dialects` | `formulas[].expr` or a physical `db_column_name` | Read from either location, `sql` first; written to `nonportable_dialects[]`, and to `sql` as well when a portable form exists. See [Expression translation](#expression-translation-what-is-not-translated-and-why) |
 | `nonportable_extensions[THOUGHTSPOT]` | TML fields with no Ossie equivalent | See [The `nonportable_extensions[THOUGHTSPOT]` payload](#the-nonportable_extensionsthoughtspot-payload) below |
@@ -190,9 +190,9 @@ An Ossie relationship carries no join type. ThoughtSpot requires one on every
 join. So a document this converter did not write has none to recover, and a
 value has to be chosen.
 
-The choice keeps the many side, because measures live there. `from` is the many
-side and `to` is the one side, so a `MANY_TO_ONE` or `ONE_TO_ONE` relationship
-becomes `LEFT_OUTER` and a `ONE_TO_MANY` one becomes `RIGHT_OUTER`. An inner
+The choice follows cardinality: a `MANY_TO_ONE` or `ONE_TO_ONE` relationship
+becomes `LEFT_OUTER` and a `ONE_TO_MANY` one becomes `RIGHT_OUTER`, keeping the
+many side (where measures typically live). An inner
 join would drop every many-side row matching nothing on the one side, and lower
 every measure computed over it with nothing on screen to say so.
 
@@ -405,3 +405,22 @@ over time. `expressions/reverse.py`'s classified inventory of ThoughtSpot-only f
 is a candidate foundation for a future, more ambitious `TML → Ossie` composition
 strategy, once that expansion is deliberately taken on rather than folded into this
 release.
+
+### Relationship cardinality
+
+Export maps explicit Ossie `ManyToOne`, `OneToMany`, and `OneToOne` to native
+TML cardinality, taking precedence over older ThoughtSpot metadata. Invalid
+portable values produce `TS-JOIN-CARDINALITY-INVALID` and no join is written.
+Without an explicit value, existing native round-trip metadata is retained;
+a relationship with no metadata defaults to `MANY_TO_ONE`.
+
+Import exposes native `ONE_TO_ONE` as portable `OneToOne`. Native `ONE_TO_MANY`
+continues to normalize to an equivalent many-to-one Ossie relationship with
+endpoints and key pairs reversed, preserving existing names and round trips.
+When export restores this historical TML direction, an explicit Ossie
+cardinality is reversed with it so its meaning remains relative to the live
+Ossie endpoints. Existing witnesses still guard stale endpoint metadata.
+
+Key preservation follows the one side of the emitted cardinality. Wholly equi
+one-to-one imports derive key candidates on both datasets; residual predicates
+still prevent inferring an unconditional uniqueness constraint.

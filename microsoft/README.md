@@ -405,7 +405,7 @@ rejected before conversion writes any files.
 | `row_number_column` | The storage-engine column is retained only as vendor metadata. |
 | `inactive_relationship`, `duplicate_relationship`, `unsupported_cardinality` | The relationship remains vendor metadata on import. |
 | `missing_endpoint`, `unsupported_column_pairs` | Relationship endpoints are missing or unsupported. |
-| `unsupported_dataset_metric` | Dataset-scoped metrics are omitted on export. |
+| `missing_home_table` | A dataset-scoped metric's declaring dataset has no exported table. |
 | `unsupported_vendor` | A foreign vendor extension is omitted. |
 | `unsupported_composite_key` | Power BI cannot mark the composite key on the table. |
 | `missing_source_ids` | A shared generated Direct Lake source uses placeholder ids; `missing_ids` identifies them. |
@@ -415,9 +415,7 @@ Unsupported model and dataset properties appear on their entries as `metadata_pr
 or `dropped_properties` on export.
 
 Two error-reporting changes apply even without `--report`: conversion failures,
-including failed output writes, produce an `Error: ...` diagnostic and exit 1,
-and omitted dataset-scoped metrics
-warn individually, so `--strict` returns 1 for those omissions.
+including failed output writes, produce an `Error: ...` diagnostic and exit 1.
 
 ## Mapping
 
@@ -432,7 +430,7 @@ warn individually, so `--strict` returns 1 for those omissions.
 | `column.dataType` | field `datatype` |
 | `column.isKey` / `column.isUnique` | `primary_key` / `unique_keys` |
 | temporal `dataType` or `dataCategory: Time` | `field.dimension.is_time` |
-| `table.measures[]` | `metrics[]` (`DAX` dialect) |
+| `table.measures[]` | `datasets[].metrics` when the measure aggregates one dataset; otherwise model-root `metrics[]` (`DAX` dialect). Export places each dataset-scoped metric on its declaring table and resolves unqualified SQL names there. Measure names are unique model-wide in Power BI; export renames collisions `_2`, `_3`, … |
 | `model.relationships[]` | `relationships[]` |
 | everything else | `nonportable_extensions` (vendor `POWER_BI`, object-valued `data`) |
 
@@ -652,7 +650,12 @@ the DAX. A measure that cannot be translated exactly stays DAX only, with a warn
 names the reason.
 
 Translated: `SUM`, `AVERAGE`, `MIN`, `MAX`, `COUNTA` and `DISTINCTCOUNTNOBLANK` over one
-`Table[Column]`; `DIVIDE(a, b)`; `+`, `-` and `*` between them (with DAX's BLANK rules:
+`Table[Column]`; `COUNT` over a typed, non-boolean column; `DISTINCTCOUNT` (BLANK counts as
+one more distinct value, so 1 is added when the column holds a NULL); `MEDIAN`,
+`PERCENTILE.INC` with a literal k, and `STDEV.S` / `VAR.S` over a numeric column (`STDEV.P`
+and `VAR.P` are refused: DAX raises an error below two non-blank rows, where SQL's population
+forms return 0 for one row; see [STDEV.P](https://learn.microsoft.com/en-us/dax/stdev-p-function-dax)
+and [VAR.P](https://learn.microsoft.com/en-us/dax/var-p-function-dax)); `DIVIDE(a, b)`; `+`, `-` and `*` between them (with DAX's BLANK rules:
 `BLANK + 5` is 5, `BLANK + BLANK` is BLANK); `/` by a non-zero literal; references to
 other measures; `VAR` / `RETURN`; and logic: `IF`, `SWITCH(TRUE, ...)`, `COALESCE`,
 `BLANK()`, `ISBLANK`, `TRUE` / `FALSE`, `AND` / `OR` / `NOT`, and comparisons (DAX

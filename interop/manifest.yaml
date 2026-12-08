@@ -208,6 +208,9 @@ converters:
     output: file
     fixtures:
       orders: salesforce/src/test/resources/examples/salesforceToOssie.json
+  semantido:
+    cwd: semantido
+    skip: semantido's native format is executable SQLAlchemy Python whose import relies on a process-global model registry, so the file-based pairwise matrix cannot round-trip generated modules. Dataset, relationship, and metadata conversion is tested in semantido/tests and converter-semantido-ci.
   sigma:
     cwd: sigma
     toolchain: uv
@@ -232,12 +235,12 @@ converters:
     cwd: snowflake
     toolchain: uv
     prepare: [uv, sync, --locked, --no-dev]
-    import: null
-    export: [uv, run, --no-sync, ossie-snowflake, -i, '{input}', -o, '{output}']
+    import: [uv, run, --no-sync, ossie-snowflake, snowflake-to-ossie, -i, '{input}', -o, '{output}']
+    export: [uv, run, --no-sync, ossie-snowflake, ossie-to-snowflake, -i, '{input}', -o, '{output}']
     native_format: snowflake
     output: file
-    fixtures: {}
-    import_skip: No native-to-Ossie importer is implemented in this converter.
+    fixtures:
+      cortex: interop/fixtures/snowflake/cortex_sales.yaml
   solid:
     cwd: solid
     toolchain: uv

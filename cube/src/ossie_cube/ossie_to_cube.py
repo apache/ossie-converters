@@ -1145,8 +1145,9 @@ def _build_joins(relationships, cube_names, issues, datasets, plan):
     """Group Ossie relationships into per-cube `joins` lists.
 
     A stashed `declared_on`/`relationship` restores the original declaring side and
-    type. A hand-authored relationship is declared on its `from` (many) cube as
-    `many_to_one`, which is the orientation Ossie already guarantees.
+    type. Without either metadata or a portable cardinality, the join defaults to
+    `many_to_one` on `from`. An explicit portable cardinality takes precedence
+    over the saved type and follows the join's emitted endpoint order.
 
     Returns (joins_by_cube, parked_by_cube). A Cube join entry takes only
     name/sql/relationship, so a relationship's foreign-vendor extensions have nowhere
@@ -1190,32 +1191,39 @@ def _build_joins(relationships, cube_names, issues, datasets, plan):
         declared_on = stash.get("declared_on")
         relationship = stash.get("relationship", "many_to_one")
         if declared_on is not None and declared_on not in (from_cube, to_cube):
-            # The stash names a cube this relationship no longer touches -- the dataset
-            # was renamed after import. Orientation then quietly fell back to the
-            # default while the recorded cardinality was kept, which is the one
-            # combination that is wrong both ways: a one_to_many came back declared on
-            # the other side, reversing which side multiplies. Both records describe
-            # the same vanished cube, so neither is usable.
+            # The saved type was relative to the original declaring cube.
+            # Discard both records if that cube is no longer an endpoint.
             issues.add(
                 IssueType.APPROXIMATED, f"relationship '{rname}'",
                 f"the stash records this join as declared on cube '{declared_on}', "
                 f"which is neither '{from_cube}' nor '{to_cube}' -- the dataset was "
                 f"renamed since import, so the recorded orientation and "
-                f"'{relationship}' cardinality are both dropped for Ossie's own "
-                f"many-to-one reading")
+                f"'{relationship}' cardinality are both dropped; using the Ossie relationship")
             declared_on, relationship = None, "many_to_one"
 
-        if declared_on == to_cube:
-            # The import flipped a one_to_many (or kept a one_to_one) declared on
-            # the other side; flip back to the original orientation.
+        reversed_endpoints = declared_on == to_cube
+        if reversed_endpoints:
             own, other = to_cube, from_cube
             own_cols, other_cols = to_cols, from_cols
+            own_ds, other_ds = rel["to"], rel["from"]
         else:
             own, other = from_cube, to_cube
             own_cols, other_cols = from_cols, to_cols
+            own_ds, other_ds = rel["from"], rel["to"]
 
-        own_ds = rel["to"] if declared_on == to_cube else rel["from"]
-        other_ds = rel["from"] if declared_on == to_cube else rel["to"]
+        if "cardinality" in rel:
+            cardinalities = {
+                "ManyToOne": ("many_to_one", "one_to_many"),
+                "OneToMany": ("one_to_many", "many_to_one"),
+                "OneToOne": ("one_to_one", "one_to_one"),
+            }
+            try:
+                forward, backward = cardinalities[rel["cardinality"]]
+            except (KeyError, TypeError):
+                raise ConversionError(
+                    f"Relationship '{rname}': cardinality must be ManyToOne, "
+                    "OneToMany, or OneToOne") from None
+            relationship = backward if reversed_endpoints else forward
         ds = datasets[own_ds]
         if (not plan[own].primary_key and plan[own].dropped
                 and (ds.get("primary_key") or ds.get("unique_keys"))):
