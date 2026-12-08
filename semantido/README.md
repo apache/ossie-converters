@@ -82,9 +82,11 @@ module for review. The cases:
 
 - **Metrics** — semantido has no metric concept, so model-scoped and
   dataset-scoped metrics are dropped (`METRIC_DROPPED`).
-- **Computed expressions** — a field whose expression is not a plain reference
-  to its own column (or has no `ANSI_SQL` dialect) becomes a bare `Column`; the
-  expression is dropped (`NON_ANSI_EXPRESSION_DROPPED`).
+- **Computed expressions** — a field whose portable expression is not a plain
+  reference to its own column becomes a bare `Column`; the expression is dropped
+  (`NON_ANSI_EXPRESSION_DROPPED`). The portable expression is the top-level `sql`,
+  else the `OSSIE_SQL_2026` entry, else the `ANSI_SQL` entry; a field with none of
+  these is reported the same way.
 - **Unmapped types** — a SQL/`datatype` with no mapping falls back to `String`
   (`UNMAPPED_DATA_TYPE`).
 - **Missing primary key** — SQLAlchemy requires one, so a primary key is
