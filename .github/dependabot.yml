@@ -38,19 +38,34 @@ updates:
   # "pip" ecosystem does not read, so they are updated as "uv" projects.
   - package-ecosystem: "uv"
     directories:
+      - "/ataccama"
+      - "/atlan"
+      - "/bigquery"
+      - "/celonis"
       - "/cube"
+      - "/databricks"
       - "/dbt"
       - "/gooddata"
       - "/honeydew"
+      - "/interop"
+      - "/lightdash"
+      - "/linkml"
       - "/microsoft"
       - "/nvidia"
       - "/omni"
       - "/ontology"
       - "/orionbelt"
+      - "/owl"
+      - "/rdfs"
       - "/relationalai"
       - "/palantir"
+      - "/semantido"
+      - "/shacl"
       - "/sigma"
+      - "/slayer"
       - "/snowflake"
+      - "/solid"
+      - "/tableau"
       - "/thoughtspot"
       - "/wisdom"
     schedule:
@@ -63,7 +78,6 @@ updates:
   # Maven / Java converters
   - package-ecosystem: "maven"
     directories:
-      - "/databricks/java"
       - "/polaris"
       - "/salesforce"
     schedule:

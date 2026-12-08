@@ -16,6 +16,7 @@
 # under the License.
 
 import json
+from datetime import date
 from typing import List, Optional
 
 import jinja2
@@ -23,11 +24,16 @@ import pytest
 from syrupy.assertion import SnapshotAssertion
 
 from ossie_dbt.converter_issues import ConverterIssue, ConverterIssueType
+from ossie_dbt.expression_utils import is_portable_sql
 from ossie_dbt.filter_utils import _render_filter_template
-from ossie import OssieDataType, OssieDialect, OssieDocument
+from ossie import OssieDataType, OssieDialect, OssieExpression, OssieSemanticModel
 from ossie_dbt.msi_to_ossie import MSIToOssieConverter
 from metricflow_semantics.model.dbt_manifest_parser import parse_manifest_from_dbt_generated_manifest
 from metricflow_semantic_interfaces.implementations.element_config import PydanticSemanticLayerElementConfig
+from metricflow_semantic_interfaces.implementations.elements.measure import (
+    PydanticMeasure,
+    PydanticNonAdditiveDimensionParameters,
+)
 from metricflow_semantic_interfaces.implementations.metric import (
     PydanticConversionTypeParams,
     PydanticCumulativeTypeParams,
@@ -66,19 +72,26 @@ from tests.helpers import (
 # ---------------------------------------------------------------------------
 
 
-def _fields(result: OssieDocument, dataset_idx: int = 0) -> list:
+def _fields(result: OssieSemanticModel, dataset_idx: int = 0) -> list:
     """Return fields for a dataset, asserting they exist."""
     fields = result.datasets[dataset_idx].fields
     assert fields is not None
     return fields
 
 
-def _field_expr(result: OssieDocument, field_idx: int = 0) -> str:
-    """Return the ANSI SQL expression for a field by index."""
-    return _fields(result)[field_idx].expression.dialects[0].expression
+def _expression_text(expression: OssieExpression) -> str:
+    if expression.sql is not None:
+        return expression.sql
+    assert expression.nonportable_dialects
+    return expression.nonportable_dialects[0].expression
 
 
-def _ossie_metrics(result: OssieDocument) -> list:
+def _field_expr(result: OssieSemanticModel, field_idx: int = 0) -> str:
+    """Return the SQL expression for a field by index."""
+    return _expression_text(_fields(result)[field_idx].expression)
+
+
+def _ossie_metrics(result: OssieSemanticModel) -> list:
     """Return the document's Ossie metrics, asserting they exist."""
     metrics = result.metrics
     assert metrics is not None
@@ -91,6 +104,7 @@ def _metric_with_agg(
     expr: str,
     semantic_model: str,
     filter_sql: Optional[str] = None,
+    is_private: bool = False,
 ) -> PydanticMetric:
     """A SIMPLE metric that carries its aggregation in metric_aggregation_params."""
     return PydanticMetric(
@@ -99,6 +113,7 @@ def _metric_with_agg(
         type=MetricType.SIMPLE,
         type_params=PydanticMetricTypeParams(
             expr=expr,
+            is_private=is_private,
             metric_aggregation_params=PydanticMetricAggregationParams(
                 semantic_model=semantic_model,
                 agg=agg,
@@ -218,7 +233,7 @@ class TestMeasureConversion:
 
         field = _fields(result)[0]
         assert field.name == "revenue"
-        assert field.expression.dialects[0].expression == "amount"
+        assert _expression_text(field.expression) == "amount"
         assert field.dimension is None
 
     def test_measure_without_expr_falls_back_to_name(self) -> None:
@@ -252,7 +267,7 @@ class TestEntityConversion:
 
         field = _fields(result)[0]
         assert field.name == "order_id"
-        assert field.expression.dialects[0].expression == "order_id"
+        assert _expression_text(field.expression) == "order_id"
         assert field.dimension is None
 
     def test_entity_with_expr_uses_expr(self) -> None:
@@ -264,7 +279,7 @@ class TestEntityConversion:
 
         field = _fields(result)[0]
         assert field.name == "order_id"
-        assert field.expression.dialects[0].expression == "id"
+        assert _expression_text(field.expression) == "id"
 
     def test_foreign_entity_also_becomes_field(self) -> None:
         sm = semantic_model_with_guaranteed_meta(
@@ -276,13 +291,135 @@ class TestEntityConversion:
         assert _fields(result)[0].name == "user_id"
 
 
+class TestConfigMetaCustomExtensions:
+    """config.meta is otherwise silently dropped at the MSI -> Ossie boundary (#42)."""
+
+    def test_dimension_config_meta_becomes_custom_extension(self) -> None:
+        sm = semantic_model_with_guaranteed_meta(
+            name="orders",
+            dimensions=[
+                _dimension(
+                    "status",
+                    config=PydanticSemanticLayerElementConfig(meta={"looker_group_label": "Order Info"}),
+                )
+            ],
+        )
+        result = MSIToOssieConverter().convert(_manifest(semantic_models=[sm])).output
+
+        extensions = _fields(result)[0].nonportable_extensions
+        assert extensions is not None
+        assert len(extensions) == 1
+        assert extensions[0].vendor_name == "DBT"
+        assert extensions[0].data == {"meta": {"looker_group_label": "Order Info"}}
+
+    def test_entity_config_meta_becomes_custom_extension(self) -> None:
+        sm = semantic_model_with_guaranteed_meta(
+            name="orders",
+            entities=[
+                _entity(
+                    "order_id",
+                    entity_type=EntityType.PRIMARY,
+                    config=PydanticSemanticLayerElementConfig(meta={"hidden": True}),
+                )
+            ],
+        )
+        result = MSIToOssieConverter().convert(_manifest(semantic_models=[sm])).output
+
+        extensions = _fields(result)[0].nonportable_extensions
+        assert extensions is not None
+        assert extensions[0].data == {"meta": {"hidden": True}}
+
+    def test_measure_config_meta_becomes_custom_extension(self) -> None:
+        sm = semantic_model_with_guaranteed_meta(
+            name="orders",
+            measures=[
+                _measure(
+                    "revenue",
+                    config=PydanticSemanticLayerElementConfig(meta={"value_format": "$#,##0.00"}),
+                )
+            ],
+        )
+        result = MSIToOssieConverter().convert(_manifest(semantic_models=[sm])).output
+
+        extensions = _fields(result)[0].nonportable_extensions
+        assert extensions is not None
+        assert extensions[0].data == {"meta": {"value_format": "$#,##0.00"}}
+
+    def test_metric_config_meta_becomes_custom_extension(self) -> None:
+        sm = semantic_model_with_guaranteed_meta(
+            name="orders",
+            measures=[_measure("revenue", agg=AggregationType.SUM, expr="amount")],
+        )
+        revenue = _simple_metric(
+            "revenue",
+            "revenue",
+            config=PydanticSemanticLayerElementConfig(meta={"group_label": "Revenue"}),
+        )
+        result = MSIToOssieConverter().convert(_manifest(semantic_models=[sm], metrics=[revenue])).output
+
+        extensions = _ossie_metrics(result)[0].nonportable_extensions
+        assert extensions is not None
+        assert extensions[0].data == {"meta": {"group_label": "Revenue"}}
+
+    def test_semantic_model_config_meta_becomes_dataset_custom_extension(self) -> None:
+        sm = PydanticSemanticModel(
+            name="orders",
+            defaults=None,
+            description=None,
+            node_relation=PydanticNodeRelation(schema_name="analytics", alias="orders_table"),
+            primary_entity=None,
+            metadata=default_meta(),
+            config=PydanticSemanticLayerElementConfig(meta={"view_label": "Orders"}),
+        )
+        result = MSIToOssieConverter().convert(_manifest(semantic_models=[sm])).output
+
+        extensions = result.datasets[0].nonportable_extensions
+        assert extensions is not None
+        assert extensions[0].data == {"meta": {"view_label": "Orders"}}
+
+    def test_no_config_meta_omits_custom_extensions(self) -> None:
+        sm = semantic_model_with_guaranteed_meta(
+            name="orders",
+            dimensions=[_dimension("status")],
+        )
+        result = MSIToOssieConverter().convert(_manifest(semantic_models=[sm])).output
+
+        assert _fields(result)[0].nonportable_extensions is None
+
+    def test_empty_config_meta_omits_custom_extensions(self) -> None:
+        sm = semantic_model_with_guaranteed_meta(
+            name="orders",
+            dimensions=[_dimension("status", config=PydanticSemanticLayerElementConfig(meta={}))],
+        )
+        result = MSIToOssieConverter().convert(_manifest(semantic_models=[sm])).output
+
+        assert _fields(result)[0].nonportable_extensions is None
+
+    def test_non_json_meta_value_is_stringified(self) -> None:
+        sm = semantic_model_with_guaranteed_meta(
+            name="orders",
+            dimensions=[
+                _dimension(
+                    "status",
+                    config=PydanticSemanticLayerElementConfig(meta={"launched": date(2024, 1, 1)}),
+                )
+            ],
+        )
+        result = MSIToOssieConverter().convert(_manifest(semantic_models=[sm])).output
+
+        extensions = _fields(result)[0].nonportable_extensions
+        assert extensions is not None
+        assert extensions[0].data == {"meta": {"launched": "2024-01-01"}}
+
+
 class TestEntityKeyExtraction:
     @pytest.mark.parametrize(
         "entity_type, name, expr, expected_pk, expected_uk",
         [
             (EntityType.PRIMARY, "order_id", None, ["order_id"], None),
-            (EntityType.PRIMARY, "order_id", "id", ["id"], None),
+            (EntityType.PRIMARY, "order_id", "id", ["order_id"], None),
             (EntityType.UNIQUE, "email", None, None, [["email"]]),
+            (EntityType.UNIQUE, "email", "LOWER(email_address)", None, [["email"]]),
             (EntityType.FOREIGN, "user_id", None, None, None),
         ],
     )
@@ -303,6 +440,7 @@ class TestEntityKeyExtraction:
         dataset = result.datasets[0]
         assert dataset.primary_key == expected_pk
         assert dataset.unique_keys == expected_uk
+        assert _field_expr(result) == (expr or name)
 
 
 class TestFieldOrdering:
@@ -322,15 +460,95 @@ class TestFieldOrdering:
 
 
 class TestDialectConfiguration:
-    def test_default_dialect_is_ansi_sql(self) -> None:
+    def test_default_uses_portable_sql(self) -> None:
         sm = semantic_model_with_guaranteed_meta(
             name="orders",
             dimensions=[_dimension("status")],
         )
         result = MSIToOssieConverter().convert(_manifest(semantic_models=[sm])).output
 
-        assert "dialects" not in json.loads(result.to_ossie_json())
-        assert _fields(result)[0].expression.dialects[0].dialect == OssieDialect.ANSI_SQL
+        assert "nonportable_dialects" not in json.loads(result.to_ossie_json())
+        assert _fields(result)[0].expression == OssieExpression(sql="status")
+
+    @pytest.mark.parametrize(
+        "sql,portable",
+        [
+            ("DATEDIFF(day, started_at, ended_at)", True),
+            ("COALESCE(amount, 0)", True),
+            ("TRY_TO_NUMBER(amount)", False),
+            ("NVL(amount, 0)", False),
+            ("amount::INT", False),
+            ("5 / 2", False),
+            ("ROUND(2.5, 0)", False),
+        ],
+    )
+    def test_portable_output_checks_the_whole_expression(self, sql: str, portable: bool) -> None:
+        orders = semantic_model_with_guaranteed_meta(
+            name="orders", dimensions=[_dimension("value", expr=sql)]
+        )
+        metric = _metric_with_agg("total", AggregationType.SUM, sql, "orders")
+        output = MSIToOssieConverter().convert(_manifest(semantic_models=[orders], metrics=[metric])).output
+        field = _fields(output)[0].expression
+        aggregate = _ossie_metrics(output)[0].expression
+        assert (field.sql, aggregate.sql) == ((sql, f"SUM({sql})") if portable else (None, None))
+        if not portable:
+            assert field.nonportable_dialects[0].dialect == OssieDialect.ANSI_SQL
+
+    def test_portable_count_distinct_requires_one_expression(self) -> None:
+        assert is_portable_sql("COUNT(DISTINCT orders.amount)")
+        assert not is_portable_sql("COUNT(DISTINCT orders.amount, orders.quantity)")
+
+    @pytest.mark.parametrize("sql", ["orders.id IS NOT NULL", "orders.status != 'cancelled'"])
+    def test_portable_predicate_keeps_original_spelling(self, sql: str) -> None:
+        orders = semantic_model_with_guaranteed_meta(name="orders", dimensions=[_dimension("amount")])
+        metric = _metric_with_agg("filtered", AggregationType.SUM, "amount", "orders", filter_sql=sql)
+
+        output = MSIToOssieConverter().convert(_manifest([orders], [metric])).output
+
+        assert _ossie_metrics(output)[0].expression.sql == f"SUM(CASE WHEN {sql} THEN orders.amount END)"
+
+    def test_generated_ratio_with_count_input_uses_portable_sql(self) -> None:
+        orders = semantic_model_with_guaranteed_meta(
+            name="orders", dimensions=[_dimension("amount"), _dimension("order_id")]
+        )
+        amount = _metric_with_agg("amount_total", AggregationType.SUM, "amount", "orders")
+        count = _metric_with_agg("order_count", AggregationType.COUNT, "order_id", "orders")
+        ratio = PydanticMetric(
+            name="average_order",
+            type=MetricType.RATIO,
+            type_params=PydanticMetricTypeParams(
+                numerator=PydanticMetricInput(name="amount_total"),
+                denominator=PydanticMetricInput(name="order_count"),
+            ),
+            metadata=default_meta(),
+        )
+
+        output = MSIToOssieConverter().convert(_manifest([orders], [amount, count, ratio])).output
+
+        assert _ossie_metrics(output)[-1].expression.sql == (
+            "(SUM(orders.amount)) / "
+            "NULLIF(SUM(CASE WHEN orders.order_id IS NOT NULL THEN 1 ELSE 0 END), 0)"
+        )
+
+    def test_generated_ratio_uses_portable_true_division(self) -> None:
+        orders = semantic_model_with_guaranteed_meta(
+            name="orders", dimensions=[_dimension("amount"), _dimension("quantity")]
+        )
+        total_amount = _metric_with_agg("total_amount", AggregationType.SUM, "amount", "orders")
+        total_quantity = _metric_with_agg("total_quantity", AggregationType.SUM, "quantity", "orders")
+        ratio = PydanticMetric(
+            name="price_per_unit",
+            type=MetricType.RATIO,
+            type_params=PydanticMetricTypeParams(
+                numerator=PydanticMetricInput(name="total_amount"),
+                denominator=PydanticMetricInput(name="total_quantity"),
+            ),
+            metadata=default_meta(),
+        )
+
+        output = MSIToOssieConverter().convert(_manifest([orders], [total_amount, total_quantity, ratio])).output
+
+        assert _ossie_metrics(output)[-1].expression.sql == "(SUM(orders.amount)) / NULLIF(SUM(orders.quantity), 0)"
 
     def test_configurable_dialect(self) -> None:
         sm = semantic_model_with_guaranteed_meta(
@@ -339,8 +557,8 @@ class TestDialectConfiguration:
         )
         result = MSIToOssieConverter(dialect=OssieDialect.SNOWFLAKE).convert(_manifest(semantic_models=[sm])).output
 
-        assert "dialects" not in json.loads(result.to_ossie_json())
-        assert _fields(result)[0].expression.dialects[0].dialect == OssieDialect.SNOWFLAKE
+        assert "nonportable_dialects" not in json.loads(result.to_ossie_json())
+        assert _fields(result)[0].expression.nonportable_dialects[0].dialect == OssieDialect.SNOWFLAKE
 
 
 class TestRelationshipConversion:
@@ -361,8 +579,8 @@ class TestRelationshipConversion:
         rel = rels[0]
         assert rel.from_dataset == "bookings"
         assert rel.to == "listings"
-        assert rel.from_columns == ["listing_id"]
-        assert rel.to_columns == ["listing_id"]
+        assert rel.from_columns == ["listing"]
+        assert rel.to_columns == ["listing"]
 
     def test_same_type_entities_produce_relationship(self) -> None:
         users_a = semantic_model_with_guaranteed_meta(
@@ -378,8 +596,8 @@ class TestRelationshipConversion:
         rels = result.relationships
         assert rels is not None
         assert len(rels) == 1
-        assert rels[0].from_columns == ["user_id"]
-        assert rels[0].to_columns == ["uid"]
+        assert rels[0].from_columns == ["user"]
+        assert rels[0].to_columns == ["user"]
 
     def test_single_dataset_with_entity_produces_no_relationship(self) -> None:
         bookings = semantic_model_with_guaranteed_meta(
@@ -424,7 +642,7 @@ class TestRelationshipConversion:
         assert pairs == {("users_a", "users_b"), ("orders", "users_a"), ("orders", "users_b")}
         assert result.to_ossie_yaml() == snapshot
 
-    def test_columns_use_expr_when_present(self) -> None:
+    def test_endpoints_use_field_names_when_source_expressions_differ(self) -> None:
         listings = semantic_model_with_guaranteed_meta(
             name="listings",
             entities=[_entity("listing", entity_type=EntityType.PRIMARY, expr="lid")],
@@ -438,8 +656,10 @@ class TestRelationshipConversion:
         rels = result.relationships
         assert rels is not None
         rel = rels[0]
-        assert rel.from_columns == ["fk_lid"]
-        assert rel.to_columns == ["lid"]
+        assert rel.from_columns == ["listing"]
+        assert rel.to_columns == ["listing"]
+        assert _expression_text(_fields(result, dataset_idx=0)[0].expression) == "lid"
+        assert _expression_text(_fields(result, dataset_idx=1)[0].expression) == "fk_lid"
 
     def test_columns_fall_back_to_name_without_expr(self) -> None:
         listings = semantic_model_with_guaranteed_meta(
@@ -575,7 +795,18 @@ class TestMetricConversion:
         metrics = _ossie_metrics(result)
         assert len(metrics) == 1
         assert metrics[0].name == "revenue"
-        assert metrics[0].expression.dialects[0].expression == "SUM(orders.amount)"
+        assert _expression_text(metrics[0].expression) == "SUM(orders.revenue)"
+
+    def test_legacy_measure_field_is_used_when_dimension_has_same_source_column(self) -> None:
+        orders = semantic_model_with_guaranteed_meta(
+            name="orders",
+            dimensions=[_dimension("customer_name", expr="customer_full_name")],
+            measures=[_measure("distinct_names", AggregationType.COUNT_DISTINCT, expr="customer_full_name")],
+        )
+        metric = _simple_metric("unique_customer_names", "distinct_names")
+        output = MSIToOssieConverter().convert(_manifest([orders], [metric])).output
+
+        assert _expression_text(_ossie_metrics(output)[0].expression) == "COUNT(DISTINCT orders.distinct_names)"
 
     def test_simple_metric_description_carried_over(self) -> None:
         sm = semantic_model_with_guaranteed_meta(
@@ -609,7 +840,85 @@ class TestMetricConversion:
         )
         result = MSIToOssieConverter().convert(_manifest(semantic_models=[sm], metrics=[metric])).output
 
-        assert _ossie_metrics(result)[0].expression.dialects[0].expression == "AVG(orders.price)"
+        assert _expression_text(_ossie_metrics(result)[0].expression) == "AVG(orders.price)"
+        assert [field.name for field in _fields(result)] == ["price"]
+        assert _field_expr(result) == "price"
+
+    def test_metric_input_with_an_existing_alias_does_not_add_a_field(self) -> None:
+        orders = semantic_model_with_guaranteed_meta(
+            name="orders", dimensions=[_dimension("sale_amount", expr="amount")]
+        )
+        metric = _metric_with_agg("gross_sales", AggregationType.SUM, "amount", "orders")
+        output = MSIToOssieConverter().convert(_manifest([orders], [metric])).output
+
+        assert [field.name for field in _fields(output)] == ["sale_amount"]
+
+    def test_missing_metric_field_is_reused_without_overwriting_existing_fields(self) -> None:
+        orders = semantic_model_with_guaranteed_meta(
+            name="orders",
+            dimensions=[_dimension("amount", expr="net_amount"), _dimension("amount_input", expr="tax")],
+        )
+        metrics = [
+            _metric_with_agg("gross_sales", AggregationType.SUM, "amount", "orders"),
+            _metric_with_agg("average_sale", AggregationType.AVERAGE, "amount", "orders"),
+        ]
+        output = MSIToOssieConverter().convert(_manifest([orders], metrics)).output
+
+        assert {field.name: _expression_text(field.expression) for field in _fields(output)} == {
+            "amount": "net_amount",
+            "amount_input": "tax",
+            "amount_input_2": "amount",
+        }
+        assert [_expression_text(m.expression) for m in _ossie_metrics(output)] == [
+            "SUM(orders.amount_input_2)", "AVG(orders.amount_input_2)"
+        ]
+
+    @pytest.mark.parametrize(
+        ("sql", "fields", "qualified"),
+        [
+            ("COALESCE(amount, 0)", [("amount", "amount")], "COALESCE(orders.amount, 0)"),
+            (
+                "COALESCE(DATEDIFF(day, started_at, ended_at), 0)",
+                [("started_at", "started_at"), ("ended_at", "ended_at")],
+                "COALESCE(DATEDIFF(day, orders.started_at, orders.ended_at), 0)",
+            ),
+            ('COALESCE("amount paid", 0)', [("amount paid", '"amount paid"')], 'COALESCE(orders."amount paid", 0)'),
+            ("NVL(amount, 0)", [("amount", "amount")], "NVL(orders.amount, 0)"),
+        ],
+    )
+    def test_compound_metric_input_qualifies_declared_fields(
+        self, sql: str, fields: list[tuple[str, str]], qualified: str
+    ) -> None:
+        orders = semantic_model_with_guaranteed_meta(
+            name="orders", dimensions=[_dimension(name, expr=expr) for name, expr in fields]
+        )
+        metric = _metric_with_agg("total", AggregationType.SUM, sql, "orders")
+        output = MSIToOssieConverter().convert(_manifest([orders], [metric])).output
+
+        assert [field.name for field in _fields(output)] == [name for name, _ in fields]
+        expression = _ossie_metrics(output)[0].expression
+        assert (expression.sql or expression.nonportable_dialects[0].expression) == f"SUM({qualified})"
+
+    @pytest.mark.parametrize(
+        ("sql", "fields"),
+        [
+            ("COALESCE(amount, tax)", [("amount", "amount")]),
+            ("COALESCE(amount, 0)", [("sale_amount", "amount")]),
+            ("COALESCE(amount, 0)", [("amount", "net_amount")]),
+            ("COALESCE(other.amount, 0)", [("amount", "amount")]),
+        ],
+    )
+    def test_compound_metric_input_requires_matching_declared_fields(
+        self, sql: str, fields: list[tuple[str, str]]
+    ) -> None:
+        orders = semantic_model_with_guaranteed_meta(
+            name="orders", dimensions=[_dimension(name, expr=expr) for name, expr in fields]
+        )
+        metric = _metric_with_agg("total", AggregationType.SUM, sql, "orders")
+        output = MSIToOssieConverter().convert(_manifest([orders], [metric])).output
+
+        assert [field.name for field in _fields(output)] == [name for name, _ in fields]
+        assert _expression_text(_ossie_metrics(output)[0].expression) == f"SUM({sql})"
 
     @pytest.mark.parametrize("agg", [AggregationType.COUNT, AggregationType.SUM])
     def test_a_row_count_always_comes_back_as_portable_sum_1(self, agg: AggregationType) -> None:
@@ -628,7 +937,7 @@ class TestMetricConversion:
         metric = _metric_with_agg("order_count", agg, "1", "orders")
         result = MSIToOssieConverter().convert(_manifest(semantic_models=[customers, orders], metrics=[metric])).output
 
-        assert _ossie_metrics(result)[0].expression.dialects[0].expression == "SUM(1)"
+        assert _expression_text(_ossie_metrics(result)[0].expression) == "SUM(1)"
 
     def test_constant_metric_records_the_lost_semantic_model_on_the_cli_path(self) -> None:
         """Routed through the real dbt loader, as the CLI does: the count is already SUM(1) by then."""
@@ -640,7 +949,7 @@ class TestMetricConversion:
         )
         result = MSIToOssieConverter().convert(parse_manifest_from_dbt_generated_manifest(manifest_json))
 
-        assert _ossie_metrics(result.output)[0].expression.dialects[0].expression == "SUM(1)"
+        assert _expression_text(_ossie_metrics(result.output)[0].expression) == "SUM(1)"
         assert result.issues == [
             ConverterIssue(ConverterIssueType.CONSTANT_METRIC_SEMANTIC_MODEL_LOSS, "order_count")
         ]
@@ -694,7 +1003,7 @@ class TestMetricConversion:
         metric = _simple_metric("order_count", measure_name="order_count_measure")
         result = MSIToOssieConverter().convert(_manifest(semantic_models=[orders], metrics=[metric])).output
 
-        assert _ossie_metrics(result)[0].expression.dialects[0].expression == "SUM(1)"
+        assert _expression_text(_ossie_metrics(result)[0].expression) == "SUM(1)"
 
     def test_filtered_count_of_all_rows_keeps_the_filter(self) -> None:
         orders = semantic_model_with_guaranteed_meta(name="orders")
@@ -702,7 +1011,7 @@ class TestMetricConversion:
         result = MSIToOssieConverter().convert(_manifest(semantic_models=[orders], metrics=[metric])).output
 
         assert (
-            _ossie_metrics(result)[0].expression.dialects[0].expression == "SUM(CASE WHEN status = 'paid' THEN 1 END)"
+            _expression_text(_ossie_metrics(result)[0].expression) == "SUM(CASE WHEN status = 'paid' THEN 1 END)"
         )
 
     # --- RATIO ---
@@ -736,8 +1045,8 @@ class TestMetricConversion:
         )
 
         arpu_ossie = next(m for m in _ossie_metrics(result) if m.name == "arpu")
-        assert arpu_ossie.expression.dialects[0].expression == (
-            "(SUM(orders.amount)) / (SUM(CASE WHEN orders.order_id IS NOT NULL THEN 1 ELSE 0 END))"
+        assert _expression_text(arpu_ossie.expression) == (
+            "(SUM(orders.revenue)) / NULLIF(SUM(CASE WHEN orders.order_id IS NOT NULL THEN 1 ELSE 0 END), 0)"
         )
         assert result.to_ossie_yaml() == snapshot
 
@@ -773,7 +1082,7 @@ class TestMetricConversion:
         )
 
         profit_ossie = next(m for m in _ossie_metrics(result) if m.name == "profit")
-        assert profit_ossie.expression.dialects[0].expression == "SUM(orders.amount) - SUM(orders.cost_amount)"
+        assert _expression_text(profit_ossie.expression) == "SUM(orders.revenue) - SUM(orders.cost)"
 
     def test_derived_metric_uses_alias_for_substitution(self) -> None:
         sm = semantic_model_with_guaranteed_meta(
@@ -805,7 +1114,7 @@ class TestMetricConversion:
         )
 
         profit_ossie = next(m for m in _ossie_metrics(result) if m.name == "profit")
-        assert profit_ossie.expression.dialects[0].expression == "SUM(orders.amount) - SUM(orders.cost_amount)"
+        assert _expression_text(profit_ossie.expression) == "SUM(orders.revenue) - SUM(orders.cost)"
 
     def test_derived_metric_does_not_re_expand_an_inlined_reference(self) -> None:
         """A reference is substituted once, even when its name appears in already-inlined text.
@@ -843,7 +1152,7 @@ class TestMetricConversion:
         )
 
         margin_ossie = next(m for m in _ossie_metrics(result) if m.name == "margin")
-        assert margin_ossie.expression.dialects[0].expression == "SUM(orders.net) - SUM(orders.net_amount)"
+        assert _expression_text(margin_ossie.expression) == "SUM(orders.gross) - SUM(orders.net)"
 
     def test_derived_metric_preserves_backslashes_from_a_filter(self) -> None:
         """Backslashes in an inlined expression survive substitution verbatim.
@@ -874,11 +1183,11 @@ class TestMetricConversion:
 
         revenue_ossie = next(m for m in _ossie_metrics(result) if m.name == "revenue")
         scaled_ossie = next(m for m in _ossie_metrics(result) if m.name == "scaled")
-        assert revenue_ossie.expression.dialects[0].expression == (
-            r"SUM(CASE WHEN order__path LIKE 'a\b' THEN orders.amount END)"
+        assert _expression_text(revenue_ossie.expression) == (
+            r"SUM(CASE WHEN order__path LIKE 'a\b' THEN orders.revenue END)"
         )
-        assert scaled_ossie.expression.dialects[0].expression == (
-            r"SUM(CASE WHEN order__path LIKE 'a\b' THEN orders.amount END) * 2"
+        assert _expression_text(scaled_ossie.expression) == (
+            r"SUM(CASE WHEN order__path LIKE 'a\b' THEN orders.revenue END) * 2"
         )
 
     def test_derived_metric_drops_a_used_reference_listed_twice_with_differing_filters(self) -> None:
@@ -940,9 +1249,8 @@ class TestMetricConversion:
         )
         result = MSIToOssieConverter().convert(_manifest(semantic_models=[sm], metrics=[revenue_m, constant]))
 
-        assert next(m for m in _ossie_metrics(result.output) if m.name == "constant").expression.dialects[
-            0
-        ].expression == "1 + 1"
+        exported = next(m for m in _ossie_metrics(result.output) if m.name == "constant")
+        assert _expression_text(exported.expression) == "1 + 1"
         assert result.issues == []
 
     def test_derived_metric_accepts_a_duplicate_that_restates_the_enclosing_filter(self) -> None:
@@ -975,8 +1283,8 @@ class TestMetricConversion:
         result = MSIToOssieConverter().convert(_manifest(semantic_models=[sm], metrics=[revenue_m, scaled]))
 
         scaled_ossie = next(m for m in _ossie_metrics(result.output) if m.name == "scaled")
-        assert scaled_ossie.expression.dialects[0].expression == (
-            "SUM(CASE WHEN order__region = 'EU' THEN orders.amount END) * 2"
+        assert _expression_text(scaled_ossie.expression) == (
+            "SUM(CASE WHEN order__region = 'EU' THEN orders.revenue END) * 2"
         )
         assert result.issues == []
 
@@ -1007,7 +1315,7 @@ class TestMetricConversion:
         )
 
         doubled_ossie = next(m for m in _ossie_metrics(result) if m.name == "doubled")
-        assert doubled_ossie.expression.dialects[0].expression == "SUM(orders.amount) + SUM(orders.amount)"
+        assert _expression_text(doubled_ossie.expression) == "SUM(orders.revenue) + SUM(orders.revenue)"
 
     def test_every_issue_type_has_a_cli_reason(self) -> None:
         """The CLI looks each issue type up by key, so an unmapped one would crash the run."""
@@ -1070,8 +1378,8 @@ class TestMetricConversion:
 
         net_ossie = next(m for m in _ossie_metrics(result) if m.name == "net_profit")
         assert (
-            net_ossie.expression.dialects[0].expression
-            == "(SUM(orders.amount) - SUM(orders.cost_amount)) - SUM(orders.expense_amount)"
+            _expression_text(net_ossie.expression)
+            == "(SUM(orders.revenue) - SUM(orders.cost)) - SUM(orders.expenses)"
         )
         assert result.to_ossie_yaml() == snapshot
 
@@ -1108,7 +1416,7 @@ class TestMetricConversion:
         )
 
         derived_ossie = next(m for m in _ossie_metrics(result) if m.name == "revenue_delta")
-        assert derived_ossie.expression.dialects[0].expression == "SUM(orders.amount) - SUM(orders.adjusted_amount)"
+        assert _expression_text(derived_ossie.expression) == "SUM(orders.revenue) - SUM(orders.revenue_adjusted)"
 
     # --- CUMULATIVE ---
 
@@ -1136,7 +1444,7 @@ class TestMetricConversion:
         metrics = _ossie_metrics(result)
         assert len(metrics) == 1
         assert metrics[0].name == "cumulative_revenue"
-        assert metrics[0].expression.dialects[0].expression == "SUM(orders.amount)"
+        assert _expression_text(metrics[0].expression) == "SUM(orders.revenue)"
 
     def test_cumulative_metric_via_sub_metric_reference(self) -> None:
         sm = semantic_model_with_guaranteed_meta(
@@ -1168,7 +1476,7 @@ class TestMetricConversion:
         result = MSIToOssieConverter().convert(_manifest(semantic_models=[sm], metrics=[base, cumulative])).output
 
         cumulative_ossie = next(m for m in _ossie_metrics(result) if m.name == "cumulative_revenue")
-        assert cumulative_ossie.expression.dialects[0].expression == "SUM(orders.amount)"
+        assert _expression_text(cumulative_ossie.expression) == "SUM(orders.revenue)"
 
     # --- Edge cases ---
 
@@ -1285,6 +1593,101 @@ class TestConverterIssues:
         assert result.issues[0].issue_type == ConverterIssueType.PRIVATE_METRIC_DROPPED
         assert result.issues[0].element_name == "revenue_internal"
 
+    def test_private_metric_inlined_only_into_ratio_still_reports_visibility_loss(self) -> None:
+        sm = semantic_model_with_guaranteed_meta(name="orders")
+        numerator = _metric_with_agg(
+            "revenue_internal", AggregationType.SUM, "amount", "orders", is_private=True
+        )
+        denominator = _metric_with_agg(
+            "count_internal", AggregationType.COUNT, "order_id", "orders", is_private=True
+        )
+        ratio = PydanticMetric(
+            name="average_revenue",
+            description=None,
+            type=MetricType.RATIO,
+            type_params=PydanticMetricTypeParams(
+                numerator=PydanticMetricInput(name="revenue_internal"),
+                denominator=PydanticMetricInput(name="count_internal"),
+            ),
+            filter=None,
+            metadata=default_meta(),
+            config=None,
+        )
+
+        result = MSIToOssieConverter().convert(
+            _manifest(semantic_models=[sm], metrics=[numerator, denominator, ratio])
+        )
+
+        assert result.issues == [
+            ConverterIssue(ConverterIssueType.PRIVATE_METRIC_DROPPED, "revenue_internal"),
+            ConverterIssue(ConverterIssueType.PRIVATE_METRIC_DROPPED, "count_internal"),
+        ]
+        assert [m.name for m in _ossie_metrics(result.output)] == ["average_revenue"]
+        assert "SUM(orders.amount)" in _expression_text(_ossie_metrics(result.output)[0].expression)
+
+    def test_private_ratio_input_also_used_by_derived_metric_keeps_loss_warning(self) -> None:
+        sm = semantic_model_with_guaranteed_meta(name="orders")
+        internal = _metric_with_agg("internal", AggregationType.SUM, "amount", "orders", is_private=True)
+        denominator = _metric_with_agg("total", AggregationType.COUNT, "order_id", "orders")
+        ratio = PydanticMetric(
+            name="average_revenue",
+            description=None,
+            type=MetricType.RATIO,
+            type_params=PydanticMetricTypeParams(
+                numerator=PydanticMetricInput(name="internal"),
+                denominator=PydanticMetricInput(name="total"),
+            ),
+            filter=None,
+            metadata=default_meta(),
+            config=None,
+        )
+        derived = PydanticMetric(
+            name="double_revenue",
+            description=None,
+            type=MetricType.DERIVED,
+            type_params=PydanticMetricTypeParams(
+                expr="internal * 2",
+                metrics=[PydanticMetricInput(name="internal")],
+            ),
+            filter=None,
+            metadata=default_meta(),
+            config=None,
+        )
+
+        result = MSIToOssieConverter().convert(
+            _manifest(semantic_models=[sm], metrics=[internal, denominator, ratio, derived])
+        )
+
+        assert {m.name for m in _ossie_metrics(result.output)} == {"total", "average_revenue", "double_revenue"}
+        assert result.issues == [ConverterIssue(ConverterIssueType.PRIVATE_METRIC_DROPPED, "internal")]
+
+    def test_private_input_of_dropped_ratio_still_reports_loss(self) -> None:
+        sm = semantic_model_with_guaranteed_meta(name="orders")
+        internal = _metric_with_agg("internal", AggregationType.SUM, "amount", "orders", is_private=True)
+        ratio = PydanticMetric(
+            name="nonportable_ratio",
+            description=None,
+            type=MetricType.RATIO,
+            type_params=PydanticMetricTypeParams(
+                numerator=PydanticMetricInput(
+                    name="internal",
+                    offset_window=PydanticMetricTimeWindow(count=1, granularity="month"),
+                ),
+                denominator=PydanticMetricInput(name="internal"),
+            ),
+            filter=None,
+            metadata=default_meta(),
+            config=None,
+        )
+
+        result = MSIToOssieConverter().convert(_manifest(semantic_models=[sm], metrics=[internal, ratio]))
+
+        assert result.output.metrics is None
+        assert result.issues == [
+            ConverterIssue(ConverterIssueType.PRIVATE_METRIC_DROPPED, "internal"),
+            ConverterIssue(ConverterIssueType.NON_PORTABLE_METRIC_SEMANTICS, "nonportable_ratio"),
+        ]
+
     def test_natural_entity_emits_issue(self) -> None:
         sm = semantic_model_with_guaranteed_meta(
             name="users",
@@ -1295,6 +1698,73 @@ class TestConverterIssues:
         assert len(result.issues) == 1
         assert result.issues[0].issue_type == ConverterIssueType.NATURAL_ENTITY_DROPPED
         assert result.issues[0].element_name == "user"
+
+    @pytest.mark.parametrize(
+        "kwargs",
+        [{"fill_nulls_with": 0}, {"join_to_timespine": True}],
+        ids=["fill_nulls_with", "join_to_timespine"],
+    )
+    def test_timespine_null_filling_is_preserved_with_an_issue(self, kwargs) -> None:
+        """Null filling is unrepresentable, but it does not change the aggregation.
+
+        Dropping these metrics loses a convertible SUM over a real column; the
+        CUMULATIVE path already sets the precedent of keeping the base
+        aggregation and reporting the loss.
+        """
+        sm = semantic_model_with_guaranteed_meta(
+            name="orders",
+            measures=[_measure("revenue", agg=AggregationType.SUM, expr="amount")],
+        )
+        metric = PydanticMetric(
+            name="revenue",
+            description=None,
+            type=MetricType.SIMPLE,
+            type_params=PydanticMetricTypeParams(
+                measure=PydanticMetricInputMeasure(name="revenue"), **kwargs
+            ),
+            filter=None,
+            metadata=default_meta(),
+            config=None,
+        )
+
+        result = MSIToOssieConverter().convert(_manifest(semantic_models=[sm], metrics=[metric]))
+
+        assert {m.name for m in _ossie_metrics(result.output)} == {"revenue"}
+        assert [i.element_name for i in result.issues] == ["revenue"]
+        assert result.issues[0].issue_type is ConverterIssueType.TIMESPINE_SEMANTICS_LOSS
+
+    def test_derived_metric_over_a_null_filled_input_is_preserved(self) -> None:
+        sm = semantic_model_with_guaranteed_meta(
+            name="orders",
+            measures=[_measure("revenue", agg=AggregationType.SUM, expr="amount")],
+        )
+        filled = PydanticMetric(
+            name="revenue",
+            description=None,
+            type=MetricType.SIMPLE,
+            type_params=PydanticMetricTypeParams(
+                measure=PydanticMetricInputMeasure(name="revenue"), fill_nulls_with=0
+            ),
+            filter=None,
+            metadata=default_meta(),
+            config=None,
+        )
+        doubled = PydanticMetric(
+            name="double_revenue",
+            description=None,
+            type=MetricType.DERIVED,
+            type_params=PydanticMetricTypeParams(
+                expr="revenue * 2", metrics=[PydanticMetricInput(name="revenue")]
+            ),
+            filter=None,
+            metadata=default_meta(),
+            config=None,
+        )
+
+        result = MSIToOssieConverter().convert(_manifest(semantic_models=[sm], metrics=[filled, doubled]))
+
+        assert {m.name for m in _ossie_metrics(result.output)} == {"revenue", "double_revenue"}
+        assert {i.issue_type for i in result.issues} == {ConverterIssueType.TIMESPINE_SEMANTICS_LOSS}
 
     def test_cumulative_metric_emits_issue(self) -> None:
         sm = semantic_model_with_guaranteed_meta(
@@ -1321,6 +1791,317 @@ class TestConverterIssues:
         cumulative_issues = [i for i in result.issues if i.issue_type == ConverterIssueType.CUMULATIVE_SEMANTICS_LOSS]
         assert len(cumulative_issues) == 1
         assert cumulative_issues[0].element_name == "cumulative_revenue"
+
+    def test_derived_metric_depending_on_cumulative_is_dropped(self) -> None:
+        sm = semantic_model_with_guaranteed_meta(
+            name="orders",
+            measures=[_measure("revenue", agg=AggregationType.SUM, expr="amount")],
+        )
+        base = _simple_metric("revenue", "revenue")
+        cumulative = PydanticMetric(
+            name="rolling_revenue",
+            description=None,
+            type=MetricType.CUMULATIVE,
+            type_params=PydanticMetricTypeParams(
+                measure=PydanticMetricInputMeasure(name="revenue"),
+                cumulative_type_params=PydanticCumulativeTypeParams(
+                    window=PydanticMetricTimeWindow(count=7, granularity="day"),
+                ),
+            ),
+            filter=None,
+            metadata=default_meta(),
+            config=None,
+        )
+        derived = PydanticMetric(
+            name="rolling_margin",
+            description=None,
+            type=MetricType.DERIVED,
+            type_params=PydanticMetricTypeParams(
+                expr="rolling_revenue / revenue",
+                metrics=[PydanticMetricInput(name="rolling_revenue"), PydanticMetricInput(name="revenue")],
+            ),
+            filter=None,
+            metadata=default_meta(),
+            config=None,
+        )
+
+        result = MSIToOssieConverter().convert(_manifest(semantic_models=[sm], metrics=[base, cumulative, derived]))
+
+        derived_issues = [
+            i for i in result.issues if i.issue_type == ConverterIssueType.NON_PORTABLE_METRIC_SEMANTICS
+        ]
+        assert [i.element_name for i in derived_issues] == ["rolling_margin"]
+        assert {m.name for m in _ossie_metrics(result.output)} == {"revenue", "rolling_revenue"}
+
+    def test_derived_metric_with_offset_input_is_dropped(self) -> None:
+        sm = semantic_model_with_guaranteed_meta(
+            name="orders",
+            measures=[_measure("revenue", agg=AggregationType.SUM, expr="amount")],
+        )
+        revenue = _simple_metric("revenue", "revenue")
+        change = PydanticMetric(
+            name="month_over_month_growth",
+            description=None,
+            type=MetricType.DERIVED,
+            type_params=PydanticMetricTypeParams(
+                expr="(cur - pre) / pre",
+                metrics=[
+                    PydanticMetricInput(name="revenue", alias="cur"),
+                    PydanticMetricInput(
+                        name="revenue",
+                        alias="pre",
+                        offset_window=PydanticMetricTimeWindow(count=1, granularity="month"),
+                    ),
+                ],
+            ),
+            filter=None,
+            metadata=default_meta(),
+            config=None,
+        )
+
+        result = MSIToOssieConverter().convert(_manifest(semantic_models=[sm], metrics=[revenue, change]))
+
+        derived_issues = [
+            i for i in result.issues if i.issue_type == ConverterIssueType.NON_PORTABLE_METRIC_SEMANTICS
+        ]
+        assert [i.element_name for i in derived_issues] == ["month_over_month_growth"]
+        assert {m.name for m in _ossie_metrics(result.output)} == {"revenue"}
+
+    def test_non_additive_metric_is_dropped(self) -> None:
+        # Stock on hand: the last count per store, summed. A plain SUM over all rows would be wrong.
+        non_additive = PydanticNonAdditiveDimensionParameters(
+            name="counted_on", window_choice=AggregationType.MAX, window_groupings=["store"]
+        )
+        on_measure = semantic_model_with_guaranteed_meta(
+            name="inventory",
+            measures=[
+                PydanticMeasure(
+                    name="stock", agg=AggregationType.SUM, expr="stock", non_additive_dimension=non_additive
+                )
+            ],
+        )
+        on_metric = _metric_with_agg("stock_on_hand", AggregationType.SUM, "stock", "inventory")
+        assert on_metric.type_params.metric_aggregation_params is not None
+        on_metric.type_params.metric_aggregation_params.non_additive_dimension = non_additive
+        derived = PydanticMetric(
+            name="double_stock",
+            description=None,
+            type=MetricType.DERIVED,
+            type_params=PydanticMetricTypeParams(
+                expr="stock_on_hand * 2",
+                metrics=[PydanticMetricInput(name="stock_on_hand")],
+            ),
+            filter=None,
+            metadata=default_meta(),
+            config=None,
+        )
+
+        for manifest in (
+            _manifest(semantic_models=[on_measure], metrics=[_simple_metric("stock_on_hand", "stock"), derived]),
+            _manifest(
+                semantic_models=[semantic_model_with_guaranteed_meta(name="inventory")],
+                metrics=[on_metric, derived],
+            ),
+        ):
+            result = MSIToOssieConverter().convert(manifest)
+
+            assert result.output.metrics is None
+            assert result.issues == [
+                ConverterIssue(ConverterIssueType.NON_PORTABLE_METRIC_SEMANTICS, "stock_on_hand"),
+                ConverterIssue(ConverterIssueType.NON_PORTABLE_METRIC_SEMANTICS, "double_stock"),
+            ]
+
+    def test_derived_metric_with_offset_to_grain_input_is_dropped(self) -> None:
+        sm = semantic_model_with_guaranteed_meta(
+            name="orders",
+            measures=[_measure("revenue", agg=AggregationType.SUM, expr="amount")],
+        )
+        revenue = _simple_metric("revenue", "revenue")
+        ytd = PydanticMetric(
+            name="ytd_growth",
+            description=None,
+            type=MetricType.DERIVED,
+            type_params=PydanticMetricTypeParams(
+                expr="(cur - soy) / soy",
+                metrics=[
+                    PydanticMetricInput(name="revenue", alias="cur"),
+                    PydanticMetricInput(
+                        name="revenue",
+                        alias="soy",
+                        offset_to_grain="year",
+                    ),
+                ],
+            ),
+            filter=None,
+            metadata=default_meta(),
+            config=None,
+        )
+
+        result = MSIToOssieConverter().convert(_manifest(semantic_models=[sm], metrics=[revenue, ytd]))
+
+        assert any(
+            i.issue_type == ConverterIssueType.NON_PORTABLE_METRIC_SEMANTICS and i.element_name == "ytd_growth"
+            for i in result.issues
+        )
+        assert {m.name for m in _ossie_metrics(result.output)} == {"revenue"}
+
+    def test_nested_derived_metric_with_offset_dependency_is_dropped(self) -> None:
+        sm = semantic_model_with_guaranteed_meta(
+            name="orders",
+            measures=[_measure("revenue", agg=AggregationType.SUM, expr="amount")],
+        )
+        revenue = _simple_metric("revenue", "revenue")
+        prior_revenue = PydanticMetric(
+            name="prior_revenue",
+            description=None,
+            type=MetricType.DERIVED,
+            type_params=PydanticMetricTypeParams(
+                expr="pre",
+                metrics=[
+                    PydanticMetricInput(
+                        name="revenue",
+                        alias="pre",
+                        offset_window=PydanticMetricTimeWindow(count=1, granularity="month"),
+                    )
+                ],
+            ),
+            filter=None,
+            metadata=default_meta(),
+            config=None,
+        )
+        growth = PydanticMetric(
+            name="nested_growth",
+            description=None,
+            type=MetricType.DERIVED,
+            type_params=PydanticMetricTypeParams(
+                expr="revenue / prior_revenue - 1",
+                metrics=[PydanticMetricInput(name="revenue"), PydanticMetricInput(name="prior_revenue")],
+            ),
+            filter=None,
+            metadata=default_meta(),
+            config=None,
+        )
+
+        result = MSIToOssieConverter().convert(
+            _manifest(semantic_models=[sm], metrics=[revenue, prior_revenue, growth])
+        )
+
+        issue_names = {
+            issue.element_name
+            for issue in result.issues
+            if issue.issue_type == ConverterIssueType.NON_PORTABLE_METRIC_SEMANTICS
+        }
+        assert issue_names == {"prior_revenue", "nested_growth"}
+        assert {m.name for m in _ossie_metrics(result.output)} == {"revenue"}
+
+    def test_ratio_metric_with_offset_input_is_dropped(self) -> None:
+        sm = semantic_model_with_guaranteed_meta(
+            name="orders",
+            measures=[_measure("revenue", agg=AggregationType.SUM, expr="amount")],
+        )
+        revenue = _simple_metric("revenue", "revenue")
+        ratio = PydanticMetric(
+            name="month_over_month_ratio",
+            description=None,
+            type=MetricType.RATIO,
+            type_params=PydanticMetricTypeParams(
+                numerator=PydanticMetricInput(
+                    name="revenue",
+                    offset_window=PydanticMetricTimeWindow(count=1, granularity="month"),
+                ),
+                denominator=PydanticMetricInput(name="revenue"),
+            ),
+            filter=None,
+            metadata=default_meta(),
+            config=None,
+        )
+
+        result = MSIToOssieConverter().convert(_manifest(semantic_models=[sm], metrics=[revenue, ratio]))
+
+        ratio_issues = [
+            issue
+            for issue in result.issues
+            if issue.issue_type == ConverterIssueType.NON_PORTABLE_METRIC_SEMANTICS
+        ]
+        assert [issue.element_name for issue in ratio_issues] == ["month_over_month_ratio"]
+        assert {m.name for m in _ossie_metrics(result.output)} == {"revenue"}
+
+    def test_derived_metric_depending_on_conversion_is_dropped(self) -> None:
+        sm = semantic_model_with_guaranteed_meta(
+            name="orders",
+            measures=[
+                _measure("visits", agg=AggregationType.COUNT, expr="visit_id"),
+                _measure("purchases", agg=AggregationType.COUNT, expr="purchase_id"),
+            ],
+        )
+        conversion = PydanticMetric(
+            name="purchase_rate",
+            description=None,
+            type=MetricType.CONVERSION,
+            type_params=PydanticMetricTypeParams(
+                conversion_type_params=PydanticConversionTypeParams(
+                    base_measure=PydanticMetricInputMeasure(name="visits"),
+                    conversion_measure=PydanticMetricInputMeasure(name="purchases"),
+                    entity="user",
+                ),
+            ),
+            filter=None,
+            metadata=default_meta(),
+            config=None,
+        )
+        derived = PydanticMetric(
+            name="scaled_purchase_rate",
+            description=None,
+            type=MetricType.DERIVED,
+            type_params=PydanticMetricTypeParams(
+                expr="purchase_rate * 100",
+                metrics=[PydanticMetricInput(name="purchase_rate")],
+            ),
+            filter=None,
+            metadata=default_meta(),
+            config=None,
+        )
+
+        result = MSIToOssieConverter().convert(_manifest(semantic_models=[sm], metrics=[conversion, derived]))
+
+        assert any(
+            i.issue_type == ConverterIssueType.CONVERSION_METRIC_DROPPED and i.element_name == "purchase_rate"
+            for i in result.issues
+        )
+        assert any(
+            i.issue_type == ConverterIssueType.NON_PORTABLE_METRIC_SEMANTICS
+            and i.element_name == "scaled_purchase_rate"
+            for i in result.issues
+        )
+        assert result.output.metrics is None
+
+    def test_ordinary_derived_metric_is_not_flagged(self) -> None:
+        sm = semantic_model_with_guaranteed_meta(
+            name="orders",
+            measures=[
+                _measure("revenue", agg=AggregationType.SUM, expr="amount"),
+                _measure("cost", agg=AggregationType.SUM, expr="cost"),
+            ],
+        )
+        revenue = _simple_metric("revenue", "revenue")
+        cost = _simple_metric("cost", "cost")
+        margin = PydanticMetric(
+            name="margin",
+            description=None,
+            type=MetricType.DERIVED,
+            type_params=PydanticMetricTypeParams(
+                expr="revenue - cost",
+                metrics=[PydanticMetricInput(name="revenue"), PydanticMetricInput(name="cost")],
+            ),
+            filter=None,
+            metadata=default_meta(),
+            config=None,
+        )
+
+        result = MSIToOssieConverter().convert(_manifest(semantic_models=[sm], metrics=[revenue, cost, margin]))
+
+        assert not any(i.issue_type == ConverterIssueType.NON_PORTABLE_METRIC_SEMANTICS for i in result.issues)
+        assert {m.name for m in _ossie_metrics(result.output)} == {"revenue", "cost", "margin"}
 
 
 class TestFilterRendering:
@@ -1372,8 +2153,8 @@ class TestMetricFilterFlattening:
         result = MSIToOssieConverter().convert(_manifest(semantic_models=[sm], metrics=[metric])).output
 
         assert (
-            _ossie_metrics(result)[0].expression.dialects[0].expression
-            == "SUM(CASE WHEN status = 'paid' THEN orders.amount END)"
+            _expression_text(_ossie_metrics(result)[0].expression)
+            == "SUM(CASE WHEN status = 'paid' THEN orders.revenue END)"
         )
 
     def test_measure_level_filter_inlines_case_when(self) -> None:
@@ -1395,8 +2176,8 @@ class TestMetricFilterFlattening:
         result = MSIToOssieConverter().convert(_manifest(semantic_models=[sm], metrics=[metric])).output
 
         assert (
-            _ossie_metrics(result)[0].expression.dialects[0].expression
-            == "SUM(CASE WHEN status = 'paid' THEN orders.amount END)"
+            _expression_text(_ossie_metrics(result)[0].expression)
+            == "SUM(CASE WHEN status = 'paid' THEN orders.revenue END)"
         )
 
     def test_metric_and_measure_filters_combined_with_and(self, snapshot: SnapshotAssertion) -> None:
@@ -1417,30 +2198,71 @@ class TestMetricFilterFlattening:
         )
         result = MSIToOssieConverter().convert(_manifest(semantic_models=[sm], metrics=[metric])).output
 
-        assert _ossie_metrics(result)[0].expression.dialects[0].expression == (
-            "SUM(CASE WHEN (status = 'paid') AND (region = 'intl') THEN orders.amount END)"
+        assert _expression_text(_ossie_metrics(result)[0].expression) == (
+            "SUM(CASE WHEN (status = 'paid') AND (region = 'intl') THEN orders.revenue END)"
         )
         assert result.to_ossie_yaml() == snapshot
 
-    def test_jinja_dimension_reference_rendered(self) -> None:
+    @pytest.mark.parametrize(
+        ("reference", "field"),
+        [
+            ("Dimension('order_id__country')", "orders.country"),
+            ("Dimension('country')", "orders.country"),
+            ("TimeDimension('ordered_at')", "orders.ordered_at"),
+            ("Entity('customer_id')", "orders.customer_id"),
+            ("Dimension('customer_id__country')", "customer_id__country"),
+            ("TimeDimension('ordered_at', 'week')", "ordered_at__week"),
+        ],
+    )
+    def test_jinja_filter_resolution_stays_within_the_input_dataset(self, reference: str, field: str) -> None:
         sm = semantic_model_with_guaranteed_meta(
             name="orders",
-            measures=[_measure("revenue", agg=AggregationType.SUM, expr="amount")],
+            entities=[_entity("order_id"), _entity("customer_id", EntityType.FOREIGN)],
+            dimensions=[
+                _dimension("country", expr="country_code"),
+                _dimension("ordered_at", DimensionType.TIME, granularity=TimeGranularity.DAY),
+                _dimension("amount"),
+            ],
         )
-        metric = PydanticMetric(
-            name="us_revenue",
-            description=None,
-            type=MetricType.SIMPLE,
-            type_params=PydanticMetricTypeParams(measure=PydanticMetricInputMeasure(name="revenue")),
-            filter=_filter("{{ Dimension('order__country') }} = 'US'"),
-            metadata=default_meta(),
-            config=None,
+        metric = _metric_with_agg(
+            "filtered_revenue",
+            AggregationType.SUM,
+            "amount",
+            "orders",
+            filter_sql=f"{{{{ {reference} }}}} IS NOT NULL",
         )
         result = MSIToOssieConverter().convert(_manifest(semantic_models=[sm], metrics=[metric])).output
 
         assert (
-            _ossie_metrics(result)[0].expression.dialects[0].expression
-            == "SUM(CASE WHEN order__country = 'US' THEN orders.amount END)"
+            _expression_text(_ossie_metrics(result)[0].expression)
+            == f"SUM(CASE WHEN {field} IS NOT NULL THEN orders.amount END)"
+        )
+
+    def test_inherited_jinja_filter_uses_each_input_metrics_dataset(self) -> None:
+        models = [
+            semantic_model_with_guaranteed_meta(name=name, dimensions=[_dimension("status"), _dimension("amount")])
+            for name in ("orders", "returns")
+        ]
+        revenue = _metric_with_agg("revenue", AggregationType.SUM, "amount", "orders")
+        refunds = _metric_with_agg("refunds", AggregationType.SUM, "amount", "returns")
+        ratio = PydanticMetric(
+            name="completed_refund_ratio",
+            type=MetricType.RATIO,
+            type_params=PydanticMetricTypeParams(
+                numerator=PydanticMetricInput(name="refunds"),
+                denominator=PydanticMetricInput(name="revenue"),
+            ),
+            filter=_filter("{{ Dimension('status') }} = 'completed'"),
+            metadata=default_meta(),
+        )
+        result = (
+            MSIToOssieConverter().convert(_manifest(semantic_models=models, metrics=[revenue, refunds, ratio])).output
+        )
+
+        exported = next(metric for metric in _ossie_metrics(result) if metric.name == ratio.name)
+        assert _expression_text(exported.expression) == (
+            "(SUM(CASE WHEN returns.status = 'completed' THEN returns.amount END))"
+            " / NULLIF(SUM(CASE WHEN orders.status = 'completed' THEN orders.amount END), 0)"
         )
 
     def test_ratio_metric_filter_propagated_to_both_sides(self) -> None:
@@ -1472,10 +2294,10 @@ class TestMetricFilterFlattening:
         )
 
         paid_arpu = next(m for m in _ossie_metrics(result) if m.name == "paid_arpu")
-        assert paid_arpu.expression.dialects[0].expression == (
-            "(SUM(CASE WHEN status = 'paid' THEN orders.amount END))"
+        assert _expression_text(paid_arpu.expression) == (
+            "(SUM(CASE WHEN status = 'paid' THEN orders.revenue END))"
             " / "
-            "(SUM(CASE WHEN status = 'paid' THEN CASE WHEN orders.order_id IS NOT NULL THEN 1 ELSE 0 END END))"
+            "NULLIF(SUM(CASE WHEN status = 'paid' THEN CASE WHEN orders.order_id IS NOT NULL THEN 1 ELSE 0 END END), 0)"
         )
 
     def test_derived_metric_filter_propagated_to_sub_expressions(self) -> None:
@@ -1505,10 +2327,10 @@ class TestMetricFilterFlattening:
         )
 
         paid_profit = next(m for m in _ossie_metrics(result) if m.name == "paid_profit")
-        assert paid_profit.expression.dialects[0].expression == (
-            "SUM(CASE WHEN status = 'paid' THEN orders.amount END)"
+        assert _expression_text(paid_profit.expression) == (
+            "SUM(CASE WHEN status = 'paid' THEN orders.revenue END)"
             " - "
-            "SUM(CASE WHEN status = 'paid' THEN orders.cost_amount END)"
+            "SUM(CASE WHEN status = 'paid' THEN orders.cost END)"
         )
 
     def test_no_filter_produces_plain_expression(self) -> None:
@@ -1522,7 +2344,7 @@ class TestMetricFilterFlattening:
             .output
         )
 
-        assert _ossie_metrics(result)[0].expression.dialects[0].expression == "SUM(orders.amount)"
+        assert _expression_text(_ossie_metrics(result)[0].expression) == "SUM(orders.revenue)"
 
 
 class TestOssieJsonSerialization:
@@ -1537,7 +2359,7 @@ class TestOssieJsonSerialization:
         result = MSIToOssieConverter().convert(_manifest(semantic_models=[sm]), ossie_model_name="my_project").output
         parsed = json.loads(result.to_ossie_json())
 
-        assert parsed["version"] == "0.2.0.dev0"
+        assert parsed["version"] == "0.3.0.dev0"
         assert next(iter(parsed)) == "version"
         assert "semantic_model" not in parsed
         assert parsed["name"] == "my_project"
@@ -1557,7 +2379,7 @@ class TestDatatypeMetadata:
     @staticmethod
     def _convert(
         config: Optional[dict], legacy_measure: bool = False, native_datatype: Optional[DataType] = None
-    ) -> OssieDocument:
+    ) -> OssieSemanticModel:
         sm = semantic_model_with_guaranteed_meta(
             name="orders",
             dimensions=[_dimension("status")],
@@ -1672,7 +2494,7 @@ class TestDatatypeMetadata:
 
         assert _fields(result)[0].datatype is OssieDataType.INTEGER
         metric = _ossie_metrics(result)[0]
-        assert metric.expression.dialects[0].expression == "COUNT(DISTINCT orders.customer_name)"
+        assert _expression_text(metric.expression) == "COUNT(DISTINCT orders.customer_count)"
         assert metric.datatype is OssieDataType.INTEGER
         assert manifest.semantic_models[0].measures[0].config.meta["ossie"]["datatype"] == "Integer"
 

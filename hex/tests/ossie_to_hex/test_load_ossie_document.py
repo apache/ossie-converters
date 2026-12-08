@@ -20,7 +20,6 @@ from textwrap import dedent
 
 import pytest
 from inline_snapshot import snapshot
-from ossie import OssieDialect
 
 from ossie_hex.ossie_to_hex.context import ExportContext
 from ossie_hex.ossie_to_hex.load_ossie_document import load_ossie_document
@@ -30,7 +29,7 @@ from tests.utils import problems_snapshot
 @pytest.fixture
 def ctx() -> ExportContext:
     ctx = ExportContext()
-    ctx.set_ossie_dialect(OssieDialect.ANSI_SQL)
+    ctx.set_ossie_dialect(None)
     return ctx
 
 
@@ -115,7 +114,7 @@ def test_invalid_ossie_document(ctx: ExportContext, tmp_path: Path) -> None:
     assert result is None
     assert _problems(ctx, path) == snapshot(
         """\
-[FATAL] Invalid Ossie document: 3 validation errors for OssieDocument
+[FATAL] Invalid Ossie document: 3 validation errors for OssieSemanticModel
 name
   Field required [type=missing, input_value={'foo': 'bar'}, input_type=dict]
     For further information visit https://errors.pydantic.dev/2.13/v/missing
@@ -132,7 +131,7 @@ foo
 def test_invalid_members(ctx: ExportContext, tmp_path: Path) -> None:
     path = tmp_path / "sales.yaml"
     data = dedent("""\
-        version: 0.2.0.dev0
+        version: 0.3.0.dev0
         name: sales
         datasets:
           - name: orders
@@ -141,27 +140,27 @@ def test_invalid_members(ctx: ExportContext, tmp_path: Path) -> None:
               - name: amount
                 datatype: Integer
                 expression:
-                  dialects:
-                    - dialect: ANSI_SQL
+                  nonportable_dialects:
+                    - dialect: OSSIE_SQL_2026
                       expression: amount
               - name: broken
                 datatype: Integer
                 expression:
-                  dialects:
-                    - dialect: ANSI_SQL
+                  nonportable_dialects:
+                    - dialect: OSSIE_SQL_2026
                       expression: SELECT FROM
         metrics:
           - name: total
             datatype: Integer
             expression:
-              dialects:
-                - dialect: ANSI_SQL
+              nonportable_dialects:
+                - dialect: OSSIE_SQL_2026
                   expression: SUM(orders.amount)
           - name: broken_total
             datatype: Integer
             expression:
-              dialects:
-                - dialect: ANSI_SQL
+              nonportable_dialects:
+                - dialect: OSSIE_SQL_2026
                   expression: SUM(orders.missing)
         relationships:
           - name: broken_relation
@@ -176,7 +175,7 @@ def test_invalid_members(ctx: ExportContext, tmp_path: Path) -> None:
 
     assert document is not None
     assert document.to_ossie_yaml() == snapshot("""\
-version: 0.2.0.dev0
+version: 0.3.0.dev0
 name: sales
 datasets:
 - name: orders
@@ -185,39 +184,39 @@ datasets:
   fields:
   - name: amount
     expression:
-      dialects:
-      - dialect: ANSI_SQL
+      nonportable_dialects:
+      - dialect: OSSIE_SQL_2026
         expression: amount
     datatype: Integer
   - name: broken
     expression:
-      dialects:
-      - dialect: ANSI_SQL
+      nonportable_dialects:
+      - dialect: OSSIE_SQL_2026
         expression: SELECT FROM
     datatype: Integer
 relationships: []
 metrics:
 - name: total
   expression:
-    dialects:
-    - dialect: ANSI_SQL
+    nonportable_dialects:
+    - dialect: OSSIE_SQL_2026
       expression: SUM(orders.amount)
   datatype: Integer
 - name: broken_total
   expression:
-    dialects:
-    - dialect: ANSI_SQL
+    nonportable_dialects:
+    - dialect: OSSIE_SQL_2026
       expression: SUM(orders.missing)
   datatype: Integer
 """)
     assert problems_snapshot(ctx.problems, include_causes=True) == snapshot("""\
 [ERROR] Unable to parse: Expected table name but got None. Line 1, Col: 11.
   SELECT \x1b[4mFROM\x1b[0m
-Cause: ['datasets', 'orders', 'fields', 'broken', 'expression', 'dialects', 'ANSI_SQL', 'expression']
+Cause: ['datasets', 'orders', 'fields', 'broken', 'expression', 'nonportable_dialects', 'OSSIE_SQL_2026', 'expression']
 
 [ERROR] Could not resolve dataset name: 'missing'.
 Cause: ['relationships', 'broken_relation', 'to']
 
 [ERROR] Field expression references field not in semantic model: orders.missing
-Cause: ['metrics', 'broken_total', 'expression', 'dialects', 'ANSI_SQL']\
+Cause: ['metrics', 'broken_total', 'expression', 'nonportable_dialects', 'OSSIE_SQL_2026']\
 """)

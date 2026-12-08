@@ -24,12 +24,14 @@ on:
     branches: [ "main" ]
     paths:
       - 'omni/**'
+      - 'test_support/**'
       - 'ossie'
       - '.github/workflows/converter-omni-ci.yml'
   pull_request:
     branches: [ "main" ]
     paths:
       - 'omni/**'
+      - 'test_support/**'
       - 'ossie'
       - '.github/workflows/converter-omni-ci.yml'
 
@@ -56,7 +58,7 @@ jobs:
           python-version: ${{ matrix.python-version }}
 
       - name: Install uv
-        uses: astral-sh/setup-uv@07a047e608db84b3d8c06cd9a7c7dcc9c355c18e # v10.3.2
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: "0.12.19"
 

@@ -93,14 +93,14 @@ def _documents(draw):
             "source": source,
             "fields": [{
                 "name": column,
-                "expression": {"dialects": [
+                "expression": {"nonportable_dialects": [
                     {"dialect": DIALECT, "expression": f"[{dataset_name}::{column}]"}
                 ]},
             }],
             "custom_extensions": _stash(**payload),
         })
 
-    document = {"version": "0.2.0.dev0", "name": "m", "datasets": datasets}
+    document = {"version": "0.3.0.dev0", "name": "m", "datasets": datasets}
 
     # Relationships between consecutive datasets, sometimes composite.
     if n_datasets > 1 and draw(st.booleans()):
@@ -129,7 +129,7 @@ def _documents(draw):
         )
         document["metrics"] = [{
             "name": "m_0",
-            "expression": {"dialects": [{"dialect": DIALECT, "expression": expression}]},
+            "expression": {"nonportable_dialects": [{"dialect": DIALECT, "expression": expression}]},
         }]
 
     return document

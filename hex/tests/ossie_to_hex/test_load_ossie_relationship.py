@@ -17,6 +17,7 @@
 
 import pytest
 from inline_snapshot import snapshot
+from ossie import OssieRelationship
 
 from ossie_hex.ossie_to_hex.context import ExportContext
 from ossie_hex.ossie_to_hex.load_ossie_relationship import validate_ossie_relationship
@@ -27,7 +28,7 @@ from tests.utils import problems_snapshot
 @pytest.fixture
 def ctx() -> ExportContext:
     ctx = ExportContext()
-    ctx._set_dialects("ANSI_SQL", "duckdb")
+    ctx._set_dialects(None, "duckdb")
     return ctx
 
 
@@ -54,9 +55,13 @@ def test_warns_about_invalid_to(ctx: ExportContext) -> None:
 
 
 def test_warns_about_mismatched_columns(ctx: ExportContext) -> None:
-    from_columns = ["qux", "quux"]
-    to_columns = ["qoz"]
-    foo = Quick.relationship("foo", "bar", "baz", from_columns, to_columns)
+    foo = OssieRelationship.model_construct(
+        name="foo",
+        from_dataset="bar",
+        to="baz",
+        from_columns=["qux", "quux"],
+        to_columns=["qoz"],
+    )
     dataset_names = set[str](["bar", "baz"])
     result = validate_ossie_relationship(foo, dataset_names=dataset_names, ctx=ctx)
     assert result is False

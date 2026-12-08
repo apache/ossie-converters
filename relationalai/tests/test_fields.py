@@ -249,16 +249,16 @@ def _single_field_spec(tmp_path: Path, expression: str, datatype: str, columns: 
     def plain(name, spec):
         column, dtype = spec if isinstance(spec, tuple) else (name, spec)
         return {"name": name, "datatype": dtype,
-                "expression": {"dialects": [{"dialect": "ANSI_SQL", "expression": column}]}}
+                "expression": {"nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": column}]}}
 
     flag_type = "Boolean" if datatype == "Boolean" else datatype
     fields = [plain("nr", "Integer")] + [plain(n, s) for n, s in columns.items()] + [{
         "name": "flag", "datatype": datatype,
-        "expression": {"dialects": [{"dialect": "ANSI_SQL", "expression": expression}]},
+        "expression": {"nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": expression}]},
     }]
     key = "flag" if identify_by_flag else "nr"
     document = {
-        "version": "0.2.0.dev0",
+        "version": "0.3.0.dev0",
         "name": "SingleField",
         "ontology": [{
             "concept": "Item", "type": "EntityType", "identify_by": [key],
@@ -273,16 +273,17 @@ def _single_field_spec(tmp_path: Path, expression: str, datatype: str, columns: 
         "ontology_mappings": [{
             "name": "single_field_mapping",
             "semantic_model": {
-                "version": "0.2.0.dev0", "name": "Single field semantic model",
+                "version": "0.3.0.dev0", "name": "Single field semantic model",
                 "datasets": [{"name": "ITEMS", "source": "DB.SCHEMA.ITEMS", "fields": fields}],
             },
             "concept_mappings": [{
                 "concept": "Item",
                 "object_mappings": [{"referent_mappings": [{"relationship": key, "expression": f"ITEMS.{key}"}]}],
-                "link_mappings": [] if identify_by_flag else [{
+                # The schema gives `link_mappings` minItems 1, so it is left out when empty.
+                **({} if identify_by_flag else {"link_mappings": [{
                     "object_mapping": {"referent_mappings": [{"relationship": "nr", "expression": "ITEMS.nr"}]},
                     "children": [{"object_mapping": {"expression": "ITEMS.flag"}, "relationship": "flag"}],
-                }],
+                }]}),
             }],
         }],
     }

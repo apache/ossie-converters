@@ -44,7 +44,7 @@ from ossie_nvidia_auto_ontology.native_converter import (
     _simple_source_column,
 )
 
-OSSIE_VERSION = "0.2.0.dev0"
+OSSIE_VERSION = "0.3.0.dev0"
 FIXTURES = Path(__file__).parent / "fixtures"
 VALIDATOR = Path(__file__).resolve().parents[2] / "ossie" / "validation" / "validate.py"
 SCHEMA = Path(__file__).resolve().parents[2] / "ossie" / "core-spec" / "ossie-schema.json"
@@ -61,10 +61,10 @@ def _auto_ontology_yaml() -> str:
 def _native_extension(item: dict[str, Any]) -> dict[str, Any]:
     extension = next(
         value
-        for value in item.get("custom_extensions") or []
+        for value in item.get("nonportable_extensions") or []
         if value["vendor_name"] == "NVIDIA_AUTO_ONTOLOGY"
     )
-    return json.loads(extension["data"])
+    return extension["data"]
 
 
 def _manual_sql(native: dict[str, Any], name: str) -> str:
@@ -155,7 +155,7 @@ def test_round_trip_preserves_ossie_semantics_and_global_metrics() -> None:
     assert model["name"] == "analytics"
     assert datasets["orders"]["primary_key"] == ["order_id"]
     assert (
-        order_fields["net_total"]["expression"]["dialects"][0]["expression"]
+        order_fields["net_total"]["expression"]["nonportable_dialects"][0]["expression"]
         == "subtotal - discount"
     )
     assert [metric["name"] for metric in model["metrics"]] == ["revenue_per_customer"]
@@ -178,8 +178,8 @@ def test_edited_ossie_expressions_replace_preserved_native_sql() -> None:
     net_total = next(
         field for field in orders["fields"] if field["name"] == "net_total"
     )
-    net_total["expression"]["dialects"][0]["expression"] = "subtotal + discount"
-    model["metrics"][0]["expression"]["dialects"][0]["expression"] = (
+    net_total["expression"]["nonportable_dialects"][0]["expression"] = "subtotal + discount"
+    model["metrics"][0]["expression"]["nonportable_dialects"][0]["expression"] = (
         "SUM(orders.discount)"
     )
 
@@ -656,6 +656,54 @@ def test_split_links_pick_their_dataset_from_all_links_of_the_table_pair() -> No
     }
 
 
+def test_links_a_join_leaves_pick_their_dataset_from_all_links_of_the_pair() -> None:
+    """The join covers customer_id; referrer_id alone fits both terms."""
+    native = _physical_fk_native(
+        ["referrer_id"],
+        [],
+        [("customer_id", "customer_id"), ("referrer_id", "customer_id")],
+    )
+    tables = _table_ids(native)
+    orders_columns = {
+        column["name"]: column["id"]
+        for table in native["data_layer"]["databases"][0]["schemas"][0]["tables"]
+        if table["name"] == "orders"
+        for column in table["columns"]
+    }
+    _add_attribute(native, "orders", orders_columns["referrer_id"])
+    native["semantic_layer"]["terms"].append(
+        {
+            "id": "order-summary-term",
+            "name": "order_summary",
+            "description": "",
+            "represents": [tables["orders"]],
+            "columns_attributes": [
+                {
+                    "id": "order-summary-referrer",
+                    "name": "referrer_id",
+                    "description": "",
+                    "column_id": orders_columns["referrer_id"],
+                }
+            ],
+        }
+    )
+    native["data_layer"]["joins"] = [
+        {
+            "source_table_id": tables["orders"],
+            "target_table_id": tables["customers"],
+            "join_columns": [{"source": "customer_id", "target": "customer_id"}],
+        }
+    ]
+
+    ossie = yaml.safe_load(convert_auto_ontology_to_ossie(yaml.safe_dump(native)))
+
+    # Only orders has both linking columns, so both relationships leave it.
+    assert [(item["from"], item["to"]) for item in ossie["relationships"]] == [
+        ("orders", "customers"),
+        ("orders", "customers"),
+    ]
+
+
 def test_a_composite_key_known_only_from_semantic_fks_stays_one_relationship() -> None:
     native = _physical_fk_native(["region"], ["region"], [])
     native["data_layer"]["foreign_keys"] = []
@@ -775,6 +823,159 @@ def test_relationship_reconciliation_preserves_catalog_only_records() -> None:
     assert regenerated["data_layer"]["foreign_keys"] == [audit_fk]
 
 
+def _add_field(ossie: dict[str, Any], dataset_name: str, name: str) -> None:
+    dataset = next(item for item in ossie["datasets"] if item["name"] == dataset_name)
+    dataset["fields"].append(
+        {
+            "name": name,
+            "expression": {
+                "nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": name}]
+            },
+            "dimension": {"is_time": False},
+        }
+    )
+
+
+def _relationship(name: str, columns: list[tuple[str, str]]) -> dict[str, Any]:
+    return {
+        "name": name,
+        "from": "orders",
+        "to": "customers",
+        "from_columns": [source for source, _ in columns],
+        "to_columns": [target for _, target in columns],
+    }
+
+
+def _relationship_links(ossie: dict[str, Any]) -> set[tuple[tuple[str, str], ...]]:
+    return {
+        tuple(zip(item["from_columns"], item["to_columns"], strict=True))
+        for item in ossie["relationships"]
+    }
+
+
+def _join_pairs(native: dict[str, Any]) -> list[tuple[str, str]]:
+    return [
+        (join["source_table_id"], join["target_table_id"])
+        for join in native["data_layer"]["joins"]
+    ]
+
+
+def test_relationships_between_the_same_tables_share_one_join() -> None:
+    ossie = yaml.safe_load(_ossie_yaml())
+    _add_field(ossie, "orders", "bill_to_customer_id")
+    ossie["relationships"].append(
+        _relationship(
+            "orders_bill_to_customers", [("bill_to_customer_id", "customer_id")]
+        )
+    )
+
+    native = yaml.safe_load(convert_ossie_to_auto_ontology(yaml.safe_dump(ossie)))
+
+    # Auto Ontology stores one join per pair of tables; the first keeps it.
+    assert len(_join_pairs(native)) == 1
+    assert native["data_layer"]["joins"][0]["join_columns"] == [
+        {"source": "customer_id", "target": "customer_id"}
+    ]
+    assert len(native["data_layer"]["foreign_keys"]) == 2
+    restored = yaml.safe_load(convert_auto_ontology_to_ossie(yaml.safe_dump(native)))
+    assert _relationship_links(restored) == {
+        (("customer_id", "customer_id"),),
+        (("bill_to_customer_id", "customer_id"),),
+    }
+
+
+def test_the_join_a_table_pair_keeps_is_its_widest_relationship() -> None:
+    ossie = yaml.safe_load(_ossie_yaml())
+    _add_field(ossie, "orders", "bill_to_customer_id")
+    _add_field(ossie, "orders", "region")
+    _add_field(ossie, "customers", "region")
+    ossie["relationships"] = [
+        _relationship("orders_bill_to", [("bill_to_customer_id", "customer_id")]),
+        _relationship(
+            "orders_customer_in_region",
+            [("customer_id", "customer_id"), ("region", "region")],
+        ),
+    ]
+
+    native = yaml.safe_load(convert_ossie_to_auto_ontology(yaml.safe_dump(ossie)))
+
+    # A single-column link is told apart on export; a composite one is not.
+    assert native["data_layer"]["joins"][0]["join_columns"] == [
+        {"source": "customer_id", "target": "customer_id"},
+        {"source": "region", "target": "region"},
+    ]
+    assert len(_join_pairs(native)) == 1
+    restored = yaml.safe_load(convert_auto_ontology_to_ossie(yaml.safe_dump(native)))
+    assert _relationship_links(restored) == {
+        (("bill_to_customer_id", "customer_id"),),
+        (("customer_id", "customer_id"), ("region", "region")),
+    }
+
+
+def test_a_relationship_added_beside_a_native_join_keeps_that_join() -> None:
+    native = yaml.safe_load(_auto_ontology_yaml())
+    ossie = yaml.safe_load(convert_auto_ontology_to_ossie(yaml.safe_dump(native)))
+    _add_field(ossie, "orders", "bill_to_customer_id")
+    ossie["relationships"].append(
+        _relationship(
+            "orders_bill_to_customers", [("bill_to_customer_id", "customer_id")]
+        )
+    )
+
+    imported = yaml.safe_load(convert_ossie_to_auto_ontology(yaml.safe_dump(ossie)))
+
+    assert imported["data_layer"]["joins"] == native["data_layer"]["joins"]
+    restored = yaml.safe_load(
+        convert_auto_ontology_to_ossie(yaml.safe_dump(imported))
+    )
+    # The join stands for its own link only, not every link between the tables.
+    assert (("bill_to_customer_id", "customer_id"),) in _relationship_links(restored)
+    assert len(restored["relationships"]) == 2
+
+
+def test_relationships_beside_a_snapshot_share_one_join_per_pair() -> None:
+    native = yaml.safe_load(_auto_ontology_yaml())
+    ossie = yaml.safe_load(convert_auto_ontology_to_ossie(yaml.safe_dump(native)))
+    _add_field(ossie, "customers", "first_order_id")
+    _add_field(ossie, "customers", "last_order_id")
+    ossie["relationships"] += [
+        {
+            "name": f"customers_{column}",
+            "from": "customers",
+            "to": "orders",
+            "from_columns": [column],
+            "to_columns": ["order_id"],
+        }
+        for column in ("first_order_id", "last_order_id")
+    ]
+
+    imported = yaml.safe_load(convert_ossie_to_auto_ontology(yaml.safe_dump(ossie)))
+
+    # The snapshot keeps its join; the new pair gets one join, not two.
+    tables = _table_ids(imported)
+    assert _join_pairs(imported) == [
+        (tables["orders"], tables["customers"]),
+        (tables["customers"], tables["orders"]),
+    ]
+    restored = yaml.safe_load(convert_auto_ontology_to_ossie(yaml.safe_dump(imported)))
+    assert {
+        (("first_order_id", "order_id"),),
+        (("last_order_id", "order_id"),),
+    } <= _relationship_links(restored)
+
+
+def test_a_snapshot_join_without_table_ids_is_kept() -> None:
+    native = yaml.safe_load(_auto_ontology_yaml())
+    native["data_layer"]["joins"].append(
+        {"target_table_id": "unknown-table", "join_columns": []}
+    )
+
+    ossie = convert_auto_ontology_to_ossie(yaml.safe_dump(native))
+    regenerated = yaml.safe_load(convert_ossie_to_auto_ontology(ossie))
+
+    assert regenerated["data_layer"]["joins"] == native["data_layer"]["joins"]
+
+
 def test_multiple_databases_are_supported_and_name_falls_back() -> None:
     ossie = yaml.safe_load(_ossie_yaml())
     model = ossie
@@ -809,7 +1010,7 @@ def test_shared_physical_source_uses_one_catalog_table_and_valid_ossie(
                 {
                     "name": "subtotal",
                     "expression": {
-                        "dialects": [{"dialect": "ANSI_SQL", "expression": "subtotal"}]
+                        "nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": "subtotal"}]
                     },
                 }
             ],
@@ -871,7 +1072,7 @@ def test_cross_database_full_query_field_is_rejected() -> None:
         {
             "name": "remote_customer",
             "expression": {
-                "dialects": [
+                "nonportable_dialects": [
                     {
                         "dialect": "ANSI_SQL",
                         "expression": (
@@ -956,6 +1157,111 @@ def test_relationships_emit_join_physical_fk_and_semantic_fk() -> None:
     restored = yaml.safe_load(convert_auto_ontology_to_ossie(yaml.safe_dump(native)))
     assert restored["relationships"][0]["from"] == "orders"
     assert restored["relationships"][0]["to"] == "customers"
+
+
+def _with_relationship(**changes: Any) -> str:
+    """The sales Ossie fixture with *changes* made to its one relationship."""
+    ossie = yaml.safe_load(_ossie_yaml())
+    ossie["relationships"][0] |= changes
+    return yaml.safe_dump(ossie, sort_keys=False)
+
+
+def _links(native: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "joins": native["data_layer"]["joins"],
+        "foreign_keys": native["data_layer"]["foreign_keys"],
+        "semantic_fks": native["semantic_layer"]["semantic_fks"],
+    }
+
+
+def test_a_one_to_many_relationship_imports_as_the_same_foreign_key() -> None:
+    expected = yaml.safe_load(convert_ossie_to_auto_ontology(_ossie_yaml()))
+    reversed_side = yaml.safe_load(
+        convert_ossie_to_auto_ontology(
+            _with_relationship(
+                **{
+                    "from": "customers",
+                    "to": "orders",
+                    "cardinality": "OneToMany",
+                }
+            )
+        )
+    )
+
+    assert _links(reversed_side) == _links(expected)
+
+
+def test_a_one_to_many_self_relationship_leads_from_the_referencing_column() -> None:
+    # Unlike orders_to_customers, the two sides name different columns, so
+    # swapping the datasets without their columns would show.
+    ossie = yaml.safe_load(_ossie_yaml())
+    orders = next(item for item in ossie["datasets"] if item["name"] == "orders")
+    orders["fields"].append(
+        {
+            "name": "parent_order_id",
+            "expression": {
+                "nonportable_dialects": [
+                    {"dialect": "ANSI_SQL", "expression": "parent_order_id"}
+                ]
+            },
+        }
+    )
+    ossie["relationships"].append(
+        {
+            "name": "order_children",
+            "from": "orders",
+            "to": "orders",
+            "from_columns": ["order_id"],
+            "to_columns": ["parent_order_id"],
+            "cardinality": "OneToMany",
+        }
+    )
+
+    restored = yaml.safe_load(
+        convert_auto_ontology_to_ossie(
+            convert_ossie_to_auto_ontology(yaml.safe_dump(ossie))
+        )
+    )
+
+    link = next(
+        item for item in restored["relationships"] if item["from"] == item["to"]
+    )
+    assert (link["from_columns"], link["to_columns"]) == (
+        ["parent_order_id"],
+        ["order_id"],
+    )
+
+
+def test_a_many_to_one_cardinality_changes_nothing() -> None:
+    assert yaml.safe_load(
+        convert_ossie_to_auto_ontology(_with_relationship(cardinality="ManyToOne"))
+    ) == yaml.safe_load(convert_ossie_to_auto_ontology(_ossie_yaml()))
+
+
+def test_an_unknown_cardinality_is_rejected() -> None:
+    with pytest.raises(AutoOntologyConversionError, match="unknown cardinality"):
+        convert_ossie_to_auto_ontology(_with_relationship(cardinality="ManyToMany"))
+
+
+def test_a_relationship_between_two_keys_exports_as_one_to_one() -> None:
+    ossie = yaml.safe_load(_with_relationship(cardinality="OneToOne"))
+    orders = next(item for item in ossie["datasets"] if item["name"] == "orders")
+    orders["primary_key"] = ["customer_id"]
+
+    restored = yaml.safe_load(
+        convert_auto_ontology_to_ossie(
+            convert_ossie_to_auto_ontology(yaml.safe_dump(ossie))
+        )
+    )
+
+    assert restored["relationships"][0]["cardinality"] == "OneToOne"
+
+
+def test_a_relationship_to_a_key_exports_without_cardinality() -> None:
+    restored = yaml.safe_load(convert_auto_ontology_to_ossie(_auto_ontology_yaml()))
+
+    # ManyToOne is what Ossie reads when a relationship states none.
+    assert "cardinality" not in restored["relationships"][0]
 
 
 def _sample_uniqueness(
@@ -1045,7 +1351,7 @@ def test_a_filter_becomes_a_boolean_field_holding_its_condition() -> None:
     sql = 'SELECT * FROM "analytics"."public"."orders" WHERE "discount" > 0'
     field, ossie = _orders_sql_attribute(sql)
 
-    assert field["expression"]["dialects"][0]["expression"] == '"discount" > 0'
+    assert field["expression"]["nonportable_dialects"][0]["expression"] == '"discount" > 0'
     assert field["datatype"] == "Boolean"
     assert _restored_sql_attribute(ossie)["sql"] == sql
 
@@ -1100,7 +1406,7 @@ def test_a_query_that_does_more_than_filter_one_table_is_no_boolean_field(
     field, ossie = _orders_sql_attribute(sql)
 
     assert "datatype" not in field
-    assert field["expression"]["dialects"][0]["expression"] == "*"
+    assert field["expression"]["nonportable_dialects"][0]["expression"] == "*"
     assert _restored_sql_attribute(ossie)["sql"] == sql
 
 
@@ -1147,7 +1453,7 @@ def test_a_foreign_key_column_without_an_attribute_is_exported_as_a_field() -> N
         if dataset["name"] == "orders"
         for field in dataset["fields"]
     }
-    assert fields["customer_id"]["expression"]["dialects"][0]["expression"] == (
+    assert fields["customer_id"]["expression"]["nonportable_dialects"][0]["expression"] == (
         "customer_id"
     )
 
@@ -1232,8 +1538,8 @@ def test_display_names_become_identifiers_and_come_back() -> None:
     assert "ai_context" not in order_fields["order_date"]
     assert "ai_context" not in datasets["customer_orders"]
     assert (
-        model["metrics"][0]["expression"]["dialects"][0]["expression"]
-        == "SUM(customer_orders.subtotal) / COUNT(DISTINCT customers.customer_id)"
+        model["metrics"][0]["expression"]["nonportable_dialects"][0]["expression"]
+        == "SUM(customer_orders.subtotal) / COUNT(DISTINCT customers.customer_number)"
     )
     restored = yaml.safe_load(convert_ossie_to_auto_ontology(ossie))
     assert restored["semantic_layer"] == native["semantic_layer"]
@@ -1257,6 +1563,231 @@ def test_keys_and_relationships_name_the_fields_that_read_them() -> None:
             "to_columns": ["customer_number"],
         }
     ]
+
+
+def _orders_with_amount_metric(expression: str) -> dict[str, Any]:
+    ossie = yaml.safe_load(_ossie_yaml())
+    orders = next(dataset for dataset in ossie["datasets"] if dataset["name"] == "orders")
+    orders["fields"].append(
+        {
+            "name": "amount",
+            "expression": {
+                "nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": expression}]
+            },
+        }
+    )
+    ossie["metrics"] = [
+        {
+            "name": "total_amount",
+            "expression": {
+                "nonportable_dialects": [
+                    {"dialect": "ANSI_SQL", "expression": "SUM(orders.amount)"}
+                ]
+            },
+        }
+    ]
+    return ossie
+
+
+def _orders_table(native: dict[str, Any]) -> dict[str, Any]:
+    return next(
+        table
+        for database in native["data_layer"]["databases"]
+        for schema in database["schemas"]
+        for table in schema["tables"]
+        if table["name"] == "orders"
+    )
+
+
+def test_metric_field_refs_become_source_columns_on_export() -> None:
+    native = yaml.safe_load(
+        convert_ossie_to_auto_ontology(
+            yaml.safe_dump(_orders_with_amount_metric("o_totalprice"), sort_keys=False)
+        )
+    )
+    column_names = {column["name"] for column in _orders_table(native)["columns"]}
+    analysis = native["semantic_layer"]["custom_analyses"][0]
+
+    assert "o_totalprice" in column_names
+    assert "amount" not in column_names
+    assert "o_totalprice" in analysis["sql"]
+    assert "orders.amount" not in analysis["sql"]
+
+
+def test_metric_source_columns_become_fields_on_import() -> None:
+    native_yaml = convert_ossie_to_auto_ontology(
+        yaml.safe_dump(_orders_with_amount_metric("o_totalprice"), sort_keys=False)
+    )
+    model = yaml.safe_load(convert_auto_ontology_to_ossie(native_yaml))
+    orders = next(dataset for dataset in model["datasets"] if dataset["name"] == "orders")
+    amount = next(field for field in orders["fields"] if field["name"] == "amount")
+
+    assert amount["expression"]["nonportable_dialects"][0]["expression"] == "o_totalprice"
+    assert (
+        model["metrics"][0]["expression"]["nonportable_dialects"][0]["expression"]
+        == "SUM(orders.amount)"
+    )
+
+
+def test_calculated_metric_field_is_inlined_on_export() -> None:
+    native = yaml.safe_load(
+        convert_ossie_to_auto_ontology(
+            yaml.safe_dump(
+                _orders_with_amount_metric("o_totalprice / 100.0"), sort_keys=False
+            )
+        )
+    )
+    column_names = {column["name"] for column in _orders_table(native)["columns"]}
+    analysis = native["semantic_layer"]["custom_analyses"][0]
+
+    assert "o_totalprice" in column_names
+    assert "amount" not in column_names
+    assert "o_totalprice" in analysis["sql"]
+    assert "/ 100" in analysis["sql"]
+    assert "orders.amount" not in analysis["sql"]
+
+
+def test_calculated_metric_field_round_trips_on_import() -> None:
+    native_yaml = convert_ossie_to_auto_ontology(
+        yaml.safe_dump(
+            _orders_with_amount_metric("o_totalprice / 100.0"), sort_keys=False
+        )
+    )
+    model = yaml.safe_load(convert_auto_ontology_to_ossie(native_yaml))
+
+    assert (
+        model["metrics"][0]["expression"]["nonportable_dialects"][0]["expression"]
+        == "SUM(orders.amount)"
+    )
+
+
+def test_inlined_formula_maps_to_the_calculated_field_not_its_source_column() -> None:
+    ossie = _orders_with_amount_metric("o_totalprice / 100.0")
+    orders = next(dataset for dataset in ossie["datasets"] if dataset["name"] == "orders")
+    orders["fields"].append(
+        {
+            "name": "price",
+            "expression": {
+                "nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": "o_totalprice"}]
+            },
+        }
+    )
+    native_yaml = convert_ossie_to_auto_ontology(yaml.safe_dump(ossie, sort_keys=False))
+    model = yaml.safe_load(convert_auto_ontology_to_ossie(native_yaml))
+
+    assert (
+        model["metrics"][0]["expression"]["nonportable_dialects"][0]["expression"]
+        == "SUM(orders.amount)"
+    )
+
+
+def test_inlined_field_is_not_remapped_to_a_pass_through_of_the_same_name() -> None:
+    # amount is calculated from source column amount; amount_cents passes that
+    # column through. Reverse-inline puts orders.amount back; pass-through
+    # must not then rename it to amount_cents.
+    ossie = _orders_with_amount_metric("amount / 100.0")
+    orders = next(dataset for dataset in ossie["datasets"] if dataset["name"] == "orders")
+    orders["fields"].append(
+        {
+            "name": "amount_cents",
+            "expression": {
+                "nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": "amount"}]
+            },
+        }
+    )
+    native_yaml = convert_ossie_to_auto_ontology(yaml.safe_dump(ossie, sort_keys=False))
+    model = yaml.safe_load(convert_auto_ontology_to_ossie(native_yaml))
+
+    assert (
+        model["metrics"][0]["expression"]["nonportable_dialects"][0]["expression"]
+        == "SUM(orders.amount)"
+    )
+
+
+def test_a_metric_that_is_exactly_a_calculated_field_imports() -> None:
+    ossie = _orders_with_amount_metric("o_totalprice / 100.0")
+    ossie["metrics"][0]["expression"]["nonportable_dialects"][0]["expression"] = "orders.amount"
+    native_yaml = convert_ossie_to_auto_ontology(yaml.safe_dump(ossie, sort_keys=False))
+    model = yaml.safe_load(convert_auto_ontology_to_ossie(native_yaml))
+
+    assert (
+        model["metrics"][0]["expression"]["nonportable_dialects"][0]["expression"] == "orders.amount"
+    )
+
+
+def test_export_keeps_analysis_where_when_inlined_parens_differ() -> None:
+    # Export wraps an inlined formula in extra parentheses. Native SQL often
+    # omits them. Import maps both forms to the field; comparing physical text
+    # would rebuild the analysis and drop a WHERE on a no-edit round trip.
+    native = yaml.safe_load(
+        convert_ossie_to_auto_ontology(
+            yaml.safe_dump(
+                _orders_with_amount_metric("o_totalprice / 100.0"), sort_keys=False
+            )
+        )
+    )
+    native["semantic_layer"]["custom_analyses"][0]["sql"] = (
+        'SELECT SUM(orders.o_totalprice / 100.0) AS "total_amount" '
+        'FROM "analytics"."public"."orders" AS "orders" '
+        "WHERE orders.o_orderstatus = 'F'"
+    )
+    ossie = convert_auto_ontology_to_ossie(yaml.safe_dump(native, sort_keys=False))
+    restored = yaml.safe_load(convert_ossie_to_auto_ontology(ossie))
+    sql = restored["semantic_layer"]["custom_analyses"][0]["sql"]
+
+    assert "WHERE orders.o_orderstatus = 'F'" in sql
+    assert "/ 100.0" in sql
+    assert "/ 1000" not in sql
+
+
+def test_export_reuses_stored_sql_when_a_sql_only_field_is_added() -> None:
+    native_yaml = convert_ossie_to_auto_ontology(
+        yaml.safe_dump(
+            _orders_with_amount_metric("o_totalprice / 100.0"), sort_keys=False
+        )
+    )
+    stored = yaml.safe_load(native_yaml)["semantic_layer"]["custom_analyses"][0]["sql"]
+    ossie = yaml.safe_load(convert_auto_ontology_to_ossie(native_yaml))
+    customers = next(
+        dataset for dataset in ossie["datasets"] if dataset["name"] == "customers"
+    )
+    customers["fields"].append({"name": "segment", "expression": {"sql": "segment"}})
+
+    restored = yaml.safe_load(
+        convert_ossie_to_auto_ontology(yaml.safe_dump(ossie, sort_keys=False))
+    )
+
+    assert restored["semantic_layer"]["custom_analyses"][0]["sql"] == stored
+
+
+def test_export_regenerates_analysis_sql_when_the_inlined_field_changes() -> None:
+    ossie = yaml.safe_load(
+        convert_auto_ontology_to_ossie(
+            convert_ossie_to_auto_ontology(
+                yaml.safe_dump(
+                    _orders_with_amount_metric("o_totalprice / 100.0"), sort_keys=False
+                )
+            )
+        )
+    )
+    orders = next(dataset for dataset in ossie["datasets"] if dataset["name"] == "orders")
+    amount = next(field for field in orders["fields"] if field["name"] == "amount")
+    amount["expression"]["nonportable_dialects"][0]["expression"] = "o_totalprice / 1000.0"
+
+    regenerated = yaml.safe_load(
+        convert_ossie_to_auto_ontology(yaml.safe_dump(ossie, sort_keys=False))
+    )
+    analysis = regenerated["semantic_layer"]["custom_analyses"][0]
+    sql_attribute = next(
+        attribute
+        for group in regenerated["semantic_layer"]["sql_attributes"].values()
+        for attribute in group
+        if attribute["name"] == "amount"
+    )
+
+    assert "/ 1000" in sql_attribute["sql"]
+    assert "/ 1000" in analysis["sql"]
+    assert "/ 100.0" not in analysis["sql"]
 
 
 def test_keys_and_relationships_may_name_columns_or_fields() -> None:
@@ -1307,6 +1838,37 @@ def test_a_plain_ossie_model_resolves_field_named_keys_to_columns() -> None:
     }
     assert tables["customers"]["pk"] == ["customer_id"]
     # The key names a field, so no column of that name reaches the catalog.
+    assert [column["name"] for column in tables["customers"]["columns"]] == [
+        "customer_id",
+        "name",
+    ]
+    assert native["data_layer"]["joins"][0]["join_columns"] == [
+        {"source": "customer_id", "target": "customer_id"}
+    ]
+
+
+def test_a_key_field_with_only_sql_resolves_to_the_column_it_reads() -> None:
+    """Skipped, the field left the key and the join naming `customer_number`,
+    a column the table does not have."""
+    model = yaml.safe_load(_ossie_yaml())
+    customers = next(
+        dataset for dataset in model["datasets"] if dataset["name"] == "customers"
+    )
+    key_field = next(
+        item for item in customers["fields"] if item["name"] == "customer_id"
+    )
+    key_field["name"] = "customer_number"
+    key_field["expression"] = {"sql": "customer_id"}
+    customers["primary_key"] = ["customer_number"]
+    model["relationships"][0]["to_columns"] = ["customer_number"]
+
+    native = yaml.safe_load(convert_ossie_to_auto_ontology(yaml.safe_dump(model)))
+
+    tables = {
+        table["name"]: table
+        for table in native["data_layer"]["databases"][0]["schemas"][0]["tables"]
+    }
+    assert tables["customers"]["pk"] == ["customer_id"]
     assert [column["name"] for column in tables["customers"]["columns"]] == [
         "customer_id",
         "name",
@@ -1448,6 +2010,19 @@ def test_duplicate_auto_ontology_field_names_across_attribute_kinds_are_rejected
         convert_auto_ontology_to_ossie(yaml.safe_dump(native))
 
 
+def test_sql_only_field_and_metric_are_read_from_their_sql() -> None:
+    ossie = yaml.safe_load(_ossie_yaml())
+    orders = next(dataset for dataset in ossie["datasets"] if dataset["name"] == "orders")
+    net_total = next(field for field in orders["fields"] if field["name"] == "net_total")
+    net_total["expression"] = {"sql": "orders.net_total * 1.1"}
+    ossie["metrics"][0]["expression"] = {"sql": "SUM(orders.net_total)"}
+
+    converted = convert_ossie_to_auto_ontology(yaml.safe_dump(ossie))
+
+    assert "orders.net_total * 1.1" in converted
+    assert "SUM((orders.net_total * 1.1))" in converted
+
+
 def test_catalog_only_auto_ontology_has_no_representable_terms() -> None:
     native = yaml.safe_load(_auto_ontology_yaml())
     native["semantic_layer"]["terms"] = []
@@ -1476,7 +2051,7 @@ def test_date_part_keywords_do_not_become_catalog_columns(
         {
             "name": "order_age",
             "expression": {
-                "dialects": [{"dialect": "ANSI_SQL", "expression": expression}]
+                "nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": expression}]
             },
         }
     )
@@ -1531,7 +2106,7 @@ def test_auto_ontology_sourced_catalog_is_never_widened_by_sql_identifiers() -> 
     assert "not_a_real_column" not in {column["name"] for column in after_columns}
 
 
-@pytest.mark.parametrize("version", ["0.2.0.dev0", "0.2.0", "0.2.1", "0.2.7.dev3"])
+@pytest.mark.parametrize("version", ["0.3.0.dev0", "0.3.0", "0.3.1", "0.3.7.dev3"])
 def test_any_release_in_the_supported_series_is_accepted(version: str) -> None:
     ossie = yaml.safe_load(_ossie_yaml())
     ossie["version"] = version
@@ -1541,7 +2116,7 @@ def test_any_release_in_the_supported_series_is_accepted(version: str) -> None:
     assert native["semantic_layer"]["terms"]
 
 
-@pytest.mark.parametrize("version", ["0.1.9", "0.3.0", "1.0.0", "", "dev"])
+@pytest.mark.parametrize("version", ["0.1.9", "0.2.0", "1.0.0", "", "dev"])
 def test_versions_outside_the_supported_series_are_rejected(version: str) -> None:
     ossie = yaml.safe_load(_ossie_yaml())
     ossie["version"] = version
@@ -1613,7 +2188,7 @@ def test_columns_named_like_units_survive_outside_the_unit_slot(
         {
             "name": "order_age",
             "expression": {
-                "dialects": [{"dialect": "ANSI_SQL", "expression": expression}]
+                "nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": expression}]
             },
         }
     )
@@ -1665,7 +2240,7 @@ def test_expression_dialect_follows_the_auto_ontology_connection() -> None:
         if dataset["name"] == "orders"
     )
     dialects = {
-        field["name"]: field["expression"]["dialects"][0]["dialect"]
+        field["name"]: field["expression"]["nonportable_dialects"][0]["dialect"]
         for field in orders["fields"]
     }
 
@@ -1688,7 +2263,7 @@ def test_dialects_ossie_cannot_name_stay_ansi() -> None:
         field for field in orders["fields"] if field["name"] == "net_total"
     )
 
-    assert net_total["expression"]["dialects"][0]["dialect"] == "ANSI_SQL"
+    assert net_total["expression"]["nonportable_dialects"][0]["dialect"] == "ANSI_SQL"
 
 
 @pytest.mark.parametrize("datatype", sorted(_SQL_TYPE_BY_OSSIE_DATATYPE))

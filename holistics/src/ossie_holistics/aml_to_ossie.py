@@ -39,7 +39,7 @@ from .datatypes import AGGREGATIONS, AML_TO_OSSIE_DATATYPE, CUSTOM_AGGREGATION, 
 from .errors import ConversionError
 from .issues import IssueLog, Severity
 
-SPEC_VERSION = "0.2.0.dev0"
+SPEC_VERSION = "0.3.0.dev0"
 
 AQL_DIALECT = "HOLISTICS_AQL"
 
@@ -72,7 +72,7 @@ def flatten(fqn: str) -> str:
 
 
 def _expression(expression: str, dialect: str) -> dict[str, Any]:
-    return {"dialects": [{"dialect": dialect, "expression": expression}]}
+    return {"nonportable_dialects": [{"dialect": dialect, "expression": expression}]}
 
 
 class _Converter:

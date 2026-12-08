@@ -33,7 +33,7 @@ from ossie_gooddata.ossie_to_gooddata import (
 def _field_with_extension(datatype: str | None, extension_type: str) -> dict:
     field = {
         "name": "value",
-        "custom_extensions": [
+        "nonportable_extensions": [
             {
                 "vendor_name": "GOODDATA",
                 "data": {"source_column_data_type": extension_type},
@@ -49,7 +49,7 @@ def _direct_field(name: str, **properties) -> dict:
     return {
         "name": name,
         "expression": {
-            "dialects": [{"dialect": "ANSI_SQL", "expression": name}],
+            "nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": name}],
         },
         **properties,
     }
@@ -100,10 +100,10 @@ def test_opaque_restores_exact_gooddata_extension_type():
     field = {
         "name": "value",
         "datatype": "Opaque",
-        "custom_extensions": [
+        "nonportable_extensions": [
             {
                 "vendor_name": "GOODDATA",
-                "data": '{"source_column_data_type": "CUSTOM_TYPE"}',
+                "data": {"source_column_data_type": "CUSTOM_TYPE"},
             }
         ],
     }
@@ -340,13 +340,13 @@ def test_grain_from_primary_key(ossie_tpcds_dict: dict):
     [
         {
             "name": "customer_key",
-            "expression": {"dialects": [{"dialect": "ANSI_SQL", "expression": "customer_id"}]},
+            "expression": {"nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": "customer_id"}]},
             "dimension": {},
         },
         {
             "name": "customer_key",
             "expression": {
-                "dialects": [
+                "nonportable_dialects": [
                     {"dialect": "ANSI_SQL", "expression": "customer_id"},
                     {"dialect": "MAQL", "expression": "{label/customers.customer_key}"},
                 ]
@@ -388,7 +388,7 @@ def test_duplicate_source_columns_are_rejected():
                     {
                         "name": "customer_key",
                         "expression": {
-                            "dialects": [{"dialect": "ANSI_SQL", "expression": "customer_id"}]
+                            "nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": "customer_id"}]
                         },
                         "dimension": {},
                     },

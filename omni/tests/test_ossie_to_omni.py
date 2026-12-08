@@ -39,12 +39,12 @@ def minimal(**model_overrides):
                       "fields": [_field("amount")]}],
     }
     model.update(model_overrides)
-    return dump_yaml({"version": "0.2.0.dev0", **model})
+    return dump_yaml({"version": "0.3.0.dev0", **model})
 
 
 def _field(name, expr=None, dialect="ANSI_SQL", **extra):
     f = {"name": name,
-         "expression": {"dialects": [{"dialect": dialect,
+         "expression": {"nonportable_dialects": [{"dialect": dialect,
                                       "expression": expr or name}]}}
     f.update(extra)
     return f
@@ -240,7 +240,7 @@ def test_multiple_roots_require_base_view():
 
 def test_metric_aggregate_becomes_structured_measure():
     files = export(minimal(metrics=[
-        {"name": "total", "expression": {"dialects": [
+        {"name": "total", "expression": {"nonportable_dialects": [
             {"dialect": "ANSI_SQL", "expression": "SUM(orders.amount)"}]}}]))
     measures = parse(files["views/orders.view.yaml"])["measures"]
     assert measures["total"] == {"sql": "${amount}", "aggregate_type": "sum"}
@@ -248,7 +248,7 @@ def test_metric_aggregate_becomes_structured_measure():
 
 def test_count_star_becomes_count_measure_on_base_view():
     files = export(minimal(metrics=[
-        {"name": "n", "expression": {"dialects": [
+        {"name": "n", "expression": {"nonportable_dialects": [
             {"dialect": "ANSI_SQL", "expression": "COUNT(*)"}]}}]))
     assert parse(files["views/orders.view.yaml"])["measures"]["n"] == {
         "aggregate_type": "count"}
@@ -256,7 +256,7 @@ def test_count_star_becomes_count_measure_on_base_view():
 
 def test_count_distinct_metric():
     files = export(minimal(metrics=[
-        {"name": "n", "expression": {"dialects": [
+        {"name": "n", "expression": {"nonportable_dialects": [
             {"dialect": "ANSI_SQL",
              "expression": "COUNT(DISTINCT orders.amount)"}]}}]))
     assert parse(files["views/orders.view.yaml"])["measures"]["n"] == {
@@ -265,7 +265,7 @@ def test_count_distinct_metric():
 
 def test_ratio_metric_becomes_raw_sql_measure():
     files = export(minimal(metrics=[
-        {"name": "avg_x", "expression": {"dialects": [
+        {"name": "avg_x", "expression": {"nonportable_dialects": [
             {"dialect": "ANSI_SQL",
              "expression": "SUM(orders.amount) / COUNT(*)"}]}}]))
     measure = parse(files["views/orders.view.yaml"])["measures"]["avg_x"]
@@ -273,7 +273,7 @@ def test_ratio_metric_becomes_raw_sql_measure():
 
 
 def test_dialect_preference():
-    field = {"name": "x", "expression": {"dialects": [
+    field = {"name": "x", "expression": {"nonportable_dialects": [
         {"dialect": "ANSI_SQL", "expression": "ansi_col"},
         {"dialect": "SNOWFLAKE", "expression": "snow_col"}]}}
     files = export(minimal(datasets=[
@@ -283,8 +283,87 @@ def test_dialect_preference():
         "sql"] == "snow_col"
 
 
+@pytest.mark.parametrize("dialect", ["OSSIE_SQL_2026", "DATABRICKS", "SNOWFLAKE", "BIGQUERY"])
+def test_sql_only_dialect_exports_fields_and_measures(dialect):
+    fields = [_field("amount", dialect=dialect),
+              _field("discount", "amount * 0.9", dialect)]
+    files = export(minimal(
+        datasets=[{"name": "orders", "source": "db.sch.orders", "fields": fields}],
+        metrics=[_field("total", "SUM(orders.amount)", dialect)],
+    ))
+    view = parse(files["views/orders.view.yaml"])
+    assert view["dimensions"] == {"amount": {}, "discount": {"sql": "amount * 0.9"}}
+    assert view["measures"]["total"] == {"sql": "${amount}", "aggregate_type": "sum"}
+
+
+@pytest.mark.parametrize("target", [None, "ANSI_SQL", "SNOWFLAKE"])
+def test_fallback_translates_databricks_identifier_quoting(target):
+    field = _field("currency", "UPPER(`Currency Code`)", "DATABRICKS")
+    files = export(minimal(datasets=[
+        {"name": "orders", "source": "db.sch.orders", "fields": [field]}]),
+        dialect=target)
+    assert parse(files["views/orders.view.yaml"])["dimensions"]["currency"]["sql"] == (
+        'UPPER("Currency Code")'
+    )
+
+
+@pytest.mark.parametrize("target", [None, "ANSI_SQL", "OSSIE_SQL_2026"])
+def test_warehouse_fallback_to_generic_sql_warns_for_fields_and_metrics(target):
+    source = minimal(
+        datasets=[{"name": "orders", "source": "db.sch.orders", "fields": [
+            _field("currency", "UPPER(`Currency Code`)", "DATABRICKS")
+        ]}],
+        metrics=[_field("total", "SUM(orders.amount)", "DATABRICKS")],
+    )
+    with pytest.warns(UserWarning, match="without a target warehouse") as recorded:
+        convert_ossie_to_omni(source, dialect=target)
+    assert {str(w.message).split("]")[0] for w in recorded} == {
+        "[dataset 'orders': field 'currency'", "[metric 'total'"
+    }
+
+
+@pytest.mark.parametrize(("target", "expected_sql"), [
+    ("DATABRICKS", "UPPER(`Currency Code`)"),
+    ("SNOWFLAKE", 'UPPER("Currency Code")'),
+])
+def test_warehouse_target_does_not_warn_about_generic_sql(target, expected_sql):
+    source = minimal(datasets=[
+        {"name": "orders", "source": "db.sch.orders", "fields": [
+            _field("currency", "UPPER(`Currency Code`)", "DATABRICKS")
+        ]},
+    ])
+    with warnings.catch_warnings(record=True) as recorded:
+        warnings.simplefilter("always")
+        files = convert_ossie_to_omni(source, dialect=target)
+    assert not any("generic SQL" in str(w.message) for w in recorded)
+    assert parse(files["views/orders.view.yaml"])["dimensions"]["currency"]["sql"] == (
+        expected_sql
+    )
+
+
+@pytest.mark.parametrize("with_sibling", [False, True])
+def test_export_uses_authoritative_top_level_sql(with_sibling):
+    expression = {"sql": "amount * 0.9"}
+    if with_sibling:
+        expression["nonportable_dialects"] = [{"dialect": "OSSIE_SQL_2026", "expression": "amount"}]
+    files = export(minimal(datasets=[{"name": "orders", "source": "db.sch.orders",
+                                    "fields": [{"name": "discount", "expression": expression}]}]))
+    assert parse(files["views/orders.view.yaml"])["dimensions"]["discount"]["sql"] == (
+        "amount * 0.9"
+    )
+
+
+@pytest.mark.parametrize("sql", ["vendor_only(amount)", "amount; SELECT 1"])
+def test_untranslatable_warehouse_expression_is_omitted(sql):
+    source = minimal(datasets=[{"name": "orders", "source": "db.sch.orders",
+                                "fields": [_field("x", sql, "DATABRICKS")]}])
+    with pytest.warns(UserWarning, match="no usable SQL expression"):
+        files = convert_ossie_to_omni(source)
+    assert "dimensions" not in parse(files["views/orders.view.yaml"])
+
+
 def test_names_are_sanitized():
-    files = export(dump_yaml({"version": "0.2.0.dev0", "name": "My Model",
+    files = export(dump_yaml({"version": "0.3.0.dev0", "name": "My Model",
         "datasets": [{"name": "Order Items", "source": "db.sch.t",
                       "fields": [_field("Total Price", "p")]}]}))
     assert "views/order_items.view.yaml" in files
@@ -301,7 +380,7 @@ def test_sanitization_collision_rejected():
 
 
 def test_duplicate_metric_names_rejected():
-    metric = {"name": "total", "expression": {"dialects": [
+    metric = {"name": "total", "expression": {"nonportable_dialects": [
         {"dialect": "ANSI_SQL", "expression": "SUM(orders.amount)"}]}}
     with pytest.raises(ConversionError, match="two metrics"):
         export(minimal(metrics=[metric, dict(metric, name="Total")]))
@@ -351,6 +430,14 @@ def test_unique_keys_restating_primary_key_do_not_warn():
     assert not any("unique_keys" in m for m in msgs)
 
 
+def test_unique_keys_restating_primary_key_in_another_order_do_not_warn():
+    msgs = _warnings_of(minimal(datasets=[
+        {"name": "lines", "source": "db.s.t", "primary_key": ["order_id", "line_no"],
+         "unique_keys": [["line_no", "order_id"]],
+         "fields": [_field("order_id"), _field("line_no")]}]))
+    assert not any("unique_keys" in m for m in msgs)
+
+
 def test_field_without_usable_dialect_warns_and_drops():
     ossie = minimal(datasets=[
         {"name": "orders", "source": "db.s.t",
@@ -370,7 +457,7 @@ def test_relationship_ai_context_warns():
 
 
 def test_foreign_vendor_extensions_warn():
-    msgs = _warnings_of(minimal(custom_extensions=[
+    msgs = _warnings_of(minimal(nonportable_extensions=[
         {"vendor_name": "DBT", "data": "{}"}]))
     assert any("foreign-vendor" in m for m in msgs)
 
@@ -380,7 +467,7 @@ def test_foreign_vendor_extensions_warn():
     [[], [{"name": "first"}], [{"name": "first"}, {"name": "second"}], {"name": "first"}, None],
 )
 def test_legacy_model_wrappers_are_rejected(wrapper):
-    document = {"version": "0.2.0.dev0", "semantic_model": wrapper}
+    document = {"version": "0.3.0.dev0", "semantic_model": wrapper}
     with pytest.raises(ConversionError, match="Legacy 'semantic_model'"):
         export(dump_yaml(document))
 
@@ -403,3 +490,64 @@ def test_root_name_must_be_a_string(name_properties):
     document.update(name_properties)
     with pytest.raises(ConversionError, match="string 'name' at the document root"):
         export(dump_yaml(document))
+
+
+# --- stashed output paths are untrusted -------------------------------------
+
+def _stash_ext(data):
+    import json
+    return [{"vendor_name": "OMNI", "data": {"_v": 1, **data}}]
+
+
+@pytest.mark.parametrize("bad", ["../../pwned.txt", "/etc/pwned", "a/../../b", "C:/x", "\\\\srv\\x", " ",
+                                 "views/C:evil.yaml", "a\x00b", "",
+                                 # Windows trims trailing spaces/dots: `.. ` opens as `..`.
+                                 ".. /secret.yaml", "a/... /b", "views/x.yaml.", "views /x.yaml"])
+@pytest.mark.parametrize("where", ["extra_files", "topic_files", "dataset_file"])
+def test_stashed_paths_cannot_escape_output_dir(where, bad):
+    if where == "extra_files":
+        text = minimal(nonportable_extensions=_stash_ext({"extra_files": {bad: "x"}}))
+    elif where == "topic_files":
+        text = minimal(nonportable_extensions=_stash_ext(
+            {"topics": {"t": {}}, "topic_files": {"t": bad}}))
+    else:
+        document = parse(minimal())
+        document["datasets"][0]["nonportable_extensions"] = _stash_ext({"file": bad})
+        text = dump_yaml(document)
+    with pytest.raises(ConversionError, match="stashed file path"):
+        export(text)
+
+
+def test_stashed_relative_path_is_normalized():
+    files = export(minimal(nonportable_extensions=_stash_ext(
+        {"extra_files": {"./sub//q.view": "x"}})))
+    assert "sub/q.view" in files
+
+
+@pytest.mark.parametrize("bad", [["a", "b"], [], 0, False])
+@pytest.mark.parametrize("where", ["topic_files", "dataset_file"])
+def test_stashed_non_string_path_is_rejected(where, bad):
+    # Falsy values too: only a missing/null entry falls back to the canonical path.
+    if where == "topic_files":
+        text = minimal(nonportable_extensions=_stash_ext(
+            {"topics": {"t": {}}, "topic_files": {"t": bad}}))
+    else:
+        document = parse(minimal())
+        document["datasets"][0]["nonportable_extensions"] = _stash_ext({"file": bad})
+        text = dump_yaml(document)
+    with pytest.raises(ConversionError, match="must be a string"):
+        export(text)
+
+
+@pytest.mark.parametrize("where", ["topic_files", "dataset_file"])
+def test_stashed_null_path_falls_back_to_canonical(where):
+    if where == "topic_files":
+        text = minimal(nonportable_extensions=_stash_ext(
+            {"topics": {"t": {}}, "topic_files": {"t": None}}))
+        expected = "topics/t.topic.yaml"
+    else:
+        document = parse(minimal())
+        document["datasets"][0]["nonportable_extensions"] = _stash_ext({"file": None})
+        text = dump_yaml(document)
+        expected = "views/orders.view.yaml"
+    assert expected in export(text)

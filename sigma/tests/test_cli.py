@@ -1,0 +1,136 @@
+# Licensed to the Apache Software Foundation (ASF) under one
+# or more contributor license agreements.  See the NOTICE file
+# distributed with this work for additional information
+# regarding copyright ownership.  The ASF licenses this file
+# to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance
+# with the License.  You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+
+import json
+from pathlib import Path
+
+import pytest
+
+from ossie_sigma.cli import main
+
+
+_SAMPLE_OSSIE_YAML = """\
+version: 0.3.0.dev0
+name: sales
+datasets:
+  - name: orders
+    source: db.public.orders
+    fields:
+      - name: amount
+        datatype: Decimal
+        expression:
+          nonportable_dialects:
+            - dialect: ANSI_SQL
+              expression: amount
+      - name: created_at
+        datatype: Date
+        expression:
+          nonportable_dialects:
+            - dialect: ANSI_SQL
+              expression: created_at
+metrics:
+  - name: total_amount
+    expression:
+      nonportable_dialects:
+        - dialect: ANSI_SQL
+          expression: SUM(orders.amount)
+"""
+
+
+def _write_model(tmp_path: Path) -> Path:
+    model_path = tmp_path / "model.yaml"
+    model_path.write_text(_SAMPLE_OSSIE_YAML, encoding="utf-8")
+    return model_path
+
+
+def test_cli_ossie_to_sigma_without_format_defaults(tmp_path: Path) -> None:
+    model_path = _write_model(tmp_path)
+    out_path = tmp_path / "out.json"
+
+    main(["ossie-to-sigma", "-i", str(model_path), "-o", str(out_path)])
+
+    spec = json.loads(out_path.read_text(encoding="utf-8"))
+    element = spec["pages"][0]["elements"][0]
+    col_formats = {c["formula"].strip("[]").split("/")[-1]: c.get("format") for c in element["columns"]}
+    assert col_formats == {"amount": {"kind": "number"}, "created_at": None}
+    assert "format" not in element["metrics"][0]
+
+
+def test_cli_ossie_to_sigma_with_format_defaults(tmp_path: Path) -> None:
+    model_path = _write_model(tmp_path)
+    out_path = tmp_path / "out.json"
+    defaults_path = tmp_path / "formats.json"
+    defaults_path.write_text(
+        json.dumps({"number": {"displayNullAs": "-"}, "datetime": {"formatString": "%Y-%m-%d"}}),
+        encoding="utf-8",
+    )
+
+    main(
+        [
+            "ossie-to-sigma",
+            "-i",
+            str(model_path),
+            "-o",
+            str(out_path),
+            "--format-defaults",
+            str(defaults_path),
+        ]
+    )
+
+    spec = json.loads(out_path.read_text(encoding="utf-8"))
+    element = spec["pages"][0]["elements"][0]
+    col_formats = {c["formula"].strip("[]").split("/")[-1]: c.get("format") for c in element["columns"]}
+    assert col_formats == {
+        "amount": {"kind": "number", "displayNullAs": "-"},
+        "created_at": {"kind": "datetime", "formatString": "%Y-%m-%d"},
+    }
+    assert element["metrics"][0]["format"] == {"kind": "number", "displayNullAs": "-"}
+
+
+@pytest.mark.parametrize(
+    "file_content",
+    [
+        None,  # missing file
+        "{not json",
+        '{"date": {"formatString": "%Y-%m-%d"}}',
+    ],
+)
+def test_cli_ossie_to_sigma_invalid_format_defaults_exits_nonzero(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], file_content: str | None
+) -> None:
+    model_path = _write_model(tmp_path)
+    out_path = tmp_path / "out.json"
+    defaults_path = tmp_path / "formats.json"
+    if file_content is not None:
+        defaults_path.write_text(file_content, encoding="utf-8")
+
+    with pytest.raises(SystemExit) as exc_info:
+        main(
+            [
+                "ossie-to-sigma",
+                "-i",
+                str(model_path),
+                "-o",
+                str(out_path),
+                "--format-defaults",
+                str(defaults_path),
+            ]
+        )
+
+    assert exc_info.value.code != 0
+    assert "invalid --format-defaults" in capsys.readouterr().err
+    assert not out_path.exists()

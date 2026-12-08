@@ -66,6 +66,28 @@ ossie-sigma ossie-to-sigma -i semantic_model.yaml -o data_model.json
 The output is a Sigma data model spec JSON document suitable for
 `sigcli data-models spec create`/`update`.
 
+#### Default column & metric formats (`--format-defaults`)
+
+To apply default Sigma display formatting by format kind (`number`, `datetime`)
+across exported columns and metrics without adding `SIGMA` `nonportable_extensions` to
+every field, pass a JSON file via `--format-defaults`:
+
+```bash
+ossie-sigma ossie-to-sigma -i semantic_model.yaml -o data_model.json --format-defaults formats.json
+```
+
+```json
+{
+  "number": {"displayNullAs": "-"},
+  "datetime": {"formatString": "%Y-%m-%d"}
+}
+```
+
+Precedence:
+1. Per-field or per-metric `SIGMA` `nonportable_extensions` (`format` or `native`) always wins.
+2. Matching entry in `--format-defaults` (`Integer`/`Decimal`/`Float` and numeric/untyped metrics use `"number"`; `Date`/`DateTime`/`DateTimeTz` use `"datetime"`).
+3. Built-in fallback (`{"kind": "number"}` for numeric columns; no `format` emitted for dates or metrics).
+
 ### Help
 
 ```bash
@@ -89,11 +111,13 @@ for issue in result.issues:
 Path("semantic_model.yaml").write_text(result.output.to_ossie_yaml())
 
 # Ossie -> Sigma
-from ossie import OssieDocument
+from ossie import OssieSemanticModel
 import yaml
 
-document = OssieDocument.model_validate(yaml.safe_load(Path("semantic_model.yaml").read_text()))
-result = OssieToSigmaConverter().convert(document)
+document = OssieSemanticModel.model_validate(yaml.safe_load(Path("semantic_model.yaml").read_text()))
+result = OssieToSigmaConverter(
+    format_defaults={"number": {"displayNullAs": "-"}}
+).convert(document)
 Path("data_model.json").write_text(json.dumps(result.output, indent=2))
 ```
 
@@ -101,17 +125,24 @@ Path("data_model.json").write_text(json.dumps(result.output, indent=2))
 
 | Sigma concept | Ossie concept | Notes |
 |---|---|---|
-| Data model (`name`, `description`) | `OssieDocument` root | `dataModelId`, `folderId`, `documentVersion`, `schemaVersion`, `createdAt`, `createdBy`, `updatedAt`, `updatedBy`, `ownerId`, `url` preserved in `custom_extensions` and written back on export |
-| Page | *(none)* | Ossie has no page/folder-of-elements concept, but `pages` is a required part of the spec, so page membership is preserved per-dataset in `custom_extensions` and rebuilt on export |
-| Element (`kind: table`) | `OssieDataset` | `source` = warehouse path joined with `.` for `warehouse-table`; the other five source kinds get a marker plus the native `source` block in `custom_extensions` |
-| Element (any other `kind`) | *not modeled* | Preserved verbatim in a model-level `custom_extensions` entry so `ossie-to-sigma` restores it unchanged |
+| Data model (`name`, `description`) | `OssieSemanticModel` root | `dataModelId`, `folderId`, `documentVersion`, `schemaVersion`, `createdAt`, `createdBy`, `updatedAt`, `updatedBy`, `ownerId`, `url` preserved in `nonportable_extensions` and written back on export |
+| Page | *(none)* | Ossie has no page/folder-of-elements concept, but `pages` is a required part of the spec, so page membership is preserved per-dataset in `nonportable_extensions` and rebuilt on export |
+| Element (`kind: table`) | `OssieDataset` | `source` = warehouse path joined with `.` for `warehouse-table`; the other five source kinds get a marker plus the native `source` block in `nonportable_extensions` |
+| Element (any other `kind`) | *not modeled* | Preserved verbatim in a model-level `nonportable_extensions` entry so `ossie-to-sigma` restores it unchanged |
 | Column (`formula`) | `OssieField.expression` | See [Expression translation](#expression-translation) |
-| Element `uniqueKeys` | `OssieDataset.primary_key` | Column ids resolved to field names; the raw `uniqueKeys` list (including any entry that failed to resolve) is also preserved in `custom_extensions` for exact round-trip reconstruction |
+| Element `uniqueKeys` | `OssieDataset.primary_key` | Column ids resolved to field names; the raw `uniqueKeys` list (including any entry that failed to resolve) is also preserved in `nonportable_extensions` for exact round-trip reconstruction |
 | Element `metrics[]` | `OssieMetric` | Promoted to model level (Ossie metrics are not dataset-scoped); the formula is re-qualified with the owning dataset name |
 | `relationships[]` (join keys) | `OssieRelationship` | See [Relationship resolution](#relationship-resolution) |
-| Column/element/relationship native `id` | *(preserved, not surfaced)* | Stashed in `custom_extensions` (`vendor_name: SIGMA`) so re-export can reuse Sigma's own stable ids rather than minting new ones — see [Stable ids](#stable-ids) |
-| Column `format` | `datatype` (coarse) + `custom_extensions` | Sigma has no column datatype, only a display format with two kinds (`number`, `date`); anything else becomes `Opaque`. The native format object is always preserved |
-| `filters`, `folders`, `order`, `sort`, `summary`, `groupings`, `columnSecurities`, `visibleAsSource`, `hidden`, metric `timeline`/`isHighlighted`/`format`, `relationshipType` | *not modeled* | Presentation/governance state with no Ossie equivalent, preserved verbatim under a `native` key in `custom_extensions`. Captured by subtraction, so fields added by a future `schemaVersion` round-trip too |
+| Column/element/relationship native `id` | *(preserved, not surfaced)* | Stashed in `nonportable_extensions` (`vendor_name: SIGMA`) so re-export can reuse Sigma's own stable ids rather than minting new ones — see [Stable ids](#stable-ids) |
+| Column `format` | `datatype` (coarse) + `nonportable_extensions` | Sigma has no column datatype, only a display format with two kinds (`number`, `datetime`); anything else becomes `Opaque`. By default, Ossie → Sigma writes a `number` kind for numeric columns only, and date columns and metrics get no `format`; pass `--format-defaults` (`format_defaults=`) to set defaults for `number` and `datetime`. The native format object is always preserved |
+| `filters`, `folders`, `order`, `sort`, `summary`, `groupings`, `columnSecurities`, `visibleAsSource`, `hidden`, metric `timeline`/`isHighlighted`/`format`, `relationshipType` | *not modeled* | Presentation/governance state with no Ossie equivalent, preserved verbatim under a `native` key in `nonportable_extensions`. Captured by subtraction, so fields added by a future `schemaVersion` round-trip too |
+
+When multiple metrics share a name, the importer prefixes each conflicting name
+with its dataset (for example, `Orders_total`) and reports `METRIC_RENAMED`.
+If that name is taken, it appends `_2`, `_3`, and so on. Export restores the
+original Sigma name unless you renamed the metric in Ossie. For unnamed metrics
+and relationships, export omits `name` until you edit the generated alias or
+ID-based name in Ossie.
 
 ### Expression translation
 
@@ -133,13 +164,58 @@ Every `OssieExpression` produced by `sigma-to-ossie` always carries **both**:
    lossless round-tripping regardless of how much the ANSI SQL translator understands.
 2. An `ANSI_SQL`-dialect entry, present only when the formula translated successfully.
 
-`ossie-to-sigma` prefers the `SIGMA` dialect entry when present (perfect fidelity for anything that
-came from Sigma); for expressions authored by another tool it falls back to translating the
-`ANSI_SQL` entry back into Sigma formula syntax. If neither is possible, the column or metric is
-**omitted** and flagged in `ConverterResult.issues`
+`ossie-to-sigma` prefers the original `SIGMA` formula. Otherwise it translates
+the top-level `expression.sql` when present. If absent, it uses the first
+available entry among `ANSI_SQL`, `OSSIE_SQL_2026`, `DATABRICKS`,
+`SNOWFLAKE`, and `BIGQUERY`. The same SQL expression determines
+the owning dataset for metrics without a preserved Sigma element ID. When
+translation fails, the column or metric is **omitted** and flagged in `ConverterResult.issues`
 (`ConverterIssueType.EXPRESSION_NOT_TRANSLATABLE`). `formula` is a required property and the data
 model API validates the whole document before applying any of it, so emitting a placeholder would
 fail the entire upload rather than degrade one field.
+
+For warehouse-table sources, field formulas qualify source columns with the
+physical table name: `source: db.schema.dim_date_vw` and `sql: calendar_date`
+produce `[dim_date_vw/calendar_date]`. This also applies inside calculated field
+expressions and when the Ossie dataset has a different name. An aliased field
+keeps its own modeled name while its formula reads the source column.
+Metrics continue to reference modeled columns, so `COUNT(calendar_alias.calendar_date)`
+becomes `Count([calendar_date])`. Native Sigma formulas and column overrides keep
+precedence. Other source kinds retain their existing formula context.
+
+Explicit `dataset.sibling` dependencies in legacy field expressions remain
+modeled Sigma references (`[sibling]`) when that sibling can be emitted. Missing
+or cyclic dependencies are reported and omitted. Bare names in Ossie field
+expressions continue to read source columns, including when a modeled sibling
+has the same name.
+
+For warehouse-table imports, portable field SQL expands references to renamed or
+calculated Sigma siblings into their source-column expressions. This keeps a
+portable-only round trip meaningful after the native formulas and extensions are
+removed. Native Sigma text stays unchanged; cyclic or excessively expanding
+calculations retain only that native form and produce a translation issue. Metrics
+that read omitted modeled columns are also reported and omitted.
+
+#### Median and percentile aggregates
+
+The translator supports these ordered-set aggregates:
+
+| Sigma formula | Portable SQL |
+| --- | --- |
+| `Median(x)` | `PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY x)` |
+| `PercentileCont(x, k)` | `PERCENTILE_CONT(k) WITHIN GROUP (ORDER BY x)` |
+| `PercentileDisc(x, k)` | `PERCENTILE_DISC(k) WITHIN GROUP (ORDER BY x)` |
+| `Percentile(x, k)` (legacy alias) | Same as `PercentileCont(x, k)` |
+
+The reverse direction maps SQL `MEDIAN(x)` to `Median(x)` and ordered-set
+percentiles to `PercentileCont(x, k)` or `PercentileDisc(x, k)`. When only the
+portable SQL remains, a `Median(x)` round trip returns `PercentileCont(x, 0.5)`;
+the original Sigma spelling is retained when its `SIGMA` expression is present.
+
+Only a single ascending ordering expression is translated. Descending or
+multiple ordering expressions, window/filter modifiers, and other unsupported
+forms remain untranslatable. See [Median and percentile limits](LIMITATIONS.md#median-and-percentile-limits)
+for details. `Count()` / `COUNT(*)` behavior is unchanged.
 
 ### Relationship resolution
 
@@ -154,7 +230,7 @@ schemes to a modeled column name using the element's own column formulas; when r
 resolved (the physical column has no corresponding modeled column, e.g. it was never referenced
 anywhere in the element as a column), the physical column name is used verbatim and a converter
 issue is recorded. **The raw, unresolved `sourceColumnId`/`targetColumnId` values are always
-preserved in the relationship's `custom_extensions`,** so `ossie-to-sigma` reconstructs the exact
+preserved in the relationship's `nonportable_extensions`,** so `ossie-to-sigma` reconstructs the exact
 original join regardless of whether name resolution succeeded — see [Limitations](#limitations).
 
 ### Stable ids
@@ -163,7 +239,7 @@ Sigma column, element, and relationship ids are load-bearing: other parts of a S
 (controls, other data models' relationships, materializations) reference them, so an export that
 mints new ids for unchanged objects would silently break those references. `sigma_to_ossie.py`
 therefore never invents an id for anything that already has one — it always preserves the native
-Sigma id in that object's `custom_extensions` and `ossie-to-sigma` reuses it verbatim. Ids are only
+Sigma id in that object's `nonportable_extensions` and `ossie-to-sigma` reuses it verbatim. Ids are only
 synthesized (as a deterministic `uuid5` of a fixed namespace plus the object's dataset/field path)
 for objects that originate purely in Ossie and have never been round-tripped through Sigma before.
 

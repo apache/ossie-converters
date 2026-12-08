@@ -151,6 +151,45 @@ def test_legacy_wrappers_are_rejected(wrapper, include_root_model):
         convert_ossie_to_semantic_model(document)
 
 
+def test_0_1_1_wrapper_accepts_root_dialect_and_vendor_declarations():
+    model = _minimal()
+    document = {
+        "version": "0.1.1",
+        "dialects": ["ANSI_SQL"],
+        "vendors": ["SNOWFLAKE"],
+        "semantic_model": [model],
+    }
+
+    with pytest.warns(UserWarning, match="declaration is discarded") as recorded:
+        result = convert_ossie_to_semantic_model(document)
+    assert {str(w.message) for w in recorded if "declaration is discarded" in str(w.message)} == {
+        "[document] legacy root 'dialects' declaration is discarded during migration",
+        "[document] legacy root 'vendors' declaration is discarded during migration",
+    }
+    assert result == _convert(model)
+    assert "version" not in model
+
+
+@pytest.mark.parametrize("wrapper", [None, [], _minimal(), [None], [_minimal(), _minimal()]])
+def test_0_1_1_wrapper_requires_exactly_one_model_object(wrapper):
+    document = {"version": "0.1.1", "semantic_model": wrapper}
+    with pytest.raises(ValueError, match="exactly one model object"):
+        convert_ossie_to_semantic_model(document)
+
+
+def test_0_1_1_wrapper_rejects_model_properties_at_the_root():
+    document = {"version": "0.1.1", "semantic_model": [_minimal()], "name": "another"}
+    with pytest.raises(ValueError, match="model properties inside 'semantic_model'"):
+        convert_ossie_to_semantic_model(document)
+
+
+@pytest.mark.parametrize("property_name", ["version", "semantic_model", "dialects", "vendors"])
+def test_0_1_1_wrapper_rejects_document_properties_inside_the_model(property_name):
+    document = {"version": "0.1.1", "semantic_model": [_minimal(**{property_name: []})]}
+    with pytest.raises(ValueError, match="document properties outside its model"):
+        convert_ossie_to_semantic_model(document)
+
+
 @pytest.mark.parametrize("property_name", ["dialects", "vendors"])
 def test_removed_root_metadata_is_rejected(property_name):
     document = {"version": OSSIE_VERSION, **_minimal(), property_name: []}
@@ -200,6 +239,57 @@ def test_a_model_without_a_stash_gets_documented_defaults():
     bim = _convert(_minimal())
     assert bim["compatibilityLevel"] == 1702
     assert bim["model"]["culture"] == "en-US"
+    assert bim["model"]["defaultPowerBIDataSourceVersion"] == "powerBI_V3"
+
+
+def _with_m_partition(semantic_model, compatibility_level=None):
+    write_stash(
+        semantic_model["datasets"][0],
+        {
+            "partitions": [
+                {
+                    "name": "T",
+                    "mode": "import",
+                    "source": {"type": "m", "expression": "let Source = 1 in Source"},
+                }
+            ]
+        },
+    )
+    if compatibility_level is not None:
+        write_stash(
+            semantic_model, {"document": {"compatibilityLevel": compatibility_level}}
+        )
+    return semantic_model
+
+
+def test_an_import_model_uses_the_enhanced_metadata_format():
+    # Without it Power BI Desktop opens the model as legacy: modeling is blocked, and
+    # refresh looks for each table's query in a mashup document the export has none of.
+    bim = _convert(_with_m_partition(_minimal()))
+    assert bim["compatibilityLevel"] == DEFAULT_COMPATIBILITY_LEVEL
+    assert bim["model"]["defaultPowerBIDataSourceVersion"] == "powerBI_V3"
+
+
+def test_a_stashed_power_bi_data_source_version_is_kept():
+    semantic_model = _with_m_partition(_minimal())
+    write_stash(semantic_model, {"defaultPowerBIDataSourceVersion": "powerBI_V2"})
+    bim = _convert(semantic_model)
+    assert bim["model"]["defaultPowerBIDataSourceVersion"] == "powerBI_V2"
+
+
+@pytest.mark.parametrize(
+    ("stashed_level", "has_version"),
+    [(1200, False), (1400, False), (1464, False), (1465, True), (1550, True),
+     ("1550", False)],
+)
+def test_the_enhanced_metadata_format_needs_compatibility_level_1465(
+    stashed_level, has_version
+):
+    # TOM rejects the property below 1465, so a model kept at an older level, such as one
+    # imported from an Analysis Services .bim, is exported as it was.
+    bim = _convert(_with_m_partition(_minimal(), stashed_level))
+    assert bim["compatibilityLevel"] == stashed_level
+    assert ("defaultPowerBIDataSourceVersion" in bim["model"]) is has_version
 
 
 @pytest.mark.parametrize(
@@ -248,7 +338,7 @@ def test_without_generated_direct_lake_partitions_compatibility_behavior_is_pres
 
     assert _convert(semantic_model)["compatibilityLevel"] == 1500
 
-    semantic_model["custom_extensions"] = []
+    semantic_model["nonportable_extensions"] = []
     assert (
         _convert(semantic_model)["compatibilityLevel"]
         == DEFAULT_COMPATIBILITY_LEVEL
@@ -393,7 +483,7 @@ def test_an_ossie_sql_calculated_column_wins_over_a_vendor_expression():
     semantic_model = _minimal()
     field = {"name": "Label", "datatype": "String"}
     field["expression"] = {
-        "dialects": [
+        "nonportable_dialects": [
             {"dialect": "BIGQUERY", "expression": "UNSUPPORTED(c)"},
             {"dialect": "OSSIE_SQL_2026", "expression": "c || ' suffix'"},
         ]
@@ -508,6 +598,19 @@ def test_temporal_types_power_bi_lacks_are_reported(datatype, expected):
     with pytest.warns(UserWarning, match=expected):
         bim = _convert(semantic_model)
     assert _column(_table(bim, "T"), "C")["dataType"] == "dateTime"
+
+
+def test_decimal_precision_power_bi_cannot_guarantee_is_reported():
+    """Power BI keeps 4 decimal places; the Ossie `Decimal` leaves scale unspecified.
+
+    The converter cannot prove a column fits, so exporting one is a lossy step and
+    must report itself like every other branch that cannot be represented.
+    """
+    semantic_model = _minimal()
+    semantic_model["datasets"][0]["fields"][0]["datatype"] = "Decimal"
+    with pytest.warns(UserWarning, match="4 decimal places"):
+        bim = _convert(semantic_model)
+    assert _column(_table(bim, "T"), "C")["dataType"] == "decimal"
 
 
 def test_an_opaque_field_leaves_the_data_type_unspecified():
@@ -733,6 +836,209 @@ def test_a_metric_returns_to_its_home_table(bim_out):
     assert "annotations" not in measures["Total Sales"]
 
 
+def test_a_dataset_scoped_metric_becomes_a_measure_on_its_dataset():
+    semantic_model = {
+        "name": "shop",
+        "datasets": [
+            {
+                "name": "orders",
+                "source": "shop.orders",
+                "primary_key": ["order_id"],
+                "fields": [
+                    {
+                        "name": "order_id",
+                        "expression": {"sql": "order_id"},
+                        "datatype": "Integer",
+                        "dimension": {"is_time": False},
+                    },
+                    {
+                        "name": "customer_id",
+                        "expression": {"sql": "customer_id"},
+                        "datatype": "Integer",
+                        "dimension": {"is_time": False},
+                    },
+                    {
+                        "name": "amount",
+                        "expression": {"sql": "amount"},
+                        "datatype": "Decimal",
+                    },
+                ],
+                "metrics": [
+                    {"name": "total_amount", "expression": {"sql": "SUM(amount)"}},
+                ],
+            },
+            {
+                "name": "customers",
+                "source": "shop.customers",
+                "primary_key": ["customer_id"],
+                "fields": [
+                    {
+                        "name": "customer_id",
+                        "expression": {"sql": "customer_id"},
+                        "datatype": "Integer",
+                        "dimension": {"is_time": False},
+                    },
+                ],
+            },
+        ],
+        "relationships": [
+            {
+                "name": "orders_to_customers",
+                "from": "orders",
+                "to": "customers",
+                "from_columns": ["customer_id"],
+                "to_columns": ["customer_id"],
+            }
+        ],
+        "metrics": [
+            {"name": "order_count", "expression": {"sql": "COUNT(orders.order_id)"}},
+        ],
+    }
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        bim = _convert(semantic_model)
+    assert not any("dataset-scoped metric" in str(w.message) for w in caught)
+    orders_measures = {m["name"]: m for m in _table(bim, "orders").get("measures") or []}
+    assert orders_measures["total_amount"]["expression"] == "SUM('orders'[amount])"
+    assert _annotation(orders_measures["total_amount"], "OssieExpression") == "SUM(amount)"
+    assert "total_amount" not in {
+        m["name"] for m in (_table(bim, "customers").get("measures") or [])
+    }
+    assert "order_count" in {
+        m["name"] for table in bim["model"]["tables"] for m in table.get("measures") or []
+    }
+
+
+def test_dataset_scoped_unqualified_names_prefer_the_home_table():
+    semantic_model = {
+        "name": "shop",
+        "datasets": [
+            {
+                "name": "orders",
+                "source": "shop.orders",
+                "fields": [
+                    {
+                        "name": "amount",
+                        "expression": {"sql": "amount"},
+                        "datatype": "Decimal",
+                    },
+                ],
+                "metrics": [
+                    {"name": "order_amount", "expression": {"sql": "SUM(amount)"}},
+                    {"name": "order_rows", "expression": {"sql": "COUNT(*)"}},
+                ],
+            },
+            {
+                "name": "refunds",
+                "source": "shop.refunds",
+                "fields": [
+                    {
+                        "name": "amount",
+                        "expression": {"sql": "amount"},
+                        "datatype": "Decimal",
+                    },
+                ],
+                "metrics": [
+                    {"name": "refund_amount", "expression": {"sql": "SUM(amount)"}},
+                ],
+            },
+        ],
+    }
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        bim = _convert(semantic_model)
+    assert _table(bim, "orders")["measures"] == [
+        {
+            "name": "order_amount",
+            "expression": "SUM('orders'[amount])",
+            "annotations": [
+                {"name": "OssieExpressionDialect", "value": "OSSIE_SQL_2026"},
+                {"name": "OssieExpression", "value": "SUM(amount)"},
+            ],
+        },
+        {
+            "name": "order_rows",
+            "expression": "COUNTROWS('orders')",
+            "annotations": [
+                {"name": "OssieExpressionDialect", "value": "OSSIE_SQL_2026"},
+                {"name": "OssieExpression", "value": "COUNT(*)"},
+            ],
+        },
+    ]
+    assert _table(bim, "refunds")["measures"][0]["expression"] == "SUM('refunds'[amount])"
+
+
+def test_dataset_scoped_source_column_resolves_on_the_home_table():
+    semantic_model = _minimal()
+    semantic_model["datasets"][0]["metrics"] = [
+        {"name": "total", "expression": {"sql": "SUM(source.c)"}},
+    ]
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        bim = _convert(semantic_model)
+    assert _table(bim, "T")["measures"][0]["expression"] == "SUM('T'[C])"
+
+
+def test_a_root_metric_that_reuses_a_dataset_metric_name_is_renamed():
+    semantic_model = _minimal(
+        metrics=[{"name": "total", "expression": make_expression("SUM(C)", "ANSI_SQL")}]
+    )
+    semantic_model["datasets"][0]["metrics"] = [
+        {"name": "total", "expression": {"sql": "SUM(c)"}},
+    ]
+    with pytest.warns(
+        UserWarning,
+        match=r"measure name 'total' collides with dataset-scoped metric 'T.total'; "
+        r"renamed to 'total_2'",
+    ):
+        bim = _convert(semantic_model)
+    measures = {m["name"]: m for m in _table(bim, "T")["measures"]}
+    assert measures["total"]["expression"] == "SUM('T'[C])"
+    assert measures["total_2"]["expression"] == "SUM('T'[C])"
+
+
+def test_cross_table_dataset_metric_name_collisions_are_renamed():
+    semantic_model = {
+        "name": "shop",
+        "datasets": [
+            {
+                "name": "orders",
+                "source": "shop.orders",
+                "fields": [
+                    {
+                        "name": "amount",
+                        "expression": {"sql": "amount"},
+                        "datatype": "Decimal",
+                    },
+                ],
+                "metrics": [{"name": "total", "expression": {"sql": "SUM(amount)"}}],
+            },
+            {
+                "name": "refunds",
+                "source": "shop.refunds",
+                "fields": [
+                    {
+                        "name": "amount",
+                        "expression": {"sql": "amount"},
+                        "datatype": "Decimal",
+                    },
+                ],
+                "metrics": [{"name": "total", "expression": {"sql": "SUM(amount)"}}],
+            },
+        ],
+    }
+    with pytest.warns(
+        UserWarning,
+        match=r"measure name 'total' collides with dataset-scoped metric 'orders.total'; "
+        r"renamed to 'total_2'",
+    ):
+        bim = _convert(semantic_model)
+    assert _table(bim, "orders")["measures"][0]["name"] == "total"
+    assert _table(bim, "orders")["measures"][0]["expression"] == "SUM('orders'[amount])"
+    assert _table(bim, "refunds")["measures"][0]["name"] == "total_2"
+    assert _table(bim, "refunds")["measures"][0]["expression"] == "SUM('refunds'[amount])"
+
+
 def test_malformed_excluded_measures_are_skipped_or_restored_safely():
     semantic_model = _minimal()
     write_stash(
@@ -835,7 +1141,7 @@ def test_a_portable_sql_metric_is_translated_to_dax():
 def test_the_portable_sql_form_wins_over_an_ossie_sql_dialect_entry():
     expression = {
         "sql": "SUM(c)",
-        "dialects": [{"dialect": "OSSIE_SQL_2026", "expression": "MIN(c)"}],
+        "nonportable_dialects": [{"dialect": "OSSIE_SQL_2026", "expression": "MIN(c)"}],
     }
     assert _metric_dax_for(expression) == "SUM('T'[C])"
 
@@ -849,7 +1155,7 @@ def test_the_portable_sql_form_wins_over_a_stale_ansi_sql_entry():
                 "name": "M",
                 "expression": {
                     "sql": "SUM(c)",
-                    "dialects": [{"dialect": "ANSI_SQL", "expression": "MIN(c)"}],
+                    "nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": "MIN(c)"}],
                 },
             }
         ]
@@ -870,7 +1176,7 @@ def test_a_dialect_entry_named_sql_is_opaque_not_the_portable_form():
             {
                 "name": "M",
                 "expression": {
-                    "dialects": [
+                    "nonportable_dialects": [
                         {"dialect": "sql", "expression": "SUM(c)"},
                         {"dialect": "ANSI_SQL", "expression": "MIN(c)"},
                     ]
@@ -889,7 +1195,7 @@ def test_a_dialect_entry_named_sql_is_opaque_not_the_portable_form():
 def test_a_dax_variant_is_still_preferred_over_the_portable_sql_form():
     expression = {
         "sql": "SUM(c)",
-        "dialects": [{"dialect": "DAX", "expression": "SUMX('T', 'T'[C])"}],
+        "nonportable_dialects": [{"dialect": "DAX", "expression": "SUMX('T', 'T'[C])"}],
     }
     assert _metric_dax_for(expression) == "SUMX('T', 'T'[C])"
 
@@ -941,7 +1247,7 @@ def test_the_best_readable_metric_dialect_is_selected(
     dialects, expected_dax, expected_dialect
 ):
     semantic_model = _minimal(
-        metrics=[{"name": "M", "expression": {"dialects": dialects}}]
+        metrics=[{"name": "M", "expression": {"nonportable_dialects": dialects}}]
     )
     with pytest.warns(UserWarning, match="no home table recorded"):
         bim = _convert(semantic_model)
@@ -959,7 +1265,7 @@ def test_an_untranslatable_preferred_expression_is_not_replaced_without_warning(
             {
                 "name": "M",
                 "expression": {
-                    "dialects": [
+                    "nonportable_dialects": [
                         {"dialect": "ANSI_SQL", "expression": "SUM(c + c)"},
                         {"dialect": "OSSIE_SQL_2026", "expression": "SUM(c)"},
                     ]
@@ -997,7 +1303,7 @@ def test_dax_is_preferred_over_ossie_sql():
             {
                 "name": "M",
                 "expression": {
-                    "dialects": [
+                    "nonportable_dialects": [
                         {"dialect": "OSSIE_SQL_2026", "expression": "SUM(c)"},
                         {"dialect": "DAX", "expression": "COUNTROWS(T)"},
                     ]
@@ -1014,59 +1320,42 @@ def test_dax_is_preferred_over_ossie_sql():
 
 
 def _core_schema():
-    repo_root = Path(__file__).resolve().parents[2] / "ossie"
     return json.loads(
-        (repo_root / "core-spec" / "ossie-schema.json").read_text(encoding="utf-8")
+        (FIXTURES / "ossie-schema-0.3.0.dev0.json").read_text(encoding="utf-8")
     )
 
 
-def test_the_tpcds_example_in_the_sql_form_is_valid_against_the_spec():
+def test_the_tpcds_example_in_the_sql_form_is_valid_against_the_spec(tpcds_osi):
     schema = _core_schema()
-    if "sql" not in schema["$defs"]["Expression"].get("properties", {}):
-        pytest.skip("the pinned ossie submodule predates the portable `sql` form")
-    repo_root = Path(__file__).resolve().parents[2] / "ossie"
-    ossie = yaml.safe_load(
-        (repo_root / "examples" / "tpcds_semantic_model.yaml").read_text(encoding="utf-8")
-    )
+    ossie = tpcds_osi
     for element in [f for d in ossie["datasets"] for f in d["fields"]] + ossie["metrics"]:
-        element["expression"] = _ansi_to_sql_form(element["expression"])
+        element["expression"] = _sql_form(element["expression"])
     jsonschema.validate(ossie, schema)
 
 
-def _ansi_to_sql_form(expression):
-    """Rewrite an expression's ANSI_SQL entry as the portable ``sql`` form."""
-    text = next(e["expression"] for e in expression["dialects"] if e["dialect"] == "ANSI_SQL")
+def _sql_form(expression):
+    """Use portable SQL directly, or rewrite a legacy example's ANSI_SQL entry."""
+    if "sql" in expression:
+        return {"sql": expression["sql"]}
+    text = next(
+        e["expression"] for e in expression["nonportable_dialects"] if e["dialect"] == "ANSI_SQL"
+    )
     return {"sql": text}
 
 
 @pytest.mark.parametrize("form", ["ANSI_SQL", "OSSIE_SQL_2026", "sql"])
-def test_all_tpcds_example_metrics_translate_to_dax(form):
-    repo_root = Path(__file__).resolve().parents[2] / "ossie"
-    ossie = yaml.safe_load(
-        (repo_root / "examples" / "tpcds_semantic_model.yaml").read_text(encoding="utf-8")
-    )
+def test_all_tpcds_example_metrics_translate_to_dax(form, tpcds_osi):
+    ossie = tpcds_osi
     elements = [field for dataset in ossie["datasets"] for field in dataset["fields"]]
     elements += ossie["metrics"]
-    if form == "OSSIE_SQL_2026":
-        for element in elements:
-            for entry in element["expression"]["dialects"]:
-                if entry["dialect"] == "ANSI_SQL":
-                    entry["dialect"] = form
-    elif form == "sql":
-        for element in elements:
-            element["expression"] = _ansi_to_sql_form(element["expression"])
+    for element in elements:
+        expression = _sql_form(element["expression"])
+        element["expression"] = (
+            expression if form == "sql" else make_expression(expression["sql"], form)
+        )
     # The portable `sql` form reads as OSSIE_SQL_2026.
     dialect = "OSSIE_SQL_2026" if form == "sql" else form
-    full_name = next(
-        f for d in ossie["datasets"] for f in d["fields"] if f["name"] == "customer_full_name"
-    )
-    # Newer spec examples carry `sql` next to the ANSI_SQL copy; `sql` then wins.
-    column_dialect = "OSSIE_SQL_2026" if "sql" in full_name["expression"] else dialect
-
-    if form != "sql":
-        # The `sql` form is validated in its own test, which needs a pinned spec that
-        # defines it.
-        jsonschema.validate(ossie, _core_schema())
+    jsonschema.validate(ossie, _core_schema())
 
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
@@ -1076,7 +1365,7 @@ def test_all_tpcds_example_metrics_translate_to_dax(form):
     assert column["expression"] == (
         "'customer'[c_first_name] & \" \" & 'customer'[c_last_name]"
     )
-    assert _annotation(column, "OssieExpressionDialect") == column_dialect
+    assert _annotation(column, "OssieExpressionDialect") == dialect
 
     measures = {
         measure["name"]: measure
@@ -1280,13 +1569,89 @@ def test_a_legacy_relationship_stash_keeps_non_cardinality_metadata():
 def test_another_vendors_extensions_are_reported_as_dropped():
     semantic_model = _minimal()
     write_stash_for_other_vendor(semantic_model["datasets"][0])
-    with pytest.warns(UserWarning, match="vendor 'DATABRICKS'"):
+    with pytest.warns(
+        UserWarning, match="foreign nonportable_extensions for vendor 'DATABRICKS'"
+    ):
         _convert(semantic_model)
 
 
+@pytest.mark.parametrize(("extension", "vendor"), [
+    ({"vendor_name": None, "vendor": "SNOWFLAKE"}, "SNOWFLAKE"),
+    ({"vendor_name": "", "vendor": "SNOWFLAKE"}, "SNOWFLAKE"),
+    ({}, "<unknown>"),
+])
+def test_legacy_extension_vendor_is_reported_in_warning(extension, vendor):
+    semantic_model = _minimal()
+    semantic_model["datasets"][0]["custom_extensions"] = [extension]
+    document = {"version": "0.1.1", "semantic_model": [semantic_model]}
+    with pytest.warns(UserWarning, match=f"vendor '{vendor}'"):
+        convert_ossie_to_semantic_model(document)
+    assert semantic_model["datasets"][0]["custom_extensions"] == [extension]
+
+
+def test_wrapped_native_extension_is_replayed():
+    model = _minimal(custom_extensions=[{
+        "vendor": "POWER_BI", "content": '{"culture":"fr-FR"}',
+    }])
+    result = convert_ossie_to_semantic_model({"version": "0.1.1", "semantic_model": [model]})
+    assert result["model"]["culture"] == "fr-FR"
+
+
+def test_wrapped_field_extension_is_replayed_without_mutating_input():
+    model = _minimal()
+    field = model["datasets"][0]["fields"][0]
+    extension = {"vendor_name": "POWER_BI", "data": '{"formatString":"0.00"}'}
+    field["custom_extensions"] = [extension]
+    result = convert_ossie_to_semantic_model({"version": "0.1.1", "semantic_model": [model]})
+    assert _column(_table(result, "T"), "C")["formatString"] == "0.00"
+    assert field["custom_extensions"] == [extension]
+    assert "nonportable_extensions" not in field
+
+
+@pytest.mark.parametrize("entry", [None, 42, "invalid"])
+def test_wrapped_non_mapping_extension_is_rejected(entry):
+    model = _minimal(custom_extensions=[entry])
+    with pytest.raises(ConversionError, match="entries must be mappings"):
+        convert_ossie_to_semantic_model({"version": "0.1.1", "semantic_model": [model]})
+
+
+@pytest.mark.parametrize("payload_key", ["data", "content"])
+def test_wrapped_invalid_native_json_is_rejected(payload_key):
+    model = _minimal(custom_extensions=[{"vendor_name": "POWER_BI", payload_key: "{invalid"}])
+    with pytest.raises(ConversionError, match="invalid JSON"):
+        convert_ossie_to_semantic_model({"version": "0.1.1", "semantic_model": [model]})
+
+
+def test_wrapped_mixed_extension_formats_are_rejected():
+    model = _minimal(custom_extensions=[], nonportable_extensions=[])
+    with pytest.raises(ConversionError, match="cannot mix legacy and current extensions"):
+        convert_ossie_to_semantic_model({"version": "0.1.1", "semantic_model": [model]})
+
+
+def test_wrapped_legacy_dialects_are_read_without_mutating_input():
+    model = _minimal()
+    field = model["datasets"][0]["fields"][0]
+    field["expression"] = {"dialects": [{"dialect": "ANSI_SQL", "expression": "c_legacy"}]}
+    result = convert_ossie_to_semantic_model({"version": "0.1.1", "semantic_model": [model]})
+    assert _column(_table(result, "T"), "C")["sourceColumn"] == "c_legacy"
+    assert field["expression"] == {
+        "dialects": [{"dialect": "ANSI_SQL", "expression": "c_legacy"}]
+    }
+
+
+def test_wrapped_mixed_dialect_formats_are_rejected():
+    model = _minimal()
+    model["datasets"][0]["fields"][0]["expression"] = {
+        "dialects": [{"dialect": "ANSI_SQL", "expression": "c"}],
+        "nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": "c"}],
+    }
+    with pytest.raises(ConversionError, match="cannot mix legacy dialects"):
+        convert_ossie_to_semantic_model({"version": "0.1.1", "semantic_model": [model]})
+
+
 def write_stash_for_other_vendor(obj):
-    obj.setdefault("custom_extensions", []).append(
-        {"vendor_name": "DATABRICKS", "data": "{}"}
+    obj.setdefault("nonportable_extensions", []).append(
+        {"vendor_name": "DATABRICKS", "data": {}}
     )
 
 
@@ -1333,20 +1698,43 @@ def test_cli_round_trip(tmp_path):
     assert bim_path.read_text(encoding="utf-8").endswith("\n")
 
 
+def test_cli_exports_a_wrapped_snowflake_0_1_1_model(tmp_path, capsys):
+    from ossie_microsoft.cli import main
+
+    source = FIXTURES / "snowflake_semantic_view_0_1_1.yaml"
+    output = tmp_path / "model.bim"
+    assert main(["export", "-i", str(source), "-o", str(output)]) == 0
+
+    bim = json.loads(output.read_text(encoding="utf-8"))
+    assert bim["name"] == "retail_sales"
+    assert bim["model"]["description"] == "Retail orders and revenue"
+    orders = _table(bim, "orders")
+    assert orders["partitions"][0]["source"]["entityName"] == "sales_orders"
+    assert _column(orders, "order_id")["isKey"] is True
+    assert _column(orders, "net_amount")["sourceColumn"] == "net_amount"
+    assert orders["measures"][0]["name"] == "net_revenue"
+    assert orders["measures"][0]["expression"] == "SUM('orders'[net_amount])"
+    diagnostics = capsys.readouterr().err
+    assert "vendor 'SNOWFLAKE'" in diagnostics
+    assert "targets Apache Ossie spec" not in diagnostics
+
+
 def test_cli_export_reports_errors_without_traceback(tmp_path, capsys):
     from ossie_microsoft.cli import main
 
     bad = tmp_path / "bad.yaml"
-    bad.write_text("version: 0.2.0.dev0\n", encoding="utf-8")
+    bad.write_text("version: 0.3.0.dev0\n", encoding="utf-8")
     assert main(["export", "-i", str(bad)]) == 1
     assert "Error:" in capsys.readouterr().err
 
 
-def test_stash_data_that_is_not_json_is_rejected():
+def test_stash_data_that_is_a_json_string_is_rejected():
     from ossie_microsoft import ConversionError
 
     semantic_model = _minimal()
-    semantic_model["custom_extensions"] = [{"vendor_name": "POWER_BI", "data": "{oops"}]
+    semantic_model["nonportable_extensions"] = [
+        {"vendor_name": "POWER_BI", "data": '{"lineageTag": "abc"}'}
+    ]
     with pytest.raises(ConversionError):
         _convert(semantic_model)
 
@@ -1354,7 +1742,9 @@ def test_stash_data_that_is_not_json_is_rejected():
 def test_a_written_stash_round_trips():
     obj = {}
     write_stash(obj, {"a": 1})
-    assert yaml.safe_load(json.dumps(obj))["custom_extensions"][0]["vendor_name"] == "POWER_BI"
+    restored = yaml.safe_load(yaml.safe_dump(obj))
+    assert restored["nonportable_extensions"][0]["data"] == {"_v": 2, "a": 1}
+    assert read_stash(restored) == {"a": 1}
 
 
 def test_import_export_is_stable_across_two_passes(bim):
@@ -1624,8 +2014,8 @@ def test_a_stash_written_by_a_newer_converter_is_refused():
     from ossie_microsoft._common import STASH_VERSION, VENDOR, ConversionError
 
     obj = {
-        "custom_extensions": [
-            {"vendor_name": VENDOR, "data": json.dumps({"_v": STASH_VERSION + 1})}
+        "nonportable_extensions": [
+            {"vendor_name": VENDOR, "data": {"_v": STASH_VERSION + 1}}
         ]
     }
     with pytest.raises(ConversionError, match="newer converter"):
@@ -1636,8 +2026,8 @@ def test_a_stash_with_a_non_integer_version_is_refused():
     from ossie_microsoft._common import VENDOR, ConversionError
 
     obj = {
-        "custom_extensions": [
-            {"vendor_name": VENDOR, "data": json.dumps({"_v": "1"})}
+        "nonportable_extensions": [
+            {"vendor_name": VENDOR, "data": {"_v": "1"}}
         ]
     }
     with pytest.raises(ConversionError, match="non-integer version"):
@@ -1648,10 +2038,10 @@ def test_a_stash_this_converter_understands_is_replayed():
     from ossie_microsoft._common import STASH_VERSION, VENDOR
 
     obj = {
-        "custom_extensions": [
+        "nonportable_extensions": [
             {
                 "vendor_name": VENDOR,
-                "data": json.dumps({"_v": STASH_VERSION, "lineageTag": "abc"}),
+                "data": {"_v": STASH_VERSION, "lineageTag": "abc"},
             }
         ]
     }

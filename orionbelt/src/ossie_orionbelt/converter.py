@@ -18,7 +18,7 @@
 """
 Ossie ↔ OBML Bidirectional Converter
 ===================================
-Converts between Ossie (v0.2.0.dev0) YAML models
+Converts between Ossie (v0.3.0.dev0) YAML models
 and OrionBelt Markup Language (OBML v1.0) YAML models.
 
 Ossie v0.1.1 inputs are still accepted on read — the legacy shim
@@ -160,7 +160,7 @@ def main():
         parser.error("Input file is required for conversion")
 
     input_path = Path(args.input)
-    with open(input_path) as f:
+    with open(input_path, encoding="utf-8-sig") as f:
         data = yaml.safe_load(f)
 
     if args.direction == "ossie2obml":
@@ -178,7 +178,7 @@ def main():
     )
 
     if args.output:
-        with open(args.output, "w") as f:
+        with open(args.output, "w", encoding="utf-8") as f:
             f.write(output_yaml)
         print(f"✅ Converted to {args.output}")
     else:

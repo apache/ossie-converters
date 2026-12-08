@@ -16,6 +16,22 @@
 # under the License.
 
 # One label per converter
+converter/ataccama:
+  - changed-files:
+      - any-glob-to-any-file: 'ataccama/**'
+
+converter/atlan:
+  - changed-files:
+      - any-glob-to-any-file: 'atlan/**'
+
+converter/celonis:
+  - changed-files:
+      - any-glob-to-any-file: 'celonis/**'
+
+converter/bigquery:
+  - changed-files:
+      - any-glob-to-any-file: 'bigquery/**'
+
 converter/cube:
   - changed-files:
       - any-glob-to-any-file: 'cube/**'
@@ -44,6 +60,14 @@ converter/honeydew:
   - changed-files:
       - any-glob-to-any-file: 'honeydew/**'
 
+converter/lightdash:
+  - changed-files:
+      - any-glob-to-any-file: 'lightdash/**'
+
+converter/linkml:
+  - changed-files:
+      - any-glob-to-any-file: 'linkml/**'
+
 converter/microsoft:
   - changed-files:
       - any-glob-to-any-file: 'microsoft/**'
@@ -64,6 +88,10 @@ converter/orionbelt:
   - changed-files:
       - any-glob-to-any-file: 'orionbelt/**'
 
+converter/owl:
+  - changed-files:
+      - any-glob-to-any-file: 'owl/**'
+
 converter/palantir:
   - changed-files:
       - any-glob-to-any-file: 'palantir/**'
@@ -71,6 +99,10 @@ converter/palantir:
 converter/polaris:
   - changed-files:
       - any-glob-to-any-file: 'polaris/**'
+
+converter/rdfs:
+  - changed-files:
+      - any-glob-to-any-file: 'rdfs/**'
 
 converter/relationalai:
   - changed-files:
@@ -80,13 +112,33 @@ converter/salesforce:
   - changed-files:
       - any-glob-to-any-file: 'salesforce/**'
 
+converter/semantido:
+  - changed-files:
+      - any-glob-to-any-file: 'semantido/**'
+
+converter/shacl:
+  - changed-files:
+      - any-glob-to-any-file: 'shacl/**'
+
 converter/sigma:
   - changed-files:
       - any-glob-to-any-file: 'sigma/**'
 
+converter/slayer:
+  - changed-files:
+      - any-glob-to-any-file: 'slayer/**'
+
 converter/snowflake:
   - changed-files:
       - any-glob-to-any-file: 'snowflake/**'
+
+converter/solid:
+  - changed-files:
+      - any-glob-to-any-file: 'solid/**'
+
+converter/tableau:
+  - changed-files:
+      - any-glob-to-any-file: 'tableau/**'
 
 converter/thoughtspot:
   - changed-files:

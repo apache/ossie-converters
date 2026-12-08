@@ -28,7 +28,7 @@ import yaml
 from ossie_snowflake import cli
 
 OSSIE_MODEL = {
-    "version": "0.2.0.dev0",
+    "version": "0.3.0.dev0",
     "name": "retail",
     "datasets": [
         {
@@ -38,7 +38,7 @@ OSSIE_MODEL = {
                 {
                     "name": "order_id",
                     "expression": {
-                        "dialects": [{"dialect": "ANSI_SQL", "expression": "ORDER_ID"}]
+                        "nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": "ORDER_ID"}]
                     },
                     "dimension": {"is_time": False},
                 }
@@ -73,11 +73,31 @@ class TestConversion:
         cli.main(["--input", str(ossie_file), "--output", str(out)])
         assert out.exists()
 
+    def test_snowflake_to_ossie_subcommand_writes_a_flat_ossie_document(
+        self, tmp_path, capsys
+    ):
+        source = tmp_path / "snowflake.yaml"
+        source.write_text(
+            "name: retail\ntables:\n  - name: orders\n"
+            "    base_table:\n      database: DB\n"
+            "      schema: SCHEMA\n      table: ORDERS\n",
+            encoding="utf-8",
+        )
+        out = tmp_path / "ossie.yaml"
+        cli.main(
+            ["snowflake-to-ossie", "-i", str(source), "-o", str(out)]
+        )
+        document = yaml.safe_load(out.read_text(encoding="utf-8"))
+        assert document["version"] == "0.3.0.dev0"
+        assert document["name"] == "retail"
+        assert document["datasets"][0]["source"] == "DB.SCHEMA.ORDERS"
+        assert f"Converted {source} -> {out}" in capsys.readouterr().out
+
 
 class TestErrors:
     def test_a_conversion_error_exits_non_zero_without_a_traceback(self, tmp_path, capsys):
         bad = tmp_path / "bad.yaml"
-        bad.write_text(yaml.dump({"version": "0.2.0.dev0"}))
+        bad.write_text(yaml.dump({"version": "0.3.0.dev0"}))
         with pytest.raises(SystemExit) as excinfo:
             cli.main(["-i", str(bad), "-o", str(tmp_path / "out.yaml")])
         assert excinfo.value.code == 1
@@ -85,8 +105,18 @@ class TestErrors:
 
     def test_a_failed_conversion_writes_no_output_file(self, tmp_path):
         bad = tmp_path / "bad.yaml"
-        bad.write_text(yaml.dump({"version": "0.2.0.dev0"}))
+        bad.write_text(yaml.dump({"version": "0.3.0.dev0"}))
         out = tmp_path / "out.yaml"
         with pytest.raises(SystemExit):
             cli.main(["-i", str(bad), "-o", str(out)])
         assert not out.exists()
+
+    def test_malformed_snowflake_yaml_exits_cleanly(self, tmp_path, capsys):
+        bad = tmp_path / "bad-snowflake.yaml"
+        bad.write_text("name: [unterminated", encoding="utf-8")
+        with pytest.raises(SystemExit) as excinfo:
+            cli.main(
+                ["snowflake-to-ossie", "-i", str(bad), "-o", str(tmp_path / "out.yaml")]
+            )
+        assert excinfo.value.code == 1
+        assert "Error: Invalid Snowflake YAML" in capsys.readouterr().err

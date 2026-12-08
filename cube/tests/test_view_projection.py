@@ -26,11 +26,11 @@ from _cube_gate import assert_cube_compiles, assert_ossie_is_valid, cube_gate
 from _roundtrip_helpers import RandomRnd, build_cube_model
 from _util import by_name, expr_of, model_of, stash_of
 
+from _util import import_model_scoped as convert_cube_to_ossie
+from _util import project_model_scoped as convert_cube_view_to_ossie
 from ossie_cube import (
     ConversionError,
     IssueType,
-    convert_cube_to_ossie,
-    convert_cube_view_to_ossie,
     convert_ossie_to_cube,
 )
 from ossie_cube._common import dump_yaml, load_yaml
@@ -130,9 +130,15 @@ def _project(text=_MODEL, view="sales", **kwargs):
 
 
 def _surface(out):
-    """({dataset: {field names}}, {metric names}) of a projected model."""
+    """({dataset: {field names}}, {metric names}) of a projected model.
+
+    Key-only fields, which declare a key or join column the view does not expose, are
+    not part of the surface.
+    """
     model = model_of(out)
-    fields = {ds["name"]: set(by_name(ds.get("fields"))) for ds in model["datasets"]}
+    fields = {ds["name"]: {f["name"] for f in ds.get("fields") or []
+                           if stash_of(f).get("public") is not False}
+              for ds in model["datasets"]}
     return fields, set(by_name(model.get("metrics")))
 
 
@@ -200,7 +206,7 @@ def test_member_alias_prefix_and_metadata_override_are_effective():
 def test_hidden_calculated_measure_dependencies_are_inlined():
     out, _, _ = _project()
     assert _metric(out, "average_value") == (
-        "SUM(orders.gross - orders.discount) / COUNT(DISTINCT orders.id)")
+        "SUM(orders.gross - orders.discount) / COUNT(DISTINCT orders.__orders_id)")
 
 
 def test_hidden_computed_dimensions_are_inlined_in_fields_and_metrics():
@@ -219,7 +225,7 @@ def test_an_inlined_dimension_keeps_its_precedence():
     assert _metric(out, "doubled") == "SUM((orders.gross - orders.discount) * 2)"
 
 
-def test_bare_count_uses_primary_key_physical_sql():
+def test_bare_count_uses_the_declared_key_and_exports_as_a_native_row_count():
     text = """
 cubes:
   - name: orders
@@ -234,10 +240,15 @@ views:
       - {join_path: orders, includes: [count]}
 """
     out, _, _ = _project(text)
-    assert _metric(out, "count") == "COUNT(DISTINCT orders.o_orderkey)"
-    # The dataset's key names the column, since no `id` field is published.
-    assert by_name(model_of(out)["datasets"])["orders"]["primary_key"] == ["o_orderkey"]
+    assert _metric(out, "count") == "COUNT(DISTINCT orders.__orders_id)"
+    # A hidden key needs a declared supporting field rather than a bare source column.
+    ds = by_name(model_of(out)["datasets"])["orders"]
+    assert ds["primary_key"] == ["__orders_id"]
+    assert expr_of(by_name(ds["fields"])[ds["primary_key"][0]]) == "o_orderkey"
     assert by_name(model_of(out)["metrics"])["count"]["datatype"] == "Integer"
+    files, _ = convert_ossie_to_cube(out)
+    measure = load_yaml(files["model/cubes/orders.yml"])["cubes"][0]["measures"][0]
+    assert measure["type"] == "count" and "sql" not in measure
 
 
 def test_bare_count_over_a_composite_key_concatenates_it_portably():
@@ -261,10 +272,13 @@ views:
       - {join_path: lines, includes: [count, active_count]}
 """
     out, _, _ = _project(text)
-    key = "CONCAT(CAST(lines.l_orderkey AS VARCHAR), CAST(lines.l_linenumber AS VARCHAR))"
+    key = "CONCAT(CAST(lines.__lines_order_id AS VARCHAR), CAST(lines.__lines_line_id AS VARCHAR))"
     assert _metric(out, "count") == f"COUNT(DISTINCT {key})"
     assert _metric(out, "active_count") == (
         f"COUNT(DISTINCT CASE WHEN (lines.is_active = true) THEN {key} END)")
+    files, _ = convert_ossie_to_cube(out)
+    measures = load_yaml(files["model/cubes/lines.yml"])["cubes"][0]["measures"]
+    assert all(m["type"] == "count" and "sql" not in m for m in measures)
 
 
 @pytest.mark.parametrize("hidden_dependency", [False, True])
@@ -355,8 +369,8 @@ views:
       - {join_path: orders, includes: [count]}
 """
     out, _, _ = _project(text)
-    assert _metric(out, "count") == "COUNT(DISTINCT orders.id)"
-    assert by_name(model_of(out)["datasets"])["orders"]["primary_key"] == ["id"]
+    assert _metric(out, "count") == "COUNT(DISTINCT orders.__orders_id)"
+    assert by_name(model_of(out)["datasets"])["orders"]["primary_key"] == ["__orders_id"]
 
 
 def test_case_dimensions_render_sql_labels():
@@ -455,7 +469,7 @@ views:
     assert _surface(out) == ({"orders": {"internal_status"}}, {"internal_revenue"})
     # `public: false` is what the view overrides, not a property lost on the way.
     assert not issues.of_type(IssueType.DROPPED_FROM_PROJECTION)
-    assert "public" not in str(model_of(out))
+    assert all("public" not in stash_of(m) for m in model_of(out)["metrics"])
 
 
 def test_wildcard_honours_the_deprecated_visibility_flags():
@@ -608,7 +622,7 @@ def test_a_join_through_a_hidden_key_member_resolves_to_its_column():
                           'sql: "{CUBE.user_id} = {users.id}"')
     out, _, _ = _project(text)
     rel = model_of(out)["relationships"][0]
-    assert (rel["from_columns"], rel["to_columns"]) == (["user_id"], ["id"])
+    assert (rel["from_columns"], rel["to_columns"]) == (["__orders_user_id"], ["__users_id"])
 
 
 def test_raw_column_is_not_shadowed_by_a_same_named_computed_dimension():
@@ -995,7 +1009,7 @@ def test_only_the_published_surface_carries_a_stash():
     out, _, issues = _project(text)
     model = model_of(out)
     datasets = by_name(model["datasets"])
-    assert "custom_extensions" not in model
+    assert "nonportable_extensions" not in model
     assert stash_of(datasets["orders"]) == {"cube_extras": {"data_source": "crm"}}
     assert stash_of(datasets["users"]) == {"cube_extras": {"data_source": "crm"}}
     assert stash_of(by_name(datasets["orders"]["fields"])["status"]) == {"format": "id"}
@@ -1032,7 +1046,7 @@ def test_the_same_member_can_be_published_under_two_names():
 
 def test_noop_multi_stage_defaults_remain_static():
     for key, value in (("multi_stage", "false"), ("group_by", "[]"),
-                       ("time_shift", "[]"), ("grain", "{}"),
+                       ("time_shift", "[]"), ("grain", "{}"), ("filter", "{}"),
                        ("rolling_window", "null")):
         text = _single_cube().replace("type: sum}", f"type: sum, {key}: {value} }}")
         out, _, _ = _project(text)
@@ -1041,6 +1055,66 @@ def test_noop_multi_stage_defaults_remain_static():
 
 def test_the_multi_stage_check_covers_every_windowing_key_the_import_knows():
     assert set(_WINDOWING_KEYS) <= {"rolling_window", *_MULTI_STAGE_SHAPES}
+
+
+_SAME_GRAIN_RATIO = """
+cubes:
+  - name: orders
+    sql_table: example_db.public.orders
+    dimensions:
+      - {name: id, sql: id, type: number, primary_key: true}
+    measures:
+      - {name: count, type: count}
+      - {name: revenue, type: sum, sql: amount}
+      - name: avg_order_value
+        type: number
+        multi_stage: true
+        sql: "{revenue} / NULLIF({count}, 0)"
+views:
+  - name: sales
+    cubes:
+      - join_path: orders
+        includes: [count, revenue, avg_order_value]
+"""
+
+
+def test_same_grain_multi_stage_number_ratio_projects_like_ordinary_ratio():
+    ordinary = _SAME_GRAIN_RATIO.replace("\n        multi_stage: true", "")
+    staged_out, _, staged_issues = _project(_SAME_GRAIN_RATIO)
+    ordinary_out, _, _ = _project(ordinary)
+    assert _metric(staged_out, "avg_order_value") == _metric(
+        ordinary_out, "avg_order_value")
+    assert _metric(staged_out, "avg_order_value") == (
+        "SUM(orders.amount) / NULLIF(COUNT(DISTINCT orders.__orders_id), 0)")
+    assert _surface(staged_out)[1] == {"count", "revenue", "avg_order_value"}
+    dropped = {i.element_name: i.detail
+               for i in staged_issues.of_type(IssueType.DROPPED_FROM_PROJECTION)}
+    assert "orders.avg_order_value" in dropped
+    assert "multi_stage" in dropped["orders.avg_order_value"]
+
+
+@pytest.mark.parametrize(("key", "value"), [
+    ("group_by", "[status]"),
+    ("reduce_by", "[status]"),
+    ("add_group_by", "[status]"),
+    ("time_shift", "[{time_dimension: created_at, interval: 1 day, type: prior}]"),
+    ("grain", "{include: [status]}"),
+    ("filter", "{exclude: [status]}"),
+])
+def test_number_multi_stage_with_real_stage_modifiers_is_refused(key, value):
+    text = _SAME_GRAIN_RATIO.replace(
+        "multi_stage: true\n        sql:",
+        f"multi_stage: true\n        {key}: {value}\n        sql:")
+    with pytest.raises(ConversionError, match=f"uses multi-stage {key}"):
+        _project(text)
+
+
+def test_number_multi_stage_depending_on_a_windowed_measure_is_refused():
+    text = _SAME_GRAIN_RATIO.replace(
+        "- {name: revenue, type: sum, sql: amount}",
+        "- {name: revenue, type: sum, sql: amount, rolling_window: {trailing: 7 day}}")
+    with pytest.raises(ConversionError, match="uses rolling_window"):
+        _project(text)
 
 
 # --- refusals ---------------------------------------------------------------------
@@ -1055,6 +1129,7 @@ def test_the_multi_stage_check_covers_every_windowing_key_the_import_knows():
     ("add_group_by", "[status]"),
     ("time_shift", "[{time_dimension: created_at, interval: 1 day, type: prior}]"),
     ("grain", "{include: [status]}"),
+    ("filter", "{exclude: [status]}"),
 ])
 def test_windowed_measures_are_refused(hidden_dependency, key, value):
     staged = f"      - {{name: staged, sql: amount, type: sum, {key}: {value} }}\n"
@@ -1066,9 +1141,91 @@ def test_windowed_measures_are_refused(hidden_dependency, key, value):
         _project(text)
 
 
+@pytest.mark.parametrize("hidden_dependency", [False, True])
+@pytest.mark.parametrize("filter_value", [
+    "{exclude: [status]}",
+    "{include: [{member: status, operator: equals, values: [a]}]}",
+])
+def test_multi_stage_filter_measures_are_refused(hidden_dependency, filter_value):
+    filtered = (
+        "      - {name: total, type: sum, sql: amount}\n"
+        "      - name: filtered\n"
+        "        type: number\n"
+        "        multi_stage: true\n"
+        f"        filter: {filter_value}\n"
+        '        sql: "{total}"\n')
+    published = ('      - {name: share, sql: "{total} / NULLIF({filtered}, 0)", '
+                 "type: number, multi_stage: true}\n"
+                 if hidden_dependency else "")
+    includes = "[status, share]" if hidden_dependency else "[status, filtered]"
+    text = _single_cube(
+        dimensions="      - {name: status, sql: status, type: string}\n",
+        measures=filtered + published,
+        includes=includes)
+    with pytest.raises(ConversionError, match="uses multi-stage filter"):
+        _project(text)
+
+
+_CASE_MEASURE = (
+    "      - {{name: count, type: count}}\n"
+    "      - name: conditional\n"
+    "        type: number\n"
+    "        multi_stage: true\n"
+    "{sql}"
+    "        case:\n"
+    '          switch: "{{CUBE.mode}}"\n'
+    "          when:\n"
+    '            - {{value: double, sql: "2 * {{revenue}} / NULLIF({{count}}, 0)"}}\n'
+    '          else: {{sql: "{{revenue}} / NULLIF({{count}}, 0)"}}\n')
+
+
+@pytest.mark.parametrize("hidden_dependency", [False, True])
+@pytest.mark.parametrize("sql", [
+    "",
+    '        sql: "{revenue} / NULLIF({count}, 0)"\n',
+], ids=["case_only", "case_and_sql"])
+def test_case_measures_are_refused(hidden_dependency, sql):
+    # Cube renders a measure's `case` and ignores any `sql` next to it, so
+    # publishing the `sql` would give other values than Cube.
+    published = ('      - {name: published, sql: "{conditional} * 100", '
+                 "type: number, multi_stage: true}\n"
+                 if hidden_dependency else "")
+    text = _single_cube(
+        dimensions="      - {name: mode, type: switch, values: [single, double]}\n",
+        measures=_CASE_MEASURE.format(sql=sql) + published,
+        includes="[published]" if hidden_dependency else "[conditional]")
+    with pytest.raises(ConversionError, match="uses case"):
+        _project(text)
+
+
+def test_multi_stage_dimension_keys_are_reported_as_dropped():
+    text = _single_cube(
+        dimensions=("      - name: first_status\n"
+                    "        sql: status\n"
+                    "        type: string\n"
+                    "        multi_stage: true\n"
+                    "        add_group_by: [id]\n"
+                    "        filter: {exclude: [first_status]}\n"),
+        includes="[revenue, first_status]")
+    _, _, issues = _project(text)
+    dropped = {i.element_name: i.detail
+               for i in issues.of_type(IssueType.DROPPED_FROM_PROJECTION)}
+    assert "add_group_by, filter, multi_stage" in dropped["orders.first_status"]
+
+
+def test_noop_multi_stage_dimension_keys_are_not_reported():
+    text = _single_cube(
+        dimensions=("      - {name: status, sql: status, type: string, "
+                    "multi_stage: false, filter: {}}\n"),
+        includes="[revenue, status]")
+    _, _, issues = _project(text)
+    assert not issues.of_type(IssueType.DROPPED_FROM_PROJECTION)
+
+
 @pytest.mark.parametrize(("key", "value"), [
     ("multi_stage", "'false'"), ("group_by", "{}"), ("reduce_by", "false"),
     ("add_group_by", "status"), ("time_shift", "{}"), ("grain", "[]"),
+    ("filter", "[]"),
 ])
 def test_malformed_multi_stage_defaults_are_refused(key, value):
     text = _single_cube().replace("type: sum}", f"type: sum, {key}: {value} }}")
@@ -1440,9 +1597,11 @@ def _check_projection(seed):
     assert source == "fact"
     assert_ossie_is_valid(out, f"projection (seed {seed})")
     model = model_of(out)
-    fields = {f["name"] for ds in model["datasets"] for f in ds.get("fields") or []}
+    fields = {f["name"] for ds in model["datasets"] for f in ds.get("fields") or []
+              if stash_of(f).get("public") is not False}
     metrics = {m["name"] for m in model.get("metrics") or []}
-    # Exactly the surface: nothing hidden published, nothing published missing.
+    # Exactly the surface, bar key-only fields: nothing hidden published, nothing
+    # published missing.
     assert fields | metrics == surface
     assert not fields & metrics
     for metric in model.get("metrics") or []:

@@ -16,11 +16,11 @@
 # under the License.
 
 """End-to-end round trips through the same serialization boundary the CLI uses
-(OssieDocument -> YAML text -> re-parsed OssieDocument), for every fixture."""
+(OssieSemanticModel -> YAML text -> re-parsed OssieSemanticModel), for every fixture."""
 
 import pytest
 import yaml
-from ossie import OssieDocument
+from ossie import OssieSemanticModel
 
 from ossie_sigma.ossie_to_sigma import OssieToSigmaConverter
 from ossie_sigma.sigma_to_ossie import SigmaToOssieConverter
@@ -42,9 +42,9 @@ def test_sigma_osi_sigma_roundtrip_through_yaml_serialization(fixture_name):
     assert next(iter(serialized)) == "version"
     assert serialized["name"] == spec["name"]
     assert "semantic_model" not in serialized
-    assert "dialects" not in serialized
+    assert "nonportable_dialects" not in serialized
     assert "vendors" not in serialized
-    reparsed_document = OssieDocument.model_validate(serialized)
+    reparsed_document = OssieSemanticModel.model_validate(serialized)
     reconstructed_spec = OssieToSigmaConverter().convert(reparsed_document).output
 
     assert normalize(reconstructed_spec) == normalize(spec)
@@ -53,7 +53,7 @@ def test_sigma_osi_sigma_roundtrip_through_yaml_serialization(fixture_name):
 @pytest.mark.parametrize("fixture_name", FIXTURES)
 def test_osi_sigma_osi_roundtrip_preserves_portable_fields(fixture_name):
     """Sigma -> Ossie -> Sigma -> Ossie: the second Ossie document's portable
-    (non-custom_extensions) content must match the first, even though the Sigma
+    (non-nonportable_extensions) content must match the first, even though the Sigma
     spec in between round-trips through JSON."""
     spec = load_fixture(fixture_name)
 
@@ -73,3 +73,188 @@ def test_osi_sigma_osi_roundtrip_preserves_portable_fields(fixture_name):
         }
 
     assert portable(document_1) == portable(document_2)
+
+
+@pytest.mark.parametrize("expression_form", ["sql", "nonportable_dialects"])
+@pytest.mark.parametrize(
+    ("formula", "expected_sql", "expected_back"),
+    [
+        ("Median([amount])",
+         'PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY "orders"."amount")',
+         "PercentileCont([amount], 0.5)"),
+        ("PercentileCont([amount], 0.9)",
+         'PERCENTILE_CONT(0.9) WITHIN GROUP (ORDER BY "orders"."amount")',
+         "PercentileCont([amount], 0.9)"),
+        ("PercentileDisc([amount], 0.9)",
+         'PERCENTILE_DISC(0.9) WITHIN GROUP (ORDER BY "orders"."amount")',
+         "PercentileDisc([amount], 0.9)"),
+    ],
+)
+def test_percentile_metrics_round_trip_without_native_sigma_metadata(
+    expression_form, formula, expected_sql, expected_back
+):
+    spec = {
+        "kind": "data-model",
+        "schemaVersion": 1,
+        "name": "percentiles",
+        "pages": [{
+            "id": "page",
+            "name": "Model",
+            "elements": [{
+                "id": "orders",
+                "kind": "table",
+                "name": "orders",
+                "source": {
+                    "kind": "warehouse-table",
+                    "connectionId": "fixture-connection",
+                    "path": ["db", "public", "orders"],
+                },
+                "columns": [{"id": "amount", "formula": "[amount]"}],
+                "metrics": [{"id": "stat", "name": "stat", "formula": formula}],
+            }],
+        }],
+    }
+    imported = SigmaToOssieConverter().convert(spec)
+    assert not imported.issues
+    assert {
+        d.dialect: d.expression for d in imported.output.metrics[0].expression.nonportable_dialects
+    }["ANSI_SQL"] == expected_sql
+    data = yaml.safe_load(imported.output.to_ossie_yaml())
+
+    # Remove every native formula and stash: a same-vendor round trip would
+    # otherwise reuse the original formula and never exercise SQL translation.
+    nodes = [data, *data["datasets"], *data["datasets"][0]["fields"], *data["metrics"]]
+    for node in nodes:
+        node.pop("nonportable_extensions", None)
+        if "expression" in node:
+            sql = next(
+                d["expression"] for d in node["expression"]["nonportable_dialects"] if d["dialect"] == "ANSI_SQL"
+            )
+            node["expression"] = (
+                {"sql": sql} if expression_form == "sql"
+                else {"nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": sql}]}
+            )
+    document = OssieSemanticModel.from_ossie_yaml(yaml.safe_dump(data))
+    exported = OssieToSigmaConverter().convert(document)
+    assert not exported.issues
+    element = exported.output["pages"][0]["elements"][0]
+    assert [metric["formula"] for metric in element["metrics"]] == [expected_back]
+
+    reimported = SigmaToOssieConverter().convert(exported.output)
+    assert not reimported.issues
+    portable_expressions = {
+        d.dialect: d.expression for d in reimported.output.metrics[0].expression.nonportable_dialects
+    }
+    assert portable_expressions["ANSI_SQL"] == expected_sql
+
+
+@pytest.mark.parametrize(
+    ("sql", "formula"),
+    [
+        (
+            'PERCENTILE_CONT(9E-1) WITHIN GROUP (ORDER BY "orders"."amount")',
+            "PercentileCont([amount], 9E-1)",
+        ),
+        (
+            'PERCENTILE_DISC(0.9) WITHIN GROUP (ORDER BY "orders"."amount" + 1e+1)',
+            "PercentileDisc(([amount] + 1e+1), 0.9)",
+        ),
+    ],
+)
+def test_percentile_round_trip_preserves_scientific_notation(sql, formula):
+    document = OssieSemanticModel.from_ossie_yaml(
+        f"""
+version: 0.3.0.dev0
+name: percentiles
+datasets:
+  - name: orders
+    source: db.public.orders
+    fields:
+      - name: amount
+        datatype: Decimal
+        expression:
+          sql: amount
+metrics:
+  - name: stat
+    expression:
+      sql: {sql}
+"""
+    )
+
+    exported = OssieToSigmaConverter().convert(document)
+    assert not exported.issues
+    element = exported.output["pages"][0]["elements"][0]
+    assert [metric["formula"] for metric in element["metrics"]] == [formula]
+
+    reimported = SigmaToOssieConverter().convert(exported.output)
+    assert not reimported.issues
+    expressions = {
+        d.dialect: d.expression for d in reimported.output.metrics[0].expression.nonportable_dialects
+    }
+    assert expressions["ANSI_SQL"] == sql
+
+
+def test_same_named_metrics_roundtrip_without_model_name_collisions():
+    spec = load_fixture("fixtureA_sigma.json")
+    orders, customers = [e for p in spec["pages"] for e in p["elements"] if e["kind"] == "table"]
+    orders["metrics"] = [{"id": "sales", "name": "total", "formula": "Sum([Amount])"}]
+    customers["metrics"] = [
+        {"id": "buyers", "name": "total", "formula": "Count([Customer ID])"},
+        {"id": "reserved", "name": "Orders_total", "formula": "Count([Customer Name])"},
+    ]
+
+    result = SigmaToOssieConverter().convert(spec)
+    assert [issue.issue_type.value for issue in result.issues] == ["METRIC_RENAMED", "METRIC_RENAMED"]
+    model = result.output
+    assert [m.name for m in model.metrics] == ["Orders_total_2", "Customers_total", "Orders_total"]
+    serialized = yaml.safe_load(model.to_ossie_yaml())
+    reparsed = OssieSemanticModel.model_validate(serialized)
+    assert OssieToSigmaConverter().convert(reparsed).output == spec
+
+    serialized["metrics"][0]["name"] = "revenue"
+    edited = OssieSemanticModel.model_validate(serialized)
+    exported = OssieToSigmaConverter().convert(edited).output
+    assert exported["pages"][0]["elements"][0]["metrics"][0]["name"] == "revenue"
+
+
+@pytest.mark.parametrize(
+    "collision, expected_names, edited_name",
+    [
+        (False, ["total"], "revenue"),
+        (True, ["Orders_total", "Orders_total_2"], "revenue"),
+        (True, ["Orders_total", "Orders_total_2"], "total"),
+    ],
+)
+def test_unnamed_metric_roundtrips_and_keeps_edits(collision, expected_names, edited_name):
+    spec = load_fixture("fixtureA_sigma.json")
+    orders = spec["pages"][0]["elements"][0]
+    orders["metrics"] = [{"id": "total", "formula": "Sum([Amount])"}]
+    if collision:
+        orders["metrics"].append({"id": "other", "name": "total", "formula": "Count([Order ID])"})
+
+    model = SigmaToOssieConverter().convert(spec).output
+    assert [m.name for m in model.metrics] == expected_names
+    serialized = yaml.safe_load(model.to_ossie_yaml())
+    reparsed = OssieSemanticModel.model_validate(serialized)
+    assert OssieToSigmaConverter().convert(reparsed).output == spec
+
+    serialized["metrics"][0]["name"] = edited_name
+    edited = OssieSemanticModel.model_validate(serialized)
+    exported = OssieToSigmaConverter().convert(edited).output
+    orders["metrics"][0]["name"] = edited_name
+    assert exported == spec
+
+
+def test_editing_an_unnamed_relationship_survives_export():
+    spec = load_fixture("fixtureA_sigma.json")
+    relationship = spec["pages"][0]["elements"][0]["relationships"][0]
+    del relationship["name"]
+    model = SigmaToOssieConverter().convert(spec).output
+    assert OssieToSigmaConverter().convert(model).output == spec
+
+    serialized = yaml.safe_load(model.to_ossie_yaml())
+    serialized["relationships"][0]["name"] = "buyer"
+    edited = OssieSemanticModel.model_validate(serialized)
+    exported = OssieToSigmaConverter().convert(edited).output
+    relationship["name"] = "buyer"
+    assert exported == spec
