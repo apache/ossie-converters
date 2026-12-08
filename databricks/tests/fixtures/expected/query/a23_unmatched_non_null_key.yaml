@@ -1,0 +1,56 @@
+# Licensed to the Apache Software Foundation (ASF) under one
+# or more contributor license agreements.  See the NOTICE file
+# distributed with this work for additional information
+# regarding copyright ownership.  The ASF licenses this file
+# to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance
+# with the License.  You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+
+statements:
+- |-
+  CREATE OR REPLACE TEMPORARY VIEW stores_model__item WITH METRICS LANGUAGE YAML AS $$
+  version: '1.1'
+  source: stores.item
+  dimensions:
+  - name: item_id
+    expr: item_id
+  - name: brand
+    expr: brand
+  $$
+- |-
+  CREATE OR REPLACE TEMPORARY VIEW stores_model__store_returns WITH METRICS LANGUAGE YAML AS $$
+  version: '1.1'
+  source: stores.store_returns
+  dimensions:
+  - name: return_id
+    expr: return_id
+  - name: item_id
+    expr: item_id
+  - name: return_date_id
+    expr: return_date_id
+  - name: return_amount
+    expr: return_amount
+  measures:
+  - name: total_returns
+    expr: SUM(return_amount)
+    comment: Total return amount
+  $$
+- |-
+  SELECT
+    item.brand,
+    MEASURE(store_returns.total_returns) AS total_returns
+  FROM stores_model__store_returns AS store_returns
+  LEFT JOIN stores_model__item AS item
+    ON store_returns.item_id = item.item_id
+  GROUP BY
+    item.brand
+warnings: []

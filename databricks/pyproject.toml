@@ -28,7 +28,7 @@ dev = [
 [project]
 name = "apache-ossie-databricks"
 version = "0.3.0.dev0"
-description = "Databricks Unity Catalog metric views <> Apache Ossie converter"
+description = "Apache Ossie query compiler and converter for Databricks SQL and metric views"
 authors = [{ name = "Apache Software Foundation", email = "dev@ossie.apache.org" }]
 requires-python = ">=3.11"
 readme = "README.md"
