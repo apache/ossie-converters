@@ -78,11 +78,14 @@ _PROTECTED_MODEL_KEYS = {"joins", "metrics", "primary_key", "ai_hint", "name", "
 _MODEL_KEY_ORDER = ("type", "name", "label", "description", "sql_from", "primary_key", "ai_hint")
 _DIMENSION_KEY_ORDER = ("name", "type", "label", "description", "sql", "hidden")
 
-# Ossie ``cardinality`` -> Lightdash join ``relationship``. Absent cardinality
-# means ManyToOne in Ossie, so both unset and ManyToOne export as
-# ``many-to-one``.
+# Ossie ``cardinality`` -> Lightdash join ``relationship``.
+#
+# Explicit choice: when Ossie omits ``cardinality``, do *not* invent a
+# Lightdash ``relationship``. Ossie treats omit as ManyToOne, but writing
+# ``many-to-one`` would make an absent value look authored. Only an explicit
+# Ossie cardinality (including ``ManyToOne``) produces a ``relationship``.
+# Legacy LIGHTDASH extensions may still supply one when cardinality is unset.
 _CARDINALITY_TO_LIGHTDASH_RELATIONSHIP = {
-    None: "many-to-one",
     OssieCardinality.MANY_TO_ONE: "many-to-one",
     OssieCardinality.ONE_TO_ONE: "one-to-one",
     OssieCardinality.ONE_TO_MANY: "one-to-many",
@@ -461,22 +464,29 @@ class OssieToLightdashConverter:
                     relationship.from_columns, relationship.to_columns
                 )
             )
-            # Drive Lightdash ``relationship`` from Ossie ``cardinality``.
-            # Direction is preserved: ``OneToMany`` keeps from/to as declared
-            # (Ossie cardinalities are stated from ``from`` to ``to``). A
-            # non-standard ``relationship`` left in the LIGHTDASH extension
-            # still overrides below; known spellings from older imports do not.
+            # Drive Lightdash ``relationship`` from Ossie ``cardinality`` only
+            # when cardinality is set (including explicit ManyToOne). Unset
+            # cardinality leaves ``relationship`` off the join unless a
+            # LIGHTDASH extension supplies one. Direction is preserved:
+            # ``OneToMany`` keeps from/to as declared. Known extension
+            # spellings must not override an explicit Ossie cardinality;
+            # unknown spellings still round-trip.
             join: Dict[str, Any] = {"join": to_model_name}
             if alias:
                 join["alias"] = alias
             join["sql_on"] = sql_on
-            join["relationship"] = _CARDINALITY_TO_LIGHTDASH_RELATIONSHIP.get(
-                relationship.cardinality, "many-to-one"
-            )
+            if relationship.cardinality is not None:
+                join["relationship"] = _CARDINALITY_TO_LIGHTDASH_RELATIONSHIP[
+                    relationship.cardinality
+                ]
             for key, value in extension_data.items():
                 if key in _PROTECTED_JOIN_KEYS:
                     continue
-                if key == "relationship" and value in _KNOWN_LIGHTDASH_RELATIONSHIPS:
+                if (
+                    key == "relationship"
+                    and relationship.cardinality is not None
+                    and value in _KNOWN_LIGHTDASH_RELATIONSHIPS
+                ):
                     continue
                 join[key] = value
             joins_by_dataset.setdefault(relationship.from_dataset, []).append(join)

@@ -431,14 +431,13 @@ class TestOssieToLightdash:
             {
                 "join": "customers",
                 "sql_on": "${orders.customer_id} = ${customers.customer_id}",
-                "relationship": "many-to-one",
             }
         ]
 
     @pytest.mark.parametrize(
         "cardinality,expected_relationship",
         [
-            (None, "many-to-one"),
+            (None, None),
             (OssieCardinality.MANY_TO_ONE, "many-to-one"),
             (OssieCardinality.ONE_TO_ONE, "one-to-one"),
             (OssieCardinality.ONE_TO_MANY, "one-to-many"),
@@ -453,7 +452,7 @@ class TestOssieToLightdash:
         )
         result = OssieToLightdashConverter().convert(document)
         join = _model(result.output, "orders")["meta"]["joins"][0]
-        assert join["relationship"] == expected_relationship
+        assert join.get("relationship") == expected_relationship
         assert join["join"] == "customers"
         assert join["sql_on"] == "${orders.customer_id} = ${customers.customer_id}"
 
@@ -493,13 +492,11 @@ class TestOssieToLightdash:
             {
                 "join": "customers",
                 "sql_on": "${orders.customer_id} = ${customers.customer_id}",
-                "relationship": "many-to-one",
             },
             {
                 "join": "customers",
                 "alias": "orders_to_referrer",
                 "sql_on": "${orders.amount} = ${orders_to_referrer.customer_id}",
-                "relationship": "many-to-one",
             },
         ]
 
@@ -521,7 +518,6 @@ class TestOssieToLightdash:
             "join": "orders",
             "alias": "orders_to_parent",
             "sql_on": "${orders.amount} = ${orders_to_parent.order_id}",
-            "relationship": "many-to-one",
         }
 
     def test_join_alias_and_attributes_restore_from_extension(self):
@@ -965,7 +961,6 @@ class TestReviewFindings:
                 "join": "employees",
                 "alias": "manager",
                 "sql_on": "${employees.manager_id} = ${manager.id}",
-                "relationship": "many-to-one",
             }
         ]
         assert _column(model, "name_upper")["meta"]["dimension"]["sql"] == "UPPER(${TABLE}.name)"
