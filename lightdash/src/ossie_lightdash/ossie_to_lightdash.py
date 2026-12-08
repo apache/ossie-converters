@@ -35,6 +35,7 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 from sqlglot.errors import SqlglotError
 
 from ossie import (
+    OssieCardinality,
     OssieDataset,
     OssieDialect,
     OssieExpression,
@@ -76,6 +77,15 @@ _PROTECTED_MODEL_KEYS = {"joins", "metrics", "primary_key", "ai_hint", "name", "
 # meta from the extension) follows in source order.
 _MODEL_KEY_ORDER = ("type", "name", "label", "description", "sql_from", "primary_key", "ai_hint")
 _DIMENSION_KEY_ORDER = ("name", "type", "label", "description", "sql", "hidden")
+
+# Ossie ``cardinality`` -> Lightdash join ``relationship``. Absent / ManyToOne
+# both become Lightdash's default ``many-to-one``.
+_CARDINALITY_TO_LIGHTDASH_RELATIONSHIP = {
+    None: "many-to-one",
+    OssieCardinality.MANY_TO_ONE: "many-to-one",
+    OssieCardinality.ONE_TO_ONE: "one-to-one",
+    OssieCardinality.ONE_TO_MANY: "one-to-many",
+}
 
 # The joins a dataset declares, keyed by the joined dataset. The value is the
 # name Lightdash SQL uses to reference it: the joined model, or its alias. When
@@ -446,14 +456,18 @@ class OssieToLightdashConverter:
                     relationship.from_columns, relationship.to_columns
                 )
             )
-            # An Ossie relationship always runs from the many side to the one
-            # side. A Lightdash `relationship` from the extension overrides it
-            # below.
+            # Drive Lightdash ``relationship`` from Ossie ``cardinality``.
+            # Direction is preserved: ``OneToMany`` keeps from/to as declared
+            # (Ossie cardinalities are stated from ``from`` to ``to``). A
+            # non-standard ``relationship`` left in the LIGHTDASH extension
+            # still overrides below.
             join: Dict[str, Any] = {"join": to_model_name}
             if alias:
                 join["alias"] = alias
             join["sql_on"] = sql_on
-            join["relationship"] = "many-to-one"
+            join["relationship"] = _CARDINALITY_TO_LIGHTDASH_RELATIONSHIP.get(
+                relationship.cardinality, "many-to-one"
+            )
             join.update(
                 {
                     key: value

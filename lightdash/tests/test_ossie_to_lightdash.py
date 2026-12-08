@@ -19,6 +19,7 @@ import pytest
 
 from ossie import (
     OssieAIContextObject,
+    OssieCardinality,
     OssieNonportableExtension,
     OssieDataType,
     OssieDataset,
@@ -433,6 +434,28 @@ class TestOssieToLightdash:
                 "relationship": "many-to-one",
             }
         ]
+
+    @pytest.mark.parametrize(
+        "cardinality,expected_relationship",
+        [
+            (None, "many-to-one"),
+            (OssieCardinality.MANY_TO_ONE, "many-to-one"),
+            (OssieCardinality.ONE_TO_ONE, "one-to-one"),
+            (OssieCardinality.ONE_TO_MANY, "one-to-many"),
+        ],
+    )
+    def test_cardinality_becomes_join_relationship(
+        self, cardinality, expected_relationship
+    ):
+        document = _document().model_copy(deep=True)
+        document.relationships[0] = document.relationships[0].model_copy(
+            update={"cardinality": cardinality}
+        )
+        result = OssieToLightdashConverter().convert(document)
+        join = _model(result.output, "orders")["meta"]["joins"][0]
+        assert join["relationship"] == expected_relationship
+        assert join["join"] == "customers"
+        assert join["sql_on"] == "${orders.customer_id} = ${customers.customer_id}"
 
     def test_percentile_cont_becomes_percentile_metric(self):
         result = OssieToLightdashConverter().convert(_document())

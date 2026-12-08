@@ -17,9 +17,10 @@
 
 import pytest
 
-from ossie import OssieDataType, OssieDialect
+from ossie import OssieCardinality, OssieDataType, OssieDialect
 
 from ossie_lightdash import ConverterIssueType, LightdashToOssieConverter
+from ossie_lightdash.ossie_to_lightdash import OssieToLightdashConverter
 
 
 @pytest.mark.parametrize("dialect,sql,expected", [
@@ -266,6 +267,109 @@ class TestLightdashToOssie:
         assert relationship.to == "customers"
         assert relationship.from_columns == ["customer_id"]
         assert relationship.to_columns == ["customer_id"]
+        assert relationship.cardinality is None
+        assert _lightdash_data(relationship) == {}
+
+    @pytest.mark.parametrize(
+        "lightdash_relationship,expected_cardinality",
+        [
+            ("many-to-one", OssieCardinality.MANY_TO_ONE),
+            ("one-to-one", OssieCardinality.ONE_TO_ONE),
+            ("one-to-many", OssieCardinality.ONE_TO_MANY),
+        ],
+    )
+    def test_join_relationship_becomes_cardinality(
+        self, lightdash_relationship, expected_cardinality
+    ):
+        schema_yml = {
+            "models": [
+                {
+                    "name": "orders",
+                    "meta": {
+                        "joins": [
+                            {
+                                "join": "customers",
+                                "sql_on": "${orders.customer_id} = ${customers.customer_id}",
+                                "relationship": lightdash_relationship,
+                            }
+                        ]
+                    },
+                    "columns": [{"name": "customer_id"}],
+                },
+                {"name": "customers", "columns": [{"name": "customer_id"}]},
+            ]
+        }
+        result = LightdashToOssieConverter().convert(schema_yml, schema="marts")
+        relationship = result.output.relationships[0]
+        assert relationship.cardinality is expected_cardinality
+        assert "relationship" not in _raw_lightdash_data(relationship)
+
+    def test_unknown_join_relationship_stays_in_extension(self):
+        schema_yml = {
+            "models": [
+                {
+                    "name": "orders",
+                    "meta": {
+                        "joins": [
+                            {
+                                "join": "customers",
+                                "sql_on": "${orders.customer_id} = ${customers.customer_id}",
+                                "relationship": "many-to-many",
+                            }
+                        ]
+                    },
+                    "columns": [{"name": "customer_id"}],
+                },
+                {"name": "customers", "columns": [{"name": "customer_id"}]},
+            ]
+        }
+        result = LightdashToOssieConverter().convert(schema_yml, schema="marts")
+        relationship = result.output.relationships[0]
+        assert relationship.cardinality is None
+        assert _raw_lightdash_data(relationship) == {"relationship": "many-to-many"}
+
+    @pytest.mark.parametrize(
+        "lightdash_relationship,expected_cardinality",
+        [
+            ("many-to-one", OssieCardinality.MANY_TO_ONE),
+            ("one-to-one", OssieCardinality.ONE_TO_ONE),
+            ("one-to-many", OssieCardinality.ONE_TO_MANY),
+        ],
+    )
+    def test_join_cardinality_round_trips(
+        self, lightdash_relationship, expected_cardinality
+    ):
+        schema_yml = {
+            "models": [
+                {
+                    "name": "orders",
+                    "meta": {
+                        "joins": [
+                            {
+                                "join": "customers",
+                                "sql_on": "${orders.customer_id} = ${customers.customer_id}",
+                                "relationship": lightdash_relationship,
+                            }
+                        ]
+                    },
+                    "columns": [{"name": "customer_id"}],
+                },
+                {"name": "customers", "columns": [{"name": "customer_id"}]},
+            ]
+        }
+        imported = LightdashToOssieConverter().convert(
+            schema_yml, schema="marts", semantic_model_name="orders_model"
+        )
+        assert imported.output.relationships[0].cardinality is expected_cardinality
+        exported = OssieToLightdashConverter().convert(imported.output)
+        join = exported.output["models"][0]["meta"]["joins"][0]
+        assert join["relationship"] == lightdash_relationship
+        reimported = LightdashToOssieConverter().convert(
+            exported.output, schema="marts", semantic_model_name="orders_model"
+        )
+        assert reimported.output.relationships[0].cardinality is expected_cardinality
+        assert reimported.output.relationships[0].from_dataset == "orders"
+        assert reimported.output.relationships[0].to == "customers"
 
     def test_percentile_with_sql_orders_by_the_expression(self):
         schema_yml = {
@@ -544,10 +648,9 @@ class TestLightdashToOssie:
             ("orders_to_sold_date", "date_dim", ["sold_date_id"], ["date_id"]),
             ("orders_to_return_date", "date_dim", ["return_date_id"], ["date_id"]),
         ]
-        assert _lightdash_data(relationships[0]) == {
-            "alias": "sold_date",
-            "relationship": "many-to-one",
-        }
+        assert _lightdash_data(relationships[0]) == {"alias": "sold_date"}
+        assert relationships[0].cardinality is OssieCardinality.MANY_TO_ONE
+        assert relationships[1].cardinality is None
         field = result.output.datasets[0].fields[0]
         assert field.expression.nonportable_dialects[0].expression == "date_dim.year"
         assert any(
@@ -779,7 +882,8 @@ class TestLightdashToOssie:
             ("queries", "warehouses", ["warehouse_id"], ["id"]),
             ("projects", "organizations", ["organization_id"], ["organization_id"]),
         ]
-        assert _raw_lightdash_data(semantic_model.relationships[2]) == {"relationship": "many-to-one"}
+        assert _raw_lightdash_data(semantic_model.relationships[2]) == {}
+        assert semantic_model.relationships[2].cardinality is OssieCardinality.MANY_TO_ONE
         stash = _raw_lightdash_data(semantic_model.datasets[0])
         assert stash["sql_filter"] == "${TABLE}.deleted = false"
         assert stash["group_details"] == {"usage": {"label": "Usage"}}

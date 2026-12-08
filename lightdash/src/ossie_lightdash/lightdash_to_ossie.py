@@ -31,6 +31,7 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 from sqlglot.errors import SqlglotError
 
 from ossie import (
+    OssieCardinality,
     OssieNonportableExtension,
     OssieDataset,
     OssieDialect,
@@ -69,28 +70,67 @@ LIGHTDASH_VENDOR_NAME = "LIGHTDASH"
 # extension, because a stale copy would win on export.
 _STRUCTURAL_METRIC_KEYS = {"sql", "description", "ai_hint", "name", "model"}
 _STRUCTURAL_DIMENSION_KEYS = {"label", "sql", "ai_hint", "hidden"}
-_STRUCTURAL_JOIN_KEYS = {"join", "sql_on"}
+# ``relationship`` maps to Ossie ``cardinality`` when the value is known;
+# unknown spellings are put back into the join extras below.
+_STRUCTURAL_JOIN_KEYS = {"join", "sql_on", "relationship"}
 # Model meta with Ossie vocabulary. Every other key goes to the dataset's extension.
 _HANDLED_MODEL_KEYS = {"metrics", "joins", "primary_key", "ai_hint", "sql_from"}
 _HANDLED_COLUMN_KEYS = {"dimension", "metrics"}
 # Model meta that changes query results, not only presentation.
 _ROW_FILTER_KEYS = ("sql_filter", "sql_where", "required_filters")
 
+# Lightdash join ``relationship`` -> Ossie ``cardinality``. An explicit
+# ``many-to-one`` is written as ``ManyToOne`` (not omitted). Absent
+# ``relationship`` leaves Ossie ``cardinality`` unset. Unknown values are not
+# in this map and stay in the LIGHTDASH extension.
+_LIGHTDASH_RELATIONSHIP_TO_CARDINALITY = {
+    "many-to-one": OssieCardinality.MANY_TO_ONE,
+    "one-to-one": OssieCardinality.ONE_TO_ONE,
+    "one-to-many": OssieCardinality.ONE_TO_MANY,
+}
+
 _JOIN_PAIR_RE = re.compile(
     r"\$\{(\w+)\.(\w+)\}\s*=\s*\$\{(\w+)\.(\w+)\}",
 )
 
 
+def _cardinality_from_lightdash_relationship(
+    value: Any,
+) -> Tuple[Optional[OssieCardinality], bool]:
+    """Maps a Lightdash join ``relationship`` to Ossie cardinality.
+
+    Returns ``(cardinality, known)``. ``known`` is False when the value is
+    non-standard and should stay in the join's LIGHTDASH extension.
+    Absent ``relationship`` returns ``(None, True)`` so cardinality stays
+    unset; an explicit ``many-to-one`` returns ``ManyToOne``.
+    """
+    if value is None:
+        return None, True
+    if not isinstance(value, str) or value not in _LIGHTDASH_RELATIONSHIP_TO_CARDINALITY:
+        return None, False
+    return _LIGHTDASH_RELATIONSHIP_TO_CARDINALITY[value], True
+
+
 class _Edge:
     """Holds a relationship derived from a join, before deduplication."""
 
-    def __init__(self, from_model, to_model, from_columns, to_columns, reference, extras):
+    def __init__(
+        self,
+        from_model,
+        to_model,
+        from_columns,
+        to_columns,
+        reference,
+        extras,
+        cardinality=None,
+    ):
         self.from_model = from_model
         self.to_model = to_model
         self.from_columns = from_columns
         self.to_columns = to_columns
         self.reference = reference
         self.extras = extras
+        self.cardinality = cardinality
 
     @property
     def columns_key(self):
@@ -399,20 +439,19 @@ class LightdashToOssieConverter:
                 continue
             seen_edges.add(edge.key)
             seen_columns.add(edge.columns_key)
-            relationships.append(
-                OssieRelationship.model_validate(
-                    {
-                        "name": _unique_name(
-                            f"{edge.from_model}_to_{edge.reference}", relationship_names
-                        ),
-                        "from": edge.from_model,
-                        "to": edge.to_model,
-                        "from_columns": edge.from_columns,
-                        "to_columns": edge.to_columns,
-                        "nonportable_extensions": _lightdash_extension(edge.extras) or None,
-                    }
-                )
-            )
+            relationship_data: Dict[str, Any] = {
+                "name": _unique_name(
+                    f"{edge.from_model}_to_{edge.reference}", relationship_names
+                ),
+                "from": edge.from_model,
+                "to": edge.to_model,
+                "from_columns": edge.from_columns,
+                "to_columns": edge.to_columns,
+                "nonportable_extensions": _lightdash_extension(edge.extras) or None,
+            }
+            if edge.cardinality is not None:
+                relationship_data["cardinality"] = edge.cardinality
+            relationships.append(OssieRelationship.model_validate(relationship_data))
 
         document = OssieSemanticModel(
             version="0.3.0.dev0",
@@ -749,13 +788,34 @@ class LightdashToOssieConverter:
             extras = {
                 key: value for key, value in join.items() if key not in _STRUCTURAL_JOIN_KEYS
             }
+            cardinality, relationship_known = _cardinality_from_lightdash_relationship(
+                join.get("relationship")
+            )
+            if not relationship_known:
+                # Non-standard spelling: keep it for Lightdash only, same as
+                # other join leftovers that have no Ossie vocabulary.
+                extras["relationship"] = join["relationship"]
             if direct_columns[0]:
                 direct.append(
-                    _Edge(from_model, to_model, *direct_columns, reference, extras)
+                    _Edge(
+                        from_model,
+                        to_model,
+                        *direct_columns,
+                        reference,
+                        extras,
+                        cardinality=cardinality,
+                    )
                 )
             for other, (other_columns, target_columns) in chained.items():
                 derived.append(
-                    _Edge(aliases.get(other, other), to_model, other_columns, target_columns, to_model, {})
+                    _Edge(
+                        aliases.get(other, other),
+                        to_model,
+                        other_columns,
+                        target_columns,
+                        to_model,
+                        {},
+                    )
                 )
             # Pair order and side order carry no meaning. `${T.y} = ${M.x}`
             # rebuilds as `${M.x} = ${T.y}`, so it needs no copy in the extension.
