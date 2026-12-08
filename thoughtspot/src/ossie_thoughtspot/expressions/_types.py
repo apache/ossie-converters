@@ -38,6 +38,47 @@ class Classification(str, Enum):
     UNMAPPABLE = "unmappable"
 
 
+#: ThoughtSpot function names that do NOT exist, each disproven by running the
+#: call against a live cluster and being rejected by the formula parser.
+#:
+#: This is a denylist, not an allowlist, and the difference is deliberate.
+#: ThoughtSpot publishes no machine-readable function inventory, so an
+#: allowlist could only ever be a hand-typed guess and would reject valid
+#: formulas the day the product adds a function. A denylist claims less: only
+#: that these specific names were tried and refused.
+#:
+#: It exists because the alternative failed twice. Four catalog rows emitted
+#: `nullif` and `isnotnull`, and twelve targeted `sql_number_aggregate_op`;
+#: all sixteen produced formulas ThoughtSpot rejects at import. Ten tests
+#: pinned those names as the EXPECTED output, so the suite asserted the
+#: defect rather than catching it. A test comparing templates against a list
+#: of real names could not be fooled that way, because the list is evidence
+#: rather than an expectation copied from the code it checks.
+#:
+#: Every entry carries the probe that disproved it. Add a name here only with
+#: that evidence; `test_no_template_emits_a_nonexistent_function` reads it.
+NONEXISTENT_THOUGHTSPOT_FUNCTIONS = {
+    # Rejected: Search did not find "nullif (". Both spellings tried.
+    "nullif": "live-probed se-thoughtspot 2026-10-06",
+    "null_if": "live-probed se-thoughtspot 2026-10-06",
+    # Rejected: Search did not find "isnotnull (". Write not ( isnull ( x ) ).
+    "isnotnull": "live-probed se-thoughtspot 2026-10-06",
+    # Rejected. The numeric pass-throughs are spelled `double`.
+    "sql_number_op": "live-probed se-thoughtspot 2026-10-06",
+    "sql_number_aggregate_op": "live-probed se-thoughtspot 2026-10-06",
+    # Rejected: Search did not find "<name> (".
+    "power": "live-probed 2026-06-13; the native name is pow",
+    "cumulative_count": "live-probed 2026-07-30",
+    "moving_count": "live-probed 2026-07-30",
+    "moving_stddev": "live-probed 2026-07-30",
+    "lag": "live-probed 2026-07-30",
+    "lead": "live-probed 2026-07-30",
+    "dense_rank": "live-probed 2026-07-30",
+    "row_number": "live-probed 2026-07-30",
+    "nth_value": "live-probed 2026-07-30",
+}
+
+
 class Variant(str, Enum):
     """The sql_*_op family. The variant fixes the emitted column's type AND
     its measure/attribute role. The scalar variants produce attributes; the
