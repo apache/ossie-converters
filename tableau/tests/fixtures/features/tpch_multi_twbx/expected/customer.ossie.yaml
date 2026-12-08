@@ -112,6 +112,15 @@ datasets:
           data:
             local: Calculation_f4691c1783f9791a114f
             caption: customer_label
+  metrics:
+  - name: CUSTOMER_Count
+    expression:
+      nonportable_dialects:
+      - dialect: TABLEAU
+        expression: COUNT(*)
+      - dialect: SNOWFLAKE
+        expression: COUNT(*)
+    datatype: Integer
   nonportable_extensions:
   - vendor_name: TABLEAU
     data:
@@ -291,6 +300,15 @@ datasets:
     ai_context:
       synonyms:
       - L Comment
+  metrics:
+  - name: LINEITEM_Count
+    expression:
+      nonportable_dialects:
+      - dialect: TABLEAU
+        expression: COUNT(*)
+      - dialect: SNOWFLAKE
+        expression: COUNT(*)
+    datatype: Integer
   nonportable_extensions:
   - vendor_name: TABLEAU
     data:
@@ -341,6 +359,15 @@ datasets:
     ai_context:
       synonyms:
       - N Comment
+  metrics:
+  - name: NATION_Count
+    expression:
+      nonportable_dialects:
+      - dialect: TABLEAU
+        expression: COUNT(*)
+      - dialect: SNOWFLAKE
+        expression: COUNT(*)
+    datatype: Integer
   nonportable_extensions:
   - vendor_name: TABLEAU
     data:
@@ -445,6 +472,15 @@ datasets:
     ai_context:
       synonyms:
       - O Comment
+  metrics:
+  - name: ORDERS_Count
+    expression:
+      nonportable_dialects:
+      - dialect: TABLEAU
+        expression: COUNT(*)
+      - dialect: SNOWFLAKE
+        expression: COUNT(*)
+    datatype: Integer
   nonportable_extensions:
   - vendor_name: TABLEAU
     data:
@@ -549,6 +585,15 @@ datasets:
     ai_context:
       synonyms:
       - P Comment
+  metrics:
+  - name: PART_Count
+    expression:
+      nonportable_dialects:
+      - dialect: TABLEAU
+        expression: COUNT(*)
+      - dialect: SNOWFLAKE
+        expression: COUNT(*)
+    datatype: Integer
   nonportable_extensions:
   - vendor_name: TABLEAU
     data:
@@ -631,6 +676,15 @@ datasets:
     ai_context:
       synonyms:
       - S Comment
+  metrics:
+  - name: SUPPLIER_Count
+    expression:
+      nonportable_dialects:
+      - dialect: TABLEAU
+        expression: COUNT(*)
+      - dialect: SNOWFLAKE
+        expression: COUNT(*)
+    datatype: Integer
   nonportable_extensions:
   - vendor_name: TABLEAU
     data:

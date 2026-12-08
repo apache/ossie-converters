@@ -164,6 +164,54 @@ def test_metric_can_reference_another_metric():
     assert "TOTAL_SALES" in formulas["AVERAGE_ORDER_VALUE"] or "SALES" in formulas["AVERAGE_ORDER_VALUE"]
 
 
+def _object_columns(root):
+    return {c.get("caption"): c for c in root.findall("column") if c.get("datatype") == "table"}
+
+
+def _count_doc(count_name):
+    def ds(name, metrics):
+        return {"name": name, "source": f"DB.SCH.{name}", "primary_key": ["ID"], "fields": [
+            {"name": "ID", "expression": {"sql": "ID"}, "datatype": "Integer"},
+            {"name": "AMT", "expression": {"sql": "AMT"}, "datatype": "Decimal"}], "metrics": metrics}
+    return OssieSemanticModel.model_validate({
+        "name": "m",
+        "datasets": [ds("A", [{"name": count_name, "expression": {"sql": "COUNT(*)"}, "description": "rows of A"}]), ds("B", None)],
+        "relationships": [{"name": "r", "from": "A", "to": "B", "from_columns": ["ID"], "to_columns": ["ID"]}],
+        "metrics": [{"name": "per_a", "expression": {"sql": f"SUM(B.AMT) / A.{count_name}"}}]})
+
+
+@pytest.mark.unit
+def test_dataset_count_star_is_the_object_column(tmp_path):
+    res = write_tds(_count_doc("a_rows"), CONN)
+    assert "untranslatable_expression" not in {l.kind for l in res.losses}
+    root = ET.fromstring(res.xml)
+    objects = _object_columns(root)
+    assert objects["A"].get("{http://www.tableausoftware.com/xml/user}ossie-name") == "a_rows"
+    assert objects["A"].findtext("desc/formatted-text/run") == "rows of A"
+    assert objects["B"].get("{http://www.tableausoftware.com/xml/user}ossie-name") is None
+    formulas = {c.get("caption"): c.find("calculation").get("formula") for c in root.findall("column") if c.find("calculation") is not None}
+    assert "a_rows" not in formulas
+    assert formulas["per_a"] == f"SUM([AMT (B)]) / COUNT({objects['A'].get('name')})"
+
+    p = tmp_path / "m.tds"
+    p.write_text(res.xml)
+    back = convert_file(p)[0].document
+    metrics = {d.name: {m.name: (m.expression.nonportable_dialects[0].expression, m.description) for m in d.metrics or []} for d in back.datasets}
+    assert metrics == {"A": {"a_rows": ("COUNT(*)", "rows of A")}, "B": {"B_Count": ("COUNT(*)", None)}}
+    model = {m.name: m.expression.nonportable_dialects[0].expression for m in back.metrics or []}
+    assert model["per_a"] == "SUM([B].[AMT]) / [A].[a_rows]"
+
+
+@pytest.mark.unit
+def test_dataset_count_star_named_as_tableau_has_no_ossie_name(tmp_path):
+    res = write_tds(_count_doc("A_Count"), CONN)
+    assert all(c.get("{http://www.tableausoftware.com/xml/user}ossie-name") is None for c in _object_columns(ET.fromstring(res.xml)).values())
+    p = tmp_path / "m.tds"
+    p.write_text(res.xml)
+    back = convert_file(p)[0].document
+    assert [m.name for m in back.datasets[0].metrics] == ["A_Count"]
+
+
 _CUMULATIVE = """SUM(orders.total_sales) OVER (
         PARTITION BY EXCLUDING orders.order_date
         ORDER BY orders.order_date
