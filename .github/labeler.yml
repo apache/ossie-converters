@@ -112,6 +112,10 @@ converter/salesforce:
   - changed-files:
       - any-glob-to-any-file: 'salesforce/**'
 
+converter/semantido:
+  - changed-files:
+      - any-glob-to-any-file: 'semantido/**'
+
 converter/shacl:
   - changed-files:
       - any-glob-to-any-file: 'shacl/**'
