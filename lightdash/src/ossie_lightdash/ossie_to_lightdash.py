@@ -78,14 +78,19 @@ _PROTECTED_MODEL_KEYS = {"joins", "metrics", "primary_key", "ai_hint", "name", "
 _MODEL_KEY_ORDER = ("type", "name", "label", "description", "sql_from", "primary_key", "ai_hint")
 _DIMENSION_KEY_ORDER = ("name", "type", "label", "description", "sql", "hidden")
 
-# Ossie ``cardinality`` -> Lightdash join ``relationship``. Absent / ManyToOne
-# both become Lightdash's default ``many-to-one``.
+# Ossie ``cardinality`` -> Lightdash join ``relationship``. Absent cardinality
+# means ManyToOne in Ossie, so both unset and ManyToOne export as
+# ``many-to-one``.
 _CARDINALITY_TO_LIGHTDASH_RELATIONSHIP = {
     None: "many-to-one",
     OssieCardinality.MANY_TO_ONE: "many-to-one",
     OssieCardinality.ONE_TO_ONE: "one-to-one",
     OssieCardinality.ONE_TO_MANY: "one-to-many",
 }
+# Known Lightdash spellings derived from Ossie cardinality. Legacy imports may
+# still stash these on the relationship extension; they must not override an
+# explicit Ossie cardinality on export. Unknown spellings still round-trip.
+_KNOWN_LIGHTDASH_RELATIONSHIPS = frozenset(_CARDINALITY_TO_LIGHTDASH_RELATIONSHIP.values())
 
 # The joins a dataset declares, keyed by the joined dataset. The value is the
 # name Lightdash SQL uses to reference it: the joined model, or its alias. When
@@ -460,7 +465,7 @@ class OssieToLightdashConverter:
             # Direction is preserved: ``OneToMany`` keeps from/to as declared
             # (Ossie cardinalities are stated from ``from`` to ``to``). A
             # non-standard ``relationship`` left in the LIGHTDASH extension
-            # still overrides below.
+            # still overrides below; known spellings from older imports do not.
             join: Dict[str, Any] = {"join": to_model_name}
             if alias:
                 join["alias"] = alias
@@ -468,13 +473,12 @@ class OssieToLightdashConverter:
             join["relationship"] = _CARDINALITY_TO_LIGHTDASH_RELATIONSHIP.get(
                 relationship.cardinality, "many-to-one"
             )
-            join.update(
-                {
-                    key: value
-                    for key, value in extension_data.items()
-                    if key not in _PROTECTED_JOIN_KEYS
-                }
-            )
+            for key, value in extension_data.items():
+                if key in _PROTECTED_JOIN_KEYS:
+                    continue
+                if key == "relationship" and value in _KNOWN_LIGHTDASH_RELATIONSHIPS:
+                    continue
+                join[key] = value
             joins_by_dataset.setdefault(relationship.from_dataset, []).append(join)
             references_by_dataset.setdefault(relationship.from_dataset, {}).setdefault(
                 relationship.to, join_reference

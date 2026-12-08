@@ -906,7 +906,11 @@ class TestLightdashToOssie:
                     "meta": {
                         "joins": [
                             {"join": "roles", "sql_on": "${users.id} = ${roles.user_id}"},
-                            {"join": "projects", "sql_on": "${roles.project_id} = ${projects.id}"},
+                            {
+                                "join": "projects",
+                                "sql_on": "${roles.project_id} = ${projects.id}",
+                                "relationship": "one-to-many",
+                            },
                         ]
                     },
                     "columns": [{"name": "id"}],
@@ -916,8 +920,12 @@ class TestLightdashToOssie:
             ]
         }
         result = LightdashToOssieConverter().convert(schema_yml, schema="marts")
-        edges = [(r.from_dataset, r.to) for r in result.output.relationships]
-        assert edges == [("users", "roles"), ("roles", "projects")]
+        relationships = result.output.relationships
+        edges = [(r.from_dataset, r.to, r.cardinality) for r in relationships]
+        assert edges == [
+            ("users", "roles", None),
+            ("roles", "projects", OssieCardinality.ONE_TO_MANY),
+        ]
 
     def test_column_meta_outside_dimension_is_stashed(self):
         schema_yml = {

@@ -807,6 +807,8 @@ class LightdashToOssieConverter:
                     )
                 )
             for other, (other_columns, target_columns) in chained.items():
+                # The join's relationship applies to the SQL-referenced source
+                # edge (A -> T), not only a direct from_model -> T edge.
                 derived.append(
                     _Edge(
                         aliases.get(other, other),
@@ -815,6 +817,7 @@ class LightdashToOssieConverter:
                         target_columns,
                         to_model,
                         {},
+                        cardinality=cardinality,
                     )
                 )
             # Pair order and side order carry no meaning. `${T.y} = ${M.x}`

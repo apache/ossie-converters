@@ -552,6 +552,50 @@ class TestOssieToLightdash:
             }
         ]
 
+    def test_known_extension_relationship_does_not_override_cardinality(self):
+        document = _document().model_copy(deep=True)
+        document.relationships[0] = OssieRelationship.model_validate(
+            {
+                "name": "orders_to_customers",
+                "from": "orders",
+                "to": "customers",
+                "from_columns": ["customer_id"],
+                "to_columns": ["customer_id"],
+                "cardinality": "OneToMany",
+                "nonportable_extensions": [
+                    {
+                        "vendor_name": "LIGHTDASH",
+                        "data": {"relationship": "many-to-one"},
+                    }
+                ],
+            }
+        )
+        result = OssieToLightdashConverter().convert(document)
+        join = _model(result.output, "orders")["meta"]["joins"][0]
+        assert join["relationship"] == "one-to-many"
+
+    def test_unknown_extension_relationship_still_overrides(self):
+        document = _document().model_copy(deep=True)
+        document.relationships[0] = OssieRelationship.model_validate(
+            {
+                "name": "orders_to_customers",
+                "from": "orders",
+                "to": "customers",
+                "from_columns": ["customer_id"],
+                "to_columns": ["customer_id"],
+                "cardinality": "OneToOne",
+                "nonportable_extensions": [
+                    {
+                        "vendor_name": "LIGHTDASH",
+                        "data": {"relationship": "many-to-many"},
+                    }
+                ],
+            }
+        )
+        result = OssieToLightdashConverter().convert(document)
+        join = _model(result.output, "orders")["meta"]["joins"][0]
+        assert join["relationship"] == "many-to-many"
+
     def test_primary_key_and_ai_context_become_model_meta(self):
         document = _document()
         tampered = document.model_copy(deep=True)
