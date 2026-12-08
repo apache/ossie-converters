@@ -45,7 +45,7 @@ from ossie_thoughtspot.issues import IssueLog, Severity
 SUM = Construct("SUM(expr)", Classification.DIRECT, template="sum ( {0} )")
 STDDEV_POP = Construct(
     "STDDEV_POP(expr)", Classification.PASSTHROUGH,
-    template="STDDEV_POP({0})", variant=Variant.NUMBER_AGGREGATE,
+    template="STDDEV_POP({0})", variant=Variant.DOUBLE_AGGREGATE,
 )
 
 
@@ -68,7 +68,7 @@ def test_emit_direct_refuses_a_non_direct_construct():
 def test_emit_passthrough_wraps_the_body_in_its_variant():
     log = IssueLog()
     out = emit_passthrough(STDDEV_POP, ["[ORDERS::Amount]"], log, object_ref="metric:Revenue")
-    assert out == 'sql_number_aggregate_op ( "STDDEV_POP({0})" , [ORDERS::Amount] )'
+    assert out == 'sql_double_aggregate_op ( "STDDEV_POP({0})" , [ORDERS::Amount] )'
 
 
 def test_emit_passthrough_always_raises_a_warning_issue():
@@ -204,7 +204,7 @@ def test_emit_passthrough_detects_partition_by_with_irregular_whitespace():
     irregular = Construct(
         "IRREGULAR_WHITESPACE(expr)", Classification.PASSTHROUGH,
         template="SOME_FUNC({0}) OVER (PARTITION  BY {0} ORDER BY {1})",
-        variant=Variant.NUMBER_AGGREGATE,
+        variant=Variant.DOUBLE_AGGREGATE,
     )
     log = IssueLog()
     with pytest.raises(ValueError, match="PARTITION BY"):

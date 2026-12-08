@@ -46,14 +46,18 @@ class Variant(str, Enum):
     aggregates wrongly — worse than a rejected import.
     """
 
+    # `sql_number_op` and `sql_number_aggregate_op` were members here until
+    # they were found not to exist: the ThoughtSpot parser rejects both
+    # (live-probed se-thoughtspot 2026-10-06). The numeric pass-throughs are
+    # spelled `double`, so the aggregate variant every NUMBER_AGGREGATE row
+    # targeted is DOUBLE_AGGREGATE. The scalar NUMBER member was unused.
     BOOL = "sql_bool_op"
     DATE_TIME = "sql_date_time_op"
     DOUBLE = "sql_double_op"
     INT = "sql_int_op"
-    NUMBER = "sql_number_op"
     STRING = "sql_string_op"
     INT_AGGREGATE = "sql_int_aggregate_op"
-    NUMBER_AGGREGATE = "sql_number_aggregate_op"
+    DOUBLE_AGGREGATE = "sql_double_aggregate_op"
     # Declared for completeness of the *_aggregate_op family even though no
     # catalog row targets them today: `tml_to_ossie` derives "what already
     # aggregates" by filtering this enum on the `_aggregate_op` suffix, so a

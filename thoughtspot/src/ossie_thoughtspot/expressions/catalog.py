@@ -144,7 +144,7 @@ CATALOG.update(
         ),
         "STDDEV_POP(expr)": Construct(
             "STDDEV_POP(expr)", Classification.PASSTHROUGH,
-            template="STDDEV_POP({0})", variant=Variant.NUMBER_AGGREGATE,
+            template="STDDEV_POP({0})", variant=Variant.DOUBLE_AGGREGATE,
             note=(
                 "ThoughtSpot stddev is sample-only; there is no population form, and "
                 "substituting it would change the divisor from n-1 to n."
@@ -160,7 +160,7 @@ CATALOG.update(
         ),
         "VAR_POP(expr)": Construct(
             "VAR_POP(expr)", Classification.PASSTHROUGH,
-            template="VAR_POP({0})", variant=Variant.NUMBER_AGGREGATE,
+            template="VAR_POP({0})", variant=Variant.DOUBLE_AGGREGATE,
             note="Same divisor reason as STDDEV_POP.",
         ),
         "VAR_SAMP(expr)": Construct(
@@ -174,7 +174,7 @@ CATALOG.update(
             "PERCENTILE_CONT(p) WITHIN GROUP (ORDER BY expr)", Classification.PASSTHROUGH,
             template="PERCENTILE_CONT(0.75) WITHIN GROUP (ORDER BY {0})",
             exemplar_literals=("p",),
-            variant=Variant.NUMBER_AGGREGATE,
+            variant=Variant.DOUBLE_AGGREGATE,
             note=(
                 "No native percentile function. p is a literal in the specification's "
                 "syntax, so it is baked into the template rather than passed as a "
@@ -186,7 +186,7 @@ CATALOG.update(
             "PERCENTILE_DISC(p) WITHIN GROUP (ORDER BY expr)", Classification.PASSTHROUGH,
             template="PERCENTILE_DISC(0.75) WITHIN GROUP (ORDER BY {0})",
             exemplar_literals=("p",),
-            variant=Variant.NUMBER_AGGREGATE,
+            variant=Variant.DOUBLE_AGGREGATE,
             note=(
                 "As PERCENTILE_CONT; the discrete/interpolated distinction is "
                 "preserved only because the template is emitted verbatim."
@@ -206,7 +206,7 @@ CATALOG.update(
         "APPROX_PERCENTILE(expr, p)": Construct(
             "APPROX_PERCENTILE(expr, p)", Classification.PASSTHROUGH,
             template="APPROX_PERCENTILE({0}, 0.5)",
-            exemplar_literals=("p",), variant=Variant.NUMBER_AGGREGATE,
+            exemplar_literals=("p",), variant=Variant.DOUBLE_AGGREGATE,
             note="p baked into the template as for the exact percentiles.",
         ),
     }
@@ -1205,7 +1205,7 @@ CATALOG.update(
             "DISTINCT aggregate modifier", Classification.PASSTHROUGH,
             template="SUM(DISTINCT {0})",
             exemplar_literals=("the aggregate",),
-            variant=Variant.NUMBER_AGGREGATE,
+            variant=Variant.DOUBLE_AGGREGATE,
             note=(
                 "CONVENTION_DIVERGENCE: described only in the Conditional "
                 "Aggregations prose/code block, never a table row. The "
@@ -1391,7 +1391,7 @@ CATALOG.update(
                 "also fixed at exactly two arguments ('Function rank_percentile "
                 "expects only 2 arguments', live-verified 2026-07-30), so it "
                 "too is global-only and an explicit PARTITION BY falls back to "
-                "sql_number_aggregate_op ( \"PERCENT_RANK() OVER (PARTITION BY "
+                "sql_double_aggregate_op ( \"PERCENT_RANK() OVER (PARTITION BY "
                 "{0} ORDER BY SUM({1}))\" , ... ). Same evidence-class "
                 "caveat as RANK: the arity is probe-proven, the global-window "
                 "semantic is documentation-derived. CUME_DIST is deliberately "
@@ -1402,7 +1402,7 @@ CATALOG.update(
             "CUME_DIST() OVER (...)", Classification.PASSTHROUGH,
             template="CUME_DIST() OVER (ORDER BY SUM({0}))",
             exemplar_literals=("the ordering aggregate",),
-            variant=Variant.NUMBER_AGGREGATE,
+            variant=Variant.DOUBLE_AGGREGATE,
             note=(
                 "rank_percentile is NOT a substitute, despite PERCENT_RANK's "
                 "row looking equivalent: PERCENT_RANK divides by n - 1 and "
@@ -1415,7 +1415,7 @@ CATALOG.update(
             "LAG(expr, offset, default) OVER (...)", Classification.PASSTHROUGH,
             template="LAG({0}, 1, 0) OVER (PARTITION BY {1} ORDER BY {2})",
             exemplar_literals=("offset", "default"),
-            variant=Variant.NUMBER_AGGREGATE,
+            variant=Variant.DOUBLE_AGGREGATE,
             note=(
                 "Reclassified direct -> passthrough 2026-07-30. The "
                 "native idiom moving_sum ( [m] , n , -n , [ord] ) is real and "
@@ -1434,7 +1434,7 @@ CATALOG.update(
                 "form is a downgrade (the pass-through carries default fine). "
                 "Subject to the same aggregation and physical-ORDER-BY-column "
                 "constraints as the rest of this family. Variant recorded here is the documented "
-                "default (sql_number_aggregate_op); the typed sibling applies "
+                "default (sql_double_aggregate_op); the typed sibling applies "
                 "for a non-numeric expr — LAG returns its argument's own type, "
                 "not an aggregate, so a string-typed expr (LAG(order_status, "
                 "1) OVER (...)) needs the typed sibling, not this default, or "
@@ -1445,7 +1445,7 @@ CATALOG.update(
             "LEAD(expr, offset, default) OVER (...)", Classification.PASSTHROUGH,
             template="LEAD({0}, 1, 0) OVER (PARTITION BY {1} ORDER BY {2})",
             exemplar_literals=("offset", "default"),
-            variant=Variant.NUMBER_AGGREGATE,
+            variant=Variant.DOUBLE_AGGREGATE,
             note=(
                 "Mirror of LAG, reclassified for the same reason and on the "
                 "same date. The native downgrade is "
@@ -1453,7 +1453,7 @@ CATALOG.update(
                 "arguments use opposite sign conventions, so a forward offset "
                 "is a negative start (both live-confirmed 2026-07-30). Same "
                 "default limitation as LAG. Variant recorded here is the "
-                "documented default (sql_number_aggregate_op); the typed "
+                "documented default (sql_double_aggregate_op); the typed "
                 "sibling applies for a non-numeric expr, same reason as LAG's "
                 "note — LEAD returns its argument's own type, not an aggregate."
             ),
@@ -1483,7 +1483,7 @@ CATALOG.update(
                 "semi-additive function over a date axis rather than a general "
                 "window function, so an OVER shape with a row frame other than "
                 "the whole partition falls back to "
-                "sql_number_aggregate_op ( \"FIRST_VALUE({0}) OVER (...)\" , "
+                "sql_double_aggregate_op ( \"FIRST_VALUE({0}) OVER (...)\" , "
                 "... ); and the axis column's type is not validated at "
                 "import (a VARCHAR axis was accepted), so acceptance proves "
                 "the call shape, not that the axis is temporal."
@@ -1505,14 +1505,14 @@ CATALOG.update(
             "NTH_VALUE(expr, n) OVER (...)", Classification.PASSTHROUGH,
             template="NTH_VALUE({0}, 2) OVER (ORDER BY {1})",
             exemplar_literals=("n",),
-            variant=Variant.NUMBER_AGGREGATE,
+            variant=Variant.DOUBLE_AGGREGATE,
             note=(
                 "ThoughtSpot's semi-additive functions reach only the first "
                 "and last values of the axis — live-confirmed 2026-07-30, "
                 "nth_value ( ... ) rejected with 'Search did not find "
                 "\"nth_value ( sum (\"'. n is a literal, baked into the "
                 "template, as NTILE's. Variant recorded here is the "
-                "documented default (sql_number_aggregate_op); the typed "
+                "documented default (sql_double_aggregate_op); the typed "
                 "sibling applies for a non-numeric expr, same reason as LAG's "
                 "note — NTH_VALUE returns its argument's own type, not an "
                 "aggregate."
@@ -1521,7 +1521,7 @@ CATALOG.update(
         "OVER (PARTITION BY ... ORDER BY ...) clause": Construct(
             "OVER (PARTITION BY ... ORDER BY ...) clause", Classification.PASSTHROUGH,
             template="per-clause-shape — see note",
-            variant=Variant.NUMBER_AGGREGATE,
+            variant=Variant.DOUBLE_AGGREGATE,
             note=(
                 "CONVENTION_DIVERGENCE: the generic OVER syntax template is a "
                 "fenced code block, not a table. Reclassified direct -> "
@@ -1553,7 +1553,7 @@ CATALOG.update(
                 "template records the dispatch rather than one substitutable "
                 "body, same treatment as CAST's per-type table. Variant "
                 "recorded here is the documented default "
-                "(sql_number_aggregate_op); the typed sibling applies for a "
+                "(sql_double_aggregate_op); the typed sibling applies for a "
                 "non-numeric aggregate. The reverse direction is lossy for the "
                 "mirror-image reason — ThoughtSpot's ordered window functions "
                 "add the query's own dimensions to the partition dynamically, "
@@ -1577,7 +1577,7 @@ CATALOG.update(
                 "cumulative_sum ( [m] , [ord] )), and the positional signature "
                 "is enforced — moving_sum ( [m] , [ord] ) is rejected with "
                 "'Function moving_sum expects 2nd argument to be Numeric'. "
-                "RANGE frames fall back to sql_number_aggregate_op (the same "
+                "RANGE frames fall back to sql_double_aggregate_op (the same "
                 "variant the window-aggregation row below falls back to): "
                 "ThoughtSpot's frames are row-positional, not value-ranged — "
                 "live-verified on gapped dates, moving_* counts surviving rows "
@@ -1596,7 +1596,7 @@ CATALOG.update(
             template="SUM({0}) OVER (PARTITION BY {1} ORDER BY {2} "
                      "ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)",
             exemplar_literals=("the aggregate", "the window frame"),
-            variant=Variant.NUMBER_AGGREGATE,
+            variant=Variant.DOUBLE_AGGREGATE,
             note=(
                 "CONVENTION_DIVERGENCE: the Window Aggregations section is "
                 "prose and code examples, not a table. Reclassified direct -> "
@@ -1626,7 +1626,7 @@ CATALOG.update(
                 "renderable SQL — transcribing it verbatim rendered warehouse "
                 "syntax errors at query time, so this template supplies a "
                 "concrete, valid frame instead. Variant recorded here is the "
-                "documented default (sql_number_aggregate_op); the typed "
+                "documented default (sql_double_aggregate_op); the typed "
                 "sibling applies for a non-numeric aggregate. The argument must still be "
                 "an aggregate — a raw column reference cannot be nested inside window "
                 "aggregation."
