@@ -277,11 +277,15 @@ class OssieToLightdashConverter:
             dialect_expression.dialect: dialect_expression.expression
             for dialect_expression in expression.nonportable_dialects or []
         }
-        for dialect in (self._dialect, OssieDialect.OSSIE_SQL_2026, OssieDialect.ANSI_SQL):
-            if dialect in by_dialect:
-                return by_dialect[dialect]
+        if self._dialect in by_dialect:
+            return by_dialect[self._dialect]
+        # The top-level sql is the OSSIE_SQL_2026 form and is authoritative over
+        # an OSSIE_SQL_2026 entry, so it is read before the portable entries.
         if expression.sql is not None:
             return expression.sql
+        for dialect in (OssieDialect.OSSIE_SQL_2026, OssieDialect.ANSI_SQL):
+            if dialect in by_dialect:
+                return by_dialect[dialect]
         if not expression.nonportable_dialects:
             return ""
         issues.append(
