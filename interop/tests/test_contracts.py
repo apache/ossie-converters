@@ -88,7 +88,12 @@ def test_independent_inputs_pass_core_validation_and_their_oracles(name):
     )
     base_targets = {"cube", "databricks", "dbt"}
     dialect_targets = {"omni", "sigma"} if contract.category == "dialect" else set()
-    assert set(contract.targets) == base_targets | dialect_targets
+    # thoughtspot reads the portable dialect but not another vendor's SQL, so
+    # it is registered on the portable contract alone. On the two vendor-only
+    # contracts a FAIL would be permanent noise about a capability that
+    # converter does not claim.
+    portable_only = {"thoughtspot"} if name == "dialect-ossie-sql-2026-only" else set()
+    assert set(contract.targets) == base_targets | dialect_targets | portable_only
 
 
 @pytest.mark.parametrize("name", ["portable-sql-only", "portable-sql-precedence"])
