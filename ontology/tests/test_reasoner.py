@@ -28,7 +28,7 @@ from pathlib import Path
 
 import pytest
 
-from ossie_ontology.model import Concept, EntityType, OssieOntology
+from ossie_ontology.model import Concept, ConceptType, OssieOntology
 from ossie_ontology.parser import OssieParser
 from ossie_ontology.reasoner import OntologyReasoner
 
@@ -109,9 +109,9 @@ def test_ref_scheme_is_none_when_nothing_identifies_the_concept(reasoner_for):
 
 def linear_hierarchy() -> dict[str, Concept]:
     """C extends B extends A — two hops, so the answer is transitive, not direct."""
-    a = EntityType(name="A")
-    b = EntityType(name="B", extends=[a])
-    c = EntityType(name="C", extends=[b])
+    a = Concept(name="A", type=ConceptType.ENTITY_TYPE)
+    b = Concept(name="B", type=ConceptType.ENTITY_TYPE, extends=[a])
+    c = Concept(name="C", type=ConceptType.ENTITY_TYPE, extends=[b])
     return {"A": a, "B": b, "C": c}
 
 
@@ -156,10 +156,10 @@ def test_a_cycle_in_extends_terminates_instead_of_recursing():
     walks `extends` on the model side and used to recurse away on a cycle
     before the reasoner was asked anything at all.
     """
-    a = EntityType(name="A")
-    b = EntityType(name="B", extends=[a])
+    a = Concept(name="A", type=ConceptType.ENTITY_TYPE)
+    b = Concept(name="B", type=ConceptType.ENTITY_TYPE, extends=[a])
     a.extend(b)  # A extends B extends A
-    unrelated = EntityType(name="Unrelated")
+    unrelated = Concept(name="Unrelated", type=ConceptType.ENTITY_TYPE)
 
     reasoner = OntologyReasoner()
     reasoner.new_concept(a)
@@ -179,9 +179,9 @@ def test_a_long_extends_chain_does_not_exhaust_the_stack():
     the interpreter's limit is pathological but it should not be the thing that
     decides whether the query works.
     """
-    chain = [EntityType(name="C0")]
+    chain = [Concept(name="C0", type=ConceptType.ENTITY_TYPE)]
     for i in range(1, 2000):
-        chain.append(EntityType(name=f"C{i}", extends=[chain[-1]]))
+        chain.append(Concept(name=f"C{i}", type=ConceptType.ENTITY_TYPE, extends=[chain[-1]]))
 
     reasoner = OntologyReasoner()
     assert reasoner.in_subtype_closure(chain[-1], chain[0])

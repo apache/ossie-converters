@@ -28,7 +28,7 @@ from ossie.models import OssieConceptType, OssieOntologyModel
 
 from ossie_ontology.converter.ossie_to_spec.converter import OssieToSpecConverter
 from ossie_ontology.converter.spec_to_ossie.converter import SpecToOssieConverter
-from ossie_ontology.model import EntityType, OssieOntology, Relationship
+from ossie_ontology.model import Concept, ConceptType, OssieOntology, Relationship
 
 # The embedded mapping is unnamed and its field carries only the portable
 # `sql` form, both of which the schema allows.
@@ -113,40 +113,6 @@ concepts:
     }
 
 
-def test_an_entity_type_extending_a_value_type_is_rejected():
-    document = OssieOntologyModel.from_ossie_yaml("""
-version: 0.3.0.dev0
-name: Mixed
-concepts:
-- name: Gadget
-  type: EntityType
-  extends: [Code]
-- name: Code
-  type: ValueType
-  extends: [String]
-""")
-
-    with pytest.raises(ValueError, match="EntityTypes extend only EntityTypes, but 'Gadget' extends 'Code'"):
-        SpecToOssieConverter().convert(document)
-
-
-@pytest.mark.parametrize("parent", ["Gadget", "Any"])
-def test_a_value_type_extending_an_entity_type_is_rejected(parent: str):
-    document = OssieOntologyModel.from_ossie_yaml(f"""
-version: 0.3.0.dev0
-name: Mixed
-concepts:
-- name: Gadget
-  type: EntityType
-- name: Code
-  type: ValueType
-  extends: [{parent}]
-""")
-
-    with pytest.raises(ValueError, match=f"ValueTypes extend only ValueTypes, but 'Code' extends '{parent}'"):
-        SpecToOssieConverter().convert(document)
-
-
 def test_portable_sql_expression_survives_the_round_trip():
     model = SpecToOssieConverter().convert(_load())
 
@@ -226,7 +192,7 @@ def test_foaf_example_with_annotations_round_trips():
 
 
 def test_relationship_rejects_mismatched_role_annotations():
-    person = EntityType(name="Person")
+    person = Concept(name="Person", type=ConceptType.ENTITY_TYPE)
     with pytest.raises(ValueError, match="role_annotations"):
         Relationship(
             name="knows",

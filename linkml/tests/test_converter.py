@@ -179,7 +179,7 @@ def test_roundtrip_preserves_concept_types_and_identifiers(flights_model: OssieO
     for concept in flights_model.ontology.concepts(exclude_builtin=True):
         returned = back.ontology.lookup_concept(concept.name)
         assert returned is not None, concept.name
-        assert type(returned) is type(concept), concept.name
+        assert returned.type == concept.type, concept.name
         assert set(returned.identify_by) == set(concept.identify_by), concept.name
 
 

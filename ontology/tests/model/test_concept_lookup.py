@@ -27,7 +27,8 @@ from __future__ import annotations
 
 from ossie_ontology.model import (
     BUILTIN_CONCEPTS,
-    EntityType,
+    Concept,
+    ConceptType,
     OntologyComponent,
 )
 
@@ -38,7 +39,7 @@ def _concept_names(ontology: OntologyComponent) -> list[str]:
 
 def test_lookup_concept_finds_a_declared_concept():
     ontology = OntologyComponent()
-    alpha = EntityType(name="Alpha")
+    alpha = Concept(name="Alpha", type=ConceptType.ENTITY_TYPE)
     ontology.add_concept(alpha)
 
     assert ontology.lookup_concept("Alpha") is alpha
@@ -79,7 +80,7 @@ def test_ensure_builtin_concept_creates_it_once():
 
 def test_ensure_builtin_concept_returns_a_declared_concept_unchanged():
     ontology = OntologyComponent()
-    alpha = EntityType(name="Alpha")
+    alpha = Concept(name="Alpha", type=ConceptType.ENTITY_TYPE)
     ontology.add_concept(alpha)
 
     assert ontology.ensure_builtin_concept("Alpha") is alpha

@@ -22,21 +22,21 @@ description: TPC-H ontology with customers, orders, line items, parts, suppliers
 ontology requires:
 
 concepts:
-  CustOrder (EntityType)
+  CustOrder (ENTITY_TYPE)
     identify_by: CustOrder.order_key
-  Customer (EntityType)
+  Customer (ENTITY_TYPE)
     identify_by: Customer.customer_key
-  Nation (EntityType)
+  Nation (ENTITY_TYPE)
     identify_by: Nation.nation_key
-  OrderLineitem (EntityType)
+  OrderLineitem (ENTITY_TYPE)
     identify_by: OrderLineitem.order_key, OrderLineitem.order_lineitem_number
-  Part (EntityType)
+  Part (ENTITY_TYPE)
     identify_by: Part.part_key
-  PartSupplier (EntityType)
+  PartSupplier (ENTITY_TYPE)
     identify_by: PartSupplier.part_key, PartSupplier.supplier_key
-  Region (EntityType)
+  Region (ENTITY_TYPE)
     identify_by: Region.region_key
-  Supplier (EntityType)
+  Supplier (ENTITY_TYPE)
     identify_by: Supplier.supplier_key
 
 relationships:

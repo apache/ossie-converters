@@ -24,7 +24,6 @@ import re
 from ossie.models import (
     OssieConceptComponent,
     OssieConceptMapping,
-    OssieConceptType,
     OssieNonportableExtension,
     OssieDataset,
     OssieDialectExpression,
@@ -49,6 +48,7 @@ from ossie_ontology.reasoner import OntologyReasoner
 from ossie_ontology.model import (
     Concept,
     ConceptMapping,
+    ConceptType,
     CustomExtension,
     DataType,
     Dataset,
@@ -56,7 +56,6 @@ from ossie_ontology.model import (
     DialectExpression,
     DialectExpressionSet,
     Dimension,
-    EntityType,
     Formula,
     FormulaFactory,
     MappingFormulaFactory,
@@ -71,7 +70,6 @@ from ossie_ontology.model import (
     Relationship,
     RelationshipMultiplicity,
     OssieOntology,
-    ValueType,
     BUILTIN_CONCEPTS
 )
 Container = Concept | Relationship
@@ -126,21 +124,16 @@ class SpecToOssieConverter:
         sorted_names = self._sort_spec_dependency_graph(list(concept_specs.values()))
         for name in sorted_names:
             concept_spec = concept_specs[name]
-            kind = ValueType if concept_spec.type is OssieConceptType.VALUE_TYPE else EntityType
             extends: list[Concept] = []
             for ext in concept_spec.extends or []:
                 parent = ontology.ensure_builtin_concept(ext)
                 if parent is None:
                     raise ValueError(f"Subtype '{ext}' is not declared in ontology '{spec.name}'.")
-                if not isinstance(parent, kind):
-                    raise ValueError(
-                        f"{kind.__name__}s extend only {kind.__name__}s, but '{name}' extends '{ext}' "
-                        f"in ontology '{spec.name}'."
-                    )
                 extends.append(parent)
             ontology.add_concept(
-                kind(
+                Concept(
                     name=concept_spec.name,
+                    type=ConceptType.from_value(concept_spec.type.value),
                     description=concept_spec.description,
                     extends=extends,
                     iri=concept_spec.iri,

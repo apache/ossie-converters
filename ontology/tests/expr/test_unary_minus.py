@@ -26,12 +26,12 @@ from __future__ import annotations
 
 import pytest
 
-from ossie_ontology.model import Concept, OntologyComponent, ValueType
+from ossie_ontology.model import Concept, ConceptType, OntologyComponent
 from ossie_ontology.expr.model import Expression
 from ossie_ontology.expr.formula.model import ConceptRefHandle, LiteralHandle, VarHandle
 from ossie_ontology.expr.formula.parser import FormulaParser
 
-_AMOUNT = ValueType(name="Amount")
+_AMOUNT = Concept(name="Amount", type=ConceptType.VALUE_TYPE)
 HEAD_VARS: dict[VarHandle | ConceptRefHandle, Concept] = {
     VarHandle(name): _AMOUNT for name in ("a", "b")
 }

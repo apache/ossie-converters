@@ -28,12 +28,12 @@ from __future__ import annotations
 
 import pytest
 
-from ossie_ontology.model import Concept, EntityType, Relationship
+from ossie_ontology.model import Concept, ConceptType, Relationship
 
 
 @pytest.fixture
 def person() -> Concept:
-    return EntityType(name="Person")
+    return Concept(name="Person", type=ConceptType.ENTITY_TYPE)
 
 
 def test_unnamed_roles_of_a_self_relationship_are_distinct(person: Concept):
@@ -74,7 +74,7 @@ def test_roles_of_different_relationships_are_not_equal(person: Concept):
 
 
 def test_a_role_equals_itself(person: Concept):
-    other = EntityType(name="Company")
+    other = Concept(name="Company", type=ConceptType.ENTITY_TYPE)
     works_at = Relationship(name="works_at", container=person, relates=[(other, None)])
 
     assert works_at.role(0) == works_at.role(0)

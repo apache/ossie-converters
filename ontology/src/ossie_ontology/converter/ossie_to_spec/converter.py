@@ -51,6 +51,7 @@ from ossie.models import (
 from ossie_ontology.model import (
     Concept,
     ConceptMapping,
+    ConceptType,
     CustomExtension,
     Dataset,
     DatasetField,
@@ -116,11 +117,13 @@ def _convert_ontology_concepts(ont: OntologyComponent) -> list[OssieConceptCompo
 
 
 def _convert_concept(concept: Concept, rels: list[Relationship]) -> OssieConceptComponent:
+    if not isinstance(concept.type, ConceptType):
+        raise ValueError(f"Concept '{concept.name}' has no type; the schema requires one.")
     extends = [p.name for p in concept.extends] if concept.extends else None
 
     return OssieConceptComponent(
         name=concept.name,
-        type=OssieConceptType.VALUE_TYPE if concept.is_value_type else OssieConceptType.ENTITY_TYPE,
+        type=OssieConceptType(concept.type.value),
         description=concept.description,
         extends=extends,
         identify_by=[rel.name for rel in concept.identify_by.values()] or None,

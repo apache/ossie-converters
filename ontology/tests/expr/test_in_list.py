@@ -30,7 +30,7 @@ from pathlib import Path
 
 import pytest
 
-from ossie_ontology.model import Concept, OntologyComponent, ValueType
+from ossie_ontology.model import Concept, ConceptType, OntologyComponent
 from ossie_ontology.expr.model import Expression
 from ossie_ontology.expr.formula.model import (
     ConceptRefHandle,
@@ -45,7 +45,7 @@ from ossie_ontology.expr.formula.parser import FormulaParser
 from ossie_ontology.expr.formula.visitor.collector import FormulaCollector
 from ossie_ontology.parser import OssieParser
 
-_CODE = ValueType(name="Code")
+_CODE = Concept(name="Code", type=ConceptType.VALUE_TYPE)
 HEAD_VARS: dict[VarHandle | ConceptRefHandle, Concept] = {
     VarHandle(name): _CODE for name in ("x", "y")
 }

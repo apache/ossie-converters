@@ -38,15 +38,15 @@ from ossie_ontology.converter.spec_to_ossie.converter import (
 )
 from ossie_ontology.expr.sql import field_expression
 from ossie_ontology.model import (
+    Concept,
+    ConceptType,
     DatasetField,
     DataType,
-    EntityType,
     Formula,
     OntologyComponent,
     OssieOntology,
     Relationship,
     RelationshipMultiplicity,
-    ValueType,
 )
 from ossie_ontology.parser import OssieParser
 
@@ -197,7 +197,7 @@ def test_concept_requires(flights_model, concept_name, expected):
 def test_value_type_extends(flights_model, concept_name, parent_name):
     concept = flights_model.ontology.lookup_concept(concept_name)
     assert concept is not None
-    assert isinstance(concept, ValueType)
+    assert concept.type == ConceptType.VALUE_TYPE
     assert [p.name for p in concept.extends] == [parent_name]
 
 
@@ -206,7 +206,7 @@ def test_value_type_extends(flights_model, concept_name, parent_name):
 def test_identify_by(flights_model):
     airport = flights_model.ontology.lookup_concept("Airport")
     assert airport is not None
-    assert isinstance(airport, EntityType)
+    assert airport.type == ConceptType.ENTITY_TYPE
     assert list(airport.identify_by.keys()) == ["Airport.code"]
 
 
@@ -390,9 +390,9 @@ def test_relationships_are_grouped_under_their_own_container():
     order within each group.
     """
     ontology = OntologyComponent()
-    alpha = EntityType(name="Alpha")
-    beta = EntityType(name="Beta")
-    hidden = EntityType(name="Hidden", is_component=False)
+    alpha = Concept(name="Alpha", type=ConceptType.ENTITY_TYPE)
+    beta = Concept(name="Beta", type=ConceptType.ENTITY_TYPE)
+    hidden = Concept(name="Hidden", type=ConceptType.ENTITY_TYPE, is_component=False)
     for concept in (alpha, beta, hidden):
         ontology.add_concept(concept)
     for container, name in [
@@ -774,8 +774,8 @@ def test_is_primitive_terminates_on_a_cyclic_extends_chain():
     (`spec_to_ossie` rejects them, `palantir_to_ossie` breaks them), but
     `Concept.extend()` is public API.
     """
-    a = EntityType(name="A")
-    b = EntityType(name="B", extends=[a])
+    a = Concept(name="A", type=ConceptType.ENTITY_TYPE)
+    b = Concept(name="B", type=ConceptType.ENTITY_TYPE, extends=[a])
     a.extend(b)  # A extends B extends A
 
     # No builtin anywhere on the cycle, so neither is primitive.
@@ -789,13 +789,13 @@ def test_is_primitive_still_follows_a_chain_to_its_builtin_root():
     string = ontology.ensure_builtin_concept("String")
     assert string is not None
 
-    code = ValueType(name="Code", extends=[string])
-    sku = ValueType(name="Sku", extends=[code])
+    code = Concept(name="Code", type=ConceptType.VALUE_TYPE, extends=[string])
+    sku = Concept(name="Sku", type=ConceptType.VALUE_TYPE, extends=[code])
 
     assert code.is_primitive is True
     assert sku.is_primitive is True
     # Two parents is not a chain, so not primitive — unchanged by the guard.
-    assert ValueType(name="Pair", extends=[code, sku]).is_primitive is False
+    assert Concept(name="Pair", type=ConceptType.VALUE_TYPE, extends=[code, sku]).is_primitive is False
 
 
 # ----- Global identifiers -----------------------------------------------

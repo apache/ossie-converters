@@ -22,64 +22,64 @@ description: Retail ontology with employees, stores, products, transactions, ord
 ontology requires:
 
 concepts:
-  Amount (ValueType)
+  Amount (VALUE_TYPE)
     extends: Decimal
-  CardPayment (EntityType)
+  CardPayment (ENTITY_TYPE)
     extends: Payment
-  CashPayment (EntityType)
+  CashPayment (ENTITY_TYPE)
     extends: Payment
-  Category (EntityType)
+  Category (ENTITY_TYPE)
     identify_by: Category.name
-  CategoryName (ValueType)
+  CategoryName (VALUE_TYPE)
     extends: String
-  Class (EntityType)
+  Class (ENTITY_TYPE)
     identify_by: Class.nr
-  ClassLabel (EntityType)
+  ClassLabel (ENTITY_TYPE)
     identify_by: ClassLabel.name
-  ClassLabelName (ValueType)
+  ClassLabelName (VALUE_TYPE)
     extends: String
-  ClassNr (ValueType)
+  ClassNr (VALUE_TYPE)
     extends: Integer
-  Contractor (EntityType)
+  Contractor (ENTITY_TYPE)
     extends: Employee
-  Employee (EntityType)
+  Employee (ENTITY_TYPE)
     identify_by: Employee.nr
-  EmployeeNr (ValueType)
+  EmployeeNr (VALUE_TYPE)
     extends: Integer
     requires: EmployeeNr > 0
-  Item (EntityType)
+  Item (ENTITY_TYPE)
     identify_by: Item.upc
-  Order (EntityType)
+  Order (ENTITY_TYPE)
     identify_by: Order.nr
-  OrderLineItem (EntityType)
+  OrderLineItem (ENTITY_TYPE)
     identify_by: OrderLineItem.nr, OrderLineItem.order
-  OrderNr (ValueType)
+  OrderNr (VALUE_TYPE)
     extends: Integer
-  Payment (EntityType)
+  Payment (ENTITY_TYPE)
     identify_by: Payment.id
-  PaymentId (ValueType)
+  PaymentId (VALUE_TYPE)
     extends: Integer
-  PermanentEmployee (EntityType)
+  PermanentEmployee (ENTITY_TYPE)
     extends: Employee
-  Region (EntityType)
+  Region (ENTITY_TYPE)
     identify_by: Region.name
-  RegionName (ValueType)
+  RegionName (VALUE_TYPE)
     extends: String
-  RegisterId (ValueType)
+  RegisterId (VALUE_TYPE)
     extends: Integer
     requires: RegisterId > 0
-  Store (EntityType)
+  Store (ENTITY_TYPE)
     identify_by: Store.nr
-  StoreNr (ValueType)
+  StoreNr (VALUE_TYPE)
     extends: Integer
-  Terminal (EntityType)
+  Terminal (ENTITY_TYPE)
     identify_by: Terminal.id
-  Transaction (EntityType)
+  Transaction (ENTITY_TYPE)
     identify_by: Transaction.nr
-  TransactionNr (ValueType)
+  TransactionNr (VALUE_TYPE)
     extends: Integer
     requires: TransactionNr > 0
-  UniversalProductCode (ValueType)
+  UniversalProductCode (VALUE_TYPE)
     extends: Integer
     requires: 0 < UniversalProductCode AND UniversalProductCode <= 999999999999
 
