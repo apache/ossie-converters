@@ -129,6 +129,7 @@ from .constants import (
 )
 from .errors import ConversionError
 from .expressions import CATALOG, Classification, emit_direct, emit_passthrough, emit_unmappable
+from .expressions import portable
 from .issues import IssueLog, Severity
 from .tml import DocumentSet, TmlDocument, block_scalar
 
@@ -1541,83 +1542,19 @@ def _translate_ansi_sql(
     object_ref: str,
     resolve_reference: _ReferenceResolver | None = None,
 ) -> str | None:
-    """One ANSI_SQL expression -> a ThoughtSpot formula string, or `None`.
+    """One portable expression -> a ThoughtSpot formula string, or `None`.
 
-    Recognises a column reference or a single catalog-matched function call,
-    recursively. Scoped callers supply a resolver bound to the enclosing dataset
-    and to the emitted Table/Model members. Without a scoped resolver, the
-    caller's existing reference lookup is used. Unsupported operators
-    and unresolved names are reported rather than approximated.
+    Delegates to `expressions.portable`, which parses the expression with
+    sqlglot and lowers an explicit allowlist of node types through the catalog.
+    This used to match a bare reference or one outer single-argument call and
+    refuse everything else, which reached 20 of the catalog's 146 rows.
+    Unsupported shapes and unresolved names are still reported rather than
+    approximated.
     """
-    match = _SQL_REFERENCE_RE.fullmatch(expr)
-    if match is not None:
-        parts = tuple(p for p in match.groups() if p is not None)
-        if resolve_reference is not None:
-            rendered = resolve_reference(parts)
-        else:
-            resolved = resolve_field(".".join(parts))
-            rendered = identifiers.format_column_ref(*resolved) if resolved else None
-        if rendered is None:
-            log.add(
-                code="TS-EXPR-ANSI-UNRESOLVED",
-                severity=Severity.WARNING,
-                message=(f"reference {expr!r} does not resolve in this expression's "
-                         "namespace to an emitted field or source column; "
-                         "no ThoughtSpot expression is produced"),
-                object_ref=object_ref,
-            )
-        return rendered
-
-    call = formula.split_call(expr)
-    if call is None:
-        log.add(
-            code="TS-EXPR-ANSI-UNSTRUCTURED",
-            severity=Severity.WARNING,
-            message=(
-                f"ANSI_SQL expression {expr!r} is neither a bare dataset.field "
-                f"reference nor a single function call this converter's catalog "
-                f"matches structurally; it is not re-rendered rather than guessed"
-            ),
-            object_ref=object_ref,
-        )
-        return None
-
-    name, args = call
-    matched = _match_ansi_call(name, args)
-    if matched is None:
-        log.add(
-            code="TS-EXPR-ANSI-UNMATCHED",
-            severity=Severity.WARNING,
-            message=(
-                f"{name}(...) in {expr!r} has no catalog construct this converter "
-                f"matches structurally; it is not re-rendered rather than guessed"
-            ),
-            object_ref=object_ref,
-        )
-        return None
-
-    spec_key, inner_args = matched
-    construct = CATALOG[spec_key]
-    translated: list[str] = []
-    for arg in inner_args:
-        piece = _translate_ansi_sql(
-            arg, resolve_field, log, object_ref=object_ref, resolve_reference=resolve_reference,
-        )
-        if piece is None:
-            return None
-        # A catalog argument may expand into a conditional or arithmetic.
-        # Preserve its grouping when the outer template embeds it in an operator.
-        if formula.split_call(arg) is not None:
-            piece = f"({piece})"
-        translated.append(piece)
-
-    if construct.classification is Classification.DIRECT:
-        return emit_direct(construct, translated)
-    if construct.classification is Classification.PASSTHROUGH:
-        return emit_passthrough(construct, translated, log, object_ref=object_ref)
-    emit_unmappable(construct, log, object_ref=object_ref)
-    return None
-
+    return portable.lower_portable(
+        expr, resolve_field, log, object_ref=object_ref,
+        resolve_reference=resolve_reference,
+    )
 
 def to_thoughtspot_expression(
     expression: Any,

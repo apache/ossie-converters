@@ -23,8 +23,9 @@ this test.
 
 Both halves matter, and the second is the one nothing else here covers. Every
 other test in this suite asks whether a valid input produces the right output.
-A translator that accepts too much is wrong in a way none of them can see, and
-two expressions from `invalid.txt` are accepted today.
+A translator that accepts too much is wrong in a way none of them can see:
+`SUM(DISTINCT)` and `COUNT(DISTINCT)` were both accepted until the translator
+parsed its input.
 
 Nothing wrong is pinned as expected. That is how `nullif` survived: ten tests
 asserted it as the correct output, so the suite agreed with the defect. Here a
@@ -45,33 +46,76 @@ from ossie_thoughtspot.ossie_to_thoughtspot import _translate_ansi_sql
 
 CORPUS = Path(__file__).resolve().parents[2] / "ossie" / "compliance" / "expressions"
 
-#: Of the 66 valid expressions, the ones that translate correctly today. The
-#: rest are refused, which is honest but incomplete; widening the translator
-#: moves them here.
-TRANSLATES_CORRECTLY = (
-    "SUM(amount)",
-    "COUNT(DISTINCT customer_id)",
-    '"Order Date"',
-    '"say ""hi"""',
-    "dataset.field",
-    "date",
-    "first",
-)
-
-#: Valid expressions that translate to the WRONG THING rather than being
-#: refused. `_SQL_REFERENCE_RE` matches any bare identifier and makes it a
-#: column reference, without asking whether it is a column at all. So the
-#: nullary function `CURRENT_DATE` and the null literal `NULL` become
-#: references to columns of those names, which do not exist.
+#: Of the 66 valid expressions, the ones that translate, each with the formula
+#: it must produce. Every output here was read and checked against the catalog
+#: row it comes from; pinning the text, not just "something came out", is what
+#: stops a later change from swapping a right answer for a wrong one. The rest
+#: are refused, which is honest but incomplete; widening the translator moves
+#: them here.
 #:
-#: Note `CURRENT_DATE()` with parentheses is correctly refused. The spelling
-#: without them is the one that goes wrong, which is why a scan for unsupported
-#: FUNCTIONS would not have found this.
-WRONGLY_A_COLUMN_REFERENCE = ("CURRENT_DATE", "CURRENT_TIMESTAMP", "NULL")
+#: References resolve through the toy resolver in `_translate`: a bare name to
+#: dataset `D`, a qualified one to its upper-cased qualifier.
+TRANSLATES_CORRECTLY = {
+    "SUM(amount)": "sum ( [D::amount] )",
+    "COUNT(DISTINCT customer_id)": "unique count ( [D::customer_id] )",
+    "SUM(CASE WHEN status = 'completed' THEN amount END)":
+        "sum ( ( if ( [D::status] = 'completed' ) then [D::amount] else null ) )",
+    "CASE WHEN a > 1 THEN 'x' WHEN a > 0 THEN 'y' ELSE 'z' END":
+        "( if ( [D::a] > 1 ) then 'x' else if ( [D::a] > 0 ) then 'y' else 'z' )",
+    # The simple form: the subject is compared in every branch.
+    "CASE expression WHEN 1 THEN 'one' WHEN 2 THEN 'two' ELSE 'many' END":
+        "( if ( [D::expression] = 1 ) then 'one' "
+        "else if ( [D::expression] = 2 ) then 'two' else 'many' )",
+    "CURRENT_DATE": "today ( )",
+    "CURRENT_DATE()": "today ( )",
+    "CURRENT_TIMESTAMP": "now ( )",
+    "CURRENT_TIME()": "time ( now ( ) )",
+    "COALESCE(a, b, c)": "ifnull ( [D::a] , ifnull ( [D::b] , [D::c] ) )",
+    # ThoughtSpot's second argument is an increment, not a digit count.
+    "ROUND(x, 2)": "round ( [D::x] , 0.01 )",
+    "first_name || ' ' || last_name":
+        "concat ( (concat ( [D::first_name] , ' ' )) , [D::last_name] )",
+    # Every compound operand is parenthesised, so ThoughtSpot's precedence never
+    # has to agree with SQL's.
+    "-x + +y * (z - 1) / 2": "(- [D::x]) + (([D::y] * ( [D::z] - 1 )) / 2)",
+    "a <> b AND a != b AND a <= b AND a >= b":
+        "((([D::a] != [D::b]) and ([D::a] != [D::b])) and ([D::a] <= [D::b])) "
+        "and ([D::a] >= [D::b])",
+    "str ILIKE '%b_'": "sql_bool_op ( \"{0} ILIKE {1}\" , [D::str] , '%b_' )",
+    "x BETWEEN 1 AND 10 AND y NOT BETWEEN a AND b":
+        "([D::x] between 1 and 10) and (not ( [D::y] between [D::a] and [D::b] ))",
+    "x IN (1, 2, 3)": "[D::x] in { 1 , 2 , 3 }",
+    "x NOT IN ('a', 'b')": "not ( [D::x] in { 'a' , 'b' } )",
+    "x IS NULL": "isnull ( [D::x] )",
+    "x IS NOT NULL": "not ( isnull ( [D::x] ) )",
+    "a IS DISTINCT FROM b":
+        "if ( isnull ( [D::a] ) and isnull ( [D::b] ) ) then false else "
+        "if ( isnull ( [D::a] ) or isnull ( [D::b] ) ) then true else [D::a] != [D::b]",
+    "a IS NOT DISTINCT FROM b":
+        "if ( isnull ( [D::a] ) and isnull ( [D::b] ) ) then true else "
+        "if ( isnull ( [D::a] ) or isnull ( [D::b] ) ) then false else [D::a] = [D::b]",
+    "NOT expr": "not ( [D::expr] )",
+    "NOT a = b": "not ( [D::a] = [D::b] )",
+    "a AND b OR NOT c": "([D::a] and [D::b]) or (not ( [D::c] ))",
+    "TRUE AND NOT FALSE": "true and (not ( false ))",
+    # Plain decimal notation: same numbers, spellings ThoughtSpot is known to read.
+    "1.5e-3 + .5 + 10.": "(0.0015 + 0.5) + 10",
+    "NULL": "null",
+    '"Order Date"': "[D::Order Date]",
+    '"say ""hi"""': '[D::say "hi"]',
+    "dataset.field": "[DATASET::field]",
+    "date": "[D::date]",
+    "first": "[D::first]",
+    "a -- trailing comment": "[D::a]",
+    "a + 1 /* inline */ + 2": "([D::a] + 1) + 2",
+    "case when a then b else c end": "( if ( [D::a] ) then [D::b] else [D::c] )",
+}
 
-#: From `invalid.txt`. A bare `DISTINCT` with no operand is malformed, and both
-#: are converted into a reference to a column named DISTINCT.
-WRONGLY_ACCEPTED = ("SUM(DISTINCT)", "COUNT(DISTINCT)")
+#: Valid expressions that once translated to the WRONG THING: the bare-identifier
+#: matcher made any name a column reference, so the nullary function
+#: `CURRENT_DATE` and the null literal `NULL` became references to columns of
+#: those names. Kept as a guard now that they translate properly.
+NOT_A_COLUMN_REFERENCE = ("CURRENT_DATE", "CURRENT_TIMESTAMP", "NULL")
 
 
 def _load(name: str) -> list[str]:
@@ -87,6 +131,13 @@ def _require_corpus() -> None:
         pytest.skip(f"ossie submodule not initialised: {CORPUS} not found")
 
 
+def _unquote(name: str) -> str:
+    """A quoted identifier's name, as the converter's own resolvers read it."""
+    if name.startswith('"') and name.endswith('"'):
+        return name[1:-1].replace('""', '"')
+    return name
+
+
 def _translate(expr: str) -> str | None:
     """`expr` as a ThoughtSpot formula, or None when the translator refuses it."""
     log = IssueLog()
@@ -94,9 +145,9 @@ def _translate(expr: str) -> str | None:
         return _translate_ansi_sql(
             expr,
             lambda key: (
-                (key.split(".")[0].upper(), key.split(".")[-1])
+                (key.split(".")[0].upper(), _unquote(key.split(".")[-1]))
                 if "." in key
-                else ("D", key)
+                else ("D", _unquote(key))
             ),
             log,
             object_ref="metric:probe",
@@ -113,22 +164,21 @@ def test_the_corpus_is_present_and_the_expected_size():
     assert len(_load("invalid.txt")) == 25
 
 
-@pytest.mark.parametrize("expr", TRANSLATES_CORRECTLY)
+@pytest.mark.parametrize("expr", sorted(TRANSLATES_CORRECTLY))
 def test_what_translates_today_keeps_translating(expr):
     _require_corpus()
     assert expr in _load("valid.txt"), "pinned expression is no longer in the corpus"
-    assert _translate(expr) is not None
+    assert _translate(expr) == TRANSLATES_CORRECTLY[expr]
 
 
 def test_the_rest_of_the_valid_corpus_is_refused_not_mistranslated():
     """A refusal is a declared loss; a wrong formula is a wrong number.
 
     This asserts the shape of the current gap rather than its size: whatever
-    the translator cannot do, it says so. The exceptions are listed above and
-    carry their own failing tests.
+    the translator cannot do, it says so.
     """
     _require_corpus()
-    known = set(TRANSLATES_CORRECTLY) | set(WRONGLY_A_COLUMN_REFERENCE)
+    known = set(TRANSLATES_CORRECTLY)
     unexpected = [
         expr for expr in _load("valid.txt")
         if expr not in known and _translate(expr) is not None
@@ -139,12 +189,7 @@ def test_the_rest_of_the_valid_corpus_is_refused_not_mistranslated():
     )
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="a literal or nullary function is read as a column reference; "
-           "fixed when the translator can tell them apart",
-)
-@pytest.mark.parametrize("expr", WRONGLY_A_COLUMN_REFERENCE)
+@pytest.mark.parametrize("expr", NOT_A_COLUMN_REFERENCE)
 def test_a_literal_or_nullary_function_is_not_a_column_reference(expr):
     _require_corpus()
     out = _translate(expr)
@@ -152,21 +197,7 @@ def test_a_literal_or_nullary_function_is_not_a_column_reference(expr):
 
 
 @pytest.mark.parametrize(
-    "expr",
-    [
-        pytest.param(
-            e,
-            marks=pytest.mark.xfail(
-                strict=True,
-                reason="malformed aggregate accepted: bare DISTINCT read as a column",
-            ),
-        )
-        if e in WRONGLY_ACCEPTED
-        else e
-        for e in _load("invalid.txt")
-    ]
-    if CORPUS.is_dir()
-    else [],
+    "expr", _load("invalid.txt") if CORPUS.is_dir() else [],
 )
 def test_every_invalid_expression_is_refused(expr):
     _require_corpus()

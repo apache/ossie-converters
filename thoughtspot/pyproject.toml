@@ -27,12 +27,6 @@ dev = [
     # so its absence never fails the suite -- the package's only *runtime* dependency
     # stays PyYAML. Same dev-group placement as nvidia's pyproject.toml.
     "jsonschema>=4.26.0",
-    # Dev/test-only: the parser Apache's own `validation/validate.py` uses, so a
-    # test can assert an emitted portable expression actually PARSES. Without it
-    # that check silently skipped -- and so did the validator's, which reports
-    # "Validation PASSED" while printing "sqlglot not installed, skipping SQL
-    # validation". Guarded by pytest.importorskip, same discipline as the two below.
-    "sqlglot>=25.0",
     # Dev/test-only: drives tests/test_roundtrip_properties.py. Guarded there by
     # pytest.importorskip("hypothesis"), same discipline as jsonschema above --
     # the package's only runtime dependency stays PyYAML. Same dev-group
@@ -55,6 +49,19 @@ keywords = [
 ]
 dependencies = [
     "PyYAML>=6.0",
+    # Reads the portable OSSIE_SQL_2026/ANSI_SQL dialect. Promoted from the dev
+    # group when the translator stopped matching single calls by name and began
+    # parsing: operator precedence, CASE, CAST, EXTRACT, POSITION, FILTER,
+    # WITHIN GROUP, OVER and typed literals are all in `OssieExpression.g4`, and
+    # hand-rolling them is where silent defects live. It is the house parser
+    # here -- databricks, snowflake, tableau, dbt, bigquery and nine more ship
+    # it at runtime -- and `interop/contracts.py` already reads OSSIE_SQL_2026
+    # with it.
+    #
+    # It parses; it does not validate. sqlglot accepts 18 of the 25 expressions
+    # in `ossie/compliance/expressions/invalid.txt`, so what this package may
+    # lower is an explicit allowlist of node types, not whatever parses.
+    "sqlglot>=25.0",
 ]
 
 [project.scripts]

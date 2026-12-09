@@ -212,7 +212,9 @@ def test_unknown_source_columns_and_unsupported_formulas_are_reported():
     model["datasets"][0]["fields"][1]["expression"] = {"sql": "ABS(unknown_raw)"}
     model["datasets"][0]["metrics"] = [
         {"name": "missing_field", "expression": {"sql": "SUM(absolute)"}},
-        {"name": "unsupported", "expression": {"sql": "SUM(amount) + 1"}},
+        # SIGN is refused, not merely unimplemented: its template returns 0
+        # for a NULL input where SQL returns NULL.
+        {"name": "unsupported", "expression": {"sql": "SUM(SIGN(amount))"}},
     ]
     result = convert(model)
     assert not _formulas(result)

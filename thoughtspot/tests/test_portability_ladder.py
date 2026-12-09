@@ -49,24 +49,25 @@ from ossie_thoughtspot import ossie_to_thoughtspot
 LADDER = Path(__file__).resolve().parents[2] / "ossie" / "compliance" / "portability"
 
 #: fixture stem -> ERROR-severity issues raised converting it, as of this commit.
-#: M0 and M2 are clean because a bare aggregate over one column is the single
-#: shape `_match_ansi_call` reaches. M1 is the first rung needing arithmetic
-#: (`amount * 1.1`), and everything above it compounds that.
+#: Parsing took M1 (arithmetic), the filtered-aggregate M3 pair (CASE inside an
+#: aggregate), M4 and M5's metric reference (a NULLIF-guarded ratio) to clean.
+#: What remains: the FILTER clause (M3), an aggregate reference (M5), the date
+#: functions DATE_TRUNC and DATEDIFF (M6), and windows (M7, M8).
 EXPECTED_ERRORS = {
     "m0_ansi_qualified": 0,
     "m0_ossiesql_qualified": 0,
     "m0_sum_bare": 0,
-    "m1_scalar_field": 1,
+    "m1_scalar_field": 0,
     "m2_aggregates_bare": 0,
     "m2_aggregates_qualified": 0,
     "m3_filter_clause_bare": 1,
     "m3_filter_clause_qualified": 1,
-    "m3_filtered_agg_bare": 1,
-    "m3_filtered_agg_qualified": 1,
-    "m4_cross_dataset": 1,
+    "m3_filtered_agg_bare": 0,
+    "m3_filtered_agg_qualified": 0,
+    "m4_cross_dataset": 0,
     "m5_agg_ref": 1,
-    "m5_metric_ref": 1,
-    "m6_date_scalars": 3,
+    "m5_metric_ref": 0,
+    "m6_date_scalars": 2,
     "m7_window_order": 3,
     "m8_ratio_to_total": 2,
 }
@@ -109,9 +110,10 @@ def test_each_rung_converts_as_pinned(name):
 def test_the_rung_this_converter_falls_off_at():
     """The headline, stated once so it cannot drift from the table above.
 
-    M0 and M2 convert cleanly; M1 does not. The converter handles a bare
-    aggregate over one column and nothing that combines anything, which is
-    the whole finding in one assertion.
+    M0 to M2 convert cleanly, so the converter no longer falls off at the
+    second rung; the first failure is M3's FILTER clause. Before the translator
+    parsed its input it handled a bare aggregate over one column and nothing
+    that combined anything, and fell off at M1.
     """
     _require_ladder()
     clean = {n for n, count in EXPECTED_ERRORS.items() if count == 0}
@@ -119,6 +121,11 @@ def test_the_rung_this_converter_falls_off_at():
         "m0_ansi_qualified",
         "m0_ossiesql_qualified",
         "m0_sum_bare",
+        "m1_scalar_field",
         "m2_aggregates_bare",
         "m2_aggregates_qualified",
+        "m3_filtered_agg_bare",
+        "m3_filtered_agg_qualified",
+        "m4_cross_dataset",
+        "m5_metric_ref",
     }

@@ -46,7 +46,7 @@ pip install apache-ossie-thoughtspot        # once published to PyPI
 pip install -e .
 ```
 
-The only runtime dependency is `PyYAML`. Python 3.10+.
+Runtime dependencies are `PyYAML` and `sqlglot`. Python 3.10+.
 
 ## Usage
 
