@@ -250,3 +250,26 @@ def test_a_construct_the_warehouses_disagree_on_is_refused(expr):
     out, codes = _lower(expr)
     assert out is None
     assert codes == ["TS-EXPR-ANSI-UNMATCHED"]
+
+
+@pytest.mark.parametrize(
+    ("expr", "expected"),
+    [
+        # Each was refused as a placeholder or cast found inside quoted text.
+        ("s ILIKE '%@x.com%'", "sql_bool_op ( \"{0} ILIKE {1}\" , [D::s] , '%@x.com%' )"),
+        ("s = 'Why?'", "[D::s] = 'Why?'"),
+        ("s = 'a::b'", "[D::s] = 'a::b'"),
+        # This file's resolver keeps the quotes it is handed.
+        ('"a?b" + 1', '[D::"a?b"] + 1'),
+    ],
+)
+def test_quoted_text_is_not_read_as_a_placeholder(expr, expected):
+    out, _ = _lower(expr)
+    assert out == expected
+
+
+@pytest.mark.parametrize("expr", ["x = ?", "x = @v", "x = :v", "x::int", "s = 'a{b'"])
+def test_a_placeholder_outside_quotes_and_any_brace_are_still_refused(expr):
+    out, codes = _lower(expr)
+    assert out is None
+    assert codes == ["TS-EXPR-ANSI-UNSTRUCTURED"]

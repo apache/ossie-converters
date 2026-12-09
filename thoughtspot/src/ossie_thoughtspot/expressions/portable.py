@@ -802,9 +802,21 @@ def _lower(node: exp.Expression, resolve: Resolver, log: IssueLog, *, object_ref
     raise _Refused(f"{type(node).__name__} is not a construct this converter lowers")
 
 
+_QUOTED = re.compile(r"'(?:[^']|'')*'|\"(?:[^\"]|\"\")*\"")
+
+
 def _refuse_on_sight(expr: str) -> str | None:
+    """A reason to refuse before parsing, or None.
+
+    The patterns read the expression with its string literals and quoted
+    identifiers blanked, so `'%@example.com%'` or `'Why?'` is not taken for a
+    placeholder. The brace check reads the text as written: a brace is refused
+    wherever it appears.
+    """
+    unquoted = _QUOTED.sub("''", expr)
     for pattern, reason in _REFUSE_ON_SIGHT:
-        if pattern.search(expr):
+        text = expr if pattern.pattern == r"\{" else unquoted
+        if pattern.search(text):
             return reason
     return None
 
