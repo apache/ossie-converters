@@ -173,13 +173,32 @@ so colliding display names are allocated distinct names and formula ids, with a
 warning. Import continues to produce model-scoped Ossie metrics. Native
 `THOUGHTSPOT` expressions still take precedence and are preserved verbatim.
 
-Portable translation remains limited to reference expressions and catalogued
-single-argument calls: the existing aggregate forms, `ZEROIFNULL`, `NULLIFZERO`,
-`ABS`, `LOWER` and `UPPER`. The existing null-handling mappings preserve the distinction
-between NULL and zero: `ZEROIFNULL(x)` becomes `ifnull ( x , 0 )`, while
-`NULLIFZERO(x)` becomes `nullif ( x , 0 )`. These work in both field and metric
-expressions. Other scalar catalog rows, general arithmetic, windows and more
-general `AGG` composition remain unsupported and are reported rather than approximated.
+Portable expressions are parsed with sqlglot and lowered node by node:
+arithmetic and comparison operators with their precedence, `AND`/`OR`/`NOT`,
+`CASE` in both forms, `IN`, `BETWEEN`, `IS [NOT] NULL`, `IS [NOT] DISTINCT FROM`,
+`LIKE` and `ILIKE`, and the specification's aggregate, string, math,
+conditional, cast and date functions where ThoughtSpot has an exact form. A
+catalog call row is reachable only once it is checked to be substitutable with
+the same NULL behaviour as SQL (`_VETTED_CALLS` in `expressions/portable.py`);
+the string, cast and date functions have rules of their own in the same module.
+Some examples:
+`ZEROIFNULL(x)` becomes `ifnull ( x , 0 )`, and `NULLIFZERO(x)` becomes
+`if ( x = 0 ) then null else x`, since ThoughtSpot has no `nullif`;
+`ROUND(x, 2)` becomes `round ( x , 0.01 )`, since ThoughtSpot's second
+argument is an increment; `DATEDIFF(day, a, b)` becomes `diff_days ( b , a )`.
+A few constructs go through the warehouse as a `sql_*_op` pass-through, where
+ThoughtSpot's native function differs: `LIKE` (ThoughtSpot's string matching
+ignores case), `MOD` over a non-integer operand, `TRIM`, `REPLACE`, and casts
+to `BIGINT` or `DECIMAL(p, s)`.
+
+A construct is refused, and reported, when warehouses disagree on it and the
+specification does not settle it: `DATEDIFF` over weeks or units below a day,
+`DAYOFWEEK` and `WEEK` numbering, casts to strings or timestamps, and
+`DATE_TRUNC` below a day. Windows, `FILTER (WHERE ...)`, `WITHIN GROUP`,
+`POSITION` and more general `AGG` composition are not translated yet. One
+difference is accepted rather than refused: ThoughtSpot compares strings
+without regard to case, so `=`, `IN`, `CONTAINS` and `STARTSWITH` over strings
+match more rows than a case-sensitive warehouse would, on data of mixed case.
 A direct `AGG(source.measure)` continues to use the pre-aggregated measure-column
 path: it requires a declared metric datatype and cannot be replaced by an ordinary
 aggregate or read as a physical source column.
