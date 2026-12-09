@@ -859,17 +859,41 @@ def _pre_aggregated_source_measure(metric: dict) -> str | None:
     pre-aggregated measure as a COLUMN, and a composite is not one.
     """
     for entry in portable_expression_entries(metric.get("expression")):
-        expr = (entry.get("expression") or "").strip()
-        call = formula.split_call(expr)
-        if call is None:
-            continue
-        name, args = call
-        if name.upper() != "AGG" or len(args) != 1:
-            continue
-        qualifier, _, column = args[0].strip().partition(".")
-        if qualifier.casefold() == _SOURCE_QUALIFIER and column:
+        column = _agg_source_column(entry.get("expression"))
+        if column is not None:
             return column
     return None
+
+
+def _agg_source_column(expression: Any) -> str | None:
+    """`x` when `expression` is exactly `AGG(source.x)`, else `None`."""
+    call = formula.split_call((expression or "").strip() if isinstance(expression, str) else "")
+    if call is None:
+        return None
+    name, args = call
+    if name.upper() != "AGG" or len(args) != 1:
+        return None
+    qualifier, _, column = args[0].strip().partition(".")
+    if qualifier.casefold() == _SOURCE_QUALIFIER and column:
+        return column
+    return None
+
+
+def _portable_says_agg_source(metric: dict, column: str) -> bool:
+    """Whether the metric's portable expression is itself `AGG(source.column)`.
+
+    `_pre_aggregated_source_measure` reads every dialect entry, so a
+    vendor-only `AGG(source.x)` beside a portable `SUM(amount)` still makes a
+    pre-aggregated column. `AGG(dataset.metric)` means the portable
+    expression, so it reads that column only when every portable entry agrees.
+    """
+    portable = [
+        e for e in portable_expression_entries(metric.get("expression"))
+        if e.get("dialect") in PORTABLE_DIALECTS_ACCEPTED
+    ]
+    return bool(portable) and all(
+        _agg_source_column(e.get("expression")) == column for e in portable
+    )
 
 
 def _is_pre_aggregated(column: dict) -> bool:
@@ -3031,7 +3055,8 @@ def build_model(semantic_model: dict, tables: Sequence[TmlDocument], log: IssueL
                 # over a pre-aggregated column compiles to AGG(column) in the
                 # consuming query (live-probed on a cluster against a Snowflake
                 # semantic view), which is what AGG(dataset.metric) means.
-                if isinstance(metric.get("name"), str) and _declared_name(dataset):
+                if (isinstance(metric.get("name"), str) and _declared_name(dataset)
+                        and _portable_says_agg_source(metric, source_measure)):
                     metric_bindings[(_declared_name(dataset), metric["name"])] = (
                         f"[{entry['column_id']}]"
                     )
@@ -3078,6 +3103,21 @@ def build_model(semantic_model: dict, tables: Sequence[TmlDocument], log: IssueL
         rather than read row by row.
         """
         if len(parts) != 2:
+            return None
+        # Counted over every declared metric, not only those bound: a binding
+        # is stored by exact name, so a second metric of the same name
+        # overwrites the first, and which one wins depends on order.
+        declared = [
+            (owner, metric.get("name"))
+            for dataset in semantic_model.get("datasets") or []
+            if isinstance(dataset, dict) and (owner := _declared_name(dataset))
+            for metric in dataset.get("metrics") or []
+            if isinstance(metric, dict) and isinstance(metric.get("name"), str)
+        ]
+        if sum(
+            1 for owner, name in declared
+            if _identifier_matches(parts[0], owner) and _identifier_matches(parts[1], name)
+        ) > 1:
             return None
         candidates = [
             value for (owner, name), value in metric_bindings.items()

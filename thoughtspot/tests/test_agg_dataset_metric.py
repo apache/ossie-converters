@@ -261,4 +261,55 @@ def test_a_dataset_named_by_a_number_does_not_stop_agg_resolution():
     })
     doc["metrics"] = [{"name": "m", "expression": _expr("AGG(sales.total_amount) * 2"),
                        "datatype": "Decimal"}]
-    convert(doc)  # must not raise
+    assert _formulas_of(convert(doc))["m"] == "[formula_total_amount] * 2"
+
+
+def test_a_number_named_dataset_with_a_pre_aggregated_metric_does_not_crash():
+    doc = copy.deepcopy(BASE)
+    doc["datasets"].append({
+        "name": 2024, "source": "samples.sales.y2024",
+        "fields": [{"name": "n", "expression": _expr("n"), "datatype": "Integer"}],
+        "metrics": [{"name": "saved", "expression": _expr("AGG(source.saved_total)"),
+                     "datatype": "Decimal"}],
+    })
+    doc["metrics"] = [{"name": "m", "expression": _expr("AGG(sales.total_amount) * 2"),
+                       "datatype": "Decimal"}]
+    assert _formulas_of(convert(doc))["m"] == "[formula_total_amount] * 2"
+
+
+def _formulas_of(result):
+    model = result.documents.model
+    body = model if isinstance(model, dict) else model.body
+    return {f["name"]: f["expr"] for f in body.get("formulas") or []}
+
+
+@pytest.mark.parametrize("first_is_pre_aggregated", [True, False])
+def test_agg_of_a_duplicated_metric_name_is_refused(first_is_pre_aggregated):
+    # Which one a binding by name would read depends on declaration order.
+    pre = {"name": "saved", "expression": _expr("AGG(source.saved_total)"),
+           "datatype": "Decimal"}
+    plain = {"name": "saved", "expression": _expr("SUM(amount)"), "datatype": "Decimal"}
+    formulas, _, issues = _convert(
+        [{"name": "m", "expression": _expr("AGG(sales.saved) * 2"), "datatype": "Decimal"}],
+        dataset_metrics=[pre, plain] if first_is_pre_aggregated else [plain, pre],
+    )
+    assert "m" not in formulas
+    assert _untranslatable(issues, "m")
+
+
+def test_a_vendor_only_agg_source_is_not_read_as_the_metric():
+    # The portable expression says SUM(amount); only the SNOWFLAKE entry says
+    # AGG(source.rev). AGG(sales.m) means the portable one, never column rev.
+    formulas, _, issues = _convert(
+        [{"name": "mm", "expression": _expr("AGG(sales.m) * 2"), "datatype": "Decimal"}],
+        dataset_metrics=[{
+            "name": "m", "datatype": "Decimal",
+            "expression": {"nonportable_dialects": [
+                {"dialect": "SNOWFLAKE", "expression": "AGG(source.rev)"},
+                {"dialect": "OSSIE_SQL_2026", "expression": "SUM(amount)"},
+            ]},
+        }],
+    )
+    assert "rev" not in (formulas.get("mm") or "")
+    assert "mm" not in formulas
+    assert _untranslatable(issues, "mm")
