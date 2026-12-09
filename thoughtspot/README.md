@@ -176,7 +176,7 @@ warning. Import continues to produce model-scoped Ossie metrics. Native
 Portable expressions are parsed with sqlglot and lowered node by node:
 arithmetic and comparison operators with their precedence, `AND`/`OR`/`NOT`,
 `CASE` in both forms, `IN`, `BETWEEN`, `IS [NOT] NULL`, `IS [NOT] DISTINCT FROM`,
-`LIKE` and `ILIKE`, and the specification's aggregate, string, math,
+`LIKE` and `ILIKE`, `FILTER (WHERE ...)` on an aggregate that ignores NULL, and the specification's aggregate, string, math,
 conditional, cast and date functions where ThoughtSpot has an exact form. A
 catalog call row is reachable only once it is checked to be substitutable with
 the same NULL behaviour as SQL (`_VETTED_CALLS` in `expressions/portable.py`);
@@ -185,16 +185,21 @@ Some examples:
 `ZEROIFNULL(x)` becomes `ifnull ( x , 0 )`, and `NULLIFZERO(x)` becomes
 `if ( x = 0 ) then null else x`, since ThoughtSpot has no `nullif`;
 `ROUND(x, 2)` becomes `round ( x , 0.01 )`, since ThoughtSpot's second
-argument is an increment; `DATEDIFF(day, a, b)` becomes `diff_days ( b , a )`.
+argument is an increment; `DATEDIFF(day, a, b)` becomes `diff_days ( b , a )`,
+the boundaries crossed, as the specification defines it. A week starts on
+Monday whatever the warehouse session says, so `DATE_TRUNC('week', d)` is built
+from `day_number_of_week` rather than `start_of_week`, which follows
+Snowflake's `WEEK_START`. `GREATEST` and `LEAST` return NULL when any argument
+is NULL, tested explicitly, since Databricks's own functions skip a NULL.
 A few constructs go through the warehouse as a `sql_*_op` pass-through, where
 ThoughtSpot's native function differs: `LIKE` (ThoughtSpot's string matching
 ignores case), `MOD` over a non-integer operand, `TRIM`, `REPLACE`, and casts
 to `BIGINT` or `DECIMAL(p, s)`.
 
 A construct is refused, and reported, when warehouses disagree on it and the
-specification does not settle it: `DATEDIFF` over weeks or units below a day,
-`DAYOFWEEK` and `WEEK` numbering, casts to strings or timestamps, and
-`DATE_TRUNC` below a day. Windows, `FILTER (WHERE ...)`, `WITHIN GROUP`,
+specification does not settle it: `DATEDIFF` in hours or seconds, week
+numbering, whether `SECOND` keeps its fraction, casts to strings or timestamps,
+and `DATE_TRUNC` below a day. Windows, `WITHIN GROUP`,
 `POSITION` and more general `AGG` composition are not translated yet. One
 difference is accepted rather than refused: ThoughtSpot compares strings
 without regard to case, so `=`, `IN`, `CONTAINS` and `STARTSWITH` over strings

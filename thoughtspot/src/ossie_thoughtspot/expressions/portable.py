@@ -119,10 +119,6 @@ _NULLARY: dict[type, str] = {
 #:   case. The same pattern as NULLIFZERO, and the faithful denominator guard
 #:   (`safe_divide` is not: it returns 0).
 #: - NVL2: `if ( not ( isnull ( a ) ) ) then b else c`, NULL tested exactly.
-#: - GREATEST, LEAST: ThoughtSpot's row-wise `greatest` and `least`, as
-#:   ts-cli emits them. Over a NULL argument they give what the warehouse's
-#:   own GREATEST gives (NULL on Snowflake, the largest non-null on
-#:   Databricks); the specification does not say, so neither is imposed.
 _VETTED_CALLS = frozenset({
     "SUM(expr)", "COUNT(expr)", "AVG(expr)", "MIN(expr)", "MAX(expr)",
     "STDDEV(expr)", "STDDEV_POP(expr)", "STDDEV_SAMP(expr)",
@@ -132,7 +128,6 @@ _VETTED_CALLS = frozenset({
     "ZEROIFNULL(expr)", "NULLIFZERO(expr)",
     "COALESCE(expr1, expr2, ...)", "NULLIF(expr1, expr2)",
     "NVL2(expr, not_null_result, null_result)",
-    "GREATEST(x, y, ...)", "LEAST(x, y, ...)",
 })
 
 #: Nodes whose rendering is already delimited, so embedding it in an operator
@@ -410,15 +405,22 @@ def _passthrough(template: str, variant: Variant, args: list[str], log: IssueLog
 
 #: A date part read with EXTRACT, DATE_PART or its own function, and the native
 #: function for it. ts-cli's Snowflake and Databricks translators emit these
-#: same forms. WEEK and DAYOFWEEK are absent on purpose: the specification does
-#: not say how either is numbered, and Snowflake and Databricks disagree.
+#: same forms. DAYOFWEEK is the ISO day number in the specification, Monday 1
+#: to Sunday 7, which `day_number_of_week` is on every warehouse: it compiles
+#: to fixed arithmetic, not to the warehouse's week setting. Only the part is
+#: read so: a bare DAYOFWEEK() function is not in the specification, and
+#: Snowflake's numbers Sunday 0. WEEK is absent: the specification does not
+#: yet say how weeks are numbered.
 _DATE_PART_FUNCTIONS = {
     "YEAR": "year", "QUARTER": "quarter_number", "MONTH": "month_number",
     "DAY": "day", "DAYOFYEAR": "day_number_of_year", "HOUR": "hour_of_day",
+    "DAYOFWEEK": "day_number_of_week",
 }
 #: Parts with no native function, read through the warehouse in the ANSI
-#: spelling, which BigQuery accepts as well (it has no MINUTE()).
-_DATE_PART_PASSTHROUGH = ("MINUTE", "SECOND")
+#: spelling, which BigQuery accepts as well (it has no MINUTE()). SECOND is
+#: absent: warehouses disagree on whether it keeps the fraction of a second,
+#: and the specification has not yet settled it.
+_DATE_PART_PASSTHROUGH = ("MINUTE",)
 
 _DATE_PART_NODES = {
     cls: part for cls, part in (
@@ -429,21 +431,34 @@ _DATE_PART_NODES = {
     ) if cls is not None
 }
 
-#: DATE_TRUNC parts. 'week' is Monday in the specification and `start_of_week`
-#: is Monday in ThoughtSpot (ts-cli's formula_week). Parts below a day need a
-#: pass-through whose spelling is not portable (BigQuery has TIMESTAMP_TRUNC).
+#: DATE_TRUNC parts. Parts below a day need a pass-through whose spelling is
+#: not portable (BigQuery has TIMESTAMP_TRUNC).
 _TRUNC_FUNCTIONS = {
-    "DAY": "date", "WEEK": "start_of_week", "MONTH": "start_of_month",
+    "DAY": "date", "MONTH": "start_of_month",
     "QUARTER": "start_of_quarter", "YEAR": "start_of_year",
 }
 
-#: DATEDIFF parts, as boundaries crossed, the reading the catalog's DATEDIFF
-#: row already takes and Snowflake's. ThoughtSpot takes the end date first.
-#: Week and sub-day parts are refused: warehouses differ on whether they count
-#: boundaries or whole units elapsed, and the specification does not say.
+
+def _week_start(value: str) -> str:
+    """DATE_TRUNC('week', d): the Monday on or before d.
+
+    Not `start_of_week`, which compiles to the warehouse's own week truncation
+    and so follows its session week start (Snowflake's WEEK_START). The
+    specification's week starts on Monday whatever the session says, and
+    `day_number_of_week` is Monday 1 on every warehouse.
+    """
+    return f"add_days ( date ( {value} ) , 0 - ( day_number_of_week ( {value} ) - 1 ) )"
+
+#: DATEDIFF parts. The specification counts the boundaries of the part crossed,
+#: weeks starting on Monday, and each of these functions counts exactly that:
+#: `diff_weeks` with a fixed Monday start, `diff_minutes` from a fixed epoch.
+#: ThoughtSpot takes the end date first. HOUR is refused: `diff_hours` counts
+#: hours in UTC, so on a timestamp with a half-hour offset it differs from the
+#: local boundaries. SECOND is refused: `diff_time` compiles to TIMESTAMPDIFF,
+#: which counts whole seconds elapsed on Databricks.
 _DIFF_FUNCTIONS = {
-    "DAY": "diff_days", "MONTH": "diff_months", "QUARTER": "diff_quarters",
-    "YEAR": "diff_years",
+    "DAY": "diff_days", "WEEK": "diff_weeks", "MONTH": "diff_months",
+    "QUARTER": "diff_quarters", "YEAR": "diff_years", "MINUTE": "diff_minutes",
 }
 
 _ISO_DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
@@ -538,6 +553,47 @@ def _lower_substring(node: exp.Substring, operand, log: IssueLog, *, object_ref:
     return _passthrough(template, Variant.STRING, args, log, object_ref=object_ref)
 
 
+#: Aggregates that ignore NULL inputs. For these the specification states
+#: `AGG(x) FILTER (WHERE p)` equals `AGG(CASE WHEN p THEN x END)`.
+_NULL_IGNORING_AGGREGATES = tuple(
+    cls for cls in (getattr(exp, n, None) for n in (
+        "Sum", "Count", "Avg", "Min", "Max", "Stddev", "StddevPop", "StddevSamp",
+        "Variance", "VariancePop", "Median", "ApproxDistinct"))
+    if cls is not None
+)
+
+
+def _filter_as_case(node: exp.Filter) -> exp.Expression:
+    """`AGG(x) FILTER (WHERE p)` as `AGG(CASE WHEN p THEN x END)`.
+
+    The specification's own rewrite, exact for an aggregate that ignores NULL
+    inputs. `COUNT(*)` counts the rows where `p` holds, as `COUNT(CASE WHEN p
+    THEN 1 END)`. Any other aggregate, or a filter on a non-aggregate, is
+    refused.
+    """
+    agg, where = node.this, node.expression
+    if not isinstance(agg, _NULL_IGNORING_AGGREGATES) or not isinstance(where, exp.Where):
+        raise _Refused("FILTER on something other than an aggregate that ignores NULL")
+    predicate = where.this
+    agg = agg.copy()
+
+    def guarded(value: exp.Expression) -> exp.Expression:
+        return exp.Case(ifs=[exp.If(this=predicate.copy(), true=value.copy())])
+
+    inner = agg.this
+    if isinstance(inner, exp.Star):
+        agg.set("this", guarded(exp.Literal.number(1)))
+    elif isinstance(inner, exp.Distinct):
+        if len(inner.expressions) != 1:
+            raise _Refused("COUNT(DISTINCT) needs exactly one operand")
+        inner.set("expressions", [guarded(inner.expressions[0])])
+    elif inner is None or agg.expressions:
+        raise _Refused("FILTER on an aggregate of other than one argument")
+    else:
+        agg.set("this", guarded(inner))
+    return agg
+
+
 def _lower_function(node: exp.Expression, operand, log: IssueLog, *,
                     object_ref: str) -> str | None:
     """The specification's functions ported from ts-cli, or None for any other node.
@@ -622,6 +678,8 @@ def _lower_function(node: exp.Expression, operand, log: IssueLog, *,
                           object_ref=object_ref)
     if type(node) is exp.DateTrunc:
         part = _part_name(node.args["unit"]) if node.args.get("unit") is not None else None
+        if part == "WEEK":
+            return _week_start(operand(node.this))
         if part not in _TRUNC_FUNCTIONS:
             raise _Refused(f"DATE_TRUNC to {part} has no portable ThoughtSpot form")
         return f"{_TRUNC_FUNCTIONS[part]} ( {operand(node.this)} )"
@@ -640,6 +698,22 @@ def _lower_function(node: exp.Expression, operand, log: IssueLog, *,
         if part not in forms:
             raise _Refused(f"DATEADD in {part} units has no agreed ThoughtSpot form")
         return forms[part]
+    if type(node) in (exp.Greatest, exp.Least):
+        # NULL if any argument is NULL, the SQL standard's rule and the one
+        # agreed for the specification. ThoughtSpot's `greatest` follows the
+        # warehouse's, and Databricks skips a NULL, so the guard is explicit.
+        nodes = [node.this, *node.expressions]
+        args = [operand(a) for a in nodes]
+        fn = "greatest" if type(node) is exp.Greatest else "least"
+        call = f"{fn} ( {' , '.join(args)} )"
+        # A literal other than NULL cannot be NULL, so it needs no test.
+        nullable = [a for n, a in zip(nodes, args)
+                    if not (isinstance(n, exp.Literal) or isinstance(n, exp.Neg)
+                            and isinstance(n.this, exp.Literal))]
+        if not nullable:
+            return call
+        guard = " or ".join(f"isnull ( {a} )" for a in nullable)
+        return f"( if ( {guard} ) then null else {call} )"
     return None
 
 
@@ -728,6 +802,9 @@ def _lower(node: exp.Expression, resolve: Resolver, log: IssueLog, *, object_ref
         default = node.args.get("default")
         out += operand(default) if default is not None else "null"
         return f"( {out} )"
+
+    if isinstance(node, exp.Filter):
+        return recur(_filter_as_case(node))
 
     if isinstance(node, exp.Count):
         inner = node.this

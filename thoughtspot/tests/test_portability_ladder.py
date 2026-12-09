@@ -60,8 +60,8 @@ EXPECTED_ERRORS = {
     "m1_scalar_field": 0,
     "m2_aggregates_bare": 0,
     "m2_aggregates_qualified": 0,
-    "m3_filter_clause_bare": 1,
-    "m3_filter_clause_qualified": 1,
+    "m3_filter_clause_bare": 0,
+    "m3_filter_clause_qualified": 0,
     "m3_filtered_agg_bare": 0,
     "m3_filtered_agg_qualified": 0,
     "m4_cross_dataset": 0,
@@ -110,8 +110,8 @@ def test_each_rung_converts_as_pinned(name):
 def test_the_rung_this_converter_falls_off_at():
     """The headline, stated once so it cannot drift from the table above.
 
-    M0 to M2 convert cleanly, so the converter no longer falls off at the
-    second rung; the first failure is M3's FILTER clause. Before the translator
+    M0 to M4 convert cleanly, and so does M6; the first failure is M5's
+    AGG() over a dataset metric. Before the translator
     parsed its input it handled a bare aggregate over one column and nothing
     that combined anything, and fell off at M1.
     """
@@ -124,6 +124,8 @@ def test_the_rung_this_converter_falls_off_at():
         "m1_scalar_field",
         "m2_aggregates_bare",
         "m2_aggregates_qualified",
+        "m3_filter_clause_bare",
+        "m3_filter_clause_qualified",
         "m3_filtered_agg_bare",
         "m3_filtered_agg_qualified",
         "m4_cross_dataset",

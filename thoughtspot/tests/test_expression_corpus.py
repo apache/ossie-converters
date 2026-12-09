@@ -96,6 +96,14 @@ TRANSLATES_CORRECTLY = {
     "DATEADD(month, -1, order_date)": "add_months ( [D::order_date] , (- 1) )",
     "str LIKE 'a%'": 'sql_bool_op ( "{0} LIKE {1}" , [D::str] , \'a%\' )',
     "str NOT LIKE 'a%'": 'sql_bool_op ( "{0} NOT LIKE {1}" , [D::str] , \'a%\' )',
+    "SUM(amount) FILTER (WHERE status = 'completed')":
+        "sum ( ( if ( [D::status] = 'completed' ) then [D::amount] else null ) )",
+    "sum(amount) filter (where status = 'completed')":
+        "sum ( ( if ( [D::status] = 'completed' ) then [D::amount] else null ) )",
+    "COUNT(*) FILTER (WHERE status = 'completed')":
+        "count ( ( if ( [D::status] = 'completed' ) then 1 else null ) )",
+    "COUNT(DISTINCT customer_id) FILTER (WHERE status = 'completed')":
+        "unique count ( ( if ( [D::status] = 'completed' ) then [D::customer_id] else null ) )",
     "x IN (1, 2, 3)": "[D::x] in { 1 , 2 , 3 }",
     "x NOT IN ('a', 'b')": "not ( [D::x] in { 'a' , 'b' } )",
     "x IS NULL": "isnull ( [D::x] )",

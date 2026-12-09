@@ -160,8 +160,12 @@ PORTED = {
     "SQRT(a)": "sqrt ( [D::a] )",
     "POWER(a + 1, 2)": "pow ( ([D::a] + 1) , 2 )",
     "LN(a)": "ln ( [D::a] )",
-    "GREATEST(a, b, c)": "greatest ( [D::a] , [D::b] , [D::c] )",
-    "LEAST(a, 1)": "least ( [D::a] , 1 )",
+    # NULL if any argument is NULL, the rule agreed for the specification;
+    # Databricks's own GREATEST skips a NULL, so the guard is explicit.
+    "GREATEST(a, b, c)": "( if ( isnull ( [D::a] ) or isnull ( [D::b] ) or isnull ( [D::c] ) )"
+                         " then null else greatest ( [D::a] , [D::b] , [D::c] ) )",
+    "LEAST(a, 1)": "( if ( isnull ( [D::a] ) ) then null else least ( [D::a] , 1 ) )",
+    "LEAST(1, -2)": "least ( 1 , (- 2) )",
     # conditionals
     "IF(a > 1, b, c)": "( if ( ([D::a] > 1) ) then [D::b] else [D::c] )",
     "IFF(a > 1, b, c)": "( if ( ([D::a] > 1) ) then [D::b] else [D::c] )",
@@ -185,12 +189,15 @@ PORTED = {
     "DAYOFYEAR(d)": "day_number_of_year ( [D::d] )",
     "HOUR(t)": "hour_of_day ( [D::t] )",
     "MINUTE(t)": 'sql_int_op ( "EXTRACT(MINUTE FROM {0})" , [D::t] )',
-    "SECOND(t)": 'sql_int_op ( "EXTRACT(SECOND FROM {0})" , [D::t] )',
     "EXTRACT(QUARTER FROM d)": "quarter_number ( [D::d] )",
     "DATE_PART('month', d)": "month_number ( [D::d] )",
-    # truncation; 'week' is Monday in both the specification and ThoughtSpot
+    # ISO, Monday 1 to Sunday 7, as the specification defines the part.
+    "EXTRACT(DAYOFWEEK FROM d)": "day_number_of_week ( [D::d] )",
+    "DATE_PART('dayofweek', d)": "day_number_of_week ( [D::d] )",
+    # truncation. A week starts on Monday whatever the warehouse session says,
+    # so not start_of_week, which follows Snowflake's WEEK_START.
     "DATE_TRUNC('day', d)": "date ( [D::d] )",
-    "DATE_TRUNC('week', d)": "start_of_week ( [D::d] )",
+    "DATE_TRUNC('week', d)": "add_days ( date ( [D::d] ) , 0 - ( day_number_of_week ( [D::d] ) - 1 ) )",
     "DATE_TRUNC('month', d)": "start_of_month ( [D::d] )",
     "DATE_TRUNC(quarter, d)": "start_of_quarter ( [D::d] )",
     "DATE_TRUNC('year', d)": "start_of_year ( [D::d] )",
@@ -199,6 +206,15 @@ PORTED = {
     "DATEDIFF('month', d, e)": "diff_months ( [D::e] , [D::d] )",
     "DATEDIFF(quarter, d, e)": "diff_quarters ( [D::e] , [D::d] )",
     "DATEDIFF(year, d, e)": "diff_years ( [D::e] , [D::d] )",
+    # Boundaries crossed, weeks from Monday: diff_weeks's fixed start.
+    "DATEDIFF(week, d, e)": "diff_weeks ( [D::e] , [D::d] )",
+    "DATEDIFF(minute, d, e)": "diff_minutes ( [D::e] , [D::d] )",
+    # FILTER as the specification's CASE with no ELSE.
+    "SUM(a) FILTER (WHERE s = 'c')": "sum ( ( if ( [D::s] = 'c' ) then [D::a] else null ) )",
+    "COUNT(*) FILTER (WHERE s = 'c')": "count ( ( if ( [D::s] = 'c' ) then 1 else null ) )",
+    "COUNT(DISTINCT c) FILTER (WHERE s = 'c')":
+        "unique count ( ( if ( [D::s] = 'c' ) then [D::c] else null ) )",
+    "AVG(a + 1) FILTER (WHERE b)": "average ( ( if ( [D::b] ) then ([D::a] + 1) else null ) )",
     "DATEADD(day, 7, d)": "add_days ( [D::d] , 7 )",
     "DATEADD(week, 2, d)": "add_days ( [D::d] , ( 2 * 7 ) )",
     "DATEADD(month, n, d)": "add_months ( [D::d] , [D::n] )",
@@ -222,13 +238,21 @@ def test_datediff_reads_its_dates_in_the_specifications_order():
 @pytest.mark.parametrize(
     "expr",
     [
-        # Boundaries crossed on Snowflake, whole weeks elapsed on Databricks.
-        "DATEDIFF(week, d, e)",
+        # diff_hours counts in UTC, so a half-hour offset moves the boundaries;
+        # diff_time counts whole seconds elapsed on Databricks.
         "DATEDIFF(hour, d, e)",
-        # Numbering is not defined by the specification, and differs.
+        "DATEDIFF(second, d, e)",
+        # Not the specification's: Snowflake's DAYOFWEEK() numbers Sunday 0,
+        # and DOW is PostgreSQL's spelling of the same.
         "DAYOFWEEK(d)",
-        "EXTRACT(DAYOFWEEK FROM d)",
+        "EXTRACT(DOW FROM d)",
+        # Week numbering is not yet defined by the specification.
         "DATE_PART('week', d)",
+        # Whether SECOND keeps the fraction is not yet settled.
+        "SECOND(t)",
+        "EXTRACT(SECOND FROM t)",
+        # FILTER only on an aggregate that ignores NULL inputs.
+        "ROUND(a) FILTER (WHERE b)",
         # No portable spelling below a day.
         "DATE_TRUNC('hour', t)",
         "DATEADD(quarter, 1, d)",
