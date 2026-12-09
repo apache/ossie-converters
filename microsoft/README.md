@@ -679,6 +679,24 @@ away from zero, for a literal `d` of at least 0 (the spec defines `d` as decimal
 DAX also accepts a negative `d`). `SUBSTITUTE` and `EXACT` are not translated:
 both are case-sensitive in DAX, and whether `REPLACE` or a text comparison is depends on
 the engine's collation, which the spec does not fix.
+
+**Fixed-decimal rounding is not reproduced.** A Power BI `decimal` column ("Fixed Decimal
+Number") has four decimal places, and DAX rounds some arithmetic on it to four places: a
+fixed decimal times a non-whole number (`[Price] * 1.2`), and a fixed decimal divided by a
+number (`[Price] / 3`). The translated SQL does not round. So a translated measure such as
+`SUM('Sales'[Price]) * 1.2`, which becomes `SUM(Sales.Price) * 1.2`, can differ from the DAX
+result from the fifth decimal place on: by at most 0.00005 per rounded operation, and a
+chain of such operations can add up. For example, a price of 10.0001 times 1.2 is 12.00012
+in SQL and 12.0001 in DAX.
+
+The converter does not warn about these measures and does not add `ROUND`. A measure
+declares no type, so the converter does not know that an aggregate over a `decimal` column
+is a fixed decimal; the difference is documented here instead. Calculated columns are
+stricter: a `decimal` column whose expression would need this rounding stays DAX (see
+below). Multiplying a fixed decimal by a whole number, and multiplying two fixed decimals,
+are not rounded to four places by DAX, so they agree with the SQL. `DIVIDE` is translated to
+the same SQL as `/`; whether DAX rounds its result the same way is not verified.
+
 Every other DAX function is refused with a reason, most of them from a per-function
 registry, for example:
 
@@ -694,9 +712,15 @@ spec's field expressions refer to source columns, not to other fields; a referen
 calculated column is expanded inline. A calculated column stores its value converted to
 its declared `dataType`, so a column whose expression is of another kind than that type
 (a number in a column declared as text) stays DAX. A calculated column declared `int64`
-or `decimal` always stays DAX, because DAX converts its value to a whole number or to a
-fixed decimal and the translator does not type numbers that finely yet; `double`,
-`string` and `boolean` columns are translated, and `automatic` or `unknown` declare
+holds a whole number and one declared `decimal` a fixed decimal, so it is translated
+only when its expression is one already by DAX's own typing, and no conversion is
+needed: integer literals, `int64` columns, `LEN` and the date parts are whole numbers,
+`decimal` columns are fixed decimals, `+`, `-` and `*` of whole numbers give a whole
+number, and `+` and `-` of fixed decimals and whole numbers, and `*` of a fixed decimal
+and a whole number, give a fixed decimal (a whole number also fits a `decimal` column).
+Any other number there (`/`, `DIVIDE`, a math function, a literal with a decimal point,
+a `double` column) stays DAX, because DAX would round or truncate it. `double`, `string`
+and `boolean` columns are translated as before, and `automatic` or `unknown` declare
 nothing. An aggregate (which in a calculated
 column ranges over the whole table), a measure, a column of another table (`RELATED`),
 and `TRIM`, `SUBSTITUTE`, `EXACT`, `VALUE`, `FIND`, `SEARCH` and `CONTAINSSTRING` are
@@ -710,8 +734,8 @@ be BLANK (DAX reads BLANK as 30 December 1899, SQL gives NULL): `YEAR`, `QUARTER
 `EDATE(date, n)` -> `DATEADD(month, n, date)` for a date, and `EOMONTH(date, n)` -> the
 day before the first of the month `n + 1` months on. `DATEDIFF` is refused: DAX counts
 the interval boundaries crossed, and the spec does not say whether its `DATEDIFF` does (apache/ossie#743).
-In a calculated column the date parts are translated when the column is declared `double`;
-declared `int64` it stays DAX for now, like every `int64` calculated column.
+In a calculated column the date parts are whole numbers, so they are translated in a
+column declared `int64` as well as in one declared `double`.
 
 ```
 LEFT([Code], 2)             ->  LEFT(code, 2)          (Code: isNullable false)
@@ -720,6 +744,10 @@ LEFT([Code], 2)             ->  LEFT(code, 2)          (Code: isNullable false)
                                 declared as text and its expression is a number value
 [Amount] / 3                ->  refused in a column declared as int64: DAX stores a
                                 whole number there, amount / 3 is not one
+[Quantity] * 2              ->  quantity * 2           (Quantity and the column: int64)
+[Quantity] * [Price]        ->  quantity * price       (Price and the column: decimal)
+[Price] * 1.2               ->  refused in a column declared as decimal: DAX rounds
+                                the product to four decimal places
 YEAR([Booked])              ->  YEAR(booked_on)        (Booked: a date, isNullable false)
 YEAR(MAX('Sales'[Date]))    ->  refused: a date that may be BLANK
 ```
