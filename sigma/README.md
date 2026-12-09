@@ -131,7 +131,7 @@ Path("data_model.json").write_text(json.dumps(result.output, indent=2))
 | Element (any other `kind`) | *not modeled* | Preserved verbatim in a model-level `nonportable_extensions` entry so `ossie-to-sigma` restores it unchanged |
 | Column (`formula`) | `OssieField.expression` | See [Expression translation](#expression-translation) |
 | Element `uniqueKeys` | `OssieDataset.primary_key` | Column ids resolved to field names; the raw `uniqueKeys` list (including any entry that failed to resolve) is also preserved in `nonportable_extensions` for exact round-trip reconstruction |
-| Element `metrics[]` | `OssieMetric` | Promoted to model level (Ossie metrics are not dataset-scoped); the formula is re-qualified with the owning dataset name |
+| Element `metrics[]` | `OssieMetric` | Imported at model level, with the formula re-qualified with the owning dataset name. Metric names that clash are renamed (see below) |
 | `relationships[]` (join keys) | `OssieRelationship` | See [Relationship resolution](#relationship-resolution) |
 | Column/element/relationship native `id` | *(preserved, not surfaced)* | Stashed in `nonportable_extensions` (`vendor_name: SIGMA`) so re-export can reuse Sigma's own stable ids rather than minting new ones — see [Stable ids](#stable-ids) |
 | Column `format` | `datatype` (coarse) + `nonportable_extensions` | Sigma has no column datatype, only a display format with two kinds (`number`, `datetime`); anything else becomes `Opaque`. By default, Ossie → Sigma writes a `number` kind for numeric columns only, and date columns and metrics get no `format`; pass `--format-defaults` (`format_defaults=`) to set defaults for `number` and `datetime`. The native format object is always preserved |
