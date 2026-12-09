@@ -462,6 +462,41 @@ def test_foreign_keys_covering_a_composite_primary_key_stay_one_relationship() -
     }
 
 
+@pytest.mark.parametrize(
+    ("source_columns", "target_columns"),
+    [
+        (["Account Ref", "tenant.code"], ["Account Key", 'Tenant "Code"']),
+        (["select", "source_scope"], ["from", "target_scope"]),
+    ],
+    ids=["spaces-dots-and-quotes", "reserved-identifiers"],
+)
+def test_relationship_fields_reference_quoted_physical_columns(
+    source_columns: list[str], target_columns: list[str]
+) -> None:
+    native = _physical_fk_native(
+        source_columns,
+        target_columns,
+        list(zip(source_columns, target_columns, strict=True)),
+        customers_pk=target_columns,
+    )
+    exported = convert_auto_ontology_to_ossie(yaml.safe_dump(native))
+    model = yaml.safe_load(exported)
+    [relationship] = model["relationships"]
+    datasets = {d["name"]: d for d in model["datasets"]}
+    for side, raw_columns in (("from", source_columns), ("to", target_columns)):
+        ds = datasets[relationship[side]]
+        fields = {f["name"]: f for f in ds["fields"]}
+        for field, raw in zip(relationship[f"{side}_columns"], raw_columns, strict=True):
+            assert field in fields
+            expression = fields[field]["expression"]["nonportable_dialects"][0]["expression"]
+            assert _simple_source_column(expression, ds["name"], "") == raw
+            if not raw.replace("_", "").isalnum() or raw in {"select", "from"}:
+                assert expression == '"' + raw.replace('"', '""') + '"'
+    assert datasets[relationship["to"]]["primary_key"] == relationship["to_columns"]
+    restored = yaml.safe_load(convert_ossie_to_auto_ontology(exported))
+    assert restored["data_layer"]["foreign_keys"] == native["data_layer"]["foreign_keys"]
+
+
 def test_a_composite_key_and_an_independent_link_are_kept_apart() -> None:
     native = _physical_fk_native(
         ["region", "referrer_code"],

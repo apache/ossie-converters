@@ -46,9 +46,10 @@ LEGACY_VENDOR_NAMES = {"NVIDIA_GSF", "GSF"}
 AUTO_ONTOLOGY_VENDOR_ALIASES = {NVIDIA_AUTO_ONTOLOGY_VENDOR, *LEGACY_VENDOR_NAMES}
 _ID_NAMESPACE = UUID("03d14261-6432-50fe-b099-77e8061af4f9")
 _SQL_GROUPS = ("manual", "table", "sql", "bridge_table")
+_BARE_COLUMN = r"[A-Za-z_][A-Za-z0-9_]*"
+_COLUMN_IDENTIFIER = rf'(?:{_BARE_COLUMN}|"(?:[^\"]|"")+")'
 _SIMPLE_COLUMN = re.compile(
-    r"^(?:(?P<qualifier>[A-Za-z_][A-Za-z0-9_]*)\.)?"
-    r"(?P<column>[A-Za-z_][A-Za-z0-9_]*)$"
+    rf"(?:(?P<qualifier>{_COLUMN_IDENTIFIER})\.)?(?P<column>{_COLUMN_IDENTIFIER})"
 )
 # A name tools can write unquoted, as in an ontology mapping's ``dataset.field``.
 _PLAIN_NAME = re.compile(r"[^\W\d]\w*")
@@ -374,8 +375,8 @@ def convert_ossie_to_auto_ontology(
             expressions = _normalize_expressions(field.get("expression"), field_name)
             selected = _pick_expression(expressions, field_name)
             field_sql[name][field_name] = selected
-            source_column = _simple_source_column(
-                selected, name, str(context["source"]["table"])
+            source_column = _passthrough_source_column(
+                field, selected, name, str(context["source"]["table"])
             )
             if source_column:
                 _add_catalog_column(context, source_column)
@@ -759,7 +760,7 @@ def convert_auto_ontology_to_ossie(
             term_columns[name].add(str(column["name"]))
             field: dict[str, Any] = {
                 "name": names["fields"][str(attribute["id"])],
-                "expression": _ossie_expression(str(column["name"])),
+                "expression": _ossie_column_expression(str(column["name"])),
             }
             datatype = _ossie_datatype(column["item"].get("type"))
             if datatype:
@@ -1518,7 +1519,7 @@ def _key_column_fields(
         field_expr = _field_expression_sql(field)
         if field_expr is None:
             continue
-        exposed.add(_simple_source_column(field_expr, name, ""))
+        exposed.add(_passthrough_source_column(field, field_expr, name, ""))
     key_columns = [
         *(dataset.get("primary_key") or []),
         *(column for key in dataset.get("unique_keys") or [] for column in key),
@@ -1538,7 +1539,7 @@ def _key_column_fields(
             continue
         field: dict[str, Any] = {
             "name": _unique_name(_ossie_identifier(column, "field"), taken),
-            "expression": _ossie_expression(column),
+            "expression": _ossie_column_expression(column),
         }
         datatype = _ossie_datatype(catalog_columns.get(column, {}).get("type"))
         if datatype:
@@ -1592,7 +1593,7 @@ def _field_names_by_column(dataset: Mapping[str, Any]) -> dict[str, str]:
         field_expr = _field_expression_sql(field)
         if field_expr is None:
             continue
-        column = _simple_source_column(field_expr, dataset_name, "")
+        column = _passthrough_source_column(field, field_expr, dataset_name, "")
         if column:
             names.setdefault(column, str(field["name"]))
     return names
@@ -2150,7 +2151,7 @@ def _field_columns(
             )
         except AutoOntologyConversionError:
             continue
-        column = _simple_source_column(expression, dataset_name, table_name)
+        column = _passthrough_source_column(field, expression, dataset_name, table_name)
         if column:
             columns.setdefault(name, column)
     return columns
@@ -2292,6 +2293,16 @@ def _pick_expression(expressions: list[dict[str, str]], name: str) -> str:
     raise AutoOntologyConversionError(f"{name!r} has no usable expression")
 
 
+def _passthrough_source_column(
+    field: Mapping[str, Any], expression: str, dataset_name: str, table_name: str
+) -> str | None:
+    # A native SQL attribute may project a single column but still have filters,
+    # limits, or joins in its original query. Retain that distinction on import.
+    if _auto_ontology_extension_data(field).get("entity") == "sql_attribute":
+        return None
+    return _simple_source_column(expression, dataset_name, table_name)
+
+
 def _simple_source_column(
     expression: str,
     dataset_name: str,
@@ -2300,10 +2311,15 @@ def _simple_source_column(
     match = _SIMPLE_COLUMN.fullmatch(expression.strip())
     if not match:
         return None
+    def unquote(identifier: str) -> str:
+        if identifier.startswith('"'):
+            return identifier[1:-1].replace('""', '"')
+        return identifier
+
     qualifier = match.group("qualifier")
-    if qualifier and qualifier not in (dataset_name, table_name):
+    if qualifier and unquote(qualifier) not in (dataset_name, table_name):
         return None
-    return match.group("column")
+    return unquote(match.group("column"))
 
 
 def _substitute_field_refs(
@@ -2870,6 +2886,13 @@ def _ossie_expression(expression: str, dialect: str = "ANSI_SQL") -> dict[str, A
             }
         ]
     }
+
+
+def _ossie_column_expression(column: str) -> dict[str, Any]:
+    """Render one physical identifier, not a SQL expression or a name path."""
+    if not re.fullmatch(_BARE_COLUMN, column) or column.casefold() in _SQL_RESERVED_NAMES:
+        column = exp.to_identifier(column, quoted=True).sql()
+    return _ossie_expression(column)
 
 
 def _ossie_datatype(sql_type: Any) -> str | None:
