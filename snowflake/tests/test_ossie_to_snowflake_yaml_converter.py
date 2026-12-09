@@ -481,13 +481,40 @@ class TestExtractExpression:
         assert len(w) == 1
         assert "my_field" in str(w[0].message)
 
-    def test_sql_only_returns_none_with_warning(self):
-        with warnings.catch_warnings(record=True) as w:
+    @pytest.mark.parametrize("expression", [
+        {"sql": "orders.amount"},
+        {"sql": "orders.amount", "nonportable_dialects": []},
+        {"sql": "orders.amount", "nonportable_dialects": None},
+    ])
+    def test_portable_sql_stands_alone(self, expression):
+        """The portable sql is the OSSIE_SQL_2026 expression and needs no dialect entry."""
+        with warnings.catch_warnings(record=True) as caught:
             warnings.simplefilter("always")
-            result = _extract_expression({"sql": "orders.amount"}, "my_field")
-        assert result is None
-        assert len(w) == 1
-        assert "my_field" in str(w[0].message)
+            assert _extract_expression(expression, "my_field") == "orders.amount"
+        assert not caught
+
+    def test_snowflake_preferred_over_portable_sql(self):
+        expression = {
+            "sql": "portable_expr",
+            "nonportable_dialects": [{"dialect": "SNOWFLAKE", "expression": "snow_expr"}],
+        }
+        assert _extract_expression(expression, "f") == "snow_expr"
+
+    @pytest.mark.parametrize("dialect, sql", [
+        ("ANSI_SQL", "ansi_expr"),
+        ("OSSIE_SQL_2026", "tagged_expr"),
+        ("BIGQUERY", "CAST(amount AS FLOAT64)"),
+        ("DAX", "dax_expr"),
+    ])
+    def test_portable_sql_preferred_over_other_dialects(self, dialect, sql):
+        expression = {
+            "sql": "portable_expr",
+            "nonportable_dialects": [{"dialect": dialect, "expression": sql}],
+        }
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            assert _extract_expression(expression, "f") == "portable_expr"
+        assert not caught
 
     def test_missing_expression_raises(self):
         with pytest.raises(OssieConversionError, match="Missing or malformed"):
@@ -789,6 +816,22 @@ class TestConvertOssieToSnowflake:
         ossie_yaml = _wrap_ossie(_minimal_model(description="A model"))
         result = yaml.safe_load(convert_ossie_to_snowflake(ossie_yaml))
         assert result["description"] == "A model"
+
+    def test_fields_and_metrics_with_only_portable_sql_are_kept(self):
+        model = _minimal_model(metrics=[{"name": "total", "expression": {"sql": "SUM(my_table.col1)"}}])
+        model["datasets"][0]["fields"] = [
+            {"name": "col1", "expression": {"sql": "col1"}, "dimension": {"is_time": False}},
+            {"name": "amount", "expression": {"sql": "amount * 2"}},
+        ]
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            result = yaml.safe_load(convert_ossie_to_snowflake(_wrap_ossie(model)))
+        assert not caught
+        table = result["tables"][0]
+        assert [(d["name"], d["expr"]) for d in table["dimensions"]] == [("col1", "col1")]
+        assert [(f["name"], f["expr"]) for f in table["facts"]] == [("amount", "amount * 2")]
+        metrics = table.get("metrics", []) + result.get("metrics", [])
+        assert [m["name"] for m in metrics] == ["total"]
 
     def test_model_with_relationships(self):
         model = _minimal_model(
