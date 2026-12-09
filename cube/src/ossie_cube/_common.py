@@ -158,6 +158,32 @@ class _Yaml12Loader(yaml.SafeLoader):
     """SafeLoader with YAML 1.2 boolean semantics."""
 
 
+class _OssieYamlLoader(_Yaml12Loader):
+    """YAML 1.2 loader that rejects repeated explicit Ossie object keys."""
+
+    def compose_mapping_node(self, anchor):
+        node = super().compose_mapping_node(anchor)
+        seen = set()
+        for key_node, _ in node.value:
+            if key_node.tag == "tag:yaml.org,2002:merge":
+                continue
+            if not isinstance(key_node, yaml.ScalarNode):
+                continue
+            # SafeLoader normalizes `!!value` keys to strings while flattening
+            # mappings, so compare them as strings here as well.  Constructing
+            # every other scalar preserves YAML's normal key equivalence.
+            if key_node.tag == "tag:yaml.org,2002:value":
+                key = self.construct_scalar(key_node)
+            else:
+                key = self.construct_object(key_node, deep=True)
+            if key in seen:
+                raise yaml.constructor.ConstructorError(
+                    "while composing a mapping", node.start_mark,
+                    f"found duplicate key {key!r}", key_node.start_mark)
+            seen.add(key)
+        return node
+
+
 class _Yaml12Dumper(yaml.SafeDumper):
     """SafeDumper with YAML 1.2 boolean semantics."""
 
@@ -189,11 +215,11 @@ def _represent_str(dumper, data):
 _Yaml12Dumper.add_representer(str, _represent_str)
 
 
-def load_yaml(text, what="input"):
+def load_yaml(text, what="input", loader=_Yaml12Loader):
     """Parse YAML with 1.2 boolean semantics. A syntax error is surfaced as a
     ConversionError so callers (and the CLI) get a clean message."""
     try:
-        return yaml.load(text, Loader=_Yaml12Loader)
+        return yaml.load(text, Loader=loader)
     except yaml.YAMLError as e:
         raise ConversionError(f"Invalid YAML in {what}: {e}") from e
 
