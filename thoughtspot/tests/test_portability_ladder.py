@@ -67,7 +67,7 @@ EXPECTED_ERRORS = {
     "m4_cross_dataset": 0,
     "m5_agg_ref": 1,
     "m5_metric_ref": 0,
-    "m6_date_scalars": 2,
+    "m6_date_scalars": 0,
     "m7_window_order": 3,
     "m8_ratio_to_total": 2,
 }
@@ -128,4 +128,5 @@ def test_the_rung_this_converter_falls_off_at():
         "m3_filtered_agg_qualified",
         "m4_cross_dataset",
         "m5_metric_ref",
+        "m6_date_scalars",
     }

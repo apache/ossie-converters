@@ -87,6 +87,15 @@ TRANSLATES_CORRECTLY = {
     # mod ( ) rejects a DOUBLE at import and the column's type is unknown, so
     # the warehouse's own MOD, as ts-cli emits.
     "x % 2": 'sql_double_op ( "MOD({0}, {1})" , [D::x] , 2 )',
+    "COUNT(*)": "count ( 1 )",
+    "CAST('2024-01-15' AS DATE)": "to_date ( '2024-01-15' , 'yyyy-MM-dd' )",
+    "CAST(x AS DECIMAL(10, 2))": 'sql_double_op ( "CAST({0} AS DECIMAL(10, 2))" , [D::x] )',
+    "EXTRACT(YEAR FROM date_expr)": "year ( [D::date_expr] )",
+    "DATE '2024-01-15'": "to_date ( '2024-01-15' , 'yyyy-MM-dd' )",
+    "DATEADD(day, 7, order_date)": "add_days ( [D::order_date] , 7 )",
+    "DATEADD(month, -1, order_date)": "add_months ( [D::order_date] , (- 1) )",
+    "str LIKE 'a%'": 'sql_bool_op ( "{0} LIKE {1}" , [D::str] , \'a%\' )',
+    "str NOT LIKE 'a%'": 'sql_bool_op ( "{0} NOT LIKE {1}" , [D::str] , \'a%\' )',
     "x IN (1, 2, 3)": "[D::x] in { 1 , 2 , 3 }",
     "x NOT IN ('a', 'b')": "not ( [D::x] in { 'a' , 'b' } )",
     "x IS NULL": "isnull ( [D::x] )",

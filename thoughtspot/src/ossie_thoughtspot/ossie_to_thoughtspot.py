@@ -1592,10 +1592,12 @@ def to_thoughtspot_expression(
     Only when there is no THOUGHTSPOT entry at all — a hand-authored document,
     or the worked-shape example in the construct-mapping document, both of
     which carry only an ANSI_SQL sibling — does this fall through to
-    `_translate_ansi_sql`, which structurally matches a reference or a single
-    catalog-recognised function call. `resolve_reference` supplies the explicit
-    source-column, dataset-metric or model-metric namespace; callers without
-    it retain the model-level `resolve_field` interface. Anything else raises an issue and returns `None` (the
+    `_translate_ansi_sql`, which parses the expression and lowers it node by
+    node (`expressions/portable.py`): operators, CASE, references, and the
+    functions that module has vetted or ported. `resolve_reference` supplies
+    the explicit source-column, dataset-metric or model-metric namespace;
+    callers without it retain the model-level `resolve_field` interface. A
+    construct it does not lower raises an issue and returns `None` (the
     caller stashes rather than guessing); one dialect is never re-rendered
     into another.
     """

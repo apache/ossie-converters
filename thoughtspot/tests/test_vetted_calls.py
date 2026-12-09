@@ -48,6 +48,10 @@ VETTED_AS = {
     "MEDIAN(expr)": (D, "median ( {0} )"),
     "MIN(expr)": (D, "min ( {0} )"),
     "NULLIF(expr1, expr2)": (D, "if ( {0} = {1} ) then null else {0}"),
+    "NVL2(expr, not_null_result, null_result)": (
+        D, "if ( not ( isnull ( {0} ) ) ) then {1} else {2}"),
+    "GREATEST(x, y, ...)": (D, "greatest ( {*} )"),
+    "LEAST(x, y, ...)": (D, "least ( {*} )"),
     "NULLIFZERO(expr)": (D, "if ( {0} = 0 ) then null else {0}"),
     "STDDEV(expr)": (D, "stddev ( {0} )"),
     "STDDEV_POP(expr)": (P, "STDDEV_POP({0})"),
@@ -57,7 +61,6 @@ VETTED_AS = {
     "VARIANCE(expr)": (D, "variance ( {0} )"),
     "VAR_POP(expr)": (P, "VAR_POP({0})"),
     "VAR_SAMP(expr)": (D, "variance ( {0} )"),
-    "YEAR(date_expr)": (D, "year ( {0} )"),
     "ZEROIFNULL(expr)": (D, "ifnull ( {0} , 0 )"),
 }
 

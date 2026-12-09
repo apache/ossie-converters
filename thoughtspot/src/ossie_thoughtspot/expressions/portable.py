@@ -47,6 +47,8 @@ from typing import Callable
 
 import sqlglot
 from sqlglot import expressions as exp
+from sqlglot import parser as sqlglot_parser
+from sqlglot.dialects.dialect import Dialect
 
 from .. import identifiers
 from ..issues import IssueLog, Severity
@@ -106,15 +108,21 @@ _NULLARY: dict[type, str] = {
 #: Opening the whole catalog emitted all of those as formulas.
 #:
 #: So a row is listed here only once its template has been checked to be
-#: substitutable and its NULL behaviour to match. The first nineteen are the
-#: rows the single-call matcher reached before this module existed. The rest:
+#: substitutable and its NULL behaviour to match. The first eighteen are rows
+#: the single-call matcher reached before this module existed (YEAR, the
+#: nineteenth, is now read with the other date parts in `_lower_function`).
+#: The rest:
 #:
 #: - COALESCE: nested `ifnull` returns the first non-null argument, exactly.
 #: - NULLIF(a, b): `if ( a = b ) then null else a`. A NULL on either side makes
 #:   the condition not true, so `a` is returned, which is SQL's answer in each
 #:   case. The same pattern as NULLIFZERO, and the faithful denominator guard
 #:   (`safe_divide` is not: it returns 0).
-#: - YEAR: `year ( x )`, NULL in, NULL out.
+#: - NVL2: `if ( not ( isnull ( a ) ) ) then b else c`, NULL tested exactly.
+#: - GREATEST, LEAST: ThoughtSpot's row-wise `greatest` and `least`, as
+#:   ts-cli emits them. Over a NULL argument they give what the warehouse's
+#:   own GREATEST gives (NULL on Snowflake, the largest non-null on
+#:   Databricks); the specification does not say, so neither is imposed.
 _VETTED_CALLS = frozenset({
     "SUM(expr)", "COUNT(expr)", "AVG(expr)", "MIN(expr)", "MAX(expr)",
     "STDDEV(expr)", "STDDEV_POP(expr)", "STDDEV_SAMP(expr)",
@@ -122,7 +130,9 @@ _VETTED_CALLS = frozenset({
     "APPROX_COUNT_DISTINCT(expr)",
     "LOWER(str)", "UPPER(str)", "ABS(x)",
     "ZEROIFNULL(expr)", "NULLIFZERO(expr)",
-    "COALESCE(expr1, expr2, ...)", "NULLIF(expr1, expr2)", "YEAR(date_expr)",
+    "COALESCE(expr1, expr2, ...)", "NULLIF(expr1, expr2)",
+    "NVL2(expr, not_null_result, null_result)",
+    "GREATEST(x, y, ...)", "LEAST(x, y, ...)",
 })
 
 #: Nodes whose rendering is already delimited, so embedding it in an operator
@@ -350,6 +360,289 @@ def _lower_mod(node, operand, log: IssueLog, *, object_ref: str) -> str:
     return emit_passthrough(_MOD_PASSTHROUGH, args, log, object_ref=object_ref)
 
 
+def _part_name(node: exp.Expression) -> str | None:
+    """A date part written as a bare word (`day`) or a string (`'day'`)."""
+    if isinstance(node, exp.Column) and len(node.parts) == 1 and not node.this.args.get("quoted"):
+        return node.name.upper()
+    if isinstance(node, exp.Literal) and node.is_string:
+        return node.this.upper()
+    if isinstance(node, exp.Var):
+        return node.name.upper()
+    return None
+
+
+def _part_first(node_type: type, name: str):
+    """A builder for `NAME(part, x, y)`, the specification's argument order.
+
+    sqlglot's default reader builds DATEDIFF and DATEADD in another order: it
+    reads `DATEDIFF(day, d, e)` with `day` as a column and the end date as the
+    unit, upper-casing its name. Lowered as parsed, the dates would swap
+    silently. Its Snowflake reader gets the order right but also decodes
+    backslash escapes in strings, which the specification's ANSI strings do
+    not have, so only these two functions are read differently.
+    """
+    def build(args):
+        if len(args) == 3:
+            part = _part_name(args[0])
+            if part is not None:
+                return node_type(this=args[2], expression=args[1], unit=exp.var(part))
+        return exp.Anonymous(this=name, expressions=args)
+    return build
+
+
+class _OssieSql(Dialect):
+    """sqlglot's default reader, with DATEDIFF and DATEADD in the spec's order."""
+
+    class Parser(sqlglot_parser.Parser):
+        FUNCTIONS = {
+            **sqlglot_parser.Parser.FUNCTIONS,
+            "DATEDIFF": _part_first(exp.DateDiff, "DATEDIFF"),
+            "DATEADD": _part_first(exp.DateAdd, "DATEADD"),
+        }
+
+
+def _passthrough(template: str, variant: Variant, args: list[str], log: IssueLog, *,
+                 object_ref: str, exemplars: tuple[str, ...] = ()) -> str:
+    construct = Construct(template, Classification.PASSTHROUGH, template=template,
+                          variant=variant, exemplar_literals=exemplars)
+    return emit_passthrough(construct, args, log, object_ref=object_ref)
+
+
+#: A date part read with EXTRACT, DATE_PART or its own function, and the native
+#: function for it. ts-cli's Snowflake and Databricks translators emit these
+#: same forms. WEEK and DAYOFWEEK are absent on purpose: the specification does
+#: not say how either is numbered, and Snowflake and Databricks disagree.
+_DATE_PART_FUNCTIONS = {
+    "YEAR": "year", "QUARTER": "quarter_number", "MONTH": "month_number",
+    "DAY": "day", "DAYOFYEAR": "day_number_of_year", "HOUR": "hour_of_day",
+}
+#: Parts with no native function, read through the warehouse in the ANSI
+#: spelling, which BigQuery accepts as well (it has no MINUTE()).
+_DATE_PART_PASSTHROUGH = ("MINUTE", "SECOND")
+
+_DATE_PART_NODES = {
+    cls: part for cls, part in (
+        (getattr(exp, "Year", None), "YEAR"), (getattr(exp, "Quarter", None), "QUARTER"),
+        (getattr(exp, "Month", None), "MONTH"), (getattr(exp, "Day", None), "DAY"),
+        (getattr(exp, "DayOfYear", None), "DAYOFYEAR"), (getattr(exp, "Hour", None), "HOUR"),
+        (getattr(exp, "Minute", None), "MINUTE"), (getattr(exp, "Second", None), "SECOND"),
+    ) if cls is not None
+}
+
+#: DATE_TRUNC parts. 'week' is Monday in the specification and `start_of_week`
+#: is Monday in ThoughtSpot (ts-cli's formula_week). Parts below a day need a
+#: pass-through whose spelling is not portable (BigQuery has TIMESTAMP_TRUNC).
+_TRUNC_FUNCTIONS = {
+    "DAY": "date", "WEEK": "start_of_week", "MONTH": "start_of_month",
+    "QUARTER": "start_of_quarter", "YEAR": "start_of_year",
+}
+
+#: DATEDIFF parts, as boundaries crossed, the reading the catalog's DATEDIFF
+#: row already takes and Snowflake's. ThoughtSpot takes the end date first.
+#: Week and sub-day parts are refused: warehouses differ on whether they count
+#: boundaries or whole units elapsed, and the specification does not say.
+_DIFF_FUNCTIONS = {
+    "DAY": "diff_days", "MONTH": "diff_months", "QUARTER": "diff_quarters",
+    "YEAR": "diff_years",
+}
+
+_ISO_DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
+
+
+def _date_part(part: str, value: str, log: IssueLog, *, object_ref: str) -> str:
+    if part in _DATE_PART_FUNCTIONS:
+        return f"{_DATE_PART_FUNCTIONS[part]} ( {value} )"
+    if part in _DATE_PART_PASSTHROUGH:
+        return _passthrough(f"EXTRACT({part} FROM {{0}})", Variant.INT, [value], log,
+                            object_ref=object_ref)
+    raise _Refused(f"date part {part} has no agreed ThoughtSpot form")
+
+
+def _lower_like(node: exp.Like, negate: bool, operand, log: IssueLog, *, object_ref: str) -> str:
+    """LIKE through the warehouse's own operator, as ts-cli emits it.
+
+    ThoughtSpot's native string matching ignores case and the specification's
+    LIKE does not, so a pass-through is the exact form. The pattern must be a
+    literal, and is bound as an argument, spelled as `_string_literal` spells
+    any ThoughtSpot string (double-quoted when it holds a single quote).
+    """
+    pattern = node.expression
+    if not (isinstance(pattern, exp.Literal) and pattern.is_string):
+        raise _Refused("LIKE needs a string-literal pattern")
+    if any(c in pattern.this for c in "{}"):
+        raise _Refused("a LIKE pattern holding a brace, which a pass-through template reads")
+    keyword = "NOT LIKE" if negate else "LIKE"
+    return _passthrough(f"{{0}} {keyword} {{1}}", Variant.BOOL,
+                        [operand(node.this), _string_literal(pattern.this)], log,
+                        object_ref=object_ref)
+
+
+def _lower_cast(node: exp.Cast, operand, log: IssueLog, *, object_ref: str) -> str:
+    """CAST, per target type, as ts-cli emits it.
+
+    `to_integer`, `to_double`, `to_date` and `to_bool` compile to the
+    warehouse's own cast, so they round or truncate as the source would on
+    that warehouse. BIGINT is a pass-through because `to_integer` is 32-bit on
+    Databricks. A string or timestamp target is refused: Snowflake and
+    Databricks render dates, decimals and time zones differently.
+    """
+    kind = node.to.this
+    T = exp.DataType.Type
+    value = node.this
+    if kind == T.INT:
+        return f"to_integer ( {operand(value)} )"
+    if kind == T.DOUBLE:
+        return f"to_double ( {operand(value)} )"
+    if kind == T.BOOLEAN:
+        return f"to_bool ( {operand(value)} )"
+    if kind == T.DATE:
+        if isinstance(value, exp.Literal) and value.is_string:
+            if not _ISO_DATE.fullmatch(value.this):
+                raise _Refused("CAST of a string to DATE needs an ISO date")
+            return f"to_date ( '{value.this}' , 'yyyy-MM-dd' )"
+        return f"to_date ( {operand(value)} )"
+    if kind == T.BIGINT:
+        return _passthrough("CAST({0} AS BIGINT)", Variant.INT, [operand(value)], log,
+                            object_ref=object_ref)
+    if kind == T.DECIMAL:
+        type_text = node.to.sql()
+        if any(c in type_text for c in '{}"'):
+            raise _Refused(f"CAST to {type_text}")
+        return _passthrough(f"CAST({{0}} AS {type_text})", Variant.DOUBLE, [operand(value)],
+                            log, object_ref=object_ref, exemplars=("precision", "scale"))
+    raise _Refused(f"CAST to {node.to.sql()} has no agreed ThoughtSpot form")
+
+
+def _lower_substring(node: exp.Substring, operand, log: IssueLog, *, object_ref: str) -> str:
+    """SUBSTRING(str, start[, length]): ThoughtSpot's `substr` counts from 0.
+
+    A literal start is shifted; any other start goes through the warehouse, as
+    ts-cli does. A start below 1 or a negative length means different things
+    on different warehouses and is refused.
+    """
+    start, length = node.args.get("start"), node.args.get("length")
+    subject = operand(node.this)
+    if start is None:
+        raise _Refused("SUBSTRING without a start")
+    if isinstance(length, exp.Neg):
+        raise _Refused("SUBSTRING with a negative length")
+    if isinstance(start, exp.Literal) and not start.is_string and start.this.isdigit():
+        if int(start.this) < 1:
+            raise _Refused("SUBSTRING with a start below 1")
+        size = operand(length) if length is not None else f"strlen ( {subject} )"
+        return f"substr ( {subject} , {int(start.this) - 1} , {size} )"
+    if isinstance(start, exp.Neg):
+        raise _Refused("SUBSTRING with a start below 1")
+    args = [subject, operand(start)] + ([operand(length)] if length is not None else [])
+    template = "SUBSTRING({0}, {1}, {2})" if length is not None else "SUBSTRING({0}, {1})"
+    return _passthrough(template, Variant.STRING, args, log, object_ref=object_ref)
+
+
+def _lower_function(node: exp.Expression, operand, log: IssueLog, *,
+                    object_ref: str) -> str | None:
+    """The specification's functions ported from ts-cli, or None for any other node.
+
+    Each form is the one ts-cli's Snowflake and Databricks translators emit,
+    where both agree. Where they disagree because the warehouses do (DATEDIFF
+    over weeks, DAYOFWEEK, GREATEST over NULL, string casts) the construct is
+    refused; only one ts-cli dialect carries DATEADD, and its form is used.
+    """
+    def one(fn):
+        return f"{fn} ( {operand(node.this)} )"
+
+    def two(fn):
+        return f"{fn} ( {operand(node.this)} , {operand(node.expression)} )"
+
+    simple = {exp.Length: "strlen", exp.Floor: "floor", exp.Ceil: "ceil",
+              exp.Sqrt: "sqrt", exp.Ln: "ln"}
+    for cls, fn in simple.items():
+        if type(node) is cls:
+            if cls in (exp.Floor, exp.Ceil) and node.args.get("decimals") is not None:
+                raise _Refused(f"{fn.upper()} with a scale")
+            return one(fn)
+    if type(node) is exp.Pow:
+        return two("pow")
+    if type(node) is exp.Left:
+        return two("left")
+    if type(node) is exp.Right:
+        return two("right")
+    if type(node) is exp.Contains:
+        # Case-insensitive in ThoughtSpot, as `=` on strings is; ts-cli emits it too.
+        return two("contains")
+    if type(node) is exp.StartsWith:
+        return f"( strpos ( {operand(node.this)} , {operand(node.expression)} ) = 1 )"
+    if type(node) is exp.EndsWith:
+        s, x = operand(node.this), operand(node.expression)
+        return f"( substr ( {s} , strlen ( {s} ) - strlen ( {x} ) , strlen ( {x} ) ) = {x} )"
+    if type(node) is exp.Concat:
+        parts = node.expressions
+        if len(parts) < 2:
+            raise _Refused("CONCAT with fewer than two arguments")
+        return f"concat ( {' , '.join(operand(p) for p in parts)} )"
+    if type(node) is exp.Trim:
+        if node.args.get("expression") is not None:
+            raise _Refused("TRIM of characters other than whitespace")
+        name = {"LEADING": "LTRIM", "TRAILING": "RTRIM"}.get(
+            str(node.args.get("position") or "").upper(), "TRIM")
+        return _passthrough(f"{name}({{0}})", Variant.STRING, [operand(node.this)], log,
+                            object_ref=object_ref)
+    if type(node) is exp.Replace:
+        replacement = node.args.get("replacement")
+        if replacement is None:
+            raise _Refused("REPLACE without a replacement")
+        return _passthrough("REPLACE({0}, {1}, {2})", Variant.STRING,
+                            [operand(node.this), operand(node.expression), operand(replacement)],
+                            log, object_ref=object_ref)
+    if type(node) is exp.Substring:
+        return _lower_substring(node, operand, log, object_ref=object_ref)
+    if type(node) is exp.Cast:  # not TryCast, a subclass
+        return _lower_cast(node, operand, log, object_ref=object_ref)
+    if type(node) is exp.If:
+        if node.args.get("false") is None:
+            raise _Refused("IF without an else result")
+        return (f"( if ( {operand(node.this)} ) then {operand(node.args['true'])} "
+                f"else {operand(node.args['false'])} )")
+    if isinstance(node, exp.Anonymous) and node.name.upper() == "IFF":
+        if len(node.expressions) != 3:
+            raise _Refused("IFF needs three arguments")
+        c, a, b = (operand(e) for e in node.expressions)
+        return f"( if ( {c} ) then {a} else {b} )"
+    if type(node) in _DATE_PART_NODES:
+        return _date_part(_DATE_PART_NODES[type(node)], operand(node.this), log,
+                          object_ref=object_ref)
+    if type(node) is exp.Extract:
+        part = _part_name(node.this)
+        if part is None:
+            raise _Refused("EXTRACT of an unnamed part")
+        return _date_part(part, operand(node.expression), log, object_ref=object_ref)
+    if isinstance(node, exp.Anonymous) and node.name.upper() == "DATE_PART":
+        if len(node.expressions) != 2 or _part_name(node.expressions[0]) is None:
+            raise _Refused("DATE_PART needs a part and a value")
+        return _date_part(_part_name(node.expressions[0]), operand(node.expressions[1]), log,
+                          object_ref=object_ref)
+    if type(node) is exp.DateTrunc:
+        part = _part_name(node.args["unit"]) if node.args.get("unit") is not None else None
+        if part not in _TRUNC_FUNCTIONS:
+            raise _Refused(f"DATE_TRUNC to {part} has no portable ThoughtSpot form")
+        return f"{_TRUNC_FUNCTIONS[part]} ( {operand(node.this)} )"
+    if type(node) is exp.DateDiff:
+        part = _part_name(node.args["unit"]) if node.args.get("unit") is not None else None
+        if part not in _DIFF_FUNCTIONS:
+            raise _Refused(f"DATEDIFF in {part} units has no agreed ThoughtSpot form")
+        return f"{_DIFF_FUNCTIONS[part]} ( {operand(node.this)} , {operand(node.expression)} )"
+    if type(node) is exp.DateAdd:
+        part = _part_name(node.args["unit"]) if node.args.get("unit") is not None else None
+        date, amount = operand(node.this), operand(node.expression)
+        forms = {"DAY": f"add_days ( {date} , {amount} )",
+                 "WEEK": f"add_days ( {date} , ( {amount} * 7 ) )",
+                 "MONTH": f"add_months ( {date} , {amount} )",
+                 "YEAR": f"add_months ( {date} , ( {amount} * 12 ) )"}
+        if part not in forms:
+            raise _Refused(f"DATEADD in {part} units has no agreed ThoughtSpot form")
+        return forms[part]
+    return None
+
+
 def _lower(node: exp.Expression, resolve: Resolver, log: IssueLog, *, object_ref: str,
            resolve_reference=None) -> str:
     """One node to ThoughtSpot formula text, or `_Refused` / `_Unresolved`."""
@@ -413,6 +706,8 @@ def _lower(node: exp.Expression, resolve: Resolver, log: IssueLog, *, object_ref
     if isinstance(node, exp.Not):
         if isinstance(node.this, exp.Is) and isinstance(node.this.expression, exp.Null):
             return render("IS NOT NULL", [node.this.this])
+        if type(node.this) is exp.Like:
+            return _lower_like(node.this, True, operand, log, object_ref=object_ref)
         return f"not ( {recur(node.this)} )"
 
     if isinstance(node, exp.Case):
@@ -436,18 +731,14 @@ def _lower(node: exp.Expression, resolve: Resolver, log: IssueLog, *, object_ref
 
     if isinstance(node, exp.Count):
         inner = node.this
-        if isinstance(inner, exp.Star):
-            # The catalog's COUNT(*) note describes using the dataset's
-            # `primary_key`, and nothing implements it; the row count is also
-            # expressible as `count ( 1 )`, which is what this repository's
-            # other translators emit and which needs no declaration to be
-            # correct. Picking between them is a semantic decision, not a
-            # lowering detail, so it is refused here rather than guessed.
-            raise _Refused(
-                "COUNT(*) has no agreed ThoughtSpot form: the catalog describes "
-                "count over a declared primary_key, which is unimplemented, and "
-                "count ( 1 ) is the alternative"
-            )
+        if isinstance(inner, exp.Star) or (
+            isinstance(inner, exp.Literal) and not inner.is_string
+        ):
+            # The row count. ts-cli's translators emit `count ( 1 )` for both
+            # spellings, and it needs no declaration to be correct; the
+            # catalog's alternative, a count over a declared primary_key, is
+            # unimplemented. Decided 2026-12-09.
+            return "count ( 1 )"
         if isinstance(inner, exp.Distinct):
             operands = inner.expressions
             if len(operands) != 1:
@@ -484,18 +775,19 @@ def _lower(node: exp.Expression, resolve: Resolver, log: IssueLog, *, object_ref
         return render("str ILIKE pattern", [node.this, node.expression])
 
     if isinstance(node, exp.Like):
-        # The catalog's template for LIKE is "per-pattern-shape -- see note":
-        # the ThoughtSpot form depends on where the wildcards sit (begins_with,
-        # contains, ...), which a template cannot express. Refused rather than
-        # rendered from a placeholder that is not a formula.
-        raise _Refused("LIKE needs a per-pattern ThoughtSpot form the catalog states in prose")
+        return _lower_like(node, bool(node.args.get("negate")), operand, log,
+                           object_ref=object_ref)
 
     if isinstance(node, exp.Round):
         return _lower_round(node, operand, log, object_ref=object_ref)
 
+    ported = _lower_function(node, operand, log, object_ref=object_ref)
+    if ported is not None:
+        return ported
+
     if isinstance(node, exp.Func) and not isinstance(node, exp.If):
-        # `exp.If` is sqlglot's node for IF() and IIF(), and CASE branches are
-        # read above without reaching here; neither function is vetted.
+        # IF() is lowered above. Anything else reaching here goes through the
+        # vetted catalog rows.
         name = node.name if isinstance(node, exp.Anonymous) else node.sql_name()
         args = _func_operands(node)
         if not args:
@@ -536,7 +828,7 @@ def lower_portable(
         )
         return None
     try:
-        tree = sqlglot.parse_one(expr, read=None)
+        tree = sqlglot.parse_one(expr, read=_OssieSql)
     except Exception:
         tree = None
     if tree is None or isinstance(tree, exp.Star):

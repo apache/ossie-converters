@@ -46,9 +46,8 @@ def _lower(expr: str) -> tuple[str | None, list[str]]:
         "SIGN(x)",
         # Divides with safe_divide, so base 1 gives 0 rather than NULL.
         "LOG(b, x)",
-        # sqlglot's node for IF() and IIF(); neither row is vetted.
-        "IF(a > 1, b, c)",
-        "GREATEST(a, b)",
+        # A pass-through row nothing has checked yet.
+        "SPLIT_PART(s, ',', 1)",
     ],
 )
 def test_a_catalog_row_that_is_not_vetted_is_refused(expr):
@@ -125,3 +124,129 @@ def test_an_unresolved_reference_keeps_its_own_code():
     out = lower_portable("SUM(missing)", lambda key: None, log, object_ref="metric:probe")
     assert out is None
     assert [i["code"] for i in log.as_dicts()] == ["TS-EXPR-ANSI-UNRESOLVED"]
+
+
+# The specification's functions ported from ts-cli's Snowflake and Databricks
+# translators, each in the form both emit. One row per rule, so a change to
+# any of them is a visible diff here.
+PORTED = {
+    # strings
+    "LENGTH(s)": "strlen ( [D::s] )",
+    "LEFT(s, 2)": "left ( [D::s] , 2 )",
+    "RIGHT(s, 2)": "right ( [D::s] , 2 )",
+    "CONCAT(a, b, c)": "concat ( [D::a] , [D::b] , [D::c] )",
+    "CONTAINS(s, 'x')": "contains ( [D::s] , 'x' )",
+    "STARTSWITH(s, 'x')": "( strpos ( [D::s] , 'x' ) = 1 )",
+    "ENDSWITH(s, 'x')":
+        "( substr ( [D::s] , strlen ( [D::s] ) - strlen ( 'x' ) , strlen ( 'x' ) ) = 'x' )",
+    # SQL counts from 1, ThoughtSpot's substr from 0.
+    "SUBSTRING(s, 2, 3)": "substr ( [D::s] , 1 , 3 )",
+    "SUBSTR(s, 2, 3)": "substr ( [D::s] , 1 , 3 )",
+    "SUBSTRING(s, 2)": "substr ( [D::s] , 1 , strlen ( [D::s] ) )",
+    "SUBSTRING(s, n, 3)": 'sql_string_op ( "SUBSTRING({0}, {1}, {2})" , [D::s] , [D::n] , 3 )',
+    "TRIM(s)": 'sql_string_op ( "TRIM({0})" , [D::s] )',
+    "LTRIM(s)": 'sql_string_op ( "LTRIM({0})" , [D::s] )',
+    "RTRIM(s)": 'sql_string_op ( "RTRIM({0})" , [D::s] )',
+    "REPLACE(s, 'a', 'b')": "sql_string_op ( \"REPLACE({0}, {1}, {2})\" , [D::s] , 'a' , 'b' )",
+    # LIKE: case-sensitive, so through the warehouse; the pattern is bound.
+    "s LIKE 'a%'": "sql_bool_op ( \"{0} LIKE {1}\" , [D::s] , 'a%' )",
+    "s NOT LIKE 'a%'": "sql_bool_op ( \"{0} NOT LIKE {1}\" , [D::s] , 'a%' )",
+    "NOT s LIKE 'a%'": "sql_bool_op ( \"{0} NOT LIKE {1}\" , [D::s] , 'a%' )",
+    "s LIKE 'O''B%'": "sql_bool_op ( \"{0} LIKE {1}\" , [D::s] , \"O'B%\" )",
+    # math
+    "FLOOR(a)": "floor ( [D::a] )",
+    "CEIL(a)": "ceil ( [D::a] )",
+    "CEILING(a)": "ceil ( [D::a] )",
+    "SQRT(a)": "sqrt ( [D::a] )",
+    "POWER(a + 1, 2)": "pow ( ([D::a] + 1) , 2 )",
+    "LN(a)": "ln ( [D::a] )",
+    "GREATEST(a, b, c)": "greatest ( [D::a] , [D::b] , [D::c] )",
+    "LEAST(a, 1)": "least ( [D::a] , 1 )",
+    # conditionals
+    "IF(a > 1, b, c)": "( if ( ([D::a] > 1) ) then [D::b] else [D::c] )",
+    "IFF(a > 1, b, c)": "( if ( ([D::a] > 1) ) then [D::b] else [D::c] )",
+    "NVL2(a, b, c)": "if ( not ( isnull ( [D::a] ) ) ) then [D::b] else [D::c]",
+    # counts
+    "COUNT(*)": "count ( 1 )",
+    "COUNT(1)": "count ( 1 )",
+    # casts
+    "CAST(a AS INT)": "to_integer ( [D::a] )",
+    "CAST(a AS INTEGER)": "to_integer ( [D::a] )",
+    "CAST(a AS DOUBLE)": "to_double ( [D::a] )",
+    "CAST(a AS BOOLEAN)": "to_bool ( [D::a] )",
+    "CAST(a AS DATE)": "to_date ( [D::a] )",
+    "CAST(a AS BIGINT)": 'sql_int_op ( "CAST({0} AS BIGINT)" , [D::a] )',
+    "CAST(a AS DECIMAL(10, 2))": 'sql_double_op ( "CAST({0} AS DECIMAL(10, 2))" , [D::a] )',
+    # date parts
+    "YEAR(d)": "year ( [D::d] )",
+    "QUARTER(d)": "quarter_number ( [D::d] )",
+    "MONTH(d)": "month_number ( [D::d] )",
+    "DAY(d)": "day ( [D::d] )",
+    "DAYOFYEAR(d)": "day_number_of_year ( [D::d] )",
+    "HOUR(t)": "hour_of_day ( [D::t] )",
+    "MINUTE(t)": 'sql_int_op ( "EXTRACT(MINUTE FROM {0})" , [D::t] )',
+    "SECOND(t)": 'sql_int_op ( "EXTRACT(SECOND FROM {0})" , [D::t] )',
+    "EXTRACT(QUARTER FROM d)": "quarter_number ( [D::d] )",
+    "DATE_PART('month', d)": "month_number ( [D::d] )",
+    # truncation; 'week' is Monday in both the specification and ThoughtSpot
+    "DATE_TRUNC('day', d)": "date ( [D::d] )",
+    "DATE_TRUNC('week', d)": "start_of_week ( [D::d] )",
+    "DATE_TRUNC('month', d)": "start_of_month ( [D::d] )",
+    "DATE_TRUNC(quarter, d)": "start_of_quarter ( [D::d] )",
+    "DATE_TRUNC('year', d)": "start_of_year ( [D::d] )",
+    # arithmetic: DATEDIFF(part, start, end); ThoughtSpot takes the end first
+    "DATEDIFF(day, d, e)": "diff_days ( [D::e] , [D::d] )",
+    "DATEDIFF('month', d, e)": "diff_months ( [D::e] , [D::d] )",
+    "DATEDIFF(quarter, d, e)": "diff_quarters ( [D::e] , [D::d] )",
+    "DATEDIFF(year, d, e)": "diff_years ( [D::e] , [D::d] )",
+    "DATEADD(day, 7, d)": "add_days ( [D::d] , 7 )",
+    "DATEADD(week, 2, d)": "add_days ( [D::d] , ( 2 * 7 ) )",
+    "DATEADD(month, n, d)": "add_months ( [D::d] , [D::n] )",
+    "DATEADD(year, 1, d)": "add_months ( [D::d] , ( 1 * 12 ) )",
+}
+
+
+@pytest.mark.parametrize("expr", sorted(PORTED))
+def test_a_ported_function_lowers_to_its_ts_cli_form(expr):
+    out, _ = _lower(expr)
+    assert out == PORTED[expr]
+
+
+def test_datediff_reads_its_dates_in_the_specifications_order():
+    # sqlglot's default reader takes `day` for a column and the end date for
+    # the unit; read that way, the two dates swap and the sign flips silently.
+    out, _ = _lower("DATEDIFF(day, start_date, end_date)")
+    assert out == "diff_days ( [D::end_date] , [D::start_date] )"
+
+
+@pytest.mark.parametrize(
+    "expr",
+    [
+        # Boundaries crossed on Snowflake, whole weeks elapsed on Databricks.
+        "DATEDIFF(week, d, e)",
+        "DATEDIFF(hour, d, e)",
+        # Numbering is not defined by the specification, and differs.
+        "DAYOFWEEK(d)",
+        "EXTRACT(DAYOFWEEK FROM d)",
+        "DATE_PART('week', d)",
+        # No portable spelling below a day.
+        "DATE_TRUNC('hour', t)",
+        "DATEADD(quarter, 1, d)",
+        "DATEADD(hour, 1, t)",
+        # Rendering of dates, decimals and time zones differs by warehouse.
+        "CAST(a AS VARCHAR)",
+        "CAST(a AS TIMESTAMP)",
+        "TRY_CAST(a AS INT)",
+        # A pattern that is not a literal cannot be checked or bound.
+        "s LIKE t",
+        # SQL warehouses disagree on a start below 1 and a negative length.
+        "SUBSTRING(s, 0, 2)",
+        "SUBSTRING(s, 2, -1)",
+        "TRIM('x' FROM s)",
+        "FLOOR(a, 2)",
+    ],
+)
+def test_a_construct_the_warehouses_disagree_on_is_refused(expr):
+    out, codes = _lower(expr)
+    assert out is None
+    assert codes == ["TS-EXPR-ANSI-UNMATCHED"]
