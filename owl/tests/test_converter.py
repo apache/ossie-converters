@@ -33,6 +33,7 @@ from rdflib import OWL, RDF, RDFS, Graph, Literal, Namespace, URIRef
 
 from ossie.models import OssieOntologyModel
 from ossie_ontology.converter.ossie_to_spec.converter import OssieToSpecConverter
+from ossie_ontology.expr.formula.model import Formula
 from ossie_ontology.model import FormulaFactory, OssieOntology
 
 from ossie_owl import OssieToOwlConverter, OwlToOssieConverter
@@ -395,18 +396,26 @@ def test_labels_in_another_language_are_kept():
         assert _concept(spec, "Agent").description == text
 
 
-def test_pattern_is_not_parsed_yet():
-    # A pattern comes over as `REGEXP_LIKE(...)`, which the expression
-    # language defines but the ontology package's parser does not read yet.
-    # Once it does, this test fails: drop it, and expect a parsed formula.
+def test_pattern_is_parsed():
+    # An OWL pattern becomes a REGEXP_LIKE formula in the spec and runtime model.
     document = LIBRARY_OWL + SHELF_MARK_OWL
+    expected = "REGEXP_LIKE(String, '^[A-Z]+[0-9]+$')"
     shelf_mark = _relationships(
         _no_warnings(OwlToOssieConverter().convert_to_spec, document), "Book"
     )["shelf_mark"]
-    assert shelf_mark.requires == ["REGEXP_LIKE(String, '^[A-Z]+[0-9]+$')"]
-    with pytest.raises(ValueError, match="REGEXP_LIKE"):
-        OwlToOssieConverter().convert(document)
-    # Keeping formulas as raw text gets past it.
+    assert shelf_mark.requires == [expected]
+
+    model = _no_warnings(OwlToOssieConverter().convert, document)
+    book = model.ontology.lookup_concept("Book")
+    relationship = model.ontology.lookup_concept_relationship(book, "shelf_mark")
+    assert relationship is not None
+    (constraint,) = relationship.requires
+    assert isinstance(constraint, Formula)
+    assert constraint.raw_expr == expected
+    (expression,) = constraint.expr()
+    assert expression.op().value == "REGEXP_LIKE"
+
+    # Raw-formula conversion remains available as an alternative.
     _no_warnings(OwlToOssieConverter(formula_factory=FormulaFactory()).convert, document)
 
 
