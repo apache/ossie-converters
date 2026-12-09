@@ -170,7 +170,7 @@ def build_ontology_documents(
         "version": OSSIE_VERSION,
         "name": f"{model_name}_ontology",
         "description": f"Business concepts of the {model_name} semantic model",
-        "entity_types": [_ontology_component(concept) for concept in concepts.values()],
+        "concepts": [_ontology_component(concept) for concept in concepts.values()],
     }
     concept_mappings = [
         mapping
@@ -322,7 +322,7 @@ def _relationships(
 
 
 def _ontology_component(concept: _Concept) -> dict[str, Any]:
-    component: dict[str, Any] = {"name": concept.name}
+    component: dict[str, Any] = {"name": concept.name, "type": "EntityType"}
     if concept.dataset.get("description"):
         component["description"] = str(concept.dataset["description"])
     if concept.identity:

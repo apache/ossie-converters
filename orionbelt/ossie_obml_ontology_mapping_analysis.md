@@ -37,8 +37,9 @@ version: 0.3.0.dev0
 name: <model name>                 # required
 description: <model description>   # optional
 ai_context: { instructions: ... }  # optional, from ai_instructions / model
-entity_types:                      # one per dataObject; omitted when there are none
+concepts:                          # required, minItems 1
   - name: <Entity>                 # = OBML dataObject display name
+    type: EntityType
     description: ...
     relationships:                 # outgoing joins keyed by this entity
       - name: <A>_to_<B>
@@ -60,8 +61,8 @@ ontology_mappings:
 
 | OBML construct | Ossie ontology target | Notes |
 |----------------|---------------------|-------|
-| `dataObject` | `entity_types[]` concept (one per object) | name = display name (matches Ossie dataset name for ref consistency) |
-| `dataObject.description` / `.comment` | `entity_types[].description` | first non-empty wins |
+| `dataObject` | `EntityType` `Concept` (one per object) | name = display name (matches Ossie dataset name for ref consistency) |
+| `dataObject.description` / `.comment` | `concept.description` | first non-empty wins |
 | `join` (A → B) | `Relationship` under A's component | declaring concept A is the implicit first role; B is an explicit `role` |
 | `join.joinType` | `Relationship.multiplicity` | `many-to-one`→`ManyToOne`, `one-to-one`→`OneToOne` |
 | `column.primaryKey` | entity `object_mappings[].expression` | `<dataset>.<pk_field>`; identifies the entity |
@@ -81,17 +82,15 @@ column name), quoted as in the model's metrics, e.g. `Orders."Order ID"`.
 | secondary / `pathName` joins | emitted as ordinary relationships + warning | Ossie ontology has no named-alternate-path concept |
 | composite primary/foreign keys | first column used + warning | `object_mapping.expression` is a single scalar SQL expression |
 | measures / metrics | **not** in the ontology layer | live only in the embedded core `semantic_model`; ontology models entities/relationships |
-| columns (non-key) as value concepts | not modeled (entities only; no `value_types` emitted) | keeps v1 valid and focused; ORM-style value-type modeling deferred |
+| columns (non-key) as value concepts | not modeled (entities only) | keeps v1 valid and focused; ORM-style `ValueType` modeling deferred |
 | `verbalizes` / `derived_by` / `requires` / `identify_by` | `verbalizes` emitted as a generated stub; others omitted | OBML has no native source for fact-based verbalization or derivation |
 
 ## Validation
 
-`validate_ossie_ontology()` runs semantic checks only (it does not apply Ossie's
-`ontology/ontology.json` schema; the converter emits ontology documents but never
-consumes them): concepts are declared under `entity_types` / `value_types` (at
-least one, neither empty, no legacy `ontology` list); unique concept names across
-both lists; relationship `roles` reference defined concepts; `concept_mappings`
-reference defined concepts.
+`validate_ossie_ontology()` runs semantic checks only (ossie ships no Ossie ontology
+schema, and the converter emits ontology documents but never consumes them):
+unique concept names; relationship `roles` reference defined concepts;
+`concept_mappings` reference defined concepts.
 
 ## Stability note
 

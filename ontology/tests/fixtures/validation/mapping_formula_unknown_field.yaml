@@ -17,8 +17,15 @@
 
 version: 0.3.0.dev0
 name: Sample model
-entity_types:
+concepts:
+  - name: PaymentId
+    type: ValueType
+    extends: [Integer]
+  - name: Amount
+    type: ValueType
+    extends: [Decimal]
   - name: CashPayment
+    type: EntityType
     identify_by: [paymentId]
     relationships:
       - name: paymentId
@@ -31,11 +38,6 @@ entity_types:
           - concept: Amount
         verbalizes: ['{CashPayment} has {Amount}']
         multiplicity: ManyToOne
-value_types:
-  - name: PaymentId
-    extends: [Integer]
-  - name: Amount
-    extends: [Decimal]
 ontology_mappings:
   - name: mapping
     semantic_model:

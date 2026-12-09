@@ -24,7 +24,7 @@ import json
 from pathlib import Path
 
 import pytest
-from ossie.models import OssieOntologyModel
+from ossie.models import OssieConceptType, OssieOntologyModel
 
 from ossie_ontology.converter.ossie_to_spec.converter import OssieToSpecConverter
 from ossie_ontology.converter.spec_to_ossie.converter import SpecToOssieConverter
@@ -35,8 +35,9 @@ from ossie_ontology.model import EntityType, OssieOntology, Relationship
 _DOCUMENT = """
 version: 0.3.0.dev0
 name: Sales
-entity_types:
+concepts:
 - name: Order
+  type: EntityType
   identify_by: [id]
   relationships:
   - name: id
@@ -83,16 +84,16 @@ def test_converters_round_trip_the_document():
     assert OssieOntologyModel.from_ossie_yaml(exported.to_ossie_yaml()) == document.model_copy(
         update={"ontology_mappings": named}
     )
-    assert exported.entity_types[0].name == "Order"
-    assert exported.value_types is None
+    assert exported.concepts[0].type is OssieConceptType.ENTITY_TYPE
 
 
 def test_export_omits_empty_optional_lists_but_keeps_required_ones():
     document = OssieOntologyModel.from_ossie_yaml("""
 version: 0.3.0.dev0
 name: Empty
-entity_types:
+concepts:
 - name: Thing
+  type: EntityType
   relationships:
   - name: flag
     verbalizes: []
@@ -103,50 +104,25 @@ entity_types:
     assert exported == {
         "version": "0.3.0.dev0",
         "name": "Empty",
-        "entity_types": [{
+        "concepts": [{
             "name": "Thing",
+            "type": "EntityType",
             # Required by the schema, so an empty one is still written.
             "relationships": [{"name": "flag", "verbalizes": []}],
         }],
     }
 
 
-def test_each_concept_is_read_from_and_written_to_the_list_of_its_type():
-    document = OssieOntologyModel.from_ossie_yaml("""
-version: 0.3.0.dev0
-name: Codes
-entity_types:
-- name: Airport
-  identify_by: [code]
-  relationships:
-  - name: code
-    roles:
-    - concept: AirportCode
-    verbalizes: ['{Airport} has {AirportCode}']
-    multiplicity: OneToOne
-value_types:
-- name: AirportCode
-  extends: [String]
-""")
-
-    model = SpecToOssieConverter().convert(document)
-    assert model.ontology.lookup_concept("Airport").is_entity_type
-    assert model.ontology.lookup_concept("AirportCode").is_value_type
-
-    exported = _export(model)
-    assert [concept["name"] for concept in exported["entity_types"]] == ["Airport"]
-    assert exported["value_types"] == [{"name": "AirportCode", "extends": ["String"]}]
-
-
 def test_an_entity_type_extending_a_value_type_is_rejected():
     document = OssieOntologyModel.from_ossie_yaml("""
 version: 0.3.0.dev0
 name: Mixed
-entity_types:
+concepts:
 - name: Gadget
+  type: EntityType
   extends: [Code]
-value_types:
 - name: Code
+  type: ValueType
   extends: [String]
 """)
 
@@ -159,10 +135,11 @@ def test_a_value_type_extending_an_entity_type_is_rejected(parent: str):
     document = OssieOntologyModel.from_ossie_yaml(f"""
 version: 0.3.0.dev0
 name: Mixed
-entity_types:
+concepts:
 - name: Gadget
-value_types:
+  type: EntityType
 - name: Code
+  type: ValueType
   extends: [{parent}]
 """)
 
@@ -198,8 +175,9 @@ annotations:
   meta:
     nested: true
     empty: null
-entity_types:
+concepts:
 - name: Person
+  type: EntityType
   annotations:
     rdfs:label: Person
   relationships:

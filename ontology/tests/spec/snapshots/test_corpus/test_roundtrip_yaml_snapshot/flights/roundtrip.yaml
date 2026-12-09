@@ -21,8 +21,9 @@ description: Ontology of flights into and out of airports.
 requires:
 - COUNT[Airport] > 0
 - COUNT[Carrier] > 0
-entity_types:
+concepts:
 - name: Route
+  type: EntityType
   identify_by:
   - id
   relationships:
@@ -82,7 +83,15 @@ entity_types:
     - NOT Route.destination(Airport)
     verbalizes:
     - '{Route} connects to departure- {Airport}'
+- name: RouteId
+  type: ValueType
+  description: A unique identifier for a route between two airports. Constructed by
+    concatenating the IATA codes of the departure and destination airports (e.g.,
+    'ATL -> DCA')
+  extends:
+  - String
 - name: Carrier
+  type: EntityType
   identify_by:
   - code
   relationships:
@@ -98,7 +107,17 @@ entity_types:
     multiplicity: ManyToOne
     verbalizes:
     - '{Carrier} has {CarrierName}'
+- name: CarrierName
+  type: ValueType
+  extends:
+  - String
+- name: CarrierCode
+  type: ValueType
+  description: The two-letter IATA code for the airline carrier.
+  extends:
+  - String
 - name: Flight
+  type: EntityType
   identify_by:
   - id
   relationships:
@@ -212,7 +231,19 @@ entity_types:
     multiplicity: ManyToOne
     verbalizes:
     - '{Flight} is operated by {Carrier}'
+- name: FlightId
+  type: ValueType
+  description: A unique identifier for an instance of a flight
+  extends:
+  - String
+- name: FlightNr
+  type: ValueType
+  description: The IATA flight number, which is typically a combination of the airline's
+    IATA code and a numeric code (e.g., 'AA1234').
+  extends:
+  - String
 - name: Market
+  type: EntityType
   identify_by:
   - name
   relationships:
@@ -222,7 +253,12 @@ entity_types:
     multiplicity: OneToOne
     verbalizes:
     - '{Market} is identified by {MarketName}'
+- name: MarketName
+  type: ValueType
+  extends:
+  - String
 - name: Airport
+  type: EntityType
   identify_by:
   - code
   requires:
@@ -283,7 +319,22 @@ entity_types:
     multiplicity: ManyToOne
     verbalizes:
     - '{Airport} centers at {DegreesLatitude}'
+- name: AirportId
+  type: ValueType
+  description: Five digit number used as an alternate identifier for airports.
+  extends:
+  - String
+- name: AirportCode
+  type: ValueType
+  description: The three-letter IATA code for the airport.
+  extends:
+  - String
+- name: AirportName
+  type: ValueType
+  extends:
+  - String
 - name: Aircraft
+  type: EntityType
   identify_by:
   - tailnum
   relationships:
@@ -336,6 +387,7 @@ entity_types:
     verbalizes:
     - '{Aircraft} is operated by {Carrier}'
 - name: Model
+  type: EntityType
   identify_by:
   - name
   - manufacturer
@@ -352,7 +404,12 @@ entity_types:
     multiplicity: ManyToOne
     verbalizes:
     - '{Model} is manufactured by {Manufacturer}'
+- name: ModelName
+  type: ValueType
+  extends:
+  - String
 - name: Manufacturer
+  type: EntityType
   identify_by:
   - name
   relationships:
@@ -362,7 +419,12 @@ entity_types:
     multiplicity: OneToOne
     verbalizes:
     - '{Manufacturer} is identified by {ManufacturerName}'
+- name: ManufacturerName
+  type: ValueType
+  extends:
+  - String
 - name: Runway
+  type: EntityType
   identify_by:
   - designator
   - airport
@@ -392,6 +454,7 @@ entity_types:
     verbalizes:
     - '{Runway} has {RunwayGeometry}'
 - name: City
+  type: EntityType
   identify_by:
   - name
   - state
@@ -409,6 +472,7 @@ entity_types:
     verbalizes:
     - '{City} is located in {State}'
 - name: State
+  type: EntityType
   identify_by:
   - code
   relationships:
@@ -425,6 +489,7 @@ entity_types:
     verbalizes:
     - '{State} has {StateName}'
 - name: CancelationReason
+  type: EntityType
   description: A curated set of reasons that explain why a flight is canceled
   identify_by:
   - code
@@ -441,69 +506,33 @@ entity_types:
     multiplicity: ManyToOne
     verbalizes:
     - '{CancelationReason} has description- {String}'
-value_types:
-- name: RouteId
-  description: A unique identifier for a route between two airports. Constructed by
-    concatenating the IATA codes of the departure and destination airports (e.g.,
-    'ATL -> DCA')
-  extends:
-  - String
-- name: CarrierName
-  extends:
-  - String
-- name: CarrierCode
-  description: The two-letter IATA code for the airline carrier.
-  extends:
-  - String
-- name: FlightId
-  description: A unique identifier for an instance of a flight
-  extends:
-  - String
-- name: FlightNr
-  description: The IATA flight number, which is typically a combination of the airline's
-    IATA code and a numeric code (e.g., 'AA1234').
-  extends:
-  - String
-- name: MarketName
-  extends:
-  - String
-- name: AirportId
-  description: Five digit number used as an alternate identifier for airports.
-  extends:
-  - String
-- name: AirportCode
-  description: The three-letter IATA code for the airport.
-  extends:
-  - String
-- name: AirportName
-  extends:
-  - String
-- name: ModelName
-  extends:
-  - String
-- name: ManufacturerName
-  extends:
-  - String
 - name: Year
+  type: ValueType
   extends:
   - String
 - name: TailNr
+  type: ValueType
   extends:
   - String
 - name: StateName
+  type: ValueType
   extends:
   - String
 - name: StateCode
+  type: ValueType
   extends:
   - String
 - name: SerialNr
+  type: ValueType
   extends:
   - String
 - name: RunwayDesignator
+  type: ValueType
   description: Used to distinguish runways within a given airport.
   extends:
   - String
 - name: DistanceGroup
+  type: ValueType
   description: A number used to group distances of different lengths, where 1 groups
     the shortest and 10 the longest.
   extends:
@@ -512,30 +541,36 @@ value_types:
   - 1 <= DistanceGroup
   - DistanceGroup <= 10
 - name: CityName
+  type: ValueType
   extends:
   - String
 - name: Polygon
+  type: ValueType
   description: A polygon represented as a list of vertices, where each vertex is a
     pair of latitude and longitude coordinates.
   extends:
   - String
 - name: RunwayGeometry
+  type: ValueType
   description: A polygon that models the shape of a runway.
   extends:
   - Polygon
 - name: DegreesLongitude
+  type: ValueType
   extends:
   - Decimal
   requires:
   - DegreesLongitude <= 180
   - DegreesLongitude >= -180
 - name: DegreesLatitude
+  type: ValueType
   extends:
   - Decimal
   requires:
   - DegreesLatitude <= 90
   - DegreesLatitude >= -90
 - name: CancelationCode
+  type: ValueType
   description: The single character code that identifies the reason a flight is canceled
   extends:
   - String
@@ -543,32 +578,40 @@ value_types:
   - CancelationCode == 'A' OR CancelationCode == 'B' OR CancelationCode == 'C' OR
     CancelationCode == 'D'
 - name: NrMinutes
+  type: ValueType
   description: Unit of measure for time in minutes
   extends:
   - Decimal
 - name: Delay
+  type: ValueType
   extends:
   - NrMinutes
 - name: NrMiles
+  type: ValueType
   description: Unit of measure for distance in miles
   extends:
   - Decimal
 - name: Distance
+  type: ValueType
   extends:
   - NrMiles
 - name: NrPounds
+  type: ValueType
   description: Unit of measure for weight in pounds
   extends:
   - Integer
 - name: Capacity
+  type: ValueType
   description: The capacity of an aircraft, measured in pounds.
   extends:
   - NrPounds
 - name: NrFeet
+  type: ValueType
   description: Unit of measure for distance in feet
   extends:
   - Decimal
 - name: RunwayLength
+  type: ValueType
   description: The unit for measuring the lengths of runways in American airports.
   extends:
   - NrFeet

@@ -26,8 +26,12 @@
 # no coverage at all.
 version: 0.3.0.dev0
 name: DerivedIdentifier
-entity_types:
+concepts:
+- name: Code
+  type: ValueType
+  extends: [String]
 - name: Legacy
+  type: EntityType
   identify_by: [legacyCode]
   relationships:
   - name: legacyCode
@@ -37,6 +41,7 @@ entity_types:
     verbalizes: ['{Legacy} has {Code:c}']
     multiplicity: OneToOne
 - name: Product
+  type: EntityType
   identify_by: [sku]
   relationships:
   - name: sku
@@ -46,6 +51,3 @@ entity_types:
     verbalizes: ['{Product} has {Code:c}']
     multiplicity: OneToOne
     derived_by: ['Legacy.legacyCode(c)']
-value_types:
-- name: Code
-  extends: [String]

@@ -33,7 +33,7 @@ from ossie_orionbelt.obml_to_ossie import OBMLtoOssie
 class OBMLtoOssieOntology:
     """Derive an Ossie **ontology** document from an OBML semantic model.
 
-    Produces a document conforming to ``ontology/ontology.json`` (Ossie version
+    Produces a document conforming to ``ossie-ontology-schema.json`` (Ossie version
     ``0.3.0.dev0``) — a *separate* artefact from the Ossie core-spec semantic
     model. The Ossie ``OntologyMap`` embeds the full core-spec model, so this
     class reuses :class:`OBMLtoOssie` for that part and overlays a concept /
@@ -98,14 +98,14 @@ class OBMLtoOssieOntology:
         # quoted as the model's metrics are.
         refs = PortableRenderer(self.obml, ossie=True)
 
-        # 2. Entity types (one per dataObject), each with the outgoing
-        #    relationships keyed by that concept. Collect link info so
-        #    concept_mappings can bind relationships to FK columns.
-        entity_types: list[dict[str, Any]] = []
+        # 2. Ontology components (one EntityType concept per dataObject) plus
+        #    the outgoing relationships keyed by that concept. Collect link
+        #    info so concept_mappings can bind relationships to FK columns.
+        ontology: list[dict[str, Any]] = []
         rel_links: dict[str, list[tuple[str, str, str | None]]] = {}
 
         for do_name, do_obj in data_objects.items():
-            component: dict[str, Any] = {"name": do_name}
+            component: dict[str, Any] = {"name": do_name, "type": "EntityType"}
             desc = do_obj.get("description") or do_obj.get("comment")
             if desc:
                 component["description"] = desc
@@ -174,7 +174,7 @@ class OBMLtoOssieOntology:
 
             if relationships:
                 component["relationships"] = relationships
-            entity_types.append(component)
+            ontology.append(component)
 
         # 3. Concept mappings: object_mappings identify each entity; link_mappings
         #    bind each relationship to its foreign-key column.
@@ -202,10 +202,7 @@ class OBMLtoOssieOntology:
             ontology_doc["description"] = model_desc
         if self.ai_instructions:
             ontology_doc["ai_context"] = {"instructions": self.ai_instructions}
-        # Entity types only (no value types are derived); the list is omitted
-        # rather than emitted empty, which the ontology schema rejects.
-        if entity_types:
-            ontology_doc["entity_types"] = entity_types
+        ontology_doc["concepts"] = ontology
         ontology_doc["ontology_mappings"] = [
             {
                 "name": f"{self.model_name}_map",

@@ -30,21 +30,13 @@
       "uniqueItems": true,
       "description": "Expressions that constrain the population of this ontology"
     },
-    "entity_types": {
+    "concepts": {
       "type": "array",
       "items": {
         "$ref": "#/$defs/OntologyComponent"
       },
       "minItems": 1,
-      "description": "Entity types of this ontology, each with the relationships where it plays the first role"
-    },
-    "value_types": {
-      "type": "array",
-      "items": {
-        "$ref": "#/$defs/OntologyComponent"
-      },
-      "minItems": 1,
-      "description": "Value types of this ontology, each with the relationships where it plays the first role"
+      "description": "Components that define the concepts and relationships in this ontology"
     },
     "ontology_mappings": {
       "type": "array",
@@ -69,19 +61,8 @@
   },
   "required": [
     "version",
-    "name"
-  ],
-  "anyOf": [
-    {
-      "required": [
-        "entity_types"
-      ]
-    },
-    {
-      "required": [
-        "value_types"
-      ]
-    }
+    "name",
+    "concepts"
   ],
   "additionalProperties": false,
   "$defs": {
@@ -92,12 +73,15 @@
     },
     "OntologyComponent": {
       "type": "object",
-      "description": "Ontology component that defines a single concept and any relationships that are keyed primarily by that concept. Whether the concept is an entity type or a value type follows from the list that holds it: entity_types or value_types",
+      "description": "Ontology component that defines a single concept and any relationships that are keyed primarily by that concept",
       "properties": {
         "name": {
           "type": "string",
           "minLength": 1,
           "description": "Unique name of the concept defined by this component"
+        },
+        "type": {
+          "$ref": "#/$defs/ConceptType"
         },
         "description": {
           "type": "string",
@@ -154,7 +138,8 @@
         }
       },
       "required": [
-        "name"
+        "name",
+        "type"
       ],
       "additionalProperties": false
     },
@@ -268,6 +253,14 @@
         }
       ],
       "additionalProperties": false
+    },
+    "ConceptType": {
+      "type": "string",
+      "enum": [
+        "EntityType",
+        "ValueType"
+      ],
+      "description": "A concept is either an entity type or a value type"
     },
     "ReferentMapping": {
       "type": "object",

@@ -200,13 +200,13 @@ def test_roundtrip_drops_ontology_mappings(flights_model: OssieOntology, flights
 #   name, description                   name, description
 #   (nothing)                           id, imports, default_range
 #   prefixes                            prefixes
-#   an entry under `value_types`        an entry under `types`
+#   name, type: ValueType               an entry under `types`
 #   extends: [ Integer ]                typeof: integer
 #   requires: [ NrPages >= 1 ]          minimum_value: 1
 #   iri on a value type                 that type's uri
 #   a string value type that requires   an entry under `enums` instead,
 #   one of a fixed list of values       with those values permitted
-#   an entry under `entity_types`       an entry under `classes`
+#   name, type: EntityType              an entry under `classes`
 #   iri on an entity type               class_uri
 #   relationships                       that class's `attributes`
 #   the concept a relationship is in    domain on that attribute
@@ -230,8 +230,9 @@ description: A tiny ontology of books and the people who wrote them.
 prefixes:
   ex: https://example.org/books/
   xsd: http://www.w3.org/2001/XMLSchema#
-entity_types:
+concepts:
 - name: Author
+  type: EntityType
   iri: ex:Author
   description: A person who wrote a book.
   identify_by:
@@ -247,6 +248,7 @@ entity_types:
     - '{Author} is identified by {String}'
     multiplicity: OneToOne
 - name: Book
+  type: EntityType
   iri: ex:Book
   identify_by:
   - isbn
@@ -273,13 +275,14 @@ entity_types:
     - concept: Author
     verbalizes:
     - '{Book} is written by {Author}'
-value_types:
 - name: Isbn
+  type: ValueType
   iri: xsd:string
   description: The identifier of a book.
   extends:
   - String
 - name: NrPages
+  type: ValueType
   iri: xsd:integer
   extends:
   - Integer
@@ -390,7 +393,7 @@ def test_iris_are_written_in_full_without_a_prefix_to_shorten_them():
         spec = LinkmlToOssieConverter().convert_to_spec(schema)
 
     assert spec.prefixes is None
-    concepts = {c.name: c for c in (*spec.entity_types, *spec.value_types)}
+    concepts = {c.name: c for c in spec.concepts}
     # A class with no class_uri of its own is named by the schema id plus its name.
     assert concepts["Book"].iri == "https://example.org/books/Book"
     # A value type falls back to the XSD type it transitively extends.

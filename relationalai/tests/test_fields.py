@@ -260,8 +260,8 @@ def _single_field_spec(tmp_path: Path, expression: str, datatype: str, columns: 
     document = {
         "version": "0.3.0.dev0",
         "name": "SingleField",
-        "entity_types": [{
-            "name": "Item", "identify_by": [key],
+        "concepts": [{
+            "name": "Item", "type": "EntityType", "identify_by": [key],
             "relationships": [
                 {"name": "nr", "roles": [{"concept": "Integer"}], "multiplicity": "OneToOne",
                  "verbalizes": ["{Item} has nr {Integer}"]},

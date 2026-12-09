@@ -17,8 +17,9 @@
 
 version: 0.3.0.dev0
 name: Sample model
-entity_types:
+concepts:
   - name: Person
+    type: EntityType
     identify_by: [ssn]
     relationships:
       - name: ssn
@@ -32,10 +33,11 @@ entity_types:
         verbalizes: ['{Person} has {Salary}']
         multiplicity: ManyToOne
         derived_by: ['Person.earns(Salary) AND Person.ssn(Salary)']
-value_types:
   - name: SocialSecurityNr
+    type: ValueType
     extends: [Integer]
     requires: ['0 < SocialSecurityNr AND SocialSecurityNr <= 999999999']
   - name: Salary
+    type: ValueType
     extends: [Decimal]
     requires: ['Salary > 0']

@@ -18,8 +18,9 @@
 version: 0.3.0.dev0
 name: tpch_ontology
 description: Business concepts of the tpch semantic model
-entity_types:
+concepts:
 - name: Customer
+  type: EntityType
   description: A customer entity including identity, contact information, account
     balance, and market segment classification.
   identify_by:
@@ -86,6 +87,7 @@ entity_types:
     verbalizes:
     - '{Customer} has {Nation}'
 - name: Nation
+  type: EntityType
   description: A country or nation entity with its identifier, name, and descriptive
     comment.
   identify_by:
@@ -119,6 +121,7 @@ entity_types:
     verbalizes:
     - '{Nation} has {Region}'
 - name: OrderLineItem
+  type: EntityType
   description: An individual line within an order representing a specific product
     quantity, pricing, shipping, and fulfillment details.
   identify_by:
@@ -282,6 +285,7 @@ entity_types:
     verbalizes:
     - '{OrderLineItem} has {Supplier}'
 - name: Order
+  type: EntityType
   description: A customer order capturing its status, total value, priority, and processing
     details.
   identify_by:
@@ -352,6 +356,7 @@ entity_types:
     verbalizes:
     - '{Order} has {Customer}'
 - name: Part
+  type: EntityType
   description: A part in the product catalog, including its identification, classification,
     packaging, and pricing details.
   identify_by:
@@ -425,6 +430,7 @@ entity_types:
     verbalizes:
     - '{Part} is identified by part key {Integer}'
 - name: PartSupplier
+  type: EntityType
   description: Represents the supply relationship between a part and a supplier, including
     availability, cost, and notes.
   identify_by:
@@ -467,6 +473,7 @@ entity_types:
     verbalizes:
     - '{PartSupplier} has {Supplier}'
 - name: Region
+  type: EntityType
   description: A geographic region used to group nations.
   identify_by:
   - region_key
@@ -493,6 +500,7 @@ entity_types:
     verbalizes:
     - '{Region} has region name {String}'
 - name: Supplier
+  type: EntityType
   description: A business entity that provides goods or services, including its contact
     information and account standing.
   identify_by:

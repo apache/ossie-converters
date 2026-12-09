@@ -19,8 +19,9 @@ version: 0.3.0.dev0
 name: Sample model
 requires:
   - 'COUNT[Nonexistent] > 0'
-entity_types:
+concepts:
   - name: Person
+    type: EntityType
     identify_by: [ssn]
     relationships:
       - name: ssn
@@ -28,6 +29,6 @@ entity_types:
           - concept: SocialSecurityNr
         verbalizes: ['{Person} has {SocialSecurityNr}']
         multiplicity: OneToOne
-value_types:
   - name: SocialSecurityNr
+    type: ValueType
     extends: [Integer]

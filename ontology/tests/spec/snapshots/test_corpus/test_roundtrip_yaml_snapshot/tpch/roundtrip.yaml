@@ -19,8 +19,9 @@ version: 0.3.0.dev0
 name: snow_tpch
 description: TPC-H ontology with customers, orders, line items, parts, suppliers,
   nations, and regions, mapped to the KSE.TPCH_SF1 Snowflake schema.
-entity_types:
+concepts:
 - name: Customer
+  type: EntityType
   description: The customers table contains details about individual customers, including
     their unique customer identifier, name, address, account balance, and market segment.  It
     is used to analyze customer demographics, purchasing behavior, and segmentation.   Join
@@ -110,6 +111,7 @@ entity_types:
     verbalizes:
     - '{Customer} maps to {Nation}'
 - name: OrderLineitem
+  type: EntityType
   description: The lineitems table contains details of individual items within orders,
     including part numbers, quantities, and discounts.
   identify_by:
@@ -280,6 +282,7 @@ entity_types:
     verbalizes:
     - '{OrderLineitem} maps to {PartSupplier}'
 - name: CustOrder
+  type: EntityType
   description: The orders table contains information about customer orders, including
     the order date, priority, and status.
   identify_by:
@@ -373,6 +376,7 @@ entity_types:
     verbalizes:
     - '{CustOrder} maps to {Customer}'
 - name: PartSupplier
+  type: EntityType
   description: The partsupp table contains information linking parts to suppliers,
     including part keys, supplier keys, and supply costs.
   identify_by:
@@ -436,6 +440,7 @@ entity_types:
     verbalizes:
     - '{PartSupplier} maps to {Supplier}'
 - name: Part
+  type: EntityType
   description: The parts table contains details about parts that suppliers offer,
     including unique part keys, names, and types. A part could be supplied from multple
     suppliers.
@@ -513,6 +518,7 @@ entity_types:
     verbalizes:
     - '{Part} has {Integer:part_size}'
 - name: Supplier
+  type: EntityType
   description: The suppliers table contains details about suppliers, including unique
     supplier keys, supplier names, addresses, and associated nations.
   identify_by:
@@ -582,6 +588,7 @@ entity_types:
     verbalizes:
     - '{Supplier} maps to {Nation}'
 - name: Nation
+  type: EntityType
   description: The nations table contains details about various countries, including
     a unique identifier for each nation, its name, and a reference to the region it
     belongs to.  Each nation is uniquely identified by N_NATIONKEY.
@@ -632,6 +639,7 @@ entity_types:
     verbalizes:
     - '{Nation} maps to {Region}'
 - name: Region
+  type: EntityType
   description: The regions table contains details about various geographic regions,
     each uniquely identified by a region key.  Each region can have multiple nations
     associated with it. There are a total of 5 regions.

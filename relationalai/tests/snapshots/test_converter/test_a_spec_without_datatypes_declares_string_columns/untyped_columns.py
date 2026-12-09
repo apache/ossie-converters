@@ -19,13 +19,13 @@ from relationalai.semantics import Decimal, Integer, Model, String
 
 m = Model("model")
 
-Store = m.Concept("Store")
 StoreNr = m.Concept("StoreNr", extends=[Integer])
-Sale = m.Concept("Sale")
-SaleNr = m.Concept("SaleNr", extends=[Integer])
-LargeSale = m.Concept("LargeSale")
 Region = m.Concept("Region", extends=[String])
+SaleNr = m.Concept("SaleNr", extends=[Integer])
 Amount = m.Concept("Amount", extends=[Decimal])
+Store = m.Concept("Store")
+Sale = m.Concept("Sale")
+LargeSale = m.Concept("LargeSale")
 db_schema_stores = m.Table("DB.SCHEMA.STORES", schema={'STORENR': String, 'REGION': String})
 db_schema_sales = m.Table("DB.SCHEMA.SALES", schema={'SALENR': String, 'STORENR': String, 'STOREREGION': String, 'AMOUNT': String})
 

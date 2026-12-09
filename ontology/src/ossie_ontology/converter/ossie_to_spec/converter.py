@@ -27,6 +27,7 @@ from typing import Any
 from ossie.models import (
     OssieConceptComponent,
     OssieConceptMapping,
+    OssieConceptType,
     OssieNonportableExtension,
     OssieDataType,
     OssieDataset,
@@ -78,7 +79,6 @@ class OssieToSpecConverter:
     @staticmethod
     def convert(model: OssieOntology) -> OssieOntologyModel:
         ont = model.ontology
-        entity_types, value_types = _convert_ontology_concepts(ont)
         ontology_mappings = [_convert_ontology_mapping(ontology_mapping) for ontology_mapping in model.ontology_mappings]
         # Without a version the document takes the one the schema pins.
         version: dict[str, Any] = {"version": model.version} if model.version is not None else {}
@@ -88,8 +88,7 @@ class OssieToSpecConverter:
             description=model.description,
             ai_context=model.ai_context,
             requires=[f.raw_expr for f in ont.requires] or None,
-            entity_types=entity_types or None,
-            value_types=value_types or None,
+            concepts=_convert_ontology_concepts(ont),
             ontology_mappings=ontology_mappings or None,
             annotations=model.annotations,
             prefixes=model.prefixes or None,
@@ -100,12 +99,8 @@ class OssieToSpecConverter:
 # Ontology
 # ---------------------------------------------------------------------------
 
-def _convert_ontology_concepts(
-    ont: OntologyComponent,
-) -> tuple[list[OssieConceptComponent], list[OssieConceptComponent]]:
-    """The component concepts, split into entity types and value types."""
-    entity_types: list[OssieConceptComponent] = []
-    value_types: list[OssieConceptComponent] = []
+def _convert_ontology_concepts(ont: OntologyComponent) -> list[OssieConceptComponent]:
+    components: list[OssieConceptComponent] = []
     # Group once: `ont.relationships` rebuilds a list on every access, so scanning
     # it per concept is O(concepts x relationships). Keyed on id() to keep the
     # identity comparison a per-concept scan would do.
@@ -116,9 +111,8 @@ def _convert_ontology_concepts(
     for concept in ont.concepts():
         if not concept.is_component:
             continue
-        component = _convert_concept(concept, by_container.get(id(concept), []))
-        (value_types if concept.is_value_type else entity_types).append(component)
-    return entity_types, value_types
+        components.append(_convert_concept(concept, by_container.get(id(concept), [])))
+    return components
 
 
 def _convert_concept(concept: Concept, rels: list[Relationship]) -> OssieConceptComponent:
@@ -126,6 +120,7 @@ def _convert_concept(concept: Concept, rels: list[Relationship]) -> OssieConcept
 
     return OssieConceptComponent(
         name=concept.name,
+        type=OssieConceptType.VALUE_TYPE if concept.is_value_type else OssieConceptType.ENTITY_TYPE,
         description=concept.description,
         extends=extends,
         identify_by=[rel.name for rel in concept.identify_by.values()] or None,

@@ -17,8 +17,9 @@
 
 version: 0.3.0.dev0
 name: Sample model
-entity_types:
+concepts:
   - name: Person
+    type: EntityType
     identify_by: [ssn]
     requires:
       # `Company` is a second concept, but it is connected to the Person scope
@@ -75,6 +76,7 @@ entity_types:
         verbalizes: ['{Person} has {Company} has {Position}']
         multiplicity: ManyToOne
   - name: Company
+    type: EntityType
     identify_by: [taxId]
     relationships:
       - name: taxId
@@ -90,6 +92,7 @@ entity_types:
         verbalizes: ['{Company} has {Subsidiary}']
         multiplicity: ManyToOne
   - name: Subsidiary
+    type: EntityType
     identify_by: [subId]
     relationships:
       - name: subId
@@ -101,6 +104,7 @@ entity_types:
         verbalizes: ['{Subsidiary} has {Headcount}']
         multiplicity: ManyToOne
   - name: Position
+    type: EntityType
     identify_by: [title]
     relationships:
       - name: title
@@ -112,6 +116,7 @@ entity_types:
         verbalizes: ['{Position} has {Headcount}']
         multiplicity: ManyToOne
   - name: Product
+    type: EntityType
     identify_by: [sku]
     relationships:
       - name: sku
@@ -119,6 +124,7 @@ entity_types:
         verbalizes: ['{Product} has {Sku}']
         multiplicity: OneToOne
   - name: Payment
+    type: EntityType
     identify_by: [paymentId]
     relationships:
       - name: paymentId
@@ -130,29 +136,39 @@ entity_types:
         verbalizes: ['{Payment} has {PaymentType}']
         multiplicity: ManyToOne
   - name: Card
+    type: EntityType
     extends: [Payment]
     # `Card` is defined by carving from its supertype `Payment`; `Payment` is
     # in scope even though it is not the parent concept.
     derived_by:
       - "Payment.type == 'card'"
-value_types:
   - name: Money
+    type: ValueType
     extends: [Decimal]
   - name: PersonName
+    type: ValueType
     extends: [String]
   - name: PositionTitle
+    type: ValueType
     extends: [String]
   - name: Headcount
+    type: ValueType
     extends: [Integer]
   - name: Sku
+    type: ValueType
     extends: [Integer]
   - name: SocialSecurityNr
+    type: ValueType
     extends: [Integer]
   - name: TaxId
+    type: ValueType
     extends: [Integer]
   - name: Revenue
+    type: ValueType
     extends: [Decimal]
   - name: PaymentId
+    type: ValueType
     extends: [Integer]
   - name: PaymentType
+    type: ValueType
     extends: [String]

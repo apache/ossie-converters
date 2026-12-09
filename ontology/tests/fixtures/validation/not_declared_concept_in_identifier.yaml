@@ -17,6 +17,7 @@
 
 version: 0.3.0.dev0
 name: Sample model
-entity_types:
+concepts:
   - name: Person
+    type: EntityType
     identify_by: [ssn]

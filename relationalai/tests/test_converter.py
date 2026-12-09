@@ -442,14 +442,13 @@ def _dataset_field(name: str) -> dict:
 _RESERVED_NAME_SPEC = {
     "version": "0.3.0.dev0",
     "name": "Reserved",
-    "value_types": [
-        {"name": "GadgetId", "extends": ["Integer"]},
-        {"name": "Label", "extends": ["String"]},
-        {"name": "GizmoId", "extends": ["Integer"]},
-    ],
-    "entity_types": [
+    "concepts": [
+        {"name": "GadgetId", "type": "ValueType", "extends": ["Integer"]},
+        {"name": "Label", "type": "ValueType", "extends": ["String"]},
+        {"name": "GizmoId", "type": "ValueType", "extends": ["Integer"]},
         {
             "name": "Gadget",
+            "type": "EntityType",
             "identify_by": ["id"],
             "relationships": [
                 {"name": "id", "roles": [{"concept": "GadgetId"}], "multiplicity": "OneToOne",
@@ -462,6 +461,7 @@ _RESERVED_NAME_SPEC = {
         },
         {
             "name": "Gizmo",
+            "type": "EntityType",
             "identify_by": ["ref"],
             "relationships": [
                 {"name": "ref", "roles": [{"concept": "GizmoId"}], "multiplicity": "OneToOne",
@@ -551,12 +551,11 @@ def test_mappings_over_a_reserved_relationship_are_skipped_with_a_warning(tmp_pa
 _NESTED_REFERENTS_SPEC = {
     "version": "0.3.0.dev0",
     "name": "Nested",
-    "value_types": [
-        {"name": "EmpNr", "extends": ["Integer"]},
-    ],
-    "entity_types": [
+    "concepts": [
+        {"name": "EmpNr", "type": "ValueType", "extends": ["Integer"]},
         {
             "name": "Employee",
+            "type": "EntityType",
             "identify_by": ["nr"],
             "relationships": [
                 {"name": "nr", "roles": [{"concept": "EmpNr"}], "multiplicity": "OneToOne",
@@ -565,6 +564,7 @@ _NESTED_REFERENTS_SPEC = {
         },
         {
             "name": "Desk",
+            "type": "EntityType",
             "identify_by": ["owner"],
             "relationships": [
                 {"name": "owner", "roles": [{"concept": "Employee"}], "multiplicity": "OneToOne",

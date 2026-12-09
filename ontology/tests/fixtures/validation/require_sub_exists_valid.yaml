@@ -17,8 +17,9 @@
 
 version: 0.3.0.dev0
 name: Sample model
-entity_types:
+concepts:
   - name: Person
+    type: EntityType
     identify_by: [ssn]
     requires:
       - 'Person.name AND EXISTS(Company.revenue > 0)'
@@ -32,6 +33,7 @@ entity_types:
         verbalizes: ['{Person} has {PersonName}']
         multiplicity: ManyToOne
   - name: Company
+    type: EntityType
     identify_by: [taxId]
     relationships:
       - name: taxId
@@ -44,12 +46,15 @@ entity_types:
         multiplicity: ManyToOne
         requires:
           - 'EXISTS(Person.name)'
-value_types:
   - name: SocialSecurityNr
+    type: ValueType
     extends: [Integer]
   - name: PersonName
+    type: ValueType
     extends: [String]
   - name: TaxId
+    type: ValueType
     extends: [Integer]
   - name: Revenue
+    type: ValueType
     extends: [Decimal]

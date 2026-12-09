@@ -175,8 +175,7 @@ OBML, but are not interpreted by other Ossie consumers:
 - **Named secondary join paths** - OBML's multiple join paths between the same
   pair of objects are an OBML-specific topology feature.
 - **Measures / metrics and column-level value concepts in the ontology layer** -
-  not represented in the Ossie ontology export, which declares each data object
-  under `entity_types` and emits no `value_types`.
+  not represented in the Ossie ontology export.
 - **Ossie metrics with no OBML representation** - a metric whose only expression is
   in a non-SQL dialect (`MDX`, `TABLEAU`, `MAQL`), or whose SQL expression cannot
   be decomposed into OBML measures/metrics, is **not** dropped: the original Ossie

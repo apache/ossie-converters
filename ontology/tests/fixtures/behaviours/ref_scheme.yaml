@@ -30,8 +30,21 @@
 #     retail.yaml covers.
 version: 0.3.0.dev0
 name: RefScheme
-entity_types:
+concepts:
+- name: StoreNr
+  type: ValueType
+  extends: [Integer]
+- name: Region
+  type: ValueType
+  extends: [String]
+- name: SaleNr
+  type: ValueType
+  extends: [Integer]
+- name: Amount
+  type: ValueType
+  extends: [Decimal]
 - name: Store
+  type: EntityType
   identify_by: [nr]
   relationships:
   - name: nr
@@ -47,6 +60,7 @@ entity_types:
     verbalizes: ['{Store} is in {Region:r}']
     multiplicity: ManyToOne
 - name: Sale
+  type: EntityType
   identify_by: [nr]
   relationships:
   - name: nr
@@ -68,6 +82,7 @@ entity_types:
     verbalizes: ['{Sale} totals {Amount:a}']
     multiplicity: ManyToOne
 - name: LargeSale
+  type: EntityType
   identify_by: [nr]
   derived_by: ['Sale.nr(n) AND Sale.amount(a) AND a > 1000']
   relationships:
@@ -77,15 +92,6 @@ entity_types:
       name: n
     verbalizes: ['{LargeSale} has {SaleNr:n}']
     multiplicity: OneToOne
-value_types:
-- name: StoreNr
-  extends: [Integer]
-- name: Region
-  extends: [String]
-- name: SaleNr
-  extends: [Integer]
-- name: Amount
-  extends: [Decimal]
 ontology_mappings:
 - name: ref_scheme_mapping
   semantic_model:

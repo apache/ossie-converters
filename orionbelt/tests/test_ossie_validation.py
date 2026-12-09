@@ -225,7 +225,7 @@ def test_a_non_string_name_does_not_hide_a_dataset_reference(schema_path):
 
 
 def test_a_non_string_concept_name_is_reported_not_raised():
-    ontology = {"entity_types": [{"name": ["Party"]} for _ in range(2)]}
+    ontology = {"concepts": [{"name": ["Party"]} for _ in range(2)]}
 
     result = validate_ossie_ontology(ontology)
 
@@ -283,7 +283,7 @@ def test_a_name_repeated_three_times_is_reported_once(schema_path, kind, code):
 
 
 def test_a_concept_repeated_three_times_is_reported_once():
-    ontology = {"entity_types": [{"name": "Party"} for _ in range(3)]}
+    ontology = {"concepts": [{"name": "Party"} for _ in range(3)]}
 
     result = validate_ossie_ontology(ontology)
 
@@ -294,7 +294,7 @@ def test_a_concept_repeated_three_times_is_reported_once():
 def test_duplicate_concepts_still_resolve_as_defined_references():
     """Collecting concept names up front must not change reference integrity."""
     ontology = {
-        "entity_types": [
+        "concepts": [
             {"name": "Party"},
             {"name": "Party"},
             {
@@ -309,38 +309,6 @@ def test_duplicate_concepts_still_resolve_as_defined_references():
     result = validate_ossie_ontology(ontology)
 
     assert not any("UNKNOWN" in error for error in result.semantic_errors)
-
-
-def test_value_types_are_defined_concepts():
-    """A role may name a concept declared under either list."""
-    ontology = {
-        "value_types": [{"name": "Code", "extends": ["String"]}],
-        "entity_types": [
-            {
-                "name": "Airport",
-                "identify_by": ["code"],
-                "relationships": [{"name": "code", "roles": [{"concept": "Code"}]}],
-            }
-        ],
-    }
-
-    result = validate_ossie_ontology(ontology)
-
-    assert result.valid, result.semantic_errors
-
-
-@pytest.mark.parametrize(
-    ("ontology", "code"),
-    [
-        ({"ontology": [{"concept": {"name": "Party", "type": "EntityType"}}]}, "LEGACY_ONTOLOGY"),
-        ({"entity_types": [], "value_types": [{"name": "Code"}]}, "EMPTY_CONCEPT_LIST"),
-        ({"name": "o"}, "MISSING_CONCEPTS"),
-    ],
-)
-def test_concepts_must_be_declared_in_entity_or_value_types(ontology, code):
-    result = validate_ossie_ontology(ontology)
-
-    assert any(f"[{code}]" in error for error in result.semantic_errors)
 
 
 @pytest.mark.parametrize("has_name", [True, False])

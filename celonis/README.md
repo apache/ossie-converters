@@ -93,8 +93,8 @@ python -m pip install -e ../ossie/python -e . pytest jsonschema
 
 ## Ontology and mapping documents
 
-- Objects, event sources and legacy events become entity types (listed under
-  `entity_types`) extending `Any`. Event concepts describe event occurrences; Ossie has no dedicated
+- Objects, event sources and legacy events become `EntityType` concepts extending
+  `Any`. Event concepts describe event occurrences; Ossie has no dedicated
   process-mining event type. Information systems and additional native entities
   referenced by conceptual edges also become EntityTypes, without invented rows.
 - Concept names derive from namespace/name, using safe identifiers and collision
