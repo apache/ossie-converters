@@ -313,3 +313,49 @@ def test_a_vendor_only_agg_source_is_not_read_as_the_metric():
     assert "rev" not in (formulas.get("mm") or "")
     assert "mm" not in formulas
     assert _untranslatable(issues, "mm")
+
+
+def _dialect_metric(*entries):
+    return [{"name": "m", "datatype": "Decimal", "expression": {"nonportable_dialects": [
+        {"dialect": d, "expression": e} for d, e in entries]}}]
+
+
+def _agg_m(*entries):
+    return _convert(
+        [{"name": "mm", "expression": _expr("AGG(sales.m) * 2"), "datatype": "Decimal"}],
+        dataset_metrics=_dialect_metric(*entries),
+    )
+
+
+def test_agg_is_refused_when_the_portable_dialects_disagree():
+    formulas, _, issues = _agg_m(
+        ("ANSI_SQL", "SUM(amount)"), ("OSSIE_SQL_2026", "AGG(source.rev)"))
+    assert "mm" not in formulas
+    assert _untranslatable(issues, "mm")
+
+
+def test_agg_is_refused_when_only_a_vendor_entry_says_agg_source():
+    formulas, _, issues = _agg_m(("SNOWFLAKE", "AGG(source.rev)"))
+    assert "mm" not in formulas
+    assert _untranslatable(issues, "mm")
+
+
+def test_a_vendor_entry_does_not_veto_a_portable_agg_source():
+    formulas, _, _ = _agg_m(
+        ("SNOWFLAKE", "SUM(rev)"), ("OSSIE_SQL_2026", "AGG(source.rev)"))
+    assert formulas["mm"] == "[sales::rev] * 2"
+
+
+def test_metric_names_differing_only_in_case_are_duplicates():
+    # Unquoted names match without regard to case, so `saved` and `SAVED`
+    # are one name declared twice; only one of them is bound.
+    formulas, _, issues = _convert(
+        [{"name": "m", "expression": _expr("AGG(sales.saved) * 2"), "datatype": "Decimal"}],
+        dataset_metrics=[
+            {"name": "saved", "expression": _expr("SUM(amount)"), "datatype": "Decimal"},
+            {"name": "SAVED", "expression": _expr("AVG(amount)"), "datatype": "Decimal",
+             "custom_extensions": _stashed(shape="scalar_formula_plus_aggregation")},
+        ],
+    )
+    assert "m" not in formulas
+    assert _untranslatable(issues, "m")
