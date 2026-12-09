@@ -157,7 +157,7 @@ Every construct the Ossie expression language specification defines, mapped to i
 | `ATAN2(y, x)` | passthrough | `ATAN2({0}, {1})` — pass-through via `sql_double_op` | atan2 is not a two-argument atan — it is quadrant-aware and defined where x = 0. Composing it from atan plus sign tests is possible but the branch table is easy to get wrong at the axes, so the pass-through is the honest mapping. |
 | `RADIANS(degrees)` | direct | `{0} * 3.14159265358979 / 180` | No native radians; the arithmetic is exact and dialect-free. |
 | `DEGREES(radians)` | direct | `{0} * 180 / 3.14159265358979` | No native degrees; as RADIANS. |
-| `PI()` | direct | `3.14159265358979` | No native pi. The literal is emitted at the precision ThoughtSpot's own documented composites use; sql_double_op ( "pi()" ) is available where full warehouse precision matters. |
+| `PI()` | direct | `3.141592653589793` | No native pi. The literal has the 16 significant digits that read back as the same double the warehouses' PI() returns. Not a pass-through: BigQuery has no PI(). |
 | `GREATEST(x, y, ...)` | direct | `greatest ( {*} )` | Not max. ThoughtSpot's max is an aggregate; greatest is the row-wise N-ary function. Mapping GREATEST to max would collapse the column to one value and also flip it from attribute to measure. |
 | `LEAST(x, y, ...)` | direct | `least ( {*} )` | Not min, for the same reason as GREATEST. |
 | `IF(condition, true_result, false_result)` | direct | `if ( {0} ) then {1} else {2}` | The parentheses around the condition are mandatory for TML import — without them the parser reports "Expecting keyword '('". Applies to every condition shape, including a bare BOOL column reference. |

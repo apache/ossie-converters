@@ -137,7 +137,12 @@ _VETTED_CALLS = frozenset({
 #: a keyword, so relying on ThoughtSpot's precedence to agree with SQL's is a
 #: guess this module does not make.
 _SELF_DELIMITED = (exp.Column, exp.Literal, exp.Null, exp.Boolean, exp.Paren, exp.Case,
-                   *_NULLARY)
+                   exp.Agg, exp.Pi, *_NULLARY)
+
+#: PI() at the full precision of a double: these 16 digits read back as the
+#: same double the warehouses' own PI() returns. The catalog's 15-digit value
+#: is about 3e-15 short. Not a pass-through: BigQuery has no PI().
+_PI = "3.141592653589793"
 
 
 def _catalog_key_for_call(name: str, arity: int) -> str | None:
@@ -554,7 +559,7 @@ def _lower_substring(node: exp.Substring, operand, log: IssueLog, *, object_ref:
 
 
 #: Aggregates that ignore NULL inputs. For these the specification states
-#: `AGG(x) FILTER (WHERE p)` equals `AGG(CASE WHEN p THEN x END)`.
+#: `F(x) FILTER (WHERE p)` equals `F(CASE WHEN p THEN x END)`.
 _NULL_IGNORING_AGGREGATES = tuple(
     cls for cls in (getattr(exp, n, None) for n in (
         "Sum", "Count", "Avg", "Min", "Max", "Stddev", "StddevPop", "StddevSamp",
@@ -564,7 +569,7 @@ _NULL_IGNORING_AGGREGATES = tuple(
 
 
 def _filter_as_case(node: exp.Filter) -> exp.Expression:
-    """`AGG(x) FILTER (WHERE p)` as `AGG(CASE WHEN p THEN x END)`.
+    """`F(x) FILTER (WHERE p)` as `F(CASE WHEN p THEN x END)`.
 
     The specification's own rewrite, exact for an aggregate that ignores NULL
     inputs. `COUNT(*)` counts the rows where `p` holds, as `COUNT(CASE WHEN p
@@ -718,11 +723,12 @@ def _lower_function(node: exp.Expression, operand, log: IssueLog, *,
 
 
 def _lower(node: exp.Expression, resolve: Resolver, log: IssueLog, *, object_ref: str,
-           resolve_reference=None) -> str:
+           resolve_reference=None, resolve_metric=None) -> str:
     """One node to ThoughtSpot formula text, or `_Refused` / `_Unresolved`."""
     def recur(child):
         return _lower(child, resolve, log, object_ref=object_ref,
-                      resolve_reference=resolve_reference)
+                      resolve_reference=resolve_reference,
+                      resolve_metric=resolve_metric)
 
     def operand(child):
         text = recur(child)
@@ -751,6 +757,24 @@ def _lower(node: exp.Expression, resolve: Resolver, log: IssueLog, *, object_ref
         if placed is None:
             raise _Unresolved(".".join(parts))
         return identifiers.format_column_ref(*placed)
+
+    if isinstance(node, exp.Agg):
+        # AGG(dataset.metric): the dataset-scoped metric's own formula, which
+        # ThoughtSpot evaluates in the consuming query's context, as AGG is
+        # defined to. Only a model-scoped metric is given a resolver; AGG
+        # anywhere else, AGG(source.measure) included, is not this form.
+        target = node.this
+        if (resolve_metric is None or node.expressions
+                or not isinstance(target, exp.Column) or len(target.parts) != 2):
+            raise _Refused("AGG other than AGG(dataset.metric) in a model-scoped metric")
+        parts = tuple(_reference_part(p) for p in target.parts)
+        rendered = resolve_metric(parts)
+        if rendered is None:
+            raise _Unresolved(".".join(parts))
+        return rendered
+
+    if isinstance(node, exp.Pi):
+        return _PI
 
     if isinstance(node, exp.Literal):
         return _string_literal(node.this) if node.is_string else _number_literal(node.this)
@@ -823,8 +847,16 @@ def _lower(node: exp.Expression, resolve: Resolver, log: IssueLog, *, object_ref
             return render("COUNT(DISTINCT expr)", operands)
         return render("COUNT(expr)", [inner])
 
+    if isinstance(node, exp.Sum) and isinstance(node.this, exp.Distinct):
+        # No native distinct sum; the catalog's pass-through, which every
+        # warehouse reads the same way.
+        operands = node.this.expressions
+        if len(operands) != 1:
+            raise _Refused("SUM(DISTINCT) needs exactly one operand")
+        return render("DISTINCT aggregate modifier", operands)
+
     if isinstance(node, exp.Distinct):
-        raise _Refused("a DISTINCT modifier outside COUNT")
+        raise _Refused("a DISTINCT modifier outside COUNT or SUM")
 
     if isinstance(node, exp.DPipe):
         return render("str1 || str2", [node.left, node.right])
@@ -900,9 +932,14 @@ def _refuse_on_sight(expr: str) -> str | None:
 
 def lower_portable(
     expr: str, resolve: Resolver, log: IssueLog, *, object_ref: str,
-    resolve_reference=None,
+    resolve_reference=None, resolve_metric=None,
 ) -> str | None:
-    """One portable expression as a ThoughtSpot formula, or None with an issue logged."""
+    """One portable expression as a ThoughtSpot formula, or None with an issue logged.
+
+    `resolve_metric` maps `(dataset, metric)` to a dataset-scoped metric's
+    formula reference; given only for a model-scoped metric, where
+    `AGG(dataset.metric)` is allowed.
+    """
     forbidden = _refuse_on_sight(expr)
     if forbidden is not None:
         log.add(
@@ -934,7 +971,8 @@ def lower_portable(
         return None
     try:
         return _lower(tree, resolve, log, object_ref=object_ref,
-                      resolve_reference=resolve_reference)
+                      resolve_reference=resolve_reference,
+                      resolve_metric=resolve_metric)
     except _Unresolved as unresolved:
         log.add(
             code="TS-EXPR-ANSI-UNRESOLVED",

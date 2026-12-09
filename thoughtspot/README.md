@@ -191,16 +191,20 @@ Monday whatever the warehouse session says, so `DATE_TRUNC('week', d)` is built
 from `day_number_of_week` rather than `start_of_week`, which follows
 Snowflake's `WEEK_START`. `GREATEST` and `LEAST` return NULL when any argument
 is NULL, tested explicitly, since Databricks's own functions skip a NULL.
+`PI()` becomes the literal at full double precision. In a model-scoped metric,
+`AGG(dataset.metric)` becomes a reference to that dataset metric's formula,
+which ThoughtSpot evaluates in the query's context.
 A few constructs go through the warehouse as a `sql_*_op` pass-through, where
 ThoughtSpot's native function differs: `LIKE` (ThoughtSpot's string matching
-ignores case), `MOD` over a non-integer operand, `TRIM`, `REPLACE`, and casts
-to `BIGINT` or `DECIMAL(p, s)`.
+ignores case), `MOD` over a non-integer operand, `SUM(DISTINCT)`, `TRIM`,
+`REPLACE`, and casts to `BIGINT` or `DECIMAL(p, s)`.
 
 A construct is refused, and reported, when warehouses disagree on it and the
 specification does not settle it: `DATEDIFF` in hours or seconds, week
 numbering, whether `SECOND` keeps its fraction, casts to strings or timestamps,
 and `DATE_TRUNC` below a day. Windows, `WITHIN GROUP`,
-`POSITION` and more general `AGG` composition are not translated yet. One
+`POSITION`, and `AGG` of a dataset metric that is itself a pre-aggregated
+`AGG(source.measure)` column are not translated yet. One
 difference is accepted rather than refused: ThoughtSpot compares strings
 without regard to case, so `=`, `IN`, `CONTAINS` and `STARTSWITH` over strings
 match more rows than a case-sensitive warehouse would, on data of mixed case.

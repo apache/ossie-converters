@@ -182,12 +182,14 @@ def test_radians_and_degrees_are_bare_arithmetic():
     assert degrees.variant is None
 
 
-def test_pi_is_a_literal_at_the_documented_composite_precision():
-    # No native pi(). The literal matches the precision ThoughtSpot's own
-    # documented composites (SIN/COS/TAN etc.) already use in this family.
+def test_pi_is_a_literal_at_full_double_precision():
+    # No native pi(), and no PI() on BigQuery to pass through. The literal
+    # reads back as the same double the warehouses' own PI() returns.
+    import math
     row = CATALOG["PI()"]
     assert row.classification is Classification.DIRECT
-    assert row.template.strip() == "3.14159265358979"
+    assert row.template.strip() == "3.141592653589793"
+    assert float(row.template) == math.pi
 
 
 def test_greatest_and_least_are_not_max_and_min():

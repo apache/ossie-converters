@@ -49,10 +49,9 @@ from ossie_thoughtspot import ossie_to_thoughtspot
 LADDER = Path(__file__).resolve().parents[2] / "ossie" / "compliance" / "portability"
 
 #: fixture stem -> ERROR-severity issues raised converting it, as of this commit.
-#: Parsing took M1 (arithmetic), the filtered-aggregate M3 pair (CASE inside an
-#: aggregate), M4 and M5's metric reference (a NULLIF-guarded ratio) to clean.
-#: What remains: the FILTER clause (M3), an aggregate reference (M5), the date
-#: functions DATE_TRUNC and DATEDIFF (M6), and windows (M7, M8).
+#: Parsing took every rung through M6 to clean: arithmetic (M1), CASE inside an
+#: aggregate and the FILTER clause (M3), AGG(dataset.metric) and a NULLIF-guarded
+#: ratio (M5), DATE_TRUNC and DATEDIFF (M6). What remains is windows (M7, M8).
 EXPECTED_ERRORS = {
     "m0_ansi_qualified": 0,
     "m0_ossiesql_qualified": 0,
@@ -65,7 +64,7 @@ EXPECTED_ERRORS = {
     "m3_filtered_agg_bare": 0,
     "m3_filtered_agg_qualified": 0,
     "m4_cross_dataset": 0,
-    "m5_agg_ref": 1,
+    "m5_agg_ref": 0,
     "m5_metric_ref": 0,
     "m6_date_scalars": 0,
     "m7_window_order": 3,
@@ -110,8 +109,8 @@ def test_each_rung_converts_as_pinned(name):
 def test_the_rung_this_converter_falls_off_at():
     """The headline, stated once so it cannot drift from the table above.
 
-    M0 to M4 convert cleanly, and so does M6; the first failure is M5's
-    AGG() over a dataset metric. Before the translator
+    M0 to M6 convert cleanly; the first failure is M7's windows. Before the
+    translator
     parsed its input it handled a bare aggregate over one column and nothing
     that combined anything, and fell off at M1.
     """
@@ -129,6 +128,7 @@ def test_the_rung_this_converter_falls_off_at():
         "m3_filtered_agg_bare",
         "m3_filtered_agg_qualified",
         "m4_cross_dataset",
+        "m5_agg_ref",
         "m5_metric_ref",
         "m6_date_scalars",
     }

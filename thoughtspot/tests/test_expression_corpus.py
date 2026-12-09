@@ -96,6 +96,8 @@ TRANSLATES_CORRECTLY = {
     "DATEADD(month, -1, order_date)": "add_months ( [D::order_date] , (- 1) )",
     "str LIKE 'a%'": 'sql_bool_op ( "{0} LIKE {1}" , [D::str] , \'a%\' )',
     "str NOT LIKE 'a%'": 'sql_bool_op ( "{0} NOT LIKE {1}" , [D::str] , \'a%\' )',
+    "SUM(DISTINCT amount)": 'sql_double_aggregate_op ( "SUM(DISTINCT {0})" , [D::amount] )',
+    "PI()": "3.141592653589793",
     "SUM(amount) FILTER (WHERE status = 'completed')":
         "sum ( ( if ( [D::status] = 'completed' ) then [D::amount] else null ) )",
     "sum(amount) filter (where status = 'completed')":

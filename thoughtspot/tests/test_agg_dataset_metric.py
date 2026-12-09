@@ -1,0 +1,201 @@
+# Licensed to the Apache Software Foundation (ASF) under one
+# or more contributor license agreements.  See the NOTICE file
+# distributed with this work for additional information
+# regarding copyright ownership.  The ASF licenses this file
+# to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance
+# with the License.  You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+"""`AGG(dataset.metric)` in a model-scoped metric.
+
+Core-spec Metric Scoping rule 6: a model-scoped metric MAY evaluate a
+dataset-scoped metric with `AGG(dataset.metric)`, and that is the only way it
+may refer to a metric. The dataset-scoped metric is built as a formula, so the
+call becomes a reference to that formula's id, which ThoughtSpot evaluates in
+the consuming query's context.
+
+The tests that matter most are the refusals. Each case below has a plausible
+wrong answer that imports cleanly: a row-level read of a pre-aggregated
+column, a model metric referring to itself after its id was renamed, or a
+field read where a metric was named.
+"""
+from __future__ import annotations
+
+import copy
+
+from ossie_thoughtspot.ossie_to_thoughtspot import convert
+
+
+def _expr(sql: str) -> dict:
+    return {"nonportable_dialects": [{"dialect": "OSSIE_SQL_2026", "expression": sql}]}
+
+
+BASE = {
+    "version": "0.3.0.dev0",
+    "name": "agg_ref",
+    "datasets": [
+        {
+            "name": "sales",
+            "source": "samples.sales.orders",
+            "fields": [
+                {"name": "amount", "expression": _expr("amount"), "datatype": "Decimal"},
+                {"name": "order_id", "expression": _expr("order_id"), "datatype": "Integer"},
+            ],
+            "metrics": [
+                {"name": "total_amount", "expression": _expr("SUM(amount)"),
+                 "datatype": "Decimal"},
+                {"name": "order_count", "expression": _expr("COUNT(order_id)"),
+                 "datatype": "Integer"},
+            ],
+        }
+    ],
+    "metrics": [],
+}
+
+
+def _convert(model_metrics: list[dict], dataset_metrics: list[dict] | None = None):
+    doc = copy.deepcopy(BASE)
+    doc["metrics"] = model_metrics
+    if dataset_metrics is not None:
+        doc["datasets"][0]["metrics"] = dataset_metrics
+    result = convert(doc)
+    model = result.documents.model
+    body = model if isinstance(model, dict) else model.body
+    formulas = {f["name"]: f["expr"] for f in body.get("formulas") or []}
+    ids = {f["name"]: f["id"] for f in body.get("formulas") or []}
+    issues = result.issues.as_dicts()
+    return formulas, ids, issues
+
+
+def _untranslatable(issues, name):
+    return any(
+        i["code"] == "TS-MODEL-METRIC-UNTRANSLATABLE" and i["object_ref"].endswith(name)
+        for i in issues
+    )
+
+
+def test_agg_of_a_dataset_metric_is_its_formula():
+    formulas, ids, issues = _convert([
+        {"name": "avg_order_value",
+         "expression": _expr("AGG(sales.total_amount) / AGG(sales.order_count)"),
+         "datatype": "Decimal"},
+    ])
+    assert formulas["avg_order_value"] == (
+        f"[{ids['total_amount']}] / [{ids['order_count']}]"
+    )
+    assert not [i for i in issues if i["severity"] == "ERROR"]
+
+
+def test_agg_is_case_insensitive_like_any_unquoted_name():
+    formulas, ids, _ = _convert([
+        {"name": "doubled", "expression": _expr("agg(SALES.Total_Amount) * 2"),
+         "datatype": "Decimal"},
+    ])
+    assert formulas["doubled"] == f"[{ids['total_amount']}] * 2"
+
+
+def test_a_model_metric_sharing_the_name_refers_to_the_dataset_metric():
+    # Both are named total_amount, so one formula id is renamed. The model
+    # metric must name the dataset metric's id, whatever it became, and
+    # never its own: that would be a formula referring to itself.
+    formulas, ids, issues = _convert([
+        {"name": "total_amount", "expression": _expr("AGG(sales.total_amount) * 2"),
+         "datatype": "Decimal"},
+    ])
+    model_exprs = [e for n, e in formulas.items() if e.endswith("* 2")]
+    assert len(model_exprs) == 1
+    dataset_id = next(i for n, i in ids.items() if formulas[n] == "sum ( [sales::amount] )")
+    assert model_exprs[0] == f"[{dataset_id}] * 2"
+    assert not [i for i in issues if i["severity"] == "ERROR"]
+
+
+def test_agg_of_an_unknown_metric_is_refused():
+    _, _, issues = _convert([
+        {"name": "m", "expression": _expr("AGG(sales.no_such_metric)"), "datatype": "Decimal"},
+    ])
+    assert _untranslatable(issues, "m")
+
+
+def test_agg_of_a_field_is_refused():
+    # Rule 6: AGG of a field is invalid. A field read here would be a row
+    # value where an aggregate was asked for.
+    _, _, issues = _convert([
+        {"name": "m", "expression": _expr("AGG(sales.amount)"), "datatype": "Decimal"},
+    ])
+    assert _untranslatable(issues, "m")
+
+
+def test_agg_of_a_metric_that_did_not_build_is_refused():
+    _, _, issues = _convert(
+        [{"name": "m", "expression": _expr("AGG(sales.broken)"), "datatype": "Decimal"}],
+        dataset_metrics=[
+            {"name": "broken", "expression": _expr("SUM(amount) OVER ()"),
+             "datatype": "Decimal"},
+        ],
+    )
+    assert _untranslatable(issues, "broken")
+    assert _untranslatable(issues, "m")
+
+
+def test_agg_of_a_pre_aggregated_dataset_metric_is_refused():
+    # AGG(source.measure) is carried as a pre-aggregated COLUMN, not a
+    # formula. What a model formula reading that column evaluates to is not
+    # established, so it has no binding and is refused rather than guessed.
+    _, _, issues = _convert(
+        [{"name": "m", "expression": _expr("AGG(sales.saved_total) * 2"),
+          "datatype": "Decimal"}],
+        dataset_metrics=[
+            {"name": "saved_total", "expression": _expr("AGG(source.saved_total)"),
+             "datatype": "Decimal"},
+        ],
+    )
+    assert _untranslatable(issues, "m")
+
+
+def test_agg_in_a_dataset_scoped_metric_is_refused():
+    # Rule 7: a dataset-scoped metric MUST NOT call AGG of a metric.
+    _, _, issues = _convert(
+        [],
+        dataset_metrics=[
+            {"name": "total_amount", "expression": _expr("SUM(amount)"),
+             "datatype": "Decimal"},
+            {"name": "again", "expression": _expr("AGG(sales.total_amount)"),
+             "datatype": "Decimal"},
+        ],
+    )
+    assert _untranslatable(issues, "again")
+
+
+def test_agg_names_the_renamed_id_when_two_datasets_share_a_metric_name():
+    # Two datasets each declare total_amount, so the second dataset metric's
+    # formula id is renamed when it is allocated. AGG(returns.total_amount)
+    # must name that renamed id, not the one derived from the name, which
+    # belongs to sales's metric.
+    doc = copy.deepcopy(BASE)
+    returns = copy.deepcopy(doc["datasets"][0])
+    returns["name"] = "returns"
+    returns["source"] = "samples.sales.returns"
+    returns["metrics"] = [
+        {"name": "total_amount", "expression": _expr("SUM(amount) * 10"),
+         "datatype": "Decimal"},
+    ]
+    doc["datasets"].append(returns)
+    doc["metrics"] = [
+        {"name": "returned", "expression": _expr("AGG(returns.total_amount)"),
+         "datatype": "Decimal"},
+    ]
+    body = convert(doc).documents.model.body
+    formulas = body.get("formulas") or []
+    returns_id = next(f["id"] for f in formulas if f["expr"] == "(sum ( [returns::amount] )) * 10")
+    sales_id = next(f["id"] for f in formulas if f["expr"] == "sum ( [sales::amount] )")
+    assert returns_id != sales_id
+    returned = next(f["expr"] for f in formulas if f["name"] == "returned")
+    assert returned == f"[{returns_id}]"

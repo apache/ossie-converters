@@ -209,6 +209,13 @@ PORTED = {
     # Boundaries crossed, weeks from Monday: diff_weeks's fixed start.
     "DATEDIFF(week, d, e)": "diff_weeks ( [D::e] , [D::d] )",
     "DATEDIFF(minute, d, e)": "diff_minutes ( [D::e] , [D::d] )",
+    # No native pi, and BigQuery has no PI() to pass through.
+    "PI()": "3.141592653589793",
+    "2 * PI()": "2 * 3.141592653589793",
+    # No native distinct sum; the catalog's pass-through.
+    "SUM(DISTINCT a)": 'sql_double_aggregate_op ( "SUM(DISTINCT {0})" , [D::a] )',
+    "SUM(DISTINCT a) FILTER (WHERE b)":
+        'sql_double_aggregate_op ( "SUM(DISTINCT {0})" , ( if ( [D::b] ) then [D::a] else null ) )',
     # FILTER as the specification's CASE with no ELSE.
     "SUM(a) FILTER (WHERE s = 'c')": "sum ( ( if ( [D::s] = 'c' ) then [D::a] else null ) )",
     "COUNT(*) FILTER (WHERE s = 'c')": "count ( ( if ( [D::s] = 'c' ) then 1 else null ) )",
@@ -251,6 +258,11 @@ def test_datediff_reads_its_dates_in_the_specifications_order():
         # Whether SECOND keeps the fraction is not yet settled.
         "SECOND(t)",
         "EXTRACT(SECOND FROM t)",
+        # DISTINCT only on COUNT and SUM, which have a vetted form.
+        "AVG(DISTINCT a)",
+        # AGG is only AGG(dataset.metric) in a model-scoped metric, which
+        # these lowerings are not.
+        "AGG(s.m)",
         # FILTER only on an aggregate that ignores NULL inputs.
         "ROUND(a) FILTER (WHERE b)",
         # No portable spelling below a day.

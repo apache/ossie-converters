@@ -812,12 +812,11 @@ CATALOG.update(
             note="No native degrees; as RADIANS.",
         ),
         "PI()": Construct(
-            "PI()", Classification.DIRECT, template="3.14159265358979",
+            "PI()", Classification.DIRECT, template="3.141592653589793",
             note=(
-                "No native pi. The literal is emitted at the precision "
-                "ThoughtSpot's own documented composites use; "
-                'sql_double_op ( "pi()" ) is available where full warehouse '
-                "precision matters."
+                "No native pi. The literal has the 16 significant digits "
+                "that read back as the same double the warehouses' PI() "
+                "returns. Not a pass-through: BigQuery has no PI()."
             ),
         ),
         "GREATEST(x, y, ...)": Construct(

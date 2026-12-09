@@ -1541,6 +1541,7 @@ def _translate_ansi_sql(
     *,
     object_ref: str,
     resolve_reference: _ReferenceResolver | None = None,
+    resolve_metric: _ReferenceResolver | None = None,
 ) -> str | None:
     """One portable expression -> a ThoughtSpot formula string, or `None`.
 
@@ -1553,7 +1554,7 @@ def _translate_ansi_sql(
     """
     return portable.lower_portable(
         expr, resolve_field, log, object_ref=object_ref,
-        resolve_reference=resolve_reference,
+        resolve_reference=resolve_reference, resolve_metric=resolve_metric,
     )
 
 def to_thoughtspot_expression(
@@ -1563,6 +1564,7 @@ def to_thoughtspot_expression(
     *,
     object_ref: str,
     resolve_reference: _ReferenceResolver | None = None,
+    resolve_metric: _ReferenceResolver | None = None,
 ) -> str | None:
     """One Ossie `expression` -> a ThoughtSpot formula string, or `None`.
 
@@ -1630,6 +1632,7 @@ def to_thoughtspot_expression(
 
     return _translate_ansi_sql(
         ansi_expr, resolve_field, log, object_ref=object_ref, resolve_reference=resolve_reference,
+        resolve_metric=resolve_metric,
     )
 
 
@@ -1950,6 +1953,7 @@ def _build_metric(
     log: IssueLog,
     *,
     resolve_reference: _ReferenceResolver | None = None,
+    resolve_metric: _ReferenceResolver | None = None,
     dataset_name: str | None = None,
 ) -> tuple[dict, dict] | None:
     """One Ossie metric -> `(formulas[] entry, columns[] entry)`, or `None`
@@ -1977,7 +1981,7 @@ def _build_metric(
 
     ts_expr = to_thoughtspot_expression(
         metric.get("expression"), resolve_field, log, object_ref=object_ref,
-        resolve_reference=resolve_reference,
+        resolve_reference=resolve_reference, resolve_metric=resolve_metric,
     )
     if ts_expr is None:
         log.add(
@@ -2864,6 +2868,7 @@ def build_model(semantic_model: dict, tables: Sequence[TmlDocument], log: IssueL
                 physical_bindings[(ds_name, field_name)] = (
                     identifiers.format_column_ref(*binding))
     field_bindings = dict(physical_bindings)
+    metric_bindings: dict[tuple[str, str], str] = {}
 
     allocator = _DisplayNameAllocator()
     columns: list[dict] = []
@@ -3027,11 +3032,33 @@ def build_model(semantic_model: dict, tables: Sequence[TmlDocument], log: IssueL
             )
             formulas.append(formulas_entry)
             columns.append(columns_entry)
+            # What a model-scoped AGG(dataset.metric) names: read after the
+            # id is allocated, since allocation may rename it.
+            if isinstance(metric.get("name"), str):
+                metric_bindings[(dataset_prefix, metric["name"])] = (
+                    f"[{formulas_entry['id']}]"
+                )
+
+    def resolve_metric(parts: tuple[str, ...]) -> str | None:
+        """`AGG(dataset.metric)`: a dataset-scoped metric built as a formula.
+
+        A metric that failed to build, or that became a pre-aggregated
+        column, has no binding, so the reference is unresolved rather than
+        read as a row-level value.
+        """
+        if len(parts) != 2:
+            return None
+        candidates = [
+            value for (owner, name), value in metric_bindings.items()
+            if _identifier_matches(parts[0], owner) and _identifier_matches(parts[1], name)
+        ]
+        return candidates[0] if len(candidates) == 1 else None
 
     for metric in semantic_model.get("metrics") or []:
         built = _build_metric(
             metric, allocator, resolve_field, log,
             resolve_reference=_scoped_reference_resolver(None, field_bindings),
+            resolve_metric=resolve_metric,
         )
         if built is None:
             continue
