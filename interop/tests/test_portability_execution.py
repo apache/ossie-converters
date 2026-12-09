@@ -210,6 +210,30 @@ def test_the_portable_sql_form_is_executed():
     assert (finding.authored_result, finding.returned_result) == (0, None)
 
 
+@requires_engine
+@pytest.mark.parametrize(
+    "original_sql, returned_sql, returned_ansi",
+    [
+        (None, NO_ELSE, ELSE_ZERO),
+        (NO_ELSE, NO_ELSE, NO_ELSE),
+        (ELSE_ZERO, NO_ELSE, "SUM(sales.amount)"),
+        (None, "SUM(sales.amount)", NO_ELSE),
+    ],
+)
+def test_execute_the_rewrite_selected_by_the_grader(
+    original_sql, returned_sql, returned_ansi
+):
+    src = _sales(AMOUNT_STATUS, ELSE_ZERO)
+    returned = _sales(AMOUNT_STATUS, returned_ansi)
+    if original_sql is not None:
+        src["metrics"][0]["expression"]["sql"] = original_sql
+    returned["metrics"][0]["expression"]["sql"] = returned_sql
+
+    (finding,) = execute.check(src, returned).findings
+    assert finding.outcome == execute.DIFFERENT
+    assert (finding.authored_result, finding.returned_result) == (0, None)
+
+
 def test_the_sql_form_is_ossie_sql_2026_and_shadows_that_entry():
     expression = {
         "nonportable_dialects": [
@@ -553,6 +577,25 @@ def test_a_dataset_scoped_metric_is_found_and_run():
     (finding,) = execute.check(src, returned, graded=graded).findings
     assert finding.name == "sales.total"
     assert finding.outcome == execute.DIFFERENT
+
+
+@requires_engine
+def test_scoped_count_star_uses_its_declaring_dataset():
+    src, returned, _ = _scoped("COUNT(*)", "COUNT(amount)")
+    (finding,) = execute.check(src, returned).findings
+    assert finding.name == "sales.total"
+    assert finding.outcome == execute.DIFFERENT
+    assert (finding.authored_result, finding.returned_result) == (1, 0)
+
+
+@requires_engine
+def test_model_scoped_count_star_still_needs_an_unambiguous_dataset():
+    src, returned, _ = _scoped("COUNT(*)", "COUNT(sales.amount)")
+    for document in (src, returned):
+        document["metrics"] = document["datasets"][0].pop("metrics")
+    (finding,) = execute.check(src, returned).findings
+    assert finding.outcome == execute.NOT_RUN
+    assert "metric references no dataset" in finding.detail
 
 
 @requires_engine

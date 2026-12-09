@@ -27,6 +27,7 @@ import yaml
 from pydantic import ValidationError
 
 from ossie import OssieDialect, OssieSemanticModel
+from ossie._loading import UniqueKeyLoader
 from ossie_lightdash.catalog import load_catalog
 from ossie_lightdash.converter_issues import ISSUE_EXPLANATIONS, ConversionError
 from ossie_lightdash.dbt_project import load_schema_with_skips
@@ -46,7 +47,7 @@ def _read_document(path: Path) -> OssieSemanticModel:
     try:
         if path.suffix == ".json":
             return OssieSemanticModel.model_validate_json(text)
-        return OssieSemanticModel.model_validate(yaml.safe_load(text))
+        return OssieSemanticModel.model_validate(yaml.load(text, Loader=UniqueKeyLoader))
     except yaml.YAMLError as exc:
         raise ConversionError(f"{path}: not valid YAML: {exc}") from exc
     except ValidationError as exc:

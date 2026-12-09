@@ -53,7 +53,7 @@ What the Tableau to Ossie converter does not do, or does only approximately. Not
 - An expression with no TABLEAU dialect that is not a bare column or simple aggregate, and cannot be translated back, is dropped (`untranslatable_expression`). The converter does not guess and does not emit RAWSQL.
 - Time, timezone and opaque types map to the closest Tableau type. Fields with no datatype get one from their dimension flags.
 - Tableau names fields by physical column, so the Ossie name survives only as the caption.
-- Dataset-scoped metrics (`datasets[].metrics`) are not written, except each dataset's first metric that is exactly `COUNT(*)`, which becomes the table's count column. A model-scoped `COUNT(*)` is written as `COUNT(*)`, which Tableau rejects.
+- Dataset-scoped metrics (`datasets[].metrics`) are not written, except each dataset's first metric that is exactly `COUNT(*)`, which becomes the table's count column. Each one that is not written is reported as `dataset_metric`. A model-scoped `COUNT(*)` is written as `COUNT(*)`, which Tableau rejects.
 - Column instances, semantic-value hints and groups are stashed and re-emitted.
 - Bin and categorical-bin calculations are restored from the stash.
 - A restored data-source filter changes query results exactly as it did in Tableau.

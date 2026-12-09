@@ -877,3 +877,52 @@ def test_format_defaults_allows_explicit_matching_kind_and_copies_input():
     )
     col = converter.convert(document).output["pages"][0]["elements"][0]["columns"][0]
     assert col["format"] == {"kind": "number", "displayNullAs": "-"}
+
+
+def test_names_written_in_ossie_survive_a_sigma_extension_without_an_id():
+    """Only imported objects carry an ID-based name, and those always store `id`.
+    A metric or relationship whose SIGMA extension holds only `format` or
+    `native` was written in Ossie, so its name is exported."""
+
+    def sigma_ext(payload: dict) -> list[OssieNonportableExtension]:
+        return [OssieNonportableExtension(vendor_name=OssieVendor.SIGMA, data=payload)]
+
+    document = OssieSemanticModel(
+        name="m",
+        datasets=[
+            OssieDataset(
+                name="orders",
+                source="db.public.orders",
+                fields=[
+                    OssieField(name="amount", datatype="Decimal", expression=_ansi("amount")),
+                    OssieField(name="customer_id", datatype="Integer", expression=_ansi("customer_id")),
+                ],
+            ),
+            OssieDataset(
+                name="customers",
+                source="db.public.customers",
+                fields=[OssieField(name="id", datatype="Integer", expression=_ansi("id"))],
+            ),
+        ],
+        relationships=[
+            OssieRelationship(
+                name="buyer",
+                **{"from": "orders"},
+                to="customers",
+                from_columns=["customer_id"],
+                to_columns=["id"],
+                nonportable_extensions=sigma_ext({"description": "Who placed the order"}),
+            )
+        ],
+        metrics=[
+            OssieMetric(
+                name="revenue",
+                expression=_ansi("SUM(orders.amount)"),
+                nonportable_extensions=sigma_ext({"format": {"kind": "number", "formatString": "#,##0"}}),
+            )
+        ],
+    )
+
+    element = OssieToSigmaConverter().convert(document).output["pages"][0]["elements"][0]
+    assert [metric.get("name") for metric in element["metrics"]] == ["revenue"]
+    assert [rel.get("name") for rel in element["relationships"]] == ["buyer"]

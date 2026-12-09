@@ -755,6 +755,28 @@ class TestMetrics:
 # ---------------------------------------------------------------------------
 
 class TestRelationships:
+    @pytest.mark.parametrize("cardinality, native", [
+        ("ManyToOne", "many_to_one"),
+        ("OneToMany", "one_to_many"),
+        ("OneToOne", "one_to_one"),
+    ])
+    def test_declared_cardinality_preserves_join_direction(self, cardinality, native):
+        rel = _rel("c2o", "customers", "orders", ["id"], ["customer_id"])
+        rel["cardinality"] = cardinality
+        out = _convert(_model([CUSTOMERS, ORDERS], [rel]))
+        join = _block(_block(out, "explore: customers"), "join: orders")
+        assert f"relationship: {native}" in join
+        assert "sql_on: ${customers.id} = ${orders.customer_id} ;;" in join
+        parsed = lkml.load(out)["explores"][0]["joins"][0]
+        assert parsed["relationship"] == native
+
+    @pytest.mark.parametrize("cardinality", ["ManyToMany", "one-to-many", None, [], {}])
+    def test_invalid_cardinality_is_a_conversion_error(self, cardinality):
+        rel = _rel("c2o", "customers", "orders", ["id"], ["customer_id"])
+        rel["cardinality"] = cardinality
+        with pytest.raises(OssieConversionError, match="Relationship 'c2o'.*cardinality"):
+            convert_ossie_to_lookml(_model([CUSTOMERS, ORDERS], [rel]))
+
     def test_simple_join(self):
         out = _convert(_model([ORDERS, CUSTOMERS], [_rel("o2c", "orders", "customers", ["customer_id"], ["id"])]))
         join = _block(_block(out, "explore: orders"), "join: customers")
@@ -763,10 +785,13 @@ class TestRelationships:
         assert "relationship: many_to_one" in join
         assert "sql_on: ${orders.customer_id} = ${customers.id} ;;" in join
 
-    def test_composite_join_uses_and(self):
+    @pytest.mark.parametrize("cardinality", ["ManyToOne", "OneToMany", "OneToOne"])
+    def test_composite_join_uses_and(self, cardinality):
         a = _dataset("a", [_field("x"), _field("y")], primary_key=["x", "y"])
         b = _dataset("b", [_field("x"), _field("y")], primary_key=["x", "y"])
-        out = _convert(_model([a, b], [_rel("a2b", "a", "b", ["x", "y"], ["x", "y"])]))
+        rel = _rel("a2b", "a", "b", ["x", "y"], ["x", "y"])
+        rel["cardinality"] = cardinality
+        out = _convert(_model([a, b], [rel]))
         assert "sql_on: ${a.x} = ${b.x} AND ${a.y} = ${b.y} ;;" in out
 
     def test_mismatched_columns_raise(self):
@@ -786,8 +811,10 @@ class TestRelationships:
         model = _model(
             [orders, addresses],
             [
-                _rel("billing_address", "orders", "addresses", ["billing_addr"], ["id"]),
-                _rel("shipping_address", "orders", "addresses", ["shipping_addr"], ["id"]),
+                {**_rel("billing_address", "orders", "addresses", ["billing_addr"], ["id"]),
+                 "cardinality": "OneToOne"},
+                {**_rel("shipping_address", "orders", "addresses", ["shipping_addr"], ["id"]),
+                 "cardinality": "OneToMany"},
             ],
         )
         out = _convert(model)
@@ -795,9 +822,11 @@ class TestRelationships:
         assert "join: addresses {" not in explore
         billing = _block(explore, "join: billing_address")
         assert "from: addresses" in billing
+        assert "relationship: one_to_one" in billing
         assert "sql_on: ${orders.billing_addr} = ${billing_address.id} ;;" in billing
         shipping = _block(explore, "join: shipping_address")
         assert "from: addresses" in shipping
+        assert "relationship: one_to_many" in shipping
         assert "sql_on: ${orders.shipping_addr} = ${shipping_address.id} ;;" in shipping
         assert lkml.load(out)["explores"][0]["joins"][0]["from"] == "addresses"
 

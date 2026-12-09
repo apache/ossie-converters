@@ -655,13 +655,18 @@ one more distinct value, so 1 is added when the column holds a NULL); `MEDIAN`,
 `PERCENTILE.INC` with a literal k, and `STDEV.S` / `VAR.S` over a numeric column (`STDEV.P`
 and `VAR.P` are refused: DAX raises an error below two non-blank rows, where SQL's population
 forms return 0 for one row; see [STDEV.P](https://learn.microsoft.com/en-us/dax/stdev-p-function-dax)
-and [VAR.P](https://learn.microsoft.com/en-us/dax/var-p-function-dax)); `DIVIDE(a, b)`; `+`, `-` and `*` between them (with DAX's BLANK rules:
+and [VAR.P](https://learn.microsoft.com/en-us/dax/var-p-function-dax)); the X-iterators `SUMX`,
+`AVERAGEX`, `MINX`, `MAXX`, `COUNTX`, `MEDIANX`, `PERCENTILEX.INC`, `STDEVX.S` and `VARX.S` over
+a table named directly, whose row expression reads only that table's columns
+(`SUMX('Sales', 'Sales'[Qty] * 'Sales'[Price])` -> `SUM(Sales.Qty * Sales.Price)`; `STDEVX.P`
+and `VARX.P` are refused for the same reason, see [STDEVX.P](https://learn.microsoft.com/en-us/dax/stdevx-p-function-dax)
+and [VARX.P](https://learn.microsoft.com/en-us/dax/varx-p-function-dax)); `DIVIDE(a, b)`; `+`, `-` and `*` between them (with DAX's BLANK rules:
 `BLANK + 5` is 5, `BLANK + BLANK` is BLANK); `/` by a non-zero literal; references to
 other measures; `VAR` / `RETURN`; and logic: `IF`, `SWITCH(TRUE, ...)`, `COALESCE`,
 `BLANK()`, `ISBLANK`, `TRUE` / `FALSE`, `AND` / `OR` / `NOT`, and comparisons (DAX
 compares a BLANK number as 0, so `BLANK = 0` is TRUE; strict `==` does not); and math
-functions (`ABS`, `SQRT`, `POWER`, `LOG`, `INT`, `TRUNC`, `MOD`, `QUOTIENT`, trigonometry,
-...) when their argument can never be BLANK, for example `ABS(COALESCE([Sales], 0))`,
+functions (`ABS`, `SQRT`, `POWER`, `LOG`, `INT`, `TRUNC`, `ROUND`, `MOD`, `QUOTIENT`,
+trigonometry, ...) when their argument can never be BLANK, for example `ABS(COALESCE([Sales], 0))`,
 since what they return for BLANK is not documented; and the text functions `LEFT`, `RIGHT`,
 `MID`, `LEN`, `UPPER`, `LOWER` and `CONCATENATE` / `&`, again only for values that can
 never be BLANK: a literal, `COALESCE(x, "")`, or, in a calculated column, a column the
@@ -669,8 +674,9 @@ model declares `isNullable: false` (`UPPER(COALESCE(MAX('Customer'[Country]), ""
 Arithmetic, comparisons and conditions take only numbers: `SUM`, `AVERAGE`, `MIN` and
 `MAX` count as numbers when their column's `datatype` is numeric, so
 `MAX('Sales'[ShipDate]) > MAX('Sales'[OrderDate])` (dates) or a column without a datatype
-stays DAX. `ROUND` is not translated: DAX rounds ties half away from zero, which the
-spec's `ROUND` does not guarantee. `SUBSTITUTE` and `EXACT` are not translated either:
+stays DAX. `ROUND(x, d)` is translated as is, since DAX and the spec both round ties half
+away from zero, for a literal `d` of at least 0 (the spec defines `d` as decimal places;
+DAX also accepts a negative `d`). `SUBSTITUTE` and `EXACT` are not translated:
 both are case-sensitive in DAX, and whether `REPLACE` or a text comparison is depends on
 the engine's collation, which the spec does not fix.
 Every other DAX function is refused with a reason, most of them from a per-function

@@ -171,6 +171,19 @@ span datasets via relationships. Sigma → Ossie always promotes cleanly (the ow
 qualifies. A metric that references several datasets or none is dropped with
 `CROSS_DATASET_METRIC_DROPPED`.
 
+## Same-named metrics are renamed at model scope
+
+A Sigma metric belongs to one element, but Sigma → Ossie puts every metric at model
+scope, where names must be unique across the model. When several metrics share a name,
+each is imported as `<dataset>_<name>`, with `_2`, `_3` and so on if that name is taken,
+and a `METRIC_RENAMED` issue. For an unnamed metric, the shared name is its ID.
+Ossie → Sigma restores the original Sigma name unless the metric was renamed in Ossie.
+
+Only clashing names are renamed, so adding a metric that shares a name with one on
+another element renames the existing metric on the next import. When two clashing
+metrics belong to the same element, their order in the spec decides which one gets the
+higher suffix.
+
 ## Column formats carry only a coarse datatype
 
 The spec has no column datatype — only a display `format`, and Sigma accepts two kinds,

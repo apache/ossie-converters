@@ -1596,11 +1596,12 @@ def _metric_home(tree, plans, context):
 # ---------------------------------------------------------------------------
 
 class _Relationship:
-    def __init__(self, name, from_ds, to_ds, columns):
+    def __init__(self, name, from_ds, to_ds, columns, cardinality):
         self.name = name
         self.from_ds = from_ds
         self.to_ds = to_ds
         self.columns = columns  # list of (from_column, to_column)
+        self.cardinality = cardinality
 
 
 def _plan_relationships(relationships, plans):
@@ -1636,6 +1637,17 @@ def _plan_relationships(relationships, plans):
                 f"(got {len(from_cols)} and {len(to_cols)})"
             )
 
+        cardinality = rel.get("cardinality", "ManyToOne")
+        cardinalities = {
+            "ManyToOne": "many_to_one",
+            "OneToMany": "one_to_many",
+            "OneToOne": "one_to_one",
+        }
+        if not isinstance(cardinality, str) or cardinality not in cardinalities:
+            raise OssieConversionError(
+                f"{context}: cardinality must be ManyToOne, OneToMany, or OneToOne"
+            )
+
         _warn_dropped_fields(
             rel, f"relationship '{rel_name}'",
             extra=["ai_context"] if rel.get("ai_context") else None,
@@ -1653,7 +1665,9 @@ def _plan_relationships(relationships, plans):
                 f"primary_key; Looker needs one for symmetric aggregates"
             )
 
-        planned.append(_Relationship(rel_name, from_ds, to_ds, list(zip(from_cols, to_cols))))
+        planned.append(_Relationship(
+            rel_name, from_ds, to_ds, list(zip(from_cols, to_cols)), cardinalities[cardinality]
+        ))
     return planned
 
 
@@ -1738,7 +1752,7 @@ def _render_explore(base, out_edges, plans):
             if aliased:
                 lines.append(f"  from: {rel.to_ds}")
             lines.append("  type: left_outer")
-            lines.append("  relationship: many_to_one")
+            lines.append(f"  relationship: {rel.cardinality}")
             lines.append(f"  sql_on: {' AND '.join(predicates)} ;;")
             lines.append("}")
             joins.append("\n".join(lines))
