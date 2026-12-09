@@ -50,7 +50,7 @@ from sqlglot import expressions as exp
 
 from .. import identifiers
 from ..issues import IssueLog, Severity
-from ._types import Classification
+from ._types import Classification, Construct, Variant
 from .catalog import CATALOG
 from .emit import emit_direct, emit_passthrough, emit_unmappable
 
@@ -312,6 +312,44 @@ def _lower_round(node, recur, log: IssueLog, *, object_ref: str) -> str:
     return f"round ( {value} , {rendered} )"
 
 
+#: `x % y` over operands that may be non-integer: the warehouse's own MOD.
+_MOD_PASSTHROUGH = Construct(
+    "MOD(x, y) over a non-integer operand", Classification.PASSTHROUGH,
+    template="MOD({0}, {1})", variant=Variant.DOUBLE,
+)
+
+
+def _is_integer_literal(node: exp.Expression) -> bool:
+    if isinstance(node, exp.Neg):
+        node = node.this
+    return isinstance(node, exp.Literal) and not node.is_string and node.this.isdigit()
+
+
+def _lower_mod(node, operand, log: IssueLog, *, object_ref: str) -> str:
+    """`x % y` and `MOD(x, y)`: native `mod ( )` only where it is safe.
+
+    ThoughtSpot's `mod` takes the dividend's sign, as SQL does, but accepts
+    INT64 only: a DOUBLE operand is rejected at import (ts-cli probe record
+    section 7). Column types are not visible here, so this follows ts-cli's
+    `sql_forms.sqlf_mod`:
+
+    - both operands integer literals: native `mod`;
+    - either operand aggregated: native `mod`, because a row-level
+      `sql_double_op` cannot wrap an aggregate;
+    - otherwise the warehouse's own MOD through `sql_double_op`, exact for any
+      numeric type.
+
+    The catalog's `%` and `MOD(x, y)` rows give `mod ( )` unconditionally, so
+    they are not used here, as with ROUND.
+    """
+    left, right = node.this, node.expression
+    args = [operand(left), operand(right)]
+    if (all(_is_integer_literal(side) for side in (left, right))
+            or any(side.find(exp.AggFunc) is not None for side in (left, right))):
+        return f"mod ( {args[0]} , {args[1]} )"
+    return emit_passthrough(_MOD_PASSTHROUGH, args, log, object_ref=object_ref)
+
+
 def _lower(node: exp.Expression, resolve: Resolver, log: IssueLog, *, object_ref: str,
            resolve_reference=None) -> str:
     """One node to ThoughtSpot formula text, or `_Refused` / `_Unresolved`."""
@@ -359,15 +397,8 @@ def _lower(node: exp.Expression, resolve: Resolver, log: IssueLog, *, object_ref
     if type(node) in _NULLARY:
         return _render(_NULLARY[type(node)], [], log, object_ref=object_ref)
 
-    if isinstance(node, exp.Mod) and not all(
-        isinstance(side, exp.Literal) and not side.is_string and side.this.isdigit()
-        for side in (node.left, node.right)
-    ):
-        # The catalog renders % as `mod ( )`, which accepts integers only and
-        # rejects a DOUBLE operand at import (ts-cli probe record section 7). The
-        # operand types are not visible here, so only integer literals are safe.
-        # A pass-through, as ts-cli emits, is a translation choice left open.
-        raise _Refused("% over a column needs its operand types, which are not known here")
+    if isinstance(node, exp.Mod):
+        return _lower_mod(node, operand, log, object_ref=object_ref)
 
     if type(node) in _BINARY_OPS:
         return render(_BINARY_OPS[type(node)], [node.left, node.right])

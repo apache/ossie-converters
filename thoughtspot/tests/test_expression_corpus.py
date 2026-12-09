@@ -84,6 +84,9 @@ TRANSLATES_CORRECTLY = {
     "str ILIKE '%b_'": "sql_bool_op ( \"{0} ILIKE {1}\" , [D::str] , '%b_' )",
     "x BETWEEN 1 AND 10 AND y NOT BETWEEN a AND b":
         "([D::x] between 1 and 10) and (not ( [D::y] between [D::a] and [D::b] ))",
+    # mod ( ) rejects a DOUBLE at import and the column's type is unknown, so
+    # the warehouse's own MOD, as ts-cli emits.
+    "x % 2": 'sql_double_op ( "MOD({0}, {1})" , [D::x] , 2 )',
     "x IN (1, 2, 3)": "[D::x] in { 1 , 2 , 3 }",
     "x NOT IN ('a', 'b')": "not ( [D::x] in { 'a' , 'b' } )",
     "x IS NULL": "isnull ( [D::x] )",

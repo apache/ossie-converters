@@ -98,14 +98,21 @@ def test_a_string_literal_with_no_verified_spelling_is_refused(expr):
     assert _lower(expr)[0] is None
 
 
-@pytest.mark.parametrize("expr", ["x % 2", "MOD(x, y)"])
-def test_modulo_over_a_column_is_refused(expr):
-    # `mod ( )` rejects a DOUBLE operand at import and the types are unknown.
-    assert _lower(expr)[0] is None
-
-
-def test_modulo_between_integer_literals_is_kept():
-    assert _lower("7 % 2")[0] == "mod ( 7 , 2 )"
+@pytest.mark.parametrize(
+    "expr,expected",
+    [
+        # mod ( ) rejects a DOUBLE operand at import and the column's type is
+        # unknown, so the warehouse's own MOD; ts-cli's sqlf_mod does the same.
+        ("x % 2", 'sql_double_op ( "MOD({0}, {1})" , [D::x] , 2 )'),
+        ("MOD(x, y)", 'sql_double_op ( "MOD({0}, {1})" , [D::x] , [D::y] )'),
+        # Both integers: mod ( ) is safe.
+        ("7 % 2", "mod ( 7 , 2 )"),
+        # A row-level pass-through cannot wrap an aggregate.
+        ("SUM(x) % 7", "mod ( (sum ( [D::x] )) , 7 )"),
+    ],
+)
+def test_modulo_uses_native_mod_only_where_it_is_safe(expr, expected):
+    assert _lower(expr)[0] == expected
 
 
 def test_a_three_part_reference_is_refused_rather_than_truncated():

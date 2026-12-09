@@ -834,7 +834,9 @@ class TestDialectSelection:
         log = IssueLog()
         index = {"orders.amount": ("orders", "Amount"), "orders.cost": ("orders", "Cost")}
         result = to_thoughtspot_expression(
-            _expr(("ANSI_SQL", "MOD(orders.amount, orders.cost)")),
+            # A two-argument call with no vetted row. (MOD now translates: it
+            # parses as the % operator.)
+            _expr(("ANSI_SQL", "GREATEST(orders.amount, orders.cost)")),
             _resolve_field(index), log, object_ref="metric:m",
         )
         assert result is None
