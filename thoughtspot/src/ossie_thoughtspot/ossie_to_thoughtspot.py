@@ -115,6 +115,7 @@ from .constants import (
     PORTABLE_SQL_DIALECT,
     VENDOR_KEY,
     RELATIONSHIP_STASH_CARDINALITY,
+    RELATIONSHIP_STASH_CARDINALITY_WITNESS,
     RELATIONSHIP_STASH_ENDPOINTS_SWAPPED,
     RELATIONSHIP_STASH_ENDPOINTS_SWAPPED_WITNESS,
     RELATIONSHIP_STASH_JOIN_SHAPE,
@@ -2369,18 +2370,28 @@ def _join_type_for(
     if stashed:
         return _normalise_join_type(str(stashed))
     assumed = ASSUMED_JOIN_TYPE_BY_CARDINALITY.get(cardinality, ASSUMED_JOIN_TYPE)
-    many_side = "to" if assumed == "RIGHT_OUTER" else "from"
+    if cardinality == "ONE_TO_ONE":
+        # Neither side is the many side, so there is none to name.
+        kept = (
+            f"with cardinality ONE_TO_ONE neither side is the many side, and "
+            f"{assumed} keeps every `from` row where INNER would drop those "
+            f"that match nothing on `to`"
+        )
+    else:
+        many_side = "to" if assumed == "RIGHT_OUTER" else "from"
+        kept = (
+            f"with cardinality {cardinality} the many side is `{many_side}`, "
+            f"and {assumed} keeps every row of it where INNER would drop those "
+            f"that match nothing on the one side and lower every measure "
+            f"computed over them without saying so"
+        )
     log.add(
         code="TS-JOIN-TYPE-ASSUMED",
         severity=Severity.WARNING,
         message=(
             f"relationship {name!r} declares no join type -- an Ossie "
             f"relationship has no field for one -- but ThoughtSpot requires "
-            f"`type` on every join, so {assumed} is assumed; with cardinality "
-            f"{cardinality} the many side is `{many_side}`, and {assumed} keeps "
-            f"every row of it where INNER would drop those that match nothing "
-            f"on the one side and lower every measure computed over them "
-            f"without saying so"
+            f"`type` on every join, so {assumed} is assumed; {kept}"
         ),
         object_ref=object_ref,
         remedy=(
@@ -2579,10 +2590,39 @@ def _join_entry_for_relationship(
     # stale about it. Only a swap that WAS stashed and has since gone stale
     # invalidates it.
     stashed_swap_is_stale = had_stashed_swap and not endpoints_swapped
+    # The stash only matters when the relationship declares no cardinality of
+    # its own (an explicit one wins below). Its witness is the portable value
+    # the import wrote beside it, so a deleted `cardinality: OneToOne` -- which
+    # reads as ManyToOne -- no longer matches, and the stashed ONE_TO_ONE is
+    # dropped instead of overriding what the live document now says.
+    stashed_cardinality = stash.restore(
+        payload, RELATIONSHIP_STASH_CARDINALITY, None,
+        witness=rel.get("cardinality"),
+        witness_key=RELATIONSHIP_STASH_CARDINALITY_WITNESS,
+    )
     cardinality = (
         "MANY_TO_ONE" if stashed_swap_is_stale
-        else (payload.get(RELATIONSHIP_STASH_CARDINALITY) or "MANY_TO_ONE")
+        else (stashed_cardinality or "MANY_TO_ONE")
     )
+    if (
+        "cardinality" not in rel
+        and not stashed_swap_is_stale
+        and stashed_cardinality is None
+        and payload.get(RELATIONSHIP_STASH_CARDINALITY)
+    ):
+        log.add(
+            code="TS-JOIN-CARDINALITY-STALE",
+            severity=Severity.INFO,
+            message=(
+                f"relationship {rel.get('name')!r} has a stashed cardinality "
+                f"{payload.get(RELATIONSHIP_STASH_CARDINALITY)!r}, but the "
+                f"cardinality it was imported with "
+                f"({payload.get(RELATIONSHIP_STASH_CARDINALITY_WITNESS)!r}) has "
+                f"since been removed, which means ManyToOne; the stashed value "
+                f"is dropped and MANY_TO_ONE is written"
+            ),
+            object_ref=f"relationship:{rel.get('name')}",
+        )
 
     if "cardinality" in rel:
         portable_cardinality = rel["cardinality"]

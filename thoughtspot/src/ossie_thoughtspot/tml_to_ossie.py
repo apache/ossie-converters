@@ -125,6 +125,7 @@ from .constants import (
     MODEL_STASH_UNREPRESENTABLE_JOINS,
     PORTABLE_DIALECT,
     RELATIONSHIP_STASH_CARDINALITY,
+    RELATIONSHIP_STASH_CARDINALITY_WITNESS,
     RELATIONSHIP_STASH_ENDPOINTS_SWAPPED,
     RELATIONSHIP_STASH_ENDPOINTS_SWAPPED_WITNESS,
     RELATIONSHIP_STASH_JOIN_SHAPE,
@@ -2509,6 +2510,11 @@ def _relationship_from_join(
         rel_stash[RELATIONSHIP_STASH_TYPE] = join_type
     if cardinality:
         rel_stash[RELATIONSHIP_STASH_CARDINALITY] = cardinality
+    if "cardinality" in relationship:
+        # The witness: the portable value written beside the stashed one, so
+        # the reverse direction can tell a deleted `cardinality` from one that
+        # was never written (see RELATIONSHIP_STASH_CARDINALITY_WITNESS).
+        rel_stash[RELATIONSHIP_STASH_CARDINALITY_WITNESS] = relationship["cardinality"]
     if referencing_join:
         rel_stash[RELATIONSHIP_STASH_REFERENCING_JOIN] = referencing_join
     if endpoints_swapped:
@@ -2579,7 +2585,7 @@ def _convert_join(
     The cardinality-orientation rule itself is applied inside
     `_relationship_from_join`, not here: a `ONE_TO_MANY` join's endpoints are
     swapped there so the *emitted* relationship's `from`/`to` always lands on
-    the many-side/one-side arrangement core-spec/spec.yaml requires,
+    the many-side/one-side arrangement of Ossie's default `ManyToOne`,
     regardless of which side TML happened to declare the join from. Because
     that swap already happened by the time `relationship` comes back here,
     the key candidate handed to `keys.derive_keys` is read directly off the
