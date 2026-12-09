@@ -3010,6 +3010,14 @@ def build_model(semantic_model: dict, tables: Sequence[TmlDocument], log: IssueL
                 if description:
                     entry["description"] = description
                 columns.append(entry)
+                # A model-scoped AGG of this metric reads the column. A formula
+                # over a pre-aggregated column compiles to AGG(column) in the
+                # consuming query (live-probed on a cluster against a Snowflake
+                # semantic view), which is what AGG(dataset.metric) means.
+                if isinstance(metric.get("name"), str):
+                    metric_bindings[(dataset_prefix, metric["name"])] = (
+                        f"[{entry['column_id']}]"
+                    )
                 continue
 
             resolve_in_dataset = _dataset_scoped_resolver(
@@ -3042,9 +3050,10 @@ def build_model(semantic_model: dict, tables: Sequence[TmlDocument], log: IssueL
     def resolve_metric(parts: tuple[str, ...]) -> str | None:
         """`AGG(dataset.metric)`: a dataset-scoped metric built as a formula.
 
-        A metric that failed to build, or that became a pre-aggregated
-        column, has no binding, so the reference is unresolved rather than
-        read as a row-level value.
+        A dataset metric built as a formula binds to the formula, and one
+        carried as a pre-aggregated column (`AGG(source.measure)`) to that
+        column. A metric that failed to build has no binding, so the
+        reference is unresolved.
         """
         if len(parts) != 2:
             return None

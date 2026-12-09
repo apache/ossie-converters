@@ -1058,6 +1058,22 @@ def lower_portable(
             object_ref=object_ref,
         )
         return None
+    for agg in tree.find_all(exp.Agg):
+        if any(isinstance(a, exp.AggFunc) for a in agg.iter_expressions()) or (
+                agg.find_ancestor(exp.AggFunc) is not None):
+            # AGG evaluates a measure; aggregating its result again, or
+            # aggregating inside it, is not one of the forms the
+            # specification defines, and ThoughtSpot rejects it at import.
+            log.add(
+                code="TS-EXPR-ANSI-UNMATCHED",
+                severity=Severity.WARNING,
+                message=(
+                    f"portable expression {expr!r} nests AGG with another "
+                    f"aggregate, which is not a form the specification defines"
+                ),
+                object_ref=object_ref,
+            )
+            return None
     try:
         return _lower(tree, resolve, log, object_ref=object_ref,
                       resolve_reference=resolve_reference,

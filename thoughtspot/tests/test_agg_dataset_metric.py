@@ -145,18 +145,40 @@ def test_agg_of_a_metric_that_did_not_build_is_refused():
     assert _untranslatable(issues, "m")
 
 
-def test_agg_of_a_pre_aggregated_dataset_metric_is_refused():
+def test_agg_of_a_pre_aggregated_dataset_metric_reads_its_column():
     # AGG(source.measure) is carried as a pre-aggregated COLUMN, not a
-    # formula. What a model formula reading that column evaluates to is not
-    # established, so it has no binding and is refused rather than guessed.
-    _, _, issues = _convert(
-        [{"name": "m", "expression": _expr("AGG(sales.saved_total) * 2"),
+    # formula. A formula over that column compiles to AGG(column) in the
+    # consuming query: live-probed against a Snowflake semantic view, where
+    # `[AMOUNT] * 2` gave `AGG(AMOUNT) * 2` and `[AMOUNT] / [QUANTITY]` gave
+    # `AGG(AMOUNT) / NULLIF(AGG(QUANTITY), 0.0)`.
+    formulas, _, issues = _convert(
+        [{"name": "m", "expression": _expr("AGG(sales.saved) * 2"),
           "datatype": "Decimal"}],
         dataset_metrics=[
-            {"name": "saved_total", "expression": _expr("AGG(source.saved_total)"),
+            {"name": "saved", "expression": _expr("AGG(source.saved_total)"),
              "datatype": "Decimal"},
         ],
     )
+    assert formulas["m"] == "[sales::saved_total] * 2"
+    assert not [i for i in issues if i["severity"] == "ERROR"]
+
+
+def test_an_aggregate_around_agg_is_refused():
+    # ThoughtSpot rejects sum ( ) over a pre-aggregated column at import
+    # ("expects 1st argument to be not aggregated"), and the specification
+    # defines no aggregate of AGG's result.
+    _, _, issues = _convert([
+        {"name": "m", "expression": _expr("SUM(AGG(sales.total_amount))"),
+         "datatype": "Decimal"},
+    ])
+    assert _untranslatable(issues, "m")
+
+
+def test_an_aggregate_inside_agg_is_refused():
+    _, _, issues = _convert([
+        {"name": "m", "expression": _expr("AGG(SUM(sales.amount))"),
+         "datatype": "Decimal"},
+    ])
     assert _untranslatable(issues, "m")
 
 
