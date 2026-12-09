@@ -448,11 +448,14 @@ Concretely:
   exact also gets an `OSSIE_SQL_2026` expression, with the DAX kept beside it (see below).
 - On export, a metric becomes a measure from `DAX` or a supported SQL-to-DAX
   translation. Untranslatable SQL gets a warning and an annotated `BLANK()` measure.
-- A field expression becomes a TMSL `sourceColumn` only when it is a plain column
-  reference, which is exactly what `sourceColumn` means. SQL concatenation can become
-  a calculated column; other computed SQL is reported and emitted as an annotated
-  `BLANK()` column. (A `sourceColumn` the source query spells with spaces, a hyphen
-  or a leading digit is preserved and replayed verbatim.)
+- A field expression becomes a TMSL `sourceColumn` only when it is a single column
+  reference — either a bare identifier or a single quoted identifier (double-quoted
+  in `ANSI_SQL`, `OSSIE_SQL_2026`, or `SNOWFLAKE`, or backtick-quoted in `DATABRICKS`
+  or `BIGQUERY`), which exports with its exact unquoted spelling. On import, a
+  `sourceColumn` that is not a bare identifier (such as one with spaces, a hyphen, or
+  a leading digit) is written as a double-quoted `ANSI_SQL` identifier while its
+  unquoted name is preserved in the stash. SQL concatenation can become a calculated
+  column; other computed SQL is reported and emitted as an annotated `BLANK()` column.
 
 The reason is that a partial rewrite fails silently. An unrecognized function passed
 through unchanged, a `CAST` quietly dropped, or an aggregate distributed across a join

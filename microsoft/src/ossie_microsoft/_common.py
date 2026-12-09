@@ -86,10 +86,23 @@ DEFAULT_COMPATIBILITY_LEVEL = 1550
 # they are an implementation detail, not part of the user-authored model.
 AUTO_DATE_TABLE_RE = re.compile(r"^(LocalDateTable_|DateTableTemplate_)")
 
-# A bare SQL identifier, e.g. `order_date`. Used to decide whether an Apache Ossie
-# ANSI_SQL field expression is a plain column reference (which maps to a TMSL
-# `sourceColumn`) or a computed expression (which does not).
-IDENTIFIER_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+# A bare SQL identifier, e.g. `order_date`. Used to decide whether a TMSL
+# `sourceColumn` needs SQL quoting on import and whether an Apache Ossie field
+# expression is a plain column reference (which maps to a TMSL `sourceColumn`)
+# or a computed expression (which does not).
+IDENTIFIER_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*\Z")
+
+# SQL dialects whose quoted identifiers use ANSI double quotes ("" escapes ").
+# Kept aligned with `_sql_to_dax.READABLE_DIALECTS` so non-SQL dialects (such as
+# TABLEAU, SIGMA, MDX, MAQL) and backtick dialects do not misread double-quoted
+# string literals as column names.
+DOUBLE_QUOTED_IDENTIFIER_DIALECTS = frozenset({DIALECT_ANSI, DIALECT_OSSIE_SQL, "SNOWFLAKE"})
+_DOUBLE_QUOTED_IDENTIFIER_RE = re.compile(r'^"(?:[^"]|"")+"\Z')
+_DATABRICKS_BACKTICK_IDENTIFIER_RE = re.compile(r"^`(?:[^`]|``)+`\Z")
+# BigQuery backticks treat "." as a path separator and escape with backslashes;
+# only unambiguous \` and \\ escapes are decoded.
+_BIGQUERY_BACKTICK_IDENTIFIER_RE = re.compile(r"^`(?:[^`\\.]|\\[`\\])+`\Z")
+_BIGQUERY_BACKTICK_UNESCAPE_RE = re.compile(r"\\([`\\])")
 
 # ---------------------------------------------------------------------------
 # Constructs neither model can represent
@@ -373,6 +386,39 @@ def dialect_expressions(expression):
 def make_expression(expression, dialect):
     """Build an Apache Ossie single-dialect expression object."""
     return {"nonportable_dialects": [{"dialect": dialect, "expression": expression}]}
+
+
+def sql_identifier(name):
+    """Format a column name as an ANSI SQL identifier, quoting it when needed."""
+    if IDENTIFIER_RE.match(name):
+        return name
+    return '"' + name.replace('"', '""') + '"'
+
+
+def sql_identifier_name(expression, dialect=DIALECT_ANSI):
+    """Return the unquoted column name of a single SQL identifier, or None.
+
+    Accepts a bare identifier or a single non-empty quoted identifier for a
+    supported SQL dialect: double quotes for ``ANSI_SQL``, ``OSSIE_SQL_2026``,
+    and ``SNOWFLAKE`` (``""`` escapes ``"``); backticks for ``DATABRICKS``
+    (doubled backtick escapes) and ``BIGQUERY`` (``\\``` and ``\\\\`` escapes,
+    rejecting dotted paths). Empty quotes, string literals, multi-part
+    references, unsupported dialects, and computed expressions return None.
+    """
+    stripped = expression.strip()
+    if IDENTIFIER_RE.match(stripped):
+        return stripped
+    if dialect in DOUBLE_QUOTED_IDENTIFIER_DIALECTS:
+        if _DOUBLE_QUOTED_IDENTIFIER_RE.match(stripped):
+            return stripped[1:-1].replace('""', '"')
+        return None
+    if dialect == "DATABRICKS":
+        if _DATABRICKS_BACKTICK_IDENTIFIER_RE.match(stripped):
+            return stripped[1:-1].replace("``", "`")
+        return None
+    if dialect == "BIGQUERY" and _BIGQUERY_BACKTICK_IDENTIFIER_RE.match(stripped):
+        return _BIGQUERY_BACKTICK_UNESCAPE_RE.sub(r"\1", stripped[1:-1])
+    return None
 
 
 def prune(mapping):

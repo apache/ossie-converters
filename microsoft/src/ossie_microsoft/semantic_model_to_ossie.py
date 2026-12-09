@@ -54,6 +54,7 @@ from ._common import (
     is_date_only_format,
     make_expression,
     read_stash,
+    sql_identifier,
     text,
     warn,
     warn_unsupported,
@@ -517,6 +518,7 @@ def _convert_column(column, table_scope, table_name=None, row_columns=None):
     warn_unsupported(scope, column, TMSL_UNSUPPORTED_COLUMN, "Apache Ossie", _PRESERVED)
 
     reason = detail = None
+    source_column = None
     if column.get("type") == "calculated":
         # A calculated column is DAX. It is carried across as DAX rather than rewritten
         # into SQL, so no expression semantics are invented, unless translation is on
@@ -525,7 +527,8 @@ def _convert_column(column, table_scope, table_name=None, row_columns=None):
             text(column.get("expression", "")), scope, table_name, row_columns, name
         )
     else:
-        expression = make_expression(column.get("sourceColumn") or name, DIALECT_ANSI)
+        source_column = column.get("sourceColumn") or name
+        expression = make_expression(sql_identifier(source_column), DIALECT_ANSI)
 
     field = {"name": name, "expression": expression}
 
@@ -546,13 +549,12 @@ def _convert_column(column, table_scope, table_name=None, row_columns=None):
     if column.get("type") == "calculated":
         # `type` is implied by the DAX expression on the way back out.
         stash.pop("type", None)
-    else:
-        source_column = column.get("sourceColumn") or name
-        if not IDENTIFIER_RE.match(source_column):
-            # A TMSL `sourceColumn` may hold anything the source query exposes,
-            # including spaces or a leading digit. Preserve it so the export replays it
-            # verbatim instead of trying to read it back as a SQL identifier.
-            stash["sourceColumn"] = source_column
+    elif not IDENTIFIER_RE.match(source_column):
+        # A TMSL `sourceColumn` may hold anything the source query exposes,
+        # including spaces or a leading digit. Preserve the undecorated name in the
+        # stash alongside the quoted SQL expression so export replays it directly
+        # while the expression remains unedited.
+        stash["sourceColumn"] = source_column
     if not _is_reversible_datatype(column.get("dataType"), datatype):
         # The portable type does not map back to this exact TMSL type, so keep the
         # original rather than let the export guess.
