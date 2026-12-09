@@ -390,13 +390,15 @@ CATALOG.update(
         ),
         "DATE '2024-01-15'": Construct(
             "DATE '2024-01-15'", Classification.DIRECT,
-            template="to_date ( '{0}' , 'yyyy-MM-dd' )",
+            template="to_date ( '{0}' , '%Y-%m-%d' )",
             note=(
                 "A bare '2024-01-15' in a ThoughtSpot formula is parsed as "
                 "arithmetic (2024 - 1 - 15), so the typed literal must always "
                 "be wrapped. to_date takes exactly two arguments, so the "
-                "converter supplies the ISO format model; {0} is the literal "
-                "date string."
+                "converter supplies the ISO format in strftime elements, which "
+                "ThoughtSpot translates per warehouse; 'yyyy-MM-dd' reaches "
+                "the warehouse verbatim and only Snowflake reads it. {0} is "
+                "the literal date string."
             ),
         ),
         "TIMESTAMP_NTZ '2024-01-15 10:30:00'": Construct(
@@ -429,10 +431,11 @@ CATALOG.update(
         ),
         "TO_DATE(string)": Construct(
             "TO_DATE(string)", Classification.DIRECT,
-            template="to_date ( {0} , 'yyyy-MM-dd' )",
+            template="to_date ( {0} , '%Y-%m-%d' )",
             note=(
                 "The single-argument ISO form. ThoughtSpot's to_date is "
-                "strictly two-argument, so the converter supplies 'yyyy-MM-dd'."
+                "strictly two-argument, so the converter supplies '%Y-%m-%d', "
+                "which ThoughtSpot translates per warehouse."
             ),
         ),
         "TO_TIMESTAMP(string)": Construct(

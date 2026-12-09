@@ -100,3 +100,22 @@ def test_no_vetted_row_has_changed_since_it_was_vetted():
 
 def test_rows_with_bespoke_handling_are_never_vetted():
     assert sorted(set(_VETTED_CALLS) & set(NEVER_VETTED)) == []
+
+
+def test_every_vetted_call_lowers():
+    # The list above says a row may be reached; this says it is. VAR_POP and
+    # APPROX_COUNT_DISTINCT were listed and unreachable, because sqlglot names
+    # their nodes VARIANCE_POP and APPROX_DISTINCT.
+    import re
+
+    from ossie_thoughtspot.expressions.portable import lower_portable
+    from ossie_thoughtspot.issues import IssueLog
+
+    def resolve(name):
+        return ("D", name)
+
+    for key in sorted(_VETTED_CALLS):
+        name, inner = re.match(r"^(\w+)\s*\((.*)\)$", key).groups()
+        arity = len([a for a in inner.split(",") if a.strip() and a.strip() != "..."])
+        args = ", ".join(f"c{i}" for i in range(max(arity, 1)))
+        assert lower_portable(f"{name}({args})", resolve, IssueLog(), object_ref="t") is not None, key

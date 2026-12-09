@@ -145,6 +145,11 @@ _SELF_DELIMITED = (exp.Column, exp.Literal, exp.Null, exp.Boolean, exp.Paren, ex
 _PI = "3.141592653589793"
 
 
+#: sqlglot's names for calls it parses into its own node types, where they
+#: differ from the specification's. Without this the call matches no row.
+_SPEC_CALL_NAMES = {"VARIANCE_POP": "VAR_POP", "APPROX_DISTINCT": "APPROX_COUNT_DISTINCT"}
+
+
 def _catalog_key_for_call(name: str, arity: int) -> str | None:
     """The catalog key for a call of `name` with `arity` arguments.
 
@@ -170,6 +175,16 @@ def _catalog_key_for_call(name: str, arity: int) -> str | None:
             return key
     return None
 
+
+#: Slots holding something a user wrote that no lowering reads, per node type.
+#: Per type because a slot name means different things on different nodes:
+#: CASE keeps its ELSE under `default`.
+_UNREAD_ARGS: dict[type, tuple[str, ...]] = {
+    exp.Round: ("truncate",),
+    exp.Cast: ("format", "default", "action"),
+    exp.Floor: ("to",),
+    exp.Ceil: ("to",),
+}
 
 #: Argument slots that are not value expressions and must never be lowered as
 #: one. `Cast.to` is a DataType, `Extract.this` is a part name (`YEAR`), and the
@@ -339,15 +354,16 @@ def _lower_mod(node, operand, log: IssueLog, *, object_ref: str) -> str:
     """`x % y` and `MOD(x, y)`: native `mod ( )` only where it is safe.
 
     ThoughtSpot's `mod` takes the dividend's sign, as SQL does, but accepts
-    INT64 only: a DOUBLE operand is rejected at import (ts-cli probe record
-    section 7). Column types are not visible here, so this follows ts-cli's
-    `sql_forms.sqlf_mod`:
+    INT64 only: a DOUBLE operand is rejected at import (live-probed on a
+    cluster). Column types are not visible here, so:
 
     - both operands integer literals: native `mod`;
     - either operand aggregated: native `mod`, because a row-level
       `sql_double_op` cannot wrap an aggregate;
-    - otherwise the warehouse's own MOD through `sql_double_op`, exact for any
-      numeric type.
+    - otherwise the warehouse's own MOD through `sql_double_op`, exact for an
+      integer or decimal operand. BigQuery's MOD has no floating-point form, so
+      a floating-point operand fails there at query time rather than give a
+      number.
 
     The catalog's `%` and `MOD(x, y)` rows give `mod ( )` unconditionally, so
     they are not used here, as with ROUND.
@@ -371,6 +387,15 @@ def _part_name(node: exp.Expression) -> str | None:
     return None
 
 
+#: The date parts the specification names. A part is read only in full:
+#: sqlglot expands `m` to MINUTE and `y` to YEAR, which SQL Server reads as
+#: month and day of year.
+_SPEC_PARTS = frozenset({
+    "YEAR", "QUARTER", "MONTH", "WEEK", "DAY", "DAYOFWEEK", "DAYOFYEAR",
+    "HOUR", "MINUTE", "SECOND", "MILLISECOND",
+})
+
+
 def _part_first(node_type: type, name: str):
     """A builder for `NAME(part, x, y)`, the specification's argument order.
 
@@ -384,10 +409,22 @@ def _part_first(node_type: type, name: str):
     def build(args):
         if len(args) == 3:
             part = _part_name(args[0])
-            if part is not None:
+            if part in _SPEC_PARTS:
                 return node_type(this=args[2], expression=args[1], unit=exp.var(part))
         return exp.Anonymous(this=name, expressions=args)
     return build
+
+
+def _build_date_trunc(args):
+    """`DATE_TRUNC(part, d)`, the part named in full and written first.
+
+    sqlglot's builder reads `DATE_TRUNC(d, 'month')` as a truncation of the
+    string to the part `d`, and expands `'y'` to YEAR. Anything but the
+    specification's form is left unparsed, and so refused.
+    """
+    if len(args) == 2 and _part_name(args[0]) in _SPEC_PARTS:
+        return exp.DateTrunc(this=args[1], unit=exp.Literal.string(_part_name(args[0])))
+    return exp.Anonymous(this="DATE_TRUNC", expressions=args)
 
 
 class _OssieSql(Dialect):
@@ -398,7 +435,18 @@ class _OssieSql(Dialect):
             **sqlglot_parser.Parser.FUNCTIONS,
             "DATEDIFF": _part_first(exp.DateDiff, "DATEDIFF"),
             "DATEADD": _part_first(exp.DateAdd, "DATEADD"),
+            "DATE_TRUNC": _build_date_trunc,
         }
+
+
+def _row_level(*nodes: exp.Expression | None) -> None:
+    """Refuse an aggregate inside a row-level pass-through.
+
+    `sql_*_op` evaluates per row, so it cannot wrap an aggregate; the
+    aggregate pass-throughs take the aggregate in their own template.
+    """
+    if any(n is not None and n.find(exp.AggFunc) is not None for n in nodes):
+        raise _Refused("an aggregate inside a row-level warehouse pass-through")
 
 
 def _passthrough(template: str, variant: Variant, args: list[str], log: IssueLog, *,
@@ -409,8 +457,7 @@ def _passthrough(template: str, variant: Variant, args: list[str], log: IssueLog
 
 
 #: A date part read with EXTRACT, DATE_PART or its own function, and the native
-#: function for it. ts-cli's Snowflake and Databricks translators emit these
-#: same forms. DAYOFWEEK is the ISO day number in the specification, Monday 1
+#: function for it. DAYOFWEEK is the ISO day number in the specification, Monday 1
 #: to Sunday 7, which `day_number_of_week` is on every warehouse: it compiles
 #: to fixed arithmetic, not to the warehouse's week setting. Only the part is
 #: read so: a bare DAYOFWEEK() function is not in the specification, and
@@ -469,17 +516,20 @@ _DIFF_FUNCTIONS = {
 _ISO_DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
 
 
-def _date_part(part: str, value: str, log: IssueLog, *, object_ref: str) -> str:
+def _date_part(part: str, value: str, log: IssueLog, *, object_ref: str,
+               source: exp.Expression | None = None) -> str:
     if part in _DATE_PART_FUNCTIONS:
         return f"{_DATE_PART_FUNCTIONS[part]} ( {value} )"
     if part in _DATE_PART_PASSTHROUGH:
+        _row_level(source)
         return _passthrough(f"EXTRACT({part} FROM {{0}})", Variant.INT, [value], log,
                             object_ref=object_ref)
     raise _Refused(f"date part {part} has no agreed ThoughtSpot form")
 
 
-def _lower_like(node: exp.Like, negate: bool, operand, log: IssueLog, *, object_ref: str) -> str:
-    """LIKE through the warehouse's own operator, as ts-cli emits it.
+def _lower_like(node: exp.Like | exp.ILike, negate: bool, operand, log: IssueLog, *,
+                object_ref: str) -> str:
+    """LIKE and ILIKE through the warehouse's own operator.
 
     ThoughtSpot's native string matching ignores case and the specification's
     LIKE does not, so a pass-through is the exact form. The pattern must be a
@@ -491,14 +541,17 @@ def _lower_like(node: exp.Like, negate: bool, operand, log: IssueLog, *, object_
         raise _Refused("LIKE needs a string-literal pattern")
     if any(c in pattern.this for c in "{}"):
         raise _Refused("a LIKE pattern holding a brace, which a pass-through template reads")
-    keyword = "NOT LIKE" if negate else "LIKE"
+    _row_level(node.this)
+    keyword = "ILIKE" if isinstance(node, exp.ILike) else "LIKE"
+    if negate:
+        keyword = f"NOT {keyword}"
     return _passthrough(f"{{0}} {keyword} {{1}}", Variant.BOOL,
                         [operand(node.this), _string_literal(pattern.this)], log,
                         object_ref=object_ref)
 
 
 def _lower_cast(node: exp.Cast, operand, log: IssueLog, *, object_ref: str) -> str:
-    """CAST, per target type, as ts-cli emits it.
+    """CAST, per target type.
 
     `to_integer`, `to_double`, `to_date` and `to_bool` compile to the
     warehouse's own cast, so they round or truncate as the source would on
@@ -519,12 +572,21 @@ def _lower_cast(node: exp.Cast, operand, log: IssueLog, *, object_ref: str) -> s
         if isinstance(value, exp.Literal) and value.is_string:
             if not _ISO_DATE.fullmatch(value.this):
                 raise _Refused("CAST of a string to DATE needs an ISO date")
-            return f"to_date ( '{value.this}' , 'yyyy-MM-dd' )"
+            # strftime elements, which ThoughtSpot translates per warehouse;
+            # 'yyyy-MM-dd' reaches the warehouse verbatim and only Snowflake
+            # reads it.
+            return f"to_date ( '{value.this}' , '%Y-%m-%d' )"
         return f"to_date ( {operand(value)} )"
     if kind == T.BIGINT:
+        _row_level(value)
         return _passthrough("CAST({0} AS BIGINT)", Variant.INT, [operand(value)], log,
                             object_ref=object_ref)
     if kind == T.DECIMAL:
+        if not node.to.expressions:
+            # The default precision and scale differ: (38, 0) on Snowflake,
+            # (10, 0) on Databricks, (38, 9) on BigQuery.
+            raise _Refused("CAST to DECIMAL with no precision and scale")
+        _row_level(value)
         type_text = node.to.sql()
         if any(c in type_text for c in '{}"'):
             raise _Refused(f"CAST to {type_text}")
@@ -536,8 +598,8 @@ def _lower_cast(node: exp.Cast, operand, log: IssueLog, *, object_ref: str) -> s
 def _lower_substring(node: exp.Substring, operand, log: IssueLog, *, object_ref: str) -> str:
     """SUBSTRING(str, start[, length]): ThoughtSpot's `substr` counts from 0.
 
-    A literal start is shifted; any other start goes through the warehouse, as
-    ts-cli does. A start below 1 or a negative length means different things
+    A literal start is shifted; any other start goes through the warehouse.
+    A start below 1 or a negative length means different things
     on different warehouses and is refused.
     """
     start, length = node.args.get("start"), node.args.get("length")
@@ -553,6 +615,7 @@ def _lower_substring(node: exp.Substring, operand, log: IssueLog, *, object_ref:
         return f"substr ( {subject} , {int(start.this) - 1} , {size} )"
     if isinstance(start, exp.Neg):
         raise _Refused("SUBSTRING with a start below 1")
+    _row_level(node.this, start, length)
     args = [subject, operand(start)] + ([operand(length)] if length is not None else [])
     template = "SUBSTRING({0}, {1}, {2})" if length is not None else "SUBSTRING({0}, {1})"
     return _passthrough(template, Variant.STRING, args, log, object_ref=object_ref)
@@ -601,12 +664,10 @@ def _filter_as_case(node: exp.Filter) -> exp.Expression:
 
 def _lower_function(node: exp.Expression, operand, log: IssueLog, *,
                     object_ref: str) -> str | None:
-    """The specification's functions ported from ts-cli, or None for any other node.
+    """The specification's functions with an exact ThoughtSpot form, or None.
 
-    Each form is the one ts-cli's Snowflake and Databricks translators emit,
-    where both agree. Where they disagree because the warehouses do (DATEDIFF
-    over weeks, DAYOFWEEK, GREATEST over NULL, string casts) the construct is
-    refused; only one ts-cli dialect carries DATEADD, and its form is used.
+    A construct is refused where the warehouses disagree and the specification
+    does not settle which reading is meant (string casts, DATEDIFF in hours).
     """
     def one(fn):
         return f"{fn} ( {operand(node.this)} )"
@@ -628,9 +689,10 @@ def _lower_function(node: exp.Expression, operand, log: IssueLog, *,
     if type(node) is exp.Right:
         return two("right")
     if type(node) is exp.Contains:
-        # Case-insensitive in ThoughtSpot, as `=` on strings is; ts-cli emits it too.
+        # Case-insensitive in ThoughtSpot, as `=` on strings is.
         return two("contains")
     if type(node) is exp.StartsWith:
+        # `strpos` is case-insensitive too, so this matches as `=` does.
         return f"( strpos ( {operand(node.this)} , {operand(node.expression)} ) = 1 )"
     if type(node) is exp.EndsWith:
         s, x = operand(node.this), operand(node.expression)
@@ -645,12 +707,14 @@ def _lower_function(node: exp.Expression, operand, log: IssueLog, *,
             raise _Refused("TRIM of characters other than whitespace")
         name = {"LEADING": "LTRIM", "TRAILING": "RTRIM"}.get(
             str(node.args.get("position") or "").upper(), "TRIM")
+        _row_level(node.this)
         return _passthrough(f"{name}({{0}})", Variant.STRING, [operand(node.this)], log,
                             object_ref=object_ref)
     if type(node) is exp.Replace:
         replacement = node.args.get("replacement")
         if replacement is None:
             raise _Refused("REPLACE without a replacement")
+        _row_level(node.this, node.expression, replacement)
         return _passthrough("REPLACE({0}, {1}, {2})", Variant.STRING,
                             [operand(node.this), operand(node.expression), operand(replacement)],
                             log, object_ref=object_ref)
@@ -670,16 +734,19 @@ def _lower_function(node: exp.Expression, operand, log: IssueLog, *,
         return f"( if ( {c} ) then {a} else {b} )"
     if type(node) in _DATE_PART_NODES:
         return _date_part(_DATE_PART_NODES[type(node)], operand(node.this), log,
+                          source=node.this,
                           object_ref=object_ref)
     if type(node) is exp.Extract:
         part = _part_name(node.this)
         if part is None:
             raise _Refused("EXTRACT of an unnamed part")
-        return _date_part(part, operand(node.expression), log, object_ref=object_ref)
+        return _date_part(part, operand(node.expression), log, object_ref=object_ref,
+                          source=node.expression)
     if isinstance(node, exp.Anonymous) and node.name.upper() == "DATE_PART":
         if len(node.expressions) != 2 or _part_name(node.expressions[0]) is None:
             raise _Refused("DATE_PART needs a part and a value")
         return _date_part(_part_name(node.expressions[0]), operand(node.expressions[1]), log,
+                          source=node.expressions[1],
                           object_ref=object_ref)
     if type(node) is exp.DateTrunc:
         part = _part_name(node.args["unit"]) if node.args.get("unit") is not None else None
@@ -735,7 +802,19 @@ def _lower(node: exp.Expression, resolve: Resolver, log: IssueLog, *, object_ref
         return text if isinstance(child, _SELF_DELIMITED) else f"({text})"
 
     def render(key, children):
+        construct = CATALOG[key]
+        if (construct.classification is Classification.PASSTHROUGH
+                and not construct.variant.name.endswith("_AGGREGATE")):
+            _row_level(*children)
         return _render(key, [operand(c) for c in children], log, object_ref=object_ref)
+
+    # An argument a lowering never reads is refused, not dropped: ROUND's third
+    # argument, CAST's FORMAT or DEFAULT, FLOOR(ts TO DAY).
+    for node_type, slots in _UNREAD_ARGS.items():
+        if isinstance(node, node_type):
+            for slot in slots:
+                if node.args.get(slot) not in (None, False):
+                    raise _Refused(f"{type(node).__name__} with a {slot} argument")
 
     if isinstance(node, exp.Paren):
         return f"( {recur(node.this)} )"
@@ -804,8 +883,10 @@ def _lower(node: exp.Expression, resolve: Resolver, log: IssueLog, *, object_ref
     if isinstance(node, exp.Not):
         if isinstance(node.this, exp.Is) and isinstance(node.this.expression, exp.Null):
             return render("IS NOT NULL", [node.this.this])
-        if type(node.this) is exp.Like:
-            return _lower_like(node.this, True, operand, log, object_ref=object_ref)
+        if type(node.this) in (exp.Like, exp.ILike):
+            # NOT over [NOT] LIKE: the two negations cancel.
+            return _lower_like(node.this, not node.this.args.get("negate"), operand, log,
+                               object_ref=object_ref)
         return f"not ( {recur(node.this)} )"
 
     if isinstance(node, exp.Case):
@@ -835,11 +916,13 @@ def _lower(node: exp.Expression, resolve: Resolver, log: IssueLog, *, object_ref
         if isinstance(inner, exp.Star) or (
             isinstance(inner, exp.Literal) and not inner.is_string
         ):
-            # The row count. ts-cli's translators emit `count ( 1 )` for both
-            # spellings, and it needs no declaration to be correct; the
-            # catalog's alternative, a count over a declared primary_key, is
-            # unimplemented. Decided 2026-12-09.
+            # The row count, for both spellings. It needs no declaration to be
+            # correct; the catalog's alternative, a count over a declared
+            # primary_key, is unimplemented.
             return "count ( 1 )"
+        if node.expressions:
+            # COUNT(x, y) counts rows where every argument is non-NULL.
+            raise _Refused("COUNT of more than one argument")
         if isinstance(inner, exp.Distinct):
             operands = inner.expressions
             if len(operands) != 1:
@@ -880,10 +963,7 @@ def _lower(node: exp.Expression, resolve: Resolver, log: IssueLog, *, object_ref
     if isinstance(node, exp.NullSafeNEQ):
         return render("IS DISTINCT FROM", [node.left, node.right])
 
-    if isinstance(node, exp.ILike):
-        return render("str ILIKE pattern", [node.this, node.expression])
-
-    if isinstance(node, exp.Like):
+    if isinstance(node, (exp.Like, exp.ILike)):
         return _lower_like(node, bool(node.args.get("negate")), operand, log,
                            object_ref=object_ref)
 
@@ -898,6 +978,7 @@ def _lower(node: exp.Expression, resolve: Resolver, log: IssueLog, *, object_ref
         # IF() is lowered above. Anything else reaching here goes through the
         # vetted catalog rows.
         name = node.name if isinstance(node, exp.Anonymous) else node.sql_name()
+        name = _SPEC_CALL_NAMES.get(name.upper(), name)
         args = _func_operands(node)
         if not args:
             raise _Refused(f"{name} with no operand")
@@ -911,18 +992,26 @@ def _lower(node: exp.Expression, resolve: Resolver, log: IssueLog, *, object_ref
     raise _Refused(f"{type(node).__name__} is not a construct this converter lowers")
 
 
-_QUOTED = re.compile(r"'(?:[^']|'')*'|\"(?:[^\"]|\"\")*\"")
+#: A string literal, a quoted identifier or a comment, matched left to right so
+#: a quote inside a comment does not open a string and a comment marker inside
+#: a string does not open a comment.
+_QUOTED = re.compile(r"'(?:[^']|'')*'|\"(?:[^\"]|\"\")*\"|--[^\n]*|/\*.*?\*/", re.DOTALL)
+
+
+def _blank(match: re.Match) -> str:
+    text = match.group(0)
+    return " " if text.startswith(("--", "/*")) else "''"
 
 
 def _refuse_on_sight(expr: str) -> str | None:
     """A reason to refuse before parsing, or None.
 
-    The patterns read the expression with its string literals and quoted
-    identifiers blanked, so `'%@example.com%'` or `'Why?'` is not taken for a
-    placeholder. The brace check reads the text as written: a brace is refused
-    wherever it appears.
+    The patterns read the expression with its string literals, quoted
+    identifiers and comments blanked, so `'%@example.com%'` or `'Why?'` is not
+    taken for a placeholder. The brace check reads the text as written: a brace
+    is refused wherever it appears.
     """
-    unquoted = _QUOTED.sub("''", expr)
+    unquoted = _QUOTED.sub(_blank, expr)
     for pattern, reason in _REFUSE_ON_SIGHT:
         text = expr if pattern.pattern == r"\{" else unquoted
         if pattern.search(text):

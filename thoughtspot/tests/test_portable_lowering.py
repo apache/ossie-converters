@@ -101,7 +101,7 @@ def test_a_string_literal_with_no_verified_spelling_is_refused(expr):
     "expr,expected",
     [
         # mod ( ) rejects a DOUBLE operand at import and the column's type is
-        # unknown, so the warehouse's own MOD; ts-cli's sqlf_mod does the same.
+        # unknown, so the warehouse's own MOD.
         ("x % 2", 'sql_double_op ( "MOD({0}, {1})" , [D::x] , 2 )'),
         ("MOD(x, y)", 'sql_double_op ( "MOD({0}, {1})" , [D::x] , [D::y] )'),
         # Both integers: mod ( ) is safe.
@@ -126,9 +126,8 @@ def test_an_unresolved_reference_keeps_its_own_code():
     assert [i["code"] for i in log.as_dicts()] == ["TS-EXPR-ANSI-UNRESOLVED"]
 
 
-# The specification's functions ported from ts-cli's Snowflake and Databricks
-# translators, each in the form both emit. One row per rule, so a change to
-# any of them is a visible diff here.
+# The specification's functions with an exact ThoughtSpot form. One row per
+# rule, so a change to any of them is a visible diff here.
 PORTED = {
     # strings
     "LENGTH(s)": "strlen ( [D::s] )",
@@ -265,6 +264,30 @@ def test_datediff_reads_its_dates_in_the_specifications_order():
         "AGG(s.m)",
         # FILTER only on an aggregate that ignores NULL inputs.
         "ROUND(a) FILTER (WHERE b)",
+        # A row-level pass-through cannot wrap an aggregate.
+        "CAST(SUM(x) AS DECIMAL(10, 2))",
+        "CAST(SUM(x) AS BIGINT)",
+        "MAX(s) LIKE 'a%'",
+        "TRIM(MAX(s))",
+        "REPLACE(MAX(s), 'a', 'b')",
+        "SUBSTRING(MAX(s), n)",
+        "EXTRACT(MINUTE FROM MAX(t))",
+        # An argument no lowering reads is refused, not dropped.
+        "COUNT(x, y)",
+        "ROUND(x, 2, 1)",
+        "ROUND(x, 2, 'HALF_TO_EVEN')",
+        "CAST(x AS INT FORMAT '999')",
+        "CAST(x AS INT DEFAULT 0 ON CONVERSION ERROR)",
+        "FLOOR(ts TO DAY)",
+        # Default precision differs: (38, 0), (10, 0), (38, 9).
+        "CAST(x AS DECIMAL)",
+        # A part is read only in full and only first: SQL Server reads m as
+        # month and y as day of year.
+        "DATEDIFF(m, a, b)",
+        "DATEADD(y, 1, d)",
+        "DATE_TRUNC('y', d)",
+        "DATE_TRUNC(d, 'month')",
+
         # No portable spelling below a day.
         "DATE_TRUNC('hour', t)",
         "DATEADD(quarter, 1, d)",
@@ -288,11 +311,32 @@ def test_a_construct_the_warehouses_disagree_on_is_refused(expr):
     assert codes == ["TS-EXPR-ANSI-UNMATCHED"]
 
 
+@pytest.mark.parametrize("expr", [
+    # A quote inside one comment no longer pairs with a quote in the next,
+    # which blanked the :: between them as if it were a string.
+    "x /* it's */ ::INT /* it's */",
+    "x -- it's\n::INT -- it's",
+])
+def test_a_cast_spelling_between_comments_is_still_seen(expr):
+    out, codes = _lower(expr)
+    assert out is None
+    assert codes == ["TS-EXPR-ANSI-UNSTRUCTURED"]
+
+
 @pytest.mark.parametrize(
     ("expr", "expected"),
     [
         # Each was refused as a placeholder or cast found inside quoted text.
         ("s ILIKE '%@x.com%'", "sql_bool_op ( \"{0} ILIKE {1}\" , [D::s] , '%@x.com%' )"),
+        # Each negation is read from the node it belongs to, so two cancel.
+        ("s NOT ILIKE 'a%'", "sql_bool_op ( \"{0} NOT ILIKE {1}\" , [D::s] , 'a%' )"),
+        ("NOT s NOT ILIKE 'a'", "sql_bool_op ( \"{0} ILIKE {1}\" , [D::s] , 'a' )"),
+        ("NOT s NOT LIKE 'a'", "sql_bool_op ( \"{0} LIKE {1}\" , [D::s] , 'a' )"),
+        ("NOT s ILIKE 'a'", "sql_bool_op ( \"{0} NOT ILIKE {1}\" , [D::s] , 'a' )"),
+        # Comments are blanked before the pre-check, so neither a quote nor a
+        # keyword inside one is read.
+        ("a -- trailing ?", "[D::a]"),
+        ("x LIKE 'a' /* ESCAPE */", "sql_bool_op ( \"{0} LIKE {1}\" , [D::x] , 'a' )"),
         ("s = 'Why?'", "[D::s] = 'Why?'"),
         ("s = 'a::b'", "[D::s] = 'a::b'"),
         # This file's resolver keeps the quotes it is handed.
