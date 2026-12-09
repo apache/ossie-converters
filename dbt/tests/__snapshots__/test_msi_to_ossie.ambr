@@ -120,6 +120,7 @@
     - user
     to_columns:
     - user
+    cardinality: OneToOne
   - name: orders__users_a__user
     from: orders
     to: users_a
