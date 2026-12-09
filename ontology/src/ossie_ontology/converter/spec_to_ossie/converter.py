@@ -125,11 +125,14 @@ class SpecToOssieConverter:
         for name in sorted_names:
             concept_spec = concept_specs[name]
             extends: list[Concept] = []
-            for ext in concept_spec.extends or []:
-                parent = ontology.ensure_builtin_concept(ext)
-                if parent is None:
-                    raise ValueError(f"Subtype '{ext}' is not declared in ontology '{spec.name}'.")
-                extends.append(parent)
+            if concept_spec.extends:
+                for ext in concept_spec.extends:
+                    parent = ontology.ensure_builtin_concept(ext)
+                    if not parent:
+                        raise ValueError(
+                            f"Subtype '{ext}' is not declared in ontology '{spec.name}'."
+                        )
+                    extends.append(parent)
             ontology.add_concept(
                 Concept(
                     name=concept_spec.name,
