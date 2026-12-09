@@ -92,7 +92,7 @@ def test_generator_is_not_part_of_the_installed_package() -> None:
     # parsing. A third would need the same deliberate step, which is what this
     # assertion is for.
     assert '"PyYAML>=6.0",' in text, "PyYAML is no longer a runtime dependency"
-    assert '"sqlglot>=25.0",' in text, "sqlglot is no longer a runtime dependency"
+    assert '"sqlglot>=30.19.0,<31",' in text, "sqlglot is no longer a runtime dependency"
     runtime = text.split("dependencies = [", 1)[1].split("]", 1)[0]
     declared = [line.strip() for line in runtime.splitlines()
                 if line.strip().startswith('"')]

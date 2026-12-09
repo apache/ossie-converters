@@ -54,14 +54,19 @@ dependencies = [
     # parsing: operator precedence, CASE, CAST, EXTRACT, POSITION, FILTER,
     # WITHIN GROUP, OVER and typed literals are all in `OssieExpression.g4`, and
     # hand-rolling them is where silent defects live. It is the house parser
-    # here -- databricks, snowflake, tableau, dbt, bigquery and nine more ship
+    # here -- databricks, snowflake, tableau, dbt, bigquery and eleven more ship
     # it at runtime -- and `interop/contracts.py` already reads OSSIE_SQL_2026
     # with it.
     #
     # It parses; it does not validate. sqlglot accepts 18 of the 25 expressions
     # in `ossie/compliance/expressions/invalid.txt`, so what this package may
     # lower is an explicit allowlist of node types, not whatever parses.
-    "sqlglot>=25.0",
+    #
+    # The floor is the first release with `exp.Agg`, which `expressions/portable.py`
+    # names: on 30.18.0 and earlier the package fails at import. The cap is because
+    # lowering reads sqlglot's node types and argument names, which a new major can
+    # change. The same range as the databricks converter.
+    "sqlglot>=30.19.0,<31",
 ]
 
 [project.scripts]
