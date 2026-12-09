@@ -264,6 +264,24 @@ def test_datediff_reads_its_dates_in_the_specifications_order():
         "AGG(s.m)",
         # FILTER only on an aggregate that ignores NULL inputs.
         "ROUND(a) FILTER (WHERE b)",
+        # A FILTER predicate may not hold an aggregate, nor reference another
+        # dataset; only COUNT counts rows.
+        "SUM(x) FILTER (WHERE SUM(y) > 1)",
+        "SUM(s.x) FILTER (WHERE c.region = 'EU')",
+        "SUM(*) FILTER (WHERE s = 'a')",
+        "AVG(*) FILTER (WHERE s = 'a')",
+        # An aggregate of an aggregate.
+        "SUM(DISTINCT SUM(x))",
+        "SUM(AGG(s.m))",
+        # An argument the specification does not have is refused, not dropped.
+        "x BETWEEN SYMMETRIC 5 AND 1",
+        "LENGTH(s, 'bytes')",
+        "CONTAINS(s, 'a', 'b')",
+        "LEFT(s, 2, 3)",
+        "RIGHT(s, 2, 3)",
+        # BigQuery's part-last spelling, whose WEEK starts on Sunday.
+        "DATE_DIFF(d, e, WEEK)",
+        "DATE_ADD(d, 1, DAY)",
         # A row-level pass-through cannot wrap an aggregate.
         "CAST(SUM(x) AS DECIMAL(10, 2))",
         "CAST(SUM(x) AS BIGINT)",

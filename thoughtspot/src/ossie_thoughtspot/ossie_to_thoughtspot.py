@@ -1946,6 +1946,23 @@ _KNOWN_METRIC_SHAPES = frozenset(
 )
 
 
+def _formula_carries_its_aggregate(metric: dict) -> bool:
+    """Whether `_build_metric` emits this metric's aggregate inside its formula.
+
+    Not so for `scalar_formula_plus_aggregation`, which moves the outer
+    aggregate onto the column, nor when the stash sets the column's
+    aggregation separately (a preserved aggregation, or NONE): the formula
+    alone may then be a row-level expression.
+    """
+    payload = stash.read_stash(metric)
+    shape = payload.get(METRIC_STASH_SHAPE, METRIC_SHAPE_FORMULA)
+    return (
+        shape in (METRIC_SHAPE_FORMULA, METRIC_SHAPE_COLUMN_AGGREGATION)
+        and not payload.get(METRIC_STASH_COLUMN_AGGREGATION)
+        and not payload.get(METRIC_STASH_AGGREGATION_NONE)
+    )
+
+
 def _build_metric(
     metric: dict,
     allocator: _DisplayNameAllocator,
@@ -3014,8 +3031,8 @@ def build_model(semantic_model: dict, tables: Sequence[TmlDocument], log: IssueL
                 # over a pre-aggregated column compiles to AGG(column) in the
                 # consuming query (live-probed on a cluster against a Snowflake
                 # semantic view), which is what AGG(dataset.metric) means.
-                if isinstance(metric.get("name"), str):
-                    metric_bindings[(dataset_prefix, metric["name"])] = (
+                if isinstance(metric.get("name"), str) and _declared_name(dataset):
+                    metric_bindings[(_declared_name(dataset), metric["name"])] = (
                         f"[{entry['column_id']}]"
                     )
                 continue
@@ -3041,19 +3058,24 @@ def build_model(semantic_model: dict, tables: Sequence[TmlDocument], log: IssueL
             formulas.append(formulas_entry)
             columns.append(columns_entry)
             # What a model-scoped AGG(dataset.metric) names: read after the
-            # id is allocated, since allocation may rename it.
-            if isinstance(metric.get("name"), str):
-                metric_bindings[(dataset_prefix, metric["name"])] = (
+            # id is allocated, since allocation may rename it. Only a formula
+            # that carries its own aggregate: a reference reads the formula's
+            # expression, never its column's aggregation, so a metric whose
+            # aggregate was split onto the column would be read row by row.
+            if (isinstance(metric.get("name"), str) and _declared_name(dataset)
+                    and _formula_carries_its_aggregate(metric)):
+                metric_bindings[(_declared_name(dataset), metric["name"])] = (
                     f"[{formulas_entry['id']}]"
                 )
 
     def resolve_metric(parts: tuple[str, ...]) -> str | None:
         """`AGG(dataset.metric)`: a dataset-scoped metric built as a formula.
 
-        A dataset metric built as a formula binds to the formula, and one
-        carried as a pre-aggregated column (`AGG(source.measure)`) to that
-        column. A metric that failed to build has no binding, so the
-        reference is unresolved.
+        A dataset metric built as a formula that carries its own aggregate
+        binds to the formula, and one carried as a pre-aggregated column
+        (`AGG(source.measure)`) to that column. Any other metric, or one that
+        failed to build, has no binding, so the reference is unresolved
+        rather than read row by row.
         """
         if len(parts) != 2:
             return None

@@ -140,8 +140,8 @@ _SELF_DELIMITED = (exp.Column, exp.Literal, exp.Null, exp.Boolean, exp.Paren, ex
                    exp.Agg, exp.Pi, *_NULLARY)
 
 #: PI() at the full precision of a double: these 16 digits read back as the
-#: same double the warehouses' own PI() returns. The catalog's 15-digit value
-#: is about 3e-15 short. Not a pass-through: BigQuery has no PI().
+#: same double the warehouses' own PI() returns. Not a pass-through: BigQuery
+#: has no PI(). The same value as the catalog's PI() row.
 _PI = "3.141592653589793"
 
 
@@ -176,14 +176,31 @@ def _catalog_key_for_call(name: str, arity: int) -> str | None:
     return None
 
 
-#: Slots holding something a user wrote that no lowering reads, per node type.
-#: Per type because a slot name means different things on different nodes:
-#: CASE keeps its ELSE under `default`.
-_UNREAD_ARGS: dict[type, tuple[str, ...]] = {
-    exp.Round: ("truncate",),
-    exp.Cast: ("format", "default", "action"),
-    exp.Floor: ("to",),
-    exp.Ceil: ("to",),
+#: For each node type lowered by its own rule, the slots that rule reads.
+#: sqlglot keeps an argument the specification does not have in a slot of its
+#: own (`FLOOR(x, 2)` in `decimals`, `LEFT(s, 2, 3)`, `BETWEEN SYMMETRIC`), and
+#: a rule that reads only `this` would drop it silently. Any other slot that is
+#: set refuses the node. An allowlist, so a slot sqlglot adds later is refused
+#: rather than dropped.
+_READ_SLOTS: dict[type, frozenset[str]] = {
+    **{t: frozenset({"this"}) for t in (
+        exp.Floor, exp.Ceil, exp.Sqrt, exp.Ln, exp.Length, exp.Lower, exp.Upper,
+        exp.Abs, exp.Year, exp.Quarter, exp.Month, exp.Day, exp.DayOfYear, exp.Hour,
+        exp.Minute, exp.Second)},
+    **{t: frozenset({"this", "expression"}) for t in (
+        exp.Pow, exp.Left, exp.Right, exp.Contains, exp.StartsWith, exp.EndsWith,
+        exp.Extract)},
+    exp.Between: frozenset({"this", "low", "high"}),
+    exp.Trim: frozenset({"this", "position", "expression"}),
+    exp.Replace: frozenset({"this", "expression", "replacement"}),
+    exp.Substring: frozenset({"this", "start", "length"}),
+    exp.If: frozenset({"this", "true", "false"}),
+    exp.Round: frozenset({"this", "decimals"}),
+    exp.Cast: frozenset({"this", "to"}),
+    exp.DateTrunc: frozenset({"this", "unit"}),
+    exp.DateDiff: frozenset({"this", "expression", "unit"}),
+    exp.DateAdd: frozenset({"this", "expression", "unit"}),
+    exp.In: frozenset({"this", "expressions"}),
 }
 
 #: Argument slots that are not value expressions and must never be lowered as
@@ -404,7 +421,8 @@ def _part_first(node_type: type, name: str):
     unit, upper-casing its name. Lowered as parsed, the dates would swap
     silently. Its Snowflake reader gets the order right but also decodes
     backslash escapes in strings, which the specification's ANSI strings do
-    not have, so only these two functions are read differently.
+    not have, so only these functions, and DATE_TRUNC (`_build_date_trunc`),
+    are read differently.
     """
     def build(args):
         if len(args) == 3:
@@ -428,7 +446,9 @@ def _build_date_trunc(args):
 
 
 class _OssieSql(Dialect):
-    """sqlglot's default reader, with DATEDIFF and DATEADD in the spec's order."""
+    """sqlglot's default reader, with DATEDIFF, DATEADD and DATE_TRUNC read in
+    the specification's order, and BigQuery's part-last DATE_DIFF and DATE_ADD
+    left unparsed."""
 
     class Parser(sqlglot_parser.Parser):
         FUNCTIONS = {
@@ -436,6 +456,10 @@ class _OssieSql(Dialect):
             "DATEDIFF": _part_first(exp.DateDiff, "DATEDIFF"),
             "DATEADD": _part_first(exp.DateAdd, "DATEADD"),
             "DATE_TRUNC": _build_date_trunc,
+            # Not the specification's functions, and part-last: BigQuery's
+            # DATE_DIFF(d, e, WEEK) counts Sunday weeks. Left unparsed.
+            "DATE_DIFF": lambda args: exp.Anonymous(this="DATE_DIFF", expressions=args),
+            "DATE_ADD": lambda args: exp.Anonymous(this="DATE_ADD", expressions=args),
         }
 
 
@@ -643,6 +667,12 @@ def _filter_as_case(node: exp.Filter) -> exp.Expression:
     if not isinstance(agg, _NULL_IGNORING_AGGREGATES) or not isinstance(where, exp.Where):
         raise _Refused("FILTER on something other than an aggregate that ignores NULL")
     predicate = where.this
+    if predicate.find(exp.AggFunc) is not None:
+        raise _Refused("a FILTER predicate holding an aggregate")
+    # The predicate must reference only the aggregate's own dataset.
+    qualifiers = {c.table.casefold() for c in node.find_all(exp.Column) if c.table}
+    if len(qualifiers) > 1:
+        raise _Refused("a FILTER predicate on a dataset other than the aggregate's")
     agg = agg.copy()
 
     def guarded(value: exp.Expression) -> exp.Expression:
@@ -650,6 +680,8 @@ def _filter_as_case(node: exp.Filter) -> exp.Expression:
 
     inner = agg.this
     if isinstance(inner, exp.Star):
+        if not isinstance(agg, exp.Count):
+            raise _Refused(f"{agg.sql_name()}(*) is not an aggregate of a value")
         agg.set("this", guarded(exp.Literal.number(1)))
     elif isinstance(inner, exp.Distinct):
         if len(inner.expressions) != 1:
@@ -809,12 +841,14 @@ def _lower(node: exp.Expression, resolve: Resolver, log: IssueLog, *, object_ref
         return _render(key, [operand(c) for c in children], log, object_ref=object_ref)
 
     # An argument a lowering never reads is refused, not dropped: ROUND's third
-    # argument, CAST's FORMAT or DEFAULT, FLOOR(ts TO DAY).
-    for node_type, slots in _UNREAD_ARGS.items():
-        if isinstance(node, node_type):
-            for slot in slots:
-                if node.args.get(slot) not in (None, False):
-                    raise _Refused(f"{type(node).__name__} with a {slot} argument")
+    # argument, CAST's FORMAT or DEFAULT, FLOOR(ts TO DAY), LEFT(s, 2, 3).
+    read = _READ_SLOTS.get(type(node))
+    if read is not None:
+        unread = sorted(k for k, v in node.args.items()
+                        if v not in (None, False, []) and k not in read)
+        if unread:
+            raise _Refused(f"{type(node).__name__} with an argument it does not read "
+                           f"({', '.join(unread)})")
 
     if isinstance(node, exp.Paren):
         return f"( {recur(node.this)} )"
@@ -845,7 +879,8 @@ def _lower(node: exp.Expression, resolve: Resolver, log: IssueLog, *, object_ref
         target = node.this
         if (resolve_metric is None or node.expressions
                 or not isinstance(target, exp.Column) or len(target.parts) != 2):
-            raise _Refused("AGG other than AGG(dataset.metric) in a model-scoped metric")
+            raise _Refused("AGG other than AGG(dataset.metric) in a model-scoped metric "
+                           "or a dataset metric that is exactly AGG(source.measure)")
         parts = tuple(_reference_part(p) for p in target.parts)
         rendered = resolve_metric(parts)
         if rendered is None:
@@ -1058,18 +1093,18 @@ def lower_portable(
             object_ref=object_ref,
         )
         return None
-    for agg in tree.find_all(exp.Agg):
-        if any(isinstance(a, exp.AggFunc) for a in agg.iter_expressions()) or (
-                agg.find_ancestor(exp.AggFunc) is not None):
-            # AGG evaluates a measure; aggregating its result again, or
-            # aggregating inside it, is not one of the forms the
-            # specification defines, and ThoughtSpot rejects it at import.
+    for agg in tree.find_all(exp.AggFunc):
+        if any(inner is not agg for inner in agg.find_all(exp.AggFunc)):
+            # An aggregate of an aggregate, AGG included: no form the
+            # specification defines without a window, and ThoughtSpot rejects
+            # sum ( ) over an aggregated argument at import. A pass-through
+            # around one is invalid SQL at query time.
             log.add(
                 code="TS-EXPR-ANSI-UNMATCHED",
                 severity=Severity.WARNING,
                 message=(
-                    f"portable expression {expr!r} nests AGG with another "
-                    f"aggregate, which is not a form the specification defines"
+                    f"portable expression {expr!r} nests one aggregate inside "
+                    f"another, which is not a form the specification defines"
                 ),
                 object_ref=object_ref,
             )

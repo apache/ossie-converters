@@ -195,19 +195,25 @@ is NULL, tested explicitly, since Databricks's own functions skip a NULL.
 `AGG(dataset.metric)` becomes a reference to that dataset metric's formula,
 or to its pre-aggregated column when the metric is `AGG(source.measure)`;
 ThoughtSpot evaluates either in the query's context.
-A few constructs go through the warehouse as a `sql_*_op` pass-through, where
-ThoughtSpot's native function differs: `LIKE` (ThoughtSpot's string matching
-ignores case), `MOD` over a non-integer operand, `SUM(DISTINCT)`, `TRIM`,
-`REPLACE`, and casts to `BIGINT` or `DECIMAL(p, s)`.
+Some constructs go through the warehouse as a `sql_*_op` pass-through, where
+ThoughtSpot has no native function or its native one differs. Among them:
+`LIKE` and `ILIKE` (ThoughtSpot's string matching ignores case), `MOD` over a
+non-integer operand, `SUM(DISTINCT)`, `TRIM`, `REPLACE`, `SUBSTRING` with a
+non-literal start, `EXTRACT(MINUTE ...)`, `STDDEV_POP`, `VAR_POP`,
+`APPROX_COUNT_DISTINCT`, and casts to `BIGINT` or `DECIMAL(p, s)`. A
+pass-through evaluated per row cannot wrap an aggregate, so such a construct
+over an aggregate is refused.
 
 A construct is refused, and reported, when warehouses disagree on it and the
 specification does not settle it: `DATEDIFF` in hours or seconds, week
 numbering, whether `SECOND` keeps its fraction, casts to strings or timestamps,
 and `DATE_TRUNC` below a day. Windows, `WITHIN GROUP`,
-and `POSITION` are not translated yet. One
-difference is accepted rather than refused: ThoughtSpot compares strings
-without regard to case, so `=`, `IN`, `CONTAINS` and `STARTSWITH` over strings
-match more rows than a case-sensitive warehouse would, on data of mixed case.
+`POSITION`, and a dataset metric that combines `AGG(source.measure)` with other
+terms are not translated yet. One difference is accepted rather than refused:
+ThoughtSpot compares strings without regard to case, so `=`, `IN`, simple
+`CASE`, `NULLIF`, `IS [NOT] DISTINCT FROM`, `CONTAINS`, `STARTSWITH` and
+`ENDSWITH` over strings match more rows than a case-sensitive warehouse would,
+on data of mixed case.
 A direct `AGG(source.measure)` continues to use the pre-aggregated measure-column
 path: it requires a declared metric datatype and cannot be replaced by an ordinary
 aggregate or read as a physical source column.

@@ -30,6 +30,9 @@ field read where a metric was named.
 from __future__ import annotations
 
 import copy
+import json
+
+import pytest
 
 from ossie_thoughtspot.ossie_to_thoughtspot import convert
 
@@ -221,3 +224,41 @@ def test_agg_names_the_renamed_id_when_two_datasets_share_a_metric_name():
     assert returns_id != sales_id
     returned = next(f["expr"] for f in formulas if f["name"] == "returned")
     assert returned == f"[{returns_id}]"
+
+
+def _stashed(**payload):
+    return [{"vendor_name": "THOUGHTSPOT", "data": json.dumps({"_v": 1, **payload})}]
+
+
+@pytest.mark.parametrize("payload", [
+    {"shape": "scalar_formula_plus_aggregation"},
+    {"aggregation_explicit_none": True},
+    {"column_aggregation_value": "AVERAGE"},
+])
+def test_agg_of_a_metric_whose_aggregate_is_on_its_column_is_refused(payload):
+    # The formula of such a metric can be row-level, with the aggregate on the
+    # column; a formula reference reads only the expression, so binding to it
+    # would sum (amount - order_id) row by row instead of AVG x 2.
+    formulas, _, issues = _convert(
+        [{"name": "m", "expression": _expr("AGG(sales.avg_net) * 2"),
+          "datatype": "Decimal"}],
+        dataset_metrics=[
+            {"name": "avg_net", "expression": _expr("AVG(amount - order_id)"),
+             "datatype": "Decimal", "custom_extensions": _stashed(**payload)},
+        ],
+    )
+    assert "m" not in formulas
+    assert _untranslatable(issues, "m")
+
+
+def test_a_dataset_named_by_a_number_does_not_stop_agg_resolution():
+    doc = copy.deepcopy(BASE)
+    doc["datasets"].append({
+        "name": 2024, "source": "samples.sales.y2024",
+        "fields": [{"name": "n", "expression": _expr("n"), "datatype": "Integer"}],
+        "metrics": [{"name": "rows", "expression": _expr("COUNT(*)"),
+                     "datatype": "Integer"}],
+    })
+    doc["metrics"] = [{"name": "m", "expression": _expr("AGG(sales.total_amount) * 2"),
+                       "datatype": "Decimal"}]
+    convert(doc)  # must not raise
