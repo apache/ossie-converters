@@ -102,3 +102,27 @@ def test_ossie_to_msi_reports_unsupported_metric(
         "[WARNING] UNSUPPORTED_METRIC_EXPRESSION: gross_margin was dropped during conversion"
         in capsys.readouterr().err
     )
+
+
+def test_ossie_to_msi_rejects_duplicate_ossie_yaml_keys(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    input_path = tmp_path / "duplicate-expression.yaml"
+    output_path = tmp_path / "semantic_manifest.json"
+    fixture = Path(__file__).parents[2] / "ossie/compliance/portability/m0/m0_ansi_qualified.ossie.yaml"
+    input_path.write_text(
+        fixture.read_text(encoding="utf-8").replace(
+            "          expression: SUM(sales.amount)\n",
+            "          expression: SUM(sales.amount)\n          expression: MAX(sales.amount)\n",
+        ),
+        encoding="utf-8",
+    )
+
+    with pytest.raises(SystemExit) as error:
+        _run_cli(["ossie-to-msi", "-i", str(input_path), "-o", str(output_path)], monkeypatch)
+
+    captured = capsys.readouterr()
+    assert error.value.code == 1
+    assert "not valid Ossie YAML" in captured.err
+    assert "duplicate key 'expression'" in captured.err
+    assert not output_path.exists()

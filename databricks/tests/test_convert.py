@@ -66,21 +66,16 @@ def test_from_databricks_loses_nothing():
         }
 
 
-def test_ossie_dialect_entry_moves_into_sql():
-    filled = _filled(fixture("databricks_first.ossie.yaml"))
+def test_only_the_databricks_entry_is_read():
+    """`sql` is the translation of the `DATABRICKS` entry; each other entry stays as it is."""
+    model = yaml.safe_load(fixture("databricks_first.ossie.yaml"))
+    filled = _filled(model)
     orders, customers = filled["datasets"]
-    assert customers["fields"][1]["expression"] == {
-        "sql": "UPPER(c_mktsegment)",
-        "nonportable_dialects": [{"dialect": "DATABRICKS", "expression": "upper(c_mktsegment)"}],
-    }
-    assert orders["fields"][4]["expression"] == {
-        "sql": "o_totalprice",
-        "nonportable_dialects": [{"dialect": "DATABRICKS", "expression": "o_totalprice"}],
-    }
-    assert orders["fields"][5]["expression"] == {
-        "sql": "o_orderstatus",
-        "nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": "o_orderstatus"}],
-    }
+    segment = model["datasets"][1]["fields"][1]["expression"]
+    assert customers["fields"][1]["expression"] == {"sql": "UPPER(c_mktsegment)", **segment}
+    # The package does not read an ANSI_SQL entry, so this field gets no `sql`.
+    status = {"nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": "o_orderstatus"}]}
+    assert orders["fields"][5]["expression"] == status
 
 
 def test_sql_takes_precedence_over_an_ossie_dialect_entry():

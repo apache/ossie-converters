@@ -51,6 +51,7 @@ from ._common import (
     view_file,
     write_stash,
 )
+from ._window import function_name, is_single_call, split_over, window_to_over
 
 
 def _warn(scope, msg):
@@ -620,6 +621,11 @@ def _convert_measure(vname, mname, metric_name, measure, effective_base):
         raise ConversionError(
             f"{scope}: unknown aggregate_type '{agg}'")
 
+    window = measure.get("window")
+    if window is not None:
+        expr = _apply_window(scope, vname, expr, window)
+        reconstructible = False
+
     if measure.get("filters"):
         _warn(scope, "measure filters have no Ossie form; expression emitted "
                      "unfiltered, original measure preserved in nonportable_extensions")
@@ -658,6 +664,21 @@ def _convert_measure(vname, mname, metric_name, measure, effective_base):
         metric["ai_context"] = ai
     write_stash(metric, stash)
     return metric
+
+
+def _apply_window(scope, vname, expr, window):
+    """Append the measure's `window:` to its expression as an `OVER (...)` clause."""
+    if not is_single_call(expr):
+        _warn(scope, "window on a measure whose sql is not a single function call "
+                     "has no Ossie form; expression emitted without the window, "
+                     "original measure preserved in nonportable_extensions")
+        return expr
+    if split_over(expr):
+        return expr
+    clause, note = window_to_over(window, vname, function_name(expr), scope)
+    if note:
+        _warn(scope, note)
+    return f"{expr} OVER {clause}"
 
 
 def _measure_operand(vname, sql):

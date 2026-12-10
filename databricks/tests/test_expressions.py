@@ -81,8 +81,11 @@ TO_DATABRICKS = [
     ("EXTRACT(DAYOFYEAR FROM x)", "EXTRACT(DOY FROM x)"),
     ("DATE_PART('month', x)", "DATE_PART('month', x)"),
     ("DATE_TRUNC('month', x)", "DATE_TRUNC('MONTH', x)"),
+    ("DATE_TRUNC('week', x)", "DATE_TRUNC('WEEK', x)"),
     ("DATEADD(day, 3, x)", "DATEADD(DAY, 3, x)"),
-    ("DATEDIFF(day, a, b)", "DATEDIFF(DAY, a, b)"),
+    # Ossie defines DATEDIFF for dates. The Databricks function of two arguments counts the
+    # days between two dates; the one of three arguments counts whole 24-hour periods.
+    ("DATEDIFF(day, a, b)", "DATEDIFF(CAST(b AS DATE), CAST(a AS DATE))"),
     ("TO_DATE(s)", "TO_DATE(s)"),
     ("CURRENT_DATE", "CURRENT_DATE()"),
     ("CURRENT_TIMESTAMP", "CURRENT_TIMESTAMP()"),
@@ -108,6 +111,19 @@ TO_DATABRICKS = [
     # An Ossie placement that matches the Databricks default is left off.
     ("RANK() OVER (ORDER BY amount NULLS FIRST)", "RANK() OVER (ORDER BY amount)"),
     ("AGG(orders.revenue) / 2", "MEASURE(orders.revenue) / 2"),
+    # The exact percentiles keep WITHIN GROUP; sqlglot alone prints PERCENTILE_APPROX(x, p).
+    # A percentile ignores NULLs, so the NULL placement of its sort key is left off.
+    ("PERCENTILE_CONT(0.75) WITHIN GROUP (ORDER BY x)", None),
+    ("PERCENTILE_DISC(0.5) WITHIN GROUP (ORDER BY x DESC)", None),
+    (
+        "PERCENTILE_DISC(0.5) WITHIN GROUP (ORDER BY x DESC NULLS LAST)",
+        "PERCENTILE_DISC(0.5) WITHIN GROUP (ORDER BY x DESC)",
+    ),
+    (
+        "PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY x) FILTER (WHERE c > 1)",
+        "PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY x) FILTER(WHERE c > 1)",
+    ),
+    ("APPROX_PERCENTILE(x, 0.95)", None),
 ]
 
 FROM_DATABRICKS = [
@@ -126,9 +142,10 @@ FROM_DATABRICKS = [
     ("'a\\\\b'", "'a\\b'"),
     ("locate('a', s)", "POSITION('a' IN s)"),
     ("dateadd(day, 3, x)", "DATEADD(DAY, 3, x)"),
-    ("date_add(x, 3)", "DATEADD(DAY, 3, x)"),
+    # DATE_ADD adds days to the date of a timestamp; the Ossie function keeps the time.
+    ("date_add(x, 3)", "DATEADD(DAY, 3, CAST(x AS DATE))"),
+    ("date_add(CAST(x AS DATE), 3)", "DATEADD(DAY, 3, CAST(x AS DATE))"),
     ("date_trunc('month', x)", "DATE_TRUNC('month', x)"),
-    ("datediff(DAY, a, b)", "DATEDIFF(day, a, b)"),
     ("datediff(b, a)", "DATEDIFF(day, a, b)"),
     ("extract(DOY FROM x)", "EXTRACT(DAYOFYEAR FROM x)"),
     ("regexp_extract(s, 'a', 0)", "REGEXP_EXTRACT(s, 'a')"),
@@ -141,21 +158,66 @@ FROM_DATABRICKS = [
     ("SUM(x) FILTER (WHERE c)", "SUM(x) FILTER(WHERE c)"),
     ("MEASURE(revenue) / 2", "AGG(revenue) / 2"),
     ("CAST(x AS STRING)", "CAST(x AS STRING)"),
+    (
+        "percentile_cont(0.5) WITHIN GROUP (ORDER BY x)",
+        "PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY x)",
+    ),
+    (
+        "percentile_disc(0.5) WITHIN GROUP (ORDER BY x DESC)",
+        "PERCENTILE_DISC(0.5) WITHIN GROUP (ORDER BY x DESC)",
+    ),
 ]
 
 UNTRANSLATABLE = [
-    ("PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY x)", OSSIE),
     ("MY_UDF(x)", OSSIE),
     ("TO_CHAR(d, 'Q')", OSSIE),
     # Ossie does not say whether DATEDIFF counts month boundaries or whole months.
     ("DATEDIFF(month, a, b)", OSSIE),
     ("datediff(MONTH, a, b)", DATABRICKS),
+    # With a unit, the Databricks function counts whole 24-hour periods between timestamps.
+    ("datediff(DAY, a, b)", DATABRICKS),
+    ("date_diff(DAY, a, b)", DATABRICKS),
+    # The Ossie specification leaves the meaning of these functions open: the whitespace that
+    # TRIM removes, the regular expression syntax, and the NULL rule of GREATEST and LEAST.
+    ("TRIM(s)", OSSIE),
+    ("REGEXP_LIKE(s, 'a+')", OSSIE),
+    ("regexp_replace(s, 'a+', 'b')", DATABRICKS),
+    ("REGEXP_COUNT(s, 'a+')", OSSIE),
+    ("GREATEST(a, b)", OSSIE),
+    ("least(a, b)", DATABRICKS),
+    # Ossie does not define the first week of a year, the number of the first day of a week,
+    # or whether SECOND has a fraction. Databricks has no MILLISECOND part.
+    ("EXTRACT(WEEK FROM x)", OSSIE),
+    ("EXTRACT(DAYOFWEEK FROM x)", OSSIE),
+    ("DATE_PART('second', x)", OSSIE),
+    ("EXTRACT(MILLISECOND FROM x)", OSSIE),
+    ("extract(DOW FROM x)", DATABRICKS),
+    ("DATE_PART(p, x)", OSSIE),
+    ("DATE_PART('dayofyear', x)", OSSIE),
+    # A unit that is not in the Ossie specification.
+    ("DATE_TRUNC('decade', x)", OSSIE),
+    ("trunc(d, 'MM')", DATABRICKS),
+    # Ossie has no INTERVAL.
+    ("d + INTERVAL '1' DAY", OSSIE),
+    ("d + INTERVAL 1 DAY", DATABRICKS),
+    # The package does not translate the TIME type. The stock printer writes it as TIMESTAMP.
+    ("CURRENT_TIME", OSSIE),
+    ("CAST(x AS TIME)", OSSIE),
+    ("TIME '10:30:00'", OSSIE),
+    ("current_time()", DATABRICKS),
+    ("CAST(x AS TIME)", DATABRICKS),
+    # Forms that the Ossie specification does not give these functions.
+    ("PERCENTILE_CONT(x, 0.5)", OSSIE),
+    ("PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY x, y)", OSSIE),
+    ("CURRENT_TIME(3)", OSSIE),
+    # The Databricks parser reads these as a typed node that the Ossie printer would rename.
+    ("approx_percentile(x, 0.95)", DATABRICKS),
+    ("percentile(x, 0.5)", DATABRICKS),
     ("count_if(x > 1)", DATABRICKS),
     ("try_divide(a, b)", DATABRICKS),
     ("regexp_extract(s, 'a(b)')", DATABRICKS),
     ("to_date(s, 'yyyy-MM-dd')", DATABRICKS),
     ("date_format(d, 'yyyy')", DATABRICKS),
-    ("percentile_cont(0.5) WITHIN GROUP (ORDER BY x)", DATABRICKS),
     # Databricks `^` is bitwise XOR; other engines read it as exponentiation, so it has no
     # verified Ossie form. Operators are checked like functions.
     ("a ^ b", DATABRICKS),

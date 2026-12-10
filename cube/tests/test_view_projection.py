@@ -1046,7 +1046,7 @@ def test_the_same_member_can_be_published_under_two_names():
 
 def test_noop_multi_stage_defaults_remain_static():
     for key, value in (("multi_stage", "false"), ("group_by", "[]"),
-                       ("time_shift", "[]"), ("grain", "{}"),
+                       ("time_shift", "[]"), ("grain", "{}"), ("filter", "{}"),
                        ("rolling_window", "null")):
         text = _single_cube().replace("type: sum}", f"type: sum, {key}: {value} }}")
         out, _, _ = _project(text)
@@ -1055,6 +1055,66 @@ def test_noop_multi_stage_defaults_remain_static():
 
 def test_the_multi_stage_check_covers_every_windowing_key_the_import_knows():
     assert set(_WINDOWING_KEYS) <= {"rolling_window", *_MULTI_STAGE_SHAPES}
+
+
+_SAME_GRAIN_RATIO = """
+cubes:
+  - name: orders
+    sql_table: example_db.public.orders
+    dimensions:
+      - {name: id, sql: id, type: number, primary_key: true}
+    measures:
+      - {name: count, type: count}
+      - {name: revenue, type: sum, sql: amount}
+      - name: avg_order_value
+        type: number
+        multi_stage: true
+        sql: "{revenue} / NULLIF({count}, 0)"
+views:
+  - name: sales
+    cubes:
+      - join_path: orders
+        includes: [count, revenue, avg_order_value]
+"""
+
+
+def test_same_grain_multi_stage_number_ratio_projects_like_ordinary_ratio():
+    ordinary = _SAME_GRAIN_RATIO.replace("\n        multi_stage: true", "")
+    staged_out, _, staged_issues = _project(_SAME_GRAIN_RATIO)
+    ordinary_out, _, _ = _project(ordinary)
+    assert _metric(staged_out, "avg_order_value") == _metric(
+        ordinary_out, "avg_order_value")
+    assert _metric(staged_out, "avg_order_value") == (
+        "SUM(orders.amount) / NULLIF(COUNT(DISTINCT orders.__orders_id), 0)")
+    assert _surface(staged_out)[1] == {"count", "revenue", "avg_order_value"}
+    dropped = {i.element_name: i.detail
+               for i in staged_issues.of_type(IssueType.DROPPED_FROM_PROJECTION)}
+    assert "orders.avg_order_value" in dropped
+    assert "multi_stage" in dropped["orders.avg_order_value"]
+
+
+@pytest.mark.parametrize(("key", "value"), [
+    ("group_by", "[status]"),
+    ("reduce_by", "[status]"),
+    ("add_group_by", "[status]"),
+    ("time_shift", "[{time_dimension: created_at, interval: 1 day, type: prior}]"),
+    ("grain", "{include: [status]}"),
+    ("filter", "{exclude: [status]}"),
+])
+def test_number_multi_stage_with_real_stage_modifiers_is_refused(key, value):
+    text = _SAME_GRAIN_RATIO.replace(
+        "multi_stage: true\n        sql:",
+        f"multi_stage: true\n        {key}: {value}\n        sql:")
+    with pytest.raises(ConversionError, match=f"uses multi-stage {key}"):
+        _project(text)
+
+
+def test_number_multi_stage_depending_on_a_windowed_measure_is_refused():
+    text = _SAME_GRAIN_RATIO.replace(
+        "- {name: revenue, type: sum, sql: amount}",
+        "- {name: revenue, type: sum, sql: amount, rolling_window: {trailing: 7 day}}")
+    with pytest.raises(ConversionError, match="uses rolling_window"):
+        _project(text)
 
 
 # --- refusals ---------------------------------------------------------------------
@@ -1069,6 +1129,7 @@ def test_the_multi_stage_check_covers_every_windowing_key_the_import_knows():
     ("add_group_by", "[status]"),
     ("time_shift", "[{time_dimension: created_at, interval: 1 day, type: prior}]"),
     ("grain", "{include: [status]}"),
+    ("filter", "{exclude: [status]}"),
 ])
 def test_windowed_measures_are_refused(hidden_dependency, key, value):
     staged = f"      - {{name: staged, sql: amount, type: sum, {key}: {value} }}\n"
@@ -1080,9 +1141,91 @@ def test_windowed_measures_are_refused(hidden_dependency, key, value):
         _project(text)
 
 
+@pytest.mark.parametrize("hidden_dependency", [False, True])
+@pytest.mark.parametrize("filter_value", [
+    "{exclude: [status]}",
+    "{include: [{member: status, operator: equals, values: [a]}]}",
+])
+def test_multi_stage_filter_measures_are_refused(hidden_dependency, filter_value):
+    filtered = (
+        "      - {name: total, type: sum, sql: amount}\n"
+        "      - name: filtered\n"
+        "        type: number\n"
+        "        multi_stage: true\n"
+        f"        filter: {filter_value}\n"
+        '        sql: "{total}"\n')
+    published = ('      - {name: share, sql: "{total} / NULLIF({filtered}, 0)", '
+                 "type: number, multi_stage: true}\n"
+                 if hidden_dependency else "")
+    includes = "[status, share]" if hidden_dependency else "[status, filtered]"
+    text = _single_cube(
+        dimensions="      - {name: status, sql: status, type: string}\n",
+        measures=filtered + published,
+        includes=includes)
+    with pytest.raises(ConversionError, match="uses multi-stage filter"):
+        _project(text)
+
+
+_CASE_MEASURE = (
+    "      - {{name: count, type: count}}\n"
+    "      - name: conditional\n"
+    "        type: number\n"
+    "        multi_stage: true\n"
+    "{sql}"
+    "        case:\n"
+    '          switch: "{{CUBE.mode}}"\n'
+    "          when:\n"
+    '            - {{value: double, sql: "2 * {{revenue}} / NULLIF({{count}}, 0)"}}\n'
+    '          else: {{sql: "{{revenue}} / NULLIF({{count}}, 0)"}}\n')
+
+
+@pytest.mark.parametrize("hidden_dependency", [False, True])
+@pytest.mark.parametrize("sql", [
+    "",
+    '        sql: "{revenue} / NULLIF({count}, 0)"\n',
+], ids=["case_only", "case_and_sql"])
+def test_case_measures_are_refused(hidden_dependency, sql):
+    # Cube renders a measure's `case` and ignores any `sql` next to it, so
+    # publishing the `sql` would give other values than Cube.
+    published = ('      - {name: published, sql: "{conditional} * 100", '
+                 "type: number, multi_stage: true}\n"
+                 if hidden_dependency else "")
+    text = _single_cube(
+        dimensions="      - {name: mode, type: switch, values: [single, double]}\n",
+        measures=_CASE_MEASURE.format(sql=sql) + published,
+        includes="[published]" if hidden_dependency else "[conditional]")
+    with pytest.raises(ConversionError, match="uses case"):
+        _project(text)
+
+
+def test_multi_stage_dimension_keys_are_reported_as_dropped():
+    text = _single_cube(
+        dimensions=("      - name: first_status\n"
+                    "        sql: status\n"
+                    "        type: string\n"
+                    "        multi_stage: true\n"
+                    "        add_group_by: [id]\n"
+                    "        filter: {exclude: [first_status]}\n"),
+        includes="[revenue, first_status]")
+    _, _, issues = _project(text)
+    dropped = {i.element_name: i.detail
+               for i in issues.of_type(IssueType.DROPPED_FROM_PROJECTION)}
+    assert "add_group_by, filter, multi_stage" in dropped["orders.first_status"]
+
+
+def test_noop_multi_stage_dimension_keys_are_not_reported():
+    text = _single_cube(
+        dimensions=("      - {name: status, sql: status, type: string, "
+                    "multi_stage: false, filter: {}}\n"),
+        includes="[revenue, status]")
+    _, _, issues = _project(text)
+    assert not issues.of_type(IssueType.DROPPED_FROM_PROJECTION)
+
+
 @pytest.mark.parametrize(("key", "value"), [
     ("multi_stage", "'false'"), ("group_by", "{}"), ("reduce_by", "false"),
     ("add_group_by", "status"), ("time_shift", "{}"), ("grain", "[]"),
+    ("filter", "[]"),
 ])
 def test_malformed_multi_stage_defaults_are_refused(key, value):
     text = _single_cube().replace("type: sum}", f"type: sum, {key}: {value} }}")

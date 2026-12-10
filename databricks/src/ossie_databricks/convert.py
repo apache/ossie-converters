@@ -32,9 +32,6 @@ from ossie_databricks.expressions import (
 )
 from ossie_databricks.result import Result, WarningCode
 
-# The dialects that `sql` is translated from, in order.
-_TRANSLATED_DIALECTS = (DATABRICKS, "ANSI_SQL")
-
 
 def convert_ossie_model_to_databricks(ossie_model: str | Mapping[str, Any]) -> Result[str]:
     """The model unchanged, as YAML: Databricks reads Ossie models as they are.
@@ -47,12 +44,12 @@ def convert_ossie_model_to_databricks(ossie_model: str | Mapping[str, Any]) -> R
 
 
 def convert_ossie_model_from_databricks(ossie_model: str | Mapping[str, Any]) -> Result[str]:
-    """The model, as YAML, with the portable `sql` slot filled wherever possible.
+    """The model, as YAML, with the portable `sql` filled from the `DATABRICKS` entry.
 
-    An existing `sql` takes precedence and is kept. Without one, an `OSSIE_SQL_2026` dialect entry
-    moves into `sql`; otherwise `sql` is translated from the `DATABRICKS` entry, or else from the
-    `ANSI_SQL` entry. Those entries stay. An expression with no verified OSSIE_SQL_2026 form is
-    left as it is, and reported.
+    An existing `sql` is kept. Without one, `sql` is the translation of the `DATABRICKS` entry.
+    Each entry of `nonportable_dialects` stays as it is: the package does not read an entry of
+    another dialect. An expression with no verified OSSIE_SQL_2026 form is left as it is, and
+    reported.
     """
     model = _ossie.load(ossie_model)
     _ossie.check(model, "the input")
@@ -78,34 +75,16 @@ def _expression_owners(model: dict[str, Any]) -> Iterator[tuple[str, dict[str, A
 def _fill(owner: dict[str, Any], path: str, dataset_metric: bool, result: Result) -> None:
     expression = owner["expression"]
     entries = list(expression.get("nonportable_dialects") or [])
-    sql = expression.get("sql")
-    portable = next((entry for entry in entries if entry["dialect"] == OSSIE), None)
-    if sql:
-        # `sql` is authoritative over an OSSIE_SQL_2026 entry; an equal entry is redundant.
-        if portable and portable["expression"] == sql:
-            owner["expression"] = _expression(sql, [e for e in entries if e is not portable])
+    text = next((e["expression"] for e in entries if e["dialect"] == DATABRICKS), None)
+    if expression.get("sql") or text is None:
         return
-    if portable:
-        owner["expression"] = _expression(
-            portable["expression"], [e for e in entries if e is not portable]
-        )
-        return
-
-    texts = {entry["dialect"]: entry["expression"] for entry in entries}
-    reasons = []
-    for dialect in _TRANSLATED_DIALECTS:
-        if dialect not in texts:
-            continue
-        try:
-            tree = parse(texts[dialect], dialect)
-            if dataset_metric and measure_names(tree):
-                raise Untranslatable("an Ossie dataset metric cannot evaluate a measure")
-            owner["expression"] = _expression(translate(tree, OSSIE), entries)
-            return
-        except Untranslatable as error:
-            reasons.append(f"{dialect}: {error}")
-    if reasons:
-        result.warn(WarningCode.PORTABLE_EXPRESSION_MISSING, path, "; ".join(reasons))
+    try:
+        tree = parse(text, DATABRICKS)
+        if dataset_metric and measure_names(tree):
+            raise Untranslatable("an Ossie dataset metric cannot evaluate a measure")
+        owner["expression"] = _expression(translate(tree, OSSIE), entries)
+    except Untranslatable as error:
+        result.warn(WarningCode.PORTABLE_EXPRESSION_MISSING, path, f"{DATABRICKS}: {error}")
 
 
 def _expression(sql: str, entries: list[dict[str, Any]]) -> dict[str, Any]:

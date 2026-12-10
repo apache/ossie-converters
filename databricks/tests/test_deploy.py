@@ -45,17 +45,41 @@ def test_query_source():
     ]
 
 
-def test_object_without_sql_is_kept():
+def test_object_without_a_databricks_expression_is_rejected():
+    """A metric view without one of its members would give the rewritten model another meaning."""
     model = yaml.safe_load(fixture("sources.ossie.yaml"))
     dax = {"nonportable_dialects": [{"dialect": "DAX", "expression": "COUNTROWS(orders)"}]}
-    model["datasets"][0]["metrics"] = [{"name": "rows", "expression": dax}]
-    result = _deploy(model)
-    deployed = yaml.safe_load(result.value["sources.ossie.yaml"])
-    assert deployed["datasets"][0]["metrics"] == [{"name": "rows", "expression": dax}]
-    assert (
-        "[NO_SQL_EXPRESSION] at datasets[orders].metrics[rows]: not in the metric view: no SQL "
-        "expression" in warnings_of(result)
+    model["datasets"][0]["metrics"] = [
+        {"name": "rows", "expression": dax},
+        {"name": "trimmed", "expression": {"sql": "COUNT(TRIM(source.o_orderstatus))"}},
+    ]
+    with pytest.raises(ConversionError) as error:
+        _deploy(model)
+    assert str(error.value) == (
+        "dataset orders has no metric view:\n"
+        "  metrics[rows]: no DATABRICKS entry and no sql; the DAX text is not read as "
+        "Databricks SQL\n"
+        "  metrics[trimmed]: no verified translation for TRIM"
     )
+
+
+def test_other_dialect_entry_is_not_read():
+    """`deploy` reads `sql` and the `DATABRICKS` entry. Another entry is not Databricks SQL."""
+    model = yaml.safe_load(fixture("databricks_first.ossie.yaml"))
+    with pytest.raises(ConversionError, match=r"fields\[status\].*the ANSI_SQL text is not read"):
+        _deploy(model)
+    status = next(f for f in model["datasets"][0]["fields"] if f["name"] == "status")
+    status["expression"]["nonportable_dialects"][0]["dialect"] = "OSSIE_SQL_2026"
+    with pytest.raises(ConversionError, match=r"the OSSIE_SQL_2026 text is not read"):
+        _deploy(model)
+
+
+def test_datasets_are_distinct_names_on_databricks():
+    model = yaml.safe_load(fixture("sources.ossie.yaml"))
+    for name in ("order lines", "Order Lines"):
+        model["datasets"].append({**model["datasets"][0], "name": name})
+    with pytest.raises(ConversionError, match="order lines and Order Lines are one name"):
+        _deploy(model)
 
 
 def test_names_are_quoted():
@@ -178,9 +202,12 @@ def test_model_metric_cannot_read_an_unexposed_view_member(dialect, missing):
             ),
         }
     ]
-    with pytest.raises(ConversionError, match="cannot be evaluated over the metric views") as error:
+    # A member without a Databricks expression is rejected before the model metrics are checked.
+    exposed = missing == "source_column"
+    match = "cannot be evaluated over the metric views" if exposed else "has no metric view"
+    with pytest.raises(ConversionError, match=match) as error:
         _deploy(model)
-    assert "unavailable" in str(error.value)
+    assert not exposed or "unavailable" in str(error.value)
     assert unavailable in str(error.value)
 
 
@@ -224,6 +251,9 @@ def test_non_sql_model_metric_is_retained_without_an_omission_warning():
 )
 def test_native_model_metric_can_evaluate_generated_measures(expression):
     model = yaml.safe_load(fixture("databricks_first.ossie.yaml"))
+    # `deploy` does not read the ANSI_SQL entry of this field.
+    status = next(f for f in model["datasets"][0]["fields"] if f["name"] == "status")
+    status["expression"] = {"sql": "o_orderstatus"}
     model["metrics"][0]["expression"]["nonportable_dialects"][0]["expression"] = expression
     result = _deploy(model)
     rewritten = yaml.safe_load(result.value["databricks_first.ossie.yaml"])
@@ -296,7 +326,7 @@ def test_native_measure_call_does_not_hide_other_missing_columns():
         ("unique", "unique_keys"),
     ],
 )
-def test_relationship_and_dataset_keys_must_remain_exposed(case, expected):
+def test_key_field_without_a_databricks_expression_is_rejected(case, expected):
     model = yaml.safe_load(fixture("retail.ossie.yaml"))
     model["metrics"] = []
     dataset = model["datasets"][1 if case == "to" else 0]
@@ -311,10 +341,9 @@ def test_relationship_and_dataset_keys_must_remain_exposed(case, expected):
     next(f for f in dataset["fields"] if f["name"] == name)["expression"] = {
         "nonportable_dialects": [{"dialect": "DAX", "expression": "1"}]
     }
-    with pytest.raises(ConversionError, match="cannot be evaluated over the metric views") as error:
+    with pytest.raises(ConversionError, match="has no metric view") as error:
         _deploy(model)
-    assert expected in str(error.value)
-    assert name in str(error.value)
+    assert f"fields[{name}]" in str(error.value)
 
 
 def test_exposed_composite_and_case_insensitive_keys_are_preserved():

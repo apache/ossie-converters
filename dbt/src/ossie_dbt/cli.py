@@ -30,6 +30,7 @@ from typing import Sequence
 import yaml
 
 from ossie import OssieSemanticModel
+from ossie._loading import UniqueKeyLoader
 from ossie_dbt.converter_issues import ConverterIssue, ConverterIssueType
 from ossie_dbt.msi_to_ossie import MSIToOssieConverter
 from ossie_dbt.ossie_to_msi import OssieToMSIConverter
@@ -119,7 +120,11 @@ def _cmd_ossie_to_msi(args: argparse.Namespace) -> None:
     input_path = Path(args.input)
     output_path = Path(args.output)
 
-    raw = yaml.safe_load(input_path.read_text(encoding="utf-8-sig"))
+    try:
+        raw = yaml.load(input_path.read_text(encoding="utf-8-sig"), Loader=UniqueKeyLoader)
+    except yaml.YAMLError as exc:
+        print(f"Error: {input_path}: not valid Ossie YAML: {exc}", file=sys.stderr)
+        raise SystemExit(1) from exc
     document = OssieSemanticModel.model_validate(raw)
     result = OssieToMSIConverter().convert(document)
     _print_issues(result.issues)

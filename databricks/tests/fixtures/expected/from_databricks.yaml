@@ -50,11 +50,12 @@ model:
       expression:
         sql: o_totalprice
         nonportable_dialects:
+        - dialect: OSSIE_SQL_2026
+          expression: o_totalprice
         - dialect: DATABRICKS
           expression: o_totalprice
     - name: status
       expression:
-        sql: o_orderstatus
         nonportable_dialects:
         - dialect: ANSI_SQL
           expression: o_orderstatus
@@ -88,6 +89,8 @@ model:
       expression:
         sql: UPPER(c_mktsegment)
         nonportable_dialects:
+        - dialect: OSSIE_SQL_2026
+          expression: UPPER(c_mktsegment)
         - dialect: DATABRICKS
           expression: upper(c_mktsegment)
   relationships:

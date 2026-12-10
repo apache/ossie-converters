@@ -307,14 +307,17 @@ def write_tds(doc: OssieSemanticModel, conn: Connection) -> TdsResult:
     def object_count_column(ds: str) -> str:
         return f"[__tableau_internal_object_id__].[{oid[ds]}]"
 
-    # A dataset's first metric that is exactly `COUNT(*)` is its object-id column, not a calculation. Other dataset metrics are not written.
+    # A dataset's first metric that is exactly `COUNT(*)` is its object-id column, not a calculation. Tableau does not scope
+    # calculations to a logical table, so the dataset's other metrics are not written.
     object_metric: dict[str, OssieMetric] = {}
     for ds in doc.datasets:
         for m in ds.metrics or []:
             expression = _dialect(m.expression, "TABLEAU") or _pick(m.expression, wh)[0] or ""
-            if _COUNT_STAR.fullmatch(expression.strip()):
+            if ds.name not in object_metric and _COUNT_STAR.fullmatch(expression.strip()):
                 object_metric[ds.name] = m
-                break
+            else:
+                losses.append(Loss("dataset_metric", f"{ds.name}.{m.name}",
+                                   "not written: only a dataset's first COUNT(*) metric has a Tableau form (the table's count column)"))
     table_to_ds: dict[str, str] = {}
     for ds in doc.datasets:
         for alias in _dataset_aliases(ds):
@@ -403,12 +406,17 @@ def write_tds(doc: OssieSemanticModel, conn: Connection) -> TdsResult:
     def count_ref(table: str | None, name: str) -> str | None:
         if table:
             return count_refs.get((table_to_ds.get(table.lower(), table).lower(), name.lower()))
-        return next((r for (_, n), r in count_refs.items() if n == name.lower()), None)
+        hits = [r for (_, n), r in count_refs.items() if n == name.lower()]
+        return hits[0] if len(hits) == 1 else None
 
-    def _metric_bracket(name: str) -> str | None:
+    def _metric_bracket(name: str, home: str | None = None, counts: bool = True) -> str | None:
+        """A model metric's calculation local, else (with `counts`) the count of the one dataset whose count metric is `name`.
+
+        A count is never looked up by bare name inside a field expression (`home` set), where the name is a source column.
+        """
         local = metric_locals.get(name.lower())
         if not local:
-            return count_ref(None, name)
+            return count_ref(None, name) if counts and home is None else None
         return "[" + local.replace("]", "]]") + "]"
 
     def rewrite_tableau(label: str, formula: str, home: str | None = None) -> str | None:
@@ -440,7 +448,7 @@ def write_tds(doc: OssieSemanticModel, conn: Connection) -> TdsResult:
                 if c is None:
                     c = lookup(None, t.value)
                 if c is None:
-                    qloc = _metric_bracket(t.value)
+                    qloc = _metric_bracket(t.value, home)
                     if qloc:
                         out.append(qloc)
                         i += 1
@@ -448,8 +456,8 @@ def write_tds(doc: OssieSemanticModel, conn: Connection) -> TdsResult:
                     bad.append(f"[{t.value}]")
                 out.append(q(c) if c else text)
             else:
-                if t.kind == "code" and (metric_locals or count_refs):
-                    text = _IDENT.sub(lambda m: _metric_bracket(m.group(0)) or m.group(0), text)
+                if t.kind == "code" and (metric_locals or (count_refs and home is None)):
+                    text = _IDENT.sub(lambda m: _metric_bracket(m.group(0), home) or m.group(0), text)
                 out.append(text)
             i += 1
         if bad:
@@ -461,20 +469,26 @@ def write_tds(doc: OssieSemanticModel, conn: Connection) -> TdsResult:
         def ref(n: exp.Column) -> str:
             c = lookup(n.table or home, n.name) or (lookup(None, n.name) if not n.table else None)
             if c is None:
-                mref = (count_ref(n.table, n.name) if n.table else None) or _metric_bracket(n.name)
+                mref = (count_ref(n.table, n.name) if n.table else None) or _metric_bracket(n.name, home, counts=not n.table)
                 if mref:
                     return mref
                 raise Untranslatable(f"unresolved column {n.sql()}")
             return "[" + c.local.replace("]", "]]") + "]"
+        def agg_ref(n: exp.Column) -> str:
+            # `AGG(dataset.metric)` is how a model metric evaluates a dataset metric; only a dataset's count is written.
+            r = count_ref(n.table, n.name) if n.table and home is None else None
+            if r is None:
+                raise Untranslatable(f"AGG({n.sql()}) does not name a dataset's count metric")
+            return r
         def resolve_ident(ident: str) -> str | None:
             table, name = (ident.rsplit(".", 1) if "." in ident else (None, ident))
             c = lookup(table, name) or (lookup(None, name) if not table else None)
             if c:
                 return "[" + c.local.replace("]", "]]") + "]"
-            return (count_ref(table, name) if table else None) or _metric_bracket(name)
+            return (count_ref(table, name) if table else None) or _metric_bracket(name, home, counts=not table)
 
         try:
-            return calc_from_sql(sql, ref, wh, read)
+            return calc_from_sql(sql, ref, wh, read, agg_ref=agg_ref)
         except Untranslatable as e:
             tab_win = _excluding_window_to_tableau(sql, resolve_ident)
             if tab_win:

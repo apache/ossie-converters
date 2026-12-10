@@ -18,10 +18,12 @@
 """SQL expressions in OSSIE_SQL_2026 and Databricks SQL.
 
 sqlglot parses and prints both languages. Its printer also rewrites some functions into forms
-with another meaning: numeric `TRUNC(x, 2)` becomes a cast to BIGINT for Databricks, and
-`PERCENTILE_CONT` becomes `PERCENTILE_APPROX`. So `translate` prints only trees whose every
-function is in `_PORTABLE`, a set that the table test in `tests/test_expressions.py` covers row
-by row. For any other tree it raises `Untranslatable`, and the caller keeps the original text.
+with another meaning: numeric `TRUNC(x, 2)` becomes a cast to BIGINT for Databricks,
+`PERCENTILE_CONT` becomes `PERCENTILE_APPROX`, and a cast to TIME becomes a cast to TIMESTAMP.
+So `translate` prints only trees whose every function is in `_PORTABLE`, a set that the table
+test in `tests/test_expressions.py` covers row by row, and this module prints the functions
+that sqlglot rewrites. For any other tree it raises `Untranslatable`. The caller then keeps the
+original text or fails; it never writes a translation that is not verified.
 """
 
 import re
@@ -30,8 +32,6 @@ import sqlglot
 from sqlglot import exp
 from sqlglot.dialects.databricks import Databricks
 from sqlglot.errors import ParseError, TokenError
-
-from ossie_databricks import _ossie
 
 OSSIE = "OSSIE_SQL_2026"
 DATABRICKS = "DATABRICKS"
@@ -69,6 +69,7 @@ _PORTABLE: frozenset[type[exp.Expression]] = frozenset(
         # Aggregates.
         exp.Sum, exp.Count, exp.Avg, exp.Min, exp.Max, exp.Stddev, exp.StddevSamp,
         exp.StddevPop, exp.Variance, exp.VariancePop, exp.Median, exp.ApproxDistinct, exp.Agg,
+        exp.PercentileCont, exp.PercentileDisc,
         # Conditionals and casts.
         exp.Case, exp.If, exp.Coalesce, exp.Nullif, exp.Nvl2, exp.Cast, exp.TryCast,
         # Strings.
@@ -94,6 +95,10 @@ _PORTABLE_CALLS = frozenset(
     {"MEASURE", "DATE_PART", "IFF", "ZEROIFNULL", "NULLIFZERO", "TO_DATE", "TO_TIMESTAMP"}
 )
 
+# Calls of that kind with a verified form from Ossie to Databricks only: the Databricks parser
+# reads `approx_percentile` as a typed node, which the Ossie printer would spell differently.
+_TO_DATABRICKS_CALLS = frozenset({"APPROX_PERCENTILE"})
+
 # Operators with the same meaning in both languages. An operator outside this set (a
 # Databricks bitwise `^`/`&`/`|`/`~`/`<<`/`>>`, which other engines read as exponentiation
 # or something else) has no verified Ossie form and is left untranslated with a warning.
@@ -105,6 +110,18 @@ _PORTABLE_OPERATORS: frozenset[type[exp.Expression]] = frozenset(
         exp.DPipe,
     }
 )  # fmt: skip
+
+# The date parts of EXTRACT and DATE_PART with one meaning in both languages, in the Ossie
+# spelling. Ossie also lists WEEK, DAYOFWEEK, SECOND and MILLISECOND. It does not define the
+# first week of a year, the number of the first day of a week, or whether SECOND has a
+# fraction, and Databricks has no MILLISECOND part.
+_DATE_PARTS = frozenset({"YEAR", "QUARTER", "MONTH", "DAY", "HOUR", "MINUTE"})
+# The day of the year, which only EXTRACT translates: Ossie and Databricks spell it differently.
+_DAY_OF_YEAR = {OSSIE: "DAYOFYEAR", DATABRICKS: "DOY"}
+
+# The units of DATE_TRUNC in the Ossie specification. Databricks has each of them, with the
+# same meaning: a week starts on Monday in both.
+_TRUNC_UNITS = frozenset({"YEAR", "QUARTER", "MONTH", "WEEK", "DAY", "HOUR", "MINUTE", "SECOND"})
 
 # Ossie datetime format tokens and their Databricks patterns, longest token first.
 # EXPERIMENTAL in the Ossie specification; Databricks to Ossie is not translated.
@@ -131,10 +148,6 @@ def _ossie_date_trunc(self: sqlglot.Generator, node: exp.Expression) -> str:
     return self.func("DATE_TRUNC", exp.Literal.string(node.text("unit").lower()), node.this)
 
 
-def _date_diff(self: sqlglot.Generator, node: exp.Expression) -> str:
-    return self.func("DATEDIFF", exp.var(node.text("unit").upper()), node.expression, node.this)
-
-
 def _ossie_date_diff(self: sqlglot.Generator, node: exp.Expression) -> str:
     return self.func("DATEDIFF", exp.var(node.text("unit").lower()), node.expression, node.this)
 
@@ -148,21 +161,28 @@ def _ossie_datediff(args: list[exp.Expression]) -> exp.Expression:
     return exp.DateDiff(this=end, expression=start, unit=exp.var(unit.name.upper()))
 
 
+def _within_group(self: sqlglot.Generator, node: exp.Expression) -> str:
+    # The Databricks printer of sqlglot rewrites PERCENTILE_CONT(p) WITHIN GROUP (ORDER BY x)
+    # into PERCENTILE_APPROX(x, p), an approximate function. Both languages have the exact one.
+    return sqlglot.Generator.withingroup_sql(self, node)
+
+
 class _DatabricksSql(Databricks):
     class Generator(Databricks.Generator):
         TRANSFORMS = {
             **Databricks.Generator.TRANSFORMS,
             exp.DateTrunc: _date_trunc,
-            exp.DateDiff: _date_diff,
+            exp.TimestampTrunc: _date_trunc,
             exp.TimestampAdd: _date_add,
             exp.TsOrDsAdd: _date_add,
             # A bare CURRENT_DATE resolves to a column of that name when one exists.
             exp.CurrentDate: lambda self, node: "CURRENT_DATE()",
+            exp.WithinGroup: _within_group,
         }
 
 
 class _OssieParse(sqlglot.Dialect):
-    """Default spelling for reading OSSIE_SQL_2026 and ANSI_SQL, with Ossie's NULL ordering.
+    """Default spelling for reading OSSIE_SQL_2026, with Ossie's NULL ordering.
 
     Ossie orders NULLs last for ASC and first for DESC (the ANSI default), the reverse of
     the sqlglot default. Reading with it records a bare ORDER BY item's implied placement
@@ -196,6 +216,7 @@ class _OssieSql(Databricks):
             exp.TimestampAdd: _date_add,
             exp.TsOrDsAdd: _date_add,
             exp.CurrentDate: lambda self, node: "CURRENT_DATE",
+            exp.WithinGroup: _within_group,
             exp.StrPosition: lambda self, node: (
                 f"POSITION({self.sql(node, 'substr')} IN {self.sql(node, 'this')})"
             ),
@@ -207,21 +228,41 @@ class _OssieSql(Databricks):
         }
 
 
+def _databricks_datediff(args: list[exp.Expression]) -> exp.Expression:
+    # With two arguments, the function counts the days between two dates, as the Ossie
+    # function does. With a unit, it counts the whole units between two timestamps: for a
+    # day, whole 24-hour periods. Ossie has no function with that meaning, and the stock
+    # parser reads both as one node, so the second form stays a plain call without a
+    # translation.
+    if len(args) != 2:
+        return exp.Anonymous(this="DATEDIFF", expressions=args)
+    end, start = args
+    return exp.DateDiff(this=end, expression=start, unit=exp.var("DAY"))
+
+
+class _DatabricksParse(Databricks):
+    class Parser(Databricks.Parser):
+        FUNCTIONS = {
+            **Databricks.Parser.FUNCTIONS,
+            "DATEDIFF": _databricks_datediff,
+            "DATE_DIFF": _databricks_datediff,
+        }
+
+
 def parse(text: str, dialect: str) -> exp.Expression:
-    """Parse `text` as the Ossie validator does for `dialect`."""
+    """Parse `text`, which is in OSSIE_SQL_2026 or in Databricks SQL."""
     try:
-        # OSSIE_SQL_2026 and ANSI_SQL map to the default dialect; read them with Ossie's
-        # NULL ordering so a bare window ORDER BY keeps its meaning across a translation.
-        read = _ossie.sqlglot_dialect(dialect) or _OssieParse
-        tree = sqlglot.parse_one(text, read=read)
-    except (ParseError, TokenError, KeyError) as error:
+        tree = sqlglot.parse_one(
+            text, read=_DatabricksParse if dialect == DATABRICKS else _OssieParse
+        )
+    except (ParseError, TokenError) as error:
         raise Untranslatable(f"cannot parse {text!r} as {dialect}") from error
     tree = tree.transform(_normalize_dateadd)
     if dialect == DATABRICKS:
         tree = tree.transform(_drop_implied_to_date)
         # Databricks identifiers are case-insensitive, so a backtick quote on a regular name
-        # is unnecessary; drop it so the name stays case-insensitive after translation. ANSI
-        # and OSSIE_SQL quotes are case-sensitive and intentional, so they are left alone.
+        # is unnecessary; drop it so the name stays case-insensitive after translation. An
+        # OSSIE_SQL_2026 quote is case-sensitive and intentional, so it is left alone.
         for identifier_node in tree.find_all(exp.Identifier):
             _drop_unneeded_quotes(identifier_node)
     return tree
@@ -249,15 +290,37 @@ def _call_name(node: exp.Expression) -> str | None:
     return node.name.upper() if isinstance(node, exp.Anonymous) else None
 
 
-def _unsupported(tree: exp.Expression) -> list[str]:
-    """Functions and operators with no verified translation."""
+def _is_ordered_set(node: exp.Expression) -> bool:
+    """Whether a percentile is `F(p) WITHIN GROUP (ORDER BY x)`, with one sort key."""
+    group = node.parent
+    if not isinstance(group, exp.WithinGroup) or node.arg_key != "this" or node.expression:
+        return False
+    order = group.expression
+    return isinstance(order, exp.Order) and len(order.expressions) == 1
+
+
+def _date_part(node: exp.Expression) -> str | None:
+    """The part of an EXTRACT or a DATE_PART call in upper case, or None for another node."""
+    if isinstance(node, exp.Extract):
+        return node.name.upper()
+    if _call_name(node) == "DATE_PART" and len(node.expressions) == 2:
+        part = node.expressions[0]
+        # A part that is not a string literal cannot be checked.
+        return part.name.upper() if isinstance(part, exp.Literal) and part.is_string else ""
+    return None
+
+
+def _unsupported(tree: exp.Expression, target: str) -> list[str]:
+    """Functions and operators with no verified translation to `target`."""
+    calls = _PORTABLE_CALLS | _TO_DATABRICKS_CALLS if target == DATABRICKS else _PORTABLE_CALLS
+    source = OSSIE if target == DATABRICKS else DATABRICKS
     functions = {
         _call_name(node) or node.sql_name()
         for node in tree.find_all(exp.Func)
         # sqlglot models AND and OR as functions.
         if not isinstance(node, exp.Connector)
         and type(node) not in _PORTABLE
-        and _call_name(node) not in _PORTABLE_CALLS
+        and _call_name(node) not in calls
     }
     # Ossie does not say whether DATEDIFF counts part boundaries crossed or whole parts
     # elapsed (Databricks), so only the day count of two dates, where both agree, is kept.
@@ -265,6 +328,27 @@ def _unsupported(tree: exp.Expression) -> list[str]:
         f"DATEDIFF({node.text('unit').upper()})"
         for node in tree.find_all(exp.DateDiff)
         if node.text("unit").upper() != "DAY"
+    }
+    for node in tree.walk():
+        part = _date_part(node)
+        day_of_year = isinstance(node, exp.Extract) and part == _DAY_OF_YEAR[source]
+        if part is not None and part not in _DATE_PARTS and not day_of_year:
+            functions.add(f"the date part {part or 'that is not a string literal'}")
+    functions |= {
+        f"DATE_TRUNC to {node.text('unit')}"
+        for node in tree.find_all(exp.DateTrunc, exp.TimestampTrunc)
+        if node.text("unit").upper() not in _TRUNC_UNITS
+    }
+    # Ossie has no INTERVAL: date arithmetic is DATEADD.
+    functions |= {"INTERVAL" for _ in tree.find_all(exp.Interval)}
+    # The package does not translate the TIME type. The Databricks printer of sqlglot writes
+    # it as TIMESTAMP.
+    if any(node.is_type(exp.DataType.Type.TIME) for node in tree.find_all(exp.DataType)):
+        functions.add("the TIME type")
+    functions |= {
+        f"{node.sql_name()} without WITHIN GROUP (ORDER BY x)"
+        for node in tree.find_all(exp.PercentileCont, exp.PercentileDisc)
+        if not _is_ordered_set(node)
     }
     operators = {
         type(node).__name__
@@ -278,12 +362,32 @@ def _unsupported(tree: exp.Expression) -> list[str]:
 
 def translate(tree: exp.Expression, target: str) -> str:
     """Print `tree` in `target`, OSSIE_SQL_2026 or DATABRICKS."""
-    unsupported = _unsupported(tree)
+    if target == DATABRICKS:
+        return databricks_sql(databricks_tree(tree))
+    _check_verified(tree, target)
+    return tree.copy().transform(_to_ossie).sql(dialect=_OssieSql)
+
+
+def _check_verified(tree: exp.Expression, target: str) -> None:
+    unsupported = _unsupported(tree, target)
     if unsupported:
         raise Untranslatable(f"no verified translation for {', '.join(unsupported)}")
-    if target == DATABRICKS:
-        return tree.copy().transform(_to_databricks).sql(dialect=_DatabricksSql)
-    return tree.copy().transform(_to_ossie).sql(dialect=_OssieSql)
+
+
+def databricks_tree(tree: exp.Expression) -> exp.Expression:
+    """A copy of `tree` in its Databricks form, to print with `databricks_sql`.
+
+    A caller that puts an expression into a larger statement keeps the tree. The stock
+    Databricks printer of sqlglot is not a substitute for `databricks_sql`: it prints
+    `CURRENT_DATE()` as `CURRENT_DATE`, and an exact percentile as `PERCENTILE_APPROX`.
+    """
+    _check_verified(tree, DATABRICKS)
+    return tree.copy().transform(_to_databricks)
+
+
+def databricks_sql(tree: exp.Expression, pretty: bool = False) -> str:
+    """Print a Databricks tree, or a statement that holds Databricks trees."""
+    return tree.sql(dialect=_DatabricksSql, pretty=pretty)
 
 
 def _drop_unneeded_quotes(node: exp.Identifier) -> None:
@@ -295,7 +399,19 @@ def _drop_unneeded_quotes(node: exp.Identifier) -> None:
         node.set("quoted", False)
 
 
+def _default_null_placement(node: exp.Expression, nulls_first_ascending: bool) -> None:
+    # A percentile ignores NULLs, so the NULL placement of its sort key has no effect. With
+    # the default placement of the target language, the printer leaves the placement off.
+    if isinstance(node, exp.WithinGroup) and isinstance(
+        node.this, (exp.PercentileCont, exp.PercentileDisc)
+    ):
+        for key in node.find_all(exp.Ordered):
+            descending = bool(key.args.get("desc"))
+            key.set("nulls_first", nulls_first_ascending != descending)
+
+
 def _to_databricks(node: exp.Expression) -> exp.Expression:
+    _default_null_placement(node, nulls_first_ascending=True)
     if isinstance(node, exp.Agg):
         return exp.Anonymous(this="MEASURE", expressions=[node.this])
     if isinstance(node, exp.Trunc):
@@ -310,6 +426,14 @@ def _to_databricks(node: exp.Expression) -> exp.Expression:
             ],
             default=exp.Floor(this=value.copy(), decimals=digits.copy()),
         )
+    if isinstance(node, exp.DateDiff):
+        # Ossie defines DATEDIFF(day, a, b) for two dates. With two arguments, the Databricks
+        # function counts the days between two dates. With three, it counts the whole 24-hour
+        # periods between two timestamps, which is fewer when an argument has a time of day.
+        start, end = (
+            exp.cast(date, exp.DataType.Type.DATE) for date in (node.expression, node.this)
+        )
+        return exp.Anonymous(this="DATEDIFF", expressions=[end, start])
     if isinstance(node, exp.Extract) and node.name.upper() == "DAYOFYEAR":
         return exp.Extract(this=exp.var("DOY"), expression=node.expression)
     if isinstance(node, exp.RegexpExtract) and node.args.get("group") is None:
@@ -327,10 +451,25 @@ def _to_databricks(node: exp.Expression) -> exp.Expression:
 
 
 def _to_ossie(node: exp.Expression) -> exp.Expression:
+    _default_null_placement(node, nulls_first_ascending=False)
     if _call_name(node) == "MEASURE":
         return exp.Agg(this=node.expressions[0])
     if isinstance(node, exp.Extract) and node.name.upper() == "DOY":
         return exp.Extract(this=exp.var("DAYOFYEAR"), expression=node.expression)
+    if isinstance(node, exp.TsOrDsAdd):
+        # DATE_ADD(x, n) and DATE_SUB(x, n) add days to the date of x. The Ossie function
+        # keeps the time of a timestamp, so the date of x is written.
+        if not _is_date_cast(node.this):
+            node.set("this", exp.cast(node.this, exp.DataType.Type.DATE))
+        return node
+    if isinstance(node, exp.DateDiff):
+        # The arguments of the Ossie function are dates, so a cast to DATE is implied. This
+        # is the inverse of the Databricks form.
+        for key in ("this", "expression"):
+            date = node.args[key]
+            if _is_date_cast(date):
+                node.set(key, date.this)
+        return node
     if isinstance(node, exp.RegexpExtract):
         group = node.args.get("group")
         if group is None or group.name != "0":
@@ -341,6 +480,10 @@ def _to_ossie(node: exp.Expression) -> exp.Expression:
             raise Untranslatable("Databricks datetime patterns are not translated to Ossie")
         return exp.Anonymous(this="TO_DATE", expressions=[node.this])
     return node
+
+
+def _is_date_cast(node: exp.Expression) -> bool:
+    return type(node) is exp.Cast and node.to.is_type(exp.DataType.Type.DATE)
 
 
 def _databricks_format(pattern: exp.Expression) -> exp.Expression:
@@ -386,6 +529,12 @@ def measure_reference(name: str, target: str) -> str:
         call = exp.Anonymous(this="MEASURE", expressions=[exp.column(name, "source")])
         return call.sql(dialect=_DatabricksSql)
     return exp.Agg(this=exp.column(name)).sql(dialect=_OssieSql)
+
+
+def name_identifier(name: str) -> exp.Identifier:
+    """A name of the model as a Databricks identifier, in quotes when Databricks needs them."""
+    regular = _REGULAR_IDENTIFIER.fullmatch(name) and name.upper() not in _RESERVED
+    return exp.Identifier(this=name, quoted=not regular)
 
 
 def identifier(name: str, target: str) -> str:

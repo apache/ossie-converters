@@ -54,6 +54,7 @@ from ._common import (
     is_date_only_format,
     make_expression,
     read_stash,
+    sql_identifier,
     text,
     warn,
     warn_unsupported,
@@ -517,6 +518,7 @@ def _convert_column(column, table_scope, table_name=None, row_columns=None):
     warn_unsupported(scope, column, TMSL_UNSUPPORTED_COLUMN, "Apache Ossie", _PRESERVED)
 
     reason = detail = None
+    source_column = None
     if column.get("type") == "calculated":
         # A calculated column is DAX. It is carried across as DAX rather than rewritten
         # into SQL, so no expression semantics are invented, unless translation is on
@@ -525,7 +527,8 @@ def _convert_column(column, table_scope, table_name=None, row_columns=None):
             text(column.get("expression", "")), scope, table_name, row_columns, name
         )
     else:
-        expression = make_expression(column.get("sourceColumn") or name, DIALECT_ANSI)
+        source_column = column.get("sourceColumn") or name
+        expression = make_expression(sql_identifier(source_column), DIALECT_ANSI)
 
     field = {"name": name, "expression": expression}
 
@@ -546,13 +549,12 @@ def _convert_column(column, table_scope, table_name=None, row_columns=None):
     if column.get("type") == "calculated":
         # `type` is implied by the DAX expression on the way back out.
         stash.pop("type", None)
-    else:
-        source_column = column.get("sourceColumn") or name
-        if not IDENTIFIER_RE.match(source_column):
-            # A TMSL `sourceColumn` may hold anything the source query exposes,
-            # including spaces or a leading digit. Preserve it so the export replays it
-            # verbatim instead of trying to read it back as a SQL identifier.
-            stash["sourceColumn"] = source_column
+    elif not IDENTIFIER_RE.match(source_column):
+        # A TMSL `sourceColumn` may hold anything the source query exposes,
+        # including spaces or a leading digit. Preserve the undecorated name in the
+        # stash alongside the quoted SQL expression so export replays it directly
+        # while the expression remains unedited.
+        stash["sourceColumn"] = source_column
     if not _is_reversible_datatype(column.get("dataType"), datatype):
         # The portable type does not map back to this exact TMSL type, so keep the
         # original rather than let the export guess.
@@ -646,14 +648,14 @@ _ROW_KINDS = {
     "boolean": "boolean",
 }
 
-# The declared types a calculated column is translated under. ``int64`` and ``decimal``
-# are left out on purpose: DAX stores the expression's value converted to a whole number
-# or to a fixed decimal, and the translator does not tell those from other numbers yet,
-# so ``[Amount] / 3`` in an ``int64`` column would come out as ``amount / 3``.
-_CALCULATED_ROW_KINDS = {
-    "string": "text",
-    "double": "number",
-    "boolean": "boolean",
+#: TMSL number types the translator tells from other numbers, as ``RowColumn.number``.
+#: DAX stores a calculated column's value converted to its declared type, so an ``int64``
+#: column is translated only for an expression that is a whole number already
+#: (``[Amount] / 3`` is not), and a ``decimal`` column only for a whole number or a fixed
+#: decimal.
+_ROW_NUMBERS = {
+    "int64": "whole number",
+    "decimal": "fixed decimal",
 }
 
 
@@ -672,7 +674,7 @@ def _row_kind(column):
     if not calculated:
         return _ROW_KINDS.get(data_type)
     # Any other declared type keeps its own name, so no expression is taken for it.
-    return _CALCULATED_ROW_KINDS.get(data_type, data_type)
+    return _ROW_KINDS.get(data_type, data_type)
 
 
 def _row_columns(table):
@@ -690,6 +692,7 @@ def _row_columns(table):
             kind=_row_kind(column),
             # TOM's default is nullable; only an explicit false rules BLANK out.
             nullable=column.get("isNullable") is not False,
+            number=_ROW_NUMBERS.get(column.get("dataType")),
         )
     return columns
 
@@ -698,8 +701,10 @@ def _calculated_column_expression(dax_expression, scope, table_name, row_columns
     """Build a field expression and its retained-DAX reason/detail for the report."""
     if row_columns is None:
         return make_expression(dax_expression, DIALECT_DAX), "dax_translation_disabled", None
-    declared = row_columns[name].kind
-    sql, reason = translate_column(dax_expression, table_name, row_columns, declared)
+    declared = row_columns[name]
+    sql, reason = translate_column(
+        dax_expression, table_name, row_columns, declared.kind, declared.number
+    )
     if sql is None:
         warn(
             scope,

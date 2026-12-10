@@ -1,0 +1,157 @@
+# Licensed to the Apache Software Foundation (ASF) under one
+# or more contributor license agreements.  See the NOTICE file
+# distributed with this work for additional information
+# regarding copyright ownership.  The ASF licenses this file
+# to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance
+# with the License.  You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+
+statements:
+- |-
+  CREATE OR REPLACE TEMPORARY VIEW retail_model__customers WITH METRICS LANGUAGE YAML AS $$
+  version: '1.1'
+  source: retail.customers
+  dimensions:
+  - name: customer_id
+    expr: customer_id
+  - name: region
+    expr: region
+  measures:
+  - name: customer_count
+    expr: COUNT(*)
+    comment: Number of customers
+  $$
+- |-
+  CREATE OR REPLACE TEMPORARY VIEW retail_model__orders WITH METRICS LANGUAGE YAML AS $$
+  version: '1.1'
+  source: retail.orders
+  dimensions:
+  - name: order_id
+    expr: order_id
+  - name: customer_id
+    expr: customer_id
+  - name: amount
+    expr: amount
+  measures:
+  - name: total_revenue
+    expr: SUM(amount)
+    comment: Total order amount
+  $$
+- |-
+  CREATE OR REPLACE TEMPORARY VIEW retail_model__returns WITH METRICS LANGUAGE YAML AS $$
+  version: '1.1'
+  source: retail.returns
+  dimensions:
+  - name: return_id
+    expr: return_id
+  - name: customer_id
+    expr: customer_id
+  - name: amount
+    expr: amount
+  measures:
+  - name: total_returns
+    expr: SUM(amount)
+    comment: Total return amount
+  - name: return_count
+    expr: COUNT(*)
+    comment: Number of returns
+  $$
+- |-
+  CREATE OR REPLACE TEMPORARY VIEW retail_model__visits WITH METRICS LANGUAGE YAML AS $$
+  version: '1.1'
+  source: retail.visits
+  dimensions:
+  - name: visit_id
+    expr: visit_id
+  - name: customer_id
+    expr: customer_id
+  measures:
+  - name: visit_count
+    expr: COUNT(*)
+    comment: Number of visits
+  $$
+- |-
+  WITH b_orders AS (
+    SELECT
+      customers.region,
+      1 AS present,
+      MEASURE(orders.total_revenue) AS total_revenue
+    FROM retail_model__orders AS orders
+    LEFT JOIN retail_model__customers AS customers
+      ON orders.customer_id = customers.customer_id
+    GROUP BY
+      customers.region
+  ), b_returns AS (
+    SELECT
+      customers.region,
+      1 AS present,
+      MEASURE(returns.total_returns) AS total_returns
+    FROM retail_model__returns AS returns
+    LEFT JOIN retail_model__customers AS customers
+      ON returns.customer_id = customers.customer_id
+    GROUP BY
+      customers.region
+  ), b_visits AS (
+    SELECT
+      customers.region,
+      1 AS present,
+      MEASURE(visits.visit_count) AS visit_count
+    FROM retail_model__visits AS visits
+    LEFT JOIN retail_model__customers AS customers
+      ON visits.customer_id = customers.customer_id
+    GROUP BY
+      customers.region
+  ), e_orders AS (
+    SELECT
+      MEASURE(orders.total_revenue) AS total_revenue
+    FROM retail_model__orders AS orders
+    WHERE
+      FALSE
+  ), e_returns AS (
+    SELECT
+      MEASURE(returns.total_returns) AS total_returns
+    FROM retail_model__returns AS returns
+    WHERE
+      FALSE
+  ), e_visits AS (
+    SELECT
+      MEASURE(visits.visit_count) AS visit_count
+    FROM retail_model__visits AS visits
+    WHERE
+      FALSE
+  )
+  SELECT
+    COALESCE(b_orders.region, b_returns.region, b_visits.region) AS region,
+    CASE
+      WHEN b_orders.present IS NULL
+      THEN e_orders.total_revenue
+      ELSE b_orders.total_revenue
+    END AS total_revenue,
+    CASE
+      WHEN b_returns.present IS NULL
+      THEN e_returns.total_returns
+      ELSE b_returns.total_returns
+    END AS total_returns,
+    CASE
+      WHEN b_visits.present IS NULL
+      THEN e_visits.visit_count
+      ELSE b_visits.visit_count
+    END AS visit_count
+  FROM b_orders
+  FULL JOIN b_returns
+    ON b_orders.region IS NOT DISTINCT FROM b_returns.region
+  FULL JOIN b_visits
+    ON COALESCE(b_orders.region, b_returns.region) IS NOT DISTINCT FROM b_visits.region
+  CROSS JOIN e_orders
+  CROSS JOIN e_returns
+  CROSS JOIN e_visits
+warnings: []

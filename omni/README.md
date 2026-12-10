@@ -122,6 +122,7 @@ specific to **export** (Ossie -> Omni) or **import** (Omni -> Ossie).
 | `relationship.name` | -- | Regenerated as `<from>_to_<to>` on import (suffixed `_2`, `_3`, ... when several joins share a view pair). |
 | `dataset.metrics[]` | measure on the owning dataset's view | Export: unqualified declared fields (`SUM(net_amount)`) reference the corresponding Omni dimensions, including computed fields. `COUNT(*)` stays on its owning view even when another view is the topic base. |
 | model-root `metrics[]` | measure on the view its expression references (else the base view) | `AGG(view.field)` <-> `aggregate_type` + `sql: ${field}`; `COUNT(*)` <-> `aggregate_type: count`; anything else <-> a raw-`sql` measure. |
+| window measure (`window:`) | `fn(...) OVER (PARTITION BY ... ORDER BY ... frame)` | `partition_by`, `order_by` (`desc`, `null_sort` -> `NULLS FIRST/LAST`) and `offset_start`/`offset_end` (negative = `PRECEDING`, `0` = `CURRENT ROW`, positive = `FOLLOWING`; `offset_type: range` -> `RANGE`, else `ROWS`) become the `OVER` clause; ranking and offset functions (`RANK`, `ROW_NUMBER`, `LAG`, ...) get no frame. Export reads a trailing `OVER (...)` back into `window:` only when the function's arguments are metrics (Omni needs measures there) and the clause is plain fields; anything else stays a raw-`sql` measure with a warning. |
 | `metric.description` / `ai_context` | measure `description` / `synonyms` / `ai_context` | |
 | `nonportable_extensions[OMNI]` | everything Omni-only | Import stashes; export restores -- keeping `Omni -> Ossie -> Omni` lossless. |
 
@@ -180,6 +181,13 @@ something invalid) when an input breaks one of these:
 - A model containing *only* query/extends views (e.g. a pure GA4-export model)
   has nothing to convert and is rejected.
 - Ossie metric order is regrouped by view on import (order is not semantic).
+- Window measures: the `OVER` clause is added to the portable expression, so
+  other Ossie consumers see the window. A window on a `sql` that is not a single
+  function call (`${a} - LAG(${a})`) is not translated; the expression omits it
+  and the original measure is preserved in the stash. `RANGE` frames with
+  offsets are outside the frame forms the Ossie spec lists and are emitted with
+  a warning. References to other measures inside a window measure are written
+  as plain `view.measure`, as for other raw-`sql` measures, not `AGG(...)`.
 - Import retains the existing model-root metric representation, qualifying
   same-view fields and stashing placement when needed. Importing exported
   dataset-scoped metrics therefore normalizes their Ossie placement, while the

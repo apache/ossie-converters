@@ -59,6 +59,7 @@ on:
       - 'shacl/**'
       - 'polaris/**'
       - 'salesforce/**'
+      - 'semantido/**'
   pull_request:
     branches: [main]
     paths:
@@ -100,6 +101,7 @@ on:
       - 'shacl/**'
       - 'polaris/**'
       - 'salesforce/**'
+      - 'semantido/**'
   workflow_dispatch:
 
 permissions:

@@ -57,14 +57,6 @@ def _validator() -> ModuleType:
     )
 
 
-def sqlglot_dialect(dialect: str) -> str | None:
-    """The sqlglot dialect that the Ossie validator parses `dialect` with."""
-    dialects = _validator().SQLGLOT_DIALECTS
-    if dialect not in dialects:
-        raise KeyError(dialect)
-    return dialects[dialect]
-
-
 def load(source: str | Mapping[str, Any]) -> dict[str, Any]:
     """Read a YAML document, rejecting duplicate keys as the Ossie validator does."""
     if isinstance(source, Mapping):
