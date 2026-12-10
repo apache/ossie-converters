@@ -349,9 +349,15 @@ class MSIToOssieConverter:
             fields=fields if fields else None,
             nonportable_extensions=self._with_dbt_extension(
                 self._custom_extensions_from_meta(sm.config),
-                {"defaults": {"agg_time_dimension": sm.defaults.agg_time_dimension}}
-                if sm.defaults is not None and sm.defaults.agg_time_dimension
-                else None,
+                {
+                    **(
+                        {"defaults": {"agg_time_dimension": sm.defaults.agg_time_dimension}}
+                        if sm.defaults is not None and sm.defaults.agg_time_dimension
+                        else {}
+                    ),
+                    **({"primary_entity": sm.primary_entity} if sm.primary_entity else {}),
+                }
+                or None,
             ),
         )
 
@@ -577,7 +583,12 @@ class MSIToOssieConverter:
                 f"SIMPLE metric has no metric_aggregation_params after transformation: metric_name={metric.name!r}"
             )
         # Resolve inherited filters where the input metric's semantic model is known.
-        filter_sql = _render_metric_filter(filter_templates, semantic_model_index.get(agg_params_obj.semantic_model))
+        filter_sql = _render_metric_filter(
+            filter_templates,
+            semantic_model_index.get(agg_params_obj.semantic_model),
+            semantic_model_index,
+            agg_params_obj.agg_time_dimension,
+        )
         col = metric.type_params.expr if metric.type_params.expr is not None else metric.name
         dataset = dataset_index[agg_params_obj.semantic_model]
         measure = metric.type_params.measure
