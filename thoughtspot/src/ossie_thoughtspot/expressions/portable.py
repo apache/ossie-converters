@@ -197,6 +197,11 @@ _READ_SLOTS: dict[type, frozenset[str]] = {
     exp.If: frozenset({"this", "true", "false"}),
     exp.Round: frozenset({"this", "decimals"}),
     exp.Cast: frozenset({"this", "to"}),
+    exp.TryCast: frozenset({"this", "to", "safe"}),
+    exp.WithinGroup: frozenset({"this", "expression"}),
+    exp.PercentileCont: frozenset({"this"}),
+    exp.PercentileDisc: frozenset({"this"}),
+    exp.StrPosition: frozenset({"this", "substr"}),
     exp.DateTrunc: frozenset({"this", "unit"}),
     exp.DateDiff: frozenset({"this", "expression", "unit"}),
     exp.DateAdd: frozenset({"this", "expression", "unit"}),
@@ -616,7 +621,92 @@ def _lower_cast(node: exp.Cast, operand, log: IssueLog, *, object_ref: str) -> s
             raise _Refused(f"CAST to {type_text}")
         return _passthrough(f"CAST({{0}} AS {type_text})", Variant.DOUBLE, [operand(value)],
                             log, object_ref=object_ref, exemplars=("precision", "scale"))
+    if kind == T.TIMESTAMPNTZ and isinstance(value, exp.Literal) and value.is_string:
+        # A wall-clock timestamp literal. to_date drops the time, so there is no
+        # native form. Only a literal: a column cast to TIMESTAMP_NTZ from a
+        # zoned timestamp keeps the wall clock on Snowflake and converts through
+        # the session zone on Databricks. The type is spelled out because a
+        # plain TIMESTAMP is zoned on Databricks.
+        if not _ISO_TIMESTAMP.fullmatch(value.this):
+            raise _Refused("a TIMESTAMP_NTZ literal needs an ISO timestamp")
+        return _passthrough("CAST({0} AS TIMESTAMP_NTZ)", Variant.DATE_TIME, [operand(value)],
+                            log, object_ref=object_ref)
     raise _Refused(f"CAST to {node.to.sql()} has no agreed ThoughtSpot form")
+
+
+#: TRY_CAST targets and the pass-through each returns, spelled as Snowflake and
+#: Databricks both read them. Not to_integer and the like: ThoughtSpot's
+#: conversions fail the query on a bad value rather than returning NULL
+#: (to_double ( 'abc' ), live 2026-10-06). A string, date or timestamp target
+#: is refused, as for CAST; a date also has no pass-through variant here.
+_TRY_CAST_TARGETS = {
+    exp.DataType.Type.INT: ("INTEGER", Variant.INT),
+    exp.DataType.Type.BIGINT: ("BIGINT", Variant.INT),
+    exp.DataType.Type.DOUBLE: ("DOUBLE", Variant.DOUBLE),
+    exp.DataType.Type.BOOLEAN: ("BOOLEAN", Variant.BOOL),
+}
+
+_ISO_TIMESTAMP = re.compile(r"\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}(:\d{2}(\.\d{1,9})?)?")
+
+
+def _lower_try_cast(node: exp.TryCast, operand, log: IssueLog, *, object_ref: str) -> str:
+    """TRY_CAST through the warehouse, which returns NULL on a bad value as the
+    specification requires. Where a warehouse limits TRY_CAST's operand type
+    (Snowflake documents string operands), the query fails loudly rather than
+    returning a wrong value."""
+    kind = node.to.this
+    if kind == exp.DataType.Type.DECIMAL:
+        if not node.to.expressions:
+            raise _Refused("TRY_CAST to DECIMAL with no precision and scale")
+        type_text, variant = node.to.sql(), Variant.DOUBLE
+        if any(c in type_text for c in '{}"'):
+            raise _Refused(f"TRY_CAST to {type_text}")
+        exemplars = ("precision", "scale")
+    elif kind in _TRY_CAST_TARGETS:
+        type_text, variant = _TRY_CAST_TARGETS[kind]
+        exemplars = ()
+    else:
+        raise _Refused(f"TRY_CAST to {node.to.sql()} has no agreed ThoughtSpot form")
+    _row_level(node.this)
+    return _passthrough(f"TRY_CAST({{0}} AS {type_text})", variant, [operand(node.this)],
+                        log, object_ref=object_ref, exemplars=exemplars)
+
+
+def _lower_percentile(node: exp.WithinGroup, operand, log: IssueLog, *,
+                      object_ref: str) -> str:
+    """PERCENTILE_CONT / PERCENTILE_DISC through the warehouse.
+
+    Not median ( ), even for PERCENTILE_CONT(0.5): median's interpolation is
+    unverified, and PERCENTILE_DISC never interpolates. p is written into the
+    template, so it must be a literal from 0 to 1. A percentile ignores NULLs,
+    so NULLS FIRST/LAST cannot change it and is not carried; DESC is.
+    """
+    fn = node.this
+    if not isinstance(fn, (exp.PercentileCont, exp.PercentileDisc)):
+        raise _Refused(f"WITHIN GROUP over {type(fn).__name__}")
+    p = fn.this
+    if not (isinstance(p, exp.Literal) and not p.is_string and 0 <= float(p.this) <= 1):
+        raise _Refused("a percentile needs a literal fraction from 0 to 1")
+    order = node.expression
+    keys = order.expressions if isinstance(order, exp.Order) else []
+    if len(keys) != 1 or not isinstance(keys[0], exp.Ordered):
+        raise _Refused("a percentile needs exactly one ORDER BY key")
+    value = keys[0].this
+    _row_level(value)
+    name = "PERCENTILE_CONT" if isinstance(fn, exp.PercentileCont) else "PERCENTILE_DISC"
+    direction = " DESC" if keys[0].args.get("desc") else ""
+    return _passthrough(f"{name}({p.this}) WITHIN GROUP (ORDER BY {{0}}{direction})",
+                        Variant.DOUBLE_AGGREGATE, [operand(value)], log,
+                        object_ref=object_ref, exemplars=("p",))
+
+
+def _lower_position(node: exp.StrPosition, operand, log: IssueLog, *, object_ref: str) -> str:
+    """POSITION(s IN str) through the warehouse. Not strpos: ThoughtSpot
+    lowercases both sides, so strpos ( 'Ab' , 'a' ) is 1 where POSITION is 0."""
+    _row_level(node.args["substr"], node.this)
+    return _passthrough("POSITION({0} IN {1})", Variant.INT,
+                        [operand(node.args["substr"]), operand(node.this)], log,
+                        object_ref=object_ref)
 
 
 def _lower_substring(node: exp.Substring, operand, log: IssueLog, *, object_ref: str) -> str:
@@ -1004,6 +1094,13 @@ def _lower(node: exp.Expression, resolve: Resolver, log: IssueLog, *, object_ref
 
     if isinstance(node, exp.Round):
         return _lower_round(node, operand, log, object_ref=object_ref)
+
+    if isinstance(node, exp.TryCast):
+        return _lower_try_cast(node, operand, log, object_ref=object_ref)
+    if isinstance(node, exp.WithinGroup):
+        return _lower_percentile(node, operand, log, object_ref=object_ref)
+    if isinstance(node, exp.StrPosition):
+        return _lower_position(node, operand, log, object_ref=object_ref)
 
     ported = _lower_function(node, operand, log, object_ref=object_ref)
     if ported is not None:

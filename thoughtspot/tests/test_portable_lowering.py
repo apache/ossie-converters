@@ -313,7 +313,7 @@ def test_datediff_reads_its_dates_in_the_specifications_order():
         # Rendering of dates, decimals and time zones differs by warehouse.
         "CAST(a AS VARCHAR)",
         "CAST(a AS TIMESTAMP)",
-        "TRY_CAST(a AS INT)",
+        "TRY_CAST(a AS VARCHAR)",
         # A pattern that is not a literal cannot be checked or bound.
         "s LIKE t",
         # SQL warehouses disagree on a start below 1 and a negative length.

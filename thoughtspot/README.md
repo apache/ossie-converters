@@ -201,16 +201,19 @@ ThoughtSpot has no native function or its native one differs. Among them:
 `LIKE` and `ILIKE` (ThoughtSpot's string matching ignores case), `MOD` over a
 non-integer operand, `SUM(DISTINCT)`, `TRIM`, `REPLACE`, `SUBSTRING` with a
 non-literal start, `EXTRACT(MINUTE ...)`, `STDDEV_POP`, `VAR_POP`,
-`APPROX_COUNT_DISTINCT`, and casts to `BIGINT` or `DECIMAL(p, s)`. A
+`APPROX_COUNT_DISTINCT`, `PERCENTILE_CONT` and `PERCENTILE_DISC`, `POSITION`
+(ThoughtSpot's `strpos` ignores case), `TRY_CAST` (ThoughtSpot's conversions
+fail the query on a bad value rather than returning NULL), a `TIMESTAMP_NTZ`
+literal, and casts to `BIGINT` or `DECIMAL(p, s)`. A
 pass-through evaluated per row cannot wrap an aggregate, so such a construct
 over an aggregate is refused.
 
 A construct is refused, and reported, when warehouses disagree on it and the
 specification does not settle it: `DATEDIFF` in hours or seconds, week
 numbering, whether `SECOND` keeps its fraction, casts to strings or timestamps,
-and `DATE_TRUNC` below a day. Windows, `WITHIN GROUP`,
-`POSITION`, and a dataset metric that combines `AGG(source.measure)` with other
-terms are not translated yet. One difference is accepted rather than refused:
+and `DATE_TRUNC` below a day. A `TIME` literal is refused because ThoughtSpot
+has no TIME type. Windows, and a dataset metric that combines
+`AGG(source.measure)` with other terms, are not translated yet. One difference is accepted rather than refused:
 ThoughtSpot compares strings without regard to case, so `=`, `IN`, simple
 `CASE`, `NULLIF`, `IS [NOT] DISTINCT FROM`, `CONTAINS`, `STARTSWITH` and
 `ENDSWITH` over strings match more rows than a case-sensitive warehouse would,
