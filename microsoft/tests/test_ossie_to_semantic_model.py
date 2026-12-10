@@ -864,6 +864,51 @@ def test_a_datetime_annotation_takes_precedence_over_its_format():
     assert _column(_table(convert_ossie_to_semantic_model(imported), "T"), "C") == column
 
 
+@pytest.mark.parametrize(
+    ("column", "imported_type"),
+    [
+        # The annotation wins on import, so this column is Time despite "Long Date".
+        (
+            {
+                "name": "C",
+                "sourceColumn": "c",
+                "dataType": "dateTime",
+                "formatString": "Long Date",
+                "annotations": [{"name": "UnderlyingDateTimeDataType", "value": "Time"}],
+            },
+            "Time",
+        ),
+        # No annotation: the date-only format itself is what made the import a Date.
+        (
+            {
+                "name": "C",
+                "sourceColumn": "c",
+                "dataType": "dateTime",
+                "formatString": "Long Date",
+            },
+            "Date",
+        ),
+    ],
+)
+def test_a_date_only_format_does_not_undo_an_edit_to_datetime(column, imported_type):
+    # Editing either column to DateTime has to drop the date-only format. Left in
+    # place, the next import infers Date and silently undoes the edit.
+    bim = {"name": "m", "model": {"tables": [{"name": "T", "columns": [column]}]}}
+    imported = yaml.safe_load(convert_semantic_model_to_ossie(bim))
+    field = imported["datasets"][0]["fields"][0]
+    assert field["datatype"] == imported_type
+
+    field["datatype"] = "DateTime"
+    edited = convert_ossie_to_semantic_model(imported)
+    exported = _column(_table(edited, "T"), "C")
+    assert exported["dataType"] == "dateTime"
+    assert "formatString" not in exported
+    assert "annotations" not in exported
+
+    reimported = yaml.safe_load(convert_semantic_model_to_ossie(edited))
+    assert reimported["datasets"][0]["fields"][0]["datatype"] == "DateTime"
+
+
 def test_decimal_precision_power_bi_cannot_guarantee_is_reported():
     """Power BI keeps 4 decimal places; the Ossie `Decimal` leaves scale unspecified.
 

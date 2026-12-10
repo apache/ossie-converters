@@ -218,6 +218,35 @@ def test_import_reads_date_and_datetime_columns_from_the_format_string(bim):
     assert whole["OSSIE_SQL_2026"] == "YEAR(booked_on)"
 
 
+def test_an_annotated_time_column_does_not_translate_year(bim):
+    # The annotation wins over the format, as on import. Clock is portable Time,
+    # which has no year, so YEAR stays DAX instead of becoming YEAR(clock).
+    # A Date annotation likewise wins over a time-bearing format: YEAR still
+    # translates, and HOUR does not.
+    columns = (
+        {"name": "Clock", "dataType": "dateTime", "formatString": "Long Time",
+         "sourceColumn": "clock", "isNullable": False,
+         "annotations": [{"name": "UnderlyingDateTimeDataType", "value": "Time"}]},
+        {"name": "ClockYear", "type": "calculated", "dataType": "int64",
+         "expression": "YEAR([Clock])"},
+        {"name": "Opened", "dataType": "dateTime", "formatString": "Long Time",
+         "sourceColumn": "opened_on", "isNullable": False,
+         "annotations": [{"name": "UnderlyingDateTimeDataType", "value": "Date"}]},
+        {"name": "OpenedYear", "type": "calculated", "dataType": "int64",
+         "expression": "YEAR([Opened])"},
+        {"name": "OpenedHour", "type": "calculated", "dataType": "int64",
+         "expression": "HOUR([Opened])"},
+    )
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        document = build_ossie_document(_with_columns(bim, *columns), translate_dax=True)
+    assert _field(document, "Clock")["datatype"] == "Time"
+    assert _field(document, "Opened")["datatype"] == "Date"
+    assert _dialects(_field(document, "ClockYear")) == {"DAX": "YEAR([Clock])"}
+    assert _dialects(_field(document, "OpenedYear"))["OSSIE_SQL_2026"] == "YEAR(opened_on)"
+    assert _dialects(_field(document, "OpenedHour")) == {"DAX": "HOUR([Opened])"}
+
+
 # A calculated column stores its value converted to its declared type, so a date in a
 # column declared as a datetime (a dateTime without a date-only format string) stays DAX.
 @pytest.mark.parametrize(

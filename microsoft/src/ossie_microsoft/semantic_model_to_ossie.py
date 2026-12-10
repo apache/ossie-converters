@@ -670,9 +670,16 @@ def _row_kind(column):
         # resolved a type), so the column's type is its expression's.
         return None
     if data_type == "dateTime":
-        # A ``dateTime`` with a date-only format string is a date, as on import
-        # (``_map_datatype``).
-        return "date" if is_date_only_format(column.get("formatString")) else "datetime"
+        # Same precedence as import: the annotation wins, and a date-only format is
+        # only the fallback (``_map_datatype``). A time-only column is neither a date
+        # nor a datetime, so YEAR/MONTH/DAY stay DAX instead of reading a year it
+        # does not have.
+        annotated = underlying_datetime_type(column)
+        if annotated == "Time":
+            return "time"
+        if annotated == "Date" or is_date_only_format(column.get("formatString")):
+            return "date"
+        return "datetime"
     if not calculated:
         return _ROW_KINDS.get(data_type)
     # Any other declared type keeps its own name, so no expression is taken for it.

@@ -64,6 +64,7 @@ from ._common import (
     ConversionError,
     dialect_expressions,
     foreign_vendor_extensions,
+    is_date_only_format,
     prune,
     read_stash,
     sql_identifier,
@@ -1288,6 +1289,16 @@ def _apply_underlying_datetime_type(column, datatype):
             column["annotations"] = remaining
         else:
             del column["annotations"]
+    # Import treats a date-only format as Date when no annotation says otherwise.
+    # After an edit to DateTime or DateTimeTz that annotation is gone, so the
+    # leftover format would reimport as Date and undo the edit. Drop it. A format
+    # that still matches Date, or that an annotation still overrides, stays.
+    if (
+        datatype in ("DateTime", "DateTimeTz")
+        and not underlying_datetime_type(column)
+        and is_date_only_format(column.get("formatString"))
+    ):
+        del column["formatString"]
 
 
 def _apply_ai_context(target, ai_context):

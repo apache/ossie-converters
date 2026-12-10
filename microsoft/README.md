@@ -521,7 +521,10 @@ Consequences worth knowing:
 
 - **Date-only formatting is the fallback.** An unannotated `dateTime` column formatted
   with only date tokens is imported as `Date`; an exported `Date` field gets a date-only
-  format string if none was preserved. Quoted literals and backslash escapes are stripped
+  format string if none was preserved. A preserved date-only format is dropped when
+  the exported type is `DateTime` or `DateTimeTz` and no annotation still overrides it,
+  so the next import does not infer `Date` again.
+  Quoted literals and backslash escapes are stripped
   before tokens are detected, so the `h` in `"month" mmm yyyy` is display text, not an hour token. Note
   also that in these VBA-style format strings `m` means *month* unless it directly
   follows an hour token, which is why minutes are written `n`.
@@ -739,7 +742,9 @@ refused with a reason.
 Date functions, in measures and calculated columns, again only for a date that can never
 be BLANK (DAX reads BLANK as 30 December 1899, SQL gives NULL): `YEAR`, `QUARTER`,
 `MONTH` and `DAY` of a date or datetime, `HOUR`, `MINUTE` and `SECOND` of a datetime
-(a `dateTime` column with a date-only format string is a date, as on import),
+(a `dateTime` column uses the same precedence as import: the
+`UnderlyingDateTimeDataType` annotation wins, and otherwise a date-only format string
+is a date; an annotated `Time` column keeps these functions as DAX),
 `DATE(y, m, d)` with literals for a valid date from 1900 on (-> `DATE 'YYYY-MM-DD'`),
 `EDATE(date, n)` -> `DATEADD(month, n, date)` for a date, and `EOMONTH(date, n)` -> the
 day before the first of the month `n + 1` months on. `DATEDIFF` is refused: DAX counts

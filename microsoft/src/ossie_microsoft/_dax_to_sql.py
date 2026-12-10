@@ -469,8 +469,8 @@ class RowColumn:
 
     ``source`` is the source column a data column reads (None for a calculated column),
     ``dax`` the expression of a calculated column (None for a data column), ``kind`` one
-    of ``"number"``, ``"text"``, ``"boolean"``, ``"date"``, ``"datetime"`` or None for any
-    other type, and
+    of ``"number"``, ``"text"``, ``"boolean"``, ``"date"``, ``"datetime"``, ``"time"`` or
+    None for any other type, and
     ``nullable`` False only when the column is declared ``isNullable: false``.
     ``number`` says more about a number column: ``"whole number"`` for ``int64``,
     ``"fixed decimal"`` for ``decimal``, None for any other.
