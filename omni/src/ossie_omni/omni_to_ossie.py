@@ -668,15 +668,18 @@ def _convert_measure(vname, mname, metric_name, measure, effective_base):
 
 def _apply_window(scope, vname, expr, window):
     """Append the measure's `window:` to its expression as an `OVER (...)` clause."""
+    if split_over(expr):
+        _warn(scope, "window on a measure whose sql already has an OVER clause; "
+                     "expression emitted as written, original measure preserved in "
+                     "nonportable_extensions")
+        return expr
     if not is_single_call(expr):
         _warn(scope, "window on a measure whose sql is not a single function call "
                      "has no Ossie form; expression emitted without the window, "
                      "original measure preserved in nonportable_extensions")
         return expr
-    if split_over(expr):
-        return expr
-    clause, note = window_to_over(window, vname, function_name(expr), scope)
-    if note:
+    clause, notes = window_to_over(window, vname, function_name(expr), scope)
+    for note in notes:
         _warn(scope, note)
     return f"{expr} OVER {clause}"
 
