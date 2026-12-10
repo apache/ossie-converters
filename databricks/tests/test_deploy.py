@@ -395,3 +395,20 @@ def test_deploy_preserves_verifiable_dialect_alternatives_and_warns_on_the_rest(
     assert any("SNOWFLAKE" in warning for warning in warnings)
     assert any("POSTGRES" in warning for warning in warnings)
     assert any("DAX" in warning for warning in warnings)
+
+
+def test_deploy_does_not_keep_source_column_when_dataset_is_named_source():
+    model = yaml.safe_load(fixture("sources.ossie.yaml"))
+    dataset = model["datasets"][1]
+    dataset["name"] = "source"
+    dataset["metrics"][0]["expression"]["sql"] = "SUM(source.customer_id)"
+    dataset["metrics"][0]["expression"]["nonportable_dialects"] = [
+        {"dialect": "ANSI_SQL", "expression": "SUM(source.customer_id)"}
+    ]
+    result = _deploy(model)
+    deployed = yaml.safe_load(result.value["sources.ossie.yaml"])
+    expression = deployed["datasets"][1]["metrics"][0]["expression"]
+    assert "sql" not in expression
+    entries = expression["nonportable_dialects"]
+    assert [entry["dialect"] for entry in entries] == ["DATABRICKS"]
+    assert any("ANSI_SQL" in str(warning) for warning in result.warnings)

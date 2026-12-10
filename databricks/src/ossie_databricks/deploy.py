@@ -181,7 +181,10 @@ def _deployed_metric(
             tree = parse(text, OSSIE)
         except Untranslatable:
             return False
-        return all(c.name in fields and c.table in ("", dataset["name"]) for c in columns(tree))
+        return all(
+            c.table.casefold() != "source" and c.name in fields and c.table in ("", dataset["name"])
+            for c in columns(tree)
+        )
 
     sql = metric["expression"].get("sql")
     deployed: dict[str, Any] = {}
@@ -205,7 +208,11 @@ def _deployed_metric(
             tree is not None
             and not any(tree.find_all(exp.Subquery, exp.Star))
             and all(
-                not c.db and not c.catalog and c.name in fields and c.table in ("", dataset["name"])
+                not c.db
+                and not c.catalog
+                and c.table.casefold() != "source"
+                and c.name in fields
+                and c.table in ("", dataset["name"])
                 for c in columns(tree)
             )
         ):
