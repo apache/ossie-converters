@@ -92,6 +92,8 @@ _COMPONENT = "__component"
 
 # The clauses of an aggregate call, each of which holds the call as `this`.
 _CLAUSES = (exp.Filter, exp.WithinGroup)
+# Ossie aggregates that sqlglot keeps as plain function calls.
+_AGGREGATE_CALLS = frozenset({"APPROX_PERCENTILE"})
 
 
 class QueryError(ConversionError):
@@ -280,11 +282,24 @@ def _index(model: dict[str, Any]) -> dict[str, Any]:
             steps.setdefault(target, []).append((target, source, backward))
     return {
         "model": model,
-        "datasets": {_name_key(d["name"]): d for d in model["datasets"]},
-        "metrics": {_name_key(m["name"]): m for m in model.get("metrics") or []},
+        "datasets": _by_name(model["datasets"], "datasets"),
+        "metrics": _by_name(model.get("metrics") or [], "metrics"),
         "steps": steps,
         "paths": {},
     }
+
+
+def _by_name(items: list[dict[str, Any]], what: str) -> dict[str, dict[str, Any]]:
+    """The items by their normalized name. Ossie compares regular names without regard to case."""
+    named: dict[str, dict[str, Any]] = {}
+    for item in items:
+        key = _name_key(item["name"])
+        if key in named:
+            raise ConversionError(
+                f"the {what} {named[key]['name']} and {item['name']} are one name in Ossie"
+            )
+        named[key] = item
+    return named
 
 
 def _resolve(index: dict[str, Any], parts: tuple[str, ...]) -> dict[str, Any] | None:
@@ -387,6 +402,13 @@ def _is_measure(node: exp.Expression) -> bool:
     )
 
 
+def _is_aggregate_call(node: exp.Expression) -> bool:
+    """An aggregate function, `AGG(m)` or `MEASURE(m)`, without its clauses."""
+    if isinstance(node, exp.Anonymous) and node.name.upper() in _AGGREGATE_CALLS:
+        return True
+    return isinstance(node, exp.AggFunc) or _is_measure(node)
+
+
 def _measured(node: exp.Expression) -> exp.Expression:
     return node.this if isinstance(node, exp.Agg) else node.expressions[0]
 
@@ -396,7 +418,7 @@ def _is_aggregate(node: exp.Expression) -> bool:
     call = node
     while isinstance(call, _CLAUSES):
         call = call.this
-    if not (isinstance(call, exp.AggFunc) or _is_measure(call)):
+    if not _is_aggregate_call(call):
         return False
     return not (isinstance(node.parent, _CLAUSES) and node.arg_key == "this")
 
@@ -511,7 +533,7 @@ def _check_filter(index: dict[str, Any], query: dict[str, Any], columns: list[di
     if condition is None:
         return None, None
     for node in condition.walk():
-        if (isinstance(node, exp.AggFunc) or _is_measure(node)) and not _is_windowed(node):
+        if _is_aggregate_call(node) and not _is_windowed(node):
             raise QueryError("E_AGGREGATE_IN_WHERE", f"filter has an aggregate: {text}")
     for r in columns:
         if r["kind"] != "field":

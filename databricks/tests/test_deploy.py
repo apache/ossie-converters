@@ -317,16 +317,8 @@ def test_native_measure_call_does_not_hide_other_missing_columns():
         _deploy(model)
 
 
-@pytest.mark.parametrize(
-    "case,expected",
-    [
-        ("from", "from_columns"),
-        ("to", "to_columns"),
-        ("primary", "primary_key"),
-        ("unique", "unique_keys"),
-    ],
-)
-def test_key_field_without_a_databricks_expression_is_rejected(case, expected):
+@pytest.mark.parametrize("case", ["from", "to", "primary", "unique"])
+def test_key_field_without_a_databricks_expression_is_rejected(case):
     model = yaml.safe_load(fixture("retail.ossie.yaml"))
     model["metrics"] = []
     dataset = model["datasets"][1 if case == "to" else 0]
