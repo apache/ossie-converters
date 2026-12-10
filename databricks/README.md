@@ -206,7 +206,9 @@ of warnings. The CLI writes each warning to stderr as `[CODE] at <path>: <messag
   each field is the dimension of the same name, and each dataset-scoped metric evaluates
   `MEASURE(source.<metric>)` and keeps its `sql` when that expression reads only fields. Keys,
   relationships, model-scoped metrics, and metadata are unchanged, and must refer to members
-  of the views.
+  of the views. For dataset-scoped metrics, the rewritten model discards the original
+  `nonportable_dialects` entries and replaces them with the Databricks measure reference;
+  expressions for other dialects are not retained.
 - `wrap` makes an existing metric view one dataset, also when the view joins several tables: its
   dimensions and measures are defined over the joined rows. It keeps every measure as
   `MEASURE(source.<measure>)`. It also writes `sql` for a measure when each input of the measure
