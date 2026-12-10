@@ -101,7 +101,7 @@ EXPECTED: dict[str, Classification] = {
 #: Expected `Variant` for every passthrough row in this family.
 EXPECTED_VARIANTS: dict[str, Variant] = {
     "str ILIKE pattern": Variant.BOOL,
-    "DISTINCT aggregate modifier": Variant.NUMBER_AGGREGATE,
+    "DISTINCT aggregate modifier": Variant.DOUBLE_AGGREGATE,
 }
 
 
@@ -170,8 +170,8 @@ def test_distinct_modifier_is_passthrough_except_count_distinct():
     # other DISTINCT aggregate (e.g. SUM(DISTINCT ...)) is a passthrough.
     row = CATALOG["DISTINCT aggregate modifier"]
     assert row.classification is Classification.PASSTHROUGH
-    assert row.variant is Variant.NUMBER_AGGREGATE
-    assert "sql_number_aggregate_op (" not in row.template
+    assert row.variant is Variant.DOUBLE_AGGREGATE
+    assert "sql_double_aggregate_op (" not in row.template
 
 
 def test_both_case_forms_are_direct_with_a_mandatory_typed_else():

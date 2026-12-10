@@ -715,10 +715,17 @@ def _dispatch_sql_op(
     return body
 
 
+# `sql_number_op` and `sql_number_aggregate_op` do not exist in ThoughtSpot
+# (live-probed se-thoughtspot 2026-10-06) and are no longer emitted. They stay
+# registered here because this is the READING side: a document an earlier
+# version of this converter wrote can still carry them, and refusing to read
+# our own past output would be a regression. The writer is strict; the reader
+# is tolerant.
 for _name in (
     "sql_string_op", "sql_int_op", "sql_number_op", "sql_double_op", "sql_bool_op",
     "sql_date_op", "sql_date_time_op", "sql_string_aggregate_op",
-    "sql_int_aggregate_op", "sql_number_aggregate_op", "sql_date_time_aggregate_op",
+    "sql_int_aggregate_op", "sql_number_aggregate_op", "sql_double_aggregate_op",
+    "sql_date_time_aggregate_op",
 ):
     REVERSE[_name] = ReverseConstruct(
         thoughtspot_name=_name,

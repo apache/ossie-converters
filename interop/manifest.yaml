@@ -300,7 +300,12 @@ document_regressions:
   dialect-ossie-sql-2026-only:
     category: dialect
     input: interop/fixtures/contracts/dialect-ossie-sql-2026-only/input.yaml
-    targets: *dialect_targets
+    # thoughtspot is listed here and NOT on the two vendor-only contracts
+    # above. Reading another vendor's SQL is a capability this converter does
+    # not claim, so a FAIL there would be permanent noise. The portable
+    # dialect is different: every converter is expected to read it, and this
+    # is the contract that matches a document authored by another tool.
+    targets: [cube, databricks, dbt, omni, sigma, thoughtspot]
     expectations: interop/fixtures/contracts/dialect-ossie-sql-2026-only/expectations.yaml
   keys-single:
     category: keys

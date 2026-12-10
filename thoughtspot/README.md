@@ -46,7 +46,7 @@ pip install apache-ossie-thoughtspot        # once published to PyPI
 pip install -e .
 ```
 
-The only runtime dependency is `PyYAML`. Python 3.10+.
+Runtime dependencies are `PyYAML` and `sqlglot`. Python 3.10+.
 
 ## Usage
 
@@ -174,13 +174,47 @@ so colliding display names are allocated distinct names and formula ids, with a
 warning. Import continues to produce model-scoped Ossie metrics. Native
 `THOUGHTSPOT` expressions still take precedence and are preserved verbatim.
 
-Portable translation remains limited to reference expressions and catalogued
-single-argument calls: the existing aggregate forms, `ZEROIFNULL`, `NULLIFZERO`,
-`ABS`, `LOWER` and `UPPER`. The existing null-handling mappings preserve the distinction
-between NULL and zero: `ZEROIFNULL(x)` becomes `ifnull ( x , 0 )`, while
-`NULLIFZERO(x)` becomes `nullif ( x , 0 )`. These work in both field and metric
-expressions. Other scalar catalog rows, general arithmetic, windows and more
-general `AGG` composition remain unsupported and are reported rather than approximated.
+Portable expressions are parsed with sqlglot and lowered node by node:
+arithmetic and comparison operators with their precedence, `AND`/`OR`/`NOT`,
+`CASE` in both forms, `IN`, `BETWEEN`, `IS [NOT] NULL`, `IS [NOT] DISTINCT FROM`,
+`LIKE` and `ILIKE`, `FILTER (WHERE ...)` on an aggregate that ignores NULL, and the specification's aggregate, string, math,
+conditional, cast and date functions where ThoughtSpot has an exact form. A
+catalog call row is reachable only once it is checked to be substitutable with
+the same NULL behaviour as SQL (`_VETTED_CALLS` in `expressions/portable.py`);
+the string, cast and date functions have rules of their own in the same module.
+Some examples:
+`ZEROIFNULL(x)` becomes `ifnull ( x , 0 )`, and `NULLIFZERO(x)` becomes
+`if ( x = 0 ) then null else x`, since ThoughtSpot has no `nullif`;
+`ROUND(x, 2)` becomes `round ( x , 0.01 )`, since ThoughtSpot's second
+argument is an increment; `DATEDIFF(day, a, b)` becomes `diff_days ( b , a )`,
+the boundaries crossed, as the specification defines it. A week starts on
+Monday whatever the warehouse session says, so `DATE_TRUNC('week', d)` is built
+from `day_number_of_week` rather than `start_of_week`, which follows
+Snowflake's `WEEK_START`. `GREATEST` and `LEAST` return NULL when any argument
+is NULL, tested explicitly, since Databricks's own functions skip a NULL.
+`PI()` becomes the literal at full double precision. In a model-scoped metric,
+`AGG(dataset.metric)` becomes a reference to that dataset metric's formula,
+or to its pre-aggregated column when the metric is `AGG(source.measure)`;
+ThoughtSpot evaluates either in the query's context.
+Some constructs go through the warehouse as a `sql_*_op` pass-through, where
+ThoughtSpot has no native function or its native one differs. Among them:
+`LIKE` and `ILIKE` (ThoughtSpot's string matching ignores case), `MOD` over a
+non-integer operand, `SUM(DISTINCT)`, `TRIM`, `REPLACE`, `SUBSTRING` with a
+non-literal start, `EXTRACT(MINUTE ...)`, `STDDEV_POP`, `VAR_POP`,
+`APPROX_COUNT_DISTINCT`, and casts to `BIGINT` or `DECIMAL(p, s)`. A
+pass-through evaluated per row cannot wrap an aggregate, so such a construct
+over an aggregate is refused.
+
+A construct is refused, and reported, when warehouses disagree on it and the
+specification does not settle it: `DATEDIFF` in hours or seconds, week
+numbering, whether `SECOND` keeps its fraction, casts to strings or timestamps,
+and `DATE_TRUNC` below a day. Windows, `WITHIN GROUP`,
+`POSITION`, and a dataset metric that combines `AGG(source.measure)` with other
+terms are not translated yet. One difference is accepted rather than refused:
+ThoughtSpot compares strings without regard to case, so `=`, `IN`, simple
+`CASE`, `NULLIF`, `IS [NOT] DISTINCT FROM`, `CONTAINS`, `STARTSWITH` and
+`ENDSWITH` over strings match more rows than a case-sensitive warehouse would,
+on data of mixed case.
 A direct `AGG(source.measure)` continues to use the pre-aggregated measure-column
 path: it requires a declared metric datatype and cannot be replaced by an ordinary
 aggregate or read as a physical source column.

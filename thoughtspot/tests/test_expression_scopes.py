@@ -212,7 +212,9 @@ def test_unknown_source_columns_and_unsupported_formulas_are_reported():
     model["datasets"][0]["fields"][1]["expression"] = {"sql": "ABS(unknown_raw)"}
     model["datasets"][0]["metrics"] = [
         {"name": "missing_field", "expression": {"sql": "SUM(absolute)"}},
-        {"name": "unsupported", "expression": {"sql": "SUM(amount) + 1"}},
+        # SIGN is refused, not merely unimplemented: its template returns 0
+        # for a NULL input where SQL returns NULL.
+        {"name": "unsupported", "expression": {"sql": "SUM(SIGN(amount))"}},
     ]
     result = convert(model)
     assert not _formulas(result)
@@ -300,7 +302,16 @@ def test_unquoted_source_reads_cannot_choose_between_case_sensitive_columns():
 
 
 @pytest.mark.parametrize(
-    "function,native", [("ZEROIFNULL", "ifnull"), ("NULLIFZERO", "nullif")]
+    "function,native",
+    [
+        ("ZEROIFNULL", "ifnull ( [orders::Amount] , 0 )"),
+        # Not a mirror of the above: ThoughtSpot has no nullif (live-probed
+        # se-thoughtspot 2026-10-06), so NULLIFZERO composes a conditional.
+        (
+            "NULLIFZERO",
+            "if ( [orders::Amount] = 0 ) then null else [orders::Amount]",
+        ),
+    ],
 )
 @pytest.mark.parametrize("dialect", ["sql", "ANSI_SQL", "OSSIE_SQL_2026"])
 def test_existing_null_handling_functions_work_in_all_expression_scopes(
@@ -321,12 +332,9 @@ def test_existing_null_handling_functions_work_in_all_expression_scopes(
     ]
     result = convert(model)
     formulas = _formulas(result)
-    assert str(formulas["absolute"]["expr"]) == f"{native} ( [orders::Amount] , 0 )"
+    assert str(formulas["absolute"]["expr"]) == native
     for name in ("total", "global"):
-        assert (
-            str(formulas[name]["expr"])
-            == f"sum ( ({native} ( [orders::Amount] , 0 )) )"
-        )
+        assert str(formulas[name]["expr"]) == f"sum ( ({native}) )"
     assert not result.issues.has_errors(), result.issues.as_dicts()
 
 

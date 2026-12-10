@@ -822,7 +822,9 @@ class TestDialectSelection:
     def test_an_ansi_sql_expression_the_catalog_cannot_match_structurally_raises_an_issue(self):
         log = IssueLog()
         result = to_thoughtspot_expression(
-            _expr(("ANSI_SQL", "orders.amount + orders.cost")),
+            # A dangling operator: no parse, so no structure to match. Arithmetic
+            # between references is a structure, and translates.
+            _expr(("ANSI_SQL", "orders.amount +")),
             _resolve_field({}), log, object_ref="field:f",
         )
         assert result is None
@@ -832,7 +834,9 @@ class TestDialectSelection:
         log = IssueLog()
         index = {"orders.amount": ("orders", "Amount"), "orders.cost": ("orders", "Cost")}
         result = to_thoughtspot_expression(
-            _expr(("ANSI_SQL", "MOD(orders.amount, orders.cost)")),
+            # A two-argument call with no vetted row. (MOD now translates: it
+            # parses as the % operator.)
+            _expr(("ANSI_SQL", "SIGN(orders.amount)")),
             _resolve_field(index), log, object_ref="metric:m",
         )
         assert result is None
