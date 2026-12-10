@@ -1057,3 +1057,36 @@ def test_unsupported_cardinality_keeps_reference_for_later_chained_join(alias):
     restored = OssieToLightdashConverter().convert(result.output).output
     users = next(m for m in restored["models"] if m["name"] == "users")
     assert users["meta"]["joins"] == [roles_join, projects_join]
+
+
+@pytest.mark.parametrize("cardinality", ["many-to-many", "unknown", [], {}])
+@pytest.mark.parametrize("alias", [None, "assigned_warehouses"])
+def test_unsupported_cardinality_keeps_chained_pairs_in_its_own_condition(cardinality, alias):
+    from ossie_lightdash import OssieToLightdashConverter
+
+    target = alias or "warehouses"
+    roles_join = {"join": "roles", "alias": "assigned_roles", "relationship": "many-to-one",
+                  "sql_on": "${users.role_id} = ${assigned_roles.id}"}
+    warehouses_join = {"join": "warehouses", "relationship": cardinality,
+        "sql_on": (f"${{users.wh_id}} = ${{{target}.id}} AND "
+                   f"${{assigned_roles.region}} = ${{{target}.region}} AND "
+                   f"${{{target}.tenant}} = ${{assigned_roles.tenant}}")}
+    if alias:
+        warehouses_join["alias"] = alias
+    schema = {"models": [
+        {"name": "users", "columns": [{"name": "role_id"}, {"name": "wh_id"}],
+         "meta": {"joins": [roles_join, warehouses_join]}},
+        {"name": "roles", "columns": [{"name": col} for col in ["id", "region", "tenant"]]},
+        {"name": "warehouses", "columns": [{"name": col} for col in ["id", "region", "tenant"]]},
+    ]}
+    result = LightdashToOssieConverter().convert(schema, schema="public")
+    rels = result.output.relationships or []
+    assert {(r.from_dataset, r.to) for r in rels} == {("users", "roles"), ("roles", "warehouses")}
+    chained = next(r for r in rels if r.from_dataset == "roles")
+    assert chained.from_columns == ["region", "tenant"]
+    assert chained.to_columns == ["region", "tenant"]
+    assert any(i.issue_type is ConverterIssueType.JOIN_CARDINALITY_UNSUPPORTED for i in result.issues)
+    assert not any(i.issue_type is ConverterIssueType.JOIN_SQL_UNPARSED for i in result.issues)
+    restored = OssieToLightdashConverter().convert(result.output).output
+    users = next(m for m in restored["models"] if m["name"] == "users")
+    assert users["meta"]["joins"] == [roles_join, warehouses_join]

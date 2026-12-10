@@ -100,7 +100,7 @@ class ConverterIssueType(Enum):
 
 # One line per issue type, printed by the CLI under the issue's header.
 ISSUE_EXPLANATIONS = {
-    ConverterIssueType.JOIN_CARDINALITY_UNSUPPORTED: "join cardinality has no Ossie equivalent; kept for Lightdash only, no portable relationship",
+    ConverterIssueType.JOIN_CARDINALITY_UNSUPPORTED: "join cardinality has no Ossie equivalent; native join kept, no direct portable relationship",
     ConverterIssueType.COLUMN_QUALIFICATION_SKIPPED: "SQL can't be parsed; bare column names left as written",
     ConverterIssueType.SOURCE_UNQUALIFIED: "no --schema given, so the dataset source is only the model name",
     ConverterIssueType.JOIN_SQL_UNPARSED: "no column pair in sql_on; kept for Lightdash only, no relationship",

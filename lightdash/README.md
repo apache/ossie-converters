@@ -410,8 +410,11 @@ the browser.
 
 Direct joins import `many-to-one`, `one-to-many`, and `one-to-one` as Ossie
 `ManyToOne`, `OneToMany`, and `OneToOne`, with the declared endpoints and
-composite key order intact. Unsupported cardinalities are reported and kept
-only in the Lightdash extension, without inventing a portable relationship.
+composite key order intact. Unsupported cardinalities are reported and the
+whole native join is kept in the Lightdash extension, without inventing its
+direct portable relationship. Chained equality pairs through already joined
+references can still derive separate portable edges; those references also
+remain available to subsequent joins.
 
 Both dbt schema and native model exports honor explicit Ossie cardinality,
 even if older Lightdash metadata says otherwise. Without an explicit value,
