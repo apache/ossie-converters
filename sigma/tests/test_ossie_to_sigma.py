@@ -228,6 +228,47 @@ def test_dataset_metric_source_column_is_reported_and_omitted():
 
 
 @pytest.mark.parametrize(
+    "expression",
+    [
+        "SUM(customers.amount)",
+        "SUM(missing.amount)",
+        "SUM(db.customers.amount)",
+        'SUM("customers"."amount")',
+        "SUM(amount + customers.amount)",
+    ],
+)
+def test_dataset_metric_from_another_dataset_is_reported_and_omitted(expression):
+    document = OssieSemanticModel(
+        name="m",
+        datasets=[
+            OssieDataset(
+                name="orders",
+                source="db.public.orders",
+                fields=[OssieField(name="amount", expression=_ansi("amount"))],
+                metrics=[
+                    OssieMetric(name="cust_total", expression=_ansi(expression)),
+                    OssieMetric(name="local_total", expression=_ansi("SUM(amount)")),
+                ],
+            ),
+            OssieDataset(
+                name="customers",
+                source="db.public.customers",
+                fields=[OssieField(name="amount", expression=_ansi("amount"))],
+            ),
+        ],
+    )
+
+    result = OssieToSigmaConverter().convert(document)
+
+    orders, customers = result.output["pages"][0]["elements"]
+    assert [m["formula"] for m in orders["metrics"]] == ["Sum([amount])"]
+    assert "metrics" not in customers
+    assert [(issue.issue_type, issue.element_name) for issue in result.issues] == [
+        (ConverterIssueType.CROSS_DATASET_METRIC_DROPPED, "orders.cust_total")
+    ]
+
+
+@pytest.mark.parametrize(
     ("formula", "expected"),
     [("Sum([amount])", ["Sum([amount])"]), (None, []), ("   ", []), (42, [])],
 )
