@@ -48,6 +48,8 @@ def _read_document(path: Path) -> OssieSemanticModel:
         if path.suffix == ".json":
             try:
                 json.loads(text, object_pairs_hook=unique_json_object)
+            except RecursionError as exc:
+                raise ConversionError(f"{path}: not valid JSON: nesting is too deep") from exc
             except ValueError as exc:
                 raise ConversionError(f"{path}: not valid JSON: {exc}") from exc
             return OssieSemanticModel.model_validate_json(text)
