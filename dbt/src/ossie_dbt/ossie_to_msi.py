@@ -56,6 +56,10 @@ from metricflow_semantic_interfaces.implementations.elements.entity import Pydan
 from metricflow_semantic_interfaces.implementations.elements.measure import (
     PydanticMeasureAggregationParameters,
 )
+from metricflow_semantic_interfaces.implementations.filters.where_filter import (
+    PydanticWhereFilter,
+    PydanticWhereFilterIntersection,
+)
 from metricflow_semantic_interfaces.implementations.metric import (
     PydanticMetric,
     PydanticMetricAggregationParams,
@@ -150,6 +154,7 @@ class OssieToMSIConverter:
         self._dialect = dialect
 
     def convert(self, document: OssieSemanticModel) -> ConverterResult[PydanticSemanticManifest]:
+        self._relationships = list(document.relationships or [])
         semantic_models: List[PydanticSemanticModel] = []
         issues: List[ConverterIssue] = []
 
@@ -223,6 +228,114 @@ class OssieToMSIConverter:
             if isinstance(value, dict) and isinstance(value.get("agg_time_dimension"), str):
                 return PydanticSemanticModelDefaults(agg_time_dimension=value["agg_time_dimension"])
         return None
+
+    @classmethod
+    def _primary_entity_from_extensions(
+        cls, nonportable_extensions: Optional[List[OssieNonportableExtension]]
+    ) -> Optional[str]:
+        """A semantic model's primary entity with no key column (e.g. a fact's row entity), if stored."""
+        values = [
+            v for v in cls._dbt_extension_values(nonportable_extensions, "primary_entity") if isinstance(v, str) and v
+        ]
+        return values[0] if len(values) == 1 else None
+
+    def _split_joined_filter(
+        self,
+        expr_str: str,
+        datasets: List[OssieDataset],
+        dialect: str,
+        agg_time_dimension: Optional[str],
+    ) -> Optional[Tuple[str, List[str]]]:
+        """Move conditions on related datasets out of `AGG(CASE WHEN cond THEN value END)` into metric filters.
+
+        A MetricFlow SIMPLE metric reads one semantic model, but the dbt -> Ossie side writes a filter through
+        an entity (`{{ Dimension('customer__region') }}`) as a column of the related dataset
+        (`customers.region`). Each such condition becomes a MetricFlow filter again, through the
+        relationship from the value's dataset; conditions on the value's own dataset stay in the CASE.
+        Returns (expression, filter templates), or None when the expression has no such condition or a
+        reference cannot be resolved (the caller then reports it as before).
+        """
+        try:
+            tree = sqlglot.parse_one(expr_str, read=dialect)
+        except sqlglot.errors.SqlglotError:
+            return None
+        if not isinstance(tree, exp.AggFunc) or not isinstance(tree.this, exp.Case):
+            return None
+        case = tree.this
+        ifs = case.args.get("ifs") or []
+        if len(ifs) != 1 or case.args.get("default") is not None:
+            return None
+        condition, value = ifs[0].this, ifs[0].args.get("true")
+        value_owners = {column.table for column in value.find_all(exp.Column)}
+        if len(value_owners) != 1 or "" in value_owners:
+            return None
+        main = value_owners.pop()
+        by_name = {dataset.name: dataset for dataset in datasets}
+        if main not in by_name:
+            return None
+        main_dataset = by_name[main]
+        agg_time = agg_time_dimension or (
+            (self._defaults_from_extensions(main_dataset.nonportable_extensions) or
+             PydanticSemanticModelDefaults(agg_time_dimension="")).agg_time_dimension or None
+        )
+        primary_entity = self._primary_entity_from_extensions(main_dataset.nonportable_extensions) or (
+            main_dataset.primary_key[0] if main_dataset.primary_key and len(main_dataset.primary_key) == 1 else None
+        )
+        entity_to = {}
+        for relationship in getattr(self, "_relationships", []):
+            if relationship.from_dataset == main and len(relationship.from_columns) == 1:
+                entity_to.setdefault(relationship.to, []).append(relationship.from_columns[0])
+
+        def conjuncts(node: exp.Expression) -> List[exp.Expression]:
+            node = node.unnest()
+            if isinstance(node, exp.And):
+                return conjuncts(node.left) + conjuncts(node.right)
+            return [node]
+
+        local: List[exp.Expression] = []
+        templates: List[str] = []
+        for conjunct in conjuncts(condition):
+            owners = {column.table for column in conjunct.find_all(exp.Column)}
+            if owners <= {main, ""}:
+                local.append(conjunct)
+                continue
+            # Held in a parenthesis so a condition that is a bare column can be replaced too.
+            holder = exp.Paren(this=conjunct.copy())
+            references: Dict[str, str] = {}
+            for column in list(holder.find_all(exp.Column)):
+                if column.table == main:
+                    if agg_time and column.name == agg_time:
+                        reference = "{{ TimeDimension('metric_time', 'day') }}"
+                    elif primary_entity:
+                        reference = "{{ Dimension('%s__%s') }}" % (primary_entity, column.name)
+                    else:
+                        return None
+                elif column.table in by_name and len(entity_to.get(column.table, [])) == 1:
+                    entity = entity_to[column.table][0]
+                    field = next((f for f in by_name[column.table].fields or [] if f.name == column.name), None)
+                    if field is None:
+                        return None
+                    reference = (
+                        "{{ TimeDimension('%s__%s', 'day') }}" % (entity, column.name)
+                        if field.is_time_dimension()
+                        else "{{ Dimension('%s__%s') }}" % (entity, column.name)
+                    )
+                else:
+                    return None
+                token = f"ossie_ref_{len(references)}"
+                references[token] = reference
+                column.replace(exp.column(token))
+            sql = holder.this.sql(dialect=dialect)
+            for token, reference in references.items():
+                sql = sql.replace(token, reference)
+            templates.append(sql)
+        if not templates:
+            return None
+        if local:
+            tree.set("this", exp.Case(ifs=[exp.If(this=exp.and_(*local), true=value)]))
+        else:
+            tree.set("this", value)
+        return tree.sql(dialect=dialect), templates
 
     @staticmethod
     def _time_binding_issues(
@@ -298,6 +411,7 @@ class OssieToMSIConverter:
                 measures=[],
                 config=config,
                 defaults=self._defaults_from_extensions(dataset.nonportable_extensions),
+                primary_entity=self._primary_entity_from_extensions(dataset.nonportable_extensions),
             ),
             issues,
         )
@@ -545,6 +659,10 @@ class OssieToMSIConverter:
         if taken_names is None:
             taken_names = {name}
         # --- SIMPLE: single aggregation ---
+        filter_templates: List[str] = []
+        split = self._split_joined_filter(expr_str, datasets, dialect, agg_time_dimension)
+        if split is not None:
+            expr_str, filter_templates = split
         agg_result = _extract_agg_info(expr_str, dialect)
         if agg_result is not None:
             agg, col, percentile, use_discrete = agg_result
@@ -579,7 +697,11 @@ class OssieToMSIConverter:
                             non_additive_dimension=None,
                         ),
                     ),
-                    filter=None,
+                    filter=PydanticWhereFilterIntersection(
+                        where_filters=[PydanticWhereFilter(where_sql_template=t) for t in filter_templates]
+                    )
+                    if filter_templates
+                    else None,
                     metadata=None,
                     config=config,
                 )

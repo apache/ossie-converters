@@ -1969,3 +1969,164 @@ class TestOssieToMSIRoundTrip:
             "net_sales": "SUM(orders.gross - orders.tax)",
             "tax_or_zero": "SUM(COALESCE(orders.tax, 0))",
         }
+
+
+class TestJoinedFilterConditions:
+    """Conditions on a related dataset become MetricFlow filters through the relationship's entity."""
+
+    @staticmethod
+    def _doc(
+        expression: str,
+        *,
+        with_relationship: bool = True,
+        primary_entity: Optional[str] = "order",
+        second_relationship: bool = False,
+    ):
+        dbt_data: dict = {"defaults": {"agg_time_dimension": "ordered_at"}}
+        if primary_entity:
+            dbt_data["primary_entity"] = primary_entity
+        orders = _ossie_dataset(
+            "orders",
+            fields=[
+                _ossie_field("customer_id"),
+                _ossie_field("ordered_at", is_time=True),
+                _ossie_field("channel"),
+                _ossie_field("amount"),
+            ],
+            nonportable_extensions=[OssieNonportableExtension(vendor_name="DBT", data=dbt_data)],
+        )
+        customers = _ossie_dataset(
+            "customers",
+            fields=[
+                _ossie_field("customer_id"),
+                _ossie_field("region", "region_code"),
+                _ossie_field("first_order_on", is_time=True),
+            ],
+            primary_key=["customer_id"],
+            nonportable_extensions=[],
+        )
+        relationships = (
+            [_ossie_relationship("orders_customers", "orders", "customers", ["customer_id"], ["customer_id"])]
+            if with_relationship
+            else []
+        )
+        if second_relationship:
+            relationships.append(
+                _ossie_relationship("orders_sellers", "orders", "customers", ["channel"], ["customer_id"])
+            )
+        relationships = relationships or None
+        return _ossie_doc(
+            datasets=[orders, customers],
+            metrics=[_ossie_metric("filtered_revenue", expression)],
+            relationships=relationships,
+        )
+
+    @staticmethod
+    def _converted(doc: OssieSemanticModel):
+        result = OssieToMSIConverter().convert(doc)
+        metric = next((m for m in result.output.metrics if m.name == "filtered_revenue"), None)
+        return result, metric
+
+    def test_condition_on_a_related_dataset_becomes_a_filter(self) -> None:
+        _, metric = self._converted(
+            self._doc(
+                "SUM(CASE WHEN (customers.region = 'EMEA') AND (orders.channel = 'web') THEN orders.amount END)"
+            )
+        )
+
+        assert metric is not None
+        assert metric.type_params.metric_aggregation_params.semantic_model == "orders"
+        assert metric.type_params.expr == "CASE WHEN channel = 'web' THEN amount END"
+        assert [f.where_sql_template for f in metric.filter.where_filters] == [
+            "{{ Dimension('customer_id__region') }} = 'EMEA'"
+        ]
+
+    def test_bare_condition_and_related_time_dimension(self) -> None:
+        _, metric = self._converted(
+            self._doc(
+                "SUM(CASE WHEN (customers.region) AND (orders.ordered_at >= customers.first_order_on)"
+                " THEN orders.amount END)"
+            )
+        )
+
+        assert metric is not None
+        assert metric.type_params.expr == "amount"
+        assert [f.where_sql_template for f in metric.filter.where_filters] == [
+            "{{ Dimension('customer_id__region') }}",
+            "{{ TimeDimension('metric_time', 'day') }} >= {{ TimeDimension('customer_id__first_order_on', 'day') }}",
+        ]
+
+    def test_own_column_compared_with_a_related_one_uses_the_primary_entity(self) -> None:
+        result, metric = self._converted(
+            self._doc("SUM(CASE WHEN orders.channel = customers.region THEN orders.amount END)")
+        )
+
+        assert metric is not None
+        assert [f.where_sql_template for f in metric.filter.where_filters] == [
+            "{{ Dimension('order__channel') }} = {{ Dimension('customer_id__region') }}"
+        ]
+        orders = next(sm for sm in result.output.semantic_models if sm.name == "orders")
+        assert orders.primary_entity == "order"
+
+    def test_related_dataset_without_a_relationship_is_still_dropped(self) -> None:
+        result, metric = self._converted(
+            self._doc("SUM(CASE WHEN customers.region = 'EMEA' THEN orders.amount END)", with_relationship=False)
+        )
+
+        assert metric is None
+        assert ConverterIssue(ConverterIssueType.UNSUPPORTED_METRIC_EXPRESSION, "filtered_revenue") in result.issues
+
+    def test_own_column_in_a_joined_condition_without_a_primary_entity_is_still_dropped(self) -> None:
+        result, metric = self._converted(
+            self._doc(
+                "SUM(CASE WHEN orders.channel = customers.region THEN orders.amount END)", primary_entity=None
+            )
+        )
+
+        assert metric is None
+        assert ConverterIssue(ConverterIssueType.UNSUPPORTED_METRIC_EXPRESSION, "filtered_revenue") in result.issues
+
+    def test_round_trip_keeps_a_metric_filtered_through_an_entity(self) -> None:
+        doc = self._doc("SUM(CASE WHEN customers.region = 'EMEA' THEN orders.amount END)")
+        manifest = OssieToMSIConverter().convert(doc).output
+        again = OssieToMSIConverter().convert(MSIToOssieConverter().convert(manifest).output)
+
+        metric = next(m for m in again.output.metrics if m.name == "filtered_revenue")
+        assert [f.where_sql_template for f in metric.filter.where_filters] == [
+            "{{ Dimension('customer_id__region') }} = 'EMEA'"
+        ]
+        assert not SemanticManifestValidator().validate_semantic_manifest(again.output).errors
+
+    @pytest.mark.parametrize(
+        "condition",
+        [
+            "customers.region = 'EMEA'",
+            "public.customers.region = 'EMEA'",  # the dataset name with its schema
+        ],
+    )
+    def test_related_column_named_by_dataset_and_field_becomes_a_filter(self, condition: str) -> None:
+        _, metric = self._converted(self._doc(f"SUM(CASE WHEN {condition} THEN orders.amount END)"))
+
+        assert metric is not None
+        assert [f.where_sql_template for f in metric.filter.where_filters] == [
+            "{{ Dimension('customer_id__region') }} = 'EMEA'"
+        ]
+
+    @pytest.mark.parametrize(
+        ("condition", "second_relationship"),
+        [
+            ("c.region = 'EMEA'", False),  # an alias no dataset is named: an Ossie metric has no FROM
+            ("customers.region = 'EMEA'", True),  # the dataset joined twice: which join is not said
+            ("customers.region_code = 'EMEA'", False),  # the source column, not the declared field name
+            ("CUSTOMERS.REGION = 'EMEA'", False),  # not the declared names as written
+        ],
+    )
+    def test_unresolvable_related_column_is_still_dropped(self, condition: str, second_relationship: bool) -> None:
+        result, metric = self._converted(
+            self._doc(
+                f"SUM(CASE WHEN {condition} THEN orders.amount END)", second_relationship=second_relationship
+            )
+        )
+
+        assert metric is None
+        assert ConverterIssue(ConverterIssueType.UNSUPPORTED_METRIC_EXPRESSION, "filtered_revenue") in result.issues
