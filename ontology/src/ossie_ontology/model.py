@@ -1118,6 +1118,11 @@ class OntologyComponent:
         rel = self._relationship_name_map.get(f"{concept.name}.{name}")
         if rel:
             return rel
+
+        # Accept qualified names within the current concept's scope.
+        rel = self._relationship_name_map.get(name)
+        if rel is not None and rel.container is concept:
+            return rel
         for ext in concept.extends:
             rel = self.lookup_concept_relationship(ext, name)
             if rel:

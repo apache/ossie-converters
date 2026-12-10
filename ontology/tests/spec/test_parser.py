@@ -931,3 +931,70 @@ def test_pattern_matching_mapping_is_rejected(
 
     with pytest.raises(ValueError, match="Pattern matching"):
         OssieParser().parse(path)
+
+
+@pytest.mark.parametrize(
+    "relationship_name",
+    ["order_key", "Order.order_key"],
+    ids=["unqualified", "qualified"],
+)
+def test_nested_referent_mapping_relationship_name(
+    specs_dir: Path, tmp_path: Path, relationship_name: str
+):
+    """Nested referent mappings accept qualified relationship names."""
+    source = specs_dir / "AutoOntologyTPCH.yaml"
+    document = yaml.safe_load(source.read_text())
+
+    replacements = 0
+
+    def update_nested_mappings(node):
+        nonlocal replacements
+
+        if isinstance(node, dict):
+            if node.get("relationship") == "order":
+                for mapping in node.get("referent_mappings", []):
+                    if mapping.get("relationship") == "order_key":
+                        mapping["relationship"] = relationship_name
+                        replacements += 1
+
+            for value in node.values():
+                update_nested_mappings(value)
+
+        elif isinstance(node, list):
+            for item in node:
+                update_nested_mappings(item)
+
+    update_nested_mappings(document)
+    assert replacements > 0
+
+    path = tmp_path / "nested_referent_mapping.yaml"
+    path.write_text(yaml.safe_dump(document))
+
+    model = OssieParser().parse(path)
+
+    order = model.ontology.lookup_concept("Order")
+    assert order is not None
+
+    relationship = model.ontology.lookup_concept_relationship(
+        order, "order_key"
+    )
+    assert relationship is not None
+    assert relationship.full_name == "Order.order_key"
+
+    nested_mappings = [
+        child
+        for ontology_mapping in model.ontology_mappings
+        for concept_mapping in ontology_mapping.concept_mappings
+        if concept_mapping.concept.name == "OrderLineItem"
+        for object_mapping in concept_mapping.object_mappings
+        for referent in (object_mapping.referent_mappings or [])
+        if referent.relationship.full_name == "OrderLineItem.order"
+        for child in (referent.referent_mappings or [])
+        if child.relationship.name == "order_key"
+    ]
+
+    assert nested_mappings
+    assert all(
+        mapping.relationship is relationship
+        for mapping in nested_mappings
+    )
