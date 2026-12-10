@@ -827,6 +827,43 @@ def test_temporal_types_power_bi_lacks_are_reported(datatype, expected):
     assert _column(_table(bim, "T"), "C")["dataType"] == "dateTime"
 
 
+def test_a_time_field_round_trips_through_power_bi_datetime_metadata():
+    semantic_model = _minimal()
+    field = semantic_model["datasets"][0]["fields"][0]
+    field["datatype"] = "Time"
+    with pytest.warns(UserWarning, match="time-only data type"):
+        bim = _convert(semantic_model)
+    column = _column(_table(bim, "T"), "C")
+    assert column["formatString"] == "Long Time"
+    assert _annotation(column, "UnderlyingDateTimeDataType") == "Time"
+
+    imported = yaml.safe_load(convert_semantic_model_to_ossie(bim))
+    field = imported["datasets"][0]["fields"][0]
+    assert field["datatype"] == "Time"
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        assert _column(_table(convert_ossie_to_semantic_model(imported), "T"), "C") == column
+
+    field["datatype"] = "DateTime"
+    edited = convert_ossie_to_semantic_model(imported)
+    reimported = yaml.safe_load(convert_semantic_model_to_ossie(edited))
+    assert reimported["datasets"][0]["fields"][0]["datatype"] == "DateTime"
+
+
+def test_a_datetime_annotation_takes_precedence_over_its_format():
+    column = {
+        "name": "C",
+        "sourceColumn": "c",
+        "dataType": "dateTime",
+        "formatString": "Long Date",
+        "annotations": [{"name": "UnderlyingDateTimeDataType", "value": "Time"}],
+    }
+    bim = {"name": "m", "model": {"tables": [{"name": "T", "columns": [column]}]}}
+    imported = yaml.safe_load(convert_semantic_model_to_ossie(bim))
+    assert imported["datasets"][0]["fields"][0]["datatype"] == "Time"
+    assert _column(_table(convert_ossie_to_semantic_model(imported), "T"), "C") == column
+
+
 def test_decimal_precision_power_bi_cannot_guarantee_is_reported():
     """Power BI keeps 4 decimal places; the Ossie `Decimal` leaves scale unspecified.
 

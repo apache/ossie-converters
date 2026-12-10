@@ -56,6 +56,7 @@ from ._common import (
     read_stash,
     sql_identifier,
     text,
+    underlying_datetime_type,
     warn,
     warn_unsupported,
     write_stash,
@@ -532,7 +533,9 @@ def _convert_column(column, table_scope, table_name=None, row_columns=None):
 
     field = {"name": name, "expression": expression}
 
-    datatype = _map_datatype(column.get("dataType"), column.get("formatString"), scope)
+    tmsl_type = column.get("dataType")
+    datatype = underlying_datetime_type(column) if tmsl_type == "dateTime" else None
+    datatype = datatype or _map_datatype(tmsl_type, column.get("formatString"), scope)
     if datatype:
         field["datatype"] = datatype
     if column.get("description"):
@@ -565,8 +568,8 @@ def _convert_column(column, table_scope, table_name=None, row_columns=None):
 def _is_reversible_datatype(tmsl_type, datatype):
     if not tmsl_type:
         return True
-    if datatype == "Date" and tmsl_type == "dateTime":
-        # Date is re-exported as dateTime plus a date-only format string.
+    if datatype in ("Date", "Time") and tmsl_type == "dateTime":
+        # The Power BI metadata carries the logical type even though both use dateTime.
         return True
     if tmsl_type == "decimal":
         # The type survives, but the scale does not: Power BI keeps exactly 4 decimal
@@ -600,8 +603,7 @@ def _map_datatype(tmsl_type, format_string, scope):
     if tmsl_type in ("binary", "variant"):
         warn(scope, f"'{tmsl_type}' has no portable equivalent; mapped to 'Opaque'")
     elif tmsl_type == "dateTime" and is_date_only_format(format_string):
-        # Power BI has no date-only data type; a date-only format string is the only
-        # signal that the column is conceptually a Date.
+        # A date-only format also identifies Date when no annotation is available.
         return "Date"
     return datatype
 

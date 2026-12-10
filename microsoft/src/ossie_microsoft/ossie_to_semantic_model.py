@@ -57,7 +57,9 @@ from ._common import (
     PORTABLE_SQL,
     RELATIONSHIP_CARDINALITY_METADATA,
     RELATIONSHIP_ENDPOINT_METADATA,
+    TIME_ONLY_FORMAT,
     TMSL_TO_OSSIE_DATATYPE,
+    UNDERLYING_DATETIME_TYPE_ANNOTATION,
     VENDOR,
     ConversionError,
     dialect_expressions,
@@ -66,6 +68,7 @@ from ._common import (
     read_stash,
     sql_identifier,
     sql_identifier_name,
+    underlying_datetime_type,
     warn,
     warn_unsupported,
 )
@@ -780,10 +783,12 @@ def _convert_field(field, dataset_scope, resolve_column, source_path, dataset_na
         dropped_properties.append("datatype")
     if field.get("description"):
         column["description"] = field["description"]
-    if field.get("datatype") == "Date" and "formatString" not in stash:
-        # Power BI has no date-only data type, so date-only intent is carried by the
-        # format string. See `_common.is_date_only_format` for the inverse.
-        column["formatString"] = DATE_ONLY_FORMAT
+    logical_type = field.get("datatype")
+    if "formatString" not in stash and logical_type != underlying_datetime_type(stash):
+        if logical_type == "Date":
+            column["formatString"] = DATE_ONLY_FORMAT
+        elif logical_type == "Time":
+            column["formatString"] = TIME_ONLY_FORMAT
 
     # Whatever the import could not represent, including a `dataType` the portable
     # vocabulary could not reproduce. `setdefault` so a preserved value -- notably a
@@ -791,6 +796,7 @@ def _convert_field(field, dataset_scope, resolve_column, source_path, dataset_na
     for key, value in stash.items():
         if key not in _COLUMN_CONTROL_KEYS:
             column.setdefault(key, value)
+    _apply_underlying_datetime_type(column, logical_type)
     _apply_ai_context(column, field.get("ai_context"))
     record(
         "field", source_path, field, "placeholder" if placeholder else "translated",
@@ -833,6 +839,9 @@ def _column_datatype(field, stash, scope):
     Apache Ossie ``datatype``, the edit wins and the stashed type is stale.
     """
     datatype = field.get("datatype")
+    if datatype == "Time" and underlying_datetime_type(stash) == "Time":
+        # The model already stores Power BI's date part; re-export loses nothing new.
+        return OSSIE_TO_TMSL_DATATYPE[datatype]
     stashed = stash.get("dataType")
     if stashed is not None and TMSL_TO_OSSIE_DATATYPE.get(stashed) == datatype:
         return stashed
@@ -1261,6 +1270,24 @@ def _endpoints_exist(scope, table_columns, from_table, from_column, to_table, to
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
+
+
+def _apply_underlying_datetime_type(column, datatype):
+    original = underlying_datetime_type(column)
+    if datatype == "Time" or (datatype == "Date" and original == "Time"):
+        _set_annotation(column, UNDERLYING_DATETIME_TYPE_ANNOTATION, datatype)
+    elif original and datatype and original != datatype:
+        # An edit to the portable type takes precedence over the imported annotation.
+        remaining = [
+            entry
+            for entry in column["annotations"]
+            if not isinstance(entry, dict)
+            or entry.get("name") != UNDERLYING_DATETIME_TYPE_ANNOTATION
+        ]
+        if remaining:
+            column["annotations"] = remaining
+        else:
+            del column["annotations"]
 
 
 def _apply_ai_context(target, ai_context):

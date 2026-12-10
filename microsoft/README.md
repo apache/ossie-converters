@@ -64,6 +64,8 @@ Microsoft's Tabular Object Model (TOM) can load and structurally validate export
 `model.bim` files, serialize them to canonical TMDL, and read a split TMDL Power BI
 project back into TMSL, entirely offline. It is deliberately optional because TOM is
 proprietary Microsoft-licensed software. TMSL conversion remains independent of .NET.
+Install the **.NET 10 LTS SDK** before restoring TOM. If you already have a `.tom/`
+directory from an earlier version, rerun the restore command to update its runtime config.
 
 ```bash
 uv sync --extra tom
@@ -81,9 +83,9 @@ result.raise_for_errors()
 ```
 
 Set `OSSIE_MICROSOFT_TOM_ASSEMBLIES` when the assemblies live somewhere other than
-`.tom/assemblies`. The assemblies target `net8.0` and are platform-neutral for offline
-validation, so this works on Linux, macOS and Windows; the only native payload in the
-package is the MSAL authentication broker, which offline validation never loads. This
+`.tom/assemblies`. The converter hosts TOM on .NET 10 and works offline on
+Linux, macOS and Windows; the only native payload in the package is the MSAL
+authentication broker, which offline validation never loads. This
 validation checks TMSL structure and object references. **Offline
 TOM does not parse or validate DAX**, including syntax, function names, arity, or column
 references, so use a separate DAX parser when that guarantee is required.
@@ -428,6 +430,7 @@ including failed output writes, produce an `Error: ...` diagnostic and exit 1.
 | `column.sourceColumn` | field `expression` (`ANSI_SQL` dialect) |
 | calculated `column.expression` | field `expression` (`DAX` dialect) |
 | `column.dataType` | field `datatype` |
+| `dateTime` column with `UnderlyingDateTimeDataType: Date` / `Time` annotation | field `datatype: Date` / `Time` |
 | `column.isKey` / `column.isUnique` | `primary_key` / `unique_keys` |
 | temporal `dataType` or `dataCategory: Time` | `field.dimension.is_time` |
 | `table.measures[]` | `datasets[].metrics` when the measure aggregates one dataset; otherwise model-root `metrics[]` (`DAX` dialect). Export places each dataset-scoped metric on its declaring table and resolves unqualified SQL names there. Measure names are unique model-wide in Power BI; export renames collisions `_2`, `_3`, … |
@@ -510,20 +513,24 @@ date-only, time-only or timezone-aware member: every temporal value is stored as
 | `decimal` | `Decimal` | "Fixed Decimal Number": exact, 19 digits, 4 after the point; narrowed, and reported unless the column was imported from Power BI |
 | `double` | `Float` | "Decimal Number": 64-bit floating point, approximate |
 | `boolean` | `Boolean` | |
-| `dateTime` | `DateTime`, or `Date` when the format string has no time part | |
+| `dateTime` | `DateTime`, `Date`, or `Time` | Desktop's `UnderlyingDateTimeDataType` annotation takes precedence; otherwise a date-only format maps to `Date` |
 | `binary`, `variant` | `Opaque` | no portable equivalent; reported |
 | `automatic`, `unknown` | *(omitted)* | the engine has not resolved a type |
 
 Consequences worth knowing:
 
-- **Date-only intent lives in the format string.** A `dateTime` column formatted with
-  only date tokens is imported as `Date`; an exported `Date` field gets a date-only
-  format string back. Quoted literals and backslash escapes are stripped before tokens
-  are detected, so the `h` in `"month" mmm yyyy` is display text, not an hour token. Note
+- **Date-only formatting is the fallback.** An unannotated `dateTime` column formatted
+  with only date tokens is imported as `Date`; an exported `Date` field gets a date-only
+  format string if none was preserved. Quoted literals and backslash escapes are stripped
+  before tokens are detected, so the `h` in `"month" mmm yyyy` is display text, not an hour token. Note
   also that in these VBA-style format strings `m` means *month* unless it directly
   follows an hour token, which is why minutes are written `n`.
-- **`Time` and `DateTimeTz` do not survive export.** They collapse onto `dateTime`,
-  gaining a date part or losing a UTC offset respectively. Both cases are reported.
+- **`Time` round-trips as a logical type.** Export writes a `dateTime` column with the
+  `UnderlyingDateTimeDataType` annotation set to `Time`. The converter still warns when
+  exporting an authored `Time` field because Power BI stores it with a date part. A
+  time-only display format alone does not change an unannotated `DateTime` into `Time`.
+- **`DateTimeTz` does not survive export.** It maps to `dateTime` and loses the UTC
+  offset; the converter reports this.
 - **`Decimal` does not survive export beyond 4 decimal places.** Power BI's "Fixed
   Decimal Number" is exact to 19 digits with exactly 4 after the point, while an Apache
   Ossie `Decimal` leaves precision and scale unspecified, so the converter cannot prove a
