@@ -144,6 +144,10 @@ original Sigma name unless you renamed the metric in Ossie. For unnamed metrics
 and relationships, export omits `name` until you edit the generated alias or
 ID-based name in Ossie.
 
+On export, a dataset-scoped metric that references another dataset in SQL is
+omitted and reported as `CROSS_DATASET_METRIC_DROPPED`. A preserved native
+Sigma formula still takes precedence over the SQL fallback.
+
 ### Expression translation
 
 Sigma's formula language is not SQL, so `ossie_sigma.sigma_formula` tokenizes and parses formulas

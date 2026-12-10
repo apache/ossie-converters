@@ -142,25 +142,40 @@ def _export_name(name: Optional[str], ext: dict[str, Any]) -> Optional[str]:
     return None if ext.get("id") and name == ext["id"] else name
 
 
-def _has_scoped_source_column(metric: OssieMetric) -> bool:
-    """Whether a dataset metric reads `source.column`, which Sigma cannot safely model."""
+def _dataset_metric_issue(metric: OssieMetric, dataset_name: str) -> ConverterIssue | None:
+    """Check the SQL fallback only when no native Sigma formula takes precedence."""
     native = (_sigma_ext(metric) or {}).get("native") or {}
     formula = native.get("formula") if isinstance(native, dict) else None
     if isinstance(formula, str) and formula.strip():
-        return False
+        return None
     if sigma_dialect_text(metric.expression) is not None:
-        return False
+        return None
     sql = preferred_sql_expression(metric.expression)
     if sql is None:
-        return False
+        return None
     try:
         tree = sqlglot.parse_one(sql.expression, read=SQL_DIALECT_READERS[sql.dialect])
     except (ParseError, TokenError):
-        return False
-    return any(
-        len(column.parts) == 2 and column.table.casefold() == "source"
-        for column in tree.find_all(sqlglot.exp.Column)
-    )
+        return None
+    for column in tree.find_all(sqlglot.exp.Column):
+        if not column.table:
+            continue
+        if len(column.parts) == 2 and column.table.casefold() == "source":
+            return ConverterIssue(
+                ConverterIssueType.EXPRESSION_NOT_TRANSLATABLE,
+                f"{dataset_name}.{metric.name}",
+                "Metric references source.column. Sigma metrics must reference modeled "
+                "element columns, and this converter cannot prove which physical column "
+                "the source reference denotes, so the metric was omitted.",
+            )
+        if len(column.parts) != 2 or column.table != dataset_name:
+            return ConverterIssue(
+                ConverterIssueType.CROSS_DATASET_METRIC_DROPPED,
+                f"{dataset_name}.{metric.name}",
+                f"Metric references {column.sql()} outside its declaring dataset "
+                f"{dataset_name!r} and was omitted.",
+            )
+    return None
 
 
 def _resolve_formula(
@@ -287,22 +302,11 @@ class OssieToSigmaConverter:
                     continue
             metrics_by_element.setdefault(element_id, []).append(metric)
 
-        # A Sigma metric belongs to one table element. Dataset-scoped Ossie metrics
-        # already name that element, and their bare field references are meaningful
-        # only there. Keep model-scoped metrics above on their existing placement
-        # path; this only adds the dataset-scoped collection to its declaring element.
         for dataset in model.datasets:
             for metric in dataset.metrics or []:
-                if _has_scoped_source_column(metric):
-                    issues.append(
-                        ConverterIssue(
-                            ConverterIssueType.EXPRESSION_NOT_TRANSLATABLE,
-                            f"{dataset.name}.{metric.name}",
-                            "Metric references source.column. Sigma metrics must reference modeled "
-                            "element columns, and this converter cannot prove which physical column "
-                            "the source reference denotes, so the metric was omitted.",
-                        )
-                    )
+                issue = _dataset_metric_issue(metric, dataset.name)
+                if issue is not None:
+                    issues.append(issue)
                     continue
                 metrics_by_element.setdefault(dataset_element_id[dataset.name], []).append(metric)
 
