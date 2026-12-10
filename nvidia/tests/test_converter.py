@@ -591,6 +591,98 @@ def test_a_relationship_named_by_a_sql_attribute_field_keeps_its_column() -> Non
     ] == [sql]
 
 
+def test_a_metric_exported_over_a_sql_attribute_keeps_its_stored_query() -> None:
+    """Earlier exports named a metric's column by a single-column SQL attribute."""
+    analysis_sql = (
+        'SELECT SUM(orders.subtotal) AS "recent_subtotal" '
+        'FROM "analytics"."public"."orders" AS "orders" '
+        "WHERE orders.order_date > '2020-01-01'"
+    )
+    native = yaml.safe_load(_auto_ontology_yaml())
+    orders = next(
+        term for term in native["semantic_layer"]["terms"] if term["name"] == "orders"
+    )
+    native["semantic_layer"]["sql_attributes"]["manual"].append(
+        {
+            "id": "big-subtotal",
+            "name": "big_subtotal",
+            "description": "",
+            "sql": 'SELECT subtotal AS "big_subtotal" '
+            'FROM "analytics"."public"."orders" AS "orders" WHERE subtotal > 100',
+            "sql_column_is": [],
+            "term_id": orders["id"],
+        }
+    )
+    native["semantic_layer"]["custom_analyses"].append(
+        {
+            "id": "recent-subtotal",
+            "name": "recent_subtotal",
+            "description": "",
+            "sql": analysis_sql,
+            "sql_column_is": [],
+        }
+    )
+    ossie = yaml.safe_load(convert_auto_ontology_to_ossie(yaml.safe_dump(native)))
+    metric = next(m for m in ossie["metrics"] if m["name"] == "recent_subtotal")
+    # The form an earlier export wrote.
+    metric["expression"]["nonportable_dialects"][0]["expression"] = (
+        "SUM(orders.big_subtotal)"
+    )
+    _native_extension(metric)["ossie_expression"] = "SUM(orders.big_subtotal)"
+
+    restored = yaml.safe_load(convert_ossie_to_auto_ontology(yaml.safe_dump(ossie)))
+
+    [analysis] = [
+        analysis
+        for analysis in restored["semantic_layer"]["custom_analyses"]
+        if analysis["name"] == "recent_subtotal"
+    ]
+    assert analysis["sql"] == analysis_sql
+
+
+@pytest.mark.parametrize(
+    ("dialect", "is_column"),
+    [
+        ("ANSI_SQL", True),
+        ("SNOWFLAKE", True),
+        ("BIGQUERY", False),
+        ("DATABRICKS", False),
+    ],
+)
+def test_a_double_quoted_field_is_a_column_only_where_quotes_name_one(
+    dialect: str, is_column: bool
+) -> None:
+    ossie = yaml.safe_load(_ossie_yaml())
+    orders = next(d for d in ossie["datasets"] if d["name"] == "orders")
+    orders["fields"].append(
+        {
+            "name": "channel",
+            "expression": {
+                "nonportable_dialects": [{"dialect": dialect, "expression": '"web"'}]
+            },
+        }
+    )
+
+    native = yaml.safe_load(convert_ossie_to_auto_ontology(yaml.safe_dump(ossie)))
+
+    term = next(t for t in native["semantic_layer"]["terms"] if t["name"] == "orders")
+    column_attributes = [a["name"] for a in term["columns_attributes"]]
+    sql_attributes = [
+        attribute["sql"]
+        for group in native["semantic_layer"]["sql_attributes"].values()
+        for attribute in group
+        if attribute["name"] == "channel"
+    ]
+    if is_column:
+        assert "channel" in column_attributes
+        assert sql_attributes == []
+    else:
+        # In these dialects "web" is a string, so the field is no column.
+        assert "channel" not in column_attributes
+        [sql] = sql_attributes
+        assert sql.startswith('SELECT "web" AS "channel"')
+
+
 def test_a_composite_key_and_an_independent_link_are_kept_apart() -> None:
     native = _physical_fk_native(
         ["region", "referrer_code"],

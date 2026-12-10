@@ -66,7 +66,7 @@ The same conversions are available from Python as
 | Ossie | Auto Ontology |
 |---|---|
 | Dataset | Term representing one catalog table |
-| Field backed by one column | Term column attribute |
+| Field backed by one column (bare, or double-quoted in `ANSI_SQL`, `OSSIE_SQL_2026` or `SNOWFLAKE`) | Term column attribute |
 | Field `datatype` | Physical type of that column |
 | Computed field | SQL attribute |
 | Metric | Custom analysis |
