@@ -365,3 +365,33 @@ def test_unchanged_key_coverage_advisories_do_not_block_deployment():
     model = yaml.safe_load(fixture("retail.ossie.yaml"))
     model["relationships"][0]["to_columns"] = ["segment"]
     assert "retail.ossie.yaml" in _deploy(model).value
+
+
+def test_deploy_preserves_verifiable_dialect_alternatives_and_warns_on_the_rest():
+    model = yaml.safe_load(fixture("retail.ossie.yaml"))
+    metric = model["datasets"][0]["metrics"][0]
+    metric["expression"]["nonportable_dialects"] = [
+        {"dialect": "ANSI_SQL", "expression": "SUM(amount)"},
+        {"dialect": "BIGQUERY", "expression": "SUM(orders.amount)"},
+        {"dialect": "SNOWFLAKE", "expression": "SUM(source.o_totalprice)"},
+        {"dialect": "POSTGRES", "expression": "COUNT(*)"},
+        {"dialect": "DAX", "expression": "SUM(orders[amount])"},
+        {"dialect": "DATABRICKS", "expression": "SUM(amount)"},
+    ]
+    result = _deploy(model)
+    deployed = yaml.safe_load(result.value["retail.ossie.yaml"])
+    entries = deployed["datasets"][0]["metrics"][0]["expression"]["nonportable_dialects"]
+    assert {entry["dialect"] for entry in entries} == {"ANSI_SQL", "BIGQUERY", "DATABRICKS"}
+    assert next(entry for entry in entries if entry["dialect"] == "ANSI_SQL")["expression"] == (
+        "SUM(amount)"
+    )
+    assert next(entry for entry in entries if entry["dialect"] == "BIGQUERY")["expression"] == (
+        "SUM(orders.amount)"
+    )
+    assert next(entry for entry in entries if entry["dialect"] == "DATABRICKS")["expression"] == (
+        "MEASURE(source.revenue)"
+    )
+    warnings = [str(w) for w in result.warnings if "metrics[revenue]" in w.path]
+    assert any("SNOWFLAKE" in warning for warning in warnings)
+    assert any("POSTGRES" in warning for warning in warnings)
+    assert any("DAX" in warning for warning in warnings)

@@ -154,8 +154,8 @@ To run the SQL:
 - `sql` is the portable expression, in OSSIE_SQL_2026. The package translates it.
 - The `DATABRICKS` entry of `nonportable_dialects` is native Databricks SQL. The package writes
   it to the metric view as it is written.
-- The package does not read another entry of `nonportable_dialects`. The meaning of an entry is
-  the meaning of its dialect.
+- The package does not use another entry of `nonportable_dialects` to build a Databricks metric
+  view. The meaning of an entry is the meaning of its dialect.
 
 | Object | `deploy` and `compile-wide-table-query` use |
 |---|---|
@@ -206,9 +206,12 @@ of warnings. The CLI writes each warning to stderr as `[CODE] at <path>: <messag
   each field is the dimension of the same name, and each dataset-scoped metric evaluates
   `MEASURE(source.<metric>)` and keeps its `sql` when that expression reads only fields. Keys,
   relationships, model-scoped metrics, and metadata are unchanged, and must refer to members
-  of the views. For dataset-scoped metrics, the rewritten model discards the original
-  `nonportable_dialects` entries and replaces them with the Databricks measure reference;
-  expressions for other dialects are not retained.
+  of the views. For dataset-scoped metrics, deploy replaces the Databricks alternative with the
+  measure reference. It retains other SQL dialect alternatives when the Ossie validator can parse
+  them and their column references resolve to exposed fields; expressions with subqueries or
+  wildcards and non-SQL or unparseable alternatives are omitted with a warning. Source columns
+  are not exposed by the view, so alternatives that read them are also omitted with a warning.
+  This reference check does not establish that every dialect can evaluate the Databricks view.
 - `wrap` makes an existing metric view one dataset, also when the view joins several tables: its
   dimensions and measures are defined over the joined rows. It keeps every measure as
   `MEASURE(source.<measure>)`. It also writes `sql` for a measure when each input of the measure
