@@ -53,6 +53,8 @@ _SIMPLE_COLUMN = re.compile(
 )
 # A name tools can write unquoted, as in an ontology mapping's ``dataset.field``.
 _PLAIN_NAME = re.compile(r"[^\W\d]\w*")
+# Names SQL reads as a literal rather than a column when they are left bare.
+_SQL_LITERAL_NAMES = frozenset({"null", "true", "false"})
 _CAMEL_BOUNDARY = re.compile(r"(?<=[^\W_])(?=[A-Z][a-z])|(?<=[a-z0-9])(?=[A-Z])")
 _NAME_SEPARATORS = re.compile(r"[\W_]+")
 _WORD_SEPARATORS = re.compile(r"[\s_-]+")
@@ -2151,7 +2153,9 @@ def _field_columns(
             )
         except AutoOntologyConversionError:
             continue
-        column = _passthrough_source_column(field, expression, dataset_name, table_name)
+        # Keys and relationships name a column, so an SQL attribute that
+        # projects one, as earlier exports bound them, still resolves to it.
+        column = _simple_source_column(expression, dataset_name, table_name)
         if column:
             columns.setdefault(name, column)
     return columns
@@ -2350,6 +2354,9 @@ def _substitute_field_refs(
             continue
         table_name = str(datasets[dataset_name]["source"]["table"])
         simple = _simple_source_column(field_expr, dataset_name, table_name)
+        if simple and field_expr.strip().endswith('"'):
+            # Inline the parsed identifier instead, which keeps its quotes.
+            simple = None
         if simple == column.name:
             continue
         replacement = _inline_field_expression(
@@ -2890,7 +2897,11 @@ def _ossie_expression(expression: str, dialect: str = "ANSI_SQL") -> dict[str, A
 
 def _ossie_column_expression(column: str) -> dict[str, Any]:
     """Render one physical identifier, not a SQL expression or a name path."""
-    if not re.fullmatch(_BARE_COLUMN, column) or column.casefold() in _SQL_RESERVED_NAMES:
+    if (
+        not re.fullmatch(_BARE_COLUMN, column)
+        or column.casefold() in _SQL_RESERVED_NAMES
+        or column.casefold() in _SQL_LITERAL_NAMES
+    ):
         column = exp.to_identifier(column, quoted=True).sql()
     return _ossie_expression(column)
 

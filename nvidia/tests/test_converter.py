@@ -462,13 +462,17 @@ def test_foreign_keys_covering_a_composite_primary_key_stay_one_relationship() -
     }
 
 
+_QUOTED_WORDS = {"select", "from", "null", "true", "false"}
+
+
 @pytest.mark.parametrize(
     ("source_columns", "target_columns"),
     [
         (["Account Ref", "tenant.code"], ["Account Key", 'Tenant "Code"']),
         (["select", "source_scope"], ["from", "target_scope"]),
+        (["null", "false"], ["true", "target_scope"]),
     ],
-    ids=["spaces-dots-and-quotes", "reserved-identifiers"],
+    ids=["spaces-dots-and-quotes", "reserved-identifiers", "literal-names"],
 )
 def test_relationship_fields_reference_quoted_physical_columns(
     source_columns: list[str], target_columns: list[str]
@@ -490,11 +494,101 @@ def test_relationship_fields_reference_quoted_physical_columns(
             assert field in fields
             expression = fields[field]["expression"]["nonportable_dialects"][0]["expression"]
             assert _simple_source_column(expression, ds["name"], "") == raw
-            if not raw.replace("_", "").isalnum() or raw in {"select", "from"}:
+            if not raw.replace("_", "").isalnum() or raw in _QUOTED_WORDS:
                 assert expression == '"' + raw.replace('"', '""') + '"'
     assert datasets[relationship["to"]]["primary_key"] == relationship["to_columns"]
     restored = yaml.safe_load(convert_ossie_to_auto_ontology(exported))
     assert restored["data_layer"]["foreign_keys"] == native["data_layer"]["foreign_keys"]
+
+
+@pytest.mark.parametrize(
+    ("column", "reference"),
+    [("AccountRef", 'orders."AccountRef"'), ("select", 'orders."select"')],
+    ids=["mixed-case", "reserved"],
+)
+def test_a_metric_keeps_the_quotes_of_a_quoted_source_column(
+    column: str, reference: str
+) -> None:
+    ossie = yaml.safe_load(_ossie_yaml())
+    orders = next(d for d in ossie["datasets"] if d["name"] == "orders")
+    orders["fields"].append(
+        {
+            "name": "account",
+            "expression": {
+                "nonportable_dialects": [
+                    {"dialect": "ANSI_SQL", "expression": f'"{column}"'}
+                ]
+            },
+        }
+    )
+    ossie["metrics"] = [
+        {
+            "name": "accounts",
+            "expression": {
+                "nonportable_dialects": [
+                    {"dialect": "ANSI_SQL", "expression": "COUNT(DISTINCT orders.account)"}
+                ]
+            },
+        }
+    ]
+
+    native = yaml.safe_load(convert_ossie_to_auto_ontology(yaml.safe_dump(ossie)))
+
+    [analysis] = native["semantic_layer"]["custom_analyses"]
+    assert f"COUNT(DISTINCT {reference})" in analysis["sql"]
+
+
+def test_a_relationship_named_by_a_sql_attribute_field_keeps_its_column() -> None:
+    """Earlier exports named a key column by a single-column SQL attribute."""
+    sql = (
+        'SELECT customer_id AS "Customer Ref" FROM "analytics"."public"."orders" '
+        'AS "orders" WHERE subtotal > 100'
+    )
+    ossie = yaml.safe_load(_ossie_yaml())
+    orders = next(d for d in ossie["datasets"] if d["name"] == "orders")
+    orders["fields"].append(
+        {
+            "name": "customer_ref",
+            "expression": {
+                "nonportable_dialects": [
+                    {"dialect": "ANSI_SQL", "expression": "customer_id"}
+                ]
+            },
+            "nonportable_extensions": [
+                {
+                    "vendor_name": "NVIDIA_AUTO_ONTOLOGY",
+                    "data": {
+                        "entity": "sql_attribute",
+                        "sql": sql,
+                        "ossie_expression": "customer_id",
+                    },
+                }
+            ],
+        }
+    )
+    [relationship] = ossie["relationships"]
+    relationship["from_columns"] = ["customer_ref"]
+
+    native = yaml.safe_load(convert_ossie_to_auto_ontology(yaml.safe_dump(ossie)))
+
+    columns = {
+        column["id"]: (table["name"], column["name"])
+        for database in native["data_layer"]["databases"]
+        for schema in database["schemas"]
+        for table in schema["tables"]
+        for column in table["columns"]
+    }
+    assert ("orders", "customer_ref") not in columns.values()
+    assert [
+        (columns[fk["source_column_id"]], columns[fk["target_column_id"]])
+        for fk in native["data_layer"]["foreign_keys"]
+    ] == [(("orders", "customer_id"), ("customers", "customer_id"))]
+    assert [
+        attribute["sql"]
+        for group in native["semantic_layer"]["sql_attributes"].values()
+        for attribute in group
+        if attribute["name"] == "customer_ref"
+    ] == [sql]
 
 
 def test_a_composite_key_and_an_independent_link_are_kept_apart() -> None:
