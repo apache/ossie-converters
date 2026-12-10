@@ -115,9 +115,27 @@ _BIGQUERY_BACKTICK_UNESCAPE_RE = re.compile(r"\\([`\\])")
 # Ossie models this" and "this survived in an opaque vendor blob".
 #
 # These catalogues list constructs with *semantic* meaning -- security, navigation,
-# calculation, localization. Purely presentational TMSL properties (`isHidden`,
-# `displayFolder`, `formatString`) are preserved just as faithfully but are not reported,
-# because a warning on every cosmetic property would bury the ones that matter.
+# calculation, localization. `isHidden`, `displayFolder`, and a representable
+# `summarizeBy` are mapped to `extended_metadata` instead of being reported.
+# `formatString` stays in the stash and is not reported, because a warning on every
+# format string would bury the losses that matter.
+
+# Power BI `summarizeBy` -> Ossie `extended_metadata.default_aggregation`.
+# `default` and any unknown value are not in this table: they stay in the stash.
+SUMMARIZE_BY_TO_DEFAULT_AGGREGATION = {
+    "sum": "sum",
+    "average": "avg",
+    "min": "min",
+    "max": "max",
+    "count": "count",
+    "distinctCount": "count_distinct",
+    "none": "none",
+}
+DEFAULT_AGGREGATION_TO_SUMMARIZE_BY = {
+    value: key for key, value in SUMMARIZE_BY_TO_DEFAULT_AGGREGATION.items()
+}
+# Ossie aggregations the Power BI `summarizeBy` enum cannot express.
+UNREPRESENTABLE_DEFAULT_AGGREGATIONS = frozenset({"median", "stddev", "variance"})
 TMSL_UNSUPPORTED_MODEL = {
     "roles": "row-level security roles",
     "perspectives": "perspectives",
@@ -343,6 +361,120 @@ def read_stash(obj):
                 f"understands {STASH_VERSION}); upgrade ossie-microsoft")
         return data
     return {}
+
+
+def lift_extended_metadata(stash, *, include_aggregation, scope):
+    """Move portable presentation properties from a POWER_BI stash onto extended_metadata.
+
+    Mapped keys are removed from ``stash`` so the same fact is not stored twice.
+    ``summarizeBy`` values Ossie cannot represent stay in the stash and are reported.
+
+    A Power BI ``displayFolder`` separates multiple folders with ``;``. Each folder
+    becomes one ``group_labels`` entry. A backslash stays inside that entry: Ossie
+    group labels are not a hierarchy, so a nested folder is one label, not a path.
+    Joining the labels with ``;`` reproduces the original folder string.
+    """
+    metadata = {}
+    if "isHidden" in stash:
+        raw = stash["isHidden"]
+        if isinstance(raw, bool):
+            metadata["hidden"] = raw
+            del stash["isHidden"]
+        else:
+            warn(scope, f"isHidden {raw!r} is not a boolean; kept in nonportable_extensions")
+    if "displayFolder" in stash:
+        raw = stash["displayFolder"]
+        if isinstance(raw, str):
+            if raw:
+                metadata["group_labels"] = raw.split(";")
+            del stash["displayFolder"]
+        else:
+            warn(
+                scope,
+                f"displayFolder {raw!r} is not a string; kept in nonportable_extensions",
+            )
+    if include_aggregation and "summarizeBy" in stash:
+        raw = stash["summarizeBy"]
+        mapped = SUMMARIZE_BY_TO_DEFAULT_AGGREGATION.get(raw)
+        if mapped is not None:
+            metadata["default_aggregation"] = mapped
+            del stash["summarizeBy"]
+        elif raw == "default":
+            warn(
+                scope,
+                "summarizeBy 'default' is the Power BI engine default, not an Ossie "
+                "aggregation; default_aggregation omitted and the value kept in "
+                "nonportable_extensions",
+            )
+        else:
+            warn(
+                scope,
+                f"summarizeBy {raw!r} is not an Ossie default_aggregation; omitted and "
+                "kept in nonportable_extensions",
+            )
+    return metadata or None
+
+
+def apply_extended_metadata(target, source, *, include_aggregation, scope):
+    """Write Power BI presentation properties from ``extended_metadata``.
+
+    A property that is present replaces a stashed copy already copied onto
+    ``target``. A value Power BI cannot represent is omitted, including a stashed
+    ``summarizeBy`` that would contradict it. Absent properties leave the stash
+    alone, so a document written before this mapping still round-trips.
+    """
+    metadata = source.get("extended_metadata")
+    if metadata is None:
+        return
+    if not isinstance(metadata, dict):
+        warn(scope, "extended_metadata is not an object; ignored")
+        return
+    if "hidden" in metadata:
+        hidden = metadata["hidden"]
+        if isinstance(hidden, bool):
+            target["isHidden"] = hidden
+        else:
+            target.pop("isHidden", None)
+            warn(scope, "extended_metadata.hidden must be a boolean; isHidden omitted")
+    if "group_labels" in metadata:
+        labels = metadata["group_labels"]
+        if isinstance(labels, list) and all(isinstance(label, str) for label in labels):
+            if any(";" in label for label in labels):
+                warn(
+                    scope,
+                    "a group label contains ';', which Power BI uses to separate "
+                    "display folders; displayFolder may be ambiguous",
+                )
+            if labels:
+                target["displayFolder"] = ";".join(labels)
+            else:
+                target.pop("displayFolder", None)
+        else:
+            target.pop("displayFolder", None)
+            warn(
+                scope,
+                "extended_metadata.group_labels must be a list of strings; "
+                "displayFolder omitted",
+            )
+    if include_aggregation and "default_aggregation" in metadata:
+        value = metadata["default_aggregation"]
+        summarize = DEFAULT_AGGREGATION_TO_SUMMARIZE_BY.get(value)
+        if summarize is not None:
+            target["summarizeBy"] = summarize
+        else:
+            target.pop("summarizeBy", None)
+            if value in UNREPRESENTABLE_DEFAULT_AGGREGATIONS:
+                warn(
+                    scope,
+                    f"default_aggregation {value!r} has no Power BI summarizeBy; "
+                    "summarizeBy omitted",
+                )
+            else:
+                warn(
+                    scope,
+                    f"default_aggregation {value!r} is not an Ossie aggregation; "
+                    "summarizeBy omitted",
+                )
 
 
 def write_stash(obj, data):

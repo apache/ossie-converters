@@ -1083,9 +1083,15 @@ def test_dataset_stash_preserves_partitions_and_annotations(model):
 
 
 def test_field_stash_preserves_format_string_and_display_folder(model):
-    stash = read_stash(_field(_dataset(model, "Sales"), "Amount"))
+    field = _field(_dataset(model, "Sales"), "Amount")
+    stash = read_stash(field)
     assert stash["formatString"] == "#,0.00"
-    assert stash["summarizeBy"] == "sum"
+    assert "summarizeBy" not in stash
+    assert "displayFolder" not in stash
+    assert field["extended_metadata"] == {
+        "default_aggregation": "sum",
+        "group_labels": ["Financials"],
+    }
 
 
 def test_metric_stash_records_the_home_table(model):

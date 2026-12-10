@@ -21,9 +21,11 @@ Concepts that exist in both formats are mapped to the Apache Ossie core: model n
 description, tables -> datasets, columns -> fields, measures -> metrics, relationships ->
 relationships, and ``OssieAIContext`` annotations -> AI context.
 
-Power BI constructs with no Apache Ossie counterpart -- format strings, display folders,
-perspectives, row-level security, KPIs, hierarchies, partitions, calculation groups,
-cross-filter direction and so on -- are not discarded. They are preserved verbatim in a
+``isHidden`` and ``displayFolder`` on columns and measures, and a ``summarizeBy``
+value Ossie can represent, are written to ``extended_metadata``. Other Power BI
+constructs with no Apache Ossie counterpart -- format strings, perspectives,
+row-level security, KPIs, hierarchies, partitions, calculation groups, cross-filter
+direction and so on -- are not discarded. They are preserved verbatim in a
 ``POWER_BI`` ``nonportable_extensions`` entry so that
 :mod:`ossie_microsoft.ossie_to_semantic_model` can rebuild them, per the round-trip
 guidance in the repository ``README.md``. Anything that genuinely cannot be represented is
@@ -52,6 +54,7 @@ from ._common import (
     TMSL_UNSUPPORTED_TABLE,
     TMSL_UNTYPED,
     is_date_only_format,
+    lift_extended_metadata,
     make_expression,
     read_stash,
     sql_identifier,
@@ -562,6 +565,9 @@ def _convert_column(column, table_scope, table_name=None, row_columns=None):
         # The portable type does not map back to this exact TMSL type, so keep the
         # original rather than let the export guess.
         stash["dataType"] = column.get("dataType")
+    extended = lift_extended_metadata(stash, include_aggregation=True, scope=scope)
+    if extended:
+        field["extended_metadata"] = extended
     return field, stash, reason, detail
 
 
@@ -830,8 +836,14 @@ def _convert_metrics(tables, translate_dax=False, resolve_field=None):
             ai_context, stash = _split_ai_context(measure, _MEASURE_CONSUMED)
             if ai_context is not None:
                 metric["ai_context"] = ai_context
-            # Apache Ossie metrics are model-level; Power BI measures belong to a table.
-            # The home table is recorded so an export can put the measure back.
+            extended = lift_extended_metadata(
+                stash, include_aggregation=False, scope=scope
+            )
+            if extended:
+                metric["extended_metadata"] = extended
+            # Power BI measures belong to a table. The home table is recorded so an
+            # export can put the measure back. This import writes model-level metrics;
+            # dataset-scoped metrics are accepted on export.
             stash["table"] = table["name"]
             if name != measure["name"]:
                 stash["name"] = measure["name"]
