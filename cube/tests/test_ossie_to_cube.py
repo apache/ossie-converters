@@ -958,6 +958,60 @@ def test_generated_view_is_rooted_at_the_fk_sink():
     ]
 
 
+def test_generated_view_only_follows_declared_join_direction():
+    datasets = _TWO_DATASETS + (
+        "  - name: payments\n    source: sales.public.payments\n"
+        "    fields:\n    - name: order_id\n      datatype: Integer\n"
+        "      expression: {nonportable_dialects: [{dialect: ANSI_SQL, expression: order_id}]}\n"
+    )
+    relationships = _REL + (
+        "  - name: payments_to_orders\n    from: payments\n    to: orders\n"
+        "    from_columns: [order_id]\n    to_columns: [id]\n"
+    )
+    files, issues = convert_ossie_to_cube(_ossie(datasets, relationships), base_cube="orders")
+    paths = [entry["join_path"] for entry in parse(files["model/views/shop.yml"])["views"][0]["cubes"]]
+    assert paths == ["orders", "orders.users"]
+    assert any("payments" in i.detail and "generated view" in i.detail
+               for i in issues.of_type(IssueType.APPROXIMATED))
+    assert _cubes(files, "model/cubes/payments.yml")["payments"]["joins"][0]["name"] == "orders"
+
+    files, issues = convert_ossie_to_cube(_ossie(datasets, relationships), base_cube="payments")
+    paths = [entry["join_path"] for entry in parse(files["model/views/shop.yml"])["views"][0]["cubes"]]
+    assert paths == ["payments", "payments.orders", "payments.orders.users"]
+    assert not any("not reachable" in i.detail for i in issues.of_type(IssueType.APPROXIMATED))
+
+
+def test_generated_view_follows_restored_non_equi_join():
+    datasets = _ORDERS + (
+        "    nonportable_extensions:\n"
+        "    - vendor_name: CUBE\n"
+        "      data:\n"
+        "        extra_joins:\n"
+        "        - index: 0\n"
+        "          join: {name: users, sql: '{CUBE}.id >= {users}.id', relationship: many_to_one}\n"
+    ) + _TWO_DATASETS[len(_ORDERS):]
+    files, issues = convert_ossie_to_cube(_ossie(datasets), base_cube="orders")
+    paths = [entry["join_path"] for entry in parse(files["model/views/shop.yml"])["views"][0]["cubes"]]
+    assert paths == ["orders", "orders.users"]
+    assert _cubes(files)["orders"]["joins"][0]["name"] == "users"
+    assert not any("not reachable" in i.detail for i in issues.of_type(IssueType.APPROXIMATED))
+
+
+def test_generated_view_follows_restored_join_direction():
+    rel = _REL + indent(dedent("""\
+        nonportable_extensions:
+          - vendor_name: CUBE
+            data:
+              declared_on: users
+              relationship: has_many
+        """), "    ")
+    files, issues = convert_ossie_to_cube(_ossie(_TWO_DATASETS, rel), base_cube="users")
+    paths = [entry["join_path"] for entry in parse(files["model/views/shop.yml"])["views"][0]["cubes"]]
+    assert paths == ["users", "users.orders"]
+    assert _cubes(files, "model/cubes/users.yml")["users"]["joins"][0]["name"] == "orders"
+    assert not any("not reachable" in i.detail for i in issues.of_type(IssueType.APPROXIMATED))
+
+
 def test_ambiguous_base_cube_is_rejected_and_the_hint_resolves_it():
     two_facts = _TWO_DATASETS  # no relationships at all
     with pytest.raises(ConversionError, match="no relationships"):

@@ -662,8 +662,10 @@ def _the_view_is_the_generated_one(model, cubes, views, view_paths, mapped_name,
         "name": name,
         # A throwaway issue log: the real report was made when the view was
         # generated; predicting it again is not a second event.
-        "cubes": generated_view_cubes(identity, relationships, base, members,
-                                      name, IssueLog()),
+        "cubes": generated_view_cubes(
+            identity, {cname: [join["name"] for join in _as_named_list(
+                cube.get("joins"), f"cube '{cname}' joins")]
+                for cname, cube in cubes.items()}, base, members, name, IssueLog()),
     }
     body = {k: v for k, v in view.items() if k not in ("description", "meta")}
     return body == predicted
