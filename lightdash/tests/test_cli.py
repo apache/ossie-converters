@@ -159,6 +159,51 @@ def test_export_rejects_duplicate_ossie_yaml_keys(tmp_path, capsys):
     assert "duplicate key 'expression'" in captured.err
     assert not output.exists()
 
+
+@pytest.mark.parametrize(
+    "second_key",
+    [
+        '"expression"',
+        '"expr\\u0065ssion"',
+    ],
+)
+def test_export_rejects_duplicate_ossie_json_keys(tmp_path, capsys, second_key):
+    source = tmp_path / "duplicate-expression.json"
+    fixture = Path(__file__).parents[2] / "ossie/compliance/portability/m0/m0_ansi_qualified.ossie.yaml"
+    document = json.dumps(yaml.safe_load(fixture.read_text(encoding="utf-8")))
+    source.write_text(
+        document.replace(
+            '"expression": "SUM(sales.amount)"',
+            '"expression": "SUM(sales.amount)", '
+            + second_key
+            + ': "MAX(sales.amount)"',
+            1,
+        ),
+        encoding="utf-8",
+    )
+    output = tmp_path / "project"
+
+    with pytest.raises(SystemExit) as error:
+        main(["export", "-i", str(source), "-o", str(output)])
+
+    captured = capsys.readouterr()
+    assert error.value.code == 2
+    assert "document contains duplicate key 'expression'" in captured.err
+    assert not output.exists()
+
+
+def test_export_reports_invalid_ossie_json_without_a_traceback(tmp_path, capsys):
+    source = tmp_path / "model.json"
+    source.write_text('{"version": ', encoding="utf-8")
+
+    with pytest.raises(SystemExit) as error:
+        main(["export", "-i", str(source), "-o", str(tmp_path / "project")])
+
+    captured = capsys.readouterr()
+    assert error.value.code == 2
+    assert f"{source}: not valid JSON" in captured.err
+    assert "Traceback" not in captured.err
+
 def test_issues_are_grouped_by_type_unless_verbose(tmp_path, capsys):
     schema_yml = tmp_path / "schema.yml"
     columns = "".join(
