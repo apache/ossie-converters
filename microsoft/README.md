@@ -715,6 +715,17 @@ zero and negative values), `APPROXIMATEDISTINCTCOUNT` (estimates that differ by 
 `TBILLYIELD`, `PDURATION`, `CUMIPMT`, `CUMPRINC`), whose closed forms divide by the rate and
 depend on sign and timing conventions the spec does not state.
 
+Long-tail functions that stay DAX, each with its reason: `LTRIM` and `RTRIM` (the DAX function
+reference has no page for them, so their behaviour cannot be checked); `REPLACE` (DAX replaces
+by position and count, the spec by string); `CONTAINSSTRINGEXACT` (case-sensitive in DAX, and
+the spec's `CONTAINS` leaves the case of its match to the engine's collation); `DATEVALUE` and
+`TIMEVALUE` (parsed under the model's locale); `TIME` (rolls its parts over and returns a DAX
+datetime); `TODAY`, `NOW`, `UTCTODAY` and `UTCNOW` (a time zone the spec does not define);
+`SELECTEDVALUE`, `FIRSTDATE` and `LASTDATE` (they read the filter context, or are
+time-intelligence functions); `RELATED` (it follows a relationship to another table); and
+`PATHCONTAINS`, `PATHITEM`, `PATHITEMREVERSE` and `PATHLENGTH` (they read a parent-child path
+encoding the spec does not define).
+
 **Fixed-decimal rounding is not reproduced.** A Power BI `decimal` column ("Fixed Decimal
 Number") has four decimal places, and DAX rounds some arithmetic on it to four places: a
 fixed decimal times a non-whole number (`[Price] * 1.2`), and a fixed decimal divided by a

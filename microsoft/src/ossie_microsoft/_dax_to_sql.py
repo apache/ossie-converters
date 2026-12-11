@@ -623,6 +623,10 @@ class _Translator:
             return getattr(self, _DATE_FUNCTIONS[node.name])(node, variables)
         if node.name in _LONG_TAIL_REFUSED:
             raise _RefusedError(_LONG_TAIL_REFUSED[node.name])
+        if node.name in _DATE_REFUSED:
+            raise _RefusedError(_DATE_REFUSED[node.name])
+        if node.name in _CONTEXT_REFUSED:
+            raise _RefusedError(_CONTEXT_REFUSED[node.name])
         if node.name in _SEMANTIC_MISMATCH:
             raise _RefusedError(_SEMANTIC_MISMATCH[node.name])
         raise _RefusedError(refusal_reason(node.name))
@@ -1473,6 +1477,17 @@ _TEXT_REFUSED = {
     "SEARCH": "DAX SEARCH is case-insensitive with wildcards and raises an error when the "
     "text is not found; POSITION is neither",
     "CONTAINSSTRING": "DAX CONTAINSSTRING is case-insensitive and supports wildcards",
+    "CONTAINSSTRINGEXACT": "DAX CONTAINSSTRINGEXACT is case-sensitive, and the spec's CONTAINS "
+    "does not say whether its match is: that depends on the engine's collation",
+    "REPLACE": "DAX REPLACE replaces the characters from a start position for a count, where "
+    "the spec's REPLACE replaces every occurrence of a string, so the two differ on the same "
+    "input",
+    # The DAX reference has no page for these two (the URLs return 404), so their behaviour
+    # cannot be checked against DAX; the catalogue's PORTABLE+RULE entries are unverified.
+    "LTRIM": "LTRIM has no page in the DAX function reference, so its DAX behaviour cannot be "
+    "checked against the spec's LTRIM",
+    "RTRIM": "RTRIM has no page in the DAX function reference, so its DAX behaviour cannot be "
+    "checked against the spec's RTRIM",
 }
 
 
@@ -1504,6 +1519,47 @@ _DATEDIFF_PARTS = {
     "SECOND": "second",
 }
 _TIME_OF_DAY_PARTS = frozenset({"hour", "minute", "second"})
+
+#: Date functions refused for a semantic reason more specific than "not yet".
+_DATE_REFUSED = {
+    "DATEVALUE": "DAX DATEVALUE parses text under the model's locale and raises an error on "
+    "text it cannot read, where the spec's TO_DATE takes ISO strings; the text accepted differs",
+    "TIMEVALUE": "DAX TIMEVALUE parses text under the model's locale and raises an error on "
+    "text it cannot read, where the spec's TO_TIMESTAMP takes ISO strings; the text accepted "
+    "differs",
+    "TIME": "DAX TIME rolls an hour, minute or second over (TIME(27, 0, 0) is 3:00 AM) and "
+    "returns a DAX datetime, which the spec's TIME type does not model",
+    "TODAY": "DAX TODAY returns the current date in a time zone the spec does not define "
+    "(CURRENT_DATE leaves the zone to the engine)",
+    "NOW": "DAX NOW returns the current datetime in a time zone the spec does not define "
+    "(CURRENT_TIMESTAMP leaves the zone to the engine)",
+    "UTCTODAY": "UTCTODAY is the current date in UTC, and the spec's CURRENT_DATE does not say "
+    "which zone it uses, so the UTC form has no exact equivalent",
+    "UTCNOW": "UTCNOW is the current datetime in UTC, and the spec's CURRENT_TIMESTAMP does not "
+    "say which zone it uses, so the UTC form has no exact equivalent",
+}
+
+#: Functions that read the filter or row context, or a relationship, or a hierarchy path,
+#: refused for the reason each one needs. The translator has no filter context to read.
+_CONTEXT_REFUSED = {
+    "SELECTEDVALUE": "SELECTEDVALUE returns the one value of a column in the filter context, "
+    "or an alternate result, so it depends on the filter context, which a metric expression "
+    "does not have",
+    "RELATED": "RELATED follows a relationship to a column of another table, which a field "
+    "expression cannot express (a column of another table is refused for the same reason)",
+    "FIRSTDATE": "FIRSTDATE returns the first date of a dates column in the filter context, "
+    "which a metric expression does not have (it is a time-intelligence function)",
+    "LASTDATE": "LASTDATE returns the last date of a dates column in the filter context, which "
+    "a metric expression does not have (it is a time-intelligence function)",
+    "PATHCONTAINS": "PATHCONTAINS reads the parent-child path that PATH builds, and the spec "
+    "defines no path encoding (PATH is a SPEC-GAP(hierarchy)), so it has no exact form",
+    "PATHITEM": "PATHITEM reads the parent-child path that PATH builds, and the spec defines no "
+    "path encoding (PATH is a SPEC-GAP(hierarchy)), so it has no exact form",
+    "PATHITEMREVERSE": "PATHITEMREVERSE reads the parent-child path that PATH builds, and the "
+    "spec defines no path encoding (PATH is a SPEC-GAP(hierarchy)), so it has no exact form",
+    "PATHLENGTH": "PATHLENGTH reads the parent-child path that PATH builds, and the spec defines "
+    "no path encoding (PATH is a SPEC-GAP(hierarchy)), so it has no exact form",
+}
 
 
 #: X-iterators: name -> (SQL aggregate template, kinds of row expression it accepts).
