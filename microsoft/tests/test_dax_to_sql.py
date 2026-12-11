@@ -619,7 +619,7 @@ def test_translates_math(dax, expected):
         ("FLOOR(2.1, 1)", "significance"),
         ("POWER(2)", "POWER takes 2 argument(s)"),
         ("ABS(TRUE())", "boolean"),
-        ("MROUND(7, 2)", "not translated yet"),
+        ("MROUND(7, 2)", "rounds to a multiple of a significance"),
     ],
 )
 def test_math_refusals_carry_a_reason(dax, fragment):

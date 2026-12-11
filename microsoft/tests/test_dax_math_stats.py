@@ -1,0 +1,246 @@
+# Licensed to the Apache Software Foundation (ASF) under one
+# or more contributor license agreements.  See the NOTICE file
+# distributed with this work for additional information
+# regarding copyright ownership.  The ASF licenses this file
+# to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance
+# with the License.  You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+
+"""Tests for the DAX math and counting functions added with EVEN, ISO.CEILING, SQRTPI and
+COUNTAX, and the refusals that keep the rest of the numeric long tail exact.
+
+Each translation is checked against the value the DAX reference gives for it, and where
+SQLite has the function, the SQL is executed on rows.
+"""
+
+import math
+import sqlite3
+
+import pytest
+import sqlglot
+
+from ossie_microsoft._dax_to_sql import RowColumn, translate_column, translate_measure
+
+
+def resolve(table, column):
+    model = {
+        ("Sales", "Qty"): ("Sales", "Qty", "Integer"),
+        ("Sales", "Customer"): ("Sales", "Customer", "String"),
+        ("Sales", "Amount"): ("Sales", "Amount", "Decimal"),
+    }
+    return model.get((table, column))
+
+
+#: A never-BLANK number and a nullable one, for the calculated-column tests.
+COLUMNS = {
+    "Qty": RowColumn("qty", None, "number", nullable=False),
+    "Amount": RowColumn("amount", None, "number"),
+}
+
+
+def _parses_everywhere(sql):
+    for dialect in (None, "databricks", "snowflake", "bigquery", "postgres", "duckdb"):
+        sqlglot.parse_one(sql, read=dialect)
+
+
+# --- golden translations ------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("dax", "sql"),
+    [
+        ("EVEN(3)", "2 * SIGN(3) * CEIL(ABS(3) / 2)"),
+        ("EVEN(-1.5)", "2 * SIGN(-1.5) * CEIL(ABS(-1.5) / 2)"),
+        ("ISO.CEILING(4.42)", "CEIL(4.42)"),
+        ("SQRTPI(2)", "SQRT(2 * PI())"),
+        ("SQRTPI(1 + 1)", "SQRT((1 + 1) * PI())"),
+        ("COUNTAX('Sales', 'Sales'[Customer])", "COUNT(Sales.Customer)"),
+        ("COUNTAX('Sales', 'Sales'[Qty] > 5)", "COUNT(COALESCE(Sales.Qty, 0) > 5)"),
+        ("COUNTAX('Sales', 'Sales'[Qty] * 2)", "COUNT(Sales.Qty * 2)"),
+    ],
+)
+def test_translates_the_new_functions_in_measures(dax, sql):
+    translated, reason = translate_measure(dax, resolve)
+    assert reason is None
+    assert translated == sql
+    _parses_everywhere(translated)
+
+
+@pytest.mark.parametrize(
+    ("dax", "sql"),
+    [
+        ("EVEN([Qty])", "2 * SIGN(qty) * CEIL(ABS(qty) / 2)"),
+        ("ISO.CEILING([Qty])", "CEIL(qty)"),
+        ("SQRTPI([Qty])", "SQRT(qty * PI())"),
+        ("EVEN([Qty]) + 1", "2 * SIGN(qty) * CEIL(ABS(qty) / 2) + 1"),
+    ],
+)
+def test_translates_the_new_functions_in_calculated_columns(dax, sql):
+    translated, reason = translate_column(dax, "Orders", COLUMNS)
+    assert reason is None
+    assert translated == sql
+    _parses_everywhere(translated)
+
+
+def test_even_composes_under_multiplication_with_parentheses():
+    translated, reason = translate_measure("EVEN(3) * EVEN(-3)", resolve)
+    assert reason is None
+    # The right operand of * is parenthesised, as the translator does for an equal precedence.
+    assert translated == "2 * SIGN(3) * CEIL(ABS(3) / 2) * (2 * SIGN(-3) * CEIL(ABS(-3) / 2))"
+
+
+# --- refusals -------------------------------------------------------------------
+
+
+def test_odd_is_refused_because_its_value_at_zero_is_not_in_the_reference():
+    _, reason = translate_measure("ODD(3)", resolve)
+    assert "ODD(0)" in reason
+
+
+def test_atan2_is_refused_because_its_reference_page_does_not_exist():
+    _, reason = translate_measure("ATAN2(1, 2)", resolve)
+    assert "no page in the DAX function reference" in reason
+
+
+@pytest.mark.parametrize("name", ["SINH", "COSH", "TANH", "ASINH", "ACOSH", "ATANH"])
+def test_hyperbolic_functions_are_refused_with_the_overflow_reason(name):
+    _, reason = translate_measure(f"{name}(1)", resolve)
+    assert reason.startswith(name + " ")
+    assert "hyperbolic" in reason
+    assert "overflows" in reason
+
+
+@pytest.mark.parametrize("name", ["COT", "COTH", "ACOT", "ACOTH"])
+def test_reciprocal_trig_functions_are_refused_with_their_division(name):
+    _, reason = translate_measure(f"{name}(1)", resolve)
+    assert reason.startswith(name + " ")
+
+
+@pytest.mark.parametrize(
+    "dax",
+    [
+        "GCD(4, 6)",
+        "LCM(4, 6)",
+        "FACT(3)",
+        "MROUND(5, 2)",
+        "CURRENCY(1.5)",
+        "CONVERT(1, INTEGER)",
+        "GEOMEAN('Sales'[Qty])",
+        "GEOMEANX('Sales', 'Sales'[Qty])",
+        "APPROXIMATEDISTINCTCOUNT('Sales'[Customer])",
+        "YEARFRAC(DATE(2020, 1, 1), DATE(2020, 6, 1))",
+        "PMT(0.05, 10, 1000)",
+        "FV(0.05, 10, -100)",
+        "PV(0.05, 10, -100)",
+        "NPER(0.05, -100, 1000)",
+        "IPMT(0.05, 1, 10, 1000)",
+        "SLN(1000, 100, 5)",
+        "SYD(1000, 100, 5, 1)",
+        "EFFECT(0.05, 12)",
+        "NOMINAL(0.05, 12)",
+        "DOLLARDE(1.02, 16)",
+        "DOLLARFR(1.25, 16)",
+        "TBILLYIELD(DATE(2020, 1, 1), DATE(2020, 6, 1), 98)",
+        "PDURATION(0.05, 100, 200)",
+        "CUMIPMT(0.05, 10, 1000, 1, 10, 0)",
+        "CUMPRINC(0.05, 10, 1000, 1, 10, 0)",
+        "PPMT(0.05, 1, 10, 1000)",
+        "ISPMT(0.05, 1, 10, 1000)",
+        "RRI(10, 100, 200)",
+        "TBILLEQ(DATE(2020, 1, 1), DATE(2020, 6, 1), 2)",
+        "TBILLPRICE(DATE(2020, 1, 1), DATE(2020, 6, 1), 0.02)",
+    ],
+)
+def test_long_tail_numeric_functions_are_refused_by_name(dax):
+    sql, reason = translate_measure(dax, resolve)
+    assert sql is None
+    assert reason
+    assert reason.startswith(dax.split("(")[0].upper())
+
+
+def test_financial_refusal_explains_the_rate_and_the_conventions():
+    _, reason = translate_measure("PMT(0.05, 10, 1000)", resolve)
+    assert "financial function" in reason
+    assert "division by the rate" in reason
+
+
+def test_iso_ceiling_with_a_significance_is_refused():
+    _, reason = translate_measure("ISO.CEILING(4.42, 0.05)", resolve)
+    assert "significance" in reason
+
+
+def test_even_of_a_nullable_argument_is_refused():
+    sql, reason = translate_measure("EVEN(SUM('Sales'[Qty]))", resolve)
+    assert sql is None
+    assert "may be BLANK" in reason
+
+
+def test_countax_over_a_table_expression_is_refused():
+    sql, reason = translate_measure("COUNTAX(FILTER('Sales', 'Sales'[Qty] > 5), 1)", resolve)
+    assert sql is None
+    assert "table named directly" in reason
+
+
+def test_countax_reading_another_table_is_refused():
+    sql, reason = translate_measure("COUNTAX('Sales', 'Other'[Qty])", resolve)
+    assert sql is None
+    assert "another table" in reason
+
+
+# --- execution ------------------------------------------------------------------
+
+
+def test_even_executes_to_the_documented_values():
+    # DAX rounds away from zero to the nearest even integer: 2.5 -> 4, -2.5 -> -4, 1.5 -> 2.
+    values = [-2.5, -1, 0, 0.5, 1.5, 2, 3]
+    expected = [-4, -2, 0, 2, 2, 2, 4]
+    sql, reason = translate_column("EVEN([Qty])", "Orders", COLUMNS)
+    assert reason is None
+    connection = sqlite3.connect(":memory:")
+    connection.execute("CREATE TABLE Orders (qty REAL)")
+    connection.executemany("INSERT INTO Orders VALUES (?)", [(v,) for v in values])
+    assert [r[0] for r in connection.execute(f"SELECT {sql} FROM Orders")] == expected
+
+
+def test_iso_ceiling_rounds_toward_positive_infinity():
+    # ISO.CEILING(-4.42) is -4; -0.5 rounds up to 0.
+    values = [-4.42, -4, 4.42, 0.5, -0.5]
+    expected = [-4, -4, 5, 1, 0]
+    sql, reason = translate_column("ISO.CEILING([Qty])", "Orders", COLUMNS)
+    assert reason is None
+    connection = sqlite3.connect(":memory:")
+    connection.execute("CREATE TABLE Orders (qty REAL)")
+    connection.executemany("INSERT INTO Orders VALUES (?)", [(v,) for v in values])
+    assert [r[0] for r in connection.execute(f"SELECT {sql} FROM Orders")] == expected
+
+
+def test_sqrtpi_executes_to_the_square_root_of_pi():
+    # DAX: SQRTPI(1) is 1.772454 (the square root of pi).
+    sql, reason = translate_measure("SQRTPI(1)", resolve)
+    assert reason is None
+    value = sqlite3.connect(":memory:").execute(f"SELECT {sql}").fetchone()[0]
+    assert value == pytest.approx(math.sqrt(math.pi))
+
+
+def test_countax_counts_the_non_blank_results_including_false_comparisons():
+    connection = sqlite3.connect(":memory:")
+    connection.execute("CREATE TABLE Sales (Qty INTEGER, Customer TEXT)")
+    connection.executemany(
+        "INSERT INTO Sales VALUES (?, ?)",
+        [(1, "a"), (6, ""), (None, None), (10, "c")],
+    )
+    customers, _ = translate_measure("COUNTAX('Sales', 'Sales'[Customer])", resolve)
+    # "" is text, so it counts; the BLANK customer does not.
+    assert connection.execute(f"SELECT {customers} FROM Sales").fetchone()[0] == 3
+    over_five, _ = translate_measure("COUNTAX('Sales', 'Sales'[Qty] > 5)", resolve)
+    # A BLANK quantity compares as 0, so the comparison is FALSE, and FALSE is counted.
+    assert connection.execute(f"SELECT {over_five} FROM Sales").fetchone()[0] == 4

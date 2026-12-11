@@ -693,6 +693,28 @@ DAX also accepts a negative `d`). `SUBSTITUTE` and `EXACT` are not translated:
 both are case-sensitive in DAX, and whether `REPLACE` or a text comparison is depends on
 the engine's collation, which the spec does not fix.
 
+More numeric functions: `EVEN` rounds away from zero to the nearest even integer, as DAX
+documents, as `2 * SIGN(x) * CEIL(ABS(x) / 2)`. `ISO.CEILING(x)` with the default
+significance is `CEIL(x)`, which rounds toward positive infinity for negative values too, as
+the reference gives for ISO.CEILING; with a significance it is refused, because rounding to a
+multiple divides and multiplies and is not exact in floating point. `SQRTPI(x)` is `SQRT(x * PI())`,
+with the same behaviour for a negative argument as `SQRT`. `COUNTAX(table, expression)` over a
+table named directly is `COUNT` of the expression, which counts every non-blank result,
+TRUE and FALSE included, as `COUNTA` does. An empty table gives 0 where DAX gives BLANK, the
+convention `COUNTX` already follows.
+
+Refused, each with its reason: `ODD` (the reference does not say what `ODD(0)` returns),
+`ATAN2` (it has no page in the DAX function reference), the hyperbolic functions (the spec
+has none, and the exponential form overflows and cancels), `COT`, `COTH`, `ACOT`, `ACOTH`
+(a division by a function that is zero), `GCD`, `LCM` and `FACT` (they need a loop or a
+product, which the spec does not have), `MROUND` (rounds to a multiple, where the spec's
+`ROUND` is to decimal places), `CURRENCY`, `CONVERT`, `GEOMEAN` and `GEOMEANX` (undefined for
+zero and negative values), `APPROXIMATEDISTINCTCOUNT` (estimates that differ by engine),
+`YEARFRAC`, and the financial functions (`PMT`, `FV`, `PV`, `NPER`, `IPMT`, `PPMT`, `RRI`,
+`ISPMT`, `SLN`, `SYD`, `DOLLARDE`, `DOLLARFR`, `EFFECT`, `NOMINAL`, `TBILLEQ`, `TBILLPRICE`,
+`TBILLYIELD`, `PDURATION`, `CUMIPMT`, `CUMPRINC`), whose closed forms divide by the rate and
+depend on sign and timing conventions the spec does not state.
+
 **Fixed-decimal rounding is not reproduced.** A Power BI `decimal` column ("Fixed Decimal
 Number") has four decimal places, and DAX rounds some arithmetic on it to four places: a
 fixed decimal times a non-whole number (`[Price] * 1.2`), and a fixed decimal divided by a
