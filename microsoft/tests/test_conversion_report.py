@@ -408,7 +408,10 @@ def test_import_report_distinguishes_dax_outcomes(tmp_path, translate, expressio
     assert entry["status"] == status
     assert entry.get("reason") == reason
     assert entry["table"] == "Orders"
-    metric = yaml.safe_load(output.read_text())["metrics"][0]
+    document = yaml.safe_load(output.read_text())
+    # Translated, Revenue reads only Orders, so it is a metric of that dataset.
+    metrics = document["datasets"][0]["metrics"] if status == "translated" else document["metrics"]
+    metric = metrics[0]
     dialects = metric["expression"]["nonportable_dialects"]
     assert {e["dialect"] for e in dialects} == (
         {"DAX", "OSSIE_SQL_2026"} if status == "translated" else {"DAX"}
