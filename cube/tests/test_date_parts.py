@@ -513,3 +513,32 @@ def test_export_warns_when_weekday_moves_into_a_cube_filter():
     measure = by_name(cube["measures"])["elapsed"]
     assert "DAYOFWEEK" in measure["filters"][0]["sql"]
     assert sum("DAYOFWEEK" in issue.detail for issue in issues) == 1
+
+
+def test_geo_half_weekday_warning_uses_the_dimension_issue_name():
+    from ossie_cube._common import write_stash
+
+    model = _model("DATE_PART('dayofweek', created_at)", "sql", "field")
+    fields = model["datasets"][0]["fields"]
+    latitude = fields[-1]
+    latitude["name"] = "home_latitude"
+    longitude = {"name": "home_longitude", "datatype": "Float", "expression": {"sql": "resolved_at"}}
+    fields.append(longitude)
+    write_stash(latitude, {"geo": {"of": "home", "part": "latitude"}})
+    write_stash(longitude, {"geo": {"of": "home", "part": "longitude"}})
+    files, issues = convert_ossie_to_cube(yaml.safe_dump(model))
+    cube = yaml.safe_load(files["model/cubes/ticket.yml"])["cubes"][0]
+    assert "dayofweek" in by_name(cube["dimensions"])["home"]["latitude"]["sql"].lower()
+    assert [issue.element_name for issue in issues if "DAYOFWEEK" in issue.detail] == [
+        "ticket.home_latitude"]
+
+
+def test_member_reading_a_weekday_through_a_reference_is_not_reported():
+    model = _model("EXTRACT(DAYOFWEEK FROM created_at)", "sql", "field")
+    model["datasets"][0]["fields"].append(
+        {"name": "is_weekend", "datatype": "Boolean", "expression": {"sql": "ticket.elapsed IN (6, 7)"}})
+    files, issues = convert_ossie_to_cube(yaml.safe_dump(model))
+    cube = yaml.safe_load(files["model/cubes/ticket.yml"])["cubes"][0]
+    assert by_name(cube["dimensions"])["is_weekend"]["sql"] == "{CUBE.elapsed} IN (6, 7)"
+    assert [issue.element_name for issue in issues if "DAYOFWEEK" in issue.detail] == [
+        "ticket.elapsed"]

@@ -856,7 +856,7 @@ def _undialected_fields(ds, dialect):
             and pick_expression(field.get("expression"), dialect)[0] is None}
 
 
-def _geo_half_sql(field, geo, dialect, scope, issues=None):
+def _geo_half_sql(field, geo, dialect, scope, issues=None, element=None):
     """The Cube SQL a split geo half reads: the stashed spelling when import
     recorded one, else the raw column the field's expression names.
 
@@ -864,7 +864,10 @@ def _geo_half_sql(field, geo, dialect, scope, issues=None):
     so the common `{CUBE}.lat` case travels with no `sql` in the stash at all.
     `{CUBE}` rather than bare on the way back, so the snippet stays correct when a
     reference inlines it into another cube's SQL (`requalify_self_refs` renames
-    the alias as it crosses)."""
+    the alias as it crosses).
+
+    With `issues`, a portable weekday extraction is reported under `element`,
+    the `dataset.field` name the other dimension issues use."""
     if geo.get("sql") is not None:
         return geo["sql"]
     expr, used = pick_expression(field.get("expression"), dialect)
@@ -877,8 +880,7 @@ def _geo_half_sql(field, geo, dialect, scope, issues=None):
         return "{CUBE}." + expr
     sql = qualify_bare_columns(expr, used)
     if issues is not None:
-        _report_weekday_numbering(issues, f"{scope} field '{field['name']}'",
-                                 field["expression"], used, {"sql": sql})
+        _report_weekday_numbering(issues, element, field["expression"], used, {"sql": sql})
     return sql
 
 
@@ -983,7 +985,8 @@ def _build_dimensions(ds, plan, tables, dialect, issues):
             geo = stash["geo"]
             slot = geo_parts.setdefault(dname, {})
             slot[geo["part"]] = _geo_half_sql(field, geo, dialect,
-                                              f"dataset '{ds_name}'", issues)
+                                              f"dataset '{ds_name}'", issues,
+                                              f"{ds_name}.{fname}")
             if "host" in geo:
                 slot["host"] = geo["host"]
             if geo["part"] == "latitude":
