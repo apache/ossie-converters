@@ -38,7 +38,7 @@ git submodule update --init
 ```
 
 Repository-level cross-converter acceptance and pairwise checks live in
-[`interop/`](interop/README.md). The matrix registers all 33 converter projects,
+[`interop/`](interop/README.md). The matrix registers all 34 converter projects,
 with explicit capability skips, JSON/Markdown reports, and intermediate artifacts.
 
 The Microsoft converter also has an optional
@@ -54,7 +54,7 @@ Contributions follow the Apache Ossie
 ## Text file encoding
 
 Use UTF-8 for semantic-model YAML and JSON files. The BigQuery, Snowflake, dbt,
-OrionBelt, Sigma, Honeydew and Omni CLIs read UTF-8 (with an optional UTF-8 BOM)
+OrionBelt, Sigma, Honeydew, Omni and PhoenixAI CLIs read UTF-8 (with an optional UTF-8 BOM)
 and write UTF-8, independently of the system locale. This includes native model
 directories and OrionBelt's legacy CLI.
 
@@ -110,6 +110,7 @@ Read an Ossie semantic model and produce the equivalent vendor-specific represen
 - Ossie → Tableau data source / Salesforce semantic layer
 - Ossie → Databricks Unity Catalog metric views
 - Ossie → LookML (Looker / BigQuery)
+- Ossie → PhoenixAI Semantic View DDL
 
 ### Import (Vendor → Apache Ossie)
 

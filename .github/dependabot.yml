@@ -59,6 +59,7 @@ updates:
       - "/rdfs"
       - "/relationalai"
       - "/palantir"
+      - "/phoenixai"
       - "/semantido"
       - "/shacl"
       - "/sigma"

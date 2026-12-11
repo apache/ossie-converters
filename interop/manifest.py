@@ -130,6 +130,8 @@ NATIVE_SHAPES = {
             "microsoft",
             "nvidia",
             "orionbelt",
+            # PhoenixAI Semantic View DDL: one SQL script.
+            "phoenixai",
             "sigma",
             "snowflake",
             "solid",

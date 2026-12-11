@@ -379,6 +379,8 @@ class Runner:
             in ("atlan", "dbt", "gooddata", "microsoft", "sigma", "wisdom", "salesforce")
             else ".lkml"
             if converter.native_format == "lookml"
+            else ".sql"
+            if converter.native_format == "phoenixai"
             else ".yaml"
         )
         dest = directory / (

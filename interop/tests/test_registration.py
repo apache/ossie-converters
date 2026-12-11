@@ -75,6 +75,7 @@ def test_registered_native_sources_have_real_members(name):
         "nvidia",
         "omni",
         "orionbelt",
+        "phoenixai",
         "salesforce",
         "sigma",
         "snowflake",
@@ -110,6 +111,23 @@ def test_aml_inspection_counts_source_members_but_not_dataset_or_log(tmp_path):
     content = native_content(tmp_path, "holistics", "directory")
     assert content["members"] == 1
     assert len(content["files"]) == 1
+
+
+def test_phoenixai_inspection_counts_contract_dimensions_and_metrics(tmp_path):
+    file = tmp_path / "native.sql"
+    file.write_text(
+        "CREATE VIEW `c`.`v`.`m__t__src` AS\nSELECT 1 AS `x`;\n\n"
+        "CREATE SEMANTIC VIEW `c`.`d`.`m__t` (\n"
+        "  description: 'dimensions:\\n    `fake`'\n"
+        "  reaggregate: true\n"
+        "  entities:\n    `a` PRIMARY\n"
+        "  dimensions:\n    `a`,\n    `b` description: 'B'\n"
+        "  metrics:\n    `m`\n"
+        ") AS\ngrain: `a`\nSELECT\n  dimensions:\n    `t`.`a` AS `a`,\n    `t`.`b` AS `b`\n"
+        "  metrics:\n    SUM(`t`.`x`) AS `m`\nFROM `c`.`d`.`t` AS `t`;\n"
+    )
+    content = native_content(file, "phoenixai", "file")
+    assert content == {"files": [str(file)], "members": 3}
 
 
 def test_lookml_inspection_counts_declared_fields_not_comments(tmp_path):
