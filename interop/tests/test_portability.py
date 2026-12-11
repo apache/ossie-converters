@@ -29,7 +29,6 @@ from interop.manifest import Manifest, ManifestError, _portability, load_manifes
 from interop import portability_execution
 from interop.portability import (
     GRADER,
-    PORTABLE_DIALECTS,
     diagnostics_text,
     load_grader,
     tally,
@@ -38,7 +37,7 @@ from interop.report import write_report
 from interop.runner import Runner, exit_code
 
 ROOT = Path(__file__).resolve().parents[2]
-VARIANT = "M0.ansi.qualified"
+VARIANT = "M0.ossiesql.qualified"
 
 # Exports a Metric View-shaped file carrying the input document, and re-imports it
 # with one mutation per mode.
@@ -53,7 +52,7 @@ if action == 'export':
     pathlib.Path(out).write_text(json.dumps(native))
     sys.exit(0)
 data = data['ossie']
-metric = data['metrics'][0]['expression']['nonportable_dialects'][0]
+metric = data['metrics'][0]['expression']
 if mode == 'refuse-import': sys.exit(1)
 if mode == 'garbage':
     pathlib.Path(out).write_text('fields: [unclosed')
@@ -68,11 +67,13 @@ if mode == 'drop-diagnosed':
 if mode == 'drop-chatter':
     data['metrics'] = []
     print(f'Converted total_amount and the rest into {out}')
-if mode == 'cosmetic': metric['expression'] = 'sum(sales.amount)'
-if mode == 'review': metric['expression'] = 'SUM(sales.amount) + 1'
-if mode == 'vendor': metric.update(dialect='DATABRICKS', expression='SUM(`amount`)')
-if mode == 'relabel-vendor': metric['dialect'] = 'DATABRICKS'
-if mode == 'relabel-portable': metric['dialect'] = 'OSSIE_SQL_2026'
+if mode == 'cosmetic': metric['sql'] = 'sum(sales.amount)'
+if mode == 'review': metric['sql'] = 'SUM(sales.amount) + 1'
+if mode in ('vendor', 'relabel-opaque', 'relabel-ansi', 'relabel-vendor'):
+    sql = metric.pop('sql')
+    tag = {'relabel-opaque': 'OSSIE_SQL_2026', 'relabel-ansi': 'ANSI_SQL'}.get(mode, 'DATABRICKS')
+    text = 'SUM(`amount`)' if mode == 'vendor' else sql
+    metric['nonportable_dialects'] = [{'dialect': tag, 'expression': text}]
 if mode == 'rename': data['metrics'][0]['name'] = 'total_amount_renamed'
 pathlib.Path(out).write_text(json.dumps(data))
 if mode == 'write-then-fail': sys.exit(1)
@@ -152,7 +153,7 @@ def test_the_registered_fixtures_are_the_core_ladder():
         ("review", ("REWRITTEN", "review")),
         ("vendor", ("SURVIVED_VENDOR_ONLY", "vendor")),
         # An OSSIE_SQL_2026 entry is opaque (apache/ossie#868), so it is not portable.
-        ("relabel-portable", ("RELABELED", "vendor")),
+        ("relabel-opaque", ("RELABELED", "vendor")),
         ("relabel-vendor", ("RELABELED", "vendor")),
         ("rename", ("REWRITTEN", "review")),
         ("drop-silent", ("DROPPED_SILENT", "dropped")),
@@ -469,7 +470,8 @@ def test_the_columns():
         {"kind": "metric", "outcome": "SOMETHING_NEW"},
         {"kind": "field", "outcome": "DROPPED_SILENT"},
     ]
-    counts = tally(findings)
+    portable = {"OSSIE_SQL_2026"}
+    counts = tally(findings, portable)
     assert counts["portable"] == 3
     assert counts["vendor"] == 1  # relabeled to a vendor tag
     assert counts["review"] == 2
@@ -479,13 +481,16 @@ def test_the_columns():
     assert counts["other"] == 3
     assert counts["dropped"] == 0  # fields are not metrics
     assert counts["authored"] == 10
-    fields = tally(findings, "field")
+    fields = tally(findings, portable, "field")
     assert fields["dropped"] == 1 and fields["authored"] == 1
 
 
-def test_the_portable_tags_are_the_grader_ones():
+def test_relabeling_to_ansi_follows_the_pinned_grader(tmp_path):
+    _, result = run_case(tmp_path, "relabel-ansi")
+    assert metric_outcome(result)[0] == "RELABELED"
     grader = load_grader(ROOT / GRADER)
-    assert PORTABLE_DIALECTS == grader.PORTABLE_DIALECTS
+    column = "portable" if "ANSI_SQL" in grader.PORTABLE_DIALECTS else "vendor"
+    assert result["grading"]["metrics"][column] == 1
 
 
 def execution_findings(result):

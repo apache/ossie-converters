@@ -445,12 +445,13 @@ floating-point division. The time zone is UTC, so a timestamp string with a UTC
 offset gets the same verdict on every machine.
 
 **Scope.** The check covers model-scoped and dataset-scoped metrics over a single
-dataset, in the portable `sql` form or under `ANSI_SQL` or `OSSIE_SQL_2026`.
+dataset, using the portable forms recognized by the pinned grader.
 In a dataset-scoped metric, a bare field name resolves to the declaring dataset.
 For example, `SUM(amount)` in `sales.total_amount` reads `sales.amount` even if
 `refunds` also declares an `amount` field.
-The `sql` form is read as `OSSIE_SQL_2026` and
-shadows an `OSSIE_SQL_2026` dialect entry, as the grader reads it.
+Only top-level `sql` supplies the portable `OSSIE_SQL_2026` form. An entry
+with that name in `nonportable_dialects` is opaque, even when `sql` is
+absent. The check executes `ANSI_SQL` only if the grader treats it as portable.
 An expression must be a single expression with no subquery or statement. Field
 rewrites, metrics over several datasets or over other metrics, window functions,
 the `DateTimeTz` and `Opaque` datatypes, numeric
