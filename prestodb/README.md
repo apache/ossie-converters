@@ -46,7 +46,7 @@ error and retains its definition.
 | Dataset and field names | A qualified view name and explicit, quoted output aliases in model order. PrestoDB can expose mixed-case names in lowercase metadata. Names colliding after case normalization are rejected. |
 | Physical table name | One to three identifier parts. Double quotes delimit parts containing spaces, dots or a literal quote (escaped as `""`). Missing parts default to the destination catalog and schema. Override those defaults with `--source-catalog` and `--source-schema`. Fully qualified sources retain all three parts. Backtick-delimited source parts used by existing converter fixtures are accepted and rendered with double quotes. |
 | Row expression | The portable `expression.sql` takes precedence. If absent, use a tagged `OSSIE_SQL_2026` expression, then `ANSI_SQL`. Multiple entries for the selected dialect are ambiguous and cause an error. The initial subset covers unqualified physical columns, strings, numeric and boolean literals, NULL in typed expressions, parentheses, unary minus, addition, subtraction, multiplication, string concatenation, `UPPER` and `COALESCE`. The source engine determines physical types and validates operator arguments when deploying the view. |
-| Keys, relationships and metrics | Each primary key, unique key, named relationship, dataset metric and model metric omitted from the views is reported on stderr. Row projections carry the connector’s physical types. Model type hints, descriptions, AI context and vendor metadata are not deployed. |
+| Keys, relationships and metrics | Each primary key, unique key, named relationship, dataset metric and model metric omitted from the views is reported on stderr. Row projections preserve underlying types and guard the declared Decimal contract. Descriptions, AI context and vendor metadata are omitted. |
 
 The CLI reports the expression source for every projected field. Unsupported
 expressions, datasets without fields, SQL-query sources, duplicate targets, and
@@ -82,3 +82,41 @@ generated SELECT statements on the target connection. They work on empty
 sources and require read access only. Creating the views alone does not
 evaluate their projections. Fix incompatible source types at the source with
 the precision and scale appropriate for the business data.
+
+## Joined COUNT and SUM measures
+
+After deploying the dataset views, pass a semantic SQL query to the same CLI:
+
+```sql
+SELECT e.job, AGG(d.dept_count) AS departments, AGG(e.emp_count) AS employees
+FROM scott_model.emp AS e JOIN scott_model.dept AS d ON e.deptno = d.deptno
+GROUP BY e.job ORDER BY e.job
+```
+
+```sh
+uv run --project prestodb --locked ossie-prestodb \
+  -i ossie/compliance/query/scott/scott_model.ossie.yaml --query by_job.sql \
+  --catalog memory --schema analytics -o by_job.presto.sql
+```
+
+Execute the output SELECT on the same views. For each output group and each
+measure's source, it partitions the joined rows by the complete declared
+primary key. The aggregate reads one copy per contributing source row. Two
+different orders with equal prices both contribute to revenue. An unmatched
+side of an outer join contributes zero rows. A participating source row with a
+NULL or duplicate declared key raises an error. Source key checks and ranking
+use windows and may be expensive on large tables.
+
+The initial interface accepts two model-qualified datasets (including a
+self-join), field equalities joined by AND, and INNER, LEFT, RIGHT or FULL JOIN.
+It supports optional grouping by qualified fields and ordering by group fields
+or output aliases. Write measures as `AGG(alias.metric) AS name`. Dataset
+metrics may use `COUNT(*)`, `COUNT(field)` or `SUM(field)`. The compiler rejects
+other shapes, including raw aggregates, WHERE, additional joins, HAVING,
+distinct aggregates and model-scoped formulas. Dataset views expose rows; a
+user writing their own JOIN and SUM remains responsible for its grain.
+
+The live suite reads the original B04, B05, B10 and B11 query fixtures and
+compares all result rows with their published expectations. Additional fixtures
+cover equal amounts on distinct keys, composite keys, NULL groups, empty sides
+of outer joins, invalid keys and approximate monetary inputs.

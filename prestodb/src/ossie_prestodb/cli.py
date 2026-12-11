@@ -27,6 +27,7 @@ import yaml
 from ossie.models import OssieSemanticModel
 
 from .exporter import export_views
+from .query import compile_query
 
 
 def main(argv=None):
@@ -43,27 +44,35 @@ def main(argv=None):
         action="store_true",
         help="Write read-only Decimal type checks for the source catalog",
     )
+    mode.add_argument("--query", type=Path, help="Compile a joined Ossie AGG query over the exported views")
     args = parser.parse_args(argv)
     try:
         if args.input.resolve() == args.output.resolve():
             raise ValueError("input and output paths must differ")
         model = OssieSemanticModel.from_ossie_yaml(args.input.read_text(encoding="utf-8-sig"))
-        result = export_views(
-            model,
-            args.catalog,
-            args.schema,
-            source_catalog=args.source_catalog,
-            source_schema=args.source_schema,
-            check_types=args.check_types,
-        )
+        if args.query and args.query.resolve() == args.output.resolve():
+            raise ValueError("query and output paths must differ")
+        if args.query:
+            sql = compile_query(model, args.query.read_text(encoding="utf-8-sig"), args.catalog, args.schema)
+            notes = ()
+        else:
+            result = export_views(
+                model,
+                args.catalog,
+                args.schema,
+                source_catalog=args.source_catalog,
+                source_schema=args.source_schema,
+                check_types=args.check_types,
+            )
+            sql, notes = result.ddl, result.diagnostics
         # Publish only after all datasets passed validation and the full write succeeded.
         with TemporaryDirectory(dir=args.output.parent) as directory:
             staging = Path(directory) / "views.sql"
-            staging.write_text(result.ddl, encoding="utf-8")
+            staging.write_text(sql, encoding="utf-8")
             os.replace(staging, args.output)
     except (OSError, ValueError, yaml.YAMLError) as error:
         parser.exit(1, f"{parser.prog}: {error}\n")
-    for note in result.diagnostics:
+    for note in notes:
         print(note, file=sys.stderr)
     return 0
 

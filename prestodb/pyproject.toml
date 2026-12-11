@@ -33,7 +33,7 @@ ossie-prestodb = "ossie_prestodb.cli:main"
 
 [dependency-groups]
 dev = ["pytest>=8.0"]
-live = ["presto-python-client>=0.8.4", "duckdb>=1.5.5"]
+live = ["duckdb>=1.5.5"]
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/ossie_prestodb"]

@@ -24,6 +24,7 @@ import sys
 from datetime import date
 from decimal import Decimal
 from pathlib import Path
+from urllib.request import Request, urlopen
 from uuid import uuid4
 
 import pytest
@@ -36,25 +37,34 @@ SCOTT = ROOT / "ossie/compliance/query/scott"
 pytestmark = pytest.mark.live
 
 
+class PrestoQueryError(RuntimeError):
+    """The server rejected a statement submitted by a live test."""
+
+
 @pytest.fixture
 def database():
     port = os.environ.get("PRESTODB_PORT")
     if not port:
         pytest.skip("set PRESTODB_PORT to run against the PrestoDB test service")
-    import prestodb
-
-    conn = prestodb.dbapi.connect(
-        host=os.environ.get("PRESTODB_HOST", "127.0.0.1"),
-        port=int(port),
-        user="ossie-converter-tests",
-        catalog="memory",
-        schema="default",
-    )
+    endpoint = f"http://{os.environ.get('PRESTODB_HOST', '127.0.0.1')}:{int(port)}/v1/statement"
+    headers = {
+        "X-Presto-User": "ossie-converter-tests",
+        "X-Presto-Catalog": "memory",
+        "X-Presto-Schema": "default",
+    }
 
     def query(sql):
-        cursor = conn.cursor()
-        cursor.execute(sql)
-        return cursor.fetchall()
+        request = Request(endpoint, data=sql.encode("utf-8"), headers=headers)
+        rows = []
+        while True:
+            with urlopen(request, timeout=60) as response:
+                page = json.load(response)
+            if "error" in page:
+                raise PrestoQueryError(f"{page['id']}: {page['error']['message']}")
+            rows.extend(page.get("data", []))
+            if not page.get("nextUri"):
+                return rows
+            request = Request(page["nextUri"], headers=headers)
 
     schema = "ossie_test_" + uuid4().hex
     db = f"memory.{schema}"
@@ -71,7 +81,6 @@ def database():
             quoted = '"' + name.replace('"', '""') + '"'
             query(f"DROP {object_type} {db}.{quoted}")
         query(f"DROP SCHEMA {db}")
-        conn.close()
 
 
 def generate(tmp_path, model, schema, catalog="memory", *, options=()):
@@ -191,8 +200,6 @@ def test_canonical_tpcds_across_catalogs(database, tmp_path, record_property):
 
 
 def test_quoted_names_nulls_decimal_and_redeployment(database, tmp_path):
-    import prestodb
-
     query, schema = database
     raw = f'memory.{schema}."raw.table"'
     query(f"""CREATE TABLE {raw} AS SELECT * FROM (VALUES
@@ -223,14 +230,12 @@ def test_quoted_names_nulls_decimal_and_redeployment(database, tmp_path):
     sql = f'SELECT "net ""price""", "標籤" FROM {view} ORDER BY 1'
     assert query(sql) == [["0.10", "東京;"], ["0.30", None]]
     assert query(f'SELECT capitalized FROM {view} ORDER BY "net ""price"""') == [["東京ABC"], [None]]
-    with pytest.raises(prestodb.exceptions.PrestoQueryError, match="(?i)already exists"):
+    with pytest.raises(PrestoQueryError, match="(?i)already exists"):
         query(ddl[0])
     assert query(sql) == [["0.10", "東京;"], ["0.30", None]]
 
 
 def test_read_only_tpcds_destination(database, tmp_path):
-    import prestodb
-
     query, schema = database
     model = {
         "name": "test",
@@ -244,13 +249,11 @@ def test_read_only_tpcds_destination(database, tmp_path):
         ],
     }
     ddl, _ = generate(tmp_path, model, "tiny", catalog="tpcds")
-    with pytest.raises(prestodb.exceptions.PrestoQueryError, match="(?i)does not support creating views"):
+    with pytest.raises(PrestoQueryError, match="(?i)does not support creating views"):
         query(ddl[0])
 
 
 def test_source_binding_and_decimal_overflow(database, tmp_path):
-    import prestodb
-
     query, schema = database
     src = f"memory.{schema}.amounts"
     query(f"CREATE TABLE {src} (amount DECIMAL(38,0))")
@@ -262,7 +265,7 @@ def test_source_binding_and_decimal_overflow(database, tmp_path):
     }
     view = f"memory.{schema}.projection"
     ddl, _ = generate(tmp_path, model, schema)
-    with pytest.raises(prestodb.exceptions.PrestoQueryError, match="(?i)absent.*cannot be resolved"):
+    with pytest.raises(PrestoQueryError, match="(?i)absent.*cannot be resolved"):
         query(ddl[0])
     field["expression"]["sql"] = "amount + 1"
     ddl, _ = generate(tmp_path, model, schema)
@@ -271,7 +274,7 @@ def test_source_binding_and_decimal_overflow(database, tmp_path):
     query(f"INSERT INTO {src} VALUES (NULL)")
     assert query(f"SELECT * FROM {view}") == [[None]]
     query(f"INSERT INTO {src} VALUES (DECIMAL '{'9' * 38}')")
-    with pytest.raises(prestodb.exceptions.PrestoQueryError, match="(?i)overflow"):
+    with pytest.raises(PrestoQueryError, match="(?i)overflow"):
         query(f"SELECT * FROM {view}")
 
 
@@ -290,8 +293,6 @@ def test_source_binding_and_decimal_overflow(database, tmp_path):
 def test_declared_decimal_on_empty_and_populated_sources(
     database, tmp_path, salary_type, commission_type, salary, commission, expected
 ):
-    import prestodb
-
     query, schema = database
     raw = f"memory.{schema}.payroll"
     query(f"CREATE TABLE {raw} (salary {salary_type}, commission {commission_type})")
@@ -316,7 +317,7 @@ def test_declared_decimal_on_empty_and_populated_sources(
     (ddl,), _ = generate(tmp_path, model, schema)
     query(ddl)
     if expected is None:
-        with pytest.raises(prestodb.exceptions.PrestoQueryError, match="pay.n requires an exact Decimal"):
+        with pytest.raises(PrestoQueryError, match="pay.n requires an exact Decimal"):
             query(check)
     else:
         assert query(check) == [[True]]
@@ -324,7 +325,173 @@ def test_declared_decimal_on_empty_and_populated_sources(
     query(f"INSERT INTO {raw} VALUES (CAST('{salary}' AS {salary_type}), {comm})")
     select = f"SELECT n FROM memory.{schema}.pay"
     if expected is None:
-        with pytest.raises(prestodb.exceptions.PrestoQueryError, match="pay.n requires an exact Decimal"):
+        with pytest.raises(PrestoQueryError, match="pay.n requires an exact Decimal"):
             query(select)
     else:
         assert query(select) == [[expected]]
+
+
+def deploy_model(query, tmp_path, model, schema):
+    statements, _ = generate(tmp_path, model, schema)
+    for statement in statements:
+        query(statement)
+
+
+def metric_query(query, tmp_path, model, schema, statement):
+    path = tmp_path / "metric.sql"
+    path.write_text(statement, encoding="utf-8")
+    (compiled,), _ = generate(tmp_path, model, schema, options=["--query", path])
+    return query(compiled)
+
+
+@pytest.mark.parametrize(
+    "case_name",
+    [
+        "b04_one_side_counted_once",
+        "b05_manager_counted_once",
+        "b10_left_join_null_padding",
+        "b11_right_join_keeps_non_managers",
+    ],
+)
+def test_official_metric_queries_with_generated_views(database, tmp_path, record_property, case_name):
+    query, schema = database
+    model = yaml.safe_load((SCOTT / "scott_model.ossie.yaml").read_text(encoding="utf-8"))
+    model["datasets"] = [d for d in model["datasets"] if d["name"] in {"emp", "dept", "pet"}]
+    model["relationships"] = [
+        r for r in model["relationships"] if {r["from"], r["to"]} <= {"emp", "dept", "pet"}
+    ]
+    fixture = sqlglot.parse((SCOTT / "scott.sql").read_text(encoding="utf-8"), read="duckdb")
+    for dataset in model["datasets"]:
+        table = dataset["name"]
+        physical = f"memory.{schema}.raw_{table}"
+        dataset["source"] = physical
+        (definition,) = [
+            s.this
+            for s in fixture
+            if isinstance(s, exp.Create) and isinstance(s.this, exp.Schema) and s.this.this.name == table
+        ]
+        (rows,) = [s.expression for s in fixture if isinstance(s, exp.Insert) and s.this.name == table]
+        types = ", ".join(
+            f"{col.name} {col.kind.sql(dialect='presto')}"
+            for col in definition.expressions
+            if isinstance(col, exp.ColumnDef)
+        )
+        query(f"CREATE TABLE {physical} ({types})")
+        query(f"INSERT INTO {physical} {rows.sql(dialect='presto')}")
+    deploy_model(query, tmp_path, model, schema)
+    case = (SCOTT.parent / f"{case_name}.ost").read_text(encoding="utf-8")
+    evidence = []
+    for command in case.split("executeExpand(")[1:]:
+        statement = command.split(");", 1)[0]
+        grid = [
+            [value.strip() for value in line.strip("|").split("|")]
+            for line in command.splitlines()
+            if line.startswith("| ")
+        ]
+        expected = grid[1:]
+        assert expected
+        path = tmp_path / "semantic.sql"
+        path.write_text(statement, encoding="utf-8")
+        (sql,), _ = generate(tmp_path, model, schema, options=["--query", path])
+        actual = [["" if cell is None else str(cell) for cell in row] for row in query(sql)]
+        assert actual == expected
+        evidence.append({"rows": actual, "sql": sql})
+    assert evidence
+    record_property(case_name, json.dumps(evidence))
+
+
+def test_joined_sum_keys_outer_groups_and_bad_data(database, tmp_path):
+    query, schema = database
+    db = f"memory.{schema}"
+    query(f"""CREATE TABLE {db}.raw_orders AS SELECT * FROM (VALUES
+        (1, 1, DECIMAL '100.00'), (1, 2, DECIMAL '100.00'), (2, 1, CAST(NULL AS DECIMAL(5,2))),
+        (3, 1, DECIMAL '30.55')) AS t(shop_id,id,price)""")
+    query(f"""CREATE TABLE {db}.raw_items AS SELECT * FROM (VALUES
+        (11,1,1,'A'), (12,1,1,'A'), (13,1,2,'A'), (14,2,1,NULL), (15,9,9,'B')) AS t(id,shop_id,order_id,category)""")
+
+    def field(name, sql):
+        return {"name": name, "expression": {"sql": sql}}
+
+    model = {
+        "version": "0.3.0.dev0",
+        "name": "sales",
+        "datasets": [
+            {
+                "name": "orders",
+                "source": f"{db}.raw_orders",
+                "primary_key": ["shop_id", "id"],
+                "fields": [
+                    field("shop_id", "shop_id"),
+                    field("id", "id"),
+                    {**field("amount", "price"), "datatype": "Decimal"},
+                ],
+                "metrics": [
+                    {**field("revenue", "SUM(amount)"), "datatype": "Decimal"},
+                    field("order_count", "COUNT(*)"),
+                    field("priced", "COUNT(amount)"),
+                ],
+            },
+            {
+                "name": "items",
+                "source": f"{db}.raw_items",
+                "primary_key": ["id"],
+                "fields": [field(n, n) for n in ("shop_id", "order_id", "id", "category")],
+                "metrics": [field("lines", "COUNT(*)")],
+            },
+        ],
+    }
+    deploy_model(query, tmp_path, model, schema)
+    join = "FROM sales.orders o FULL JOIN sales.items i ON o.shop_id=i.shop_id AND o.id=i.order_id"
+    metrics = (
+        "AGG(o.revenue) AS revenue, AGG(o.order_count) AS orders, "
+        "AGG(o.priced) AS priced, AGG(i.lines) AS lines"
+    )
+    grouped = f"SELECT i.category, {metrics} {join} GROUP BY i.category ORDER BY i.category NULLS LAST"
+    assert metric_query(query, tmp_path, model, schema, grouped) == [
+        ["A", "200.00", 2, 2, 3],
+        ["B", None, 0, 0, 1],
+        [None, "30.55", 2, 1, 1],
+    ]
+    assert metric_query(query, tmp_path, model, schema, f"SELECT {metrics} {join}") == [["230.55", 4, 3, 5]]
+    # Two equally priced orders survive; one order with two items counts once.
+    inner_join = join.replace("FULL JOIN", "INNER JOIN")
+    assert metric_query(query, tmp_path, model, schema, f"SELECT {metrics} {inner_join}") == [
+        ["200.00", 3, 2, 4]
+    ]
+    for side, expected in [("LEFT", ["230.55", 4, 3, 4]), ("RIGHT", ["200.00", 3, 2, 5])]:
+        assert metric_query(
+            query, tmp_path, model, schema, f"SELECT {metrics} {join.replace('FULL JOIN', side + ' JOIN')}"
+        ) == [expected]
+
+    no_matches = inner_join.replace("o.shop_id=i.shop_id", "o.shop_id=i.id")
+    assert metric_query(query, tmp_path, model, schema, f"SELECT {metrics} {no_matches}") == [[None, 0, 0, 0]]
+
+    # A Decimal metric also enforces precision when its argument is not a Decimal field.
+    query(f"CREATE TABLE {db}.approx_source AS SELECT 1 AS id, DOUBLE '0.10' AS price")
+    approx, items = model["datasets"]
+    approx = {
+        **approx,
+        "name": "approx",
+        "source": f"{db}.approx_source",
+        "primary_key": ["id"],
+        "fields": [field("id", "id"), field("amount", "price")],
+    }
+    approx_model = {**model, "datasets": [approx]}
+    deploy_model(query, tmp_path, approx_model, schema)
+    with pytest.raises(PrestoQueryError, match="approx.revenue requires an exact Decimal"):
+        metric_query(
+            query,
+            tmp_path,
+            {**model, "datasets": [approx, items]},
+            schema,
+            "SELECT AGG(o.revenue) AS revenue FROM sales.approx o JOIN sales.items i ON o.id=i.order_id",
+        )
+
+    # A real source row with a NULL key must be distinguished from an unmatched outer row.
+    query(f"INSERT INTO {db}.raw_orders VALUES (4, NULL, DECIMAL '10.00')")
+    with pytest.raises(PrestoQueryError, match="orders: NULL or duplicate primary key"):
+        metric_query(query, tmp_path, model, schema, grouped)
+    # Inner join drops the NULL key above, but both rows of the duplicated matching key contribute.
+    query(f"INSERT INTO {db}.raw_orders VALUES (1, 1, DECIMAL '5.00')")
+    with pytest.raises(PrestoQueryError, match="orders: NULL or duplicate primary key"):
+        metric_query(query, tmp_path, model, schema, f"SELECT {metrics} {inner_join}")

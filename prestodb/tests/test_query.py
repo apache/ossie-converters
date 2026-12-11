@@ -1,0 +1,61 @@
+# Licensed to the Apache Software Foundation (ASF) under one
+# or more contributor license agreements.  See the NOTICE file
+# distributed with this work for additional information
+# regarding copyright ownership.  The ASF licenses this file
+# to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance
+# with the License.  You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+
+from pathlib import Path
+
+import pytest
+from ossie.models import OssieSemanticModel
+from ossie_prestodb.query import compile_query
+
+SCOTT = Path(__file__).resolve().parents[2] / "ossie/compliance/query/scott/scott_model.ossie.yaml"
+JOIN = "FROM scott_model.emp e JOIN scott_model.dept d ON e.deptno = d.deptno"
+COUNT = "AGG(e.emp_count) AS employees"
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        f"SELECT SUM(e.sal) AS total {JOIN}",
+        f"SELECT SUM(DISTINCT e.sal) AS total {JOIN}",
+        f"SELECT AGG(e.avg_sal) AS average {JOIN}",
+        f"SELECT AGG(d.missing) AS count {JOIN}",
+        f"SELECT AGG(e.emp_count) {JOIN}",
+        f"SELECT e.job, {COUNT} {JOIN}",
+        f"SELECT {COUNT} {JOIN} WHERE d.deptno > 0",
+        f"SELECT {COUNT} {JOIN} GROUP BY ROLLUP(e.job)",
+        f"SELECT {COUNT} {JOIN} JOIN scott_model.dept other ON e.deptno = other.deptno",
+        f"SELECT {COUNT} {JOIN.replace('JOIN', 'LEFT SEMI JOIN')}",
+        f"SELECT {COUNT} {JOIN.replace('scott_model.emp', 'wrong.emp')}",
+        f"SELECT {COUNT} {JOIN.replace('e.deptno = d.deptno', 'e.sal > d.deptno')}",
+        f"SELECT {COUNT} {JOIN.replace('e.deptno = d.deptno', 'e.deptno = e.deptno')}",
+        f"SELECT {COUNT} {JOIN}; SELECT 1",
+    ],
+)
+def test_query_rejects_unsupported_shapes(query):
+    model = OssieSemanticModel.from_ossie_yaml(SCOTT.read_text(encoding="utf-8"))
+    with pytest.raises(ValueError):
+        compile_query(model, query, "memory", "analytics")
+
+
+@pytest.mark.parametrize("key", [None, ["absent"]])
+def test_measured_relation_requires_a_declared_projected_key(key):
+    model = OssieSemanticModel.from_ossie_yaml(SCOTT.read_text(encoding="utf-8"))
+    datasets = [d.model_copy(update={"primary_key": key}) if d.name == "emp" else d for d in model.datasets]
+    with pytest.raises(ValueError, match="primary key|unknown field"):
+        compile_query(
+            model.model_copy(update={"datasets": datasets}), f"SELECT {COUNT} {JOIN}", "memory", "analytics"
+        )

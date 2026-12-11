@@ -42,6 +42,7 @@ Repository-level cross-converter acceptance and pairwise checks live in
 with explicit capability skips, JSON/Markdown reports, and intermediate artifacts.
 
 The [PrestoDB converter](prestodb/README.md) exports table-backed datasets as SQL views.
+It can also compile key-aware joined COUNT and SUM measures over those views.
 Its live tests deploy the generated SQL and compare rows and aggregates on PrestoDB.
 
 The Microsoft converter also has an optional
