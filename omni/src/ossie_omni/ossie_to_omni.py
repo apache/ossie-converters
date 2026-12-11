@@ -86,6 +86,26 @@ _DOTTED_REF_RE = re.compile(
     r"(?<![\w.$])([A-Za-z_][A-Za-z0-9_]*)\.([A-Za-z_][A-Za-z0-9_]*)(?![\w.])"
 )
 
+# A bare identifier that is not a function name or the head of a dotted reference.
+_BARE_NAME_RE = re.compile(r"(?<![\w.$\"])([A-Za-z_]\w*)(?![\w.])(?!\s*\()")
+_WINDOW_ARG_KEYWORDS = {"ALL", "DISTINCT", "FALSE", "NULL", "TRUE"}
+
+
+def _non_measure_window_arg(head, views, metric_names):
+    """Why a window function's arguments are not all metrics, or None when they are.
+    Omni reads a window measure's sql as a function over other measures, so only
+    view-qualified metric names (or no argument, as in `RANK()`) map to `window:`."""
+    head = re.sub(r"'(?:''|[^'])*'", "''", head)  # string literals are not names
+    if re.search(r"\(\s*\*\s*\)", head):
+        return "'*' counts rows, not a measure"
+    for m in _DOTTED_REF_RE.finditer(head):
+        if m.group(1) in views and m.group(2) not in metric_names:
+            return f"{m.group(2)!r} is not a metric"
+    for m in _BARE_NAME_RE.finditer(head):
+        if m.group(1).upper() not in _WINDOW_ARG_KEYWORDS:
+            return f"{m.group(1)!r} is not a view-qualified metric"
+    return None
+
 
 def convert_ossie_to_omni(ossie_yaml_str, base_view=None, dialect=None):
     """Parse Ossie YAML and return Omni model files as {relative filename: YAML str}.
@@ -629,16 +649,14 @@ def _convert_metric(metric, resolve_base, view_names, dims_by_view, dialect,
     if split:
         head, body = split
         try:
-            window = over_to_window(body, own_view, sanitized_views, function_name(head))
-            # Omni reads a window measure's sql as a function over other measures.
-            columns = [m.group(2) for m in _DOTTED_REF_RE.finditer(head)
-                       if m.group(1) in sanitized_views
-                       and metric_names is not None and m.group(2) not in metric_names]
-            if columns:
+            fields = ({n.lower(): d for n, d in dims_by_view[own_view]["fields"].items()}
+                      if own_view else None)
+            window = over_to_window(body, own_view, sanitized_views, function_name(head),
+                                    fields)
+            reason = _non_measure_window_arg(head, sanitized_views, metric_names or set())
+            if reason:
                 window = None
-                raise WindowUnmappable(
-                    f"Omni window sql must reference measures, but {columns[0]!r} "
-                    f"is not a metric")
+                raise WindowUnmappable(f"Omni window sql must reference measures, but {reason}")
             expr = head
         except WindowUnmappable as exc:
             _warn(scope, f"window not mapped to Omni window parameters ({exc}); "
@@ -658,7 +676,10 @@ def _convert_metric(metric, resolve_base, view_names, dims_by_view, dialect,
     measure = None
     target = None
     if window is not None:
-        target = next(iter(referenced)) if len(referenced) == 1 else None
+        # `RANK()` names no view; place it like the rest by the views its window uses.
+        homes = referenced or {f.split(".")[0] for f in window.get("partition_by", [])} | {
+            e["field"].split(".")[0] for e in window.get("order_by", [])}
+        target = next(iter(homes)) if len(homes) == 1 else None
         measure = {"sql": ossie_expr_refs_to_omni(expr, sanitized_views), "window": window}
     m = None if window is not None else _AGG_CALL_RE.match(expr)
     if m and _balanced(m.group(2)):
