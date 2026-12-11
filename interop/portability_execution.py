@@ -252,6 +252,11 @@ def _resolve_dataset(tree, datasets, home=None):
     used = set()
     for column in tree.find_all(exp.Column):
         if column.table:
+            # The execution view exposes declared fields, not physical columns.
+            if home is not None and column.table.lower() == "source":
+                raise NotRunnable(
+                    f"dataset-scoped source column {column.sql()!r} is not supported"
+                )
             used.add(column.table.lower())
             continue
         if home is not None:
