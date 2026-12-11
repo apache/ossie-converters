@@ -1489,3 +1489,58 @@ class TestDroppedFieldsEndToEnd:
         dim = result["tables"][0]["dimensions"][0]
         assert "label" not in dim
         assert any("label" in str(x.message) for x in w)
+
+
+@pytest.mark.parametrize("cardinality, reverse", [
+    ("ManyToOne", False), ("OneToMany", True), ("OneToOne", False),
+])
+def test_relationship_cardinality_preserves_composite_key_pairs(cardinality, reverse):
+    rel = {"name": "customer_orders", "from": "customers", "to": "orders",
+           "from_columns": ["tenant", "id"], "to_columns": ["tenant_id", "customer_id"],
+           "cardinality": cardinality}
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        result = _convert_relationship(rel)
+    assert result["left_table"] == ("orders" if reverse else "customers")
+    assert result["right_table"] == ("customers" if reverse else "orders")
+    assert result["relationship_columns"] == [
+        {"left_column": "tenant_id" if reverse else "tenant",
+         "right_column": "tenant" if reverse else "tenant_id"},
+        {"left_column": "customer_id" if reverse else "id",
+         "right_column": "id" if reverse else "customer_id"},
+    ]
+    assert "relationship_type" not in result  # Inferred by semantic views.
+    assert rel["from"] == "customers"  # Never mutate the input model.
+
+
+@pytest.mark.parametrize("cardinality", ["ManyToMany", "one-to-many", None, [], {}])
+def test_relationship_invalid_cardinality_is_rejected(cardinality):
+    with pytest.raises(OssieConversionError, match="Relationship 'r'.*cardinality"):
+        _convert_relationship({"name": "r", "from": "a", "to": "b",
+                               "from_columns": ["id"], "to_columns": ["fk"],
+                               "cardinality": cardinality})
+
+
+def test_one_to_one_reports_snowflake_key_inference():
+    with pytest.warns(UserWarning, match="OneToOne.*primary.key"):
+        _convert_relationship({"name": "r", "from": "a", "to": "b",
+                               "from_columns": ["id"], "to_columns": ["fk"],
+                               "cardinality": "OneToOne"})
+
+
+def test_public_export_reverses_one_to_many_relationship():
+    model = {"name": "retail", "datasets": [
+        {"name": "customers", "source": "db.s.customers", "primary_key": ["id"],
+         "fields": [{"name": "id", "expression": {"nonportable_dialects": [{"dialect": "SNOWFLAKE", "expression": "id"}]}}]},
+        {"name": "orders", "source": "db.s.orders", "primary_key": ["order_id"],
+         "fields": [{"name": col, "expression": {"nonportable_dialects": [{"dialect": "SNOWFLAKE", "expression": col}]}} for col in ["order_id", "customer_id"]]},
+    ], "relationships": [{"name": "customer_orders", "from": "customers", "to": "orders",
+                          "from_columns": ["id"], "to_columns": ["customer_id"],
+                          "cardinality": "OneToMany"}]}
+    native = yaml.safe_load(convert_ossie_to_snowflake(_wrap_ossie(model)))
+    assert native["relationships"] == [{
+        "name": "customer_orders", "left_table": "orders", "right_table": "customers",
+        "relationship_columns": [{"left_column": "customer_id", "right_column": "id"}],
+    }]
+    assert native["tables"][0]["primary_key"]["columns"] == ["id"]
+    assert native["tables"][1]["primary_key"]["columns"] == ["order_id"]

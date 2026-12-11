@@ -130,5 +130,19 @@ and do not produce this translation warning.
 
 On import, table-scoped metrics are lifted to model scope and their column
 references are qualified with the source table name. Metrics with duplicate
-names after lifting produce a warning. Relationship join types and relationship
-types have no core representation and are dropped with a warning.
+names after lifting produce a warning. Legacy Snowflake `join_type` and
+`relationship_type` annotations are currently dropped with a warning; the
+importer does not translate them into Ossie cardinality.
+
+### Relationship cardinality
+
+`ManyToOne` (also the default when `cardinality` is absent) keeps the Ossie
+`from` table on the left. `OneToMany` reverses both tables and every join-column
+pair, so Snowflake receives the foreign-key side as `left_table`. `OneToOne`
+keeps the declared direction and warns that Snowflake infers this constraint
+from keys on both tables. The converter does not invent or modify table keys.
+Invalid cardinalities are rejected.
+
+The [semantic-view YAML specification](https://docs.snowflake.com/en/user-guide/views-semantic/semantic-view-yaml-spec)
+defines `left_table` as the foreign-key table and infers relationship types;
+the converter therefore does not emit the legacy `relationship_type` property.
