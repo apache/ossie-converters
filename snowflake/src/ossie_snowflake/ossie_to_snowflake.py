@@ -33,22 +33,18 @@ from sqlglot import exp, parse, parse_one, tokenize
 from sqlglot.errors import ErrorLevel, ParseError, SqlglotError, TokenError
 from sqlglot.tokens import TokenType
 
+from ._common import (
+    OSSIE_VERSION,
+    SNOWFLAKE_DATATYPES,
+    TIME_DATATYPES,
+    require_list,
+    require_mappings,
+)
 
-SUPPORTED_VERSION = "0.3.0.dev0"
 
-_TIME_DATATYPES = frozenset({"Date", "Time", "DateTime", "DateTimeTz"})
-
-_SNOWFLAKE_DATATYPES = {
-    "String": "VARCHAR",
-    "Integer": "NUMBER(38,0)",
-    "Decimal": "NUMBER",
-    "Float": "FLOAT",
-    "Boolean": "BOOLEAN",
-    "Date": "DATE",
-    "Time": "TIME",
-    "DateTime": "TIMESTAMP_NTZ",
-    "DateTimeTz": "TIMESTAMP_TZ",
-}
+SUPPORTED_VERSION = OSSIE_VERSION
+_TIME_DATATYPES = TIME_DATATYPES
+_SNOWFLAKE_DATATYPES = SNOWFLAKE_DATATYPES
 
 
 class OssieConversionError(Exception):
@@ -151,14 +147,16 @@ def _convert_model(ossie):
         result["description"] = description
 
     # datasets -> tables
-    datasets = ossie.get("datasets")
+    datasets = require_mappings(ossie.get("datasets"), "'datasets'", OssieConversionError)
     if datasets:
         tables = [_convert_dataset(ds) for ds in datasets]
         if tables:
             result["tables"] = tables
 
     # relationships
-    relationships = ossie.get("relationships")
+    relationships = require_mappings(
+        ossie.get("relationships"), "'relationships'", OssieConversionError
+    )
     if relationships:
         converted_rels = [_convert_relationship(rel) for rel in relationships]
         if converted_rels:
@@ -196,6 +194,9 @@ def _convert_dataset(dataset):
     # primary_key: [col,...] -> primary_key: {columns: [col,...]}
     pk = dataset.get("primary_key")
     if pk:
+        pk = require_list(
+            pk, f"Dataset '{name}': 'primary_key'", OssieConversionError
+        )
         result["primary_key"] = {"columns": pk}
 
     # unique_keys: [[...], ...] -> unique_keys: [{columns: [...]}, ...]
@@ -203,6 +204,13 @@ def _convert_dataset(dataset):
     # so a unique key that restates the primary key is not emitted. Keys are
     # column sets: a unique key over the same columns in another order restates it too.
     uks = dataset.get("unique_keys")
+    uks = require_list(
+        uks, f"Dataset '{name}': 'unique_keys'", OssieConversionError
+    )
+    uks = [
+        require_list(uk, f"Dataset '{name}': 'unique_keys' entry", OssieConversionError)
+        for uk in uks
+    ]
     if uks and pk:
         uks = [uk for uk in uks if set(uk) != set(pk)]
     if uks:
@@ -221,7 +229,9 @@ def _convert_dataset(dataset):
         result["synonyms"] = synonyms
 
     # Classify fields into dimensions, time_dimensions, facts
-    fields = dataset.get("fields")
+    fields = require_mappings(
+        dataset.get("fields"), f"Dataset '{name}': 'fields'", OssieConversionError
+    )
     field_exprs = {}
     if fields:
         dimensions = []
@@ -271,7 +281,9 @@ def _convert_metrics(ossie, table_metrics):
     """Model-root Ossie metrics become view-level Snowflake metrics."""
     converted = []
     seen = {}
-    for metric in ossie.get("metrics") or []:
+    for metric in require_mappings(
+        ossie.get("metrics"), "'metrics'", OssieConversionError
+    ):
         item = _convert_named_expr(metric, "metric")
         if item is None:
             continue
@@ -343,7 +355,11 @@ def _convert_dataset_metrics(dataset, field_exprs):
     seen = {}
     dataset_name = dataset.get("name") or "<unnamed>"
     source = dataset.get("source")
-    for metric in dataset.get("metrics") or []:
+    for metric in require_mappings(
+        dataset.get("metrics"),
+        f"Dataset '{dataset_name}': 'metrics'",
+        OssieConversionError,
+    ):
         item = _convert_named_expr(metric, "metric")
         if item is None:
             continue
@@ -543,24 +559,22 @@ def _convert_relationship(rel):
 
 
 def _extract_expression(expression, field_name):
-    """Selects the best dialect expression for Snowflake.
+    """Selects the best expression for Snowflake.
 
-    Prefer SNOWFLAKE, ANSI_SQL, and tagged OSSIE_SQL_2026 in that order, then
-    translate a BIGQUERY alternative. Return None when no usable dialect exists.
+    Prefer a SNOWFLAKE entry, the portable ``sql``, an ANSI_SQL entry, and a
+    tagged OSSIE_SQL_2026 entry in that order, then translate a BIGQUERY
+    alternative. The portable ``sql`` is the authoritative OSSIE_SQL_2026
+    expression: it may stand alone, with no dialect entries, and it wins over
+    the legacy portable entries. Return None when no usable expression exists.
     """
     if expression is None or not isinstance(expression, dict):
         raise OssieConversionError(
             f"Missing or malformed expression for field/metric '{field_name}'"
         )
 
-    dialects = expression.get("dialects")
-    if not dialects:
-        if expression.get("sql") is not None:
-            warnings.warn(
-                f"Skipping field/metric '{field_name}': it has only a portable sql "
-                f"expression and no dialect entries"
-            )
-            return None
+    portable_sql = expression.get("sql")
+    dialects = expression.get("nonportable_dialects") or []
+    if portable_sql is None and not dialects:
         raise OssieConversionError(
             f"Missing expression for field/metric '{field_name}'"
         )
@@ -584,6 +598,8 @@ def _extract_expression(expression, field_name):
 
     if snowflake_expr is not None:
         return snowflake_expr
+    if portable_sql is not None:
+        return portable_sql
     if ansi_expr is not None:
         return ansi_expr
     if ossie_sql_expr is not None:
@@ -610,8 +626,8 @@ def _extract_expression(expression, field_name):
     dialect_names = [d.get("dialect", "") for d in dialects]
     warnings.warn(
         f"Skipping field/metric '{field_name}': no Snowflake-compatible expression "
-        f"(has dialects: {', '.join(dialect_names)}; requires SNOWFLAKE, ANSI_SQL, "
-        f"OSSIE_SQL_2026, or translatable BIGQUERY SQL)",
+        f"(has nonportable_dialects: {', '.join(dialect_names)}; requires the portable sql, "
+        f"SNOWFLAKE, ANSI_SQL, OSSIE_SQL_2026, or translatable BIGQUERY SQL)",
         stacklevel=2,
     )
     return None

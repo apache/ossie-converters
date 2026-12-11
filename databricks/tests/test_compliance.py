@@ -17,17 +17,14 @@
 
 """The portability ladder of apache/ossie (compliance/portability), scored by its grader."""
 
-import copy
 import importlib.util
 import sys
 
 import pytest
 import yaml
-from conftest import ossie_root
+from conftest import databricks_only, ossie_root
 
 from ossie_databricks import convert_ossie_model_from_databricks, convert_ossie_model_to_databricks
-from ossie_databricks.expressions import DATABRICKS, parse, translate
-from ossie_databricks.metric_view import portable_text
 
 LADDER = sorted((ossie_root() / "compliance" / "portability").glob("m*/*.ossie.yaml"))
 
@@ -40,19 +37,6 @@ def _grade(model, returned, warnings):
     spec.loader.exec_module(module)
     diagnostics = "\n".join(str(warning) for warning in warnings)
     return module.grade(model, returned, diagnostics, "databricks")
-
-
-def _databricks_only(model):
-    """The model with each expression written only as a DATABRICKS entry."""
-    model = copy.deepcopy(model)
-    owners = [metric for metric in model.get("metrics") or []]
-    for dataset in model["datasets"]:
-        owners += [*dataset.get("fields", []), *dataset.get("metrics", [])]
-    for owner in owners:
-        text, dialect = portable_text(owner["expression"])
-        databricks = translate(parse(text, dialect), DATABRICKS)
-        owner["expression"] = {"dialects": [{"dialect": DATABRICKS, "expression": databricks}]}
-    return model
 
 
 @pytest.mark.parametrize("path", LADDER, ids=lambda path: path.name)
@@ -69,7 +53,7 @@ def test_round_trip_is_portable(path):
 @pytest.mark.parametrize("path", LADDER, ids=lambda path: path.name)
 def test_databricks_only_model_becomes_portable(path):
     model = yaml.safe_load(path.read_text())
-    back = convert_ossie_model_from_databricks(_databricks_only(model))
+    back = convert_ossie_model_from_databricks(databricks_only(model))
 
     report = _grade(model, yaml.safe_load(back.value), back.warnings)
 

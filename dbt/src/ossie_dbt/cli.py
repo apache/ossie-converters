@@ -30,6 +30,7 @@ from typing import Sequence
 import yaml
 
 from ossie import OssieSemanticModel
+from ossie._loading import UniqueKeyLoader
 from ossie_dbt.converter_issues import ConverterIssue, ConverterIssueType
 from ossie_dbt.msi_to_ossie import MSIToOssieConverter
 from ossie_dbt.ossie_to_msi import OssieToMSIConverter
@@ -41,6 +42,10 @@ _ISSUE_REASON: dict[ConverterIssueType, str] = {
     ConverterIssueType.PRIVATE_METRIC_DROPPED: "Ossie has no visibility modifiers",
     ConverterIssueType.NATURAL_ENTITY_DROPPED: "Ossie has no natural-key entity type",
     ConverterIssueType.CUMULATIVE_SEMANTICS_LOSS: "Ossie expressions cannot represent window or grain semantics; the base aggregation was preserved",
+    ConverterIssueType.TIMESPINE_SEMANTICS_LOSS: (
+        "Ossie expressions cannot represent time-spine null filling "
+        "(join_to_timespine / fill_nulls_with); the aggregation was preserved"
+    ),
     ConverterIssueType.NON_PORTABLE_METRIC_SEMANTICS: (
         "the metric uses window, grain, offset, time-spine, non-additive dimension, or conversion semantics "
         "that Ossie cannot represent in an expression string"
@@ -69,6 +74,14 @@ _ISSUE_REASON: dict[ConverterIssueType, str] = {
     ConverterIssueType.DUPLICATE_DBT_CUSTOM_EXTENSION: (
         "more than one DBT nonportable_extensions entry carried meta, so only the first "
         "was restored to config.meta"
+    ),
+    ConverterIssueType.TIME_SPINE_LOSS: (
+        "the Ossie model carries no DBT time spine, so the manifest has none and MetricFlow cannot load it; "
+        "add a time spine to the project configuration"
+    ),
+    ConverterIssueType.AGG_TIME_DIMENSION_LOSS: (
+        "no single aggregation time dimension could be carried across, and the converter does not guess one, "
+        "so MetricFlow cannot tell which time dimension the metric aggregates on"
     ),
 }
 
@@ -107,7 +120,11 @@ def _cmd_ossie_to_msi(args: argparse.Namespace) -> None:
     input_path = Path(args.input)
     output_path = Path(args.output)
 
-    raw = yaml.safe_load(input_path.read_text(encoding="utf-8-sig"))
+    try:
+        raw = yaml.load(input_path.read_text(encoding="utf-8-sig"), Loader=UniqueKeyLoader)
+    except yaml.YAMLError as exc:
+        print(f"Error: {input_path}: not valid Ossie YAML: {exc}", file=sys.stderr)
+        raise SystemExit(1) from exc
     document = OssieSemanticModel.model_validate(raw)
     result = OssieToMSIConverter().convert(document)
     _print_issues(result.issues)

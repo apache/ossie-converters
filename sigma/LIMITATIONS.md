@@ -128,6 +128,32 @@ because it rounds to a scale (`DECIMAL` and `NUMBER` default to scale 0). `Int(x
 translates to `FLOOR(x)`: Sigma's `Int()` rounds down (`Int(-3.2)` is `-4`), which is not
 what `CAST(x AS INT)` does. Date casts are not mapped yet.
 
+### Median and percentile limits
+
+`Median(x)` emits `PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY x)`.
+`PercentileCont(x, k)` and `PercentileDisc(x, k)` emit their continuous and
+discrete SQL counterparts; the existing `Percentile(x, k)` alias remains
+continuous. Continuous and discrete percentiles are kept distinct.
+See Sigma's [Median](https://help.sigmacomputing.com/docs/median),
+[PercentileCont](https://help.sigmacomputing.com/docs/percentilecont), and
+[PercentileDisc](https://help.sigmacomputing.com/docs/percentiledisc) references.
+
+SQL `MEDIAN(x)` reads back as `Median(x)`. A SQL ordered-set percentile reads
+back as `PercentileCont(x, k)` or `PercentileDisc(x, k)`, including `k = 0.5`.
+Portable SQL therefore preserves the operation rather than the original
+`Median` or legacy `Percentile` spelling. The converter still prefers a preserved
+native `SIGMA` expression when one is available.
+
+Sigma documents `0 < k < 1` for both percentile functions. The endpoints
+`k = 0` and `k = 1` have not been verified in Sigma.
+
+The reverse mapping requires exactly one ascending `WITHIN GROUP` ordering
+expression. Descending ordering is not mapped: discarding `DESC` would change
+the result. Multiple ordering expressions, standalone/two-argument SQL
+percentile forms, `OVER`/`FILTER` modifiers, `MEDIAN(DISTINCT ...)`, and unsupported
+value expressions remain untranslatable. Incorrect Sigma argument counts are
+also left untranslated. `Count()` / `COUNT(*)` behavior is unchanged.
+
 ## Untranslatable expressions are omitted on export, not approximated
 
 `formula` is required on every Sigma column and metric, and the data model API
@@ -145,15 +171,29 @@ span datasets via relationships. Sigma → Ossie always promotes cleanly (the ow
 qualifies. A metric that references several datasets or none is dropped with
 `CROSS_DATASET_METRIC_DROPPED`.
 
+## Same-named metrics are renamed at model scope
+
+A Sigma metric belongs to one element, but Sigma → Ossie puts every metric at model
+scope, where names must be unique across the model. When several metrics share a name,
+each is imported as `<dataset>_<name>`, with `_2`, `_3` and so on if that name is taken,
+and a `METRIC_RENAMED` issue. For an unnamed metric, the shared name is its ID.
+Ossie → Sigma restores the original Sigma name unless the metric was renamed in Ossie.
+
+Only clashing names are renamed, so adding a metric that shares a name with one on
+another element renames the existing metric on the next import. When two clashing
+metrics belong to the same element, their order in the spec decides which one gets the
+higher suffix.
+
 ## Column formats carry only a coarse datatype
 
 The spec has no column datatype — only a display `format`, and Sigma accepts two kinds,
 `number` and `datetime`. So Sigma → Ossie can infer no more than `Decimal`/`DateTime`, any
 other kind becomes `Opaque` (`OPAQUE_DATATYPE`), and a column with no format correctly
-gets no `datatype` at all. Ossie → Sigma emits only `number`, and only for numeric
+gets no `datatype` at all. By default, Ossie → Sigma emits only `number`, and only for numeric
 columns (`Integer`, `Decimal`, `Float`). Sigma rejects the whole model for a kind it does
 not know, and writing `datetime` ourselves would mean choosing a default date format, so
-`Date`, `DateTime` and `DateTimeTz` get no `format` and Sigma shows its own default.
+`Date`, `DateTime` and `DateTimeTz` (and metrics) get no `format` unless configured via
+`--format-defaults` (`format_defaults=`); otherwise Sigma shows its own default.
 A format kept in `nonportable_extensions` is still written back. `String`,
 `Boolean`, `Time`, and `Opaque` produce no `format` key, because an invented `kind`
 would be rejected for the whole document. The full native format object is always

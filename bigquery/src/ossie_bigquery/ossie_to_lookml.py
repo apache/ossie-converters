@@ -59,9 +59,10 @@ _SQLGLOT_DIALECTS = {"BIGQUERY": "bigquery", "ANSI_SQL": None, "OSSIE_SQL_2026":
 
 # Ossie DATEADD/DATEDIFF take a unit as the first argument. sqlglot's default
 # reader treats that unit as a column, so _qualify would emit ${TABLE}.day and
-# BigQuery has no DATEADD. Canonical names are the BigQuery DATE_ADD /
-# DATE_DIFF date_part values. HOUR/MINUTE/SECOND need TIMESTAMP_ADD /
-# TIMESTAMP_DIFF; they are not rewritten to DATE_ADD/DATE_DIFF.
+# BigQuery has no DATEADD. Canonical names are the BigQuery date_part values.
+# Dispatch DATE_ADD / DATETIME_ADD / TIMESTAMP_ADD from the operand field's
+# Date / DateTime / DateTimeTz datatype. HOUR/MINUTE/SECOND are not DATE_ADD
+# parts; WEEK/MONTH/QUARTER/YEAR are not TIMESTAMP_ADD parts.
 _DATE_PARTS = {
     "YEAR": "YEAR", "YEARS": "YEAR", "YY": "YEAR", "YYYY": "YEAR",
     "QUARTER": "QUARTER", "QUARTERS": "QUARTER",
@@ -73,6 +74,33 @@ _TIMESTAMP_PARTS = {
     "HOUR": "HOUR", "HOURS": "HOUR", "HH": "HOUR",
     "MINUTE": "MINUTE", "MINUTES": "MINUTE", "MI": "MINUTE",
     "SECOND": "SECOND", "SECONDS": "SECOND", "SS": "SECOND",
+}
+_HMS_PARTS = frozenset(_TIMESTAMP_PARTS.values())
+_TIMESTAMP_UNSUPPORTED_PARTS = frozenset({"WEEK", "MONTH", "QUARTER", "YEAR"})
+_ADD_CTOR = {
+    "date": exp.DateAdd,
+    "datetime": exp.DatetimeAdd,
+    "timestamp": exp.TimestampAdd,
+}
+_DIFF_CTOR = {
+    "date": exp.DateDiff,
+    "datetime": exp.DatetimeDiff,
+    "timestamp": exp.TimestampDiff,
+}
+_ADD_SPELLING = {
+    "date": "DATE_ADD",
+    "datetime": "DATETIME_ADD",
+    "timestamp": "TIMESTAMP_ADD",
+}
+_DIFF_SPELLING = {
+    "date": "DATE_DIFF",
+    "datetime": "DATETIME_DIFF",
+    "timestamp": "TIMESTAMP_DIFF",
+}
+_NESTED_ADD_TYPE = {
+    exp.DateAdd: "Date",
+    exp.DatetimeAdd: "DateTime",
+    exp.TimestampAdd: "DateTimeTz",
 }
 _DATE_ADD_NAMES = frozenset({"DATEADD"})
 _DATE_DIFF_NAMES = frozenset({"DATEDIFF"})
@@ -87,6 +115,10 @@ _VIEW_REF = re.compile(r"^\$\{([A-Za-z_][A-Za-z0-9_]*)\.")
 # sqlglot meta key set by _unwrap_filters on a filtered aggregate whose value
 # reads no field (COUNT(*), COUNT(1), SUM(1)).
 _READS_NO_FIELD = "ossie_reads_no_field"
+
+# Root `meta` key: the dialect _parse read an expression as, when that is not
+# the dialect it is tagged with.
+_READ_AS = "ossie_read"
 
 # Expressions that need no parentheses as an operand: a `${...}` reference
 # (a Var after _qualify), a parenthesized expression, IF(...) and CASE ... END.
@@ -329,6 +361,8 @@ class _Dataset:
             _require_mapping(metric, f"{context}: metric #{index}")
         self.description = _entity_description(dataset, context)
         self.fields = []
+        # Source column -> temporal datatype of the first field that just selects it.
+        self.column_types = {}
         self.pk_dimension = None
         self.measures = []
         self._refs = {}
@@ -419,6 +453,16 @@ def _plan_dataset(dataset):
         _warn_ai_context(field, context, used=("synonyms", "instructions"))
         extracted[field["name"]] = _extract_expression(field.get("expression"), context)
     emitted = {name for name, (expr, _) in extracted.items() if expr is not None}
+
+    # Known before any field is qualified, so that typing an operand does not
+    # depend on the order fields are declared in.
+    for field in fields:
+        datatype = field.get("datatype")
+        if datatype not in _TEMPORAL_TYPES:
+            continue
+        column = _bare_column(*extracted[field["name"]])
+        if column is not None:
+            plan.column_types.setdefault(column.upper(), datatype)
 
     # A temporal field `created_time` becomes `dimension_group: created`, unless
     # the shorter name, or a timeframe it expands to (`created_date`), would
@@ -687,7 +731,7 @@ def _extract_expression(expression, context):
     if expression is None or not isinstance(expression, dict):
         raise OssieConversionError(f"Missing or malformed expression for {context}")
 
-    dialects = _require_list(expression, "dialects", context)
+    dialects = _require_list(expression, "nonportable_dialects", context)
     # The top-level sql is the authoritative OSSIE_SQL_2026 expression.
     portable_sql = expression.get("sql")
     if not isinstance(portable_sql, str) or not portable_sql.strip():
@@ -726,7 +770,7 @@ def _extract_expression(expression, context):
     dialect_names = [str(d.get("dialect", "")) for d in dialects]
     warnings.warn(
         f"Skipping {context}: no usable BigQuery-compatible expression "
-        f"(has dialects: {', '.join(dialect_names)}; requires one of "
+        f"(has nonportable_dialects: {', '.join(dialect_names)}; requires one of "
         f"{', '.join(_DIALECT_PREFERENCE)})"
     )
     return None, None
@@ -753,33 +797,43 @@ def _parse(expr, dialect, context):
                 warnings.warn(
                     f"{context}: not valid {dialect} ({first_line}); read as BIGQUERY"
                 )
-                return _prepare_tree(tree, expr, "BIGQUERY", context)
+                tree.meta[_READ_AS] = "BIGQUERY"
+                return _normalize_ossie_date_functions(tree, expr, "BIGQUERY")
         warnings.warn(
             f"{context}: could not parse expression ({first_line}); emitted "
             f"verbatim, verify column references in LookML"
         )
         return None
-    return _prepare_tree(tree, expr, dialect, context)
+    return _normalize_ossie_date_functions(tree, expr, dialect)
 
 
-def _prepare_tree(tree, expr, dialect, context):
-    """Maps Ossie date functions to BigQuery and warns on leftover calls."""
-    tree = _rewrite_ossie_date_functions(tree, expr, dialect, context)
-    if dialect != "BIGQUERY":
-        _warn_unknown_functions(tree, context)
-    return tree
+def _bare_column(expr, dialect):
+    """The column `expr` selects when it is a single bare identifier, else None.
+    Reads `expr` the way _parse does, but silently: _parse reports problems."""
+    if expr is None:
+        return None
+    for read in (_SQLGLOT_DIALECTS[dialect], "bigquery"):
+        try:
+            tree = sqlglot.parse_one(expr, read=read)
+        except sqlglot.errors.SqlglotError:
+            continue
+        if isinstance(tree, exp.Column) and not tree.table and not tree.args.get("db"):
+            return tree.name
+        return None
+    return None
 
 
-def _rewrite_ossie_date_functions(tree, original, dialect, context):
-    """Rewrite DATE_TRUNC/DATEADD/DATEDIFF bottom-up so nested calls are rewritten too.
+def _normalize_ossie_date_functions(tree, original, dialect):
+    """Freeze DATEADD/DATEDIFF units and rebuild DATEDIFF's end argument.
 
-    sqlglot ``transform`` does not walk children of a replaced node, so a
-    DATEADD whose amount is a DATEDIFF would keep the inner call in the
-    default-reader shape.
+    sqlglot's default reader treats the unit as a column, so ``_metric_home``
+    and the dataset-scope check would see ``day`` / ``hour`` as columns, and
+    DATEDIFF's end date sits in ``unit`` as a Var. Datatype dispatch stays in
+    ``_qualify``.
     """
     root = tree
     for node in reversed(list(tree.walk())):
-        replacement = _rewrite_ossie_date_function(node, original, dialect, context)
+        replacement = _normalize_ossie_date_function(node, original, dialect)
         if replacement is node:
             continue
         if node is root:
@@ -789,17 +843,71 @@ def _rewrite_ossie_date_functions(tree, original, dialect, context):
     return root
 
 
-def _rewrite_ossie_date_function(node, original, dialect, context):
+def _normalize_ossie_date_function(node, original, dialect):
+    if isinstance(node, exp.Anonymous):
+        name = str(node.this).upper()
+        args = list(node.expressions)
+        if name in _DATE_ADD_NAMES | _DATE_DIFF_NAMES and len(args) == 3:
+            return _anonymous_with_frozen_unit(node, args)
+        return node
+    if isinstance(node, exp.DateDiff) and dialect != "BIGQUERY":
+        # Default reader: DATEDIFF(day, start, end) has this=day (a column)
+        # and unit=END_DATE. Skip on BIGQUERY so DATE_DIFF(day, first_day,
+        # ISOWEEK) stays a column named day.
+        part = _interval_part_name(node.this)
+        if part and not _date_part_name(node.args.get("unit")):
+            end = _end_from_unit(
+                node.args.get("unit"), _datediff_end_source(node, original)
+            )
+            return exp.Anonymous(
+                this="DATEDIFF",
+                expressions=[
+                    _freeze_date_part(node.this),
+                    node.expression,
+                    end,
+                ],
+            )
+    return node
+
+
+def _rewrite_ossie_date_functions(tree, dialect, context, home, types):
+    """Rewrite DATE_TRUNC/DATEADD/DATEDIFF bottom-up so nested calls are rewritten too.
+
+    sqlglot ``transform`` does not walk children of a replaced node, so a
+    DATEADD whose amount is a DATEDIFF would keep the inner call in the
+    default-reader shape. Unit/end structure is normalized in ``_parse``;
+    this runs from ``_qualify`` once field datatypes are known.
+    """
+    root = tree
+    for node in reversed(list(tree.walk())):
+        replacement = _rewrite_ossie_date_function(
+            node, dialect, context, home, types
+        )
+        if replacement is node:
+            continue
+        if node is root:
+            root = replacement
+        else:
+            node.replace(replacement)
+    return root
+
+
+def _rewrite_ossie_date_function(node, dialect, context, home, types):
     """DATE_TRUNC('week', d) -> DATE_TRUNC(d, WEEK(MONDAY));
-    DATEADD(part, n, d) -> DATE_ADD(d, INTERVAL n PART);
-    DATEDIFF(part, start, end) -> DATE_DIFF(end, start, PART)."""
+    DATEADD/DATEDIFF -> DATE_/DATETIME_/TIMESTAMP_ ADD or DIFF."""
     if isinstance(node, exp.Anonymous):
         name = str(node.this).upper()
         args = list(node.expressions)
         if name in _DATE_ADD_NAMES and len(args) == 3:
-            return _rewrite_date_add(args[0], args[1], args[2], context) or node
+            rewritten = _rewrite_date_add(
+                args[0], args[1], args[2], context, home, types
+            )
+            return rewritten or _anonymous_with_frozen_unit(node, args)
         if name in _DATE_DIFF_NAMES and len(args) == 3:
-            return _rewrite_date_diff(args[0], args[1], args[2], original, context) or node
+            rewritten = _rewrite_date_diff(
+                args[0], args[1], args[2], context, home, types
+            )
+            return rewritten or _anonymous_with_frozen_unit(node, args)
         return node
     if isinstance(node, exp.DateTrunc) and dialect != "BIGQUERY":
         # BigQuery bare WEEK starts Sunday; Ossie DATE_TRUNC('week', ...) is Monday.
@@ -808,44 +916,43 @@ def _rewrite_ossie_date_function(node, original, dialect, context):
             updated.set("unit", exp.var(_monday_week_unit("WEEK")))
             return updated
         return node
-    if isinstance(node, exp.DateDiff) and dialect != "BIGQUERY":
-        # Default reader: DATEDIFF(day, start, end) has this=day (a column)
-        # and unit=END_DATE (the end date, not a date part). Skip on BIGQUERY
-        # so DATE_DIFF(day, first_day, ISOWEEK) stays a column named day.
-        if _timestamp_part_name(node.this):
-            _warn_unmapped_time_unit("DATEDIFF", node.this, context)
-            return node
-        part = _date_part_name(node.this)
-        if part and not _date_part_name(node.args.get("unit")):
-            end = _end_from_unit(
-                node.args.get("unit"), _datediff_end_source(node, original)
-            )
-            return exp.DateDiff(
-                this=end,
-                expression=node.expression,
-                unit=exp.var(_monday_week_unit(part)),
-            )
     return node
 
 
-def _rewrite_date_add(unit, amount, value, context):
-    if _timestamp_part_name(unit):
-        _warn_unmapped_time_unit("DATEADD", unit, context)
-        return None
-    part = _date_part_name(unit)
+def _rewrite_date_add(unit, amount, value, context, home, types):
+    part = _interval_part_name(unit)
     if not part:
         return None
-    return exp.DateAdd(this=value, expression=amount, unit=exp.var(part))
-
-
-def _rewrite_date_diff(unit, start, end, original, context):
-    if _timestamp_part_name(unit):
-        _warn_unmapped_time_unit("DATEDIFF", unit, context)
+    family = _family_for_part(
+        _bq_family(_operand_type(value, home, types)),
+        part,
+        "DATEADD",
+        context,
+        diff=False,
+    )
+    if family is None:
         return None
-    part = _date_part_name(unit)
+    return _ADD_CTOR[family](this=value, expression=amount, unit=exp.var(part))
+
+
+def _rewrite_date_diff(unit, start, end, context, home, types):
+    part = _interval_part_name(unit)
     if not part:
         return None
-    return exp.DateDiff(
+    return _make_diff(part, start, end, context, home, types)
+
+
+def _make_diff(part, start, end, context, home, types):
+    start, end = _align_date_with_datetime(start, end, home, types)
+    ossie_type = _paired_operand_type(start, end, home, types, context)
+    if ossie_type is False:
+        return None
+    family = _family_for_part(
+        _bq_family(ossie_type), part, "DATEDIFF", context, diff=True
+    )
+    if family is None:
+        return None
+    return _DIFF_CTOR[family](
         this=end, expression=start, unit=exp.var(_monday_week_unit(part))
     )
 
@@ -874,17 +981,119 @@ def _monday_week_unit(part: str) -> str:
 
 
 def _timestamp_part_name(node):
-    """HOUR/MINUTE/SECOND: BigQuery DATE_ADD/DATE_DIFF reject these."""
+    """HOUR/MINUTE/SECOND interval part."""
     token = _part_token(node)
     return _TIMESTAMP_PARTS.get(token.upper()) if token else None
 
 
-def _warn_unmapped_time_unit(func, unit, context):
-    part = _timestamp_part_name(unit)
+def _interval_part_name(node):
+    return _date_part_name(node) or _timestamp_part_name(node)
+
+
+def _temporal_types(plans):
+    """Map (dataset, name) to Ossie Date/DateTime/DateTimeTz, for names that
+    refer to fields. Like `_Dataset.resolve`, a declared field name wins over
+    the source column another field selects."""
+    types = {}
+    for plan in plans.values():
+        ds = plan.name.upper()
+        declared = {field["name"].upper(): field.get("datatype") for field in plan.raw_fields}
+        for name, datatype in {**plan.column_types, **declared}.items():
+            if datatype in _TEMPORAL_TYPES:
+                types[(ds, name)] = datatype
+    return types
+
+
+def _operand_type(node, home, types):
+    if node is None:
+        return None
+    nested = _NESTED_ADD_TYPE.get(type(node))
+    if nested:
+        return nested
+    if isinstance(node, exp.Paren):
+        return _operand_type(node.this, home, types)
+    if not isinstance(node, exp.Column):
+        return None
+    table = (node.table or home or "").upper() or None
+    return types.get((table, node.name.upper()))
+
+
+def _align_date_with_datetime(start, end, home, types):
+    """Casts the Date operand of a Date / DateTime pair to DATETIME.
+
+    BigQuery coerces DATE to DATETIME, but DATETIME_DIFF may reject HOUR,
+    MINUTE and SECOND on a DATE operand, so the cast is explicit. The other
+    mixes need a time zone and are left alone.
+    """
+    left = _operand_type(start, home, types)
+    right = _operand_type(end, home, types)
+    if (left, right) == ("Date", "DateTime"):
+        return exp.cast(start, "datetime", dialect="bigquery"), end
+    if (left, right) == ("DateTime", "Date"):
+        return start, exp.cast(end, "datetime", dialect="bigquery")
+    return start, end
+
+
+def _paired_operand_type(start, end, home, types, context):
+    left = _operand_type(start, home, types)
+    right = _operand_type(end, home, types)
+    if left and right and left != right:
+        warnings.warn(
+            f"{context}: DATEDIFF operands have datatypes {left} and {right}; "
+            f"emitted as-is"
+        )
+        return False
+    return left or right
+
+
+def _bq_family(ossie_type):
+    if ossie_type == "Date":
+        return "date"
+    if ossie_type == "DateTime":
+        return "datetime"
+    if ossie_type == "DateTimeTz":
+        return "timestamp"
+    return None
+
+
+def _family_for_part(family, part, func, context, diff):
+    """BigQuery family for *part*, or None to leave the call as-is."""
+    spellings = _DIFF_SPELLING if diff else _ADD_SPELLING
+    if family is None:
+        if part in _HMS_PARTS:
+            _warn_unmapped_interval(func, part, "DATE_ADD/DATE_DIFF", context)
+            return None
+        return "date"
+    if family == "date" and part in _HMS_PARTS:
+        _warn_unmapped_interval(func, part, spellings["date"], context)
+        return None
+    if family == "timestamp" and part in _TIMESTAMP_UNSUPPORTED_PARTS:
+        _warn_unmapped_interval(func, part, spellings["timestamp"], context)
+        return None
+    return family
+
+
+def _warn_unmapped_interval(func, part, spelling, context):
     warnings.warn(
-        f"{context}: {func} {part} has no BigQuery DATE_ADD/DATE_DIFF spelling; "
-        f"emitted as-is until TIMESTAMP_ADD/TIMESTAMP_DIFF is mapped"
+        f"{context}: {func} {part} has no BigQuery {spelling} spelling; "
+        f"emitted as-is"
     )
+
+
+def _freeze_date_part(node):
+    """Keep a date-part token from being qualified as a column."""
+    token = _part_token(node)
+    if token is None:
+        return node
+    return exp.Var(this=token)
+
+
+def _anonymous_with_frozen_unit(node, args):
+    frozen = _freeze_date_part(args[0])
+    if frozen is args[0]:
+        return node
+    node.set("expressions", [frozen, *args[1:]])
+    return node
 
 
 def _end_from_unit(unit, original):
@@ -988,7 +1197,7 @@ def _anonymous_time_unit_call(node):
     return (
         name in _DATE_ADD_NAMES | _DATE_DIFF_NAMES
         and len(args) == 3
-        and _timestamp_part_name(args[0]) is not None
+        and _interval_part_name(args[0]) is not None
     )
 
 
@@ -1029,6 +1238,19 @@ def _qualify(expr, dialect, home, plans, context, tree=None, metric=False):
         tree = _parse(expr, dialect, context)
     if tree is None:
         return expr, None, None
+    read = tree.meta.get(_READ_AS) or dialect
+    types = _temporal_types(plans)
+    if not metric:
+        # A bare name in a field expression is a source column, even when a
+        # field shares it (Ossie spec, Name Resolution), so a computed field
+        # must not type the column it is computed from.
+        for column, datatype in plans[home].column_types.items():
+            types[(None, column)] = datatype
+    tree = _rewrite_ossie_date_functions(
+        tree, read, context, home if metric else None, types
+    )
+    if read != "BIGQUERY":
+        _warn_unknown_functions(tree, context)
 
     # Parsing (rather than a regex) tells a column apart from a bare literal
     # or keyword such as NULL or CURRENT_DATE, and keeps identifier quoting.
@@ -1286,7 +1508,11 @@ def _unwrap_filters(tree):
             agg.meta[_READS_NO_FIELD] = True
         return agg
 
-    return tree.transform(unwrap)
+    unwrapped = tree.transform(unwrap)
+    # A FILTER at the root is replaced by its aggregate, which has no marker.
+    if _READ_AS in tree.meta:
+        unwrapped.meta[_READ_AS] = tree.meta[_READ_AS]
+    return unwrapped
 
 
 def _native_measure(node):
@@ -1370,11 +1596,12 @@ def _metric_home(tree, plans, context):
 # ---------------------------------------------------------------------------
 
 class _Relationship:
-    def __init__(self, name, from_ds, to_ds, columns):
+    def __init__(self, name, from_ds, to_ds, columns, cardinality):
         self.name = name
         self.from_ds = from_ds
         self.to_ds = to_ds
         self.columns = columns  # list of (from_column, to_column)
+        self.cardinality = cardinality
 
 
 def _plan_relationships(relationships, plans):
@@ -1410,6 +1637,17 @@ def _plan_relationships(relationships, plans):
                 f"(got {len(from_cols)} and {len(to_cols)})"
             )
 
+        cardinality = rel.get("cardinality", "ManyToOne")
+        cardinalities = {
+            "ManyToOne": "many_to_one",
+            "OneToMany": "one_to_many",
+            "OneToOne": "one_to_one",
+        }
+        if not isinstance(cardinality, str) or cardinality not in cardinalities:
+            raise OssieConversionError(
+                f"{context}: cardinality must be ManyToOne, OneToMany, or OneToOne"
+            )
+
         _warn_dropped_fields(
             rel, f"relationship '{rel_name}'",
             extra=["ai_context"] if rel.get("ai_context") else None,
@@ -1427,7 +1665,9 @@ def _plan_relationships(relationships, plans):
                 f"primary_key; Looker needs one for symmetric aggregates"
             )
 
-        planned.append(_Relationship(rel_name, from_ds, to_ds, list(zip(from_cols, to_cols))))
+        planned.append(_Relationship(
+            rel_name, from_ds, to_ds, list(zip(from_cols, to_cols)), cardinalities[cardinality]
+        ))
     return planned
 
 
@@ -1512,7 +1752,7 @@ def _render_explore(base, out_edges, plans):
             if aliased:
                 lines.append(f"  from: {rel.to_ds}")
             lines.append("  type: left_outer")
-            lines.append("  relationship: many_to_one")
+            lines.append(f"  relationship: {rel.cardinality}")
             lines.append(f"  sql_on: {' AND '.join(predicates)} ;;")
             lines.append("}")
             joins.append("\n".join(lines))

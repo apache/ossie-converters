@@ -103,6 +103,7 @@ CATALOG: dict[str, LossSpec] = {
     "unsupported_datatype": _s("parked", "info", "Spatial, tuple and table types are kept as Opaque with the original type stashed and restored."),
     # --- Ossie -> Tableau
     "untranslatable_expression": _s("dropped", "error", "Provide a TABLEAU-dialect expression or simplify the SQL expression."),
+    "dataset_metric": _s("dropped", "error", "Tableau does not scope calculations to a logical table, so only each dataset's first COUNT(*) metric is written, as the table's count column. Move the metric to the model's metrics with dataset-qualified field references to write it as a calculation."),
     "relationship_key_synthesized": _s("approximated", "info", "A join column that is not a declared field was added as a hidden column."),
     "datatype_defaulted": _s("approximated", "info", "The field has no datatype; one was chosen from its dimension flags."),
     "field_renamed": _s("approximated", "info", "Tableau names fields by physical column; the Ossie name survives as the caption."),

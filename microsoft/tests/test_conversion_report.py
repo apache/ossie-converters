@@ -278,11 +278,11 @@ def test_report_file_write_error_is_reported(tmp_path, capsys):
     errors = capsys.readouterr().err
     assert "Error writing conversion report:" in errors
     assert "Error: [Errno 2]" in errors
-    assert str(source) in errors
+    assert repr(str(source)) in errors
 
 
 @pytest.mark.parametrize("quiet", [False, True])
-def test_strict_export_reports_and_warns_for_every_dropped_dataset_metric(tmp_path, capsys, quiet):
+def test_strict_export_exports_dataset_scoped_metrics(tmp_path, capsys, quiet):
     model = {"name": "shop", "version": OSSIE_VERSION, "datasets": [{
         "name": "Sales", "source": "Sales", "fields": [{"name": "id", "datatype": "Integer"}],
         "metrics": [{"name": name, "expression": make_expression("COUNTROWS(Sales)", "DAX")}
@@ -290,21 +290,29 @@ def test_strict_export_reports_and_warns_for_every_dropped_dataset_metric(tmp_pa
     }]}
     write_stash(model["datasets"][0], {"partitions": [{"name": "Sales", "mode": "import",
                 "source": {"type": "m", "expression": "#table({\"id\"}, {{1}})"}}]})
-    source, report = tmp_path / "source.yaml", tmp_path / "report.json"
+    source, output, report = (
+        tmp_path / "source.yaml", tmp_path / "model.bim", tmp_path / "report.json"
+    )
     source.write_text(yaml.safe_dump(model), encoding="utf-8")
-    args = ["export", "-i", str(source), "--strict", "--report", str(report)]
+    args = ["export", "-i", str(source), "-o", str(output), "--strict", "--report", str(report)]
     if quiet:
         args.append("--quiet")
-    assert main(args) == 1
+    assert main(args) == 0
+    bim = json.loads(output.read_text(encoding="utf-8"))
+    measures = {m["name"] for m in bim["model"]["tables"][0].get("measures") or []}
+    assert measures == {"line_count", "other_count"}
     recorded = json.loads(report.read_text())
     assert recorded["completed"] is True
-    assert len(recorded["warnings"]) == 2
     for name in ("line_count", "other_count"):
-        assert any(name in warning for warning in recorded["warnings"])
-        assert any(e.get("name") == name and e["status"] == "dropped"
-                   for e in recorded["entries"])
+        assert any(
+            e.get("name") == name and e["status"] == "translated"
+            and e.get("target_dataset") == "Sales"
+            for e in recorded["entries"]
+        )
     stderr = capsys.readouterr().err
-    assert ("dataset-scoped metric" not in stderr) if quiet else ("dataset-scoped metric" in stderr)
+    assert "dataset-scoped metric" not in stderr
+    if quiet:
+        assert stderr == ""
 
 
 @pytest.mark.parametrize("direction", ["import", "export"])
@@ -321,7 +329,7 @@ def test_output_write_failure_is_a_controlled_error_in_the_report(tmp_path, caps
     assert main([direction, "-i", str(source), "-o", str(output), "--report", str(report)]) == 1
     recorded = json.loads(report.read_text())
     assert recorded["completed"] is False
-    assert str(output) in recorded["error"]
+    assert repr(str(output)) in recorded["error"]
     assert recorded["entries"]
     stderr = capsys.readouterr().err
     assert "Error:" in stderr
@@ -400,7 +408,8 @@ def test_import_report_distinguishes_dax_outcomes(tmp_path, translate, expressio
     assert entry["status"] == status
     assert entry.get("reason") == reason
     assert entry["table"] == "Orders"
-    dialects = yaml.safe_load(output.read_text())["metrics"][0]["expression"]["dialects"]
+    metric = yaml.safe_load(output.read_text())["metrics"][0]
+    dialects = metric["expression"]["nonportable_dialects"]
     assert {e["dialect"] for e in dialects} == (
         {"DAX", "OSSIE_SQL_2026"} if status == "translated" else {"DAX"}
     )
@@ -513,7 +522,7 @@ def test_calculated_column_translation_keeps_report_paths_and_metric_outcomes(tm
         "translated" if translate else "source_dialect"
     )
     column = yaml.safe_load(output.read_text())["datasets"][0]["fields"][1]
-    dialects = {d["dialect"]: d["expression"] for d in column["expression"]["dialects"]}
+    dialects = {d["dialect"]: d["expression"] for d in column["expression"]["nonportable_dialects"]}
     assert dialects["DAX"] == "Orders[Amount] * 1.2"
     if translate:
         assert dialects["OSSIE_SQL_2026"] == "amount * 1.2"
@@ -555,7 +564,7 @@ def test_calculated_column_report_distinguishes_dax_outcomes(
     assert entry["target_dialect"] == ("OSSIE_SQL_2026" if status == "translated" else "DAX")
     assert entry["table"] == "People"
     field = yaml.safe_load(output.read_text())["datasets"][0]["fields"][1]
-    dialects = field["expression"]["dialects"]
+    dialects = field["expression"]["nonportable_dialects"]
     assert {d["dialect"] for d in dialects} == (
         {"DAX", "OSSIE_SQL_2026"} if status == "translated" else {"DAX"}
     )

@@ -33,7 +33,7 @@ from . import stash
 from .calc_catalog import CATALOG
 from .formula import masked, refs as formula_refs, sub_refs, tokenize
 from .losses import spec as loss_spec
-from .warehouse import DEFAULT, GENERIC, WAREHOUSES, Warehouse, by_tableau_class, needs_quote, pick_sql
+from .warehouse import DEFAULT, GENERIC, WAREHOUSES, OssieSQL, ReadDialect, Warehouse, by_tableau_class, needs_quote, pick_sql
 
 from ossie.models import (
     OssieAIContextObject,
@@ -188,6 +188,10 @@ CALC_CLASS_LOSS = {"bin": "bin", "categorical-bin": "categorical_bin", "passthro
 RAWSQL_RE = re.compile(
     r"^\s*RAWSQL_(?:BOOL|DATE|DATETIME|INT|REAL|STR)\s*\(\s*(?P<q>['\"])(?P<sql>(?:(?!(?P=q)).|(?P=q){2})*)(?P=q)\s*(?P<args>(?:,\s*\[[^\]]+\]\s*)*)\)\s*$", re.S | re.I)
 OBJECT_ID_REF = "__tableau_internal_object_id__"
+# The column of a logical table's object id, which Tableau counts as "<table> (Count)".
+_OBJECT_COUNT_COLUMN_RE = re.compile(r"\[" + OBJECT_ID_REF + r"\]\.\[(.+)\]$")
+_COUNT_OPEN_RE = re.compile(r"\bCOUNT\s*\(\s*$", re.I)
+_CLOSE_PAREN_RE = re.compile(r"\s*\)")
 TYPE_MAP = {
     "string": OssieDataType.STRING,
     "integer": OssieDataType.INTEGER,
@@ -222,6 +226,8 @@ def _ident(s: str) -> str:
 
 
 USER_NS = "http://www.tableausoftware.com/xml/user"
+# The name of the column in the original Ossie model, when it differs from the Tableau name. Only object count columns have one so far.
+OSSIE_NAME_ATTR = f"{{{USER_NS}}}ossie-name"
 ET.register_namespace("user", USER_NS)
 
 _IDENT_RE = re.compile(r"\A[A-Za-z_][A-Za-z0-9_]*\Z")
@@ -312,6 +318,11 @@ CONSUMED_DS_TAGS = frozenset({
     "column-instance", "semantic-values", "extract", "layout",
     "document-format-change-manifest", "ossie-ai-context", "ossie-foreign-extensions",
 })
+
+
+def object_count_name(caption: str) -> str:
+    """The metric name of a logical table's object-id count, from Tableau's "<caption> (Count)"."""
+    return _ident(f"{caption} Count")
 
 
 def _unique(base: str, used: set[str]) -> str:
@@ -795,7 +806,7 @@ def _make_sql_resolver(ds_fields: dict, wh: Warehouse = DEFAULT, addressing: dic
     from .calc_parser import Untranslatable, translate
     import sqlglot
     from sqlglot import exp
-    sql_of: dict[tuple[str, str], tuple[str, str | None]] = {}
+    sql_of: dict[tuple[str, str], tuple[str, ReadDialect]] = {}
     type_of: dict[tuple[str, str], str] = {}
     by_name: dict[str, set[tuple[str, str]]] = {}
     seen: dict[str, int] = {}
@@ -902,7 +913,7 @@ def _make_sql_resolver(ds_fields: dict, wh: Warehouse = DEFAULT, addressing: dic
         if t.notes and not quiet:
             losses.append(Loss("expression_approximated", label, "; ".join(t.notes)[:300]))
         out.append(OssieDialectExpression(dialect=OssieDialect.SNOWFLAKE, expression=t.tree.sql("snowflake")))
-        out.append(OssieDialectExpression(dialect=OssieDialect.ANSI_SQL, expression=t.tree.sql()))
+        out.append(OssieDialectExpression(dialect=OssieDialect.ANSI_SQL, expression=t.tree.sql(dialect=OssieSQL)))
         try:
             tb = translate(tab, resolve, BQ_WH, order=order, metric_names=metric_names, rank_desc=rank_desc)
             bq_sql = tb.sql
@@ -1095,7 +1106,7 @@ def convert_datasource(ds: ET.Element, source_file: str = "", params: list[ET.El
             caption = info.get("caption") if info is not None else None
             fields.append(OssieField(
                 name=fname,
-                expression=OssieExpression(dialects=[OssieDialectExpression(dialect=OssieDialect.ANSI_SQL, expression=_sql_col(remote, wh))]),
+                expression=OssieExpression(nonportable_dialects=[OssieDialectExpression(dialect=OssieDialect.ANSI_SQL, expression=_sql_col(remote, wh))]),
                 dimension=dimension,
                 label=final_label,
                 description=_description(info) if info is not None else None,
@@ -1277,7 +1288,7 @@ def convert_datasource(ds: ET.Element, source_file: str = "", params: list[ET.El
         flabel = c.get("caption") if c.get("caption") and c.get("caption") != fname else None
         ds_fields[t.name].append(OssieField(
             name=fname,
-            expression=OssieExpression(dialects=dialects),
+            expression=OssieExpression(nonportable_dialects=dialects),
             dimension=(OssieDimension(is_time=dt in TEMPORAL) if c.get("role") == "dimension" else None),
             label=flabel,
             description=_description(c),
@@ -1409,7 +1420,7 @@ def convert_datasource(ds: ET.Element, source_file: str = "", params: list[ET.El
                     return False
                 tabs.add(et.name)
                 if matched != wh.ossie_dialect and wh.sqlglot_dialect:  # ANSI/OSSIE_SQL_2026 "x" is a string literal on BigQuery
-                    sub = sqlglot.parse_one(sub).sql(dialect=wh.sqlglot_dialect)
+                    sub = sqlglot.parse_one(sub, read=OssieSQL).sql(dialect=wh.sqlglot_dialect)
                 subs.append(f"({sub})")
             else:
                 return False
@@ -1493,6 +1504,29 @@ def convert_datasource(ds: ET.Element, source_file: str = "", params: list[ET.El
         if rawsql_field(iname, rm):
             del raw_candidates[iname]
 
+    # Each object-id column is its dataset's COUNT(*) metric.
+    object_metrics: dict[str, tuple[_Table, str]] = {}  # object id -> (table, metric name)
+    ds_metrics: dict[str, list[OssieMetric]] = {t.name: [] for t in tables}
+    for c in colinfo.values():
+        om = _OBJECT_COUNT_COLUMN_RE.match(c.get("name") or "")
+        if c.get("datatype") != "table" or not om or om.group(1) not in by_obj:
+            continue
+        t = by_obj[om.group(1)]
+        # A dataset metric shares its dataset's namespace with the fields (spec rule 4), not the model metrics' namespace.
+        # Every field is named by now, so on a clash the count metric gets the suffix.
+        mname = _unique(c.get(OSSIE_NAME_ATTR) or object_count_name(c.get("caption") or t.caption), t.used_fields)
+        sq = _sql_dialect("COUNT(*)", t.name, mname, losses)
+        ds_metrics[t.name].append(OssieMetric(
+            name=mname,
+            description=_description(c),
+            expression=OssieExpression(nonportable_dialects=[OssieDialectExpression(dialect=OssieDialect.TABLEAU, expression="COUNT(*)")]
+                                       + ([sq] if sq is not None else [])),
+            datatype=OssieDataType.INTEGER,
+            ai_context=_read_ai_context(c),
+            nonportable_extensions=take_foreign(f"metric:{t.name}.{mname}"),
+        ))
+        object_metrics[om.group(1)] = (t, mname)
+
     metric_expr: dict[str, str] = {}
     metric_names: dict[str, str] = {}  # calc internal name -> Ossie metric name
 
@@ -1528,7 +1562,7 @@ def convert_datasource(ds: ET.Element, source_file: str = "", params: list[ET.El
                 metrics.append(OssieMetric(
                     name=mname,
                     description=_description(c),
-                    expression=OssieExpression(dialects=[OssieDialectExpression(
+                    expression=OssieExpression(nonportable_dialects=[OssieDialectExpression(
                         dialect=OssieDialect.TABLEAU, expression="COUNT(*)")] + extra),
                     datatype=TYPE_MAP.get(c.get("datatype") or ""),
                     ai_context=_with_caption_synonym(_read_ai_context(c), mname, c.get("caption")),
@@ -1617,11 +1651,22 @@ def convert_datasource(ds: ET.Element, source_file: str = "", params: list[ET.El
 
                 toks = tokenize(formula)
                 parts: list[str] = []
+                # The end of a `)` already consumed by a rewritten object count.
+                consumed = 0
                 i = 0
                 while i < len(toks):
                     t = toks[i]
-                    text = formula[t.start:t.end]
+                    text = formula[max(t.start, consumed):t.end]
                     if t.kind == "ref" and i + 2 < len(toks) and formula[toks[i + 1].start:toks[i + 1].end] == "." and toks[i + 2].kind == "ref":
+                        counted = object_metrics.get(toks[i + 2].value) if t.value == OBJECT_ID_REF else None
+                        head = _COUNT_OPEN_RE.search(parts[-1]) if counted and parts else None
+                        tail = _CLOSE_PAREN_RE.match(formula, toks[i + 2].end) if head else None
+                        if tail:
+                            parts[-1] = parts[-1][:head.start()]
+                            parts.append(f"[{counted[0].name}].[{counted[1]}]")
+                            consumed = tail.end()
+                            i += 3
+                            continue
                         if t.value == OBJECT_ID_REF:
                             reasons.append("record_count")
                             parts.append(formula[t.start:toks[i + 2].end])
@@ -1647,7 +1692,7 @@ def convert_datasource(ds: ET.Element, source_file: str = "", params: list[ET.El
                             hname = _unique(f"{_ident(label)}_EXPR", t0.used_fields)
                             ds_fields[t0.name].append(OssieField(
                                 name=hname,
-                                expression=OssieExpression(dialects=[OssieDialectExpression(dialect=OssieDialect.TABLEAU, expression=inner), sq_in]),
+                                expression=OssieExpression(nonportable_dialects=[OssieDialectExpression(dialect=OssieDialect.TABLEAU, expression=inner), sq_in]),
                                 datatype=TYPE_MAP.get("real"),
                             ))
                             losses.append(Loss("aggregate_expression_helper", label, f"aggregate of an expression emitted as {agg} of helper field {t0.name}.{hname}"))
@@ -1710,7 +1755,7 @@ def convert_datasource(ds: ET.Element, source_file: str = "", params: list[ET.El
             metrics.append(OssieMetric(
                 name=mname,
                 description=_description(c),
-                expression=OssieExpression(dialects=[OssieDialectExpression(dialect=OssieDialect.TABLEAU, expression=out)] + extra),
+                expression=OssieExpression(nonportable_dialects=[OssieDialectExpression(dialect=OssieDialect.TABLEAU, expression=out)] + extra),
                 datatype=TYPE_MAP.get(c.get("datatype") or ""),
                 ai_context=_with_caption_synonym(_read_ai_context(c), mname, c.get("caption")),
                 nonportable_extensions=_combine_exts(mext, take_foreign(f"metric:{mname}")),
@@ -1809,7 +1854,7 @@ def convert_datasource(ds: ET.Element, source_file: str = "", params: list[ET.El
         return (keys[0] if keys else None), (keys[1:] or None)
 
     datasets = [
-        OssieDataset(name=t.name, source=t.source, fields=ds_fields[t.name] or None,
+        OssieDataset(name=t.name, source=t.source, fields=ds_fields[t.name] or None, metrics=ds_metrics[t.name] or None,
                      primary_key=_keys(t)[0], unique_keys=_keys(t)[1],
                      ai_context=_with_caption_synonym(t.ai_context, t.name, t.caption, _source_table(t.source)),
                      nonportable_extensions=ds_ext[t.name])
@@ -1842,7 +1887,7 @@ def convert_datasource(ds: ET.Element, source_file: str = "", params: list[ET.El
     )
     res.document = doc
     res.stats = {"datasets": len(datasets), "fields": field_count, "relationships": len(relationships), "metrics": len(metrics),
-                 "unconverted_calcs": len(unconverted), "row_level_fields": row_fields}
+                 "dataset_metrics": sum(len(v) for v in ds_metrics.values()), "unconverted_calcs": len(unconverted), "row_level_fields": row_fields}
     return res
 
 

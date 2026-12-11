@@ -47,11 +47,16 @@ body:
         - omni
         - ontology
         - orionbelt
+        - owl
         - palantir
         - polaris
+        - rdfs
         - relationalai
         - salesforce
+        - semantido
+        - shacl
         - sigma
+        - slayer
         - snowflake
         - solid
         - tableau

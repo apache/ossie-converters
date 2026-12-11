@@ -444,7 +444,7 @@ def test_new_core_model_can_be_enriched():
                         "name": "ID",
                         "datatype": "Integer",
                         "expression": {
-                            "dialects": [{"dialect": "ANSI_SQL", "expression": "ID"}],
+                            "nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": "ID"}],
                         },
                     }
                 ],

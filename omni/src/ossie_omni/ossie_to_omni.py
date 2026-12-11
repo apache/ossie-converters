@@ -55,6 +55,7 @@ from ._common import (
     view_file,
     write_stash,  # noqa: F401  (re-exported for symmetry in tests)
 )
+from ._window import WindowUnmappable, function_name, over_to_window, split_over
 
 
 def _warn(scope, msg):
@@ -201,9 +202,10 @@ def _convert_model(model, explicit_base_view, dialect):
     for ds_name, ds in datasets.items():
         metric_sources.extend((view_names[ds_name], m)
                               for m in ds.get("metrics", []) or [])
+    metric_names = {m.get("name") for _, m in metric_sources}
     for own_view, metric in metric_sources:
         placed = _convert_metric(metric, resolve_base, view_names, dims_by_view,
-                                 dialect, own_view)
+                                 dialect, own_view, metric_names)
         if placed is None:
             continue
         target_view, mname, measure = placed
@@ -599,7 +601,7 @@ def _dataset_metric_expression(expr, dims, scope):
 
 
 def _convert_metric(metric, resolve_base, view_names, dims_by_view, dialect,
-                    own_view=None):
+                    own_view=None, metric_names=None):
     """Map one Ossie metric to an Omni measure. Returns (view_name, measure_name,
     measure_dict), or None when the metric has no usable expression."""
     mname_raw = require_str(metric, "name", "metric")
@@ -621,10 +623,32 @@ def _convert_metric(metric, resolve_base, view_names, dims_by_view, dialect,
     if expr is None:
         _warn(scope, "no usable SQL expression; dropping metric")
         return None
+    sanitized_views = set(view_names.values())
+    window = None
+    split = split_over(expr)
+    if split:
+        head, body = split
+        try:
+            window = over_to_window(body, own_view, sanitized_views, function_name(head))
+            # Omni reads a window measure's sql as a function over other measures.
+            columns = [m.group(2) for m in _DOTTED_REF_RE.finditer(head)
+                       if m.group(1) in sanitized_views
+                       and metric_names is not None and m.group(2) not in metric_names]
+            if columns:
+                window = None
+                raise WindowUnmappable(
+                    f"Omni window sql must reference measures, but {columns[0]!r} "
+                    f"is not a metric")
+            expr = head
+        except WindowUnmappable as exc:
+            _warn(scope, f"window not mapped to Omni window parameters ({exc}); "
+                         f"emitted as raw SQL")
+    elif re.search(r"\bOVER\s*\(", expr, re.IGNORECASE):
+        _warn(scope, "window is not a trailing OVER clause on one function call; "
+                     "emitted as raw SQL, not Omni window parameters")
     if own_view:
         expr = _dataset_metric_expression(expr, dims_by_view[own_view], scope)
 
-    sanitized_views = set(view_names.values())
     referenced = {
         m.group(1)
         for m in _DOTTED_REF_RE.finditer(expr)
@@ -633,7 +657,10 @@ def _convert_metric(metric, resolve_base, view_names, dims_by_view, dialect,
 
     measure = None
     target = None
-    m = _AGG_CALL_RE.match(expr)
+    if window is not None:
+        target = next(iter(referenced)) if len(referenced) == 1 else None
+        measure = {"sql": ossie_expr_refs_to_omni(expr, sanitized_views), "window": window}
+    m = None if window is not None else _AGG_CALL_RE.match(expr)
     if m and _balanced(m.group(2)):
         func, inner = m.group(1).upper(), m.group(2).strip()
         distinct = re.match(r"(?i)^DISTINCT\s+(.+)$", inner, re.DOTALL)

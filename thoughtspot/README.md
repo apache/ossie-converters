@@ -46,7 +46,7 @@ pip install apache-ossie-thoughtspot        # once published to PyPI
 pip install -e .
 ```
 
-The only runtime dependency is `PyYAML`. Python 3.10+.
+Runtime dependencies are `PyYAML` and `sqlglot`. Python 3.10+.
 
 ## Usage
 
@@ -104,15 +104,16 @@ for what gets declared and why.
 | `dataset.source` | `db`.`schema`.`db_table`, or `sql_query` for a SQL View | A dotted part is stashed individually (`source_parts`) when the joined form would be ambiguous |
 | `dataset.fields` | Table `columns[]` (physical) or Model `formulas[]` + surfacing `columns[]` entry (computed) | A computed field is attributed to the one dataset every column reference in its expression resolves to; ambiguous or cross-dataset references raise an issue instead of guessing |
 | `relationship` | `model_tables[].joins[]` (inline) or Table `joins_with[]` (referencing) | `from_columns`/`to_columns` are the join's equality pairs; a join with a non-equality residual (range/ASOF) narrows the same pairs, with the verbatim condition stashed — see [the payload section](#the-nonportable_extensionsthoughtspot-payload) below |
-| `dataset.primary_key` / `unique_keys` | *(not native to TML)* | TML declares no keys; Ossie's are derived from to-one relationships targeting the dataset |
+| `relationship.cardinality` | the join's `cardinality` | `ManyToOne`, `OneToMany` and `OneToOne` map to `MANY_TO_ONE`, `ONE_TO_MANY` and `ONE_TO_ONE`; a missing value is `MANY_TO_ONE` unless an earlier import stashed one. Import writes `OneToOne` only: a `ONE_TO_MANY` join becomes a many-to-one relationship with its endpoints swapped. See [Relationship cardinality](#relationship-cardinality) |
+| `dataset.primary_key` / `unique_keys` | *(not native to TML)* | TML declares no keys; Ossie's are derived from to-one relationships targeting the dataset and both sides of one-to-one relationships, excluding joins with residual predicates |
 | `metric` | Model `formulas[]` + surfacing `columns[]` entry with `column_type: MEASURE` | Three TML shapes compose into one metric: a bare aggregate formula, a scalar formula plus the surfacing column's `aggregation`, or a physical column plus `aggregation` |
-| `field`/`metric` `expression.sql` / `expression.dialects` | `formulas[].expr` or a physical `db_column_name` | Read from either location, `sql` first; written to `dialects[]`, and to `sql` as well when a portable form exists. See [Expression translation](#expression-translation-what-is-not-translated-and-why) |
+| `field`/`metric` `expression.sql` / `expression.nonportable_dialects` | `formulas[].expr` or a physical `db_column_name` | Read from either location, `sql` first; written to `nonportable_dialects[]`, and to `sql` as well when a portable form exists. See [Expression translation](#expression-translation-what-is-not-translated-and-why) |
 | `nonportable_extensions[THOUGHTSPOT]` | TML fields with no Ossie equivalent | See [The `nonportable_extensions[THOUGHTSPOT]` payload](#the-nonportable_extensionsthoughtspot-payload) below |
 
 ### Where a portable expression is read from
 
 apache/ossie#617 moved the portable expression to a top-level `expression.sql`
-field. `expression.dialects[]` still carries portable expressions too, tagged, so a
+field. `expression.nonportable_dialects[]` still carries portable expressions too, tagged, so a
 document may use either location or both, and apache/ossie-converters#79 asks every
 converter to read both before any of them starts writing the new form.
 
@@ -150,15 +151,109 @@ newer versions both keep converting. The `ANSI_SQL` entry stays because not ever
 in this repository reads `sql` yet (snowflake skips an expression that has only `sql`).
 An expression with no portable form gets no `sql` and stays THOUGHTSPOT-only.
 
+### Expression scopes on export
+
+Field expressions read columns of their dataset's source first. Existing fallbacks
+to declared physical fields, by bare name or as `dataset.field`, remain available for
+compatibility. A field expression never reads a calculated field, whatever order the
+fields are declared in: the core spec does not support one field referring to another.
+Dataset-scoped metrics
+resolve bare names against that dataset's declared fields; `source.column` reads
+a source column, unless the dataset declares a field named `source`. Model-scoped
+metrics use `dataset.field`. A calculated field is referenced by its emitted
+ThoughtSpot formula id, so a metric does not accidentally read a same-named raw column.
+
+Source-column references must resolve to columns present in the emitted Table or
+SQL View document. The converter does not discover warehouse columns or invent
+missing column types. Unresolved or ambiguous references are reported and the
+unsupported field or metric is omitted. Regular identifiers are normalized to uppercase; quoted references match the
+normalized name exactly, following the core spec.
+
+Both metric scopes produce Model measures. ThoughtSpot has a model-wide namespace,
+so colliding display names are allocated distinct names and formula ids, with a
+warning. Import continues to produce model-scoped Ossie metrics. Native
+`THOUGHTSPOT` expressions still take precedence and are preserved verbatim.
+
+Portable expressions are parsed with sqlglot and lowered node by node:
+arithmetic and comparison operators with their precedence, `AND`/`OR`/`NOT`,
+`CASE` in both forms, `IN`, `BETWEEN`, `IS [NOT] NULL`, `IS [NOT] DISTINCT FROM`,
+`LIKE` and `ILIKE`, `FILTER (WHERE ...)` on an aggregate that ignores NULL, and the specification's aggregate, string, math,
+conditional, cast and date functions where ThoughtSpot has an exact form. A
+catalog call row is reachable only once it is checked to be substitutable with
+the same NULL behaviour as SQL (`_VETTED_CALLS` in `expressions/portable.py`);
+the string, cast and date functions have rules of their own in the same module.
+Some examples:
+`ZEROIFNULL(x)` becomes `ifnull ( x , 0 )`, and `NULLIFZERO(x)` becomes
+`if ( x = 0 ) then null else x`, since ThoughtSpot has no `nullif`;
+`ROUND(x, 2)` becomes `round ( x , 0.01 )`, since ThoughtSpot's second
+argument is an increment; `DATEDIFF(day, a, b)` becomes `diff_days ( b , a )`,
+the boundaries crossed, as the specification defines it. A week starts on
+Monday whatever the warehouse session says, so `DATE_TRUNC('week', d)` is built
+from `day_number_of_week` rather than `start_of_week`, which follows
+Snowflake's `WEEK_START`. `GREATEST` and `LEAST` return NULL when any argument
+is NULL, tested explicitly, since Databricks's own functions skip a NULL.
+`PI()` becomes the literal at full double precision. In a model-scoped metric,
+`AGG(dataset.metric)` becomes a reference to that dataset metric's formula,
+or to its pre-aggregated column when the metric is `AGG(source.measure)`;
+ThoughtSpot evaluates either in the query's context.
+Some constructs go through the warehouse as a `sql_*_op` pass-through, where
+ThoughtSpot has no native function or its native one differs. Among them:
+`LIKE` and `ILIKE` (ThoughtSpot's string matching ignores case), `MOD` over a
+non-integer operand, `SUM(DISTINCT)`, `TRIM`, `REPLACE`, `SUBSTRING` with a
+non-literal start, `EXTRACT(MINUTE ...)`, `STDDEV_POP`, `VAR_POP`,
+`APPROX_COUNT_DISTINCT`, and casts to `BIGINT` or `DECIMAL(p, s)`. A
+pass-through evaluated per row cannot wrap an aggregate, so such a construct
+over an aggregate is refused.
+
+A construct is refused, and reported, when warehouses disagree on it and the
+specification does not settle it: `DATEDIFF` in hours or seconds, week
+numbering, whether `SECOND` keeps its fraction, casts to strings or timestamps,
+and `DATE_TRUNC` below a day. Windows, `WITHIN GROUP`,
+`POSITION`, and a dataset metric that combines `AGG(source.measure)` with other
+terms are not translated yet. One difference is accepted rather than refused:
+ThoughtSpot compares strings without regard to case, so `=`, `IN`, simple
+`CASE`, `NULLIF`, `IS [NOT] DISTINCT FROM`, `CONTAINS`, `STARTSWITH` and
+`ENDSWITH` over strings match more rows than a case-sensitive warehouse would,
+on data of mixed case.
+A direct `AGG(source.measure)` continues to use the pre-aggregated measure-column
+path: it requires a declared metric datatype and cannot be replaced by an ordinary
+aggregate or read as a physical source column.
+
+### Relationship cardinality
+
+Export maps explicit Ossie `ManyToOne`, `OneToMany`, and `OneToOne` to native
+TML cardinality, taking precedence over older ThoughtSpot metadata. Invalid
+portable values produce `TS-JOIN-CARDINALITY-INVALID` and no join is written.
+
+Without an explicit value, the cardinality stashed by an earlier import is
+used, and a relationship with none defaults to `MANY_TO_ONE`. The stash is
+checked against the portable value the import wrote beside it (the
+`cardinality_portable_witness` key). If an imported `cardinality: OneToOne` has
+since been deleted, which means `ManyToOne`, the stashed `ONE_TO_ONE` is
+dropped, `MANY_TO_ONE` is written, and `TS-JOIN-CARDINALITY-STALE` reports it.
+A document imported before this witness existed has none and keeps its stashed
+cardinality.
+
+Import exposes native `ONE_TO_ONE` as portable `OneToOne`. Native `ONE_TO_MANY`
+continues to normalize to an equivalent many-to-one Ossie relationship with
+endpoints and key pairs reversed, preserving existing names and round trips.
+When export restores this historical TML direction, an explicit Ossie
+cardinality is reversed with it so its meaning remains relative to the live
+Ossie endpoints. Existing witnesses still guard stale endpoint metadata.
+
+Key preservation follows the one side of the emitted cardinality. Wholly equi
+one-to-one imports derive key candidates on both datasets; residual predicates
+still prevent inferring an unconditional uniqueness constraint.
+
 ### What a join type is assumed to be
 
 An Ossie relationship carries no join type. ThoughtSpot requires one on every
 join. So a document this converter did not write has none to recover, and a
 value has to be chosen.
 
-The choice keeps the many side, because measures live there. `from` is the many
-side and `to` is the one side, so a `MANY_TO_ONE` or `ONE_TO_ONE` relationship
-becomes `LEFT_OUTER` and a `ONE_TO_MANY` one becomes `RIGHT_OUTER`. An inner
+The choice follows cardinality: a `MANY_TO_ONE` or `ONE_TO_ONE` relationship
+becomes `LEFT_OUTER` and a `ONE_TO_MANY` one becomes `RIGHT_OUTER`, keeping the
+many side (where measures typically live). An inner
 join would drop every many-side row matching nothing on the one side, and lower
 every measure computed over it with nothing on screen to say so.
 
@@ -225,7 +320,7 @@ This is a deliberate design position, not an oversight, and it is worth stating 
 rather than leaving it to be inferred from reading `tml_to_ossie.py`:
 
 1. **The specification's own default is pass-through.** `core-spec/spec.md` defines
-   `dialects[]` as a list of `{dialect, expression}` pairs precisely so a value a
+   `nonportable_dialects[]` as a list of `{dialect, expression}` pairs precisely so a value a
    converter cannot translate can still travel, tagged with the dialect it is valid in.
    Emitting an untranslated ThoughtSpot expression under `THOUGHTSPOT` and stopping
    there is using the mechanism the specification provides for exactly this case, not

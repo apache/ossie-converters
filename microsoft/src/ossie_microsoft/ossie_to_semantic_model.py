@@ -50,24 +50,30 @@ from ._common import (
     DIALECT_ANSI,
     DIALECT_DAX,
     DIALECT_OSSIE_SQL,
-    IDENTIFIER_RE,
+    DOUBLE_QUOTED_IDENTIFIER_DIALECTS,
     OSSIE_TO_TMSL_DATATYPE,
     OSSIE_UNSUPPORTED,
     OSSIE_VERSION,
     PORTABLE_SQL,
     RELATIONSHIP_CARDINALITY_METADATA,
     RELATIONSHIP_ENDPOINT_METADATA,
+    TIME_ONLY_FORMAT,
     TMSL_TO_OSSIE_DATATYPE,
+    UNDERLYING_DATETIME_TYPE_ANNOTATION,
     VENDOR,
     ConversionError,
     dialect_expressions,
     foreign_vendor_extensions,
+    is_date_only_format,
     prune,
     read_stash,
+    sql_identifier,
+    sql_identifier_name,
+    underlying_datetime_type,
     warn,
     warn_unsupported,
 )
-from ._report import record, record_dropped_extensions, record_items
+from ._report import record, record_dropped_extensions
 
 # What happens to an Apache Ossie construct Power BI has nowhere to put: unlike the
 # import direction, there is no stash on a TMSL document, so it is genuinely dropped.
@@ -158,12 +164,23 @@ def _unwrap_ossie_0_1_1(document):
     for key in ("dialects", "vendors"):
         if key in document:
             warn("document", f"legacy root '{key}' declaration is discarded during migration")
-    return {"version": OSSIE_VERSION, **_normalize_wrapped_extensions(model)}
+    return {"version": OSSIE_VERSION, **_normalize_wrapped_object(model)}
 
 
-def _normalize_wrapped_extensions(obj):
-    """Migrate legacy extensions on model objects without changing the input."""
+def _normalize_wrapped_object(obj):
+    """Migrate legacy extensions and expression dialects on model objects without
+    changing the input."""
     normalized = dict(obj)
+    expression = obj.get("expression")
+    if isinstance(expression, dict) and "dialects" in expression:
+        if "nonportable_dialects" in expression:
+            raise ConversionError(
+                "A wrapped expression cannot mix legacy dialects and nonportable_dialects"
+            )
+        # 0.1.1 names the list `dialects`; apache/ossie#817 renames it.
+        expression = dict(expression)
+        expression["nonportable_dialects"] = expression.pop("dialects")
+        normalized["expression"] = expression
     if "custom_extensions" in obj:
         if "nonportable_extensions" in obj:
             raise ConversionError("A wrapped model object cannot mix legacy and current extensions")
@@ -190,7 +207,7 @@ def _normalize_wrapped_extensions(obj):
     for key in ("datasets", "fields", "metrics", "relationships"):
         if isinstance(children := obj.get(key), list):
             normalized[key] = [
-                _normalize_wrapped_extensions(child) if isinstance(child, dict) else child
+                _normalize_wrapped_object(child) if isinstance(child, dict) else child
                 for child in children
             ]
     return normalized
@@ -276,10 +293,12 @@ def convert_ossie_to_semantic_model(
     tables, table_columns, generated_partitions = _convert_datasets(
         datasets, source_bindings, require_source_bindings
     )
-    # Restore excluded hosts before placing model-level metrics so a metric whose
-    # home table was a calculated table retains its original table placement.
+    # Restore excluded hosts before placing metrics so a metric whose home table was a
+    # calculated table retains its original table placement.
     tables.extend(stash.get("excludedTables") or [])
-    _apply_measures(tables, semantic_model.get("metrics") or [])
+    seen_measures = {}
+    _apply_dataset_metrics(tables, datasets, seen_measures)
+    _apply_measures(tables, semantic_model.get("metrics") or [], seen_measures=seen_measures)
     _restore_excluded_measures(tables, stash.get("excludedMeasures") or [])
 
     relationships = _convert_relationships(
@@ -411,13 +430,6 @@ def _convert_dataset(dataset, source_path, source_bindings, require_source_bindi
     dropped_properties = warn_unsupported(scope, dataset, OSSIE_UNSUPPORTED, "Power BI", _DROPPED)
     record("dataset", source_path, dataset, "translated", target_name=name,
            dropped_properties=dropped_properties or None)
-    record_items(
-        "metric", f"{source_path}/metrics", dataset.get("metrics"), "dropped",
-        reason="unsupported_dataset_metric",
-    )
-    for metric in dataset.get("metrics") or []:
-        metric_name = metric.get("name", "<unnamed>") if isinstance(metric, dict) else "<unnamed>"
-        warn(scope, f"dataset-scoped metric '{metric_name}' is not supported; skipped")
 
     key_columns = _key_columns(dataset, scope, source_path)
     unique_columns = _unique_columns(dataset, scope, source_path)
@@ -772,10 +784,12 @@ def _convert_field(field, dataset_scope, resolve_column, source_path, dataset_na
         dropped_properties.append("datatype")
     if field.get("description"):
         column["description"] = field["description"]
-    if field.get("datatype") == "Date" and "formatString" not in stash:
-        # Power BI has no date-only data type, so date-only intent is carried by the
-        # format string. See `_common.is_date_only_format` for the inverse.
-        column["formatString"] = DATE_ONLY_FORMAT
+    logical_type = field.get("datatype")
+    if "formatString" not in stash and logical_type != underlying_datetime_type(stash):
+        if logical_type == "Date":
+            column["formatString"] = DATE_ONLY_FORMAT
+        elif logical_type == "Time":
+            column["formatString"] = TIME_ONLY_FORMAT
 
     # Whatever the import could not represent, including a `dataType` the portable
     # vocabulary could not reproduce. `setdefault` so a preserved value -- notably a
@@ -783,6 +797,7 @@ def _convert_field(field, dataset_scope, resolve_column, source_path, dataset_na
     for key, value in stash.items():
         if key not in _COLUMN_CONTROL_KEYS:
             column.setdefault(key, value)
+    _apply_underlying_datetime_type(column, logical_type)
     _apply_ai_context(column, field.get("ai_context"))
     record(
         "field", source_path, field, "placeholder" if placeholder else "translated",
@@ -807,8 +822,8 @@ def _dataset_column_index(dataset):
         if expressions:
             dialect, expression = _preferred_expression(expressions)
             if dialect != DIALECT_DAX:
-                candidate = expression.strip().strip('"').strip("`").strip("[]")
-                if IDENTIFIER_RE.match(candidate):
+                candidate = sql_identifier_name(expression, dialect)
+                if candidate is not None:
                     aliases.add(candidate)
         for alias in aliases:
             for key in (alias, f"{table}.{alias}"):
@@ -825,6 +840,9 @@ def _column_datatype(field, stash, scope):
     Apache Ossie ``datatype``, the edit wins and the stashed type is stale.
     """
     datatype = field.get("datatype")
+    if datatype == "Time" and underlying_datetime_type(stash) == "Time":
+        # The model already stores Power BI's date part; re-export loses nothing new.
+        return OSSIE_TO_TMSL_DATATYPE[datatype]
     stashed = stash.get("dataType")
     if stashed is not None and TMSL_TO_OSSIE_DATATYPE.get(stashed) == datatype:
         return stashed
@@ -845,15 +863,20 @@ def _source_column(expressions, name, stash):
     dialect, expression = _preferred_expression(expressions)
     if dialect == DIALECT_DAX:
         return None
-    if stash.get("sourceColumn") == expression:
+    stashed = stash.get("sourceColumn")
+    if (
+        dialect in DOUBLE_QUOTED_IDENTIFIER_DIALECTS
+        and isinstance(stashed, str)
+        and stashed
+        and (stashed == expression or sql_identifier(stashed) == expression.strip())
+    ):
         # A preserved source column the source query exposes under a name that is not a
-        # bare SQL identifier, still unedited. Replay it rather than reparse it.
-        return expression
+        # bare SQL identifier, still unedited. Restrict stash matching to double-quoted
+        # SQL dialects so string literals in other dialects cannot replay an old stash,
+        # while accepting both current quoted and legacy unquoted imports.
+        return stashed
 
-    candidate = expression.strip().strip('"').strip("`").strip("[]")
-    if IDENTIFIER_RE.match(candidate):
-        return candidate
-    return None
+    return sql_identifier_name(expression, dialect)
 
 
 def _preferred_expression(expressions):
@@ -896,51 +919,106 @@ def _map_datatype(datatype, scope):
 # ---------------------------------------------------------------------------
 
 
-def _column_index(tables):
+def _column_index(tables, home_table=None):
     """Map SQL-visible column references to Power BI ``(table, column)`` pairs.
 
     A name that occurs in more than one table is deliberately dropped: DAX must name
     the table, and guessing which one a metric meant would be exactly the kind of
     plausible-but-wrong output this converter refuses to produce.
+
+    When ``home_table`` is set, unqualified names and ``source.column`` resolve against
+    that table (dataset-scoped metric binding).
     """
     seen = {}
+    home_aliases = {}
     for table in tables:
         for column in table.get("columns") or []:
             target = (table["name"], column["name"])
             # A metric's SQL names the physical column, which TMSL carries as
             # `sourceColumn`; DAX addresses the same column by its model `name`.
             for key in {column.get("sourceColumn"), column["name"]}:
-                if key:
-                    seen.setdefault(key.casefold(), set()).add(target)
-                    qualified = f"{table['name']}.{key}".casefold()
-                    seen.setdefault(qualified, set()).add(target)
-    return {key: next(iter(hits)) for key, hits in seen.items() if len(hits) == 1}
+                if not key:
+                    continue
+                folded = key.casefold()
+                seen.setdefault(folded, set()).add(target)
+                qualified = f"{table['name']}.{key}".casefold()
+                seen.setdefault(qualified, set()).add(target)
+                if home_table is not None and table["name"] == home_table:
+                    home_aliases[folded] = target
+                    home_aliases[f"source.{key}".casefold()] = target
+    index = {key: next(iter(hits)) for key, hits in seen.items() if len(hits) == 1}
+    index.update(home_aliases)
+    return index
 
 
-def _translate_metric_expression(expression, dialect, tables, scope):
+def _translate_metric_expression(expression, dialect, tables, scope, home_table=None):
     """Translate a metric's SQL to DAX, or report why it could not be and return None."""
-    index = _column_index(tables)
+    index = _column_index(tables, home_table=home_table)
+
+    def resolve_table():
+        if home_table is not None:
+            return home_table
+        return tables[0]["name"] if len(tables) == 1 else None
+
     dax, reason = sql_to_dax.translate(
         expression,
         dialect,
         lambda name: index.get(name.casefold()),
-        lambda: tables[0]["name"] if len(tables) == 1 else None,
+        resolve_table,
     )
     if dax is None:
         _untranslatable(scope, "measure", dialect, reason)
     return dax
 
 
-def _apply_measures(tables, metrics):
-    """Attach Apache Ossie metrics to their home Power BI table as measures."""
+def _apply_dataset_metrics(tables, datasets, seen_measures):
+    """Export ``datasets[].metrics`` as measures on each declaring dataset's table."""
+    for index, dataset in enumerate(datasets):
+        if not isinstance(dataset, dict) or not dataset.get("name"):
+            continue
+        metrics = dataset.get("metrics") or []
+        if not metrics:
+            continue
+        _apply_measures(
+            tables,
+            metrics,
+            seen_measures=seen_measures,
+            home_table=dataset["name"],
+            source_path_prefix=f"/datasets/{index}/metrics",
+        )
+
+
+def _unique_measure_name(base, seen_measures):
+    """Return ``base``, or ``base_2`` / ``base_3`` / ... free of model-wide collisions."""
+    name = base
+    n = 2
+    while name.casefold() in seen_measures:
+        name = f"{base}_{n}"
+        n += 1
+    return name
+
+
+def _apply_measures(
+    tables, metrics, *, seen_measures=None, home_table=None, source_path_prefix="/metrics"
+):
+    """Attach Apache Ossie metrics to their home Power BI table as measures.
+
+    ``home_table`` places dataset-scoped metrics on that table and scopes SQL names
+    to it. ``seen_measures`` tracks measure names already emitted model-wide; collisions
+    are renamed ``_2``, ``_3``, ...
+    """
+    if seen_measures is None:
+        seen_measures = {}
     by_name = {table["name"]: table for table in tables}
     for index, metric in enumerate(metrics):
-        source_path = f"/metrics/{index}"
+        source_path = f"{source_path_prefix}/{index}"
         if not isinstance(metric, dict) or not metric.get("name"):
             record("metric", source_path, metric, "dropped", reason="invalid_metric")
             continue
         scope = f"metric '{metric['name']}'"
         stash = read_stash(metric)
+        measure_name = stash.get("name", metric["name"])
+
         _warn_foreign_extensions(scope, metric, source_path)
         dropped_properties = warn_unsupported(
             scope, metric, OSSIE_UNSUPPORTED, "Power BI", _DROPPED
@@ -951,26 +1029,50 @@ def _apply_measures(tables, metrics):
             warn(scope, "metric has no expression; skipped")
             record("metric", source_path, metric, "dropped", reason="missing_expression")
             continue
+
+        if home_table is not None:
+            table = by_name.get(home_table)
+            if table is None:
+                warn(
+                    scope,
+                    f"home table '{home_table}' is missing; the measure was not exported",
+                )
+                record(
+                    "metric", source_path, metric, "dropped",
+                    reason="missing_home_table", target_name=measure_name,
+                )
+                continue
+        else:
+            table = by_name.get(stash.get("table"))
+            if table is None:
+                table = tables[0]
+                warn(
+                    scope,
+                    f"no home table recorded; the measure is placed on '{table['name']}'",
+                )
+
+        exported_name = _unique_measure_name(measure_name, seen_measures)
+        if exported_name != measure_name:
+            warn(
+                scope,
+                f"measure name '{measure_name}' collides with "
+                f"{seen_measures[measure_name.casefold()]}; renamed to '{exported_name}'",
+            )
+
         dialect, expression = _preferred_expression(expressions)
         placeholder = False
         if dialect == DIALECT_DAX:
             dax = _tmsl_text(expression)
         else:
-            dax = _translate_metric_expression(expression, dialect, tables, scope)
+            dax = _translate_metric_expression(
+                expression, dialect, tables, scope, home_table=home_table
+            )
             if dax is None:
                 dax = "BLANK()"
                 placeholder = True
 
-        table = by_name.get(stash.get("table"))
-        if table is None:
-            table = tables[0]
-            warn(
-                scope,
-                f"no home table recorded; the measure is placed on '{table['name']}'",
-            )
-
         measure = {
-            "name": stash.get("name", metric["name"]),
+            "name": exported_name,
             "expression": dax,
         }
         if metric.get("description"):
@@ -993,6 +1095,11 @@ def _apply_measures(tables, metrics):
             metadata_properties = [EXPRESSION_DIALECT_ANNOTATION, EXPRESSION_ANNOTATION]
         _apply_ai_context(measure, metric.get("ai_context"))
         table.setdefault("measures", []).append(measure)
+        if home_table is not None:
+            origin = f"dataset-scoped metric '{home_table}.{measure_name}'"
+        else:
+            origin = f"metric '{measure_name}'"
+        seen_measures[exported_name.casefold()] = origin
         record(
             "metric", source_path, metric, "placeholder" if placeholder else "translated",
             target_name=measure["name"], target_dataset=table["name"],
@@ -1006,7 +1113,7 @@ def _restore_excluded_measures(tables, excluded_measures):
     """Restore measures that could not become Apache Ossie metrics."""
     by_name = {table["name"]: table for table in tables}
     current = {
-        (table["name"].casefold(), measure["name"].casefold())
+        measure["name"].casefold()
         for table in tables
         for measure in table.get("measures") or []
         if isinstance(measure, dict) and measure.get("name")
@@ -1030,7 +1137,7 @@ def _restore_excluded_measures(tables, excluded_measures):
         if not measure_name:
             warn(scope, "the preserved measure has no name; it was not restored")
             continue
-        key = (table["name"].casefold(), measure_name.casefold())
+        key = measure_name.casefold()
         if key in current:
             continue
         current.add(key)
@@ -1164,6 +1271,34 @@ def _endpoints_exist(scope, table_columns, from_table, from_column, to_table, to
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
+
+
+def _apply_underlying_datetime_type(column, datatype):
+    original = underlying_datetime_type(column)
+    if datatype == "Time" or (datatype == "Date" and original == "Time"):
+        _set_annotation(column, UNDERLYING_DATETIME_TYPE_ANNOTATION, datatype)
+    elif original and datatype and original != datatype:
+        # An edit to the portable type takes precedence over the imported annotation.
+        remaining = [
+            entry
+            for entry in column["annotations"]
+            if not isinstance(entry, dict)
+            or entry.get("name") != UNDERLYING_DATETIME_TYPE_ANNOTATION
+        ]
+        if remaining:
+            column["annotations"] = remaining
+        else:
+            del column["annotations"]
+    # Import treats a date-only format as Date when no annotation says otherwise.
+    # After an edit to DateTime or DateTimeTz that annotation is gone, so the
+    # leftover format would reimport as Date and undo the edit. Drop it. A format
+    # that still matches Date, or that an annotation still overrides, stays.
+    if (
+        datatype in ("DateTime", "DateTimeTz")
+        and not underlying_datetime_type(column)
+        and is_date_only_format(column.get("formatString"))
+    ):
+        del column["formatString"]
 
 
 def _apply_ai_context(target, ai_context):

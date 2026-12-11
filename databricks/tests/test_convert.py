@@ -49,7 +49,10 @@ def _owners(model):
 
 def _forms(expression):
     """Each (dialect, text) of an expression, with `sql` read as OSSIE_SQL_2026."""
-    forms = {(entry["dialect"], entry["expression"]) for entry in expression.get("dialects", [])}
+    forms = {
+        (entry["dialect"], entry["expression"])
+        for entry in expression.get("nonportable_dialects", [])
+    }
     return forms | ({("OSSIE_SQL_2026", expression["sql"])} if "sql" in expression else set())
 
 
@@ -63,28 +66,23 @@ def test_from_databricks_loses_nothing():
         }
 
 
-def test_ossie_dialect_entry_moves_into_sql():
-    filled = _filled(fixture("databricks_first.ossie.yaml"))
+def test_only_the_databricks_entry_is_read():
+    """`sql` is the translation of the `DATABRICKS` entry; each other entry stays as it is."""
+    model = yaml.safe_load(fixture("databricks_first.ossie.yaml"))
+    filled = _filled(model)
     orders, customers = filled["datasets"]
-    assert customers["fields"][1]["expression"] == {
-        "sql": "UPPER(c_mktsegment)",
-        "dialects": [{"dialect": "DATABRICKS", "expression": "upper(c_mktsegment)"}],
-    }
-    assert orders["fields"][4]["expression"] == {
-        "sql": "o_totalprice",
-        "dialects": [{"dialect": "DATABRICKS", "expression": "o_totalprice"}],
-    }
-    assert orders["fields"][5]["expression"] == {
-        "sql": "o_orderstatus",
-        "dialects": [{"dialect": "ANSI_SQL", "expression": "o_orderstatus"}],
-    }
+    segment = model["datasets"][1]["fields"][1]["expression"]
+    assert customers["fields"][1]["expression"] == {"sql": "UPPER(c_mktsegment)", **segment}
+    # The package does not read an ANSI_SQL entry, so this field gets no `sql`.
+    status = {"nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": "o_orderstatus"}]}
+    assert orders["fields"][5]["expression"] == status
 
 
 def test_sql_takes_precedence_over_an_ossie_dialect_entry():
     model = yaml.safe_load(fixture("sources.ossie.yaml"))
     expression = {
         "sql": "o_orderkey",
-        "dialects": [
+        "nonportable_dialects": [
             {"dialect": "OSSIE_SQL_2026", "expression": "CAST(o_orderkey AS BIGINT)"},
             {"dialect": "DATABRICKS", "expression": "o_orderkey"},
         ],

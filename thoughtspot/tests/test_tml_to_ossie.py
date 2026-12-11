@@ -50,6 +50,7 @@ from ossie_thoughtspot.constants import (
     MODEL_STASH_UNATTRIBUTED_FORMULAS,
     MODEL_STASH_UNREPRESENTABLE_JOINS,
     RELATIONSHIP_STASH_CARDINALITY,
+    RELATIONSHIP_STASH_CARDINALITY_WITNESS,
     RELATIONSHIP_STASH_ENDPOINTS_SWAPPED,
     RELATIONSHIP_STASH_ENDPOINTS_SWAPPED_WITNESS,
     RELATIONSHIP_STASH_JOIN_SHAPE,
@@ -172,7 +173,7 @@ class TestMinimalConversion:
         assert len(semantic_model["metrics"]) == 1
         metric = semantic_model["metrics"][0]
         assert metric["name"] == "total_revenue"
-        dialects = {d["dialect"]: d["expression"] for d in metric["expression"]["dialects"]}
+        dialects = {d["dialect"]: d["expression"] for d in metric["expression"]["nonportable_dialects"]}
         assert dialects["THOUGHTSPOT"] == "sum ( [ORDERS::Amount] )"
 
     def test_dataset_source_is_db_schema_table(self):
@@ -234,7 +235,7 @@ class TestAliasPrefix:
         # _column("City", "CITY", ...)): a model-scoped metric references
         # `dataset.field` and cannot reference source columns.
         metric = semantic_model["metrics"][0]
-        dialects = {d["dialect"]: d["expression"] for d in metric["expression"]["dialects"]}
+        dialects = {d["dialect"]: d["expression"] for d in metric["expression"]["nonportable_dialects"]}
         assert dialects["ANSI_SQL"] == "COUNT(DISTINCT ShippingAddress.ship_city)"
 
         # No unresolved-reference issue should have fired for the aliased column.
@@ -409,12 +410,12 @@ class TestRelationshipColumnsResolveToWarehouseNames:
 
 
 class TestOneToManyEndpointSwap:
-    """core-spec/spec.yaml requires a Relationship's `from` to name the many
-    side and `to` the one side, but TML's own `from`/`to` -- the
-    model_tables[] entry a join is declared under, and its `with` target --
-    do not encode which side is which; `cardinality` does. A `ONE_TO_MANY`
-    join is the one case where TML's `from` names the one side and `to`
-    names the many side: the wrong way around for Ossie's spec, so its
+    """The import writes a one-to-many join as Ossie's default `ManyToOne`,
+    whose `from` names the many side and `to` the one side, but TML's own
+    `from`/`to` -- the model_tables[] entry a join is declared under, and its
+    `with` target -- do not encode which side is which; `cardinality` does. A
+    `ONE_TO_MANY` join is the one case where TML's `from` names the one side
+    and `to` names the many side: the reverse of that orientation, so its
     emitted endpoints are swapped to compensate. `MANY_TO_ONE`/`ONE_TO_ONE`
     are already oriented correctly and must be left alone.
     """
@@ -495,6 +496,9 @@ class TestOneToManyEndpointSwap:
         assert rel_stash[RELATIONSHIP_STASH_CARDINALITY] == "MANY_TO_ONE"
         assert RELATIONSHIP_STASH_ENDPOINTS_SWAPPED not in rel_stash
         assert RELATIONSHIP_STASH_ENDPOINTS_SWAPPED_WITNESS not in rel_stash
+        # No portable cardinality is written, so there is nothing to witness.
+        assert "cardinality" not in rel
+        assert RELATIONSHIP_STASH_CARDINALITY_WITNESS not in rel_stash
 
     def test_one_to_one_is_not_swapped(self):
         people = _table("PEOPLE", columns=[_column("Id", "ID", "INT64")])
@@ -520,7 +524,9 @@ class TestOneToManyEndpointSwap:
         assert rel["to_columns"] == ["ID"]
 
         rel_stash = _own_stash(rel)
+        assert rel["cardinality"] == "OneToOne"
         assert rel_stash[RELATIONSHIP_STASH_CARDINALITY] == "ONE_TO_ONE"
+        assert rel_stash[RELATIONSHIP_STASH_CARDINALITY_WITNESS] == "OneToOne"
         assert RELATIONSHIP_STASH_ENDPOINTS_SWAPPED not in rel_stash
 
     def test_a_referencing_shaped_one_to_many_join_keeps_its_own_name(self):
@@ -1461,7 +1467,7 @@ class TestPhysicalColumnReferences:
         model = _model(model_tables=[{"name": "ORDERS"}], columns=[_attribute("Amount", "ORDERS::Amount")])
         result = convert(_document_set(model, orders))
         field = result.model["datasets"][0]["fields"][0]
-        dialects = {d["dialect"]: d["expression"] for d in field["expression"]["dialects"]}
+        dialects = {d["dialect"]: d["expression"] for d in field["expression"]["nonportable_dialects"]}
         assert dialects["ANSI_SQL"] == "AMT_RAW"
 
     def test_an_equal_db_column_name_still_resolves(self):
@@ -1469,7 +1475,7 @@ class TestPhysicalColumnReferences:
         model = _model(model_tables=[{"name": "ORDERS"}], columns=[_attribute("Amount", "ORDERS::Amount")])
         result = convert(_document_set(model, orders))
         field = result.model["datasets"][0]["fields"][0]
-        dialects = {d["dialect"]: d["expression"] for d in field["expression"]["dialects"]}
+        dialects = {d["dialect"]: d["expression"] for d in field["expression"]["nonportable_dialects"]}
         assert dialects["ANSI_SQL"] == "Amount"
 
     def test_a_sql_view_reference_uses_sql_output_column_not_db_column_name(self):
@@ -1477,7 +1483,7 @@ class TestPhysicalColumnReferences:
         model = _model(model_tables=[{"name": "VW"}], columns=[_attribute("Cid", "VW::CID")])
         result = convert(_document_set(model, vw))
         field = result.model["datasets"][0]["fields"][0]
-        dialects = {d["dialect"]: d["expression"] for d in field["expression"]["dialects"]}
+        dialects = {d["dialect"]: d["expression"] for d in field["expression"]["nonportable_dialects"]}
         assert dialects["ANSI_SQL"] == "c_id"
 
     def test_a_computed_field_referencing_a_renamed_column_still_resolves(self):
@@ -1493,7 +1499,7 @@ class TestPhysicalColumnReferences:
         )
         result = convert(_document_set(model, orders))
         fields = {f["name"]: f for f in result.model["datasets"][0]["fields"]}
-        doubled_dialects = {d["dialect"]: d["expression"] for d in fields["doubled"]["expression"]["dialects"]}
+        doubled_dialects = {d["dialect"]: d["expression"] for d in fields["doubled"]["expression"]["nonportable_dialects"]}
         assert doubled_dialects["ANSI_SQL"] == "AMT_RAW"
         assert result.issues.as_dicts() == []
 
@@ -1770,3 +1776,31 @@ class TestRelationshipNamesAreUniqueAcrossTheModel:
     def test_the_rename_is_reported(self):
         codes = [i["code"] for i in self._convert_two_joins_between_one_pair().issues.as_dicts()]
         assert "TS-RELATIONSHIP-NAME-COLLISION" in codes
+
+
+def test_one_to_one_derives_source_key_alongside_existing_inbound_key():
+    for residual in ["", " AND [PROFILES::Id] > 0"]:
+        people = _table("PEOPLE", columns=[_column("Id", "ID", "INT64")])
+        profiles = _table("PROFILES", columns=[_column("Id", "ID", "INT64"),
+                                                _column("Person Id", "PERSON_ID", "INT64")])
+        visits = _table("VISITS", columns=[_column("Profile Id", "PROFILE_ID", "INT64")])
+        model = _model(model_tables=[
+            {"name": "VISITS", "joins": [{"with": "PROFILES", "type": "LEFT_OUTER",
+                "cardinality": "MANY_TO_ONE", "on": "[VISITS::Profile Id] = [PROFILES::Id]"}]},
+            {"name": "PROFILES", "joins": [{"with": "PEOPLE", "type": "LEFT_OUTER",
+                "cardinality": "ONE_TO_ONE", "on": "[PROFILES::Person Id] = [PEOPLE::Id]" + residual}]},
+            {"name": "PEOPLE"},
+        ])
+        converted = convert(_document_set(model, visits, profiles, people))
+        datasets = {ds["name"]: ds for ds in converted.model["datasets"]}
+        assert datasets["PROFILES"]["unique_keys"] == ([["ID"]] if residual else [["ID"], ["PERSON_ID"]])
+        if residual:
+            # The equality columns of a conditional 1:1 do not prove uniqueness.
+            assert datasets["PROFILES"]["primary_key"] == ["ID"]
+            assert not datasets["PEOPLE"].get("unique_keys")
+        else:
+            assert "primary_key" not in datasets["PROFILES"]
+            assert datasets["PEOPLE"]["primary_key"] == ["ID"]
+            rel = next(r for r in converted.model["relationships"] if r["from"] == "PROFILES")
+            assert rel["cardinality"] == "OneToOne"
+            assert any(set(key) <= set(rel["from_columns"]) for key in datasets["PROFILES"]["unique_keys"])

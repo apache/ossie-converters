@@ -33,7 +33,7 @@ from sqlglot import exp
 
 from .calc_catalog import BY_NAME, for_dialect
 from .formula import tokenize
-from .warehouse import DEFAULT, Warehouse, needs_quote
+from .warehouse import DEFAULT, ReadDialect, Warehouse, needs_quote
 
 UNITS = {"year", "quarter", "month", "week", "day", "hour", "minute", "second"}
 Resolver = Callable[[str | None, str], "tuple[exp.Expression, str] | None"]
@@ -876,10 +876,21 @@ def _uncast(n: exp.Expression) -> exp.Expression:
     return n.this if isinstance(n, exp.Cast) and n.args["to"].this in (exp.DataType.Type.TIMESTAMP, exp.DataType.Type.DATETIME) else n
 
 
-def emit_tableau(tree: exp.Expression, ref: Callable[[exp.Column], str] | None = None, count_star: str | None = None) -> str:  # noqa: ARG001
+def _agg_argument(n: exp.Expression) -> exp.Column | None:
+    """The `dataset.metric` column of an Ossie `AGG(dataset.metric)` call, else None (older sqlglot parses AGG as an anonymous call)."""
+    if n.key == "agg" or (isinstance(n, exp.Anonymous) and n.name.upper() == "AGG"):
+        args = list(n.iter_expressions())
+        if len(args) == 1 and isinstance(args[0], exp.Column):
+            return args[0]
+    return None
+
+
+def emit_tableau(tree: exp.Expression, ref: Callable[[exp.Column], str] | None = None, count_star: str | None = None,  # noqa: ARG001
+                 agg_ref: Callable[[exp.Column], str] | None = None) -> str:
     """Tableau formula for a sqlglot tree; raises Untranslatable for anything with no catalogued equivalent.
 
-    `count_star` is ignored; SQL `COUNT(*)` is emitted as Tableau `COUNT(*)`.
+    `count_star` is ignored; SQL `COUNT(*)` is emitted as Tableau `COUNT(*)`. `agg_ref` gives the formula of the dataset
+    metric that an `AGG(dataset.metric)` call evaluates; without it, AGG has no Tableau equivalent.
     """
     ref = ref or (lambda c: f"[{c.name.replace(']', ']]')}]")
 
@@ -895,6 +906,8 @@ def emit_tableau(tree: exp.Expression, ref: Callable[[exp.Column], str] | None =
         t = type(n)
         if t is exp.Column:
             return ref(n)
+        if agg_ref is not None and (metric := _agg_argument(n)) is not None:
+            return agg_ref(metric)
         if t is exp.Literal:
             return "'" + n.name.replace("'", "''") + "'" if n.is_string else n.name
         if t is exp.Null:
@@ -1024,6 +1037,9 @@ def emit_tableau(tree: exp.Expression, ref: Callable[[exp.Column], str] | None =
             return f"DATEADD('{_unit(n)}', {e(amount)}, {e(_uncast(n.this))})"
         if t in (exp.DateDiff, exp.DatetimeDiff):
             return f"DATEDIFF('{_unit(n)}', {e(_uncast(n.expression))}, {e(_uncast(n.this))})"
+        # sqlglot >= 30.35 parses ST_GEOGPOINT(lon, lat) as exp.StGeogPoint; older releases leave it Anonymous.
+        if t is getattr(exp, "StGeogPoint", None):
+            return fn("MAKEPOINT", n.expression, n.this)
         if t is exp.Anonymous and n.name.upper() == "ST_GEOGPOINT" and len(n.expressions) == 2:
             return fn("MAKEPOINT", n.expressions[1], n.expressions[0])
         if t is exp.SafeFunc and isinstance(n.this, exp.ParseDatetime) and isinstance(n.this.args.get("format"), exp.Literal):
@@ -1067,13 +1083,14 @@ def emit_tableau(tree: exp.Expression, ref: Callable[[exp.Column], str] | None =
     return go(tree)
 
 
-def from_sql(sql: str, ref: Callable[[exp.Column], str] | None = None, wh: Warehouse = DEFAULT, read: str | None | bool = True, count_star: str | None = None) -> str:
+def from_sql(sql: str, ref: Callable[[exp.Column], str] | None = None, wh: Warehouse = DEFAULT, read: ReadDialect | bool = True, count_star: str | None = None,
+             agg_ref: Callable[[exp.Column], str] | None = None) -> str:
     """`read` is the sqlglot dialect of `sql`; the default (True) means the warehouse's own, None means generic ANSI."""
     try:
         tree = sqlglot.parse_one(sql, read=wh.sqlglot_dialect if read is True else read)
     except Exception as ex:  # noqa: BLE001
         raise Untranslatable(f"unparseable SQL: {ex}") from ex
-    return emit_tableau(tree, ref, count_star=count_star)
+    return emit_tableau(tree, ref, count_star=count_star, agg_ref=agg_ref)
 
 
 def tableau_to_sql(formula: str, field_sql: dict[tuple[str, str], str], home: str | None, _depth: int = 0, wh: Warehouse = DEFAULT) -> str | None:

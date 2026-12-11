@@ -181,7 +181,7 @@ def _with_columns(bim, *columns):
 
 
 def _dialects(element):
-    return {d["dialect"]: d["expression"] for d in element["expression"]["dialects"]}
+    return {d["dialect"]: d["expression"] for d in element["expression"]["nonportable_dialects"]}
 
 
 def _field(document, name):
@@ -200,7 +200,7 @@ _DATE_COLUMNS = (
      "expression": "HOUR([Logged])"},
     {"name": "BookedHour", "type": "calculated", "dataType": "double",
      "expression": "HOUR([Booked])"},
-    # An int64 calculated column stays DAX until the translator types whole numbers.
+    # A date part is a whole number, so it is translated in an int64 column too.
     {"name": "BookedYearWhole", "type": "calculated", "dataType": "int64",
      "expression": "YEAR([Booked])"},
 )
@@ -214,7 +214,69 @@ def test_import_reads_date_and_datetime_columns_from_the_format_string(bim):
     assert _dialects(_field(document, "BookedYear"))["OSSIE_SQL_2026"] == "YEAR(booked_on)"
     assert _dialects(_field(document, "LoggedHour"))["OSSIE_SQL_2026"] == "HOUR(logged_at)"
     assert list(_dialects(_field(document, "BookedHour"))) == ["DAX"]
-    assert list(_dialects(_field(document, "BookedYearWhole"))) == ["DAX"]
+    whole = _dialects(_field(document, "BookedYearWhole"))
+    assert whole["OSSIE_SQL_2026"] == "YEAR(booked_on)"
+
+
+def test_an_annotated_time_column_does_not_translate_year(bim):
+    # The annotation wins over the format, as on import. Clock is portable Time,
+    # which has no year, so YEAR stays DAX instead of becoming YEAR(clock).
+    # A Date annotation likewise wins over a time-bearing format: YEAR still
+    # translates, and HOUR does not.
+    columns = (
+        {"name": "Clock", "dataType": "dateTime", "formatString": "Long Time",
+         "sourceColumn": "clock", "isNullable": False,
+         "annotations": [{"name": "UnderlyingDateTimeDataType", "value": "Time"}]},
+        {"name": "ClockYear", "type": "calculated", "dataType": "int64",
+         "expression": "YEAR([Clock])"},
+        {"name": "Opened", "dataType": "dateTime", "formatString": "Long Time",
+         "sourceColumn": "opened_on", "isNullable": False,
+         "annotations": [{"name": "UnderlyingDateTimeDataType", "value": "Date"}]},
+        {"name": "OpenedYear", "type": "calculated", "dataType": "int64",
+         "expression": "YEAR([Opened])"},
+        {"name": "OpenedHour", "type": "calculated", "dataType": "int64",
+         "expression": "HOUR([Opened])"},
+    )
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        document = build_ossie_document(_with_columns(bim, *columns), translate_dax=True)
+    assert _field(document, "Clock")["datatype"] == "Time"
+    assert _field(document, "Opened")["datatype"] == "Date"
+    assert _dialects(_field(document, "ClockYear")) == {"DAX": "YEAR([Clock])"}
+    assert _dialects(_field(document, "OpenedYear"))["OSSIE_SQL_2026"] == "YEAR(opened_on)"
+    assert _dialects(_field(document, "OpenedHour")) == {"DAX": "HOUR([Opened])"}
+
+
+def test_count_of_an_annotated_time_column_translates(bim):
+    # kind "time" is a non-boolean column, so COUNT and DISTINCTCOUNT follow the
+    # same rule as text, date and datetime. MIN and MAX already did.
+    model = _with_columns(
+        bim,
+        {"name": "Clock", "dataType": "dateTime", "formatString": "Long Time",
+         "sourceColumn": "clock",
+         "annotations": [{"name": "UnderlyingDateTimeDataType", "value": "Time"}]},
+    )
+    sales = next(table for table in model["model"]["tables"] if table["name"] == "Sales")
+    sales["measures"] = list(sales.get("measures") or []) + [
+        {"name": "Clock Count", "expression": "COUNT(Sales[Clock])"},
+        {"name": "Clock Distinct", "expression": "DISTINCTCOUNT(Sales[Clock])"},
+        {"name": "Clock Min", "expression": "MIN(Sales[Clock])"},
+        {"name": "Clock Max", "expression": "MAX(Sales[Clock])"},
+    ]
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        document = build_ossie_document(model, translate_dax=True)
+
+    def metric(name):
+        return next(item for item in document["metrics"] if item["name"] == name)
+
+    assert _field(document, "Clock")["datatype"] == "Time"
+    assert _dialects(metric("Clock Count"))["OSSIE_SQL_2026"] == "COUNT(Sales.Clock)"
+    assert _dialects(metric("Clock Distinct"))["OSSIE_SQL_2026"] == (
+        "(COUNT(DISTINCT Sales.Clock) + MAX(CASE WHEN Sales.Clock IS NULL THEN 1 ELSE 0 END))"
+    )
+    assert _dialects(metric("Clock Min"))["OSSIE_SQL_2026"] == "MIN(Sales.Clock)"
+    assert _dialects(metric("Clock Max"))["OSSIE_SQL_2026"] == "MAX(Sales.Clock)"
 
 
 # A calculated column stores its value converted to its declared type, so a date in a

@@ -19,7 +19,7 @@
 
 import pytest
 import yaml
-from conftest import FIXTURES
+from conftest import FIXTURES, ossie_root
 
 from ossie_databricks.cli import main
 
@@ -52,6 +52,25 @@ def test_deploy_and_wrap(tmp_path):
     argv = ["wrap", str(FIXTURES / "joins.metric_view.yaml"), "--name", "main.sales.joins"]
     assert main([*argv, "-o", str(out)]) == 0
     assert yaml.safe_load(out.read_text())["datasets"][0]["source"] == "main.sales.joins"
+
+
+def test_compile_wide_table_query(tmp_path, capsys):
+    model = ossie_root() / "compliance" / "wide_table" / "retail" / "retail_model.ossie.yaml"
+    query = tmp_path / "query.json"
+    query.write_text('{"dimensions": ["customers.region"], "metrics": ["orders.total_revenue"]}')
+    out = tmp_path / "query.sql"
+    assert (
+        main(["compile-wide-table-query", str(model), "--query", str(query), "-o", str(out)]) == 0
+    )
+    script = out.read_text()
+    assert script.count("WITH METRICS LANGUAGE YAML") == 2
+    assert script.endswith("GROUP BY\n  customers.region;\n")
+
+    query.write_text('{"metrics": ["orders.amount"]}')
+    assert (
+        main(["compile-wide-table-query", str(model), "--query", str(query), "-o", str(out)]) == 1
+    )
+    assert "error: E_FIELD_IN_METRICS: metric orders.amount is a field" in capsys.readouterr().err
 
 
 def test_deploy_needs_overwrite_for_existing_files(tmp_path, capsys):
@@ -106,8 +125,8 @@ def test_deploy_rejects_invalid_references_before_writing_files(tmp_path, capsys
     else:
         model["metrics"] = []
         field = next(f for f in model["datasets"][0]["fields"] if f["name"] == "customer_id")
-        field["expression"] = {"dialects": [{"dialect": "DAX", "expression": "1"}]}
-        expected = ("orders_to_customers", "customer_id")
+        field["expression"] = {"nonportable_dialects": [{"dialect": "DAX", "expression": "1"}]}
+        expected = ("has no metric view", "fields[customer_id]")
     source.write_text(yaml.safe_dump(model))
     folder = tmp_path / "deployment"
     folder.mkdir()

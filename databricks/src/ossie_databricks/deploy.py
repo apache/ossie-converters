@@ -21,6 +21,10 @@ Each dataset becomes the metric view `<catalog>.<schema>.<dataset>`, and the mod
 so that each dataset reads its metric view. Relationships and model-scoped metrics stay in the
 model unchanged: Ossie remains the semantic model, while metric views back its datasets.
 Model metrics, relationships and keys must still resolve against the exposed view members.
+
+Each field and each metric of a dataset must have an expression that Databricks can evaluate
+(`metric_view.from_dataset`). Otherwise the deployment fails: a metric view without one of them
+would give the rewritten model another meaning.
 """
 
 import copy
@@ -56,6 +60,9 @@ def deploy_ossie_model_to_databricks(
     _ossie.check(model, "the input")
     result: Result[dict[str, str]] = Result({})
     deployed = copy.deepcopy(model)
+    pairs = metric_view.one_name_on_databricks(d["name"] for d in deployed["datasets"])
+    if pairs:
+        raise ConversionError(f"the datasets {', '.join(pairs)} are one name on Databricks")
     _reject_source_target_collisions(deployed, catalog=catalog, schema=schema)
     files = {}
     exposed_datasets = []
@@ -68,9 +75,6 @@ def deploy_ossie_model_to_databricks(
         view_name = view_table.sql(dialect="databricks")
         files[f"metric_views/{name}.yaml"] = f"# Metric view: {view_name}\n{_ossie.dump(view)}"
         dataset["source"] = view_name
-        # An object without a dimension or measure keeps its expression as it is.
-        dimensions = {item["name"] for item in view.get("dimensions") or []}
-        measures = {item["name"] for item in view.get("measures") or []}
         exposed_datasets.append(
             {
                 "name": name,
@@ -80,12 +84,10 @@ def deploy_ossie_model_to_databricks(
             }
         )
         for field in dataset.get("fields") or []:
-            if field["name"] in dimensions:
-                field["expression"] = {"sql": identifier(field["name"], OSSIE)}
+            field["expression"] = {"sql": identifier(field["name"], OSSIE)}
         for metric in dataset.get("metrics") or []:
-            if metric["name"] in measures:
-                path = f"datasets[{name}].metrics[{metric['name']}]"
-                metric["expression"] = _deployed_metric(metric, dataset, path, result)
+            path = f"datasets[{name}].metrics[{metric['name']}]"
+            metric["expression"] = _deployed_metric(metric, dataset, path, result)
     # The core validator currently reports many unresolved model-metric references as
     # warnings. Deployment must not ignore them: the rewritten sources expose only the
     # generated dimensions and measures, never the original tables' other columns.
@@ -167,28 +169,26 @@ def _source_tables(source: Any) -> list[exp.Table]:
 def _deployed_metric(
     metric: Mapping[str, Any], dataset: Mapping[str, Any], path: str, result: Result
 ) -> dict[str, Any]:
-    """Evaluate the measure, and keep the portable text when it still holds over the view.
+    """Evaluate the measure, and keep `sql` when it still holds over the view.
 
-    The view exposes the fields of the dataset and no source columns.
+    The view exposes the fields of the dataset and no source columns. The other entries of
+    `nonportable_dialects` were written for the source of the dataset, and the package cannot
+    tell whether they hold over the view, so the rewritten metric does not keep them.
     """
     fields = {field["name"] for field in dataset.get("fields") or []}
 
-    def holds(text: str, dialect: str) -> bool:
+    def holds(text: str) -> bool:
         try:
-            tree = parse(text, dialect)
+            tree = parse(text, OSSIE)
         except Untranslatable:
             return False
         return all(c.name in fields and c.table in ("", dataset["name"]) for c in columns(tree))
 
-    old = metric["expression"]
-    portable = [
-        e for e in old.get("dialects") or [] if e["dialect"] in metric_view.PORTABLE_DIALECTS
-    ]
+    sql = metric["expression"].get("sql")
     deployed: dict[str, Any] = {}
-    if old.get("sql") and holds(old["sql"], OSSIE):
-        deployed["sql"] = old["sql"]
-    kept = [e for e in portable if holds(e["expression"], e["dialect"])]
-    if (old.get("sql") or portable) and not (deployed or kept):
+    if sql and holds(sql):
+        deployed["sql"] = sql
+    elif sql:
         result.warn(
             WarningCode.METRIC_NOT_PORTABLE,
             path,
@@ -196,5 +196,5 @@ def _deployed_metric(
             "expose; the metric only evaluates the measure",
         )
     evaluate = {"dialect": DATABRICKS, "expression": measure_reference(metric["name"], DATABRICKS)}
-    deployed["dialects"] = [*kept, evaluate]
+    deployed["nonportable_dialects"] = [evaluate]
     return deployed

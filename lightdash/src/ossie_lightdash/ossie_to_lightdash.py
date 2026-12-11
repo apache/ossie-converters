@@ -275,14 +275,14 @@ class OssieToLightdashConverter:
     ) -> str:
         by_dialect = {
             dialect_expression.dialect: dialect_expression.expression
-            for dialect_expression in expression.dialects or []
+            for dialect_expression in expression.nonportable_dialects or []
         }
         for dialect in (self._dialect, OssieDialect.OSSIE_SQL_2026, OssieDialect.ANSI_SQL):
             if dialect in by_dialect:
                 return by_dialect[dialect]
         if expression.sql is not None:
             return expression.sql
-        if not expression.dialects:
+        if not expression.nonportable_dialects:
             return ""
         issues.append(
             ConverterIssue(
@@ -290,7 +290,7 @@ class OssieToLightdashConverter:
                 element_name=element_name,
             )
         )
-        return expression.dialects[0].expression
+        return expression.nonportable_dialects[0].expression
 
     def _convert_semantic_model(
         self, semantic_model: OssieSemanticModel, issues: List[ConverterIssue]
@@ -594,6 +594,7 @@ class OssieToLightdashConverter:
         expression = self._pick_expression(metric.expression, metric.name, issues)
         extension_data = _lightdash_extension_data(metric, issues)
 
+        authored_expression = expression
         if scope_dataset is not None:
             target_dataset: Optional[str] = scope_dataset
             try:
@@ -637,20 +638,41 @@ class OssieToLightdashConverter:
         if parsed is not None:
             definition["type"] = parsed.lightdash_type
             inner = parsed.inner
+            inner_qualifier = qualifier_of(inner)
+            # For a simple column, only an authored source qualifier denotes
+            # a raw column. Qualifying a bare field can add the same prefix
+            # when the declaring dataset itself is named "source".
+            source_column = (
+                scope_dataset is not None
+                and expression == authored_expression
+                and inner_qualifier is not None
+                and inner_qualifier.casefold() == "source"
+            )
             if (
                 is_column_reference(inner)
-                and qualifier_of(inner) in (None, target_dataset)
+                and not source_column
+                and inner_qualifier in (None, target_dataset)
                 and strip_qualifier(inner) in columns_by_dataset[target_dataset]
             ):
                 target_column = strip_qualifier(inner)
             else:
-                definition["sql"] = ossie_sql_to_lightdash(inner, target_dataset, references)
+                definition["sql"] = ossie_sql_to_lightdash(
+                    inner,
+                    target_dataset,
+                    references,
+                    source_columns=scope_dataset is not None,
+                )
             if parsed.percentile is not None:
                 definition["percentile"] = parsed.percentile
             protected = _PROTECTED_AGGREGATION_KEYS
         else:
             definition["type"] = extension_data.get("type", "number")
-            definition["sql"] = ossie_sql_to_lightdash(expression, target_dataset, references)
+            definition["sql"] = ossie_sql_to_lightdash(
+                expression,
+                target_dataset,
+                references,
+                source_columns=scope_dataset is not None,
+            )
             protected = _PROTECTED_METRIC_KEYS
 
         definition.update(

@@ -125,6 +125,7 @@ from .constants import (
     MODEL_STASH_UNREPRESENTABLE_JOINS,
     PORTABLE_DIALECT,
     RELATIONSHIP_STASH_CARDINALITY,
+    RELATIONSHIP_STASH_CARDINALITY_WITNESS,
     RELATIONSHIP_STASH_ENDPOINTS_SWAPPED,
     RELATIONSHIP_STASH_ENDPOINTS_SWAPPED_WITNESS,
     RELATIONSHIP_STASH_JOIN_SHAPE,
@@ -443,7 +444,7 @@ def expression_entries(
 def expression_object(entries: list[dict[str, str]]) -> dict:
     """One Ossie `expression` built from its dialect entries.
 
-    The portable entry is written TWICE: once as `dialects[ANSI_SQL]`, where
+    The portable entry is written TWICE: once as `nonportable_dialects[ANSI_SQL]`, where
     it has always been, and once as the top-level `sql`, which apache/ossie#617
     made the specification's PRIMARY portable form. Both locations may stand
     alone, so a consumer that reads only `sql` -- which the spec invites --
@@ -451,7 +452,7 @@ def expression_object(entries: list[dict[str, str]]) -> dict:
 
     Additive, deliberately. Not every reader in this repository reads `sql`
     yet -- snowflake skips an expression that has only `sql` and no dialect
-    entries -- so moving the expression out of `dialects[ANSI_SQL]` rather
+    entries -- so moving the expression out of `nonportable_dialects[ANSI_SQL]` rather
     than copying it would lose it there. Why that entry is tagged `ANSI_SQL`
     and not `OSSIE_SQL_2026` is a separate question, answered at
     `PORTABLE_DIALECT`. The one string is valid in both places --
@@ -476,7 +477,7 @@ def expression_object(entries: list[dict[str, str]]) -> dict:
     )
     if portable is not None:
         expression["sql"] = portable
-    expression["dialects"] = entries
+    expression["nonportable_dialects"] = entries
     return expression
 
 
@@ -1034,7 +1035,7 @@ _GROUP_AGGREGATE_CALLS = GROUP_AGGREGATE_CALL_NAMES
 
 #: Every `Variant` that denotes an *aggregate* `sql_*_op` pass-through wrapper,
 #: derived by filtering the enum on its own `_aggregate_op` naming convention
-#: rather than listing `sql_int_aggregate_op` / `sql_number_aggregate_op` by hand,
+#: rather than listing `sql_int_aggregate_op` / `sql_double_aggregate_op` by hand,
 #: so a future aggregate variant is covered the moment it is added to `_types.py`
 #: without a second edit here.
 _SQL_AGGREGATE_OP_CALLS = frozenset(
@@ -2010,16 +2011,33 @@ def _write_stash_safely(obj: dict, payload: dict, log: IssueLog, object_ref: str
                 ),
                 None,
             )
-            if offender is None:
-                raise
-            log.add(
-                code="TS-STASH-IDENTITY-DROPPED",
-                severity=Severity.WARNING,
-                message=(
+            if offender is not None:
+                code = "TS-STASH-IDENTITY-DROPPED"
+                message = (
                     f"stash field {offender!r} contains instance-local identity "
                     f"content; it is dropped rather than carried into the "
                     f"portable document"
-                ),
+                )
+            else:
+                # The writer's second refusal: a value with no JSON form, such
+                # as a YAML `.nan` or an unquoted date. Dropped and logged for
+                # the same reason an identity key is -- it is content read out
+                # of a source file, so it is expected input rather than a
+                # programming error, and expected input must not abort the
+                # conversion. Without this branch the guard would turn a
+                # silently malformed document into a dead one.
+                offender = stash.find_unserialisable_key(cleaned)
+                if offender is None:
+                    raise
+                code = "TS-STASH-UNSERIALISABLE-DROPPED"
+                message = (
+                    f"stash field {offender!r} has no JSON form, so it cannot "
+                    f"be carried into the portable document; it is dropped"
+                )
+            log.add(
+                code=code,
+                severity=Severity.WARNING,
+                message=message,
                 object_ref=object_ref,
             )
             del cleaned[offender]
@@ -2459,12 +2477,12 @@ def _relationship_from_join(
         "to_columns": resolved_to_columns,
     }
 
-    # core-spec/spec.yaml requires a Relationship's `from` to name the many
-    # side and `to` the one side. TML's own `from`/`to` -- the model_tables[]
+    # Keep the established many-to-one normalization for ONE_TO_MANY input.
+    # TML's own `from`/`to` -- the model_tables[]
     # entry a join is declared under, and its `with`/`destination` target --
     # do not themselves encode which side is which; `cardinality` does, and
     # ONE_TO_MANY is the one value where TML's `from` names the one side and
-    # `to` names the many side: the wrong way around for Ossie's spec. So a
+    # `to` names the many side: the reverse of this canonical orientation. So a
     # ONE_TO_MANY join's endpoints are swapped here to compensate; MANY_TO_ONE
     # and ONE_TO_ONE are already oriented correctly and are left alone.
     endpoints_swapped = cardinality == "ONE_TO_MANY"
@@ -2484,11 +2502,19 @@ def _relationship_from_join(
         name = relationship["name"]
         object_ref = f"relationship:{name}"
 
+    if cardinality == "ONE_TO_ONE":
+        relationship["cardinality"] = "OneToOne"
+
     rel_stash: dict = {RELATIONSHIP_STASH_JOIN_SHAPE: join_shape}
     if join_type:
         rel_stash[RELATIONSHIP_STASH_TYPE] = join_type
     if cardinality:
         rel_stash[RELATIONSHIP_STASH_CARDINALITY] = cardinality
+    if "cardinality" in relationship:
+        # The witness: the portable value written beside the stashed one, so
+        # the reverse direction can tell a deleted `cardinality` from one that
+        # was never written (see RELATIONSHIP_STASH_CARDINALITY_WITNESS).
+        rel_stash[RELATIONSHIP_STASH_CARDINALITY_WITNESS] = relationship["cardinality"]
     if referencing_join:
         rel_stash[RELATIONSHIP_STASH_REFERENCING_JOIN] = referencing_join
     if endpoints_swapped:
@@ -2559,7 +2585,7 @@ def _convert_join(
     The cardinality-orientation rule itself is applied inside
     `_relationship_from_join`, not here: a `ONE_TO_MANY` join's endpoints are
     swapped there so the *emitted* relationship's `from`/`to` always lands on
-    the many-side/one-side arrangement core-spec/spec.yaml requires,
+    the many-side/one-side arrangement of Ossie's default `ManyToOne`,
     regardless of which side TML happened to declare the join from. Because
     that swap already happened by the time `relationship` comes back here,
     the key candidate handed to `keys.derive_keys` is read directly off the
@@ -3287,6 +3313,17 @@ def convert(document_set: DocumentSet) -> OssieConversion:
                 model_stash.setdefault(MODEL_STASH_UNREPRESENTABLE_JOINS, []).append(unrepresentable)
             if candidate is not None:
                 key_candidates.append(candidate)
+                if relationship is not None and relationship.get("cardinality") == "OneToOne":
+                    # A wholly equi 1:1 proves keys on both datasets. Reuse
+                    # the residual flag so a narrowed join cannot manufacture
+                    # an unconditional source-side uniqueness constraint.
+                    key_candidates.append(keys.Relationship(
+                        name=relationship["name"],
+                        to_dataset=relationship["from"],
+                        to_columns=relationship["from_columns"],
+                        cardinality="ONE_TO_ONE",
+                        has_residual_predicates=candidate.has_residual_predicates,
+                    ))
 
     # -- Phase 5: keys -----------------------------------------------------
     for prefix in dataset_order:

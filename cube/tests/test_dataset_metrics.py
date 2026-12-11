@@ -37,7 +37,7 @@ from ossie_cube import (
 
 
 def expression(sql, dialect="ANSI_SQL"):
-    return {"dialects": [{"dialect": dialect, "expression": sql}]}
+    return {"nonportable_dialects": [{"dialect": dialect, "expression": sql}]}
 
 
 def dataset(name="orders", metrics=None):
@@ -149,7 +149,7 @@ def test_primary_sql_survives_for_fields_and_both_metric_scopes(with_legacy):
     def primary(sql, legacy_sql):
         result = {"sql": sql}
         if with_legacy:
-            result["dialects"] = expression(legacy_sql, "OSSIE_SQL_2026")["dialects"]
+            result["nonportable_dialects"] = expression(legacy_sql, "OSSIE_SQL_2026")["nonportable_dialects"]
         return result
 
     ds = dataset(
@@ -191,7 +191,7 @@ def test_invalid_primary_sql_keeps_usable_local_alternative():
         "name": "local_total",
         "expression": {
             "sql": "SUM(missing_column)",
-            "dialects": expression("SUM(id)", "ANSI_SQL")["dialects"],
+            "nonportable_dialects": expression("SUM(id)", "ANSI_SQL")["nonportable_dialects"],
         },
     }])
     files, issues = export(model(ds))
@@ -302,17 +302,17 @@ def test_explicit_native_overrides_survive_local_metric_import():
     "bad_expression",
     [
         {},
-        {"dialects": None},
-        {"dialects": {}},
-        {"dialects": "ANSI_SQL"},
-        {"dialects": []},
-        {"dialects": [None]},
-        {"dialects": ["SUM(amount)"]},
-        {"dialects": [{}]},
-        {"dialects": [{"dialect": [], "expression": "SUM(amount)"}]},
-        {"dialects": [{"dialect": "ANSI_SQL", "expression": None}]},
-        {"dialects": [{"dialect": "ANSI_SQL", "expression": ""}]},
-        {"dialects": [{"dialect": "unknown", "expression": "SUM(amount)"}]},
+        {"nonportable_dialects": None},
+        {"nonportable_dialects": {}},
+        {"nonportable_dialects": "ANSI_SQL"},
+        {"nonportable_dialects": []},
+        {"nonportable_dialects": [None]},
+        {"nonportable_dialects": ["SUM(amount)"]},
+        {"nonportable_dialects": [{}]},
+        {"nonportable_dialects": [{"dialect": [], "expression": "SUM(amount)"}]},
+        {"nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": None}]},
+        {"nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": ""}]},
+        {"nonportable_dialects": [{"dialect": "unknown", "expression": "SUM(amount)"}]},
     ],
 )
 def test_malformed_parked_expressions_fall_back_to_native_import(
@@ -366,20 +366,78 @@ def test_sanitized_intrinsic_names_remain_quoted_fields(dialect, quote):
         files = next_files
 
 
-@pytest.mark.parametrize("key_name", ["id_pk", "ID_PK", "id_pk_2"])
-def test_synthetic_primary_key_names_avoid_allocated_measures(key_name):
-    ds = dataset(metrics=[metric(key_name)])
-    ds["fields"][0]["expression"] = expression("LOWER(email)")
+@pytest.mark.parametrize("member_name", ["lat_key", "LAT_KEY", "lat_key_pk"])
+def test_private_geo_key_dimension_does_not_rename_an_allocated_measure(member_name):
+    rows = metric("rows", "COUNT(DISTINCT lat_key)")
+    rows["nonportable_extensions"] = [
+        {"vendor_name": "CUBE", "data": {"_v": 1, "name": member_name}}
+    ]
+    ds = dataset(metrics=[rows])
+    ds["primary_key"] = ["lat_key"]
+    for name, part, column in [
+        ("lat_key", "latitude", "lat"),
+        ("lon", "longitude", "lon"),
+    ]:
+        ds["fields"].append(
+            {
+                "name": name,
+                "expression": expression(column),
+                "datatype": "Float",
+                "nonportable_extensions": [
+                    {
+                        "vendor_name": "CUBE",
+                        "data": {"_v": 1, "geo": {"of": "location", "part": part}},
+                    }
+                ],
+            }
+        )
     files, _ = export(model(ds))
     cube = yaml.safe_load(files["model/cubes/orders.yml"])["cubes"][0]
     key = next(d for d in cube["dimensions"] if d.get("primary_key"))
-    assert key["name"].lower() != key_name.lower()
-    assert key["sql"] == "id"
-    assert key["public"] is False
-    assert key_name in measures(files)
+    assert key["name"].lower() != member_name.lower()
+    assert key["sql"] == "{CUBE}.lat" and key["public"] is False
+    assert measures(files)[member_name]["type"] == "count"
     returned, _ = convert_cube_to_ossie(files)
-    assert yaml.safe_load(returned)["datasets"][0]["primary_key"] == ["id"]
-    assert parse_files(export(yaml.safe_load(returned))[0]) == parse_files(files)
+    back = yaml.safe_load(returned)
+    assert back["datasets"][0]["primary_key"] == ["location_latitude"]
+    assert back["datasets"][0]["metrics"][0]["expression"] == expression(
+        "COUNT(DISTINCT location_latitude)"
+    )
+    assert parse_files(export(back)[0]) == parse_files(files)
+
+
+def test_legacy_key_column_does_not_shadow_a_local_metric():
+    ds = dataset(metrics=[metric("id", "SUM(amount)")])
+    ds["fields"] = ds["fields"][1:]
+    files, _ = export(model(ds))
+    returned, _ = convert_cube_to_ossie(files)
+    back = yaml.safe_load(returned)
+    ds = back["datasets"][0]
+    assert ds["primary_key"] == ["source__id"]
+    assert ds["metrics"][0]["name"] == "id"
+    assert by_name(ds["fields"])["source__id"]["expression"] == expression("id")
+    assert parse_files(export(back)[0]) == parse_files(files)
+
+
+def test_local_metric_keeps_its_column_only_field_without_a_join():
+    ds = dataset(metrics=[metric("volume", "SUM(units)")])
+    ds["fields"].append(
+        {
+            "name": "units",
+            "expression": expression("quantity"),
+            "nonportable_extensions": [
+                {"vendor_name": "CUBE", "data": {"_v": 1, "raw_column": True}}
+            ],
+        }
+    )
+    files, _ = export(model(ds))
+    cube = yaml.safe_load(files["model/cubes/orders.yml"])["cubes"][0]
+    assert by_name(cube["dimensions"])["units"]["public"] is False
+    assert measures(files)["volume"]["sql"] == "{CUBE.units}"
+    returned, _ = convert_cube_to_ossie(files)
+    back = yaml.safe_load(returned)
+    assert back["datasets"][0]["metrics"][0]["expression"] == expression("SUM(units)")
+    assert parse_files(export(back)[0]) == parse_files(files)
 
 
 @validator_gate
@@ -498,7 +556,7 @@ def test_an_opaque_alternative_is_preserved_and_diagnosed_after_field_sanitizati
     ds = dataset(metrics=[metric(sql='SUM("Net Amount")')])
     ds["fields"][1]["name"] = "Net Amount"
     opaque = {"dialect": "DAX", "expression": "SUM([Net Amount])"}
-    ds["metrics"][0]["expression"]["dialects"].append(opaque)
+    ds["metrics"][0]["expression"]["nonportable_dialects"].append(opaque)
     files, issues = export(model(ds))
     assert measures(files)["total_amount"]["sql"] == "{CUBE.net_amount}"
     assert any(
@@ -507,7 +565,7 @@ def test_an_opaque_alternative_is_preserved_and_diagnosed_after_field_sanitizati
     )
     returned, _ = convert_cube_to_ossie(files)
     restored = yaml.safe_load(returned)["datasets"][0]["metrics"][0]
-    assert opaque in restored["expression"]["dialects"]
+    assert opaque in restored["expression"]["nonportable_dialects"]
 
 
 @pytest.mark.parametrize(
@@ -574,13 +632,13 @@ def test_projection_publishes_a_dataset_measure_with_local_scope():
     assert source == "orders"
     restored = document["datasets"][0]["metrics"][0]
     assert restored["name"] == "total_amount"
-    assert "source." in restored["expression"]["dialects"][0]["expression"]
+    assert "source." in restored["expression"]["nonportable_dialects"][0]["expression"]
     assert not document.get("metrics")
 
 
 def test_primary_key_count_and_multiple_dialects_survive_repeated_round_trips():
     local = metric("order_count", "COUNT(DISTINCT id)")
-    local["expression"]["dialects"].append(
+    local["expression"]["nonportable_dialects"].append(
         {"dialect": "SNOWFLAKE", "expression": "COUNT(DISTINCT ID)"}
     )
     local["nonportable_extensions"] = [
@@ -914,10 +972,10 @@ def test_native_single_cube_measures_use_dataset_scope(project):
     document = yaml.safe_load(imported)
     orders = by_name(document["datasets"])["orders"]
     assert [m["name"] for m in orders["metrics"]] == ["count", "revenue"]
-    revenue = orders["metrics"][1]["expression"]["dialects"][0]["expression"]
+    revenue = orders["metrics"][1]["expression"]["nonportable_dialects"][0]["expression"]
     assert revenue == "SUM(source.o_totalprice)"
     assert [m["name"] for m in document["metrics"]] == ["mixed"]
-    assert "customers." in document["metrics"][0]["expression"]["dialects"][0]["expression"]
+    assert "customers." in document["metrics"][0]["expression"]["nonportable_dialects"][0]["expression"]
 
     exported, _ = convert_ossie_to_cube(imported)
     restored, _ = convert_cube_to_ossie(exported)
@@ -932,7 +990,7 @@ def test_native_single_cube_measures_use_dataset_scope(project):
 def test_authored_model_metric_keeps_scope_after_export():
     files, _ = export(model(dataset(), metrics=[{
         "name": "authored",
-        "expression": {"dialects": [{"dialect": "ANSI_SQL",
+        "expression": {"nonportable_dialects": [{"dialect": "ANSI_SQL",
                                      "expression": "SUM(orders.amount)"}]},
     }]))
     restored, _ = convert_cube_to_ossie(files)
@@ -971,7 +1029,7 @@ def test_recognized_date_unit_is_safe_at_dataset_scope_in_projection(function, a
         {"model.yml": yaml.safe_dump(native)}, "sales", source_dialect=dialect)[0]
     document = yaml.safe_load(returned)
     assert not document.get("metrics")
-    sql = document["datasets"][0]["metrics"][0]["expression"]["dialects"][0]["expression"]
+    sql = document["datasets"][0]["metrics"][0]["expression"]["nonportable_dialects"][0]["expression"]
     assert f"{function}(day," in sql
     assert "source.shipped_at" in sql
     assert "source.day" not in sql
@@ -1042,9 +1100,9 @@ def test_native_metric_collision_with_restored_local_name_stays_model_scoped():
 @pytest.mark.parametrize("edit", ["sql", "type", "description", "unchanged"])
 def test_restoring_saved_expression_warns_when_native_definition_changed(kind, legacy, edit):
     saved = expression("SUM(orders.id)" if kind == "model_metric" else "gross - tax")
-    saved["sql"] = saved["dialects"][0]["expression"]
+    saved["sql"] = saved["nonportable_dialects"][0]["expression"]
     if not legacy:
-        saved.pop("dialects")
+        saved.pop("nonportable_dialects")
     ds = dataset()
     if kind == "field":
         ds["fields"][1]["expression"] = saved
@@ -1092,9 +1150,9 @@ def test_changed_dataset_measure_imports_current_definition_without_restoring_sa
 def test_saved_model_expression_warns_after_native_filter_edit(primary):
     saved = expression("SUM(CASE WHEN orders.id > 1 THEN orders.amount END)")
     if primary:
-        saved = {"sql": saved["dialects"][0]["expression"]}
+        saved = {"sql": saved["nonportable_dialects"][0]["expression"]}
     else:
-        saved["dialects"].append({"dialect": "DAX", "expression": "SUM(orders[amount])"})
+        saved["nonportable_dialects"].append({"dialect": "DAX", "expression": "SUM(orders[amount])"})
     files, _ = export(model(dataset(), metrics=[{"name": "total", "expression": saved}]))
     path = "model/cubes/orders.yml"
     native = yaml.safe_load(files[path])
@@ -1144,21 +1202,21 @@ def test_model_saved_expression_rebinds_sanitized_dataset_and_field_names(primar
     sql = prefix + f'SUM({owner}."Net Amount") + LENGTH(\'orders.Net Amount\')'
     saved = {"sql": sql} if primary else expression(sql)
     if not primary:
-        saved["dialects"].append({"dialect": "DAX", "expression": "SUM(orders[Net Amount])"})
+        saved["nonportable_dialects"].append({"dialect": "DAX", "expression": "SUM(orders[Net Amount])"})
     files, _ = convert_ossie_to_cube(yaml.safe_dump(model(ds, metrics=[{"name": "total", "expression": saved}])))
     returned, _ = convert_cube_to_ossie(files)
     result = yaml.safe_load(returned)
     field = result["datasets"][0]["fields"][1]["name"]
     assert field == "net_amount"
     expr = result["metrics"][0]["expression"]
-    restored = expr["sql"] if primary else expr["dialects"][0]["expression"]
+    restored = expr["sql"] if primary else expr["nonportable_dialects"][0]["expression"]
     assert '"Net Amount"' not in restored
     assert '"net_amount"' in restored
     assert "'orders.Net Amount'" in restored
     if dataset_name == "Order Items":
         assert '"order_items".' in restored
     if not primary:
-        assert expr["dialects"][1]["expression"] == "SUM(orders[Net Amount])"
+        assert expr["nonportable_dialects"][1]["expression"] == "SUM(orders[Net Amount])"
     assert_ossie_is_valid(returned)
 
 

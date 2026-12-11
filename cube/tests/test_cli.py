@@ -28,8 +28,9 @@ import subprocess
 import sys
 
 import pytest
-from _util import REPO_ROOT, load_fixture_dir, parse
+from _util import FIXTURES, load_fixture, load_fixture_dir, parse
 
+from ossie_cube._common import _OssieYamlLoader, load_yaml
 from ossie_cube.cli import main
 
 _ORDERS = (
@@ -299,7 +300,7 @@ def test_view_and_name_flags_take_effect(tmp_path, capsys):
 def test_export_writes_the_model_directory(tmp_path, capsys):
     out = tmp_path / "out"
     assert main(["export", "-i",
-                 str(REPO_ROOT / "examples" / "tpcds_semantic_model.yaml"),
+                 str(FIXTURES / "tpcds_ossie.yaml"),
                  "-o", str(out)]) == 0
     assert (out / "model" / "cubes" / "store_sales.yml").is_file()
     assert (out / "model" / "views" / "tpcds_retail_model.yml").is_file()
@@ -310,6 +311,48 @@ def test_export_of_a_missing_input_is_reported(tmp_path, capsys):
     assert main(["export", "-i", str(tmp_path / "nope.yaml"),
                  "-o", str(tmp_path / "out")]) == 1
     assert "Error:" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("key", ["expression", "!!value expression", '!!str "expression"'])
+def test_export_rejects_duplicate_explicit_ossie_keys(tmp_path, capsys, key):
+    """The CLI must not silently choose an expression from a malformed model."""
+    source = tmp_path / "duplicate-expression.ossie.yaml"
+    text = load_fixture("tpcds_ossie.yaml").replace(
+        "      expression: SUM(store_sales.ss_ext_sales_price)\n",
+        "      expression: SUM(store_sales.ss_ext_sales_price)\n"
+        f"      {key}: MAX(store_sales.ss_ext_sales_price)\n",
+        1)
+    assert f"      {key}: MAX(store_sales.ss_ext_sales_price)\n" in text
+    source.write_text(text)
+
+    assert main(["export", "-i", str(source), "-o", str(tmp_path / "out")]) == 1
+    error = capsys.readouterr().err
+    assert "Invalid YAML in Ossie model" in error
+    assert "duplicate key 'expression'" in error
+    assert not (tmp_path / "out").exists()
+
+
+def test_ossie_loader_keeps_yaml12_merge_overrides_and_aliases():
+    document = load_yaml(
+        "defaults: &defaults {label: on, note: original}\n"
+        "inherited: &inherited {<<: *defaults}\n"
+        "alias: *inherited\n"
+        "overridden: {<<: *inherited, note: replacement}\n",
+        loader=_OssieYamlLoader)
+
+    assert document["inherited"] == {"label": "on", "note": "original"}
+    assert document["alias"] == document["inherited"]
+    assert document["overridden"] == {"label": "on", "note": "replacement"}
+
+
+def test_import_keeps_legacy_duplicate_cube_key_handling(tmp_path, capsys):
+    model = _write(tmp_path / "model", **{
+        "orders.yml": _ORDERS.replace(
+            "        type: count\n",
+            "        type: count\n        title: first\n        title: last\n")})
+
+    assert main(["import", "-i", str(model)]) == 0
+    parse(capsys.readouterr().out)
 
 
 def test_a_cli_round_trip_reproduces_the_fixture(tmp_path, capsys):

@@ -140,26 +140,26 @@ def test_invalid_members(ctx: ExportContext, tmp_path: Path) -> None:
               - name: amount
                 datatype: Integer
                 expression:
-                  dialects:
+                  nonportable_dialects:
                     - dialect: OSSIE_SQL_2026
                       expression: amount
               - name: broken
                 datatype: Integer
                 expression:
-                  dialects:
+                  nonportable_dialects:
                     - dialect: OSSIE_SQL_2026
                       expression: SELECT FROM
         metrics:
           - name: total
             datatype: Integer
             expression:
-              dialects:
+              nonportable_dialects:
                 - dialect: OSSIE_SQL_2026
                   expression: SUM(orders.amount)
           - name: broken_total
             datatype: Integer
             expression:
-              dialects:
+              nonportable_dialects:
                 - dialect: OSSIE_SQL_2026
                   expression: SUM(orders.missing)
         relationships:
@@ -184,13 +184,13 @@ datasets:
   fields:
   - name: amount
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: OSSIE_SQL_2026
         expression: amount
     datatype: Integer
   - name: broken
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: OSSIE_SQL_2026
         expression: SELECT FROM
     datatype: Integer
@@ -198,13 +198,13 @@ relationships: []
 metrics:
 - name: total
   expression:
-    dialects:
+    nonportable_dialects:
     - dialect: OSSIE_SQL_2026
       expression: SUM(orders.amount)
   datatype: Integer
 - name: broken_total
   expression:
-    dialects:
+    nonportable_dialects:
     - dialect: OSSIE_SQL_2026
       expression: SUM(orders.missing)
   datatype: Integer
@@ -212,11 +212,11 @@ metrics:
     assert problems_snapshot(ctx.problems, include_causes=True) == snapshot("""\
 [ERROR] Unable to parse: Expected table name but got None. Line 1, Col: 11.
   SELECT \x1b[4mFROM\x1b[0m
-Cause: ['datasets', 'orders', 'fields', 'broken', 'expression', 'dialects', 'OSSIE_SQL_2026', 'expression']
+Cause: ['datasets', 'orders', 'fields', 'broken', 'expression', 'nonportable_dialects', 'OSSIE_SQL_2026', 'expression']
 
 [ERROR] Could not resolve dataset name: 'missing'.
 Cause: ['relationships', 'broken_relation', 'to']
 
 [ERROR] Field expression references field not in semantic model: orders.missing
-Cause: ['metrics', 'broken_total', 'expression', 'dialects', 'OSSIE_SQL_2026']\
+Cause: ['metrics', 'broken_total', 'expression', 'nonportable_dialects', 'OSSIE_SQL_2026']\
 """)

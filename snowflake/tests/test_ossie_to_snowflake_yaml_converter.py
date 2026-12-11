@@ -63,7 +63,7 @@ def _minimal_model(**overrides):
                     {
                         "name": "col1",
                         "expression": {
-                            "dialects": [
+                            "nonportable_dialects": [
                                 {"dialect": "ANSI_SQL", "expression": "col1"}
                             ]
                         },
@@ -81,7 +81,7 @@ def _metric(name, expr, dialect="ANSI_SQL"):
     return {
         "name": name,
         "expression": {
-            "dialects": [{"dialect": dialect, "expression": expr}]
+            "nonportable_dialects": [{"dialect": dialect, "expression": expr}]
         },
     }
 
@@ -90,7 +90,7 @@ def _typed_field(name, datatype, dimension=None):
     field = {
         "name": name,
         "expression": {
-            "dialects": [{"dialect": "ANSI_SQL", "expression": name}]
+            "nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": name}]
         },
         "datatype": datatype,
     }
@@ -407,7 +407,7 @@ class TestClassifyField:
 class TestExtractExpression:
     def test_snowflake_preferred_over_ansi(self):
         expr = {
-            "dialects": [
+            "nonportable_dialects": [
                 {"dialect": "ANSI_SQL", "expression": "ansi_expr"},
                 {"dialect": "SNOWFLAKE", "expression": "snow_expr"},
             ]
@@ -416,20 +416,20 @@ class TestExtractExpression:
 
     def test_ansi_fallback(self):
         expr = {
-            "dialects": [{"dialect": "ANSI_SQL", "expression": "ansi_expr"}]
+            "nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": "ansi_expr"}]
         }
         assert _extract_expression(expr, "f") == "ansi_expr"
 
     def test_ossie_sql_2026_fallback(self):
         """OSSIE_SQL_2026 is used when it is the only dialect present (#442)."""
         expr = {
-            "dialects": [{"dialect": "OSSIE_SQL_2026", "expression": "ossie_expr"}]
+            "nonportable_dialects": [{"dialect": "OSSIE_SQL_2026", "expression": "ossie_expr"}]
         }
         assert _extract_expression(expr, "f") == "ossie_expr"
 
     def test_snowflake_preferred_over_ossie_sql_2026(self):
         expr = {
-            "dialects": [
+            "nonportable_dialects": [
                 {"dialect": "OSSIE_SQL_2026", "expression": "ossie_expr"},
                 {"dialect": "SNOWFLAKE", "expression": "snow_expr"},
             ]
@@ -438,7 +438,7 @@ class TestExtractExpression:
 
     def test_ansi_preferred_over_ossie_sql_2026(self):
         expr = {
-            "dialects": [
+            "nonportable_dialects": [
                 {"dialect": "OSSIE_SQL_2026", "expression": "ossie_expr"},
                 {"dialect": "ANSI_SQL", "expression": "ansi_expr"},
             ]
@@ -447,7 +447,7 @@ class TestExtractExpression:
 
     @pytest.mark.parametrize("dialect", ["SNOWFLAKE", "ANSI_SQL", "OSSIE_SQL_2026"])
     def test_bigquery_fallback_preserves_existing_preference(self, dialect):
-        expression = {"dialects": [
+        expression = {"nonportable_dialects": [
             {"dialect": "BIGQUERY", "expression": "CAST(amount AS FLOAT64)"},
             {"dialect": dialect, "expression": "preferred"},
         ]}
@@ -460,19 +460,19 @@ class TestExtractExpression:
         "SAFE_CAST(zip_code AS INT64)", "COUNTIF(is_paid IS NOT TRUE)",
     ])
     def test_successful_bigquery_translation_warns_about_changed_semantics(self, sql):
-        expression = {"dialects": [{"dialect": "BIGQUERY", "expression": sql}]}
+        expression = {"nonportable_dialects": [{"dialect": "BIGQUERY", "expression": sql}]}
         with pytest.warns(UserWarning, match="'checked'.*BIGQUERY to SNOWFLAKE.*change results"):
             assert _extract_expression(expression, "checked")
 
     @pytest.mark.parametrize("sql", ["SELECT amount", "amount; SELECT 1", "my_udf(amount)", "CAST("])
     def test_untranslatable_bigquery_expression_warns_and_is_omitted(self, sql):
-        expression = {"dialects": [{"dialect": "BIGQUERY", "expression": sql}]}
+        expression = {"nonportable_dialects": [{"dialect": "BIGQUERY", "expression": sql}]}
         with pytest.warns(UserWarning, match="'amount'.*could not translate BIGQUERY"):
             assert _extract_expression(expression, "amount") is None
 
     def test_unsupported_dialect_returns_none_with_warning(self):
         expr = {
-            "dialects": [{"dialect": "DAX", "expression": "dax_expr"}]
+            "nonportable_dialects": [{"dialect": "DAX", "expression": "dax_expr"}]
         }
         with warnings.catch_warnings(record=True) as w:
             warnings.simplefilter("always")
@@ -481,13 +481,40 @@ class TestExtractExpression:
         assert len(w) == 1
         assert "my_field" in str(w[0].message)
 
-    def test_sql_only_returns_none_with_warning(self):
-        with warnings.catch_warnings(record=True) as w:
+    @pytest.mark.parametrize("expression", [
+        {"sql": "orders.amount"},
+        {"sql": "orders.amount", "nonportable_dialects": []},
+        {"sql": "orders.amount", "nonportable_dialects": None},
+    ])
+    def test_portable_sql_stands_alone(self, expression):
+        """The portable sql is the OSSIE_SQL_2026 expression and needs no dialect entry."""
+        with warnings.catch_warnings(record=True) as caught:
             warnings.simplefilter("always")
-            result = _extract_expression({"sql": "orders.amount"}, "my_field")
-        assert result is None
-        assert len(w) == 1
-        assert "my_field" in str(w[0].message)
+            assert _extract_expression(expression, "my_field") == "orders.amount"
+        assert not caught
+
+    def test_snowflake_preferred_over_portable_sql(self):
+        expression = {
+            "sql": "portable_expr",
+            "nonportable_dialects": [{"dialect": "SNOWFLAKE", "expression": "snow_expr"}],
+        }
+        assert _extract_expression(expression, "f") == "snow_expr"
+
+    @pytest.mark.parametrize("dialect, sql", [
+        ("ANSI_SQL", "ansi_expr"),
+        ("OSSIE_SQL_2026", "tagged_expr"),
+        ("BIGQUERY", "CAST(amount AS FLOAT64)"),
+        ("DAX", "dax_expr"),
+    ])
+    def test_portable_sql_preferred_over_other_dialects(self, dialect, sql):
+        expression = {
+            "sql": "portable_expr",
+            "nonportable_dialects": [{"dialect": dialect, "expression": sql}],
+        }
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            assert _extract_expression(expression, "f") == "portable_expr"
+        assert not caught
 
     def test_missing_expression_raises(self):
         with pytest.raises(OssieConversionError, match="Missing or malformed"):
@@ -495,11 +522,11 @@ class TestExtractExpression:
 
     def test_missing_dialects_raises(self):
         with pytest.raises(OssieConversionError, match="Missing expression"):
-            _extract_expression({"dialects": []}, "f")
+            _extract_expression({"nonportable_dialects": []}, "f")
 
     def test_empty_dialects_raises(self):
         with pytest.raises(OssieConversionError, match="Missing expression"):
-            _extract_expression({"dialects": None}, "f")
+            _extract_expression({"nonportable_dialects": None}, "f")
 
 
 # ---------------------------------------------------------------------------
@@ -511,7 +538,7 @@ class TestConvertNamedExpr:
         entry = {
             "name": "col1",
             "expression": {
-                "dialects": [{"dialect": "ANSI_SQL", "expression": "col1"}]
+                "nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": "col1"}]
             },
             "description": "Column one",
             "ai_context": {"synonyms": ["c1"]},
@@ -526,13 +553,13 @@ class TestConvertNamedExpr:
 
     def test_missing_name_raises(self):
         with pytest.raises(OssieConversionError, match="Missing required 'name'"):
-            _convert_named_expr({"expression": {"dialects": []}}, "field")
+            _convert_named_expr({"expression": {"nonportable_dialects": []}}, "field")
 
     def test_no_description_or_synonyms(self):
         entry = {
             "name": "col1",
             "expression": {
-                "dialects": [{"dialect": "ANSI_SQL", "expression": "col1"}]
+                "nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": "col1"}]
             },
         }
         result = _convert_named_expr(entry, "field")
@@ -543,7 +570,7 @@ class TestConvertNamedExpr:
         entry = {
             "name": "col1",
             "expression": {
-                "dialects": [{"dialect": "DAX", "expression": "x"}]
+                "nonportable_dialects": [{"dialect": "DAX", "expression": "x"}]
             },
         }
         with warnings.catch_warnings(record=True):
@@ -631,14 +658,14 @@ class TestConvertDataset:
                 {
                     "name": "id",
                     "expression": {
-                        "dialects": [{"dialect": "ANSI_SQL", "expression": "id"}]
+                        "nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": "id"}]
                     },
                     "dimension": {"is_time": False},
                 },
                 {
                     "name": "created_at",
                     "expression": {
-                        "dialects": [
+                        "nonportable_dialects": [
                             {"dialect": "ANSI_SQL", "expression": "created_at"}
                         ]
                     },
@@ -647,7 +674,7 @@ class TestConvertDataset:
                 {
                     "name": "amount",
                     "expression": {
-                        "dialects": [
+                        "nonportable_dialects": [
                             {"dialect": "ANSI_SQL", "expression": "amount"}
                         ]
                     },
@@ -756,7 +783,7 @@ class TestConvertDataset:
                 {
                     "name": "c",
                     "expression": {
-                        "dialects": [{"dialect": "ANSI_SQL", "expression": "c"}]
+                        "nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": "c"}]
                     },
                     "dimension": {"is_time": False},
                 }
@@ -789,6 +816,22 @@ class TestConvertOssieToSnowflake:
         ossie_yaml = _wrap_ossie(_minimal_model(description="A model"))
         result = yaml.safe_load(convert_ossie_to_snowflake(ossie_yaml))
         assert result["description"] == "A model"
+
+    def test_fields_and_metrics_with_only_portable_sql_are_kept(self):
+        model = _minimal_model(metrics=[{"name": "total", "expression": {"sql": "SUM(my_table.col1)"}}])
+        model["datasets"][0]["fields"] = [
+            {"name": "col1", "expression": {"sql": "col1"}, "dimension": {"is_time": False}},
+            {"name": "amount", "expression": {"sql": "amount * 2"}},
+        ]
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            result = yaml.safe_load(convert_ossie_to_snowflake(_wrap_ossie(model)))
+        assert not caught
+        table = result["tables"][0]
+        assert [(d["name"], d["expr"]) for d in table["dimensions"]] == [("col1", "col1")]
+        assert [(f["name"], f["expr"]) for f in table["facts"]] == [("amount", "amount * 2")]
+        metrics = table.get("metrics", []) + result.get("metrics", [])
+        assert [m["name"] for m in metrics] == ["total"]
 
     def test_model_with_relationships(self):
         model = _minimal_model(
@@ -1013,7 +1056,7 @@ class TestConvertOssieToSnowflake:
                         {
                             "name": "c",
                             "expression": {
-                                "dialects": [
+                                "nonportable_dialects": [
                                     {"dialect": "ANSI_SQL", "expression": "ansi_c"},
                                     {"dialect": "SNOWFLAKE", "expression": "snow_c"},
                                 ]
@@ -1038,7 +1081,7 @@ class TestConvertOssieToSnowflake:
                         {
                             "name": "good",
                             "expression": {
-                                "dialects": [
+                                "nonportable_dialects": [
                                     {"dialect": "ANSI_SQL", "expression": "good"}
                                 ]
                             },
@@ -1047,7 +1090,7 @@ class TestConvertOssieToSnowflake:
                         {
                             "name": "bad",
                             "expression": {
-                                "dialects": [
+                                "nonportable_dialects": [
                                     {"dialect": "DAX", "expression": "bad"}
                                 ]
                             },
@@ -1075,7 +1118,7 @@ class TestConvertOssieToSnowflake:
                         {
                             "name": "c",
                             "expression": {
-                                "dialects": [
+                                "nonportable_dialects": [
                                     {"dialect": "ANSI_SQL", "expression": "c"}
                                 ]
                             },
@@ -1090,7 +1133,7 @@ class TestConvertOssieToSnowflake:
 
     def test_holistics_bigquery_fields_and_metrics_survive_export(self):
         def expression(sql):
-            return {"dialects": [{"dialect": "BIGQUERY", "expression": sql}]}
+            return {"nonportable_dialects": [{"dialect": "BIGQUERY", "expression": sql}]}
 
         model = _minimal_model(
             name="interop_orders",
@@ -1139,7 +1182,7 @@ class TestConvertOssieToSnowflake:
                         {
                             "name": "region",
                             "expression": {
-                                "dialects": [
+                                "nonportable_dialects": [
                                     {"dialect": "OSSIE_SQL_2026", "expression": "o_region"}
                                 ]
                             },
@@ -1162,7 +1205,7 @@ class TestConvertOssieToSnowflake:
                 {
                     "name": "rev",
                     "expression": {
-                        "dialects": [
+                        "nonportable_dialects": [
                             {"dialect": "OSSIE_SQL_2026", "expression": "SUM(amount)"}
                         ]
                     },
@@ -1190,7 +1233,7 @@ class TestConvertOssieToSnowflake:
                         {
                             "name": "c",
                             "expression": {
-                                "dialects": [
+                                "nonportable_dialects": [
                                     {"dialect": "ANSI_SQL", "expression": "c"}
                                 ]
                             },
@@ -1352,7 +1395,7 @@ class TestDroppedFieldsEndToEnd:
                         {
                             "name": "c",
                             "expression": {
-                                "dialects": [
+                                "nonportable_dialects": [
                                     {"dialect": "ANSI_SQL", "expression": "c"}
                                 ]
                             },
@@ -1381,7 +1424,7 @@ class TestDroppedFieldsEndToEnd:
                             "description": "A column",
                             "ai_context": "always filter on this",
                             "expression": {
-                                "dialects": [
+                                "nonportable_dialects": [
                                     {"dialect": "ANSI_SQL", "expression": "c"}
                                 ]
                             },
@@ -1430,7 +1473,7 @@ class TestDroppedFieldsEndToEnd:
                             "name": "c",
                             "label": "My Column",
                             "expression": {
-                                "dialects": [
+                                "nonportable_dialects": [
                                     {"dialect": "ANSI_SQL", "expression": "c"}
                                 ]
                             },

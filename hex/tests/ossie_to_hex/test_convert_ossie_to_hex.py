@@ -591,7 +591,7 @@ def test_mixed_dialects_warn_only_for_nonportable_fallbacks(tmp_path: Path) -> N
         "fields",
         "quo",
         "expression",
-        "dialects",
+        "nonportable_dialects",
     ]
     assert problems[0].message == (
         "Preferred dialect BIGQUERY not found for expression; "
@@ -614,7 +614,9 @@ def test_sql_only_expressions_are_converted(tmp_path: Path) -> None:
                         "name": "foo",
                         "datatype": "Integer",
                         "expression": {
-                            "dialects": [{"dialect": "ANSI_SQL", "expression": "foo"}]
+                            "nonportable_dialects": [
+                                {"dialect": "ANSI_SQL", "expression": "foo"}
+                            ]
                         },
                     },
                     {

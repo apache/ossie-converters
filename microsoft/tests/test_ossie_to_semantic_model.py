@@ -377,6 +377,233 @@ def test_a_plain_expression_becomes_a_source_column(bim_out):
     assert _column(_table(bim_out, "Sales"), "Amount")["sourceColumn"] == "amount"
 
 
+def test_a_quoted_identifier_without_stash_exports_as_source_column():
+    # Issue 407: a portable SQL field carrying a single quoted identifier without a
+    # POWER_BI stash must export as a source column, not a BLANK() calculated column.
+    document = {
+        "version": OSSIE_VERSION,
+        "name": "m",
+        "datasets": [
+            {
+                "name": "f",
+                "source": "physical_fact",
+                "fields": [
+                    {"name": "id", "expression": {"sql": '"Physical Id"'}},
+                    {"name": "x", "expression": {"sql": "x"}},
+                ],
+                "primary_key": ["id"],
+            }
+        ],
+    }
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        bim = convert_ossie_to_semantic_model(
+            document, source={"workspaceId": "ws", "itemId": "item"}
+        )
+    column = _column(_table(bim, "f"), "id")
+    assert column == {"name": "id", "sourceColumn": "Physical Id", "isKey": True}
+
+
+@pytest.mark.parametrize(
+    ("expression", "expected_source_column"),
+    [
+        # Issue 407 & core-spec/expression_language.md: double-quoted identifiers in
+        # ANSI / OSSIE_SQL_2026 / Snowflake unescape "" to " and preserve exact spelling.
+        ({"sql": '"Unit Physical Id"'}, "Unit Physical Id"),
+        ({"sql": '  "Physical Id"  '}, "Physical Id"),
+        ({"sql": '" Order Date "'}, " Order Date "),
+        ({"sql": '"a""b"'}, 'a"b'),
+        ({"sql": '""""'}, '"'),
+        ({"sql": '"a.b"'}, "a.b"),
+        ({"sql": '"id"'}, "id"),
+        ({"sql": '"Кол-во (шт)"'}, "Кол-во (шт)"),
+        (make_expression('"Sales-Amount"', "ANSI_SQL"), "Sales-Amount"),
+        (make_expression('"Order Date"', "SNOWFLAKE"), "Order Date"),
+        # Databricks backticks unescape `` to ` and allow dots in a single column name;
+        # BigQuery backticks unescape \` and \\ without allowing dotted paths.
+        (make_expression("`Physical Id`", "BIGQUERY"), "Physical Id"),
+        (make_expression("`order_date`", "BIGQUERY"), "order_date"),
+        (make_expression(r"`a\`b`", "BIGQUERY"), "a`b"),
+        (make_expression(r"`a\\b`", "BIGQUERY"), r"a\b"),
+        (make_expression(r"`a\\\`b`", "BIGQUERY"), r"a\`b"),
+        (make_expression("`Physical Id`", "DATABRICKS"), "Physical Id"),
+        (make_expression("`a.b`", "DATABRICKS"), "a.b"),
+        (make_expression("`a``b`", "DATABRICKS"), "a`b"),
+    ],
+)
+def test_quoted_identifier_variants_export_as_source_column(expression, expected_source_column):
+    semantic_model = _minimal()
+    semantic_model["datasets"][0]["fields"][0]["expression"] = expression
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        bim = convert_ossie_to_semantic_model(
+            {"version": OSSIE_VERSION, **semantic_model},
+            source={"workspaceId": "ws", "itemId": "item"},
+        )
+    column = _column(_table(bim, "T"), "C")
+    assert column["sourceColumn"] == expected_source_column
+    assert "type" not in column
+
+
+@pytest.mark.parametrize(
+    "expression",
+    [
+        # ISO SQL:2003: empty quoted identifiers are invalid SQL, not empty names.
+        {"sql": '""'},
+        make_expression('  ""  ', "ANSI_SQL"),
+        make_expression("``", "BIGQUERY"),
+        make_expression("``", "DATABRICKS"),
+        # Backticks are invalid in ANSI_SQL / OSSIE_SQL_2026 (ossie validation/validate.py).
+        make_expression("`Physical Id`", "ANSI_SQL"),
+        {"sql": "`Physical Id`"},
+        # BigQuery rejects Databricks doubled backticks, dotted multi-part paths,
+        # and ambiguous or unterminated backslash escapes (GoogleSQL identifier rules).
+        make_expression("`a``b`", "BIGQUERY"),
+        make_expression("`a.b`", "BIGQUERY"),
+        make_expression(r"`a\nb`", "BIGQUERY"),
+        make_expression(r"`abc\`", "BIGQUERY"),
+        # Malformed or multi-token expressions bounded by quotes must stay calculated.
+        make_expression('"""', "ANSI_SQL"),
+        make_expression('"a"b"', "ANSI_SQL"),
+        make_expression('"unterminated', "ANSI_SQL"),
+        make_expression('"a" + "b"', "ANSI_SQL"),
+        make_expression('"a"."b"', "ANSI_SQL"),
+        make_expression('"a" "b"', "ANSI_SQL"),
+        # String literals (single quotes in ANSI/Ossie, double quotes in BigQuery,
+        # Databricks, MySQL, and non-SQL dialects) and array literals stay calculated.
+        {"sql": "'Physical Id'"},
+        make_expression('"Physical Id"', "BIGQUERY"),
+        make_expression('"Physical Id"', "DATABRICKS"),
+        make_expression('"Physical Id"', "MYSQL"),
+        make_expression('"Physical Id"', "TABLEAU"),
+        make_expression('"Physical Id"', "SIGMA"),
+        make_expression('"Physical Id"', "MDX"),
+        make_expression('"Physical Id"', "MAQL"),
+        {"sql": "[order_date]"},
+        make_expression("[1, 2]", "ANSI_SQL"),
+    ],
+)
+def test_invalid_and_non_identifier_quoted_expressions_stay_calculated(expression):
+    semantic_model = _minimal()
+    semantic_model["datasets"][0]["fields"][0]["expression"] = expression
+    with pytest.warns(UserWarning, match="could not be translated to DAX"):
+        column = _column(_table(_convert(semantic_model), "T"), "C")
+    assert "sourceColumn" not in column
+    assert column["type"] == "calculated"
+    assert column["expression"] == "BLANK()"
+
+
+def test_empty_stashed_source_column_does_not_emit_empty_source_column():
+    # Even with an empty stashed sourceColumn alongside empty "", export must refuse it.
+    semantic_model = _minimal()
+    field = semantic_model["datasets"][0]["fields"][0]
+    field["expression"] = {"sql": '""'}
+    write_stash(field, {"sourceColumn": ""})
+    with pytest.warns(UserWarning, match="could not be translated to DAX"):
+        column = _column(_table(_convert(semantic_model), "T"), "C")
+    assert "sourceColumn" not in column
+    assert column["type"] == "calculated"
+    assert column["expression"] == "BLANK()"
+
+
+def test_concatenation_resolves_quoted_source_column_aliases():
+    # _dataset_column_index must decode quoted field expressions so concatenations
+    # referencing quoted physical columns resolve to their model field names.
+    semantic_model = _minimal()
+    semantic_model["datasets"][0].update(
+        {
+            "name": "Customer",
+            "fields": [
+                {
+                    "name": "FirstName",
+                    "datatype": "String",
+                    "expression": {"sql": '"First Name"'},
+                },
+                {
+                    "name": "LastName",
+                    "datatype": "String",
+                    "expression": {"sql": '"Last Name"'},
+                },
+                {
+                    "name": "FullName",
+                    "datatype": "String",
+                    "expression": {"sql": "\"First Name\" || ' ' || \"Last Name\""},
+                },
+                {
+                    "name": "QualifiedFullName",
+                    "datatype": "String",
+                    "expression": {
+                        "sql": "\"Customer\".\"First Name\" || ' ' || \"Customer\".\"Last Name\""
+                    },
+                },
+            ],
+        }
+    )
+    table = _table(_convert(semantic_model), "Customer")
+    assert _column(table, "FirstName")["sourceColumn"] == "First Name"
+    assert (
+        _column(table, "FullName")["expression"]
+        == "'Customer'[FirstName] & \" \" & 'Customer'[LastName]"
+    )
+    assert (
+        _column(table, "QualifiedFullName")["expression"]
+        == "'Customer'[FirstName] & \" \" & 'Customer'[LastName]"
+    )
+
+
+def test_databricks_concatenation_resolves_backtick_source_column_aliases():
+    # _dataset_column_index must decode Databricks backtick identifiers so a
+    # concatenation referencing those physical columns translates to DAX.
+    semantic_model = _minimal()
+    semantic_model["datasets"][0].update(
+        {
+            "name": "Customer",
+            "fields": [
+                {
+                    "name": "FirstName",
+                    "datatype": "String",
+                    "expression": make_expression("`First Name`", "DATABRICKS"),
+                },
+                {
+                    "name": "LastName",
+                    "datatype": "String",
+                    "expression": make_expression("`Last Name`", "DATABRICKS"),
+                },
+                {
+                    "name": "FullName",
+                    "datatype": "String",
+                    "expression": make_expression(
+                        "`First Name` || ' ' || `Last Name`", "DATABRICKS"
+                    ),
+                },
+            ],
+        }
+    )
+    table = _table(_convert(semantic_model), "Customer")
+    assert _column(table, "FirstName")["sourceColumn"] == "First Name"
+    assert (
+        _column(table, "FullName")["expression"]
+        == "'Customer'[FirstName] & \" \" & 'Customer'[LastName]"
+    )
+
+
+def test_metric_resolves_quoted_source_column_field():
+    # Exporting a quoted field as sourceColumn makes its physical name available to
+    # metric SQL-to-DAX translation as well.
+    semantic_model = _minimal(
+        metrics=[{"name": "Total", "expression": {"sql": 'SUM("Physical Amount")'}}]
+    )
+    semantic_model["datasets"][0]["fields"][0] = {
+        "name": "Amount",
+        "datatype": "Float",
+        "expression": {"sql": '"Physical Amount"'},
+    }
+    with pytest.warns(UserWarning, match="no home table recorded"):
+        table = _table(_convert(semantic_model), "T")
+    assert _column(table, "Amount")["sourceColumn"] == "Physical Amount"
+    assert table["measures"][0]["expression"] == "SUM('T'[Amount])"
+
+
 def test_a_dax_expression_becomes_a_calculated_column(bim_out):
     column = _column(_table(bim_out, "Sales"), "AmountWithTax")
     assert column["type"] == "calculated"
@@ -483,7 +710,7 @@ def test_an_ossie_sql_calculated_column_wins_over_a_vendor_expression():
     semantic_model = _minimal()
     field = {"name": "Label", "datatype": "String"}
     field["expression"] = {
-        "dialects": [
+        "nonportable_dialects": [
             {"dialect": "BIGQUERY", "expression": "UNSUPPORTED(c)"},
             {"dialect": "OSSIE_SQL_2026", "expression": "c || ' suffix'"},
         ]
@@ -598,6 +825,88 @@ def test_temporal_types_power_bi_lacks_are_reported(datatype, expected):
     with pytest.warns(UserWarning, match=expected):
         bim = _convert(semantic_model)
     assert _column(_table(bim, "T"), "C")["dataType"] == "dateTime"
+
+
+def test_a_time_field_round_trips_through_power_bi_datetime_metadata():
+    semantic_model = _minimal()
+    field = semantic_model["datasets"][0]["fields"][0]
+    field["datatype"] = "Time"
+    with pytest.warns(UserWarning, match="time-only data type"):
+        bim = _convert(semantic_model)
+    column = _column(_table(bim, "T"), "C")
+    assert column["formatString"] == "Long Time"
+    assert _annotation(column, "UnderlyingDateTimeDataType") == "Time"
+
+    imported = yaml.safe_load(convert_semantic_model_to_ossie(bim))
+    field = imported["datasets"][0]["fields"][0]
+    assert field["datatype"] == "Time"
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        assert _column(_table(convert_ossie_to_semantic_model(imported), "T"), "C") == column
+
+    field["datatype"] = "DateTime"
+    edited = convert_ossie_to_semantic_model(imported)
+    reimported = yaml.safe_load(convert_semantic_model_to_ossie(edited))
+    assert reimported["datasets"][0]["fields"][0]["datatype"] == "DateTime"
+
+
+def test_a_datetime_annotation_takes_precedence_over_its_format():
+    column = {
+        "name": "C",
+        "sourceColumn": "c",
+        "dataType": "dateTime",
+        "formatString": "Long Date",
+        "annotations": [{"name": "UnderlyingDateTimeDataType", "value": "Time"}],
+    }
+    bim = {"name": "m", "model": {"tables": [{"name": "T", "columns": [column]}]}}
+    imported = yaml.safe_load(convert_semantic_model_to_ossie(bim))
+    assert imported["datasets"][0]["fields"][0]["datatype"] == "Time"
+    assert _column(_table(convert_ossie_to_semantic_model(imported), "T"), "C") == column
+
+
+@pytest.mark.parametrize(
+    ("column", "imported_type"),
+    [
+        # The annotation wins on import, so this column is Time despite "Long Date".
+        (
+            {
+                "name": "C",
+                "sourceColumn": "c",
+                "dataType": "dateTime",
+                "formatString": "Long Date",
+                "annotations": [{"name": "UnderlyingDateTimeDataType", "value": "Time"}],
+            },
+            "Time",
+        ),
+        # No annotation: the date-only format itself is what made the import a Date.
+        (
+            {
+                "name": "C",
+                "sourceColumn": "c",
+                "dataType": "dateTime",
+                "formatString": "Long Date",
+            },
+            "Date",
+        ),
+    ],
+)
+def test_a_date_only_format_does_not_undo_an_edit_to_datetime(column, imported_type):
+    # Editing either column to DateTime has to drop the date-only format. Left in
+    # place, the next import infers Date and silently undoes the edit.
+    bim = {"name": "m", "model": {"tables": [{"name": "T", "columns": [column]}]}}
+    imported = yaml.safe_load(convert_semantic_model_to_ossie(bim))
+    field = imported["datasets"][0]["fields"][0]
+    assert field["datatype"] == imported_type
+
+    field["datatype"] = "DateTime"
+    edited = convert_ossie_to_semantic_model(imported)
+    exported = _column(_table(edited, "T"), "C")
+    assert exported["dataType"] == "dateTime"
+    assert "formatString" not in exported
+    assert "annotations" not in exported
+
+    reimported = yaml.safe_load(convert_semantic_model_to_ossie(edited))
+    assert reimported["datasets"][0]["fields"][0]["datatype"] == "DateTime"
 
 
 def test_decimal_precision_power_bi_cannot_guarantee_is_reported():
@@ -836,6 +1145,209 @@ def test_a_metric_returns_to_its_home_table(bim_out):
     assert "annotations" not in measures["Total Sales"]
 
 
+def test_a_dataset_scoped_metric_becomes_a_measure_on_its_dataset():
+    semantic_model = {
+        "name": "shop",
+        "datasets": [
+            {
+                "name": "orders",
+                "source": "shop.orders",
+                "primary_key": ["order_id"],
+                "fields": [
+                    {
+                        "name": "order_id",
+                        "expression": {"sql": "order_id"},
+                        "datatype": "Integer",
+                        "dimension": {"is_time": False},
+                    },
+                    {
+                        "name": "customer_id",
+                        "expression": {"sql": "customer_id"},
+                        "datatype": "Integer",
+                        "dimension": {"is_time": False},
+                    },
+                    {
+                        "name": "amount",
+                        "expression": {"sql": "amount"},
+                        "datatype": "Decimal",
+                    },
+                ],
+                "metrics": [
+                    {"name": "total_amount", "expression": {"sql": "SUM(amount)"}},
+                ],
+            },
+            {
+                "name": "customers",
+                "source": "shop.customers",
+                "primary_key": ["customer_id"],
+                "fields": [
+                    {
+                        "name": "customer_id",
+                        "expression": {"sql": "customer_id"},
+                        "datatype": "Integer",
+                        "dimension": {"is_time": False},
+                    },
+                ],
+            },
+        ],
+        "relationships": [
+            {
+                "name": "orders_to_customers",
+                "from": "orders",
+                "to": "customers",
+                "from_columns": ["customer_id"],
+                "to_columns": ["customer_id"],
+            }
+        ],
+        "metrics": [
+            {"name": "order_count", "expression": {"sql": "COUNT(orders.order_id)"}},
+        ],
+    }
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        bim = _convert(semantic_model)
+    assert not any("dataset-scoped metric" in str(w.message) for w in caught)
+    orders_measures = {m["name"]: m for m in _table(bim, "orders").get("measures") or []}
+    assert orders_measures["total_amount"]["expression"] == "SUM('orders'[amount])"
+    assert _annotation(orders_measures["total_amount"], "OssieExpression") == "SUM(amount)"
+    assert "total_amount" not in {
+        m["name"] for m in (_table(bim, "customers").get("measures") or [])
+    }
+    assert "order_count" in {
+        m["name"] for table in bim["model"]["tables"] for m in table.get("measures") or []
+    }
+
+
+def test_dataset_scoped_unqualified_names_prefer_the_home_table():
+    semantic_model = {
+        "name": "shop",
+        "datasets": [
+            {
+                "name": "orders",
+                "source": "shop.orders",
+                "fields": [
+                    {
+                        "name": "amount",
+                        "expression": {"sql": "amount"},
+                        "datatype": "Decimal",
+                    },
+                ],
+                "metrics": [
+                    {"name": "order_amount", "expression": {"sql": "SUM(amount)"}},
+                    {"name": "order_rows", "expression": {"sql": "COUNT(*)"}},
+                ],
+            },
+            {
+                "name": "refunds",
+                "source": "shop.refunds",
+                "fields": [
+                    {
+                        "name": "amount",
+                        "expression": {"sql": "amount"},
+                        "datatype": "Decimal",
+                    },
+                ],
+                "metrics": [
+                    {"name": "refund_amount", "expression": {"sql": "SUM(amount)"}},
+                ],
+            },
+        ],
+    }
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        bim = _convert(semantic_model)
+    assert _table(bim, "orders")["measures"] == [
+        {
+            "name": "order_amount",
+            "expression": "SUM('orders'[amount])",
+            "annotations": [
+                {"name": "OssieExpressionDialect", "value": "OSSIE_SQL_2026"},
+                {"name": "OssieExpression", "value": "SUM(amount)"},
+            ],
+        },
+        {
+            "name": "order_rows",
+            "expression": "COUNTROWS('orders')",
+            "annotations": [
+                {"name": "OssieExpressionDialect", "value": "OSSIE_SQL_2026"},
+                {"name": "OssieExpression", "value": "COUNT(*)"},
+            ],
+        },
+    ]
+    assert _table(bim, "refunds")["measures"][0]["expression"] == "SUM('refunds'[amount])"
+
+
+def test_dataset_scoped_source_column_resolves_on_the_home_table():
+    semantic_model = _minimal()
+    semantic_model["datasets"][0]["metrics"] = [
+        {"name": "total", "expression": {"sql": "SUM(source.c)"}},
+    ]
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        bim = _convert(semantic_model)
+    assert _table(bim, "T")["measures"][0]["expression"] == "SUM('T'[C])"
+
+
+def test_a_root_metric_that_reuses_a_dataset_metric_name_is_renamed():
+    semantic_model = _minimal(
+        metrics=[{"name": "total", "expression": make_expression("SUM(C)", "ANSI_SQL")}]
+    )
+    semantic_model["datasets"][0]["metrics"] = [
+        {"name": "total", "expression": {"sql": "SUM(c)"}},
+    ]
+    with pytest.warns(
+        UserWarning,
+        match=r"measure name 'total' collides with dataset-scoped metric 'T.total'; "
+        r"renamed to 'total_2'",
+    ):
+        bim = _convert(semantic_model)
+    measures = {m["name"]: m for m in _table(bim, "T")["measures"]}
+    assert measures["total"]["expression"] == "SUM('T'[C])"
+    assert measures["total_2"]["expression"] == "SUM('T'[C])"
+
+
+def test_cross_table_dataset_metric_name_collisions_are_renamed():
+    semantic_model = {
+        "name": "shop",
+        "datasets": [
+            {
+                "name": "orders",
+                "source": "shop.orders",
+                "fields": [
+                    {
+                        "name": "amount",
+                        "expression": {"sql": "amount"},
+                        "datatype": "Decimal",
+                    },
+                ],
+                "metrics": [{"name": "total", "expression": {"sql": "SUM(amount)"}}],
+            },
+            {
+                "name": "refunds",
+                "source": "shop.refunds",
+                "fields": [
+                    {
+                        "name": "amount",
+                        "expression": {"sql": "amount"},
+                        "datatype": "Decimal",
+                    },
+                ],
+                "metrics": [{"name": "total", "expression": {"sql": "SUM(amount)"}}],
+            },
+        ],
+    }
+    with pytest.warns(
+        UserWarning,
+        match=r"measure name 'total' collides with dataset-scoped metric 'orders.total'; "
+        r"renamed to 'total_2'",
+    ):
+        bim = _convert(semantic_model)
+    assert _table(bim, "orders")["measures"][0]["name"] == "total"
+    assert _table(bim, "orders")["measures"][0]["expression"] == "SUM('orders'[amount])"
+    assert _table(bim, "refunds")["measures"][0]["name"] == "total_2"
+    assert _table(bim, "refunds")["measures"][0]["expression"] == "SUM('refunds'[amount])"
+
+
 def test_malformed_excluded_measures_are_skipped_or_restored_safely():
     semantic_model = _minimal()
     write_stash(
@@ -938,7 +1450,7 @@ def test_a_portable_sql_metric_is_translated_to_dax():
 def test_the_portable_sql_form_wins_over_an_ossie_sql_dialect_entry():
     expression = {
         "sql": "SUM(c)",
-        "dialects": [{"dialect": "OSSIE_SQL_2026", "expression": "MIN(c)"}],
+        "nonportable_dialects": [{"dialect": "OSSIE_SQL_2026", "expression": "MIN(c)"}],
     }
     assert _metric_dax_for(expression) == "SUM('T'[C])"
 
@@ -952,7 +1464,7 @@ def test_the_portable_sql_form_wins_over_a_stale_ansi_sql_entry():
                 "name": "M",
                 "expression": {
                     "sql": "SUM(c)",
-                    "dialects": [{"dialect": "ANSI_SQL", "expression": "MIN(c)"}],
+                    "nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": "MIN(c)"}],
                 },
             }
         ]
@@ -973,7 +1485,7 @@ def test_a_dialect_entry_named_sql_is_opaque_not_the_portable_form():
             {
                 "name": "M",
                 "expression": {
-                    "dialects": [
+                    "nonportable_dialects": [
                         {"dialect": "sql", "expression": "SUM(c)"},
                         {"dialect": "ANSI_SQL", "expression": "MIN(c)"},
                     ]
@@ -992,7 +1504,7 @@ def test_a_dialect_entry_named_sql_is_opaque_not_the_portable_form():
 def test_a_dax_variant_is_still_preferred_over_the_portable_sql_form():
     expression = {
         "sql": "SUM(c)",
-        "dialects": [{"dialect": "DAX", "expression": "SUMX('T', 'T'[C])"}],
+        "nonportable_dialects": [{"dialect": "DAX", "expression": "SUMX('T', 'T'[C])"}],
     }
     assert _metric_dax_for(expression) == "SUMX('T', 'T'[C])"
 
@@ -1044,7 +1556,7 @@ def test_the_best_readable_metric_dialect_is_selected(
     dialects, expected_dax, expected_dialect
 ):
     semantic_model = _minimal(
-        metrics=[{"name": "M", "expression": {"dialects": dialects}}]
+        metrics=[{"name": "M", "expression": {"nonportable_dialects": dialects}}]
     )
     with pytest.warns(UserWarning, match="no home table recorded"):
         bim = _convert(semantic_model)
@@ -1062,7 +1574,7 @@ def test_an_untranslatable_preferred_expression_is_not_replaced_without_warning(
             {
                 "name": "M",
                 "expression": {
-                    "dialects": [
+                    "nonportable_dialects": [
                         {"dialect": "ANSI_SQL", "expression": "SUM(c + c)"},
                         {"dialect": "OSSIE_SQL_2026", "expression": "SUM(c)"},
                     ]
@@ -1100,7 +1612,7 @@ def test_dax_is_preferred_over_ossie_sql():
             {
                 "name": "M",
                 "expression": {
-                    "dialects": [
+                    "nonportable_dialects": [
                         {"dialect": "OSSIE_SQL_2026", "expression": "SUM(c)"},
                         {"dialect": "DAX", "expression": "COUNTROWS(T)"},
                     ]
@@ -1134,7 +1646,9 @@ def _sql_form(expression):
     """Use portable SQL directly, or rewrite a legacy example's ANSI_SQL entry."""
     if "sql" in expression:
         return {"sql": expression["sql"]}
-    text = next(e["expression"] for e in expression["dialects"] if e["dialect"] == "ANSI_SQL")
+    text = next(
+        e["expression"] for e in expression["nonportable_dialects"] if e["dialect"] == "ANSI_SQL"
+    )
     return {"sql": text}
 
 
@@ -1420,6 +1934,27 @@ def test_wrapped_invalid_native_json_is_rejected(payload_key):
 def test_wrapped_mixed_extension_formats_are_rejected():
     model = _minimal(custom_extensions=[], nonportable_extensions=[])
     with pytest.raises(ConversionError, match="cannot mix legacy and current extensions"):
+        convert_ossie_to_semantic_model({"version": "0.1.1", "semantic_model": [model]})
+
+
+def test_wrapped_legacy_dialects_are_read_without_mutating_input():
+    model = _minimal()
+    field = model["datasets"][0]["fields"][0]
+    field["expression"] = {"dialects": [{"dialect": "ANSI_SQL", "expression": "c_legacy"}]}
+    result = convert_ossie_to_semantic_model({"version": "0.1.1", "semantic_model": [model]})
+    assert _column(_table(result, "T"), "C")["sourceColumn"] == "c_legacy"
+    assert field["expression"] == {
+        "dialects": [{"dialect": "ANSI_SQL", "expression": "c_legacy"}]
+    }
+
+
+def test_wrapped_mixed_dialect_formats_are_rejected():
+    model = _minimal()
+    model["datasets"][0]["fields"][0]["expression"] = {
+        "dialects": [{"dialect": "ANSI_SQL", "expression": "c"}],
+        "nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": "c"}],
+    }
+    with pytest.raises(ConversionError, match="cannot mix legacy dialects"):
         convert_ossie_to_semantic_model({"version": "0.1.1", "semantic_model": [model]})
 
 
@@ -1739,7 +2274,10 @@ def test_an_edited_datatype_beats_the_preserved_one(tmsl_type):
         assert _column(_table(_convert(semantic_model), "T"), "C")["dataType"] == "string"
 
 
-@pytest.mark.parametrize("source_column", ["Order Date", "Sales-Amount", "123Code", "col%"])
+@pytest.mark.parametrize(
+    "source_column",
+    ["Unit Physical Id", "Order Date", "Sales-Amount", "123Code", "col%", 'a"b', "a.b"],
+)
 def test_a_source_column_that_is_not_a_sql_identifier_survives(source_column):
     # A TMSL sourceColumn names a column in the source query, which may be spelled in
     # ways SQL would need to quote.
@@ -1772,15 +2310,79 @@ def test_a_source_column_that_is_not_a_sql_identifier_survives(source_column):
     assert _column(_table(result, "T"), "C")["sourceColumn"] == source_column
 
 
-def test_an_edited_expression_beats_a_preserved_source_column():
+@pytest.mark.parametrize("expression", ['"Order Date"', "Order Date"])
+def test_unedited_quoted_and_legacy_unquoted_source_column_stashes_replay(expression):
+    # Both current quoted imports ('"Order Date"') and earlier unquoted imports
+    # ('Order Date') match the preserved stash and replay the unquoted column name.
     semantic_model = _minimal()
     field = semantic_model["datasets"][0]["fields"][0]
-    field["expression"] = make_expression("other_column", "ANSI_SQL")
+    field["expression"] = make_expression(expression, "ANSI_SQL")
+    write_stash(field, {"sourceColumn": "Order Date"})
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        bim = convert_ossie_to_semantic_model(
+            {"version": OSSIE_VERSION, **semantic_model},
+            source={"workspaceId": "ws", "itemId": "item"},
+        )
+    assert _column(_table(bim, "T"), "C")["sourceColumn"] == "Order Date"
+
+
+@pytest.mark.parametrize(
+    ("edited_expression", "expected_source_column"),
+    [
+        ("other_column", "other_column"),
+        ('"Other Date"', "Other Date"),
+    ],
+)
+def test_an_edited_expression_beats_a_preserved_source_column(
+    edited_expression, expected_source_column
+):
+    semantic_model = _minimal()
+    field = semantic_model["datasets"][0]["fields"][0]
+    field["expression"] = make_expression(edited_expression, "ANSI_SQL")
     write_stash(field, {"sourceColumn": "Order Date"})
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         column = _column(_table(_convert(semantic_model), "T"), "C")
-    assert column["sourceColumn"] == "other_column"
+    assert column["sourceColumn"] == expected_source_column
+
+
+def test_an_edited_computed_expression_beats_a_preserved_source_column():
+    # Core expression edits are authoritative over the Power BI stash; changing a
+    # stashed column into computed SQL must export as a calculated column, not replay.
+    semantic_model = _minimal()
+    field = semantic_model["datasets"][0]["fields"][0]
+    field["expression"] = make_expression('"Order Date" + 1', "ANSI_SQL")
+    write_stash(field, {"sourceColumn": "Order Date"})
+    with pytest.warns(UserWarning, match="could not be translated to DAX"):
+        column = _column(_table(_convert(semantic_model), "T"), "C")
+    assert "sourceColumn" not in column
+    assert column["type"] == "calculated"
+    assert column["expression"] == "BLANK()"
+
+
+@pytest.mark.parametrize(
+    ("dialect", "expression"),
+    [
+        # Double quotes in BIGQUERY/TABLEAU are string literals, and non-SQL dialects
+        # do not share ANSI_SQL quoting, so an old POWER_BI stash must not replay.
+        ("BIGQUERY", '"Order Date"'),
+        ("TABLEAU", '"Order Date"'),
+        ("TABLEAU", "Order Date"),
+    ],
+)
+def test_non_double_quoted_dialect_expression_does_not_replay_stashed_source_column(
+    dialect, expression
+):
+    semantic_model = _minimal()
+    field = semantic_model["datasets"][0]["fields"][0]
+    field["expression"] = make_expression(expression, dialect)
+    write_stash(field, {"sourceColumn": "Order Date"})
+    with pytest.warns(UserWarning, match="could not be translated to DAX"):
+        column = _column(_table(_convert(semantic_model), "T"), "C")
+    assert "sourceColumn" not in column
+    assert column["type"] == "calculated"
+    assert column["expression"] == "BLANK()"
 
 
 def test_a_stash_written_by_a_newer_converter_is_refused():

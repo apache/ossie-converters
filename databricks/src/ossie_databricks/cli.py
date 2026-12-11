@@ -31,6 +31,7 @@ from ossie_databricks.convert import (
     convert_ossie_model_to_databricks,
 )
 from ossie_databricks.deploy import deploy_ossie_model_to_databricks
+from ossie_databricks.query import compile_ossie_wide_table_query
 from ossie_databricks.result import ConversionError, Result
 from ossie_databricks.wrap import wrap_metric_view_in_ossie_model
 
@@ -68,6 +69,12 @@ def _deploy(args: argparse.Namespace) -> Result:
         )
     for path, text in files.items():
         _write(path, text)
+    return result
+
+
+def _compile_wide_table_query(args: argparse.Namespace) -> Result:
+    result = compile_ossie_wide_table_query(_read(args.input), _read(args.query))
+    _write(args.output, ";\n\n".join(result.value) + ";\n")
     return result
 
 
@@ -120,6 +127,14 @@ def _parser() -> argparse.ArgumentParser:
         "Ossie model file",
     )
     sub.add_argument("--name", required=True, help="the metric view, catalog.schema.view")
+    sub = command(
+        "compile-wide-table-query",
+        _compile_wide_table_query,
+        "the Databricks SQL that answers a wide table (Layer 3) query",
+        "Ossie model file",
+        "SQL file",
+    )
+    sub.add_argument("--query", type=Path, required=True, help="the query, as a JSON file")
     return parser
 
 

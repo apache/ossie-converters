@@ -20,18 +20,28 @@
 Usage:
     ossie-sigma sigma-to-ossie -i data_model.json -o semantic_model.yaml
     ossie-sigma ossie-to-sigma -i semantic_model.yaml -o data_model.json
+    ossie-sigma ossie-to-sigma -i semantic_model.yaml -o data_model.json --format-defaults formats.json
 """
 
 import argparse
 import json
 import sys
 from pathlib import Path
+from typing import Optional, Sequence
 
 import yaml
 
 from ossie import OssieSemanticModel
+from ossie._loading import UniqueKeyLoader
 from ossie_sigma.ossie_to_sigma import OssieToSigmaConverter
 from ossie_sigma.sigma_to_ossie import SigmaToOssieConverter
+
+
+def _load_format_defaults(path_str: Optional[str]) -> Optional[dict]:
+    if not path_str:
+        return None
+    raw = Path(path_str).read_text(encoding="utf-8")
+    return json.loads(raw)
 
 
 def _cmd_sigma_to_ossie(args: argparse.Namespace) -> None:
@@ -52,9 +62,20 @@ def _cmd_ossie_to_sigma(args: argparse.Namespace) -> None:
     input_path = Path(args.input)
     output_path = Path(args.output)
 
-    raw = yaml.safe_load(input_path.read_text(encoding="utf-8-sig"))
+    try:
+        format_defaults = _load_format_defaults(args.format_defaults)
+        converter = OssieToSigmaConverter(format_defaults=format_defaults)
+    except (OSError, json.JSONDecodeError, ValueError) as exc:
+        print(f"Error: invalid --format-defaults: {exc}", file=sys.stderr)
+        raise SystemExit(1) from exc
+
+    try:
+        raw = yaml.load(input_path.read_text(encoding="utf-8-sig"), Loader=UniqueKeyLoader)
+    except yaml.YAMLError as exc:
+        print(f"Error: {input_path}: not valid Ossie YAML: {exc}", file=sys.stderr)
+        raise SystemExit(1) from exc
     document = OssieSemanticModel.model_validate(raw)
-    result = OssieToSigmaConverter().convert(document)
+    result = converter.convert(document)
 
     for issue in result.issues:
         print(f"[WARNING] {issue.issue_type.value}: {issue.element_name} — {issue.detail}", file=sys.stderr)
@@ -63,7 +84,7 @@ def _cmd_ossie_to_sigma(args: argparse.Namespace) -> None:
     print(f"Written to {output_path}", file=sys.stderr)
 
 
-def main() -> None:
+def main(argv: Optional[Sequence[str]] = None) -> None:
     parser = argparse.ArgumentParser(
         prog="ossie-sigma",
         description="Convert between Sigma data model specs and Ossie YAML.",
@@ -77,8 +98,13 @@ def main() -> None:
     ossie_to_sigma = subparsers.add_parser("ossie-to-sigma", help="Convert Ossie YAML → Sigma data model spec JSON")
     ossie_to_sigma.add_argument("-i", "--input", required=True, metavar="FILE", help="Path to Ossie YAML")
     ossie_to_sigma.add_argument("-o", "--output", required=True, metavar="FILE", help="Path for output Sigma data model spec JSON")
+    ossie_to_sigma.add_argument(
+        "--format-defaults",
+        metavar="FILE",
+        help="Path to JSON file mapping Sigma format kinds (number, datetime) to default format options",
+    )
 
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     if args.command == "sigma-to-ossie":
         _cmd_sigma_to_ossie(args)
     elif args.command == "ossie-to-sigma":

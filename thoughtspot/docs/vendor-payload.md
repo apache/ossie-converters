@@ -59,7 +59,7 @@ The reader is wider than the writer, deliberately. It takes the entry list from 
 | `sql_output_columns` | Dataset | information_only | Restored as-is whenever present: nothing on the Ossie side could have diverged from it. |
 | `on_expression` | Relationship | shadows_derivable | Restored only if its witness companion key still matches the live document's current value; a mismatch means the document changed since the stash was written, so the value is re-derived instead. |
 | `type` | Relationship | information_only | Restored as-is whenever present: nothing on the Ossie side could have diverged from it. |
-| `cardinality` | Relationship | information_only | Restored as-is whenever present: nothing on the Ossie side could have diverged from it. |
+| `cardinality` | Relationship | shadows_derivable | Restored only if its witness companion key still matches the live document's current value; a mismatch means the document changed since the stash was written, so the value is re-derived instead. |
 | `endpoints_swapped` | Relationship | shadows_derivable | Restored only if its witness companion key still matches the live document's current value; a mismatch means the document changed since the stash was written, so the value is re-derived instead. |
 | `referencing_join` | Relationship | shadows_derivable | Restored only if reconstructing it from the live document still agrees with the stashed value (self-verifying — no separate witness key); disagreement re-derives instead. |
 | `join_shape` | Relationship | information_only | Restored as-is whenever present: nothing on the Ossie side could have diverged from it. |
@@ -84,6 +84,7 @@ A `SHADOWS_DERIVABLE` key's stashed value is checked for currency before being r
 | `tml_object_source_witness` | `tml_object` |
 | `data_type_ossie_datatype_witness` | `data_type` |
 | `db_column_name_display_name_witness` | `db_column_name` |
+| `cardinality_portable_witness` | `cardinality` |
 | `endpoints_swapped_witness` | `endpoints_swapped` |
 | `on_expression_equality_witness` | `on_expression` |
 
@@ -111,6 +112,6 @@ The same key name, reclassified when it is read off a stash-only carrier (an `un
 |---|---|---|
 | `on_expression` | shadows_derivable | information_only |
 | `type` | information_only | information_only |
-| `cardinality` | information_only | information_only |
+| `cardinality` | shadows_derivable | information_only |
 | `column_properties` | information_only | information_only |
 

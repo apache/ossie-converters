@@ -24,14 +24,14 @@ datasets:
   fields:
   - name: ss_customer_sk
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: OSSIE_SQL_2026
         expression: SS_CUSTOMER_SK
       - dialect: ANSI_SQL
         expression: SS_CUSTOMER_SK
   - name: ss_sold_date
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: OSSIE_SQL_2026
         expression: SS_SOLD_DATE
       - dialect: ANSI_SQL
@@ -47,14 +47,14 @@ datasets:
   fields:
   - name: c_customer_sk
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: OSSIE_SQL_2026
         expression: C_CUSTOMER_SK
       - dialect: ANSI_SQL
         expression: C_CUSTOMER_SK
   - name: preferred
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: OSSIE_SQL_2026
         expression: C_PREFERRED_CUST_FLAG
       - dialect: ANSI_SQL
@@ -65,7 +65,7 @@ datasets:
     description: Preferred customer flag.
   - name: birth_country
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: OSSIE_SQL_2026
         expression: C_BIRTH_COUNTRY
       - dialect: ANSI_SQL
@@ -85,7 +85,7 @@ relationships:
 metrics:
 - name: sales_to_active_customers
   expression:
-    dialects:
+    nonportable_dialects:
     - dialect: OSSIE_SQL_2026
       expression: COUNT(store_sales.*)
     - dialect: ANSI_SQL

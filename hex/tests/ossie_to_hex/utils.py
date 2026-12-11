@@ -55,7 +55,7 @@ class Quick:
     @staticmethod
     def expression(dialects: list[tuple[str, str]]) -> OssieExpression:
         return OssieExpression(
-            dialects=[
+            nonportable_dialects=[
                 Quick.dialect_expression(dialect, sql) for dialect, sql in dialects
             ],
         )

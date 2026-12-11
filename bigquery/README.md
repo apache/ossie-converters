@@ -52,7 +52,14 @@ uv run pytest
 | `field` with a temporal `datatype` (unless it sets `is_time: false`) | `dimension_group` with `type: time`, `datatype: date \| datetime \| timestamp`, and standard timeframes. A trailing `_date` / `_time` / `_datetime` / `_timestamp` is dropped from the group name (so `created_time` becomes `dimension_group: created`, exposing `created_date`, `created_month`, …; `created_at` keeps its name) unless that would collide with another field or a dataset-scoped metric |
 | `metric` (model root) | `measure` in the view of the dataset it aggregates (see below) |
 | `dataset.metrics` (dataset-scoped) | `measure` in that dataset's view, its single-part names resolved against the dataset's fields (a name that matches none is warned about). Referencing another dataset is an error, as is a metric named like a field of the same dataset (the two share one namespace) |
-| `relationship` | `explore` on the many-side (`from`) dataset with `join`s (`relationship: many_to_one`, `type: left_outer`); `sql_on` joins `${view.field}` references, composite keys are `AND`-ed |
+| `relationship` | `explore` on the declared `from` dataset with `join`s (`relationship` follows `cardinality`, `type: left_outer`); `sql_on` joins `${view.field}` references, composite keys are `AND`-ed |
+
+### Relationship cardinality
+
+Explore joins map Ossie `ManyToOne`, `OneToMany`, and `OneToOne` to LookML
+`many_to_one`, `one_to_many`, and `one_to_one`, respectively. When absent,
+`cardinality` defaults to `ManyToOne`. The declared direction, aliases, and
+join-column pairs are preserved; unsupported cardinalities are rejected.
 
 ### Data types
 
@@ -120,12 +127,20 @@ BigQuery, `DATE_TRUNC('month', d)` becomes `DATE_TRUNC(d, MONTH)`,
 `DATE_TRUNC('week', d)` becomes `DATE_TRUNC(d, WEEK(MONDAY))` and
 `DATEDIFF(week, start, end)` becomes `DATE_DIFF(end, start, WEEK(MONDAY))`
 because Ossie weeks start Monday and BigQuery `WEEK` starts Sunday.
-`HOUR` / `MINUTE` / `SECOND` are left as-is with a warning until
-`TIMESTAMP_ADD` / `TIMESTAMP_DIFF` is mapped. A portable function with no
-BigQuery spelling is emitted as-is with a warning.
+The operand field's `Date` / `DateTime` / `DateTimeTz` datatype selects
+`DATE_ADD`, `DATETIME_ADD` or `TIMESTAMP_ADD` (and the matching DIFF).
+`HOUR` / `MINUTE` / `SECOND` map on DateTime and DateTimeTz; they stay as-is
+(unit not qualified as a column) on Date or untyped operands.
+`TIMESTAMP_ADD` / `TIMESTAMP_DIFF` take no WEEK, MONTH, QUARTER or YEAR.
+In a field expression the operand is a source column, so its datatype comes
+from a field that just selects that column, not from a computed field of the
+same name. A `DATEDIFF` between a Date and a DateTime becomes `DATETIME_DIFF`
+with the Date cast to `DATETIME`; mixing either with a DateTimeTz is left
+as-is with a warning.
+A portable function with no BigQuery spelling is emitted as-is with a warning.
 Blank expressions are ignored, so a blank tagged entry falls back to the next
 supported expression. If only unsupported or blank dialect entries remain, the
-field/metric is skipped with a warning. An expression with no `dialects` and
+field/metric is skipped with a warning. An expression with no `nonportable_dialects` and
 no nonblank `sql` is an error.
 
 The converter also runs on `ANSI_SQL`-only models — see the canonical [TPC-DS example](../ossie/examples/tpcds_semantic_model.yaml), which the test suite converts and parses back with [lkml](https://github.com/joshtemple/lkml) to check the output is well-formed LookML.
@@ -137,7 +152,7 @@ Malformed input is reported as an `OssieConversionError` naming the entity (`Rel
 ## Limitations
 
 - **Looker project layout**: the output is one document. Looker expects views in `.view.lkml` files and explores in a `.model.lkml` file that also declares `connection` and `include`; the generated sections are labelled accordingly.
-- **Join type**: all joins are `left_outer` / `many_to_one`, which is what an Ossie relationship (many-side `from`, one-side `to`) declares. One-to-one and one-to-many joins would need extra information the spec does not carry.
+- **Join type**: all joins use `type: left_outer`; Ossie does not carry a join-type hint. Join cardinality is mapped separately from `ManyToOne`, `OneToMany`, or `OneToOne` (see above).
 - **Window functions** in metrics cannot be LookML measures (see above).
 - **Dropped constructs**: `nonportable_extensions`, `unique_keys`, metric `datatype` (a LookML measure's type comes from its aggregate), relationship-level `ai_context`, and `ai_context` keys other than `synonyms` and `instructions` (such as `examples`) have no LookML counterpart and are dropped with a warning naming the entity. Field `label` is emitted; `description` plus `ai_context.instructions` and synonyms form the LookML description; dataset descriptions are kept as a comment and on the explore.
 
@@ -149,4 +164,3 @@ Things this converter does not do yet, in rough order of value:
 - **Further `OSSIE_SQL_2026` function mappings**: `DATE_TRUNC`, `DATEADD` and `DATEDIFF` already transpile to BigQuery. Other portable functions (`DATE_PART`, …) still need an explicit BigQuery spelling; unknown functions already warn.
 - **Explore-level descriptions and `ai_context`**: relationship and model `ai_context` could feed Looker's explore `description` or `sql_always_where`-style hints once Looker exposes a stable place for agent context.
 - **Vendor extension passthrough**: a `LOOKER` (or `BIGQUERY`) `nonportable_extensions` vendor could carry LookML-only settings such as `value_format`, `drill_fields`, `group_label` and `view_label` on round trips.
-- **Join cardinality**: if the spec grows a cardinality or join-type hint on relationships, map it to `relationship:` and `type:` instead of assuming `many_to_one` / `left_outer`.

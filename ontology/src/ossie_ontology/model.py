@@ -560,14 +560,14 @@ class DialectExpressionSet:
     """Runtime equivalent of `ossie.models.OssieExpression` — the portable `sql`
     form (OSSIE_SQL_2026) and/or the same logical expression rendered in one or
     more dialects."""
-    dialects: list[DialectExpression] = field(default_factory=list)
+    nonportable_dialects: list[DialectExpression] = field(default_factory=list)
     sql: str | None = None
 
     def by_dialect(self, dialect: str) -> DialectExpression | None:
-        # The portable form wins over an OSSIE_SQL_2026 entry in `dialects`.
+        # The portable form wins over an OSSIE_SQL_2026 entry in `nonportable_dialects`.
         if dialect == OssieDialect.OSSIE_SQL_2026.value and self.sql is not None:
             return DialectExpression(dialect=dialect, expression=self.sql)
-        for d in self.dialects:
+        for d in self.nonportable_dialects:
             if d.dialect == dialect:
                 return d
         return None
@@ -576,7 +576,7 @@ class DialectExpressionSet:
     def primary(self) -> DialectExpression | None:
         if self.sql is not None:
             return DialectExpression(dialect=OssieDialect.OSSIE_SQL_2026.value, expression=self.sql)
-        return self.dialects[0] if self.dialects else None
+        return self.nonportable_dialects[0] if self.nonportable_dialects else None
 
 
 @dataclass

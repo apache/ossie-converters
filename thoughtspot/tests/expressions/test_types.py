@@ -41,7 +41,7 @@ def test_passthrough_construct_requires_a_template():
         Construct(
             spec_name="STDDEV_POP(expr)",
             classification=Classification.PASSTHROUGH,
-            variant=Variant.NUMBER_AGGREGATE,
+            variant=Variant.DOUBLE_AGGREGATE,
             template=None,
         )
 
@@ -64,7 +64,7 @@ def test_passthrough_construct_with_a_template_and_variant_is_valid():
         spec_name="STDDEV_POP(expr)",
         classification=Classification.PASSTHROUGH,
         template="STDDEV_POP({0})",
-        variant=Variant.NUMBER_AGGREGATE,
+        variant=Variant.DOUBLE_AGGREGATE,
     )
 
 
@@ -80,6 +80,6 @@ def test_passthrough_construct_rejects_a_template_that_wraps_itself():
         Construct(
             spec_name="STDDEV_POP(expr)",
             classification=Classification.PASSTHROUGH,
-            template='sql_number_aggregate_op ( "STDDEV_POP({0})" , {0} )',
-            variant=Variant.NUMBER_AGGREGATE,
+            template='sql_double_aggregate_op ( "STDDEV_POP({0})" , {0} )',
+            variant=Variant.DOUBLE_AGGREGATE,
         )

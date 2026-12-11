@@ -266,7 +266,9 @@ def test_sql_op_family_is_registered_with_dialect_disposition():
     names = [
         "sql_string_op", "sql_int_op", "sql_double_op", "sql_bool_op",
         "sql_date_op", "sql_date_time_op", "sql_string_aggregate_op",
-        "sql_int_aggregate_op", "sql_number_aggregate_op", "sql_date_time_aggregate_op",
+        "sql_int_aggregate_op", "sql_double_aggregate_op", "sql_date_time_aggregate_op",
+        # Legacy, kept readable: no longer emitted, but older documents carry it.
+        "sql_number_aggregate_op",
     ]
     for name in names:
         assert name in REVERSE, name
@@ -525,7 +527,9 @@ def test_every_reverse_construct_is_traceable_to_the_mapping_document():
 def test_reverse_inventory_census():
     # Pins the count so a silent addition/removal is visible in review, the same
     # discipline the forward CATALOG's 146-row census test applies.
-    assert len(REVERSE) == 84
+    # 84 -> 85: sql_double_aggregate_op was never registered, so the reader did
+    # not recognise the name the writer now emits.
+    assert len(REVERSE) == 85
 
 
 class TestTheFiscalGateSeesTheWholeInventory:
@@ -587,7 +591,7 @@ class TestAnOrderedWindowIsRefusedBecauseItsPartitionIsTheQuerys:
     partition over the whole result -- a running total across every category
     where ThoughtSpot computes one per category. That is a wrong number, and
     nothing in an Ossie document can mark it as approximate: `Expression` has
-    exactly two fields, `sql` and `dialects`. So the warning stayed with us
+    exactly two fields, `sql` and `nonportable_dialects`. So the warning stayed with us
     and the wrong SQL travelled.
     """
 

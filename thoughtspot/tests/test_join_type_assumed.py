@@ -26,10 +26,11 @@ the sibling `cardinality` fails with "both type and cardinality should be
 defined"). So a type has to be chosen here, and the choice is a wrong answer
 rather than an error: every value in the vocabulary imports.
 
-`INNER` was the wrong one. `from` is the many side and `to` is the one side,
-so an inner join drops every `from` row whose key matches nothing on the `to`
-side -- and a dropped fact row lowers every measure computed over it, with
-nothing on screen to say so. `LEFT_OUTER` keeps those rows. It is the same
+`INNER` was the wrong one. With the default `ManyToOne` cardinality, `from` is
+the many side and `to` is the one side, so an inner join drops every `from` row
+whose key matches nothing on the `to` side -- and a dropped fact row lowers
+every measure computed over it, with nothing on screen to say so.
+`LEFT_OUTER` keeps those rows. It is the same
 choice this project's own Databricks reference settled on, for the same
 reason: Databricks fixes every metric-view join as `LEFT OUTER` and offers no
 `type:` field precisely because the semantics are not the author's to pick,
@@ -68,7 +69,7 @@ def _dataset(name, columns):
         "name": name,
         "source": {"database": "SALES", "schema": "PUBLIC", "table": name},
         "fields": [
-            {"name": c, "expression": {"dialects": [
+            {"name": c, "expression": {"nonportable_dialects": [
                 {"dialect": "THOUGHTSPOT", "expression": f"[{name}::{c}]"},
                 {"dialect": "ANSI_SQL", "expression": c},
             ]}}
@@ -154,10 +155,9 @@ class TestAStashedTypeIsRecoveredFactNotAnAssumption:
 class TestTheAssumptionFollowsTheCardinality:
     """"Keep the many side" is the rule; `from` is not always the many side.
 
-    An Ossie relationship has no cardinality field -- direction IS
-    cardinality, `from` many and `to` one -- but a document that came from
-    ThoughtSpot carries the original in its stash, and the two stash keys
-    are written independently. A relationship can therefore arrive with a
+    An Ossie relationship can declare `OneToMany`, and a document that came
+    from ThoughtSpot carries the original cardinality in its stash, written
+    independently of the type. A relationship can therefore arrive with a
     cardinality and no type, and `ONE_TO_MANY` inverts the sides: `from` is
     then the ONE side, so LEFT_OUTER keeps unmatched DIMENSION rows and
     NULL-extends every measure grouped by them. That is the same
@@ -181,6 +181,12 @@ class TestTheAssumptionFollowsTheCardinality:
         # Nothing is duplicated either way; LEFT_OUTER is still the choice
         # that cannot drop a row.
         assert self._assume("ONE_TO_ONE")[0] == "LEFT_OUTER"
+
+    def test_one_to_one_names_no_many_side(self):
+        # A one-to-one join has no many side, so the message must not name one.
+        _type, [issue] = self._assume("ONE_TO_ONE")
+        assert "the many side is" not in issue["message"]
+        assert "neither side is the many side" in issue["message"]
 
     def test_one_to_many_keeps_the_to_side(self):
         join_type, [issue] = self._assume("ONE_TO_MANY")
@@ -300,3 +306,191 @@ class TestManyToManyIsNotWritableAtAll:
             join, log = _build({"cardinality": cardinality})
             assert join["cardinality"] == cardinality
             assert _issues(log, "TS-JOIN-CARDINALITY-UNWRITABLE") == [], cardinality
+
+
+class TestPortableCardinality:
+    def test_declared_cardinalities_override_legacy_metadata(self):
+        from ossie_thoughtspot.ossie_to_thoughtspot import _join_entry_for_relationship
+
+        for portable, native in [("ManyToOne", "MANY_TO_ONE"),
+                                 ("OneToMany", "ONE_TO_MANY"),
+                                 ("OneToOne", "ONE_TO_ONE")]:
+            rel = _model()["relationships"][0]
+            rel["cardinality"] = portable
+            rel["nonportable_extensions"] = _stash_ext(cardinality="MANY_TO_ONE")
+            owner, join, _ = _join_entry_for_relationship(rel, IssueLog())
+            assert owner == "ORDERS"
+            assert join["with"] == "CUSTOMERS"
+            assert join["cardinality"] == native
+            assert "[ORDERS::CUSTOMER_ID]" in join["on"]
+
+    def test_portable_cardinality_is_relative_to_live_endpoints_after_legacy_unswap(self):
+        from ossie_thoughtspot.constants import (
+            RELATIONSHIP_STASH_ENDPOINTS_SWAPPED,
+            RELATIONSHIP_STASH_ENDPOINTS_SWAPPED_WITNESS,
+        )
+        from ossie_thoughtspot.ossie_to_thoughtspot import _join_entry_for_relationship
+
+        for portable, native in [("ManyToOne", "ONE_TO_MANY"),
+                                 ("OneToMany", "MANY_TO_ONE"),
+                                 ("OneToOne", "ONE_TO_ONE")]:
+            rel = _model()["relationships"][0]
+            rel["cardinality"] = portable
+            rel["nonportable_extensions"] = _stash_ext(**{
+                "cardinality": "ONE_TO_MANY",
+                RELATIONSHIP_STASH_ENDPOINTS_SWAPPED: True,
+                RELATIONSHIP_STASH_ENDPOINTS_SWAPPED_WITNESS: [
+                    rel["from"], rel["to"], rel["from_columns"], rel["to_columns"],
+                ],
+            })
+            owner, join, _ = _join_entry_for_relationship(rel, IssueLog())
+            assert owner == "CUSTOMERS"
+            assert join["with"] == "ORDERS"
+            assert join["cardinality"] == native
+
+    def test_invalid_portable_cardinality_does_not_write_a_join(self):
+        from ossie_thoughtspot.ossie_to_thoughtspot import _join_entry_for_relationship
+
+        for invalid in ["ManyToMany", "ONE_TO_MANY", None, [], {}]:
+            rel = _model()["relationships"][0]
+            rel["cardinality"] = invalid
+            log = IssueLog()
+            _, join, table_join = _join_entry_for_relationship(rel, log)
+            assert join is None and table_join is None
+            assert _issues(log, "TS-JOIN-CARDINALITY-INVALID")
+
+    def test_public_export_and_import_preserve_cardinality_semantics(self):
+        from ossie_thoughtspot.tml import DocumentSet
+        from ossie_thoughtspot.tml_to_ossie import convert
+
+        for portable, native in [("ManyToOne", "MANY_TO_ONE"),
+                                 ("OneToMany", "ONE_TO_MANY"),
+                                 ("OneToOne", "ONE_TO_ONE")]:
+            model = _model()
+            model["relationships"][0]["cardinality"] = portable
+            tables = [_table("ORDERS", ["CUSTOMER_ID", "AMOUNT"]),
+                      _table("CUSTOMERS", ["CUSTOMER_ID", "NAME"])]
+            doc = build_model(model, tables, IssueLog())
+            orders = next(t for t in doc.body["model_tables"] if t["name"] == "ORDERS")
+            assert orders["joins"][0]["cardinality"] == native
+            restored = convert(DocumentSet(model=doc, tables=tuple(tables))).model["relationships"][0]
+            if portable == "OneToMany":
+                assert (restored["from"], restored["to"]) == ("CUSTOMERS", "ORDERS")
+                assert restored.get("cardinality", "ManyToOne") == "ManyToOne"
+            else:
+                assert (restored["from"], restored["to"]) == ("ORDERS", "CUSTOMERS")
+                assert restored.get("cardinality", "ManyToOne") == portable
+
+
+class TestStashedCardinalityWitness:
+    """The stashed TML cardinality is only a fallback for a relationship that
+    declares none. The import writes `OneToOne` beside a stashed `ONE_TO_ONE`
+    and records it as the witness, so deleting the field -- which reads as
+    `ManyToOne` -- is honored instead of being overridden by the stash.
+    """
+
+    def test_an_imported_one_to_one_keeps_its_cardinality(self):
+        from ossie_thoughtspot.constants import RELATIONSHIP_STASH_CARDINALITY_WITNESS
+        from ossie_thoughtspot.ossie_to_thoughtspot import _join_entry_for_relationship
+
+        rel = _model()["relationships"][0]
+        rel["cardinality"] = "OneToOne"
+        rel["nonportable_extensions"] = _stash_ext(**{
+            "cardinality": "ONE_TO_ONE",
+            RELATIONSHIP_STASH_CARDINALITY_WITNESS: "OneToOne",
+        })
+        log = IssueLog()
+        _, join, _ = _join_entry_for_relationship(rel, log)
+        assert join["cardinality"] == "ONE_TO_ONE"
+        assert _issues(log, "TS-JOIN-CARDINALITY-STALE") == []
+
+    def test_deleting_the_imported_cardinality_writes_many_to_one(self):
+        from ossie_thoughtspot.constants import RELATIONSHIP_STASH_CARDINALITY_WITNESS
+
+        join, log = _build({
+            "cardinality": "ONE_TO_ONE",
+            RELATIONSHIP_STASH_CARDINALITY_WITNESS: "OneToOne",
+        })
+        assert join["cardinality"] == "MANY_TO_ONE"
+        [issue] = _issues(log, "TS-JOIN-CARDINALITY-STALE")
+        assert issue["severity"] == Severity.INFO.value
+        assert "ONE_TO_ONE" in issue["message"] and "OneToOne" in issue["message"]
+
+    def test_a_stash_without_a_witness_is_still_restored(self):
+        # Documents imported before the witness existed carry none. Their
+        # missing `cardinality` matches the missing witness, so the stashed
+        # value is restored exactly as before.
+        join, log = _build({"cardinality": "ONE_TO_ONE"})
+        assert join["cardinality"] == "ONE_TO_ONE"
+        assert _issues(log, "TS-JOIN-CARDINALITY-STALE") == []
+
+    def test_deleting_cardinality_after_a_public_round_trip(self):
+        from ossie_thoughtspot.tml import DocumentSet
+        from ossie_thoughtspot.tml_to_ossie import convert
+
+        tables = [_table("ORDERS", ["CUSTOMER_ID", "AMOUNT"]),
+                  _table("CUSTOMERS", ["CUSTOMER_ID", "NAME"])]
+        model = _model()
+        model["relationships"][0]["cardinality"] = "OneToOne"
+        doc = build_model(model, tables, IssueLog())
+        imported = convert(DocumentSet(model=doc, tables=tuple(tables))).model
+        assert imported["relationships"][0]["cardinality"] == "OneToOne"
+
+        def exported_cardinality(ossie_model):
+            exported = build_model(ossie_model, tables, IssueLog())
+            orders = next(t for t in exported.body["model_tables"] if t["name"] == "ORDERS")
+            return orders["joins"][0]["cardinality"]
+
+        assert exported_cardinality(imported) == "ONE_TO_ONE"
+        del imported["relationships"][0]["cardinality"]
+        assert exported_cardinality(imported) == "MANY_TO_ONE"
+
+
+class TestCardinalityKeyEvidence:
+    def test_only_one_side_keys_are_preserved(self):
+        for cardinality, unused in [("ManyToOne", {"ORDERS"}),
+                                    ("OneToMany", {"CUSTOMERS"}),
+                                    ("OneToOne", set())]:
+            model = _model()
+            model["datasets"][1] = _dataset("CUSTOMERS", ["ID", "NAME"])
+            model["relationships"][0]["to_columns"] = ["ID"]
+            model["relationships"][0]["cardinality"] = cardinality
+            for dataset in model["datasets"]:
+                key = ["ID"] if dataset["name"] == "CUSTOMERS" else ["CUSTOMER_ID"]
+                dataset["primary_key"] = key
+                dataset["unique_keys"] = [list(key)]
+            log = IssueLog()
+            build_model(model, [_table("ORDERS", ["CUSTOMER_ID", "AMOUNT"]),
+                                _table("CUSTOMERS", ["ID", "NAME"])], log)
+            issues = _issues(log, "TS-MODEL-DATASET-KEY-UNUSED")
+            assert {i["object_ref"].split(":", 1)[1] for i in issues} == unused
+            assert len(issues) == 2 * len(unused)  # Both primary and unique keys.
+
+    def test_legacy_endpoint_restoration_keeps_live_one_side_key_evidence(self):
+        from ossie_thoughtspot.constants import (
+            RELATIONSHIP_STASH_ENDPOINTS_SWAPPED,
+            RELATIONSHIP_STASH_ENDPOINTS_SWAPPED_WITNESS,
+        )
+
+        for cardinality, unused in [("ManyToOne", {"ORDERS"}),
+                                    ("OneToMany", {"CUSTOMERS"}),
+                                    ("OneToOne", set())]:
+            model = _model()
+            model["datasets"][1] = _dataset("CUSTOMERS", ["ID", "NAME"])
+            model["relationships"][0]["to_columns"] = ["ID"]
+            rel = model["relationships"][0]
+            rel["cardinality"] = cardinality
+            rel["nonportable_extensions"] = _stash_ext(**{
+                "cardinality": "ONE_TO_MANY",
+                RELATIONSHIP_STASH_ENDPOINTS_SWAPPED: True,
+                RELATIONSHIP_STASH_ENDPOINTS_SWAPPED_WITNESS: [
+                    rel["from"], rel["to"], rel["from_columns"], rel["to_columns"],
+                ],
+            })
+            for dataset in model["datasets"]:
+                dataset["primary_key"] = ["ID"] if dataset["name"] == "CUSTOMERS" else ["CUSTOMER_ID"]
+            log = IssueLog()
+            build_model(model, [_table("ORDERS", ["CUSTOMER_ID", "AMOUNT"]),
+                                _table("CUSTOMERS", ["ID", "NAME"])], log)
+            issues = _issues(log, "TS-MODEL-DATASET-KEY-UNUSED")
+            assert {i["object_ref"].split(":", 1)[1] for i in issues} == unused

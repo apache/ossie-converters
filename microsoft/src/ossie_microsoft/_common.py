@@ -86,10 +86,23 @@ DEFAULT_COMPATIBILITY_LEVEL = 1550
 # they are an implementation detail, not part of the user-authored model.
 AUTO_DATE_TABLE_RE = re.compile(r"^(LocalDateTable_|DateTableTemplate_)")
 
-# A bare SQL identifier, e.g. `order_date`. Used to decide whether an Apache Ossie
-# ANSI_SQL field expression is a plain column reference (which maps to a TMSL
-# `sourceColumn`) or a computed expression (which does not).
-IDENTIFIER_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+# A bare SQL identifier, e.g. `order_date`. Used to decide whether a TMSL
+# `sourceColumn` needs SQL quoting on import and whether an Apache Ossie field
+# expression is a plain column reference (which maps to a TMSL `sourceColumn`)
+# or a computed expression (which does not).
+IDENTIFIER_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*\Z")
+
+# SQL dialects whose quoted identifiers use ANSI double quotes ("" escapes ").
+# Kept aligned with `_sql_to_dax.READABLE_DIALECTS` so non-SQL dialects (such as
+# TABLEAU, SIGMA, MDX, MAQL) and backtick dialects do not misread double-quoted
+# string literals as column names.
+DOUBLE_QUOTED_IDENTIFIER_DIALECTS = frozenset({DIALECT_ANSI, DIALECT_OSSIE_SQL, "SNOWFLAKE"})
+_DOUBLE_QUOTED_IDENTIFIER_RE = re.compile(r'^"(?:[^"]|"")+"\Z')
+_DATABRICKS_BACKTICK_IDENTIFIER_RE = re.compile(r"^`(?:[^`]|``)+`\Z")
+# BigQuery backticks treat "." as a path separator and escape with backslashes;
+# only unambiguous \` and \\ escapes are decoded.
+_BIGQUERY_BACKTICK_IDENTIFIER_RE = re.compile(r"^`(?:[^`\\.]|\\[`\\])+`\Z")
+_BIGQUERY_BACKTICK_UNESCAPE_RE = re.compile(r"\\([`\\])")
 
 # ---------------------------------------------------------------------------
 # Constructs neither model can represent
@@ -141,9 +154,8 @@ OSSIE_UNSUPPORTED = {
 #
 # The TMSL `dataType` vocabulary is the TOM DataType enum. Note that it has no
 # date-only, time-only or timezone-aware member: Power BI stores every temporal value
-# as `dateTime` and distinguishes date-only presentation purely via `formatString`.
-# The Apache Ossie temporal types therefore do not survive a round trip on the
-# `dataType` alone, which is why DATE_ONLY_FORMAT_RE exists below.
+# as `dateTime`. The format string and the Desktop annotation distinguish
+# date-only and time-only intent.
 #
 # Precision caveats that converters and consumers should be aware of:
 #   * `int64`   -- a 64-bit integer in the model, but Power BI report visuals can only
@@ -187,6 +199,8 @@ TEMPORAL_DATATYPES = frozenset({"Date", "Time", "DateTime", "DateTimeTz"})
 # Model-level format string applied when exporting an Ossie `Date` field, so the
 # date-only intent survives into a model that has no date-only data type.
 DATE_ONLY_FORMAT = "yyyy-mm-dd"
+TIME_ONLY_FORMAT = "Long Time"
+UNDERLYING_DATETIME_TYPE_ANNOTATION = "UnderlyingDateTimeDataType"
 
 # VBA named date/time formats, which are whole-string names rather than token sequences.
 # They must be matched before tokenizing: "Short Date" is date-only despite containing an
@@ -273,8 +287,7 @@ def text(value):
 def is_date_only_format(format_string):
     """Return True if a model-level format string renders a date with no time-of-day.
 
-    Power BI has no date-only data type, so an Apache Ossie `Date` field is recognised
-    on import (and reproduced on export) through the format string instead.
+    This is the fallback when Power BI has no explicit logical type annotation.
     """
     if not format_string:
         return False
@@ -285,6 +298,20 @@ def is_date_only_format(format_string):
     if not _DATE_FORMAT_TOKEN_RE.search(stripped):
         return False
     return not _TIME_FORMAT_TOKEN_RE.search(stripped)
+
+
+def underlying_datetime_type(obj):
+    """Read Desktop's explicit logical type without inferring one from display formatting."""
+    annotations = obj.get("annotations")
+    if isinstance(annotations, list):
+        for annotation in annotations:
+            if (
+                isinstance(annotation, dict)
+                and annotation.get("name") == UNDERLYING_DATETIME_TYPE_ANNOTATION
+            ):
+                value = annotation.get("value")
+                return value if value in ("Date", "Time") else None
+    return None
 
 
 def read_stash(obj):
@@ -350,10 +377,10 @@ def dialect_expressions(expression):
     """Return an Apache Ossie expression's {dialect: expression} mapping.
 
     The portable ``sql`` form is returned under ``PORTABLE_SQL``, apart from the
-    ``dialects`` entries, so the caller can rank it as the primary form.
+    ``nonportable_dialects`` entries, so the caller can rank it as the primary form.
     """
     result = {}
-    for entry in (expression or {}).get("dialects") or []:
+    for entry in (expression or {}).get("nonportable_dialects") or []:
         if not isinstance(entry, dict):
             continue
         dialect, expr = entry.get("dialect"), entry.get("expression")
@@ -372,7 +399,40 @@ def dialect_expressions(expression):
 
 def make_expression(expression, dialect):
     """Build an Apache Ossie single-dialect expression object."""
-    return {"dialects": [{"dialect": dialect, "expression": expression}]}
+    return {"nonportable_dialects": [{"dialect": dialect, "expression": expression}]}
+
+
+def sql_identifier(name):
+    """Format a column name as an ANSI SQL identifier, quoting it when needed."""
+    if IDENTIFIER_RE.match(name):
+        return name
+    return '"' + name.replace('"', '""') + '"'
+
+
+def sql_identifier_name(expression, dialect=DIALECT_ANSI):
+    """Return the unquoted column name of a single SQL identifier, or None.
+
+    Accepts a bare identifier or a single non-empty quoted identifier for a
+    supported SQL dialect: double quotes for ``ANSI_SQL``, ``OSSIE_SQL_2026``,
+    and ``SNOWFLAKE`` (``""`` escapes ``"``); backticks for ``DATABRICKS``
+    (doubled backtick escapes) and ``BIGQUERY`` (``\\``` and ``\\\\`` escapes,
+    rejecting dotted paths). Empty quotes, string literals, multi-part
+    references, unsupported dialects, and computed expressions return None.
+    """
+    stripped = expression.strip()
+    if IDENTIFIER_RE.match(stripped):
+        return stripped
+    if dialect in DOUBLE_QUOTED_IDENTIFIER_DIALECTS:
+        if _DOUBLE_QUOTED_IDENTIFIER_RE.match(stripped):
+            return stripped[1:-1].replace('""', '"')
+        return None
+    if dialect == "DATABRICKS":
+        if _DATABRICKS_BACKTICK_IDENTIFIER_RE.match(stripped):
+            return stripped[1:-1].replace("``", "`")
+        return None
+    if dialect == "BIGQUERY" and _BIGQUERY_BACKTICK_IDENTIFIER_RE.match(stripped):
+        return _BIGQUERY_BACKTICK_UNESCAPE_RE.sub(r"\1", stripped[1:-1])
+    return None
 
 
 def prune(mapping):

@@ -86,8 +86,18 @@ def test_generator_is_not_part_of_the_installed_package() -> None:
         "wheel packages line changed shape -- update this check, and confirm "
         "'tools' was not added to it"
     )
-    assert 'dependencies = [\n    "PyYAML>=6.0",\n]' in text, (
-        "runtime dependencies changed shape -- confirm PyYAML is still the only one"
+    # Two runtime dependencies, deliberately. PyYAML reads the document;
+    # sqlglot reads the portable expression dialect, promoted from the dev
+    # group when the translator stopped matching one call by name and began
+    # parsing. A third would need the same deliberate step, which is what this
+    # assertion is for.
+    assert '"PyYAML>=6.0",' in text, "PyYAML is no longer a runtime dependency"
+    assert '"sqlglot>=30.19.0,<31",' in text, "sqlglot is no longer a runtime dependency"
+    runtime = text.split("dependencies = [", 1)[1].split("]", 1)[0]
+    declared = [line.strip() for line in runtime.splitlines()
+                if line.strip().startswith('"')]
+    assert len(declared) == 2, (
+        f"runtime dependencies changed shape -- confirm each is intended: {declared}"
     )
     assert "[project.scripts]" in text
     scripts_block = text.split("[project.scripts]", 1)[1].split("\n\n", 1)[0]

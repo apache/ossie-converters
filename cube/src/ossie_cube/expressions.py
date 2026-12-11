@@ -531,6 +531,31 @@ def replace_bare_identifiers(text, mapping, source_dialect=None):
     return text
 
 
+def has_dayofweek_part(sql):
+    """Recognize the two portable weekday extractions, including inside Cube SQL."""
+    if not isinstance(sql, str) or "dayofweek" not in sql.lower():
+        return False
+    # Inspect tokens so comments and quoted SQL examples cannot trigger a warning.
+    # Cube member references in the emitted SQL need not form a portable SQL AST.
+    try:
+        tokens = native_tokens(sql, None)
+    except UnattributableSQL:
+        return False
+    calls = zip(tokens, tokens[1:], tokens[2:], tokens[3:])
+    for index, (call, left, part, separator) in enumerate(calls):
+        if left.token_type != TokenType.L_PAREN or part.text.upper() != "DAYOFWEEK":
+            continue
+        if index and tokens[index - 1].token_type == TokenType.DOT:
+            continue
+        name = sql[call.start:call.end + 1].upper()
+        if (name == "EXTRACT" and separator.token_type == TokenType.FROM
+                and sql[part.start:part.end + 1].upper() == "DAYOFWEEK"):
+            return True
+        if name == "DATE_PART" and part.token_type == TokenType.STRING and separator.token_type == TokenType.COMMA:
+            return True
+    return False
+
+
 def date_unit_spans(text, source_dialect=None):
     """Unit tokens in a whole expression, distinguished from same-named operands.
 

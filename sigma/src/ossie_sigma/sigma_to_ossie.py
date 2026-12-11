@@ -19,6 +19,7 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from typing import Any, Optional
 
 from ossie import (
@@ -220,6 +221,15 @@ class SigmaToOssieConverter:
         relationships: list[OssieRelationship] = []
         metrics: list[OssieMetric] = []
 
+        # Reserve even names on later tables before assigning model-level aliases.
+        metric_counts = Counter(
+            metric.get("name") or metric["id"]
+            for _, table in table_elements
+            for metric in table.get("metrics") or []
+            if metric.get("id")
+        )
+        reserved_names = set(metric_counts)
+
         for page, element in table_elements:
             dataset_name = element.get("name", element["id"])
             source = element.get("source") or {}
@@ -243,14 +253,23 @@ class SigmaToOssieConverter:
                 )
 
             fields: list[OssieField] = []
+            field_sources = {
+                _column_display_name(column): column.get("formula", "")
+                for column in element.get("columns") or []
+                if column.get("id")
+            } if source_kind == "warehouse-table" else None
             for column in element.get("columns") or []:
                 column_id = _require_id(column, "column", dataset_name, issues)
                 if column_id is None:
                     continue
                 formula = column.get("formula", "")
                 field_name = _column_display_name(column)
-                expression = build_expression(formula, dataset_alias=dataset_name)
-                if not any(d.dialect == OssieDialect.ANSI_SQL for d in expression.dialects):
+                expression = build_expression(
+                    formula, dataset_alias=dataset_name, field_sources=field_sources,
+                    field_name=field_name,
+                    source_alias=(source.get("path") or [None])[-1] if source_kind == "warehouse-table" else None,
+                )
+                if not any(d.dialect == OssieDialect.ANSI_SQL for d in expression.nonportable_dialects):
                     issues.append(
                         ConverterIssue(
                             ConverterIssueType.EXPRESSION_NOT_TRANSLATABLE,
@@ -383,6 +402,30 @@ class SigmaToOssieConverter:
                 metric_ext: dict[str, Any] = {"id": metric_id, "element_id": element["id"]}
                 if metric.get("name"):
                     metric_ext["explicit_name"] = True
+                if metric_counts[metric_name] > 1:
+                    base = f"{dataset_name}_{metric_name}"
+                    alias = base
+                    suffix = 2
+                    while alias in reserved_names:
+                        alias = f"{base}_{suffix}"
+                        suffix += 1
+                    reserved_names.add(alias)
+                    metric_ext["imported_name"] = alias
+                    if metric.get("name"):
+                        metric_ext["original_name"] = metric_name
+                    clash = (
+                        "Multiple metrics use this name."
+                        if metric.get("name")
+                        else "This unnamed metric's ID is also the name or ID of another metric."
+                    )
+                    issues.append(
+                        ConverterIssue(
+                            ConverterIssueType.METRIC_RENAMED,
+                            f"{dataset_name}.{metric_name}",
+                            f"{clash} Imported as '{alias}' at model scope.",
+                        )
+                    )
+                    metric_name = alias
                 native = _native_residue(metric, _MAPPED_METRIC_KEYS)
                 if native:
                     metric_ext["native"] = native
@@ -390,7 +433,7 @@ class SigmaToOssieConverter:
                 metrics.append(
                     OssieMetric(
                         name=metric_name,
-                        expression=OssieExpression(dialects=dialect_exprs),
+                        expression=OssieExpression(nonportable_dialects=dialect_exprs),
                         description=metric.get("description"),
                         nonportable_extensions=[_vendor_ext(metric_ext)],
                     )

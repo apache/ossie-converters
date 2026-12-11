@@ -180,7 +180,7 @@ export had, even none. When the chosen dialect is missing from an expression, it
 is read instead — `ANSI_SQL`, else `OSSIE_SQL_2026`, the spec's portable dialect built on
 ANSI SQL:2003 Core — with a warning naming which one was used. The `OSSIE_SQL_2026` form
 may be the expression's top-level `sql` (apache/ossie#617), which may stand alone and
-which the spec makes authoritative over an `OSSIE_SQL_2026` entry in `dialects`; when
+which the spec makes authoritative over an `OSSIE_SQL_2026` entry in `nonportable_dialects`; when
 the two differ, the top-level `sql` is read, with a warning. A model written only in
 `ANSI_SQL` and/or `OSSIE_SQL_2026` resolves to `ANSI_SQL` and reads either form silently.
 A field with neither the chosen dialect nor a portable form raises.
@@ -226,7 +226,7 @@ Each row maps in both directions; the **Notes** flag where a behavior is specifi
 |---|---|---|
 | `fields[]` | `dimensions[]` + `facts[]` | Solid splits columns two ways; Apache Ossie has one list. See [Dimensions and facts](#dimensions-and-facts). |
 | `dimension.is_time` | — | Set explicitly on import from the resolved `datatype`, rather than left to the spec's default, so a consumer that does not implement the default still reads the same role. |
-| `expression.dialects[]` | the column's own name | A Solid column's expression is a bare reference to itself. See [Identifier quoting](#identifier-quoting). |
+| `expression.nonportable_dialects[]` | the column's own name | A Solid column's expression is a bare reference to itself. See [Identifier quoting](#identifier-quoting). |
 | `datatype` | `type` | See [Data types](#data-types). |
 | `description` | `description` | |
 | `ai_context.instructions` | `manual_description` | |
@@ -303,7 +303,7 @@ column the catalog has. A field renamed again in Apache Ossie keeps its new name
 | `metrics[]` | `metrics[]` | Solid metrics are already model-level, so import writes model-scoped metrics, which every Apache Ossie consumer reads. |
 | `datasets[].metrics` | `metrics[]` with `tables: [that table]` | A dataset-scoped metric reads its dataset's fields unqualified, as a Solid formula reads columns, and is bound to that table on export. Solid holds every metric in one list, so a name it shares with another metric gets the dataset's name as a prefix, with a warning, and a re-import writes it model-scoped. |
 | `name` | `name` | A name Solid declares twice is renamed on import and restored on export, as for fields. |
-| `expression.dialects[]` | `expression` + `tables[]` | See [Metric expressions](#metric-expressions). |
+| `expression.nonportable_dialects[]` | `expression` + `tables[]` | See [Metric expressions](#metric-expressions). |
 | `description` | `description` | |
 | `datatype` | — | Solid types a metric by evaluating its formula against the warehouse, so there is no slot for a declared result type. Export warns. |
 | `ai_context.synonyms` | `synonyms` | |

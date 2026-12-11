@@ -31,13 +31,13 @@ from dataclasses import dataclass, field
 import sqlglot
 from sqlglot import exp
 
-from ossie.models import OssieDataType, OssieDataset, OssieSemanticModel, OssieField
+from ossie.models import OssieDataType, OssieDataset, OssieField, OssieMetric, OssieSemanticModel
 
 from . import stash
-from .convert import Loss
+from .convert import Loss, object_count_name
 from .calc_parser import Untranslatable, from_sql as calc_from_sql
 from .formula import tokenize
-from .warehouse import BIGQUERY, SNOWFLAKE, Connection, dialect_value, needs_quote, pick_sql
+from .warehouse import BIGQUERY, SNOWFLAKE, Connection, ReadDialect, dialect_value, needs_quote, pick_sql
 
 _REPLAYED_RAW = {
     "aliases", "semantic-values", "parameter", "filter", "drill-paths",
@@ -45,6 +45,7 @@ _REPLAYED_RAW = {
     "one-time-sql", "connection-customization", "extract",
 }
 _IDENT = re.compile(r"[A-Za-z_][A-Za-z0-9_$]*(?!\s*\()")
+_COUNT_STAR = re.compile(r"\bCOUNT\s*\(\s*\*\s*\)", re.I)
 
 USER_NS = "http://www.tableausoftware.com/xml/user"
 ET.register_namespace("user", USER_NS)
@@ -107,7 +108,7 @@ def _ai_context_el(ctx) -> ET.Element | None:
     return _el("user:ossie-ai-context", text=json.dumps(body, sort_keys=True))
 
 
-def _collect_foreign(doc: OssieSemanticModel) -> list[dict]:
+def _collect_foreign(doc: OssieSemanticModel, object_metric: dict[str, OssieMetric]) -> list[dict]:
     out: list[dict] = []
 
     def add(path: str, obj) -> None:
@@ -120,6 +121,8 @@ def _collect_foreign(doc: OssieSemanticModel) -> list[dict]:
         add(f"dataset:{ds.name}", ds)
         for f in ds.fields or []:
             add(f"field:{ds.name}.{f.name}", f)
+    for ds_name, m in object_metric.items():
+        add(f"metric:{ds_name}.{m.name}", m)
     for r in doc.relationships or []:
         add(f"relationship:{r.name}", r)
     for m in doc.metrics or []:
@@ -142,13 +145,13 @@ def _dialect(expr, *names: str) -> str | None:
     return None
 
 
-def _pick(expr, wh) -> tuple[str | None, str | None]:
-    """The preferred SQL text of `expr` and the sqlglot dialect to read it with (None = generic ANSI)."""
+def _pick(expr, wh) -> tuple[str | None, ReadDialect]:
+    """The preferred SQL text of `expr` and the sqlglot dialect to read it with."""
     sql, read, _ = pick_sql(expr, wh)
     return sql, read
 
 
-def _bare_column(sql: str, dialect: str | None) -> str | None:
+def _bare_column(sql: str, dialect: ReadDialect) -> str | None:
     try:
         n = sqlglot.parse_one(sql, read=dialect)
     except sqlglot.errors.SqlglotError:
@@ -207,7 +210,7 @@ def _excluding_window_to_tableau(sql: str, resolve) -> str | None:
     return None
 
 
-def _physical_column(sql: str, dialect: str | None, ds: OssieDataset) -> str | None:
+def _physical_column(sql: str, dialect: ReadDialect, ds: OssieDataset) -> str | None:
     """sourceColumn for a field: a bare identifier, or `table.column` when `table` is this dataset."""
     try:
         n = sqlglot.parse_one(sql, read=dialect)
@@ -300,6 +303,21 @@ def write_tds(doc: OssieSemanticModel, conn: Connection) -> TdsResult:
     wh = conn.warehouse
     nc = wh.tableau_class + "." + _h(conn.server, conn.database, conn.schema, n=26)
     oid = {d.name: f"{d.name}_{_h(d.name).upper()}" for d in doc.datasets}
+
+    def object_count_column(ds: str) -> str:
+        return f"[__tableau_internal_object_id__].[{oid[ds]}]"
+
+    # A dataset's first metric that is exactly `COUNT(*)` is its object-id column, not a calculation. Tableau does not scope
+    # calculations to a logical table, so the dataset's other metrics are not written.
+    object_metric: dict[str, OssieMetric] = {}
+    for ds in doc.datasets:
+        for m in ds.metrics or []:
+            expression = _dialect(m.expression, "TABLEAU") or _pick(m.expression, wh)[0] or ""
+            if ds.name not in object_metric and _COUNT_STAR.fullmatch(expression.strip()):
+                object_metric[ds.name] = m
+            else:
+                losses.append(Loss("dataset_metric", f"{ds.name}.{m.name}",
+                                   "not written: only a dataset's first COUNT(*) metric has a Tableau form (the table's count column)"))
     table_to_ds: dict[str, str] = {}
     for ds in doc.datasets:
         for alias in _dataset_aliases(ds):
@@ -324,7 +342,7 @@ def write_tds(doc: OssieSemanticModel, conn: Connection) -> TdsResult:
                 col_sql = col if not needs_quote(col) else '"' + col.replace('"', '""') + '"'
                 nf = OssieField.model_validate({
                     "name": col, "datatype": dt.value, "dimension": {},
-                    "expression": {"dialects": [{"dialect": "ANSI_SQL", "expression": col_sql}]},
+                    "expression": {"nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": col_sql}]},
                     "nonportable_extensions": [{"vendor_name": "TABLEAU", "data": {"hidden": True}}]})
                 extra.setdefault(dsn, []).append(nf)
                 declared[dsn][col.lower()] = nf
@@ -382,11 +400,23 @@ def write_tds(doc: OssieSemanticModel, conn: Connection) -> TdsResult:
         return hits[0] if len(hits) == 1 else None
 
     metric_locals: dict[str, str] = {}
+    # (dataset, metric name) of a dataset's count metric -> its formula; Tableau rejects both a bare object-id column and `COUNT(*)`.
+    count_refs = {(d.lower(), m.name.lower()): f"COUNT({object_count_column(d)})" for d, m in object_metric.items()}
 
-    def _metric_bracket(name: str) -> str | None:
+    def count_ref(table: str | None, name: str) -> str | None:
+        if table:
+            return count_refs.get((table_to_ds.get(table.lower(), table).lower(), name.lower()))
+        hits = [r for (_, n), r in count_refs.items() if n == name.lower()]
+        return hits[0] if len(hits) == 1 else None
+
+    def _metric_bracket(name: str, home: str | None = None, counts: bool = True) -> str | None:
+        """A model metric's calculation local, else (with `counts`) the count of the one dataset whose count metric is `name`.
+
+        A count is never looked up by bare name inside a field expression (`home` set), where the name is a source column.
+        """
         local = metric_locals.get(name.lower())
         if not local:
-            return None
+            return count_ref(None, name) if counts and home is None else None
         return "[" + local.replace("]", "]]") + "]"
 
     def rewrite_tableau(label: str, formula: str, home: str | None = None) -> str | None:
@@ -408,16 +438,17 @@ def write_tds(doc: OssieSemanticModel, conn: Connection) -> TdsResult:
             if t.kind == "ref":
                 if i + 2 < len(toks) and formula[toks[i + 1].start:toks[i + 1].end] == "." and toks[i + 2].kind == "ref":
                     c = lookup(t.value, toks[i + 2].value)
-                    if c is None:
+                    cref = count_ref(t.value, toks[i + 2].value) if c is None else None
+                    if c is None and cref is None:
                         bad.append(f"[{t.value}].[{toks[i + 2].value}]")
-                    out.append(q(c) if c else formula[t.start:toks[i + 2].end])
+                    out.append(q(c) if c else cref or formula[t.start:toks[i + 2].end])
                     i += 3
                     continue
                 c = lookup(home, t.value) if home else None
                 if c is None:
                     c = lookup(None, t.value)
                 if c is None:
-                    qloc = _metric_bracket(t.value)
+                    qloc = _metric_bracket(t.value, home)
                     if qloc:
                         out.append(qloc)
                         i += 1
@@ -425,8 +456,8 @@ def write_tds(doc: OssieSemanticModel, conn: Connection) -> TdsResult:
                     bad.append(f"[{t.value}]")
                 out.append(q(c) if c else text)
             else:
-                if t.kind == "code" and metric_locals:
-                    text = _IDENT.sub(lambda m: _metric_bracket(m.group(0)) or m.group(0), text)
+                if t.kind == "code" and (metric_locals or (count_refs and home is None)):
+                    text = _IDENT.sub(lambda m: _metric_bracket(m.group(0), home) or m.group(0), text)
                 out.append(text)
             i += 1
         if bad:
@@ -434,27 +465,30 @@ def write_tds(doc: OssieSemanticModel, conn: Connection) -> TdsResult:
             return None
         return "".join(out)
 
-    def from_sql(label: str, sql: str, home: str | None = None, read: str | None | bool = True) -> str | None:
+    def from_sql(label: str, sql: str, home: str | None = None, read: ReadDialect | bool = True) -> str | None:
         def ref(n: exp.Column) -> str:
             c = lookup(n.table or home, n.name) or (lookup(None, n.name) if not n.table else None)
             if c is None:
-                local = metric_locals.get(n.name.lower())
-                if local:
-                    return "[" + local.replace("]", "]]") + "]"
+                mref = (count_ref(n.table, n.name) if n.table else None) or _metric_bracket(n.name, home, counts=not n.table)
+                if mref:
+                    return mref
                 raise Untranslatable(f"unresolved column {n.sql()}")
             return "[" + c.local.replace("]", "]]") + "]"
+        def agg_ref(n: exp.Column) -> str:
+            # `AGG(dataset.metric)` is how a model metric evaluates a dataset metric; only a dataset's count is written.
+            r = count_ref(n.table, n.name) if n.table and home is None else None
+            if r is None:
+                raise Untranslatable(f"AGG({n.sql()}) does not name a dataset's count metric")
+            return r
         def resolve_ident(ident: str) -> str | None:
             table, name = (ident.rsplit(".", 1) if "." in ident else (None, ident))
             c = lookup(table, name) or (lookup(None, name) if not table else None)
             if c:
                 return "[" + c.local.replace("]", "]]") + "]"
-            local = metric_locals.get(name.lower())
-            if local:
-                return "[" + local.replace("]", "]]") + "]"
-            return None
+            return (count_ref(table, name) if table else None) or _metric_bracket(name, home, counts=not table)
 
         try:
-            return calc_from_sql(sql, ref, wh, read)
+            return calc_from_sql(sql, ref, wh, read, agg_ref=agg_ref)
         except Untranslatable as e:
             tab_win = _excluding_window_to_tableau(sql, resolve_ident)
             if tab_win:
@@ -526,8 +560,18 @@ def write_tds(doc: OssieSemanticModel, conn: Connection) -> TdsResult:
 
     # --- logical layer columns
     columns: list[ET.Element] = []
-    table_columns = [_el("column", {"caption": d.name, "datatype": "table", "name": f"[__tableau_internal_object_id__].[{oid[d.name]}]",
-                                    "role": "measure", "type": "quantitative"}) for d in doc.datasets]
+    table_columns = []
+    for d in doc.datasets:
+        tattrs = {"caption": d.name, "datatype": "table", "name": object_count_column(d.name), "role": "measure", "type": "quantitative"}
+        tkids = []
+        if (m := object_metric.get(d.name)) is not None:
+            if m.name != object_count_name(d.name):
+                tattrs["user:ossie-name"] = m.name
+            if m.description:
+                tkids.append(_el("desc", None, _el("formatted-text", None, _el("run", text=m.description))))
+            if (aiel := _ai_context_el(m.ai_context)) is not None:
+                tkids.append(aiel)
+        table_columns.append(_el("column", tattrs, *tkids))
     folders: dict[str, list[str]] = {}
     for c in cols:
         ext = _tableau_ext(c.f)
@@ -577,9 +621,9 @@ def write_tds(doc: OssieSemanticModel, conn: Connection) -> TdsResult:
             folders.setdefault(ext["folder"], []).append(f"[{c.local}]")
         columns.append(_el("column", attrs, *kids))
 
-    def _metric_sql_refs(sql: str, read: str | None) -> list[tuple[str | None, str]]:
+    def _metric_sql_refs(sql: str, read: ReadDialect) -> list[tuple[str | None, str]]:
         try:
-            tree = sqlglot.parse_one(sql, read=wh.sqlglot_dialect if read else read)
+            tree = sqlglot.parse_one(sql, read=read)
         except sqlglot.errors.SqlglotError:
             return [(a, b) for a, b in re.findall(r"\b([A-Za-z_][\w]*)\.([A-Za-z_][\w]*)\b", sql)]
         return [(c.table or None, c.name) for c in tree.find_all(exp.Column)]
@@ -724,7 +768,7 @@ def write_tds(doc: OssieSemanticModel, conn: Connection) -> TdsResult:
     root.extend(tail)
     if (aiel := _ai_context_el(doc.ai_context)) is not None:
         root.append(aiel)
-    foreign = _collect_foreign(doc)
+    foreign = _collect_foreign(doc, object_metric)
     if foreign:
         root.append(_el("user:ossie-foreign-extensions", text=json.dumps(foreign)))
     for i in raw_items:
