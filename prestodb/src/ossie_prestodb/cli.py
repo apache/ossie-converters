@@ -37,6 +37,12 @@ def main(argv=None):
     parser.add_argument("--schema", required=True, help="Destination schema name")
     parser.add_argument("--source-catalog", help="Default catalog for unqualified source names")
     parser.add_argument("--source-schema", help="Default schema for one-part source names")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument(
+        "--check-types",
+        action="store_true",
+        help="Write read-only Decimal type checks for the source catalog",
+    )
     args = parser.parse_args(argv)
     try:
         if args.input.resolve() == args.output.resolve():
@@ -48,6 +54,7 @@ def main(argv=None):
             args.schema,
             source_catalog=args.source_catalog,
             source_schema=args.source_schema,
+            check_types=args.check_types,
         )
         # Publish only after all datasets passed validation and the full write succeeded.
         with TemporaryDirectory(dir=args.output.parent) as directory:

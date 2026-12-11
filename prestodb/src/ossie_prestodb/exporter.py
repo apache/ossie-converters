@@ -78,7 +78,7 @@ def source_name(source: str, catalog: str, schema: str) -> tuple[str, ...]:
     return (catalog, schema)[: 3 - len(parts)] + parts
 
 
-def row_sql(expression: OssieExpression) -> tuple[str, str]:
+def portable_sql(expression: OssieExpression) -> tuple[str, str]:
     dialect, sql = "OSSIE_SQL_2026", expression.sql
     if sql is None:
         for dialect in ("OSSIE_SQL_2026", "ANSI_SQL"):
@@ -95,6 +95,11 @@ def row_sql(expression: OssieExpression) -> tuple[str, str]:
         else:
             raise ValueError("expected portable sql or a tagged OSSIE_SQL_2026 or ANSI_SQL expression")
 
+    return sql, dialect
+
+
+def row_sql(expression: OssieExpression) -> tuple[str, str]:
+    sql, dialect = portable_sql(expression)
     # Only the common scalar subset below is accepted. Parsing in the target
     # dialect keeps ANSI string/identifier quoting and Presto's || semantics.
     expressions = sqlglot.parse(sql, read="presto")
@@ -117,6 +122,14 @@ def row_sql(expression: OssieExpression) -> tuple[str, str]:
     ), dialect
 
 
+def exact_decimal(expression: str, label: str, *, check_only: bool = False) -> str:
+    """Let the engine bind the expression type without inventing a precision or scale."""
+    actual = f"TYPEOF({expression})"
+    exact = f"{actual} LIKE 'decimal(%' OR {actual} IN ('tinyint', 'smallint', 'integer', 'bigint')"
+    message = exp.Literal.string(f"{label} requires an exact Decimal, got ").sql(dialect="presto")
+    return f"IF({exact}, {'TRUE' if check_only else expression}, FAIL(CONCAT({message}, {actual})))"
+
+
 def export_views(
     model: OssieSemanticModel,
     catalog: str,
@@ -124,6 +137,7 @@ def export_views(
     *,
     source_catalog: str | None = None,
     source_schema: str | None = None,
+    check_types: bool = False,
 ) -> Export:
     target_prefix = ".".join(map(quote, (catalog, schema)))
     targets = set()
@@ -149,6 +163,8 @@ def export_views(
         if not dataset.fields:
             raise ValueError(f"{dataset.name}: view needs at least one declared field")
         columns = []
+        checks = []
+        typed_columns = []
         aliases = set()
         for field in dataset.fields:
             alias = model_name(field.name)
@@ -161,8 +177,30 @@ def export_views(
                 expression, dialect = row_sql(field.expression)
             except (ValueError, SqlglotError) as error:
                 raise ValueError(f"{dataset.name}.{field.name}: {error}") from error
+            if field.datatype == "Decimal":
+                label = f"{dataset.name}.{field.name}"
+                if check_types:
+                    typed_columns.append(f"{expression} AS {quote(alias)}")
+                    checks.append(
+                        f"{exact_decimal('types.' + quote(alias), label, check_only=True)} AS {quote(alias)}"
+                    )
+                else:
+                    expression = exact_decimal(expression, label)
             columns.append(f"  {expression} AS {quote(alias)}")
             notes.append(f"rendered {dataset.name}.{field.name} from {dialect}")
+        if check_types:
+            if checks:
+                # The LEFT JOIN yields one typed NULL row even for an empty source.
+                # LIMIT 0 lets Presto bind physical types without reading its rows.
+                statements.append(
+                    "SELECT "
+                    + ",\n".join(checks)
+                    + "\nFROM (VALUES 1) AS seed(n) LEFT JOIN "
+                    + "(SELECT "
+                    + ", ".join(typed_columns)
+                    + f" FROM {source} LIMIT 0) AS types ON TRUE;"
+                )
+            continue
         projection = ",\n".join(columns)
         statements.append(
             f"CREATE VIEW {target_prefix}.{quote(name)} AS\nSELECT\n{projection}\nFROM {source};"
@@ -179,4 +217,6 @@ def export_views(
         raise ValueError(f"target view collides with a source table: {sorted(collisions)!r}")
     notes.extend(f"warning: omitted metric {metric.name}" for metric in model.metrics or ())
     notes.extend(f"warning: omitted relationship {rel.name}" for rel in model.relationships or ())
+    if check_types and not statements:
+        statements.append('SELECT TRUE AS "no_declared_decimal_fields";')
     return Export("\n\n".join(statements) + "\n", tuple(notes))

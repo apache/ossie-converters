@@ -70,3 +70,15 @@ The live tests create unique schemas in the `memory` catalog and clean them up.
 They use the official SCOTT fixture for a row-by-row check and the TPC-DS
 connector for cross-catalog reads. They also check decimal and NULL behavior,
 identifier quoting, read-only destinations, and existing views.
+
+## Exact monetary fields
+
+For a field declared `Decimal`, the generated view checks the type of the
+expression bound by PrestoDB. Exact integer and DECIMAL results retain their
+native precision and scale. Reading a result backed by REAL, DOUBLE or another
+incompatible type raises an error identifying the field. To check bindings
+before deployment, run the CLI with `--check-types -o check.sql` and run the
+generated SELECT statements on the target connection. They work on empty
+sources and require read access only. Creating the views alone does not
+evaluate their projections. Fix incompatible source types at the source with
+the precision and scale appropriate for the business data.

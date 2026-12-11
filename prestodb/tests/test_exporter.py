@@ -264,4 +264,14 @@ def test_shared_converter_contracts(fixture, expected):
             export_views(model, "memory", "published")
     else:
         result = export_views(model, "memory", "published")
-        assert expected in result.ddl or any(expected in note for note in result.diagnostics)
+        if fixture.startswith("portable-sql-"):
+            from sqlglot import exp
+
+            views = sqlglot.parse(result.ddl, read="presto")
+            (field,) = (
+                col for view in views for col in view.expression.expressions if col.alias == "net_amount"
+            )
+            assert isinstance(field.this, exp.If)
+            assert field.this.args["true"].sql(dialect="presto") == '"amount" * 0.9'
+        else:
+            assert expected in result.ddl or any(expected in note for note in result.diagnostics)

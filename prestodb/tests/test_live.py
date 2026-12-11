@@ -74,7 +74,7 @@ def database():
         conn.close()
 
 
-def generate(tmp_path, model, schema, catalog="memory"):
+def generate(tmp_path, model, schema, catalog="memory", *, options=()):
     src, out = tmp_path / "model.yaml", tmp_path / "views.sql"
     src.write_text(yaml.safe_dump(model, allow_unicode=True), encoding="utf-8")
     run = subprocess.run(
@@ -90,6 +90,7 @@ def generate(tmp_path, model, schema, catalog="memory"):
             catalog,
             "--schema",
             schema,
+            *map(str, options),
         ],
         capture_output=True,
         text=True,
@@ -272,3 +273,58 @@ def test_source_binding_and_decimal_overflow(database, tmp_path):
     query(f"INSERT INTO {src} VALUES (DECIMAL '{'9' * 38}')")
     with pytest.raises(prestodb.exceptions.PrestoQueryError, match="(?i)overflow"):
         query(f"SELECT * FROM {view}")
+
+
+@pytest.mark.parametrize(
+    ("salary_type", "commission_type", "salary", "commission", "expected"),
+    [
+        ("INTEGER", "INTEGER", "100", "20", 120),
+        ("DECIMAL(8,2)", "DECIMAL(8,2)", "0.10", "0.20", "0.30"),
+        ("DECIMAL(8,2)", "DECIMAL(9,4)", "0.10", "0.2050", "0.3050"),
+        ("DECIMAL(8,2)", "DECIMAL(8,2)", "0.10", None, "0.10"),
+        ("DOUBLE", "DOUBLE", "0.10", "0.20", None),
+        ("DECIMAL(8,2)", "DOUBLE", "0.10", "0.20", None),
+        ("REAL", "REAL", "0.10", None, None),
+    ],
+)
+def test_declared_decimal_on_empty_and_populated_sources(
+    database, tmp_path, salary_type, commission_type, salary, commission, expected
+):
+    import prestodb
+
+    query, schema = database
+    raw = f"memory.{schema}.payroll"
+    query(f"CREATE TABLE {raw} (salary {salary_type}, commission {commission_type})")
+    model = {
+        "name": "payroll",
+        "version": "0.3.0.dev0",
+        "datasets": [
+            {
+                "name": "pay",
+                "source": raw,
+                "fields": [
+                    {
+                        "name": "n",
+                        "datatype": "Decimal",
+                        "expression": {"sql": "salary + COALESCE(commission,0)"},
+                    }
+                ],
+            }
+        ],
+    }
+    (check,), _ = generate(tmp_path, model, schema, options=["--check-types"])
+    (ddl,), _ = generate(tmp_path, model, schema)
+    query(ddl)
+    if expected is None:
+        with pytest.raises(prestodb.exceptions.PrestoQueryError, match="pay.n requires an exact Decimal"):
+            query(check)
+    else:
+        assert query(check) == [[True]]
+    comm = "NULL" if commission is None else f"CAST('{commission}' AS {commission_type})"
+    query(f"INSERT INTO {raw} VALUES (CAST('{salary}' AS {salary_type}), {comm})")
+    select = f"SELECT n FROM memory.{schema}.pay"
+    if expected is None:
+        with pytest.raises(prestodb.exceptions.PrestoQueryError, match="pay.n requires an exact Decimal"):
+            query(select)
+    else:
+        assert query(select) == [[expected]]
