@@ -125,7 +125,7 @@ def _cmd_ossie_to_msi(args: argparse.Namespace) -> None:
     except yaml.YAMLError as exc:
         print(f"Error: {input_path}: not valid Ossie YAML: {exc}", file=sys.stderr)
         raise SystemExit(1) from exc
-    document = OssieSemanticModel.model_validate(raw)
+    document = OssieSemanticModel.model_validate(raw, by_alias=True, by_name=False)
     result = OssieToMSIConverter().convert(document)
     _print_issues(result.issues)
 
