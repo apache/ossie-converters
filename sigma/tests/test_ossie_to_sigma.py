@@ -879,6 +879,99 @@ def test_format_defaults_allows_explicit_matching_kind_and_copies_input():
     assert col["format"] == {"kind": "number", "displayNullAs": "-"}
 
 
+@pytest.mark.parametrize("cardinality,native", [
+    ("ManyToOne", "N:1"), ("OneToMany", "1:N"), ("OneToOne", "1:1"),
+])
+def test_relationship_cardinality_is_portable_and_overrides_native_stash(cardinality, native):
+    spec = load_fixture("fixtureA_sigma.json")
+    document = SigmaToOssieConverter().convert(spec).output
+    rel = document.relationships[0]
+    # The fixture's native metadata contains N:1; editing Ossie must win.
+    document.relationships[0] = OssieRelationship.model_validate({
+        **rel.model_dump(mode="json", by_alias=True), "cardinality": cardinality,
+    })
+    result = OssieToSigmaConverter().convert(document).output
+    emitted = next(r for p in result["pages"] for e in p["elements"]
+                   for r in e.get("relationships", []))
+    original = next(r for p in spec["pages"] for e in p["elements"]
+                    for r in e.get("relationships", []))
+    assert emitted["relationshipType"] == native
+    assert emitted["targetElementId"] == original["targetElementId"]
+    assert emitted["keys"] == original["keys"]
+    restored = SigmaToOssieConverter().convert(result).output.relationships[0]
+    assert restored.cardinality == cardinality
+    assert (restored.from_dataset, restored.to) == (rel.from_dataset, rel.to)
+    assert restored.from_columns == rel.from_columns
+    assert restored.to_columns == rel.to_columns
+
+
+@pytest.mark.parametrize("native", ["N:N", "invalid", [], {}])
+def test_unsupported_native_cardinality_does_not_become_many_to_one(native):
+    spec = load_fixture("fixtureA_sigma.json")
+    rel = next(r for p in spec["pages"] for e in p["elements"]
+               for r in e.get("relationships", []))
+    rel["relationshipType"] = native
+    result = SigmaToOssieConverter().convert(spec)
+    assert not result.output.relationships
+    assert any(i.issue_type == ConverterIssueType.RELATIONSHIP_DROPPED
+               and "cardinality" in i.detail for i in result.issues)
+
+
+@pytest.mark.parametrize("cardinality,native", [
+    (None, "N:1"), ("ManyToOne", "N:1"), ("OneToMany", "1:N"), ("OneToOne", "1:1"),
+])
+def test_fresh_relationship_exports_cardinality_and_composite_keys(cardinality, native):
+    model = OssieSemanticModel.model_validate({
+        "version": "0.3.0.dev0", "name": "m", "datasets": [
+            {"name": name, "source": f"db.s.{name}", "fields": [
+                {"name": col, "expression": {"sql": col}} for col in ["id", "tenant"]
+            ]} for name in ["a", "b"]
+        ], "relationships": [{"name": "r", "from": "a", "to": "b",
+                              "from_columns": ["tenant", "id"], "to_columns": ["id", "tenant"],
+                              **({"cardinality": cardinality} if cardinality else {})}],
+    })
+    spec = OssieToSigmaConverter().convert(model).output
+    a, b = [e for p in spec["pages"] for e in p["elements"]]
+    rel = a["relationships"][0]
+    assert rel["relationshipType"] == native
+    a_ids = {c["formula"]: c["id"] for c in a["columns"]}
+    b_ids = {c["formula"]: c["id"] for c in b["columns"]}
+    assert rel["keys"] == [
+        {"sourceColumnId": a_ids["[a/tenant]"], "targetColumnId": b_ids["[b/id]"]},
+        {"sourceColumnId": a_ids["[a/id]"], "targetColumnId": b_ids["[b/tenant]"]},
+    ]
+
+
+@pytest.mark.parametrize("cardinality,native", [
+    ("ManyToOne", "N:1"), ("OneToMany", "1:N"), ("OneToOne", "1:1"),
+])
+def test_imported_omitted_relationship_type_survives_yaml_and_explicit_edit(cardinality, native):
+    spec = load_fixture("fixtureA_sigma.json")
+    original = next(r for p in spec["pages"] for e in p["elements"]
+                    for r in e.get("relationships", []))
+    del original["relationshipType"]
+    imported = SigmaToOssieConverter().convert(spec).output
+    # Exercise serialization, not only the in-memory model: absence must survive
+    # without being confused with a fresh relationship's default N:1.
+    serialized = yaml.safe_dump(imported.model_dump(mode="json", by_alias=True, exclude_none=True))
+    document = OssieSemanticModel.model_validate(yaml.safe_load(serialized))
+    assert document.relationships[0].cardinality is None
+    reconstructed = OssieToSigmaConverter().convert(document).output
+    assert normalize(reconstructed) == normalize(spec)
+    emitted = next(r for p in reconstructed["pages"] for e in p["elements"]
+                   for r in e.get("relationships", []))
+    assert "relationshipType" not in emitted
+
+    rel = document.relationships[0]
+    document.relationships[0] = OssieRelationship.model_validate({
+        **rel.model_dump(mode="json", by_alias=True), "cardinality": cardinality,
+    })
+    edited = OssieToSigmaConverter().convert(document).output
+    emitted = next(r for p in edited["pages"] for e in p["elements"]
+                   for r in e.get("relationships", []))
+    assert emitted == {**original, "relationshipType": native}
+
+
 def test_names_written_in_ossie_survive_a_sigma_extension_without_an_id():
     """Only imported objects carry an ID-based name, and those always store `id`.
     A metric or relationship whose SIGMA extension holds only `format` or
