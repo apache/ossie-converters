@@ -35,6 +35,8 @@ Usage (CLI):
 import dataclasses
 import re
 
+from sqlglot import exp
+
 from ._common import (
     _CUBE_REF_RE,
     AGG_TO_OSSIE_FUNC,
@@ -87,6 +89,8 @@ from ._dataset_metric import (count_key_signature, expression_fields, field_sign
                               model_fields_resolve, native_local_expression, origin_signature)
 from .converter_issues import IssueLog, IssueType
 from .expressions import (
+    is_sql_value,
+    parse as parse_sql,
     has_top_level_operator,
     qualify_bare_columns,
     qualify_column_paths,
@@ -266,7 +270,7 @@ def _build_model(cubes, cube_paths, views, view_paths, extra_files, model_name,
     # Raw join columns may need additional declared fields. Build them before
     # metrics so keys, joins and aggregate attribution share the same namespace.
     relationships, extra_joins = _convert_joins(
-        cubes, skipped_files, issues, fields,
+        cubes, skipped_files, issues, fields, source_dialect=source_dialect,
         set_aside={name: reason for name, (_, reason) in set_aside.items()})
     if relationships:
         model["relationships"] = relationships
@@ -831,7 +835,7 @@ class _ImportedFields:
     def column(self, column):
         fields = self.dataset.get("fields") or []
         matches = [f["name"] for f in fields
-                   if _column_of(self.cubes, self.cname, f["name"]) == column
+                   if _column_of(self.cubes, self.cname, f["name"], source_dialect=self.dialect) == column
                    or (read_stash(f).get("raw_column")
                        and f["expression"]["nonportable_dialects"][0]["expression"] == column)]
         if matches:
@@ -1231,7 +1235,7 @@ def _convert_geo_dimension(cname, dname, dim, issues, source_dialect=None):
 
 # --- joins ----------------------------------------------------------------------
 
-def _convert_joins(cubes, skipped_files, issues, fields, *, set_aside=None):
+def _convert_joins(cubes, skipped_files, issues, fields, *, source_dialect=None, set_aside=None):
     """Turn every cube's `joins` into Ossie relationships.
 
     Ossie's `from` is always the many side. A `many_to_one` join declared on cube
@@ -1269,7 +1273,7 @@ def _convert_joins(cubes, skipped_files, issues, fields, *, set_aside=None):
                     f"{what}: unknown relationship '{join['relationship']}'")
             sql = require_str(join, "sql", what)
 
-            pairs = _decompose_join_sql(sql, cname, target, what, cubes, issues)
+            pairs = _decompose_join_sql(sql, cname, target, what, cubes, issues, source_dialect)
             if pairs is None:
                 extra_joins.setdefault(cname, []).append(
                     {"index": index, "join": join})
@@ -1333,7 +1337,7 @@ def _convert_joins(cubes, skipped_files, issues, fields, *, set_aside=None):
     return relationships, extra_joins
 
 
-def _decompose_join_sql(sql, own_cube, target, what, cubes, issues):
+def _decompose_join_sql(sql, own_cube, target, what, cubes, issues, source_dialect=None):
     """Split a Cube join into pairs of member or raw-column references.
 
     Only an AND-chain of equalities between one own-cube reference and one
@@ -1349,8 +1353,8 @@ def _decompose_join_sql(sql, own_cube, target, what, cubes, issues):
                        f"join clause '{clause.strip()}' is not a single equality; "
                        f"preserved in nonportable_extensions only")
             return None
-        left = _ref_target(sides[0], own_cube, target, cubes)
-        right = _ref_target(sides[1], own_cube, target, cubes)
+        left = _ref_target(sides[0], own_cube, target, cubes, source_dialect)
+        right = _ref_target(sides[1], own_cube, target, cubes, source_dialect)
         if left is None or right is None:
             issues.add(IssueType.PARKED_IN_META, what,
                        f"join clause '{clause.strip()}' does not resolve to two "
@@ -1381,7 +1385,7 @@ _JOIN_SIDE_RE = re.compile(
     r"^\s*\$?\{\s*([^{}]*?)\s*\}\s*(?:\.\s*([A-Za-z_][A-Za-z0-9_]*))?\s*$")
 
 
-def _column_of(cubes, cname, member, seen=()):
+def _column_of(cubes, cname, member, seen=(), source_dialect=None):
     """The physical column a dimension reads, or None when it reads more than one.
 
     Cube's "no `sql` means the same-named column" rule applies, and a dimension whose
@@ -1411,8 +1415,9 @@ def _column_of(cubes, cname, member, seen=()):
         sql = dim.get("sql")
         if sql is None:
             return member
-        if is_simple_identifier(str(sql).strip()):
-            return str(sql).strip()  # bare SQL is a source column, even if a member shadows it
+        if _is_bare_join_column(str(sql).strip(), source_dialect):
+            # Bare SQL reads a source column even when a member shadows its name.
+            return str(sql).strip()
         alias = _ALIAS_COLUMN_RE.match(str(sql).strip())
         if alias:
             # The explicit raw-column form (`{CUBE}.tenant_user_id`) names a column, full
@@ -1423,16 +1428,28 @@ def _column_of(cubes, cname, member, seen=()):
             if alias.group(1) in ("CUBE", "TABLE", cname):
                 return alias.group(2)
             return None
+        reference = _JOIN_SIDE_RE.fullmatch(str(sql).strip())
+        if reference:
+            # Braced names are Cube members even when their spelling is a SQL
+            # keyword. Resolve before interpreting terminal SQL as a column or
+            # literal; bare `sql: TRUE` must still mean the boolean value.
+            body = reference.group(1).strip()
+            head, dot, rest = body.partition(".")
+            aliases = {"CUBE", "TABLE", cname}
+            if reference.group(2) or (dot and head not in aliases) or body in aliases:
+                return None
+            return _column_of(cubes, cname, rest if dot else body,
+                              seen + ((cname, member),), source_dialect)
         translated, _ = cube_sql_to_ossie(sql, cname)
         translated = translated.strip()
-        if not is_simple_identifier(translated):
+        if not _is_bare_join_column(translated, source_dialect):
             return None
         if translated != member and _is_member(cubes, cname, translated):
             # The dimension reads *another* member, not a column: keep walking. A
             # dimension whose sql is its own name (`id` with `sql: id`) is the plain
             # case, not a chain -- treating it as one made every such join unresolvable.
             return _column_of(cubes, cname, translated,
-                              seen + ((cname, member),))
+                              seen + ((cname, member),), source_dialect)
         return translated
     return None
 
@@ -1445,7 +1462,50 @@ def _is_member(cubes, cname, name):
                    f"cube '{cname}' dimensions"))
 
 
-def _ref_target(side, own_cube, target, cubes):
+def _is_bare_join_column(text, source_dialect=None):
+    """A bare column spelling, excluding literals and niladic SQL values.
+
+    A statement parser may reject a genuine column such as `comment` or `list`.
+    Preserve those names and reject only recognized values. Explicit alias-dot
+    columns follow their own path, independently of this bare-word check.
+    """
+    return is_simple_identifier(text) and not is_sql_value(text, source_dialect)
+
+
+def _member_is_sql_value(cubes, cname, name, source_dialect=None, seen=()):
+    """Follow explicit member chains without mistaking raw columns for SQL values."""
+    if (cname, name) in seen:
+        return False  # _field_member rejects the cycle.
+    dim = next((d for d in _as_named_list(cubes[cname].get("dimensions"),
+                                        f"cube '{cname}' dimensions")
+                if d.get("name") == name), None)
+    if dim is None or dim.get("case") is not None or dim.get("sql") is None:
+        return False
+    text = str(dim["sql"]).strip()
+    alias = _ALIAS_COLUMN_RE.fullmatch(text)
+    if alias and alias.group(1) in ("CUBE", "TABLE", cname):
+        return False
+    reference = _JOIN_SIDE_RE.fullmatch(text)
+    if reference:
+        body, suffix = reference.groups()
+        if suffix:
+            return False
+        head, dot, tail = body.strip().partition(".")
+        if dot and head not in ("CUBE", "TABLE", cname):
+            return False
+        member = tail if dot else head
+        return _member_is_sql_value(cubes, cname, member, source_dialect,
+                                    seen + ((cname, name),))
+    if is_simple_identifier(text):
+        return is_sql_value(text, source_dialect)
+    value = parse_sql(text, source_dialect)
+    while isinstance(value, (exp.Paren, exp.Neg)):
+        value = value.this
+    return isinstance(value, (exp.Literal, exp.Boolean, exp.Null)) or (
+        isinstance(value, exp.Func) and not list(value.iter_expressions()))
+
+
+def _ref_target(side, own_cube, target, cubes, source_dialect=None):
     """Return (cube, name, is_raw_column) for one side of an equality.
 
     Member references name declared fields, including local computed fields.
@@ -1453,7 +1513,7 @@ def _ref_target(side, own_cube, target, cubes):
     an existing scalar field or declares as a new column-only field.
     """
     text = str(side).strip()
-    if is_simple_identifier(text):
+    if _is_bare_join_column(text, source_dialect):
         # Bare SQL, no reference: a column of the cube the join is declared on.
         return (own_cube, text, True)
     m = _JOIN_SIDE_RE.match(text)
@@ -1475,12 +1535,16 @@ def _ref_target(side, own_cube, target, cubes):
         cube = own_cube if head in aliases else head if head == target else None
         if cube is None:
             return None
-        return (cube, rest, False) if _field_member(cubes, cube, rest) else None
+        return ((cube, rest, False)
+                if _field_member(cubes, cube, rest)
+                and not _member_is_sql_value(cubes, cube, rest, source_dialect) else None)
 
     # `{member}` -- an unqualified member of the declaring cube.
     if body in aliases:
         return None  # a bare alias with no column means nothing here
-    return (own_cube, body, False) if _field_member(cubes, own_cube, body) else None
+    return ((own_cube, body, False)
+            if _field_member(cubes, own_cube, body)
+            and not _member_is_sql_value(cubes, own_cube, body, source_dialect) else None)
 
 
 def _dimension_sql_strings(dim):
