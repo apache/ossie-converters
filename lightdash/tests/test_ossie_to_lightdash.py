@@ -1231,6 +1231,44 @@ class TestDatasetScopedMetrics:
         }
         assert result.issues == []
 
+    def test_source_column_metric_round_trips_past_a_same_named_dimension(self):
+        document = self._document(
+            OssieMetric(name="raw_total", expression=_ansi("SUM(source.amount)")),
+            OssieMetric(name="calculated_total", expression=_ansi("SUM(amount)")),
+        ).model_copy(deep=True)
+        document.datasets[0].fields[2] = document.datasets[0].fields[2].model_copy(
+            update={
+                "expression": _ansi("amount_cents / 100"),
+                "dimension": OssieDimension(),
+            }
+        )
+
+        exported = OssieToLightdashConverter().convert(document)
+        reimported = LightdashToOssieConverter().convert(
+            exported.output,
+            database="analytics_db",
+            schema="marts",
+            semantic_model_name="sales",
+        )
+        assert [
+            metric.expression.nonportable_dialects[0].expression
+            for metric in reimported.output.datasets[0].metrics
+        ] == ["SUM(source.amount)"]
+        assert [
+            metric.expression.nonportable_dialects[0].expression
+            for metric in reimported.output.metrics
+        ] == ["SUM(orders.amount)"]
+        reexported = OssieToLightdashConverter().convert(reimported.output)
+
+        orders = _model(reexported.output, "orders")
+        assert orders["meta"]["metrics"] == {
+            "raw_total": {"type": "sum", "sql": "${TABLE}.amount"}
+        }
+        assert _column(orders, "amount")["meta"]["metrics"] == {
+            "calculated_total": {"type": "sum"}
+        }
+        assert reimported.issues == []
+
     def test_source_columns_rewrite_only_outside_literals(self):
         document = self._document(
             OssieMetric(
@@ -1339,8 +1377,12 @@ class TestDatasetScopedMetrics:
         assert reimported.issues == []
         assert [
             metric.expression.nonportable_dialects[0].expression
-            for metric in reimported.output.metrics
-        ] == ["SUM(raw_source.amount)"]
+            for metric in reimported.output.datasets[0].metrics
+        ] == ["SUM(source.amount)"]
+        reexported = OssieToLightdashConverter().convert(reimported.output)
+        assert _model(reexported.output, "raw_source")["meta"]["metrics"] == {
+            "total_source_amount": {"type": "sum", "sql": "${TABLE}.amount"}
+        }
 
         # Qualifying a bare field adds the same prefix internally. It must
         # still bind to the calculated dimension, not to the raw column.

@@ -725,6 +725,56 @@ class TestLightdashToOssie:
         fields = {f.name: f.expression.nonportable_dialects[0].expression for f in result.output.datasets[0].fields}
         assert fields["count"] == "COUNT(budgets.budget_use) OVER ()"
 
+    @pytest.mark.parametrize(
+        ("raw_sql", "expected_source", "dimension"),
+        [
+            ("${TABLE}.amount", "SUM(source.amount)", {"sql": "amount_cents / 100"}),
+            (
+                '${TABLE} . "amount"',
+                'SUM(source."amount")',
+                {"sql": "amount_cents / 100"},
+            ),
+            (
+                "${TABLE}.amount",
+                "SUM(source.amount)",
+                {"hidden": True, "sql": "amount_cents / 100"},
+            ),
+        ],
+    )
+    def test_import_keeps_a_raw_column_distinct_from_a_same_named_dimension(
+        self, raw_sql, expected_source, dimension
+    ):
+        schema_yml = {
+            "models": [
+                {
+                    "name": "orders",
+                    "meta": {
+                        "metrics": {
+                            "raw_total": {"type": "sum", "sql": raw_sql},
+                            "calculated_total": {"type": "sum", "sql": "${amount}"},
+                        }
+                    },
+                    "columns": [
+                        {
+                            "name": "amount",
+                            "meta": {"dimension": dimension},
+                        }
+                    ],
+                }
+            ]
+        }
+
+        result = LightdashToOssieConverter().convert(schema_yml, schema="marts")
+
+        assert [
+            metric.expression.nonportable_dialects[0].expression
+            for metric in result.output.datasets[0].metrics
+        ] == [expected_source]
+        assert [
+            metric.expression.nonportable_dialects[0].expression
+            for metric in result.output.metrics
+        ] == ["SUM(orders.amount)"]
+
     def test_chained_and_expression_joins_are_stashed_and_edges_derived(self):
         schema_yml = {
             "models": [

@@ -79,6 +79,10 @@ _ROW_FILTER_KEYS = ("sql_filter", "sql_where", "required_filters")
 _JOIN_PAIR_RE = re.compile(
     r"\$\{(\w+)\.(\w+)\}\s*=\s*\$\{(\w+)\.(\w+)\}",
 )
+_CURRENT_TABLE_COLUMN_RE = re.compile(
+    r'^\s*\$\{TABLE\}\s*\.\s*(?P<column>\w+|"(?:[^"]|"")*")\s*$',
+    re.IGNORECASE,
+)
 
 
 class _Edge:
@@ -526,13 +530,30 @@ class LightdashToOssieConverter:
             if field is not None:
                 fields.append(field)
 
+        calculated_dimensions = {
+            field.name.casefold(): field.name
+            for field in fields
+            if field.expression.nonportable_dialects[0].expression
+            not in (field.name, f"{name}.{field.name}")
+        }
+        dataset_metrics: List[OssieMetric] = []
         metrics: List[OssieMetric] = []
         for metric_name, (definition, column_name) in definitions.items():
             metric = self._convert_metric(
                 metric_name, definition, column_name, context, metric_names
             )
             if metric is not None:
-                metrics.append(metric)
+                source_expression = self._source_column_expression(
+                    definition, column_name, calculated_dimensions
+                )
+                if source_expression is None:
+                    metrics.append(metric)
+                else:
+                    dataset_metrics.append(
+                        metric.model_copy(
+                            update={"expression": _expression(source_expression, self._dialect)}
+                        )
+                    )
 
         direct_edges, derived_edges, stashed_joins = self._convert_joins(
             joins, from_model=name, aliases=aliases, issues=issues
@@ -561,9 +582,42 @@ class LightdashToOssieConverter:
             primary_key=_primary_key(model_meta.get("primary_key")),
             ai_context=_ai_context(model_meta.get("ai_hint")),
             fields=fields or None,
+            metrics=dataset_metrics or None,
             nonportable_extensions=_lightdash_extension(stash) or None,
         )
         return dataset, metrics, direct_edges, derived_edges
+
+    @staticmethod
+    def _source_column_expression(
+        definition: Dict[str, Any],
+        column: Optional[str],
+        calculated_dimensions: Dict[str, str],
+    ) -> Optional[str]:
+        """Preserves an unambiguous Lightdash source-column metric.
+
+        `${TABLE}.column` in a Lightdash model metric reads the physical
+        source column. If a calculated dimension has the same name, use
+        dataset scope and `source.column` in the imported Ossie document.
+        Bare `${column}` and `${other.column}` keep their normal meanings.
+        """
+        sql = definition.get("sql")
+        if column is not None or not isinstance(sql, str):
+            return None
+        match = _CURRENT_TABLE_COLUMN_RE.fullmatch(sql)
+        if match is None:
+            return None
+        source_column_token = match.group("column")
+        column_name = source_column_token
+        if column_name.startswith('"'):
+            column_name = column_name[1:-1].replace('""', '"')
+        if calculated_dimensions.get(column_name.casefold()) is None:
+            return None
+        metric_type = definition.get("type", "number")
+        if not isinstance(metric_type, str):
+            return None
+        return build_aggregation(
+            metric_type, f"source.{source_column_token}", definition.get("percentile")
+        )
 
     def _convert_column(
         self, column: Dict[str, Any], context: _ModelContext
