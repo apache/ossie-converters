@@ -91,6 +91,8 @@ class ConverterIssueType(Enum):
     # Import: the join targets a model that is not in the input. The
     # relationship would reference an unknown dataset, so it is skipped.
     JOIN_TARGET_UNKNOWN = "JOIN_TARGET_UNKNOWN"
+    # Import: preserve the native join but do not invent a portable constraint.
+    JOIN_CARDINALITY_UNSUPPORTED = "JOIN_CARDINALITY_UNSUPPORTED"
     # Import: the SQL can't be parsed. Explicit references are converted, and
     # bare column names stay as written.
     COLUMN_QUALIFICATION_SKIPPED = "COLUMN_QUALIFICATION_SKIPPED"
@@ -98,6 +100,7 @@ class ConverterIssueType(Enum):
 
 # One line per issue type, printed by the CLI under the issue's header.
 ISSUE_EXPLANATIONS = {
+    ConverterIssueType.JOIN_CARDINALITY_UNSUPPORTED: "join cardinality has no Ossie equivalent; native join kept, no direct portable relationship",
     ConverterIssueType.COLUMN_QUALIFICATION_SKIPPED: "SQL can't be parsed; bare column names left as written",
     ConverterIssueType.SOURCE_UNQUALIFIED: "no --schema given, so the dataset source is only the model name",
     ConverterIssueType.JOIN_SQL_UNPARSED: "no column pair in sql_on; kept for Lightdash only, no relationship",
