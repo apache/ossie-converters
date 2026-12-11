@@ -247,6 +247,38 @@ def test_an_annotated_time_column_does_not_translate_year(bim):
     assert _dialects(_field(document, "OpenedHour")) == {"DAX": "HOUR([Opened])"}
 
 
+def test_count_of_an_annotated_time_column_translates(bim):
+    # kind "time" is a non-boolean column, so COUNT and DISTINCTCOUNT follow the
+    # same rule as text, date and datetime. MIN and MAX already did.
+    model = _with_columns(
+        bim,
+        {"name": "Clock", "dataType": "dateTime", "formatString": "Long Time",
+         "sourceColumn": "clock",
+         "annotations": [{"name": "UnderlyingDateTimeDataType", "value": "Time"}]},
+    )
+    sales = next(table for table in model["model"]["tables"] if table["name"] == "Sales")
+    sales["measures"] = list(sales.get("measures") or []) + [
+        {"name": "Clock Count", "expression": "COUNT(Sales[Clock])"},
+        {"name": "Clock Distinct", "expression": "DISTINCTCOUNT(Sales[Clock])"},
+        {"name": "Clock Min", "expression": "MIN(Sales[Clock])"},
+        {"name": "Clock Max", "expression": "MAX(Sales[Clock])"},
+    ]
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        document = build_ossie_document(model, translate_dax=True)
+
+    def metric(name):
+        return next(item for item in document["metrics"] if item["name"] == name)
+
+    assert _field(document, "Clock")["datatype"] == "Time"
+    assert _dialects(metric("Clock Count"))["OSSIE_SQL_2026"] == "COUNT(Sales.Clock)"
+    assert _dialects(metric("Clock Distinct"))["OSSIE_SQL_2026"] == (
+        "(COUNT(DISTINCT Sales.Clock) + MAX(CASE WHEN Sales.Clock IS NULL THEN 1 ELSE 0 END))"
+    )
+    assert _dialects(metric("Clock Min"))["OSSIE_SQL_2026"] == "MIN(Sales.Clock)"
+    assert _dialects(metric("Clock Max"))["OSSIE_SQL_2026"] == "MAX(Sales.Clock)"
+
+
 # A calculated column stores its value converted to its declared type, so a date in a
 # column declared as a datetime (a dateTime without a date-only format string) stays DAX.
 @pytest.mark.parametrize(
