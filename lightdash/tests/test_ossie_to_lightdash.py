@@ -19,6 +19,7 @@ import pytest
 
 from ossie import (
     OssieAIContextObject,
+    OssieCardinality,
     OssieNonportableExtension,
     OssieDataType,
     OssieDataset,
@@ -430,9 +431,30 @@ class TestOssieToLightdash:
             {
                 "join": "customers",
                 "sql_on": "${orders.customer_id} = ${customers.customer_id}",
-                "relationship": "many-to-one",
             }
         ]
+
+    @pytest.mark.parametrize(
+        "cardinality,expected_relationship",
+        [
+            (None, None),
+            (OssieCardinality.MANY_TO_ONE, "many-to-one"),
+            (OssieCardinality.ONE_TO_ONE, "one-to-one"),
+            (OssieCardinality.ONE_TO_MANY, "one-to-many"),
+        ],
+    )
+    def test_cardinality_becomes_join_relationship(
+        self, cardinality, expected_relationship
+    ):
+        document = _document().model_copy(deep=True)
+        document.relationships[0] = document.relationships[0].model_copy(
+            update={"cardinality": cardinality}
+        )
+        result = OssieToLightdashConverter().convert(document)
+        join = _model(result.output, "orders")["meta"]["joins"][0]
+        assert join.get("relationship") == expected_relationship
+        assert join["join"] == "customers"
+        assert join["sql_on"] == "${orders.customer_id} = ${customers.customer_id}"
 
     def test_percentile_cont_becomes_percentile_metric(self):
         result = OssieToLightdashConverter().convert(_document())
@@ -470,13 +492,11 @@ class TestOssieToLightdash:
             {
                 "join": "customers",
                 "sql_on": "${orders.customer_id} = ${customers.customer_id}",
-                "relationship": "many-to-one",
             },
             {
                 "join": "customers",
                 "alias": "orders_to_referrer",
                 "sql_on": "${orders.amount} = ${orders_to_referrer.customer_id}",
-                "relationship": "many-to-one",
             },
         ]
 
@@ -498,7 +518,6 @@ class TestOssieToLightdash:
             "join": "orders",
             "alias": "orders_to_parent",
             "sql_on": "${orders.amount} = ${orders_to_parent.order_id}",
-            "relationship": "many-to-one",
         }
 
     def test_join_alias_and_attributes_restore_from_extension(self):
@@ -528,6 +547,50 @@ class TestOssieToLightdash:
                 "relationship": "many-to-one",
             }
         ]
+
+    def test_known_extension_relationship_does_not_override_cardinality(self):
+        document = _document().model_copy(deep=True)
+        document.relationships[0] = OssieRelationship.model_validate(
+            {
+                "name": "orders_to_customers",
+                "from": "orders",
+                "to": "customers",
+                "from_columns": ["customer_id"],
+                "to_columns": ["customer_id"],
+                "cardinality": "OneToMany",
+                "nonportable_extensions": [
+                    {
+                        "vendor_name": "LIGHTDASH",
+                        "data": {"relationship": "many-to-one"},
+                    }
+                ],
+            }
+        )
+        result = OssieToLightdashConverter().convert(document)
+        join = _model(result.output, "orders")["meta"]["joins"][0]
+        assert join["relationship"] == "one-to-many"
+
+    def test_unknown_extension_relationship_still_overrides(self):
+        document = _document().model_copy(deep=True)
+        document.relationships[0] = OssieRelationship.model_validate(
+            {
+                "name": "orders_to_customers",
+                "from": "orders",
+                "to": "customers",
+                "from_columns": ["customer_id"],
+                "to_columns": ["customer_id"],
+                "cardinality": "OneToOne",
+                "nonportable_extensions": [
+                    {
+                        "vendor_name": "LIGHTDASH",
+                        "data": {"relationship": "many-to-many"},
+                    }
+                ],
+            }
+        )
+        result = OssieToLightdashConverter().convert(document)
+        join = _model(result.output, "orders")["meta"]["joins"][0]
+        assert join["relationship"] == "many-to-many"
 
     def test_primary_key_and_ai_context_become_model_meta(self):
         document = _document()
@@ -898,7 +961,6 @@ class TestReviewFindings:
                 "join": "employees",
                 "alias": "manager",
                 "sql_on": "${employees.manager_id} = ${manager.id}",
-                "relationship": "many-to-one",
             }
         ]
         assert _column(model, "name_upper")["meta"]["dimension"]["sql"] == "UPPER(${TABLE}.name)"
