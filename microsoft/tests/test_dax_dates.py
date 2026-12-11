@@ -90,6 +90,29 @@ def _parses_everywhere(sql):
          "MONTH(placed_on) * 100 + DAY(placed_on)"),
         ('IF(QUARTER([Placed]) = 4, "Q4", "other")',
          "CASE WHEN QUARTER(placed_on) = 4 THEN 'Q4' ELSE 'other' END"),
+        # DATEDIFF: DAX and the spec both count the boundaries of the part crossed
+        # (apache/ossie#816), and the interval keyword may be written in any case.
+        ("DATEDIFF([Placed], DATE(2026, 1, 1), MONTH)",
+         "DATEDIFF(month, placed_on, DATE '2026-01-01')"),
+        ("DATEDIFF([Placed], [Placed], day)", "DATEDIFF(day, placed_on, placed_on)"),
+        ("DATEDIFF(DATE(2015, 12, 31), DATE(2016, 1, 1), YEAR)",
+         "DATEDIFF(year, DATE '2015-12-31', DATE '2016-01-01')"),
+        ("DATEDIFF(DATE(2026, 1, 1), [Placed], QUARTER)",
+         "DATEDIFF(quarter, DATE '2026-01-01', placed_on)"),
+        ("DATEDIFF([Stamp], [Stamp], HOUR)", "DATEDIFF(hour, created_at, created_at)"),
+        ("DATEDIFF([Stamp], [Stamp], SECOND)", "DATEDIFF(second, created_at, created_at)"),
+        ("DATEDIFF([Placed], DATE(2026, 1, 1), MONTH) + 1",
+         "DATEDIFF(month, placed_on, DATE '2026-01-01') + 1"),
+        # DATEDIFF is a function call, so it is an atom: it composes under *, DIVIDE and
+        # the right operand of - without parentheses.
+        ("DATEDIFF([Placed], DATE(2026, 1, 1), MONTH) * 2",
+         "DATEDIFF(month, placed_on, DATE '2026-01-01') * 2"),
+        ("2 * DATEDIFF([Placed], DATE(2026, 1, 1), MONTH)",
+         "2 * DATEDIFF(month, placed_on, DATE '2026-01-01')"),
+        ("1 - DATEDIFF([Placed], DATE(2026, 1, 1), MONTH)",
+         "1 - DATEDIFF(month, placed_on, DATE '2026-01-01')"),
+        ("DIVIDE(DATEDIFF([Placed], DATE(2026, 1, 1), DAY), 7)",
+         "DATEDIFF(day, placed_on, DATE '2026-01-01') / NULLIF(7, 0)"),
     ],
 )
 def test_date_functions_in_calculated_columns(dax, sql):
@@ -113,6 +136,19 @@ def test_date_functions_in_calculated_columns(dax, sql):
         # A date and a datetime combine as a datetime, so HOUR can read the result.
         ("HOUR(COALESCE(MAX('Sales'[Stamp]), DATE(2000, 1, 1)))",
          "HOUR(COALESCE(MAX(Sales.Stamp), DATE '2000-01-01'))"),
+        ("DATEDIFF(COALESCE(MIN('Sales'[OrderDate]), DATE(2000, 1, 1)), "
+         "COALESCE(MAX('Sales'[OrderDate]), DATE(2000, 1, 1)), DAY)",
+         "DATEDIFF(day, COALESCE(MIN(Sales.OrderDate), DATE '2000-01-01'), "
+         "COALESCE(MAX(Sales.OrderDate), DATE '2000-01-01'))"),
+        # Composition: the boundary count in a product, and under DIVIDE.
+        ("DATEDIFF(COALESCE(MIN('Sales'[OrderDate]), DATE(2000, 1, 1)), "
+         "COALESCE(MAX('Sales'[OrderDate]), DATE(2000, 1, 1)), DAY) * 2",
+         "DATEDIFF(day, COALESCE(MIN(Sales.OrderDate), DATE '2000-01-01'), "
+         "COALESCE(MAX(Sales.OrderDate), DATE '2000-01-01')) * 2"),
+        ("DIVIDE(DATEDIFF(COALESCE(MIN('Sales'[OrderDate]), DATE(2000, 1, 1)), "
+         "COALESCE(MAX('Sales'[OrderDate]), DATE(2000, 1, 1)), DAY), 7)",
+         "DATEDIFF(day, COALESCE(MIN(Sales.OrderDate), DATE '2000-01-01'), "
+         "COALESCE(MAX(Sales.OrderDate), DATE '2000-01-01')) / NULLIF(7, 0)"),
     ],
 )
 def test_date_functions_in_measures(dax, sql):
@@ -138,7 +174,16 @@ def test_date_functions_in_measures(dax, sql):
         ("EDATE([Placed], 1.5)", "integer literal number of months"),
         ("EOMONTH([Placed])", "EOMONTH takes 2 arguments"),
         ("YEAR([Placed], 1)", "YEAR takes 1 argument"),
-        ("DATEDIFF([Placed], [Placed], DAY)", "boundaries"),
+        # The spec's weeks start on Monday; DAX does not document DATEDIFF's week start.
+        ("DATEDIFF([Placed], [Placed], WEEK)", "week start"),
+        ("DATEDIFF([Placed], [Shipped], DAY)", "date that may be BLANK"),
+        ("DATEDIFF([Placed], [Stamp], DAY)", "a date and a datetime"),
+        # Hours between date-only values: HOUR is translated only for a datetime.
+        ("DATEDIFF([Placed], [Placed], HOUR)", "needs a datetime value"),
+        ("DATEDIFF([Placed], [Placed], 1)", "interval keyword"),
+        ("DATEDIFF([Placed], [Placed], FORTNIGHT)", "is not one of"),
+        ("VAR MONTH = 1 RETURN DATEDIFF([Placed], [Placed], MONTH)", "interval keyword"),
+        ("DATEDIFF([Placed], [Placed])", "DATEDIFF takes 3 arguments"),
         ("[Placed] + 1", "later tier"),
     ],
 )
@@ -162,6 +207,8 @@ def test_date_refusals_in_calculated_columns(dax, reason):
         ("DATE(2023, 2, 29)", "valid date"),
         ("DATE(YEAR(DATE(2024, 1, 1)), 1, 1)", "integer literals"),
         ("DATE(2024, 1)", "DATE takes 3 arguments"),
+        ("DATEDIFF(MIN('Sales'[OrderDate]), MAX('Sales'[OrderDate]), DAY)",
+         "date that may be BLANK"),
     ],
 )
 def test_date_refusals_in_measures(dax, reason):
@@ -203,6 +250,9 @@ _DATE_COLUMNS = (
     # A date part is a whole number, so it is translated in an int64 column too.
     {"name": "BookedYearWhole", "type": "calculated", "dataType": "int64",
      "expression": "YEAR([Booked])"},
+    # DATEDIFF is a whole number too.
+    {"name": "BookedDaysWhole", "type": "calculated", "dataType": "int64",
+     "expression": "DATEDIFF([Booked], DATE(2026, 1, 1), DAY)"},
 )
 
 
@@ -216,6 +266,8 @@ def test_import_reads_date_and_datetime_columns_from_the_format_string(bim):
     assert list(_dialects(_field(document, "BookedHour"))) == ["DAX"]
     whole = _dialects(_field(document, "BookedYearWhole"))
     assert whole["OSSIE_SQL_2026"] == "YEAR(booked_on)"
+    days = _dialects(_field(document, "BookedDaysWhole"))
+    assert days["OSSIE_SQL_2026"] == "DATEDIFF(day, booked_on, DATE '2026-01-01')"
 
 
 def test_an_annotated_time_column_does_not_translate_year(bim):

@@ -233,8 +233,9 @@ What is refused (and why, so the refusal is defensible)
   ``SEARCH`` (an error when not found), ``CONTAINSSTRING`` (case-insensitive, with
   wildcards), and a text function over a number (DAX formats the number as text). A text
   function over a value that may be BLANK.
-* ``DATEDIFF``: DAX counts the interval boundaries crossed, and whether the spec's
-  ``DATEDIFF`` counts boundaries or whole elapsed units is not specified (engines differ).
+* ``DATEDIFF`` with ``WEEK``: the spec's weeks start on Monday (``DATE_TRUNC('week')``),
+  and DAX does not document the week start of ``DATEDIFF``. ``DATEDIFF`` of a date and a
+  datetime, and ``HOUR`` / ``MINUTE`` / ``SECOND`` between date-only values.
   Date arithmetic and comparisons (``[Date] + 1``), ``EDATE`` of a datetime, a time of day
   or a timestamp with a time zone, and a date that may be BLANK.
 * ``ROUND``: DAX breaks ties half away from zero, and the spec's ``ROUND`` does not say how
@@ -357,7 +358,7 @@ TRANSLATED_FUNCTIONS = frozenset(_AGGREGATES) | frozenset(
     "TRUE", "FALSE", "AND", "OR", "NOT",
     "LEFT", "RIGHT", "MID", "LEN", "UPPER", "LOWER", "CONCATENATE",
     "YEAR", "QUARTER", "MONTH", "DAY", "HOUR", "MINUTE", "SECOND", "DATE", "EDATE",
-    "EOMONTH",
+    "EOMONTH", "DATEDIFF",
 } | frozenset(("COUNT", "DISTINCTCOUNT", "MEDIAN", "PERCENTILE.INC", "STDEV.S", "VAR.S")) | (
     frozenset(("SUMX", "AVERAGEX", "MINX", "MAXX", "COUNTX", "MEDIANX", "PERCENTILEX.INC",
                "STDEVX.S", "VARX.S")))
@@ -620,8 +621,6 @@ class _Translator:
             raise _RefusedError(_TEXT_REFUSED[node.name])
         if node.name in _DATE_FUNCTIONS:
             return getattr(self, _DATE_FUNCTIONS[node.name])(node, variables)
-        if node.name in _DATE_REFUSED:
-            raise _RefusedError(_DATE_REFUSED[node.name])
         if node.name in _SEMANTIC_MISMATCH:
             raise _RefusedError(_SEMANTIC_MISMATCH[node.name])
         raise _RefusedError(refusal_reason(node.name))
@@ -1106,6 +1105,45 @@ class _Translator:
             )
         return _Sql(f"DATE '{value.isoformat()}'", _ATOM, False, _DATE)
 
+    def datediff(self, node, variables):
+        """DATEDIFF(date1, date2, interval) -> DATEDIFF(part, date1, date2).
+
+        DAX counts the interval boundaries crossed going from ``date1`` to ``date2``,
+        negative when ``date1`` is the later one. The spec's ``DATEDIFF(part, start, end)``
+        counts the boundaries of ``part`` crossed the same way (apache/ossie#816), so the
+        arguments map one to one. Both values must be of the same kind: engines convert a
+        date next to a datetime differently. Hours, minutes and seconds are counted only
+        between datetimes, as ``HOUR`` is translated only for a datetime.
+        """
+        if len(node.args) != 3:
+            raise _RefusedError("DATEDIFF takes 3 arguments")
+        interval = node.args[2]
+        if not isinstance(interval, Name) or interval.name.upper() in variables:
+            raise _RefusedError(
+                "DATEDIFF is translated only with an interval keyword (DAY, MONTH, ...)"
+            )
+        key = interval.name.upper()
+        if key == "WEEK":
+            raise _RefusedError(
+                "DATEDIFF with WEEK is not translated: the spec's weeks start on Monday "
+                "(DATE_TRUNC('week')), and DAX does not document the week start of DATEDIFF"
+            )
+        part = _DATEDIFF_PARTS.get(key)
+        if part is None:
+            raise _RefusedError(
+                f"DATEDIFF interval {interval.name} is not one of SECOND, MINUTE, HOUR, DAY, "
+                "MONTH, QUARTER, YEAR"
+            )
+        kinds = frozenset({_DATETIME}) if part in _TIME_OF_DAY_PARTS else _DATE_KINDS
+        start = self.date_value(node.args[0], variables, "DATEDIFF", kinds)
+        end = self.date_value(node.args[1], variables, "DATEDIFF", kinds)
+        if start.kind != end.kind:
+            raise _RefusedError(
+                f"DATEDIFF of a {start.kind} and a {end.kind} value is not translated "
+                "(engines convert a date next to a datetime differently)"
+            )
+        return _Sql(f"DATEDIFF({part}, {start.text}, {end.text})", _ATOM, False, _NUM, _WHOLE)
+
     def edate(self, node, variables):
         """EDATE(date, months) -> DATEADD(month, months, date) for a date-only value."""
         if len(node.args) != 2:
@@ -1366,14 +1404,22 @@ _DATE_FUNCTIONS = {
     "DATE": "date_literal",
     "EDATE": "edate",
     "EOMONTH": "eomonth",
+    "DATEDIFF": "datediff",
 }
 
-#: Date functions refused for a semantic reason more specific than "not yet".
-_DATE_REFUSED = {
-    "DATEDIFF": "DAX DATEDIFF counts the interval boundaries crossed; whether the spec's "
-    "DATEDIFF counts boundaries or whole elapsed units is not specified, and engines "
-    "differ (31 December to 1 January is 1 month or 0; apache/ossie#743)",
+#: DAX DATEDIFF intervals and the part of the spec's DATEDIFF for each. Both count the
+#: boundaries of the part crossed (apache/ossie#816). WEEK is not here: the spec's weeks
+#: start on Monday, and DAX does not document the week start of DATEDIFF.
+_DATEDIFF_PARTS = {
+    "YEAR": "year",
+    "QUARTER": "quarter",
+    "MONTH": "month",
+    "DAY": "day",
+    "HOUR": "hour",
+    "MINUTE": "minute",
+    "SECOND": "second",
 }
+_TIME_OF_DAY_PARTS = frozenset({"hour", "minute", "second"})
 
 
 #: X-iterators: name -> (SQL aggregate template, kinds of row expression it accepts).
