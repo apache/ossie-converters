@@ -1,0 +1,4 @@
+relationship 01ad2410-f095-49a3-9986-8638d78c1702
+	joinOnDateBehavior: datePartOnly
+	fromColumn: Orders.date
+	toColumn: LocalDateTable_06165111-3b78-4a4b-bfba-87a576803933.Date

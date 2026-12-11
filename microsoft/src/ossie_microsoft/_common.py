@@ -154,9 +154,8 @@ OSSIE_UNSUPPORTED = {
 #
 # The TMSL `dataType` vocabulary is the TOM DataType enum. Note that it has no
 # date-only, time-only or timezone-aware member: Power BI stores every temporal value
-# as `dateTime` and distinguishes date-only presentation purely via `formatString`.
-# The Apache Ossie temporal types therefore do not survive a round trip on the
-# `dataType` alone, which is why DATE_ONLY_FORMAT_RE exists below.
+# as `dateTime`. The format string and the Desktop annotation distinguish
+# date-only and time-only intent.
 #
 # Precision caveats that converters and consumers should be aware of:
 #   * `int64`   -- a 64-bit integer in the model, but Power BI report visuals can only
@@ -200,6 +199,8 @@ TEMPORAL_DATATYPES = frozenset({"Date", "Time", "DateTime", "DateTimeTz"})
 # Model-level format string applied when exporting an Ossie `Date` field, so the
 # date-only intent survives into a model that has no date-only data type.
 DATE_ONLY_FORMAT = "yyyy-mm-dd"
+TIME_ONLY_FORMAT = "Long Time"
+UNDERLYING_DATETIME_TYPE_ANNOTATION = "UnderlyingDateTimeDataType"
 
 # VBA named date/time formats, which are whole-string names rather than token sequences.
 # They must be matched before tokenizing: "Short Date" is date-only despite containing an
@@ -286,8 +287,7 @@ def text(value):
 def is_date_only_format(format_string):
     """Return True if a model-level format string renders a date with no time-of-day.
 
-    Power BI has no date-only data type, so an Apache Ossie `Date` field is recognised
-    on import (and reproduced on export) through the format string instead.
+    This is the fallback when Power BI has no explicit logical type annotation.
     """
     if not format_string:
         return False
@@ -298,6 +298,20 @@ def is_date_only_format(format_string):
     if not _DATE_FORMAT_TOKEN_RE.search(stripped):
         return False
     return not _TIME_FORMAT_TOKEN_RE.search(stripped)
+
+
+def underlying_datetime_type(obj):
+    """Read Desktop's explicit logical type without inferring one from display formatting."""
+    annotations = obj.get("annotations")
+    if isinstance(annotations, list):
+        for annotation in annotations:
+            if (
+                isinstance(annotation, dict)
+                and annotation.get("name") == UNDERLYING_DATETIME_TYPE_ANNOTATION
+            ):
+                value = annotation.get("value")
+                return value if value in ("Date", "Time") else None
+    return None
 
 
 def read_stash(obj):

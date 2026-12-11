@@ -301,14 +301,14 @@ _NUMERIC_KINDS = frozenset({"number"})
 _COLUMN_AGGREGATES = {
     # DAX COUNT counts the non-blank values of a column of any type except boolean
     # (TRUE/FALSE are documented as unsupported), so a typed, non-boolean column is SQL COUNT.
-    "COUNT": ("COUNT({c})", frozenset({"number", "text", "date", "datetime"}), "number"),
+    "COUNT": ("COUNT({c})", frozenset({"number", "text", "date", "datetime", "time"}), "number"),
     # DAX DISTINCTCOUNT counts BLANK as one more distinct value; SQL COUNT(DISTINCT) skips
     # NULL. Adding 1 when the column holds a NULL is exact, and over no rows the MAX is NULL,
     # so the whole is NULL, as DAX's BLANK. The sum is parenthesised because the fragment is
     # an atom: `DISTINCTCOUNT(x) * 10` must multiply the whole count, not only the MAX term.
     "DISTINCTCOUNT": (
         "(COUNT(DISTINCT {c}) + MAX(CASE WHEN {c} IS NULL THEN 1 ELSE 0 END))",
-        frozenset({"number", "text", "date", "datetime", "boolean"}),
+        frozenset({"number", "text", "date", "datetime", "time", "boolean"}),
         "number",
     ),
     # Statistics over the non-blank numbers, as in SQL over the non-NULL ones.
@@ -469,8 +469,8 @@ class RowColumn:
 
     ``source`` is the source column a data column reads (None for a calculated column),
     ``dax`` the expression of a calculated column (None for a data column), ``kind`` one
-    of ``"number"``, ``"text"``, ``"boolean"``, ``"date"``, ``"datetime"`` or None for any
-    other type, and
+    of ``"number"``, ``"text"``, ``"boolean"``, ``"date"``, ``"datetime"``, ``"time"`` or
+    None for any other type, and
     ``nullable`` False only when the column is declared ``isNullable: false``.
     ``number`` says more about a number column: ``"whole number"`` for ``int64``,
     ``"fixed decimal"`` for ``decimal``, None for any other.
@@ -1380,10 +1380,10 @@ _DATE_REFUSED = {
 _ITERATORS = {
     "SUMX": ("SUM({})", frozenset({_NUM})),
     "AVERAGEX": ("AVG({})", frozenset({_NUM})),
-    "MINX": ("MIN({})", frozenset({_NUM, _DATE, _DATETIME})),
-    "MAXX": ("MAX({})", frozenset({_NUM, _DATE, _DATETIME})),
+    "MINX": ("MIN({})", frozenset({_NUM, _DATE, _DATETIME, _TIME})),
+    "MAXX": ("MAX({})", frozenset({_NUM, _DATE, _DATETIME, _TIME})),
     # DAX COUNTX counts the non-blank results that are not TRUE/FALSE, as COUNT does.
-    "COUNTX": ("COUNT({})", frozenset({_NUM, _TEXT, _DATE, _DATETIME})),
+    "COUNTX": ("COUNT({})", frozenset({_NUM, _TEXT, _DATE, _DATETIME, _TIME})),
     "MEDIANX": ("MEDIAN({})", frozenset({_NUM})),
     "PERCENTILEX.INC": (None, frozenset({_NUM})),
     "STDEVX.S": ("STDDEV_SAMP({})", frozenset({_NUM})),
