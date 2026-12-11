@@ -22,7 +22,10 @@ import importlib.util
 import json
 import re
 
+import sqlglot
 import yaml
+from sqlglot import exp
+from sqlglot.errors import SqlglotError
 
 
 class ContentError(ValueError):
@@ -128,6 +131,21 @@ def native_content(path, native_format, output_shape):
                     model_files.append(str(item))
                     members += count
                 continue
+            if native_format == "prestodb-sql":
+                statements = sqlglot.parse(item.read_text(encoding="utf-8"), read="presto")
+                for view in statements:
+                    if not isinstance(view, exp.Create) or view.kind != "VIEW":
+                        raise ContentError(f"{item}: expected CREATE VIEW")
+                    query = view.expression
+                    if not isinstance(query, exp.Select) or not query.args.get("from_"):
+                        raise ContentError(f"{item}: expected a view over a source table")
+                    if not query.expressions or any(
+                        not field.output_name or field.is_star for field in query.expressions
+                    ):
+                        raise ContentError(f"{item}: expected named view columns")
+                    members += len(query.expressions)
+                model_files.append(str(item))
+                continue
             if native_format == "lookml":
                 # Source-content check only; LookML validation needs Looker.
                 text = item.read_text(encoding="utf-8")
@@ -193,6 +211,7 @@ def native_content(path, native_format, output_shape):
             TypeError,
             AttributeError,
             yaml.YAMLError,
+            SqlglotError,
         ) as error:
             raise ContentError(f"cannot inspect {item}: {error}") from error
     return {"files": model_files, "members": members}

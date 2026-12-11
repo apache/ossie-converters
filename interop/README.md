@@ -20,7 +20,7 @@
 # Cross-converter interoperability
 
 Repository-owned acceptance and pairwise checks for [issue #41](https://github.com/apache/ossie-converters/issues/41).
-The registry includes **all 33 converter projects**, with explicit capability skips.
+The registry records each converter’s supported directions and explicit capability skips.
 The agreed design and remaining milestones are in [the implementation plan](../docs/plans/issue-41-interop-matrix.md).
 
 ## Run
@@ -77,6 +77,7 @@ Timed-out process groups are killed on POSIX systems. Logs go directly to files.
 |---|---|
 | Cube, dbt | Existing CLI runners; focused semantic regressions retained |
 | Databricks | Ossie-native: `from-databricks` / `to-databricks` read and write an Ossie model (`native_format: ossie`); `to-databricks` is a pass-through |
+| PrestoDB | One-way SQL export. Tier A parses the generated views and counts projected columns. The converter’s live suite checks row values on PrestoDB. |
 | GoodData | API adapter for declarative LDM JSON, using the converter's serialization helpers |
 | SLayer | Ossie-native: `slayer ossie-roundtrip` (from the pinned `motley-slayer` package) imports an Ossie model into a temporary SLayer store and exports it; it serves as both import and export (`native_format: ossie`) |
 | Atlan, Honeydew, Lightdash, Microsoft, NVIDIA, Omni, OrionBelt, Sigma, Wisdom | File/directory CLI import and export |

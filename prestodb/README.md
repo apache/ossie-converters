@@ -1,0 +1,72 @@
+<!--
+  Licensed to the Apache Software Foundation (ASF) under one
+  or more contributor license agreements.  See the NOTICE file
+  distributed with this work for additional information
+  regarding copyright ownership.  The ASF licenses this file
+  to you under the Apache License, Version 2.0 (the
+  "License"); you may not use this file except in compliance
+  with the License.  You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+  Unless required by applicable law or agreed to in writing,
+  software distributed under the License is distributed on an
+  "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+  KIND, either express or implied.  See the License for the
+  specific language governing permissions and limitations
+  under the License.
+-->
+
+# PrestoDB view exporter
+
+Export a flat Ossie `0.3.0.dev0` semantic model to a UTF-8 SQL file. Each dataset
+produces one ordinary PrestoDB view over its physical source. Analysts can query
+the exported fields by their model names. The CLI runs offline.
+
+From the converters checkout with its `ossie` submodule initialized:
+
+```sh
+uv run --project prestodb --locked ossie-prestodb \
+  -i ossie/examples/tpcds_semantic_model.yaml -o retail.sql \
+  --catalog memory --schema analytics
+```
+
+The official retail model projects `ss_net_profit` from `tpcds.public.store_sales`.
+The built-in PrestoDB TPC-DS connector exposes that table in `tpcds.tiny`.
+Use the physical source names from your deployment in the input model. The live
+test performs this binding explicitly for all five datasets. Before submitting
+the generated statements, create the destination schema in a catalog with view
+support. Each statement creates a new view. An existing view causes a deployment
+error and retains its definition.
+
+## Mapping
+
+| Input | PrestoDB behavior |
+|---|---|
+| Dataset and field names | A qualified view name and explicit, quoted output aliases in model order. PrestoDB can expose mixed-case names in lowercase metadata. Names colliding after case normalization are rejected. |
+| Physical table name | One to three identifier parts. Double quotes delimit parts containing spaces, dots or a literal quote (escaped as `""`). Missing parts default to the destination catalog and schema. Override those defaults with `--source-catalog` and `--source-schema`. Fully qualified sources retain all three parts. Backtick-delimited source parts used by existing converter fixtures are accepted and rendered with double quotes. |
+| Row expression | The portable `expression.sql` takes precedence. If absent, use a tagged `OSSIE_SQL_2026` expression, then `ANSI_SQL`. Multiple entries for the selected dialect are ambiguous and cause an error. The initial subset covers unqualified physical columns, strings, numeric and boolean literals, NULL in typed expressions, parentheses, unary minus, addition, subtraction, multiplication, string concatenation, `UPPER` and `COALESCE`. The source engine determines physical types and validates operator arguments when deploying the view. |
+| Keys, relationships and metrics | Each primary key, unique key, named relationship, dataset metric and model metric omitted from the views is reported on stderr. Row projections carry the connector’s physical types. Model type hints, descriptions, AI context and vendor metadata are not deployed. |
+
+The CLI reports the expression source for every projected field. Unsupported
+expressions, datasets without fields, SQL-query sources, duplicate targets, and
+collisions between any generated view and any input table abort the export.
+A failed conversion preserves an existing output file. The exporter only writes
+DDL. Multiple statements deployed by a separate SQL client have the transaction
+behavior of that client and connector.
+
+## Tests
+
+```sh
+uv run --project prestodb --locked pytest prestodb/tests -m 'not live'
+docker run -d --rm --name ossie-presto-test -p 127.0.0.1:18088:8080 \
+  prestodb/presto:0.299@sha256:52495a126cf2a6bc7ffce736b2dcb081144c216185f5685881755d880007afbc
+# Wait until /v1/info reports starting=false.
+PRESTODB_PORT=18088 uv run --project prestodb --group live --locked pytest prestodb/tests
+docker stop ossie-presto-test
+```
+
+The live tests create unique schemas in the `memory` catalog and clean them up.
+They use the official SCOTT fixture for a row-by-row check and the TPC-DS
+connector for cross-catalog reads. They also check decimal and NULL behavior,
+identifier quoting, read-only destinations, and existing views.

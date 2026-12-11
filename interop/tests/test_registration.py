@@ -315,3 +315,19 @@ def test_orionbelt_registration_enables_native_semantic_validation():
     assert (
         converter.prepare[converter.prepare.index("--extra") + 1] == "obml-validation"
     )
+
+
+def test_prestodb_native_content_counts_view_projections(tmp_path):
+    path = tmp_path / "views.sql"
+    path.write_text(
+        "CREATE VIEW stats AS SELECT qty AS n, cost AS total FROM sales;\n"
+        "CREATE VIEW ids AS SELECT id FROM customers;",
+        encoding="utf-8",
+    )
+    assert native_content(path, "prestodb-sql", "file") == {"files": [str(path)], "members": 3}
+    path.write_text("CREATE VIEW stats AS SELECT qty FROM sales; SELECT 1;", encoding="utf-8")
+    with pytest.raises(ContentError, match="CREATE VIEW"):
+        native_content(path, "prestodb-sql", "file")
+    path.write_text("CREATE VIEW ids AS SELECT * FROM customers;", encoding="utf-8")
+    with pytest.raises(ContentError, match="named view columns"):
+        native_content(path, "prestodb-sql", "file")

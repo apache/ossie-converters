@@ -38,8 +38,11 @@ git submodule update --init
 ```
 
 Repository-level cross-converter acceptance and pairwise checks live in
-[`interop/`](interop/README.md). The matrix registers all 33 converter projects,
+[`interop/`](interop/README.md). The matrix registers converter projects,
 with explicit capability skips, JSON/Markdown reports, and intermediate artifacts.
+
+The [PrestoDB converter](prestodb/README.md) exports table-backed datasets as SQL views.
+Its live tests deploy the generated SQL and compare rows and aggregates on PrestoDB.
 
 The Microsoft converter also has an optional
 [vendor-specific live validation helper](microsoft/README.md#optional-live-engine-validation).
