@@ -693,6 +693,17 @@ DAX also accepts a negative `d`). `SUBSTITUTE` and `EXACT` are not translated:
 both are case-sensitive in DAX, and whether `REPLACE` or a text comparison is depends on
 the engine's collation, which the spec does not fix.
 
+Information functions: `ISEVEN` and `ISODD` test the parity of the number truncated toward
+zero, which is what DAX does with a non-integer (`MOD(TRUNC(x, 0), 2)`), for a value that
+cannot be BLANK. The type tests `ISNUMBER` (`ISNUMERIC`), `ISTEXT` (`ISSTRING`), `ISNONTEXT`
+and `ISLOGICAL` (`ISBOOLEAN`) answer from the argument's type. Their BLANK answers come from the
+DAX reference: `ISTEXT` is FALSE and `ISNONTEXT` is TRUE for BLANK, and `ISNUMBER` and
+`ISLOGICAL` are FALSE for any value that is not of their type, so a nullable column of the
+right type is translated (`ISTEXT([Name])` -> `name IS NOT NULL`). A test whose answer the
+reference does not settle is refused: a date for `ISNUMBER`, a column whose type the model
+does not give, `ISERROR` (OSSIE_SQL_2026 has no error values), and the number subtype tests
+`ISCURRENCY`, `ISDECIMAL`, `ISDOUBLE`, `ISINT64` and `ISINTEGER`, and `ISDATETIME`.
+
 **Fixed-decimal rounding is not reproduced.** A Power BI `decimal` column ("Fixed Decimal
 Number") has four decimal places, and DAX rounds some arithmetic on it to four places: a
 fixed decimal times a non-whole number (`[Price] * 1.2`), and a fixed decimal divided by a

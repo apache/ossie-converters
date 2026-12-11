@@ -361,7 +361,9 @@ TRANSLATED_FUNCTIONS = frozenset(_AGGREGATES) | frozenset(
     "EOMONTH", "DATEDIFF",
 } | frozenset(("COUNT", "DISTINCTCOUNT", "MEDIAN", "PERCENTILE.INC", "STDEV.S", "VAR.S")) | (
     frozenset(("SUMX", "AVERAGEX", "MINX", "MAXX", "COUNTX", "MEDIANX", "PERCENTILEX.INC",
-               "STDEVX.S", "VARX.S")))
+               "STDEVX.S", "VARX.S"))) | frozenset(
+    ("ISEVEN", "ISODD", "ISNUMBER", "ISNUMERIC", "ISTEXT", "ISSTRING", "ISNONTEXT",
+     "ISLOGICAL", "ISBOOLEAN"))
 
 # A simple identifier: a letter or underscore, then letters, digits, underscores.
 _IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
@@ -621,6 +623,10 @@ class _Translator:
             raise _RefusedError(_TEXT_REFUSED[node.name])
         if node.name in _DATE_FUNCTIONS:
             return getattr(self, _DATE_FUNCTIONS[node.name])(node, variables)
+        if node.name in _INFO_FUNCTIONS:
+            return getattr(self, _INFO_FUNCTIONS[node.name])(node, variables)
+        if node.name in _INFO_REFUSED:
+            raise _RefusedError(_INFO_REFUSED[node.name])
         if node.name in _SEMANTIC_MISMATCH:
             raise _RefusedError(_SEMANTIC_MISMATCH[node.name])
         raise _RefusedError(refusal_reason(node.name))
@@ -920,6 +926,90 @@ class _Translator:
         if value.kind == _BOOL:
             raise _RefusedError("ISBLANK of a boolean is a later tier")
         return _Sql(f"{_wrap(value, _ADD)} IS NULL", _CMP, False, _BOOL)
+
+    # --- information functions ----------------------------------------------------
+
+    def _info_argument(self, node, variables):
+        if len(node.args) != 1:
+            raise _RefusedError(f"{node.name} takes exactly one argument")
+        return self.translate(node.args[0], variables)
+
+    def _info_refusal(self, node, kind):
+        if kind == _UNTYPED:
+            return _RefusedError(
+                f"{node.name} over a column whose type the model does not give is not "
+                "translated (its answer for that value cannot be checked)"
+            )
+        return _RefusedError(
+            f"{node.name} of a {kind} value is not translated (DAX's answer for it is not "
+            "documented)"
+        )
+
+    def parity(self, node, variables):
+        """ISEVEN and ISODD: the parity of TRUNC(x, 0), as DAX truncates a non-integer first.
+
+        The result is TRUE or FALSE for every number, so no BLANK is produced; the argument
+        is refused if it may be BLANK, because DAX's answer for BLANK is not documented.
+        Whether MOD is negative for a negative dividend does not matter: only zero is tested.
+        """
+        if len(node.args) != 1:
+            raise _RefusedError(f"{node.name} takes exactly one argument")
+        value = self.number(node.args[0], variables)
+        if value.nullable:
+            raise _RefusedError(
+                f"{node.name} of a value that may be BLANK: its BLANK behaviour is not "
+                "documented (wrap the argument in COALESCE(x, 0) to translate it)"
+            )
+        test = "= 0" if node.name == "ISEVEN" else "<> 0"
+        return _Sql(f"MOD(TRUNC({value.text}, 0), 2) {test}", _CMP, False, _BOOL)
+
+    def is_number(self, node, variables):
+        """ISNUMBER / ISNUMERIC: TRUE for a number, FALSE otherwise (the DAX reference's
+        wording, which covers BLANK), so a nullable number is TRUE when it is not BLANK."""
+        value = self._info_argument(node, variables)
+        if value.kind == _NUM:
+            if value.nullable:
+                return _Sql(f"{_wrap(value, _ADD)} IS NOT NULL", _CMP, False, _BOOL)
+            return _Sql("TRUE", _ATOM, False, _BOOL)
+        if value.kind in (_TEXT, _BOOL, _BLANK):
+            return _Sql("FALSE", _ATOM, False, _BOOL)
+        raise self._info_refusal(node, value.kind)
+
+    def is_text(self, node, variables):
+        """ISTEXT / ISSTRING: TRUE for text, including the empty string, and FALSE for BLANK
+        (the DAX reference's example says so explicitly)."""
+        value = self._info_argument(node, variables)
+        if value.kind == _TEXT:
+            if value.nullable:
+                return _Sql(f"{_wrap(value, _ADD)} IS NOT NULL", _CMP, False, _BOOL)
+            return _Sql("TRUE", _ATOM, False, _BOOL)
+        if value.kind in (_NUM, _BOOL, _DATE, _DATETIME, _TIME, _DATETIME_TZ, _BLANK):
+            return _Sql("FALSE", _ATOM, False, _BOOL)
+        raise self._info_refusal(node, value.kind)
+
+    def is_nontext(self, node, variables):
+        """ISNONTEXT: TRUE for anything that is not text, BLANK included, and FALSE for text
+        (the DAX reference: "blank cells are not text"; an empty string is text)."""
+        value = self._info_argument(node, variables)
+        if value.kind == _TEXT:
+            if value.nullable:
+                return _Sql(f"{_wrap(value, _ADD)} IS NULL", _CMP, False, _BOOL)
+            return _Sql("FALSE", _ATOM, False, _BOOL)
+        if value.kind in (_NUM, _BOOL, _DATE, _DATETIME, _TIME, _DATETIME_TZ, _BLANK):
+            return _Sql("TRUE", _ATOM, False, _BOOL)
+        raise self._info_refusal(node, value.kind)
+
+    def is_logical(self, node, variables):
+        """ISLOGICAL / ISBOOLEAN: TRUE for TRUE or FALSE, and FALSE for any other value,
+        BLANK included (the DAX reference's wording)."""
+        value = self._info_argument(node, variables)
+        if value.kind == _BOOL:
+            if value.nullable:
+                return _Sql(f"{_wrap(value, _ADD)} IS NOT NULL", _CMP, False, _BOOL)
+            return _Sql("TRUE", _ATOM, False, _BOOL)
+        if value.kind in (_NUM, _TEXT, _DATE, _DATETIME, _TIME, _DATETIME_TZ, _BLANK):
+            return _Sql("FALSE", _ATOM, False, _BOOL)
+        raise self._info_refusal(node, value.kind)
 
     def coalesce(self, node, variables):
         if len(node.args) < 2:
@@ -1421,6 +1511,40 @@ _DATEDIFF_PARTS = {
 }
 _TIME_OF_DAY_PARTS = frozenset({"hour", "minute", "second"})
 
+
+#: DAX information functions and the translator method for each. Each one answers from the
+#: kind of its argument (and whether that argument can be BLANK), so an argument whose kind
+#: is not known is refused.
+_INFO_FUNCTIONS = {
+    "ISEVEN": "parity",
+    "ISODD": "parity",
+    "ISNUMBER": "is_number",
+    "ISNUMERIC": "is_number",
+    "ISTEXT": "is_text",
+    "ISSTRING": "is_text",
+    "ISNONTEXT": "is_nontext",
+    "ISLOGICAL": "is_logical",
+    "ISBOOLEAN": "is_logical",
+}
+
+#: Information functions refused for a reason of their own: each tests a DAX type or error
+#: that the translator does not model.
+_INFO_REFUSED = {
+    "ISERROR": "ISERROR tests for a DAX error value, and OSSIE_SQL_2026 has no error value "
+    "to test: a failed expression is not a NULL, so the test has no portable form",
+    "ISCURRENCY": "ISCURRENCY tests the Currency number subtype, which the translator does not "
+    "distinguish from other numbers (it types only whole numbers and fixed decimals)",
+    "ISDECIMAL": "ISDECIMAL tests the Decimal number subtype, which the translator does not "
+    "distinguish from other numbers (it types only whole numbers and fixed decimals)",
+    "ISDOUBLE": "ISDOUBLE tests the Double number subtype, which the translator does not "
+    "distinguish from other numbers (it types only whole numbers and fixed decimals)",
+    "ISINT64": "ISINT64 tests the 64-bit integer subtype; the translator types whole numbers "
+    "but not which integer subtype they are",
+    "ISINTEGER": "ISINTEGER tests the Integer number subtype; the translator types whole numbers "
+    "but not which integer subtype they are",
+    "ISDATETIME": "ISDATETIME tests the DAX DateTime type, which the translator's date and "
+    "datetime kinds do not map onto, so it is refused rather than guessed",
+}
 
 #: X-iterators: name -> (SQL aggregate template, kinds of row expression it accepts).
 _ITERATORS = {
