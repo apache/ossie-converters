@@ -142,6 +142,17 @@ TRANSLATES_CORRECTLY = {
     "TRY_CAST(x AS INTEGER)": 'sql_int_op ( "TRY_CAST({0} AS INTEGER)" , [D::x] )',
     "TIMESTAMP_NTZ '2024-01-15 10:30:00'":
         "sql_date_time_op ( \"CAST({0} AS TIMESTAMP_NTZ)\" , '2024-01-15 10:30:00' )",
+    # A fixed partition total is exact as group_aggregate. An ordered window is
+    # partitioned by the search's columns, and counts its result rows; it is
+    # translated with a warning saying so.
+    "SUM(amount) OVER (PARTITION BY region)":
+        "group_aggregate ( sum ( [D::amount] ) , { [D::region] } , query_filters ( ) )",
+    "amount / SUM(amount) OVER () * 100":
+        "([D::amount] / (group_aggregate ( sum ( [D::amount] ) , {} , query_filters ( ) ))) * 100",
+    "AVG(amount) OVER (ORDER BY order_date ROWS BETWEEN 6 PRECEDING AND CURRENT ROW)":
+        "moving_average ( [D::amount] , 6 , 0 , [D::order_date] )",
+    "SUM(amount) OVER (ORDER BY d RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)":
+        "cumulative_sum ( [D::amount] , [D::d] )",
     # Not strpos: strpos lowercases both sides.
     "POSITION('a' IN str)": "sql_int_op ( \"POSITION({0} IN {1})\" , 'a' , [D::str] )",
 }

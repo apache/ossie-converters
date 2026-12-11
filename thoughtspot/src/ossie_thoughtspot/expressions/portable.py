@@ -202,6 +202,8 @@ _READ_SLOTS: dict[type, frozenset[str]] = {
     exp.PercentileCont: frozenset({"this"}),
     exp.PercentileDisc: frozenset({"this"}),
     exp.StrPosition: frozenset({"this", "substr"}),
+    exp.Window: frozenset({"this", "partition_by", "order", "spec", "over"}),
+    exp.WindowSpec: frozenset({"kind", "start", "start_side", "end", "end_side"}),
     exp.DateTrunc: frozenset({"this", "unit"}),
     exp.DateDiff: frozenset({"this", "expression", "unit"}),
     exp.DateAdd: frozenset({"this", "expression", "unit"}),
@@ -454,6 +456,10 @@ class _OssieSql(Dialect):
     """sqlglot's default reader, with DATEDIFF, DATEADD and DATE_TRUNC read in
     the specification's order, and BigQuery's part-last DATE_DIFF and DATE_ADD
     left unparsed."""
+
+    # NULL sorts as the largest value, as the specification says: last for ASC
+    # and first for DESC unless NULLS FIRST or NULLS LAST says otherwise.
+    NULL_ORDERING = "nulls_are_large"
 
     class Parser(sqlglot_parser.Parser):
         FUNCTIONS = {
@@ -743,6 +749,102 @@ _NULL_IGNORING_AGGREGATES = tuple(
         "Variance", "VariancePop", "Median", "ApproxDistinct"))
     if cls is not None
 )
+
+
+#: Aggregates a window may wrap, as ThoughtSpot names them. The ordered family
+#: is sum, average, max and min only: ThoughtSpot has no cumulative or moving
+#: count (rejected live, 2026-07-30).
+_ORDERED_WINDOW = {exp.Sum: "sum", exp.Avg: "average", exp.Max: "max", exp.Min: "min"}
+_PARTITION_WINDOW = (exp.Sum, exp.Avg, exp.Max, exp.Min, exp.Count)
+
+
+def _frame_offset(bound, side) -> float:
+    """A frame bound as a row offset from the current row: preceding is negative."""
+    if bound in (None, "CURRENT ROW"):
+        return 0
+    if bound == "UNBOUNDED":
+        return float("-inf") if side == "PRECEDING" else float("inf")
+    if not (isinstance(bound, exp.Literal) and not bound.is_string
+            and bound.this.isdigit()):
+        raise _Refused("a window frame bound that is not a whole number of rows")
+    return -int(bound.this) if side == "PRECEDING" else int(bound.this)
+
+
+def _lower_window(node: exp.Window, recur, log: IssueLog, *, object_ref: str) -> str:
+    """A window aggregation, by the rules the ThoughtSpot agent skills use.
+
+    With no ORDER BY, the window is a fixed partition total, which
+    group_aggregate computes exactly. With an ORDER BY it is cumulative_* or
+    moving_*, which differ from SQL twice: the search's columns partition them,
+    and their frames count the query's result rows. So an ordered window is
+    translated only with no PARTITION BY, and with a warning. Anything else is
+    refused.
+    """
+    agg = node.this
+    # A window inside an aggregate or another window is refused before this,
+    # with every other aggregate nested in an aggregate.
+    partition = node.args.get("partition_by") or []
+    if any(not isinstance(p, exp.Column) for p in partition):
+        raise _Refused("PARTITION BY an expression; group_aggregate groups by columns")
+    order = node.args.get("order")
+    keys = order.expressions if order is not None else []
+
+    if not keys:
+        if node.args.get("spec") is not None:
+            raise _Refused("a window frame without an ORDER BY")
+        if not isinstance(agg, _PARTITION_WINDOW):
+            raise _Refused(f"{type(agg).__name__} OVER a partition has no ThoughtSpot form")
+        groups = " , ".join(recur(p) for p in partition)
+        return (f"group_aggregate ( {recur(agg)} , {{{f' {groups} ' if groups else ''}}} , "
+                f"query_filters ( ) )")
+
+    if partition:
+        raise _Refused("an ordered window with a PARTITION BY; moving_* and cumulative_* "
+                       "take their partition from the search")
+    if type(agg) not in _ORDERED_WINDOW:
+        raise _Refused(f"{type(agg).__name__} OVER an ORDER BY has no cumulative or moving form")
+    if not isinstance(agg.this, exp.Column):
+        raise _Refused("an ordered window over an expression; moving_* and cumulative_* "
+                       "take a column")
+    for key in keys:
+        if not isinstance(key.this, exp.Column):
+            raise _Refused("a window ordered by an expression")
+        if key.args.get("desc"):
+            raise _Refused("a window ordered DESC; moving_* and cumulative_* order ascending")
+        if key.args.get("nulls_first"):
+            raise _Refused("a window ordered NULLS FIRST")
+    columns = " , ".join(recur(k.this) for k in keys)
+    name = _ORDERED_WINDOW[type(agg)]
+
+    spec = node.args.get("spec")
+    if spec is None:
+        start, end, kind = float("-inf"), 0, "RANGE"
+    else:
+        kind = spec.args.get("kind")
+        start = _frame_offset(spec.args.get("start"), spec.args.get("start_side"))
+        end = _frame_offset(spec.args.get("end"), spec.args.get("end_side"))
+    if start == float("-inf") and end == 0:
+        formula = f"cumulative_{name} ( {recur(agg.this)} , {columns} )"
+    elif kind != "ROWS":
+        raise _Refused("a RANGE frame other than UNBOUNDED PRECEDING to CURRENT ROW; "
+                       "a RANGE offset is an interval, not a row count")
+    elif not (float("-inf") < start <= 0 <= end < float("inf")):
+        raise _Refused("a window frame that leaves out the current row or is unbounded")
+    else:
+        formula = (f"moving_{name} ( {recur(agg.this)} , {int(-start)} , {int(end)} , "
+                   f"{columns} )")
+    log.add(
+        code="TS-EXPR-WINDOW-APPROXIMATE",
+        severity=Severity.WARNING,
+        message=(
+            f"{node.sql()} becomes {formula.split(' (')[0]}, which ThoughtSpot "
+            f"partitions by the search's other columns and frames by the query's "
+            f"result rows; it matches SQL only when the search groups by the ORDER BY "
+            f"columns alone, with one row per value"
+        ),
+        object_ref=object_ref,
+    )
+    return formula
 
 
 def _filter_as_case(node: exp.Filter) -> exp.Expression:
@@ -1101,6 +1203,8 @@ def _lower(node: exp.Expression, resolve: Resolver, log: IssueLog, *, object_ref
         return _lower_percentile(node, operand, log, object_ref=object_ref)
     if isinstance(node, exp.StrPosition):
         return _lower_position(node, operand, log, object_ref=object_ref)
+    if isinstance(node, exp.Window):
+        return _lower_window(node, recur, log, object_ref=object_ref)
 
     ported = _lower_function(node, operand, log, object_ref=object_ref)
     if ported is not None:
