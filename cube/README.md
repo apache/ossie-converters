@@ -274,6 +274,12 @@ quoted references. A composite metric's aggregates stay on the datasets they rea
 so Cube can apply its per-cube fan-out correction. Literals, comments and window
 frames are preserved during this analysis.
 
+When an exported member passes through portable `EXTRACT(DAYOFWEEK FROM …)` or
+`DATE_PART('dayofweek', …)`, export reports `APPROXIMATED` for that member.
+Ossie numbers Monday as 1 and Sunday as 7. The warehouse can use a different
+numbering or reject the date part. A warehouse-specific expression can be
+selected with `--dialect`.
+
 For portable `DATEADD(part, amount, date)` and `DATEDIFF(part, start, end)`,
 qualification keeps the date part as a keyword and qualifies the operands. For
 example, `DATEDIFF(day, opened_at, day)` becomes

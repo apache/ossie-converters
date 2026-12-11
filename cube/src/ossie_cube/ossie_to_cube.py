@@ -89,7 +89,7 @@ from ._common import (
 from ._dataset_metric import (count_key_signature, expression_fields, field_signatures,
                               local_columns, origin_signature)
 from .converter_issues import IssueLog, IssueType
-from .expressions import (UnattributableSQL, aggregate_spans, date_unit_spans, native_tokens,
+from .expressions import (UnattributableSQL, aggregate_spans, date_unit_spans, has_dayofweek_part, native_tokens,
                           parse as parse_expression, qualify_bare_columns,
                           replace_bare_identifiers, unqualified_column_names,
                           unsplittable_aggregate_datasets)
@@ -829,6 +829,26 @@ def _report_dialect_fallback(issues, scope, used, preferred):
                f"model reads that warehouse -- pass --dialect {used} to say so.")
 
 
+def _report_weekday_numbering(issues, scope, expression, used, member, *, decomposed=False):
+    if used != DIALECT_OSSIE_SQL or not has_dayofweek_part(expression.get("sql")):
+        return
+    # Restored native SQL or filters can replace the portable expression entirely.
+    # A decomposed metric distributes its expression across generated measures.
+    def contains_weekday_sql(value):
+        if isinstance(value, list):
+            return any(contains_weekday_sql(item) for item in value)
+        if isinstance(value, dict):
+            return any(has_dayofweek_part(item) if key == "sql" else contains_weekday_sql(item)
+                       for key, item in value.items())
+        return False
+
+    if (decomposed or has_dayofweek_part(member.get("sql"))
+            or contains_weekday_sql(member.get("filters")) or contains_weekday_sql(member.get("case"))):
+        issues.add(IssueType.APPROXIMATED, scope,
+                   "portable DAYOFWEEK uses ISO weekdays (Monday = 1, Sunday = 7); "
+                   "Cube passes it through to the warehouse, whose weekday numbering may differ")
+
+
 def _undialected_fields(ds, dialect):
     """Field names with no expression in a usable dialect, so no Cube dimension."""
     return {field.get("name") for field in (ds.get("fields") or [])
@@ -836,7 +856,7 @@ def _undialected_fields(ds, dialect):
             and pick_expression(field.get("expression"), dialect)[0] is None}
 
 
-def _geo_half_sql(field, geo, dialect, scope):
+def _geo_half_sql(field, geo, dialect, scope, issues=None):
     """The Cube SQL a split geo half reads: the stashed spelling when import
     recorded one, else the raw column the field's expression names.
 
@@ -855,7 +875,11 @@ def _geo_half_sql(field, geo, dialect, scope):
     expr = expr.strip()
     if is_simple_identifier(expr):
         return "{CUBE}." + expr
-    return qualify_bare_columns(expr, used)
+    sql = qualify_bare_columns(expr, used)
+    if issues is not None:
+        _report_weekday_numbering(issues, f"{scope} field '{field['name']}'",
+                                 field["expression"], used, {"sql": sql})
+    return sql
 
 
 def _resolve_dimension_names(ds, dialect, scope):
@@ -959,7 +983,7 @@ def _build_dimensions(ds, plan, tables, dialect, issues):
             geo = stash["geo"]
             slot = geo_parts.setdefault(dname, {})
             slot[geo["part"]] = _geo_half_sql(field, geo, dialect,
-                                              f"dataset '{ds_name}'")
+                                              f"dataset '{ds_name}'", issues)
             if "host" in geo:
                 slot["host"] = geo["host"]
             if geo["part"] == "latitude":
@@ -1042,6 +1066,7 @@ def _build_dimensions(ds, plan, tables, dialect, issues):
         for key, value in extras.items():
             dim[key] = value
 
+        _report_weekday_numbering(issues, f"{ds_name}.{fname}", field["expression"], used, dim)
         built[dname] = dim
     # Both halves are guaranteed present by _resolve_dimension_names, which
     # validates the pair before anything is built.
@@ -1464,6 +1489,8 @@ def _build_measures(model, cube_names, plan, tables, datasets, relationships,
         for key, value in stash.items():
             if key not in _METRIC_STASH_CONSUMED:
                 measure[key] = value
+        _report_weekday_numbering(issues, scope, metric["expression"], expression_dialect,
+                                 measure, decomposed=decomposed)
         _record_model_metric_name(measure, mname_raw, original_name, stash, issues, target)
         _place(measures_by_cube, target, measure, name)
     return measures_by_cube
@@ -1746,6 +1773,7 @@ def _build_dataset_measures(datasets, cube_names, plan, tables, measures_by_cube
             origin["overrides"] = overrides
         measure.setdefault("meta", {}).setdefault("ossie", {})["dataset_metric"] = (
             escape_braces_for_cube(origin))
+        _report_weekday_numbering(issues, scope, expression, used, measure)
         _place(measures_by_cube, target, measure, model_name)
 
 
