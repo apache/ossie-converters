@@ -98,7 +98,9 @@ directory). Issues always go to stderr, so stdout stays pipeable. `--view` picks
 which view's name/description/AI context map onto the Ossie model when the input
 holds several; `--name` overrides the model name. `--base-cube` picks the cube a
 *generated* view is rooted at, and is only consulted for a hand-authored Ossie model
-with no stashed views.
+with no stashed views. Generated views follow each emitted join's direction (normally
+from the relationship's `from` dataset to its `to` dataset). Unreachable datasets
+are omitted with a conversion issue; their cubes remain queryable separately.
 
 **A view on its own is not a model.** A Cube view projects members from cubes and
 defines none of its own, so passing only `views/sales.yml` is refused -- with an

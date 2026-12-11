@@ -247,7 +247,7 @@ def _convert_model(model, dialect, base_cube, issues):
 
     for vpath, views in _build_views(model, model_stash, cube_names, relationships,
                                      datasets, base_cube, emitted_members,
-                                     issues, base_relationships=base_relationships).items():
+                                     issues, cubes_by_name, base_relationships=base_relationships).items():
         if any(p.dropped for p in plan.values()):
             _drop_unavailable_view_members(views, cubes_by_name, emitted_members, issues)
         files_content.setdefault(vpath, {}).setdefault("views", []).extend(views)
@@ -2534,7 +2534,7 @@ def _record_model_name(parked, model, view_name, issues, collided=False):
 
 
 def _build_views(model, model_stash, cube_names, relationships, datasets,
-                 base_cube, emitted_members, issues, *, base_relationships=None):
+                 base_cube, emitted_members, issues, cubes_by_name, *, base_relationships=None):
     """Return {file path: [view dict, ...]}.
 
     A list per path, not a single view: several views can share one YAML file, and
@@ -2610,7 +2610,8 @@ def _build_views(model, model_stash, cube_names, relationships, datasets,
     if meta:
         view["meta"] = meta
     view["cubes"] = generated_view_cubes(
-        cube_names, relationships,
+        cube_names, {name: [join["name"] for join in _member_entries(cube.get("joins"))]
+                     for name, cube in cubes_by_name.items()},
         cube_names[_pick_base_cube(model.get("name", "<unnamed>"), datasets,
                                   (relationships if base_relationships is None
                                    else base_relationships), base_cube)],

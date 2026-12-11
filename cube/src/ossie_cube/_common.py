@@ -1087,7 +1087,7 @@ def ossie_expr_to_cube_sql(expr, own_cube, tables):
 # produces on its own -- the same predict-what-export-does pattern the measure
 # classification uses.
 
-def generated_view_cubes(cube_names, relationships, base, emitted_members, view_name,
+def generated_view_cubes(cube_names, adjacency, base, emitted_members, view_name,
                 issues):
     """Build a generated view's `cubes:` list: the base cube plus every cube
     reachable from it, each addressed by its full `join_path`.
@@ -1098,12 +1098,6 @@ def generated_view_cubes(cube_names, relationships, base, emitted_members, view_
     whose members would collide gets `prefix: true` -- Cube's own remedy, which renames
     its members to `<cube>_<member>` within the view only.
     """
-    adjacency = {}
-    for rel in relationships:
-        a, b = cube_names[rel["from"]], cube_names[rel["to"]]
-        adjacency.setdefault(a, []).append(b)
-        adjacency.setdefault(b, []).append(a)
-
     def members(cname):
         return emitted_members.get(cname) or []
 
@@ -1114,7 +1108,7 @@ def generated_view_cubes(cube_names, relationships, base, emitted_members, view_
     while queue:
         current = queue.popleft()
         for neighbor in adjacency.get(current, []):
-            if neighbor in paths:
+            if neighbor not in cube_names.values() or neighbor in paths:
                 continue
             paths[neighbor] = f"{paths[current]}.{neighbor}"
             own = members(neighbor)
@@ -1145,8 +1139,11 @@ def generated_view_cubes(cube_names, relationships, base, emitted_members, view_
             claimed.update(n.lower() for n in kept)
             entries.append(entry)
             queue.append(neighbor)
-    # A cube no relationship reaches cannot be addressed by a join path, so it is
-    # simply not part of the generated view; it is still exported and joinable.
+    for cname in sorted(set(cube_names.values()) - paths.keys()):
+        issues.add(
+            IssueType.APPROXIMATED, f"view '{view_name}'",
+            f"dataset '{cname}' is not reachable from '{base}' along declared joins "
+            f"and is omitted from the generated view; it remains queryable as a cube.")
     return entries
 
 
