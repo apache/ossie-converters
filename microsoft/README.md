@@ -433,7 +433,7 @@ including failed output writes, produce an `Error: ...` diagnostic and exit 1.
 | `dateTime` column with `UnderlyingDateTimeDataType: Date` / `Time` annotation | field `datatype: Date` / `Time` |
 | `column.isKey` / `column.isUnique` | `primary_key` / `unique_keys` |
 | temporal `dataType` or `dataCategory: Time` | `field.dimension.is_time` |
-| `table.measures[]` | `datasets[].metrics` when the measure aggregates one dataset; otherwise model-root `metrics[]` (`DAX` dialect). Export places each dataset-scoped metric on its declaring table and resolves unqualified SQL names there. Measure names are unique model-wide in Power BI; export renames collisions `_2`, `_3`, … |
+| `table.measures[]` | With `--translate-dax`, a measure whose translation reads only fields of its own table becomes a metric of that dataset (`datasets[].metrics`, fields by single-part name), so targets that carry a dataset's metrics with it, such as a Databricks metric view, receive it. Every other measure (reading another table, on a measure-only table, or not translated) stays in model-root `metrics[]` (`DAX` dialect). Export places each dataset-scoped metric on its declaring table and resolves unqualified SQL names there. Measure names are unique model-wide in Power BI; export renames collisions `_2`, `_3`, … |
 | `model.relationships[]` | `relationships[]` |
 | everything else | `nonportable_extensions` (vendor `POWER_BI`, object-valued `data`) |
 

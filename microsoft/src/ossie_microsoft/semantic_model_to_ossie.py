@@ -30,10 +30,14 @@ guidance in the repository ``README.md``. Anything that genuinely cannot be repr
 reported through :func:`ossie_microsoft._common.warn`.
 """
 
+import copy
 import json
 import re
 
+import sqlglot
 import yaml
+from sqlglot import exp
+from sqlglot.errors import ParseError, TokenError
 
 from ._common import (
     AUTO_DATE_TABLE_RE,
@@ -223,6 +227,11 @@ def build_ossie_document(bim_file, translate_dax=False):
         metric_tables, translate_dax=translate_dax, resolve_field=resolve_field
     )
     excluded_tables = _strip_converted_measures(excluded_tables, metrics)
+    if translate_dax:
+        metrics = _scope_metrics_to_their_table(
+            metrics, semantic_model["datasets"], resolve_field,
+            _measure_bodies(table for _, table in metric_tables),
+        )
     if metrics:
         semantic_model["metrics"] = metrics
 
@@ -845,6 +854,86 @@ def _convert_metrics(tables, translate_dax=False, resolve_field=None):
                 vendor="POWER_BI", metadata_properties=sorted(stash),
             )
     return metrics, excluded
+
+
+def _scope_metrics_to_their_table(metrics, datasets, resolve_field, measures):
+    """Move a translated measure that reads only its own table into that dataset.
+
+    A Power BI measure belongs to a table, and one that aggregates only that table's
+    columns (``SUM(Sales[Amount])`` on ``Sales``) aggregates the rows of that table,
+    which is what a dataset-scoped metric means. Written there, it reaches every target
+    that carries a dataset's metrics with the dataset, such as a metric view. The SQL
+    names the fields by single-part name, as the spec requires of a dataset-scoped
+    metric. A measure that reads another table, sits on a table that is not a dataset
+    (a measure table), was not translated, or whose name is also a field name of the
+    table, stays a model-level metric. Return the model-level metrics left.
+    """
+    by_name = {dataset["name"]: dataset for dataset in datasets}
+    remaining = []
+    for metric in metrics:
+        dataset = by_name.get(read_stash(metric).get("table"))
+        scoped = _dataset_scoped_expression(metric, dataset, resolve_field, measures)
+        if scoped is None:
+            remaining.append(metric)
+            continue
+        # The stash keeps the home table, which is now also the declaring dataset.
+        moved = {key: scoped if key == "expression" else value for key, value in metric.items()}
+        dataset.setdefault("metrics", []).append(moved)
+    return remaining
+
+
+def _dataset_scoped_expression(metric, dataset, resolve_field, measures):
+    """The metric's expression as a metric of ``dataset``, or None if it is not one."""
+    if dataset is None:
+        return None
+    fields = {field["name"] for field in dataset.get("fields") or []}
+    if metric["name"] in fields:
+        return None  # fields and dataset-scoped metrics share one namespace
+    entries = metric["expression"].get("nonportable_dialects") or []
+    by_dialect = {entry.get("dialect"): entry.get("expression") for entry in entries}
+    portable = metric["expression"].get("sql") or by_dialect.get(DIALECT_OSSIE_SQL)
+    dax = by_dialect.get(DIALECT_DAX)
+    if portable is None or dax is None:
+        return None  # not translated: the DAX alone says nothing about what it reads
+    sql, _ = translate_measure(dax, resolve_field, measures, dataset=dataset["name"])
+    if sql is None or not _reads_only_fields(sql, fields):
+        return None
+    expression = copy.deepcopy(metric["expression"])
+    if "sql" in expression:
+        expression["sql"] = sql
+    for entry in expression.get("nonportable_dialects") or []:
+        if entry.get("dialect") == DIALECT_OSSIE_SQL:
+            entry["expression"] = sql
+    return expression
+
+
+#: Words the OSSIE_SQL_2026 grammar reserves (core-spec/grammar/OssieExpression.g4: its
+#: keywords less ``nonReservedWord``). A field named like one cannot be written bare.
+_RESERVED_WORDS = frozenset({
+    "AND", "AS", "BETWEEN", "BY", "CASE", "CAST", "CURRENT_DATE", "CURRENT_TIME",
+    "CURRENT_TIMESTAMP", "DISTINCT", "ELSE", "END", "EXTRACT", "FALSE", "FROM", "ILIKE",
+    "IN", "IS", "LIKE", "NOT", "NULL", "OR", "ORDER", "THEN", "TRUE", "TRY_CAST", "WHEN",
+    "WHERE",
+})
+
+
+def _reads_only_fields(sql, fields):
+    """Whether every column the SQL reads is one of ``fields``, by single-part name.
+
+    A check on the text the translator wrote. A field named like a reserved word
+    (``Order``) cannot be written bare, so such a metric stays at model level.
+    """
+    try:
+        tree = sqlglot.parse_one(sql)
+    except (ParseError, TokenError):
+        return False
+    columns = list(tree.find_all(exp.Column))
+    return bool(columns) and all(
+        not column.table
+        and column.name in fields
+        and column.name.upper() not in _RESERVED_WORDS
+        for column in columns
+    )
 
 
 def _strip_converted_measures(excluded_tables, metrics):

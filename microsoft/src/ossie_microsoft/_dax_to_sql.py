@@ -431,14 +431,16 @@ class _Sql:
             )
 
 
-def translate_measure(expression, resolve, measures=None):
+def translate_measure(expression, resolve, measures=None, dataset=None):
     """Translate a DAX measure to an OSSIE_SQL expression.
 
     ``resolve`` maps a DAX ``(table, column)`` to the Ossie ``(dataset, field,
     datatype)``, or returns None when the column does not resolve to exactly one field.
     ``datatype`` is the field's Ossie datatype, or None when the model gives none.
     ``measures`` maps measure names to their DAX, for expanding measure references;
-    without it a measure reference is refused.
+    without it a measure reference is refused. With ``dataset``, the measure is
+    translated as a metric of that dataset: its fields are written by single-part name,
+    as a dataset-scoped metric writes them, and a column of any other dataset is refused.
 
     Returns ``(sql, None)`` on success or ``(None, reason)`` on refusal. The
     caller keeps the original DAX and attaches ``reason`` as a diagnostic when a
@@ -454,7 +456,7 @@ def translate_measure(expression, resolve, measures=None):
         return None, f"the DAX could not be parsed ({error})"
     except RecursionError:
         return None, too_deep
-    translator = _Translator(resolve, measures)
+    translator = _Translator(resolve, measures, home_dataset=dataset)
     try:
         return translator.translate(tree, {}).text, None
     except _RefusedError as refusal:
@@ -514,8 +516,13 @@ def translate_column(expression, table, columns, kind=None, number=None):
 
 
 class _Translator:
-    def __init__(self, resolve, measures, row_table=None, row_columns=None, iter_table=None):
+    def __init__(
+        self, resolve, measures, row_table=None, row_columns=None, iter_table=None,
+        home_dataset=None,
+    ):
         self.resolve = resolve
+        # The dataset a dataset-scoped metric belongs to: its fields are single-part.
+        self.home_dataset = home_dataset
         # Iterator row context: set while translating the row expression of SUMX and the
         # other X-iterators over ``iter_table``; ``reads`` counts the columns it reads.
         self.iter_table = iter_table
@@ -525,6 +532,18 @@ class _Translator:
         # Row context: set when translating a calculated column of ``row_table``.
         self.row_table = row_table
         self.row_columns = {name.upper(): (name, c) for name, c in (row_columns or {}).items()}
+
+    def field_ref(self, dataset, field):
+        """A field as the metric's SQL names it: ``dataset.field``, or ``field`` alone in a
+        metric of ``home_dataset``, which may not read another dataset."""
+        if self.home_dataset is None:
+            return f"{dataset}.{field}"
+        if dataset != self.home_dataset:
+            raise _RefusedError(
+                f"the measure reads '{dataset}', not only its own table "
+                f"'{self.home_dataset}'"
+            )
+        return field
 
     def translate(self, node, variables):
         if isinstance(node, Number):
@@ -644,7 +663,8 @@ class _Translator:
         # A count is a number; the other aggregates take the type of their column.
         kind = _NUM if node.name in _COUNTS else _column_kind(datatype)
         return _Sql(
-            _AGGREGATES[node.name].format(f"{dataset}.{field}"), _ATOM, nullable=True, kind=kind
+            _AGGREGATES[node.name].format(self.field_ref(dataset, field)), _ATOM,
+            nullable=True, kind=kind,
         )
 
     def column_field(self, node, function):
@@ -663,7 +683,7 @@ class _Translator:
         dataset, field, datatype = resolved
         if not _is_simple_identifier(dataset) or not _is_simple_identifier(field):
             raise _RefusedError("a dataset or field name needing SQL quoting is a later tier")
-        return f"{dataset}.{field}", _column_kind(datatype)
+        return self.field_ref(dataset, field), _column_kind(datatype)
 
     def column_aggregate(self, node):
         template, accepted, result = _COLUMN_AGGREGATES[node.name]
@@ -720,7 +740,9 @@ class _Translator:
                 f"{node.name} is translated only over a table named directly; a table "
                 "expression (FILTER, VALUES, ...) is a later tier"
             )
-        inner = _Translator(self.resolve, None, iter_table=table_name)
+        inner = _Translator(
+            self.resolve, None, iter_table=table_name, home_dataset=self.home_dataset
+        )
         value = inner.translate(node.args[1], {})
         if inner.reads == 0:
             raise _RefusedError(
@@ -761,7 +783,9 @@ class _Translator:
         if not _is_simple_identifier(dataset) or not _is_simple_identifier(field):
             raise _RefusedError("a dataset or field name needing SQL quoting is a later tier")
         self.reads += 1
-        return _Sql(f"{dataset}.{field}", _ATOM, nullable=True, kind=_column_kind(datatype))
+        return _Sql(
+            self.field_ref(dataset, field), _ATOM, nullable=True, kind=_column_kind(datatype)
+        )
 
     def divide(self, node, variables):
         if len(node.args) == 3:

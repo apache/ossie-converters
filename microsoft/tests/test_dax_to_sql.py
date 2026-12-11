@@ -37,7 +37,12 @@ def _dialects(metric):
 
 
 def _metric(document, name):
-    return next(m for m in document["metrics"] if m["name"] == name)
+    """A metric by name, model-level or dataset-scoped (a measure that reads only its own
+    table is written as a metric of that dataset)."""
+    metrics = list(document.get("metrics") or [])
+    for dataset in document["datasets"]:
+        metrics += dataset.get("metrics") or []
+    return next(m for m in metrics if m["name"] == name)
 
 
 def resolve(table, column):
@@ -332,7 +337,7 @@ def test_flag_translates_a_single_column_aggregate_and_keeps_dax_fallback(bim):
     document = _build(bim, translate_dax=True)
     dialects = _dialects(_metric(document, "Total Sales"))
     # OSSIE_SQL_2026 is added as the portable rendering ...
-    assert dialects["OSSIE_SQL_2026"] == "SUM(Sales.Amount)"
+    assert dialects["OSSIE_SQL_2026"] == "SUM(Amount)"
     # ... and the original DAX is preserved as a fallback, so nothing is lost.
     assert dialects["DAX"] == "SUM ( Sales[Amount] )"
 
@@ -375,13 +380,13 @@ def test_flag_expands_measure_references_across_the_model(bim):
 
     tax = _dialects(_metric(document, "Tax"))
     assert tax["OSSIE_SQL_2026"] == (
-        "CASE WHEN SUM(Sales.AmountWithTax) IS NULL AND SUM(Sales.Amount) IS NULL THEN NULL "
-        "ELSE COALESCE(SUM(Sales.AmountWithTax), 0) - COALESCE(SUM(Sales.Amount), 0) END"
+        "CASE WHEN SUM(AmountWithTax) IS NULL AND SUM(Amount) IS NULL THEN NULL "
+        "ELSE COALESCE(SUM(AmountWithTax), 0) - COALESCE(SUM(Amount), 0) END"
     )
     assert tax["DAX"] == "SUM(Sales[AmountWithTax]) - [Total Sales]"
 
     rate = _dialects(_metric(document, "Tax Rate"))
-    assert rate["OSSIE_SQL_2026"].endswith(" / NULLIF(SUM(Sales.Amount), 0)")
+    assert rate["OSSIE_SQL_2026"].endswith(" / NULLIF(SUM(Amount), 0)")
 
     # Order Count is COUNTROWS, a later tier, so a measure built on it stays DAX only.
     assert list(_dialects(_metric(document, "Per Order"))) == ["DAX"]
@@ -566,7 +571,7 @@ def test_a_date_comparison_measure_stays_dax_on_import(bim):
     assert list(_dialects(_metric(document, "Shipped Late"))) == ["DAX"]
     assert list(_dialects(_metric(document, "Same Country"))) == ["DAX"]
     assert _dialects(_metric(document, "Big Order"))["OSSIE_SQL_2026"] == (
-        "CASE WHEN COALESCE(MAX(Sales.Amount), 0) > 1000 THEN 1 ELSE 0 END"
+        "CASE WHEN COALESCE(MAX(Amount), 0) > 1000 THEN 1 ELSE 0 END"
     )
 
 
@@ -719,7 +724,7 @@ def test_a_too_deep_measure_does_not_stop_the_import(bim):
     model = _bim_with_measures(bim, {"Deep": "(" * 2000 + "1" + ")" * 2000})
     document = _build(model, translate_dax=True)
     assert list(_dialects(_metric(document, "Deep"))) == ["DAX"]
-    assert _dialects(_metric(document, "Total Sales"))["OSSIE_SQL_2026"] == "SUM(Sales.Amount)"
+    assert _dialects(_metric(document, "Total Sales"))["OSSIE_SQL_2026"] == "SUM(Amount)"
 
 
 def test_a_refusal_deep_in_a_chain_names_only_the_measure_where_it_failed():
@@ -801,6 +806,6 @@ def test_fixed_decimal_measure_keeps_dax_and_emits_no_rounding_warning(bim):
         warnings.simplefilter("always")
         document = build_ossie_document(model, translate_dax=True)
     dialects = _dialects(_metric(document, "Scaled Amount"))
-    assert dialects["OSSIE_SQL_2026"] == "SUM(Sales.Amount) * 1.2"
+    assert dialects["OSSIE_SQL_2026"] == "SUM(Amount) * 1.2"
     assert dialects["DAX"] == "SUM('Sales'[Amount]) * 1.2"
     assert not [w for w in caught if "Scaled Amount" in str(w.message)]
