@@ -182,6 +182,16 @@ converters:
   palantir:
     cwd: palantir
     skip: Converts Palantir ontology exports into Ossie ontology documents rather than the core semantic-model schema; requires a separate ontology matrix.
+  phoenixai:
+    cwd: phoenixai
+    toolchain: uv
+    prepare: [uv, sync, --locked, --no-dev]
+    import: null
+    export: [uv, run, --no-sync, ossie-phoenixai, -i, '{input}', -o, '{output}']
+    native_format: phoenixai
+    output: file
+    fixtures: {}
+    import_skip: No native-to-Ossie importer is implemented in this converter.
   owl:
     cwd: owl
     skip: Converts between OWL ontologies and Ossie ontology documents rather than the core semantic-model schema; requires a separate ontology matrix.

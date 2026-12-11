@@ -1,0 +1,158 @@
+# Licensed to the Apache Software Foundation (ASF) under one
+# or more contributor license agreements.  See the NOTICE file
+# distributed with this work for additional information
+# regarding copyright ownership.  The ASF licenses this file
+# to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance
+# with the License.  You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+
+# Four datasets, one with a query source, joined by two relationships; dataset- and
+# model-scoped metrics, and windows. Layer 3 (wide_table_semantics.md 5.2) rejects two of the
+# model-scoped metrics, which are left out with a warning: weighted_qty aggregates
+# items.qty * customers.rate, which reads two datasets, and running_revenue has a window.
+# 0.3 changes from the 0.1.1 case: key and relationship
+# columns, and the row-level inputs of model-scoped metrics (items.qty, customers.rate), are
+# fields; single-dataset metrics are dataset-scoped; a model-scoped metric reads them with
+# AGG(dataset.metric). The field orders.customer_region (customers.region read from orders)
+# has no 0.3 form: a field expression reads only its own dataset's source.
+version: "0.3.0.dev0"
+name: sales
+description: Orders, customers and their items
+ai_context:
+  instructions: Use for sales questions
+  synonyms: [revenue model]
+datasets:
+  - name: orders
+    source: osi_raw.orders
+    primary_key: [order_id]
+    description: One row per order
+    fields:
+      - name: order_id
+        expression:
+          sql: order_id
+      - name: customer_id
+        expression:
+          sql: customer_id
+      - name: order_day
+        label: Order day
+        dimension:
+          is_time: true
+        expression:
+          sql: order_day
+      - name: status
+        expression:
+          sql: status
+          nonportable_dialects:
+            - dialect: SNOWFLAKE
+              expression: STATUS
+    metrics:
+      - name: revenue
+        description: Total order amount
+        expression:
+          sql: SUM(source.amount)
+      - name: paid_revenue
+        expression:
+          sql: "SUM(CASE WHEN status = 'paid' THEN source.amount END)"
+  - name: customers
+    source: default_catalog.osi_raw.customers
+    primary_key: [customer_id]
+    unique_keys:
+      - [email]
+    fields:
+      - name: customer_id
+        expression:
+          sql: customer_id
+      - name: email
+        expression:
+          sql: email
+      - name: name
+        expression:
+          sql: name
+      - name: region
+        ai_context: Sales region of the customer
+        expression:
+          sql: region
+      - name: rate
+        expression:
+          sql: rate
+    metrics:
+      - name: customer_count
+        expression:
+          sql: COUNT(DISTINCT customer_id)
+  - name: items
+    source: osi_raw.items
+    unique_keys:
+      - [item_id]
+    fields:
+      - name: item_id
+        expression:
+          sql: item_id
+      - name: order_id
+        expression:
+          sql: order_id
+      - name: qty
+        expression:
+          sql: qty
+      - name: qty_bucket
+        expression:
+          sql: "CASE WHEN qty > 1 THEN 'multi' ELSE 'single' END"
+  - name: events
+    source: >-
+      WITH visible AS (SELECT event_id, event_day, kind FROM osi_raw.events WHERE kind <> 'test')
+      SELECT v.event_id, v.event_day, v.kind FROM visible v
+    primary_key: [event_id]
+    fields:
+      - name: event_id
+        expression:
+          sql: event_id
+      - name: event_day
+        expression:
+          sql: event_day
+      - name: kind
+        expression:
+          sql: kind
+    metrics:
+      - name: event_count
+        expression:
+          sql: COUNT(event_id)
+      - name: event_rank
+        expression:
+          sql: RANK() OVER (ORDER BY COUNT(event_id) DESC)
+relationships:
+  - name: orders_customer
+    from: orders
+    to: customers
+    from_columns: [customer_id]
+    to_columns: [customer_id]
+    ai_context: Every order has one customer
+  - name: items_order
+    from: items
+    to: orders
+    from_columns: [order_id]
+    to_columns: [order_id]
+metrics:
+  - name: customer_count_per_order
+    expression:
+      sql: AGG(customers.customer_count) / COUNT(DISTINCT orders.order_id)
+  - name: revenue_per_customer
+    expression:
+      sql: AGG(orders.revenue) / AGG(customers.customer_count)
+  - name: weighted_qty
+    expression:
+      sql: SUM(items.qty * customers.rate)
+  - name: running_revenue
+    expression:
+      sql: SUM(AGG(orders.revenue)) OVER (ORDER BY orders.order_day)
+nonportable_extensions:
+  - vendor_name: SNOWFLAKE
+    data:
+      warehouse: wh

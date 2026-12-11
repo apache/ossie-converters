@@ -128,6 +128,13 @@ def native_content(path, native_format, output_shape):
                     model_files.append(str(item))
                     members += count
                 continue
+            if native_format == "phoenixai":
+                # Source-content check only; the DDL is checked by the server that runs it.
+                count = _phoenixai_members(item.read_text(encoding="utf-8"))
+                if count:
+                    model_files.append(str(item))
+                    members += count
+                continue
             if native_format == "lookml":
                 # Source-content check only; LookML validation needs Looker.
                 text = item.read_text(encoding="utf-8")
@@ -196,6 +203,21 @@ def native_content(path, native_format, output_shape):
         ) as error:
             raise ContentError(f"cannot inspect {item}: {error}") from error
     return {"files": model_files, "members": members}
+
+
+def _phoenixai_members(text):
+    """The dimensions and metrics of the contracts of the CREATE SEMANTIC VIEW statements."""
+    members = 0
+    for contract in re.findall(r"(?ms)^CREATE SEMANTIC VIEW [^\n]* \($(.*?)^\) AS$", text):
+        section = None
+        for line in contract.splitlines():
+            if line in ("  dimensions:", "  metrics:"):
+                section = line
+            elif not line.startswith("    "):
+                section = None
+            elif section and line.startswith("    `"):
+                members += 1
+    return members
 
 
 def _additional_members(data, native_format):
