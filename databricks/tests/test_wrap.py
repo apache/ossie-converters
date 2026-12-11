@@ -19,7 +19,7 @@ import pytest
 import yaml
 from conftest import assert_golden, fixture, warnings_of
 
-from ossie_databricks import wrap_metric_view_in_ossie_model
+from ossie_databricks import ConversionError, wrap_metric_view_in_ossie_model
 
 
 @pytest.mark.parametrize("name", ["orders", "joins", "parameters"])
@@ -37,3 +37,14 @@ def test_dataset_name():
     dataset = yaml.safe_load(result.value)["datasets"][0]
     assert dataset["name"] == "sales"
     assert dataset["source"] == "main.sales.orders"
+
+
+@pytest.mark.parametrize("key", ["dimensions", "fields"])
+def test_wrap_rejects_nameless_dimension(key):
+    view = {
+        "version": "1.1",
+        "source": "main.sales.orders",
+        key: [{"name": "status", "expr": "source.status"}, {"expr": "source.* EXCEPT (status)"}],
+    }
+    with pytest.raises(ConversionError, match=rf"metric_views\[orders\]\.{key}\[1\].*named"):
+        wrap_metric_view_in_ossie_model("main.sales.orders", view)
