@@ -25,6 +25,7 @@ from pydantic import ValidationError
 from syrupy.assertion import SnapshotAssertion
 
 from ossie import (
+    OssieCardinality,
     OssieNonportableExtension,
     OssieDataType,
     OssieDialect,
@@ -208,6 +209,44 @@ class TestOssieToMSIFieldClassification:
         assert len(orders_sm.entities) == 1
         assert orders_sm.entities[0].name == "user_id"
         assert orders_sm.entities[0].type.value == "foreign"
+
+    @pytest.mark.parametrize(
+        "cardinality", [None, OssieCardinality.MANY_TO_ONE, OssieCardinality.ONE_TO_MANY]
+    )
+    def test_relationship_cardinality_selects_foreign_side(
+        self, cardinality: OssieCardinality | None
+    ) -> None:
+        relationship = _ossie_relationship("customer_orders", "orders", "customers", ["customer"], ["customer"])
+        if cardinality is OssieCardinality.ONE_TO_MANY:
+            relationship = relationship.model_copy(update={"from_dataset": "customers", "to": "orders"})
+        relationship = relationship.model_copy(update={"cardinality": cardinality})
+        doc = _ossie_doc(
+            datasets=[
+                _ossie_dataset("orders", fields=[_ossie_field("customer", expression="buyer_id")]),
+                _ossie_dataset(
+                    "customers", fields=[_ossie_field("customer", expression="customer_id")], primary_key=["customer"]
+                ),
+            ],
+            relationships=[relationship],
+        )
+
+        manifest = OssieToMSIConverter().convert(doc).output
+        entities = {
+            model.name: [(entity.name, entity.type.value, entity.expr) for entity in model.entities]
+            for model in manifest.semantic_models
+        }
+        assert entities == {
+            "orders": [("customer", "foreign", "buyer_id")],
+            "customers": [("customer", "primary", "customer_id")],
+        }
+
+        returned = MSIToOssieConverter().convert(manifest).output
+        assert returned.relationships is not None
+        assert len(returned.relationships) == 1
+        relation = returned.relationships[0]
+        assert (relation.from_dataset, relation.to) == ("orders", "customers")
+        assert relation.from_columns == relation.to_columns == ["customer"]
+        assert relation.cardinality in (None, OssieCardinality.MANY_TO_ONE)
 
     @pytest.mark.parametrize(
         "field_name, is_time, expected_type",

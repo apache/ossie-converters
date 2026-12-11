@@ -50,20 +50,26 @@ from ._common import (
     DIALECT_ANSI,
     DIALECT_DAX,
     DIALECT_OSSIE_SQL,
-    IDENTIFIER_RE,
+    DOUBLE_QUOTED_IDENTIFIER_DIALECTS,
     OSSIE_TO_TMSL_DATATYPE,
     OSSIE_UNSUPPORTED,
     OSSIE_VERSION,
     PORTABLE_SQL,
     RELATIONSHIP_CARDINALITY_METADATA,
     RELATIONSHIP_ENDPOINT_METADATA,
+    TIME_ONLY_FORMAT,
     TMSL_TO_OSSIE_DATATYPE,
+    UNDERLYING_DATETIME_TYPE_ANNOTATION,
     VENDOR,
     ConversionError,
     dialect_expressions,
     foreign_vendor_extensions,
+    is_date_only_format,
     prune,
     read_stash,
+    sql_identifier,
+    sql_identifier_name,
+    underlying_datetime_type,
     warn,
     warn_unsupported,
 )
@@ -778,10 +784,12 @@ def _convert_field(field, dataset_scope, resolve_column, source_path, dataset_na
         dropped_properties.append("datatype")
     if field.get("description"):
         column["description"] = field["description"]
-    if field.get("datatype") == "Date" and "formatString" not in stash:
-        # Power BI has no date-only data type, so date-only intent is carried by the
-        # format string. See `_common.is_date_only_format` for the inverse.
-        column["formatString"] = DATE_ONLY_FORMAT
+    logical_type = field.get("datatype")
+    if "formatString" not in stash and logical_type != underlying_datetime_type(stash):
+        if logical_type == "Date":
+            column["formatString"] = DATE_ONLY_FORMAT
+        elif logical_type == "Time":
+            column["formatString"] = TIME_ONLY_FORMAT
 
     # Whatever the import could not represent, including a `dataType` the portable
     # vocabulary could not reproduce. `setdefault` so a preserved value -- notably a
@@ -789,6 +797,7 @@ def _convert_field(field, dataset_scope, resolve_column, source_path, dataset_na
     for key, value in stash.items():
         if key not in _COLUMN_CONTROL_KEYS:
             column.setdefault(key, value)
+    _apply_underlying_datetime_type(column, logical_type)
     _apply_ai_context(column, field.get("ai_context"))
     record(
         "field", source_path, field, "placeholder" if placeholder else "translated",
@@ -813,8 +822,8 @@ def _dataset_column_index(dataset):
         if expressions:
             dialect, expression = _preferred_expression(expressions)
             if dialect != DIALECT_DAX:
-                candidate = expression.strip().strip('"').strip("`").strip("[]")
-                if IDENTIFIER_RE.match(candidate):
+                candidate = sql_identifier_name(expression, dialect)
+                if candidate is not None:
                     aliases.add(candidate)
         for alias in aliases:
             for key in (alias, f"{table}.{alias}"):
@@ -831,6 +840,9 @@ def _column_datatype(field, stash, scope):
     Apache Ossie ``datatype``, the edit wins and the stashed type is stale.
     """
     datatype = field.get("datatype")
+    if datatype == "Time" and underlying_datetime_type(stash) == "Time":
+        # The model already stores Power BI's date part; re-export loses nothing new.
+        return OSSIE_TO_TMSL_DATATYPE[datatype]
     stashed = stash.get("dataType")
     if stashed is not None and TMSL_TO_OSSIE_DATATYPE.get(stashed) == datatype:
         return stashed
@@ -851,15 +863,20 @@ def _source_column(expressions, name, stash):
     dialect, expression = _preferred_expression(expressions)
     if dialect == DIALECT_DAX:
         return None
-    if stash.get("sourceColumn") == expression:
+    stashed = stash.get("sourceColumn")
+    if (
+        dialect in DOUBLE_QUOTED_IDENTIFIER_DIALECTS
+        and isinstance(stashed, str)
+        and stashed
+        and (stashed == expression or sql_identifier(stashed) == expression.strip())
+    ):
         # A preserved source column the source query exposes under a name that is not a
-        # bare SQL identifier, still unedited. Replay it rather than reparse it.
-        return expression
+        # bare SQL identifier, still unedited. Restrict stash matching to double-quoted
+        # SQL dialects so string literals in other dialects cannot replay an old stash,
+        # while accepting both current quoted and legacy unquoted imports.
+        return stashed
 
-    candidate = expression.strip().strip('"').strip("`").strip("[]")
-    if IDENTIFIER_RE.match(candidate):
-        return candidate
-    return None
+    return sql_identifier_name(expression, dialect)
 
 
 def _preferred_expression(expressions):
@@ -1254,6 +1271,34 @@ def _endpoints_exist(scope, table_columns, from_table, from_column, to_table, to
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
+
+
+def _apply_underlying_datetime_type(column, datatype):
+    original = underlying_datetime_type(column)
+    if datatype == "Time" or (datatype == "Date" and original == "Time"):
+        _set_annotation(column, UNDERLYING_DATETIME_TYPE_ANNOTATION, datatype)
+    elif original and datatype and original != datatype:
+        # An edit to the portable type takes precedence over the imported annotation.
+        remaining = [
+            entry
+            for entry in column["annotations"]
+            if not isinstance(entry, dict)
+            or entry.get("name") != UNDERLYING_DATETIME_TYPE_ANNOTATION
+        ]
+        if remaining:
+            column["annotations"] = remaining
+        else:
+            del column["annotations"]
+    # Import treats a date-only format as Date when no annotation says otherwise.
+    # After an edit to DateTime or DateTimeTz that annotation is gone, so the
+    # leftover format would reimport as Date and undo the edit. Drop it. A format
+    # that still matches Date, or that an annotation still overrides, stays.
+    if (
+        datatype in ("DateTime", "DateTimeTz")
+        and not underlying_datetime_type(column)
+        and is_date_only_format(column.get("formatString"))
+    ):
+        del column["formatString"]
 
 
 def _apply_ai_context(target, ai_context):

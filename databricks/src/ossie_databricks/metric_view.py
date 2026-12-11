@@ -21,7 +21,8 @@ Name resolution in metric view expressions:
 https://docs.databricks.com/aws/en/metric-views/data-modeling/
 """
 
-from collections.abc import Callable, Mapping
+import re
+from collections.abc import Callable, Iterable, Mapping
 from typing import Any
 
 from sqlglot import exp
@@ -44,8 +45,10 @@ VERSION = "1.1"
 _MAX_SYNONYMS = 10
 _MAX_TEXT = 255
 
-# Portable dialects, in the order they are preferred when an object has several.
-PORTABLE_DIALECTS = (OSSIE, "ANSI_SQL")
+# In a metric view expression, `source` qualifies a column of the source.
+_SOURCE = "source"
+
+_REGULAR = re.compile(r"[A-Za-z_][A-Za-z0-9_$]*")
 
 Rename = Callable[[exp.Column], exp.Expression | None]
 
@@ -59,12 +62,49 @@ def renamed(tree: exp.Expression, rename: Rename) -> exp.Expression:
     return tree.transform(visit)
 
 
-def from_dataset(dataset: Mapping[str, Any], result: Result) -> dict[str, Any]:
-    """The metric view of an Ossie dataset: fields become dimensions, metrics become measures.
+def name_key(name: str) -> str:
+    """The normalized form of a name of the model, which has no quotes (Layer 1)."""
+    return name.upper() if _REGULAR.fullmatch(name) else name
 
-    An object without a SQL expression has no dimension or measure, and is reported.
+
+def one_name_on_databricks(names: Iterable[str]) -> list[str]:
+    """Each pair of names that Databricks reads as one name, as `<first> and <second>`.
+
+    Ossie compares a name that is not a regular identifier with regard to case. Databricks
+    compares every name without regard to case.
     """
-    path = f"datasets[{dataset['name']}]"
+    seen: dict[str, str] = {}
+    pairs = []
+    for name in names:
+        first = seen.setdefault(name.lower(), name)
+        if first is not name:
+            pairs.append(f"{first} and {name}")
+    return pairs
+
+
+def _entries(expression: Mapping[str, Any]) -> dict[str, str]:
+    return {
+        entry["dialect"]: entry["expression"]
+        for entry in expression.get("nonportable_dialects") or []
+    }
+
+
+def from_dataset(dataset: Mapping[str, Any], result: Result) -> dict[str, Any]:
+    """The metric view of an Ossie dataset: each field is a dimension, each metric a measure.
+
+    The expression of a dimension or a measure is the `DATABRICKS` entry, as it is written, or
+    else `sql`, the portable expression, translated. Another entry of `nonportable_dialects` is
+    not read: its meaning is the meaning of its dialect. Raises `ConversionError` when
+    Databricks cannot evaluate a field or a metric, or cannot give its names their Ossie
+    meaning. So the metric view is never incomplete, and never has an expression with another
+    meaning.
+
+    Names: in Ossie each name of a field expression is a column of the source, and an
+    unqualified name of a dataset metric is a field (the Ossie validator checks that it is
+    one). In this metric view each field is a dimension, a measure reads a dimension before a
+    source column of the same name, and a name of a dimension that is also another member is
+    written `source.<column>`.
+    """
     view: dict[str, Any] = {
         "version": VERSION,
         "source": dataset["source"].strip().removesuffix(";").rstrip(),
@@ -73,84 +113,71 @@ def from_dataset(dataset: Mapping[str, Any], result: Result) -> dict[str, Any]:
         view["comment"] = dataset["description"]
     fields = dataset.get("fields") or []
     metrics = dataset.get("metrics") or []
-    names = {item["name"] for item in [*fields, *metrics]}
+    # Databricks compares names without regard to case.
+    members = {item["name"].lower() for item in [*fields, *metrics]}
+    problems = [
+        f"{pair} are one name on Databricks"
+        for pair in one_name_on_databricks(item["name"] for item in [*fields, *metrics])
+    ]
 
     def dimension_input(own: str) -> Rename:
-        # In a dimension an unqualified name resolves to an earlier dimension first, while in
-        # Ossie every name of a field expression is a source column.
-        others = names - {own}
-        return lambda c: exp.column(c.name, "source") if not c.table and c.name in others else None
+        # In Ossie each name of a field expression is a column of the source. In a dimension,
+        # a name is an earlier dimension first.
+        def rename(column: exp.Column) -> exp.Expression | None:
+            if column.table or column.name.lower() not in members - {own.lower()}:
+                return None
+            return exp.Column(this=column.this.copy(), table=exp.to_identifier(_SOURCE))
+
+        return rename
 
     def measure_input(column: exp.Column) -> exp.Expression | None:
-        # Inside a metric view the dataset is implicit.
+        # Inside a metric view the dataset is implicit. An unqualified name of a dataset
+        # metric is a field of the dataset, which the Ossie validator checks. A measure reads
+        # the name in the same way, because each field is a dimension of the view.
         return exp.column(column.name) if column.table == dataset["name"] else None
 
-    dimensions = []
-    for field in fields:
-        item_path = f"{path}.fields[{field['name']}]"
-        expr = _databricks_text(
-            field["expression"], dimension_input(field["name"]), item_path, result
+    def expr(obj: Mapping[str, Any], kind: str, rename: Rename) -> str | None:
+        path = f"{kind}[{obj['name']}]"
+        entries = _entries(obj["expression"])
+        try:
+            if DATABRICKS in entries:
+                return entries[DATABRICKS]
+            if obj["expression"].get("sql"):
+                tree = parse(obj["expression"]["sql"], OSSIE)
+                return translate(renamed(tree, rename), DATABRICKS)
+        except Untranslatable as error:
+            problems.append(f"{path}: {error}")
+            return None
+        unread = ", ".join(entries)
+        problems.append(
+            f"{path}: no DATABRICKS entry and no sql"
+            + (f"; the {unread} text is not read as Databricks SQL" if unread else "")
         )
-        if expr is not None:
-            dimensions.append(_item(field, expr, item_path, result))
-    measures = []
-    for metric in metrics:
-        item_path = f"{path}.metrics[{metric['name']}]"
-        expr = _databricks_text(metric["expression"], measure_input, item_path, result)
-        if expr is not None:
-            measures.append(_item(metric, expr, item_path, result))
+        return None
+
+    dimensions, measures = [], []
+    for kind, objects, rename, items in (
+        ("fields", fields, dimension_input, dimensions),
+        ("metrics", metrics, lambda own: measure_input, measures),
+    ):
+        for obj in objects:
+            if obj["name"].lower() == _SOURCE:
+                problems.append(
+                    f"{kind}[{obj['name']}]: Databricks reads this name as the source of the view"
+                )
+            text = expr(obj, kind, rename(obj["name"]))
+            if text is not None:
+                path = f"datasets[{dataset['name']}].{kind}[{obj['name']}]"
+                items.append(_item(obj, text, path, result))
+    if problems:
+        raise ConversionError(
+            f"dataset {dataset['name']} has no metric view:\n  " + "\n  ".join(problems)
+        )
     if dimensions:
         view["dimensions"] = dimensions
     if measures:
         view["measures"] = measures
     return view
-
-
-def portable_text(expression: Mapping[str, Any]) -> tuple[str, str] | None:
-    """The portable text and its dialect: `sql`, then a portable dialect entry."""
-    if expression.get("sql"):
-        return expression["sql"], OSSIE
-    entries = {
-        entry["dialect"]: entry["expression"]
-        for entry in expression.get("nonportable_dialects") or []
-    }
-    for dialect in PORTABLE_DIALECTS:
-        if dialect in entries:
-            return entries[dialect], dialect
-    return None
-
-
-def _databricks_text(
-    expression: Mapping[str, Any], rename: Rename, path: str, result: Result
-) -> str | None:
-    entries = {
-        entry["dialect"]: entry["expression"]
-        for entry in expression.get("nonportable_dialects") or []
-    }
-    if DATABRICKS in entries:
-        return entries[DATABRICKS]
-    picked = portable_text(expression) or next(
-        ((text, dialect) for dialect, text in entries.items() if _parsable(dialect)), None
-    )
-    if picked is None:
-        result.warn(
-            WarningCode.NO_SQL_EXPRESSION, path, "not in the metric view: no SQL expression"
-        )
-        return None
-    text, dialect = picked
-    try:
-        return translate(renamed(parse(text, dialect), rename), DATABRICKS)
-    except Untranslatable as error:
-        result.warn(WarningCode.NOT_TRANSLATED, path, f"{error}; the {dialect} text is kept")
-        return text
-
-
-def _parsable(dialect: str) -> bool:
-    try:
-        _ossie.sqlglot_dialect(dialect)
-    except KeyError:
-        return False
-    return True
 
 
 def _item(obj: Mapping[str, Any], expr: str, path: str, result: Result) -> dict[str, Any]:

@@ -432,3 +432,113 @@ def test_composite_unit_marker_cannot_overwrite_attributed_cube_name():
 def test_date_unit_spans_ignore_raw_and_dollar_quoted_strings(dialect, literal):
     expr = f"SUM(ticket.id) / COUNT(calendar.id) + CASE WHEN status = {literal} THEN 1 ELSE 0 END"
     assert date_unit_spans(expr, dialect) == []
+
+
+@pytest.mark.parametrize("scope", ["field", "dataset", "model"])
+@pytest.mark.parametrize("part", [
+    "Extract(DayOfWeek FROM {date})",
+    "date_part /* unit */ ('DayOfWeek', {date})",
+])
+def test_export_warns_when_portable_weekday_is_emitted(scope, part):
+    operand = part.format(date="ticket.created_at" if scope == "model" else "created_at")
+    sql = operand if scope == "field" else f"SUM({operand})"
+    files, issues = convert_ossie_to_cube(yaml.safe_dump(_model(sql, "sql", scope)))
+    cube = yaml.safe_load(files["model/cubes/ticket.yml"])["cubes"][0]
+    member = by_name(cube["dimensions" if scope == "field" else "measures"])["elapsed"]
+    assert "dayofweek" in member["sql"].lower()
+    warnings = [issue for issue in issues if "DAYOFWEEK" in issue.detail]
+    assert len(warnings) == 1
+    assert "elapsed" in warnings[0].element_name
+    assert "Sunday = 7" in warnings[0].detail
+
+
+@pytest.mark.parametrize("text", [
+    "EXTRACT(YEAR FROM created_at)",
+    "DATE_PART('isodow', created_at)",
+    "DAYOFWEEK(created_at)",
+    "LENGTH('EXTRACT(DAYOFWEEK FROM created_at)')",
+    "EXTRACT(YEAR FROM created_at) /* DATE_PART('dayofweek', created_at) */",
+])
+def test_other_expressions_do_not_warn_about_weekdays(text):
+    _, issues = convert_ossie_to_cube(yaml.safe_dump(_model(text, "sql", "field")))
+    assert not any("DAYOFWEEK" in issue.detail for issue in issues)
+
+
+@pytest.mark.parametrize("dialect", ["POSTGRES", "OSSIE_SQL_2026"])
+def test_only_top_level_sql_can_trigger_the_weekday_warning(dialect):
+    text = "EXTRACT(DAYOFWEEK FROM created_at)"
+    model = _model(text, dialect, "field")
+    if dialect == "POSTGRES":
+        expression = model["datasets"][0]["fields"][-1]["expression"]
+        expression["sql"] = text
+        expression["nonportable_dialects"][0]["expression"] = "EXTRACT(ISODOW FROM created_at)"
+    files, issues = convert_ossie_to_cube(yaml.safe_dump(model), dialect=dialect)
+    cube = yaml.safe_load(files["model/cubes/ticket.yml"])["cubes"][0]
+    sql = by_name(cube["dimensions"])["elapsed"]["sql"]
+    assert ("ISODOW" if dialect == "POSTGRES" else "DAYOFWEEK") in sql
+    assert not any("DAYOFWEEK" in issue.detail for issue in issues)
+
+
+def test_explicit_warehouse_weekday_with_matching_portable_text_is_quiet():
+    sql = "EXTRACT(DAYOFWEEK FROM created_at)"
+    model = _model(sql, "SNOWFLAKE", "field")
+    model["datasets"][0]["fields"][-1]["expression"]["sql"] = sql
+    _, issues = convert_ossie_to_cube(yaml.safe_dump(model), dialect="SNOWFLAKE")
+    assert not any("DAYOFWEEK" in issue.detail for issue in issues)
+
+
+def test_stashed_sql_replacing_portable_weekday_is_quiet():
+    from ossie_cube._common import write_stash
+
+    model = _model("EXTRACT(DAYOFWEEK FROM created_at)", "sql", "field")
+    field = model["datasets"][0]["fields"][-1]
+    write_stash(field, {"sql": "EXTRACT(ISODOW FROM {CUBE}.created_at)"})
+    files, issues = convert_ossie_to_cube(yaml.safe_dump(model))
+    cube = yaml.safe_load(files["model/cubes/ticket.yml"])["cubes"][0]
+    assert "ISODOW" in by_name(cube["dimensions"])["elapsed"]["sql"]
+    assert not any("DAYOFWEEK" in issue.detail for issue in issues)
+
+
+def test_repeated_weekday_in_metric_reports_one_issue():
+    sql = ("SUM(CASE WHEN EXTRACT(DAYOFWEEK FROM created_at) = 7 "
+           "OR DATE_PART('dayofweek', resolved_at) = 7 THEN 1 ELSE 0 END)")
+    _, issues = convert_ossie_to_cube(yaml.safe_dump(_model(sql, "sql", "dataset")))
+    assert sum("DAYOFWEEK" in issue.detail for issue in issues) == 1
+
+
+def test_export_warns_when_weekday_moves_into_a_cube_filter():
+    text = "SUM(CASE WHEN (EXTRACT(DAYOFWEEK FROM ticket.created_at) = 7) THEN ticket.id END)"
+    files, issues = convert_ossie_to_cube(yaml.safe_dump(_model(text, "sql", "model")))
+    cube = yaml.safe_load(files["model/cubes/ticket.yml"])["cubes"][0]
+    measure = by_name(cube["measures"])["elapsed"]
+    assert "DAYOFWEEK" in measure["filters"][0]["sql"]
+    assert sum("DAYOFWEEK" in issue.detail for issue in issues) == 1
+
+
+def test_geo_half_weekday_warning_uses_the_dimension_issue_name():
+    from ossie_cube._common import write_stash
+
+    model = _model("DATE_PART('dayofweek', created_at)", "sql", "field")
+    fields = model["datasets"][0]["fields"]
+    latitude = fields[-1]
+    latitude["name"] = "home_latitude"
+    longitude = {"name": "home_longitude", "datatype": "Float", "expression": {"sql": "resolved_at"}}
+    fields.append(longitude)
+    write_stash(latitude, {"geo": {"of": "home", "part": "latitude"}})
+    write_stash(longitude, {"geo": {"of": "home", "part": "longitude"}})
+    files, issues = convert_ossie_to_cube(yaml.safe_dump(model))
+    cube = yaml.safe_load(files["model/cubes/ticket.yml"])["cubes"][0]
+    assert "dayofweek" in by_name(cube["dimensions"])["home"]["latitude"]["sql"].lower()
+    assert [issue.element_name for issue in issues if "DAYOFWEEK" in issue.detail] == [
+        "ticket.home_latitude"]
+
+
+def test_member_reading_a_weekday_through_a_reference_is_not_reported():
+    model = _model("EXTRACT(DAYOFWEEK FROM created_at)", "sql", "field")
+    model["datasets"][0]["fields"].append(
+        {"name": "is_weekend", "datatype": "Boolean", "expression": {"sql": "ticket.elapsed IN (6, 7)"}})
+    files, issues = convert_ossie_to_cube(yaml.safe_dump(model))
+    cube = yaml.safe_load(files["model/cubes/ticket.yml"])["cubes"][0]
+    assert by_name(cube["dimensions"])["is_weekend"]["sql"] == "{CUBE.elapsed} IN (6, 7)"
+    assert [issue.element_name for issue in issues if "DAYOFWEEK" in issue.detail] == [
+        "ticket.elapsed"]

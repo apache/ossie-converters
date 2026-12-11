@@ -278,7 +278,7 @@ def test_report_file_write_error_is_reported(tmp_path, capsys):
     errors = capsys.readouterr().err
     assert "Error writing conversion report:" in errors
     assert "Error: [Errno 2]" in errors
-    assert str(source) in errors
+    assert repr(str(source)) in errors
 
 
 @pytest.mark.parametrize("quiet", [False, True])
@@ -329,7 +329,7 @@ def test_output_write_failure_is_a_controlled_error_in_the_report(tmp_path, caps
     assert main([direction, "-i", str(source), "-o", str(output), "--report", str(report)]) == 1
     recorded = json.loads(report.read_text())
     assert recorded["completed"] is False
-    assert str(output) in recorded["error"]
+    assert repr(str(output)) in recorded["error"]
     assert recorded["entries"]
     stderr = capsys.readouterr().err
     assert "Error:" in stderr

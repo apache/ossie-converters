@@ -274,6 +274,15 @@ quoted references. A composite metric's aggregates stay on the datasets they rea
 so Cube can apply its per-cube fan-out correction. Literals, comments and window
 frames are preserved during this analysis.
 
+When an exported member passes through portable `EXTRACT(DAYOFWEEK FROM …)` or
+`DATE_PART('dayofweek', …)`, export reports `APPROXIMATED` for that member.
+Ossie numbers Monday as 1 and Sunday as 7. The warehouse can use a different
+numbering or reject the date part. A warehouse-specific expression can be
+selected with `--dialect`. Only the member whose own expression extracts the
+weekday is reported. A member that reads it through a reference, such as
+`ticket.weekday IN (6, 7)`, is not reported, although Cube inlines the
+referenced SQL.
+
 For portable `DATEADD(part, amount, date)` and `DATEDIFF(part, start, end)`,
 qualification keeps the date part as a keyword and qualifies the operands. For
 example, `DATEDIFF(day, opened_at, day)` becomes
@@ -456,7 +465,8 @@ surface. The round-trip import is unchanged.
   measure, a dimension referencing another dimension (a `case` dimension becomes its
   `CASE`), a measure reading another cube's dimension or raw column, and the join a
   selected member needs. A cube the view names no path to is joined along the unique
-  declared join path from the view's root. A bare `type: count` counts the distinct
+  shortest declared join path from the view's root (matching Cube's unit-weight
+  JoinGraph); equal-length ties are refused. A bare `type: count` counts the distinct
   values of its declared key fields; their source SQL is used for dependency and fan-out analysis.
 - Every column in a metric expression is qualified by its dataset (`orders.amount`,
   `orders.payload.amount` for a struct field), so none is mistaken for another
@@ -478,7 +488,8 @@ surface. The round-trip import is unchanged.
 - a view with several join roots, a cube reached through two join paths, a join path
   step its cube does not declare (or declares twice), a split entry, or no `cubes`
   entries (the legacy view-level `includes` form);
-- a hidden dependency on a cube with no declared join path from the root, or several;
+- a hidden dependency on a cube with no declared join path from the root, or several
+  equally short ones;
 - cubes from different Cube `data_source`s, which Cube cannot join;
 - two published names that collide, case-insensitively;
 - an included or excluded member the cube does not have, an include written as a path,

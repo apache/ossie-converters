@@ -57,14 +57,6 @@ def _validator() -> ModuleType:
     )
 
 
-def sqlglot_dialect(dialect: str) -> str | None:
-    """The sqlglot dialect that the Ossie validator parses `dialect` with."""
-    dialects = _validator().SQLGLOT_DIALECTS
-    if dialect not in dialects:
-        raise KeyError(dialect)
-    return dialects[dialect]
-
-
 def load(source: str | Mapping[str, Any]) -> dict[str, Any]:
     """Read a YAML document, rejecting duplicate keys as the Ossie validator does."""
     if isinstance(source, Mapping):
@@ -121,6 +113,14 @@ def check(model: Mapping[str, Any], what: str) -> None:
     errors = validate(model)
     if errors:
         raise ConversionError(f"{what} is not a valid Ossie model:\n  " + "\n  ".join(errors))
+
+
+def sql_expression_tree(text: str, dialect: str) -> exp.Expression | None:
+    """Parse only SQL dialects understood by the Ossie validator."""
+    module = _validator()
+    if dialect not in module.SQLGLOT_DIALECTS:
+        return None
+    return module.parse_tree(text, dialect, "dataset metric")
 
 
 def _databricks_measure_argument_problem(

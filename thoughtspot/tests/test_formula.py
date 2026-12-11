@@ -107,10 +107,10 @@ class TestFindCallNames:
 
     def test_a_call_name_inside_a_quoted_string_literal_is_not_reported(self):
         # The literal text "STDDEV_POP(" here is the quoted SQL body of a
-        # sql_number_aggregate_op pass-through, not a real ThoughtSpot call.
+        # sql_double_aggregate_op pass-through, not a real ThoughtSpot call.
         assert find_call_names(
-            "sql_number_aggregate_op ( 'STDDEV_POP({0})' , [T::x] )"
-        ) == ["sql_number_aggregate_op"]
+            "sql_double_aggregate_op ( 'STDDEV_POP({0})' , [T::x] )"
+        ) == ["sql_double_aggregate_op"]
 
     def test_a_compound_expression_with_no_call_at_all_reports_nothing(self):
         assert find_call_names("[A::x] - [A::y]") == []

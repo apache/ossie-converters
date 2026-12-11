@@ -217,10 +217,11 @@ def test_timestamp_ntz_and_time_literals_have_no_native_construction():
 
 def test_to_date_single_arg_supplies_the_iso_format_model():
     # ThoughtSpot's to_date is strictly two-argument; the converter supplies
-    # 'yyyy-MM-dd' for the specification's single-argument ISO form.
+    # the ISO format in strftime elements, which ThoughtSpot translates per
+    # warehouse ('yyyy-MM-dd' reaches the warehouse verbatim).
     row = CATALOG["TO_DATE(string)"]
     assert row.classification is Classification.DIRECT
-    assert "yyyy-mm-dd" in row.template.lower()
+    assert "'%Y-%m-%d'" in row.template
 
 
 def test_to_timestamp_single_arg_is_passthrough_because_to_date_drops_time():

@@ -111,10 +111,10 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Set up .NET 8
+      - name: Set up .NET 10 LTS
         uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
-          dotnet-version: "8.0.x"
+          dotnet-version: "10.0.x"
 
       - name: Install uv
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2

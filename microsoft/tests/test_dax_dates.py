@@ -90,6 +90,29 @@ def _parses_everywhere(sql):
          "MONTH(placed_on) * 100 + DAY(placed_on)"),
         ('IF(QUARTER([Placed]) = 4, "Q4", "other")',
          "CASE WHEN QUARTER(placed_on) = 4 THEN 'Q4' ELSE 'other' END"),
+        # DATEDIFF: DAX and the spec both count the boundaries of the part crossed
+        # (apache/ossie#816), and the interval keyword may be written in any case.
+        ("DATEDIFF([Placed], DATE(2026, 1, 1), MONTH)",
+         "DATEDIFF(month, placed_on, DATE '2026-01-01')"),
+        ("DATEDIFF([Placed], [Placed], day)", "DATEDIFF(day, placed_on, placed_on)"),
+        ("DATEDIFF(DATE(2015, 12, 31), DATE(2016, 1, 1), YEAR)",
+         "DATEDIFF(year, DATE '2015-12-31', DATE '2016-01-01')"),
+        ("DATEDIFF(DATE(2026, 1, 1), [Placed], QUARTER)",
+         "DATEDIFF(quarter, DATE '2026-01-01', placed_on)"),
+        ("DATEDIFF([Stamp], [Stamp], HOUR)", "DATEDIFF(hour, created_at, created_at)"),
+        ("DATEDIFF([Stamp], [Stamp], SECOND)", "DATEDIFF(second, created_at, created_at)"),
+        ("DATEDIFF([Placed], DATE(2026, 1, 1), MONTH) + 1",
+         "DATEDIFF(month, placed_on, DATE '2026-01-01') + 1"),
+        # DATEDIFF is a function call, so it is an atom: it composes under *, DIVIDE and
+        # the right operand of - without parentheses.
+        ("DATEDIFF([Placed], DATE(2026, 1, 1), MONTH) * 2",
+         "DATEDIFF(month, placed_on, DATE '2026-01-01') * 2"),
+        ("2 * DATEDIFF([Placed], DATE(2026, 1, 1), MONTH)",
+         "2 * DATEDIFF(month, placed_on, DATE '2026-01-01')"),
+        ("1 - DATEDIFF([Placed], DATE(2026, 1, 1), MONTH)",
+         "1 - DATEDIFF(month, placed_on, DATE '2026-01-01')"),
+        ("DIVIDE(DATEDIFF([Placed], DATE(2026, 1, 1), DAY), 7)",
+         "DATEDIFF(day, placed_on, DATE '2026-01-01') / NULLIF(7, 0)"),
     ],
 )
 def test_date_functions_in_calculated_columns(dax, sql):
@@ -113,6 +136,19 @@ def test_date_functions_in_calculated_columns(dax, sql):
         # A date and a datetime combine as a datetime, so HOUR can read the result.
         ("HOUR(COALESCE(MAX('Sales'[Stamp]), DATE(2000, 1, 1)))",
          "HOUR(COALESCE(MAX(Sales.Stamp), DATE '2000-01-01'))"),
+        ("DATEDIFF(COALESCE(MIN('Sales'[OrderDate]), DATE(2000, 1, 1)), "
+         "COALESCE(MAX('Sales'[OrderDate]), DATE(2000, 1, 1)), DAY)",
+         "DATEDIFF(day, COALESCE(MIN(Sales.OrderDate), DATE '2000-01-01'), "
+         "COALESCE(MAX(Sales.OrderDate), DATE '2000-01-01'))"),
+        # Composition: the boundary count in a product, and under DIVIDE.
+        ("DATEDIFF(COALESCE(MIN('Sales'[OrderDate]), DATE(2000, 1, 1)), "
+         "COALESCE(MAX('Sales'[OrderDate]), DATE(2000, 1, 1)), DAY) * 2",
+         "DATEDIFF(day, COALESCE(MIN(Sales.OrderDate), DATE '2000-01-01'), "
+         "COALESCE(MAX(Sales.OrderDate), DATE '2000-01-01')) * 2"),
+        ("DIVIDE(DATEDIFF(COALESCE(MIN('Sales'[OrderDate]), DATE(2000, 1, 1)), "
+         "COALESCE(MAX('Sales'[OrderDate]), DATE(2000, 1, 1)), DAY), 7)",
+         "DATEDIFF(day, COALESCE(MIN(Sales.OrderDate), DATE '2000-01-01'), "
+         "COALESCE(MAX(Sales.OrderDate), DATE '2000-01-01')) / NULLIF(7, 0)"),
     ],
 )
 def test_date_functions_in_measures(dax, sql):
@@ -138,7 +174,16 @@ def test_date_functions_in_measures(dax, sql):
         ("EDATE([Placed], 1.5)", "integer literal number of months"),
         ("EOMONTH([Placed])", "EOMONTH takes 2 arguments"),
         ("YEAR([Placed], 1)", "YEAR takes 1 argument"),
-        ("DATEDIFF([Placed], [Placed], DAY)", "boundaries"),
+        # The spec's weeks start on Monday; DAX does not document DATEDIFF's week start.
+        ("DATEDIFF([Placed], [Placed], WEEK)", "week start"),
+        ("DATEDIFF([Placed], [Shipped], DAY)", "date that may be BLANK"),
+        ("DATEDIFF([Placed], [Stamp], DAY)", "a date and a datetime"),
+        # Hours between date-only values: HOUR is translated only for a datetime.
+        ("DATEDIFF([Placed], [Placed], HOUR)", "needs a datetime value"),
+        ("DATEDIFF([Placed], [Placed], 1)", "interval keyword"),
+        ("DATEDIFF([Placed], [Placed], FORTNIGHT)", "is not one of"),
+        ("VAR MONTH = 1 RETURN DATEDIFF([Placed], [Placed], MONTH)", "interval keyword"),
+        ("DATEDIFF([Placed], [Placed])", "DATEDIFF takes 3 arguments"),
         ("[Placed] + 1", "later tier"),
     ],
 )
@@ -162,6 +207,8 @@ def test_date_refusals_in_calculated_columns(dax, reason):
         ("DATE(2023, 2, 29)", "valid date"),
         ("DATE(YEAR(DATE(2024, 1, 1)), 1, 1)", "integer literals"),
         ("DATE(2024, 1)", "DATE takes 3 arguments"),
+        ("DATEDIFF(MIN('Sales'[OrderDate]), MAX('Sales'[OrderDate]), DAY)",
+         "date that may be BLANK"),
     ],
 )
 def test_date_refusals_in_measures(dax, reason):
@@ -200,9 +247,12 @@ _DATE_COLUMNS = (
      "expression": "HOUR([Logged])"},
     {"name": "BookedHour", "type": "calculated", "dataType": "double",
      "expression": "HOUR([Booked])"},
-    # An int64 calculated column stays DAX until the translator types whole numbers.
+    # A date part is a whole number, so it is translated in an int64 column too.
     {"name": "BookedYearWhole", "type": "calculated", "dataType": "int64",
      "expression": "YEAR([Booked])"},
+    # DATEDIFF is a whole number too.
+    {"name": "BookedDaysWhole", "type": "calculated", "dataType": "int64",
+     "expression": "DATEDIFF([Booked], DATE(2026, 1, 1), DAY)"},
 )
 
 
@@ -214,7 +264,71 @@ def test_import_reads_date_and_datetime_columns_from_the_format_string(bim):
     assert _dialects(_field(document, "BookedYear"))["OSSIE_SQL_2026"] == "YEAR(booked_on)"
     assert _dialects(_field(document, "LoggedHour"))["OSSIE_SQL_2026"] == "HOUR(logged_at)"
     assert list(_dialects(_field(document, "BookedHour"))) == ["DAX"]
-    assert list(_dialects(_field(document, "BookedYearWhole"))) == ["DAX"]
+    whole = _dialects(_field(document, "BookedYearWhole"))
+    assert whole["OSSIE_SQL_2026"] == "YEAR(booked_on)"
+    days = _dialects(_field(document, "BookedDaysWhole"))
+    assert days["OSSIE_SQL_2026"] == "DATEDIFF(day, booked_on, DATE '2026-01-01')"
+
+
+def test_an_annotated_time_column_does_not_translate_year(bim):
+    # The annotation wins over the format, as on import. Clock is portable Time,
+    # which has no year, so YEAR stays DAX instead of becoming YEAR(clock).
+    # A Date annotation likewise wins over a time-bearing format: YEAR still
+    # translates, and HOUR does not.
+    columns = (
+        {"name": "Clock", "dataType": "dateTime", "formatString": "Long Time",
+         "sourceColumn": "clock", "isNullable": False,
+         "annotations": [{"name": "UnderlyingDateTimeDataType", "value": "Time"}]},
+        {"name": "ClockYear", "type": "calculated", "dataType": "int64",
+         "expression": "YEAR([Clock])"},
+        {"name": "Opened", "dataType": "dateTime", "formatString": "Long Time",
+         "sourceColumn": "opened_on", "isNullable": False,
+         "annotations": [{"name": "UnderlyingDateTimeDataType", "value": "Date"}]},
+        {"name": "OpenedYear", "type": "calculated", "dataType": "int64",
+         "expression": "YEAR([Opened])"},
+        {"name": "OpenedHour", "type": "calculated", "dataType": "int64",
+         "expression": "HOUR([Opened])"},
+    )
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        document = build_ossie_document(_with_columns(bim, *columns), translate_dax=True)
+    assert _field(document, "Clock")["datatype"] == "Time"
+    assert _field(document, "Opened")["datatype"] == "Date"
+    assert _dialects(_field(document, "ClockYear")) == {"DAX": "YEAR([Clock])"}
+    assert _dialects(_field(document, "OpenedYear"))["OSSIE_SQL_2026"] == "YEAR(opened_on)"
+    assert _dialects(_field(document, "OpenedHour")) == {"DAX": "HOUR([Opened])"}
+
+
+def test_count_of_an_annotated_time_column_translates(bim):
+    # kind "time" is a non-boolean column, so COUNT and DISTINCTCOUNT follow the
+    # same rule as text, date and datetime. MIN and MAX already did.
+    model = _with_columns(
+        bim,
+        {"name": "Clock", "dataType": "dateTime", "formatString": "Long Time",
+         "sourceColumn": "clock",
+         "annotations": [{"name": "UnderlyingDateTimeDataType", "value": "Time"}]},
+    )
+    sales = next(table for table in model["model"]["tables"] if table["name"] == "Sales")
+    sales["measures"] = list(sales.get("measures") or []) + [
+        {"name": "Clock Count", "expression": "COUNT(Sales[Clock])"},
+        {"name": "Clock Distinct", "expression": "DISTINCTCOUNT(Sales[Clock])"},
+        {"name": "Clock Min", "expression": "MIN(Sales[Clock])"},
+        {"name": "Clock Max", "expression": "MAX(Sales[Clock])"},
+    ]
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        document = build_ossie_document(model, translate_dax=True)
+
+    def metric(name):
+        return next(item for item in document["metrics"] if item["name"] == name)
+
+    assert _field(document, "Clock")["datatype"] == "Time"
+    assert _dialects(metric("Clock Count"))["OSSIE_SQL_2026"] == "COUNT(Sales.Clock)"
+    assert _dialects(metric("Clock Distinct"))["OSSIE_SQL_2026"] == (
+        "(COUNT(DISTINCT Sales.Clock) + MAX(CASE WHEN Sales.Clock IS NULL THEN 1 ELSE 0 END))"
+    )
+    assert _dialects(metric("Clock Min"))["OSSIE_SQL_2026"] == "MIN(Sales.Clock)"
+    assert _dialects(metric("Clock Max"))["OSSIE_SQL_2026"] == "MAX(Sales.Clock)"
 
 
 # A calculated column stores its value converted to its declared type, so a date in a

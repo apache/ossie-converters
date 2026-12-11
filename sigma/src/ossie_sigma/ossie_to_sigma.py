@@ -23,6 +23,8 @@ import re
 from typing import Any, Optional, Union
 from uuid import NAMESPACE_URL, uuid5
 
+import sqlglot
+from sqlglot.errors import ParseError, TokenError
 from ossie import (
     OssieDataset,
     OssieField,
@@ -138,6 +140,42 @@ def _export_name(name: Optional[str], ext: dict[str, Any]) -> Optional[str]:
     # Without an alias, the importer used the ID as the unnamed object's name.
     # Only imported objects carry an `id`, so any other name was written in Ossie.
     return None if ext.get("id") and name == ext["id"] else name
+
+
+def _dataset_metric_issue(metric: OssieMetric, dataset_name: str) -> ConverterIssue | None:
+    """Check the SQL fallback only when no native Sigma formula takes precedence."""
+    native = (_sigma_ext(metric) or {}).get("native") or {}
+    formula = native.get("formula") if isinstance(native, dict) else None
+    if isinstance(formula, str) and formula.strip():
+        return None
+    if sigma_dialect_text(metric.expression) is not None:
+        return None
+    sql = preferred_sql_expression(metric.expression)
+    if sql is None:
+        return None
+    try:
+        tree = sqlglot.parse_one(sql.expression, read=SQL_DIALECT_READERS[sql.dialect])
+    except (ParseError, TokenError):
+        return None
+    for column in tree.find_all(sqlglot.exp.Column):
+        if not column.table:
+            continue
+        if len(column.parts) == 2 and column.table.casefold() == "source":
+            return ConverterIssue(
+                ConverterIssueType.EXPRESSION_NOT_TRANSLATABLE,
+                f"{dataset_name}.{metric.name}",
+                "Metric references source.column. Sigma metrics must reference modeled "
+                "element columns, and this converter cannot prove which physical column "
+                "the source reference denotes, so the metric was omitted.",
+            )
+        if len(column.parts) != 2 or column.table != dataset_name:
+            return ConverterIssue(
+                ConverterIssueType.CROSS_DATASET_METRIC_DROPPED,
+                f"{dataset_name}.{metric.name}",
+                f"Metric references {column.sql()} outside its declaring dataset "
+                f"{dataset_name!r} and was omitted.",
+            )
+    return None
 
 
 def _resolve_formula(
@@ -264,6 +302,14 @@ class OssieToSigmaConverter:
                     continue
             metrics_by_element.setdefault(element_id, []).append(metric)
 
+        for dataset in model.datasets:
+            for metric in dataset.metrics or []:
+                issue = _dataset_metric_issue(metric, dataset.name)
+                if issue is not None:
+                    issues.append(issue)
+                    continue
+                metrics_by_element.setdefault(dataset_element_id[dataset.name], []).append(metric)
+
         relationships_by_element: dict[str, list[OssieRelationship]] = {}
         for rel in model.relationships or []:
             ext = _sigma_ext(rel) or {}
@@ -336,6 +382,7 @@ class OssieToSigmaConverter:
         columns = []
         dependencies_by_field: dict[str, set[str]] = {}
         columns_by_field: dict[str, dict[str, Any]] = {}
+        omitted_fields: set[str] = set()
         for field in dataset.fields or []:
             dependencies: set[str] = set()
             field_ext = _sigma_ext(field) or {}
@@ -347,6 +394,7 @@ class OssieToSigmaConverter:
                 modeled_dependencies=dependencies,
             )
             if column is None:
+                omitted_fields.add(field.name)
                 continue
             if (sigma_dialect_text(field.expression) is not None
                     or "formula" in (field_ext.get("native") or {})):
@@ -395,6 +443,7 @@ class OssieToSigmaConverter:
         for name in sorted(remaining):
             columns.remove(columns_by_field[name])
             field_ids.pop(name, None)
+            omitted_fields.add(name)
             issues.append(ConverterIssue(
                 ConverterIssueType.EXPRESSION_NOT_TRANSLATABLE,
                 f"{dataset.name}.{name}",
@@ -424,14 +473,15 @@ class OssieToSigmaConverter:
 
         metrics = [self._build_metric(m, dataset.name, issues) for m in metrics_by_element.get(element_id, [])]
         metrics = [m for m in metrics if m is not None]
-        if remaining:
+        if omitted_fields:
+            omitted_names = {name.casefold() for name in omitted_fields}
             valid_metrics = []
             for metric in metrics:
                 try:
                     references = column_references(metric["formula"])
                     missing = any(
                         ref.table in (None, dataset.name)
-                        and ref.column.casefold() in {name.casefold() for name in remaining}
+                        and ref.column.casefold() in omitted_names
                         for ref in references
                     )
                 except FormulaParseError:
@@ -445,6 +495,26 @@ class OssieToSigmaConverter:
                 else:
                     valid_metrics.append(metric)
             metrics = valid_metrics
+        # A native id is Sigma's identity for a metric. A model-scoped metric and a
+        # dataset-scoped metric can target the same element and synthesize the same
+        # id, so do not emit a document Sigma cannot distinguish. The first metric is
+        # retained deterministically after invalid metrics are pruned (model-scoped
+        # metrics preserve their prior order).
+        metric_ids: set[str] = set()
+        unique_metrics: list[dict[str, Any]] = []
+        for metric in metrics:
+            metric_id = metric["id"]
+            if metric_id in metric_ids:
+                issues.append(ConverterIssue(
+                    ConverterIssueType.METRIC_COLLISION_DROPPED,
+                    f"{dataset.name}.{metric.get('name', metric_id)}",
+                    f"Multiple metrics targeting Sigma element {element_id!r} have id {metric_id!r}; "
+                    "the later metric was omitted because Sigma metric ids must be unique within an element.",
+                ))
+                continue
+            metric_ids.add(metric_id)
+            unique_metrics.append(metric)
+        metrics = unique_metrics
         if metrics:
             element["metrics"] = metrics
 

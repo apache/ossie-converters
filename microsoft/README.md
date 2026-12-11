@@ -64,6 +64,8 @@ Microsoft's Tabular Object Model (TOM) can load and structurally validate export
 `model.bim` files, serialize them to canonical TMDL, and read a split TMDL Power BI
 project back into TMSL, entirely offline. It is deliberately optional because TOM is
 proprietary Microsoft-licensed software. TMSL conversion remains independent of .NET.
+Install the **.NET 10 LTS SDK** before restoring TOM. If you already have a `.tom/`
+directory from an earlier version, rerun the restore command to update its runtime config.
 
 ```bash
 uv sync --extra tom
@@ -81,9 +83,9 @@ result.raise_for_errors()
 ```
 
 Set `OSSIE_MICROSOFT_TOM_ASSEMBLIES` when the assemblies live somewhere other than
-`.tom/assemblies`. The assemblies target `net8.0` and are platform-neutral for offline
-validation, so this works on Linux, macOS and Windows; the only native payload in the
-package is the MSAL authentication broker, which offline validation never loads. This
+`.tom/assemblies`. The converter hosts TOM on .NET 10 and works offline on
+Linux, macOS and Windows; the only native payload in the package is the MSAL
+authentication broker, which offline validation never loads. This
 validation checks TMSL structure and object references. **Offline
 TOM does not parse or validate DAX**, including syntax, function names, arity, or column
 references, so use a separate DAX parser when that guarantee is required.
@@ -428,6 +430,7 @@ including failed output writes, produce an `Error: ...` diagnostic and exit 1.
 | `column.sourceColumn` | field `expression` (`ANSI_SQL` dialect) |
 | calculated `column.expression` | field `expression` (`DAX` dialect) |
 | `column.dataType` | field `datatype` |
+| `dateTime` column with `UnderlyingDateTimeDataType: Date` / `Time` annotation | field `datatype: Date` / `Time` |
 | `column.isKey` / `column.isUnique` | `primary_key` / `unique_keys` |
 | temporal `dataType` or `dataCategory: Time` | `field.dimension.is_time` |
 | `table.measures[]` | `datasets[].metrics` when the measure aggregates one dataset; otherwise model-root `metrics[]` (`DAX` dialect). Export places each dataset-scoped metric on its declaring table and resolves unqualified SQL names there. Measure names are unique model-wide in Power BI; export renames collisions `_2`, `_3`, … |
@@ -448,11 +451,14 @@ Concretely:
   exact also gets an `OSSIE_SQL_2026` expression, with the DAX kept beside it (see below).
 - On export, a metric becomes a measure from `DAX` or a supported SQL-to-DAX
   translation. Untranslatable SQL gets a warning and an annotated `BLANK()` measure.
-- A field expression becomes a TMSL `sourceColumn` only when it is a plain column
-  reference, which is exactly what `sourceColumn` means. SQL concatenation can become
-  a calculated column; other computed SQL is reported and emitted as an annotated
-  `BLANK()` column. (A `sourceColumn` the source query spells with spaces, a hyphen
-  or a leading digit is preserved and replayed verbatim.)
+- A field expression becomes a TMSL `sourceColumn` only when it is a single column
+  reference — either a bare identifier or a single quoted identifier (double-quoted
+  in `ANSI_SQL`, `OSSIE_SQL_2026`, or `SNOWFLAKE`, or backtick-quoted in `DATABRICKS`
+  or `BIGQUERY`), which exports with its exact unquoted spelling. On import, a
+  `sourceColumn` that is not a bare identifier (such as one with spaces, a hyphen, or
+  a leading digit) is written as a double-quoted `ANSI_SQL` identifier while its
+  unquoted name is preserved in the stash. SQL concatenation can become a calculated
+  column; other computed SQL is reported and emitted as an annotated `BLANK()` column.
 
 The reason is that a partial rewrite fails silently. An unrecognized function passed
 through unchanged, a `CAST` quietly dropped, or an aggregate distributed across a join
@@ -507,20 +513,27 @@ date-only, time-only or timezone-aware member: every temporal value is stored as
 | `decimal` | `Decimal` | "Fixed Decimal Number": exact, 19 digits, 4 after the point; narrowed, and reported unless the column was imported from Power BI |
 | `double` | `Float` | "Decimal Number": 64-bit floating point, approximate |
 | `boolean` | `Boolean` | |
-| `dateTime` | `DateTime`, or `Date` when the format string has no time part | |
+| `dateTime` | `DateTime`, `Date`, or `Time` | Desktop's `UnderlyingDateTimeDataType` annotation takes precedence; otherwise a date-only format maps to `Date` |
 | `binary`, `variant` | `Opaque` | no portable equivalent; reported |
 | `automatic`, `unknown` | *(omitted)* | the engine has not resolved a type |
 
 Consequences worth knowing:
 
-- **Date-only intent lives in the format string.** A `dateTime` column formatted with
-  only date tokens is imported as `Date`; an exported `Date` field gets a date-only
-  format string back. Quoted literals and backslash escapes are stripped before tokens
-  are detected, so the `h` in `"month" mmm yyyy` is display text, not an hour token. Note
+- **Date-only formatting is the fallback.** An unannotated `dateTime` column formatted
+  with only date tokens is imported as `Date`; an exported `Date` field gets a date-only
+  format string if none was preserved. A preserved date-only format is dropped when
+  the exported type is `DateTime` or `DateTimeTz` and no annotation still overrides it,
+  so the next import does not infer `Date` again.
+  Quoted literals and backslash escapes are stripped
+  before tokens are detected, so the `h` in `"month" mmm yyyy` is display text, not an hour token. Note
   also that in these VBA-style format strings `m` means *month* unless it directly
   follows an hour token, which is why minutes are written `n`.
-- **`Time` and `DateTimeTz` do not survive export.** They collapse onto `dateTime`,
-  gaining a date part or losing a UTC offset respectively. Both cases are reported.
+- **`Time` round-trips as a logical type.** Export writes a `dateTime` column with the
+  `UnderlyingDateTimeDataType` annotation set to `Time`. The converter still warns when
+  exporting an authored `Time` field because Power BI stores it with a date part. A
+  time-only display format alone does not change an unannotated `DateTime` into `Time`.
+- **`DateTimeTz` does not survive export.** It maps to `dateTime` and loses the UTC
+  offset; the converter reports this.
 - **`Decimal` does not survive export beyond 4 decimal places.** Power BI's "Fixed
   Decimal Number" is exact to 19 digits with exactly 4 after the point, while an Apache
   Ossie `Decimal` leaves precision and scale unspecified, so the converter cannot prove a
@@ -679,6 +692,24 @@ away from zero, for a literal `d` of at least 0 (the spec defines `d` as decimal
 DAX also accepts a negative `d`). `SUBSTITUTE` and `EXACT` are not translated:
 both are case-sensitive in DAX, and whether `REPLACE` or a text comparison is depends on
 the engine's collation, which the spec does not fix.
+
+**Fixed-decimal rounding is not reproduced.** A Power BI `decimal` column ("Fixed Decimal
+Number") has four decimal places, and DAX rounds some arithmetic on it to four places: a
+fixed decimal times a non-whole number (`[Price] * 1.2`), and a fixed decimal divided by a
+number (`[Price] / 3`). The translated SQL does not round. So a translated measure such as
+`SUM('Sales'[Price]) * 1.2`, which becomes `SUM(Sales.Price) * 1.2`, can differ from the DAX
+result from the fifth decimal place on: by at most 0.00005 per rounded operation, and a
+chain of such operations can add up. For example, a price of 10.0001 times 1.2 is 12.00012
+in SQL and 12.0001 in DAX.
+
+The converter does not warn about these measures and does not add `ROUND`. A measure
+declares no type, so the converter does not know that an aggregate over a `decimal` column
+is a fixed decimal; the difference is documented here instead. Calculated columns are
+stricter: a `decimal` column whose expression would need this rounding stays DAX (see
+below). Multiplying a fixed decimal by a whole number, and multiplying two fixed decimals,
+are not rounded to four places by DAX, so they agree with the SQL. `DIVIDE` is translated to
+the same SQL as `/`; whether DAX rounds its result the same way is not verified.
+
 Every other DAX function is refused with a reason, most of them from a per-function
 registry, for example:
 
@@ -694,9 +725,15 @@ spec's field expressions refer to source columns, not to other fields; a referen
 calculated column is expanded inline. A calculated column stores its value converted to
 its declared `dataType`, so a column whose expression is of another kind than that type
 (a number in a column declared as text) stays DAX. A calculated column declared `int64`
-or `decimal` always stays DAX, because DAX converts its value to a whole number or to a
-fixed decimal and the translator does not type numbers that finely yet; `double`,
-`string` and `boolean` columns are translated, and `automatic` or `unknown` declare
+holds a whole number and one declared `decimal` a fixed decimal, so it is translated
+only when its expression is one already by DAX's own typing, and no conversion is
+needed: integer literals, `int64` columns, `LEN` and the date parts are whole numbers,
+`decimal` columns are fixed decimals, `+`, `-` and `*` of whole numbers give a whole
+number, and `+` and `-` of fixed decimals and whole numbers, and `*` of a fixed decimal
+and a whole number, give a fixed decimal (a whole number also fits a `decimal` column).
+Any other number there (`/`, `DIVIDE`, a math function, a literal with a decimal point,
+a `double` column) stays DAX, because DAX would round or truncate it. `double`, `string`
+and `boolean` columns are translated as before, and `automatic` or `unknown` declare
 nothing. An aggregate (which in a calculated
 column ranges over the whole table), a measure, a column of another table (`RELATED`),
 and `TRIM`, `SUBSTITUTE`, `EXACT`, `VALUE`, `FIND`, `SEARCH` and `CONTAINSSTRING` are
@@ -705,13 +742,18 @@ refused with a reason.
 Date functions, in measures and calculated columns, again only for a date that can never
 be BLANK (DAX reads BLANK as 30 December 1899, SQL gives NULL): `YEAR`, `QUARTER`,
 `MONTH` and `DAY` of a date or datetime, `HOUR`, `MINUTE` and `SECOND` of a datetime
-(a `dateTime` column with a date-only format string is a date, as on import),
+(a `dateTime` column uses the same precedence as import: the
+`UnderlyingDateTimeDataType` annotation wins, and otherwise a date-only format string
+is a date; an annotated `Time` column keeps these functions as DAX),
 `DATE(y, m, d)` with literals for a valid date from 1900 on (-> `DATE 'YYYY-MM-DD'`),
 `EDATE(date, n)` -> `DATEADD(month, n, date)` for a date, and `EOMONTH(date, n)` -> the
-day before the first of the month `n + 1` months on. `DATEDIFF` is refused: DAX counts
-the interval boundaries crossed, and the spec does not say whether its `DATEDIFF` does (apache/ossie#743).
-In a calculated column the date parts are translated when the column is declared `double`;
-declared `int64` it stays DAX for now, like every `int64` calculated column.
+day before the first of the month `n + 1` months on. `DATEDIFF(date1, date2, interval)`
+-> `DATEDIFF(part, date1, date2)`: both count the boundaries of the part crossed
+(apache/ossie#816). Both values must be of the same kind, and `HOUR`, `MINUTE` and `SECOND`
+are counted only between datetimes. `WEEK` is refused: the spec's weeks start on Monday,
+and DAX does not document the week start of `DATEDIFF`.
+In a calculated column the date parts and `DATEDIFF` are whole numbers, so they are
+translated in a column declared `int64` as well as in one declared `double`.
 
 ```
 LEFT([Code], 2)             ->  LEFT(code, 2)          (Code: isNullable false)
@@ -720,6 +762,10 @@ LEFT([Code], 2)             ->  LEFT(code, 2)          (Code: isNullable false)
                                 declared as text and its expression is a number value
 [Amount] / 3                ->  refused in a column declared as int64: DAX stores a
                                 whole number there, amount / 3 is not one
+[Quantity] * 2              ->  quantity * 2           (Quantity and the column: int64)
+[Quantity] * [Price]        ->  quantity * price       (Price and the column: decimal)
+[Price] * 1.2               ->  refused in a column declared as decimal: DAX rounds
+                                the product to four decimal places
 YEAR([Booked])              ->  YEAR(booked_on)        (Booked: a date, isNullable false)
 YEAR(MAX('Sales'[Date]))    ->  refused: a date that may be BLANK
 ```

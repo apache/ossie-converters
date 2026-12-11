@@ -47,7 +47,7 @@ The mapping and its limitations are documented in the ohi LinkML docs: [Ossie to
 - `owl:hasKey` becomes `identify_by`, a class defined by `owl:oneOf` becomes a value type that lists its values, and datatype restrictions become value ranges.
 - Labels fill the verbalizations and comments the descriptions.
 - A property with no `rdfs:domain` is dropped, since an Ossie relationship belongs to a concept. Things the import does not read, such as individuals outside an enumeration, property chains and general class axioms, are reported once per kind with `warnings.warn`. `owl:imports` are not followed.
-- A pattern (`xsd:pattern`) becomes a `REGEXP_LIKE(...)` formula, which the expression language defines but the `apache-ossie-ontology` parser cannot read yet. Building the runtime model from such an ontology fails, unless formulas are kept as raw text with `OwlToOssieConverter(formula_factory=FormulaFactory())` (from `ossie_ontology.model`). See: https://github.com/apache/ossie-converters/issues/267
+- A pattern (`xsd:pattern`) becomes a `REGEXP_LIKE(...)` formula, which the `apache-ossie-ontology` parser supports when building the runtime model. Raw-formula conversion remains available through `OwlToOssieConverter(formula_factory=FormulaFactory())` (from `ossie_ontology.model`).
 
 ## Prerequisites
 
@@ -124,7 +124,7 @@ uv run python scripts/owl_to_ossie.py path/to/ontology.ttl
 uv run python scripts/owl_to_ossie.py --name MyOntology path/to/ontology.ttl
 # Labels and comments in German, for ontologies that carry translations:
 uv run python scripts/owl_to_ossie.py --metadata-language de path/to/ontology.ttl
-# Without parsing formulas in the check, for ontologies with patterns:
+# Optionally preserve formulas as raw text during validation:
 uv run python scripts/owl_to_ossie.py --raw-formulas path/to/ontology.ttl
 ```
 

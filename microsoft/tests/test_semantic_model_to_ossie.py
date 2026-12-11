@@ -17,6 +17,7 @@
 
 """Tests for the Power BI (TMSL ``model.bim``) -> Apache Ossie converter."""
 
+import importlib.util
 import json
 import logging
 import warnings
@@ -319,6 +320,135 @@ def test_plain_column_uses_source_column_as_sql(model):
     assert _expression(amount, "ANSI_SQL") == "amount"
     assert amount["datatype"] == "Decimal"
     assert amount["description"] == "Extended sales amount"
+
+
+@pytest.mark.parametrize(
+    ("source_column", "expected_sql"),
+    [
+        # Issue 407 and ANSI SQL:2003 delimited identifiers: names outside bare
+        # [A-Za-z_][A-Za-z0-9_]* must be double-quoted with embedded " doubled.
+        ("Unit Physical Id", '"Unit Physical Id"'),
+        ("Sales-Amount", '"Sales-Amount"'),
+        ("123Code", '"123Code"'),
+        ("col%", '"col%"'),
+        ("a/b", '"a/b"'),
+        ("!flag", '"!flag"'),
+        ("#id", '"#id"'),
+        ("a.b", '"a.b"'),
+        ('a"b', '"a""b"'),
+        ("Кол-во (шт)", '"Кол-во (шт)"'),
+        ("id\n", '"id\n"'),
+    ],
+)
+def test_non_identifier_source_column_is_quoted_in_ansi_sql(source_column, expected_sql):
+    bim = {
+        "name": "m",
+        "model": {
+            "tables": [
+                {
+                    "name": "f",
+                    "columns": [
+                        {"name": "C", "dataType": "string", "sourceColumn": source_column}
+                    ],
+                }
+            ]
+        },
+    }
+    ossie = build_ossie_document(bim)
+    field = _field(_dataset(ossie, "f"), "C")
+    assert _expression(field, "ANSI_SQL") == expected_sql
+    assert read_stash(field)["sourceColumn"] == source_column
+
+
+def test_column_without_source_column_quotes_its_name_when_needed():
+    # Issue 407: when TMSL omits sourceColumn, the column name is the source column
+    # and must still be quoted in ANSI_SQL if it is not a bare identifier.
+    bim = {
+        "name": "m",
+        "model": {
+            "tables": [
+                {
+                    "name": "f",
+                    "columns": [{"name": "Unit Physical Id", "dataType": "int64"}],
+                }
+            ]
+        },
+    }
+    ossie = build_ossie_document(bim)
+    field = _field(_dataset(ossie, "f"), "Unit Physical Id")
+    assert _expression(field, "ANSI_SQL") == '"Unit Physical Id"'
+    assert read_stash(field)["sourceColumn"] == "Unit Physical Id"
+
+
+def test_imported_quoted_source_columns_pass_ossie_validator():
+    # Issue 407: imported ANSI_SQL expressions for columns with spaces or special
+    # characters must pass apache/ossie's own validation/validate.py (schema + SQL).
+    repo_root = Path(__file__).resolve().parents[2]
+    validator_path = next(
+        (
+            candidate
+            for candidate in (
+                repo_root / ".ossie-microsoft-spec" / "validation" / "validate.py",
+                repo_root / "ossie" / "validation" / "validate.py",
+            )
+            if candidate.exists()
+        ),
+        None,
+    )
+    if validator_path is None:
+        pytest.skip("ossie validator not found")
+
+    spec = importlib.util.spec_from_file_location("_ossie_validate_test", validator_path)
+    validator = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(validator)
+    assert validator.SQLGLOT_AVAILABLE
+
+    columns = [
+        {"name": "amount", "dataType": "double", "sourceColumn": "amount"},
+        {"name": "Unit Physical Id", "dataType": "int64", "sourceColumn": "Unit Physical Id"},
+        {"name": "Sales-Amount", "dataType": "decimal", "sourceColumn": "Sales-Amount"},
+        {"name": "123Code", "dataType": "string", "sourceColumn": "123Code"},
+        {"name": "Quoted", "dataType": "string", "sourceColumn": 'a"b'},
+        {"name": "Dotted", "dataType": "string", "sourceColumn": "a.b"},
+        {"name": "Cyrillic", "dataType": "int64", "sourceColumn": "Кол-во (шт)"},
+        {"name": "Bang", "dataType": "string", "sourceColumn": "!flag"},
+        {"name": "Hash", "dataType": "string", "sourceColumn": "#id"},
+        {"name": "Slash", "dataType": "string", "sourceColumn": "a/b"},
+        {"name": "Newline", "dataType": "string", "sourceColumn": "id\n"},
+    ]
+    bim = {
+        "name": "m",
+        "compatibilityLevel": 1600,
+        "model": {
+            "culture": "en-US",
+            "tables": [
+                {
+                    "name": "f",
+                    "columns": columns,
+                    "partitions": [
+                        {
+                            "name": "f",
+                            "mode": "import",
+                            "source": {
+                                "type": "m",
+                                "expression": (
+                                    'let Source = #table({"Unit Physical Id"}, {{1}}) in Source'
+                                ),
+                            },
+                        }
+                    ],
+                }
+            ],
+        },
+    }
+    doc = yaml.safe_load(convert_semantic_model_to_ossie(bim))
+    schema = json.loads(SCHEMA_PATH.read_text(encoding="utf-8"))
+    errors = [
+        err
+        for err in validator.validate_document(doc, schema)
+        if not isinstance(err, validator.ValidationWarning)
+    ]
+    assert errors == []
 
 
 def test_dax_string_literal_remains_a_calculated_column():

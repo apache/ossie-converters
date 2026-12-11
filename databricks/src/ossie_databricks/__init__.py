@@ -22,14 +22,17 @@ from ossie_databricks.convert import (
     convert_ossie_model_to_databricks,
 )
 from ossie_databricks.deploy import deploy_ossie_model_to_databricks
+from ossie_databricks.query import QueryError, compile_ossie_wide_table_query
 from ossie_databricks.result import ConversionError, ConversionWarning, Result, WarningCode
 from ossie_databricks.wrap import wrap_metric_view_in_ossie_model
 
 __all__ = [
     "ConversionError",
     "ConversionWarning",
+    "QueryError",
     "Result",
     "WarningCode",
+    "compile_ossie_wide_table_query",
     "convert_ossie_model_from_databricks",
     "convert_ossie_model_to_databricks",
     "deploy_ossie_model_to_databricks",

@@ -405,3 +405,17 @@ uv run --project ossie/python ossie/validation/validate.py /tmp/ossie-lightdash-
 These checks cover conversion, schema and SQL validation, and Lightdash
 compilation. They don't run warehouse queries or check a deployed project in
 the browser.
+
+### Relationship cardinality
+
+Direct joins import `many-to-one`, `one-to-many`, and `one-to-one` as Ossie
+`ManyToOne`, `OneToMany`, and `OneToOne`, with the declared endpoints and
+composite key order intact. Unsupported cardinalities are reported and the
+whole native join is kept in the Lightdash extension, without inventing its
+direct portable relationship. Chained equality pairs through already joined
+references can still derive separate portable edges; those references also
+remain available to subsequent joins.
+
+Both dbt schema and native model exports honor explicit Ossie cardinality,
+even if older Lightdash metadata says otherwise. Without an explicit value,
+legacy native metadata is retained; otherwise the default is `many-to-one`.

@@ -409,6 +409,11 @@ class LightdashToOssieConverter:
                         "to": edge.to_model,
                         "from_columns": edge.from_columns,
                         "to_columns": edge.to_columns,
+                        "cardinality": {
+                            "many-to-one": "ManyToOne",
+                            "one-to-many": "OneToMany",
+                            "one-to-one": "OneToOne",
+                        }.get(edge.extras.get("relationship")),
                         "nonportable_extensions": _lightdash_extension(edge.extras) or None,
                     }
                 )
@@ -727,8 +732,21 @@ class LightdashToOssieConverter:
             if not to_model:
                 stashed.append(join)
                 continue
+            # Even a native-only join introduces a reference that later
+            # chained joins may use; it need not create a portable edge itself.
             reference = join.get("alias") or to_model
             joined.add(reference)
+            native_cardinality = join.get("relationship")
+            unsupported_cardinality = native_cardinality is not None and native_cardinality not in (
+                "many-to-one", "one-to-many", "one-to-one"
+            )
+            if unsupported_cardinality:
+                issues.append(ConverterIssue(
+                    issue_type=ConverterIssueType.JOIN_CARDINALITY_UNSUPPORTED,
+                    element_name=f"{from_model} -> {to_model}",
+                ))
+            # Unsupported cardinality excludes this join's direct edge, not
+            # equality pairs through other references already in the explore.
             pairs = _JOIN_PAIR_RE.findall(join.get("sql_on") or "")
             direct_columns: Tuple[List[str], List[str]] = ([], [])
             chained: Dict[str, Tuple[List[str], List[str]]] = {}
@@ -749,7 +767,7 @@ class LightdashToOssieConverter:
             extras = {
                 key: value for key, value in join.items() if key not in _STRUCTURAL_JOIN_KEYS
             }
-            if direct_columns[0]:
+            if direct_columns[0] and not unsupported_cardinality:
                 direct.append(
                     _Edge(from_model, to_model, *direct_columns, reference, extras)
                 )
@@ -771,7 +789,9 @@ class LightdashToOssieConverter:
                 original_pairs == rebuilt_pairs
                 and not residue.replace("AND", "").replace("and", "").strip()
             )
-            if not direct_columns[0] and not chained:
+            if unsupported_cardinality:
+                stashed.append(join)
+            elif not direct_columns[0] and not chained:
                 issues.append(
                     ConverterIssue(
                         issue_type=ConverterIssueType.JOIN_SQL_UNPARSED,

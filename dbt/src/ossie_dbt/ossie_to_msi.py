@@ -22,6 +22,7 @@ import sqlglot
 from sqlglot import exp
 
 from ossie import (
+    OssieCardinality,
     OssieNonportableExtension,
     OssieDataset,
     OssieDataType,
@@ -358,15 +359,20 @@ class OssieToMSIConverter:
                         "MetricFlow entities cannot represent composite keys losslessly"
                     )
 
+        foreign = set()
+        for relationship in ossie_sm.relationships or []:
+            foreign_dataset = relationship.from_dataset
+            foreign_columns = relationship.from_columns
+            if relationship.cardinality is OssieCardinality.ONE_TO_MANY:
+                foreign_dataset = relationship.to
+                foreign_columns = relationship.to_columns
+            if foreign_dataset == dataset.name:
+                foreign.update(foreign_columns)
+
         return _KeySets(
             primary=set(dataset.primary_key or []),
             unique={col for keys in (dataset.unique_keys or []) for col in keys},
-            foreign={
-                col
-                for rel in (ossie_sm.relationships or [])
-                if rel.from_dataset == dataset.name
-                for col in rel.from_columns
-            },
+            foreign=foreign,
         )
 
     def _classify_field(
