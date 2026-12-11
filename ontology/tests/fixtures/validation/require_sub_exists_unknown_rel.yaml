@@ -17,8 +17,8 @@
 
 version: 0.3.0.dev0
 name: Sample model
-ontology:
-  - concept: Person
+concepts:
+  - name: Person
     type: EntityType
     identify_by: [ssn]
     requires:
@@ -32,7 +32,7 @@ ontology:
         roles: [{concept: PersonName}]
         verbalizes: ['{Person} has {PersonName}']
         multiplicity: ManyToOne
-  - concept: Company
+  - name: Company
     type: EntityType
     identify_by: [taxId]
     relationships:
@@ -44,15 +44,15 @@ ontology:
         roles: [{concept: Revenue}]
         verbalizes: ['{Company} has {Revenue}']
         multiplicity: ManyToOne
-  - concept: SocialSecurityNr
+  - name: SocialSecurityNr
     type: ValueType
     extends: [Integer]
-  - concept: PersonName
+  - name: PersonName
     type: ValueType
     extends: [String]
-  - concept: TaxId
+  - name: TaxId
     type: ValueType
     extends: [Integer]
-  - concept: Revenue
+  - name: Revenue
     type: ValueType
     extends: [Decimal]

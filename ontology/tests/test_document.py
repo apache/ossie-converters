@@ -35,8 +35,8 @@ from ossie_ontology.model import Concept, ConceptType, OssieOntology, Relationsh
 _DOCUMENT = """
 version: 0.3.0.dev0
 name: Sales
-ontology:
-- concept: Order
+concepts:
+- name: Order
   type: EntityType
   identify_by: [id]
   relationships:
@@ -84,15 +84,15 @@ def test_converters_round_trip_the_document():
     assert OssieOntologyModel.from_ossie_yaml(exported.to_ossie_yaml()) == document.model_copy(
         update={"ontology_mappings": named}
     )
-    assert exported.ontology[0].type is OssieConceptType.ENTITY_TYPE
+    assert exported.concepts[0].type is OssieConceptType.ENTITY_TYPE
 
 
 def test_export_omits_empty_optional_lists_but_keeps_required_ones():
     document = OssieOntologyModel.from_ossie_yaml("""
 version: 0.3.0.dev0
 name: Empty
-ontology:
-- concept: Thing
+concepts:
+- name: Thing
   type: EntityType
   relationships:
   - name: flag
@@ -104,8 +104,8 @@ ontology:
     assert exported == {
         "version": "0.3.0.dev0",
         "name": "Empty",
-        "ontology": [{
-            "concept": "Thing",
+        "concepts": [{
+            "name": "Thing",
             "type": "EntityType",
             # Required by the schema, so an empty one is still written.
             "relationships": [{"name": "flag", "verbalizes": []}],
@@ -141,8 +141,8 @@ annotations:
   meta:
     nested: true
     empty: null
-ontology:
-- concept: Person
+concepts:
+- name: Person
   type: EntityType
   annotations:
     rdfs:label: Person

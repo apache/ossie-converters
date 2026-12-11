@@ -19,8 +19,8 @@ version: 0.3.0.dev0
 name: RETAIL_REFACTORED
 description: Retail ontology with employees, stores, products, transactions, orders,
   payments, and weekly sales facts.
-ontology:
-- concept: Payment
+concepts:
+- name: Payment
   type: EntityType
   description: Order Payment.
   identify_by:
@@ -44,7 +44,7 @@ ontology:
     multiplicity: ManyToOne
     verbalizes:
     - '{Payment} has amount {Decimal}'
-- concept: CashPayment
+- name: CashPayment
   type: EntityType
   description: Payment made in cash.
   extends:
@@ -64,7 +64,7 @@ ontology:
     multiplicity: ManyToOne
     verbalizes:
     - '{CashPayment} has change {Decimal}'
-- concept: CardPayment
+- name: CardPayment
   type: EntityType
   description: Payment made by card.
   extends:
@@ -84,7 +84,7 @@ ontology:
     multiplicity: ManyToOne
     verbalizes:
     - '{CardPayment} has card holder name {String}'
-- concept: OrderLineItem
+- name: OrderLineItem
   type: EntityType
   description: LineItem in an Order.
   identify_by:
@@ -142,7 +142,7 @@ ontology:
     - discounted_amount == Amount(OrderLineItem.lineitem_extended_price - OrderLineItem.lineitem_discount)
     verbalizes:
     - '{OrderLineItem} has discounted amount {Amount:discounted_amount}'
-- concept: Order
+- name: Order
   type: EntityType
   description: Order in a Store.
   identify_by:
@@ -160,7 +160,7 @@ ontology:
     multiplicity: ManyToOne
     verbalizes:
     - '{Order} has {Date}'
-- concept: Transaction
+- name: Transaction
   type: EntityType
   description: Transaction registered by a point-of-sale terminal.
   identify_by:
@@ -234,7 +234,7 @@ ontology:
     - Transaction.registeredBy(Terminal) AND Terminal.deployedTo(Store) AND Store.storeToManager(Employee)
     verbalizes:
     - '{Transaction} associated with store manager {Employee}'
-- concept: Terminal
+- name: Terminal
   type: EntityType
   description: A point-of-sale terminal for conducting retail transactions.
   identify_by:
@@ -252,7 +252,7 @@ ontology:
     multiplicity: ManyToOne
     verbalizes:
     - '{Terminal} is deployed to {Store}'
-- concept: Store
+- name: Store
   type: EntityType
   description: Physical store that offers items for sale to the public.
   identify_by:
@@ -298,7 +298,7 @@ ontology:
       Item, Amount) AND Terminal.deployedTo(Store) GROUP BY Item, Store] * 1.1)
     verbalizes:
     - '{Store} reports returns of {Item} for 10%-marked-up average {Amount:amt}'
-- concept: Region
+- name: Region
   type: EntityType
   description: Region of a country.
   identify_by:
@@ -310,7 +310,7 @@ ontology:
     multiplicity: OneToOne
     verbalizes:
     - '{Region} is identified by {RegionName}'
-- concept: Class
+- name: Class
   type: EntityType
   description: Class of the Product.
   identify_by:
@@ -334,7 +334,7 @@ ontology:
     multiplicity: OneToOne
     verbalizes:
     - '{Class} has {ClassLabel}'
-- concept: ClassLabel
+- name: ClassLabel
   type: EntityType
   description: ClassLabel of the Product.
   identify_by:
@@ -346,7 +346,7 @@ ontology:
     multiplicity: OneToOne
     verbalizes:
     - '{ClassLabel} is identified by {ClassLabelName}'
-- concept: Category
+- name: Category
   type: EntityType
   description: Category of the Product.
   identify_by:
@@ -358,7 +358,7 @@ ontology:
     multiplicity: OneToOne
     verbalizes:
     - '{Category} is identified by {CategoryName}'
-- concept: Item
+- name: Item
   type: EntityType
   description: An item for sale at a retailer.
   identify_by:
@@ -421,7 +421,7 @@ ontology:
     multiplicity: ManyToOne
     verbalizes:
     - '{Item} sold at {Store} for total {Decimal}'
-- concept: Employee
+- name: Employee
   type: EntityType
   description: Employee of the company.
   identify_by:
@@ -452,7 +452,7 @@ ontology:
     multiplicity: ManyToOne
     verbalizes:
     - '{Employee} has last name {String}'
-- concept: PermanentEmployee
+- name: PermanentEmployee
   type: EntityType
   description: Employee with indefinite contract.
   extends:
@@ -464,7 +464,7 @@ ontology:
     multiplicity: ManyToOne
     verbalizes:
     - '{PermanentEmployee} has monthly salary {Integer}'
-- concept: Contractor
+- name: Contractor
   type: EntityType
   description: Employee with temporary contract.
   extends:
@@ -476,70 +476,70 @@ ontology:
     multiplicity: ManyToOne
     verbalizes:
     - '{Contractor} is paid hourly {Integer}'
-- concept: PaymentId
+- name: PaymentId
   type: ValueType
   description: Unique id for a Payment.
   extends:
   - Integer
-- concept: OrderNr
+- name: OrderNr
   type: ValueType
   description: Unique id for an Order.
   extends:
   - Integer
-- concept: RegionName
+- name: RegionName
   type: ValueType
   description: Unique name for a Region.
   extends:
   - String
-- concept: ClassLabelName
+- name: ClassLabelName
   type: ValueType
   description: Unique name for a ClassLabel.
   extends:
   - String
-- concept: CategoryName
+- name: CategoryName
   type: ValueType
   description: Unique name for a Category.
   extends:
   - String
-- concept: ClassNr
+- name: ClassNr
   type: ValueType
   description: Unique number generated for Class.
   extends:
   - Integer
-- concept: UniversalProductCode
+- name: UniversalProductCode
   type: ValueType
   description: 12-digit number used for tracking trade items.
   extends:
   - Integer
   requires:
   - 0 < UniversalProductCode AND UniversalProductCode <= 999999999999
-- concept: TransactionNr
+- name: TransactionNr
   type: ValueType
   description: Unique transaction number generated by a point-of-sale terminal.
   extends:
   - Integer
   requires:
   - TransactionNr > 0
-- concept: StoreNr
+- name: StoreNr
   type: ValueType
   description: Unique identifier for a physical store.
   extends:
   - Integer
-- concept: RegisterId
+- name: RegisterId
   type: ValueType
   description: Unique identifier for point-of-sale terminals (cash registers).
   extends:
   - Integer
   requires:
   - RegisterId > 0
-- concept: EmployeeNr
+- name: EmployeeNr
   type: ValueType
   description: Unique company-assigned employee number.
   extends:
   - Integer
   requires:
   - EmployeeNr > 0
-- concept: Amount
+- name: Amount
   type: ValueType
   description: Amount of money exchanged in return for some item(s).
   extends:

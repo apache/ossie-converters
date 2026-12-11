@@ -105,11 +105,10 @@ class OBMLtoOssieOntology:
         rel_links: dict[str, list[tuple[str, str, str | None]]] = {}
 
         for do_name, do_obj in data_objects.items():
-            concept: dict[str, Any] = {"name": do_name, "type": "EntityType"}
+            component: dict[str, Any] = {"name": do_name, "type": "EntityType"}
             desc = do_obj.get("description") or do_obj.get("comment")
             if desc:
-                concept["description"] = desc
-            component: dict[str, Any] = {"concept": concept}
+                component["description"] = desc
 
             relationships: list[dict[str, Any]] = []
             used_names: set[str] = set()
@@ -203,7 +202,7 @@ class OBMLtoOssieOntology:
             ontology_doc["description"] = model_desc
         if self.ai_instructions:
             ontology_doc["ai_context"] = {"instructions": self.ai_instructions}
-        ontology_doc["ontology"] = ontology
+        ontology_doc["concepts"] = ontology
         ontology_doc["ontology_mappings"] = [
             {
                 "name": f"{self.model_name}_map",

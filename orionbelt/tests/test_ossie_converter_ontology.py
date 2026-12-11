@@ -88,11 +88,11 @@ class TestOntologyStructure:
         assert doc["version"] == "0.3.0.dev0"
         assert doc["name"] == "sales"
 
-        names = {c["concept"]["name"] for c in doc["ontology"]}
+        names = {c["name"] for c in doc["concepts"]}
         assert names == {"Customers", "Products", "Orders"}
-        assert all(c["concept"]["type"] == "EntityType" for c in doc["ontology"])
+        assert all(c["type"] == "EntityType" for c in doc["concepts"])
 
-        orders = next(c for c in doc["ontology"] if c["concept"]["name"] == "Orders")
+        orders = next(c for c in doc["concepts"] if c["name"] == "Orders")
         rels = {r["name"]: r for r in orders["relationships"]}
         assert set(rels) == {"Orders_to_Customers", "Orders_to_Products"}
         assert rels["Orders_to_Customers"]["multiplicity"] == "ManyToOne"
@@ -183,7 +183,7 @@ class TestOntologyStructure:
             },
         }
         doc = conv.OBMLtoOssieOntology(obml).convert()
-        a = next(c for c in doc["ontology"] if c["concept"]["name"] == "A")
+        a = next(c for c in doc["concepts"] if c["name"] == "A")
         assert a["relationships"][0]["multiplicity"] == "OneToOne"
         assert conv.validate_ossie_ontology(doc).valid
 
@@ -210,7 +210,7 @@ class TestOntologyGaps:
         }
         c = conv.OBMLtoOssieOntology(obml)
         doc = c.convert()
-        a = next(comp for comp in doc["ontology"] if comp["concept"]["name"] == "A")
+        a = next(comp for comp in doc["concepts"] if comp["name"] == "A")
         assert "relationships" not in a  # m2m join skipped
         assert any("many-to-many" in w for w in c.warnings)
         assert conv.validate_ossie_ontology(doc).valid

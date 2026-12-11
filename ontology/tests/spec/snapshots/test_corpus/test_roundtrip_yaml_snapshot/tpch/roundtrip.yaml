@@ -19,8 +19,8 @@ version: 0.3.0.dev0
 name: snow_tpch
 description: TPC-H ontology with customers, orders, line items, parts, suppliers,
   nations, and regions, mapped to the KSE.TPCH_SF1 Snowflake schema.
-ontology:
-- concept: Customer
+concepts:
+- name: Customer
   type: EntityType
   description: The customers table contains details about individual customers, including
     their unique customer identifier, name, address, account balance, and market segment.  It
@@ -110,7 +110,7 @@ ontology:
     - Customer.nation_key == Nation.nation_key
     verbalizes:
     - '{Customer} maps to {Nation}'
-- concept: OrderLineitem
+- name: OrderLineitem
   type: EntityType
   description: The lineitems table contains details of individual items within orders,
     including part numbers, quantities, and discounts.
@@ -281,7 +281,7 @@ ontology:
       == PartSupplier.supplier_key
     verbalizes:
     - '{OrderLineitem} maps to {PartSupplier}'
-- concept: CustOrder
+- name: CustOrder
   type: EntityType
   description: The orders table contains information about customer orders, including
     the order date, priority, and status.
@@ -375,7 +375,7 @@ ontology:
     - CustOrder.customer_key == Customer.customer_key
     verbalizes:
     - '{CustOrder} maps to {Customer}'
-- concept: PartSupplier
+- name: PartSupplier
   type: EntityType
   description: The partsupp table contains information linking parts to suppliers,
     including part keys, supplier keys, and supply costs.
@@ -439,7 +439,7 @@ ontology:
     - PartSupplier.supplier_key == Supplier.supplier_key
     verbalizes:
     - '{PartSupplier} maps to {Supplier}'
-- concept: Part
+- name: Part
   type: EntityType
   description: The parts table contains details about parts that suppliers offer,
     including unique part keys, names, and types. A part could be supplied from multple
@@ -517,7 +517,7 @@ ontology:
     multiplicity: ManyToOne
     verbalizes:
     - '{Part} has {Integer:part_size}'
-- concept: Supplier
+- name: Supplier
   type: EntityType
   description: The suppliers table contains details about suppliers, including unique
     supplier keys, supplier names, addresses, and associated nations.
@@ -587,7 +587,7 @@ ontology:
     - Supplier.nation_key == Nation.nation_key
     verbalizes:
     - '{Supplier} maps to {Nation}'
-- concept: Nation
+- name: Nation
   type: EntityType
   description: The nations table contains details about various countries, including
     a unique identifier for each nation, its name, and a reference to the region it
@@ -638,7 +638,7 @@ ontology:
     - Nation.region_key == Region.region_key
     verbalizes:
     - '{Nation} maps to {Region}'
-- concept: Region
+- name: Region
   type: EntityType
   description: The regions table contains details about various geographic regions,
     each uniquely identified by a region key.  Each region can have multiple nations

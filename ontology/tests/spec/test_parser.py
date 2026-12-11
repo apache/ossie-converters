@@ -236,7 +236,7 @@ def test_ontology_mapping(flights_model):
 _MINIMAL_SPEC = {
     "version": "0.3.0.dev0",
     "name": "Minimal",
-    "ontology": [{"concept": "Thing", "type": "EntityType"}],
+    "concepts": [{"name": "Thing", "type": "EntityType"}],
 }
 
 
@@ -327,13 +327,13 @@ def test_to_ossie_yaml_is_deterministic_for_fixed_input(flights_path):
 
 def _write_spec(tmp_path: Path, concepts: list[dict]) -> Path:
     path = tmp_path / "spec.yaml"
-    path.write_text(yaml.safe_dump({"version": "0.3.0.dev0", "name": "Demo", "ontology": concepts}))
+    path.write_text(yaml.safe_dump({"version": "0.3.0.dev0", "name": "Demo", "concepts": concepts}))
     return path
 
 
 def _concept(name: str, *, extends: list[str] | None = None) -> dict:
     concept: dict = {
-        "concept": name,
+        "name": name,
         "type": "EntityType",
         "relationships": [{
             "name": f"{name.lower()}_id",
@@ -370,7 +370,7 @@ def test_extends_in_a_cycle_is_still_reported_as_a_cycle(tmp_path: Path):
 
 def test_extends_a_builtin_is_not_a_dependency(tmp_path: Path):
     """Builtins are never declared in the document, and never sorted."""
-    path = _write_spec(tmp_path, [_concept("Code", extends=["String"])])
+    path = _write_spec(tmp_path, [{"name": "Code", "type": "ValueType", "extends": ["String"]}])
 
     model = OssieParser().parse(path)
 
@@ -404,7 +404,7 @@ def test_relationships_are_grouped_under_their_own_container():
 
     components = _convert_ontology_concepts(ontology)
 
-    assert {c.concept: [r.name for r in c.relationships] for c in components} == {
+    assert {c.name: [r.name for r in c.relationships] for c in components} == {
         "Alpha": ["a1", "a2"],
         "Beta": ["b1", "b2"],
     }
@@ -414,7 +414,7 @@ def test_relationships_are_grouped_under_their_own_container():
 
 def _keyed_entity(name: str, key_type: str, *extra: dict) -> dict:
     return {
-        "concept": name,
+        "name": name,
         "type": "EntityType",
         "identify_by": ["nr"],
         "relationships": [
@@ -430,8 +430,8 @@ def _keyed_entity(name: str, key_type: str, *extra: dict) -> dict:
 
 
 _KEY_TYPES = [
-    {"concept": "StoreNr", "type": "ValueType", "extends": ["Integer"]},
-    {"concept": "WarehouseNr", "type": "ValueType", "extends": ["Integer"]},
+    {"name": "StoreNr", "type": "ValueType", "extends": ["Integer"]},
+    {"name": "WarehouseNr", "type": "ValueType", "extends": ["Integer"]},
 ]
 
 
@@ -462,7 +462,7 @@ def _write_mapped_spec(
     path.write_text(yaml.safe_dump({
         "version": "0.3.0.dev0",
         "name": "Demo",
-        "ontology": concepts,
+        "concepts": concepts,
         "ontology_mappings": [{"name": "m", "semantic_model": semantic_model, "concept_mappings": concept_mappings}],
     }))
     return path
@@ -599,7 +599,7 @@ def test_a_timestamp_column_can_key_a_datetime_value_type(tmp_path: Path, dataty
     """`DateTimeTz` is read as `DateTime`, as pyrel declares the column."""
     path = _write_mapped_spec(
         tmp_path,
-        [{"concept": "Opened", "type": "ValueType", "extends": ["DateTime"]}, _keyed_entity("Store", "Opened")],
+        [{"name": "Opened", "type": "ValueType", "extends": ["DateTime"]}, _keyed_entity("Store", "Opened")],
         [_key("Store")],
         datatype=datatype,
     )
@@ -698,7 +698,7 @@ def test_a_column_without_a_portable_datatype_is_not_checked(tmp_path: Path, dat
 
 # ----- value-type wrappers in mapping expressions ------------------------
 
-_FLAGSHIP_NR = {"concept": "FlagshipNr", "type": "ValueType", "extends": ["StoreNr"]}
+_FLAGSHIP_NR = {"name": "FlagshipNr", "type": "ValueType", "extends": ["StoreNr"]}
 
 
 def _wrapped_key_spec(tmp_path: Path, expression: str, datatype: str | None = "Integer") -> Path:
@@ -804,9 +804,9 @@ _IRI_SPEC = {
     "version": "0.3.0.dev0",
     "name": "Demo",
     "prefixes": {"foaf": "http://xmlns.com/foaf/0.1/"},
-    "ontology": [
+    "concepts": [
         {
-            "concept": "Person",
+            "name": "Person",
             "type": "EntityType",
             "iri": "foaf:Person",
             "identify_by": ["person_name"],

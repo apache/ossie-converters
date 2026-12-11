@@ -22,8 +22,8 @@
 version: 0.3.0.dev0
 name: snow_tpch
 description: TPC-H ontology with customers, orders, line items, parts, suppliers, nations, and regions, mapped to the KSE.TPCH_SF1 Snowflake schema.
-ontology:
-- concept: Region
+concepts:
+- name: Region
   description: 'The regions table contains details about various geographic regions,
     each uniquely identified by a region key.  Each region can have multiple nations
     associated with it. There are a total of 5 regions.'
@@ -49,7 +49,7 @@ ontology:
       name: region_name
     verbalizes: ['{Region} has {String:region_name}']
     multiplicity: ManyToOne
-- concept: Nation
+- name: Nation
   description: 'The nations table contains details about various countries, including
     a unique identifier for each nation, its name, and a reference to the region
     it belongs to.  Each nation is uniquely identified by N_NATIONKEY.'
@@ -93,7 +93,7 @@ ontology:
     verbalizes: ['{Nation} maps to {Region}']
     multiplicity: ManyToOne
     derived_by: ['Nation.region_key == Region.region_key']
-- concept: Supplier
+- name: Supplier
   description: 'The suppliers table contains details about suppliers, including
     unique supplier keys, supplier names, addresses, and associated nations.'
   type: EntityType
@@ -153,7 +153,7 @@ ontology:
     verbalizes: ['{Supplier} maps to {Nation}']
     multiplicity: ManyToOne
     derived_by: ['Supplier.nation_key == Nation.nation_key']
-- concept: Part
+- name: Part
   description: "The parts table contains details about parts that suppliers offer,
     including unique part keys, names, and types. A part could be supplied from
     multple suppliers."
@@ -221,7 +221,7 @@ ontology:
       name: part_size
     verbalizes: ['{Part} has {Integer:part_size}']
     multiplicity: ManyToOne
-- concept: PartSupplier
+- name: PartSupplier
   description: 'The partsupp table contains information linking parts to suppliers,
     including part keys, supplier keys, and supply costs.'
   type: EntityType
@@ -272,7 +272,7 @@ ontology:
     verbalizes: ['{PartSupplier} maps to {Supplier}']
     multiplicity: ManyToOne
     derived_by: ['PartSupplier.supplier_key == Supplier.supplier_key']
-- concept: CustOrder
+- name: CustOrder
   description: "The orders table contains information about customer orders, including
     the order date, priority, and status."
   type: EntityType
@@ -354,7 +354,7 @@ ontology:
     verbalizes: ['{CustOrder} maps to {Customer}']
     multiplicity: ManyToOne
     derived_by: ['CustOrder.customer_key == Customer.customer_key']
-- concept: OrderLineitem
+- name: OrderLineitem
   description: 'The lineitems table contains details of individual items within
     orders, including part numbers, quantities, and discounts.'
   type: EntityType
@@ -496,7 +496,7 @@ ontology:
     verbalizes: ['{OrderLineitem} maps to {PartSupplier}']
     multiplicity: ManyToOne
     derived_by: ['OrderLineitem.part_key == PartSupplier.part_key AND OrderLineitem.supplier_key == PartSupplier.supplier_key']
-- concept: Customer
+- name: Customer
   description: 'The customers table contains details about individual customers,
     including their unique customer identifier, name, address, account balance,
     and market segment.  It is used to analyze customer demographics, purchasing

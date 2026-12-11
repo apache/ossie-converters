@@ -140,8 +140,8 @@ def validate_ontology_documents(model, ontology, mapping):
             "Mapping semantic_model_ref.name does not match the core model"
         )
     concepts = {}
-    for component in ontology["ontology"]:
-        name = component["concept"]
+    for component in ontology["concepts"]:
+        name = component["name"]
         if not name.strip() or name in concepts or name in BUILTINS:
             raise ConversionError(f"Duplicate or reserved ontology concept: {name}")
         concepts[name] = component
@@ -276,7 +276,7 @@ def build_ontology_documents(model, *, semantic_model_iri=None, ontology_iri=Non
                 )
             return by_identity[key]
         name = _unique("_".join(identity[:2]), taken)
-        component = {"concept": name, "type": "EntityType", "extends": ["Any"]}
+        component = {"name": name, "type": "EntityType", "extends": ["Any"]}
         description = (
             dataset.get("description") if dataset else entity.get("description")
         )
@@ -514,7 +514,7 @@ def build_ontology_documents(model, *, semantic_model_iri=None, ontology_iri=Non
     ontology = {
         "version": model["version"],
         "name": model["name"] + "_ontology",
-        "ontology": list(concepts.values()),
+        "concepts": list(concepts.values()),
     }
     mapping = {
         "version": model["version"],
@@ -578,8 +578,8 @@ def apply_ontology_documents(
         raise ConversionError(
             "Editing mapping expressions is not supported; edit the core model and regenerate its ontology/mapping"
         )
-    before = {c["concept"]: c for c in metadata["projection"]["ontology"]}
-    after = {c["concept"]: c for c in ontology["ontology"]}
+    before = {c["name"]: c for c in metadata["projection"]["concepts"]}
+    after = {c["name"]: c for c in ontology["concepts"]}
     if set(before) != set(after):
         raise ConversionError(
             "Add, remove or rename dataset concepts in the core model, then regenerate the ontology/mapping"
@@ -587,11 +587,11 @@ def apply_ontology_documents(
     if {
         k: v
         for k, v in ontology.items()
-        if k not in ("ontology", "name", "description", "ai_context")
+        if k not in ("concepts", "name", "description", "ai_context")
     } != {
         k: v
         for k, v in metadata["projection"].items()
-        if k not in ("ontology", "name", "description", "ai_context")
+        if k not in ("concepts", "name", "description", "ai_context")
     } or any(
         k in ontology for k in ("description", "ai_context")
     ):

@@ -19,8 +19,8 @@ version: 0.3.0.dev0
 name: Sample model
 requires:
   - 'Person.ssn > 0'
-ontology:
-  - concept: Person
+concepts:
+  - name: Person
     type: EntityType
     identify_by: [ssn]
     relationships:
@@ -29,6 +29,6 @@ ontology:
           - concept: SocialSecurityNr
         verbalizes: ['{Person} has {SocialSecurityNr}']
         multiplicity: OneToOne
-  - concept: SocialSecurityNr
+  - name: SocialSecurityNr
     type: ValueType
     extends: [Integer]

@@ -337,22 +337,20 @@ def validate_ossie_ontology(onto_dict: dict[str, Any]) -> ValidationResult:
     Ossie ships no Ossie ontology schema (the converter emits ontology documents
     but never consumes them), so JSON-Schema conformance is not checked here.
     Runs the converter-owned semantic checks:
-    1. **Unique concept names** across the ``ontology`` components.
+    1. **Unique concept names** across the ``concepts`` components.
     2. **Reference integrity** — relationship roles and concept_mappings
        reference concepts defined in the ontology.
     """
     result = ValidationResult("Ossie-ONTOLOGY")
 
     # 1. Unique concept names + collect the defined set.
-    concept_names = [
-        comp.get("concept", {}).get("name", "") for comp in onto_dict.get("ontology", [])
-    ]
+    concept_names = [comp.get("name", "") for comp in onto_dict.get("concepts", [])]
     for name in _find_duplicates(concept_names):
         result.semantic_errors.append(f"[DUPLICATE_CONCEPT] Duplicate concept name '{name}'")
     defined: set[str] = {name for name in concept_names if isinstance(name, str)}
 
     # 2. Reference integrity — roles reference defined concepts.
-    for comp in onto_dict.get("ontology", []):
+    for comp in onto_dict.get("concepts", []):
         for rel in comp.get("relationships", []):
             rel_name = rel.get("name", "<unnamed>")
             for role in rel.get("roles", []):

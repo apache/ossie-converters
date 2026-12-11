@@ -17,7 +17,7 @@
 
 version: 0.3.0.dev0
 name: Sample model
-ontology:
-  - concept: Person
+concepts:
+  - name: Person
     type: EntityType
     identify_by: [ssn]

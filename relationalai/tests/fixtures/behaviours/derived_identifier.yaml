@@ -26,11 +26,11 @@
 # no coverage at all.
 version: 0.3.0.dev0
 name: DerivedIdentifier
-ontology:
-- concept: Code
+concepts:
+- name: Code
   type: ValueType
   extends: [String]
-- concept: Legacy
+- name: Legacy
   type: EntityType
   identify_by: [legacyCode]
   relationships:
@@ -40,7 +40,7 @@ ontology:
       name: c
     verbalizes: ['{Legacy} has {Code:c}']
     multiplicity: OneToOne
-- concept: Product
+- name: Product
   type: EntityType
   identify_by: [sku]
   relationships:
