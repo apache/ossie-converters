@@ -278,7 +278,10 @@ When an exported member passes through portable `EXTRACT(DAYOFWEEK FROM …)` or
 `DATE_PART('dayofweek', …)`, export reports `APPROXIMATED` for that member.
 Ossie numbers Monday as 1 and Sunday as 7. The warehouse can use a different
 numbering or reject the date part. A warehouse-specific expression can be
-selected with `--dialect`.
+selected with `--dialect`. Only the member whose own expression extracts the
+weekday is reported. A member that reads it through a reference, such as
+`ticket.weekday IN (6, 7)`, is not reported, although Cube inlines the
+referenced SQL.
 
 For portable `DATEADD(part, amount, date)` and `DATEDIFF(part, start, end)`,
 qualification keeps the date part as a keyword and qualifies the operands. For
