@@ -55,6 +55,9 @@ _SIMPLE_COLUMN = re.compile(
 _PLAIN_NAME = re.compile(r"[^\W\d]\w*")
 # Names SQL reads as a literal rather than a column when they are left bare.
 _SQL_LITERAL_NAMES = frozenset({"null", "true", "false"})
+# Ossie dialects that read a double-quoted token as a name. In the others, such
+# as BigQuery and Databricks, "web" is a string, not a column.
+_DOUBLE_QUOTED_NAME_DIALECTS = frozenset({"ANSI_SQL", "OSSIE_SQL_2026", "SNOWFLAKE"})
 _CAMEL_BOUNDARY = re.compile(r"(?<=[^\W_])(?=[A-Z][a-z])|(?<=[a-z0-9])(?=[A-Z])")
 _NAME_SEPARATORS = re.compile(r"[\W_]+")
 _WORD_SEPARATORS = re.compile(r"[\s_-]+")
@@ -1585,8 +1588,14 @@ def _name_key_columns_by_field(
             ]
 
 
-def _field_names_by_column(dataset: Mapping[str, Any]) -> dict[str, str]:
-    """Name the first field of *dataset* that passes each source column through."""
+def _field_names_by_column(
+    dataset: Mapping[str, Any], *, sql_attributes: bool = False
+) -> dict[str, str]:
+    """Name the first field of *dataset* that passes each source column through.
+
+    With *sql_attributes*, a single-column SQL attribute counts as one too, as
+    it did in earlier exports.
+    """
     names: dict[str, str] = {}
     dataset_name = str(dataset["name"])
     for field in dataset.get("fields") or []:
@@ -1595,7 +1604,11 @@ def _field_names_by_column(dataset: Mapping[str, Any]) -> dict[str, str]:
         field_expr = _field_expression_sql(field)
         if field_expr is None:
             continue
-        column = _passthrough_source_column(field, field_expr, dataset_name, "")
+        column = (
+            _simple_source_column(field_expr, dataset_name, "")
+            if sql_attributes
+            else _passthrough_source_column(field, field_expr, dataset_name, "")
+        )
         if column:
             names.setdefault(column, str(field["name"]))
     return names
@@ -1604,6 +1617,8 @@ def _field_names_by_column(dataset: Mapping[str, Any]) -> dict[str, str]:
 def _substitute_columns_with_fields(
     sql: str,
     datasets: Iterable[Mapping[str, Any]],
+    *,
+    sql_attributes: bool = False,
 ) -> str:
     """Replace source SQL in *sql* with the fields that read it.
 
@@ -1615,6 +1630,8 @@ def _substitute_columns_with_fields(
     whole inlined tree is replaced first so an inner column is not mapped to a
     different pass-through field, and columns that replacement inserts are
     left alone so a pass-through of the same name cannot claim them.
+
+    *sql_attributes* is passed on to ``_field_names_by_column``.
     """
     parsed = _parse_sql(sql)
     if parsed is None:
@@ -1622,7 +1639,9 @@ def _substitute_columns_with_fields(
     dataset_list = list(datasets)
     parsed, inserted = _replace_inlined_field_expressions(parsed, dataset_list)
     by_dataset = {
-        str(dataset["name"]): _field_names_by_column(dataset)
+        str(dataset["name"]): _field_names_by_column(
+            dataset, sql_attributes=sql_attributes
+        )
         for dataset in dataset_list
     }
     changed = bool(inserted)
@@ -2304,7 +2323,26 @@ def _passthrough_source_column(
     # limits, or joins in its original query. Retain that distinction on import.
     if _auto_ontology_extension_data(field).get("entity") == "sql_attribute":
         return None
+    if '"' in expression and not _reads_double_quotes_as_names(field, expression):
+        return None
     return _simple_source_column(expression, dataset_name, table_name)
+
+
+def _reads_double_quotes_as_names(field: Mapping[str, Any], expression: str) -> bool:
+    """Whether a dialect that *field* writes *expression* in reads "..." as a name."""
+    value = field.get("expression")
+    if not isinstance(value, dict):
+        return True
+    dialects = [
+        str(item.get("dialect") or "").upper()
+        for item in value.get("nonportable_dialects") or []
+        if isinstance(item, dict) and item.get("expression") == expression
+    ]
+    if value.get("sql") == expression:
+        dialects.append("OSSIE_SQL_2026")
+    return not dialects or any(
+        dialect in _DOUBLE_QUOTED_NAME_DIALECTS for dialect in dialects
+    )
 
 
 def _simple_source_column(
@@ -2847,7 +2885,8 @@ def _stored_sql_matches_metric(
     Import maps custom-analysis SQL back to fields. Reuse that form instead of
     comparing physical SQL text, so extra parentheses on an inlined formula do
     not rebuild the analysis and drop a native WHERE. Display-name aliases
-    become dataset names the same way import requalifies them.
+    become dataset names the same way import requalifies them. Earlier exports
+    named a column by a single-column SQL attribute, so that form matches too.
     """
     if not isinstance(stored_sql, str) or not stored_sql.strip():
         return False
@@ -2857,11 +2896,17 @@ def _stored_sql_matches_metric(
         term_name = term.get("name")
         if term_name:
             aliases[str(term_name)] = name
-    ossie_form = _substitute_columns_with_fields(
-        _requalified(_expression_from_sql(stored_sql), aliases),
-        [context["original"] for context in datasets.values()],
+    stored_form = _requalified(_expression_from_sql(stored_sql), aliases)
+    originals = [context["original"] for context in datasets.values()]
+    return any(
+        _expression_matches(
+            selected,
+            _substitute_columns_with_fields(
+                stored_form, originals, sql_attributes=sql_attributes
+            ),
+        )
+        for sql_attributes in (False, True)
     )
-    return _expression_matches(selected, ossie_form)
 
 
 def _selected_names_current_fields(
