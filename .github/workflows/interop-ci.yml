@@ -33,6 +33,7 @@ on:
       - 'cube/**'
       - 'databricks/**'
       - 'dbt/**'
+      - 'drizzle-cube/**'
       - 'gooddata/**'
       - 'hex/**'
       - 'holistics/**'
@@ -75,6 +76,7 @@ on:
       - 'cube/**'
       - 'databricks/**'
       - 'dbt/**'
+      - 'drizzle-cube/**'
       - 'gooddata/**'
       - 'hex/**'
       - 'holistics/**'
@@ -138,6 +140,12 @@ jobs:
           cache: maven
           cache-dependency-path: |
             salesforce/pom.xml
+
+      - name: Set up Node
+        # drizzle-cube's converter is an npm package; its prepare step runs npm ci.
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '22'
 
       - name: Install uv
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2

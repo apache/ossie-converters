@@ -113,7 +113,16 @@ class Manifest:
 # Format names describe exported artifacts, independently of the converter name.
 NATIVE_SHAPES = {
     **dict.fromkeys(
-        ("cube", "hex", "honeydew", "lightdash", "omni", "holistics", "thoughtspot"),
+        (
+            "cube",
+            "drizzle-cube",
+            "hex",
+            "honeydew",
+            "lightdash",
+            "omni",
+            "holistics",
+            "thoughtspot",
+        ),
         "directory",
     ),
     **dict.fromkeys(
