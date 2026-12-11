@@ -629,6 +629,13 @@ def read_starrocks(text: str) -> Expression:
     """Read a STARROCKS text, which the DDL keeps as written."""
     tree = _parse_one(text, "starrocks")
     tokens = StarRocks().tokenize(text)
+    if any(token.token_type == TokenType.SEMICOLON for token in tokens):
+        # Embedded in a SELECT item, a statement separator would end the generated statement.
+        raise Untranslatable("it contains a statement separator (;)")
+    if tokens and text[tokens[-1].end + 1 :].strip():
+        # A trailing line comment would swallow what the DDL writes after the expression (its
+        # alias, a closing parenthesis): end the text with a newline, which ends the comment.
+        text += "\n"
     expression = Expression(text=text, dialect=STARROCKS, tree=_number(tree), _tokens=tokens)
     # The converter splices or quotes a STARROCKS text only at its column references, its
     # aggregates (with their FILTER clauses) and its AGG calls, never at a window, which it

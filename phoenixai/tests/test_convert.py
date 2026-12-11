@@ -1574,3 +1574,79 @@ def test_a_generated_name_that_is_taken_gets_a_numeric_suffix(case):
     assert f"'{taken}' is the name of" in result.warnings[0].message
     for name, text in shows:
         assert text in (result.sql if name is None else view(result, name)), (name, text)
+
+
+@pytest.mark.rule("expr.starrocks-verbatim", "ddl.well-formed")
+def test_a_starrocks_expression_that_ends_in_a_comment_does_not_swallow_the_ddl():
+    document = model(
+        [
+            dataset(
+                "t",
+                [
+                    {
+                        "name": "a",
+                        "expression": {
+                            "sql": "amount",
+                            "nonportable_dialects": [
+                                {"dialect": "STARROCKS", "expression": "amount + 1 -- note"}
+                            ],
+                        },
+                    },
+                    field("id"),
+                ],
+                metrics=[metric("s", "SUM(a)")],
+            )
+        ]
+    )
+    result = convert(document)
+    assert result.warnings == []
+    # The comment ends at a newline, before the alias and before the closing parenthesis.
+    assert "`t`.`amount` + 1 -- note\n AS `a`," in result.sql
+    assert "SUM((`t`.`amount` + 1 -- note\n)) AS `s`" in result.sql
+
+
+@pytest.mark.rule("expr.starrocks-verbatim")
+def test_a_starrocks_expression_with_a_statement_separator_falls_back():
+    document = model(
+        [
+            dataset(
+                "t",
+                [
+                    {
+                        "name": "magnitude",
+                        "expression": {
+                            "sql": "ABS(amount)",
+                            "nonportable_dialects": [
+                                {"dialect": "STARROCKS", "expression": "ABS(amount);"}
+                            ],
+                        },
+                    }
+                ],
+            )
+        ]
+    )
+    result = convert(document)
+    assert codes(result) == [WarningCode.NOT_TRANSLATED]
+    assert "statement separator" in result.warnings[0].message
+    assert (
+        "ABS(`t`.`amount`) AS `magnitude`" in result.sql
+        and ";" not in result.sql.split("FROM")[0].split("SELECT")[1]
+    )
+
+
+@pytest.mark.rule("source.query", "source.unsupported")
+def test_a_table_named_like_a_cte_of_another_query_is_not_that_cte():
+    # The outer x is not the CTE, which only the subquery declares: it names no database.
+    query = "SELECT x.id FROM x CROSS JOIN (WITH x AS (SELECT id FROM db.t) SELECT id FROM x) q"
+    document = model([dataset("t", [field("id")], source=query), dataset("u", [field("b")])])
+    result = convert(document, view_database="v")
+    assert codes(result) == [WarningCode.SOURCE_UNSUPPORTED]
+    assert "table 'x' names no database" in result.warnings[0].message
+    assert "m__t__src" not in result.sql
+    # Inside the query that declares it, x is the CTE and stays as written.
+    ok = "WITH x AS (SELECT a FROM db.t) SELECT a FROM (SELECT a FROM x) q"
+    result = convert(model([dataset("t", [field("a")], source=ok)]), view_database="v")
+    assert result.warnings == []
+    assert (
+        "SELECT a FROM `default_catalog`.`db`.`t`) SELECT a FROM (SELECT a FROM x) q" in result.sql
+    )

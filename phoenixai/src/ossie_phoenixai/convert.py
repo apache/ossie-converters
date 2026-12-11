@@ -1450,6 +1450,20 @@ def _starts_a_query(text: str) -> bool:
     return bool(tokens) and tokens[0].token_type in opening
 
 
+def _names_a_visible_cte(table: exp.Table) -> bool:
+    """Whether a one-part table name is a CTE of a WITH clause that encloses it. A CTE is
+    visible only inside the query that declares it, so a table outside that query with the same
+    name is a table, not the CTE."""
+    name = key(table.name)
+    node = table.parent
+    while node is not None:
+        clause = node.args.get("with_")
+        if clause is not None and any(key(cte.alias) == name for cte in clause.expressions):
+            return True
+        node = node.parent
+    return False
+
+
 def _qualify_query(text: str) -> str:
     """A query source with every two-part table name qualified with `default_catalog`, so the
     helper view reads the same tables in any session; CTE names are left as written."""
@@ -1463,14 +1477,13 @@ def _qualify_query(text: str) -> str:
     if len(statements) != 1 or not isinstance(statements[0], exp.Query):
         raise Untranslatable("it must be one SELECT or WITH query")
     tree = statements[0]
-    ctes = {key(cte.alias) for cte in tree.find_all(exp.CTE)}
     replacements = []
     for table in tree.find_all(exp.Table):
         parts = [p for p in (table.args.get("catalog"), table.args.get("db"), table.this) if p]
         if not all(isinstance(p, exp.Identifier) for p in parts):
             raise Untranslatable(f"cannot read table '{table.sql()}'")
         if len(parts) == 1:
-            if key(parts[0].name) in ctes:
+            if _names_a_visible_cte(table):
                 continue
             raise Untranslatable(
                 f"table '{parts[0].name}' names no database and is not a CTE of the query"
