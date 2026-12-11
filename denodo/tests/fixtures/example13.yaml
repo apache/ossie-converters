@@ -1,0 +1,127 @@
+# Licensed to the Apache Software Foundation (ASF) under one
+# or more contributor license agreements.  See the NOTICE file
+# distributed with this work for additional information
+# regarding copyright ownership.  The ASF licenses this file
+# to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance
+# with the License.  You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+version: 0.3.0.dev0
+name: sales_view_diff_database
+description: Example of metric view
+datasets:
+- name: nation
+  source: vdb_tpch.psql_tpch_nation
+  fields:
+  - name: nation_name
+    expression:
+      sql: nation.n_name
+  - name: c_nationkey
+    expression:
+      sql: c_nationkey
+    nonportable_extensions:
+    - vendor_name: DENODO
+      data: {"isAssociationField": true}
+  - name: r_regionkey
+    expression:
+      sql: r_regionkey
+    nonportable_extensions:
+    - vendor_name: DENODO
+      data: {"isAssociationField": true}
+- name: orders
+  source: vdb_tpch.psql_tpch_orders
+  fields:
+  - name: order_date
+    expression:
+      sql: orders.o_orderdate
+  - name: c_custkey
+    expression:
+      sql: c_custkey
+    nonportable_extensions:
+    - vendor_name: DENODO
+      data: {"isAssociationField": true}
+  - name: o_orderkey
+    expression:
+      sql: o_orderkey
+    nonportable_extensions:
+    - vendor_name: DENODO
+      data: {"isMetricField": true}
+  - name: o_totalprice
+    expression:
+      sql: o_totalprice
+    nonportable_extensions:
+    - vendor_name: DENODO
+      data: {"isMetricField": true}
+- name: region
+  source: vdb_tpch.psql_tpch_region
+  fields:
+  - name: n_regionkey
+    expression:
+      sql: n_regionkey
+    nonportable_extensions:
+    - vendor_name: DENODO
+      data: {"isAssociationField": true}
+- name: customer
+  source: vdb_tpch.psql_tpch_customer
+  fields:
+  - name: customer_address_full
+    expression:
+      sql: concat(customer.c_address, '-', nation.n_name)
+  - name: customer_name
+    expression:
+      sql: customer.c_name
+  - name: customer_address
+    expression:
+      sql: customer.c_address
+  - name: customer_comment
+    expression:
+      sql: customer.c_comment
+  - name: n_nationkey
+    expression:
+      sql: n_nationkey
+    nonportable_extensions:
+    - vendor_name: DENODO
+      data: {"isAssociationField": true}
+  - name: o_custkey
+    expression:
+      sql: o_custkey
+    nonportable_extensions:
+    - vendor_name: DENODO
+      data: {"isAssociationField": true}
+relationships:
+- name: vdb_tpch.psql_tpch_nation_psql_tpch_customer
+  from: customer
+  to: nation
+  from_columns: [n_nationkey]
+  to_columns: [c_nationkey]
+  nonportable_extensions:
+  - vendor_name: DENODO
+    data: {"join_type": "RIGHT"}
+- name: vdb_tpch.psql_tpch_region_psql_tpch_nation
+  from: nation
+  to: region
+  from_columns: [r_regionkey]
+  to_columns: [n_regionkey]
+- name: vdb_tpch.psql_tpch_customer_psql_tpch_orders
+  from: orders
+  to: customer
+  from_columns: [c_custkey]
+  to_columns: [o_custkey]
+  nonportable_extensions:
+  - vendor_name: DENODO
+    data: {"join_type": "LEFT"}
+metrics:
+- name: count_order_keys
+  expression:
+    sql: count(orders.o_orderkey)
+- name: order_average_value
+  expression:
+    sql: avg(orders.o_totalprice)

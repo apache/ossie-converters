@@ -60,6 +60,7 @@ on:
       - 'polaris/**'
       - 'salesforce/**'
       - 'semantido/**'
+      - 'denodo/**'
   pull_request:
     branches: [main]
     paths:
@@ -102,6 +103,7 @@ on:
       - 'polaris/**'
       - 'salesforce/**'
       - 'semantido/**'
+      - 'denodo/**'
   workflow_dispatch:
 
 permissions:
