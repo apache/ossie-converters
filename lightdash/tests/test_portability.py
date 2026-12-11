@@ -64,7 +64,7 @@ M0_ANSI = _model(
     [_metric("total_amount", "SUM(orders.amount)", dialect="ANSI_SQL")],
 )
 M1 = _model(
-    [_field("amount", "amount"), _field("amount_with_tax", "orders.amount * 1.1")],
+    [_field("amount", "amount"), _field("amount_with_tax", "amount * 1.1")],
     [_metric("total_amount", "SUM(orders.amount)")],
 )
 M2 = _model(

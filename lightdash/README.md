@@ -144,7 +144,7 @@ format stores in the extension (`sql_filter`, `group_details`,
 | `field.datatype` | `meta.dimension.type`: `String` to `string`; `Integer`, `Decimal`, and `Float` to `number`; `Date` to `date`; `DateTime` and `DateTimeTz` to `timestamp`; `Boolean` to `boolean`; `Time` and `Opaque` to `string`. On import, `number` becomes `Decimal`. |
 | `field.dimension.is_time` | `time_intervals: OFF` corresponds to an explicit `is_time: false` on a temporal column. Otherwise the marker is not carried. A non-temporal time axis, such as a year stored as `Integer`, has no Lightdash equivalent. |
 | `field.label` / `.description` | `meta.dimension.label` / column `description`. |
-| `field.expression` (when it differs from the column name) | `meta.dimension.sql`. `dataset.col` corresponds to `${TABLE}.col`. |
+| `field.expression` (when it differs from the column name) | `meta.dimension.sql`. An Ossie field expression names its dataset's source columns unqualified, so `${TABLE}.col` imports as `col`, and on export a bare column that names one of the dataset's fields is written `${TABLE}.col`. A `${TABLE}.col` inside a nested query is a correlated reference to the outer row and imports as `dataset.col`, since a bare name would bind to the nested query's table. |
 | `metric.name` | Lightdash scopes metric names per model and Ossie per semantic model, so the Ossie name is Lightdash's field ID, `<model>_<metric>` (`orders_total_amount`). The bare name is stored in the extension and restored on export. An Ossie metric with no extension exports under its name with any `<model>_` prefix removed. |
 | `metric.datatype` | Derived on import: `Integer` for counts, `Decimal` for numeric aggregates over a `number` column, the column's type for `min` and `max`, and the declared type for `boolean`, `string`, `date`, and `timestamp` metrics. |
 | `metric` that is one aggregation over a column (`SUM(ds.col)`, `COUNT(DISTINCT ds.col)`, `SUM(DISTINCT ds.col)`, `PERCENTILE_CONT(0.9) WITHIN GROUP (ORDER BY ds.col)`) | Column-level `meta.metrics.<name>` with a typed metric (`sum`, `count_distinct`, `sum_distinct`, `percentile` with `percentile: 90`). |
@@ -154,8 +154,9 @@ format stores in the extension (`sql_filter`, `group_details`,
 | `relationship` | `meta.joins`. `sql_on` is built from, and parsed into, column pairs. `relationship` is `many-to-one` unless the extension holds another value. The `alias` and the other join attributes (`relationship`, `type`, `fields`) are stored in the relationship's `LIGHTDASH` extension. A dataset joined more than once from the same model gets an alias on export. |
 | A join that Ossie can't reproduce: chained through another joined model (`${projects.org_id} = ${organizations.org_id}` on the `queries` explore), an expression join (`LOWER(a) = b`), or extra conditions | The column pairs still become relationships. A chained pair produces the edge between the two models it names, unless that model declares the edge itself. The join is stored verbatim in the dataset's `LIGHTDASH` extension and restored on export, replacing the generated join to the same target and alias. Pair order and side order (`${T.y} = ${M.x}`) carry no meaning and are not stored. |
 | Model meta without Ossie vocabulary (`label`, `hidden`, `sql_filter`, `group_details`, `default_time_dimension`, `required_filters`, `order_fields_by`) and column meta outside `dimension` and `metrics` (`additional_dimensions`) | Stored in the dataset's or field's `LIGHTDASH` extension (column meta under `column_meta`) and restored on export. Other consumers don't read them. |
-| Bare column names in Lightdash SQL (`SUM(budget_use)`) | Qualified with the dataset when they name one of the model's columns, outside string literals and function names. The extension also records the model under `model`, so an expression that names no dataset can be placed on export. |
-| `${TABLE}.col`, `${col}`, and `${other_model.col}` in Lightdash SQL | `dataset.col` and `other_model.col`. `${alias.col}` is rewritten to the aliased model. `${metric}` is replaced by that metric's expression. |
+| Bare column names in Lightdash metric SQL (`SUM(budget_use)`) | Qualified with the dataset when they name one of the model's columns, outside string literals and function names. The extension also records the model under `model`, so an expression that names no dataset can be placed on export. In dimension SQL they stay bare. |
+| `${TABLE}.col`, `${col}`, and `${other_model.col}` in Lightdash metric SQL | `dataset.col` and `other_model.col`. `${alias.col}` is rewritten to the aliased model. `${metric}` is replaced by that metric's expression. |
+| `${TABLE}.col` and `${dimension}` in Lightdash dimension SQL | `col`, unqualified. A `${dimension}` (or `${model.dimension}` naming the same model) whose dimension has its own `sql` is replaced by that SQL in parentheses, as Lightdash compiles it, because an Ossie field can't refer to another field. `${other_model.col}` and `${alias.col}` are rewritten as in metric SQL. |
 | Lightdash presentation attributes (`label`, `format`, `round`, `compact`, `group_label`, `hidden`) | `nonportable_extensions` with `vendor_name: LIGHTDASH`. The lowercase name from earlier documents is still read. On export, the extension data is merged into the generated definition. Structural keys are protected and can't be overridden: `sql` and `label` on dimensions, `sql` and `description` on metrics, `type` and `percentile` on metrics whose expression is a recognized aggregation, and `join` and `sql_on` on joins. |
 
 ## Dialects
@@ -175,12 +176,14 @@ For a project whose SQL is written in the portable language, pass
 `OSSIE_SQL_2026`, then `ANSI_SQL`. When none of these is present, the export
 takes the first dialect offered and reports `DIALECT_UNAVAILABLE`.
 
-The import qualifies bare column references with SQLGlot's parser for the
-selected warehouse dialect, without reformatting the SQL. Cast types, date
-parts, function names, literals, comments, and already-qualified references
-are unchanged. A reference inside a nested query keeps its own scope. If
-parsing fails, the SQL keeps its bare names and a `COLUMN_QUALIFICATION_SKIPPED`
-issue identifies the field or metric. Review that expression manually.
+The import qualifies bare column references in metric SQL, and removes the
+dataset qualifier from a dimension's own columns, with SQLGlot's parser for
+the selected warehouse dialect, without reformatting the SQL. Cast types, date
+parts, function names, literals, comments, and other qualified references are
+unchanged. A reference inside a nested query keeps its own scope. If parsing
+fails, a metric keeps its bare names and a dimension keeps `dataset.col`, and
+a `COLUMN_QUALIFICATION_SKIPPED` issue identifies the field or metric. Review
+that expression manually.
 
 ## Input shape
 
@@ -256,7 +259,8 @@ attributes, and Liquid templating when a query runs. No other consumer can, so
 a dimension or metric whose SQL depends on them is skipped on import and
 reported, rather than exported as SQL that doesn't run. Metric-to-metric
 references are inlined for the same reason: Ossie metrics can't reference each
-other.
+other. So are dimension-to-dimension references: an Ossie field can't
+reference another field.
 
 **Types.** Lightdash's `number` covers Ossie's `Integer`, `Decimal`, and
 `Float`, and its `timestamp` covers `DateTime` and `DateTimeTz`, so a datatype
@@ -332,7 +336,7 @@ whatever was lost or approximated is reported as a `ConverterIssue`.
 On import: `JOIN_STASHED` and `JOIN_SQL_UNPARSED` (a join kept for Lightdash
 only), `JOIN_TARGET_UNKNOWN`, `METRIC_FILTER_NOT_PORTABLE`,
 `ROW_FILTER_NOT_PORTABLE`, `EXPRESSION_NOT_PORTABLE`,
-`METRIC_REFERENCE_INLINED`, `ALIAS_REFERENCE_FLATTENED`,
+`METRIC_REFERENCE_INLINED`, `DIMENSION_REFERENCE_INLINED`, `ALIAS_REFERENCE_FLATTENED`,
 `METRIC_NAME_COLLISION`, `SOURCE_UNQUALIFIED`, `METRIC_SQL_MISSING`,
 `COLUMN_QUALIFICATION_SKIPPED`.
 
