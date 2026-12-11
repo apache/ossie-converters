@@ -620,6 +620,9 @@ class OssieToMSIConverter:
                 mark_ratio_helpers(converted)
                 metrics.extend(converted)
                 taken_names = reserved_names
+                if any(m.filter is not None for m in converted):
+                    # The only filters built here are conditions moved out of a CASE (_split_joined_filter).
+                    issues.append(ConverterIssue(ConverterIssueType.FILTER_GROUP_SEMANTICS_LOSS, metric.name))
                 owners.update({m.name: metric.name for m in converted if m.name != metric.name})
             except _UnresolvedRowCountDataset:
                 # Also drops a ratio and its sub-metrics as a whole, so nothing references a missing metric.

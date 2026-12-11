@@ -83,6 +83,11 @@ _ISSUE_REASON: dict[ConverterIssueType, str] = {
         "no single aggregation time dimension could be carried across, and the converter does not guess one, "
         "so MetricFlow cannot tell which time dimension the metric aggregates on"
     ),
+    ConverterIssueType.FILTER_GROUP_SEMANTICS_LOSS: (
+        "a CASE condition on a related dataset became a MetricFlow filter, which is applied before aggregation: "
+        "a group with no matching rows is left out instead of returned with 0 (COUNT) or NULL; the other groups "
+        "and the total are unchanged"
+    ),
 }
 
 _DROPPED_ISSUE_TYPES = {

@@ -186,7 +186,10 @@ and a metric's aggregation time dimension as `{"agg_time_dimension": "..."}` on 
   The value's own aggregation time dimension in such a condition becomes
   `{{ TimeDimension('metric_time', 'day') }}`, and its other fields need the dataset's
   primary entity (from the dataset key or a `DBT` `primary_entity` entry); conditions
-  on the value's own dataset alone stay in the `CASE`. A sole unknown qualifier is accepted as an alias only in a
+  on the value's own dataset alone stay in the `CASE`. MetricFlow applies a filter before
+  aggregating, so a group with no matching rows is left out of a grouped result instead of
+  returned with 0 (`COUNT`) or NULL; every other group and the total are unchanged. Each such
+  metric is reported with `FILTER_GROUP_SEMANTICS_LOSS`. A sole unknown qualifier is accepted as an alias only in a
   single-dataset document; multiple unknown qualifiers are never collapsed.
 - Field and metric dialect selection skips non-SQL entries, then prefers the configured
   dialect, the top-level `sql` (portable `OSSIE_SQL_2026`, which wins over an

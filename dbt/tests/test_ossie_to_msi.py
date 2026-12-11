@@ -2041,6 +2041,38 @@ class TestJoinedFilterConditions:
             "{{ Dimension('customer_id__region') }} = 'EMEA'"
         ]
 
+    def test_condition_on_a_related_dataset_reports_the_group_loss(self) -> None:
+        # A grouped COUNT keeps groups with no EMEA order (0) in the source; the MetricFlow filter leaves them out.
+        result, metric = self._converted(
+            self._doc("COUNT(CASE WHEN customers.region = 'EMEA' THEN orders.amount END)")
+        )
+
+        assert metric is not None
+        assert metric.filter is not None
+        assert [i for i in result.issues if i.element_name == "filtered_revenue"] == [
+            ConverterIssue(ConverterIssueType.FILTER_GROUP_SEMANTICS_LOSS, "filtered_revenue")
+        ]
+
+    def test_ratio_with_a_related_condition_reports_the_group_loss_once(self) -> None:
+        result, metric = self._converted(
+            self._doc(
+                "(SUM(CASE WHEN customers.region = 'EMEA' THEN orders.amount END))"
+                " / NULLIF(COUNT(CASE WHEN customers.region = 'EMEA' THEN orders.customer_id END), 0)"
+            )
+        )
+
+        assert metric is not None
+        assert [i.issue_type for i in result.issues] == [ConverterIssueType.FILTER_GROUP_SEMANTICS_LOSS]
+        assert result.issues[0].element_name == "filtered_revenue"
+
+    def test_condition_on_the_own_dataset_reports_nothing(self) -> None:
+        # It stays in the CASE, which keeps every group as the source does.
+        result, metric = self._converted(self._doc("SUM(CASE WHEN orders.channel = 'web' THEN orders.amount END)"))
+
+        assert metric is not None
+        assert metric.filter is None
+        assert not [i for i in result.issues if i.issue_type is ConverterIssueType.FILTER_GROUP_SEMANTICS_LOSS]
+
     def test_bare_condition_and_related_time_dimension(self) -> None:
         _, metric = self._converted(
             self._doc(
