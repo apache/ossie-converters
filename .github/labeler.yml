@@ -68,6 +68,10 @@ converter/linkml:
   - changed-files:
       - any-glob-to-any-file: 'linkml/**'
 
+converter/metabase:
+  - changed-files:
+      - any-glob-to-any-file: 'metabase/**'
+
 converter/microsoft:
   - changed-files:
       - any-glob-to-any-file: 'microsoft/**'
