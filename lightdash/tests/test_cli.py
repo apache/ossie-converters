@@ -140,11 +140,11 @@ def test_input_and_output_are_required(capsys):
 
 def test_export_rejects_duplicate_ossie_yaml_keys(tmp_path, capsys):
     source = tmp_path / "duplicate-expression.yaml"
-    fixture = Path(__file__).parents[2] / "ossie/compliance/portability/m0/m0_ansi_qualified.ossie.yaml"
+    fixture = Path(__file__).parents[2] / "ossie/compliance/portability/m0/m0_ossiesql_qualified.ossie.yaml"
     source.write_text(
         fixture.read_text(encoding="utf-8").replace(
-            "          expression: SUM(sales.amount)\n",
-            "          expression: SUM(sales.amount)\n          expression: MAX(sales.amount)\n",
+            "      sql: SUM(sales.amount)\n",
+            "      sql: SUM(sales.amount)\n      sql: MAX(sales.amount)\n",
         ),
         encoding="utf-8",
     )
@@ -156,7 +156,7 @@ def test_export_rejects_duplicate_ossie_yaml_keys(tmp_path, capsys):
     captured = capsys.readouterr()
     assert error.value.code == 2
     assert "not valid YAML" in captured.err
-    assert "duplicate key 'expression'" in captured.err
+    assert "duplicate key 'sql'" in captured.err
     assert not output.exists()
 
 def test_issues_are_grouped_by_type_unless_verbose(tmp_path, capsys):

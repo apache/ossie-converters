@@ -438,12 +438,12 @@ DuckDB 2), so a rewrite that only adds a `NULLIF(..., 0)` guard agrees. `/` stay
 floating-point division.
 
 **Scope.** The check covers model-scoped and dataset-scoped metrics over a single
-dataset, in the portable `sql` form or under `ANSI_SQL` or `OSSIE_SQL_2026`.
+dataset, in the portable top-level `sql` form.
 In a dataset-scoped metric, a bare field name resolves to the declaring dataset.
 For example, `SUM(amount)` in `sales.total_amount` reads `sales.amount` even if
 `refunds` also declares an `amount` field.
-The `sql` form is read as `OSSIE_SQL_2026` and
-shadows an `OSSIE_SQL_2026` dialect entry, as the grader reads it.
+Expressions under `nonportable_dialects` are opaque to the execution check,
+including entries tagged `ANSI_SQL` or `OSSIE_SQL_2026`.
 An expression must be a single expression with no subquery or statement. Field
 rewrites, metrics over several datasets or over other metrics, window functions,
 the `DateTimeTz` and `Opaque` datatypes, numeric
