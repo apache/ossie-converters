@@ -21,6 +21,8 @@ import json
 from pathlib import Path
 
 import pytest
+import yaml
+from pydantic import ValidationError
 
 from ossie_dbt import cli
 from tests.helpers import _ossie_dataset, _ossie_doc, _ossie_field, _ossie_metric
@@ -126,3 +128,17 @@ def test_ossie_to_msi_rejects_duplicate_ossie_yaml_keys(
     assert "not valid Ossie YAML" in captured.err
     assert "duplicate key 'expression'" in captured.err
     assert not output_path.exists()
+
+
+def test_export_rejects_python_relationship_key(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    source = Path(__file__).resolve().parents[2] / "ossie/examples/renamed_fields.yaml"
+    document = yaml.safe_load(source.read_text(encoding="utf-8"))
+    relationship = document["relationships"][0]
+    relationship["from_dataset"] = relationship.pop("from")
+    model = tmp_path / "model.yaml"
+    model.write_text(yaml.safe_dump(document), encoding="utf-8")
+    output = tmp_path / "out.json"
+
+    with pytest.raises(ValidationError, match=r"relationships\.0\.from"):
+        _run_cli(["ossie-to-msi", "-i", str(model), "-o", str(output)], monkeypatch)
+    assert not output.exists()

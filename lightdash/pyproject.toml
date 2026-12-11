@@ -44,6 +44,7 @@ keywords = [
 ]
 dependencies = [
     "apache-ossie>=0.3.0.dev0",
+    "pydantic>=2.11",
     "PyYAML>=6.0",
     "sqlglot>=30.12.0",
 ]
