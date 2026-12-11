@@ -397,6 +397,19 @@ def test_deploy_preserves_verifiable_dialect_alternatives_and_warns_on_the_rest(
     assert any("DAX" in warning for warning in warnings)
 
 
+def test_deploy_omits_opaque_ossie_sql_alternative_with_a_warning():
+    model = yaml.safe_load(fixture("retail.ossie.yaml"))
+    metric = model["datasets"][0]["metrics"][0]
+    metric["expression"]["nonportable_dialects"] = [
+        {"dialect": "OSSIE_SQL_2026", "expression": "SUM(amount)"}
+    ]
+    result = _deploy(model)
+    deployed = yaml.safe_load(result.value["retail.ossie.yaml"])
+    entries = deployed["datasets"][0]["metrics"][0]["expression"]["nonportable_dialects"]
+    assert [entry["dialect"] for entry in entries] == ["DATABRICKS"]
+    assert any("OSSIE_SQL_2026" in str(warning) for warning in result.warnings)
+
+
 def test_deploy_does_not_keep_source_column_when_dataset_is_named_source():
     model = yaml.safe_load(fixture("sources.ossie.yaml"))
     dataset = model["datasets"][1]

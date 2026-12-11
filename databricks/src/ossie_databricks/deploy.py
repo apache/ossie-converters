@@ -203,7 +203,12 @@ def _deployed_metric(
         dialect = entry["dialect"]
         if dialect == DATABRICKS:
             continue
-        tree = _ossie.sql_expression_tree(entry["expression"], dialect)
+        # OSSIE_SQL_2026 entries are opaque; portable Ossie expressions belong in `sql`.
+        tree = (
+            None
+            if dialect == "OSSIE_SQL_2026"
+            else _ossie.sql_expression_tree(entry["expression"], dialect)
+        )
         if (
             tree is not None
             and not any(tree.find_all(exp.Subquery, exp.Star))
