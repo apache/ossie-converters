@@ -27,7 +27,7 @@ import yaml
 from pydantic import ValidationError
 
 from ossie import OssieDialect, OssieSemanticModel
-from ossie._loading import UniqueKeyLoader
+from ossie._loading import UniqueKeyLoader, unique_json_object
 from ossie_lightdash.catalog import load_catalog
 from ossie_lightdash.converter_issues import ISSUE_EXPLANATIONS, ConversionError
 from ossie_lightdash.dbt_project import load_schema_with_skips
@@ -46,6 +46,12 @@ def _read_document(path: Path) -> OssieSemanticModel:
     text = path.read_text(encoding="utf-8")
     try:
         if path.suffix == ".json":
+            try:
+                json.loads(text, object_pairs_hook=unique_json_object)
+            except RecursionError as exc:
+                raise ConversionError(f"{path}: not valid JSON: nesting is too deep") from exc
+            except ValueError as exc:
+                raise ConversionError(f"{path}: not valid JSON: {exc}") from exc
             return OssieSemanticModel.model_validate_json(text)
         return OssieSemanticModel.model_validate(yaml.load(text, Loader=UniqueKeyLoader))
     except yaml.YAMLError as exc:
