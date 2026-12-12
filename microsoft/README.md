@@ -33,10 +33,9 @@ into an object. Flat inputs with legacy `custom_extensions` or string-valued Pow
 extension data are rejected on export.
 
 Microsoft tests use a [snapshot of the 0.3 schema](tests/fixtures/ossie-schema-0.3.0.dev0.json)
-from [apache/ossie at `35a2ea3`](https://github.com/apache/ossie/blob/35a2ea37e0d852a4da142344f743e5e6981d0598/core-spec/ossie-schema.json).
+from [apache/ossie at `0d83b6d`](https://github.com/apache/ossie/blob/0d83b6dcdb5e958756524e91cdc99176821d365f/core-spec/ossie-schema.json),
+the same revision as the Ossie submodule. That schema defines `extended_metadata`.
 Microsoft CI checks the snapshot and validates output with that revision's validator.
-The shared Ossie submodule remains on 0.2 for converters that have not migrated;
-cross-converter interoperability with those converters requires a spec migration.
 
 Power BI imports write one flat Ossie model with `name`, `datasets`, `relationships`,
 and `metrics` at the root alongside `version`. Power BI exports also accept an Ossie
@@ -433,6 +432,9 @@ including failed output writes, produce an `Error: ...` diagnostic and exit 1.
 | `dateTime` column with `UnderlyingDateTimeDataType: Date` / `Time` annotation | field `datatype: Date` / `Time` |
 | `column.isKey` / `column.isUnique` | `primary_key` / `unique_keys` |
 | temporal `dataType` or `dataCategory: Time` | `field.dimension.is_time` |
+| `column.isHidden` / `measure.isHidden` | `extended_metadata.hidden` on the field, or on the metric (model-level `metrics[]` or dataset-scoped `datasets[].metrics`). Boolean. Omitted when the TMSL property is absent. The schema name is `hidden`, not `Hidden`. |
+| `column.displayFolder` / `measure.displayFolder` | `extended_metadata.group_labels` on the field or metric. `;` separates folders into distinct labels. A `\` stays inside one label, because group labels are not a hierarchy. Joining the labels with `;` restores the folder string. |
+| `column.summarizeBy` | field `extended_metadata.default_aggregation` only (not metrics): `sum`, `average`→`avg`, `min`, `max`, `count`, `distinctCount`→`count_distinct`, `none`→`none`. `default` and unknown values are omitted, with a warning, and kept in the stash. On export, `median`, `stddev`, and `variance` have no `summarizeBy` and are omitted with a warning. |
 | `table.measures[]` | `datasets[].metrics` when the measure aggregates one dataset; otherwise model-root `metrics[]` (`DAX` dialect). Export places each dataset-scoped metric on its declaring table and resolves unqualified SQL names there. Measure names are unique model-wide in Power BI; export renames collisions `_2`, `_3`, … |
 | `model.relationships[]` | `relationships[]` |
 | everything else | `nonportable_extensions` (vendor `POWER_BI`, object-valued `data`) |
@@ -475,12 +477,17 @@ Nothing is discarded silently. The converter follows the two rules in
 
 1. **Preserve.** Every TMSL property the Apache Ossie mapping does not consume —
    annotations, partitions, hierarchies, roles, perspectives, cultures, query groups,
-   format strings, display folders, KPIs, cross-filter behaviour, relationship
+   format strings, KPIs, cross-filter behaviour, relationship
    cardinalities, `rowNumber` columns — is stored in a versioned object in a
    `POWER_BI` `nonportable_extensions` entry, alongside excluded tables, measures without
    expressions, and skipped relationships. This is a deny-list, not an allow-list: a
    TMSL property this converter has never heard of is preserved too, rather than
-   silently dropped. The export direction replays it all, so a `model.bim` converted to
+   silently dropped. `isHidden`, `displayFolder`, and a `summarizeBy` Ossie can
+   represent are the exception: they are written only to `extended_metadata`, not
+   duplicated in the stash. `summarizeBy` `default` or an unknown value stays in the
+   stash, because omitting `default_aggregation` means "no preference" and must not
+   be confused with `none`. On export, `extended_metadata` wins over a stashed copy
+   of the same property. The export direction replays it all, so a `model.bim` converted to
    Apache Ossie and back is the same model, including explicitly serialized default
    values such as active relationships and false column key flags, and the original
    whitespace in DAX expressions. An authored Apache Ossie metric takes precedence over
