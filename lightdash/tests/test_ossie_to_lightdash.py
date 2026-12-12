@@ -200,10 +200,10 @@ def test_model_extension_cannot_override_validated_identity():
 def test_export_prefers_portable_sql_over_an_unrelated_vendor_dialect():
     document = _document()
     document.datasets[0].fields[0] = document.datasets[0].fields[0].model_copy(update={
-        "expression": OssieExpression(nonportable_dialects=[
-            OssieDialectExpression(dialect=OssieDialect.MDX, expression="[wrong]"),
-            OssieDialectExpression(dialect=OssieDialect.OSSIE_SQL_2026, expression="order_date"),
-        ])
+        "expression": OssieExpression(
+            sql="order_date",
+            nonportable_dialects=[OssieDialectExpression(dialect=OssieDialect.MDX, expression="[wrong]")],
+        )
     })
     result = OssieToLightdashConverter(OssieDialect.BIGQUERY).convert_models(document)
     assert result.output[0]["dimensions"][0]["sql"] == "${TABLE}.order_date"
@@ -247,6 +247,31 @@ class TestOssieToLightdash:
         )
         assert metric["format"] == "percent"
         assert metric["round"] == 1
+
+    def test_top_level_sql_is_read_ahead_of_an_ossie_sql_2026_entry(self):
+        document = _document()
+        tampered = document.model_copy(
+            update={
+                "metrics": [
+                    *document.metrics,
+                    OssieMetric(
+                        name="doubled_amount",
+                        expression=OssieExpression(
+                            sql="SUM(orders.amount) * 2",
+                            nonportable_dialects=[
+                                OssieDialectExpression(
+                                    dialect="OSSIE_SQL_2026",
+                                    expression="SUM(orders.amount)",
+                                )
+                            ],
+                        ),
+                    ),
+                ],
+            }
+        )
+        result = OssieToLightdashConverter().convert(tampered)
+        metric = _model(result.output, "orders")["meta"]["metrics"]["doubled_amount"]
+        assert metric["sql"] == "SUM(${TABLE}.amount) * 2"
 
     def test_metric_over_a_joined_dataset_lives_on_the_joining_model(self):
         result = OssieToLightdashConverter().convert(_document())
