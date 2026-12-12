@@ -140,12 +140,12 @@ def test_cli_ossie_to_sigma_rejects_duplicate_ossie_yaml_keys(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     model_path = tmp_path / "duplicate-expression.yaml"
-    fixture = Path(__file__).parents[2] / "ossie/compliance/portability/m0/m0_ossiesql_qualified.ossie.yaml"
     model_path.write_text(
-        fixture.read_text(encoding="utf-8").replace(
-            "      sql: SUM(sales.amount)\n",
-            "      sql: SUM(sales.amount)\n      sql: MAX(sales.amount)\n",
-        ),
+        "metrics:\n"
+        "  - name: total_amount\n"
+        "    expression:\n"
+        "      sql: SUM(sales.amount)\n"
+        "      sql: MAX(sales.amount)\n",
         encoding="utf-8",
     )
     out_path = tmp_path / "out.json"
