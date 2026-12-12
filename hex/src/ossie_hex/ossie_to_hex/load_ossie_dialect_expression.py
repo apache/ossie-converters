@@ -17,9 +17,9 @@
 
 from collections.abc import Mapping
 
-from ossie import OssieDialect, OssieDialectExpression
+from ossie import OssieDialectExpression
 
-from ossie_hex.ossie import OssieDialectName
+from ossie_hex.ossie import PORTABLE_OSSIE_DIALECT, OssieDialectName
 
 from ..util.parse_sql import ParsedExpr, SQLGlotDialect, exp, parse_one
 from .context import ExportContext
@@ -95,7 +95,7 @@ def _to_sqlglot_dialect(ossie_dialect: OssieDialectName) -> SQLGlotDialect | Non
 
 _SQLGLOT_DIALECT_MAP: Mapping[OssieDialectName, SQLGlotDialect] = {
     # Approximate portable Ossie SQL with Snowflake (e.g. DATEADD/DATEDIFF).
-    OssieDialect.OSSIE_SQL_2026.value: SQLGlotDialect.SNOWFLAKE,
+    PORTABLE_OSSIE_DIALECT: SQLGlotDialect.SNOWFLAKE,
     "ALLOYDB": SQLGlotDialect.POSTGRES,
     "ATHENA": SQLGlotDialect.ATHENA,
     "BIGQUERY": SQLGlotDialect.BIGQUERY,

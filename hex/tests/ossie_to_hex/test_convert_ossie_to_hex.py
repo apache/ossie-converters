@@ -93,7 +93,7 @@ Cause: []""")
     assert not output.parent.exists()
 
 
-@pytest.mark.parametrize("dialect", [None, "OSSIE_SQL_2026", "SNOWFLAKE"])
+@pytest.mark.parametrize("dialect", [None, "ANSI_SQL", "SNOWFLAKE"])
 def test_selected_dialect_is_used_when_loading_and_converting(
     tmp_path: Path, dialect: str | None
 ) -> None:
@@ -106,7 +106,7 @@ def test_selected_dialect_is_used_when_loading_and_converting(
                 "Integer",
                 [
                     ("DAX", "IF(bar[amount] > 0, bar[amount], 0)"),
-                    ("OSSIE_SQL_2026", "CASE WHEN amount > 0 THEN amount ELSE 0 END"),
+                    ("ANSI_SQL", "CASE WHEN amount > 0 THEN amount ELSE 0 END"),
                     ("SNOWFLAKE", "IFF(amount > 0, amount, 0)"),
                 ],
             )
@@ -118,7 +118,7 @@ def test_selected_dialect_is_used_when_loading_and_converting(
         [
             ("DAX", "SUMX(bar, IF(bar[amount] > 0, bar[amount], 0))"),
             (
-                "OSSIE_SQL_2026",
+                "ANSI_SQL",
                 "SUM(CASE WHEN bar.amount > 0 THEN bar.amount ELSE 0 END)",
             ),
             ("SNOWFLAKE", "SUM(IFF(bar.amount > 0, bar.amount, 0))"),
@@ -527,12 +527,12 @@ def test_mixed_dialects_without_preference_produce_no_warnings(tmp_path: Path) -
         "things",
         "public.things",
         [
-            ("foo", "Integer", [("OSSIE_SQL_2026", "foo")]),
+            ("foo", "Integer", "foo"),
             ("bar", "Integer", [("ANSI_SQL", "bar")]),
             ("quo", "Integer", [("SNOWFLAKE", "quo")]),
         ],
     )
-    metric = Quick.metric("total", "Integer", [("OSSIE_SQL_2026", "SUM(things.foo)")])
+    metric = Quick.metric("total", "Integer", "SUM(things.foo)")
     model = Quick.semantic_model("mixed", [dataset], [metric], [])
     source = tmp_path / "model.yml"
     source.write_text(
@@ -558,13 +558,13 @@ def test_mixed_dialects_warn_only_for_nonportable_fallbacks(tmp_path: Path) -> N
         "things",
         "public.things",
         [
-            ("foo", "Integer", [("OSSIE_SQL_2026", "foo")]),
+            ("foo", "Integer", "foo"),
             ("bar", "Integer", [("ANSI_SQL", "bar")]),
             ("quo", "Integer", [("SNOWFLAKE", "quo")]),
             ("qat", "Integer", [("BIGQUERY", "qat")]),
         ],
     )
-    metric = Quick.metric("total", "Integer", [("OSSIE_SQL_2026", "SUM(things.foo)")])
+    metric = Quick.metric("total", "Integer", "SUM(things.foo)")
     model = Quick.semantic_model("mixed", [dataset], [metric], [])
     source = tmp_path / "model.yml"
     source.write_text(
@@ -600,8 +600,7 @@ def test_mixed_dialects_warn_only_for_nonportable_fallbacks(tmp_path: Path) -> N
 
 
 def test_sql_only_expressions_are_converted(tmp_path: Path) -> None:
-    """A portable ``sql`` expression carries no dialect entry; it is read as
-    OSSIE_SQL_2026, the dialect the portable form is written in."""
+    """Top-level SQL needs no dialect entry."""
     model = {
         "version": "0.3.0.dev0",
         "name": "sql_only",
