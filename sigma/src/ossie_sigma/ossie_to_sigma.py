@@ -333,7 +333,9 @@ class OssieToSigmaConverter:
             page = _page(ext.get("page_id"), ext.get("page_name"))
             page["elements"].append(element)
 
-        declared_fields = {d.name: {f.name for f in d.fields or []} for d in model.datasets}
+        declared_fields = {
+            d.name: {f.name.casefold(): f.name for f in d.fields or []} for d in model.datasets
+        }
         for dataset, element in built_elements:
             relationships = relationships_by_element.get(dataset_element_id[dataset.name], [])
             built = [
@@ -610,7 +612,7 @@ class OssieToSigmaConverter:
         dataset_element_id: dict[str, str],
         field_ids_by_dataset: dict[str, dict[str, str]],
         expr_ids_by_dataset: dict[str, dict[str, Optional[str]]],
-        declared_fields: dict[str, set[str]],
+        declared_fields: dict[str, dict[str, str]],
         issues: list[ConverterIssue],
     ) -> Optional[dict[str, Any]]:
         ext = _sigma_ext(rel) or {}
@@ -648,10 +650,13 @@ class OssieToSigmaConverter:
                 )
             keys = []
             omitted = False
+
             def resolved(side: str, column: str, ids: dict[str, str]) -> Optional[str]:
                 """Field name first, then an unambiguous field expression."""
-                if column in ids:
-                    return ids[column]
+                field = declared_fields.get(side, {}).get(column.casefold())
+                if field is not None:
+                    # An omitted field still owns its name. Never substitute another column.
+                    return ids.get(field)
                 return (expr_ids_by_dataset.get(side) or {}).get(column)
 
             for from_col, to_col in zip(rel.from_columns, rel.to_columns):
@@ -660,7 +665,7 @@ class OssieToSigmaConverter:
                 for side, column, ids in ((dataset_name, from_col, source_ids), (rel.to, to_col, target_ids)):
                     if resolved(side, column, ids) is not None:
                         continue
-                    if column not in ids and column in declared_fields.get(side, set()):
+                    if column.casefold() in declared_fields.get(side, {}):
                         # A declared field with no usable expression gets no Sigma column, so
                         # no key can point at it and Sigma would reject the whole spec.
                         omitted = True
@@ -672,7 +677,7 @@ class OssieToSigmaConverter:
                                 "Sigma output (no usable expression), so the relationship was dropped.",
                             )
                         )
-                    elif column not in ids:
+                    else:
                         issues.append(
                             ConverterIssue(
                                 ConverterIssueType.RELATIONSHIP_COLUMN_UNRESOLVED,
