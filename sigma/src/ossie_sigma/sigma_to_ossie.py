@@ -341,22 +341,25 @@ class SigmaToOssieConverter:
             index = index_by_id[element["id"]]
             raw_unique_keys = element.get("uniqueKeys") or []
             unique_keys: list[str] = []
+            modeled_names = {field.name for field in fields}
             for key in raw_unique_keys:
                 name, resolved = index.resolve(key)
-                if not resolved:
+                if not resolved or name not in modeled_names:
                     issues.append(
                         ConverterIssue(
                             ConverterIssueType.UNIQUE_KEY_COLUMN_UNRESOLVED,
                             dataset_name,
                             f"Could not resolve uniqueKeys entry {key!r} to a modeled Ossie field "
-                            "name; dropped from Ossie's primary_key, though the raw Sigma "
-                            "uniqueKeys list is preserved in nonportable_extensions for exact "
-                            "round-trip reconstruction.",
+                            "name. The entire primary_key was omitted. The raw Sigma uniqueKeys "
+                            "list is preserved in nonportable_extensions for round trips.",
                         )
                     )
                     continue
                 unique_keys.append(name)
             if raw_unique_keys:
+                if len(unique_keys) != len(raw_unique_keys):
+                    # The resolved subset need not identify a row.
+                    unique_keys.clear()
                 # Preserved verbatim (including any entries that failed to resolve
                 # above, and regardless of whether a resolved entry was a raw
                 # warehouse column reference or a modeled column id) so Ossie -> Sigma

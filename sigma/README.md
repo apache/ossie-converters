@@ -130,7 +130,7 @@ Path("data_model.json").write_text(json.dumps(result.output, indent=2))
 | Element (`kind: table`) | `OssieDataset` | `source` = warehouse path joined with `.` for `warehouse-table`; the other five source kinds get a marker plus the native `source` block in `nonportable_extensions` |
 | Element (any other `kind`) | *not modeled* | Preserved verbatim in a model-level `nonportable_extensions` entry so `ossie-to-sigma` restores it unchanged |
 | Column (`formula`) | `OssieField.expression` | See [Expression translation](#expression-translation) |
-| Element `uniqueKeys` | `OssieDataset.primary_key` | Column ids resolved to field names; the raw `uniqueKeys` list (including any entry that failed to resolve) is also preserved in `nonportable_extensions` for exact round-trip reconstruction |
+| Element `uniqueKeys` | `OssieDataset.primary_key` | Export resolves field names case-insensitively. Both directions report and omit an incomplete key, since a subset may not be unique. Import preserves the original `uniqueKeys` in `nonportable_extensions` for exact reconstruction |
 | Element `metrics[]` | `OssieMetric` | Import promotes metrics to model level, qualifies formulas with the owning dataset and renames conflicting metric names (see below). Export places dataset-scoped metrics on their declaring element |
 | `relationships[]` (join keys) | `OssieRelationship` | See [Relationship resolution](#relationship-resolution) |
 | Column/element/relationship native `id` | *(preserved, not surfaced)* | Stashed in `nonportable_extensions` (`vendor_name: SIGMA`) so re-export can reuse Sigma's own stable ids rather than minting new ones — see [Stable ids](#stable-ids) |

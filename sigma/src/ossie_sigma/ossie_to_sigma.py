@@ -466,9 +466,17 @@ class OssieToSigmaConverter:
             # references, neither of which `field_ids` can reconstruct.
             element["uniqueKeys"] = ext["unique_keys_raw"]
         elif dataset.primary_key:
-            unique_keys = [field_ids[name] for name in dataset.primary_key if name in field_ids]
-            if unique_keys:
-                element["uniqueKeys"] = unique_keys
+            ids_by_name = {name.casefold(): col_id for name, col_id in field_ids.items()}
+            missing = [name for name in dataset.primary_key if name.casefold() not in ids_by_name]
+            if missing:
+                issues.append(ConverterIssue(
+                    ConverterIssueType.UNIQUE_KEY_COLUMN_UNRESOLVED,
+                    dataset.name,
+                    f"Primary key fields {missing!r} have no exported columns. "
+                    "The entire key was omitted because a subset need not be unique.",
+                ))
+            else:
+                element["uniqueKeys"] = [ids_by_name[name.casefold()] for name in dataset.primary_key]
         element.update(ext.get("native") or {})
 
         metrics = [self._build_metric(m, dataset.name, issues) for m in metrics_by_element.get(element_id, [])]
