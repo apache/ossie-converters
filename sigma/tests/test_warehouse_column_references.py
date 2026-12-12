@@ -20,6 +20,7 @@
 from copy import deepcopy
 
 import pytest
+from ossie_sigma.converter_issues import ConverterIssueType
 from ossie_sigma.ossie_to_sigma import OssieToSigmaConverter
 from ossie_sigma.sigma_to_ossie import SigmaToOssieConverter
 
@@ -57,12 +58,27 @@ def _element(spec):
     return spec["pages"][0]["elements"][0]
 
 
+def test_opaque_dialect_is_never_translated_as_portable_sql():
+    model = _model("wrong_column", "OSSIE_SQL_2026")
+    result = OssieToSigmaConverter().convert(OssieSemanticModel.model_validate(model))
+    assert not _element(result.output).get("columns")
+    assert [issue.issue_type for issue in result.issues] == [
+        ConverterIssueType.EXPRESSION_NOT_TRANSLATABLE
+    ]
+
+    expression = model["datasets"][0]["fields"][0]["expression"]
+    expression["nonportable_dialects"].append(
+        {"dialect": "SNOWFLAKE", "expression": "calendar_date"}
+    )
+    element = _element(_export(model))
+    assert element["columns"][0]["formula"] == "[dim_date_vw/calendar_date]"
+
+
 @pytest.mark.parametrize(
     "dialect,expression",
     [
         ("sql", "calendar_date"),
         ("ANSI_SQL", "calendar_date"),
-        ("OSSIE_SQL_2026", "calendar_date"),
         ("SNOWFLAKE", '"calendar_date"'),
         ("DATABRICKS", "`calendar_date`"),
         ("BIGQUERY", "`calendar_date`"),
