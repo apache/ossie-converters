@@ -885,6 +885,53 @@ def _aliased_field_model(ambiguous: bool = False) -> OssieSemanticModel:
     )
 
 
+def test_relationship_field_names_ignore_case_on_both_sides():
+    model = _relationship_model(dim_day_key="DATE_KEY")
+    model.relationships[0].from_columns[0] = "CALENDAR_DATE"
+
+    result = OssieToSigmaConverter().convert(model)
+
+    target, _, fact = result.output["pages"][0]["elements"]
+    [key] = fact["relationships"][0]["keys"]
+    assert key["sourceColumnId"] == fact["columns"][0]["id"]
+    assert key["targetColumnId"] == target["columns"][0]["id"]
+    assert not result.issues
+
+
+@pytest.mark.parametrize("key", ["merchant_id", "MERCHANT_ID"])
+def test_relationship_field_name_precedes_another_fields_expression(key):
+    model = _aliased_field_model()
+    dimension, fact = model.datasets
+    dimension.fields.append(OssieField(name="legacy_id", expression=_ansi(key)))
+    fact.fields[0] = OssieField(name="merchant_id", expression=_ansi("buyer_id"))
+    fact.fields.append(OssieField(name="former_buyer", expression=_ansi(key)))
+    model.relationships[0].from_columns[0] = key
+    model.relationships[0].to_columns[0] = key
+
+    result = OssieToSigmaConverter().convert(model)
+
+    target, source = result.output["pages"][0]["elements"]
+    [key_ids] = source["relationships"][0]["keys"]
+    assert key_ids["sourceColumnId"] == source["columns"][0]["id"]
+    assert key_ids["targetColumnId"] == target["columns"][0]["id"]
+    assert not result.issues
+
+
+@pytest.mark.parametrize("key", ["date_key", "DATE_KEY"])
+def test_omitted_relationship_field_does_not_fall_back_to_an_expression(key):
+    model = _relationship_model(dim_day_key=key, dim_day_dialect=OssieDialect.MDX)
+    model.datasets[0].fields.append(OssieField(name="legacy_key", expression=_ansi(key)))
+
+    result = OssieToSigmaConverter().convert(model)
+
+    _, alternate, fact = result.output["pages"][0]["elements"]
+    assert [r["targetElementId"] for r in fact["relationships"]] == [alternate["id"]]
+    assert any(
+        i.issue_type == ConverterIssueType.RELATIONSHIP_COLUMN_UNRESOLVED and "omitted" in i.detail
+        for i in result.issues
+    )
+
+
 def test_relationship_key_resolves_through_a_field_expression():
     """`to_columns` naming a field's expression rather than the field still resolves."""
     result = OssieToSigmaConverter().convert(_aliased_field_model())

@@ -223,6 +223,11 @@ for details. `Count()` / `COUNT(*)` behavior is unchanged.
 
 ### Relationship resolution
 
+On export, each relationship key first resolves to a field of its own dataset,
+ignoring case. If the field was omitted, the converter reports and drops the
+relationship. Only a key that names no declared field can fall back to a unique
+matching field expression.
+
 Sigma relationships (`element.relationships[]`) join two *elements*, not two *Ossie datasets*
 directly, and their `keys[].sourceColumnId`/`targetColumnId` address columns by Sigma's internal
 column id — which is **not** the same id space as the modeled column's own `id` when the key
