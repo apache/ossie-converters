@@ -109,12 +109,12 @@ def test_ossie_to_msi_rejects_duplicate_ossie_yaml_keys(
 ) -> None:
     input_path = tmp_path / "duplicate-expression.yaml"
     output_path = tmp_path / "semantic_manifest.json"
-    fixture = Path(__file__).parents[2] / "ossie/compliance/portability/m0/m0_ansi_qualified.ossie.yaml"
     input_path.write_text(
-        fixture.read_text(encoding="utf-8").replace(
-            "          expression: SUM(sales.amount)\n",
-            "          expression: SUM(sales.amount)\n          expression: MAX(sales.amount)\n",
-        ),
+        "metrics:\n"
+        "  - name: total_amount\n"
+        "    expression:\n"
+        "      sql: SUM(sales.amount)\n"
+        "      sql: MAX(sales.amount)\n",
         encoding="utf-8",
     )
 
@@ -124,5 +124,5 @@ def test_ossie_to_msi_rejects_duplicate_ossie_yaml_keys(
     captured = capsys.readouterr()
     assert error.value.code == 1
     assert "not valid Ossie YAML" in captured.err
-    assert "duplicate key 'expression'" in captured.err
+    assert "duplicate key 'sql'" in captured.err
     assert not output_path.exists()

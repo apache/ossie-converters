@@ -50,7 +50,7 @@ COLUMNS = (
 KINDS = ("metric", "field")
 
 # The grader's PORTABLE_DIALECTS (a test keeps the two equal).
-PORTABLE_DIALECTS = frozenset({"ANSI_SQL", "OSSIE_SQL_2026"})
+PORTABLE_DIALECTS = frozenset({"OSSIE_SQL_2026"})
 
 _COLUMN = {
     "PORTABLE": "portable",

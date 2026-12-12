@@ -33,7 +33,7 @@ DuckDB on the same small edge-case data and compares the results:
 * NOT_RUN            the check could not run, with the reason
 
 Scope: metrics in the top-level ``metrics`` list over a single dataset, written
-in the portable ``sql`` form or tagged ANSI_SQL or OSSIE_SQL_2026. See interop/README.md for how the test data is built.
+in the portable top-level ``sql`` form. See interop/README.md for how the test data is built.
 
 DuckDB runs with ``ieee_floating_point_ops = false``, so ``x / 0`` is NULL rather
 than ``inf``; ``/`` stays floating-point division. The runner's portability step
@@ -156,29 +156,10 @@ def _first_line(exc):
     return str(exc).splitlines()[0] if str(exc) else type(exc).__name__
 
 
-def _portable_text(expression_obj, prefer=None):
-    """Return (tag, raw expression) under a portable tag, preferring ``prefer``.
-
-    Read the way the grader reads it (apache/ossie#642): the portable ``sql`` form
-    is OSSIE_SQL_2026 and shadows an OSSIE_SQL_2026 entry in ``nonportable_dialects``, and the
-    OSSIE_SQL_2026 form comes ahead of an ANSI_SQL entry listed before it."""
-    if not isinstance(expression_obj, dict):
-        return None, None
-    portable = {}
-    sql = expression_obj.get("sql")
-    if isinstance(sql, str) and sql.strip():
-        portable["OSSIE_SQL_2026"] = sql
-    for entry in expression_obj.get("nonportable_dialects") or []:
-        if (
-            isinstance(entry, dict)
-            and entry.get("dialect") in grader().PORTABLE_DIALECTS
-        ):
-            portable.setdefault(entry["dialect"], entry.get("expression"))
-    if prefer in portable:
-        return prefer, portable[prefer]
-    if "OSSIE_SQL_2026" in portable:
-        return "OSSIE_SQL_2026", portable["OSSIE_SQL_2026"]
-    return next(iter(portable.items()), (None, None))
+def _portable_text(expression_obj):
+    """Return the raw portable SQL. Entries under nonportable_dialects are opaque."""
+    sql = expression_obj.get("sql") if isinstance(expression_obj, dict) else None
+    return sql if isinstance(sql, str) and sql.strip() else None
 
 
 def _parse(text, what):
@@ -291,7 +272,7 @@ def _build_view(fields):
     view, columns = {}, {}
     for field_def in fields.values():
         name = str(field_def["name"])
-        _, text = _portable_text(field_def.get("expression"))
+        text = _portable_text(field_def.get("expression"))
         if text is None:
             continue
         tree = _parse(text, f"field {name!r}")
@@ -323,24 +304,13 @@ def _literals(tree):
     return numbers, strings
 
 
-def _rewrite_tag(authored, returned):
-    """Match the grader's first changed shared dialect, otherwise use each primary."""
-    core = grader()
-    before = core._dialect_map(authored)
-    after = core._dialect_map(returned)
-    for tag, text in before.items():
-        if tag in core.PORTABLE_DIALECTS and tag in after and text != after[tag]:
-            return tag
-    return None
-
-
-def _prepare(document, metric_name, expression, home, prefer):
+def _prepare(document, metric_name, expression, home):
     """Resolve one document's metric to a single dataset and build that dataset's view."""
     from sqlglot import exp
 
-    _, text = _portable_text(expression, prefer)
+    text = _portable_text(expression)
     if text is None:
-        raise NotRunnable("vendor dialect: no ANSI_SQL or OSSIE_SQL_2026 expression")
+        raise NotRunnable("no portable expression.sql")
     tree = _parse(text, f"metric {metric_name!r}")
     dataset_name, fields = _resolve_dataset(tree, _datasets(document), home)
     view, columns = _build_view(fields)
@@ -665,9 +635,8 @@ def _check_metric(name, input_document, returned_document):
             raise NotRunnable("not returned under the same name")
         source_expr = before.get("expression")
         returned_expr = after.get("expression")
-        prefer = _rewrite_tag(source_expr, returned_expr)
-        authored = _prepare(input_document, name, source_expr, before_home, prefer)
-        returned = _prepare(returned_document, name, returned_expr, after_home, prefer)
+        authored = _prepare(input_document, name, source_expr, before_home)
+        returned = _prepare(returned_document, name, returned_expr, after_home)
         if authored.dataset.lower() != returned.dataset.lower():
             raise NotRunnable(
                 f"authored over {authored.dataset!r}, returned over {returned.dataset!r}"

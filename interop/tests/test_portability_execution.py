@@ -58,19 +58,17 @@ def _bare(document):
     """
     returned = copy.deepcopy(document)
     for metric in returned["metrics"]:
-        for entry in metric["expression"].get("nonportable_dialects") or []:
-            entry["expression"] = entry["expression"].replace("sales.", "")
+        expr = metric["expression"]
+        expr["sql"] = expr["sql"].replace("sales.", "")
     return returned
 
 
-def _with_metric(document, name, expression, dialect="ANSI_SQL"):
+def _with_metric(document, name, expression):
     """A copy of ``document`` with metric ``name`` set to one expression."""
     returned = copy.deepcopy(document)
     for metric in returned["metrics"]:
         if metric["name"] == name:
-            metric["expression"] = {
-                "nonportable_dialects": [{"dialect": dialect, "expression": expression}]
-            }
+            metric["expression"] = {"sql": expression}
     return returned
 
 
@@ -86,9 +84,7 @@ def _sales(fields, metric_expression):
                 "fields": [
                     {
                         "name": n,
-                        "expression": {
-                            "nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": str(n)}]
-                        },
+                        "expression": {"sql": str(n)},
                         "datatype": d,
                     }
                     for n, d in fields
@@ -98,11 +94,7 @@ def _sales(fields, metric_expression):
         "metrics": [
             {
                 "name": "m",
-                "expression": {
-                    "nonportable_dialects": [
-                        {"dialect": "ANSI_SQL", "expression": metric_expression}
-                    ]
-                },
+                "expression": {"sql": metric_expression},
             }
         ],
     }
@@ -153,7 +145,7 @@ def test_dbt_count_rewrite_differs_on_an_empty_table():
 @requires_engine
 def test_bare_and_qualified_variants_of_every_rung_are_same_on_test_data():
     pairs = [
-        ("m0/m0_ansi_qualified.ossie.yaml", 1),
+        ("m0/m0_ossiesql_qualified.ossie.yaml", 1),
         ("m2/m2_aggregates_qualified.ossie.yaml", 6),
         ("m3/m3_filtered_agg_qualified.ossie.yaml", 1),
     ]
@@ -170,7 +162,7 @@ def test_bare_and_qualified_variants_of_every_rung_are_same_on_test_data():
 
 @requires_engine
 def test_rewrite_proved_cosmetic_is_run_only_on_request():
-    returned = _fixture("m0/m0_ansi_qualified.ossie.yaml")
+    returned = _fixture("m0/m0_ossiesql_qualified.ossie.yaml")
     src = _bare(returned)
     assert grade._equivalent_tree("SUM(amount)", "SUM(sales.amount)") is True
     assert execute.check(src, returned).findings == []
@@ -182,7 +174,7 @@ def test_the_graders_verdict_decides_what_is_skipped():
     # "cosmetic" is read from the grader's finding, not compared again here, so a
     # grader that compares with more context (a dataset qualifier, a dialect) and
     # calls an equal-looking pair a review gets that pair executed.
-    returned = _fixture("m0/m0_ansi_qualified.ossie.yaml")
+    returned = _fixture("m0/m0_ossiesql_qualified.ossie.yaml")
     src = _bare(returned)
     graded = grade.grade(src, returned)
     (rewritten,) = [
@@ -195,58 +187,51 @@ def test_the_graders_verdict_decides_what_is_skipped():
     assert finding.outcome == execute.SAME_ON_TEST_DATA
 
 
-def _sql_form(document, text):
-    """A copy of a ``_sales`` document whose metric is written in the ``sql`` form."""
-    returned = copy.deepcopy(document)
-    returned["metrics"][0]["expression"] = {"sql": text}
-    return returned
-
-
 @requires_engine
-def test_the_portable_sql_form_is_executed():
-    src = _sql_form(_sales(AMOUNT_STATUS, ELSE_ZERO), ELSE_ZERO)
-    finding = execute._check_metric("m", src, _sql_form(src, NO_ELSE))
-    assert finding.outcome == execute.DIFFERENT
-    assert (finding.authored_result, finding.returned_result) == (0, None)
-
-
-@requires_engine
-@pytest.mark.parametrize(
-    "original_sql, returned_sql, returned_ansi",
-    [
-        (None, NO_ELSE, ELSE_ZERO),
-        (NO_ELSE, NO_ELSE, NO_ELSE),
-        (ELSE_ZERO, NO_ELSE, "SUM(sales.amount)"),
-        (None, "SUM(sales.amount)", NO_ELSE),
-    ],
-)
-def test_execute_the_rewrite_selected_by_the_grader(
-    original_sql, returned_sql, returned_ansi
-):
+@pytest.mark.parametrize("tag", ["ANSI_SQL", "OSSIE_SQL_2026"])
+def test_execute_the_portable_rewrite_even_when_tagged_text_is_unchanged(tag):
     src = _sales(AMOUNT_STATUS, ELSE_ZERO)
-    returned = _sales(AMOUNT_STATUS, returned_ansi)
-    if original_sql is not None:
-        src["metrics"][0]["expression"]["sql"] = original_sql
-    returned["metrics"][0]["expression"]["sql"] = returned_sql
-
+    returned = _sales(AMOUNT_STATUS, NO_ELSE)
+    for document in [src, returned]:
+        document["metrics"][0]["expression"]["nonportable_dialects"] = [
+            {"dialect": tag, "expression": ELSE_ZERO}
+        ]
     (finding,) = execute.check(src, returned).findings
     assert finding.outcome == execute.DIFFERENT
     assert (finding.authored_result, finding.returned_result) == (0, None)
 
 
-def test_the_sql_form_is_ossie_sql_2026_and_shadows_that_entry():
-    expression = {
-        "nonportable_dialects": [
-            {"dialect": "ANSI_SQL", "expression": "SUM(a)"},
-            {"dialect": "OSSIE_SQL_2026", "expression": "SUM(b)"},
-        ],
-        "sql": "SUM(c)",
+@requires_engine
+@pytest.mark.parametrize("tag", ["ANSI_SQL", "OSSIE_SQL_2026"])
+def test_tagged_authored_metric_is_not_executed_as_portable_sql(tag):
+    src = _sales(AMOUNT_STATUS, ELSE_ZERO)
+    src["metrics"][0]["expression"] = {
+        "nonportable_dialects": [{"dialect": tag, "expression": ELSE_ZERO}]
     }
-    assert execute._portable_text(expression) == ("OSSIE_SQL_2026", "SUM(c)")
-    assert execute._portable_text(expression, "ANSI_SQL") == ("ANSI_SQL", "SUM(a)")
-    del expression["sql"]
-    assert execute._portable_text(expression) == ("OSSIE_SQL_2026", "SUM(b)")
-    assert execute._portable_text({"sql": "  "}) == (None, None)
+    returned = _sales(AMOUNT_STATUS, NO_ELSE)
+    (finding,) = execute.check(src, returned).findings
+    assert finding.outcome == execute.NOT_RUN
+    assert "no portable expression.sql" in finding.detail
+
+
+def test_ansi_sql_only_rewrite_is_not_run():
+    src = _sales(AMOUNT_STATUS, ELSE_ZERO)
+    returned = _sales(AMOUNT_STATUS, NO_ELSE)
+    for document in (src, returned):
+        elements = document["datasets"][0]["fields"] + document["metrics"]
+        for element in elements:
+            sql = element["expression"].pop("sql")
+            element["expression"]["nonportable_dialects"] = [
+                {"dialect": "ANSI_SQL", "expression": sql}
+            ]
+    (finding,) = execute.check(src, returned).findings
+    assert finding.outcome == execute.NOT_RUN
+    assert "vendor dialect" in finding.detail
+
+
+@pytest.mark.parametrize("expression", [None, {}, {"sql": "  "}])
+def test_missing_portable_text(expression):
+    assert execute._portable_text(expression) is None
 
 
 @requires_engine
@@ -405,7 +390,7 @@ def test_subquery_in_a_field_is_refused(tmp_path):
     secret = tmp_path / "secret.txt"
     secret.write_text("secret", encoding="utf-8")
     returned = _sales(AMOUNT_STATUS, "SUM(amount) + 1")
-    returned["datasets"][0]["fields"][0]["expression"]["nonportable_dialects"][0]["expression"] = (
+    returned["datasets"][0]["fields"][0]["expression"]["sql"] = (
         f"(SELECT LENGTH(content) FROM read_text('{secret.as_posix()}'))"
     )
     (finding,) = execute.check(_sales(AMOUNT_STATUS, "SUM(amount)"), returned).findings
@@ -461,8 +446,11 @@ def test_unsupported_shapes_are_not_run():
 
 @requires_engine
 def test_vendor_dialect_is_not_run():
-    src = _fixture("m0/m0_ansi_qualified.ossie.yaml")
-    returned = _with_metric(src, "total_amount", "SUM('Sales'[Amount])", dialect="DAX")
+    src = _fixture("m0/m0_ossiesql_qualified.ossie.yaml")
+    returned = copy.deepcopy(src)
+    returned["metrics"][0]["expression"] = {
+        "nonportable_dialects": [{"dialect": "DAX", "expression": "SUM('Sales'[Amount])"}]
+    }
     (finding,) = execute.check(src, returned).findings
     assert finding.outcome == execute.NOT_RUN
     assert "vendor dialect" in finding.detail
@@ -536,9 +524,7 @@ def _scoped(authored, returned, metric_name="total"):
         doc["datasets"][0]["metrics"] = [
             {
                 "name": metric_name,
-                "expression": {
-                    "nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": expression}]
-                },
+                "expression": {"sql": expression},
             }
         ]
         doc["datasets"].append(
@@ -548,11 +534,7 @@ def _scoped(authored, returned, metric_name="total"):
                 "fields": [
                     {
                         "name": "amount",
-                        "expression": {
-                            "nonportable_dialects": [
-                                {"dialect": "ANSI_SQL", "expression": "amount"}
-                            ]
-                        },
+                        "expression": {"sql": "amount"},
                         "datatype": "Decimal",
                     }
                 ],
@@ -622,7 +604,7 @@ def test_a_dataset_scoped_metric_missing_on_return_is_not_run():
 
 def test_a_precomputed_grade_is_used_as_given():
     src = _fixture("m0/m0_sum_bare.ossie.yaml")
-    returned = _fixture("m0/m0_ansi_qualified.ossie.yaml")
+    returned = _fixture("m0/m0_ossiesql_qualified.ossie.yaml")
     graded = grade.grade(src, returned)
     graded.findings = []
     assert execute.check(src, returned, all_rewrites=True, graded=graded).findings == []
