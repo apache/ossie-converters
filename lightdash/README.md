@@ -163,17 +163,14 @@ format stores in the extension (`sql_filter`, `group_details`,
 Lightdash SQL is written for the project's warehouse, so `import --dialect`
 labels the emitted expressions with that warehouse's Ossie dialect
 (`BIGQUERY`, `SNOWFLAKE`, `DATABRICKS`). For a warehouse without an Ossie
-dialect, such as Postgres or Redshift, keep the default `ANSI_SQL`. Lightdash
-records which warehouse a project runs on, not which SQL subset an expression
-uses, so the converter doesn't label expressions `OSSIE_SQL_2026` on its own.
-For a project whose SQL is written in the portable language, pass
-`import --dialect OSSIE_SQL_2026`, and the label survives the round trip.
-`tests/test_portability.py` checks this for the M0-M3 measurements of
-[apache/ossie#576](https://github.com/apache/ossie/issues/576).
+dialect, keep the default `ANSI_SQL`. The M0-M3 round trips in
+`tests/test_portability.py` cover top-level `sql` input and check the
+default and explicit warehouse labels on import.
 
-`export --dialect` selects that dialect when an expression offers it, then
-`OSSIE_SQL_2026`, then `ANSI_SQL`. When none of these is present, the export
-takes the first dialect offered and reports `DIALECT_UNAVAILABLE`.
+`export --dialect` selects that dialect when offered, followed by top-level
+`sql`, a legacy `OSSIE_SQL_2026` entry, then `ANSI_SQL`. When none of these
+is present, the export takes the first dialect offered and reports
+`DIALECT_UNAVAILABLE`.
 
 The import qualifies bare column references with SQLGlot's parser for the
 selected warehouse dialect, without reformatting the SQL. Cast types, date
