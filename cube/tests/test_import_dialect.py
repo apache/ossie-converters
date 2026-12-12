@@ -180,7 +180,7 @@ def test_restored_ossie_expression_keeps_its_original_dialects():
                         "datatype": "Integer",
                         "expression": {
                             "nonportable_dialects": [
-                                {"dialect": "OSSIE_SQL_2026", "expression": "id"},
+                                {"dialect": "BIGQUERY", "expression": "`id`"},
                                 {"dialect": "SNOWFLAKE", "expression": "id"},
                             ]
                         },
@@ -489,18 +489,25 @@ def test_bigquery_fully_quoted_masked_alias(project, kind, alias):
     assert item["expression"]["nonportable_dialects"][0]["expression"] == expected
 
 
-def _cross_dataset_composite_count(dialect):
+def _cross_dataset_composite_count(dialect, cast_type="STRING", decomposed=True):
+    def sql_expression(sql):
+        if dialect == "sql":
+            return {"sql": sql}
+        return {"nonportable_dialects": [{"dialect": dialect, "expression": sql}]}
+
     def field(name):
         return {
             "name": name,
             "datatype": "Integer",
-            "expression": {"nonportable_dialects": [{"dialect": dialect, "expression": name}]},
+            "expression": sql_expression(name),
         }
 
     expression = (
-        "SUM(orders.amount) / COUNT(DISTINCT CONCAT("
-        "CAST(users.id AS STRING), CAST(users.tenant AS STRING)))"
+        f"COUNT(DISTINCT CONCAT(CAST(users.id AS {cast_type}), "
+        f"CAST(users.tenant AS {cast_type})))"
     )
+    if decomposed:
+        expression = "SUM(orders.amount) / " + expression
     return {
         "version": "0.3.0.dev0",
         "name": "sales",
@@ -535,9 +542,7 @@ def _cross_dataset_composite_count(dialect):
         "metrics": [
             {
                 "name": "ratio",
-                "expression": {
-                    "nonportable_dialects": [{"dialect": dialect, "expression": expression}]
-                },
+                "expression": sql_expression(expression),
             }
         ],
     }
@@ -617,7 +622,7 @@ def test_cli_native_date_units_are_not_qualified(
     ]
 
 
-@pytest.mark.parametrize("dialect", ["ANSI_SQL", "OSSIE_SQL_2026", "BIGQUERY", "DATABRICKS"])
+@pytest.mark.parametrize("dialect", ["ANSI_SQL", "sql", "BIGQUERY", "DATABRICKS"])
 @pytest.mark.parametrize("cast_type", ["STRING", "VARCHAR"])
 @pytest.mark.parametrize("decomposed", [False, True])
 @pytest.mark.parametrize("preferred", [None, "SNOWFLAKE"])
@@ -626,11 +631,7 @@ def test_composite_count_uses_selected_expression_label(
 ):
     # SNOWFLAKE is absent from every expression: an export preference must not
     # override the label actually picked, including portable expression labels.
-    model = _cross_dataset_composite_count(dialect)
-    expression = model["metrics"][0]["expression"]["nonportable_dialects"][0]
-    expression["expression"] = expression["expression"].replace("STRING", cast_type)
-    if not decomposed:
-        expression["expression"] = expression["expression"].split(" / ")[1]
+    model = _cross_dataset_composite_count(dialect, cast_type, decomposed)
     files, _ = convert_ossie_to_cube(dump_yaml(model), dialect=preferred)
     users = parse(files["model/cubes/users.yml"])["cubes"][0]
     count = users["measures"][0]
