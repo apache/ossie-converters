@@ -154,8 +154,8 @@ To run the SQL:
 - `sql` is the portable expression, in OSSIE_SQL_2026. The package translates it.
 - The `DATABRICKS` entry of `nonportable_dialects` is native Databricks SQL. The package writes
   it to the metric view as it is written.
-- The package does not read another entry of `nonportable_dialects`. The meaning of an entry is
-  the meaning of its dialect.
+- The package does not build a Databricks metric view from another entry of
+  `nonportable_dialects`. The meaning of an entry is the meaning of its dialect.
 
 | Object | `deploy` and `compile-wide-table-query` use |
 |---|---|
@@ -177,6 +177,9 @@ whose meaning they cannot keep. They raise `ConversionError`, which names each o
   no verified translation (see [Expression translation](#expression-translation)).
 - Two names are distinct in Ossie and one name in Databricks SQL, which compares names without
   regard to case: datasets, members of a dataset, or output names of a query.
+- Two datasets, or two model-scoped metrics, are one name in Ossie, which compares regular
+  names without regard to case. The query compiler checks this for the whole model, because a
+  reference would match either one.
 - A field or a dataset-scoped metric has the name `source`, which the generated expressions
   use as the qualifier of a source column.
 - The source of a dataset has the name of a temporary view of the query.
@@ -206,7 +209,14 @@ of warnings. The CLI writes each warning to stderr as `[CODE] at <path>: <messag
   each field is the dimension of the same name, and each dataset-scoped metric evaluates
   `MEASURE(source.<metric>)` and keeps its `sql` when that expression reads only fields. Keys,
   relationships, model-scoped metrics, and metadata are unchanged, and must refer to members
-  of the views.
+  of the views. For dataset-scoped metrics, deploy replaces the Databricks alternative with the
+  measure reference. It retains other SQL dialect alternatives when the Ossie validator can parse
+  them and their column references resolve to exposed fields; expressions with subqueries or
+  wildcards and non-SQL alternatives are omitted with a warning. Unparseable SQL alternatives
+  are rejected by input validation. An `OSSIE_SQL_2026` entry is opaque and is omitted with a
+  warning; use `sql` for the portable expression. Source columns are not exposed by the view,
+  so alternatives that read them are also omitted with a warning.
+  This reference check does not establish that every dialect can evaluate the Databricks view.
 - `wrap` makes an existing metric view one dataset, also when the view joins several tables: its
   dimensions and measures are defined over the joined rows. It keeps every measure as
   `MEASURE(source.<measure>)`. It also writes `sql` for a measure when each input of the measure

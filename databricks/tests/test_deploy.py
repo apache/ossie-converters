@@ -317,16 +317,8 @@ def test_native_measure_call_does_not_hide_other_missing_columns():
         _deploy(model)
 
 
-@pytest.mark.parametrize(
-    "case,expected",
-    [
-        ("from", "from_columns"),
-        ("to", "to_columns"),
-        ("primary", "primary_key"),
-        ("unique", "unique_keys"),
-    ],
-)
-def test_key_field_without_a_databricks_expression_is_rejected(case, expected):
+@pytest.mark.parametrize("case", ["from", "to", "primary", "unique"])
+def test_key_field_without_a_databricks_expression_is_rejected(case):
     model = yaml.safe_load(fixture("retail.ossie.yaml"))
     model["metrics"] = []
     dataset = model["datasets"][1 if case == "to" else 0]
@@ -365,3 +357,63 @@ def test_unchanged_key_coverage_advisories_do_not_block_deployment():
     model = yaml.safe_load(fixture("retail.ossie.yaml"))
     model["relationships"][0]["to_columns"] = ["segment"]
     assert "retail.ossie.yaml" in _deploy(model).value
+
+
+def test_deploy_preserves_verifiable_dialect_alternatives_and_warns_on_the_rest():
+    model = yaml.safe_load(fixture("retail.ossie.yaml"))
+    metric = model["datasets"][0]["metrics"][0]
+    metric["expression"]["nonportable_dialects"] = [
+        {"dialect": "ANSI_SQL", "expression": "SUM(amount)"},
+        {"dialect": "BIGQUERY", "expression": "SUM(orders.amount)"},
+        {"dialect": "SNOWFLAKE", "expression": "SUM(source.o_totalprice)"},
+        {"dialect": "POSTGRES", "expression": "COUNT(*)"},
+        {"dialect": "DAX", "expression": "SUM(orders[amount])"},
+        {"dialect": "DATABRICKS", "expression": "SUM(amount)"},
+    ]
+    result = _deploy(model)
+    deployed = yaml.safe_load(result.value["retail.ossie.yaml"])
+    entries = deployed["datasets"][0]["metrics"][0]["expression"]["nonportable_dialects"]
+    assert {entry["dialect"] for entry in entries} == {"ANSI_SQL", "BIGQUERY", "DATABRICKS"}
+    assert next(entry for entry in entries if entry["dialect"] == "ANSI_SQL")["expression"] == (
+        "SUM(amount)"
+    )
+    assert next(entry for entry in entries if entry["dialect"] == "BIGQUERY")["expression"] == (
+        "SUM(orders.amount)"
+    )
+    assert next(entry for entry in entries if entry["dialect"] == "DATABRICKS")["expression"] == (
+        "MEASURE(source.revenue)"
+    )
+    warnings = [str(w) for w in result.warnings if "metrics[revenue]" in w.path]
+    assert any("SNOWFLAKE" in warning for warning in warnings)
+    assert any("POSTGRES" in warning for warning in warnings)
+    assert any("DAX" in warning for warning in warnings)
+
+
+def test_deploy_omits_opaque_ossie_sql_alternative_with_a_warning():
+    model = yaml.safe_load(fixture("retail.ossie.yaml"))
+    metric = model["datasets"][0]["metrics"][0]
+    metric["expression"]["nonportable_dialects"] = [
+        {"dialect": "OSSIE_SQL_2026", "expression": "SUM(amount)"}
+    ]
+    result = _deploy(model)
+    deployed = yaml.safe_load(result.value["retail.ossie.yaml"])
+    entries = deployed["datasets"][0]["metrics"][0]["expression"]["nonportable_dialects"]
+    assert [entry["dialect"] for entry in entries] == ["DATABRICKS"]
+    assert any("OSSIE_SQL_2026" in str(warning) for warning in result.warnings)
+
+
+def test_deploy_does_not_keep_source_column_when_dataset_is_named_source():
+    model = yaml.safe_load(fixture("sources.ossie.yaml"))
+    dataset = model["datasets"][1]
+    dataset["name"] = "source"
+    dataset["metrics"][0]["expression"]["sql"] = "SUM(source.customer_id)"
+    dataset["metrics"][0]["expression"]["nonportable_dialects"] = [
+        {"dialect": "ANSI_SQL", "expression": "SUM(source.customer_id)"}
+    ]
+    result = _deploy(model)
+    deployed = yaml.safe_load(result.value["sources.ossie.yaml"])
+    expression = deployed["datasets"][1]["metrics"][0]["expression"]
+    assert "sql" not in expression
+    entries = expression["nonportable_dialects"]
+    assert [entry["dialect"] for entry in entries] == ["DATABRICKS"]
+    assert any("ANSI_SQL" in str(warning) for warning in result.warnings)

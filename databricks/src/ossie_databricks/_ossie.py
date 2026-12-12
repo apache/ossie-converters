@@ -115,6 +115,14 @@ def check(model: Mapping[str, Any], what: str) -> None:
         raise ConversionError(f"{what} is not a valid Ossie model:\n  " + "\n  ".join(errors))
 
 
+def sql_expression_tree(text: str, dialect: str) -> exp.Expression | None:
+    """Parse only SQL dialects understood by the Ossie validator."""
+    module = _validator()
+    if dialect not in module.SQLGLOT_DIALECTS:
+        return None
+    return module.parse_tree(text, dialect, "dataset metric")
+
+
 def _databricks_measure_argument_problem(
     arg: exp.Expression | None,
     fields: dict[str, set[str]],
