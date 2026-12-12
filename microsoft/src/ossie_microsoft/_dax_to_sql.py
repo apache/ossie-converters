@@ -361,7 +361,7 @@ TRANSLATED_FUNCTIONS = frozenset(_AGGREGATES) | frozenset(
     "EOMONTH", "DATEDIFF",
 } | frozenset(("COUNT", "DISTINCTCOUNT", "MEDIAN", "PERCENTILE.INC", "STDEV.S", "VAR.S")) | (
     frozenset(("SUMX", "AVERAGEX", "MINX", "MAXX", "COUNTX", "MEDIANX", "PERCENTILEX.INC",
-               "STDEVX.S", "VARX.S")))
+               "STDEVX.S", "VARX.S"))) | frozenset(("EVEN", "ISO.CEILING", "SQRTPI", "COUNTAX"))
 
 # A simple identifier: a letter or underscore, then letters, digits, underscores.
 _IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
@@ -621,6 +621,12 @@ class _Translator:
             raise _RefusedError(_TEXT_REFUSED[node.name])
         if node.name in _DATE_FUNCTIONS:
             return getattr(self, _DATE_FUNCTIONS[node.name])(node, variables)
+        if node.name in _LONG_TAIL_REFUSED:
+            raise _RefusedError(_LONG_TAIL_REFUSED[node.name])
+        if node.name in _DATE_REFUSED:
+            raise _RefusedError(_DATE_REFUSED[node.name])
+        if node.name in _CONTEXT_REFUSED:
+            raise _RefusedError(_CONTEXT_REFUSED[node.name])
         if node.name in _SEMANTIC_MISMATCH:
             raise _RefusedError(_SEMANTIC_MISMATCH[node.name])
         raise _RefusedError(refusal_reason(node.name))
@@ -987,6 +993,12 @@ class _Translator:
                     "ROUND is translated only with an integer literal number of decimal "
                     "places of at least 0: the spec defines ROUND(x, d) for d decimal places"
                 )
+        if node.name == "ISO.CEILING" and len(node.args) == 2:
+            raise _RefusedError(
+                "ISO.CEILING with a significance is not translated: rounding to a multiple "
+                "divides and multiplies, which is not exact in floating point (ISO.CEILING "
+                "with the default significance, a whole number, is)"
+            )
         args = [self.number(arg, variables) for arg in node.args]
         if any(arg.nullable for arg in args):
             raise _RefusedError(
@@ -1327,9 +1339,27 @@ def _log(texts, args):
     return f"LOG({texts[1]}, {texts[0]})", _ATOM
 
 
+def _even(texts, args):
+    # DAX EVEN rounds away from zero to the nearest even integer, and returns 0 for 0. The
+    # sign times the ceiling of half the absolute value does that: 2.5 -> 2 * CEIL(1.25) = 4,
+    # -2.5 -> -4, 0 -> 0. Halving and doubling are exact in binary floating point.
+    n = texts[0]
+    return f"2 * SIGN({n}) * CEIL(ABS({n}) / 2)", _MUL
+
+
+def _sqrtpi(texts, args):
+    # DAX SQRTPI(number) is the square root of number * pi.
+    return f"SQRT({_wrap(args[0], _MUL)} * PI())", _ATOM
+
+
 #: Math functions translated for never-BLANK arguments: name -> (arities, renderer).
 _MATH_FUNCTIONS = {
     "ABS": ({1}, _call("ABS")),
+    "EVEN": ({1}, _even),
+    # ISO.CEILING(x) with no significance rounds up to the nearest integer, toward positive
+    # infinity for negative x too, which is SQL CEIL. A significance is refused in math().
+    "ISO.CEILING": ({1, 2}, _call("CEIL")),
+    "SQRTPI": ({1}, _sqrtpi),
     "SIGN": ({1}, _call("SIGN")),
     "SQRT": ({1}, _call("SQRT")),
     "POWER": ({2}, _call("POWER")),
@@ -1361,6 +1391,64 @@ _MATH_REFUSED = {
     "FLOOR": "DAX FLOOR rounds to a multiple of a significance, unlike SQL FLOOR",
 }
 
+#: Numeric functions refused for a reason of their own: the reason says what the spec lacks,
+#: what the reference does not settle, or why the closed form is not exact.
+_HYPERBOLIC_REASON = (
+    "the spec has no hyperbolic function, and the exponential or logarithmic form overflows "
+    "for large arguments and cancels for small ones, so it is not exact"
+)
+_FINANCIAL_REASON = (
+    "is a financial function with no OSSIE_SQL_2026 form: its result is a closed-form "
+    "expression with a division by the rate or the period count (undefined at zero) and "
+    "sign and timing conventions, which the translator does not reproduce"
+)
+_LONG_TAIL_REFUSED = {
+    "ODD": "ODD is refused: DAX rounds a value away from zero to the nearest odd integer, "
+    "but the reference does not say what ODD(0) returns, and the translation would guess it",
+    "ATAN2": "ATAN2 has no page in the DAX function reference, so its argument order and "
+    "result cannot be checked against DAX",
+    "SINH": f"SINH {_HYPERBOLIC_REASON}",
+    "COSH": f"COSH {_HYPERBOLIC_REASON}",
+    "TANH": f"TANH {_HYPERBOLIC_REASON}",
+    "ASINH": f"ASINH {_HYPERBOLIC_REASON}",
+    "ACOSH": f"ACOSH {_HYPERBOLIC_REASON}",
+    "ATANH": f"ATANH {_HYPERBOLIC_REASON}",
+    "COT": "COT is 1 / TAN(x), and TAN(x) is zero at multiples of pi, where the spec defines "
+    "no result for a division by zero",
+    "COTH": "COTH is 1 / TANH(x), which divides by zero at x = 0, and TANH is refused: "
+    f"{_HYPERBOLIC_REASON}",
+    "ACOT": "ACOT is ATAN(1 / x), which divides by zero at x = 0, or PI / 2 - ATAN(x), which "
+    "cancels for large x, so no single form is exact",
+    "ACOTH": "ACOTH is ATANH(1 / x), which is undefined at x = 1 and x = -1, and ATANH is "
+    f"refused: {_HYPERBOLIC_REASON}",
+    "GCD": "GCD needs a loop over its arguments (Euclid's algorithm), which OSSIE_SQL_2026 "
+    "expressions cannot express",
+    "LCM": "LCM needs a loop over its arguments, which OSSIE_SQL_2026 expressions cannot express",
+    "FACT": "FACT multiplies the integers from 1 to n, which needs a product aggregate or a "
+    "loop; OSSIE_SQL_2026 has neither",
+    "MROUND": "MROUND rounds to a multiple of a significance; the spec's ROUND rounds to "
+    "decimal places only, so there is no exact form",
+    "CURRENCY": "CURRENCY rounds to the four decimal places of the Currency type, which the "
+    "translator does not reproduce (see the fixed-decimal note in the README)",
+    "CONVERT": "CONVERT changes the data type of its value, and the translator does not "
+    "translate type conversions",
+    "GEOMEAN": "GEOMEAN is the exponential of the average of logarithms, which is undefined "
+    "for zero and negative values; the translator does not verify DAX's result for them",
+    "GEOMEANX": "GEOMEANX is the exponential of the average of logarithms, which is undefined "
+    "for zero and negative values; the translator does not verify DAX's result for them",
+    "APPROXIMATEDISTINCTCOUNT": "APPROXIMATEDISTINCTCOUNT is an estimate from a sketch whose "
+    "method the spec leaves to each engine (APPROX_COUNT_DISTINCT is one such), so the two do "
+    "not return the same number",
+    "YEARFRAC": "YEARFRAC is a day count under one of five basis conventions, which the "
+    "translator does not reproduce",
+}
+_LONG_TAIL_REFUSED.update({
+    name: f"{name} {_FINANCIAL_REASON}"
+    for name in ("FV", "IPMT", "NPER", "PMT", "PPMT", "PV", "RRI", "ISPMT", "SLN", "SYD",
+                 "DOLLARDE", "DOLLARFR", "EFFECT", "NOMINAL", "TBILLEQ", "TBILLPRICE",
+                 "TBILLYIELD", "PDURATION", "CUMIPMT", "CUMPRINC")
+})
+
 
 #: DAX text functions and the translator method for each.
 _TEXT_FUNCTIONS = {
@@ -1389,6 +1477,17 @@ _TEXT_REFUSED = {
     "SEARCH": "DAX SEARCH is case-insensitive with wildcards and raises an error when the "
     "text is not found; POSITION is neither",
     "CONTAINSSTRING": "DAX CONTAINSSTRING is case-insensitive and supports wildcards",
+    "CONTAINSSTRINGEXACT": "DAX CONTAINSSTRINGEXACT is case-sensitive, and the spec's CONTAINS "
+    "does not say whether its match is: that depends on the engine's collation",
+    "REPLACE": "DAX REPLACE replaces the characters from a start position for a count, where "
+    "the spec's REPLACE replaces every occurrence of a string, so the two differ on the same "
+    "input",
+    # The DAX reference has no page for these two (the URLs return 404), so their behaviour
+    # cannot be checked against DAX; the catalogue's PORTABLE+RULE entries are unverified.
+    "LTRIM": "LTRIM has no page in the DAX function reference, so its DAX behaviour cannot be "
+    "checked against the spec's LTRIM",
+    "RTRIM": "RTRIM has no page in the DAX function reference, so its DAX behaviour cannot be "
+    "checked against the spec's RTRIM",
 }
 
 
@@ -1421,6 +1520,47 @@ _DATEDIFF_PARTS = {
 }
 _TIME_OF_DAY_PARTS = frozenset({"hour", "minute", "second"})
 
+#: Date functions refused for a semantic reason more specific than "not yet".
+_DATE_REFUSED = {
+    "DATEVALUE": "DAX DATEVALUE parses text under the model's locale and raises an error on "
+    "text it cannot read, where the spec's TO_DATE takes ISO strings; the text accepted differs",
+    "TIMEVALUE": "DAX TIMEVALUE parses text under the model's locale and raises an error on "
+    "text it cannot read, where the spec's TO_TIMESTAMP takes ISO strings; the text accepted "
+    "differs",
+    "TIME": "DAX TIME rolls an hour, minute or second over (TIME(27, 0, 0) is 3:00 AM) and "
+    "returns a DAX datetime, which the spec's TIME type does not model",
+    "TODAY": "DAX TODAY returns the current date in a time zone the spec does not define "
+    "(CURRENT_DATE leaves the zone to the engine)",
+    "NOW": "DAX NOW returns the current datetime in a time zone the spec does not define "
+    "(CURRENT_TIMESTAMP leaves the zone to the engine)",
+    "UTCTODAY": "UTCTODAY is the current date in UTC, and the spec's CURRENT_DATE does not say "
+    "which zone it uses, so the UTC form has no exact equivalent",
+    "UTCNOW": "UTCNOW is the current datetime in UTC, and the spec's CURRENT_TIMESTAMP does not "
+    "say which zone it uses, so the UTC form has no exact equivalent",
+}
+
+#: Functions that read the filter or row context, or a relationship, or a hierarchy path,
+#: refused for the reason each one needs. The translator has no filter context to read.
+_CONTEXT_REFUSED = {
+    "SELECTEDVALUE": "SELECTEDVALUE returns the one value of a column in the filter context, "
+    "or an alternate result, so it depends on the filter context, which a metric expression "
+    "does not have",
+    "RELATED": "RELATED follows a relationship to a column of another table, which a field "
+    "expression cannot express (a column of another table is refused for the same reason)",
+    "FIRSTDATE": "FIRSTDATE returns the first date of a dates column in the filter context, "
+    "which a metric expression does not have (it is a time-intelligence function)",
+    "LASTDATE": "LASTDATE returns the last date of a dates column in the filter context, which "
+    "a metric expression does not have (it is a time-intelligence function)",
+    "PATHCONTAINS": "PATHCONTAINS reads the parent-child path that PATH builds, and the spec "
+    "defines no path encoding (PATH is a SPEC-GAP(hierarchy)), so it has no exact form",
+    "PATHITEM": "PATHITEM reads the parent-child path that PATH builds, and the spec defines no "
+    "path encoding (PATH is a SPEC-GAP(hierarchy)), so it has no exact form",
+    "PATHITEMREVERSE": "PATHITEMREVERSE reads the parent-child path that PATH builds, and the "
+    "spec defines no path encoding (PATH is a SPEC-GAP(hierarchy)), so it has no exact form",
+    "PATHLENGTH": "PATHLENGTH reads the parent-child path that PATH builds, and the spec defines "
+    "no path encoding (PATH is a SPEC-GAP(hierarchy)), so it has no exact form",
+}
+
 
 #: X-iterators: name -> (SQL aggregate template, kinds of row expression it accepts).
 _ITERATORS = {
@@ -1430,6 +1570,8 @@ _ITERATORS = {
     "MAXX": ("MAX({})", frozenset({_NUM, _DATE, _DATETIME, _TIME})),
     # DAX COUNTX counts the non-blank results that are not TRUE/FALSE, as COUNT does.
     "COUNTX": ("COUNT({})", frozenset({_NUM, _TEXT, _DATE, _DATETIME, _TIME})),
+    # DAX COUNTAX counts every non-blank result, TRUE and FALSE included, as COUNTA does.
+    "COUNTAX": ("COUNT({})", frozenset({_NUM, _TEXT, _BOOL, _DATE, _DATETIME, _TIME})),
     "MEDIANX": ("MEDIAN({})", frozenset({_NUM})),
     "PERCENTILEX.INC": (None, frozenset({_NUM})),
     "STDEVX.S": ("STDDEV_SAMP({})", frozenset({_NUM})),
