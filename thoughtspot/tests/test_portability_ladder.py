@@ -67,8 +67,8 @@ EXPECTED_ERRORS = {
     "m5_agg_ref": 0,
     "m5_metric_ref": 0,
     "m6_date_scalars": 0,
-    "m7_window_order": 3,
-    "m8_ratio_to_total": 2,
+    "m7_window_order": 2,
+    "m8_ratio_to_total": 0,
 }
 
 
@@ -109,10 +109,10 @@ def test_each_rung_converts_as_pinned(name):
 def test_the_rung_this_converter_falls_off_at():
     """The headline, stated once so it cannot drift from the table above.
 
-    M0 to M6 convert cleanly; the first failure is M7's windows. Before the
-    translator
-    parsed its input it handled a bare aggregate over one column and nothing
-    that combined anything, and fell off at M1.
+    M0 to M6 and M8 convert cleanly. M7 still fails on LAG and RANK, which
+    have no ThoughtSpot form; its running total translates. Before the
+    translator parsed its input it handled a bare aggregate over one column
+    and nothing that combined anything, and fell off at M1.
     """
     _require_ladder()
     clean = {n for n, count in EXPECTED_ERRORS.items() if count == 0}
@@ -131,4 +131,5 @@ def test_the_rung_this_converter_falls_off_at():
         "m5_agg_ref",
         "m5_metric_ref",
         "m6_date_scalars",
+        "m8_ratio_to_total",
     }

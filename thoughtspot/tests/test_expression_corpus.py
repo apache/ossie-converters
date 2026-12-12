@@ -131,6 +131,28 @@ TRANSLATES_CORRECTLY = {
     "a -- trailing comment": "[D::a]",
     "a + 1 /* inline */ + 2": "([D::a] + 1) + 2",
     "case when a then b else c end": "( if ( [D::a] ) then [D::b] else [D::c] )",
+    # No native percentile. A percentile ignores NULLs, so NULLS FIRST/LAST
+    # cannot change it and is not carried; DESC is.
+    "PERCENTILE_CONT(0.75) WITHIN GROUP (ORDER BY x)":
+        'sql_double_aggregate_op ( "PERCENTILE_CONT(0.75) WITHIN GROUP (ORDER BY {0})" , [D::x] )',
+    # to_integer is not TRY_CAST: ThoughtSpot's conversions fail the query on a
+    # bad value (to_double ( 'abc' ), live 2026-10-06).
+    "TRY_CAST(x AS INTEGER)": 'sql_int_op ( "TRY_CAST({0} AS INTEGER)" , [D::x] )',
+    "TIMESTAMP_NTZ '2024-01-15 10:30:00'":
+        "sql_date_time_op ( \"CAST({0} AS TIMESTAMP_NTZ)\" , '2024-01-15 10:30:00' )",
+    # A fixed partition total is exact as group_aggregate. An ordered window is
+    # partitioned by the search's columns, and counts its result rows; it is
+    # translated with a warning saying so.
+    "SUM(amount) OVER (PARTITION BY region)":
+        "group_aggregate ( sum ( [D::amount] ) , { [D::region] } , query_filters ( ) )",
+    "amount / SUM(amount) OVER () * 100":
+        "([D::amount] / (group_aggregate ( sum ( [D::amount] ) , {} , query_filters ( ) ))) * 100",
+    "AVG(amount) OVER (ORDER BY order_date ROWS BETWEEN 6 PRECEDING AND CURRENT ROW)":
+        "moving_average ( [D::amount] , 6 , 0 , [D::order_date] )",
+    "SUM(amount) OVER (ORDER BY d RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)":
+        "cumulative_sum ( [D::amount] , [D::d] )",
+    # Not strpos: strpos lowercases both sides.
+    "POSITION('a' IN str)": "sql_int_op ( \"POSITION({0} IN {1})\" , 'a' , [D::str] )",
 }
 
 #: Valid expressions that once translated to the WRONG THING: the bare-identifier

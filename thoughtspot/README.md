@@ -201,16 +201,32 @@ ThoughtSpot has no native function or its native one differs. Among them:
 `LIKE` and `ILIKE` (ThoughtSpot's string matching ignores case), `MOD` over a
 non-integer operand, `SUM(DISTINCT)`, `TRIM`, `REPLACE`, `SUBSTRING` with a
 non-literal start, `EXTRACT(MINUTE ...)`, `STDDEV_POP`, `VAR_POP`,
-`APPROX_COUNT_DISTINCT`, and casts to `BIGINT` or `DECIMAL(p, s)`. A
+`APPROX_COUNT_DISTINCT`, `PERCENTILE_CONT`, `POSITION`
+(ThoughtSpot's `strpos` ignores case), `TRY_CAST` (ThoughtSpot's conversions
+fail the query on a bad value rather than returning NULL), a `TIMESTAMP_NTZ`
+literal, and casts to `BIGINT` or `DECIMAL(p, s)`. A
 pass-through evaluated per row cannot wrap an aggregate, so such a construct
-over an aggregate is refused.
+over an aggregate is refused. `PERCENTILE_DISC` is refused: it returns a value of
+its sort key's own type, which the converter cannot see, so it cannot choose
+the pass-through's type.
 
 A construct is refused, and reported, when warehouses disagree on it and the
 specification does not settle it: `DATEDIFF` in hours or seconds, week
 numbering, whether `SECOND` keeps its fraction, casts to strings or timestamps,
-and `DATE_TRUNC` below a day. Windows, `WITHIN GROUP`,
-`POSITION`, and a dataset metric that combines `AGG(source.measure)` with other
-terms are not translated yet. One difference is accepted rather than refused:
+and `DATE_TRUNC` below a day. A `TIME` literal is refused because ThoughtSpot
+has no TIME type. A dataset metric that combines `AGG(source.measure)` with
+other terms is not translated yet.
+
+A window with no `ORDER BY` is a fixed partition total, and becomes an exact
+`group_aggregate`. I.e. `amount / SUM(amount) OVER (PARTITION BY region)` is
+`[amount] / group_aggregate ( sum ( [amount] ) , { [region] } , query_filters ( ) )`.
+A window with an `ORDER BY` becomes `cumulative_*` or `moving_*`, with the
+warning `TS-EXPR-WINDOW-APPROXIMATE`. ThoughtSpot partitions these by the
+search's other columns and counts the query's result rows, not dates, so they
+match SQL only when the search groups by the `ORDER BY` columns alone. An
+ordered window is refused when it also has a `PARTITION BY`, orders `DESC` or
+by an expression, or has a frame that leaves out the current row. `ROW_NUMBER`,
+`RANK`, `NTILE`, `LAG` and `LEAD` are refused. One difference is accepted rather than refused:
 ThoughtSpot compares strings without regard to case, so `=`, `IN`, simple
 `CASE`, `NULLIF`, `IS [NOT] DISTINCT FROM`, `CONTAINS`, `STARTSWITH` and
 `ENDSWITH` over strings match more rows than a case-sensitive warehouse would,
