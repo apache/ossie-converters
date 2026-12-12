@@ -26,6 +26,7 @@ they should."""
 
 from __future__ import annotations
 
+import json
 import warnings
 
 import pytest
@@ -37,6 +38,7 @@ from ossie_ontology.converter.ossie_to_spec.converter import OssieToSpecConverte
 from ossie_ontology.model import OssieOntology
 
 from ossie_shacl import OssieToShaclConverter
+from ossie_shacl.ossie_to_shacl import _linkml_compatible_json
 
 FLIGHTS = Namespace("https://example.org/flights/")
 PEOPLE = Namespace("https://example.org/people/")
@@ -44,34 +46,39 @@ PEOPLE = Namespace("https://example.org/people/")
 # collecting, and that namespace warns on every unknown one.
 XSD_DECIMAL = URIRef("http://www.w3.org/2001/XMLSchema#decimal")
 
-# A small ontology with a subtype, a mandatory relationship and an optional one.
-PEOPLE_OSSIE = """\
-version: 0.3.0.dev0
-name: People
-ontology:
-- concept: Name
-  type: ValueType
-  extends: [String]
-- concept: Salary
-  type: ValueType
-  extends: [Decimal]
-- concept: Person
-  type: EntityType
-  identify_by: [name]
-  relationships:
-  - name: name
-    roles: [{concept: Name}]
-    verbalizes: ['{Person} is called {Name}']
-    multiplicity: OneToOne
-- concept: Employee
-  type: EntityType
-  extends: [Person]
-  relationships:
-  - name: earns
-    roles: [{concept: Salary}]
-    verbalizes: ['{Employee} earns {Salary}']
-    multiplicity: ManyToOne
-"""
+# The converter suite runs against both submodule pins. Before Ossie #850 the
+# document uses `ontology` / `concept`; after it, it uses `concepts` / `name`.
+def _people_spec_data() -> dict[str, object]:
+    legacy_shape = "concepts" not in OssieOntologyModel.model_fields
+    list_key = "ontology" if legacy_shape else "concepts"
+    name_key = "concept" if legacy_shape else "name"
+    concepts = [
+        {name_key: "Name", "type": "ValueType", "extends": ["String"]},
+        {name_key: "Salary", "type": "ValueType", "extends": ["Decimal"]},
+        {
+            name_key: "Person",
+            "type": "EntityType",
+            "identify_by": ["name"],
+            "relationships": [{
+                "name": "name",
+                "roles": [{"concept": "Name"}],
+                "verbalizes": ["{Person} is called {Name}"],
+                "multiplicity": "OneToOne",
+            }],
+        },
+        {
+            name_key: "Employee",
+            "type": "EntityType",
+            "extends": ["Person"],
+            "relationships": [{
+                "name": "earns",
+                "roles": [{"concept": "Salary"}],
+                "verbalizes": ["{Employee} earns {Salary}"],
+                "multiplicity": "ManyToOne",
+            }],
+        },
+    ]
+    return {"version": "0.3.0.dev0", "name": "People", list_key: concepts}
 
 
 def _convert(spec: OssieOntologyModel, **options) -> Graph:
@@ -106,7 +113,7 @@ def _property_shape(shapes: Graph, node_shape: URIRef, path: URIRef):
 
 @pytest.fixture(scope="module")
 def people_spec() -> OssieOntologyModel:
-    return OssieOntologyModel.from_ossie_yaml(PEOPLE_OSSIE)
+    return OssieOntologyModel.from_ossie_json(json.dumps(_people_spec_data()))
 
 
 @pytest.fixture(scope="module")
@@ -115,15 +122,45 @@ def flights_shapes(flights_model: OssieOntology) -> Graph:
 
 
 def test_every_entity_type_gets_a_node_shape(flights_model: OssieOntology, flights_shapes: Graph):
+    spec = OssieToSpecConverter.convert(flights_model)
+    document = json.loads(spec.to_ossie_json())
+    concepts_key, name_key = (
+        ("concepts", "name") if "concepts" in document else ("ontology", "concept")
+    )
     entity_types = {
-        c.concept for c in OssieToSpecConverter.convert(flights_model).ontology
-        if c.type == "EntityType"
+        concept[name_key]
+        for concept in document[concepts_key]
+        if concept["type"] == "EntityType"
     }
     shapes = set(flights_shapes.subjects(RDF.type, SH.NodeShape))
     assert shapes == {FLIGHTS[name] for name in entity_types}
     for shape in shapes:
         # Each shape targets the class of the same IRI.
         assert flights_shapes.value(shape, SH.targetClass) == shape
+
+
+def test_current_concept_keys_are_adapted_for_linkml():
+    document = {
+        "version": "0.3.0.dev0",
+        "name": "People",
+        "concepts": [{
+            "name": "Person",
+            "type": "EntityType",
+            "relationships": [{"name": "friend", "roles": [{"concept": "Person"}]}],
+        }],
+    }
+
+    converted = json.loads(_linkml_compatible_json(json.dumps(document)))
+
+    assert converted == {
+        "version": "0.3.0.dev0",
+        "name": "People",
+        "ontology": [{
+            "concept": "Person",
+            "type": "EntityType",
+            "relationships": [{"name": "friend", "roles": [{"concept": "Person"}]}],
+        }],
+    }
 
 
 def test_relationship_becomes_a_property_shape(flights_shapes: Graph):
