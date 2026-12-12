@@ -667,10 +667,17 @@ class OssieToLightdashConverter:
                 is_column_reference(inner)
                 and not source_column
                 and inner_qualifier in (None, target_dataset)
-                and strip_qualifier(inner) in columns_by_dataset[target_dataset]
             ):
-                target_column = strip_qualifier(inner)
-            else:
+                name = strip_qualifier(inner)
+                columns = columns_by_dataset[target_dataset]
+                if name in columns:
+                    target_column = name
+                else:
+                    folded = name.casefold()
+                    matches = [col for col in columns if col.casefold() == folded]
+                    if len(matches) == 1:
+                        target_column = matches[0]
+            if target_column is None:
                 definition["sql"] = ossie_sql_to_lightdash(
                     inner,
                     target_dataset,
