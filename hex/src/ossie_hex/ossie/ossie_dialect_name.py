@@ -34,8 +34,8 @@ OssieDialectName = Annotated[
 ]
 
 
-PORTABLE_OSSIE_DIALECT = OssieDialect.OSSIE_SQL_2026
-"""The canonical portable dialect of Ossie."""
+PORTABLE_OSSIE_DIALECT = "OSSIE_SQL_2026"
+"""Internal reader label for the portable top-level sql."""
 
 LEGACY_PORTABLE_OSSIE_DIALECT = OssieDialect.ANSI_SQL
 """The legacy portable dialect of Ossie.
@@ -45,7 +45,7 @@ portable, default dialect of Ossie.
 """
 
 OSSIE_SQL_DIALECTS = [
-    OssieDialect.OSSIE_SQL_2026,
+    PORTABLE_OSSIE_DIALECT,
     OssieDialect.ANSI_SQL,
     OssieDialect.BIGQUERY,
     OssieDialect.DATABRICKS,

@@ -16,7 +16,6 @@
 # under the License.
 
 from collections.abc import Mapping
-from typing import cast
 
 from ossie import OssieDialect
 
@@ -29,7 +28,7 @@ from .context import ExportContext
 _DIALECT_NAME_MAP: Mapping[OssieDialectName, HexDialectName] = {
     # enumerated dialects that are not a well-known dialect
     OssieDialect.ANSI_SQL.value: "duckdb",
-    OssieDialect.OSSIE_SQL_2026.value: "snowflake",  # Match the approximation used for parsing
+    PORTABLE_OSSIE_DIALECT: "snowflake",  # Match the approximation used for parsing
     # raw strings -- well known dialects
     "ALLOYDB": "alloydb",
     "ATHENA": "athena",
@@ -62,12 +61,7 @@ def convert_ossie_dialect(
 ) -> HexDialect:
     """Convert an Ossie dialect to a Hex dialect."""
     if ossie_dialect is None:
-        # assume the portable dialect
-        # cast is safe because we know the portable dialect is in the map
-        hex_dialect_name = cast(
-            HexDialectName, _DIALECT_NAME_MAP.get(PORTABLE_OSSIE_DIALECT.value)
-        )
-        return HexDialect(hex_dialect_name)
+        return HexDialect(_DIALECT_NAME_MAP[PORTABLE_OSSIE_DIALECT])
     hex_dialect_name = _DIALECT_NAME_MAP.get(ossie_dialect.upper())
     if hex_dialect_name is None:
         ctx.warn(

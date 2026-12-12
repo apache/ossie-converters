@@ -34,19 +34,19 @@ def ctx() -> ExportContext:
 orders = Quick.dataset(
     "orders",
     "public.orders",
-    [("amount", "Decimal", [("OSSIE_SQL_2026", "amount")])],
+    [("amount", "Decimal", [("ANSI_SQL", "amount")])],
 )
 
 customers = Quick.dataset(
     "customers",
     "public.customers",
-    [("id", "String", [("OSSIE_SQL_2026", "id")])],
+    [("id", "String", [("ANSI_SQL", "id")])],
 )
 
 total_amount = Quick.metric(
     "total_amount",
     "Integer",
-    [("OSSIE_SQL_2026", "orders.amount")],
+    [("ANSI_SQL", "orders.amount")],
 )
 
 orders_to_customers = Quick.relationship(
@@ -96,7 +96,7 @@ def test_invalid_metric_expression(ctx: ExportContext) -> None:
     bad = Quick.metric(
         "bad",
         "Integer",
-        [("OSSIE_SQL_2026", "orders.missing")],
+        [("ANSI_SQL", "orders.missing")],
     )
     foo = Quick.semantic_model("foo", datasets, [bad, *metrics], relationships)
     result = load_ossie_semantic_model(foo, ctx=ctx)
@@ -105,6 +105,6 @@ def test_invalid_metric_expression(ctx: ExportContext) -> None:
     assert problems_snapshot(ctx.problems, include_causes=True) == snapshot(
         """\
 [ERROR] Field expression references field not in semantic model: orders.missing
-Cause: ['metrics', 'bad', 'expression', 'nonportable_dialects', 'OSSIE_SQL_2026']\
+Cause: ['metrics', 'bad', 'expression', 'nonportable_dialects', 'ANSI_SQL']\
 """
     )
