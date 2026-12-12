@@ -703,7 +703,13 @@ other measures; `VAR` / `RETURN`; and logic: `IF`, `SWITCH(TRUE, ...)`, `COALESC
 compares a BLANK number as 0, so `BLANK = 0` is TRUE; strict `==` does not); and math
 functions (`ABS`, `SQRT`, `POWER`, `LOG`, `INT`, `TRUNC`, `ROUND`, `MOD`, `QUOTIENT`,
 trigonometry, ...) when their argument can never be BLANK, for example `ABS(COALESCE([Sales], 0))`,
-since what they return for BLANK is not documented; and the text functions `LEFT`, `RIGHT`,
+since what they return for BLANK is not documented. Their domains are checked as well:
+`SQRT` and `SQRTPI` need an argument known not to be negative (DAX returns an error for a negative number),
+`LN`, `LOG` and `LOG10` a positive one, and `POWER` a positive base or a positive whole-number
+exponent, because DAX documents no result for a negative base with a fractional exponent.
+"Known" means the sign follows from the expression: a literal, `ABS(...)`, or a variable bound
+to one. So `SQRT(-4)`, `SQRT(SUM('Sales'[Amount]))` and `LN(0)` stay DAX, while `SQRT(ABS(...))`
+and `LN(2)` translate. The text functions `LEFT`, `RIGHT`,
 `MID`, `LEN`, `UPPER`, `LOWER` and `CONCATENATE` / `&`, again only for values that can
 never be BLANK: a literal, `COALESCE(x, "")`, or, in a calculated column, a column the
 model declares `isNullable: false` (`UPPER(COALESCE(MAX('Customer'[Country]), ""))`).
@@ -723,7 +729,7 @@ true division, as for `MOD`, so an engine that truncates integer division does n
 `CEIL(x)`, which rounds toward positive infinity for negative values too, as the reference
 gives for ISO.CEILING; with another significance it is refused, because rounding to a
 multiple divides and multiplies and is not exact in floating point. `SQRTPI(x)` is `SQRT(x * PI())`,
-with the same behaviour for a negative argument as `SQRT`. `COUNTAX(table, expression)` over a
+with the same domain check as `SQRT`. `COUNTAX(table, expression)` over a
 table named directly is `COUNT` of the expression, which counts every non-blank result,
 TRUE and FALSE included, as `COUNTA` does. An empty table gives 0 where DAX gives BLANK, the
 convention `COUNTX` already follows.
