@@ -101,6 +101,11 @@ def main(argv=None):
                         if mode.converter in names
                     },
                 ),
+                {
+                    name: chain
+                    for name, chain in manifest.chains.items()
+                    if chain.source in names and chain.target in names
+                },
             )
     except ManifestError as error:
         print(f"Manifest error: {error}", file=sys.stderr)
@@ -145,6 +150,7 @@ def main(argv=None):
                 "cases": [],
                 "regressions": [],
                 "document_regressions": [],
+                "chains": [],
                 "portability": [],
                 "harness_errors": [],
             }

@@ -278,6 +278,11 @@ def _dialects(element):
     return {d["dialect"]: d["expression"] for d in element["expression"]["nonportable_dialects"]}
 
 
+def _sql(element):
+    """The portable form: the translation goes into the top-level `sql`."""
+    return element["expression"].get("sql")
+
+
 def test_default_keeps_calculated_columns_as_dax_only(bim):
     field = _field(_build(bim, translate_dax=False), "Sales", "AmountWithTax")
     assert list(_dialects(field)) == ["DAX"]
@@ -290,11 +295,8 @@ def test_flag_translates_a_calculated_column_and_keeps_the_dax(bim):
          "expression": "Sales[Amount] * 1.2"},
     )
     field = _field(build_ossie_document(model, translate_dax=True), "Sales", "AmountGross")
-    assert field["expression"]["nonportable_dialects"][0] == {
-        "dialect": "OSSIE_SQL_2026",
-        "expression": "amount * 1.2",  # Amount reads the source column `amount`
-    }
-    assert _dialects(field)["DAX"] == "Sales[Amount] * 1.2"
+    assert _sql(field) == "amount * 1.2"  # Amount reads the source column `amount`
+    assert _dialects(field) == {"DAX": "Sales[Amount] * 1.2"}
 
 
 def test_flag_keeps_the_fixture_decimal_calculated_column_as_dax(bim):
@@ -333,7 +335,7 @@ def test_is_nullable_false_is_the_never_blank_precondition(bim):
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
         document = build_ossie_document(model, translate_dax=True)
-    assert _dialects(_field(document, "Sales", "CodeStart"))["OSSIE_SQL_2026"] == "LEFT(code, 2)"
+    assert _sql(_field(document, "Sales", "CodeStart")) == "LEFT(code, 2)"
     assert list(_dialects(_field(document, "Sales", "NoteStart"))) == ["DAX"]
     messages = [str(w.message) for w in caught]
     assert any(
@@ -360,7 +362,7 @@ def test_a_declared_type_the_expression_does_not_have_keeps_the_dax(bim):
         document = build_ossie_document(model, translate_dax=True)
     for name in ("AmountText", "AmountTextAgain", "AmountDay"):
         assert list(_dialects(_field(document, "Sales", name))) == ["DAX"], name
-    assert _dialects(_field(document, "Sales", "AmountTwice"))["OSSIE_SQL_2026"] == "amount * 2"
+    assert _sql(_field(document, "Sales", "AmountTwice")) == "amount * 2"
     messages = [str(w.message) for w in caught]
     assert any(
         "AmountText'" in m and "is declared as text and its expression is a number value" in m
@@ -393,8 +395,7 @@ def test_int64_and_decimal_calculated_columns_keep_the_dax(bim):
         document = build_ossie_document(model, translate_dax=True)
     for name in ("AmountThird", "AmountTwiceWhole", "AmountThirdFixed", "AmountThirdAgain"):
         assert list(_dialects(_field(document, "Sales", name))) == ["DAX"], name
-    third = _dialects(_field(document, "Sales", "AmountThirdFloat"))
-    assert third["OSSIE_SQL_2026"] == "amount / 3"
+    assert _sql(_field(document, "Sales", "AmountThirdFloat")) == "amount / 3"
     messages = [str(w.message) for w in caught]
     for name, declared in (
         ("AmountThird'", "whole number"),
@@ -427,9 +428,9 @@ def test_a_calculated_column_without_a_resolved_type_is_translated(bim, data_typ
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         document = build_ossie_document(model, translate_dax=True)
-    assert _dialects(_field(document, "Sales", "AmountTwice"))["OSSIE_SQL_2026"] == "amount * 2"
+    assert _sql(_field(document, "Sales", "AmountTwice")) == "amount * 2"
     # The untyped column is expanded inline where a typed column refers to it.
-    assert _dialects(_field(document, "Sales", "AmountFour"))["OSSIE_SQL_2026"] == "amount * 2 * 2"
+    assert _sql(_field(document, "Sales", "AmountFour")) == "amount * 2 * 2"
 
 
 def test_round_trip_with_translation_is_unchanged(bim):
@@ -609,8 +610,8 @@ def test_int64_and_decimal_calculated_columns_are_translated_when_exact(bim):
         "SevenFixed": "3 + 4",
     }
     for name, sql in expected.items():
-        dialects = _dialects(_field(document, "Sales", name))
-        assert dialects.get("OSSIE_SQL_2026") == sql, (name, dialects)
-        assert "DAX" in dialects, name
+        field = _field(document, "Sales", name)
+        assert _sql(field) == sql, (name, field)
+        assert list(_dialects(field)) == ["DAX"], name
     kept = [str(w.message) for w in caught if "kept as-is" in str(w.message)]
     assert not any(name + "'" in m for name in expected for m in kept), kept

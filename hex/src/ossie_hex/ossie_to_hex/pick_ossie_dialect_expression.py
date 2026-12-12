@@ -30,20 +30,20 @@ def dialect_expressions_of(
 ) -> list[OssieDialectExpression] | None:
     """Return an Ossie expression's dialect entries.
 
-    An Ossie expression may carry only the portable ``sql`` form with no dialect
-    entries. That text is OSSIE_SQL_2026 by definition, so synthesize a portable
-    dialect entry from it, letting the rest of the exporter treat every
-    expression uniformly.
+    The top-level ``sql`` is OSSIE_SQL_2026 by definition, and it is authoritative
+    over an OSSIE_SQL_2026 entry. So it is synthesized as the portable entry and
+    replaces any such entry, letting the rest of the exporter treat every
+    expression uniformly, including one that carries only ``sql``.
     """
-    if ossie_expression.nonportable_dialects:
-        return ossie_expression.nonportable_dialects
+    entries = list(ossie_expression.nonportable_dialects or [])
     if ossie_expression.sql is not None:
-        return [
+        entries = [
             OssieDialectExpression(
                 dialect=PORTABLE_OSSIE_DIALECT, expression=ossie_expression.sql
-            )
+            ),
+            *(entry for entry in entries if entry.dialect != PORTABLE_OSSIE_DIALECT),
         ]
-    return ossie_expression.nonportable_dialects
+    return entries or None
 
 
 def pick_ossie_dialect_expression(

@@ -345,12 +345,12 @@ document_regressions:
   portable-sql-only:
     category: portable-sql
     input: interop/fixtures/contracts/portable-sql-only/input.yaml
-    targets: [bigquery, cube, databricks, dbt, honeydew, omni, sigma]
+    targets: [bigquery, cube, databricks, dbt, honeydew, omni, sigma, wisdom]
     expectations: interop/fixtures/contracts/portable-sql-only/expectations.yaml
   portable-sql-precedence:
     category: portable-sql
     input: interop/fixtures/contracts/portable-sql-precedence/input.yaml
-    targets: [bigquery, cube, databricks, dbt, honeydew, omni, sigma]
+    targets: [bigquery, cube, databricks, dbt, honeydew, omni, sigma, wisdom]
     expectations: interop/fixtures/contracts/portable-sql-precedence/expectations.yaml
 # Report-only portability scores (apache/ossie-converters#24): every fixture of the
 # core portability ladder, through every converter that can round-trip, graded by
@@ -361,3 +361,14 @@ portability:
     microsoft-translate-dax:
       converter: microsoft
       import: [uv, run, --no-sync, ossie-microsoft, import, --translate-dax, -i, '{input}', -o, '{output}']
+# Power BI measures through `--translate-dax`, then the Databricks metric view export. The
+# export is `deploy` (one metric view per dataset); `to-databricks` is a pass-through.
+# Each measure's outcome is asserted against the expectations file, and known losses are listed.
+chains:
+  pbi-measures-to-metric-view:
+    source: microsoft
+    fixture: sales
+    target: databricks
+    import: [uv, run, --no-sync, ossie-microsoft, import, --translate-dax, -i, '{input}', -o, '{output}']
+    export: [uv, run, --no-sync, ossie-databricks, deploy, '{input}', --catalog, interop, --schema, pbi_check, -o, '{output}']
+    expectations: interop/fixtures/chains/pbi-measures-to-metric-view/expectations.yaml

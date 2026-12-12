@@ -49,11 +49,14 @@ final class MetricExpressionTranslator {
         try {
             Map<String, Object> expression = getMap(metric, "expression");
             List<Object> dialects = expression == null ? null : getList(expression, "nonportable_dialects");
-            if (dialects == null) {
-                throw new IllegalArgumentException("missing expression.nonportable_dialects; provide one of " + SUPPORTED);
+            // The top-level sql is the portable form, OSSIE_SQL_2026 by definition (apache/ossie#617).
+            String sql = expression == null ? null : getString(expression, "sql");
+            if (dialects == null && sql == null) {
+                throw new IllegalArgumentException(
+                        "missing expression: provide sql or expression.nonportable_dialects with one of " + SUPPORTED);
             }
             Map<String, String> candidates = new java.util.LinkedHashMap<>();
-            for (Object entry : dialects) {
+            for (Object entry : dialects == null ? List.<Object>of() : dialects) {
                 Map<String, Object> value = asMap(entry);
                 String dialect = getString(value, "dialect");
                 if (DIALECTS.contains(dialect)) {
@@ -63,10 +66,19 @@ final class MetricExpressionTranslator {
                     candidates.put(dialect, getString(value, "expression"));
                 }
             }
-            String dialect = DIALECTS.stream().filter(candidates::containsKey).findFirst()
-                    .orElseThrow(() -> new IllegalArgumentException(
-                            "no supported dialect; provide one of " + SUPPORTED));
-            String text = candidates.get(dialect);
+            // As for fields, the top-level sql wins over every entry but TABLEAU, and over an
+            // OSSIE_SQL_2026 entry in particular.
+            String dialect;
+            String text;
+            if (sql != null && !candidates.containsKey("TABLEAU")) {
+                dialect = "OSSIE_SQL_2026";
+                text = sql;
+            } else {
+                dialect = DIALECTS.stream().filter(candidates::containsKey).findFirst()
+                        .orElseThrow(() -> new IllegalArgumentException(
+                                "no supported dialect; provide sql or one of " + SUPPORTED));
+                text = candidates.get(dialect);
+            }
             if (text == null || text.isBlank()) {
                 throw new IllegalArgumentException(dialect + " expression is empty");
             }

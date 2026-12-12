@@ -131,7 +131,7 @@ def test_account_parameter_becomes_a_dimension():
     m = _ossie_yaml("account_param_as_dimension")["metrics"][0]
     dims = m["nonportable_extensions"][0]["data"]["agent_context"]["dimensions"]
     assert any(x.endswith(".store") for x in dims)
-    assert ":store_sk" not in m["expression"]["nonportable_dialects"][0]["expression"]
+    assert ":store_sk" not in m["expression"]["sql"]
 
 
 def test_reverse_restores_parameters_and_the_window_is_text_only():
@@ -141,7 +141,7 @@ def test_reverse_restores_parameters_and_the_window_is_text_only():
     m0 = load(doc)["metrics"][0]
     assert A.agent_context(m0)["window"] == ["store_sales.ss_sold_timestamp >= :start_date",
                                              "store_sales.ss_sold_timestamp < DATEADD(DAY, 1, :end_date)"]
-    assert ":start_date" not in m0["expression"]["nonportable_dialects"][0]["expression"]
+    assert ":start_date" not in m0["expression"]["sql"]
     assert "Date range fixed in the source query" in m0["ai_context"]["instructions"]
     rec = convert_ossie_to_registry(doc, "sales_per_shopper")
     assert [p["name"] for p in rec["definition"]["source"]["parameters"]] == ["start_date", "end_date"]

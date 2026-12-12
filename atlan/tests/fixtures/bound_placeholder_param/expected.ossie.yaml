@@ -24,47 +24,26 @@ datasets:
   fields:
   - name: answer_date
     expression:
-      nonportable_dialects:
-      - dialect: OSSIE_SQL_2026
-        expression: ANSWERED_AT
-      - dialect: ANSI_SQL
-        expression: ANSWERED_AT
+      sql: ANSWERED_AT
     dimension:
       is_time: true
     datatype: Date
     description: When the survey was answered.
   - name: score
     expression:
-      nonportable_dialects:
-      - dialect: OSSIE_SQL_2026
-        expression: SCORE
-      - dialect: ANSI_SQL
-        expression: SCORE
+      sql: SCORE
   - name: channel
     expression:
-      nonportable_dialects:
-      - dialect: OSSIE_SQL_2026
-        expression: CHANNEL
-      - dialect: ANSI_SQL
-        expression: CHANNEL
+      sql: CHANNEL
 metrics:
 - name: csat
   expression:
-    nonportable_dialects:
-    - dialect: OSSIE_SQL_2026
-      expression: ROUND(COUNT(CASE WHEN (customer_survey.score IN ('good', 'bad')) AND (customer_survey.answer_date
-        >= DATEADD(DAY, -30, CURRENT_TIMESTAMP())) AND (customer_survey.channel = 'store') THEN CASE WHEN
-        customer_survey.score = 'good' THEN 1 END END) * 100.0 / NULLIF(COUNT(CASE WHEN (customer_survey.score
-        IN ('good', 'bad')) AND (customer_survey.answer_date >= DATEADD(DAY, -30, CURRENT_TIMESTAMP()))
-        AND (customer_survey.channel = 'store') THEN CASE WHEN customer_survey.score IN ('good', 'bad')
-        THEN 1 END END), 0), 1)
-    - dialect: ANSI_SQL
-      expression: ROUND(COUNT(CASE WHEN (customer_survey.score IN ('good', 'bad')) AND (customer_survey.answer_date
-        >= DATEADD(DAY, -30, CURRENT_TIMESTAMP())) AND (customer_survey.channel = 'store') THEN CASE WHEN
-        customer_survey.score = 'good' THEN 1 END END) * 100.0 / NULLIF(COUNT(CASE WHEN (customer_survey.score
-        IN ('good', 'bad')) AND (customer_survey.answer_date >= DATEADD(DAY, -30, CURRENT_TIMESTAMP()))
-        AND (customer_survey.channel = 'store') THEN CASE WHEN customer_survey.score IN ('good', 'bad')
-        THEN 1 END END), 0), 1)
+    sql: ROUND(COUNT(CASE WHEN (customer_survey.score IN ('good', 'bad')) AND (customer_survey.answer_date
+      >= DATEADD(DAY, -30, CURRENT_TIMESTAMP())) AND (customer_survey.channel = 'store') THEN CASE WHEN
+      customer_survey.score = 'good' THEN 1 END END) * 100.0 / NULLIF(COUNT(CASE WHEN (customer_survey.score
+      IN ('good', 'bad')) AND (customer_survey.answer_date >= DATEADD(DAY, -30, CURRENT_TIMESTAMP()))
+      AND (customer_survey.channel = 'store') THEN CASE WHEN customer_survey.score IN ('good', 'bad')
+      THEN 1 END END), 0), 1)
   datatype: Decimal
   description: Share of good scores among all good or bad survey answers
   ai_context:

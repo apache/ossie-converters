@@ -649,3 +649,52 @@ def test_sql_only_expressions_are_converted(tmp_path: Path) -> None:
     ]
     assert [measure.name for measure in resource.measures] == ["Total"]
     assert problems_snapshot(problems, include_causes=True) == snapshot("")
+
+
+def test_top_level_sql_is_read_ahead_of_dialect_entries(tmp_path: Path) -> None:
+    """The top-level sql is the OSSIE_SQL_2026 form. It wins over an ANSI_SQL
+    entry, and over an OSSIE_SQL_2026 entry that differs from it."""
+    model = {
+        "version": "0.3.0.dev0",
+        "name": "sql_authoritative",
+        "datasets": [
+            {
+                "name": "things",
+                "source": "public.things",
+                "fields": [
+                    {
+                        "name": "foo",
+                        "datatype": "Integer",
+                        "expression": {
+                            "sql": "foo * 2",
+                            "nonportable_dialects": [
+                                {"dialect": "ANSI_SQL", "expression": "foo"}
+                            ],
+                        },
+                    },
+                    {
+                        "name": "bar",
+                        "datatype": "Integer",
+                        "expression": {
+                            "sql": "foo + 1",
+                            "nonportable_dialects": [
+                                {"dialect": "OSSIE_SQL_2026", "expression": "foo"}
+                            ],
+                        },
+                    },
+                ],
+            }
+        ],
+    }
+    source = tmp_path / "model.yml"
+    source.write_text(dump_yaml(model), encoding="utf-8")
+
+    project, _ = convert_ossie_to_hex(source)
+
+    assert project is not None
+    resource = project.resources[0]
+    assert isinstance(resource, HexModel)
+    assert [dimension.expr_sql for dimension in resource.dimensions] == [
+        "foo * 2",
+        "foo + 1",
+    ]

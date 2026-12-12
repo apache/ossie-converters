@@ -33,7 +33,7 @@ from ossie_nvidia_auto_ontology import (
     convert_auto_ontology_to_ossie_ontology,
 )
 from ossie_nvidia_auto_ontology.converter import main
-from ossie_nvidia_auto_ontology.ontology import build_ontology_documents
+from ossie_nvidia_auto_ontology.ontology import _field_column, build_ontology_documents
 
 FIXTURES = Path(__file__).parent / "fixtures"
 REPOSITORY = Path(__file__).resolve().parents[2] / "ossie"
@@ -378,3 +378,9 @@ def test_cli_writes_an_embedded_ontology_that_passes_official_validation(
     # Repeated mappings are written out, not as YAML aliases a reader may refuse.
     assert "&id" not in text
     assert yaml.safe_load(text)["ontology_mappings"][0]["concept_mappings"]
+
+
+def test_field_column_reads_a_field_written_only_as_sql() -> None:
+    dataset = {"name": "orders"}
+    item = {"name": "order_key", "expression": {"sql": "orders.order_id"}}
+    assert _field_column(dataset, item) == "order_id"
