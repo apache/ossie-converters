@@ -248,6 +248,31 @@ class TestOssieToLightdash:
         assert metric["format"] == "percent"
         assert metric["round"] == 1
 
+    def test_top_level_sql_is_read_ahead_of_an_ossie_sql_2026_entry(self):
+        document = _document()
+        tampered = document.model_copy(
+            update={
+                "metrics": [
+                    *document.metrics,
+                    OssieMetric(
+                        name="doubled_amount",
+                        expression=OssieExpression(
+                            sql="SUM(orders.amount) * 2",
+                            nonportable_dialects=[
+                                OssieDialectExpression(
+                                    dialect=OssieDialect.OSSIE_SQL_2026,
+                                    expression="SUM(orders.amount)",
+                                )
+                            ],
+                        ),
+                    ),
+                ],
+            }
+        )
+        result = OssieToLightdashConverter().convert(tampered)
+        metric = _model(result.output, "orders")["meta"]["metrics"]["doubled_amount"]
+        assert metric["sql"] == "SUM(${TABLE}.amount) * 2"
+
     def test_metric_over_a_joined_dataset_lives_on_the_joining_model(self):
         result = OssieToLightdashConverter().convert(_document())
         metric = _model(result.output, "orders")["meta"]["metrics"]["cross_dataset"]
