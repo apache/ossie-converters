@@ -172,9 +172,10 @@ and a metric's aggregation time dimension as `{"agg_time_dimension": "..."}` on 
   must identify one dataset; ambiguous unqualified or cross-dataset references
   are refused. A sole unknown qualifier is accepted as an alias only in a
   single-dataset document; multiple unknown qualifiers are never collapsed.
-- Field and metric dialect selection skips non-SQL entries, then prefers the configured
-  dialect, the top-level `sql` (portable `OSSIE_SQL_2026`, which wins over an
-  `OSSIE_SQL_2026` entry), and the first available SQLGlot-readable SQL entry.
+- Field and metric selection prefers the configured dialect, then top-level
+  `sql`, then the first eligible entry. Metrics require SQLGlot-readable SQL.
+  An `OSSIE_SQL_2026` entry in `nonportable_dialects` is opaque. A field or
+  metric with only that entry is omitted with a warning.
   Parsing and rendering retain that dialect through ratio decomposition.
   The ANSI/portable core uses SQLGlot's Snowflake reader for its unit-first
   `DATEADD`/`DATEDIFF` syntax; this is syntax handling, not Snowflake execution.

@@ -654,7 +654,7 @@ class MSIToOssieConverter:
 
     def _sql_reader(self) -> str:
         # SQLGlot's Snowflake reader handles Ossie's unit-first DATEADD and DATEDIFF.
-        if self._dialect in (None, OssieDialect.ANSI_SQL, OssieDialect.OSSIE_SQL_2026):
+        if self._dialect in (None, OssieDialect.ANSI_SQL):
             return "snowflake"
         reader = self._dialect.lower()
         try:
