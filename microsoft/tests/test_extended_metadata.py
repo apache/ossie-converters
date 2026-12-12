@@ -194,6 +194,23 @@ def test_unmapped_summarize_by_is_omitted_and_kept_for_round_trip(summarize_by):
     assert _column(exported, "Orders", "Amount")["summarizeBy"] == summarize_by
 
 
+@pytest.mark.parametrize("summarize_by", [["sum"], {"aggregation": "sum"}])
+def test_non_string_summarize_by_stays_in_the_stash(summarize_by):
+    with pytest.warns(UserWarning, match="summarizeBy"):
+        document = yaml.safe_load(
+            convert_semantic_model_to_ossie(
+                _bim([_data_column("Amount", summarizeBy=summarize_by)])
+            )
+        )
+
+    field = _field(document, "Orders", "Amount")
+    assert "extended_metadata" not in field
+    assert read_stash(field)["summarizeBy"] == summarize_by
+    exported, caught = _export({"name": "m", "datasets": document["datasets"]})
+    assert _messages(caught) == []
+    assert _column(exported, "Orders", "Amount")["summarizeBy"] == summarize_by
+
+
 def test_malformed_presentation_properties_stay_in_the_stash():
     bim = _bim(
         [_data_column("Amount", isHidden="yes", displayFolder=1, summarizeBy=1)]
@@ -328,6 +345,32 @@ def test_extended_metadata_overrides_a_stashed_copy():
     assert column["isHidden"] is False
     assert "displayFolder" not in column
     assert column["summarizeBy"] == "max"
+
+
+@pytest.mark.parametrize("aggregation", [["sum"], {"aggregation": "sum"}])
+def test_non_string_default_aggregation_is_omitted(aggregation):
+    model = {
+        "name": "m",
+        "datasets": [
+            {
+                "name": "Orders",
+                "source": "dbo.orders",
+                "fields": [
+                    {
+                        "name": "Amount",
+                        "expression": make_expression("amount", "ANSI_SQL"),
+                        "extended_metadata": {"default_aggregation": aggregation},
+                    }
+                ],
+            }
+        ],
+    }
+    write_stash(model["datasets"][0]["fields"][0], {"summarizeBy": "sum"})
+
+    with pytest.warns(UserWarning, match="not an Ossie aggregation"):
+        exported = convert_ossie_to_semantic_model({"version": OSSIE_VERSION, **model})
+
+    assert "summarizeBy" not in _column(exported, "Orders", "Amount")
 
 
 def test_invalid_extended_metadata_does_not_replay_the_stash():

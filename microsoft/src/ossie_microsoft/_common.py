@@ -395,7 +395,10 @@ def lift_extended_metadata(stash, *, include_aggregation, scope):
             )
     if include_aggregation and "summarizeBy" in stash:
         raw = stash["summarizeBy"]
-        mapped = SUMMARIZE_BY_TO_DEFAULT_AGGREGATION.get(raw)
+        # A list or object is unhashable; looking it up would abort the import.
+        mapped = (
+            SUMMARIZE_BY_TO_DEFAULT_AGGREGATION.get(raw) if isinstance(raw, str) else None
+        )
         if mapped is not None:
             metadata["default_aggregation"] = mapped
             del stash["summarizeBy"]
@@ -458,12 +461,17 @@ def apply_extended_metadata(target, source, *, include_aggregation, scope):
             )
     if include_aggregation and "default_aggregation" in metadata:
         value = metadata["default_aggregation"]
-        summarize = DEFAULT_AGGREGATION_TO_SUMMARIZE_BY.get(value)
+        # A list or object is unhashable. Skip the lookup and the set test so
+        # export warns and omits the value instead of aborting.
+        if isinstance(value, str):
+            summarize = DEFAULT_AGGREGATION_TO_SUMMARIZE_BY.get(value)
+        else:
+            summarize = None
         if summarize is not None:
             target["summarizeBy"] = summarize
         else:
             target.pop("summarizeBy", None)
-            if value in UNREPRESENTABLE_DEFAULT_AGGREGATIONS:
+            if isinstance(value, str) and value in UNREPRESENTABLE_DEFAULT_AGGREGATIONS:
                 warn(
                     scope,
                     f"default_aggregation {value!r} has no Power BI summarizeBy; "
