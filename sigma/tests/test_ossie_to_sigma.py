@@ -506,7 +506,7 @@ def test_model_level_metadata_round_trips_through_ossie_and_back():
 @pytest.mark.parametrize(
     ("dialect", "amount", "metric_sql"),
     [
-        (OssieDialect.OSSIE_SQL_2026, "amount", "SUM(orders.amount)"),
+        (OssieDialect.ANSI_SQL, "amount", "SUM(orders.amount)"),
         (OssieDialect.DATABRICKS, "`amount`", "SUM(`orders`.`amount`)"),
         (OssieDialect.SNOWFLAKE, '"amount"', 'SUM("orders"."amount")'),
         (OssieDialect.BIGQUERY, "`amount`", "SUM(`orders`.`amount`)"),
@@ -665,7 +665,7 @@ def test_null_returning_ansi_metrics_are_kept(sql, expected_formula):
 @pytest.mark.parametrize("with_sibling", [False, True])
 def test_authoritative_sql_exports_fields_and_places_metrics(with_sibling):
     def expression(sql):
-        dialects = [OssieDialectExpression(dialect=OssieDialect.OSSIE_SQL_2026,
+        dialects = [OssieDialectExpression(dialect="OSSIE_SQL_2026",
                                            expression="0")] if with_sibling else None
         return OssieExpression(sql=sql, nonportable_dialects=dialects)
 
