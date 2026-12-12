@@ -80,7 +80,7 @@ class OssieToSpecConverter:
     @staticmethod
     def convert(model: OssieOntology) -> OssieOntologyModel:
         ont = model.ontology
-        ontology_mappings = [_convert_ontology_mapping(ontology_mapping) for ontology_mapping in model.ontology_mappings]
+        ontology_mappings = [_convert_ontology_mapping(ontology_mapping, ont) for ontology_mapping in model.ontology_mappings]
         # Without a version the document takes the one the schema pins.
         version: dict[str, Any] = {"version": model.version} if model.version is not None else {}
         return OssieOntologyModel(
@@ -100,6 +100,28 @@ class OssieToSpecConverter:
 # Ontology
 # ---------------------------------------------------------------------------
 
+def _relationship_reference(
+    ontology: OntologyComponent,
+    container: Concept,
+    relationship: Relationship,
+) -> str:
+    """Use a bare name only when it preserves relationship identity."""
+    if ontology.lookup_concept_relationship(
+        container, relationship.name
+    ) is relationship:
+        return relationship.name
+
+    if ontology.lookup_concept_relationship(
+        container, relationship.full_name
+    ) is relationship:
+        return relationship.full_name
+
+    raise ValueError(
+        f"Cannot serialize relationship '{relationship.full_name}' "
+        f"unambiguously on concept '{container.name}'."
+    )
+
+
 def _convert_ontology_concepts(ont: OntologyComponent) -> list[OssieConceptComponent]:
     components: list[OssieConceptComponent] = []
     # Group once: `ont.relationships` rebuilds a list on every access, so scanning
@@ -112,11 +134,15 @@ def _convert_ontology_concepts(ont: OntologyComponent) -> list[OssieConceptCompo
     for concept in ont.concepts():
         if not concept.is_component:
             continue
-        components.append(_convert_concept(concept, by_container.get(id(concept), [])))
+        components.append(_convert_concept(concept, by_container.get(id(concept), []), ont))
     return components
 
 
-def _convert_concept(concept: Concept, rels: list[Relationship]) -> OssieConceptComponent:
+def _convert_concept(
+    concept: Concept,
+    rels: list[Relationship],
+    ontology: OntologyComponent,
+) -> OssieConceptComponent:
     if not isinstance(concept.type, ConceptType):
         raise ValueError(f"Concept '{concept.name}' has no type; the schema requires one.")
     extends = [p.name for p in concept.extends] if concept.extends else None
@@ -126,7 +152,10 @@ def _convert_concept(concept: Concept, rels: list[Relationship]) -> OssieConcept
         type=OssieConceptType(concept.type.value),
         description=concept.description,
         extends=extends,
-        identify_by=[rel.name for rel in concept.identify_by.values()] or None,
+        identify_by=[
+            _relationship_reference(ontology, concept, rel)
+            for rel in concept.identify_by.values()
+        ] or None,
         derived_by=[f.raw_expr for f in concept.derived_by] or None,
         requires=[f.raw_expr for f in concept.requires] or None,
         relationships=[_convert_relationship(rel) for rel in rels] or None,
@@ -246,27 +275,51 @@ def _convert_custom_extension(ce: CustomExtension) -> OssieNonportableExtension:
 # Ontology mapping (tree)
 # ---------------------------------------------------------------------------
 
-def _convert_ontology_mapping(ontology_mapping: OntologyMapping) -> OssieOntologyMapping:
+def _convert_ontology_mapping(
+    ontology_mapping: OntologyMapping,
+    ontology: OntologyComponent,
+) -> OssieOntologyMapping:
     return OssieOntologyMapping(
         name=ontology_mapping.name,
         description=ontology_mapping.description,
         semantic_model=_convert_semantic_model(ontology_mapping.semantic_model),
-        concept_mappings=[_convert_concept_mapping(concept_mapping) for concept_mapping in ontology_mapping.concept_mappings],
+        concept_mappings=[_convert_concept_mapping(concept_mapping, ontology) for concept_mapping in ontology_mapping.concept_mappings],
     )
 
 
-def _convert_concept_mapping(concept_mapping: ConceptMapping) -> OssieConceptMapping:
+def _convert_concept_mapping(
+    concept_mapping: ConceptMapping,
+    ontology: OntologyComponent,
+) -> OssieConceptMapping:
     return OssieConceptMapping(
         concept=concept_mapping.concept.name,
-        object_mappings=[_convert_object_mapping(om) for om in concept_mapping.object_mappings] or None,
-        link_mappings=[_convert_link_mapping(lm) for lm in concept_mapping.link_mappings] or None,
+        object_mappings=[
+            _convert_object_mapping(om, ontology, concept_mapping.concept)
+            for om in concept_mapping.object_mappings
+        ] or None,
+        link_mappings=[
+            _convert_link_mapping(lm, ontology, concept_mapping.concept)
+            for lm in concept_mapping.link_mappings
+        ] or None,
     )
 
 
-def _convert_object_mapping(object_mapping: ObjectMapping) -> OssieObjectMapping:
+def _convert_object_mapping(
+    object_mapping: ObjectMapping,
+    ontology: OntologyComponent,
+    container: Concept,
+) -> OssieObjectMapping:
     referent_mappings = None
     if object_mapping.referent_mappings is not None:
-        referent_mappings = [_convert_referent_mapping(rm) for rm in object_mapping.referent_mappings]
+        rm_container = (
+            object_mapping.concept
+            if object_mapping.concept is not None
+            else container
+        )
+        referent_mappings = [
+            _convert_referent_mapping(rm, ontology, rm_container)
+            for rm in object_mapping.referent_mappings
+        ]
     return OssieObjectMapping(
         concept=object_mapping.concept.name if object_mapping.concept is not None else None,
         expression=_render_mapping_expression(object_mapping.expression),
@@ -274,12 +327,24 @@ def _convert_object_mapping(object_mapping: ObjectMapping) -> OssieObjectMapping
     )
 
 
-def _convert_referent_mapping(referent_mapping: ReferentMapping) -> OssieReferentMapping:
+def _convert_referent_mapping(
+    referent_mapping: ReferentMapping,
+    ontology: OntologyComponent,
+    container: Concept,
+) -> OssieReferentMapping:
     nested = None
     if referent_mapping.referent_mappings is not None:
-        nested = [_convert_referent_mapping(child) for child in referent_mapping.referent_mappings]
+        nested = [
+            _convert_referent_mapping(
+                child, ontology,
+                referent_mapping.relationship.last_role.player,
+            )
+            for child in referent_mapping.referent_mappings
+        ]
     return OssieReferentMapping(
-        relationship=referent_mapping.relationship.name,
+        relationship=_relationship_reference(
+            ontology, container, referent_mapping.relationship
+        ),
         expression=_render_mapping_expression(referent_mapping.expression),
         referent_mappings=nested,
     )
@@ -301,12 +366,32 @@ def _render_mapping_expression(expr) -> str | None:
     return str(expr)
 
 
-def _convert_link_mapping(link_mapping: LinkMapping) -> OssieLinkMapping:
+def _convert_link_mapping(
+    link_mapping: LinkMapping,
+    ontology: OntologyComponent,
+    container: Concept,
+) -> OssieLinkMapping:
+    relationship = link_mapping.relationship
+    target = (
+        relationship.last_role.player
+        if relationship is not None
+        else container
+    )
+
     children = None
     if link_mapping.children is not None:
-        children = [_convert_link_mapping(child) for child in link_mapping.children]
+        children = [
+            _convert_link_mapping(child, ontology, target)
+            for child in link_mapping.children
+        ]
     return OssieLinkMapping(
-        object_mapping=_convert_object_mapping(link_mapping.object_mapping),
-        relationship=link_mapping.relationship.name if link_mapping.relationship is not None else None,
+        object_mapping=_convert_object_mapping(
+            link_mapping.object_mapping, ontology, target
+        ),
+        relationship=(
+            _relationship_reference(ontology, container, relationship)
+            if relationship is not None
+            else None
+        ),
         children=children,
     )

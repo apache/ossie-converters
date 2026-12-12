@@ -156,3 +156,86 @@ def test_parent_cannot_resolve_child_relationship(relationship_model):
     assert ontology.lookup_concept_relationship(
         concepts["BusinessPartner"], "Customer.nr"
     ) is None
+
+
+def test_inherited_literal_dotted_name_takes_precedence(
+    relationship_model,
+):
+    ontology, concepts, _ = relationship_model
+    customer = concepts["Customer"]
+    partner = concepts["BusinessPartner"]
+
+    string = ontology.ensure_builtin_concept("String")
+    assert string is not None
+
+    local_nr = Relationship(
+        name="nr",
+        container=customer,
+        relates=[(string, None)],
+    )
+    ontology.add_relationship(local_nr)
+
+    dotted_nr = Relationship(
+        name="Customer.nr",
+        container=partner,
+        relates=[(string, None)],
+    )
+    ontology.add_relationship(dotted_nr)
+
+    assert ontology.lookup_concept_relationship(
+        customer, "Customer.nr"
+    ) is dotted_nr
+
+
+@pytest.mark.parametrize(
+    "name, expected",
+    [
+        ("nr", "BusinessPartner.nr"),
+        ("BusinessPartner.nr", "BusinessPartner.nr"),
+        ("Vendor.nr", "Vendor.nr"),
+        ("CustOrder.nr", None),
+    ],
+    ids=[
+        "first-parent-precedence",
+        "qualified-first-parent",
+        "qualified-second-parent",
+        "unrelated-concept",
+    ],
+)
+def test_multiple_inheritance_relationship_lookup(
+    relationship_model, name, expected
+):
+    ontology, concepts, relationships = relationship_model
+
+    vendor = Concept(
+        name="Vendor",
+        type=ConceptType.ENTITY_TYPE,
+    )
+    ontology.add_concept(vendor)
+
+    agent = Concept(
+        name="Agent",
+        type=ConceptType.ENTITY_TYPE,
+        extends=[concepts["BusinessPartner"], vendor],
+    )
+    ontology.add_concept(agent)
+
+    string = ontology.ensure_builtin_concept("String")
+    assert string is not None
+
+    vendor_nr = Relationship(
+        name="nr",
+        container=vendor,
+        relates=[(string, None)],
+    )
+    ontology.add_relationship(vendor_nr)
+    relationships[vendor_nr.full_name] = vendor_nr
+
+    actual = ontology.lookup_concept_relationship(agent, name)
+    expected_rel = (
+        relationships[expected]
+        if expected is not None
+        else None
+    )
+
+    assert actual is expected_rel
