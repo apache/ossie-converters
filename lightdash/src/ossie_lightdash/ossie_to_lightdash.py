@@ -283,7 +283,9 @@ class OssieToLightdashConverter:
         # an OSSIE_SQL_2026 entry, so it is read before the portable entries.
         if expression.sql is not None:
             return expression.sql
-        for dialect in (OssieDialect.OSSIE_SQL_2026, OssieDialect.ANSI_SQL):
+        # A plain string, not an OssieDialect member: apache/ossie#868 removes the member
+        # from the SDK, and the dialect field compares equal to its string either way.
+        for dialect in ("OSSIE_SQL_2026", OssieDialect.ANSI_SQL):
             if dialect in by_dialect:
                 return by_dialect[dialect]
         if not expression.nonportable_dialects:
