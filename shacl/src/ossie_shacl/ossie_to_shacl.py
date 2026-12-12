@@ -25,6 +25,7 @@ LinkML -> SHACL (`Schema.shacl`)."""
 
 from __future__ import annotations
 
+import json
 import warnings
 from typing import Literal
 
@@ -101,8 +102,32 @@ class OssieToShaclConverter:
         # descriptions, ...) are left out: they are about the LinkML in the
         # middle, which the caller never sees. A document that cannot be
         # imported raises SchemaConversionError.
-        with ohi_linkml.load_ossie(spec.to_ossie_yaml(), schema_id=schema_id) as schema:
+        document = _linkml_compatible_json(spec.to_ossie_json())
+        with ohi_linkml.load_ossie(document, schema_id=schema_id) as schema:
             # One line per kind of thing LinkML has no place for, e.g. `derived_by`.
             for warning in schema.not_imported["warnings"]:
                 warnings.warn(warning, UserWarning, stacklevel=3)
             return schema.shacl(format=output_format, open=not closed)
+
+
+def _linkml_compatible_json(document_json: str) -> str:
+    """Adapt the current Ossie ontology keys for the LinkML loader.
+
+    LinkML 0.18.7 still reads ontology concepts from `ontology` and names each
+    concept with `concept`. Ossie #850 renamed those two fields to `concepts`
+    and `name`. JSON is valid YAML, so preserve the document while adapting
+    only those keys at the boundary.
+    """
+    document = json.loads(document_json)
+    concepts = document.pop("concepts", None)
+    if concepts is None:
+        return document_json
+
+    document["ontology"] = [
+        {
+            "concept": concept["name"],
+            **{key: value for key, value in concept.items() if key != "name"},
+        }
+        for concept in concepts
+    ]
+    return json.dumps(document)

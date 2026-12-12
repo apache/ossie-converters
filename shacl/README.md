@@ -31,6 +31,10 @@ and resolves from `../ontology`.
 
 The conversion goes through [LinkML](https://linkml.io/): Ossie → LinkML → SHACL. Both steps are done by the natively-compiled [ohi LinkML](https://linkml.ohi.dev/) library, through the [`neverblink-linkml`](https://pypi.org/project/neverblink-linkml/) package. This package only provides a wrapper – please file any issues [here](https://github.com/NeverBlink-OSS/ohi/issues).
 
+Current Ossie ontology documents use `concepts` for the concept list and `name`
+for each concept. The converter accepts that shape while keeping the LinkML
+importer's existing ontology format at the library boundary.
+
 The mapping and its limitations are documented in the ohi LinkML docs, separately for [Ossie to LinkML](https://linkml.ohi.dev/docs/importers/ossie/) and [LinkML to SHACL](https://linkml.ohi.dev/docs/generators/shacl/). In short:
 
 - Each entity type becomes a `sh:NodeShape` that targets the class of the same IRI. Each of its relationships becomes a property shape with counts and range derived from the multiplicity, `requires`, and the role's concept.
