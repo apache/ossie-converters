@@ -204,6 +204,27 @@ def test_export_reports_invalid_ossie_json(tmp_path, capsys):
     assert f"{source}: not valid JSON" in captured.err
 
 
+def test_export_rejects_deeply_nested_json(tmp_path, capsys):
+    source = tmp_path / "model.json"
+    depth = 2048
+    metadata = "[" * depth + "0" + "]" * depth
+    source.write_text(
+        '{"version":"0.3.0.dev0","name":"sales","datasets":[{"name":"orders","source":"orders"}],'
+        '"ai_context":{"metadata":' + metadata + "}}",
+        encoding="utf-8",
+    )
+    output = tmp_path / "project"
+
+    with pytest.raises(SystemExit) as error:
+        main(["export", "-i", str(source), "-o", str(output)])
+
+    assert error.value.code == 2
+    message = capsys.readouterr().err
+    assert str(source) in message
+    assert "nesting is too deep" in message or "recursion limit" in message
+    assert not output.exists()
+
+
 def test_export_reports_json_decoder_recursion_limit(tmp_path, capsys, monkeypatch):
     source = tmp_path / "model.json"
     source.write_text("{}", encoding="utf-8")
