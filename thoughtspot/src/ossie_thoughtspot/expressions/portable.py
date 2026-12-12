@@ -680,15 +680,22 @@ def _lower_try_cast(node: exp.TryCast, operand, log: IssueLog, *, object_ref: st
 
 def _lower_percentile(node: exp.WithinGroup, operand, log: IssueLog, *,
                       object_ref: str) -> str:
-    """PERCENTILE_CONT / PERCENTILE_DISC through the warehouse.
+    """PERCENTILE_CONT through the warehouse; PERCENTILE_DISC is refused.
+
+    PERCENTILE_DISC returns a value of the ORDER BY key's own type, but a
+    pass-through fixes its type, and the key's type is not visible here: over a
+    date key, sql_double_aggregate_op would type a date as a number.
 
     Not median ( ), even for PERCENTILE_CONT(0.5): median's interpolation is
-    unverified, and PERCENTILE_DISC never interpolates. p is written into the
+    unverified. p is written into the
     template, so it must be a literal from 0 to 1. A percentile ignores NULLs,
     so NULLS FIRST/LAST cannot change it and is not carried; DESC is.
     """
     fn = node.this
-    if not isinstance(fn, (exp.PercentileCont, exp.PercentileDisc)):
+    if isinstance(fn, exp.PercentileDisc):
+        raise _Refused("PERCENTILE_DISC returns the ORDER BY key's own type, which "
+                       "is not known here, so no pass-through type can be chosen")
+    if not isinstance(fn, exp.PercentileCont):
         raise _Refused(f"WITHIN GROUP over {type(fn).__name__}")
     p = fn.this
     if not (isinstance(p, exp.Literal) and not p.is_string and 0 <= float(p.this) <= 1):
@@ -699,7 +706,7 @@ def _lower_percentile(node: exp.WithinGroup, operand, log: IssueLog, *,
         raise _Refused("a percentile needs exactly one ORDER BY key")
     value = keys[0].this
     _row_level(value)
-    name = "PERCENTILE_CONT" if isinstance(fn, exp.PercentileCont) else "PERCENTILE_DISC"
+    name = "PERCENTILE_CONT"
     direction = " DESC" if keys[0].args.get("desc") else ""
     return _passthrough(f"{name}({p.this}) WITHIN GROUP (ORDER BY {{0}}{direction})",
                         Variant.DOUBLE_AGGREGATE, [operand(value)], log,

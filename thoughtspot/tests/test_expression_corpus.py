@@ -135,8 +135,6 @@ TRANSLATES_CORRECTLY = {
     # cannot change it and is not carried; DESC is.
     "PERCENTILE_CONT(0.75) WITHIN GROUP (ORDER BY x)":
         'sql_double_aggregate_op ( "PERCENTILE_CONT(0.75) WITHIN GROUP (ORDER BY {0})" , [D::x] )',
-    "PERCENTILE_DISC(0.5) WITHIN GROUP (ORDER BY x DESC NULLS LAST)":
-        'sql_double_aggregate_op ( "PERCENTILE_DISC(0.5) WITHIN GROUP (ORDER BY {0} DESC)" , [D::x] )',
     # to_integer is not TRY_CAST: ThoughtSpot's conversions fail the query on a
     # bad value (to_double ( 'abc' ), live 2026-10-06).
     "TRY_CAST(x AS INTEGER)": 'sql_int_op ( "TRY_CAST({0} AS INTEGER)" , [D::x] )',

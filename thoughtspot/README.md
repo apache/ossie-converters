@@ -201,12 +201,14 @@ ThoughtSpot has no native function or its native one differs. Among them:
 `LIKE` and `ILIKE` (ThoughtSpot's string matching ignores case), `MOD` over a
 non-integer operand, `SUM(DISTINCT)`, `TRIM`, `REPLACE`, `SUBSTRING` with a
 non-literal start, `EXTRACT(MINUTE ...)`, `STDDEV_POP`, `VAR_POP`,
-`APPROX_COUNT_DISTINCT`, `PERCENTILE_CONT` and `PERCENTILE_DISC`, `POSITION`
+`APPROX_COUNT_DISTINCT`, `PERCENTILE_CONT`, `POSITION`
 (ThoughtSpot's `strpos` ignores case), `TRY_CAST` (ThoughtSpot's conversions
 fail the query on a bad value rather than returning NULL), a `TIMESTAMP_NTZ`
 literal, and casts to `BIGINT` or `DECIMAL(p, s)`. A
 pass-through evaluated per row cannot wrap an aggregate, so such a construct
-over an aggregate is refused.
+over an aggregate is refused. `PERCENTILE_DISC` is refused: it returns a value of
+its sort key's own type, which the converter cannot see, so it cannot choose
+the pass-through's type.
 
 A construct is refused, and reported, when warehouses disagree on it and the
 specification does not settle it: `DATEDIFF` in hours or seconds, week

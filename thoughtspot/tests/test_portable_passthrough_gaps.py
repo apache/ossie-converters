@@ -38,6 +38,12 @@ def _codes(log):
     return [i.code for i in log.issues]
 
 
+def test_percentile_carries_desc():
+    out, _ = _translate("PERCENTILE_CONT(0.25) WITHIN GROUP (ORDER BY x DESC NULLS LAST)")
+    assert out == ('sql_double_aggregate_op ( "PERCENTILE_CONT(0.25) WITHIN GROUP '
+                   '(ORDER BY {0} DESC)" , [D::x] )')
+
+
 @pytest.mark.parametrize("expr", [
     "PERCENTILE_CONT(0.75) WITHIN GROUP (ORDER BY x)",
     "TRY_CAST(x AS INTEGER)",
@@ -55,6 +61,7 @@ def test_each_pass_through_is_reported(expr):
     ("PERCENTILE_CONT(p) WITHIN GROUP (ORDER BY x)", "p not a literal"),
     ("PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY x, y)", "two sort keys"),
     ("PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY SUM(x))", "an aggregate inside"),
+    ("PERCENTILE_DISC(0.5) WITHIN GROUP (ORDER BY x)", "the result takes the key's type, unknown here"),
     ("TRY_CAST(x AS VARCHAR)", "a string target renders differently per warehouse"),
     ("TRY_CAST(x AS TIMESTAMP)", "TIMESTAMP means a different type on Databricks"),
     ("TRY_CAST(x AS DATE)", "no date pass-through variant"),

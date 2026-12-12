@@ -178,8 +178,9 @@ CATALOG.update(
             note=(
                 "No native percentile function. p is a literal in the specification's "
                 "syntax, so it is baked into the template rather than passed as a "
-                "placeholder. p = 0.5 is the one case with a native equivalent — "
-                "median ( [x] ) — and the converter should prefer it."
+                "placeholder. Not median ( [x] ) at p = 0.5: median's "
+                "interpolation is unverified, so the converter keeps the "
+                "pass-through."
             ),
         ),
         "PERCENTILE_DISC(p) WITHIN GROUP (ORDER BY expr)": Construct(
@@ -188,8 +189,10 @@ CATALOG.update(
             exemplar_literals=("p",),
             variant=Variant.DOUBLE_AGGREGATE,
             note=(
-                "As PERCENTILE_CONT; the discrete/interpolated distinction is "
-                "preserved only because the template is emitted verbatim."
+                "Numeric keys only. PERCENTILE_DISC returns a value of the "
+                "ORDER BY key's own type, but this variant types the result as "
+                "a double. The converter cannot see the key's type, so it "
+                "refuses PERCENTILE_DISC rather than mistype a date or string."
             ),
         ),
         "APPROX_COUNT_DISTINCT(expr)": Construct(
