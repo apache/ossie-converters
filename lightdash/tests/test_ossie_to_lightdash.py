@@ -423,6 +423,28 @@ class TestOssieToLightdash:
             for issue in result.issues
         )
 
+    @pytest.mark.parametrize("key", ["customer_id", "CUSTOMER_ID"])
+    def test_join_uses_declared_dimension_names_with_alias(self, key):
+        doc = _document()
+        rel = doc.relationships[0].model_copy(update={"from_columns": [key], "to_columns": [key]})
+        doc.relationships[0] = rel
+        doc.relationships.append(rel.model_copy(update={"name": "referrer"}))
+        result = OssieToLightdashConverter().convert(doc)
+        joins = _model(result.output, "orders")["meta"]["joins"]
+        assert [j["sql_on"] for j in joins] == [
+            "${orders.customer_id} = ${customers.customer_id}",
+            "${orders.customer_id} = ${referrer.customer_id}",
+        ]
+
+    def test_join_resolves_each_dataset_independently(self):
+        doc = _document()
+        doc.datasets[1].fields[0] = OssieField(name="Customer_Id", expression=_ansi("id"))
+        doc.relationships[0].from_columns[0] = "CUSTOMER_ID"
+        doc.relationships[0].to_columns[0] = "CUSTOMER_ID"
+        result = OssieToLightdashConverter().convert(doc)
+        [join] = _model(result.output, "orders")["meta"]["joins"]
+        assert join["sql_on"] == "${orders.customer_id} = ${customers.Customer_Id}"
+
     def test_relationship_becomes_join(self):
         result = OssieToLightdashConverter().convert(_document())
         joins = _model(result.output, "orders")["meta"]["joins"]

@@ -424,6 +424,15 @@ class OssieToLightdashConverter:
         joins_by_dataset: Dict[str, List[Dict[str, Any]]] = {}
         references_by_dataset: Dict[str, JoinReferences] = {}
         joined_pairs: Set[Tuple[str, str]] = set()
+        field_names = {
+            ds.name: {field.name.casefold(): field.name for field in ds.fields or []}
+            for ds in semantic_model.datasets or []
+        }
+
+        def dimension_ref(dataset: str, model: str, column: str) -> str:
+            name = field_names[dataset].get(column.casefold(), column)
+            return f"${{{model}.{name}}}"
+
         for relationship in semantic_model.relationships or []:
             from_model_name = model_name_by_dataset.get(relationship.from_dataset)
             to_model_name = model_name_by_dataset.get(relationship.to)
@@ -450,7 +459,8 @@ class OssieToLightdashConverter:
             joined_pairs.add(pair)
             join_reference = alias or to_model_name
             sql_on = " AND ".join(
-                f"${{{from_model_name}.{from_column}}} = ${{{join_reference}.{to_column}}}"
+                f"{dimension_ref(relationship.from_dataset, from_model_name, from_column)} = "
+                f"{dimension_ref(relationship.to, join_reference, to_column)}"
                 for from_column, to_column in zip(
                     relationship.from_columns, relationship.to_columns
                 )
