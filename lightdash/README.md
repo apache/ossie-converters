@@ -220,6 +220,11 @@ the same way: it converts what has vocabulary on both sides, keeps the rest in
 the `LIGHTDASH` extension, and reports whatever another consumer of the
 document won't see.
 
+**Column aggregates.** On export, a simple aggregate such as `SUM(orders.AMOUNT)`
+or the dataset-scoped `SUM(AMOUNT)` can bind to a field declared as `amount`.
+The exporter tries the exact name first, then a unique case-insensitive match.
+An explicit `SUM(source.AMOUNT)` still reads the underlying column.
+
 **Scope of metric names.** Lightdash scopes metric names per model and Ossie
 per semantic model, and most Lightdash projects have a `count` on several
 models. The Ossie name is therefore always Lightdash's field ID,

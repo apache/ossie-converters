@@ -1454,3 +1454,22 @@ def test_relationship_cardinality_overrides_stale_native_metadata(cardinality, n
     assert join["alias"] == "buyer"
     assert join["label"] == "Buyer"
     assert join["sql_on"] == "${orders.customer_id} = ${buyer.customer_id}" + residual
+
+
+@pytest.mark.parametrize("scoped", [False, True])
+@pytest.mark.parametrize("field", ["amount", "AMOUNT"])
+def test_simple_metric_uses_declared_column_spelling(scoped, field):
+    operand = field if scoped else f"orders.{field}"
+    metric = OssieMetric(name="total", expression=OssieExpression(sql=f"SUM({operand})"))
+    raw = OssieMetric(name="physical", expression=OssieExpression(sql="SUM(source.AMOUNT)"))
+    dataset = OssieDataset(
+        name="orders", source="public.orders",
+        fields=[OssieField(name="amount", expression=OssieExpression(sql="net_amount"))],
+        metrics=[raw, metric] if scoped else [raw],
+    )
+    doc = OssieSemanticModel(name="billing", datasets=[dataset], metrics=None if scoped else [metric])
+    result = OssieToLightdashConverter().convert(doc)
+    model = _model(result.output, "orders")
+    assert _column(model, "amount")["meta"]["metrics"] == {"total": {"type": "sum"}}
+    assert model["meta"]["metrics"] == {"physical": {"type": "sum", "sql": "${TABLE}.AMOUNT"}}
+    assert not result.issues
