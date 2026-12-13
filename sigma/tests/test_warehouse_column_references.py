@@ -449,3 +449,15 @@ def test_native_and_portable_dependencies_are_checked_together(
         "calendar_alias.a",
         "calendar_alias.b",
     }
+
+
+@pytest.mark.parametrize(
+    "dialect,label",
+    [("sql", "portable SQL"), ("ANSI_SQL", "ANSI_SQL"), ("SNOWFLAKE", "SNOWFLAKE")],
+)
+def test_unsupported_formula_reports_the_source_dialect(dialect, label):
+    model = _model("ROW_NUMBER() OVER (ORDER BY calendar_date)", dialect)
+    result = OssieToSigmaConverter().convert(OssieSemanticModel.model_validate(model))
+    (issue,) = result.issues
+    assert issue.issue_type is ConverterIssueType.EXPRESSION_NOT_TRANSLATABLE
+    assert issue.detail.startswith(f"{label} expression ")
