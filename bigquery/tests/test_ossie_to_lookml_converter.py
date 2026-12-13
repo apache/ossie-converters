@@ -1223,6 +1223,21 @@ class TestSourceDialects:
             in measure
         )
 
+    @pytest.mark.parametrize("expr", ["EXTRACT(DAYOFWEEK FROM d)", "DATE_PART('dayofweek', d)"])
+    def test_portable_weekday_uses_iso_numbering(self, expr):
+        field = {"name": "weekend", "expression": {"sql": f"{expr} IN (6, 7)"}}
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            view = self._view(_field("d", datatype="Date"), field)
+        assert "(MOD(EXTRACT(DAYOFWEEK FROM ${TABLE}.d) + 5, 7) + 1) IN (6, 7)" in view
+
+    def test_bigquery_weekday_keeps_native_numbering(self):
+        expr = "EXTRACT(DAYOFWEEK FROM d)"
+        field = _field("weekday", expr=expr, dialect="BIGQUERY")
+        field["expression"]["sql"] = expr
+        view = self._view(field)
+        assert "sql: EXTRACT(DAYOFWEEK FROM ${TABLE}.d) ;;" in view
+
     def test_bigquery_date_trunc_week_is_preserved(self):
         with warnings.catch_warnings():
             warnings.simplefilter("error")

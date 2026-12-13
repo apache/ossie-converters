@@ -895,6 +895,15 @@ def _rewrite_ossie_date_functions(tree, dialect, context, home, types):
 def _rewrite_ossie_date_function(node, dialect, context, home, types):
     """DATE_TRUNC('week', d) -> DATE_TRUNC(d, WEEK(MONDAY));
     DATEADD/DATEDIFF -> DATE_/DATETIME_/TIMESTAMP_ ADD or DIFF."""
+    if dialect == "OSSIE_SQL_2026":
+        if isinstance(node, exp.Extract) and node.name.upper() == "DAYOFWEEK":
+            return exp.DayOfWeekIso(this=node.expression)
+        if isinstance(node, exp.Anonymous) and node.name.upper() == "DATE_PART" and not isinstance(node.parent, exp.Dot):
+            args = node.expressions
+            if len(args) == 2:
+                part, value = args
+                if isinstance(part, exp.Literal) and part.is_string and part.name.upper() == "DAYOFWEEK":
+                    return exp.DayOfWeekIso(this=value)
     if isinstance(node, exp.Anonymous):
         name = str(node.this).upper()
         args = list(node.expressions)
