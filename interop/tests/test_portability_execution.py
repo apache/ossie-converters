@@ -18,9 +18,9 @@
 """Tests for the report-only execution check behind the core portability grader.
 
 Each test grades an input document against a returned document whose metric was
-rewritten, then checks what running both expressions in DuckDB found. The M0-M3
-fixtures from the pinned ossie submodule are used where they fit; a test that
-depends on how a fixture writes a metric sets that metric itself, so a later
+rewritten, then checks what running both expressions in DuckDB found. Tests use
+the pinned M0-M3 and M6 fixtures where they fit. A test that depends on how a
+fixture writes a metric sets that metric itself, so a later
 submodule bump cannot change what it checks. Tests that execute SQL are skipped
 when duckdb or sqlglot is not installed; the last test simulates that case.
 """
@@ -151,11 +151,54 @@ def test_dbt_count_rewrite_differs_on_an_empty_table():
 
 
 @requires_engine
+def test_m6_datediff_distinguishes_an_extra_day():
+    src = _fixture("m6/m6_date_scalars.ossie.yaml")
+    changed = _with_metric(
+        src,
+        "avg_fulfillment_days",
+        "AVG(DATEDIFF(day, sales.order_date, sales.ship_date)) + 1",
+    )
+    (finding,) = execute.check(src, changed).findings
+    assert finding.outcome == execute.DIFFERENT
+    assert len(finding.rows) == 1
+    assert finding.returned_result == finding.authored_result + 1
+
+
+@requires_engine
+def test_datediff_counts_from_start_to_end_with_a_column_named_day():
+    finding = _run(
+        [("day", "Date"), ("shipped", "Date")],
+        "AVG(DATEDIFF(day, sales.day, sales.shipped))",
+        "AVG(DATEDIFF('DAY', shipped, day))",
+    )
+    assert finding.outcome == execute.DIFFERENT
+    (row,) = finding.rows
+    values = dict(zip(finding.columns, row))
+    days = (values["shipped"] - values["day"]).days
+    assert days != 0
+    assert (finding.authored_result, finding.returned_result) == (days, -days)
+
+
+@requires_engine
+def test_datediff_does_not_turn_a_qualified_column_into_a_unit():
+    src = _fixture("m6/m6_date_scalars.ossie.yaml")
+    changed = _with_metric(
+        src,
+        "avg_fulfillment_days",
+        "AVG(DATEDIFF(sales.day, sales.order_date, sales.ship_date))",
+    )
+    (finding,) = execute.check(src, changed, all_rewrites=True).findings
+    assert finding.outcome == execute.NOT_RUN
+    assert "'day' is not a field" in finding.detail
+
+
+@requires_engine
 def test_bare_and_qualified_variants_of_every_rung_are_same_on_test_data():
     pairs = [
         ("m0/m0_ansi_qualified.ossie.yaml", 1),
         ("m2/m2_aggregates_qualified.ossie.yaml", 6),
         ("m3/m3_filtered_agg_qualified.ossie.yaml", 1),
+        ("m6/m6_date_scalars.ossie.yaml", 1),
     ]
     for qualified, metric_count in pairs:
         report = execute.check(
