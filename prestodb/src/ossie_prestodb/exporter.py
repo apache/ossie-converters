@@ -146,6 +146,8 @@ def export_views(
             raise ValueError(f"duplicate target view {name!r}")
         targets.add(target)
         try:
+            if not isinstance(dataset.source, str):
+                raise ValueError("structured table sources are unsupported; provide a table name as a string")
             parts = source_name(
                 dataset.source,
                 source_catalog if source_catalog is not None else catalog,

@@ -108,6 +108,11 @@ def test_non_table_source(source):
         "*",
         "a.b",
         "cost / quantity",
+        "DATEDIFF(day, ordered, shipped)",
+        "ROUND(amount, 2)",
+        "7 / 2",
+        "GREATEST(amount, NULL)",
+        "LEAST(amount, NULL)",
         "x; SELECT 2",
         "a +",
         "unknown_fn(v)",
@@ -284,3 +289,18 @@ def test_shared_converter_contracts(fixture, expected):
             assert field.this.args["true"].sql(dialect="presto") == '"amount" * 0.9'
         else:
             assert expected in result.ddl or any(expected in note for note in result.diagnostics)
+
+
+def test_structured_source_preserves_existing_output(tmp_path, capsys):
+    doc = _model()
+    doc["datasets"][0]["source"] = {"kind": "table", "identifier": ["raw", "orders"]}
+    source, dest = tmp_path / "model.yaml", tmp_path / "views.sql"
+    source.write_text(yaml.safe_dump(doc), encoding="utf-8")
+    dest.write_text("previous", encoding="utf-8")
+    with pytest.raises(SystemExit) as error:
+        main(["-i", str(source), "-o", str(dest), "--catalog", "memory", "--schema", "publish"])
+    assert error.value.code == 1
+    message = capsys.readouterr().err
+    # Older SDKs reject the source during document validation.
+    assert "datasets.0.source" in message or "orders: structured table sources" in message
+    assert dest.read_text(encoding="utf-8") == "previous"
