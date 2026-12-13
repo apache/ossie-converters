@@ -210,6 +210,68 @@ def test_composite_relationship_joins_with_and():
     assert on_sql == "${orders.a} = ${users.c} AND ${orders.b} = ${users.d}"
 
 
+def _two_ds_rel(**rel_extra):
+    return minimal(datasets=[
+        {"name": "orders", "source": "db.sch.orders",
+         "fields": [_field("user_id")]},
+        {"name": "users", "source": "db.sch.users", "fields": [_field("id")]},
+    ], relationships=[{
+        "name": "r", "from": "orders", "to": "users",
+        "from_columns": ["user_id"], "to_columns": ["id"], **rel_extra}])
+
+
+@pytest.mark.parametrize(("cardinality", "expected"), [
+    ("ManyToOne", "many_to_one"),
+    ("OneToMany", "one_to_many"),
+    ("OneToOne", "one_to_one"),
+])
+def test_portable_cardinality_exports(cardinality, expected):
+    files = export(_two_ds_rel(cardinality=cardinality))
+    entry = parse(files["relationships.yaml"])[0]
+    assert entry["relationship_type"] == expected
+    assert (entry["join_from_view"], entry["join_to_view"]) == ("orders", "users")
+
+
+def test_portable_cardinality_overrides_stash():
+    files = export(_two_ds_rel(
+        cardinality="OneToOne",
+        nonportable_extensions=_stash_ext({"relationship_type": "many_to_one"})))
+    assert parse(files["relationships.yaml"])[0]["relationship_type"] == "one_to_one"
+
+
+@pytest.mark.parametrize(("cardinality", "expected"), [
+    ("ManyToOne", "one_to_many"),
+    ("OneToMany", "many_to_one"),
+    ("OneToOne", "one_to_one"),
+])
+def test_portable_cardinality_reverses_when_restoring_one_to_many(
+        cardinality, expected):
+    # Import flipped users->orders (one_to_many) to orders->users; export flips
+    # back and maps portable cardinality relative to the restored orientation.
+    files = export(_two_ds_rel(
+        cardinality=cardinality,
+        nonportable_extensions=_stash_ext({"relationship_type": "one_to_many"})))
+    entry = parse(files["relationships.yaml"])[0]
+    assert entry["relationship_type"] == expected
+    assert (entry["join_from_view"], entry["join_to_view"]) == ("users", "orders")
+    assert entry["on_sql"] == "${users.id} = ${orders.user_id}"
+
+
+@pytest.mark.parametrize("value", [["OneToMany"], "ManyToMany", None])
+def test_invalid_portable_cardinality_rejected(value):
+    with pytest.raises(ConversionError, match="cardinality"):
+        export(_two_ds_rel(cardinality=value))
+
+
+def test_assumed_many_to_one_restored_without_portable():
+    files = export(_two_ds_rel(
+        nonportable_extensions=_stash_ext(
+            {"relationship_type": "assumed_many_to_one"})))
+    entry = parse(files["relationships.yaml"])[0]
+    assert entry["relationship_type"] == "assumed_many_to_one"
+    assert (entry["join_from_view"], entry["join_to_view"]) == ("orders", "users")
+
+
 def test_topic_generated_with_fk_sink_base_and_join_tree():
     files = export(load_fixture("fixtureA_ossie.yaml"))
     topic = parse(files["topics/sales.topic.yaml"])

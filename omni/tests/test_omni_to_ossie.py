@@ -178,6 +178,7 @@ def test_many_to_one_join_decomposes():
     assert rel["from_columns"] == ["user_id"]
     assert rel["to_columns"] == ["id"]
     assert rel["name"] == "orders_to_users"
+    assert "cardinality" not in rel
 
 
 def test_one_to_many_join_flips_to_many_side_first():
@@ -190,6 +191,42 @@ def test_one_to_many_join_flips_to_many_side_first():
     assert rel["from_columns"] == ["user_id"]
     assert rel["to_columns"] == ["id"]
     assert stash_of(rel)["relationship_type"] == "one_to_many"
+    assert "cardinality" not in rel
+
+
+def test_one_to_one_writes_portable_cardinality():
+    model = imp(_two_view_files([
+        {"join_from_view": "orders", "join_to_view": "users",
+         "on_sql": "${orders.user_id} = ${users.id}",
+         "relationship_type": "one_to_one"}]))
+    rel = model["relationships"][0]
+    assert (rel["from"], rel["to"]) == ("orders", "users")
+    assert rel["cardinality"] == "OneToOne"
+    assert stash_of(rel)["relationship_type"] == "one_to_one"
+
+
+def test_assumed_many_to_one_omits_portable_cardinality():
+    model = imp(_two_view_files([
+        {"join_from_view": "orders", "join_to_view": "users",
+         "on_sql": "${orders.user_id} = ${users.id}",
+         "relationship_type": "assumed_many_to_one"}]))
+    rel = model["relationships"][0]
+    assert "cardinality" not in rel
+    assert stash_of(rel)["relationship_type"] == "assumed_many_to_one"
+
+
+def test_many_to_many_warns_and_omits_portable_cardinality():
+    files = _two_view_files([
+        {"join_from_view": "orders", "join_to_view": "users",
+         "on_sql": "${orders.user_id} = ${users.id}",
+         "relationship_type": "many_to_many"}])
+    with warnings.catch_warnings(record=True) as ws:
+        warnings.simplefilter("always")
+        model = parse(convert_omni_to_ossie(files))
+    rel = model["relationships"][0]
+    assert "cardinality" not in rel
+    assert stash_of(rel)["relationship_type"] == "many_to_many"
+    assert any("many_to_many" in str(w.message) for w in ws)
 
 
 def test_composite_on_sql_decomposes_in_order():
