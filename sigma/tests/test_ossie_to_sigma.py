@@ -57,6 +57,57 @@ def test_roundtrip_fixture_b_is_byte_identical():
     assert normalize(reconstructed) == normalize(spec)
 
 
+@pytest.mark.parametrize("key", [["line_no", "order_id"], ["LINE_NO", "order_id"]])
+def test_composite_primary_key_uses_field_ids_in_key_order(key):
+    dataset = OssieDataset(
+        name="lines", source="shop.public.lines", primary_key=key,
+        fields=[
+            OssieField(name="order_id", expression=_ansi("order_id")),
+            OssieField(name="line_no", expression=_ansi("raw_line")),
+        ],
+    )
+    result = OssieToSigmaConverter().convert(OssieSemanticModel(name="shop", datasets=[dataset]))
+    element = result.output["pages"][0]["elements"][0]
+    assert element["uniqueKeys"] == [c["id"] for c in reversed(element["columns"])]
+    assert not result.issues
+
+
+def test_omitted_column_does_not_shorten_a_composite_primary_key():
+    dataset = OssieDataset(
+        name="lines", source="shop.public.lines", primary_key=["order_id", "line_no"],
+        fields=[
+            OssieField(name="order_id", expression=_ansi("order_id")),
+            OssieField(name="line_no", expression=OssieExpression(sql="REGEXP_REPLACE(raw_line, '-', '')")),
+        ],
+    )
+    result = OssieToSigmaConverter().convert(OssieSemanticModel(name="shop", datasets=[dataset]))
+    element = result.output["pages"][0]["elements"][0]
+    assert [c["formula"] for c in element["columns"]] == ["[lines/order_id]"]
+    assert "uniqueKeys" not in element
+    assert [issue.issue_type for issue in result.issues] == [
+        ConverterIssueType.EXPRESSION_NOT_TRANSLATABLE,
+        ConverterIssueType.UNIQUE_KEY_COLUMN_UNRESOLVED,
+    ]
+
+
+@pytest.mark.parametrize("second, expected", [
+    ("inode-abc123/USER_UUID", ["ORGANIZATION_UUID", "USER_UUID"]),
+    ("inode-abc123/UNMODELED", None),
+])
+def test_composite_unique_keys_are_preserved_even_when_not_portable(second, expected):
+    spec = load_fixture("fixtureB_sigma.json")
+    element = next(e for e in spec["pages"][0]["elements"] if e["id"] == "elemOrgUsers")
+    element["uniqueKeys"] = ["colOrgUuid", second]
+
+    result = SigmaToOssieConverter().convert(spec)
+    dataset = next(d for d in result.output.datasets if d.name == "Org Users")
+    assert dataset.primary_key == expected
+    unresolved = [i for i in result.issues if i.issue_type == ConverterIssueType.UNIQUE_KEY_COLUMN_UNRESOLVED]
+    assert [i.element_name for i in unresolved] == (["Org Users"] if expected is None else [])
+    restored = OssieToSigmaConverter().convert(result.output).output
+    assert normalize(restored) == normalize(spec)
+
+
 def test_foreign_origin_document_synthesizes_valid_spec():
     """An Ossie document never touched by Sigma (no SIGMA nonportable_extensions) must
     still convert to a structurally valid Sigma spec, with synthesized ids and
