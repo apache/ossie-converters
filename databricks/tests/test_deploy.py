@@ -389,6 +389,38 @@ def test_deploy_preserves_verifiable_dialect_alternatives_and_warns_on_the_rest(
     assert any("DAX" in warning for warning in warnings)
 
 
+def test_deploy_drops_sql_when_the_view_measure_comes_from_the_databricks_entry():
+    # The view implements the DATABRICKS entry, so keeping a different `sql` would give the
+    # deployed metric two meanings (#508).
+    model = yaml.safe_load(fixture("retail.ossie.yaml"))
+    metric = model["datasets"][0]["metrics"][0]
+    metric["expression"] = {
+        "sql": "SUM(amount)",
+        "nonportable_dialects": [{"dialect": "DATABRICKS", "expression": "SUM(amount) * 1.2"}],
+    }
+    result = _deploy(model)
+    view = yaml.safe_load(result.value["metric_views/orders.yaml"].split("\n", 1)[1])
+    assert view["measures"][0]["expr"] == "SUM(amount) * 1.2"
+    deployed = yaml.safe_load(result.value["retail.ossie.yaml"])
+    expression = deployed["datasets"][0]["metrics"][0]["expression"]
+    assert "sql" not in expression
+    assert expression["nonportable_dialects"] == [
+        {"dialect": "DATABRICKS", "expression": "MEASURE(source.revenue)"}
+    ]
+    assert any(
+        "DATABRICKS expression" in str(warning) and "metrics[revenue]" in warning.path
+        for warning in result.warnings
+    )
+
+
+def test_deploy_keeps_sql_when_the_view_measure_is_built_from_it():
+    model = yaml.safe_load(fixture("retail.ossie.yaml"))
+    metric = model["datasets"][0]["metrics"][0]
+    metric["expression"] = {"sql": "SUM(amount)"}
+    deployed = yaml.safe_load(_deploy(model).value["retail.ossie.yaml"])
+    assert deployed["datasets"][0]["metrics"][0]["expression"]["sql"] == "SUM(amount)"
+
+
 def test_deploy_omits_opaque_ossie_sql_alternative_with_a_warning():
     model = yaml.safe_load(fixture("retail.ossie.yaml"))
     metric = model["datasets"][0]["metrics"][0]

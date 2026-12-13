@@ -187,8 +187,21 @@ def _deployed_metric(
         )
 
     sql = metric["expression"].get("sql")
+    # The view builds the measure from the DATABRICKS entry when there is one
+    # (`metric_view.from_dataset`), so a `sql` kept next to it could mean something else.
+    from_entry = any(
+        entry.get("dialect") == DATABRICKS
+        for entry in metric["expression"].get("nonportable_dialects") or []
+    )
     deployed: dict[str, Any] = {}
-    if sql and holds(sql):
+    if sql and from_entry:
+        result.warn(
+            WarningCode.METRIC_NOT_PORTABLE,
+            path,
+            "the metric view builds the measure from the DATABRICKS expression, not from the "
+            "portable expression, so the portable expression is not kept",
+        )
+    elif sql and holds(sql):
         deployed["sql"] = sql
     elif sql:
         result.warn(

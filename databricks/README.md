@@ -207,7 +207,9 @@ of warnings. The CLI writes each warning to stderr as `[CODE] at <path>: <messag
   view `<catalog>.<schema>.<dataset>`, and `<model>.ossie.yaml`. The CLI writes the files to the
   output folder, and replaces existing files only with `--overwrite`. In the rewritten model,
   each field is the dimension of the same name, and each dataset-scoped metric evaluates
-  `MEASURE(source.<metric>)` and keeps its `sql` when that expression reads only fields. Keys,
+  `MEASURE(source.<metric>)` and keeps its `sql` when that expression reads only fields and the
+  view measure was built from it (with a `DATABRICKS` entry the view uses that entry, so `sql` is
+  dropped with a warning). Keys,
   relationships, model-scoped metrics, and metadata are unchanged, and must refer to members
   of the views. For dataset-scoped metrics, deploy replaces the Databricks alternative with the
   measure reference. It retains other SQL dialect alternatives when the Ossie validator can parse
