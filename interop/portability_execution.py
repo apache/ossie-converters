@@ -152,6 +152,32 @@ class _Side:
     strings: list  # string literals in the metric
 
 
+@cache
+def _execution_dialect():
+    """Read M6's DATEDIFF(day, start, end) before sqlglot treats end as a unit."""
+    import sqlglot
+    from sqlglot import exp
+
+    def datediff(args):
+        if len(args) == 3:
+            part, start, end = args
+            bare = (
+                isinstance(part, exp.Column)
+                and not part.table
+                and isinstance(part.this, exp.Identifier)
+                and not part.this.quoted
+            )
+            if (bare or part.is_string) and part.name.upper() == "DAY":
+                return exp.DateDiff(this=end, expression=start, unit=exp.var("DAY"))
+        return sqlglot.Parser.FUNCTIONS["DATEDIFF"](args)
+
+    class ExecutionDialect(sqlglot.Dialect):
+        class Parser(sqlglot.Parser):
+            FUNCTIONS = sqlglot.Parser.FUNCTIONS | {"DATEDIFF": datediff}
+
+    return ExecutionDialect
+
+
 def _first_line(exc):
     return str(exc).splitlines()[0] if str(exc) else type(exc).__name__
 
@@ -187,7 +213,7 @@ def _parse(text, what):
     from sqlglot import exp
 
     try:
-        trees = sqlglot.parse(str(text))
+        trees = sqlglot.parse(str(text), read=_execution_dialect())
     except Exception as exc:
         raise NotRunnable(f"could not parse {what}: {_first_line(exc)}") from exc
     if len(trees) != 1 or trees[0] is None:

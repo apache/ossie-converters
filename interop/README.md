@@ -431,6 +431,9 @@ is evaluated on its own: exactly one side failing, or not returning a single row
 is a difference; both sides failing on the same rows counts as agreeing. A
 counterexample is shrunk greedily until no single row can be dropped.
 
+**Day differences.** `DATEDIFF(day, start_date, end_date)` counts day boundaries from
+`start_date` to `end_date`. A qualified name such as `sales.day` remains a column.
+
 **Engine settings.** DuckDB runs in memory with external access and extension
 loading off and its configuration locked. Division by zero is NULL
 (`ieee_floating_point_ops = false`, plus `error_on_division_by_zero = false` on
