@@ -50,12 +50,17 @@ SUPPORTED_VERSION = "0.3.0.dev0"
 # Dialects the converter can emit, in order of preference.
 _DIALECT_PREFERENCE = ("BIGQUERY", "ANSI_SQL", "OSSIE_SQL_2026")
 
-# How sqlglot reads each dialect. ANSI_SQL and OSSIE_SQL_2026 use sqlglot's
-# default (ANSI-style) dialect and are transpiled to BigQuery on output, since
-# the two disagree on quoting ("x" is an identifier in ANSI, a string literal
-# in BigQuery) and on argument order (DATE_TRUNC, DATEADD, DATEDIFF). Same
-# mapping as interop/contracts.py and the orionbelt converter.
-_SQLGLOT_DIALECTS = {"BIGQUERY": "bigquery", "ANSI_SQL": None, "OSSIE_SQL_2026": None}
+class _OssieSQL(sqlglot.Dialect):
+    class Parser(sqlglot.parser.Parser):
+        # Preserve the three authored operands until the column types are known.
+        # In particular, an end column named day is still an expression.
+        FUNCTIONS = {
+            **sqlglot.parser.Parser.FUNCTIONS,
+            "DATEDIFF": lambda args: exp.Anonymous(this="DATEDIFF", expressions=args),
+        }
+
+
+_SQLGLOT_DIALECTS = {"BIGQUERY": "bigquery", "ANSI_SQL": None, "OSSIE_SQL_2026": _OssieSQL}
 
 # Ossie DATEADD/DATEDIFF take a unit as the first argument. sqlglot's default
 # reader treats that unit as a column, so _qualify would emit ${TABLE}.day and
