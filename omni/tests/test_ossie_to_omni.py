@@ -263,6 +263,48 @@ def test_invalid_portable_cardinality_rejected(value):
         export(_two_ds_rel(cardinality=value))
 
 
+@pytest.mark.parametrize(("cardinality", "stashed", "expected"), [
+    ("ManyToOne", "many_to_many", "many_to_one"),
+    ("ManyToOne", "assumed_many_to_one", "many_to_one"),
+    ("ManyToOne", "one_to_one", "many_to_one"),
+    ("OneToOne", "many_to_one", "one_to_one"),
+    ("OneToMany", "one_to_many", "many_to_one"),
+])
+def test_portable_cardinality_warns_when_replacing_stashed_type(
+        cardinality, stashed, expected):
+    doc = _two_ds_rel(cardinality=cardinality,
+                      nonportable_extensions=_stash_ext({"relationship_type": stashed}))
+    with warnings.catch_warnings(record=True) as ws:
+        warnings.simplefilter("always")
+        files = convert_ossie_to_omni(doc)
+    assert parse(files["relationships.yaml"])[0]["relationship_type"] == expected
+    assert [str(w.message) for w in ws] == [
+        f"[relationship 'r'] cardinality {cardinality} replaces the stashed "
+        f"relationship_type '{stashed}' with '{expected}'"]
+
+
+@pytest.mark.parametrize(("cardinality", "stashed"), [
+    ("ManyToOne", "many_to_one"),
+    ("OneToOne", "one_to_one"),
+    ("ManyToOne", "one_to_many"),
+    ("OneToMany", None),
+])
+def test_portable_cardinality_agreeing_with_stash_does_not_warn(cardinality, stashed):
+    stash = {} if stashed is None else {"relationship_type": stashed}
+    doc = _two_ds_rel(cardinality=cardinality, nonportable_extensions=_stash_ext(stash))
+    with warnings.catch_warnings(record=True) as ws:
+        warnings.simplefilter("always")
+        convert_ossie_to_omni(doc)
+    assert not [w for w in ws if "replaces the stashed" in str(w.message)]
+
+
+def test_stash_only_one_to_one_still_restored():
+    # Imports before portable cardinality stashed one_to_one with no key.
+    files = export(_two_ds_rel(
+        nonportable_extensions=_stash_ext({"relationship_type": "one_to_one"})))
+    assert parse(files["relationships.yaml"])[0]["relationship_type"] == "one_to_one"
+
+
 def test_assumed_many_to_one_restored_without_portable():
     files = export(_two_ds_rel(
         nonportable_extensions=_stash_ext(
