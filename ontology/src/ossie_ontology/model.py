@@ -1115,14 +1115,38 @@ class OntologyComponent:
         return None
 
     def lookup_concept_relationship(self, concept: Concept, name: str) -> Relationship | None:
-        rel = self._relationship_name_map.get(f"{concept.name}.{name}")
-        if rel:
+        # Preserve literal-name lookup across the entire hierarchy before
+        # interpreting a name as a qualified relationship reference.
+        rel = self._lookup_literal_relationship(concept, name)
+        if rel is not None:
             return rel
-        for ext in concept.extends:
-            rel = self.lookup_concept_relationship(ext, name)
-            if rel:
-                return rel
+
+        rel = self._relationship_name_map.get(name)
+        if rel is not None and self._relationship_in_scope(concept, rel.container):
+            return rel
+
         return None
+
+    def _lookup_literal_relationship(self, concept: Concept, name: str) -> Relationship | None:
+        rel = self._relationship_name_map.get(f"{concept.name}.{name}")
+        if rel is not None:
+            return rel
+
+        for ext in concept.extends:
+            rel = self._lookup_literal_relationship(ext, name)
+            if rel is not None:
+                return rel
+
+        return None
+
+    def _relationship_in_scope(self, concept: Concept, container: Concept) -> bool:
+        if concept is container:
+            return True
+
+        return any(
+            self._relationship_in_scope(ext, container)
+            for ext in concept.extends
+        )
 
 
 # ---------------------------------------------------------------------------
