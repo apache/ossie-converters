@@ -164,6 +164,7 @@ class SpecToOssieConverter:
                         f"identify_by '{ref_name}' on concept '{concept.name}' refers to an "
                         f"unknown relationship in ontology '{spec.name}'."
                     )
+                _check_identifying_relationship(rel, "identify_by")
                 identifiers[rel.full_name] = rel
             concept.set_identify_by(identifiers)
 
@@ -347,6 +348,7 @@ class SpecToOssieConverter:
                 f"ReferentMapping references unknown relationship "
                 f"'{container.name}.{rm_spec.relationship}' in ontology '{model.name}'."
             )
+        _check_identifying_relationship(rel, "referent_mappings")
         sibling_player = rel.last_role.player
         expression: DatasetField | Formula | None = None
         if rm_spec.expression is not None:
@@ -484,6 +486,14 @@ class SpecToOssieConverter:
                     if ext not in BUILTIN_CONCEPTS:
                         edges.append((ext, name))
         return topological_sort(nodes, edges)
+
+
+def _check_identifying_relationship(relationship: Relationship, reference: str) -> None:
+    if not relationship.binary:
+        raise ValueError(
+            f"{reference} references '{relationship.full_name}' with arity {relationship.arity}, "
+            "but identifying relationships must be binary."
+        )
 
 
 def _check_field_datatype(field: DatasetField, expected_type: Concept | None) -> None:

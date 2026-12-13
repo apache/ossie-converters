@@ -621,6 +621,29 @@ def test_a_referent_key_must_match_the_column_datatype(tmp_path: Path):
         OssieParser().parse(path)
 
 
+@pytest.mark.parametrize("arity", [1, 3])
+@pytest.mark.parametrize("reference", ["identify_by", "referent_mappings"])
+def test_only_binary_relationships_can_identify_objects(tmp_path: Path, reference: str, arity: int):
+    relationship = {"name": "active", "verbalizes": ["{Store} is active"]}
+    if arity == 3:
+        relationship = {
+            "name": "stock",
+            "roles": [{"concept": "String"}, {"concept": "Integer"}],
+            "verbalizes": ["{Store} stocks {String} in quantity {Integer}"],
+        }
+    store = _keyed_entity("Store", "StoreNr", relationship)
+    name = relationship["name"]
+    mappings = []
+    if reference == "identify_by":
+        store["identify_by"] = [name]
+    else:
+        mappings = [_key("Store", {"referent_mappings": [{"relationship": name, "expression": "T.id"}]})]
+    path = _write_mapped_spec(tmp_path, [*_KEY_TYPES, store], mappings)
+
+    with pytest.raises(ValueError, match=rf"Store\.{name}.*arity {arity}.*binary"):
+        OssieParser().parse(path)
+
+
 def _store_with_code(code_mapping: dict, datatype: str) -> list:
     """Store keyed from the untyped `T.key`, its `code` (a `StoreNr`) read from
     `T.id` declared *datatype* through *code_mapping*."""
