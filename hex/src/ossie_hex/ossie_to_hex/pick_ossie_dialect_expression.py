@@ -30,7 +30,7 @@ def dialect_expressions_of(
 ) -> list[OssieDialectExpression] | None:
     """Exclude opaque entries before synthesizing the reader for top-level SQL."""
     entries = expression.nonportable_dialects or []
-    eligible = [entry for entry in entries if entry.dialect != PORTABLE_OSSIE_DIALECT]
+    eligible = [entry for entry in entries if not is_opaque_entry(entry)]
     if not eligible and expression.sql is None:
         return None
     if len(eligible) != len(entries):
@@ -102,11 +102,51 @@ def pick_ossie_dialect_expression(
             )
         ):
             # explicit preference is missing and fallback is incompatible
+            using = (
+                "the top-level sql"
+                if is_top_level_sql(fallback)
+                else f"fallback dialect {fallback.dialect}"
+            )
             ctx.warn(
-                f"Preferred dialect {ctx.ossie_dialect} not found for expression; using fallback dialect {fallback.dialect}"
+                f"Preferred dialect {ctx.ossie_dialect} not found for expression; using {using}"
             )
         if fallback.dialect not in OSSIE_SQL_DIALECTS:
             ctx.warn(
                 f"Chosen dialect {fallback.dialect} is not a recognized SQL dialect and may not be supported by Hex"
             )
     return fallback
+
+
+def is_opaque_entry(entry: OssieDialectExpression) -> bool:
+    """Whether a ``nonportable_dialects`` entry is an OSSIE_SQL_2026 entry.
+
+    Such an entry is opaque: the top-level ``sql`` is the only portable form.
+    Dialect names are matched case-insensitively everywhere else in the
+    exporter, so any letter case counts.
+    """
+    return entry.dialect.upper() == PORTABLE_OSSIE_DIALECT
+
+
+def is_top_level_sql(entry: OssieDialectExpression) -> bool:
+    """Whether a candidate from ``dialect_expressions_of`` is the top-level sql.
+
+    ``dialect_expressions_of`` drops every entry that carries the internal
+    reader label, so only the candidate built from ``sql`` carries it.
+    """
+    return entry.dialect == PORTABLE_OSSIE_DIALECT
+
+
+def has_only_opaque_entries(expression: OssieExpression) -> bool:
+    """Whether every expression of a member is an opaque OSSIE_SQL_2026 entry."""
+    entries = expression.nonportable_dialects or []
+    return (
+        expression.sql is None
+        and bool(entries)
+        and all(is_opaque_entry(entry) for entry in entries)
+    )
+
+
+OPAQUE_ONLY_MESSAGE = (
+    "No usable expression: an OSSIE_SQL_2026 entry in nonportable_dialects is"
+    " opaque, so the portable form must be the top-level sql"
+)

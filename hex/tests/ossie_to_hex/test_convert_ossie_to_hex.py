@@ -599,6 +599,70 @@ def test_mixed_dialects_warn_only_for_nonportable_fallbacks(tmp_path: Path) -> N
     )
 
 
+def test_opaque_entry_is_skipped_in_any_letter_case(tmp_path: Path) -> None:
+    """An OSSIE_SQL_2026 entry is opaque however it is spelled."""
+    model = {
+        "version": "0.3.0.dev0",
+        "name": "opaque_case",
+        "datasets": [
+            {
+                "name": "things",
+                "source": "public.things",
+                "fields": [
+                    {
+                        "name": "foo",
+                        "datatype": "Integer",
+                        "expression": {
+                            "sql": "foo",
+                            "nonportable_dialects": [
+                                {"dialect": "ossie_sql_2026", "expression": "opaque"}
+                            ],
+                        },
+                    },
+                    {
+                        "name": "bar",
+                        "datatype": "Integer",
+                        "expression": {
+                            "nonportable_dialects": [
+                                {"dialect": "Ossie_Sql_2026", "expression": "bar"}
+                            ]
+                        },
+                    },
+                ],
+            }
+        ],
+        "metrics": [
+            {
+                "name": "total",
+                "datatype": "Integer",
+                "expression": {
+                    "sql": "SUM(things.foo)",
+                    "nonportable_dialects": [
+                        {
+                            "dialect": "Ossie_Sql_2026",
+                            "expression": "SUM(things.foo) * 99",
+                        }
+                    ],
+                },
+            }
+        ],
+    }
+    source = tmp_path / "model.yml"
+    source.write_text(dump_yaml(model), encoding="utf-8")
+
+    project, problems = convert_ossie_to_hex(source)
+
+    assert project is not None
+    resource = project.resources[0]
+    assert isinstance(resource, HexModel)
+    assert [dimension.expr_sql for dimension in resource.dimensions] == ["foo"]
+    assert [measure.func_sql for measure in resource.measures] == ["SUM(${foo})"]
+    assert problems_snapshot(problems, include_causes=True) == snapshot("""\
+[ERROR] No usable expression: an OSSIE_SQL_2026 entry in nonportable_dialects is opaque, so the portable form must be the top-level sql
+Cause: ['datasets', 'things', 'fields', 'bar', 'expression', 'nonportable_dialects']\
+""")
+
+
 def test_sql_only_expressions_are_converted(tmp_path: Path) -> None:
     """Top-level SQL needs no dialect entry."""
     model = {
