@@ -211,7 +211,7 @@ of warnings. The CLI writes each warning to stderr as `[CODE] at <path>: <messag
   relationships, model-scoped metrics, and metadata are unchanged, and must refer to members
   of the views. For dataset-scoped metrics, deploy replaces the Databricks alternative with the
   measure reference. It retains other SQL dialect alternatives when the Ossie validator can parse
-  them and their column references resolve to exposed fields; expressions with subqueries or
+  them and their column references resolve to exposed fields; expressions with subqueries (`IN`, `EXISTS`, scalar) or
   wildcards and non-SQL alternatives are omitted with a warning. Unparseable SQL alternatives
   are rejected by input validation. An `OSSIE_SQL_2026` entry is opaque and is omitted with a
   warning; use `sql` for the portable expression. Source columns are not exposed by the view,
