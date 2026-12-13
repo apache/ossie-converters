@@ -274,6 +274,18 @@ class OssieToSigmaConverter:
             ext = _sigma_ext(dataset) or {}
             dataset_element_id[dataset.name] = ext.get("id") or _stable_id("element", dataset.name)
 
+        element_ids = set(dataset_element_id.values())
+
+        def missing_owner(element_id: str, kind: str, name: str) -> bool:
+            if isinstance(element_id, str) and element_id in element_ids:
+                return False
+            issues.append(ConverterIssue(
+                ConverterIssueType.STALE_ELEMENT_REFERENCE,
+                name,
+                f"{kind} omitted because Sigma element {element_id!r} does not exist in the exported model.",
+            ))
+            return True
+
         metrics_by_element: dict[str, list[OssieMetric]] = {}
         for metric in model.metrics or []:
             ext = _sigma_ext(metric) or {}
@@ -300,6 +312,8 @@ class OssieToSigmaConverter:
                         )
                     )
                     continue
+            elif missing_owner(element_id, "Metric", metric.name):
+                continue
             metrics_by_element.setdefault(element_id, []).append(metric)
 
         for dataset in model.datasets:
@@ -314,6 +328,8 @@ class OssieToSigmaConverter:
         for rel in model.relationships or []:
             ext = _sigma_ext(rel) or {}
             element_id = ext.get("element_id") or dataset_element_id.get(rel.from_dataset, "")
+            if missing_owner(element_id, "Relationship", f"{rel.from_dataset}.{rel.name}"):
+                continue
             relationships_by_element.setdefault(element_id, []).append(rel)
 
         # A relationship key names a column on each side, so every dataset's column ids
