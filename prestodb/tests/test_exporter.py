@@ -131,6 +131,15 @@ def test_unsupported_field_is_diagnostic(sql):
             '"id" AS "id"',
         ),
         ({"nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": "old"}]}, '"old" AS "id"'),
+        (
+            {
+                "nonportable_dialects": [
+                    {"dialect": "OSSIE_SQL_2026", "expression": "wrong"},
+                    {"dialect": "ANSI_SQL", "expression": "id"},
+                ]
+            },
+            '"id" AS "id"',
+        ),
     ],
 )
 def test_portable_sql_then_ansi(expression, snippet):
@@ -244,7 +253,7 @@ def test_output_write_failure_leaves_previous_file(tmp_path, monkeypatch):
     [
         ("dialect-databricks-only", None),
         ("dialect-snowflake-only", None),
-        ("dialect-ossie-sql-2026-only", 'UPPER("currency") AS "currency"'),
+        ("dialect-ossie-sql-2026-only", None),
         ("keys-single", "warning: omitted primary key orders ['order_id']"),
         ("keys-composite", "warning: omitted primary key orders ['order_id', 'line_no']"),
         ("keys-unique-only", "warning: omitted unique key orders ['tenant_id', 'external_order_id']"),

@@ -45,7 +45,7 @@ error and retains its definition.
 |---|---|
 | Dataset and field names | A qualified view name and explicit, quoted output aliases in model order. PrestoDB can expose mixed-case names in lowercase metadata. Names colliding after case normalization are rejected. |
 | Physical table name | One to three identifier parts. Double quotes delimit parts containing spaces, dots or a literal quote (escaped as `""`). Missing parts default to the destination catalog and schema. Override those defaults with `--source-catalog` and `--source-schema`. Fully qualified sources retain all three parts. Backtick-delimited source parts used by existing converter fixtures are accepted and rendered with double quotes. |
-| Row expression | The portable `expression.sql` takes precedence. If absent, use a tagged `OSSIE_SQL_2026` expression, then `ANSI_SQL`. Multiple entries for the selected dialect are ambiguous and cause an error. The initial subset covers unqualified physical columns, strings, numeric and boolean literals, NULL in typed expressions, parentheses, unary minus, addition, subtraction, multiplication, string concatenation, `UPPER` and `COALESCE`. The source engine determines physical types and validates operator arguments when deploying the view. |
+| Row expression | Fields and metrics use the portable `expression.sql` when present. Otherwise they require exactly one `ANSI_SQL` entry. An `OSSIE_SQL_2026` entry in `nonportable_dialects` is ignored. The initial subset covers unqualified physical columns, strings, numeric and boolean literals, NULL in typed expressions, parentheses, unary minus, addition, subtraction, multiplication, string concatenation, `UPPER` and `COALESCE`. The source engine determines physical types and validates operator arguments when deploying the view. |
 | Keys, relationships and metrics | Each primary key, unique key, named relationship, dataset metric and model metric omitted from the views is reported on stderr. Row projections preserve underlying types and guard the declared Decimal contract. Descriptions, AI context and vendor metadata are omitted. |
 
 The CLI reports the expression source for every projected field. Unsupported
@@ -110,7 +110,8 @@ use windows and may be expensive on large tables.
 The initial interface accepts two model-qualified datasets (including a
 self-join), field equalities joined by AND, and INNER, LEFT, RIGHT or FULL JOIN.
 It supports optional grouping by qualified fields and ordering by group fields
-or output aliases. Write measures as `AGG(alias.metric) AS name`. Dataset
+or output aliases. Unless explicitly overridden, NULLs sort last for `ASC` and
+first for `DESC`, matching OST. Write measures as `AGG(alias.metric) AS name`. Dataset
 metrics may use `COUNT(*)`, `COUNT(field)` or `SUM(field)`. The compiler rejects
 other shapes, including raw aggregates, WHERE, additional joins, HAVING,
 distinct aggregates and model-scoped formulas. Dataset views expose rows; a

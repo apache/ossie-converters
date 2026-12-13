@@ -18,6 +18,7 @@
 from pathlib import Path
 
 import pytest
+import yaml
 from ossie.models import OssieSemanticModel
 from ossie_prestodb.query import compile_query
 
@@ -59,3 +60,36 @@ def test_measured_relation_requires_a_declared_projected_key(key):
         compile_query(
             model.model_copy(update={"datasets": datasets}), f"SELECT {COUNT} {JOIN}", "memory", "analytics"
         )
+
+
+def test_metric_ignores_opaque_ossie_dialect():
+    doc = yaml.safe_load(SCOTT.read_text(encoding="utf-8"))
+    emp = next(ds for ds in doc["datasets"] if ds["name"] == "emp")
+    metric = next(m for m in emp["metrics"] if m["name"] == "emp_count")
+    opaque = {"dialect": "OSSIE_SQL_2026", "expression": "COUNT(job)"}
+    ansi = {"dialect": "ANSI_SQL", "expression": "COUNT(*)"}
+    query = f"SELECT {COUNT} {JOIN}"
+
+    metric["expression"] = {"nonportable_dialects": [opaque]}
+    with pytest.raises(ValueError, match=r"e\.emp_count: expected portable"):
+        compile_query(OssieSemanticModel.model_validate(doc), query, "memory", "analytics")
+
+    metric["expression"] = {"nonportable_dialects": [opaque, ansi]}
+    sql = compile_query(OssieSemanticModel.model_validate(doc), query, "memory", "analytics")
+    assert "COUNT(*) FILTER" in sql
+
+
+@pytest.mark.parametrize(
+    ("order", "expected"),
+    [
+        ("e.job", "ranked.g0 ASC NULLS LAST"),
+        ("e.job DESC", "ranked.g0 DESC NULLS FIRST"),
+        ("e.job DESC NULLS LAST", "ranked.g0 DESC NULLS LAST"),
+        ("employees ASC NULLS FIRST", '"employees" ASC NULLS FIRST'),
+        ("employees DESC, e.job", '"employees" DESC NULLS FIRST, ranked.g0 ASC NULLS LAST'),
+    ],
+)
+def test_query_null_order(order, expected):
+    model = OssieSemanticModel.from_ossie_yaml(SCOTT.read_text(encoding="utf-8"))
+    query = f"SELECT e.job, {COUNT} {JOIN} GROUP BY e.job ORDER BY {order}"
+    assert compile_query(model, query, "memory", "analytics").endswith(f"ORDER BY {expected};\n")

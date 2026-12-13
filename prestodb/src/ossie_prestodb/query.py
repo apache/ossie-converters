@@ -22,9 +22,16 @@ from dataclasses import dataclass
 import sqlglot
 from ossie.models import OssieDataset, OssieSemanticModel
 from sqlglot import exp
+from sqlglot.dialects.presto import Presto
 from sqlglot.errors import SqlglotError
 
-from .exporter import exact_decimal, model_name, portable_sql, quote
+from .exporter import exact_decimal, model_name, quote, select_sql
+
+
+class _OssieQuery(Presto):
+    """Use OST's NULL placement for omitted clauses while parsing semantic SQL."""
+
+    NULL_ORDERING = "nulls_are_large"
 
 
 class QueryError(ValueError):
@@ -137,7 +144,11 @@ def _metric(ref, owner):
     if len(matches) != 1:
         raise QueryError(f"unknown or ambiguous dataset metric {ref.sql()}")
     metric = matches[0]
-    expressions = sqlglot.parse(portable_sql(metric.expression)[0], read="presto")
+    try:
+        sql, _ = select_sql(metric.expression)
+    except ValueError as error:
+        raise QueryError(f"{ref.sql()}: {error}") from error
+    expressions = sqlglot.parse(sql, read="presto")
     if len(expressions) != 1 or not isinstance(expressions[0], (exp.Count, exp.Sum)):
         raise QueryError(f"{ref.sql()}: expected COUNT(*), COUNT(field) or SUM(field)")
     formula = expressions[0]
@@ -154,7 +165,7 @@ def _metric(ref, owner):
 def compile_query(model: OssieSemanticModel, sql: str, catalog: str, schema: str) -> str:
     """Use model keys to aggregate each contributing row once per output group."""
     try:
-        statements = sqlglot.parse(sql, read="presto")
+        statements = sqlglot.parse(sql, read=_OssieQuery)
         if len(statements) != 1 or not isinstance(statements[0], exp.Select):
             raise QueryError("expected one semantic SELECT")
         return _compile(model, statements[0], f"{quote(catalog)}.{quote(schema)}")

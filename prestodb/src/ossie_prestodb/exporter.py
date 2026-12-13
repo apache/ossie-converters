@@ -78,28 +78,23 @@ def source_name(source: str, catalog: str, schema: str) -> tuple[str, ...]:
     return (catalog, schema)[: 3 - len(parts)] + parts
 
 
-def portable_sql(expression: OssieExpression) -> tuple[str, str]:
-    dialect, sql = "OSSIE_SQL_2026", expression.sql
-    if sql is None:
-        for dialect in ("OSSIE_SQL_2026", "ANSI_SQL"):
-            alternatives = [
-                item.expression
-                for item in expression.nonportable_dialects or ()
-                if item.dialect.upper() == dialect
-            ]
-            if len(alternatives) > 1:
-                raise ValueError(f"expected portable sql or one unambiguous {dialect} expression")
-            if alternatives:
-                sql = alternatives[0]
-                break
-        else:
-            raise ValueError("expected portable sql or a tagged OSSIE_SQL_2026 or ANSI_SQL expression")
+def select_sql(expression: OssieExpression) -> tuple[str, str]:
+    if expression.sql is not None:
+        return expression.sql, "OSSIE_SQL_2026"
 
-    return sql, dialect
+    # Match OST. A dialect entry named OSSIE_SQL_2026 is opaque.
+    alternatives = [
+        item.expression
+        for item in expression.nonportable_dialects or ()
+        if item.dialect.upper() == "ANSI_SQL"
+    ]
+    if len(alternatives) != 1:
+        raise ValueError("expected portable sql or one unambiguous ANSI_SQL expression")
+    return alternatives[0], "ANSI_SQL"
 
 
 def row_sql(expression: OssieExpression) -> tuple[str, str]:
-    sql, dialect = portable_sql(expression)
+    sql, dialect = select_sql(expression)
     # Only the common scalar subset below is accepted. Parsing in the target
     # dialect keeps ANSI string/identifier quoting and Presto's || semantics.
     expressions = sqlglot.parse(sql, read="presto")
