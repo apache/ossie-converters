@@ -107,11 +107,12 @@ are written in.
 
 Providing a dialect that is not found in every list of dialect expressions will
 result in warnings. In the case it is not found, a best attempt will be made to
-maintain the member. The preference order is (1) a portable dialect
-(`OSSIE_SQL_2026` or `ANSI_SQL`), (2) the first dialect in the list.
+maintain the member. Portable top-level `sql` uses the Snowflake reader for
+functions such as `DATEADD`. An `OSSIE_SQL_2026` entry in
+`nonportable_dialects` stays opaque. For remaining dialect entries the
+fallback is `ANSI_SQL`, then the first available entry.
 
-An expression that has only the portable `sql` and no dialect expressions is
-not supported yet. The field or metric is omitted with an error.
+If no usable expression remains, the field or metric is omitted with an error.
 
 Providing a dialect that can be normalized (by uppercasing) to a well-known
 value results in no problems. Otherwise, the dialect is considered unknown and

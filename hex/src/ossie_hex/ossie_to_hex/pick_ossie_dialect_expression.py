@@ -26,6 +26,21 @@ from .context import ExportContext
 
 
 def dialect_expressions_of(
+    expression: OssieExpression,
+) -> list[OssieDialectExpression] | None:
+    """Exclude opaque entries before synthesizing the reader for top-level SQL."""
+    entries = expression.nonportable_dialects or []
+    eligible = [entry for entry in entries if entry.dialect != PORTABLE_OSSIE_DIALECT]
+    if not eligible and expression.sql is None:
+        return None
+    if len(eligible) != len(entries):
+        expression = expression.model_copy(
+            update={"nonportable_dialects": eligible or None}
+        )
+    return _with_portable_sql(expression)
+
+
+def _with_portable_sql(
     ossie_expression: OssieExpression,
 ) -> list[OssieDialectExpression] | None:
     """Return an Ossie expression's dialect entries.
