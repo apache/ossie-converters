@@ -246,6 +246,43 @@ def _sql_form(document, text):
     return returned
 
 
+def _date_metric(sql):
+    document = _sales([("d", "Date")], sql)
+    document["datasets"][0]["fields"][0]["expression"] = {"sql": "d"}
+    document["metrics"][0]["expression"] = {"sql": sql}
+    return document
+
+
+@requires_engine
+@pytest.mark.parametrize(
+    "part", ["EXTRACT(DAYOFWEEK FROM sales.d)", "DATE_PART('dayofweek', sales.d)"]
+)
+def test_portable_sunday_is_seven(part):
+    # 2026-01-04 is a Sunday. Dropping the redundant check must not change the count.
+    sunday = "sales.d = DATE '2026-01-04'"
+    src = _date_metric(f"COUNT(CASE WHEN {sunday} AND {part} = 7 THEN 1 END)")
+    returned = _date_metric(f"COUNT(CASE WHEN {sunday} THEN 1 END)")
+    (finding,) = execute.check(src, returned).findings
+    assert finding.outcome == execute.SAME_ON_TEST_DATA
+
+
+@requires_engine
+def test_portable_sunday_is_exercised_in_calculated_fields():
+    src = _date_metric("COUNT(CASE WHEN sales.weekday = 7 THEN 1 END)")
+    src["datasets"][0]["fields"].append(
+        {
+            "name": "weekday",
+            "expression": {"sql": "EXTRACT(DAYOFWEEK FROM d)"},
+            "datatype": "Integer",
+        }
+    )
+    returned = copy.deepcopy(src)
+    returned["metrics"][0]["expression"]["sql"] = "COUNT(CASE WHEN sales.weekday > 7 THEN 1 END)"
+    (finding,) = execute.check(src, returned).findings
+    assert finding.outcome == execute.DIFFERENT
+    assert (finding.authored_result, finding.returned_result) == (1, 0)
+
+
 @requires_engine
 @pytest.mark.parametrize("part", ["year", "quarter", "month", "week", "day", "hour", "minute", "second"])
 @pytest.mark.parametrize("column_named_part", [False, True])
