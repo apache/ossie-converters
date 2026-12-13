@@ -94,6 +94,15 @@ _RELATIONSHIP_CONTROL_KEYS = frozenset({"flipped", "name", "normalizedEndpoints"
 _MEASURE_CONTROL_KEYS = frozenset({"table", "name"})
 _COLUMN_CONTROL_KEYS = frozenset({"dataType", "sourceColumn"})
 
+# Portable Ossie cardinality → TMSL (fromCardinality, toCardinality) relative to
+# the relationship's current endpoints. Export inverts ManyToOne↔OneToMany when it
+# restores a historically flipped Power BI orientation.
+_PORTABLE_CARDINALITY = {
+    "ManyToOne": ("many", "one"),
+    "OneToMany": ("one", "many"),
+    "OneToOne": ("one", "one"),
+}
+
 AI_CONTEXT_ANNOTATION = "OssieAIContext"
 EXPRESSION_DIALECT_ANNOTATION = "OssieExpressionDialect"
 EXPRESSION_ANNOTATION = "OssieExpression"
@@ -1202,10 +1211,12 @@ def _convert_relationships(relationships, table_columns):
         metadata_is_current = _relationship_metadata_is_current(
             relationship, stash, endpoints
         )
+        unflipped = False
         if metadata_is_current and stash.get("flipped"):
             # Restore the original orientation the import normalized away.
             from_table, to_table = to_table, from_table
             from_column, to_column = to_column, from_column
+            unflipped = True
 
         tmsl = {
             "name": _relationship_name(relationship, stash, endpoints),
@@ -1214,12 +1225,37 @@ def _convert_relationships(relationships, table_columns):
             "toTable": to_table,
             "toColumn": to_column,
         }
+        portable_cardinality_applied = False
+        if "cardinality" in relationship:
+            portable = relationship["cardinality"]
+            if not isinstance(portable, str) or portable not in _PORTABLE_CARDINALITY:
+                warn(
+                    scope,
+                    f"invalid Ossie cardinality {portable!r}; expected "
+                    "ManyToOne, OneToMany, or OneToOne",
+                )
+            else:
+                # Cardinality is relative to the live Ossie endpoints. Restoring a
+                # flipped Power BI orientation also reverses the directional constraint.
+                mapped = portable
+                if unflipped:
+                    mapped = {
+                        "ManyToOne": "OneToMany",
+                        "OneToMany": "ManyToOne",
+                        "OneToOne": "OneToOne",
+                    }[portable]
+                from_cardinality, to_cardinality = _PORTABLE_CARDINALITY[mapped]
+                tmsl["fromCardinality"] = from_cardinality
+                tmsl["toCardinality"] = to_cardinality
+                portable_cardinality_applied = True
         guarded_metadata = (
             RELATIONSHIP_ENDPOINT_METADATA
             if "normalizedEndpoints" in stash
             else RELATIONSHIP_CARDINALITY_METADATA
         )
         for key, value in stash.items():
+            if portable_cardinality_applied and key in RELATIONSHIP_CARDINALITY_METADATA:
+                continue
             if key not in _RELATIONSHIP_CONTROL_KEYS and (
                 metadata_is_current or key not in guarded_metadata
             ):

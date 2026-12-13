@@ -973,6 +973,10 @@ def _convert_relationships(relationships, exported_names):
             "from_columns": [from_column],
             "to_columns": [to_column],
         }
+        # Portable OneToOne only; many/one is Ossie's default (omit), and one/many
+        # was flipped above into that same default shape.
+        if from_cardinality == "one" and to_cardinality == "one":
+            converted_relationship["cardinality"] = "OneToOne"
 
         ai_context, stash = _split_ai_context(relationship, _RELATIONSHIP_CONSUMED)
         if ai_context is not None:
