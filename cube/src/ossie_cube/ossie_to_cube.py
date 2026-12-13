@@ -1631,7 +1631,7 @@ def _restored_model_metric(metric, restored_fields, tables, cube_names):
     if expression.get("nonportable_dialects") is not None:
         restored["nonportable_dialects"] = [
             {**entry, "expression": rewrite(entry["expression"], entry["dialect"])}
-            if entry["dialect"] in {*SQL_DIALECT_READERS, DIALECT_OSSIE_SQL} else dict(entry)
+            if entry["dialect"] in SQL_DIALECT_READERS else dict(entry)
             for entry in expression["nonportable_dialects"]
         ]
     return {**metric, "expression": restored}
@@ -1719,16 +1719,17 @@ def _build_dataset_measures(datasets, cube_names, plan, tables, measures_by_cube
                 qualified, target, mname, stash, plan, refs, expression_dialect=used)
         # Store the local expression with its scope, rather than handing the
         # model-level importer an unqualified expression in the wrong namespace.
-        translated = {**metric, "expression": {"nonportable_dialects": [
-            {"dialect": used, "expression": qualified}]}}
-        _apply_measure_metadata(translated, measure, stash, used)
+        # The local origin below preserves top-level sql. If a native edit invalidates
+        # it, the new Cube formula must use the import dialect, never an opaque label.
+        native_dialect = None if used == DIALECT_OSSIE_SQL else used
+        _apply_measure_metadata({**metric, "expression": {}}, measure, stash, native_dialect)
         if aliases and restored_expression.get("nonportable_dialects"):
             # Fields re-import under their sanitized Cube identifiers. A local
             # expression must name those fields too, rather than restore dangling
             # references such as "Net Amount" when its field is now net_amount.
             entries = []
             for entry in restored_expression.get("nonportable_dialects") or []:
-                if entry["dialect"] not in {*SQL_DIALECT_READERS, DIALECT_OSSIE_SQL}:
+                if entry["dialect"] not in SQL_DIALECT_READERS:
                     issues.add(
                         IssueType.APPROXIMATED, scope,
                         f"field names were sanitized, but the opaque "

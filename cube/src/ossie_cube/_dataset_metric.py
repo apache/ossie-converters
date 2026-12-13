@@ -22,13 +22,13 @@ import sqlglot
 from ._common import (
     DIALECT_ANSI,
     DIALECT_OSSIE_SQL,
-    SQL_DIALECT_READERS,
     ConversionError,
     cube_reference_bodies,
     lookup_map,
     measure_signature,
     resolve_identifier,
     snake,
+    sql_expressions,
     unescape_braces_from_cube,
 )
 from .expressions import UnattributableSQL, ambiguous_column_arguments, native_tokens, parse
@@ -83,16 +83,10 @@ def local_columns(expr, dialect, fields, scope):
 
 def expression_fields(expression, fields, scope):
     """Resolve fields used by every SQL alternative; other languages are opaque."""
-    entries = expression.get("nonportable_dialects") or []
-    if expression.get("sql") is not None:
-        entries = [{"dialect": DIALECT_OSSIE_SQL, "expression": expression["sql"]}, *entries]
     return {
         field
-        for entry in entries
-        if entry["dialect"] in {*SQL_DIALECT_READERS, DIALECT_OSSIE_SQL}
-        for _, field in local_columns(
-            entry["expression"].strip(), entry["dialect"], fields, scope
-        )
+        for dialect, sql in sql_expressions(expression)
+        for _, field in local_columns(sql.strip(), dialect, fields, scope)
         if field is not None
     }
 
