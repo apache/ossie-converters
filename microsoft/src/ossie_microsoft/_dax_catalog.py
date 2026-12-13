@@ -51,10 +51,11 @@ A ``PORTABLE`` verdict means a faithful translation exists, not that this conver
 emits it yet; the functions emitted today are listed in ``_dax_to_sql``. Verdicts are a
 design classification checked against ``core-spec/expression_language.md``; a function
 is only translated once it has golden tests, and where a function's DAX semantics
-differ from SQL the translator refuses it whatever its verdict here (``AVERAGEA``,
-``MINA``, ``MAXA``, ``PERCENTILE.EXC``, ``COUNTROWS``, ``COUNTBLANK``, ``STDEV.P`` and
-``VAR.P`` are the current examples; the keys of ``_SEMANTIC_MISMATCH`` in ``_dax_to_sql``
-are the full list).
+differ from SQL, or the reference does not settle them, the translator refuses it
+whatever its verdict here, with a reason of its own (``AVERAGEA``, ``COUNTROWS``,
+``STDEV.P``, ``ODD``, ``REPLACE`` and ``TODAY`` are examples). The keys of the refusal
+tables in ``_dax_to_sql`` are the full list: ``_SEMANTIC_MISMATCH``, ``_MATH_REFUSED``,
+``_LONG_TAIL_REFUSED``, ``_TEXT_REFUSED``, ``_DATE_REFUSED`` and ``_CONTEXT_REFUSED``.
 """
 
 from __future__ import annotations

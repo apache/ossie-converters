@@ -701,9 +701,11 @@ both are case-sensitive in DAX, and whether `REPLACE` or a text comparison is de
 the engine's collation, which the spec does not fix.
 
 More numeric functions: `EVEN` rounds away from zero to the nearest even integer, as DAX
-documents, as `2 * SIGN(x) * CEIL(ABS(x) / 2)`. `ISO.CEILING(x)` with the default
-significance is `CEIL(x)`, which rounds toward positive infinity for negative values too, as
-the reference gives for ISO.CEILING; with a significance it is refused, because rounding to a
+documents, as `2 * SIGN(x) * CEIL(CAST(ABS(x) AS DOUBLE) / 2)`; the division is forced to be
+true division, as for `MOD`, so an engine that truncates integer division does not give
+`EVEN(3)` = 2. `ISO.CEILING(x)` with the default significance, or a significance of 1, is
+`CEIL(x)`, which rounds toward positive infinity for negative values too, as the reference
+gives for ISO.CEILING; with another significance it is refused, because rounding to a
 multiple divides and multiplies and is not exact in floating point. `SQRTPI(x)` is `SQRT(x * PI())`,
 with the same behaviour for a negative argument as `SQRT`. `COUNTAX(table, expression)` over a
 table named directly is `COUNT` of the expression, which counts every non-blank result,
@@ -715,12 +717,15 @@ Refused, each with its reason: `ODD` (the reference does not say what `ODD(0)` r
 has none, and the exponential form overflows and cancels), `COT`, `COTH`, `ACOT`, `ACOTH`
 (a division by a function that is zero), `GCD`, `LCM` and `FACT` (they need a loop or a
 product, which the spec does not have), `MROUND` (rounds to a multiple, where the spec's
-`ROUND` is to decimal places), `CURRENCY`, `CONVERT`, `GEOMEAN` and `GEOMEANX` (undefined for
-zero and negative values), `APPROXIMATEDISTINCTCOUNT` (estimates that differ by engine),
+`ROUND` is to decimal places), `CURRENCY` (rounds to the four decimal places of the
+Currency type; see the fixed-decimal note below), `CONVERT` (a type conversion, which the
+translator does not translate), `GEOMEAN` and `GEOMEANX` (undefined for zero and negative
+values), `APPROXIMATEDISTINCTCOUNT` (estimates that differ by engine),
 `YEARFRAC`, and the financial functions (`PMT`, `FV`, `PV`, `NPER`, `IPMT`, `PPMT`, `RRI`,
 `ISPMT`, `SLN`, `SYD`, `DOLLARDE`, `DOLLARFR`, `EFFECT`, `NOMINAL`, `TBILLEQ`, `TBILLPRICE`,
-`TBILLYIELD`, `PDURATION`, `CUMIPMT`, `CUMPRINC`), whose closed forms divide by the rate and
-depend on sign and timing conventions the spec does not state.
+`TBILLYIELD`, `PDURATION`, `CUMIPMT`, `CUMPRINC`), which the spec does not have: DAX raises
+an error on arguments outside each one's domain, and some also follow payment timing,
+cash-flow sign or 360-day conventions.
 
 Long-tail functions that stay DAX, each with its reason: `LTRIM` and `RTRIM` (the DAX function
 reference has no page for them, so their behaviour cannot be checked); `REPLACE` (DAX replaces
@@ -729,7 +734,8 @@ the spec's `CONTAINS` leaves the case of its match to the engine's collation); `
 `TIMEVALUE` (parsed under the model's locale); `TIME` (rolls its parts over and returns a DAX
 datetime); `TODAY`, `NOW`, `UTCTODAY` and `UTCNOW` (a time zone the spec does not define);
 `SELECTEDVALUE`, `FIRSTDATE` and `LASTDATE` (they read the filter context, or are
-time-intelligence functions); `RELATED` (it follows a relationship to another table); and
+time-intelligence functions); `RELATED` (it follows a relationship to another table, a later
+tier, as a column of another table is); and
 `PATHCONTAINS`, `PATHITEM`, `PATHITEMREVERSE` and `PATHLENGTH` (they read a parent-child path
 encoding the spec does not define).
 

@@ -50,6 +50,7 @@ def resolve(table, column):
         ("UTCNOW()", "current datetime in UTC"),
         ("SELECTEDVALUE('Sales'[Customer])", "depends on the filter context"),
         ("RELATED('Sales'[Customer])", "follows a relationship"),
+        ("RELATED('Sales'[Customer])", "a later tier"),
         ("FIRSTDATE('Sales'[Customer])", "time-intelligence function"),
         ("LASTDATE('Sales'[Customer])", "time-intelligence function"),
         ("PATHITEM('Sales'[Customer], 1)", "defines no path encoding"),
@@ -93,3 +94,13 @@ def test_no_long_tail_refusal_falls_back_to_the_generic_reason(dax):
     _, reason = translate_measure(dax, resolve)
     assert GENERIC not in reason
     assert dax.split("(")[0].upper() in reason
+
+
+def test_related_and_a_column_of_another_table_give_the_same_reason():
+    # A column of another table in an iterator is refused because it needs RELATED, a
+    # later tier; RELATED itself must not say it can never be expressed.
+    _, column = translate_measure("SUMX('Sales', 'Product'[Price])", resolve)
+    _, related = translate_measure("SUMX('Sales', RELATED('Product'[Price]))", resolve)
+    assert "needs RELATED, a later tier" in column
+    assert "a later tier" in related
+    assert "cannot express" not in related
