@@ -115,9 +115,11 @@ A metric is placed in the view of the first dataset it qualifies a column with (
 ## Dialect selection
 
 For each field and metric the converter prefers the `BIGQUERY` dialect expression,
-then `ANSI_SQL`, then `OSSIE_SQL_2026`. A nonblank primary `expression.sql`
-supplies the `OSSIE_SQL_2026` expression and takes precedence over a conflicting
-tagged entry of that dialect. It also supports expressions with only `sql`.
+then `ANSI_SQL`, then top-level `expression.sql` (portable `OSSIE_SQL_2026`).
+Only that last form gets the portable weekday rewrite. An `OSSIE_SQL_2026`
+entry in `nonportable_dialects` is opaque. The converter warns and skips
+a field or metric whose only expression is such an entry.
+
 `BIGQUERY` expressions are read as BigQuery. `ANSI_SQL` and `OSSIE_SQL_2026`
 use sqlglot's default ANSI dialect and are transpiled to BigQuery SQL.
 For example, `"Customer ID"` is an identifier in ANSI and a string literal in
