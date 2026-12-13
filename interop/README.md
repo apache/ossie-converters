@@ -426,7 +426,8 @@ loaded.
 **Test data.** Columns come from the dataset's fields and their datatypes; a
 field without a datatype is treated as decimal. Values cover NULLs, an all-NULL
 group, a filter that matches nothing, zeros, duplicates, negatives, fractions,
-values next to every literal in either expression, and an empty table. Each side
+two timestamps one second apart across midnight, values next to every literal in
+either expression, and an empty table. Each side
 is evaluated on its own: exactly one side failing, or not returning a single row,
 is a difference; both sides failing on the same rows counts as agreeing. A
 counterexample is shrunk greedily until no single row can be dropped.
@@ -438,7 +439,8 @@ counterexample is shrunk greedily until no single row can be dropped.
 loading off and its configuration locked. Division by zero is NULL
 (`ieee_floating_point_ops = false`, plus `error_on_division_by_zero = false` on
 DuckDB 2), so a rewrite that only adds a `NULLIF(..., 0)` guard agrees. `/` stays
-floating-point division.
+floating-point division. The time zone is UTC, so a timestamp string with a UTC
+offset gets the same verdict on every machine.
 
 **Scope.** The check covers model-scoped and dataset-scoped metrics over a single
 dataset, in the portable `sql` form or under `ANSI_SQL` or `OSSIE_SQL_2026`.

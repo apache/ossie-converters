@@ -29,6 +29,7 @@ import copy
 import importlib.util
 import json
 import os
+import subprocess
 import sys
 
 import pytest
@@ -316,6 +317,23 @@ def test_division_by_zero_is_null_and_division_stays_fractional():
 
 
 @requires_engine
+def test_datediff_counts_day_boundaries_not_elapsed_days():
+    # One second across midnight is one day boundary and no whole elapsed day.
+    finding = _run(
+        [("a", "DateTime"), ("b", "DateTime")],
+        "SUM(DATEDIFF(day, sales.a, sales.b))",
+        "SUM(TRUNC(EXTRACT(EPOCH FROM (sales.b - sales.a)) / 86400))",
+    )
+    assert finding.outcome == execute.DIFFERENT
+    (row,) = finding.rows
+    values = dict(zip(finding.columns, row))
+    assert values["a"].date() != values["b"].date()
+    assert abs(values["b"] - values["a"]).total_seconds() == 1
+    assert abs(finding.authored_result) == 1
+    assert finding.returned_result == 0
+
+
+@requires_engine
 def test_count_star_differs_from_count_column_with_nulls():
     finding = _run([("order_id", "Integer")], "COUNT(*)", "COUNT(sales.order_id)")
     assert finding.outcome == execute.DIFFERENT
@@ -467,6 +485,47 @@ def test_connections_have_no_file_access(tmp_path):
         con.execute(f"SELECT * FROM read_text('{secret.as_posix()}')")
     with pytest.raises(duckdb.Error):
         con.execute("SET enable_external_access = true")
+
+
+@requires_engine
+def test_connections_are_in_utc_and_stay_there():
+    import duckdb
+
+    con = execute.connect(duckdb)
+    assert con.execute("SELECT current_setting('TimeZone')").fetchone() == ("UTC",)
+    with pytest.raises(duckdb.Error):
+        con.execute("SET TimeZone = 'Asia/Tokyo'")
+
+
+@requires_engine
+def test_a_utc_offset_gets_the_same_verdict_in_every_time_zone():
+    # A string with a UTC offset is a TIMESTAMPTZ, so the TIMESTAMP column next
+    # to it was read in the machine's time zone: in Tokyo the offset form came
+    # out a day apart from the same timestamp without the offset. The zone is
+    # read when the process starts, so each one runs in a child process.
+    fields = [("ts", "DateTime")]
+    documents = [
+        _sales(fields, "AVG(DATEDIFF(day, sales.ts, '2026-06-01 23:30:00+00'))"),
+        _sales(fields, "AVG(DATEDIFF(day, sales.ts, '2026-06-01 23:30:00'))"),
+    ]
+    child = (
+        "import json, sys\n"
+        "from interop import portability_execution as execute\n"
+        "src, returned = json.load(sys.stdin)\n"
+        "(finding,) = execute.check(src, returned, all_rewrites=True).findings\n"
+        "print(finding.outcome, finding.detail)\n"
+    )
+    for zone in ("UTC", "Asia/Tokyo", "America/Los_Angeles"):
+        result = subprocess.run(
+            [sys.executable, "-c", child],
+            input=json.dumps(documents),
+            capture_output=True,
+            text=True,
+            cwd=execute.ROOT,
+            env={**os.environ, "TZ": zone},
+            check=True,
+        )
+        assert result.stdout.startswith(execute.SAME_ON_TEST_DATA), (zone, result)
 
 
 @requires_engine
