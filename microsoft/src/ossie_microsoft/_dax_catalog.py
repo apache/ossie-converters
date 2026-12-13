@@ -82,7 +82,7 @@ CATALOG = {
     "ASIN": ("T0", "PORTABLE"),
     "ASINH": ("T0", "PORTABLE+RULE"),
     "ATAN": ("T0", "PORTABLE"),
-    "ATAN2": ("T0", "PORTABLE"),
+    "ATAN2": ("T0", "REFUSE"),
     "ATANH": ("T0", "PORTABLE+RULE"),
     "AVERAGE": ("T1", "PORTABLE"),
     "AVERAGEA": ("T1", "PORTABLE+RULE"),
@@ -192,7 +192,7 @@ CATALOG = {
     "FILTERS": ("T5", "SPEC-GAP(filter-context)"),
     "FIND": ("T0", "REFUSE"),
     "FIRST": ("T7", "N/A"),
-    "FIRSTDATE": ("T4", "PORTABLE+RULE"),
+    "FIRSTDATE": ("T4", "SPEC-GAP(window-measure)"),
     "FIRSTNONBLANK": ("T0", "REFUSE"),
     "FIRSTNONBLANKVALUE": ("T0", "REFUSE"),
     "FIXED": ("T0", "REFUSE"),
@@ -247,7 +247,7 @@ CATALOG = {
     "ISTEXT": ("T0", "PORTABLE+RULE"),
     "KEEPFILTERS": ("T2", "PORTABLE+RULE"),
     "LAST": ("T7", "N/A"),
-    "LASTDATE": ("T4", "PORTABLE+RULE"),
+    "LASTDATE": ("T4", "SPEC-GAP(window-measure)"),
     "LASTNONBLANK": ("T0", "REFUSE"),
     "LASTNONBLANKVALUE": ("T0", "REFUSE"),
     "LCM": ("T0", "PORTABLE+RULE"),
@@ -262,7 +262,7 @@ CATALOG = {
     "LOOKUPVALUE": ("T0", "REFUSE"),
     "LOOKUPWITHTOTALS": ("T7", "N/A"),
     "LOWER": ("T0", "PORTABLE"),
-    "LTRIM": ("T0", "PORTABLE"),
+    "LTRIM": ("T0", "REFUSE"),
     "MATCHBY": ("T7", "N/A"),
     "MAX": ("T1", "PORTABLE"),
     "MAXA": ("T1", "PORTABLE+RULE"),
@@ -313,10 +313,10 @@ CATALOG = {
     "PARALLELPERIOD": ("T4", "SPEC-GAP(window-measure)"),
     "PARTITIONBY": ("T7", "N/A"),
     "PATH": ("T6", "SPEC-GAP(hierarchy)"),
-    "PATHCONTAINS": ("T0", "PORTABLE+RULE"),
-    "PATHITEM": ("T0", "PORTABLE+RULE"),
-    "PATHITEMREVERSE": ("T0", "PORTABLE+RULE"),
-    "PATHLENGTH": ("T0", "PORTABLE+RULE"),
+    "PATHCONTAINS": ("T0", "SPEC-GAP(hierarchy)"),
+    "PATHITEM": ("T0", "SPEC-GAP(hierarchy)"),
+    "PATHITEMREVERSE": ("T0", "SPEC-GAP(hierarchy)"),
+    "PATHLENGTH": ("T0", "SPEC-GAP(hierarchy)"),
     "PDURATION": ("T0", "PORTABLE+RULE"),
     "PERCENTILE.EXC": ("T1", "REFUSE"),
     "PERCENTILE.INC": ("T1", "PORTABLE"),
@@ -351,7 +351,7 @@ CATALOG = {
     "RANKX": ("T5", "SPEC-GAP(rank-measure)"),
     "RATE": ("T0", "REFUSE"),
     "RECEIVED": ("T0", "REFUSE"),
-    "RELATED": ("T0", "PORTABLE+RULE"),
+    "RELATED": ("T0", "SPEC-GAP(relationship-traversal)"),
     "RELATEDTABLE": ("T1", "REFUSE"),
     "REMOVEFILTERS": ("T5", "REFUSE"),
     "REPLACE": ("T0", "PORTABLE+RULE"),
@@ -367,7 +367,7 @@ CATALOG = {
     "ROW": ("T6", "QUERY"),
     "ROWNUMBER": ("T5", "REFUSE"),
     "RRI": ("T0", "PORTABLE+RULE"),
-    "RTRIM": ("T0", "PORTABLE"),
+    "RTRIM": ("T0", "REFUSE"),
     "RUNNINGSUM": ("T7", "N/A"),
     "SAMEPERIODLASTYEAR": ("T4", "SPEC-GAP(window-measure)"),
     "SAMPLE": ("T6", "REFUSE"),
@@ -377,7 +377,7 @@ CATALOG = {
     "SELECTEDMEASURE": ("T7", "N/A"),
     "SELECTEDMEASUREFORMATSTRING": ("T7", "N/A"),
     "SELECTEDMEASURENAME": ("T7", "N/A"),
-    "SELECTEDVALUE": ("T0", "PORTABLE+RULE"),
+    "SELECTEDVALUE": ("T5", "REFUSE"),
     "SIGN": ("T0", "PORTABLE"),
     "SIN": ("T0", "PORTABLE"),
     "SINH": ("T0", "PORTABLE+RULE"),
@@ -467,6 +467,7 @@ _SPEC_GAP_FEATURES = {
     "subquery": "subqueries in expressions",
     "virtual-relationship": "virtual relationships",
     "hierarchy": "parent-child hierarchies",
+    "relationship-traversal": "a field reached through a relationship (joins are left to the tool)",
 }
 
 # Refusals whose reason is not the one of their tier. EARLIER and EARLIEST read a
@@ -476,6 +477,12 @@ _SPEC_GAP_FEATURES = {
 _REFUSE_BY_FUNCTION = {
     "EARLIER": "refers to an outer row context, which a measure does not have",
     "EARLIEST": "refers to the outermost row context, which a measure does not have",
+    "LTRIM": "has no page in the DAX function reference (its URL returns 404), so there is "
+    "no DAX behaviour to translate",
+    "RTRIM": "has no page in the DAX function reference (its URL returns 404), so there is "
+    "no DAX behaviour to translate",
+    "ATAN2": "has no page in the DAX function reference (its URL returns 404), so there is "
+    "no DAX behaviour to translate",
 }
 
 _REFUSE_BY_TIER = {
