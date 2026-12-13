@@ -261,8 +261,11 @@ syntax-validation error. Other conversion requirements, including column attribu
 checks during view projection, still apply.
 
 Export prefers an explicitly selected `--dialect`, then primary
-`expression.sql`, then `ANSI_SQL` and tagged `OSSIE_SQL_2026`. The primary
-expression and its alternatives are stored in Cube metadata for re-import.
+`expression.sql`, then `ANSI_SQL`. Only the top-level `sql` carries portable
+Ossie SQL. An `OSSIE_SQL_2026` entry in `nonportable_dialects` is opaque,
+even when requested explicitly. Export preserves it alongside usable SQL in
+Cube metadata for re-import. A field or metric with only opaque alternatives
+is omitted with `NO_USABLE_DIALECT`.
 
 Failing those, export falls back to the **first** dialect on offer that is warehouse SQL
 (`SNOWFLAKE`, `DATABRICKS`, `BIGQUERY`), records which one in `meta.ossie.dialect`, and

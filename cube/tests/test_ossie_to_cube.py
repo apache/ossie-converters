@@ -1450,34 +1450,25 @@ def test_any_warehouse_dialect_alone_is_enough_to_convert(dialect):
                for i in issues.of_type(IssueType.APPROXIMATED))
 
 
-def test_ossie_sql_converts_and_keeps_its_label():
-    """OSSIE_SQL_2026 is Ossie's portable SQL, so it is used as readily as ANSI_SQL --
-    no fallback issue -- and its label survives the round trip."""
-    ds = (
-        "  - name: orders\n"
-        "    source: shop.public.orders\n"
-        "    primary_key:\n    - id\n"
-        "    fields:\n"
-        "    - name: id\n      expression:\n        nonportable_dialects:\n"
-        "        - dialect: OSSIE_SQL_2026\n          expression: id\n"
-        "      datatype: Integer\n"
-    )
-    ossie = _ossie(ds)
-    files, issues = convert_ossie_to_cube(ossie)
-    assert [d["name"] for d in _cubes(files)["orders"]["dimensions"]] == ["id"]
-    assert not issues.of_type(IssueType.APPROXIMATED)
-    back = model_of(convert_cube_to_ossie(files)[0])
-    assert back["datasets"][0]["fields"][0]["expression"] == {
-        "nonportable_dialects": [{"dialect": "OSSIE_SQL_2026", "expression": "id"}]}
+@pytest.mark.parametrize("dialect", ["OSSIE_SQL_2026", "ossie_sql_2026"])
+def test_an_opaque_entry_cannot_supply_a_field_even_when_requested(dialect):
+    ds = _ORDERS.replace("dialect: ANSI_SQL, expression: region",
+                         f"dialect: {dialect}, expression: wrong_column")
+    files, issues = convert_ossie_to_cube(_ossie(ds), dialect=dialect)
+    assert "region" not in by_name(_cubes(files)["orders"]["dimensions"])
+    assert [i.element_name for i in issues.of_type(IssueType.NO_USABLE_DIALECT)] == ["orders.region"]
 
 
-def test_ansi_sql_is_preferred_over_ossie_sql():
+def test_opaque_ossie_entry_never_outranks_sql_or_a_warehouse():
     from ossie_cube._common import pick_expression
     expression = {"nonportable_dialects": [
-        {"dialect": "OSSIE_SQL_2026", "expression": "a"},
-        {"dialect": "ANSI_SQL", "expression": "b"}]}
-    assert pick_expression(expression) == ("b", "ANSI_SQL")
-    assert pick_expression(expression, "OSSIE_SQL_2026") == ("a", "OSSIE_SQL_2026")
+        {"dialect": "OSSIE_SQL_2026", "expression": "wrong"},
+        {"dialect": "SNOWFLAKE", "expression": "amount"}]}
+    assert pick_expression(expression) == ("amount", "SNOWFLAKE")
+    assert pick_expression(expression, "OSSIE_SQL_2026") == ("amount", "SNOWFLAKE")
+    expression["sql"] = "price"
+    assert pick_expression(expression) == ("price", "OSSIE_SQL_2026")
+    assert pick_expression(expression, "SNOWFLAKE") == ("amount", "SNOWFLAKE")
 
 
 def test_a_non_string_stashed_path_is_rejected():

@@ -52,7 +52,7 @@ DEFAULT_MODEL_NAME = "cube_model"
 # the caller prepend a warehouse dialect the actual data source would accept.
 DIALECT_ANSI = "ANSI_SQL"
 # Ossie's own portable SQL expression language (see core-spec/expression_language.md).
-# ANSI-compatible, so it is the next choice after ANSI_SQL itself.
+# This label identifies top-level sql internally. A dialect entry with this name is opaque.
 DIALECT_OSSIE_SQL = "OSSIE_SQL_2026"
 
 # Dialects whose expressions are SQL a warehouse executes, so Cube can pass them
@@ -420,12 +420,22 @@ def relationship_binding(relationship, datasets):
 
 # --- expressions ----------------------------------------------------------------
 
+def sql_expressions(expression):
+    """Yield SQL we can parse, keeping opaque alternatives out of validation and binding."""
+    if expression.get("sql") is not None:
+        yield DIALECT_OSSIE_SQL, expression["sql"]
+    for entry in expression.get("nonportable_dialects") or []:
+        dialect = entry.get("dialect")
+        if dialect in SQL_DIALECT_READERS:
+            yield dialect, entry.get("expression")
+
+
 def pick_expression(ossie_expression, preferred=None):
     """Choose the SQL string for an Ossie expression. Returns (sql, dialect).
 
     Preference order: the caller-chosen warehouse dialect (Cube passes SQL through to
     the data source, so e.g. SNOWFLAKE SQL is valid on a Snowflake-backed Cube model),
-    then primary portable SQL, ANSI_SQL, tagged OSSIE_SQL_2026, and the first
+    then primary portable SQL, ANSI_SQL, and the first
     warehouse SQL alternative.
 
     The last step matters for real interop. Converters commonly emit their own dialect
@@ -444,17 +454,17 @@ def pick_expression(ossie_expression, preferred=None):
     nothing is lost on the way back.
     """
     expression = ossie_expression or {}
-    dialects = [(d.get("dialect"), d.get("expression"))
+    dialects = [(d.get("dialect"), d["expression"])
                 for d in expression.get("nonportable_dialects") or []
-                if d.get("expression") is not None]
+                if d.get("expression") is not None
+                and str(d.get("dialect")).upper() != DIALECT_OSSIE_SQL]
     by_dialect = dict(dialects)
-    primary = expression.get("sql")
-    if primary is not None:
-        by_dialect[DIALECT_OSSIE_SQL] = primary
-    primary_dialect = DIALECT_OSSIE_SQL if primary is not None else None
-    for candidate in dict.fromkeys((preferred, primary_dialect, DIALECT_ANSI, DIALECT_OSSIE_SQL)):
-        if candidate and candidate in by_dialect:
-            return _checked_expression(by_dialect[candidate]), candidate
+    if preferred and preferred in by_dialect:
+        return _checked_expression(by_dialect[preferred]), preferred
+    if expression.get("sql") is not None:
+        return _checked_expression(expression["sql"]), DIALECT_OSSIE_SQL
+    if DIALECT_ANSI in by_dialect:
+        return _checked_expression(by_dialect[DIALECT_ANSI]), DIALECT_ANSI
     for dialect, expr in dialects:
         if dialect in WAREHOUSE_DIALECTS:
             return _checked_expression(expr), dialect

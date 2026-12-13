@@ -673,6 +673,14 @@ def test_explicit_ansi_cli_preserves_literals_and_strips_comments(tmp_path, proj
     )
 
 
+def _scalar_model(dialect, sql):
+    expression = (
+        {"sql": sql} if dialect == "OSSIE_SQL_2026"
+        else {"nonportable_dialects": [{"dialect": dialect, "expression": sql}]}
+    )
+    return {"metrics": [{"name": "value", "expression": expression}]}
+
+
 @pytest.mark.parametrize(
     "dialect", ["ANSI_SQL", "OSSIE_SQL_2026", "BIGQUERY", "DATABRICKS", "SNOWFLAKE"]
 )
@@ -680,11 +688,7 @@ def test_explicit_ansi_cli_preserves_literals_and_strips_comments(tmp_path, proj
     "sql", ["amount + 1", "amount", "update", "42", "'literal'", "COALESCE(amount, 0)"]
 )
 def test_emitted_scalar_expressions_validate_in_their_own_context(dialect, sql):
-    model = {
-        "metrics": [{"name": "value", "expression": {
-            "nonportable_dialects": [{"dialect": dialect, "expression": sql}]
-        }}]
-    }
+    model = _scalar_model(dialect, sql)
     validate_imported_expressions(model)
 
 
@@ -712,11 +716,7 @@ def test_emitted_scalar_expressions_validate_in_their_own_context(dialect, sql):
     ],
 )
 def test_emitted_sql_rejects_statements_and_select_clauses(dialect, sql):
-    model = {
-        "metrics": [{"name": "value", "expression": {
-            "nonportable_dialects": [{"dialect": dialect, "expression": sql}]
-        }}]
-    }
+    model = _scalar_model(dialect, sql)
     with pytest.raises(ConversionError, match=f"metric 'value' \\({dialect}\\)"):
         validate_imported_expressions(model)
 

@@ -21,7 +21,7 @@ import pytest
 import yaml
 from _util import by_name
 
-from ossie_cube import convert_cube_to_ossie, convert_ossie_to_cube
+from ossie_cube import IssueType, convert_cube_to_ossie, convert_ossie_to_cube
 from ossie_cube.expressions import (
     date_unit_spans,
     replace_bare_identifiers,
@@ -30,6 +30,8 @@ from ossie_cube.expressions import (
 
 
 def _expression(text, dialect):
+    if dialect == "sql+opaque":
+        return {"sql": text, **_expression("ignored", "OSSIE_SQL_2026")}
     if dialect == "sql":
         return {"sql": text}
     return {"nonportable_dialects": [{"dialect": dialect, "expression": text}]}
@@ -69,7 +71,7 @@ def _model(text, dialect, scope):
 
 
 @pytest.mark.parametrize(
-    "dialect", ["sql", "OSSIE_SQL_2026", "ANSI_SQL", "SNOWFLAKE", "DATABRICKS"]
+    "dialect", ["sql", "sql+opaque", "ANSI_SQL", "SNOWFLAKE", "DATABRICKS"]
 )
 @pytest.mark.parametrize("scope", ["field", "model", "dataset"])
 @pytest.mark.parametrize(
@@ -112,7 +114,7 @@ def test_date_operands_are_qualified_without_qualifying_the_unit(
         text = f"AVG({text})"
     model = _model(text, dialect, scope)
     files, _ = convert_ossie_to_cube(
-        yaml.safe_dump(model), dialect=None if dialect == "sql" else dialect
+        yaml.safe_dump(model), dialect=None if dialect in ("sql", "sql+opaque") else dialect
     )
     cube = yaml.safe_load(files["model/cubes/ticket.yml"])["cubes"][0]
     member = by_name(cube["dimensions" if scope == "field" else "measures"])["elapsed"]
@@ -474,8 +476,12 @@ def test_only_top_level_sql_can_trigger_the_weekday_warning(dialect):
         expression["nonportable_dialects"][0]["expression"] = "EXTRACT(ISODOW FROM created_at)"
     files, issues = convert_ossie_to_cube(yaml.safe_dump(model), dialect=dialect)
     cube = yaml.safe_load(files["model/cubes/ticket.yml"])["cubes"][0]
-    sql = by_name(cube["dimensions"])["elapsed"]["sql"]
-    assert ("ISODOW" if dialect == "POSTGRES" else "DAYOFWEEK") in sql
+    dimensions = by_name(cube.get("dimensions") or [])
+    if dialect == "POSTGRES":
+        assert "ISODOW" in dimensions["elapsed"]["sql"]
+    else:
+        assert "elapsed" not in dimensions
+        assert issues.of_type(IssueType.NO_USABLE_DIALECT)
     assert not any("DAYOFWEEK" in issue.detail for issue in issues)
 
 
