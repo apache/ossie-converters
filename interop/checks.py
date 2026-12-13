@@ -347,6 +347,7 @@ def compare_inventory(before, after):
                     rel["from"],
                     rel["to"],
                     *[f"{a}={b}" for a, b in pairs],
+                    rel.get("cardinality", "ManyToOne"),
                 )
             ] += 1
         return result
