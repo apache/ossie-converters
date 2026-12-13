@@ -179,6 +179,9 @@ and a metric's aggregation time dimension as `{"agg_time_dimension": "..."}` on 
   `sql`, then the first eligible entry. Both require SQLGlot-readable SQL.
   An `OSSIE_SQL_2026` entry in `nonportable_dialects` is opaque. A field or
   metric with only opaque or non-SQL entries is omitted with a warning.
+  With `ossie-to-msi --dialect POSTGRES`, weekday extraction in top-level
+  `sql` uses `ISODOW` for both `EXTRACT` and `DATE_PART`. An explicit
+  PostgreSQL expression still takes precedence.
   Parsing and rendering retain that dialect through ratio decomposition.
   The ANSI/portable core uses SQLGlot's Snowflake reader for its unit-first
   `DATEADD`/`DATEDIFF` syntax; this is syntax handling, not Snowflake execution.

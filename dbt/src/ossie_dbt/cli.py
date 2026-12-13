@@ -29,7 +29,7 @@ from typing import Sequence
 
 import yaml
 
-from ossie import OssieSemanticModel
+from ossie import OssieDialect, OssieSemanticModel
 from ossie._loading import UniqueKeyLoader
 from ossie_dbt.converter_issues import ConverterIssue, ConverterIssueType
 from ossie_dbt.msi_to_ossie import MSIToOssieConverter
@@ -128,7 +128,7 @@ def _cmd_ossie_to_msi(args: argparse.Namespace) -> None:
         print(f"Error: {input_path}: not valid Ossie YAML: {exc}", file=sys.stderr)
         raise SystemExit(1) from exc
     document = OssieSemanticModel.model_validate(raw, by_alias=True, by_name=False)
-    result = OssieToMSIConverter().convert(document)
+    result = OssieToMSIConverter(dialect=OssieDialect(args.dialect)).convert(document)
     _print_issues(result.issues)
 
     # PydanticSemanticManifest subclasses pydantic.v1.BaseModel, whose JSON
@@ -156,6 +156,11 @@ def main() -> None:
     ossie_to_msi = subparsers.add_parser("ossie-to-msi", help="Convert Ossie YAML → semantic_manifest.json")
     ossie_to_msi.add_argument("-i", "--input", required=True, metavar="FILE", help="Path to Ossie YAML")
     ossie_to_msi.add_argument("-o", "--output", required=True, metavar="FILE", help="Path for output semantic_manifest.json")
+
+    ossie_to_msi.add_argument(
+        "--dialect", choices=[d.value for d in OssieDialect], default=OssieDialect.ANSI_SQL.value,
+        help="preferred expression dialect for the target warehouse (default: ANSI_SQL)",
+    )
 
     args = parser.parse_args()
     if args.command == "msi-to-ossie":
