@@ -153,8 +153,8 @@ class _Side:
 
 
 @cache
-def _execution_dialect():
-    """Read M6's DATEDIFF(day, start, end) before sqlglot treats end as a unit."""
+def _execution_dialect(top_level_sql):
+    """Read the part-first DATEDIFF forms before sqlglot treats end as a unit."""
     import sqlglot
     from sqlglot import exp
 
@@ -167,8 +167,11 @@ def _execution_dialect():
                 and isinstance(part.this, exp.Identifier)
                 and not part.this.quoted
             )
-            if (bare or part.is_string) and part.name.upper() == "DAY":
-                return exp.DateDiff(this=end, expression=start, unit=exp.var("DAY"))
+            unit = part.name.upper()
+            if (bare or part.is_string) and unit == "DAY":
+                return exp.DateDiff(this=end, expression=start, unit=exp.var(unit))
+            if top_level_sql and bare and unit in {"YEAR", "QUARTER", "MONTH", "WEEK", "HOUR", "MINUTE", "SECOND"}:
+                return exp.DateDiff(this=end, expression=start, unit=exp.var(unit), date_part_boundary=True)
         return sqlglot.Parser.FUNCTIONS["DATEDIFF"](args)
 
     class ExecutionDialect(sqlglot.Dialect):
@@ -207,13 +210,17 @@ def _portable_text(expression_obj, prefer=None):
     return next(iter(portable.items()), (None, None))
 
 
-def _parse(text, what):
-    """Parse exactly one scalar or aggregate expression; refuse anything else."""
+def _parse(expression, what, prefer=None):
+    """Parse one scalar or aggregate, returning None if no portable text is available."""
     import sqlglot
     from sqlglot import exp
 
+    tag, text = _portable_text(expression, prefer)
+    if text is None:
+        return None
+    top_level_sql = tag == "OSSIE_SQL_2026" and text == expression.get("sql")
     try:
-        trees = sqlglot.parse(str(text), read=_execution_dialect())
+        trees = sqlglot.parse(str(text), read=_execution_dialect(top_level_sql))
     except Exception as exc:
         raise NotRunnable(f"could not parse {what}: {_first_line(exc)}") from exc
     if len(trees) != 1 or trees[0] is None:
@@ -317,10 +324,9 @@ def _build_view(fields):
     view, columns = {}, {}
     for field_def in fields.values():
         name = str(field_def["name"])
-        _, text = _portable_text(field_def.get("expression"))
-        if text is None:
+        tree = _parse(field_def.get("expression"), f"field {name!r}")
+        if tree is None:
             continue
-        tree = _parse(text, f"field {name!r}")
         datatype = field_def.get("datatype")
         for column in tree.find_all(exp.Column):
             _strip_qualifier(column)
@@ -364,10 +370,9 @@ def _prepare(document, metric_name, expression, home, prefer):
     """Resolve one document's metric to a single dataset and build that dataset's view."""
     from sqlglot import exp
 
-    _, text = _portable_text(expression, prefer)
-    if text is None:
+    tree = _parse(expression, f"metric {metric_name!r}", prefer)
+    if tree is None:
         raise NotRunnable("vendor dialect: no ANSI_SQL or OSSIE_SQL_2026 expression")
-    tree = _parse(text, f"metric {metric_name!r}")
     dataset_name, fields = _resolve_dataset(tree, _datasets(document), home)
     view, columns = _build_view(fields)
     known = {name.lower() for name in view}
