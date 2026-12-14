@@ -60,6 +60,7 @@ from ossie_lightdash.expression_utils import (
     build_aggregation,
     has_non_portable_reference,
     lightdash_sql_to_ossie,
+    parse_aggregation,
     qualify_bare_columns,
 )
 
@@ -621,6 +622,15 @@ class LightdashToOssieConverter:
         sql = definition.get("sql")
         if column is not None or not isinstance(sql, str):
             return None
+        metric_type = definition.get("type", "number")
+        if not isinstance(metric_type, str):
+            return None
+        if metric_type == "number":
+            aggregation = parse_aggregation(sql)
+            if aggregation is None or aggregation.lightdash_type != "sum":
+                return None
+            metric_type = aggregation.lightdash_type
+            sql = aggregation.inner
         match = _CURRENT_TABLE_COLUMN_RE.fullmatch(sql)
         if match is None:
             return None
@@ -629,9 +639,6 @@ class LightdashToOssieConverter:
         if column_name.startswith('"'):
             column_name = column_name[1:-1].replace('""', '"')
         if calculated_dimensions.get(column_name.casefold()) is None:
-            return None
-        metric_type = definition.get("type", "number")
-        if not isinstance(metric_type, str):
             return None
         return build_aggregation(
             metric_type, f"source.{source_column_token}", definition.get("percentile")

@@ -802,11 +802,54 @@ class TestLightdashToOssie:
             for metric in result.output.metrics
         ] == ["SUM(orders.amount)"]
 
-    @pytest.mark.parametrize("name", ["source", "SOURCE"])
-    def test_source_field_prevents_raw_column_qualification(self, name):
+    @pytest.mark.parametrize(
+        ("raw_sql", "expected"),
+        [
+            ("SUM(${TABLE}.amount)", "SUM(source.amount)"),
+            (' sum ( ${TABLE} . "amount" ) ', 'SUM(source."amount")'),
+        ],
+    )
+    def test_number_sum_keeps_the_physical_column(self, raw_sql, expected):
         model = {
             "name": "orders",
-            "meta": {"metrics": {"raw_total": {"type": "sum", "sql": "${TABLE}.amount"}}},
+            "columns": [{"name": "amount", "meta": {"dimension": {"sql": "amount_cents / 100"}}}],
+            "meta": {"metrics": {
+                "raw": {"type": "number", "sql": raw_sql},
+                "calculated": {"type": "number", "sql": "SUM(${amount})"},
+            }},
+        }
+        result = LightdashToOssieConverter().convert({"models": [model]}, schema="marts")
+        [raw] = result.output.datasets[0].metrics
+        [calculated] = result.output.metrics
+        assert raw.expression.nonportable_dialects[0].expression == expected
+        assert calculated.expression.nonportable_dialects[0].expression == "SUM(orders.amount)"
+
+    @pytest.mark.parametrize("sql", [
+        "SUM(${TABLE}.amount) + 1",
+        "SUM(DISTINCT ${TABLE}.amount)",
+        "SUM(${TABLE}.amount * 2)",
+        "SUM(${TABLE}.amount) OVER ()",
+    ])
+    def test_number_expression_is_not_reduced_to_a_source_sum(self, sql):
+        model = {
+            "name": "orders",
+            "columns": [{"name": "amount", "meta": {"dimension": {"sql": "amount_cents / 100"}}}],
+            "meta": {"metrics": {"total": {"type": "number", "sql": sql}}},
+        }
+        result = LightdashToOssieConverter().convert({"models": [model]}, schema="marts")
+        assert not result.output.datasets[0].metrics
+        [metric] = result.output.metrics
+        assert metric.expression.nonportable_dialects[0].expression == sql.replace("${TABLE}", "orders")
+
+    @pytest.mark.parametrize("metric_type, sql", [
+        ("sum", "${TABLE}.amount"),
+        ("number", "SUM(${TABLE}.amount)"),
+    ])
+    @pytest.mark.parametrize("name", ["source", "SOURCE"])
+    def test_source_field_prevents_raw_column_qualification(self, name, metric_type, sql):
+        model = {
+            "name": "orders",
+            "meta": {"metrics": {"raw_total": {"type": metric_type, "sql": sql}}},
             "columns": [
                 {"name": "amount", "meta": {"dimension": {"sql": "amount_cents / 100"}}},
                 {"name": name},

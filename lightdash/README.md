@@ -227,7 +227,10 @@ document won't see.
 or the dataset-scoped `SUM(AMOUNT)` can bind to a field declared as `amount`.
 The exporter tries the exact name first, then a unique case-insensitive match.
 An explicit `SUM(source.AMOUNT)` still reads the underlying column.
-On import, a field named `source` hides that qualifier. If a raw column
+On import, both a `sum` metric over `${TABLE}.amount` and a `number` metric
+whose entire SQL is `SUM(${TABLE}.amount)` use `SUM(source.amount)` when
+`amount` is a calculated dimension. `SUM(${amount})` still uses the dimension.
+A field named `source` hides that qualifier. If a raw column
 would require it, the importer keeps the metric at model scope and reports
 `SOURCE_FIELD_COLLISION` because the metric may read the calculated dimension.
 
