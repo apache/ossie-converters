@@ -113,6 +113,21 @@ def _parses_everywhere(sql):
          "1 - DATEDIFF(month, placed_on, DATE '2026-01-01')"),
         ("DIVIDE(DATEDIFF([Placed], DATE(2026, 1, 1), DAY), 7)",
          "DATEDIFF(day, placed_on, DATE '2026-01-01') / NULLIF(7, 0)"),
+        # WEEKDAY: 1 is Sunday 1 .. Saturday 7, 2 is Monday 1 .. Sunday 7, 3 is Monday 0.
+        ("WEEKDAY([Placed])", "MOD(EXTRACT(DAYOFWEEK FROM placed_on), 7) + 1"),
+        ("WEEKDAY([Placed], 1)", "MOD(EXTRACT(DAYOFWEEK FROM placed_on), 7) + 1"),
+        ("WEEKDAY([Placed], 2)", "EXTRACT(DAYOFWEEK FROM placed_on)"),
+        ("WEEKDAY([Placed], 3)", "EXTRACT(DAYOFWEEK FROM placed_on) - 1"),
+        ("WEEKDAY([Stamp], 2)", "EXTRACT(DAYOFWEEK FROM created_at)"),
+        # A composite return is parenthesised where it binds looser than the operator.
+        ("WEEKDAY([Placed], 3) * 2", "(EXTRACT(DAYOFWEEK FROM placed_on) - 1) * 2"),
+        ("WEEKDAY([Placed], 1) * 2",
+         "(MOD(EXTRACT(DAYOFWEEK FROM placed_on), 7) + 1) * 2"),
+        ("WEEKDAY([Placed], 2) * 2", "EXTRACT(DAYOFWEEK FROM placed_on) * 2"),
+        ("DIVIDE(10, WEEKDAY([Placed], 3))",
+         "10 / NULLIF(EXTRACT(DAYOFWEEK FROM placed_on) - 1, 0)"),
+        ("DIVIDE(10, WEEKDAY([Placed], 1))",
+         "10 / NULLIF(MOD(EXTRACT(DAYOFWEEK FROM placed_on), 7) + 1, 0)"),
     ],
 )
 def test_date_functions_in_calculated_columns(dax, sql):
@@ -149,6 +164,11 @@ def test_date_functions_in_calculated_columns(dax, sql):
          "COALESCE(MAX('Sales'[OrderDate]), DATE(2000, 1, 1)), DAY), 7)",
          "DATEDIFF(day, COALESCE(MIN(Sales.OrderDate), DATE '2000-01-01'), "
          "COALESCE(MAX(Sales.OrderDate), DATE '2000-01-01')) / NULLIF(7, 0)"),
+        ("WEEKDAY(DATE(2024, 3, 15), 2)", "EXTRACT(DAYOFWEEK FROM DATE '2024-03-15')"),
+        ("WEEKDAY(COALESCE(MAX('Sales'[OrderDate]), DATE(1900, 1, 1)))",
+         "MOD(EXTRACT(DAYOFWEEK FROM COALESCE(MAX(Sales.OrderDate), DATE '1900-01-01')), 7) + 1"),
+        ("DIVIDE(10, WEEKDAY(DATE(2024, 3, 15), 3))",
+         "10 / NULLIF(EXTRACT(DAYOFWEEK FROM DATE '2024-03-15') - 1, 0)"),
     ],
 )
 def test_date_functions_in_measures(dax, sql):
@@ -185,6 +205,15 @@ def test_date_functions_in_measures(dax, sql):
         ("VAR MONTH = 1 RETURN DATEDIFF([Placed], [Placed], MONTH)", "interval keyword"),
         ("DATEDIFF([Placed], [Placed])", "DATEDIFF takes 3 arguments"),
         ("[Placed] + 1", "later tier"),
+        # WEEKDAY of a date that may be BLANK reads 30 December 1899, as the other parts do.
+        ("WEEKDAY([Shipped])", "date that may be BLANK"),
+        ("WEEKDAY([Qty])", "WEEKDAY of a number value"),
+        ("WEEKDAY([Placed], [Qty])", "literal return_type"),
+        ("WEEKDAY([Placed], -1)", "literal return_type"),
+        ("WEEKDAY([Placed], 4)", "return_type 4 is not translated"),
+        # 11 to 17 number the days from another first day; not translated yet.
+        ("WEEKDAY([Placed], 11)", "later tier"),
+        ("WEEKDAY([Placed], 1, 2)", "WEEKDAY takes 1 or 2 arguments"),
     ],
 )
 def test_date_refusals_in_calculated_columns(dax, reason):
@@ -198,6 +227,7 @@ def test_date_refusals_in_calculated_columns(dax, reason):
     [
         # MAX over a date is BLANK on an empty set.
         ("YEAR(MAX('Sales'[OrderDate]))", "date that may be BLANK"),
+        ("WEEKDAY(MAX('Sales'[OrderDate]), 2)", "date that may be BLANK"),
         ("YEAR(COALESCE(MAX('Sales'[Zoned]), DATE(2000, 1, 1)))", "results of different types"),
         ("MONTH(COALESCE(MAX('Sales'[Clock]), DATE(2000, 1, 1)))", "results of different types"),
         ("YEAR(COALESCE(MAX('Sales'[Amount]), 0))", "YEAR of a number value"),
@@ -253,6 +283,15 @@ _DATE_COLUMNS = (
     # DATEDIFF is a whole number too.
     {"name": "BookedDaysWhole", "type": "calculated", "dataType": "int64",
      "expression": "DATEDIFF([Booked], DATE(2026, 1, 1), DAY)"},
+    # WEEKDAY is a whole number for each return type.
+    {"name": "BookedWeekdayWhole", "type": "calculated", "dataType": "int64",
+     "expression": "WEEKDAY([Booked], 2)"},
+    {"name": "BookedWeekdayType1Whole", "type": "calculated", "dataType": "int64",
+     "expression": "WEEKDAY([Booked])"},
+    {"name": "BookedWeekdayType3Whole", "type": "calculated", "dataType": "int64",
+     "expression": "WEEKDAY([Booked], 3)"},
+    {"name": "BookedWeekdayDecimal", "type": "calculated", "dataType": "decimal",
+     "expression": "WEEKDAY([Booked], 2)"},
 )
 
 
@@ -268,6 +307,15 @@ def test_import_reads_date_and_datetime_columns_from_the_format_string(bim):
     assert whole["OSSIE_SQL_2026"] == "YEAR(booked_on)"
     days = _dialects(_field(document, "BookedDaysWhole"))
     assert days["OSSIE_SQL_2026"] == "DATEDIFF(day, booked_on, DATE '2026-01-01')"
+    # WEEKDAY in an int64 column, for each return type, and in a decimal column.
+    assert _dialects(_field(document, "BookedWeekdayWhole"))["OSSIE_SQL_2026"] == (
+        "EXTRACT(DAYOFWEEK FROM booked_on)")
+    assert _dialects(_field(document, "BookedWeekdayType1Whole"))["OSSIE_SQL_2026"] == (
+        "MOD(EXTRACT(DAYOFWEEK FROM booked_on), 7) + 1")
+    assert _dialects(_field(document, "BookedWeekdayType3Whole"))["OSSIE_SQL_2026"] == (
+        "EXTRACT(DAYOFWEEK FROM booked_on) - 1")
+    assert _dialects(_field(document, "BookedWeekdayDecimal"))["OSSIE_SQL_2026"] == (
+        "EXTRACT(DAYOFWEEK FROM booked_on)")
 
 
 def test_an_annotated_time_column_does_not_translate_year(bim):

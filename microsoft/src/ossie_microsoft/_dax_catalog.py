@@ -444,7 +444,7 @@ CATALOG = {
     "VARX.P": ("T1", "PORTABLE+RULE"),
     "VARX.S": ("T1", "PORTABLE+RULE"),
     "VDB": ("T0", "REFUSE"),
-    "WEEKDAY": ("T0", "EXTENDED-SQL"),
+    "WEEKDAY": ("T0", "PORTABLE+RULE"),
     "WEEKNUM": ("T0", "EXTENDED-SQL"),
     "WINDOW": ("T7", "N/A"),
     "XIRR": ("T1", "REFUSE"),
