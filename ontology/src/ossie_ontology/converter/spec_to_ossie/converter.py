@@ -593,6 +593,7 @@ def _convert_dataset(ds: OssieDataset) -> Dataset:
     return Dataset(
         name=ds.name,
         source=ds.source,
+        metrics=[_convert_metric(metric) for metric in ds.metrics or []],
         fields=fields,
         primary_key=ds.primary_key,
         unique_keys=ds.unique_keys,
@@ -627,6 +628,7 @@ def _convert_join_path(jp: OssieRelationship, lm: SemanticModel) -> JoinPath:
         to_columns.append(field)
     return JoinPath(
         name=jp.name,
+        cardinality=jp.cardinality,
         from_dataset=from_dataset,
         to_dataset=to_dataset,
         from_columns=from_columns,
@@ -639,6 +641,8 @@ def _convert_join_path(jp: OssieRelationship, lm: SemanticModel) -> JoinPath:
 def _convert_metric(m: OssieMetric) -> Metric:
     return Metric(
         name=m.name,
+        display_name=m.display_name,
+        extended_metadata=m.extended_metadata,
         expression=_convert_expression(m.expression),
         description=m.description,
         ai_context=m.ai_context,
