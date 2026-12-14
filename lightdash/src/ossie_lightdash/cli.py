@@ -47,6 +47,8 @@ def _read_document(path: Path) -> OssieSemanticModel:
     try:
         if path.suffix == ".json":
             try:
+                # Check duplicate keys before model_validate_json loses them.
+                # Keep JSON-mode validation for the original input.
                 json.loads(text, object_pairs_hook=unique_json_object)
             except RecursionError as exc:
                 raise ConversionError(f"{path}: not valid JSON: nesting is too deep") from exc

@@ -219,9 +219,15 @@ def test_export_rejects_deeply_nested_json(tmp_path, capsys):
         main(["export", "-i", str(source), "-o", str(output)])
 
     assert error.value.code == 2
-    message = capsys.readouterr().err
-    assert str(source) in message
-    assert "nesting is too deep" in message or "recursion limit" in message
+    # The decoder's nesting limit varies by Python version. If it accepts
+    # this input, the model validator enforces its own limit instead.
+    try:
+        json.loads(source.read_text(encoding="utf-8"))
+    except RecursionError:
+        expected = f"{source}: not valid JSON: nesting is too deep"
+    else:
+        expected = f"{source} is not a valid Ossie document: document: Invalid JSON: recursion limit"
+    assert expected in capsys.readouterr().err
     assert not output.exists()
 
 
