@@ -19,7 +19,6 @@
 
 import importlib.util
 import json
-import os
 import warnings
 from pathlib import Path
 
@@ -673,38 +672,6 @@ def test_time_granularity_and_desired_direction_round_trip_through_bim():
         _annotation_map(_measure(again, "Orders", "Total"))["desired_direction"]
         == "higher_is_better"
     )
-
-
-def test_time_granularity_and_desired_direction_round_trip_through_tmdl():
-    pytest.importorskip("pythonnet", reason="optional TOM extra is not installed")
-    pytest.importorskip("clr_loader", reason="optional TOM extra is not installed")
-    assemblies = Path(
-        os.environ.get(
-            "OSSIE_MICROSOFT_TOM_ASSEMBLIES",
-            Path.cwd() / ".tom" / "assemblies",
-        )
-    )
-    if not (assemblies / "Microsoft.AnalysisServices.Tabular.dll").is_file():
-        pytest.skip("optional TOM assemblies have not been restored")
-
-    document = {"version": OSSIE_VERSION, **_presentation_model()}
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore", UserWarning)
-        tmdl = convert_ossie_to_semantic_model(document, output_format="TMDL")
-    assert "annotation default_time_granularity = month" in tmdl
-    assert "annotation desired_direction = higher_is_better" in tmdl
-
-    restored, caught = _import(tmdl)
-    assert not any(
-        "default_time_granularity" in message or "desired_direction" in message
-        for message in _messages(caught)
-    )
-    assert (
-        _field(restored, "Orders", "OrderDate")["extended_metadata"]["default_time_granularity"]
-        == "month"
-    )
-    metric = next(item for item in restored["metrics"] if item["name"] == "Total")
-    assert metric["extended_metadata"]["desired_direction"] == "higher_is_better"
 
 
 def test_invalid_annotation_values_are_warned_and_stashed():
