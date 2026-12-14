@@ -910,15 +910,16 @@ class TestOssieToMSIMetricConversion:
         assert m.type_params.expr == "amount"
 
 
-def _multi_dialect_expr(*pairs: tuple[OssieDialect, str]) -> OssieExpression:
+def _multi_dialect_expr(*pairs: tuple[OssieDialect, str], sql: str | None = None) -> OssieExpression:
     """Build an expression carrying more than one dialect, in the given order."""
     return OssieExpression(
-        nonportable_dialects=[OssieDialectExpression(dialect=dialect, expression=expr) for dialect, expr in pairs]
+        sql=sql,
+        nonportable_dialects=[OssieDialectExpression(dialect=dialect, expression=expr) for dialect, expr in pairs],
     )
 
 
 _SNOWFLAKE_METRIC = (OssieDialect.SNOWFLAKE, "SUM(orders.amt_snowflake_only)")
-_OSSIE_SQL_METRIC = (OssieDialect.OSSIE_SQL_2026, "SUM(orders.amount)")
+_PORTABLE_SQL_METRIC = "SUM(orders.amount)"
 _ANSI_METRIC = (OssieDialect.ANSI_SQL, "SUM(orders.amount_ansi)")
 
 
@@ -930,41 +931,21 @@ def _doc_with_metric_expression(expression: OssieExpression) -> OssieSemanticMod
 
 
 class TestOssieToMSIDialectSelection:
-    @pytest.mark.parametrize(
-        "order",
-        [
-            (_OSSIE_SQL_METRIC, _SNOWFLAKE_METRIC),
-            (_SNOWFLAKE_METRIC, _OSSIE_SQL_METRIC),
-        ],
-        ids=["ossie_sql_first", "vendor_first"],
-    )
-    def test_ossie_sql_2026_wins_over_a_vendor_dialect_in_either_order(
-        self, order: tuple[tuple[OssieDialect, str], ...]
-    ) -> None:
-        doc = _doc_with_metric_expression(_multi_dialect_expr(*order))
+    def test_the_top_level_sql_wins_over_a_vendor_dialect(self) -> None:
+        doc = _doc_with_metric_expression(_multi_dialect_expr(_SNOWFLAKE_METRIC, sql=_PORTABLE_SQL_METRIC))
 
         result = OssieToMSIConverter().convert(doc).output
 
         assert result.metrics[0].type_params.expr == "amount"
 
-    @pytest.mark.parametrize(
-        "order",
-        [
-            (_ANSI_METRIC, _OSSIE_SQL_METRIC),
-            (_OSSIE_SQL_METRIC, _ANSI_METRIC),
-        ],
-        ids=["ansi_first", "ossie_sql_first"],
-    )
-    def test_ansi_sql_still_takes_precedence_over_ossie_sql_2026(
-        self, order: tuple[tuple[OssieDialect, str], ...]
-    ) -> None:
-        doc = _doc_with_metric_expression(_multi_dialect_expr(*order))
+    def test_ansi_sql_still_takes_precedence_over_the_top_level_sql(self) -> None:
+        doc = _doc_with_metric_expression(_multi_dialect_expr(_ANSI_METRIC, sql=_PORTABLE_SQL_METRIC))
 
         result = OssieToMSIConverter().convert(doc).output
 
         assert result.metrics[0].type_params.expr == "amount_ansi"
 
-    def test_field_expression_prefers_ossie_sql_2026_over_a_vendor_dialect(self) -> None:
+    def test_field_expression_prefers_the_top_level_sql_over_a_vendor_dialect(self) -> None:
         doc = _ossie_doc(
             datasets=[
                 _ossie_dataset(
@@ -973,8 +954,7 @@ class TestOssieToMSIDialectSelection:
                         OssieField(
                             name="region",
                             expression=_multi_dialect_expr(
-                                (OssieDialect.SNOWFLAKE, "region_snowflake_only"),
-                                (OssieDialect.OSSIE_SQL_2026, "region_portable"),
+                                (OssieDialect.SNOWFLAKE, "region_snowflake_only"), sql="region_portable"
                             ),
                         )
                     ],
@@ -1033,28 +1013,21 @@ class TestOssieToMSIDialectSelection:
         assert result.output.semantic_models[0].dimensions[0].expr == "amount * 1.1"
         assert result.issues == []
 
-    def test_the_top_level_sql_wins_over_an_ossie_sql_2026_entry(self) -> None:
-        doc = _doc_with_metric_expression(
-            OssieExpression(
-                sql="SUM(orders.amount)",
-                nonportable_dialects=[
-                    OssieDialectExpression(
-                        dialect=OssieDialect.OSSIE_SQL_2026, expression="SUM(orders.amount_other)"
-                    )
-                ],
-            )
-        )
+    def test_an_ossie_sql_2026_entry_is_opaque(self) -> None:
+        # apache/ossie#868: only the top-level `sql` is portable.
+        doc = _doc_with_metric_expression(_multi_dialect_expr(("OSSIE_SQL_2026", "SUM(orders.amount)")))
 
         result = OssieToMSIConverter().convert(doc)
 
-        assert result.output.metrics[0].type_params.expr == "amount"
+        assert result.output.metrics == []
+        assert ConverterIssue(ConverterIssueType.UNSUPPORTED_METRIC_EXPRESSION, "revenue") in result.issues
 
-    def test_the_first_ossie_sql_2026_entry_wins_when_the_dialect_is_repeated(self) -> None:
+    def test_the_first_entry_of_the_converter_dialect_wins_when_the_dialect_is_repeated(self) -> None:
         # `nonportable_dialects` has no `uniqueItems` constraint, so the same dialect may be listed twice.
         doc = _doc_with_metric_expression(
             _multi_dialect_expr(
-                (OssieDialect.OSSIE_SQL_2026, "SUM(orders.amount)"),
-                (OssieDialect.OSSIE_SQL_2026, "SUM(orders.amount_duplicate)"),
+                (OssieDialect.ANSI_SQL, "SUM(orders.amount)"),
+                (OssieDialect.ANSI_SQL, "SUM(orders.amount_duplicate)"),
             )
         )
 
@@ -1074,8 +1047,7 @@ class TestOssieToMSIDialectSelection:
                         OssieField(
                             name="amount",
                             expression=_multi_dialect_expr(
-                                (OssieDialect.SNOWFLAKE, "amt_snowflake_only"),
-                                (OssieDialect.OSSIE_SQL_2026, "amount_portable"),
+                                (OssieDialect.SNOWFLAKE, "amt_snowflake_only"), sql="amount_portable"
                             ),
                         )
                     ],
@@ -1084,9 +1056,7 @@ class TestOssieToMSIDialectSelection:
             metrics=[
                 OssieMetric(
                     name="revenue",
-                    expression=_multi_dialect_expr(
-                        (OssieDialect.OSSIE_SQL_2026, "SUM(amount_portable)"),
-                    ),
+                    expression=OssieExpression(sql="SUM(amount_portable)"),
                 )
             ],
         )
@@ -1295,7 +1265,7 @@ class TestOssieToMSIReviewRegressions:
                     ],
                 ),
             ],
-            metrics=[_ossie_metric("m", f"MAX({scalar})", dialect=OssieDialect.OSSIE_SQL_2026)],
+            metrics=[OssieMetric(name="m", expression=OssieExpression(sql=f"MAX({scalar})"))],
         )
         result = OssieToMSIConverter().convert(doc)
 
@@ -1328,9 +1298,7 @@ class TestOssieToMSIReviewRegressions:
     def test_review_non_sql_preference_falls_back_to_portable_metric(self, preferred: OssieDialect) -> None:
         doc = _doc_with_metric_expression(
             _multi_dialect_expr(
-                (OssieDialect.DAX, "SUM(Sales[Amount])"),
-                _SNOWFLAKE_METRIC,
-                _OSSIE_SQL_METRIC,
+                (OssieDialect.DAX, "SUM(Sales[Amount])"), _SNOWFLAKE_METRIC, sql=_PORTABLE_SQL_METRIC
             )
         )
         result = OssieToMSIConverter(dialect=preferred).convert(doc)
@@ -1348,7 +1316,7 @@ class TestOssieToMSIReviewRegressions:
         assert result.output.metrics[0].type_params.expr == "amt_snowflake_only"
 
     def test_review_configured_sql_dialect_still_wins_over_portable_alternative(self) -> None:
-        doc = _doc_with_metric_expression(_multi_dialect_expr(_OSSIE_SQL_METRIC, _SNOWFLAKE_METRIC))
+        doc = _doc_with_metric_expression(_multi_dialect_expr(_SNOWFLAKE_METRIC, sql=_PORTABLE_SQL_METRIC))
         result = OssieToMSIConverter(dialect=OssieDialect.SNOWFLAKE).convert(doc)
 
         assert result.issues == []

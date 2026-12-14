@@ -204,12 +204,12 @@ def model_metric_reference_problems(model: Mapping[str, Any]) -> list[str]:
                     # FILTER/OVER still parse and their field references are checked.
                     call.set("expressions", [exp.Literal.number(0)])
                 text = tree.sql(dialect="databricks")
-            probe_metric = {
-                **metric,
-                "expression": {
-                    "nonportable_dialects": [{"dialect": expression.dialect, "expression": text}]
-                },
-            }
+            if expression.dialect == module.PORTABLE_DIALECT:
+                probe_expression = {"sql": text}
+            else:
+                entry = {"dialect": expression.dialect, "expression": text}
+                probe_expression = {"nonportable_dialects": [entry]}
+            probe_metric = {**metric, "expression": probe_expression}
             probe = {**model, "metrics": [probe_metric]}
             problems.extend(str(finding) for finding in module.validate_metric_references(probe))
     return problems

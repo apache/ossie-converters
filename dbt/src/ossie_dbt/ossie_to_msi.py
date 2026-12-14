@@ -83,6 +83,10 @@ from metricflow_semantic_interfaces.type_enums import (
 )
 
 
+# The language of the top-level `sql`; the label this converter gives that expression.
+_PORTABLE_SQL = "OSSIE_SQL_2026"
+
+
 @dataclass(frozen=True)
 class _KeySets:
     primary: Set[str]
@@ -769,36 +773,33 @@ class OssieToMSIConverter:
     ) -> Optional[OssieDialectExpression]:
         """Return the expression for the preferred dialect.
 
-        Preference order: the converter's dialect, then the top-level ``sql``
-        (which wins over an OSSIE_SQL_2026 entry), then OSSIE_SQL_2026, then the
-        first entry available. OSSIE_SQL_2026 is Ossie's portable expression
-        language, based on ANSI SQL:2003 Core, so it is treated as an ANSI_SQL
-        equivalent rather than left to the positional fallback.
+        Preference order: the converter's dialect, then the top-level ``sql``, then
+        the first entry available. The top-level ``sql`` is written in OSSIE_SQL_2026,
+        Ossie's portable expression language, based on ANSI SQL:2003 Core, so it is
+        read as ANSI_SQL is. A ``nonportable_dialects`` entry labelled OSSIE_SQL_2026
+        is opaque (apache/ossie#868), so it is never selected.
         With ``sql_only``, non-SQL entries are excluded before applying that order.
 
         `nonportable_dialects` has no `uniqueItems` constraint, so one dialect may appear
         more than once. The first entry wins in that case, as it already does
-        for the converter's own dialect. The scan is not cut short on an
-        OSSIE_SQL_2026 match because the converter's dialect outranks it and
-        may still appear further down the list.
+        for the converter's own dialect.
         """
-        # The top-level `sql` is written in OSSIE_SQL_2026 and wins over an OSSIE_SQL_2026 entry.
         ossie_sql_expr: Optional[OssieDialectExpression] = (
-            OssieDialectExpression(dialect=OssieDialect.OSSIE_SQL_2026, expression=ossie_expr.sql)
+            OssieDialectExpression(dialect=_PORTABLE_SQL, expression=ossie_expr.sql)
             if ossie_expr.sql is not None
             else None
         )
         first_expr: Optional[OssieDialectExpression] = ossie_sql_expr
 
         for dialect_expr in ossie_expr.nonportable_dialects or []:
+            if dialect_expr.dialect == _PORTABLE_SQL:
+                continue
             if sql_only and self._sql_dialect(dialect_expr.dialect) is None:
                 continue
             if first_expr is None:
                 first_expr = dialect_expr
             if dialect_expr.dialect == self._dialect:
                 return dialect_expr
-            if dialect_expr.dialect == OssieDialect.OSSIE_SQL_2026 and ossie_sql_expr is None:
-                ossie_sql_expr = dialect_expr
 
         if ossie_sql_expr is not None:
             return ossie_sql_expr
@@ -817,7 +818,7 @@ class OssieToMSIConverter:
         }:
             return None
         # The portable core's DATEADD/DATEDIFF unit-first syntax matches this reader.
-        if dialect in {OssieDialect.ANSI_SQL, OssieDialect.OSSIE_SQL_2026}:
+        if dialect in {OssieDialect.ANSI_SQL, _PORTABLE_SQL}:
             return "snowflake"
         reader = dialect.lower()
         try:

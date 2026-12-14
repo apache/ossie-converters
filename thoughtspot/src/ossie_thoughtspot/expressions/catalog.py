@@ -1944,7 +1944,9 @@ def _extract_extraction_syntax_functions(text: str) -> set[str]:
     )
     if not section:
         return set()
-    return set(re.findall(r"\b([A-Z_]+)\(", section.group(1)))
+    # Only the code fences: the prose of the section mentions other functions.
+    fences = re.findall(r"```.*?\n(.*?)```", section.group(1), re.S)
+    return {name for fence in fences for name in re.findall(r"\b([A-Z_]+)\(", fence)}
 
 
 def _extract_null_safe_comparison_operators(text: str) -> set[str]:

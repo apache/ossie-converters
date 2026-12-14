@@ -587,8 +587,8 @@ def test_unresolved_metric_attaches_to_first_dataset():
     ]
 
 
-def test_field_only_ossie_sql_2026_is_exported_without_missing_issue():
-    """A field expressed only in OSSIE_SQL_2026 is exported, with no spurious
+def test_sql_only_field_is_exported_without_missing_issue():
+    """A field expressed only in the top-level sql is exported, with no spurious
     MISSING_DIALECT_EXPRESSION issue (#442)."""
     document = OssieSemanticModel(
         name="m",
@@ -596,7 +596,7 @@ def test_field_only_ossie_sql_2026_is_exported_without_missing_issue():
             OssieDataset(
                 name="orders",
                 source="analytics.sales.orders",
-                fields=[OssieField(name="region", expression=_expr((OssieDialect.OSSIE_SQL_2026, "o_region")))],
+                fields=[OssieField(name="region", expression=OssieExpression(sql="o_region"))],
             )
         ],
     )
@@ -606,8 +606,8 @@ def test_field_only_ossie_sql_2026_is_exported_without_missing_issue():
     assert _issues_of(result, ConverterIssueType.MISSING_DIALECT_EXPRESSION) == []
 
 
-def test_metric_only_ossie_sql_2026_is_exported_without_missing_issue():
-    """A metric expressed only in OSSIE_SQL_2026 is exported as a measure, with no
+def test_sql_only_metric_is_exported_without_missing_issue():
+    """A metric expressed only in the top-level sql is exported as a measure, with no
     spurious MISSING_DIALECT_EXPRESSION issue (#442)."""
     from ossie import OssieMetric
 
@@ -615,7 +615,7 @@ def test_metric_only_ossie_sql_2026_is_exported_without_missing_issue():
         name="m",
         datasets=[OssieDataset(name="orders", source="analytics.sales.orders")],
         metrics=[
-            OssieMetric(name="total_amount", expression=_expr((OssieDialect.OSSIE_SQL_2026, "SUM(orders.amount)")))
+            OssieMetric(name="total_amount", expression=OssieExpression(sql="SUM(orders.amount)"))
         ],
     )
     result = OssieToWisdomConverter().convert(document, exported_at="2026-07-10T00:00:00+00:00")
@@ -624,7 +624,8 @@ def test_metric_only_ossie_sql_2026_is_exported_without_missing_issue():
     assert _issues_of(result, ConverterIssueType.MISSING_DIALECT_EXPRESSION) == []
 
 
-def test_sql_only_field_and_metric_are_dropped_with_missing_issues():
+def test_ossie_sql_2026_entries_are_opaque():
+    """An OSSIE_SQL_2026 entry is opaque (apache/ossie#868), so it is no portable fallback."""
     from ossie import OssieMetric
 
     document = OssieSemanticModel(
@@ -633,16 +634,12 @@ def test_sql_only_field_and_metric_are_dropped_with_missing_issues():
             OssieDataset(
                 name="orders",
                 source="analytics.sales.orders",
-                fields=[OssieField(name="region", expression=OssieExpression(sql="orders.region"))],
+                fields=[OssieField(name="region", expression=_expr(("OSSIE_SQL_2026", "orders.region")))],
             )
         ],
-        metrics=[OssieMetric(name="total_amount", expression=OssieExpression(sql="SUM(orders.amount)"))],
+        metrics=[OssieMetric(name="total_amount", expression=_expr(("OSSIE_SQL_2026", "SUM(orders.amount)")))],
     )
     result = OssieToWisdomConverter().convert(document, exported_at="2026-07-10T00:00:00+00:00")
-    table = _table(result.output, "orders")
-    assert table["columns"] == []
-    assert "formulas" not in table
-    assert "measures" not in table
     assert sorted(issue.element_name for issue in _issues_of(result, ConverterIssueType.MISSING_DIALECT_EXPRESSION)) == [
         "orders.region",
         "total_amount",
@@ -650,8 +647,8 @@ def test_sql_only_field_and_metric_are_dropped_with_missing_issues():
     assert _issues_of(result, ConverterIssueType.METRIC_TABLE_UNRESOLVED) == []
 
 
-def test_ansi_sql_preferred_over_ossie_sql_2026():
-    """ANSI_SQL wins over OSSIE_SQL_2026 when both are present."""
+def test_ansi_sql_preferred_over_the_top_level_sql():
+    """ANSI_SQL wins over the top-level sql when both are present."""
     document = OssieSemanticModel(
         name="m",
         datasets=[
@@ -661,9 +658,11 @@ def test_ansi_sql_preferred_over_ossie_sql_2026():
                 fields=[
                     OssieField(
                         name="region",
-                        expression=_expr(
-                            (OssieDialect.OSSIE_SQL_2026, "portable_region"),
-                            (OssieDialect.ANSI_SQL, "ansi_region"),
+                        expression=OssieExpression(
+                            sql="portable_region",
+                            nonportable_dialects=[
+                                OssieDialectExpression(dialect=OssieDialect.ANSI_SQL, expression="ansi_region")
+                            ],
                         ),
                     )
                 ],
@@ -675,8 +674,8 @@ def test_ansi_sql_preferred_over_ossie_sql_2026():
     assert formulas == {"region": "ansi_region"}
 
 
-def test_native_dialect_preferred_over_ossie_sql_2026():
-    """A native dialect (SNOWFLAKE) wins over OSSIE_SQL_2026 when both are present."""
+def test_native_dialect_preferred_over_the_top_level_sql():
+    """A native dialect (SNOWFLAKE) wins over the top-level sql when both are present."""
     document = OssieSemanticModel(
         name="m",
         datasets=[
@@ -686,9 +685,11 @@ def test_native_dialect_preferred_over_ossie_sql_2026():
                 fields=[
                     OssieField(
                         name="region",
-                        expression=_expr(
-                            (OssieDialect.OSSIE_SQL_2026, "portable_region"),
-                            (OssieDialect.SNOWFLAKE, "snow_region"),
+                        expression=OssieExpression(
+                            sql="portable_region",
+                            nonportable_dialects=[
+                                OssieDialectExpression(dialect=OssieDialect.SNOWFLAKE, expression="snow_region")
+                            ],
                         ),
                     )
                 ],
@@ -701,8 +702,8 @@ def test_native_dialect_preferred_over_ossie_sql_2026():
 
 
 def test_unusable_dialect_still_reports_missing_expression():
-    """A metric whose only dialect matches neither the dataset dialect, ANSI_SQL, nor
-    OSSIE_SQL_2026 still reports MISSING_DIALECT_EXPRESSION and falls back to the first
+    """A metric whose only dialect matches neither the dataset dialect nor ANSI_SQL, and
+    that has no top-level sql, still reports MISSING_DIALECT_EXPRESSION and falls back to the first
     listed expression. Guards the fallback chain against silently accepting any dialect (#442)."""
     from ossie import OssieMetric
 

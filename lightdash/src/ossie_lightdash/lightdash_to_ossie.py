@@ -67,6 +67,10 @@ LIGHTDASH_VENDOR_NAME = "LIGHTDASH"
 
 # Keys that Ossie vocabulary encodes. They must not be copied into the
 # extension, because a stale copy would win on export.
+# The language of the top-level `sql`. An import told that the SQL is written in it
+# writes the top-level `sql`; an OSSIE_SQL_2026 dialect entry is opaque (apache/ossie#868).
+PORTABLE_SQL = "OSSIE_SQL_2026"
+
 _STRUCTURAL_METRIC_KEYS = {"sql", "description", "ai_hint", "name", "model"}
 _STRUCTURAL_DIMENSION_KEYS = {"label", "sql", "ai_hint", "hidden"}
 _STRUCTURAL_JOIN_KEYS = {"join", "sql_on"}
@@ -102,7 +106,9 @@ class _Edge:
         return (*self.columns_key, self.reference)
 
 
-def _expression(expression: str, dialect: OssieDialect) -> OssieExpression:
+def _expression(expression: str, dialect: OssieDialect | str) -> OssieExpression:
+    if dialect == PORTABLE_SQL:
+        return OssieExpression(sql=expression)
     return OssieExpression(
         nonportable_dialects=[OssieDialectExpression(dialect=dialect, expression=expression)]
     )
@@ -264,7 +270,7 @@ class _ModelContext:
                 result.expression,
                 self.dataset_name,
                 self.column_names,
-                dialect=self.dialect.value,
+                dialect=getattr(self.dialect, "value", self.dialect),
             )
         except (SqlglotError, ValueError):
             self.issues.append(
@@ -334,10 +340,11 @@ class LightdashToOssieConverter:
     Lightdash SQL is written for the project's warehouse, and ``dialect``
     labels the emitted expressions with that warehouse's Ossie dialect. Use
     ``ANSI_SQL`` for a warehouse that has no Ossie dialect, such as Postgres
-    or Redshift.
+    or Redshift. Use ``OSSIE_SQL_2026`` for SQL written in the portable
+    language: the expressions are then the top-level ``sql``.
     """
 
-    def __init__(self, dialect: OssieDialect = OssieDialect.ANSI_SQL) -> None:
+    def __init__(self, dialect: OssieDialect | str = OssieDialect.ANSI_SQL) -> None:
         self._dialect = dialect
 
     def convert(
