@@ -530,6 +530,7 @@ class LightdashToOssieConverter:
             if field is not None:
                 fields.append(field)
 
+        source_is_field = any(field.name.casefold() == "source" for field in fields)
         calculated_dimensions = {
             field.name.casefold(): field.name
             for field in fields
@@ -546,6 +547,9 @@ class LightdashToOssieConverter:
                 source_expression = self._source_column_expression(
                     definition, column_name, calculated_dimensions
                 )
+                if source_expression is not None and source_is_field:
+                    issues.append(ConverterIssue(ConverterIssueType.SOURCE_FIELD_COLLISION, metric_name))
+                    source_expression = None
                 if source_expression is None:
                     metrics.append(metric)
                 else:

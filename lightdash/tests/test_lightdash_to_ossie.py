@@ -775,6 +775,28 @@ class TestLightdashToOssie:
             for metric in result.output.metrics
         ] == ["SUM(orders.amount)"]
 
+    @pytest.mark.parametrize("name", ["source", "SOURCE"])
+    def test_source_field_prevents_raw_column_qualification(self, name):
+        model = {
+            "name": "orders",
+            "meta": {"metrics": {"raw_total": {"type": "sum", "sql": "${TABLE}.amount"}}},
+            "columns": [
+                {"name": "amount", "meta": {"dimension": {"sql": "amount_cents / 100"}}},
+                {"name": name},
+            ],
+        }
+
+        result = LightdashToOssieConverter().convert({"models": [model]}, schema="marts")
+
+        assert not result.output.datasets[0].metrics
+        [metric] = result.output.metrics
+        assert metric.expression.nonportable_dialects[0].expression == "SUM(orders.amount)"
+        assert any(
+            issue.issue_type is ConverterIssueType.SOURCE_FIELD_COLLISION
+            and issue.element_name == "raw_total"
+            for issue in result.issues
+        )
+
     def test_chained_and_expression_joins_are_stashed_and_edges_derived(self):
         schema_yml = {
             "models": [
