@@ -57,12 +57,11 @@ ANNOTATION = ("summary", "externalLinks", "relationships")
 SQL_ANNOTATION = ("name", "description", "synonyms", *ANNOTATION)
 NATIVE_HEADER = {"apiVersion": "v1", "kind": "SemanticModel"}
 SEMANTIC_NAME = re.compile(r"[a-z][a-z0-9_]*")
-OSSIE_CARDINALITY = {
+STARBURST_TO_OSSIE_CARDINALITY_MAP = {
     "MANY_TO_ONE": "ManyToOne",
     "ONE_TO_MANY": "OneToMany",
     "ONE_TO_ONE": "OneToOne",
 }
-STARBURST_CARDINALITY = {ossie: native for native, ossie in OSSIE_CARDINALITY.items()}
 
 
 def convert_ossie_to_starburst(text, *, domain=None, skip_unsupported_metrics=False):
@@ -343,7 +342,11 @@ def _export_join(join, datasets):
     if len(sources["from"]) != len(sources["to"]):
         raise ConversionError(f"{name}: join sides have different column counts")
     if "cardinality" in join:
-        cardinality = STARBURST_CARDINALITY[join["cardinality"]]
+        cardinality = next(
+            native
+            for native, ossie in STARBURST_TO_OSSIE_CARDINALITY_MAP.items()
+            if ossie == join["cardinality"]
+        )
     else:
         cardinality = _extension(join).get("cardinality", "MANY_TO_ONE")
         # Older imports stored the native cardinality after reversing the relationship.
@@ -403,12 +406,15 @@ def _import_join(join, dataset_for):
         dataset = dataset_for(columns[0][:-1])
         field_names = [_import_column(dataset, column[-1]) for column in columns]
         sides.append((dataset["name"], field_names))
-    if cardinality not in OSSIE_CARDINALITY:
+    if cardinality not in STARBURST_TO_OSSIE_CARDINALITY_MAP:
         _warn(
             f"{name}: {cardinality or 'unspecified'} cardinality preserved in the STARBURST extension"
         )
         return None
-    result = {"name": name, "cardinality": OSSIE_CARDINALITY[cardinality]}
+    result = {
+        "name": name,
+        "cardinality": STARBURST_TO_OSSIE_CARDINALITY_MAP[cardinality],
+    }
     for side, (dataset_name, field_names) in zip(("from", "to"), sides):
         result[side] = dataset_name
         result[f"{side}_columns"] = field_names
