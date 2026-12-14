@@ -44,6 +44,10 @@ converter/dbt:
   - changed-files:
       - any-glob-to-any-file: 'dbt/**'
 
+converter/drizzle-cube:
+  - changed-files:
+      - any-glob-to-any-file: 'drizzle-cube/**'
+
 converter/gooddata:
   - changed-files:
       - any-glob-to-any-file: 'gooddata/**'

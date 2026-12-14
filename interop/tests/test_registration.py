@@ -38,6 +38,7 @@ ROOT = Path(__file__).resolve().parents[2]
     "name",
     [
         "atlan",
+        "drizzle-cube",
         "gooddata",
         "honeydew",
         "lightdash",
@@ -66,6 +67,7 @@ def test_registered_native_sources_have_real_members(name):
     "fmt",
     [
         "atlan",
+        "drizzle-cube",
         "gooddata",
         "hex",
         "honeydew",
@@ -85,12 +87,21 @@ def test_registered_native_sources_have_real_members(name):
     ],
 )
 def test_metadata_and_logs_do_not_establish_native_content(tmp_path, fmt):
-    directory = fmt in ("hex", "honeydew", "lightdash", "omni", "thoughtspot")
+    directory = fmt in (
+        "drizzle-cube",
+        "hex",
+        "honeydew",
+        "lightdash",
+        "omni",
+        "thoughtspot",
+    )
     file = tmp_path / (
         "empty.table.tml"
         if fmt == "thoughtspot"
         else "empty.view.yaml"
         if fmt == "omni"
+        else "empty.ts"
+        if fmt == "drizzle-cube"
         else "empty.yaml"
     )
     file.write_text(json.dumps({"name": "empty", "description": "no native members"}))
@@ -110,6 +121,28 @@ def test_aml_inspection_counts_source_members_but_not_dataset_or_log(tmp_path):
     content = native_content(tmp_path, "holistics", "directory")
     assert content["members"] == 1
     assert len(content["files"]) == 1
+
+
+def test_drizzle_cube_inspection_counts_dimensions_and_measures_only(tmp_path):
+    (tmp_path / "cubes").mkdir()
+    (tmp_path / "cubes" / "orders.ts").write_text(
+        "export const Orders = defineCube('orders', {\n"
+        "  sql: (ctx) => ({ from: orders }),\n"
+        "  dimensions: {\n"
+        "    id: { name: 'id', type: 'number', sql: orders.id, primaryKey: true },\n"
+        "    status: {\n      name: 'status',\n      synonyms: ['state'],\n"
+        "      type: 'string',\n      sql: orders.status\n    }\n  },\n"
+        "  measures: {\n    count: { name: 'count', type: 'count', sql: orders.id }\n  },\n"
+        "  hierarchies: {\n    h: { name: 'h', title: 'H', levels: ['status'] }\n  },\n"
+        "  joins: {\n    customers: { targetCube: 'customers', relationship: 'belongsTo' }\n  }\n"
+        "})\n"
+    )
+    (tmp_path / "schema.ts").write_text(
+        "export const orders = pgTable('orders', { id: { name: 'id', type: 'x' } })\n"
+    )
+    content = native_content(tmp_path, "drizzle-cube", "directory")
+    assert content["members"] == 3
+    assert content["files"] == [str(tmp_path / "cubes" / "orders.ts")]
 
 
 def test_lookml_inspection_counts_declared_fields_not_comments(tmp_path):

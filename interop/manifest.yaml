@@ -80,6 +80,20 @@ converters:
     output: file
     fixtures:
       orders: interop/fixtures/dbt/semantic_manifest.json
+  drizzle-cube:
+    cwd: drizzle-cube
+    toolchain: uv
+    # Syncs the uv environment, then installs the pinned drizzle-cube npm
+    # package with `npm ci`; Node.js must be on PATH.
+    prepare: [uv, run, --locked, --no-dev, ossie-drizzle-cube, setup]
+    # The fixture's cubes read organisationId from the security context. Braces
+    # are doubled because command arguments are format strings.
+    import: [uv, run, --no-sync, ossie-drizzle-cube, import, -i, '{input}', -o, '{output}', --security-context, '{{"organisationId":1}}']
+    export: [uv, run, --no-sync, ossie-drizzle-cube, export, -i, '{input}', -o, '{output}']
+    native_format: drizzle-cube
+    output: directory
+    fixtures:
+      hr: drizzle-cube/tests/fixtures/hr
   gooddata:
     cwd: gooddata
     toolchain: uv

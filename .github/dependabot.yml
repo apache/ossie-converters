@@ -45,6 +45,7 @@ updates:
       - "/cube"
       - "/databricks"
       - "/dbt"
+      - "/drizzle-cube"
       - "/gooddata"
       - "/honeydew"
       - "/interop"
@@ -72,6 +73,17 @@ updates:
       interval: "weekly"
     groups:
       python-dependencies:
+        patterns:
+          - "*"
+
+  # npm projects. drizzle-cube pins its vendor CLI and the packages the
+  # generated TypeScript imports in package.json / package-lock.json.
+  - package-ecosystem: "npm"
+    directory: "/drizzle-cube"
+    schedule:
+      interval: "weekly"
+    groups:
+      npm-dependencies:
         patterns:
           - "*"
 
