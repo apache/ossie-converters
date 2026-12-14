@@ -115,7 +115,7 @@ _BIGQUERY_BACKTICK_UNESCAPE_RE = re.compile(r"\\([`\\])")
 # Ossie models this" and "this survived in an opaque vendor blob".
 #
 # These catalogues list constructs with *semantic* meaning -- security, navigation,
-# calculation, localization. `isHidden`, a non-empty `displayFolder`, a representable
+# calculation, localization. `isHidden`, `displayFolder`, a representable
 # `summarizeBy`, and the `default_time_granularity` and `desired_direction`
 # annotations are mapped to `extended_metadata` instead of being reported.
 # `formatString` stays in the stash and is not reported, because a warning on every
@@ -452,8 +452,7 @@ def lift_extended_metadata(stash, *, include_aggregation, scope):
     A Power BI ``displayFolder`` separates multiple folders with ``;``. Each folder
     becomes one ``group_labels`` entry. A backslash stays inside that entry: Ossie
     group labels are not a hierarchy, so a nested folder is one label, not a path.
-    Joining the labels with ``;`` reproduces the original folder string. An empty
-    string is not a group label: it stays in the stash so export writes it back.
+    Joining the labels with ``;`` reproduces the original folder string.
 
     ``default_time_granularity`` (columns) and ``desired_direction`` (measures) are
     annotations. A value in the schema enum is lifted; any other value stays in the
@@ -472,7 +471,7 @@ def lift_extended_metadata(stash, *, include_aggregation, scope):
         if isinstance(raw, str):
             if raw:
                 metadata["group_labels"] = raw.split(";")
-                del stash["displayFolder"]
+            del stash["displayFolder"]
         else:
             warn(
                 scope,

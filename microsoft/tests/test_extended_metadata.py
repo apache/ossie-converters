@@ -230,30 +230,12 @@ def test_malformed_presentation_properties_stay_in_the_stash():
     assert read_stash(field)["summarizeBy"] == 1
 
 
-def test_an_empty_display_folder_round_trips():
-    bim = _bim(
-        [_data_column("OrderDate", displayFolder="", isHidden=True)],
-        measures=[{"name": "Total", "expression": "1", "displayFolder": ""}],
-    )
-
-    document, caught = _import(bim)
-
+def test_an_empty_display_folder_is_absent():
+    document, caught = _import(_bim([_data_column("Amount", displayFolder="")]))
     assert _messages(caught) == []
-    field = _field(document, "Orders", "OrderDate")
-    assert read_stash(field)["displayFolder"] == ""
-    assert field["extended_metadata"] == {"hidden": True}
-    metric = document["metrics"][0]
-    assert read_stash(metric)["displayFolder"] == ""
-    assert "extended_metadata" not in metric
-
-    model = {key: value for key, value in document.items() if key != "version"}
-    exported, export_warnings = _export(model)
-
-    assert _messages(export_warnings) == []
-    column = _column(exported, "Orders", "OrderDate")
-    assert column["displayFolder"] == ""
-    assert column["isHidden"] is True
-    assert _measure(exported, "Orders", "Total")["displayFolder"] == ""
+    field = _field(document, "Orders", "Amount")
+    assert "extended_metadata" not in field
+    assert "displayFolder" not in read_stash(field)
 
 
 def test_dataset_and_model_metrics_export_hidden_and_folders():

@@ -433,7 +433,7 @@ including failed output writes, produce an `Error: ...` diagnostic and exit 1.
 | `column.isKey` / `column.isUnique` | `primary_key` / `unique_keys` |
 | temporal `dataType` or `dataCategory: Time` | `field.dimension.is_time` |
 | `column.isHidden` / `measure.isHidden` | `extended_metadata.hidden` on the field, or on the metric (model-level `metrics[]` or dataset-scoped `datasets[].metrics`). Boolean. Omitted when the TMSL property is absent. The schema name is `hidden`, not `Hidden`. |
-| `column.displayFolder` / `measure.displayFolder` | `extended_metadata.group_labels` on the field or metric. `;` separates folders into distinct labels. A `\` stays inside one label, because group labels are not a hierarchy. Joining the labels with `;` restores the folder string. An empty string is not a group label: it stays in the Power BI stash and export writes it back. |
+| `column.displayFolder` / `measure.displayFolder` | `extended_metadata.group_labels` on the field or metric. `;` separates folders into distinct labels. A `\` stays inside one label, because group labels are not a hierarchy. Joining the labels with `;` restores the folder string. |
 | `column.summarizeBy` | field `extended_metadata.default_aggregation` only (not metrics): `sum`, `average`→`avg`, `min`, `max`, `count`, `distinctCount`→`count_distinct`, `none`→`none`. `default` and unknown values are omitted, with a warning, and kept in the stash. On export, `median`, `stddev`, and `variance` have no `summarizeBy` and are omitted with a warning. |
 | column annotation `default_time_granularity` | field `extended_metadata.default_time_granularity`: `day`, `week`, `month`, `quarter`, `year`, `auto`. Written only when present, as `annotation default_time_granularity = month`. A value outside the enum stays in the stash and is reported. |
 | measure annotation `desired_direction` | metric `extended_metadata.desired_direction` (model-level `metrics[]` or dataset-scoped `datasets[].metrics`): `higher_is_better`, `lower_is_better`, `neutral`. Written only when present. A value outside the enum stays in the stash and is reported. |
@@ -485,12 +485,11 @@ Nothing is discarded silently. The converter follows the two rules in
    `POWER_BI` `nonportable_extensions` entry, alongside excluded tables, measures without
    expressions, and skipped relationships. This is a deny-list, not an allow-list: a
    TMSL property this converter has never heard of is preserved too, rather than
-   silently dropped. `isHidden`, a non-empty `displayFolder`, and a `summarizeBy`
-   Ossie can represent are the exception: they are written only to
-   `extended_metadata`, not duplicated in the stash. An empty `displayFolder` stays
-   in the stash. `summarizeBy` `default` or an unknown value stays in the stash,
-   because omitting `default_aggregation` means "no preference" and must not be
-   confused with `none`. A `default_time_granularity` or `desired_direction`
+   silently dropped. `isHidden`, `displayFolder`, and a `summarizeBy` Ossie can
+   represent are the exception: they are written only to `extended_metadata`, not
+   duplicated in the stash. `summarizeBy` `default` or an unknown value stays in the
+   stash, because omitting `default_aggregation` means "no preference" and must not
+   be confused with `none`. A `default_time_granularity` or `desired_direction`
    annotation is lifted the same way when its value is in the schema enum; any
    other value stays in the stash and is reported. On export, `extended_metadata`
    wins over a stashed copy of the same property and those two keys are written
