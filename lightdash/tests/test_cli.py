@@ -254,3 +254,19 @@ def test_exported_project_compiles_with_the_lightdash_cli(tmp_path):
     output = completed.stdout + completed.stderr
     assert completed.returncode == 0, output
     assert "Compiled 5 explores, SUCCESS=5 ERRORS=0" in output, output
+
+@pytest.mark.parametrize("suffix", [".yaml", ".json"])
+def test_export_rejects_python_relationship_key(tmp_path, capsys, suffix):
+    source = Path(__file__).resolve().parents[2] / "ossie/examples/renamed_fields.yaml"
+    document = yaml.safe_load(source.read_text(encoding="utf-8"))
+    rel = document["relationships"][0]
+    rel["from_dataset"] = rel.pop("from")
+    model = tmp_path / f"model{suffix}"
+    model.write_text(json.dumps(document) if suffix == ".json" else yaml.safe_dump(document), encoding="utf-8")
+    output = tmp_path / "project"
+
+    with pytest.raises(SystemExit) as error:
+        main(["export", "-i", str(model), "-o", str(output)])
+    assert error.value.code == 2
+    assert "relationships.0.from" in capsys.readouterr().err
+    assert not output.exists()

@@ -96,3 +96,31 @@ def test_from_databricks_keeps_a_portable_model():
     result = convert_ossie_model_from_databricks(fixture("sources.ossie.yaml"))
     assert yaml.safe_load(result.value) == yaml.safe_load(fixture("sources.ossie.yaml"))
     assert result.warnings == []
+
+
+def test_from_databricks_reports_an_expression_with_no_databricks_entry():
+    """A misspelled dialect is not read, so the expression gets no `sql`, and that is reported."""
+    model = yaml.safe_load(fixture("sources.ossie.yaml"))
+    field = model["datasets"][0]["fields"][0]
+    field["expression"] = {
+        "nonportable_dialects": [{"dialect": "DATABRICKS_SQL", "expression": "o_orderkey"}]
+    }
+    result = convert_ossie_model_from_databricks(model)
+    assert yaml.safe_load(result.value)["datasets"][0]["fields"][0] == field
+    path = f"datasets[{model['datasets'][0]['name']}].fields[{field['name']}]"
+    assert warnings_of(result) == [
+        f"[PORTABLE_EXPRESSION_MISSING] at {path}: no DATABRICKS entry and no sql; "
+        "DATABRICKS_SQL is not a dialect Ossie knows; did you mean DATABRICKS?"
+    ]
+
+
+def test_from_databricks_does_not_report_an_entry_of_a_known_dialect():
+    """An ANSI_SQL entry is not read, as documented, and that is not a problem to report."""
+    model = yaml.safe_load(fixture("sources.ossie.yaml"))
+    field = model["datasets"][0]["fields"][0]
+    field["expression"] = {
+        "nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": "o_orderkey"}]
+    }
+    result = convert_ossie_model_from_databricks(model)
+    assert yaml.safe_load(result.value)["datasets"][0]["fields"][0] == field
+    assert result.warnings == []

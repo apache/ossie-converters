@@ -32,7 +32,7 @@ that must be proven exact.
 
 The measure is parsed in full (``_dax_parser``), so anything outside the translated
 set is refused by name, with the reason recorded for that function in
-``_dax_catalog``.
+``_dax_catalog``, or a more specific one from the refusal tables below.
 
 What is translated
 ------------------
@@ -64,8 +64,9 @@ and, each by a rule that makes it exact:
 
 and the X-iterators over a table named directly: ``SUMX(T, e)`` -> ``SUM(e)``, likewise
 ``AVERAGEX`` (``AVG``), ``MINX`` / ``MAXX``, ``COUNTX`` (``COUNT``, not over TRUE/FALSE),
-``MEDIANX``, ``PERCENTILEX.INC`` (``PERCENTILE_CONT ... WITHIN GROUP``), ``STDEVX.S`` and
-``VARX.S``. ``STDEVX.P`` and ``VARX.P`` are refused for the same reason as ``STDEV.P``.
+``COUNTAX`` (``COUNT``, TRUE/FALSE included, as ``COUNTA`` counts them), ``MEDIANX``,
+``PERCENTILEX.INC`` (``PERCENTILE_CONT ... WITHIN GROUP``), ``STDEVX.S`` and ``VARX.S``.
+``STDEVX.P`` and ``VARX.P`` are refused for the same reason as ``STDEV.P``.
 The row expression ``e`` is translated in the row context of ``T``:
 ``T[col]`` is the column's value on the row, and the BLANK rules above apply per row. DAX
 skips BLANK results as SQL skips NULL. ``e`` may read only columns of ``T`` (another table
@@ -124,8 +125,11 @@ they return for BLANK: ``ABS``, ``SIGN``, ``SQRT``, ``POWER``, ``EXP``, ``LN``, 
 number)`` (base 10 when omitted, ``LOG10``); ``INT`` -> ``FLOOR``; ``TRUNC`` and ``ROUNDDOWN``
 -> ``TRUNC(x, d)``; ``QUOTIENT`` -> ``TRUNC(CAST(n AS DOUBLE) / d, 0)``; and ``MOD``, whose
 result takes the sign of the divisor, -> ``n - d * FLOOR(CAST(n AS DOUBLE) / d)`` (the
-documented identity; SQL ``MOD`` takes the sign of the dividend). ``MOD`` and ``QUOTIENT``
-force true division so an engine that truncates integer division gives the same result.
+documented identity; SQL ``MOD`` takes the sign of the dividend); ``EVEN``, which rounds
+away from zero to an even integer, -> ``2 * SIGN(x) * CEIL(CAST(ABS(x) AS DOUBLE) / 2)``;
+``ISO.CEILING(x)``, and ``ISO.CEILING(x, 1)``, -> ``CEIL(x)``; and ``SQRTPI(x)`` ->
+``SQRT(x * PI())``. ``MOD``, ``QUOTIENT`` and ``EVEN`` force true division so an engine
+that truncates integer division gives the same result.
 
 and text functions, again only for arguments that can never be BLANK (a text literal,
 ``COALESCE(x, "")``, a column that is not nullable), for the same reason: ``LEFT`` /
@@ -138,6 +142,10 @@ and date functions, only for a date that can never be BLANK (DAX reads a BLANK d
 December 1899, so ``YEAR(BLANK())`` is 1899, where SQL gives NULL): ``YEAR``, ``QUARTER``,
 ``MONTH`` and ``DAY`` of a date or datetime, and ``HOUR``, ``MINUTE`` and ``SECOND`` of a
 datetime (DAX gives 0 for a date-only value, while the spec's ``HOUR`` takes a timestamp);
+``WEEKDAY(date, t)`` for a date that can never be BLANK and a literal ``t`` of 1, 2 or 3
+(default 1), by the spec's ``EXTRACT(DAYOFWEEK FROM date)``, the ISO day number (Monday 1 ..
+Sunday 7): ``t`` = 2 is that day, ``t`` = 3 is that day minus 1, and ``t`` = 1 is
+``MOD(day, 7) + 1`` (Sunday 1 .. Saturday 7); the other return types are refused;
 ``DATE(y, m, d)`` with integer literals for a valid date from 1900 on -> ``DATE 'YYYY-MM-DD'``
 (DAX shifts earlier years and rolls out-of-range months and days over);
 ``EDATE(date, n)`` -> ``DATEADD(month, n, date)`` for a date-only value and an integer
@@ -167,7 +175,8 @@ of its own table (row context). The same rules apply, plus:
 * A column declared ``int64`` holds a whole number and one declared ``decimal`` a fixed
   decimal (four decimal places). Such a column is translated only when its expression
   is one already, by DAX's own typing, so that no conversion is needed: an integer
-  literal, an ``int64`` column, ``LEN`` and the date parts are whole numbers, a
+  literal, an ``int64`` column, ``LEN``, the date parts, ``DATEDIFF`` and ``WEEKDAY`` are
+  whole numbers, a
   ``decimal`` column is a fixed decimal, ``+``, ``-`` and ``*`` of whole numbers give a
   whole number, and ``+`` and ``-`` of fixed decimals and whole numbers, and ``*`` of a
   fixed decimal and a whole number, give a fixed decimal. A whole number also fits a
@@ -243,7 +252,9 @@ What is refused (and why, so the refusal is defensible)
   ``ROUNDUP``: later tiers. A math function over a value that may be BLANK.
 * Every other function, with the reason ``_dax_catalog`` records for it (a later
   tier of this converter, a feature the specification does not define yet, or no
-  portable form at all).
+  portable form at all), unless a refusal table here gives it a more specific one:
+  ``_SEMANTIC_MISMATCH``, ``_MATH_REFUSED``, ``_LONG_TAIL_REFUSED``, ``_TEXT_REFUSED``,
+  ``_DATE_REFUSED`` and ``_CONTEXT_REFUSED``. These win over a ``PORTABLE`` verdict.
 * A column that is not fully qualified as ``Table[Column]``, a column that does not
   resolve to exactly one dataset field, and a table or column name that would need
   SQL quoting.
@@ -358,7 +369,7 @@ TRANSLATED_FUNCTIONS = frozenset(_AGGREGATES) | frozenset(
     "TRUE", "FALSE", "AND", "OR", "NOT",
     "LEFT", "RIGHT", "MID", "LEN", "UPPER", "LOWER", "CONCATENATE",
     "YEAR", "QUARTER", "MONTH", "DAY", "HOUR", "MINUTE", "SECOND", "DATE", "EDATE",
-    "EOMONTH", "DATEDIFF",
+    "EOMONTH", "DATEDIFF", "WEEKDAY",
 } | frozenset(("COUNT", "DISTINCTCOUNT", "MEDIAN", "PERCENTILE.INC", "STDEV.S", "VAR.S")) | (
     frozenset(("SUMX", "AVERAGEX", "MINX", "MAXX", "COUNTX", "MEDIANX", "PERCENTILEX.INC",
                "STDEVX.S", "VARX.S"))) | frozenset(("EVEN", "ISO.CEILING", "SQRTPI", "COUNTAX"))
@@ -994,11 +1005,15 @@ class _Translator:
                     "places of at least 0: the spec defines ROUND(x, d) for d decimal places"
                 )
         if node.name == "ISO.CEILING" and len(node.args) == 2:
-            raise _RefusedError(
-                "ISO.CEILING with a significance is not translated: rounding to a multiple "
-                "divides and multiplies, which is not exact in floating point (ISO.CEILING "
-                "with the default significance, a whole number, is)"
-            )
+            # A significance of 1 rounds up to a whole number, as the default does.
+            significance = node.args[1]
+            if not (isinstance(significance, Number) and float(significance.text) == 1):
+                raise _RefusedError(
+                    "ISO.CEILING with a significance other than 1 is not translated: "
+                    "rounding to a multiple divides and multiplies, which is not exact in "
+                    "floating point (with no significance, or 1, it rounds up to a whole "
+                    "number, which is)"
+                )
         args = [self.number(arg, variables) for arg in node.args]
         if any(arg.nullable for arg in args):
             raise _RefusedError(
@@ -1182,6 +1197,38 @@ class _Translator:
                 f"DATE_TRUNC('month', {value.text}))) AS DATE)")
         return _Sql(text, _ATOM, False, _DATE)
 
+    def weekday(self, node, variables):
+        """WEEKDAY(date, return_type) from the spec's ISO day number, DAYOFWEEK.
+
+        DAYOFWEEK is Monday 1 .. Sunday 7 (apache/ossie#848). DAX return type 2 is the same
+        numbering; type 3 (Monday 0) is that minus 1; type 1 (Sunday 1 .. Saturday 7) is
+        MOD(ISO, 7) + 1: Sunday's ISO 7 gives 0 + 1, Saturday's 6 gives 6 + 1. MOD is only
+        taken over these positive values, so the sign convention of MOD does not matter.
+        """
+        if len(node.args) not in (1, 2):
+            raise _RefusedError("WEEKDAY takes 1 or 2 arguments")
+        return_type = 1
+        if len(node.args) == 2:
+            arg = node.args[1]
+            if not (isinstance(arg, Number) and _INTEGER.fullmatch(arg.text)):
+                raise _RefusedError(
+                    "WEEKDAY is translated only with a literal return_type (1, 2 or 3)"
+                )
+            return_type = int(arg.text)
+        if return_type not in (1, 2, 3):
+            raise _RefusedError(
+                f"WEEKDAY return_type {return_type} is not translated: only 1, 2 and 3 are, "
+                "and the 11 to 17 numbering is a later tier"
+            )
+        value = self.date_value(node.args[0], variables, "WEEKDAY")
+        iso_day = f"EXTRACT(DAYOFWEEK FROM {value.text})"
+        # Every return type is a whole number: EXTRACT and MOD of integers are integers.
+        if return_type == 2:
+            return _Sql(iso_day, _ATOM, False, _NUM, _WHOLE)
+        if return_type == 3:
+            return _Sql(f"{iso_day} - 1", _ADD, False, _NUM, _WHOLE)
+        return _Sql(f"MOD({iso_day}, 7) + 1", _ADD, False, _NUM, _WHOLE)
+
     # --- row context ------------------------------------------------------------
 
     def row_column(self, name):
@@ -1342,9 +1389,18 @@ def _log(texts, args):
 def _even(texts, args):
     # DAX EVEN rounds away from zero to the nearest even integer, and returns 0 for 0. The
     # sign times the ceiling of half the absolute value does that: 2.5 -> 2 * CEIL(1.25) = 4,
-    # -2.5 -> -4, 0 -> 0. Halving and doubling are exact in binary floating point.
+    # -2.5 -> -4, 0 -> 0. Halving and doubling are exact in binary floating point. The
+    # division is forced to be true division, as for MOD: an engine that truncates 3 / 2
+    # for integers would give EVEN(3) = 2.
     n = texts[0]
-    return f"2 * SIGN({n}) * CEIL(ABS({n}) / 2)", _MUL
+    return f"2 * SIGN({n}) * CEIL(CAST(ABS({n}) AS DOUBLE) / 2)", _MUL
+
+
+def _iso_ceiling(texts, args):
+    # ISO.CEILING(x) and ISO.CEILING(x, 1) round up to the nearest integer, toward positive
+    # infinity for negative x too, which is SQL CEIL. Another significance is refused in
+    # math().
+    return f"CEIL({texts[0]})", _ATOM
 
 
 def _sqrtpi(texts, args):
@@ -1356,9 +1412,7 @@ def _sqrtpi(texts, args):
 _MATH_FUNCTIONS = {
     "ABS": ({1}, _call("ABS")),
     "EVEN": ({1}, _even),
-    # ISO.CEILING(x) with no significance rounds up to the nearest integer, toward positive
-    # infinity for negative x too, which is SQL CEIL. A significance is refused in math().
-    "ISO.CEILING": ({1, 2}, _call("CEIL")),
+    "ISO.CEILING": ({1, 2}, _iso_ceiling),
     "SQRTPI": ({1}, _sqrtpi),
     "SIGN": ({1}, _call("SIGN")),
     "SQRT": ({1}, _call("SQRT")),
@@ -1398,9 +1452,10 @@ _HYPERBOLIC_REASON = (
     "for large arguments and cancels for small ones, so it is not exact"
 )
 _FINANCIAL_REASON = (
-    "is a financial function with no OSSIE_SQL_2026 form: its result is a closed-form "
-    "expression with a division by the rate or the period count (undefined at zero) and "
-    "sign and timing conventions, which the translator does not reproduce"
+    "is a financial function, which OSSIE_SQL_2026 does not have: DAX raises an error on "
+    "arguments outside its domain (for example a period count or fraction below 1, or a "
+    "rate or price of zero or less), and some financial functions also follow payment "
+    "timing, cash-flow sign or 360-day conventions; the translator reproduces none of these"
 )
 _LONG_TAIL_REFUSED = {
     "ODD": "ODD is refused: DAX rounds a value away from zero to the nearest odd integer, "
@@ -1483,7 +1538,7 @@ _TEXT_REFUSED = {
     "the spec's REPLACE replaces every occurrence of a string, so the two differ on the same "
     "input",
     # The DAX reference has no page for these two (the URLs return 404), so their behaviour
-    # cannot be checked against DAX; the catalogue's PORTABLE+RULE entries are unverified.
+    # cannot be checked against DAX; the catalogue's PORTABLE entries are unverified.
     "LTRIM": "LTRIM has no page in the DAX function reference, so its DAX behaviour cannot be "
     "checked against the spec's LTRIM",
     "RTRIM": "RTRIM has no page in the DAX function reference, so its DAX behaviour cannot be "
@@ -1504,6 +1559,7 @@ _DATE_FUNCTIONS = {
     "EDATE": "edate",
     "EOMONTH": "eomonth",
     "DATEDIFF": "datediff",
+    "WEEKDAY": "weekday",
 }
 
 #: DAX DATEDIFF intervals and the part of the spec's DATEDIFF for each. Both count the
@@ -1545,8 +1601,8 @@ _CONTEXT_REFUSED = {
     "SELECTEDVALUE": "SELECTEDVALUE returns the one value of a column in the filter context, "
     "or an alternate result, so it depends on the filter context, which a metric expression "
     "does not have",
-    "RELATED": "RELATED follows a relationship to a column of another table, which a field "
-    "expression cannot express (a column of another table is refused for the same reason)",
+    "RELATED": "RELATED follows a relationship to a column of another table, which is a "
+    "later tier (a column of another table is refused for the same reason)",
     "FIRSTDATE": "FIRSTDATE returns the first date of a dates column in the filter context, "
     "which a metric expression does not have (it is a time-intelligence function)",
     "LASTDATE": "LASTDATE returns the last date of a dates column in the filter context, which "

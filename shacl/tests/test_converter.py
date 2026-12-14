@@ -29,9 +29,11 @@ from __future__ import annotations
 import json
 import warnings
 
+import ohi_linkml
 import pytest
 from pyshacl import validate
 from rdflib import RDF, SH, Graph, Literal, Namespace, URIRef
+from rdflib.compare import isomorphic
 
 from ossie.models import OssieOntologyModel
 from ossie_ontology.converter.ossie_to_spec.converter import OssieToSpecConverter
@@ -46,12 +48,20 @@ PEOPLE = Namespace("https://example.org/people/")
 # collecting, and that namespace warns on every unknown one.
 XSD_DECIMAL = URIRef("http://www.w3.org/2001/XMLSchema#decimal")
 
-# The converter suite runs against both submodule pins. Before Ossie #850 the
-# document uses `ontology` / `concept`; after it, it uses `concepts` / `name`.
-def _people_spec_data() -> dict[str, object]:
-    legacy_shape = "concepts" not in OssieOntologyModel.model_fields
-    list_key = "ontology" if legacy_shape else "concepts"
-    name_key = "concept" if legacy_shape else "name"
+# Whether the installed `ossie` package reads the shape from apache/ossie#850.
+# CI only checks out the pinned submodule, so the fixtures follow whichever
+# shape it reads. The `_linkml_compatible_json` tests cover the other shape
+# on any pin.
+PINNED_OSSIE_READS_CONCEPTS = "concepts" in OssieOntologyModel.model_fields
+
+
+def _people_document(*, current: bool) -> dict[str, object]:
+    """A small ontology with a subtype, a mandatory relationship and an optional one.
+
+    *current* picks the shape from apache/ossie#850: `concepts` and `name`
+    instead of `ontology` and `concept`. A role's `concept` is the same in both.
+    """
+    list_key, name_key = ("concepts", "name") if current else ("ontology", "concept")
     concepts = [
         {name_key: "Name", "type": "ValueType", "extends": ["String"]},
         {name_key: "Salary", "type": "ValueType", "extends": ["Decimal"]},
@@ -113,7 +123,9 @@ def _property_shape(shapes: Graph, node_shape: URIRef, path: URIRef):
 
 @pytest.fixture(scope="module")
 def people_spec() -> OssieOntologyModel:
-    return OssieOntologyModel.from_ossie_json(json.dumps(_people_spec_data()))
+    return OssieOntologyModel.from_ossie_json(
+        json.dumps(_people_document(current=PINNED_OSSIE_READS_CONCEPTS))
+    )
 
 
 @pytest.fixture(scope="module")
@@ -140,27 +152,27 @@ def test_every_entity_type_gets_a_node_shape(flights_model: OssieOntology, fligh
 
 
 def test_current_concept_keys_are_adapted_for_linkml():
-    document = {
-        "version": "0.3.0.dev0",
-        "name": "People",
-        "concepts": [{
-            "name": "Person",
-            "type": "EntityType",
-            "relationships": [{"name": "friend", "roles": [{"concept": "Person"}]}],
-        }],
-    }
+    # Only the concept list and each concept's own name are renamed. The
+    # roles' `concept` references are left as they are.
+    current = json.dumps(_people_document(current=True))
+    assert json.loads(_linkml_compatible_json(current)) == _people_document(current=False)
 
-    converted = json.loads(_linkml_compatible_json(json.dumps(document)))
 
-    assert converted == {
-        "version": "0.3.0.dev0",
-        "name": "People",
-        "ontology": [{
-            "concept": "Person",
-            "type": "EntityType",
-            "relationships": [{"name": "friend", "roles": [{"concept": "Person"}]}],
-        }],
-    }
+def test_a_legacy_document_reaches_linkml_unchanged():
+    legacy = json.dumps(_people_document(current=False))
+    assert _linkml_compatible_json(legacy) == legacy
+
+
+def test_linkml_reads_the_adapted_document_like_the_legacy_one():
+    # Skips the pinned `ossie` package and hands both documents straight to
+    # LinkML, as `_convert_spec` does, so it covers the new shape on any pin.
+    def shapes(document: str) -> Graph:
+        with ohi_linkml.load_ossie(document, schema_id="https://example.org/people") as schema:
+            return Graph().parse(data=schema.shacl(format="ttl"), format="turtle")
+
+    adapted = shapes(_linkml_compatible_json(json.dumps(_people_document(current=True))))
+    assert (PEOPLE.Employee, RDF.type, SH.NodeShape) in adapted
+    assert isomorphic(adapted, shapes(json.dumps(_people_document(current=False))))
 
 
 def test_relationship_becomes_a_property_shape(flights_shapes: Graph):

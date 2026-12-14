@@ -424,6 +424,15 @@ class OssieToLightdashConverter:
         joins_by_dataset: Dict[str, List[Dict[str, Any]]] = {}
         references_by_dataset: Dict[str, JoinReferences] = {}
         joined_pairs: Set[Tuple[str, str]] = set()
+        field_names = {
+            ds.name: {field.name.casefold(): field.name for field in ds.fields or []}
+            for ds in semantic_model.datasets or []
+        }
+
+        def dimension_ref(dataset: str, model: str, column: str) -> str:
+            name = field_names[dataset].get(column.casefold(), column)
+            return f"${{{model}.{name}}}"
+
         for relationship in semantic_model.relationships or []:
             from_model_name = model_name_by_dataset.get(relationship.from_dataset)
             to_model_name = model_name_by_dataset.get(relationship.to)
@@ -450,7 +459,8 @@ class OssieToLightdashConverter:
             joined_pairs.add(pair)
             join_reference = alias or to_model_name
             sql_on = " AND ".join(
-                f"${{{from_model_name}.{from_column}}} = ${{{join_reference}.{to_column}}}"
+                f"{dimension_ref(relationship.from_dataset, from_model_name, from_column)} = "
+                f"{dimension_ref(relationship.to, join_reference, to_column)}"
                 for from_column, to_column in zip(
                     relationship.from_columns, relationship.to_columns
                 )
@@ -667,10 +677,17 @@ class OssieToLightdashConverter:
                 is_column_reference(inner)
                 and not source_column
                 and inner_qualifier in (None, target_dataset)
-                and strip_qualifier(inner) in columns_by_dataset[target_dataset]
             ):
-                target_column = strip_qualifier(inner)
-            else:
+                name = strip_qualifier(inner)
+                columns = columns_by_dataset[target_dataset]
+                if name in columns:
+                    target_column = name
+                else:
+                    folded = name.casefold()
+                    matches = [col for col in columns if col.casefold() == folded]
+                    if len(matches) == 1:
+                        target_column = matches[0]
+            if target_column is None:
                 definition["sql"] = ossie_sql_to_lightdash(
                     inner,
                     target_dataset,

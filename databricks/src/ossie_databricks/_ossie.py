@@ -21,6 +21,7 @@ The package reuses `validation/validate.py` instead of re-implementing Ossie's c
 validator comes from `$OSSIE_REPO`, the installed bundle, or the source checkout.
 """
 
+import difflib
 import importlib.util
 import os
 import sys
@@ -113,6 +114,19 @@ def check(model: Mapping[str, Any], what: str) -> None:
     errors = validate(model)
     if errors:
         raise ConversionError(f"{what} is not a valid Ossie model:\n  " + "\n  ".join(errors))
+
+
+def unknown_dialect_message(dialect: str) -> str | None:
+    """Why a dialect name the Ossie validator does not know is not read, or None for a known one.
+
+    As in the validator, only a close match is suggested, so a new dialect gets no spurious hint.
+    """
+    known = _validator().KNOWN_DIALECTS
+    if dialect in known:
+        return None
+    message = f"{dialect} is not a dialect Ossie knows"
+    suggestion = difflib.get_close_matches(dialect, known, n=1, cutoff=0.8)
+    return message + (f"; did you mean {suggestion[0]}?" if suggestion else "")
 
 
 def sql_expression_tree(text: str, dialect: str) -> exp.Expression | None:

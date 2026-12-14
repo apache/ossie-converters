@@ -58,9 +58,10 @@ def _parses_everywhere(sql):
 @pytest.mark.parametrize(
     ("dax", "sql"),
     [
-        ("EVEN(3)", "2 * SIGN(3) * CEIL(ABS(3) / 2)"),
-        ("EVEN(-1.5)", "2 * SIGN(-1.5) * CEIL(ABS(-1.5) / 2)"),
+        ("EVEN(3)", "2 * SIGN(3) * CEIL(CAST(ABS(3) AS DOUBLE) / 2)"),
+        ("EVEN(-1.5)", "2 * SIGN(-1.5) * CEIL(CAST(ABS(-1.5) AS DOUBLE) / 2)"),
         ("ISO.CEILING(4.42)", "CEIL(4.42)"),
+        ("ISO.CEILING(4.42, 1)", "CEIL(4.42)"),
         ("SQRTPI(2)", "SQRT(2 * PI())"),
         ("SQRTPI(1 + 1)", "SQRT((1 + 1) * PI())"),
         ("COUNTAX('Sales', 'Sales'[Customer])", "COUNT(Sales.Customer)"),
@@ -78,10 +79,11 @@ def test_translates_the_new_functions_in_measures(dax, sql):
 @pytest.mark.parametrize(
     ("dax", "sql"),
     [
-        ("EVEN([Qty])", "2 * SIGN(qty) * CEIL(ABS(qty) / 2)"),
+        ("EVEN([Qty])", "2 * SIGN(qty) * CEIL(CAST(ABS(qty) AS DOUBLE) / 2)"),
         ("ISO.CEILING([Qty])", "CEIL(qty)"),
+        ("ISO.CEILING([Qty], 1.0)", "CEIL(qty)"),
         ("SQRTPI([Qty])", "SQRT(qty * PI())"),
-        ("EVEN([Qty]) + 1", "2 * SIGN(qty) * CEIL(ABS(qty) / 2) + 1"),
+        ("EVEN([Qty]) + 1", "2 * SIGN(qty) * CEIL(CAST(ABS(qty) AS DOUBLE) / 2) + 1"),
     ],
 )
 def test_translates_the_new_functions_in_calculated_columns(dax, sql):
@@ -95,7 +97,10 @@ def test_even_composes_under_multiplication_with_parentheses():
     translated, reason = translate_measure("EVEN(3) * EVEN(-3)", resolve)
     assert reason is None
     # The right operand of * is parenthesised, as the translator does for an equal precedence.
-    assert translated == "2 * SIGN(3) * CEIL(ABS(3) / 2) * (2 * SIGN(-3) * CEIL(ABS(-3) / 2))"
+    assert translated == (
+        "2 * SIGN(3) * CEIL(CAST(ABS(3) AS DOUBLE) / 2)"
+        " * (2 * SIGN(-3) * CEIL(CAST(ABS(-3) AS DOUBLE) / 2))"
+    )
 
 
 # --- refusals -------------------------------------------------------------------
@@ -167,15 +172,32 @@ def test_long_tail_numeric_functions_are_refused_by_name(dax):
     assert reason.startswith(dax.split("(")[0].upper())
 
 
-def test_financial_refusal_explains_the_rate_and_the_conventions():
-    _, reason = translate_measure("PMT(0.05, 10, 1000)", resolve)
-    assert "financial function" in reason
-    assert "division by the rate" in reason
+@pytest.mark.parametrize(
+    "dax",
+    [
+        "PMT(0.05, 10, 1000)",
+        "SLN(1000, 100, 5)",
+        "DOLLARDE(1.02, 16)",
+        "TBILLPRICE(DATE(2024, 3, 31), DATE(2024, 6, 1), 0.09)",
+    ],
+)
+def test_financial_refusal_holds_for_every_financial_function(dax):
+    # One reason covers all twenty, so it names what they share (DAX's argument checks)
+    # and not a division by the rate, which DOLLARDE, DOLLARFR and TBILLPRICE do not have.
+    _, reason = translate_measure(dax, resolve)
+    assert reason.startswith(dax.split("(")[0] + " is a financial function")
+    assert "arguments outside its domain" in reason
+    assert "division by the rate" not in reason
 
 
-def test_iso_ceiling_with_a_significance_is_refused():
-    _, reason = translate_measure("ISO.CEILING(4.42, 0.05)", resolve)
-    assert "significance" in reason
+@pytest.mark.parametrize(
+    "dax",
+    ["ISO.CEILING(4.42, 0.05)", "ISO.CEILING(4.42, 2)", "ISO.CEILING(4.42, COALESCE(1, 0))"],
+)
+def test_iso_ceiling_with_a_significance_other_than_1_is_refused(dax):
+    sql, reason = translate_measure(dax, resolve)
+    assert sql is None
+    assert "significance other than 1" in reason
 
 
 def test_even_of_a_nullable_argument_is_refused():
@@ -209,6 +231,22 @@ def test_even_executes_to_the_documented_values():
     connection.execute("CREATE TABLE Orders (qty REAL)")
     connection.executemany("INSERT INTO Orders VALUES (?)", [(v,) for v in values])
     assert [r[0] for r in connection.execute(f"SELECT {sql} FROM Orders")] == expected
+
+
+def test_even_executes_to_the_documented_values_on_integers():
+    # An engine that truncates integer division (SQLite here) must still give EVEN(3) = 4:
+    # the translation forces true division, as for MOD and QUOTIENT.
+    values = [1, 2, 3, 5, 0, -3]
+    expected = [2, 2, 4, 6, 0, -4]
+    sql, reason = translate_column("EVEN([Qty])", "Orders", COLUMNS)
+    assert reason is None
+    connection = sqlite3.connect(":memory:")
+    connection.execute("CREATE TABLE Orders (qty INTEGER)")
+    connection.executemany("INSERT INTO Orders VALUES (?)", [(v,) for v in values])
+    assert [r[0] for r in connection.execute(f"SELECT {sql} FROM Orders")] == expected
+    measure, reason = translate_measure("EVEN(3)", resolve)
+    assert reason is None
+    assert connection.execute(f"SELECT {measure}").fetchone()[0] == 4
 
 
 def test_iso_ceiling_rounds_toward_positive_infinity():
