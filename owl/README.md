@@ -95,7 +95,7 @@ print(OssieToOwlConverter.convert(ontology, schema_id="https://example.org/my-on
 
 `OwlToOssieConverter` reads Turtle or N-Triples, from a string (`convert`) or a file (`convert_file`). `name` names the ontology; by default it is the ontology's `rdfs:label` if that is a usable name, else the prefix of most of its terms. `metadata_language` picks the language of labels and comments in ontologies that contain multilingual strings; where there is no text in that language, text in another language or without a language tag is used instead. `convert_to_spec` stops at the Ossie document, and `to_model` builds the runtime model from it later.
 
-A round trip, Ossie → OWL → Ossie, keeps concepts, value types, relationship names, multiplicities and keys, but does not give back exactly the same document. Concepts come back with an `iri`, a subtype repeats the `identify_by` of the concept it extends, and the role of a relationship from a concept to itself gets a name, so `{Person} knows {Person}` comes back as `{Person} knows {Person:knows}`.
+A round trip, Ossie → OWL → Ossie, keeps concepts, value types, relationship names and keys, but does not give back exactly the same document. A `OneToOne` relationship outside `identify_by` comes back as `ManyToOne`. Concepts come back with an `iri`, a subtype repeats the `identify_by` of the concept it extends, and the role of a relationship from a concept to itself gets a name, so `{Person} knows {Person}` comes back as `{Person} knows {Person:knows}`.
 
 ## Scripts
 
