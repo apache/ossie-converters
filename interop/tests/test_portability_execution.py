@@ -247,6 +247,55 @@ def _sql_form(document, text):
 
 
 @requires_engine
+@pytest.mark.parametrize("part", ["year", "quarter", "month", "week", "day", "hour", "minute", "second"])
+@pytest.mark.parametrize("column_named_part", [False, True])
+def test_portable_datediff_counts_boundaries_in_both_directions(part, column_named_part):
+    # Midnight is also a Monday, the start of a quarter and the start of a year.
+    # Two tenths of a second cross one boundary of each supported part.
+    field = part if column_named_part else "row_id"
+    src = _sales([(field, "Integer")], "")
+    early = "CAST('2017-12-31 23:59:59.9' AS TIMESTAMP)"
+    late = "CAST('2018-01-01 00:00:00.1' AS TIMESTAMP)"
+    forward = _sql_form(src, f"MAX(DATEDIFF({part}, {early}, {late}))")
+    reverse = _sql_form(src, f"MAX(DATEDIFF({part}, {late}, {early}))")
+
+    (finding,) = execute.check(forward, reverse).findings
+    assert finding.outcome == execute.DIFFERENT, finding.detail
+    assert (finding.authored_result, finding.returned_result) == (1, -1)
+
+
+@requires_engine
+def test_portable_datediff_in_a_calculated_field_counts_monday_boundaries():
+    src = _sales([("n", "Integer")], "MAX(sales.weeks)")
+    src["datasets"][0]["fields"].append({
+        "name": "weeks",
+        "datatype": "Integer",
+        "expression": {"sql": "DATEDIFF(week, CAST('2026-01-04' AS DATE), CAST('2026-01-05' AS DATE))"},
+    })
+    returned = _with_metric(src, "m", "MAX(sales.weeks) + 1")
+    (finding,) = execute.check(src, returned).findings
+    assert finding.outcome == execute.DIFFERENT, finding.detail
+    assert (finding.authored_result, finding.returned_result) == (1, 2)
+
+
+@requires_engine
+@pytest.mark.parametrize(
+    "tag, end_column",
+    [("ANSI_SQL", "month"), ("OSSIE_SQL_2026", "month"), ("sql", "sales.month"), ("sql", '"month"')],
+)
+def test_datediff_keeps_end_first_columns_on_the_default_reader(tag, end_column):
+    # On the default reader this form means end, start, unit; "month" is a date column.
+    src = _sales([("month", "Date")], "")
+    text = f"MAX(DATEDIFF({end_column}, CAST('2026-01-01' AS DATE), DAY))"
+    reference = "MAX(DATEDIFF(day, CAST('2026-01-01' AS DATE), sales.month)) + 1"
+    authored = _sql_form(src, text) if tag == "sql" else _with_metric(src, "m", text, tag)
+    returned = _sql_form(src, reference)
+    finding = execute._check_metric("m", authored, returned)
+    assert finding.outcome == execute.DIFFERENT, finding.detail
+    assert finding.returned_result == finding.authored_result + 1
+
+
+@requires_engine
 def test_the_portable_sql_form_is_executed():
     src = _sql_form(_sales(AMOUNT_STATUS, ELSE_ZERO), ELSE_ZERO)
     finding = execute._check_metric("m", src, _sql_form(src, NO_ELSE))
