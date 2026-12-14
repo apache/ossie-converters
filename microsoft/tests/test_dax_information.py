@@ -142,7 +142,7 @@ def test_a_type_test_composes_with_if_and_division_by_a_literal():
         "ISEVEN(SUM('Sales'[Amount]))",   # an aggregate may be BLANK
         "ISODD(SUM('Sales'[Amount]))",
         "ISEVEN(BLANK())",
-        "ISEVEN('Sales'[Customer])",      # text is not a number
+        'ISEVEN("a")',                    # text is not a number
         "ISTEXT(MAX('Sales'[Note]))",     # a column whose type the model does not give
         "ISERROR(1)",                    # there are no DAX error values to test
         "ISINTEGER(1)",                   # the integer subtype is not typed

@@ -1032,52 +1032,63 @@ class _Translator:
         test = "= 0" if node.name == "ISEVEN" else "<> 0"
         return _Sql(f"MOD(TRUNC({value.text}, 0), 2) {test}", _CMP, False, _BOOL)
 
+    def _folded(self, before, text):
+        """The constant a type test folds to. Its argument's column drops out of the SQL,
+        so the reads the argument made are undone: an iterator whose row expression then
+        reads no column is refused, as SUMX('Sales', 1) is."""
+        self.reads = before
+        return _Sql(text, _ATOM, False, _BOOL)
+
     def is_number(self, node, variables):
         """ISNUMBER / ISNUMERIC: TRUE for a number, FALSE otherwise (the DAX reference's
         wording, which covers BLANK), so a nullable number is TRUE when it is not BLANK."""
+        before = self.reads
         value = self._info_argument(node, variables)
         if value.kind == _NUM:
             if value.nullable:
                 return _Sql(f"{_wrap(value, _ADD)} IS NOT NULL", _CMP, False, _BOOL)
-            return _Sql("TRUE", _ATOM, False, _BOOL)
+            return self._folded(before, "TRUE")
         if value.kind in (_TEXT, _BOOL, _BLANK):
-            return _Sql("FALSE", _ATOM, False, _BOOL)
+            return self._folded(before, "FALSE")
         raise self._info_refusal(node, value.kind)
 
     def is_text(self, node, variables):
         """ISTEXT / ISSTRING: TRUE for text, including the empty string, and FALSE for BLANK
         (the DAX reference's example says so explicitly)."""
+        before = self.reads
         value = self._info_argument(node, variables)
         if value.kind == _TEXT:
             if value.nullable:
                 return _Sql(f"{_wrap(value, _ADD)} IS NOT NULL", _CMP, False, _BOOL)
-            return _Sql("TRUE", _ATOM, False, _BOOL)
+            return self._folded(before, "TRUE")
         if value.kind in (_NUM, _BOOL, _DATE, _DATETIME, _TIME, _DATETIME_TZ, _BLANK):
-            return _Sql("FALSE", _ATOM, False, _BOOL)
+            return self._folded(before, "FALSE")
         raise self._info_refusal(node, value.kind)
 
     def is_nontext(self, node, variables):
         """ISNONTEXT: TRUE for anything that is not text, BLANK included, and FALSE for text
         (the DAX reference: "blank cells are not text"; an empty string is text)."""
+        before = self.reads
         value = self._info_argument(node, variables)
         if value.kind == _TEXT:
             if value.nullable:
                 return _Sql(f"{_wrap(value, _ADD)} IS NULL", _CMP, False, _BOOL)
-            return _Sql("FALSE", _ATOM, False, _BOOL)
+            return self._folded(before, "FALSE")
         if value.kind in (_NUM, _BOOL, _DATE, _DATETIME, _TIME, _DATETIME_TZ, _BLANK):
-            return _Sql("TRUE", _ATOM, False, _BOOL)
+            return self._folded(before, "TRUE")
         raise self._info_refusal(node, value.kind)
 
     def is_logical(self, node, variables):
         """ISLOGICAL / ISBOOLEAN: TRUE for TRUE or FALSE, and FALSE for any other value,
         BLANK included (the DAX reference's wording)."""
+        before = self.reads
         value = self._info_argument(node, variables)
         if value.kind == _BOOL:
             if value.nullable:
                 return _Sql(f"{_wrap(value, _ADD)} IS NOT NULL", _CMP, False, _BOOL)
-            return _Sql("TRUE", _ATOM, False, _BOOL)
+            return self._folded(before, "TRUE")
         if value.kind in (_NUM, _TEXT, _DATE, _DATETIME, _TIME, _DATETIME_TZ, _BLANK):
-            return _Sql("FALSE", _ATOM, False, _BOOL)
+            return self._folded(before, "FALSE")
         raise self._info_refusal(node, value.kind)
 
     def coalesce(self, node, variables):
