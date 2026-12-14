@@ -161,6 +161,58 @@ def test_a_field_named_like_a_reserved_word_keeps_the_metric_at_model_level(colu
         assert _model_metric_names(document) == ["Top"]
 
 
+@pytest.mark.parametrize(
+    ("column", "scoped"),
+    [
+        # The SQL parser reads these as a function or a literal, not a column, so only the
+        # grammar's reserved words decide: CURRENT_DATE, NULL, TRUE, case-insensitively.
+        ("Current_Date", False),
+        ("Null", False),
+        ("True", False),
+        ("cUrReNt_TiMeStAmP", False),
+        # A name that only starts with a reserved word is an ordinary field name.
+        ("Current_Date_Key", True),
+    ],
+)
+def test_a_field_named_like_a_grammar_keyword_is_decided_by_the_grammar(column, scoped):
+    # DISTINCTCOUNT of a keyword-named column beside another column is the reported bug:
+    # the bare name would read the keyword, so the measure must stay at model level.
+    model = _model([
+        _measure("Per Day", f"DIVIDE(SUM(Sales[Amount]), DISTINCTCOUNT(Sales[{column}]))"),
+    ], sales_columns=[
+        {"name": "Amount", "dataType": "decimal", "sourceColumn": "Amount"},
+        {"name": column, "dataType": "int64", "sourceColumn": column},
+    ])
+    document = _build(model)
+    if scoped:
+        metric = _dataset_metric(document, "Sales", "Per Day")
+        assert f"COUNT(DISTINCT {column})" in _dialects(metric)["OSSIE_SQL_2026"]
+        assert _model_metric_names(document) == []
+    else:
+        assert _model_metric_names(document) == ["Per Day"]
+        assert f"Sales.{column}" in _dialects(document["metrics"][0])["OSSIE_SQL_2026"]
+        assert not _dataset(document, "Sales").get("metrics")
+
+
+def test_a_datediff_that_reads_only_its_table_is_a_metric_of_that_dataset():
+    # The DAY unit is a keyword of the translated SQL, not a column, so it does not keep
+    # the measure at model level. The BLANK-safe COALESCE form is the one the translator takes.
+    model = _model([
+        _measure(
+            "Lead Days",
+            "DATEDIFF(COALESCE(MIN(Sales[OrderDate]), DATE(2020, 1, 1)), "
+            "COALESCE(MAX(Sales[ShipDate]), DATE(2020, 1, 1)), DAY)",
+        ),
+    ], sales_columns=[
+        {"name": "OrderDate", "dataType": "dateTime", "sourceColumn": "OrderDate"},
+        {"name": "ShipDate", "dataType": "dateTime", "sourceColumn": "ShipDate"},
+    ])
+    document = _build(model)
+    assert _model_metric_names(document) == []
+    sql = _dialects(_dataset_metric(document, "Sales", "Lead Days"))["OSSIE_SQL_2026"]
+    assert sql.startswith("DATEDIFF(day, COALESCE(MIN(OrderDate)")
+
+
 def test_round_trip_puts_the_measure_back_on_its_table_unchanged():
     model = _model([
         _measure("Revenue", "SUM(Sales[Amount])"),

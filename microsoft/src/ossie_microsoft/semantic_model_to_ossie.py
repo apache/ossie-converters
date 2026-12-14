@@ -38,10 +38,7 @@ import copy
 import json
 import re
 
-import sqlglot
 import yaml
-from sqlglot import exp
-from sqlglot.errors import ParseError, TokenError
 
 from ._common import (
     AUTO_DATE_TABLE_RE,
@@ -879,8 +876,9 @@ def _scope_metrics_to_their_table(metrics, datasets, resolve_field, measures):
     that carries a dataset's metrics with the dataset, such as a metric view. The SQL
     names the fields by single-part name, as the spec requires of a dataset-scoped
     metric. A measure that reads another table, sits on a table that is not a dataset
-    (a measure table), was not translated, or whose name is also a field name of the
-    table, stays a model-level metric. Return the model-level metrics left.
+    (a measure table), was not translated, reads a field named like a reserved word, or
+    whose name is also a field name of the table, stays a model-level metric, with its
+    OSSIE_SQL_2026 translation beside the DAX. Return the model-level metrics left.
     """
     by_name = {dataset["name"]: dataset for dataset in datasets}
     remaining = []
@@ -909,8 +907,10 @@ def _dataset_scoped_expression(metric, dataset, resolve_field, measures):
     dax = by_dialect.get(DIALECT_DAX)
     if portable is None or dax is None:
         return None  # not translated: the DAX alone says nothing about what it reads
+    # Refused when it reads another table or a field named like a reserved word; the
+    # translator decides this from the DAX column references it resolves.
     sql, _ = translate_measure(dax, resolve_field, measures, dataset=dataset["name"])
-    if sql is None or not _reads_only_fields(sql, fields):
+    if sql is None:
         return None
     expression = copy.deepcopy(metric["expression"])
     if "sql" in expression:
@@ -919,35 +919,6 @@ def _dataset_scoped_expression(metric, dataset, resolve_field, measures):
         if entry.get("dialect") == DIALECT_OSSIE_SQL:
             entry["expression"] = sql
     return expression
-
-
-#: Words the OSSIE_SQL_2026 grammar reserves (core-spec/grammar/OssieExpression.g4: its
-#: keywords less ``nonReservedWord``). A field named like one cannot be written bare.
-_RESERVED_WORDS = frozenset({
-    "AND", "AS", "BETWEEN", "BY", "CASE", "CAST", "CURRENT_DATE", "CURRENT_TIME",
-    "CURRENT_TIMESTAMP", "DISTINCT", "ELSE", "END", "EXTRACT", "FALSE", "FROM", "ILIKE",
-    "IN", "IS", "LIKE", "NOT", "NULL", "OR", "ORDER", "THEN", "TRUE", "TRY_CAST", "WHEN",
-    "WHERE",
-})
-
-
-def _reads_only_fields(sql, fields):
-    """Whether every column the SQL reads is one of ``fields``, by single-part name.
-
-    A check on the text the translator wrote. A field named like a reserved word
-    (``Order``) cannot be written bare, so such a metric stays at model level.
-    """
-    try:
-        tree = sqlglot.parse_one(sql)
-    except (ParseError, TokenError):
-        return False
-    columns = list(tree.find_all(exp.Column))
-    return bool(columns) and all(
-        not column.table
-        and column.name in fields
-        and column.name.upper() not in _RESERVED_WORDS
-        for column in columns
-    )
 
 
 def _strip_converted_measures(excluded_tables, metrics):

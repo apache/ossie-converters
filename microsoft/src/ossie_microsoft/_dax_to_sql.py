@@ -388,6 +388,16 @@ _IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 _EXPONENT = re.compile(r"([^eE]*)(.*)")
 _INTEGER = re.compile(r"\d+")
 
+# Keyword tokens of the OSSIE_SQL_2026 grammar (core-spec/grammar/OssieExpression.g4) that
+# are not ``nonReservedWord``: a field named like one cannot be written bare. Compared
+# case-insensitively, as the grammar's keywords are.
+_RESERVED_WORDS = frozenset({
+    "AND", "AS", "BETWEEN", "BY", "CASE", "CAST", "CURRENT_DATE", "CURRENT_TIME",
+    "CURRENT_TIMESTAMP", "DISTINCT", "ELSE", "END", "EXTRACT", "FALSE", "FROM", "ILIKE",
+    "IN", "IS", "LIKE", "NOT", "NULL", "OR", "ORDER", "THEN", "TRUE", "TRY_CAST", "WHEN",
+    "WHERE",
+})
+
 # Precedence of an emitted SQL fragment, for parenthesising only where needed.
 _OR, _AND, _NOT, _CMP, _ADD, _MUL, _ATOM = 0, 1, 2, 3, 4, 5, 6
 
@@ -461,7 +471,8 @@ def translate_measure(expression, resolve, measures=None, dataset=None):
     ``measures`` maps measure names to their DAX, for expanding measure references;
     without it a measure reference is refused. With ``dataset``, the measure is
     translated as a metric of that dataset: its fields are written by single-part name,
-    as a dataset-scoped metric writes them, and a column of any other dataset is refused.
+    as a dataset-scoped metric writes them. A column of any other dataset, or a field
+    named like a reserved word, which cannot be written bare, is refused.
 
     Returns ``(sql, None)`` on success or ``(None, reason)`` on refusal. The
     caller keeps the original DAX and attaches ``reason`` as a diagnostic when a
@@ -559,13 +570,20 @@ class _Translator:
 
     def field_ref(self, dataset, field):
         """A field as the metric's SQL names it: ``dataset.field``, or ``field`` alone in a
-        metric of ``home_dataset``, which may not read another dataset."""
+        metric of ``home_dataset``, which may not read another dataset or a field that
+        the grammar reads as a keyword. Every field the translation reads goes through here,
+        so the DAX column references decide, not a re-parse of the SQL."""
         if self.home_dataset is None:
             return f"{dataset}.{field}"
         if dataset != self.home_dataset:
             raise _RefusedError(
                 f"the measure reads '{dataset}', not only its own table "
                 f"'{self.home_dataset}'"
+            )
+        if field.upper() in _RESERVED_WORDS:
+            raise _RefusedError(
+                f"the field '{field}' is named like a reserved word, so it cannot be "
+                "written bare in the metric"
             )
         return field
 
