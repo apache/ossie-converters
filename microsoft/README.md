@@ -748,6 +748,10 @@ TRUE and FALSE included, as `COUNTA` does. An empty table gives 0 where DAX give
 convention `COUNTX` already follows. Under a filter `COUNTAX` is refused, as `COUNTX` is: over no
 matching row SQL counts 0 where DAX returns BLANK.
 
+`MOD` and `QUOTIENT` are translated only for a nonzero literal divisor, the same rule `/`
+uses: DAX raises an error for a zero divisor, where SQL engines return NULL, so `MOD(x, 3)`
+translates and `MOD(x, [Col])` or `MOD(5, 0)` is refused with that reason.
+
 Refused, each with its reason: `ODD` (the reference does not say what `ODD(0)` returns),
 `ATAN2` (it has no page in the DAX function reference), the hyperbolic functions (the spec
 has none, and the exponential form overflows and cancels), `COT`, `COTH`, `ACOT`, `ACOTH`
