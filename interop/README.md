@@ -437,6 +437,11 @@ counts year, quarter, month, week, day, hour, minute or second boundaries from
 `start_date` to `end_date`. Weeks start on Monday, so Sunday to Monday crosses
 one week boundary. A qualified name such as `sales.month` remains a column.
 
+**Comparison functions.** In top-level `sql`, `GREATEST` and `LEAST` return NULL
+if any argument is NULL. This applies to metrics and calculated fields.
+For tagged expressions that the grader accepts for execution, DuckDB still
+ignores NULL arguments.
+
 **Engine settings.** DuckDB runs in memory with external access and extension
 loading off and its configuration locked. Division by zero is NULL
 (`ieee_floating_point_ops = false`, plus `error_on_division_by_zero = false` on

@@ -342,6 +342,64 @@ def test_the_sql_form_is_ossie_sql_2026_and_shadows_that_entry():
     assert execute._portable_text({"sql": "  "}) == (None, None)
 
 
+def _comparison_model():
+    src = _sales([("n", "Integer")], "")
+    src["datasets"][0]["fields"][0]["expression"] = {"sql": "n"}
+    return src
+
+
+@requires_engine
+@pytest.mark.parametrize("function", ["GREATEST", "LEAST"])
+def test_portable_comparison_propagates_null(function):
+    src = _comparison_model()
+    authored = _sql_form(src, f"MAX({function}(1, NULL))")
+    returned = _sql_form(src, "MAX(1)")
+    (finding,) = execute.check(authored, returned).findings
+    assert finding.outcome == execute.DIFFERENT, finding.detail
+    assert (finding.authored_result, finding.returned_result) == (None, 1)
+
+
+@requires_engine
+@pytest.mark.parametrize("function", ["GREATEST", "LEAST"])
+def test_portable_comparison_in_a_calculated_field(function):
+    src = _sql_form(_comparison_model(), "COUNT(sales.clamped)")
+    src["datasets"][0]["fields"].append(
+        {
+            "name": "clamped",
+            "datatype": "Integer",
+            "expression": {"sql": f"{function}(0, n, 1)"},
+        }
+    )
+    returned = _sql_form(src, "COUNT(*)")
+    (finding,) = execute.check(src, returned).findings
+    assert finding.outcome == execute.DIFFERENT, finding.detail
+    assert finding.rows == [(None,)]
+    assert (finding.authored_result, finding.returned_result) == (0, 1)
+
+
+@requires_engine
+@pytest.mark.parametrize("function, expected", [("GREATEST", 3), ("LEAST", 1)])
+def test_portable_comparison_without_nulls(function, expected):
+    src = _comparison_model()
+    authored = _sql_form(src, f"MAX({function}(2, 1, 3))")
+    returned = _sql_form(src, f"MAX({expected})")
+    finding = execute._check_metric("m", authored, returned)
+    assert finding.outcome == execute.SAME_ON_TEST_DATA, finding.detail
+
+
+@requires_engine
+@pytest.mark.parametrize("tag", ["ANSI_SQL", "OSSIE_SQL_2026"])
+def test_tagged_comparisons_keep_existing_dialect_behavior(tag):
+    src = _comparison_model()
+    authored = _with_metric(src, "m", "MAX(GREATEST(NULL, 1) + LEAST(2, NULL))", tag)
+    returned = _with_metric(src, "m", "MAX(3)", tag)
+    finding = execute._check_metric("m", authored, returned)
+    if tag not in grade.PORTABLE_DIALECTS:
+        assert finding.outcome == execute.NOT_RUN, finding.detail
+        return
+    assert finding.outcome == execute.SAME_ON_TEST_DATA, finding.detail
+
+
 @requires_engine
 def test_nullif_on_a_zero_count_agrees_because_division_by_zero_is_null():
     # The check runs with ieee_floating_point_ops = false, so 1 / 0 is NULL and

@@ -167,7 +167,7 @@ class _Side:
 
 @cache
 def _execution_dialect(top_level_sql):
-    """Read the part-first DATEDIFF forms before sqlglot treats end as a unit."""
+    """Parse DATEDIFF units and comparison functions according to the selected SQL form."""
     import sqlglot
     from sqlglot import exp
 
@@ -188,6 +188,9 @@ def _execution_dialect(top_level_sql):
         return sqlglot.Parser.FUNCTIONS["DATEDIFF"](args)
 
     class ExecutionDialect(sqlglot.Dialect):
+        # Portable GREATEST and LEAST return NULL if any argument is NULL.
+        LEAST_GREATEST_IGNORES_NULLS = not top_level_sql
+
         class Parser(sqlglot.Parser):
             FUNCTIONS = sqlglot.Parser.FUNCTIONS | {"DATEDIFF": datediff}
 
