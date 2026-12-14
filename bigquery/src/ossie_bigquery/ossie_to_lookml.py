@@ -51,11 +51,11 @@ SUPPORTED_VERSION = "0.3.0.dev0"
 _DIALECT_PREFERENCE = ("BIGQUERY", "ANSI_SQL", "OSSIE_SQL_2026")
 
 class _OssieSQL(sqlglot.Dialect):
-    class Parser(sqlglot.parser.Parser):
+    class Parser(sqlglot.Dialect.parser_class):
         # Preserve the three authored operands until the column types are known.
         # In particular, an end column named day is still an expression.
         FUNCTIONS = {
-            **sqlglot.parser.Parser.FUNCTIONS,
+            **sqlglot.Dialect.parser_class.FUNCTIONS,
             "DATEDIFF": lambda args: exp.Anonymous(this="DATEDIFF", expressions=args),
         }
 

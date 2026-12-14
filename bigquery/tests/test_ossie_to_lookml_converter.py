@@ -1186,6 +1186,11 @@ class TestSourceDialects:
         column = "`Month`" if end.startswith('"') else end
         assert f"sql: DATE_DIFF(${{TABLE}}.{column}, ${{TABLE}}.start_date, WEEK(MONDAY)) ;;" in view
 
+    @pytest.mark.parametrize("function", ["SESSION_USER", "LOCALTIME", "LOCALTIMESTAMP", "CURRENT_CATALOG"])
+    def test_portable_functions_use_the_default_reader(self, function):
+        portable = {"name": "value", "expression": {"sql": function}}
+        assert self._view(portable) == self._view(_field("value", expr=function))
+
     def test_ansi_double_quotes_are_an_identifier(self):
         assert "sql: ${TABLE}.`Customer ID` ;;" in self._view(_field("cid", expr='"Customer ID"'))
 
