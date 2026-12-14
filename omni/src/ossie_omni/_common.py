@@ -69,6 +69,7 @@ TOPIC_DIR = "topics"
 DEFAULT_JOIN_TYPE = "always_left"
 REL_MANY_TO_ONE = "many_to_one"
 REL_ONE_TO_MANY = "one_to_many"
+REL_ONE_TO_ONE = "one_to_one"
 
 # The timeframes Omni applies to a time dimension by default; used to represent
 # Ossie `dimension.is_time` when no exact list is stashed.

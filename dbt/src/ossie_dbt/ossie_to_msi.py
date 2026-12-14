@@ -367,11 +367,11 @@ class OssieToMSIConverter:
                 foreign_dataset = relationship.to
                 foreign_columns = relationship.to_columns
             if foreign_dataset == dataset.name:
-                foreign.update(foreign_columns)
+                foreign.update(name.casefold() for name in foreign_columns)
 
         return _KeySets(
-            primary=set(dataset.primary_key or []),
-            unique={col for keys in (dataset.unique_keys or []) for col in keys},
+            primary={name.casefold() for name in dataset.primary_key or []},
+            unique={col.casefold() for keys in (dataset.unique_keys or []) for col in keys},
             foreign=foreign,
         )
 
@@ -399,7 +399,8 @@ class OssieToMSIConverter:
         semantic model measures, so there is no measure classification step.
         """
         config, issues = self._config_from_custom_extensions(field.nonportable_extensions, field.name, field.datatype)
-        if field.name in primary_key_cols:
+        key_name = field.name.casefold()
+        if key_name in primary_key_cols:
             entities.append(
                 PydanticEntity(
                     name=field.name,
@@ -412,7 +413,7 @@ class OssieToMSIConverter:
                 )
             )
             return issues
-        if field.name in unique_key_cols:
+        if key_name in unique_key_cols:
             entities.append(
                 PydanticEntity(
                     name=field.name,
@@ -425,7 +426,7 @@ class OssieToMSIConverter:
                 )
             )
             return issues
-        if field.name in foreign_key_cols:
+        if key_name in foreign_key_cols:
             entities.append(
                 PydanticEntity(
                     name=field.name,

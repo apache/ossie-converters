@@ -59,12 +59,12 @@ EXPECTED: dict[str, Classification] = {
 #: column that imports cleanly and aggregates wrongly, and nothing downstream
 #: catches it.
 EXPECTED_VARIANTS: dict[str, Variant] = {
-    "STDDEV_POP(expr)": Variant.NUMBER_AGGREGATE,
-    "VAR_POP(expr)": Variant.NUMBER_AGGREGATE,
-    "PERCENTILE_CONT(p) WITHIN GROUP (ORDER BY expr)": Variant.NUMBER_AGGREGATE,
-    "PERCENTILE_DISC(p) WITHIN GROUP (ORDER BY expr)": Variant.NUMBER_AGGREGATE,
+    "STDDEV_POP(expr)": Variant.DOUBLE_AGGREGATE,
+    "VAR_POP(expr)": Variant.DOUBLE_AGGREGATE,
+    "PERCENTILE_CONT(p) WITHIN GROUP (ORDER BY expr)": Variant.DOUBLE_AGGREGATE,
+    "PERCENTILE_DISC(p) WITHIN GROUP (ORDER BY expr)": Variant.DOUBLE_AGGREGATE,
     "APPROX_COUNT_DISTINCT(expr)": Variant.INT_AGGREGATE,
-    "APPROX_PERCENTILE(expr, p)": Variant.NUMBER_AGGREGATE,
+    "APPROX_PERCENTILE(expr, p)": Variant.DOUBLE_AGGREGATE,
 }
 
 

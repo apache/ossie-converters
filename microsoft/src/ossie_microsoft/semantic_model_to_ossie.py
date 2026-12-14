@@ -21,9 +21,11 @@ Concepts that exist in both formats are mapped to the Apache Ossie core: model n
 description, tables -> datasets, columns -> fields, measures -> metrics, relationships ->
 relationships, and ``OssieAIContext`` annotations -> AI context.
 
-Power BI constructs with no Apache Ossie counterpart -- format strings, display folders,
-perspectives, row-level security, KPIs, hierarchies, partitions, calculation groups,
-cross-filter direction and so on -- are not discarded. They are preserved verbatim in a
+``isHidden`` and ``displayFolder`` on columns and measures, and a ``summarizeBy``
+value Ossie can represent, are written to ``extended_metadata``. Other Power BI
+constructs with no Apache Ossie counterpart -- format strings, perspectives,
+row-level security, KPIs, hierarchies, partitions, calculation groups, cross-filter
+direction and so on -- are not discarded. They are preserved verbatim in a
 ``POWER_BI`` ``nonportable_extensions`` entry so that
 :mod:`ossie_microsoft.ossie_to_semantic_model` can rebuild them, per the round-trip
 guidance in the repository ``README.md``. Anything that genuinely cannot be represented is
@@ -52,10 +54,12 @@ from ._common import (
     TMSL_UNSUPPORTED_TABLE,
     TMSL_UNTYPED,
     is_date_only_format,
+    lift_extended_metadata,
     make_expression,
     read_stash,
     sql_identifier,
     text,
+    underlying_datetime_type,
     warn,
     warn_unsupported,
     write_stash,
@@ -532,7 +536,9 @@ def _convert_column(column, table_scope, table_name=None, row_columns=None):
 
     field = {"name": name, "expression": expression}
 
-    datatype = _map_datatype(column.get("dataType"), column.get("formatString"), scope)
+    tmsl_type = column.get("dataType")
+    datatype = underlying_datetime_type(column) if tmsl_type == "dateTime" else None
+    datatype = datatype or _map_datatype(tmsl_type, column.get("formatString"), scope)
     if datatype:
         field["datatype"] = datatype
     if column.get("description"):
@@ -559,14 +565,17 @@ def _convert_column(column, table_scope, table_name=None, row_columns=None):
         # The portable type does not map back to this exact TMSL type, so keep the
         # original rather than let the export guess.
         stash["dataType"] = column.get("dataType")
+    extended = lift_extended_metadata(stash, include_aggregation=True, scope=scope)
+    if extended:
+        field["extended_metadata"] = extended
     return field, stash, reason, detail
 
 
 def _is_reversible_datatype(tmsl_type, datatype):
     if not tmsl_type:
         return True
-    if datatype == "Date" and tmsl_type == "dateTime":
-        # Date is re-exported as dateTime plus a date-only format string.
+    if datatype in ("Date", "Time") and tmsl_type == "dateTime":
+        # The Power BI metadata carries the logical type even though both use dateTime.
         return True
     if tmsl_type == "decimal":
         # The type survives, but the scale does not: Power BI keeps exactly 4 decimal
@@ -600,8 +609,7 @@ def _map_datatype(tmsl_type, format_string, scope):
     if tmsl_type in ("binary", "variant"):
         warn(scope, f"'{tmsl_type}' has no portable equivalent; mapped to 'Opaque'")
     elif tmsl_type == "dateTime" and is_date_only_format(format_string):
-        # Power BI has no date-only data type; a date-only format string is the only
-        # signal that the column is conceptually a Date.
+        # A date-only format also identifies Date when no annotation is available.
         return "Date"
     return datatype
 
@@ -668,9 +676,16 @@ def _row_kind(column):
         # resolved a type), so the column's type is its expression's.
         return None
     if data_type == "dateTime":
-        # A ``dateTime`` with a date-only format string is a date, as on import
-        # (``_map_datatype``).
-        return "date" if is_date_only_format(column.get("formatString")) else "datetime"
+        # Same precedence as import: the annotation wins, and a date-only format is
+        # only the fallback (``_map_datatype``). A time-only column is neither a date
+        # nor a datetime, so YEAR/MONTH/DAY stay DAX instead of reading a year it
+        # does not have.
+        annotated = underlying_datetime_type(column)
+        if annotated == "Time":
+            return "time"
+        if annotated == "Date" or is_date_only_format(column.get("formatString")):
+            return "date"
+        return "datetime"
     if not calculated:
         return _ROW_KINDS.get(data_type)
     # Any other declared type keeps its own name, so no expression is taken for it.
@@ -821,8 +836,14 @@ def _convert_metrics(tables, translate_dax=False, resolve_field=None):
             ai_context, stash = _split_ai_context(measure, _MEASURE_CONSUMED)
             if ai_context is not None:
                 metric["ai_context"] = ai_context
-            # Apache Ossie metrics are model-level; Power BI measures belong to a table.
-            # The home table is recorded so an export can put the measure back.
+            extended = lift_extended_metadata(
+                stash, include_aggregation=False, scope=scope
+            )
+            if extended:
+                metric["extended_metadata"] = extended
+            # Power BI measures belong to a table. The home table is recorded so an
+            # export can put the measure back. This import writes model-level metrics;
+            # dataset-scoped metrics are accepted on export.
             stash["table"] = table["name"]
             if name != measure["name"]:
                 stash["name"] = measure["name"]
@@ -964,6 +985,10 @@ def _convert_relationships(relationships, exported_names):
             "from_columns": [from_column],
             "to_columns": [to_column],
         }
+        # Portable OneToOne only; many/one is Ossie's default (omit), and one/many
+        # was flipped above into that same default shape.
+        if from_cardinality == "one" and to_cardinality == "one":
+            converted_relationship["cardinality"] = "OneToOne"
 
         ai_context, stash = _split_ai_context(relationship, _RELATIONSHIP_CONSUMED)
         if ai_context is not None:

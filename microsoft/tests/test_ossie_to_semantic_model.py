@@ -827,6 +827,88 @@ def test_temporal_types_power_bi_lacks_are_reported(datatype, expected):
     assert _column(_table(bim, "T"), "C")["dataType"] == "dateTime"
 
 
+def test_a_time_field_round_trips_through_power_bi_datetime_metadata():
+    semantic_model = _minimal()
+    field = semantic_model["datasets"][0]["fields"][0]
+    field["datatype"] = "Time"
+    with pytest.warns(UserWarning, match="time-only data type"):
+        bim = _convert(semantic_model)
+    column = _column(_table(bim, "T"), "C")
+    assert column["formatString"] == "Long Time"
+    assert _annotation(column, "UnderlyingDateTimeDataType") == "Time"
+
+    imported = yaml.safe_load(convert_semantic_model_to_ossie(bim))
+    field = imported["datasets"][0]["fields"][0]
+    assert field["datatype"] == "Time"
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        assert _column(_table(convert_ossie_to_semantic_model(imported), "T"), "C") == column
+
+    field["datatype"] = "DateTime"
+    edited = convert_ossie_to_semantic_model(imported)
+    reimported = yaml.safe_load(convert_semantic_model_to_ossie(edited))
+    assert reimported["datasets"][0]["fields"][0]["datatype"] == "DateTime"
+
+
+def test_a_datetime_annotation_takes_precedence_over_its_format():
+    column = {
+        "name": "C",
+        "sourceColumn": "c",
+        "dataType": "dateTime",
+        "formatString": "Long Date",
+        "annotations": [{"name": "UnderlyingDateTimeDataType", "value": "Time"}],
+    }
+    bim = {"name": "m", "model": {"tables": [{"name": "T", "columns": [column]}]}}
+    imported = yaml.safe_load(convert_semantic_model_to_ossie(bim))
+    assert imported["datasets"][0]["fields"][0]["datatype"] == "Time"
+    assert _column(_table(convert_ossie_to_semantic_model(imported), "T"), "C") == column
+
+
+@pytest.mark.parametrize(
+    ("column", "imported_type"),
+    [
+        # The annotation wins on import, so this column is Time despite "Long Date".
+        (
+            {
+                "name": "C",
+                "sourceColumn": "c",
+                "dataType": "dateTime",
+                "formatString": "Long Date",
+                "annotations": [{"name": "UnderlyingDateTimeDataType", "value": "Time"}],
+            },
+            "Time",
+        ),
+        # No annotation: the date-only format itself is what made the import a Date.
+        (
+            {
+                "name": "C",
+                "sourceColumn": "c",
+                "dataType": "dateTime",
+                "formatString": "Long Date",
+            },
+            "Date",
+        ),
+    ],
+)
+def test_a_date_only_format_does_not_undo_an_edit_to_datetime(column, imported_type):
+    # Editing either column to DateTime has to drop the date-only format. Left in
+    # place, the next import infers Date and silently undoes the edit.
+    bim = {"name": "m", "model": {"tables": [{"name": "T", "columns": [column]}]}}
+    imported = yaml.safe_load(convert_semantic_model_to_ossie(bim))
+    field = imported["datasets"][0]["fields"][0]
+    assert field["datatype"] == imported_type
+
+    field["datatype"] = "DateTime"
+    edited = convert_ossie_to_semantic_model(imported)
+    exported = _column(_table(edited, "T"), "C")
+    assert exported["dataType"] == "dateTime"
+    assert "formatString" not in exported
+    assert "annotations" not in exported
+
+    reimported = yaml.safe_load(convert_semantic_model_to_ossie(edited))
+    assert reimported["datasets"][0]["fields"][0]["datatype"] == "DateTime"
+
+
 def test_decimal_precision_power_bi_cannot_guarantee_is_reported():
     """Power BI keeps 4 decimal places; the Ossie `Decimal` leaves scale unspecified.
 
@@ -2079,10 +2161,144 @@ def test_a_one_to_one_relationship_keeps_its_cardinality():
     }
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
-        result = convert_ossie_to_semantic_model(
-            yaml.safe_load(convert_semantic_model_to_ossie(bim))
-        )
+        osi = yaml.safe_load(convert_semantic_model_to_ossie(bim))
+        result = convert_ossie_to_semantic_model(osi)
+    assert osi["relationships"][0]["cardinality"] == "OneToOne"
     assert result["model"]["relationships"] == [bim["model"]["relationships"][0]]
+
+
+def _two_table_relationship_model(**relationship_overrides):
+    relationship = {
+        "name": "A_K_to_B_K",
+        "from": "A",
+        "to": "B",
+        "from_columns": ["K"],
+        "to_columns": ["K"],
+    }
+    relationship.update(relationship_overrides)
+    return {
+        "name": "m",
+        "datasets": [
+            {
+                "name": "A",
+                "source": "a",
+                "fields": [{"name": "K", "expression": make_expression("k", "ANSI_SQL")}],
+            },
+            {
+                "name": "B",
+                "source": "b",
+                "fields": [{"name": "K", "expression": make_expression("k", "ANSI_SQL")}],
+            },
+        ],
+        "relationships": [relationship],
+    }
+
+
+def test_authored_one_to_many_exports_tmsl_cardinalities():
+    result = _convert(_two_table_relationship_model(cardinality="OneToMany"))
+    relationship = result["model"]["relationships"][0]
+    assert (relationship["fromTable"], relationship["toTable"]) == ("A", "B")
+    assert relationship["fromCardinality"] == "one"
+    assert relationship["toCardinality"] == "many"
+
+
+def test_authored_one_to_one_exports_tmsl_cardinalities():
+    result = _convert(_two_table_relationship_model(cardinality="OneToOne"))
+    relationship = result["model"]["relationships"][0]
+    assert relationship["fromCardinality"] == "one"
+    assert relationship["toCardinality"] == "one"
+
+
+def test_authored_many_to_one_exports_tmsl_cardinalities():
+    result = _convert(_two_table_relationship_model(cardinality="ManyToOne"))
+    relationship = result["model"]["relationships"][0]
+    assert relationship["fromCardinality"] == "many"
+    assert relationship["toCardinality"] == "one"
+
+
+def test_absent_portable_cardinality_omits_tmsl_default():
+    result = _convert(_two_table_relationship_model())
+    relationship = result["model"]["relationships"][0]
+    assert "fromCardinality" not in relationship
+    assert "toCardinality" not in relationship
+
+
+def test_portable_cardinality_overrides_stale_stash():
+    semantic_model = _two_table_relationship_model(cardinality="OneToOne")
+    write_stash(
+        semantic_model["relationships"][0],
+        {"fromCardinality": "many", "toCardinality": "one"},
+    )
+    relationship = _convert(semantic_model)["model"]["relationships"][0]
+    assert relationship["fromCardinality"] == "one"
+    assert relationship["toCardinality"] == "one"
+
+
+def test_invalid_portable_cardinality_falls_back_to_stash():
+    semantic_model = _two_table_relationship_model(cardinality="Nope")
+    write_stash(
+        semantic_model["relationships"][0],
+        {
+            "fromCardinality": "many",
+            "toCardinality": "one",
+            "normalizedEndpoints": ["A", "K", "B", "K"],
+        },
+    )
+    with pytest.warns(UserWarning, match="invalid Ossie cardinality"):
+        relationship = _convert(semantic_model)["model"]["relationships"][0]
+    assert relationship["fromCardinality"] == "many"
+    assert relationship["toCardinality"] == "one"
+
+
+def test_portable_cardinality_is_inverted_when_export_unflips():
+    # Import flipped one/many into Ossie many/one. Explicit ManyToOne on those
+    # endpoints must become one/many again on the restored TMSL orientation.
+    osi = {
+        "name": "flip",
+        "datasets": [
+            {
+                "name": "Sales",
+                "source": "sales",
+                "fields": [
+                    {
+                        "name": "OrderDate",
+                        "expression": make_expression("order_date", "ANSI_SQL"),
+                    }
+                ],
+            },
+            {
+                "name": "Calendar",
+                "source": "calendar",
+                "fields": [
+                    {"name": "Date", "expression": make_expression("date", "ANSI_SQL")}
+                ],
+            },
+        ],
+        "relationships": [
+            {
+                "name": "Sales_OrderDate_to_Calendar_Date",
+                "from": "Sales",
+                "to": "Calendar",
+                "from_columns": ["OrderDate"],
+                "to_columns": ["Date"],
+                "cardinality": "ManyToOne",
+            }
+        ],
+    }
+    write_stash(
+        osi["relationships"][0],
+        {
+            "name": "flipme",
+            "fromCardinality": "one",
+            "toCardinality": "many",
+            "flipped": True,
+            "normalizedEndpoints": ["Sales", "OrderDate", "Calendar", "Date"],
+        },
+    )
+    relationship = _convert(osi)["model"]["relationships"][0]
+    assert (relationship["fromTable"], relationship["toTable"]) == ("Calendar", "Sales")
+    assert relationship["fromCardinality"] == "one"
+    assert relationship["toCardinality"] == "many"
 
 
 @pytest.mark.parametrize("tmsl_type", ["binary", "variant", "automatic", "unknown"])

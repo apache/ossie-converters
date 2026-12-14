@@ -34,12 +34,65 @@ def ctx() -> ExportContext:
     return ctx
 
 
+@pytest.mark.parametrize(
+    "dialect", ["OSSIE_SQL_2026", "ossie_sql_2026", "Ossie_Sql_2026"]
+)
+def test_opaque_entry_is_never_a_sql_candidate(
+    ctx: ExportContext, dialect: str
+) -> None:
+    ctx.set_ossie_dialect(None)
+    opaque = OssieDialectExpression(dialect=dialect, expression="SELECT FROM")
+    with ctx.phase_scope("load"):
+        for expression in (
+            OssieExpression(sql="id", nonportable_dialects=[opaque]),
+            OssieExpression(
+                nonportable_dialects=[
+                    opaque,
+                    OssieDialectExpression(dialect="SNOWFLAKE", expression="id"),
+                ]
+            ),
+        ):
+            assert load_ossie_field_expression(expression, ctx=ctx) is expression
+            assert not ctx.problems
+
+        only_opaque = OssieExpression(nonportable_dialects=[opaque])
+        assert load_ossie_field_expression(only_opaque, ctx=ctx) is None
+        assert problems_snapshot(ctx.problems, include_causes=True) == snapshot("""\
+[ERROR] No usable expression: an OSSIE_SQL_2026 entry in nonportable_dialects is opaque, so the portable form must be the top-level sql
+Cause: ['nonportable_dialects']\
+""")
+
+
+def test_reports_problems_in_top_level_sql_at_sql(ctx: ExportContext) -> None:
+    """The candidate built from `sql` is not a `nonportable_dialects` entry."""
+    ctx.set_ossie_dialect(None)
+    opaque = OssieDialectExpression(dialect="OSSIE_SQL_2026", expression="id")
+    field = OssieExpression(sql="SELECT FROM", nonportable_dialects=[opaque])
+    metric = OssieExpression(sql="SUM(foo.missing)")
+
+    with ctx.phase_scope("load"):
+        assert load_ossie_field_expression(field, ctx=ctx) is field
+        assert (
+            load_ossie_metric_expression(metric, field_names=[("foo", "bar")], ctx=ctx)
+            is metric
+        )
+
+    assert problems_snapshot(ctx.problems, include_causes=True) == snapshot("""\
+[ERROR] Unable to parse: Expected table name but got None. Line 1, Col: 11.
+  SELECT \x1b[4mFROM\x1b[0m
+Cause: ['sql']
+
+[ERROR] Field expression references field not in semantic model: foo.missing
+Cause: ['sql']\
+""")
+
+
 def test_only_validates_preferred_field_variant(ctx: ExportContext) -> None:
-    ctx.set_ossie_dialect(OssieDialect.OSSIE_SQL_2026)
+    ctx.set_ossie_dialect(OssieDialect.ANSI_SQL)
     expression = Quick.expression(
         [
             ("DAX", "SELECT FROM"),  # Invalid, unused.
-            ("OSSIE_SQL_2026", "id"),  # Valid, preferred.
+            ("ANSI_SQL", "id"),  # Valid, preferred.
         ]
     )
 
@@ -50,11 +103,11 @@ def test_only_validates_preferred_field_variant(ctx: ExportContext) -> None:
 
 
 def test_reports_invalid_preferred_variant(ctx: ExportContext) -> None:
-    ctx.set_ossie_dialect(OssieDialect.OSSIE_SQL_2026)
+    ctx.set_ossie_dialect(OssieDialect.ANSI_SQL)
     expression = Quick.expression(
         [
             ("DAX", "SELECT FROM"),  # Invalid, unused.
-            ("OSSIE_SQL_2026", "SELECT FROM"),  # Invalid, preferred.
+            ("ANSI_SQL", "SELECT FROM"),  # Invalid, preferred.
             ("SNOWFLAKE", "id"),  # Valid, unused.
         ]
     )
@@ -65,17 +118,17 @@ def test_reports_invalid_preferred_variant(ctx: ExportContext) -> None:
     assert problems_snapshot(ctx.problems, include_causes=True) == snapshot("""\
 [ERROR] Unable to parse: Expected table name but got None. Line 1, Col: 11.
   SELECT \x1b[4mFROM\x1b[0m
-Cause: ['nonportable_dialects', 'OSSIE_SQL_2026', 'expression']\
+Cause: ['nonportable_dialects', 'ANSI_SQL', 'expression']\
 """)
 
 
 def test_only_validates_preferred_dialect(ctx: ExportContext) -> None:
-    ctx.set_ossie_dialect(OssieDialect.OSSIE_SQL_2026)
+    ctx.set_ossie_dialect(OssieDialect.ANSI_SQL)
     field_names = [("foo", "bar")]
     expression = Quick.expression(
         [
             ("DAX", "SUM(foo[missing])"),  # Invalid reference, unused.
-            ("OSSIE_SQL_2026", "SUM(foo.bar)"),  # Valid, preferred.
+            ("ANSI_SQL", "SUM(foo.bar)"),  # Valid, preferred.
         ]
     )
 
@@ -86,12 +139,12 @@ def test_only_validates_preferred_dialect(ctx: ExportContext) -> None:
 
 
 def test_reports_metric_expression_with_invalid_reference(ctx: ExportContext) -> None:
-    ctx.set_ossie_dialect(OssieDialect.OSSIE_SQL_2026)
+    ctx.set_ossie_dialect(OssieDialect.ANSI_SQL)
     field_names = [("foo", "bar")]
     expression = Quick.expression(
         [
             ("DAX", "SELECT FROM"),  # Invalid syntax, unused.
-            ("OSSIE_SQL_2026", "SUM(foo.missing)"),  # Invalid reference, preferred.
+            ("ANSI_SQL", "SUM(foo.missing)"),  # Invalid reference, preferred.
             ("SNOWFLAKE", "SUM(foo.bar)"),  # Valid, unused.
         ]
     )
@@ -101,7 +154,7 @@ def test_reports_metric_expression_with_invalid_reference(ctx: ExportContext) ->
     assert result is expression
     assert problems_snapshot(ctx.problems, include_causes=True) == snapshot("""\
 [ERROR] Field expression references field not in semantic model: foo.missing
-Cause: ['nonportable_dialects', 'OSSIE_SQL_2026']\
+Cause: ['nonportable_dialects', 'ANSI_SQL']\
 """)
 
 
