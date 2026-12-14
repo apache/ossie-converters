@@ -155,6 +155,19 @@ ALLOWED_TOKENS: frozenset[str] = frozenset(
         "L4",
         "L5",
         "L6",
+        # Rungs of the upstream portability ladder, which is the directory
+        # layout of `ossie/compliance/portability/` (m0/ .. m8/) plus its own
+        # README. `test_portability_ladder.py` opens those files by path, so
+        # these resolve from inside this checkout exactly as L1-L6 do.
+        "M0",
+        "M1",
+        "M2",
+        "M3",
+        "M4",
+        "M5",
+        "M6",
+        "M7",
+        "M8",
     }
 )
 

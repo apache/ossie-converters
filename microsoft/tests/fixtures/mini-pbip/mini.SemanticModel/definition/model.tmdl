@@ -1,4 +1,17 @@
 model Model
 	culture: en-US
+	defaultPowerBIDataSourceVersion: powerBI_V3
+	sourceQueryCulture: en-US
+	dataAccessOptions
+		legacyRedirects
+		returnErrorValuesAsNull
+
+annotation __PBI_TimeIntelligenceEnabled = 1
+
+annotation PBI_ProTooling = ["DevMode"]
+
+annotation PBI_QueryOrder = ["Orders"]
 
 ref table Orders
+ref table DateTableTemplate_861c688d-03d8-48aa-a1ff-aaebaf2b937d
+ref table LocalDateTable_06165111-3b78-4a4b-bfba-87a576803933

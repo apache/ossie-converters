@@ -45,7 +45,7 @@ _MODEL_LEVEL_SPEC_KEYS = MODEL_LEVEL_SPEC_KEYS
 # Spec keys this converter maps onto a portable Ossie concept. Everything else on an
 # element/column/metric/relationship is Sigma-native presentation or governance state
 # (`filters`, `folders`, `order`, `sort`, `summary`, `groupings`, `columnSecurities`,
-# `visibleAsSource`, `hidden`, `isHighlighted`, `timeline`, `relationshipType`, ...)
+# `visibleAsSource`, `hidden`, `isHighlighted`, `timeline`, ...)
 # and is preserved verbatim under a `native` key in `nonportable_extensions`. Capturing the
 # residue by subtraction rather than by an allow-list means a future `schemaVersion`
 # that adds a field still round-trips losslessly instead of silently dropping it.
@@ -55,6 +55,9 @@ _MAPPED_ELEMENT_KEYS = frozenset(
 )
 _MAPPED_COLUMN_KEYS = frozenset({"id", "formula", "name", "description", "format"})
 _MAPPED_METRIC_KEYS = frozenset({"id", "formula", "name", "description"})
+# Keep the original relationshipType in native metadata for old-document
+# compatibility and to distinguish an omitted type from an explicit N:1.
+# Export always gives explicit portable cardinality precedence over this copy.
 _MAPPED_RELATIONSHIP_KEYS = frozenset({"id", "name", "description", "targetElementId", "keys"})
 
 # Sigma column formats describe *display* formatting, not storage type — the data model
@@ -341,22 +344,25 @@ class SigmaToOssieConverter:
             index = index_by_id[element["id"]]
             raw_unique_keys = element.get("uniqueKeys") or []
             unique_keys: list[str] = []
+            modeled_names = {field.name for field in fields}
             for key in raw_unique_keys:
                 name, resolved = index.resolve(key)
-                if not resolved:
+                if not resolved or name not in modeled_names:
                     issues.append(
                         ConverterIssue(
                             ConverterIssueType.UNIQUE_KEY_COLUMN_UNRESOLVED,
                             dataset_name,
                             f"Could not resolve uniqueKeys entry {key!r} to a modeled Ossie field "
-                            "name; dropped from Ossie's primary_key, though the raw Sigma "
-                            "uniqueKeys list is preserved in nonportable_extensions for exact "
-                            "round-trip reconstruction.",
+                            "name. The entire primary_key was omitted. The raw Sigma uniqueKeys "
+                            "list is preserved in nonportable_extensions for round trips.",
                         )
                     )
                     continue
                 unique_keys.append(name)
             if raw_unique_keys:
+                if len(unique_keys) != len(raw_unique_keys):
+                    # The resolved subset need not identify a row.
+                    unique_keys.clear()
                 # Preserved verbatim (including any entries that failed to resolve
                 # above, and regardless of whether a resolved entry was a raw
                 # warehouse column reference or a modeled column id) so Ossie -> Sigma
@@ -443,6 +449,16 @@ class SigmaToOssieConverter:
                 rel_id = _require_id(rel, "relationship", dataset_name, issues)
                 if rel_id is None:
                     continue
+                native_cardinality = rel.get("relationshipType", "N:1")
+                cardinalities = {"N:1": "ManyToOne", "1:N": "OneToMany", "1:1": "OneToOne"}
+                if not isinstance(native_cardinality, str) or native_cardinality not in cardinalities:
+                    issues.append(ConverterIssue(
+                        ConverterIssueType.RELATIONSHIP_DROPPED,
+                        rel.get("name") or rel_id,
+                        f"Unsupported Sigma relationship cardinality {native_cardinality!r}; "
+                        "no portable relationship was emitted.",
+                    ))
+                    continue
                 target_id = rel.get("targetElementId")
                 target_element = element_by_id.get(target_id)
                 target_name = target_element.get("name", target_id) if target_element else target_id
@@ -505,6 +521,7 @@ class SigmaToOssieConverter:
                         to=target_name,
                         from_columns=from_columns,
                         to_columns=to_columns,
+                        cardinality=cardinalities[native_cardinality] if "relationshipType" in rel else None,
                         nonportable_extensions=[_vendor_ext(rel_ext)],
                     )
                 )

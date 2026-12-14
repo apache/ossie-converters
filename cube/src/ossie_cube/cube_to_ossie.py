@@ -58,6 +58,7 @@ from ._common import (
     generated_view_cubes,
     is_referenceable_name,
     is_simple_identifier,
+    join_roots,
     lookup_map,
     match_keys,
     sanitize_name,
@@ -2125,18 +2126,18 @@ def _base_cube_of(cubes, relationships):
     """The cube export's `resolve_base` would pick with no hint, or None.
 
     The mirror of `_pick_base_cube`: a single dataset is its own base; otherwise
-    the unique dataset that is never a relationship `to` (the FK sink of a
-    many-to-one star). None when there is no unambiguous answer -- export refuses
-    or needs `--base-cube` then, so nothing is omitted on the strength of it.
+    the unique dataset that no Cube join targets. That is the cube the joins are
+    declared from, not the Ossie `to` side: import flips a `one_to_many` join so
+    `from` is the many side, and counting `to` then predicted the wrong root, so
+    the generated view was stashed as if a user had edited it. None when there is
+    no unambiguous answer -- export refuses or needs `--base-cube` then, so nothing
+    is omitted on the strength of it.
     """
     if len(cubes) == 1:
         return next(iter(cubes))
     if not relationships:
         return None
-    incoming = {name: 0 for name in cubes}
-    for rel in relationships:
-        incoming[rel["to"]] += 1
-    roots = [name for name in cubes if incoming[name] == 0]
+    roots = join_roots(cubes, relationships, {name: name for name in cubes})
     return roots[0] if len(roots) == 1 else None
 
 
@@ -2531,9 +2532,9 @@ def _convert_measure(cname, mname, metric_name, measure, context, *, dataset_met
         # here on its own. The mirror of export's derivation: the sole cube the
         # expression's dataset references, metric references and attributed bare
         # fields point at -- or, when that is not a single cube, the model's base
-        # cube (the FK sink a generated view is rooted at). A cross-dataset
-        # expression on a non-base cube, or one reading only another cube's
-        # columns, needs the record.
+        # cube (the one no join targets, where a generated view is rooted). A
+        # cross-dataset expression on a non-base cube, or one reading only another
+        # cube's columns, needs the record.
         stash["cube"] = cname
     if decomposed:
         # The public half of a decomposition. Its expression is the whole metric -- the

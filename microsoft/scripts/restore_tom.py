@@ -23,9 +23,10 @@ import subprocess
 from pathlib import Path
 
 AMO_VERSION = "19.114.8"
+TARGET_FRAMEWORK = "net10.0"
 PROJECT = """<Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
-    <TargetFramework>net8.0</TargetFramework>
+    <TargetFramework>{tfm}</TargetFramework>
     <ManagePackageVersionsCentrally>false</ManagePackageVersionsCentrally>
   </PropertyGroup>
   <ItemGroup>
@@ -35,8 +36,8 @@ PROJECT = """<Project Sdk="Microsoft.NET.Sdk">
 """
 RUNTIME_CONFIG = {
     "runtimeOptions": {
-        "tfm": "net8.0",
-        "framework": {"name": "Microsoft.NETCore.App", "version": "8.0.0"},
+        "tfm": TARGET_FRAMEWORK,
+        "framework": {"name": "Microsoft.NETCore.App", "version": "10.0.0"},
         "rollForward": "Major",
     }
 }
@@ -56,7 +57,7 @@ def main(argv=None):
     work = output.parent
     work.mkdir(parents=True, exist_ok=True)
     project = work / "tom-dependencies.csproj"
-    project.write_text(PROJECT.format(version=AMO_VERSION), encoding="utf-8")
+    project.write_text(PROJECT.format(version=AMO_VERSION, tfm=TARGET_FRAMEWORK), encoding="utf-8")
     subprocess.run(
         [
             "dotnet",

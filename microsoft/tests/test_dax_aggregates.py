@@ -31,6 +31,7 @@ def resolve(table, column):
         ("Sales", "Amount"): ("Sales", "Amount", "Decimal"),
         ("Sales", "Customer"): ("Sales", "Customer", "String"),
         ("Sales", "OrderDate"): ("Sales", "OrderDate", "Date"),
+        ("Sales", "Clock"): ("Sales", "Clock", "Time"),
         ("Sales", "Paid"): ("Sales", "Paid", "Boolean"),
         ("Sales", "Note"): ("Sales", "Note", None),
         ("Order Lines", "Qty"): ("Order Lines", "Qty", "Integer"),  # needs SQL quoting
@@ -49,6 +50,7 @@ def _parses_everywhere(sql):
         ("COUNT('Sales'[Amount])", "COUNT(Sales.Amount)"),
         ("COUNT('Sales'[Customer])", "COUNT(Sales.Customer)"),
         ("COUNT('Sales'[OrderDate])", "COUNT(Sales.OrderDate)"),
+        ("COUNT('Sales'[Clock])", "COUNT(Sales.Clock)"),
         (
             "DISTINCTCOUNT('Sales'[Customer])",
             "(COUNT(DISTINCT Sales.Customer) "
@@ -57,6 +59,11 @@ def _parses_everywhere(sql):
         (
             "DISTINCTCOUNT('Sales'[Paid])",
             "(COUNT(DISTINCT Sales.Paid) + MAX(CASE WHEN Sales.Paid IS NULL THEN 1 ELSE 0 END))",
+        ),
+        (
+            "DISTINCTCOUNT('Sales'[Clock])",
+            "(COUNT(DISTINCT Sales.Clock) "
+            "+ MAX(CASE WHEN Sales.Clock IS NULL THEN 1 ELSE 0 END))",
         ),
         ("MEDIAN('Sales'[Amount])", "MEDIAN(Sales.Amount)"),
         ("PERCENTILE.INC('Sales'[Amount], 0.9)",

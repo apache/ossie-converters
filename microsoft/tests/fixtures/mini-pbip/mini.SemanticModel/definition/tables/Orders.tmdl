@@ -1,15 +1,135 @@
 table Orders
+	lineageTag: 743612c3-4af7-4260-80a7-6fa22619d680
 
 	measure 'Total IDs' = SUM(Orders[id])
+		formatString: 0
+		isHidden
+		lineageTag: 48ccf823-7592-4867-b183-9b7070fbdeb8
+
+		changedProperty = IsHidden
+
+	measure 'ID Ccount' = COUNT(Orders[id])
+		formatString: 0
+		displayFolder: calcs
+		lineageTag: 47b11005-3ae5-45d8-8ce1-7a4117b42b0f
 
 	column id
 		dataType: int64
+		isHidden
+		formatString: 0
+		displayFolder: calcs
+		lineageTag: c1882b81-dfcd-4011-aaf9-af3bb3eb8f2e
+		summarizeBy: none
 		sourceColumn: id
+
+		changedProperty = IsHidden
+
+		annotation SummarizationSetBy = User
+
+	column text
+		dataType: string
+		lineageTag: 4de8cad8-6358-40f5-a1fe-a25d8c686972
+		summarizeBy: none
+		sourceColumn: text
+
+		annotation SummarizationSetBy = Automatic
+
+	column decimal
+		dataType: double
+		lineageTag: 415ccf69-1688-4440-b03e-17e175eb5324
+		summarizeBy: sum
+		sourceColumn: decimal
+
+		annotation SummarizationSetBy = Automatic
+
+		annotation PBI_FormatHint = {"isGeneralNumber":true}
+
+	column date
+		dataType: dateTime
+		formatString: Long Date
+		lineageTag: cbe6cd74-ad1f-4364-91a9-a81fc5076495
+		summarizeBy: none
+		sourceColumn: date
+
+		variation Variation
+			isDefault
+			relationship: 01ad2410-f095-49a3-9986-8638d78c1702
+			defaultHierarchy: LocalDateTable_06165111-3b78-4a4b-bfba-87a576803933.'Date Hierarchy'
+
+		annotation SummarizationSetBy = Automatic
+
+		annotation UnderlyingDateTimeDataType = Date
+
+	column time
+		dataType: dateTime
+		isHidden
+		formatString: Long Time
+		lineageTag: 4826ab67-c78a-4aae-beea-725574735513
+		summarizeBy: none
+		sourceColumn: time
+
+		changedProperty = IsHidden
+
+		annotation SummarizationSetBy = Automatic
+
+		annotation UnderlyingDateTimeDataType = Time
+
+	column latitude
+		dataType: double
+		displayFolder: locations
+		lineageTag: 4d4cd8ee-cc9e-47a8-bbe4-7c2ccde3a427
+		summarizeBy: none
+		sourceColumn: latitude
+
+		annotation SummarizationSetBy = User
+
+		annotation PBI_FormatHint = {"isGeneralNumber":true}
+
+	column longitude
+		dataType: double
+		displayFolder: locations
+		lineageTag: fe41144d-0c79-4f69-9b78-513ce555b91e
+		summarizeBy: none
+		sourceColumn: longitude
+
+		annotation SummarizationSetBy = User
+
+		annotation PBI_FormatHint = {"isGeneralNumber":true}
+
+	column url
+		dataType: string
+		isHidden
+		lineageTag: 2c8c2da6-b161-47f1-9870-4bd8f7f8c034
+		summarizeBy: none
+		sourceColumn: url
+
+		changedProperty = IsHidden
+
+		annotation SummarizationSetBy = Automatic
 
 	partition Orders = m
 		mode: import
 		source =
 				let
-				    Source = #table(type table [id = Int64.Type], {{1}, {2}})
+				  Source = #table(
+				    type table [
+				        id = Int64.Type,
+				        text = text,
+				        decimal = number,
+				        date = date,
+				        time = time,
+				        latitude = number,
+				        longitude = number,
+				        url = text
+				    ],
+				    {
+				        {1, "Seattle", 12.50, #date(2026, 1, 15), #time(9, 0, 0), 47.6062, -122.3321, "https://example.com/seattle"},
+				        {2, "Chicago", 23.75, #date(2026, 2, 20), #time(10, 30, 0), 41.8781, -87.6298, "https://example.com/chicago"},
+				        {3, "Austin", 8.25, #date(2026, 3, 10), #time(13, 15, 0), 30.2672, -97.7431, "https://example.com/austin"},
+				        {4, "Boston", 42.10, #date(2026, 4, 5), #time(16, 45, 0), 42.3601, -71.0589, "https://example.com/boston"}
+				    }
+				)
 				in
-				    Source
+				  Source
+
+	annotation PBI_ResultType = Table
