@@ -211,7 +211,7 @@ of warnings. The CLI writes each warning to stderr as `[CODE] at <path>: <messag
   relationships, model-scoped metrics, and metadata are unchanged, and must refer to members
   of the views. For dataset-scoped metrics, deploy replaces the Databricks alternative with the
   measure reference. It retains other SQL dialect alternatives when the Ossie validator can parse
-  them and their column references resolve to exposed fields; expressions with subqueries or
+  them and their column references resolve to exposed fields; expressions with subqueries (`IN`, `EXISTS`, scalar) or
   wildcards and non-SQL alternatives are omitted with a warning. Unparseable SQL alternatives
   are rejected by input validation. An `OSSIE_SQL_2026` entry is opaque and is omitted with a
   warning; use `sql` for the portable expression. Source columns are not exposed by the view,
@@ -225,7 +225,9 @@ of warnings. The CLI writes each warning to stderr as `[CODE] at <path>: <messag
 - `from-databricks` keeps an existing `sql`. Without one, `sql` is the translation of the
   `DATABRICKS` entry. Each entry of `nonportable_dialects` stays as it is. When the entry has
   no verified translation, the expression stays as it is, with the warning
-  `PORTABLE_EXPRESSION_MISSING`.
+  `PORTABLE_EXPRESSION_MISSING`. An expression with no `DATABRICKS` entry and no `sql` also gets
+  that warning when one of its entries names a dialect Ossie does not know, such as a misspelled
+  `DATABRICKS_SQL`; an entry of a known dialect, such as `ANSI_SQL`, is not read and not reported.
 
 ## Expression translation
 

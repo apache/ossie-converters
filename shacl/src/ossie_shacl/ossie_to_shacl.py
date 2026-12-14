@@ -113,10 +113,14 @@ class OssieToShaclConverter:
 def _linkml_compatible_json(document_json: str) -> str:
     """Adapt the current Ossie ontology keys for the LinkML loader.
 
-    LinkML 0.18.7 still reads ontology concepts from `ontology` and names each
-    concept with `concept`. Ossie #850 renamed those two fields to `concepts`
-    and `name`. JSON is valid YAML, so preserve the document while adapting
-    only those keys at the boundary.
+    `neverblink-linkml` up to 0.19.0 reads ontology concepts from `ontology`
+    and names each concept with `concept`. apache/ossie#850 renamed those two
+    fields to `concepts` and `name`. A role's `concept` still refers to a
+    concept, so it is left as it is. JSON is valid YAML, so preserve the
+    document while adapting only those keys at the boundary.
+
+    TODO: NeverBlink-OSS/ohi#581 makes the LinkML importer read both shapes.
+    Remove this adapter once `neverblink-linkml` is bumped to a release with it.
     """
     document = json.loads(document_json)
     concepts = document.pop("concepts", None)

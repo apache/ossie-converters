@@ -211,7 +211,8 @@ def _deployed_metric(
         )
         if (
             tree is not None
-            and not any(tree.find_all(exp.Subquery, exp.Star))
+            # exp.Query, not only exp.Subquery: EXISTS (SELECT ...) holds a bare Select.
+            and not any(tree.find_all(exp.Subquery, exp.Query, exp.Star))
             and all(
                 not c.db
                 and not c.catalog

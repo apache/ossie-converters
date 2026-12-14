@@ -109,10 +109,13 @@ Providing a dialect that is not found in every list of dialect expressions will
 result in warnings. In the case it is not found, a best attempt will be made to
 maintain the member. Portable top-level `sql` uses the Snowflake reader for
 functions such as `DATEADD`. An `OSSIE_SQL_2026` entry in
-`nonportable_dialects` stays opaque. For remaining dialect entries the
-fallback is `ANSI_SQL`, then the first available entry.
+`nonportable_dialects` stays opaque, in any letter case. For remaining dialect
+entries the fallback is `ANSI_SQL`, then the first available entry.
 
 If no usable expression remains, the field or metric is omitted with an error.
+When its only expressions are `OSSIE_SQL_2026` entries, the error says that the
+portable form must be the top-level `sql`. Problems in the top-level `sql` are
+reported at `sql`.
 
 Providing a dialect that can be normalized (by uppercasing) to a well-known
 value results in no problems. Otherwise, the dialect is considered unknown and

@@ -128,7 +128,7 @@ def test_warns_when_legacy_portable_dialect_falls_back_to_canonical(
 
     assert result is expression.nonportable_dialects[0]
     assert problems_snapshot(ctx.problems) == snapshot(
-        "[WARNING] Preferred dialect OssieDialect.ANSI_SQL not found for expression; using fallback dialect OSSIE_SQL_2026"
+        "[WARNING] Preferred dialect OssieDialect.ANSI_SQL not found for expression; using the top-level sql"
     )
 
 

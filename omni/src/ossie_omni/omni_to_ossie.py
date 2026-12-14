@@ -39,6 +39,7 @@ from ._common import (
     OSSIE_VERSION,
     REL_MANY_TO_ONE,
     REL_ONE_TO_MANY,
+    REL_ONE_TO_ONE,
     RELATIONSHIPS_FILE,
     TOPIC_DIR,
     dump_yaml,
@@ -512,6 +513,14 @@ def _convert_relationship(entry, index, views):
 
     rel = {"name": f"{from_view}_to_{to_view}", "from": from_view, "to": to_view,
            "from_columns": from_cols, "to_columns": to_cols}
+    # Portable OneToOne is the only Omni type Ossie's many/one orientation cannot
+    # encode; many_to_one is the default reading, one_to_many is the flip, and
+    # assumed_/many_to_many stay stash-only. The portable key alone carries
+    # one_to_one: a stashed copy would outlive an edit that removes the key, and
+    # an absent cardinality means ManyToOne.
+    if rel_type == REL_ONE_TO_ONE:
+        rel["cardinality"] = "OneToOne"
+        stash.pop("relationship_type", None)
 
     if entry.get("join_type"):
         stash["join_type"] = entry["join_type"]
