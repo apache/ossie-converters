@@ -84,12 +84,12 @@ EXPECTED_VARIANTS: dict[str, Variant] = {
     "ROW_NUMBER() OVER (...)": Variant.INT_AGGREGATE,
     "DENSE_RANK() OVER (...)": Variant.INT_AGGREGATE,
     "NTILE(n) OVER (...)": Variant.INT_AGGREGATE,
-    "CUME_DIST() OVER (...)": Variant.NUMBER_AGGREGATE,
-    "LAG(expr, offset, default) OVER (...)": Variant.NUMBER_AGGREGATE,
-    "LEAD(expr, offset, default) OVER (...)": Variant.NUMBER_AGGREGATE,
-    "NTH_VALUE(expr, n) OVER (...)": Variant.NUMBER_AGGREGATE,
-    "OVER (PARTITION BY ... ORDER BY ...) clause": Variant.NUMBER_AGGREGATE,
-    "Window aggregation — AGG(expr) OVER (...)": Variant.NUMBER_AGGREGATE,
+    "CUME_DIST() OVER (...)": Variant.DOUBLE_AGGREGATE,
+    "LAG(expr, offset, default) OVER (...)": Variant.DOUBLE_AGGREGATE,
+    "LEAD(expr, offset, default) OVER (...)": Variant.DOUBLE_AGGREGATE,
+    "NTH_VALUE(expr, n) OVER (...)": Variant.DOUBLE_AGGREGATE,
+    "OVER (PARTITION BY ... ORDER BY ...) clause": Variant.DOUBLE_AGGREGATE,
+    "Window aggregation — AGG(expr) OVER (...)": Variant.DOUBLE_AGGREGATE,
 }
 
 

@@ -27,6 +27,7 @@ original text or fails; it never writes a translation that is not verified.
 """
 
 import re
+from collections.abc import Callable
 
 import sqlglot
 from sqlglot import exp
@@ -365,7 +366,7 @@ def translate(tree: exp.Expression, target: str) -> str:
     if target == DATABRICKS:
         return databricks_sql(databricks_tree(tree))
     _check_verified(tree, target)
-    return tree.copy().transform(_to_ossie).sql(dialect=_OssieSql)
+    return _rewrite(tree, _to_ossie).sql(dialect=_OssieSql)
 
 
 def _check_verified(tree: exp.Expression, target: str) -> None:
@@ -382,7 +383,28 @@ def databricks_tree(tree: exp.Expression) -> exp.Expression:
     `CURRENT_DATE()` as `CURRENT_DATE`, and an exact percentile as `PERCENTILE_APPROX`.
     """
     _check_verified(tree, DATABRICKS)
-    return tree.copy().transform(_to_databricks)
+    return _rewrite(tree, _to_databricks)
+
+
+def _rewrite(
+    tree: exp.Expression, rewrite: Callable[[exp.Expression], exp.Expression]
+) -> exp.Expression:
+    """A copy of `tree` with `rewrite` applied to each node, the arguments of a node first.
+
+    `Expression.transform` visits a node before its arguments and does not descend into a
+    node that the function replaced, so the arguments of a rewritten call would keep their
+    original form: a datetime format inside DATEDIFF, for example.
+    """
+    root = tree.copy()
+    for node in reversed(list(root.dfs())):
+        new = rewrite(node)
+        if new is node:
+            continue
+        if node is root:
+            root = new
+        else:
+            node.replace(new)
+    return root
 
 
 def databricks_sql(tree: exp.Expression, pretty: bool = False) -> str:

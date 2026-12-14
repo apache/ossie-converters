@@ -524,7 +524,7 @@ class TestContainsAggregateCall:
 
     @pytest.mark.parametrize("expr", [
         "group_aggregate ( sum ( [T::x] ) , query_groups ( ) , query_filters ( ) )",
-        "sql_number_aggregate_op ( 'STDDEV_POP({0})' , [T::x] )",
+        "sql_double_aggregate_op ( 'STDDEV_POP({0})' , [T::x] )",
         "sql_int_aggregate_op ( 'COUNT({0})' , [T::x] )",
         "round ( sum ( [A::x] ) , 2 )",
         "sum ( [A::x] )",

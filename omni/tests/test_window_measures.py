@@ -24,7 +24,7 @@ import pytest
 from _util import parse
 
 from ossie_omni import convert_omni_to_ossie, convert_ossie_to_omni
-from ossie_omni._common import dump_yaml
+from ossie_omni._common import ConversionError, dump_yaml
 
 BASE = "order_items.total_sale_price"
 
@@ -209,6 +209,7 @@ def test_ossie_over_clause_becomes_window_parameters(expression, window):
      "no Omni form"),
     ("w", "unrecognised window clause"),
     ("ORDER BY order_items.created_at PARTITION BY order_items.status", "out of order"),
+    ("ORDER BY order_items.created_at ROWS", "unsupported frame 'ROWS'"),
 ])
 def test_unmappable_window_falls_back_to_raw_sql_with_a_warning(over, reason):
     view, warns = back_to_omni(
@@ -221,12 +222,131 @@ def test_unmappable_window_falls_back_to_raw_sql_with_a_warning(over, reason):
 @pytest.mark.parametrize("expression", [
     "SUM(SUM(order_items.sale_price)) OVER (ORDER BY order_items.created_at)",
     "SUM(order_items.sale_price) OVER (ORDER BY order_items.created_at)",
+    # COUNT(*) counts rows, and a bare name cannot be placed on a view.
+    "COUNT(*) OVER (PARTITION BY order_items.status)",
+    "SUM(total_sale_price) OVER (ORDER BY order_items.created_at)",
 ])
 def test_window_over_a_column_stays_raw_sql_because_omni_needs_measures(expression):
     view, warns = back_to_omni(ossie_model(expression))
     assert "window" not in view["measures"]["w"]
     assert "OVER (" in view["measures"]["w"]["sql"]
     assert any("must reference measures" in w for w in warns), warns
+
+
+def ossie_dataset_model(expression, fields=("id", "created_at", "status", "sale_price")):
+    """order_items with one dataset-scoped metric `w`."""
+    return {"version": "0.3.0.dev0", "name": "m", "datasets": [
+        {"name": "order_items", "source": "ecomm.order_items", "primary_key": ["id"],
+         "fields": [{"name": n, "expression": {"nonportable_dialects": [
+             {"dialect": "ANSI_SQL", "expression": n}]}} for n in fields],
+         "metrics": [{"name": "w", "expression": {"nonportable_dialects": [
+             {"dialect": "ANSI_SQL", "expression": expression}]}}]}]}
+
+
+@pytest.mark.parametrize("expression", [
+    "SUM(sale_price) OVER (ORDER BY created_at)",
+    "AVG(sale_price) OVER (ORDER BY created_at ROWS BETWEEN 6 PRECEDING AND CURRENT ROW)",
+    "COUNT(*) OVER (PARTITION BY status)",
+])
+def test_dataset_scoped_window_over_its_fields_stays_raw_sql(expression):
+    view, warns = back_to_omni(ossie_dataset_model(expression))
+    assert "window" not in view["measures"]["w"]
+    assert "OVER (" in view["measures"]["w"]["sql"]
+    assert any("must reference measures" in w for w in warns), warns
+
+
+def test_dataset_scoped_window_fields_resolve_like_the_rest_of_its_expression():
+    # Unquoted names ignore case, and resolve to the Omni dimension name.
+    view, _ = back_to_omni(ossie_dataset_model(
+        "RANK() OVER (PARTITION BY STATUS ORDER BY created_at DESC)",
+        fields=("id", "Created_At", "status")))
+    assert view["measures"]["w"]["window"] == {
+        "partition_by": ["order_items.status"],
+        "order_by": [{"field": "order_items.Created_At", "desc": True}]}
+
+
+def two_view_model(metrics=(), dataset_metrics=()):
+    """orders -> users, with model metrics and dataset metrics on orders."""
+    def fields(*names):
+        return [{"name": n, "expression": {"nonportable_dialects": [
+            {"dialect": "ANSI_SQL", "expression": n}]}} for n in names]
+
+    def metrics_of(pairs):
+        return [{"name": n, "expression": {"nonportable_dialects": [
+            {"dialect": "ANSI_SQL", "expression": e}]}} for n, e in pairs]
+    return {"version": "0.3.0.dev0", "name": "m",
+            "datasets": [
+                {"name": "orders", "source": "ecomm.orders", "primary_key": ["id"],
+                 "fields": fields("id", "user_id", "amount"),
+                 "metrics": metrics_of(dataset_metrics)},
+                {"name": "users", "source": "ecomm.users", "primary_key": ["id"],
+                 "fields": fields("id", "region", "signup")}],
+            "relationships": [{"name": "orders_to_users", "from": "orders", "to": "users",
+                               "from_columns": ["user_id"], "to_columns": ["id"]}],
+            "metrics": metrics_of(metrics)}
+
+
+def test_dataset_scoped_window_on_another_dataset_is_rejected():
+    with pytest.raises(ConversionError, match="unqualified fields"):
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            convert_ossie_to_omni(dump_yaml(two_view_model(
+                dataset_metrics=[("w", "RANK() OVER (PARTITION BY users.region)")])))
+
+
+@pytest.mark.parametrize("expression", [
+    "ROW_NUMBER() OVER (PARTITION BY users.region ORDER BY users.signup)",
+    "RANK() OVER (ORDER BY users.signup DESC)",
+])
+def test_window_measure_whose_function_names_no_view_lands_on_its_window_view(expression):
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        files = convert_ossie_to_omni(dump_yaml(two_view_model(metrics=[("w", expression)])))
+    assert "w" in parse(files["views/users.view.yaml"])["measures"]
+    assert "w" not in (parse(files["views/orders.view.yaml"]).get("measures") or {})
+
+
+@pytest.mark.parametrize("window,error", [
+    ({"partition_by": "order_items.status"}, "partition_by must be a list"),
+    ({"order_by": "order_items.created_at"}, "order_by must be a list"),
+    ({"order_by": [["order_items.created_at"]]}, "entry must be a field or a mapping"),
+])
+def test_window_lists_that_are_not_lists_are_rejected(window, error):
+    with pytest.raises(ConversionError, match=error):
+        to_ossie(omni_files(w={"sql": f"SUM(${{{BASE}}})", "window": window}))
+
+
+def test_timeframe_on_a_window_field_is_flattened_with_a_warning():
+    measure = {"sql": f"SUM(${{{BASE}}})",
+               "window": {"partition_by": ["status[date]"],
+                          "order_by": [{"field": "order_items.created_at[month]"}]}}
+    model, warns = to_ossie(omni_files(w=measure))
+    assert expr_of(metric(model, "w")) == (
+        f"SUM({BASE}) OVER (PARTITION BY order_items.status ORDER BY order_items.created_at)")
+    assert sum("timeframe" in w for w in warns) == 1, warns
+    assert metric(model, "w")["nonportable_extensions"][0]["data"]["measure"] == measure
+
+
+def test_measure_sql_that_is_already_windowed_warns_and_keeps_its_sql():
+    measure = {"sql": f"SUM(${{{BASE}}}) OVER (PARTITION BY ${{order_items.status}})",
+               "window": {"order_by": [{"field": "order_items.created_at"}]}}
+    model, warns = to_ossie(omni_files(w=measure))
+    assert expr_of(metric(model, "w")) == f"SUM({BASE}) OVER (PARTITION BY order_items.status)"
+    assert any("already has an OVER clause" in w for w in warns), warns
+
+
+def test_frame_on_a_ranking_function_is_not_exported():
+    view, _ = back_to_omni(ossie_model(
+        "ROW_NUMBER() OVER (ORDER BY order_items.created_at "
+        "ROWS BETWEEN 1 PRECEDING AND CURRENT ROW)"))
+    assert view["measures"]["w"]["window"] == {"order_by": [{"field": "order_items.created_at"}]}
+
+
+def test_field_named_like_a_frame_keyword_is_a_plain_field():
+    view, warns = back_to_omni(ossie_model(
+        "SUM(order_items.total_sale_price) OVER (ORDER BY order_items.range)"))
+    assert view["measures"]["w"]["window"] == {"order_by": [{"field": "order_items.range"}]}
+    assert not any("window" in w for w in warns), warns
 
 
 def test_expression_that_is_not_one_windowed_call_stays_raw_sql_with_a_warning():

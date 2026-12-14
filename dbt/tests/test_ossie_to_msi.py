@@ -1969,3 +1969,36 @@ class TestOssieToMSIRoundTrip:
             "net_sales": "SUM(orders.gross - orders.tax)",
             "tax_or_zero": "SUM(COALESCE(orders.tax, 0))",
         }
+
+
+@pytest.mark.parametrize("upper", [False, True])
+@pytest.mark.parametrize("reverse", [False, True])
+def test_key_roles_keep_field_names_and_source_expressions(upper: bool, reverse: bool) -> None:
+    def key(name: str) -> str:
+        return name.upper() if upper else name
+
+    orders = _ossie_dataset(
+        "orders", fields=[_ossie_field("order_id"), _ossie_field("customer_id", "buyer_id")],
+        primary_key=[key("order_id")],
+    )
+    customers = _ossie_dataset(
+        "customers", fields=[_ossie_field("customer_id", "id"), _ossie_field("customer_code", "code")],
+        primary_key=[key("customer_id")], unique_keys=[[key("customer_code")]],
+    )
+    source, target = ("customers", "orders") if reverse else ("orders", "customers")
+    rel = _ossie_relationship("buyer", source, target, [key("customer_id")], [key("customer_id")])
+    if reverse:
+        rel = rel.model_copy(update={"cardinality": OssieCardinality.ONE_TO_MANY})
+    doc = _ossie_doc(datasets=[orders, customers], relationships=[rel])
+    manifest = OssieToMSIConverter().convert(doc).output
+    entities = {
+        sm.name: [(e.name, e.type.value, e.expr) for e in sm.entities]
+        for sm in manifest.semantic_models
+    }
+    assert entities == {
+        "orders": [("order_id", "primary", None), ("customer_id", "foreign", "buyer_id")],
+        "customers": [("customer_id", "primary", "id"), ("customer_code", "unique", "code")],
+    }
+    [back] = MSIToOssieConverter().convert(manifest).output.relationships
+    assert (back.from_dataset, back.to) == ("orders", "customers")
+    assert back.from_columns == back.to_columns == ["customer_id"]

@@ -104,9 +104,18 @@ def is_single_call(expr):
     return _closing_paren(body, m.end() - 1) == len(body) - 1
 
 
-def _qualify(field, view):
+_TIMEFRAME_NOTE = ("timeframe reference in a window field has no Ossie form; flattened "
+                   "to the base field, original measure preserved in nonportable_extensions")
+
+
+def _qualify(field, view, notes):
     ref = _OMNI_REF.match(field.strip())
     field = ref.group(1) if ref else field.strip()
+    if re.search(r"\[[^\]]*\]$", field):
+        # `created_at[month]`: as in measure sql, keep the base field and warn.
+        field = re.sub(r"\[[^\]]*\]$", "", field).strip()
+        if _TIMEFRAME_NOTE not in notes:
+            notes.append(_TIMEFRAME_NOTE)
     if "." in field:
         return field
     if not view:
@@ -123,20 +132,27 @@ def _bound(n, scope):
 
 
 def window_to_over(window, view, func, scope):
-    """The `OVER (...)` clause for an Omni `window:` mapping. Returns (clause, frame_note)
-    where `frame_note` is set when the frame is outside the forms the Ossie spec lists."""
+    """The `OVER (...)` clause for an Omni `window:` mapping. Returns (clause, notes),
+    where `notes` lists what the clause could not carry exactly, as warning texts."""
     if not isinstance(window, dict):
         raise ConversionError(f"{scope}: window must be a mapping")
-    parts, note = [], None
+    for key in ("partition_by", "order_by"):
+        if not isinstance(window.get(key) or [], list):
+            raise ConversionError(f"{scope}: window {key} must be a list")
+    parts, notes = [], []
     partition = window.get("partition_by") or []
     if partition:
-        parts.append("PARTITION BY " + ", ".join(_qualify(str(f), view) for f in partition))
+        parts.append("PARTITION BY " + ", ".join(_qualify(str(f), view, notes)
+                                                 for f in partition))
     items = []
     for entry in window.get("order_by") or []:
-        field = entry if isinstance(entry, str) else (entry or {}).get("field")
+        if not isinstance(entry, (str, dict)):
+            raise ConversionError(
+                f"{scope}: window order_by entry must be a field or a mapping")
+        field = entry if isinstance(entry, str) else entry.get("field")
         if not field:
             raise ConversionError(f"{scope}: window order_by entry has no field")
-        item = _qualify(str(field), view)
+        item = _qualify(str(field), view, notes)
         if isinstance(entry, dict):
             if entry.get("desc"):
                 item += " DESC"
@@ -159,8 +175,9 @@ def window_to_over(window, view, func, scope):
             "CURRENT ROW" if items else "UNBOUNDED FOLLOWING")
         parts.append(f"{unit.upper()} BETWEEN {lo} AND {hi}")
         if unit == "range" and not (start is None and end == 0):
-            note = "RANGE frame with offsets is outside the frame forms the Ossie spec lists"
-    return "(" + " ".join(parts) + ")", note
+            notes.append("RANGE frame with offsets is outside the frame forms the Ossie "
+                         "spec lists")
+    return "(" + " ".join(parts) + ")", notes
 
 
 def split_over(expr):
@@ -173,22 +190,29 @@ def split_over(expr):
     return None
 
 
-def _field_ref(text, view, views):
+def _field_ref(text, view, views, fields):
     text = text.strip()
+    if view is not None:
+        # A dataset-scoped metric names its own fields by single-part name, matched
+        # like the rest of its expression (unquoted names ignore case).
+        if _BARE.match(text) and text.lower() in fields:
+            return f"{view}.{fields[text.lower()]}"
+        raise WindowUnmappable(f"'{text}' is not a field of the metric's dataset")
     m = _DOTTED.match(text)
     if m and m.group(1) in views:
         return text
-    if _BARE.match(text) and view:
-        return f"{view}.{text}"
     raise WindowUnmappable(f"'{text}' is not a field reference")
 
 
-def over_to_window(body, view, views, func):
-    """Parse an OVER clause body into an Omni `window:` mapping. `view` qualifies bare
-    field names (a dataset-scoped metric's own view); `views` are the known view names."""
+def over_to_window(body, view, views, func, fields=None):
+    """Parse an OVER clause body into an Omni `window:` mapping. `view` is set for a
+    dataset-scoped metric: its bare field names resolve through `fields` (lowercased
+    Ossie field name -> Omni dimension name) to that view. `views` are the known
+    view names, for the `view.field` references of a model-scoped metric."""
+    fields = fields or {}
     pos = {}
     for key, pattern in (("partition", r"\bPARTITION\s+BY\b"), ("order", r"\bORDER\s+BY\b"),
-                         ("frame", r"\b(?:ROWS|RANGE|GROUPS)\b")):
+                         ("frame", r"(?<![\w.\"])(?:ROWS|RANGE|GROUPS)\b")):
         found = _top_level_matches(body, pattern)
         if found:
             pos[key] = found[0]
@@ -211,14 +235,15 @@ def over_to_window(body, view, views, func):
     for i, (key, _) in enumerate(ordered):
         text = section(i)
         if key == "partition":
-            window["partition_by"] = [_field_ref(p, view, views) for p in _split_top(text)]
+            window["partition_by"] = [_field_ref(p, view, views, fields)
+                                      for p in _split_top(text)]
         elif key == "order":
             entries = []
             for raw in _split_top(text):
                 m = _ORDER_ITEM.match(raw)
                 if not m:
                     raise WindowUnmappable(f"ORDER BY '{raw}' is not a plain field")
-                entry = {"field": _field_ref(m.group("ref"), view, views)}
+                entry = {"field": _field_ref(m.group("ref"), view, views, fields)}
                 if (m.group("dir") or "").upper() == "DESC":
                     entry["desc"] = True
                 if m.group("nulls"):
@@ -227,7 +252,11 @@ def over_to_window(body, view, views, func):
             window["order_by"] = entries
             has_order = True
         else:
-            window.update(_frame_to_offsets(text, has_order))
+            offsets = _frame_to_offsets(text, has_order)
+            # Ranking and offset functions take no frame (Omni ignores the offsets
+            # for them), so a frame written on one has no effect and is not kept.
+            if func not in _NO_FRAME_FUNCS:
+                window.update(offsets)
     return window
 
 
@@ -246,7 +275,9 @@ def _parse_bound(text):
 def _frame_to_offsets(text, has_order):
     m = _FRAME.match(text)
     if not m:
-        raise WindowUnmappable("GROUPS frames have no Omni form")
+        if re.match(r"(?i)GROUPS\b", text):
+            raise WindowUnmappable("GROUPS frames have no Omni form")
+        raise WindowUnmappable(f"unsupported frame '{text}'")
     lo_kind, lo = _parse_bound(m.group("lo") or m.group("single"))
     hi_kind, hi = _parse_bound(m.group("hi") or "CURRENT ROW")
     if lo_kind == "unbounded_following" or hi_kind == "unbounded_preceding":

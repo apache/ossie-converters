@@ -423,6 +423,28 @@ class TestOssieToLightdash:
             for issue in result.issues
         )
 
+    @pytest.mark.parametrize("key", ["customer_id", "CUSTOMER_ID"])
+    def test_join_uses_declared_dimension_names_with_alias(self, key):
+        doc = _document()
+        rel = doc.relationships[0].model_copy(update={"from_columns": [key], "to_columns": [key]})
+        doc.relationships[0] = rel
+        doc.relationships.append(rel.model_copy(update={"name": "referrer"}))
+        result = OssieToLightdashConverter().convert(doc)
+        joins = _model(result.output, "orders")["meta"]["joins"]
+        assert [j["sql_on"] for j in joins] == [
+            "${orders.customer_id} = ${customers.customer_id}",
+            "${orders.customer_id} = ${referrer.customer_id}",
+        ]
+
+    def test_join_resolves_each_dataset_independently(self):
+        doc = _document()
+        doc.datasets[1].fields[0] = OssieField(name="Customer_Id", expression=_ansi("id"))
+        doc.relationships[0].from_columns[0] = "CUSTOMER_ID"
+        doc.relationships[0].to_columns[0] = "CUSTOMER_ID"
+        result = OssieToLightdashConverter().convert(doc)
+        [join] = _model(result.output, "orders")["meta"]["joins"]
+        assert join["sql_on"] == "${orders.customer_id} = ${customers.Customer_Id}"
+
     def test_relationship_becomes_join(self):
         result = OssieToLightdashConverter().convert(_document())
         joins = _model(result.output, "orders")["meta"]["joins"]
@@ -1419,3 +1441,57 @@ class TestDatasetScopedMetrics:
             for metric in reimported.output.metrics
         }
         assert metrics == {"orders_total_amount": "SUM(orders.amount)"}
+
+
+@pytest.mark.parametrize("cardinality,native", [
+    ("ManyToOne", "many-to-one"), ("OneToMany", "one-to-many"), ("OneToOne", "one-to-one"),
+])
+@pytest.mark.parametrize("models_format", [False, True])
+@pytest.mark.parametrize("residual", ["", " AND ${orders.amount} > 0"])
+def test_relationship_cardinality_overrides_stale_native_metadata(cardinality, native, models_format, residual):
+    document = _document()
+    rel = document.relationships[0].model_dump(mode="json", by_alias=True)
+    rel["cardinality"] = cardinality
+    rel["nonportable_extensions"] = [{"vendor_name": "LIGHTDASH", "data": {
+        "relationship": "many-to-one", "alias": "buyer", "label": "Buyer",
+    }}]
+    document.relationships[0] = OssieRelationship.model_validate(rel)
+    if residual:
+        document.datasets[0] = document.datasets[0].model_copy(update={"nonportable_extensions": [
+            OssieNonportableExtension(vendor_name="LIGHTDASH", data={"joins": [{
+                "join": "customers", "alias": "buyer", "label": "Buyer",
+                "relationship": "many-to-one",
+                "sql_on": "${orders.customer_id} = ${buyer.customer_id}" + residual,
+            }]})
+        ]})
+    converter = OssieToLightdashConverter()
+    if models_format:
+        output = converter.convert_models(document).output
+        join = next(m for m in output if m["name"] == "orders")["joins"][0]
+    else:
+        output = converter.convert(document).output
+        join = _model(output, "orders")["meta"]["joins"][0]
+    assert join["relationship"] == native
+    assert join["join"] == "customers"
+    assert join["alias"] == "buyer"
+    assert join["label"] == "Buyer"
+    assert join["sql_on"] == "${orders.customer_id} = ${buyer.customer_id}" + residual
+
+
+@pytest.mark.parametrize("scoped", [False, True])
+@pytest.mark.parametrize("field", ["amount", "AMOUNT"])
+def test_simple_metric_uses_declared_column_spelling(scoped, field):
+    operand = field if scoped else f"orders.{field}"
+    metric = OssieMetric(name="total", expression=OssieExpression(sql=f"SUM({operand})"))
+    raw = OssieMetric(name="physical", expression=OssieExpression(sql="SUM(source.AMOUNT)"))
+    dataset = OssieDataset(
+        name="orders", source="public.orders",
+        fields=[OssieField(name="amount", expression=OssieExpression(sql="net_amount"))],
+        metrics=[raw, metric] if scoped else [raw],
+    )
+    doc = OssieSemanticModel(name="billing", datasets=[dataset], metrics=None if scoped else [metric])
+    result = OssieToLightdashConverter().convert(doc)
+    model = _model(result.output, "orders")
+    assert _column(model, "amount")["meta"]["metrics"] == {"total": {"type": "sum"}}
+    assert model["meta"]["metrics"] == {"physical": {"type": "sum", "sql": "${TABLE}.AMOUNT"}}
+    assert not result.issues

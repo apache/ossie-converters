@@ -286,6 +286,20 @@ def test_relationship_with_no_id_is_dropped_with_a_converter_issue():
     assert any(i.issue_type is ConverterIssueType.MISSING_ID for i in result.issues)
 
 
+def test_unique_key_cannot_use_a_column_skipped_for_missing_id():
+    spec = load_fixture("fixtureA_sigma.json")
+    element = next(e for e in spec["pages"][0]["elements"] if e["name"] == "Orders")
+    element["columns"].append({"formula": "[ORDERS/LINE_NO]"})
+    element["uniqueKeys"] = ["colOrderId", "inode-abc123/LINE_NO"]
+
+    result = SigmaToOssieConverter().convert(spec)
+
+    orders = next(d for d in result.output.datasets if d.name == "Orders")
+    assert orders.primary_key is None
+    assert orders.nonportable_extensions[0].data["unique_keys_raw"] == element["uniqueKeys"]
+    assert any(i.issue_type == ConverterIssueType.UNIQUE_KEY_COLUMN_UNRESOLVED for i in result.issues)
+
+
 def test_unresolvable_unique_key_is_dropped_but_preserved_as_native_residue():
     import json
 

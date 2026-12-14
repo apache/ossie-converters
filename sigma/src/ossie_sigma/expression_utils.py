@@ -167,7 +167,6 @@ def sigma_dialect_text(expression: OssieExpression) -> Optional[str]:
 # SQLGlot has no ANSI dialect. Select the generic reader explicitly for portable SQL.
 SQL_DIALECT_READERS = {
     OssieDialect.ANSI_SQL: Dialect,
-    OssieDialect.OSSIE_SQL_2026: Dialect,
     OssieDialect.DATABRICKS: "databricks",
     OssieDialect.SNOWFLAKE: "snowflake",
     OssieDialect.BIGQUERY: "bigquery",
@@ -179,9 +178,9 @@ def preferred_sql_expression(
 ) -> Optional[OssieDialectExpression]:
     """Select SQL for both metric ownership and formula translation."""
     if expression.sql is not None:
-        return OssieDialectExpression(
-            dialect=OssieDialect.OSSIE_SQL_2026, expression=expression.sql
-        )
+        # Use the generic reader only for the portable text, never for a
+        # nonportable entry that happens to be named OSSIE_SQL_2026.
+        return OssieDialectExpression(dialect=OssieDialect.ANSI_SQL, expression=expression.sql)
     for dialect in SQL_DIALECT_READERS:
         for candidate in expression.nonportable_dialects or []:
             if candidate.dialect == dialect:

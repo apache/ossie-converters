@@ -124,6 +124,36 @@ TO_DATABRICKS = [
         "PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY x) FILTER(WHERE c > 1)",
     ),
     ("APPROX_PERCENTILE(x, 0.95)", None),
+    # A rewritten call is built from its translated arguments.
+    (
+        "DATEDIFF(day, TO_DATE(s, 'DD/MM/YYYY'), b)",
+        "DATEDIFF(CAST(b AS DATE), CAST(TO_DATE(s, 'dd/MM/yyyy') AS DATE))",
+    ),
+    (
+        "DATEDIFF(day, REGEXP_EXTRACT(s, '[0-9-]+'), b)",
+        "DATEDIFF(CAST(b AS DATE), CAST(REGEXP_EXTRACT(s, '[0-9-]+', 0) AS DATE))",
+    ),
+    (
+        "TRUNC(DATEDIFF(day, a, b) / 7, 0)",
+        "CASE WHEN DATEDIFF(CAST(b AS DATE), CAST(a AS DATE)) / 7 < 0 "
+        "THEN CEIL(DATEDIFF(CAST(b AS DATE), CAST(a AS DATE)) / 7, 0) "
+        "ELSE FLOOR(DATEDIFF(CAST(b AS DATE), CAST(a AS DATE)) / 7, 0) END",
+    ),
+    (
+        "TRUNC(TRUNC(x, 1), 0)",
+        "CASE WHEN CASE WHEN x < 0 THEN CEIL(x, 1) ELSE FLOOR(x, 1) END < 0 "
+        "THEN CEIL(CASE WHEN x < 0 THEN CEIL(x, 1) ELSE FLOOR(x, 1) END, 0) "
+        "ELSE FLOOR(CASE WHEN x < 0 THEN CEIL(x, 1) ELSE FLOOR(x, 1) END, 0) END",
+    ),
+    (
+        "TO_CHAR(TO_DATE(s, 'YYYYMMDD'), 'YYYY-MM')",
+        "DATE_FORMAT(TO_DATE(s, 'yyyyMMdd'), 'yyyy-MM')",
+    ),
+    ("EXTRACT(DAYOFYEAR FROM TO_DATE(s, 'YYYYMMDD'))", "EXTRACT(DOY FROM TO_DATE(s, 'yyyyMMdd'))"),
+    (
+        "REGEXP_EXTRACT(TO_CHAR(x, 'YYYY'), '[0-9]+')",
+        "REGEXP_EXTRACT(DATE_FORMAT(x, 'yyyy'), '[0-9]+', 0)",
+    ),
 ]
 
 FROM_DATABRICKS = [
@@ -165,6 +195,15 @@ FROM_DATABRICKS = [
     (
         "percentile_disc(0.5) WITHIN GROUP (ORDER BY x DESC)",
         "PERCENTILE_DISC(0.5) WITHIN GROUP (ORDER BY x DESC)",
+    ),
+    # A rewritten call is built from its translated arguments.
+    (
+        "extract(DOY FROM date_add(x, 1))",
+        "EXTRACT(DAYOFYEAR FROM DATEADD(DAY, 1, CAST(x AS DATE)))",
+    ),
+    (
+        "regexp_extract(regexp_extract(s, 'a+b', 0), 'b', 0)",
+        "REGEXP_EXTRACT(REGEXP_EXTRACT(s, 'a+b'), 'b')",
     ),
 ]
 

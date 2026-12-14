@@ -1035,7 +1035,7 @@ _GROUP_AGGREGATE_CALLS = GROUP_AGGREGATE_CALL_NAMES
 
 #: Every `Variant` that denotes an *aggregate* `sql_*_op` pass-through wrapper,
 #: derived by filtering the enum on its own `_aggregate_op` naming convention
-#: rather than listing `sql_int_aggregate_op` / `sql_number_aggregate_op` by hand,
+#: rather than listing `sql_int_aggregate_op` / `sql_double_aggregate_op` by hand,
 #: so a future aggregate variant is covered the moment it is added to `_types.py`
 #: without a second edit here.
 _SQL_AGGREGATE_OP_CALLS = frozenset(

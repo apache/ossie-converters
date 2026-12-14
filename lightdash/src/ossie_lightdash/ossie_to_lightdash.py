@@ -317,7 +317,7 @@ class OssieToLightdashConverter:
         # Joins are planned first, because field and metric expressions can
         # reference other datasets only through the joins their own dataset
         # declares.
-        joins_by_dataset, references_by_dataset = self._plan_joins(
+        joins_by_dataset, references_by_dataset, explicit_cardinalities = self._plan_joins(
             semantic_model, model_name_by_dataset, issues
         )
 
@@ -337,6 +337,11 @@ class OssieToLightdashConverter:
                 if not isinstance(stashed_join, dict) or not isinstance(stashed_join.get("join"), str):
                     continue
                 key = (stashed_join.get("join"), stashed_join.get("alias"))
+                cardinality = explicit_cardinalities.get((dataset.name, *key))
+                if cardinality is not None:
+                    # Preserve residual SQL and presentation, while honoring
+                    # the portable constraint edited since the native import.
+                    stashed_join = {**stashed_join, "relationship": cardinality}
                 for index, join in enumerate(joins):
                     if (join.get("join"), join.get("alias")) == key:
                         joins[index] = stashed_join
@@ -411,10 +416,23 @@ class OssieToLightdashConverter:
         semantic_model: OssieSemanticModel,
         model_name_by_dataset: Dict[str, str],
         issues: List[ConverterIssue],
-    ) -> Tuple[Dict[str, List[Dict[str, Any]]], Dict[str, JoinReferences]]:
+    ) -> Tuple[
+        Dict[str, List[Dict[str, Any]]], Dict[str, JoinReferences],
+        Dict[Tuple[str, str, Optional[str]], str],
+    ]:
+        explicit_cardinalities: Dict[Tuple[str, str, Optional[str]], str] = {}
         joins_by_dataset: Dict[str, List[Dict[str, Any]]] = {}
         references_by_dataset: Dict[str, JoinReferences] = {}
         joined_pairs: Set[Tuple[str, str]] = set()
+        field_names = {
+            ds.name: {field.name.casefold(): field.name for field in ds.fields or []}
+            for ds in semantic_model.datasets or []
+        }
+
+        def dimension_ref(dataset: str, model: str, column: str) -> str:
+            name = field_names[dataset].get(column.casefold(), column)
+            return f"${{{model}.{name}}}"
+
         for relationship in semantic_model.relationships or []:
             from_model_name = model_name_by_dataset.get(relationship.from_dataset)
             to_model_name = model_name_by_dataset.get(relationship.to)
@@ -441,14 +459,14 @@ class OssieToLightdashConverter:
             joined_pairs.add(pair)
             join_reference = alias or to_model_name
             sql_on = " AND ".join(
-                f"${{{from_model_name}.{from_column}}} = ${{{join_reference}.{to_column}}}"
+                f"{dimension_ref(relationship.from_dataset, from_model_name, from_column)} = "
+                f"{dimension_ref(relationship.to, join_reference, to_column)}"
                 for from_column, to_column in zip(
                     relationship.from_columns, relationship.to_columns
                 )
             )
-            # An Ossie relationship always runs from the many side to the one
-            # side. A Lightdash `relationship` from the extension overrides it
-            # below.
+            # Retain the native fallback for older imports, but an explicit
+            # portable cardinality below takes precedence over native metadata.
             join: Dict[str, Any] = {"join": to_model_name}
             if alias:
                 join["alias"] = alias
@@ -461,11 +479,18 @@ class OssieToLightdashConverter:
                     if key not in _PROTECTED_JOIN_KEYS
                 }
             )
+            if relationship.cardinality is not None:
+                join["relationship"] = {
+                    "ManyToOne": "many-to-one",
+                    "OneToMany": "one-to-many",
+                    "OneToOne": "one-to-one",
+                }[relationship.cardinality]
+                explicit_cardinalities[(relationship.from_dataset, to_model_name, alias)] = join["relationship"]
             joins_by_dataset.setdefault(relationship.from_dataset, []).append(join)
             references_by_dataset.setdefault(relationship.from_dataset, {}).setdefault(
                 relationship.to, join_reference
             )
-        return joins_by_dataset, references_by_dataset
+        return joins_by_dataset, references_by_dataset, explicit_cardinalities
 
     def _convert_dataset(
         self,
@@ -652,10 +677,17 @@ class OssieToLightdashConverter:
                 is_column_reference(inner)
                 and not source_column
                 and inner_qualifier in (None, target_dataset)
-                and strip_qualifier(inner) in columns_by_dataset[target_dataset]
             ):
-                target_column = strip_qualifier(inner)
-            else:
+                name = strip_qualifier(inner)
+                columns = columns_by_dataset[target_dataset]
+                if name in columns:
+                    target_column = name
+                else:
+                    folded = name.casefold()
+                    matches = [col for col in columns if col.casefold() == folded]
+                    if len(matches) == 1:
+                        target_column = matches[0]
+            if target_column is None:
                 definition["sql"] = ossie_sql_to_lightdash(
                     inner,
                     target_dataset,

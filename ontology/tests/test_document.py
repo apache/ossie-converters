@@ -57,6 +57,28 @@ ontology_mappings:
         expression:
           sql: order_id
         datatype: Integer
+      metrics:
+      - name: order_count
+        expression:
+          sql: COUNT(id)
+        datatype: Integer
+        display_name: Order count
+        extended_metadata:
+          hidden: false
+    - name: LINES
+      source: sales.public.lines
+      fields:
+      - name: order_id
+        expression:
+          sql: order_id
+        datatype: Integer
+    relationships:
+    - name: order_lines
+      from: ORDERS
+      to: LINES
+      from_columns: [id]
+      to_columns: [order_id]
+      cardinality: OneToMany
   concept_mappings:
   - concept: Order
     object_mappings:

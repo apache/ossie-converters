@@ -46,8 +46,9 @@ def _read_document(path: Path) -> OssieSemanticModel:
     text = path.read_text(encoding="utf-8")
     try:
         if path.suffix == ".json":
-            return OssieSemanticModel.model_validate_json(text)
-        return OssieSemanticModel.model_validate(yaml.load(text, Loader=UniqueKeyLoader))
+            return OssieSemanticModel.model_validate_json(text, by_alias=True, by_name=False)
+        raw = yaml.load(text, Loader=UniqueKeyLoader)
+        return OssieSemanticModel.model_validate(raw, by_alias=True, by_name=False)
     except yaml.YAMLError as exc:
         raise ConversionError(f"{path}: not valid YAML: {exc}") from exc
     except ValidationError as exc:
