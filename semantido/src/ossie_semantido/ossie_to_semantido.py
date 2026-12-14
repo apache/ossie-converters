@@ -167,7 +167,8 @@ def _portable_expression(field: OssieField) -> Optional[str]:
     if field.expression.sql is not None:
         return field.expression.sql
     dialects = field.expression.nonportable_dialects or []
-    for wanted in (OssieDialect.OSSIE_SQL_2026, OssieDialect.ANSI_SQL):
+    # A plain string, not an OssieDialect member: apache/ossie#868 removes the member from the SDK.
+    for wanted in ("OSSIE_SQL_2026", OssieDialect.ANSI_SQL):
         entry = next((d.expression for d in dialects if d.dialect == wanted), None)
         if entry is not None:
             return entry
