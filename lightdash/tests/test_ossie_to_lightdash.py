@@ -1495,3 +1495,121 @@ def test_simple_metric_uses_declared_column_spelling(scoped, field):
     assert _column(model, "amount")["meta"]["metrics"] == {"total": {"type": "sum"}}
     assert model["meta"]["metrics"] == {"physical": {"type": "sum", "sql": "${TABLE}.AMOUNT"}}
     assert not result.issues
+
+
+def _opaque_expression(*alternatives):
+    # On older SDKs the exact uppercase spelling is a supported legacy entry.
+    label = "ossie_sql_2026" if hasattr(OssieDialect, "OSSIE_SQL_2026") else "OSSIE_SQL_2026"
+    return OssieExpression(
+        nonportable_dialects=[
+            OssieDialectExpression(dialect=label, expression="wrong"),
+            *alternatives,
+        ]
+    )
+
+
+@pytest.mark.parametrize("native", [False, True])
+def test_opaque_only_field_and_metrics_are_omitted(native):
+    document = _document()
+    orders = document.datasets[0]
+    orders.fields.append(OssieField(name="unavailable", expression=_opaque_expression()))
+    document.datasets[0] = orders.model_copy(update={"metrics": [OssieMetric(name="local_metric", expression=_opaque_expression())]})
+    document = document.model_copy(update={"metrics": [OssieMetric(name="global_metric", expression=_opaque_expression())]})
+    converter = OssieToLightdashConverter()
+    result = converter.convert_models(document) if native else converter.convert(document)
+    model = result.output[0] if native else result.output["models"][0]
+    assert all(item["name"] != "unavailable" for item in model["dimensions" if native else "columns"])
+    assert "metrics" not in (model if native else model.get("meta", {}))
+    assert {
+        issue.element_name for issue in result.issues
+        if issue.issue_type is ConverterIssueType.NO_USABLE_DIALECT
+    } == {"unavailable", "local_metric", "global_metric"}
+
+
+@pytest.mark.parametrize(
+    "alternative,warning", [("ANSI_SQL", False), ("BIGQUERY", False), ("SNOWFLAKE", True)]
+)
+def test_opaque_entry_cannot_supply_a_fallback(alternative, warning):
+    document = _document()
+    document.datasets[0].fields[1] = OssieField(
+        name="status",
+        expression=_opaque_expression(
+            OssieDialectExpression(dialect=alternative, expression="LOWER(status)")
+        ),
+    )
+    result = OssieToLightdashConverter(OssieDialect.BIGQUERY).convert(document)
+    column = _column(_model(result.output, "orders"), "status")
+    assert column["meta"]["dimension"]["sql"] == "LOWER(status)"
+    assert any(
+        issue.issue_type is ConverterIssueType.DIALECT_UNAVAILABLE and issue.element_name == "status"
+        for issue in result.issues
+    ) is warning
+
+
+def test_omitted_field_does_not_leave_a_partial_key_join_or_dependent_metric():
+    document = _document()
+    orders = document.datasets[0]
+    orders.fields[-1] = OssieField(name="customer_id", expression=_opaque_expression())
+    document.datasets[0] = orders.model_copy(update={
+        "primary_key": ["order_date", "customer_id"],
+        "metrics": [OssieMetric(name="local_count", expression=_ansi("COUNT(customer_id)"))],
+    })
+    document.metrics.append(
+        OssieMetric(name="global_count", expression=_ansi("COUNT(orders.customer_id)"))
+    )
+    result = OssieToLightdashConverter().convert(document)
+    meta = _model(result.output, "orders")["meta"]
+    assert "primary_key" not in meta and "joins" not in meta
+    assert "global_count" not in meta["metrics"] and "local_count" not in meta["metrics"]
+    assert {
+        issue.element_name for issue in result.issues
+        if issue.issue_type is ConverterIssueType.FIELD_OMITTED
+    } == {"orders", "orders_to_customers", "local_count", "global_count"}
+
+
+@pytest.mark.parametrize("scoped", [True, False])
+def test_omitted_field_does_not_rebind_a_bare_metric_to_a_raw_column(scoped):
+    metric = OssieMetric(name="total", expression=_ansi("SUM(amount)"))
+    dataset = OssieDataset(
+        name="orders", source="public.orders",
+        fields=[OssieField(name="amount", expression=_opaque_expression())],
+        metrics=[metric] if scoped else [],
+    )
+    doc = OssieSemanticModel(name="billing", datasets=[dataset], metrics=[] if scoped else [metric])
+    result = OssieToLightdashConverter().convert(doc)
+    assert "metrics" not in _model(result.output, "orders").get("meta", {})
+    assert any(i.issue_type is ConverterIssueType.FIELD_OMITTED and i.element_name == "total" for i in result.issues)
+
+
+def test_omitted_field_keeps_an_exact_match_and_an_explicit_source_reference():
+    dataset = OssieDataset(
+        name="source", source="public.orders",
+        fields=[
+            OssieField(name="AMOUNT", expression=_ansi("net_amount")),
+            OssieField(name="amount", expression=_opaque_expression()),
+        ],
+        primary_key=["AMOUNT"],
+        metrics=[
+            OssieMetric(name="modeled", expression=_ansi("SUM(AMOUNT)")),
+            OssieMetric(name="physical", expression=_ansi("SUM(source.amount)")),
+        ],
+    )
+    result = OssieToLightdashConverter().convert(OssieSemanticModel(name="billing", datasets=[dataset]))
+    model = result.output["models"][0]
+    assert model["meta"]["primary_key"] == "AMOUNT"
+    assert _column(model, "AMOUNT")["meta"]["metrics"] == {"modeled": {"type": "sum"}}
+    assert model["meta"]["metrics"]["physical"]["sql"] == "${TABLE}.amount"
+
+
+def test_legacy_portable_entry_follows_the_sdk():
+    document = _document()
+    document.datasets[0].fields[1] = OssieField(
+        name="status",
+        expression=OssieExpression(nonportable_dialects=[
+            OssieDialectExpression(dialect="OSSIE_SQL_2026", expression="LOWER(status)"),
+            OssieDialectExpression(dialect="ANSI_SQL", expression="UPPER(status)"),
+        ]),
+    )
+    result = OssieToLightdashConverter(OssieDialect.BIGQUERY).convert(document)
+    expected = "LOWER(status)" if hasattr(OssieDialect, "OSSIE_SQL_2026") else "UPPER(status)"
+    assert _column(_model(result.output, "orders"), "status")["meta"]["dimension"]["sql"] == expected

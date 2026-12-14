@@ -172,11 +172,14 @@ top-level `sql`, and the export reads it back.
 `tests/test_portability.py` checks this for the M0-M3 measurements of
 [apache/ossie#576](https://github.com/apache/ossie/issues/576).
 
-`export --dialect` selects that dialect when an expression offers it, then
-the top-level `sql`, then `ANSI_SQL`. A `nonportable_dialects` entry labelled
-`OSSIE_SQL_2026` is opaque ([apache/ossie#868](https://github.com/apache/ossie/pull/868)),
-so the export does not read it. When none of these is present, the export
-takes the first dialect offered and reports `DIALECT_UNAVAILABLE`.
+`export --dialect` selects that dialect when offered, followed by top-level
+`sql`. SDKs that still define `OssieDialect.OSSIE_SQL_2026` also accept that
+legacy entry before falling back to `ANSI_SQL`. Newer SDKs treat the entry
+as opaque and skip it. If none of the preferred forms is present, export uses
+the first remaining dialect and reports `DIALECT_UNAVAILABLE`. With no usable
+expression it omits the field or metric and reports `NO_USABLE_DIALECT`.
+It reports `FIELD_OMITTED` when skipping a primary key, generated join or
+metric that references an omitted field.
 
 The import qualifies bare column references with SQLGlot's parser for the
 selected warehouse dialect, without reformatting the SQL. Cast types, date
@@ -346,7 +349,7 @@ only), `JOIN_TARGET_UNKNOWN`, `METRIC_FILTER_NOT_PORTABLE`,
 
 On export: `CROSS_DATASET_METRIC_DROPPED`, `FIELD_REFERENCE_UNJOINED`,
 `TIME_ROLE_NOT_REPRESENTABLE`, `DIMENSION_TYPE_DEFAULTED`,
-`COLUMN_META_NOT_REPRESENTABLE`, `CATALOG_MODEL_MISSING`, `DIALECT_UNAVAILABLE`,
+`COLUMN_META_NOT_REPRESENTABLE`, `CATALOG_MODEL_MISSING`, `DIALECT_UNAVAILABLE`, `NO_USABLE_DIALECT`, `FIELD_OMITTED`,
 `RELATIONSHIP_COLUMNS_MISMATCHED`, `FOREIGN_EXTENSION_IGNORED`,
 `METRIC_NAME_COLLISION`.
 

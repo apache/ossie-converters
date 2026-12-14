@@ -354,6 +354,25 @@ def lightdash_sql_to_ossie(
     return result
 
 
+def references_omitted_field(
+    sql: str, dataset: str, is_omitted: Callable[[str, str], bool], dialect: str, *, source_columns: bool
+) -> bool:
+    """Avoid silently rebinding a missing dimension to a physical column."""
+    try:
+        tree = sqlglot.parse_one(sql, read=_SQLGLOT_DIALECTS.get(dialect))
+    except sqlglot.errors.SqlglotError:
+        # Preserve the existing pass-through for unfamiliar warehouse syntax.
+        return False
+    for column in tree.find_all(exp.Column):
+        if column.db or column.find_ancestor(exp.Query):
+            continue
+        if source_columns and column.table.casefold() == "source":
+            continue
+        if is_omitted(column.table or dataset, column.name):
+            return True
+    return False
+
+
 def qualify_bare_columns(sql: str, dataset: str, columns, *, dialect: str = "ANSI_SQL") -> str:
     """Prefixes bare references to the model's own columns with the dataset name.
 
