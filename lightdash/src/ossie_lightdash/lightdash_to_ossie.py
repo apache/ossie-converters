@@ -112,6 +112,14 @@ def _expression(expression: str, dialect: OssieDialect) -> OssieExpression:
     )
 
 
+def _field_sql(expression: OssieExpression) -> str:
+    """Read the portable SQL or the single dialect entry written by _expression."""
+    if expression.sql is not None:
+        return expression.sql
+    assert expression.nonportable_dialects
+    return expression.nonportable_dialects[0].expression
+
+
 def _lightdash_extension(data: Dict[str, Any]) -> List[OssieNonportableExtension]:
     if not data:
         return []
@@ -534,8 +542,7 @@ class LightdashToOssieConverter:
         calculated_dimensions = {
             field.name.casefold(): field.name
             for field in fields
-            if field.expression.nonportable_dialects[0].expression
-            not in (field.name, f"{name}.{field.name}")
+            if _field_sql(field.expression) not in (field.name, f"{name}.{field.name}")
         }
         dataset_metrics: List[OssieMetric] = []
         metrics: List[OssieMetric] = []

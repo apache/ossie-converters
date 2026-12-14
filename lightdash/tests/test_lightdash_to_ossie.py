@@ -725,6 +725,33 @@ class TestLightdashToOssie:
         fields = {f.name: f.expression.nonportable_dialects[0].expression for f in result.output.datasets[0].fields}
         assert fields["count"] == "COUNT(budgets.budget_use) OVER ()"
 
+    def test_portable_import_distinguishes_raw_and_calculated_columns(self):
+        model = {
+            "name": "orders",
+            "columns": [
+                {"name": "amount_cents"},
+                {"name": "amount", "meta": {"dimension": {"sql": "amount_cents / 100"}}},
+            ],
+            "meta": {
+                "metrics": {
+                    "raw_total": {"type": "sum", "sql": "${TABLE}.amount"},
+                    "calculated_total": {"type": "sum", "sql": "${amount}"},
+                }
+            },
+        }
+        # Older SDKs represent the portable dialect as an enum member.
+        dialect = getattr(OssieDialect, "OSSIE_SQL_2026", "OSSIE_SQL_2026")
+        result = LightdashToOssieConverter(dialect).convert({"models": [model]}, schema="marts")
+
+        [raw] = result.output.datasets[0].metrics
+        [calculated] = result.output.metrics
+        if hasattr(OssieDialect, "OSSIE_SQL_2026"):
+            assert raw.expression.nonportable_dialects[0].expression == "SUM(source.amount)"
+            assert calculated.expression.nonportable_dialects[0].expression == "SUM(orders.amount)"
+        else:
+            assert raw.expression.sql == "SUM(source.amount)"
+            assert calculated.expression.sql == "SUM(orders.amount)"
+
     @pytest.mark.parametrize(
         ("raw_sql", "expected_source", "dimension"),
         [
