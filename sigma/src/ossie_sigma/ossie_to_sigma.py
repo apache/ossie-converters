@@ -350,9 +350,12 @@ class OssieToSigmaConverter:
             page = _page(ext.get("page_id"), ext.get("page_name"))
             page["elements"].append(element)
 
-        declared_fields = {
-            d.name: {f.name.casefold(): f.name for f in d.fields or []} for d in model.datasets
-        }
+        declared_fields: dict[str, dict[str, list[str]]] = {}
+        for dataset in model.datasets:
+            names: dict[str, list[str]] = {}
+            for field in dataset.fields or []:
+                names.setdefault(field.name.casefold(), []).append(field.name)
+            declared_fields[dataset.name] = names
         for dataset, element in built_elements:
             relationships = relationships_by_element.get(dataset_element_id[dataset.name], [])
             built = [
@@ -637,7 +640,7 @@ class OssieToSigmaConverter:
         dataset_element_id: dict[str, str],
         field_ids_by_dataset: dict[str, dict[str, str]],
         expr_ids_by_dataset: dict[str, dict[str, Optional[str]]],
-        declared_fields: dict[str, dict[str, str]],
+        declared_fields: dict[str, dict[str, list[str]]],
         issues: list[ConverterIssue],
     ) -> Optional[dict[str, Any]]:
         ext = _sigma_ext(rel) or {}
@@ -677,48 +680,45 @@ class OssieToSigmaConverter:
             omitted = False
 
             def resolved(side: str, column: str, ids: dict[str, str]) -> Optional[str]:
-                """Field name first, then an unambiguous field expression."""
-                field = declared_fields.get(side, {}).get(column.casefold())
-                if field is not None:
-                    # An omitted field still owns its name. Never substitute another column.
-                    return ids.get(field)
-                return (expr_ids_by_dataset.get(side) or {}).get(column)
+                names = declared_fields.get(side, {}).get(column.casefold(), [])
+                if names:
+                    # An omitted field still owns its name. Never substitute an expression.
+                    if len(names) == 1 or names.count(column) == 1:
+                        field = names[0] if len(names) == 1 else column
+                        if field in ids:
+                            return ids[field]
+                        reason = "was omitted from the Sigma output (no usable expression)"
+                    else:
+                        reason = "is ambiguous because multiple fields match ignoring case"
+                    detail = (
+                        f"Join column '{column}' of dataset '{side}' {reason}, "
+                        "so the relationship was dropped."
+                    )
+                else:
+                    expression_id = expr_ids_by_dataset.get(side, {}).get(column)
+                    if expression_id is not None:
+                        return expression_id
+                    detail = (
+                        f"Join column '{column}' is not a modeled field of dataset '{side}'; "
+                        "it was written unchanged as the Sigma column id. That is only valid "
+                        "if it is a raw warehouse reference (inode-<file>/<COLUMN>), so check it."
+                    )
+                issues.append(
+                    ConverterIssue(
+                        ConverterIssueType.RELATIONSHIP_COLUMN_UNRESOLVED,
+                        f"{dataset_name}.{rel.name}",
+                        detail,
+                    )
+                )
+                return None if names else column
 
             for from_col, to_col in zip(rel.from_columns, rel.to_columns):
-                # Each side is a column of its own dataset: the target key must carry the
-                # target element's column id, not a lookup in the source element.
-                for side, column, ids in ((dataset_name, from_col, source_ids), (rel.to, to_col, target_ids)):
-                    if resolved(side, column, ids) is not None:
-                        continue
-                    if column.casefold() in declared_fields.get(side, {}):
-                        # A declared field with no usable expression gets no Sigma column, so
-                        # no key can point at it and Sigma would reject the whole spec.
-                        omitted = True
-                        issues.append(
-                            ConverterIssue(
-                                ConverterIssueType.RELATIONSHIP_COLUMN_UNRESOLVED,
-                                f"{dataset_name}.{rel.name}",
-                                f"Join column '{column}' of dataset '{side}' was omitted from the "
-                                "Sigma output (no usable expression), so the relationship was dropped.",
-                            )
-                        )
-                    else:
-                        issues.append(
-                            ConverterIssue(
-                                ConverterIssueType.RELATIONSHIP_COLUMN_UNRESOLVED,
-                                f"{dataset_name}.{rel.name}",
-                                f"Join column '{column}' is not a modeled field of dataset '{side}'; "
-                                "it was written unchanged as the Sigma column id. That is only valid "
-                                "if it is a raw warehouse reference (inode-<file>/<COLUMN>), so "
-                                "check it.",
-                            )
-                        )
-                keys.append(
-                    {
-                        "sourceColumnId": resolved(dataset_name, from_col, source_ids) or from_col,
-                        "targetColumnId": resolved(rel.to, to_col, target_ids) or to_col,
-                    }
-                )
+                source_id = resolved(dataset_name, from_col, source_ids)
+                target_id = resolved(rel.to, to_col, target_ids)
+                if source_id is None or target_id is None:
+                    omitted = True
+                    continue
+                keys.append({"sourceColumnId": source_id, "targetColumnId": target_id})
             if omitted:
                 return None
             result["keys"] = keys
