@@ -102,6 +102,9 @@ and logic and conditionals, again matching DAX's documented BLANK rules:
 * Comparisons ``= <> < > <= >=`` between numbers. DAX compares a BLANK number as 0
   (``BLANK = 0`` is TRUE), so each nullable operand is wrapped in ``COALESCE(x, 0)``;
   a comparison is therefore never NULL, as in DAX.
+* ``=`` and ``<>`` of text against a text literal, as ``COALESCE(x, '') ILIKE 'literal'``:
+  DAX compares text without regard to case and a BLANK as the empty string. Outside a
+  filter as well as inside one.
 * Strict ``==``, which does not coerce (``BLANK == 0`` is FALSE, ``BLANK == BLANK`` is
   TRUE): ``a IS NOT DISTINCT FROM b``.
 * ``IF(test, a[, b])`` and ``IF.EAGER`` -> ``CASE WHEN test THEN a [ELSE b] END``; without
@@ -229,7 +232,8 @@ What is refused (and why, so the refusal is defensible)
   not documented, so only the ``SWITCH(TRUE, ...)`` form is translated.
 * Logical operators over a boolean that may be BLANK: DAX's logic with BLANK
   (``TRUE AND BLANK`` is FALSE, ``BLANK OR BLANK`` is BLANK) is not SQL's NULL logic.
-* Comparisons of text, and results that mix types (text in one branch, a number in
+* Comparisons of text other than ``=`` and ``<>`` against a text literal (``<``, ``>``, or
+  two text values), and results that mix types (text in one branch, a number in
   another): later tiers. This includes ``SUM``, ``AVERAGE``, ``MIN`` and ``MAX`` over a
   column that is not numeric (``MAX('Sales'[ShipDate]) > MAX('Sales'[OrderDate])``,
   ``MIN('Customer'[Country]) = MAX('Customer'[Country])``) or whose type the model does not
@@ -1769,7 +1773,9 @@ _CONTEXT_REFUSED = {
 _FILTER_REMOVERS = frozenset({"ALL", "ALLEXCEPT", "ALLNOBLANKROW", "ALLSELECTED", "REMOVEFILTERS"})
 
 #: Counts are not translated under a filter: over no matching rows SQL gives 0, DAX BLANK.
-_FILTER_COUNTS = frozenset({"COUNTA", "DISTINCTCOUNTNOBLANK", "COUNT", "DISTINCTCOUNT", "COUNTX"})
+_FILTER_COUNTS = frozenset({
+    "COUNTA", "DISTINCTCOUNTNOBLANK", "COUNT", "DISTINCTCOUNT", "COUNTX", "COUNTAX",
+})
 
 
 def _columns(node):

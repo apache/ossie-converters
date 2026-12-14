@@ -207,9 +207,9 @@ def test_even_of_a_nullable_argument_is_refused():
 
 
 def test_countax_over_a_table_expression_is_refused():
-    sql, reason = translate_measure("COUNTAX(FILTER('Sales', 'Sales'[Qty] > 5), 1)", resolve)
+    sql, reason = translate_measure("COUNTAX(VALUES('Sales'[Qty]), 'Sales'[Qty])", resolve)
     assert sql is None
-    assert "table named directly" in reason
+    assert "another table expression (VALUES, ALL, ...) is a later tier" in reason
 
 
 def test_countax_reading_another_table_is_refused():

@@ -712,7 +712,10 @@ since what they return for BLANK is not documented; and the text functions `LEFT
 `MID`, `LEN`, `UPPER`, `LOWER` and `CONCATENATE` / `&`, again only for values that can
 never be BLANK: a literal, `COALESCE(x, "")`, or, in a calculated column, a column the
 model declares `isNullable: false` (`UPPER(COALESCE(MAX('Customer'[Country]), ""))`).
-Arithmetic, comparisons and conditions take only numbers: `SUM`, `AVERAGE`, `MIN` and
+Arithmetic and conditions take only numbers. A comparison takes numbers, or, for `=` and `<>`
+only, text against a text literal: `IF(MAX('Customer'[Country]) = "DE", 1, 0)` is translated
+outside filters too, as `COALESCE(MAX(Customer.Country), '') ILIKE 'DE'`, case-insensitively as
+DAX compares text. `<`, `>` and comparisons of two text values stay DAX. `SUM`, `AVERAGE`, `MIN` and
 `MAX` count as numbers when their column's `datatype` is numeric, so
 `MAX('Sales'[ShipDate]) > MAX('Sales'[OrderDate])` (dates) or a column without a datatype
 stays DAX. `ROUND(x, d)` is translated as is, since DAX and the spec both round ties half
@@ -731,7 +734,8 @@ multiple divides and multiplies and is not exact in floating point. `SQRTPI(x)` 
 with the same behaviour for a negative argument as `SQRT`. `COUNTAX(table, expression)` over a
 table named directly is `COUNT` of the expression, which counts every non-blank result,
 TRUE and FALSE included, as `COUNTA` does. An empty table gives 0 where DAX gives BLANK, the
-convention `COUNTX` already follows.
+convention `COUNTX` already follows. Under a filter `COUNTAX` is refused, as `COUNTX` is: over no
+matching row SQL counts 0 where DAX returns BLANK.
 
 Refused, each with its reason: `ODD` (the reference does not say what `ODD(0)` returns),
 `ATAN2` (it has no page in the DAX function reference), the hyperbolic functions (the spec

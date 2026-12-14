@@ -111,6 +111,10 @@ def test_filtered_aggregates_translate(dax, sql):
         ("CALCULATE(COUNTA('Sales'[Qty]), KEEPFILTERS('Sales'[Qty] > 1))", "counts 0"),
         ("CALCULATE(DISTINCTCOUNT('Sales'[Region]), KEEPFILTERS('Sales'[Qty] > 1))", "counts 0"),
         ("COUNTX(FILTER('Sales', 'Sales'[Qty] > 1), 'Sales'[Region])", "counts 0"),
+        # COUNTAX is refused under a filter as COUNTX is: DAX gives BLANK, SQL gives 0.
+        ("COUNTAX(FILTER('Sales', 'Sales'[Qty] > 100), 'Sales'[Qty])", "counts 0"),
+        ("CALCULATE(COUNTAX('Sales', 'Sales'[Qty]), KEEPFILTERS('Sales'[Qty] > 100))",
+         "counts 0"),
         # A filter on one table does not restrict another table without relationships.
         ("CALCULATE(SUM('Product'[Cost]), KEEPFILTERS('Sales'[Qty] > 1))", "follow relationships"),
         ("CALCULATE(SUM('Sales'[Qty]), KEEPFILTERS('Sales'[Qty] > 'Product'[Cost]))",
@@ -159,20 +163,24 @@ def test_filtered_aggregate_refusals(dax, reason):
 ROWS = [
     # Region, Country, Qty, Price
     ("EU", "DE", 2, 10.0),
-    ("eu", "FR", None, 5.0),   # DAX compares text without regard to case
+    ("eu", "DE", 4, 1.0),      # DE holds two spellings of EU: DAX compares text without case
+    ("eu", "FR", 3, 5.0),
+    ("US", "CA", 3, 2.0),      # CA holds US and DE: a filter on US must not narrow the total
+    ("DE", "CA", 1, 8.0),
     ("US", "US", 5, 1.0),
     (None, "DE", 1, 4.0),      # a BLANK region is "" for DAX
-    ("US", "CA", 3, 2.0),
+    ("US", "FR", None, 6.0),   # a BLANK Qty compares as 0
 ]
 
 
 def _by_country(sql):
     """Run the measure per country, as a visual grouped by Sales[Country] would. SQLite has
-    no ILIKE; its LIKE is case-insensitive for ASCII, which these rows stay within."""
+    no ILIKE; its LIKE is case-insensitive for ASCII, which these rows stay within. Qty is
+    REAL so that SQLite's / is true division, as the spec's is."""
     connection = sqlite3.connect(":memory:")
     try:
         connection.execute(
-            "CREATE TABLE Sales (Region TEXT, Country TEXT, Qty INTEGER, Price REAL)"
+            "CREATE TABLE Sales (Region TEXT, Country TEXT, Qty REAL, Price REAL)"
         )
         connection.executemany("INSERT INTO Sales VALUES (?, ?, ?, ?)", ROWS)
         query = f"SELECT Country, {sql.replace(' ILIKE ', ' LIKE ')} FROM Sales GROUP BY Country"
@@ -184,19 +192,20 @@ def _by_country(sql):
 @pytest.mark.parametrize(
     ("dax", "dax_result"),
     [
-        # EU and eu match; DE's BLANK-region row does not; FR's only EU row has a BLANK Qty.
+        # EU and eu both match, so DE sums 2 + 4; CA's US row is not EU, and its DE row is not.
         ("CALCULATE(SUM('Sales'[Qty]), KEEPFILTERS('Sales'[Region] = \"EU\"))",
-         {"DE": 2, "FR": None, "US": None, "CA": None}),
-        # A BLANK region is "" <> "EU", so DE's second row counts.
+         {"DE": 6, "FR": 3, "US": None, "CA": None}),
+        # A BLANK region is "" <> "EU", so DE's BLANK-region row counts; "eu" does not.
         ("SUMX(FILTER('Sales', 'Sales'[Region] <> \"EU\"), 'Sales'[Qty] * 'Sales'[Price])",
-         {"DE": 4.0, "FR": None, "US": 5.0, "CA": 6.0}),
-        # A BLANK Qty compares as 0.
+         {"DE": 4.0, "FR": None, "US": 5.0, "CA": 14.0}),
+        # A BLANK Qty compares as 0, so FR's BLANK-Qty row is not kept.
         ("CALCULATE(AVERAGE('Sales'[Price]), FILTER('Sales', 'Sales'[Qty] >= 2))",
-         {"DE": 10.0, "FR": None, "US": 1.0, "CA": 2.0}),
-        # The variable is evaluated before CALCULATE, so total is the unfiltered sum.
+         {"DE": 5.5, "FR": 5.0, "US": 1.0, "CA": 2.0}),
+        # The variable is evaluated before CALCULATE, so total is the unfiltered sum of the
+        # group: CA's total is 3 + 1 = 4, and its US part is 3.
         ("VAR total = SUM('Sales'[Qty]) RETURN "
          "CALCULATE(DIVIDE(SUM('Sales'[Qty]), total), KEEPFILTERS('Sales'[Region] = \"US\"))",
-         {"DE": None, "FR": None, "US": 1.0, "CA": 1.0}),
+         {"DE": None, "FR": None, "US": 1.0, "CA": 0.75}),
     ],
 )
 def test_filtered_sql_returns_the_dax_result_per_group(dax, dax_result):
