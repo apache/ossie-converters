@@ -22,12 +22,14 @@ yaml -> spec -> model -> spec -> yaml is structurally stable."""
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import Any
 
 from ossie.models import (
     OssieConceptComponent,
     OssieConceptMapping,
     OssieConceptType,
+    OssieDocumentReference,
     OssieNonportableExtension,
     OssieDataType,
     OssieDataset,
@@ -36,6 +38,7 @@ from ossie.models import (
     OssieExpression,
     OssieField,
     OssieLinkMapping,
+    OssieMappingDocument,
     OssieMetric,
     OssieMultiplicity,
     OssieObjectMapping,
@@ -74,6 +77,9 @@ from ossie_ontology.model import (
 # out of the YAML (and, where the schema says `minItems: 1`, valid).
 
 
+_UNSET: Any = object()
+
+
 class OssieToSpecConverter:
     """Top-level reverse converter."""
 
@@ -94,6 +100,40 @@ class OssieToSpecConverter:
             annotations=model.annotations,
             prefixes=model.prefixes or None,
         )
+
+    @staticmethod
+    def convert_documents(
+        model: OssieOntology,
+        *,
+        ontology_iri: str | None = _UNSET,
+        semantic_model_iris: Mapping[str, str | None] | None = None,
+    ) -> tuple[OssieOntologyModel, list[tuple[OssieMappingDocument, OssieSemanticModel]]]:
+        """Export *model* as a standalone ontology document plus `(mapping, semantic_model)` pairs."""
+        ont = model.ontology
+        version: dict[str, Any] = {"version": model.version} if model.version is not None else {}
+        ontology_doc = OssieOntologyModel(
+            **version,
+            name=model.name,
+            description=model.description,
+            ai_context=model.ai_context,
+            requires=[f.raw_expr for f in ont.requires] or None,
+            concepts=_convert_ontology_concepts(ont),
+            ontology_mappings=None,
+            annotations=model.annotations,
+            prefixes=model.prefixes or None,
+        )
+        mappings = [
+            _convert_standalone_mapping(
+                ontology_mapping,
+                ont,
+                ontology_name=model.name,
+                default_version=model.version,
+                ontology_iri=ontology_iri,
+                semantic_model_iris=semantic_model_iris,
+            )
+            for ontology_mapping in model.ontology_mappings
+        ]
+        return ontology_doc, mappings
 
 
 # ---------------------------------------------------------------------------
@@ -289,6 +329,40 @@ def _convert_ontology_mapping(
         semantic_model=_convert_semantic_model(ontology_mapping.semantic_model),
         concept_mappings=[_convert_concept_mapping(concept_mapping, ontology) for concept_mapping in ontology_mapping.concept_mappings],
     )
+
+
+def _convert_standalone_mapping(
+    ontology_mapping: OntologyMapping,
+    ontology: OntologyComponent,
+    *,
+    ontology_name: str,
+    default_version: str | None,
+    ontology_iri: str | None,
+    semantic_model_iris: Mapping[str, str | None] | None,
+) -> tuple[OssieMappingDocument, OssieSemanticModel]:
+    semantic_model_doc = _convert_semantic_model(ontology_mapping.semantic_model)
+    resolved_ontology_iri = ontology_mapping.ontology_iri if ontology_iri is _UNSET else ontology_iri
+    if semantic_model_iris is not None and semantic_model_doc.name in semantic_model_iris:
+        resolved_model_iri = semantic_model_iris[semantic_model_doc.name]
+    else:
+        resolved_model_iri = ontology_mapping.semantic_model_iri
+    mapping_version = ontology_mapping.version if ontology_mapping.version is not None else default_version
+    version: dict[str, Any] = {"version": mapping_version} if mapping_version is not None else {}
+    mapping_doc = OssieMappingDocument(
+        **version,
+        name=ontology_mapping.name,
+        description=ontology_mapping.description,
+        ontology_ref=OssieDocumentReference(name=ontology_name, iri=resolved_ontology_iri),
+        semantic_model_ref=OssieDocumentReference(name=semantic_model_doc.name, iri=resolved_model_iri),
+        concept_mappings=[
+            _convert_concept_mapping(concept_mapping, ontology)
+            for concept_mapping in ontology_mapping.concept_mappings
+        ],
+        nonportable_extensions=[
+            _convert_custom_extension(ce) for ce in ontology_mapping.nonportable_extensions
+        ] or None,
+    )
+    return mapping_doc, semantic_model_doc
 
 
 def _convert_concept_mapping(
