@@ -50,6 +50,53 @@ def test_roundtrip_fixture_a_is_byte_identical():
     assert normalize(reconstructed) == normalize(spec)
 
 
+@pytest.mark.parametrize("edit", ["replace", "remove", "update_references"])
+def test_export_reports_stale_element_references(edit):
+    document = SigmaToOssieConverter().convert(load_fixture("fixtureA_sigma.json")).output
+    orders = next(dataset for dataset in document.datasets if dataset.name == "Orders")
+    if edit == "remove":
+        orders.nonportable_extensions.clear()
+    else:
+        orders.nonportable_extensions[0].data["id"] = "newOrders"
+    if edit == "update_references":
+        for item in document.metrics + document.relationships:
+            item.nonportable_extensions[0].data["element_id"] = "newOrders"
+
+    result = OssieToSigmaConverter().convert(document)
+    elements = [element for page in result.output["pages"] for element in page["elements"]]
+    if edit == "update_references":
+        assert not result.issues
+        updated = next(element for element in elements if element["id"] == "newOrders")
+        assert [metric["id"] for metric in updated["metrics"]] == [
+            "metricTotalAmount", "metricOrderCount", "metricUnnamed",
+        ]
+        assert [rel["id"] for rel in updated["relationships"]] == ["relOrdersToCustomers"]
+        return
+
+    assert all(not element.get("metrics") and not element.get("relationships") for element in elements)
+    assert [issue.element_name for issue in result.issues] == [
+        "Total Amount", "Order Count", "metricUnnamed", "Orders.Customers",
+    ]
+    for issue in result.issues:
+        assert issue.issue_type is ConverterIssueType.STALE_ELEMENT_REFERENCE
+        assert "elemOrders" in issue.detail
+
+
+def test_stale_metric_reference_does_not_affect_other_objects():
+    document = SigmaToOssieConverter().convert(load_fixture("fixtureA_sigma.json")).output
+    document.metrics[0].nonportable_extensions[0].data["element_id"] = "missing"
+
+    result = OssieToSigmaConverter().convert(document)
+
+    (issue,) = result.issues
+    assert issue.issue_type is ConverterIssueType.STALE_ELEMENT_REFERENCE
+    assert issue.element_name == "Total Amount"
+    assert "missing" in issue.detail
+    orders = next(e for e in result.output["pages"][0]["elements"] if e["id"] == "elemOrders")
+    assert [metric["id"] for metric in orders["metrics"]] == ["metricOrderCount", "metricUnnamed"]
+    assert [rel["id"] for rel in orders["relationships"]] == ["relOrdersToCustomers"]
+
+
 def test_roundtrip_fixture_b_is_byte_identical():
     spec = load_fixture("fixtureB_sigma.json")
     document = SigmaToOssieConverter().convert(spec).output
