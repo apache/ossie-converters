@@ -60,6 +60,7 @@ from ._common import (
     instructions_of,
     is_referenceable_name,
     is_simple_identifier,
+    join_roots,
     load_yaml,
     ReferenceTables,
     ossie_expr_to_cube_sql,
@@ -89,7 +90,7 @@ from ._common import (
 from ._dataset_metric import (count_key_signature, expression_fields, field_signatures,
                               local_columns, origin_signature)
 from .converter_issues import IssueLog, IssueType
-from .expressions import (UnattributableSQL, aggregate_spans, date_unit_spans, native_tokens,
+from .expressions import (UnattributableSQL, aggregate_spans, date_unit_spans, has_dayofweek_part, native_tokens,
                           parse as parse_expression, qualify_bare_columns,
                           replace_bare_identifiers, unqualified_column_names,
                           unsplittable_aggregate_datasets)
@@ -829,6 +830,26 @@ def _report_dialect_fallback(issues, scope, used, preferred):
                f"model reads that warehouse -- pass --dialect {used} to say so.")
 
 
+def _report_weekday_numbering(issues, scope, expression, used, member, *, decomposed=False):
+    if used != DIALECT_OSSIE_SQL or not has_dayofweek_part(expression.get("sql")):
+        return
+    # Restored native SQL or filters can replace the portable expression entirely.
+    # A decomposed metric distributes its expression across generated measures.
+    def contains_weekday_sql(value):
+        if isinstance(value, list):
+            return any(contains_weekday_sql(item) for item in value)
+        if isinstance(value, dict):
+            return any(has_dayofweek_part(item) if key == "sql" else contains_weekday_sql(item)
+                       for key, item in value.items())
+        return False
+
+    if (decomposed or has_dayofweek_part(member.get("sql"))
+            or contains_weekday_sql(member.get("filters")) or contains_weekday_sql(member.get("case"))):
+        issues.add(IssueType.APPROXIMATED, scope,
+                   "portable DAYOFWEEK uses ISO weekdays (Monday = 1, Sunday = 7); "
+                   "Cube passes it through to the warehouse, whose weekday numbering may differ")
+
+
 def _undialected_fields(ds, dialect):
     """Field names with no expression in a usable dialect, so no Cube dimension."""
     return {field.get("name") for field in (ds.get("fields") or [])
@@ -836,7 +857,7 @@ def _undialected_fields(ds, dialect):
             and pick_expression(field.get("expression"), dialect)[0] is None}
 
 
-def _geo_half_sql(field, geo, dialect, scope):
+def _geo_half_sql(field, geo, dialect, scope, issues=None, element=None):
     """The Cube SQL a split geo half reads: the stashed spelling when import
     recorded one, else the raw column the field's expression names.
 
@@ -844,7 +865,10 @@ def _geo_half_sql(field, geo, dialect, scope):
     so the common `{CUBE}.lat` case travels with no `sql` in the stash at all.
     `{CUBE}` rather than bare on the way back, so the snippet stays correct when a
     reference inlines it into another cube's SQL (`requalify_self_refs` renames
-    the alias as it crosses)."""
+    the alias as it crosses).
+
+    With `issues`, a portable weekday extraction is reported under `element`,
+    the `dataset.field` name the other dimension issues use."""
     if geo.get("sql") is not None:
         return geo["sql"]
     expr, used = pick_expression(field.get("expression"), dialect)
@@ -855,7 +879,10 @@ def _geo_half_sql(field, geo, dialect, scope):
     expr = expr.strip()
     if is_simple_identifier(expr):
         return "{CUBE}." + expr
-    return qualify_bare_columns(expr, used)
+    sql = qualify_bare_columns(expr, used)
+    if issues is not None:
+        _report_weekday_numbering(issues, element, field["expression"], used, {"sql": sql})
+    return sql
 
 
 def _resolve_dimension_names(ds, dialect, scope):
@@ -959,7 +986,8 @@ def _build_dimensions(ds, plan, tables, dialect, issues):
             geo = stash["geo"]
             slot = geo_parts.setdefault(dname, {})
             slot[geo["part"]] = _geo_half_sql(field, geo, dialect,
-                                              f"dataset '{ds_name}'")
+                                              f"dataset '{ds_name}'", issues,
+                                              f"{ds_name}.{fname}")
             if "host" in geo:
                 slot["host"] = geo["host"]
             if geo["part"] == "latitude":
@@ -1042,6 +1070,7 @@ def _build_dimensions(ds, plan, tables, dialect, issues):
         for key, value in extras.items():
             dim[key] = value
 
+        _report_weekday_numbering(issues, f"{ds_name}.{fname}", field["expression"], used, dim)
         built[dname] = dim
     # Both halves are guaranteed present by _resolve_dimension_names, which
     # validates the pair before anything is built.
@@ -1334,7 +1363,7 @@ def _build_measures(model, cube_names, plan, tables, datasets, relationships,
         if not base_cache:
             base_cache.append(cube_names[_pick_base_cube(
                 name, datasets, (relationships if base_relationships is None
-                                 else base_relationships), base_cube)])
+                                 else base_relationships), base_cube, cube_names)])
         return base_cache[0]
 
     # Every measure name the metrics will produce, reserved up front. Allocating part
@@ -1464,6 +1493,8 @@ def _build_measures(model, cube_names, plan, tables, datasets, relationships,
         for key, value in stash.items():
             if key not in _METRIC_STASH_CONSUMED:
                 measure[key] = value
+        _report_weekday_numbering(issues, scope, metric["expression"], expression_dialect,
+                                 measure, decomposed=decomposed)
         _record_model_metric_name(measure, mname_raw, original_name, stash, issues, target)
         _place(measures_by_cube, target, measure, name)
     return measures_by_cube
@@ -1600,7 +1631,7 @@ def _restored_model_metric(metric, restored_fields, tables, cube_names):
     if expression.get("nonportable_dialects") is not None:
         restored["nonportable_dialects"] = [
             {**entry, "expression": rewrite(entry["expression"], entry["dialect"])}
-            if entry["dialect"] in {*SQL_DIALECT_READERS, DIALECT_OSSIE_SQL} else dict(entry)
+            if entry["dialect"] in SQL_DIALECT_READERS else dict(entry)
             for entry in expression["nonportable_dialects"]
         ]
     return {**metric, "expression": restored}
@@ -1688,16 +1719,17 @@ def _build_dataset_measures(datasets, cube_names, plan, tables, measures_by_cube
                 qualified, target, mname, stash, plan, refs, expression_dialect=used)
         # Store the local expression with its scope, rather than handing the
         # model-level importer an unqualified expression in the wrong namespace.
-        translated = {**metric, "expression": {"nonportable_dialects": [
-            {"dialect": used, "expression": qualified}]}}
-        _apply_measure_metadata(translated, measure, stash, used)
+        # The local origin below preserves top-level sql. If a native edit invalidates
+        # it, the new Cube formula must use the import dialect, never an opaque label.
+        native_dialect = None if used == DIALECT_OSSIE_SQL else used
+        _apply_measure_metadata({**metric, "expression": {}}, measure, stash, native_dialect)
         if aliases and restored_expression.get("nonportable_dialects"):
             # Fields re-import under their sanitized Cube identifiers. A local
             # expression must name those fields too, rather than restore dangling
             # references such as "Net Amount" when its field is now net_amount.
             entries = []
             for entry in restored_expression.get("nonportable_dialects") or []:
-                if entry["dialect"] not in {*SQL_DIALECT_READERS, DIALECT_OSSIE_SQL}:
+                if entry["dialect"] not in SQL_DIALECT_READERS:
                     issues.add(
                         IssueType.APPROXIMATED, scope,
                         f"field names were sanitized, but the opaque "
@@ -1746,6 +1778,7 @@ def _build_dataset_measures(datasets, cube_names, plan, tables, measures_by_cube
             origin["overrides"] = overrides
         measure.setdefault("meta", {}).setdefault("ossie", {})["dataset_metric"] = (
             escape_braces_for_cube(origin))
+        _report_weekday_numbering(issues, scope, expression, used, measure)
         _place(measures_by_cube, target, measure, model_name)
 
 
@@ -2586,15 +2619,20 @@ def _build_views(model, model_stash, cube_names, relationships, datasets,
                      for name, cube in cubes_by_name.items()},
         cube_names[_pick_base_cube(model.get("name", "<unnamed>"), datasets,
                                   (relationships if base_relationships is None
-                                   else base_relationships), base_cube)],
+                                   else base_relationships), base_cube, cube_names)],
         emitted_members, vname, issues)
     out[view_file(vname)] = [view]
     return out
 
 
-def _pick_base_cube(model_name, datasets, relationships, hint):
+def _pick_base_cube(model_name, datasets, relationships, hint, cube_names):
     """Choose the cube a generated view is rooted at: an explicit hint, else the
-    dataset that is never a relationship `to` (the FK sink of a many-to-one star)."""
+    one dataset that no Cube join targets.
+
+    A join is declared on `from` unless the CUBE stash puts it on `to`
+    (`declared_join_ends`), so for plain many-to-one relationships this is the FK
+    sink of the star. Counting `to` instead rooted the view on the wrong side of a
+    join declared on `to`, and Cube cannot follow that join from there."""
     if hint is not None:
         if hint not in datasets:
             raise ConversionError(
@@ -2606,14 +2644,11 @@ def _pick_base_cube(model_name, datasets, relationships, hint):
         raise ConversionError(
             f"Model '{model_name}': {len(datasets)} datasets but no relationships; "
             f"name the view's base cube with --base-cube.")
-    incoming = {name: 0 for name in datasets}
-    for rel in relationships:
-        incoming[rel["to"]] += 1
-    roots = [n for n in datasets if incoming[n] == 0]
+    roots = join_roots(datasets, relationships, cube_names)
     if not roots:
         raise ConversionError(
-            f"Model '{model_name}': every dataset is a relationship target (the "
-            f"graph has a cycle); name the view's base cube with --base-cube.")
+            f"Model '{model_name}': every dataset is the target of a Cube join (the "
+            f"join graph has a cycle); name the view's base cube with --base-cube.")
     if len(roots) > 1:
         raise ConversionError(
             f"Model '{model_name}': multiple candidate base cubes {sorted(roots)}; "

@@ -15,13 +15,17 @@
 # specific language governing permissions and limitations
 # under the License.
 
+import copy
+import json
 import os
+import re
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 import yaml
 
 from ossie_databricks import _ossie
+from ossie_databricks.expressions import DATABRICKS, OSSIE, parse, translate
 
 FIXTURES = Path(__file__).parent / "fixtures"
 _LICENSE = (Path(__file__).parent.parent / "pyproject.toml").read_text().split("\n\n")[0]
@@ -35,14 +39,89 @@ def ossie_root() -> Path:
     return Path(_ossie._validator().__file__).resolve().parents[1]
 
 
+class WideTableCase(NamedTuple):
+    """A case of the wide table compliance suite (`compliance/wide_table/<name>.ost`)."""
+
+    name: str
+    # The lines of the comment that describes the case: its title, question, and rule.
+    comment: list[str]
+    # The data that the case connects to: `retail` or `stores`.
+    data: str
+    # The path of the model, relative to the suite.
+    model_path: str
+    model: dict[str, Any]
+    query: dict[str, Any]
+    # The code that the case raises, or None for a case that returns rows.
+    error: str | None
+    # The header and the rows of the expected result; a NULL is None.
+    columns: list[str]
+    rows: list[tuple[str | None, ...]]
+
+
+WIDE_TABLE = ossie_root() / "compliance" / "wide_table"
+WIDE_TABLE_CASES = sorted(WIDE_TABLE.glob("*.ost"))
+
+
+def wide_table_case(path: Path) -> WideTableCase:
+    text = path.read_text(encoding="utf-8")
+    model_path = re.search(r'modelFile\("[^"]*", "([^"]+)"\);', text).group(1)
+    query, expected = re.search(
+        r'executeLower\("[^"]*", (\{.*?\})\);\n(.*?)\n\n', text, re.DOTALL
+    ).groups()
+    error = re.match(r"> error: (E_[A-Z_]+):", expected)
+    table = [
+        [cell.strip() or None for cell in line.strip("|").split("|")]
+        for line in expected.splitlines()
+        if line.startswith("|") and not line.startswith(("|_}", "|}"))
+    ]
+    comment = re.search(r"# -{70,}\n((?:#.*\n)+?)# -{70,}\n", text).group(1)
+    return WideTableCase(
+        name=path.stem,
+        comment=[line.removeprefix("#").removeprefix(" ") for line in comment.splitlines()],
+        data=re.search(r'connect\("([^"]+)"\);', text).group(1),
+        model_path=model_path,
+        model=yaml.safe_load((path.parent / model_path).read_text(encoding="utf-8")),
+        query=json.loads(query),
+        error=error and error.group(1),
+        columns=[] if error else table[0],
+        rows=[] if error else [tuple(row) for row in table[1:]],
+    )
+
+
 def assert_golden(name: str, value: Any) -> None:
     """Compare `value` with `fixtures/expected/<name>.yaml`; UPDATE_GOLDEN=1 rewrites it."""
     path = FIXTURES / "expected" / f"{name}.yaml"
     if os.environ.get("UPDATE_GOLDEN"):
-        path.parent.mkdir(exist_ok=True)
+        path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(f"{_LICENSE}\n\n{_ossie.dump(value)}", encoding="utf-8")
     assert yaml.safe_load(path.read_text(encoding="utf-8")) == value
 
 
 def warnings_of(result) -> list[str]:
     return [str(warning) for warning in result.warnings]
+
+
+def databricks_only(model: dict[str, Any], model_metrics: bool = True) -> dict[str, Any]:
+    """The model with each expression written only as a DATABRICKS entry.
+
+    Without `model_metrics`, a model-scoped metric keeps its expression: Databricks has no
+    object for it, and the query compiler reads its OSSIE_SQL_2026 expression only.
+    """
+    model = copy.deepcopy(model)
+    owners = list(model.get("metrics") or []) if model_metrics else []
+    for dataset in model["datasets"]:
+        owners += [*dataset.get("fields", []), *dataset.get("metrics", [])]
+    for owner in owners:
+        # The portability fixtures write some expressions as an OSSIE_SQL_2026 or an ANSI_SQL
+        # entry, in the language of `sql`.
+        expression = owner["expression"]
+        text = expression.get("sql") or next(
+            entry["expression"]
+            for entry in expression["nonportable_dialects"]
+            if entry["dialect"] in (OSSIE, "ANSI_SQL")
+        )
+        databricks = translate(parse(text, OSSIE), DATABRICKS)
+        owner["expression"] = {
+            "nonportable_dialects": [{"dialect": DATABRICKS, "expression": databricks}]
+        }
+    return model

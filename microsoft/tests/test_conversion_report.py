@@ -227,7 +227,16 @@ def test_import_reports_vendor_metadata_and_original_source_paths(tmp_path, proj
     assert entries["/model/tables/0"]["detail"]
     assert entries["/model/tables/0/columns/0"]["table"] == "Private"
     assert entries["/model/tables/0/measures/0"]["table"] == "Private"
-    assert entries["/model/tables/1/columns/0"]["metadata_properties"] == ["isHidden"]
+    assert "metadata_properties" not in entries["/model/tables/1/columns/0"]
+    imported = yaml.safe_load(output.read_text(encoding="utf-8"))
+    hidden = next(
+        field
+        for dataset in imported["datasets"]
+        if dataset["name"] == "Orders"
+        for field in dataset["fields"]
+        if field["name"] == "ID"
+    )
+    assert hidden["extended_metadata"]["hidden"] is True
     assert entries["/model/tables/1/measures/1"]["reason"] == "missing_expression"
     assert entries["/model/relationships/1"]["vendor"] == "POWER_BI"
     assert entries["/model/relationships/0"]["target_name"] == "Orders_ID_to_Orders_ID"
@@ -278,7 +287,7 @@ def test_report_file_write_error_is_reported(tmp_path, capsys):
     errors = capsys.readouterr().err
     assert "Error writing conversion report:" in errors
     assert "Error: [Errno 2]" in errors
-    assert str(source) in errors
+    assert repr(str(source)) in errors
 
 
 @pytest.mark.parametrize("quiet", [False, True])
@@ -329,7 +338,7 @@ def test_output_write_failure_is_a_controlled_error_in_the_report(tmp_path, caps
     assert main([direction, "-i", str(source), "-o", str(output), "--report", str(report)]) == 1
     recorded = json.loads(report.read_text())
     assert recorded["completed"] is False
-    assert str(output) in recorded["error"]
+    assert repr(str(output)) in recorded["error"]
     assert recorded["entries"]
     stderr = capsys.readouterr().err
     assert "Error:" in stderr

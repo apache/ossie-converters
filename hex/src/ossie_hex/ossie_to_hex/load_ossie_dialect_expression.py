@@ -17,12 +17,13 @@
 
 from collections.abc import Mapping
 
-from ossie import OssieDialect, OssieDialectExpression
+from ossie import OssieDialectExpression
 
-from ossie_hex.ossie import OssieDialectName
+from ossie_hex.ossie import PORTABLE_OSSIE_DIALECT, OssieDialectName
 
 from ..util.parse_sql import ParsedExpr, SQLGlotDialect, exp, parse_one
 from .context import ExportContext
+from .pick_ossie_dialect_expression import is_top_level_sql
 
 
 def validate_ossie_field_dialect_expression(
@@ -79,7 +80,10 @@ def parse_ossie_dialect_expression(
     Returns the parsed expression, or None if the expression cannot be parsed.
     """
     dialect = _to_sqlglot_dialect(ossie_dialect_expression.dialect)
-    with ctx.problem_scope("expression"):
+    # The text of a dialect entry is under its `expression` key, while the
+    # top-level sql is the text itself.
+    scope = () if is_top_level_sql(ossie_dialect_expression) else ("expression",)
+    with ctx.problem_scope(*scope):
         try:
             expr = parse_one(ossie_dialect_expression.expression, read=dialect)
         except Exception as e:  # noqa: BLE001
@@ -95,7 +99,7 @@ def _to_sqlglot_dialect(ossie_dialect: OssieDialectName) -> SQLGlotDialect | Non
 
 _SQLGLOT_DIALECT_MAP: Mapping[OssieDialectName, SQLGlotDialect] = {
     # Approximate portable Ossie SQL with Snowflake (e.g. DATEADD/DATEDIFF).
-    OssieDialect.OSSIE_SQL_2026.value: SQLGlotDialect.SNOWFLAKE,
+    PORTABLE_OSSIE_DIALECT: SQLGlotDialect.SNOWFLAKE,
     "ALLOYDB": SQLGlotDialect.POSTGRES,
     "ATHENA": SQLGlotDialect.ATHENA,
     "BIGQUERY": SQLGlotDialect.BIGQUERY,

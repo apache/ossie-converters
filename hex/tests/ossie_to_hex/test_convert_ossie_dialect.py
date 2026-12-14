@@ -34,7 +34,7 @@ def ctx() -> ExportContext:
     ("ossie_dialect", "hex_dialect_name"),
     [
         (OssieDialect.ANSI_SQL, "duckdb"),
-        (OssieDialect.OSSIE_SQL_2026, "snowflake"),
+        ("OSSIE_SQL_2026", "snowflake"),
         (OssieDialect.BIGQUERY, "bigquery"),
         (OssieDialect.DATABRICKS, "databricks"),
         (OssieDialect.SNOWFLAKE, "snowflake"),
@@ -42,7 +42,7 @@ def ctx() -> ExportContext:
 )
 def test_maps_sql_dialect(
     ctx: ExportContext,
-    ossie_dialect: OssieDialect,
+    ossie_dialect: str,
     hex_dialect_name: HexDialectName,
 ) -> None:
     result = convert_ossie_dialect(ossie_dialect, ctx=ctx)

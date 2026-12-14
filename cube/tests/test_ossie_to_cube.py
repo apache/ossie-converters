@@ -21,7 +21,7 @@ from pathlib import Path
 from textwrap import dedent, indent
 
 import pytest
-from _util import by_name, expr_of, model_of, parse
+from _util import by_name, expr_of, model_of, parse, stash_of
 
 from _util import import_model_scoped as convert_cube_to_ossie
 from ossie_cube import (
@@ -958,29 +958,6 @@ def test_generated_view_is_rooted_at_the_fk_sink():
     ]
 
 
-def test_generated_view_only_follows_declared_join_direction():
-    datasets = _TWO_DATASETS + (
-        "  - name: payments\n    source: sales.public.payments\n"
-        "    fields:\n    - name: order_id\n      datatype: Integer\n"
-        "      expression: {nonportable_dialects: [{dialect: ANSI_SQL, expression: order_id}]}\n"
-    )
-    relationships = _REL + (
-        "  - name: payments_to_orders\n    from: payments\n    to: orders\n"
-        "    from_columns: [order_id]\n    to_columns: [id]\n"
-    )
-    files, issues = convert_ossie_to_cube(_ossie(datasets, relationships), base_cube="orders")
-    paths = [entry["join_path"] for entry in parse(files["model/views/shop.yml"])["views"][0]["cubes"]]
-    assert paths == ["orders", "orders.users"]
-    assert any("payments" in i.detail and "generated view" in i.detail
-               for i in issues.of_type(IssueType.APPROXIMATED))
-    assert _cubes(files, "model/cubes/payments.yml")["payments"]["joins"][0]["name"] == "orders"
-
-    files, issues = convert_ossie_to_cube(_ossie(datasets, relationships), base_cube="payments")
-    paths = [entry["join_path"] for entry in parse(files["model/views/shop.yml"])["views"][0]["cubes"]]
-    assert paths == ["payments", "payments.orders", "payments.orders.users"]
-    assert not any("not reachable" in i.detail for i in issues.of_type(IssueType.APPROXIMATED))
-
-
 def test_generated_view_follows_restored_non_equi_join():
     datasets = _ORDERS + (
         "    nonportable_extensions:\n"
@@ -994,22 +971,32 @@ def test_generated_view_follows_restored_non_equi_join():
     paths = [entry["join_path"] for entry in parse(files["model/views/shop.yml"])["views"][0]["cubes"]]
     assert paths == ["orders", "orders.users"]
     assert _cubes(files)["orders"]["joins"][0]["name"] == "users"
-    assert not any("not reachable" in i.detail for i in issues.of_type(IssueType.APPROXIMATED))
+    assert not any("left out of the generated view" in i.detail
+                   for i in issues.of_type(IssueType.APPROXIMATED))
 
 
-def test_generated_view_follows_restored_join_direction():
-    rel = _REL + indent(dedent("""\
-        nonportable_extensions:
-          - vendor_name: CUBE
-            data:
-              declared_on: users
-              relationship: has_many
-        """), "    ")
-    files, issues = convert_ossie_to_cube(_ossie(_TWO_DATASETS, rel), base_cube="users")
+def test_generated_view_with_extra_join_is_recognized_on_import():
+    datasets = _ORDERS + (
+        "    nonportable_extensions:\n"
+        "    - vendor_name: CUBE\n"
+        "      data:\n"
+        "        extra_joins:\n"
+        "        - index: 0\n"
+        "          join: {name: payments, sql: '{CUBE}.id >= {payments}.id', relationship: many_to_one}\n"
+    ) + _TWO_DATASETS[len(_ORDERS):] + (
+        "  - name: payments\n    source: sales.public.payments\n"
+        "    primary_key: [id]\n    fields:\n    - name: id\n      datatype: Integer\n"
+        "      expression: {nonportable_dialects: [{dialect: ANSI_SQL, expression: id}]}\n"
+    )
+    relationships = _REL + (
+        "  - name: users_to_payments\n    from: users\n    to: payments\n"
+        "    from_columns: [id]\n    to_columns: [id]\n"
+    )
+    files, _ = convert_ossie_to_cube(_ossie(datasets, relationships))
     paths = [entry["join_path"] for entry in parse(files["model/views/shop.yml"])["views"][0]["cubes"]]
-    assert paths == ["users", "users.orders"]
-    assert _cubes(files, "model/cubes/users.yml")["users"]["joins"][0]["name"] == "orders"
-    assert not any("not reachable" in i.detail for i in issues.of_type(IssueType.APPROXIMATED))
+    assert paths == ["orders", "orders.payments", "orders.users"]
+    imported, _ = convert_cube_to_ossie(files)
+    assert "views" not in stash_of(parse(imported))
 
 
 def test_ambiguous_base_cube_is_rejected_and_the_hint_resolves_it():
@@ -1024,6 +1011,74 @@ def test_ambiguous_base_cube_is_rejected_and_the_hint_resolves_it():
 def test_unknown_base_cube_is_rejected():
     with pytest.raises(ConversionError, match="not a dataset"):
         convert_ossie_to_cube(_ossie(_TWO_DATASETS, _REL), base_cube="nope")
+
+
+_REL_DECLARED_ON_USERS = _REL + indent(dedent("""\
+    nonportable_extensions:
+      - vendor_name: CUBE
+        data:
+          declared_on: users
+          relationship: one_to_many
+    """), "    ")
+
+
+def test_generated_view_follows_a_join_declared_on_to():
+    """Cube follows a join only from the cube it is declared on. Rooted at `from`,
+    this view's `orders.users` path ran against the join, and Cube 1.7.22 rejected
+    every query on it ("Can't find join path")."""
+    files, _ = convert_ossie_to_cube(_ossie(_TWO_DATASETS, _REL_DECLARED_ON_USERS))
+    assert _cubes(files, "model/cubes/users.yml")["users"]["joins"][0]["name"] == "orders"
+    view = parse(files["model/views/shop.yml"])["views"][0]
+    assert view["cubes"] == [
+        {"join_path": "users", "includes": "*"},
+        {"join_path": "users.orders", "includes": "*", "prefix": True},
+    ]
+
+
+def test_a_cross_cube_model_metric_lands_on_the_view_root():
+    """The model's base cube hosts a metric spanning several cubes, and it is the
+    root of the generated view, so both follow the declared join direction."""
+    metrics = ("  metrics:\n  - name: amount_per_user\n    expression:\n"
+               "      sql: SUM(orders.amount) / COUNT(users.id)\n")
+    files, _ = convert_ossie_to_cube(
+        _ossie(_TWO_DATASETS, _REL_DECLARED_ON_USERS, metrics))
+    users = _cubes(files, "model/cubes/users.yml")["users"]
+    assert "amount_per_user" in by_name(users["measures"])
+    orders = _cubes(files)["orders"]
+    assert "amount_per_user" not in by_name(orders.get("measures") or [])
+
+
+def test_a_base_cube_against_the_join_direction_leaves_the_cube_out_and_says_so():
+    """`--base-cube users` with the join declared on orders: a `users.orders` path
+    runs against the join and Cube cannot query it, so orders is left out of the
+    view, with an issue rather than silently."""
+    files, issues = convert_ossie_to_cube(_ossie(_TWO_DATASETS, _REL), base_cube="users")
+    view = parse(files["model/views/shop.yml"])["views"][0]
+    assert view["cubes"] == [{"join_path": "users", "includes": "*"}]
+    [issue] = [i for i in issues.of_type(IssueType.APPROXIMATED)
+               if i.element_name == "view 'shop'"]
+    assert "orders" in issue.detail and "declared" in issue.detail
+
+
+def test_two_one_to_many_dimensions_still_need_a_base_cube():
+    """Both joins are declared on the `from` (one) side, so no cube reaches the
+    other two along them, and no single view root exists."""
+    datasets = _TWO_DATASETS + (
+        "  - name: products\n"
+        "    source: sales.public.products\n"
+        "    primary_key: [id]\n"
+        "    fields:\n"
+        "    - name: id\n"
+        "      expression: {sql: id}\n")
+    rels = ("  relationships:\n"
+            "  - name: users_to_orders\n    from: users\n    to: orders\n"
+            "    from_columns: [id]\n    to_columns: [user_id]\n"
+            "    cardinality: OneToMany\n"
+            "  - name: products_to_orders\n    from: products\n    to: orders\n"
+            "    from_columns: [id]\n    to_columns: [id]\n"
+            "    cardinality: OneToMany\n")
+    with pytest.raises(ConversionError, match="multiple candidate base cubes"):
+        convert_ossie_to_cube(_ossie(datasets, rels))
 
 
 def test_synonyms_reach_cube_as_prose_and_are_parked_structurally():
@@ -1504,34 +1559,25 @@ def test_any_warehouse_dialect_alone_is_enough_to_convert(dialect):
                for i in issues.of_type(IssueType.APPROXIMATED))
 
 
-def test_ossie_sql_converts_and_keeps_its_label():
-    """OSSIE_SQL_2026 is Ossie's portable SQL, so it is used as readily as ANSI_SQL --
-    no fallback issue -- and its label survives the round trip."""
-    ds = (
-        "  - name: orders\n"
-        "    source: shop.public.orders\n"
-        "    primary_key:\n    - id\n"
-        "    fields:\n"
-        "    - name: id\n      expression:\n        nonportable_dialects:\n"
-        "        - dialect: OSSIE_SQL_2026\n          expression: id\n"
-        "      datatype: Integer\n"
-    )
-    ossie = _ossie(ds)
-    files, issues = convert_ossie_to_cube(ossie)
-    assert [d["name"] for d in _cubes(files)["orders"]["dimensions"]] == ["id"]
-    assert not issues.of_type(IssueType.APPROXIMATED)
-    back = model_of(convert_cube_to_ossie(files)[0])
-    assert back["datasets"][0]["fields"][0]["expression"] == {
-        "nonportable_dialects": [{"dialect": "OSSIE_SQL_2026", "expression": "id"}]}
+@pytest.mark.parametrize("dialect", ["OSSIE_SQL_2026", "ossie_sql_2026"])
+def test_an_opaque_entry_cannot_supply_a_field_even_when_requested(dialect):
+    ds = _ORDERS.replace("dialect: ANSI_SQL, expression: region",
+                         f"dialect: {dialect}, expression: wrong_column")
+    files, issues = convert_ossie_to_cube(_ossie(ds), dialect=dialect)
+    assert "region" not in by_name(_cubes(files)["orders"]["dimensions"])
+    assert [i.element_name for i in issues.of_type(IssueType.NO_USABLE_DIALECT)] == ["orders.region"]
 
 
-def test_ansi_sql_is_preferred_over_ossie_sql():
+def test_opaque_ossie_entry_never_outranks_sql_or_a_warehouse():
     from ossie_cube._common import pick_expression
     expression = {"nonportable_dialects": [
-        {"dialect": "OSSIE_SQL_2026", "expression": "a"},
-        {"dialect": "ANSI_SQL", "expression": "b"}]}
-    assert pick_expression(expression) == ("b", "ANSI_SQL")
-    assert pick_expression(expression, "OSSIE_SQL_2026") == ("a", "OSSIE_SQL_2026")
+        {"dialect": "OSSIE_SQL_2026", "expression": "wrong"},
+        {"dialect": "SNOWFLAKE", "expression": "amount"}]}
+    assert pick_expression(expression) == ("amount", "SNOWFLAKE")
+    assert pick_expression(expression, "OSSIE_SQL_2026") == ("amount", "SNOWFLAKE")
+    expression["sql"] = "price"
+    assert pick_expression(expression) == ("price", "OSSIE_SQL_2026")
+    assert pick_expression(expression, "SNOWFLAKE") == ("amount", "SNOWFLAKE")
 
 
 def test_a_non_string_stashed_path_is_rejected():

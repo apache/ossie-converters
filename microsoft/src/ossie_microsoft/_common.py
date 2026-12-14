@@ -115,9 +115,27 @@ _BIGQUERY_BACKTICK_UNESCAPE_RE = re.compile(r"\\([`\\])")
 # Ossie models this" and "this survived in an opaque vendor blob".
 #
 # These catalogues list constructs with *semantic* meaning -- security, navigation,
-# calculation, localization. Purely presentational TMSL properties (`isHidden`,
-# `displayFolder`, `formatString`) are preserved just as faithfully but are not reported,
-# because a warning on every cosmetic property would bury the ones that matter.
+# calculation, localization. `isHidden`, `displayFolder`, and a representable
+# `summarizeBy` are mapped to `extended_metadata` instead of being reported.
+# `formatString` stays in the stash and is not reported, because a warning on every
+# format string would bury the losses that matter.
+
+# Power BI `summarizeBy` -> Ossie `extended_metadata.default_aggregation`.
+# `default` and any unknown value are not in this table: they stay in the stash.
+SUMMARIZE_BY_TO_DEFAULT_AGGREGATION = {
+    "sum": "sum",
+    "average": "avg",
+    "min": "min",
+    "max": "max",
+    "count": "count",
+    "distinctCount": "count_distinct",
+    "none": "none",
+}
+DEFAULT_AGGREGATION_TO_SUMMARIZE_BY = {
+    value: key for key, value in SUMMARIZE_BY_TO_DEFAULT_AGGREGATION.items()
+}
+# Ossie aggregations the Power BI `summarizeBy` enum cannot express.
+UNREPRESENTABLE_DEFAULT_AGGREGATIONS = frozenset({"median", "stddev", "variance"})
 TMSL_UNSUPPORTED_MODEL = {
     "roles": "row-level security roles",
     "perspectives": "perspectives",
@@ -154,9 +172,8 @@ OSSIE_UNSUPPORTED = {
 #
 # The TMSL `dataType` vocabulary is the TOM DataType enum. Note that it has no
 # date-only, time-only or timezone-aware member: Power BI stores every temporal value
-# as `dateTime` and distinguishes date-only presentation purely via `formatString`.
-# The Apache Ossie temporal types therefore do not survive a round trip on the
-# `dataType` alone, which is why DATE_ONLY_FORMAT_RE exists below.
+# as `dateTime`. The format string and the Desktop annotation distinguish
+# date-only and time-only intent.
 #
 # Precision caveats that converters and consumers should be aware of:
 #   * `int64`   -- a 64-bit integer in the model, but Power BI report visuals can only
@@ -200,6 +217,8 @@ TEMPORAL_DATATYPES = frozenset({"Date", "Time", "DateTime", "DateTimeTz"})
 # Model-level format string applied when exporting an Ossie `Date` field, so the
 # date-only intent survives into a model that has no date-only data type.
 DATE_ONLY_FORMAT = "yyyy-mm-dd"
+TIME_ONLY_FORMAT = "Long Time"
+UNDERLYING_DATETIME_TYPE_ANNOTATION = "UnderlyingDateTimeDataType"
 
 # VBA named date/time formats, which are whole-string names rather than token sequences.
 # They must be matched before tokenizing: "Short Date" is date-only despite containing an
@@ -286,8 +305,7 @@ def text(value):
 def is_date_only_format(format_string):
     """Return True if a model-level format string renders a date with no time-of-day.
 
-    Power BI has no date-only data type, so an Apache Ossie `Date` field is recognised
-    on import (and reproduced on export) through the format string instead.
+    This is the fallback when Power BI has no explicit logical type annotation.
     """
     if not format_string:
         return False
@@ -298,6 +316,20 @@ def is_date_only_format(format_string):
     if not _DATE_FORMAT_TOKEN_RE.search(stripped):
         return False
     return not _TIME_FORMAT_TOKEN_RE.search(stripped)
+
+
+def underlying_datetime_type(obj):
+    """Read Desktop's explicit logical type without inferring one from display formatting."""
+    annotations = obj.get("annotations")
+    if isinstance(annotations, list):
+        for annotation in annotations:
+            if (
+                isinstance(annotation, dict)
+                and annotation.get("name") == UNDERLYING_DATETIME_TYPE_ANNOTATION
+            ):
+                value = annotation.get("value")
+                return value if value in ("Date", "Time") else None
+    return None
 
 
 def read_stash(obj):
@@ -329,6 +361,128 @@ def read_stash(obj):
                 f"understands {STASH_VERSION}); upgrade ossie-microsoft")
         return data
     return {}
+
+
+def lift_extended_metadata(stash, *, include_aggregation, scope):
+    """Move portable presentation properties from a POWER_BI stash onto extended_metadata.
+
+    Mapped keys are removed from ``stash`` so the same fact is not stored twice.
+    ``summarizeBy`` values Ossie cannot represent stay in the stash and are reported.
+
+    A Power BI ``displayFolder`` separates multiple folders with ``;``. Each folder
+    becomes one ``group_labels`` entry. A backslash stays inside that entry: Ossie
+    group labels are not a hierarchy, so a nested folder is one label, not a path.
+    Joining the labels with ``;`` reproduces the original folder string.
+    """
+    metadata = {}
+    if "isHidden" in stash:
+        raw = stash["isHidden"]
+        if isinstance(raw, bool):
+            metadata["hidden"] = raw
+            del stash["isHidden"]
+        else:
+            warn(scope, f"isHidden {raw!r} is not a boolean; kept in nonportable_extensions")
+    if "displayFolder" in stash:
+        raw = stash["displayFolder"]
+        if isinstance(raw, str):
+            if raw:
+                metadata["group_labels"] = raw.split(";")
+            del stash["displayFolder"]
+        else:
+            warn(
+                scope,
+                f"displayFolder {raw!r} is not a string; kept in nonportable_extensions",
+            )
+    if include_aggregation and "summarizeBy" in stash:
+        raw = stash["summarizeBy"]
+        # A list or object is unhashable; looking it up would abort the import.
+        mapped = (
+            SUMMARIZE_BY_TO_DEFAULT_AGGREGATION.get(raw) if isinstance(raw, str) else None
+        )
+        if mapped is not None:
+            metadata["default_aggregation"] = mapped
+            del stash["summarizeBy"]
+        elif raw == "default":
+            warn(
+                scope,
+                "summarizeBy 'default' is the Power BI engine default, not an Ossie "
+                "aggregation; default_aggregation omitted and the value kept in "
+                "nonportable_extensions",
+            )
+        else:
+            warn(
+                scope,
+                f"summarizeBy {raw!r} is not an Ossie default_aggregation; omitted and "
+                "kept in nonportable_extensions",
+            )
+    return metadata or None
+
+
+def apply_extended_metadata(target, source, *, include_aggregation, scope):
+    """Write Power BI presentation properties from ``extended_metadata``.
+
+    A property that is present replaces a stashed copy already copied onto
+    ``target``. A value Power BI cannot represent is omitted, including a stashed
+    ``summarizeBy`` that would contradict it. Absent properties leave the stash
+    alone, so a document written before this mapping still round-trips.
+    """
+    metadata = source.get("extended_metadata")
+    if metadata is None:
+        return
+    if not isinstance(metadata, dict):
+        warn(scope, "extended_metadata is not an object; ignored")
+        return
+    if "hidden" in metadata:
+        hidden = metadata["hidden"]
+        if isinstance(hidden, bool):
+            target["isHidden"] = hidden
+        else:
+            target.pop("isHidden", None)
+            warn(scope, "extended_metadata.hidden must be a boolean; isHidden omitted")
+    if "group_labels" in metadata:
+        labels = metadata["group_labels"]
+        if isinstance(labels, list) and all(isinstance(label, str) for label in labels):
+            if any(";" in label for label in labels):
+                warn(
+                    scope,
+                    "a group label contains ';', which Power BI uses to separate "
+                    "display folders; displayFolder may be ambiguous",
+                )
+            if labels:
+                target["displayFolder"] = ";".join(labels)
+            else:
+                target.pop("displayFolder", None)
+        else:
+            target.pop("displayFolder", None)
+            warn(
+                scope,
+                "extended_metadata.group_labels must be a list of strings; "
+                "displayFolder omitted",
+            )
+    if include_aggregation and "default_aggregation" in metadata:
+        value = metadata["default_aggregation"]
+        # A list or object is unhashable. Skip the lookup and the set test so
+        # export warns and omits the value instead of aborting.
+        if isinstance(value, str):
+            summarize = DEFAULT_AGGREGATION_TO_SUMMARIZE_BY.get(value)
+        else:
+            summarize = None
+        if summarize is not None:
+            target["summarizeBy"] = summarize
+        else:
+            target.pop("summarizeBy", None)
+            if isinstance(value, str) and value in UNREPRESENTABLE_DEFAULT_AGGREGATIONS:
+                warn(
+                    scope,
+                    f"default_aggregation {value!r} has no Power BI summarizeBy; "
+                    "summarizeBy omitted",
+                )
+            else:
+                warn(
+                    scope,
+                    f"default_aggregation {value!r} is not an Ossie aggregation; "
+                    "summarizeBy omitted",
+                )
 
 
 def write_stash(obj, data):

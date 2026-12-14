@@ -164,12 +164,16 @@ translatable `ANSI_SQL` one is available, the column or metric is **omitted** wi
 
 ## Cross-dataset metrics have no Sigma equivalent
 
-A Sigma metric is scoped to exactly one element; an `OssieMetric` is model-level and may
-span datasets via relationships. Sigma → Ossie always promotes cleanly (the owning
-`element_id` is preserved). Ossie → Sigma places a metric by its preserved
-`element_id`, or, failing that, by the single dataset its ANSI SQL unambiguously
-qualifies. A metric that references several datasets or none is dropped with
-`CROSS_DATASET_METRIC_DROPPED`.
+A Sigma metric belongs to one element. Sigma → Ossie preserves the owning
+`element_id` on the model-level metric. On export, Ossie → Sigma uses that ID.
+Only when the ID is absent does the exporter infer the owner from the metric's SQL.
+If the SQL does not identify exactly one dataset, the exporter omits the metric
+with `CROSS_DATASET_METRIC_DROPPED`.
+
+If a model-level metric or relationship has an `element_id` that no longer
+matches an exported element, the exporter omits that object and reports
+`STALE_ELEMENT_REFERENCE` with its name and the missing ID. When changing a
+table's Sigma ID, update the `element_id` on its metrics and relationships too.
 
 ## Same-named metrics are renamed at model scope
 

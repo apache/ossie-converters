@@ -45,17 +45,41 @@ def test_query_source():
     ]
 
 
-def test_object_without_sql_is_kept():
+def test_object_without_a_databricks_expression_is_rejected():
+    """A metric view without one of its members would give the rewritten model another meaning."""
     model = yaml.safe_load(fixture("sources.ossie.yaml"))
     dax = {"nonportable_dialects": [{"dialect": "DAX", "expression": "COUNTROWS(orders)"}]}
-    model["datasets"][0]["metrics"] = [{"name": "rows", "expression": dax}]
-    result = _deploy(model)
-    deployed = yaml.safe_load(result.value["sources.ossie.yaml"])
-    assert deployed["datasets"][0]["metrics"] == [{"name": "rows", "expression": dax}]
-    assert (
-        "[NO_SQL_EXPRESSION] at datasets[orders].metrics[rows]: not in the metric view: no SQL "
-        "expression" in warnings_of(result)
+    model["datasets"][0]["metrics"] = [
+        {"name": "rows", "expression": dax},
+        {"name": "trimmed", "expression": {"sql": "COUNT(TRIM(source.o_orderstatus))"}},
+    ]
+    with pytest.raises(ConversionError) as error:
+        _deploy(model)
+    assert str(error.value) == (
+        "dataset orders has no metric view:\n"
+        "  metrics[rows]: no DATABRICKS entry and no sql; the DAX text is not read as "
+        "Databricks SQL\n"
+        "  metrics[trimmed]: no verified translation for TRIM"
     )
+
+
+def test_other_dialect_entry_is_not_read():
+    """`deploy` reads `sql` and the `DATABRICKS` entry. Another entry is not Databricks SQL."""
+    model = yaml.safe_load(fixture("databricks_first.ossie.yaml"))
+    with pytest.raises(ConversionError, match=r"fields\[status\].*the ANSI_SQL text is not read"):
+        _deploy(model)
+    status = next(f for f in model["datasets"][0]["fields"] if f["name"] == "status")
+    status["expression"]["nonportable_dialects"][0]["dialect"] = "OSSIE_SQL_2026"
+    with pytest.raises(ConversionError, match=r"the OSSIE_SQL_2026 text is not read"):
+        _deploy(model)
+
+
+def test_datasets_are_distinct_names_on_databricks():
+    model = yaml.safe_load(fixture("sources.ossie.yaml"))
+    for name in ("order lines", "Order Lines"):
+        model["datasets"].append({**model["datasets"][0], "name": name})
+    with pytest.raises(ConversionError, match="order lines and Order Lines are one name"):
+        _deploy(model)
 
 
 def test_names_are_quoted():
@@ -178,9 +202,12 @@ def test_model_metric_cannot_read_an_unexposed_view_member(dialect, missing):
             ),
         }
     ]
-    with pytest.raises(ConversionError, match="cannot be evaluated over the metric views") as error:
+    # A member without a Databricks expression is rejected before the model metrics are checked.
+    exposed = missing == "source_column"
+    match = "cannot be evaluated over the metric views" if exposed else "has no metric view"
+    with pytest.raises(ConversionError, match=match) as error:
         _deploy(model)
-    assert "unavailable" in str(error.value)
+    assert not exposed or "unavailable" in str(error.value)
     assert unavailable in str(error.value)
 
 
@@ -224,6 +251,9 @@ def test_non_sql_model_metric_is_retained_without_an_omission_warning():
 )
 def test_native_model_metric_can_evaluate_generated_measures(expression):
     model = yaml.safe_load(fixture("databricks_first.ossie.yaml"))
+    # `deploy` does not read the ANSI_SQL entry of this field.
+    status = next(f for f in model["datasets"][0]["fields"] if f["name"] == "status")
+    status["expression"] = {"sql": "o_orderstatus"}
     model["metrics"][0]["expression"]["nonportable_dialects"][0]["expression"] = expression
     result = _deploy(model)
     rewritten = yaml.safe_load(result.value["databricks_first.ossie.yaml"])
@@ -287,16 +317,8 @@ def test_native_measure_call_does_not_hide_other_missing_columns():
         _deploy(model)
 
 
-@pytest.mark.parametrize(
-    "case,expected",
-    [
-        ("from", "from_columns"),
-        ("to", "to_columns"),
-        ("primary", "primary_key"),
-        ("unique", "unique_keys"),
-    ],
-)
-def test_relationship_and_dataset_keys_must_remain_exposed(case, expected):
+@pytest.mark.parametrize("case", ["from", "to", "primary", "unique"])
+def test_key_field_without_a_databricks_expression_is_rejected(case):
     model = yaml.safe_load(fixture("retail.ossie.yaml"))
     model["metrics"] = []
     dataset = model["datasets"][1 if case == "to" else 0]
@@ -311,10 +333,9 @@ def test_relationship_and_dataset_keys_must_remain_exposed(case, expected):
     next(f for f in dataset["fields"] if f["name"] == name)["expression"] = {
         "nonportable_dialects": [{"dialect": "DAX", "expression": "1"}]
     }
-    with pytest.raises(ConversionError, match="cannot be evaluated over the metric views") as error:
+    with pytest.raises(ConversionError, match="has no metric view") as error:
         _deploy(model)
-    assert expected in str(error.value)
-    assert name in str(error.value)
+    assert f"fields[{name}]" in str(error.value)
 
 
 def test_exposed_composite_and_case_insensitive_keys_are_preserved():
@@ -336,3 +357,90 @@ def test_unchanged_key_coverage_advisories_do_not_block_deployment():
     model = yaml.safe_load(fixture("retail.ossie.yaml"))
     model["relationships"][0]["to_columns"] = ["segment"]
     assert "retail.ossie.yaml" in _deploy(model).value
+
+
+def test_deploy_preserves_verifiable_dialect_alternatives_and_warns_on_the_rest():
+    model = yaml.safe_load(fixture("retail.ossie.yaml"))
+    metric = model["datasets"][0]["metrics"][0]
+    metric["expression"]["nonportable_dialects"] = [
+        {"dialect": "ANSI_SQL", "expression": "SUM(amount)"},
+        {"dialect": "BIGQUERY", "expression": "SUM(orders.amount)"},
+        {"dialect": "SNOWFLAKE", "expression": "SUM(source.o_totalprice)"},
+        {"dialect": "POSTGRES", "expression": "COUNT(*)"},
+        {"dialect": "DAX", "expression": "SUM(orders[amount])"},
+        {"dialect": "DATABRICKS", "expression": "SUM(amount)"},
+    ]
+    result = _deploy(model)
+    deployed = yaml.safe_load(result.value["retail.ossie.yaml"])
+    entries = deployed["datasets"][0]["metrics"][0]["expression"]["nonportable_dialects"]
+    assert {entry["dialect"] for entry in entries} == {"ANSI_SQL", "BIGQUERY", "DATABRICKS"}
+    assert next(entry for entry in entries if entry["dialect"] == "ANSI_SQL")["expression"] == (
+        "SUM(amount)"
+    )
+    assert next(entry for entry in entries if entry["dialect"] == "BIGQUERY")["expression"] == (
+        "SUM(orders.amount)"
+    )
+    assert next(entry for entry in entries if entry["dialect"] == "DATABRICKS")["expression"] == (
+        "MEASURE(source.revenue)"
+    )
+    warnings = [str(w) for w in result.warnings if "metrics[revenue]" in w.path]
+    assert any("SNOWFLAKE" in warning for warning in warnings)
+    assert any("POSTGRES" in warning for warning in warnings)
+    assert any("DAX" in warning for warning in warnings)
+
+
+def test_deploy_omits_opaque_ossie_sql_alternative_with_a_warning():
+    model = yaml.safe_load(fixture("retail.ossie.yaml"))
+    metric = model["datasets"][0]["metrics"][0]
+    metric["expression"]["nonportable_dialects"] = [
+        {"dialect": "OSSIE_SQL_2026", "expression": "SUM(amount)"}
+    ]
+    result = _deploy(model)
+    deployed = yaml.safe_load(result.value["retail.ossie.yaml"])
+    entries = deployed["datasets"][0]["metrics"][0]["expression"]["nonportable_dialects"]
+    assert [entry["dialect"] for entry in entries] == ["DATABRICKS"]
+    assert any("OSSIE_SQL_2026" in str(warning) for warning in result.warnings)
+
+
+@pytest.mark.parametrize(
+    "expression",
+    [
+        "SUM(amount) + CASE WHEN EXISTS (SELECT 1) THEN 0 ELSE 0 END",
+        "SUM(amount) + CASE WHEN 1 IN (SELECT 1) THEN 0 ELSE 0 END",
+        "SUM(amount) + CASE WHEN EXISTS (SELECT 1 UNION SELECT 2) THEN 0 ELSE 0 END",
+    ],
+    ids=["exists", "in", "exists_union"],
+)
+def test_deploy_omits_an_alternative_with_any_subquery(expression):
+    # EXISTS (SELECT ...) parses to a Select without a Subquery node around it, so the
+    # check looks for any query, not only for a Subquery.
+    model = yaml.safe_load(fixture("retail.ossie.yaml"))
+    metric = model["datasets"][0]["metrics"][0]
+    metric["expression"]["nonportable_dialects"] = [
+        {"dialect": "ANSI_SQL", "expression": expression}
+    ]
+    result = _deploy(model)
+    deployed = yaml.safe_load(result.value["retail.ossie.yaml"])
+    entries = deployed["datasets"][0]["metrics"][0]["expression"]["nonportable_dialects"]
+    assert [entry["dialect"] for entry in entries] == ["DATABRICKS"]
+    assert any(
+        "ANSI_SQL" in str(warning) and "metrics[revenue]" in warning.path
+        for warning in result.warnings
+    )
+
+
+def test_deploy_does_not_keep_source_column_when_dataset_is_named_source():
+    model = yaml.safe_load(fixture("sources.ossie.yaml"))
+    dataset = model["datasets"][1]
+    dataset["name"] = "source"
+    dataset["metrics"][0]["expression"]["sql"] = "SUM(source.customer_id)"
+    dataset["metrics"][0]["expression"]["nonportable_dialects"] = [
+        {"dialect": "ANSI_SQL", "expression": "SUM(source.customer_id)"}
+    ]
+    result = _deploy(model)
+    deployed = yaml.safe_load(result.value["sources.ossie.yaml"])
+    expression = deployed["datasets"][1]["metrics"][0]["expression"]
+    assert "sql" not in expression
+    entries = expression["nonportable_dialects"]
+    assert [entry["dialect"] for entry in entries] == ["DATABRICKS"]
+    assert any("ANSI_SQL" in str(warning) for warning in result.warnings)

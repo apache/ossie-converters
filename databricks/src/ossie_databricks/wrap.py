@@ -62,6 +62,13 @@ def wrap_metric_view_in_ossie_model(
         )
 
     dimensions = view.get("dimensions") or view.get("fields") or []
+    dimension_key = "dimensions" if view.get("dimensions") else "fields"
+    for index, dimension in enumerate(dimensions):
+        if "name" not in dimension:
+            raise ConversionError(
+                f"{path}.{dimension_key}[{index}]: dimension has no name; "
+                "expand wildcards into named dimensions before wrapping"
+            )
     fields = [
         _ossie_item(dimension, {"sql": identifier(dimension["name"], OSSIE)}, is_field=True)
         for dimension in dimensions
