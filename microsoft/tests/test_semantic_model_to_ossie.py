@@ -799,6 +799,7 @@ def test_a_one_to_many_relationship_is_flipped_to_many_to_one():
     assert rel["from_columns"] == ["OrderDate"]
     assert rel["to"] == "Calendar"
     assert rel["to_columns"] == ["Date"]
+    assert "cardinality" not in rel
 
 
 def test_a_flipped_relationship_records_its_original_orientation():
@@ -812,6 +813,60 @@ def test_a_flipped_relationship_records_its_original_orientation():
         "Calendar",
         "Date",
     ]
+
+
+def test_a_one_to_one_relationship_writes_portable_cardinality():
+    bim = {
+        "name": "m",
+        "model": {
+            "tables": [
+                {"name": "A", "columns": [{"name": "K", "dataType": "int64"}]},
+                {"name": "B", "columns": [{"name": "K", "dataType": "int64"}]},
+            ],
+            "relationships": [
+                {
+                    "name": "r",
+                    "fromTable": "A",
+                    "fromColumn": "K",
+                    "toTable": "B",
+                    "toColumn": "K",
+                    "fromCardinality": "one",
+                    "toCardinality": "one",
+                }
+            ],
+        },
+    }
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        model = yaml.safe_load(convert_semantic_model_to_ossie(bim))
+    assert model["relationships"][0]["cardinality"] == "OneToOne"
+
+
+def test_a_many_to_one_relationship_omits_portable_cardinality():
+    bim = {
+        "name": "m",
+        "model": {
+            "tables": [
+                {"name": "Sales", "columns": [{"name": "CustomerKey"}]},
+                {"name": "Customer", "columns": [{"name": "CustomerKey"}]},
+            ],
+            "relationships": [
+                {
+                    "name": "customer_sales",
+                    "fromTable": "Sales",
+                    "fromColumn": "CustomerKey",
+                    "toTable": "Customer",
+                    "toColumn": "CustomerKey",
+                    "fromCardinality": "many",
+                    "toCardinality": "one",
+                }
+            ],
+        },
+    }
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        model = yaml.safe_load(convert_semantic_model_to_ossie(bim))
+    assert "cardinality" not in model["relationships"][0]
 
 
 def test_a_flipped_relationship_is_exported_the_way_power_bi_wrote_it():

@@ -437,6 +437,7 @@ including failed output writes, produce an `Error: ...` diagnostic and exit 1.
 | `column.summarizeBy` | field `extended_metadata.default_aggregation` only (not metrics): `sum`, `average`→`avg`, `min`, `max`, `count`, `distinctCount`→`count_distinct`, `none`→`none`. `default` and unknown values are omitted, with a warning, and kept in the stash. On export, `median`, `stddev`, and `variance` have no `summarizeBy` and are omitted with a warning. |
 | `table.measures[]` | `datasets[].metrics` when the measure aggregates one dataset; otherwise model-root `metrics[]` (`DAX` dialect). Export places each dataset-scoped metric on its declaring table and resolves unqualified SQL names there. Measure names are unique model-wide in Power BI; export renames collisions `_2`, `_3`, … |
 | `model.relationships[]` | `relationships[]` |
+| `fromCardinality` / `toCardinality` | `relationships[].cardinality` |
 | everything else | `nonportable_extensions` (vendor `POWER_BI`, object-valued `data`) |
 
 ## Design rule: expressions are never rewritten
@@ -568,7 +569,22 @@ On import, private tables, calculation groups, auto-generated date tables
 (`LocalDateTable_*`, `DateTableTemplate_*`) and `rowNumber` columns are left out of the
 vendor-neutral model — they are Power BI implementation details — but preserved in the
 stash so export restores them. One-to-many relationships are flipped so the many side is
-`from`, and the original orientation and cardinalities are recorded.
+`from`, and the original orientation and cardinalities are recorded. Import also writes
+portable `cardinality: OneToOne` for TMSL one-to-one relationships; many-to-one and the
+flipped one-to-many shape omit the field (Ossie's ManyToOne default). Export honors an
+explicit Ossie `cardinality` over stashed `fromCardinality`/`toCardinality`, and reverses
+directional values when it restores a historically flipped orientation.
+
+### Relationship cardinality
+
+| Ossie `cardinality` | TMSL `fromCardinality` / `toCardinality` |
+|---------------------|------------------------------------------|
+| `ManyToOne` | `many` / `one` |
+| `OneToMany` | `one` / `many` |
+| `OneToOne` | `one` / `one` |
+| *(absent)* | restored from stash when current; otherwise TMSL's many-to-one default |
+
+Invalid portable values are reported and the relationship falls back to stash behaviour.
 
 A data type with no portable equivalent (`binary`, `variant`, `automatic`, `unknown`) is
 also kept in the stash, so the export restores the original TMSL type rather than
