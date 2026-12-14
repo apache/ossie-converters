@@ -116,7 +116,9 @@ converter also rejects declared names that Ossie reads as one identifier (see
 
 This section introduces the parts of PhoenixAI's Semantic View DDL that the converter writes, so
 that the output can be checked against the Ossie model. One small example runs through it: two
-tables in the database `sales`.
+tables in the database `sales`. PhoenixAI's documentation (a preview) describes the DDL in full:
+[Define Semantic Views](https://contextbase-preview.docs.phoenixdata.ai/semantic-sql-view.html#12-create-syntax) for `CREATE SEMANTIC VIEW`, and
+[Safely combine Semantic Views with Semantic JOIN](https://contextbase-preview.docs.phoenixdata.ai/semantic-sql-query.html#3-safely-combine-semantic-views-with-semantic-join) for the semantic join.
 
 `sales.orders`, keyed by `order_id`:
 
@@ -225,9 +227,11 @@ It returns one row: `c1`, with a `revenue` of 15. Because the view is `reaggrega
 
 A semantic join combines two Semantic Views along an entity that both sides reach: here the
 `FOREIGN REFERENCES` from the `customer_id` of `orders` to the key of `customers`, and `ON`
-names that pair of field groups. A definition over Semantic Views reads only the dimensions and
-metrics their contracts publish, each as `alias.name`. With a view `shop__customers` that has
-the dimension `region` and the metric `customer_count` = `COUNT(*)`:
+names that pair of field groups (see
+[Semantic JOIN](https://contextbase-preview.docs.phoenixdata.ai/semantic-sql-query.html#3-safely-combine-semantic-views-with-semantic-join)).
+A definition over Semantic Views reads only the dimensions and metrics their contracts publish,
+each as `alias.name`. With a view `shop__customers` that has the dimension `region` and the
+metric `customer_count` = `COUNT(*)`:
 
 ```sql
 grain: region
