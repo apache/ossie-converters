@@ -164,8 +164,16 @@ def _model_to_files(sm: dict[str, Any]) -> dict[str, str]:
         if from_ds:
             rel_by_entity.setdefault(from_ds, []).append(rel)
 
-    # Assign Ossie metrics to entities (honours HONEYDEW entity hint for round-trips)
+    # Assign model-root metrics to entities (honours HONEYDEW entity hint for round-trips)
     metric_by_entity = _assign_metrics_to_entities(metrics, entity_names)
+
+    for ds in datasets:
+        entity_name = ds.get("name")
+        if not entity_name:
+            continue
+        dataset_metrics = _dataset_scoped_metrics(ds)
+        if dataset_metrics:
+            metric_by_entity.setdefault(entity_name, []).extend(dataset_metrics)
 
     for ds in datasets:
         entity_name = ds.get("name")
@@ -513,7 +521,7 @@ def _assign_metrics_to_entities(
     metrics: list[dict[str, Any]],
     entity_names: list[str],
 ) -> dict[str, list[tuple[dict[str, Any], str]]]:
-    """Group exportable metrics with the SQL used to assign and write them.
+    """Group exportable model-root metrics with the SQL used to assign and write them.
 
     Priority:
     1. HONEYDEW ``custom_extension`` entity hint (preserves round-trip placement)
@@ -550,6 +558,24 @@ def _assign_metrics_to_entities(
 
         result.setdefault(assigned, []).append((metric, sql))
 
+    return result
+
+
+def _dataset_scoped_metrics(
+    dataset: dict[str, Any],
+) -> list[tuple[dict[str, Any], str]]:
+    """Exportable ``datasets[].metrics`` with the SQL used to write them."""
+    result: list[tuple[dict[str, Any], str]] = []
+    for metric in dataset.get("metrics") or []:
+        if not isinstance(metric, dict):
+            continue
+        mname = metric.get("name")
+        if not mname:
+            continue
+        sql = _pick_expression(metric.get("expression"), mname)
+        if not sql or not sql.strip():
+            continue
+        result.append((metric, sql))
     return result
 
 

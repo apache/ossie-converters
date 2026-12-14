@@ -728,6 +728,185 @@ def test_ossie_to_honeydew_metric_entity_hint_overrides_expression():
     assert "schema/orders/metrics/cnt.yml" not in files
 
 
+def test_ossie_to_honeydew_dataset_scoped_metric_is_exported():
+    model = {
+        "name": "shop",
+        "datasets": [
+            {
+                "name": "orders",
+                "source": "shop.public.orders",
+                "fields": [_minimal_ossie_field("amount", "amount", is_dimension=False)],
+                "metrics": [
+                    {
+                        "name": "total_amount",
+                        "description": "Sum of order amounts",
+                        "expression": {"sql": "SUM(amount)"},
+                    }
+                ],
+            },
+            {
+                "name": "customers",
+                "source": "shop.public.customers",
+                "fields": [_minimal_ossie_field("customer_id", "customer_id")],
+            },
+        ],
+    }
+    files = convert_ossie_to_honeydew(_ossie(model))
+    assert [path for path in files if "/metrics/" in path] == [
+        "schema/orders/metrics/total_amount.yml"
+    ]
+    metric = yaml.safe_load(files["schema/orders/metrics/total_amount.yml"])
+    assert metric == {
+        "type": "metric",
+        "entity": "orders",
+        "name": "total_amount",
+        "datatype": "number",
+        "sql": "SUM(amount)",
+        "description": "Sum of order amounts",
+    }
+
+
+def test_ossie_to_honeydew_dataset_scoped_and_root_metrics_are_both_exported():
+    model = {
+        "name": "shop",
+        "datasets": [
+            {
+                "name": "orders",
+                "source": "shop.public.orders",
+                "fields": [_minimal_ossie_field("amount", "amount", is_dimension=False)],
+                "metrics": [
+                    {
+                        "name": "total_amount",
+                        "expression": {"sql": "SUM(amount)"},
+                    }
+                ],
+            },
+        ],
+        "metrics": [
+            {
+                "name": "order_count",
+                "expression": {
+                    "nonportable_dialects": [
+                        {"dialect": "ANSI_SQL", "expression": "COUNT(orders.amount)"}
+                    ]
+                },
+            }
+        ],
+    }
+    files = convert_ossie_to_honeydew(_ossie(model))
+    assert sorted(path for path in files if "/metrics/" in path) == [
+        "schema/orders/metrics/order_count.yml",
+        "schema/orders/metrics/total_amount.yml",
+    ]
+    assert yaml.safe_load(files["schema/orders/metrics/total_amount.yml"])["sql"] == "SUM(amount)"
+    assert (
+        yaml.safe_load(files["schema/orders/metrics/order_count.yml"])["sql"]
+        == "COUNT(orders.amount)"
+    )
+
+
+def test_ossie_to_honeydew_dataset_scoped_metrics_on_two_datasets():
+    model = {
+        "name": "shop",
+        "datasets": [
+            {
+                "name": "orders",
+                "source": "shop.public.orders",
+                "fields": [_minimal_ossie_field("amount", "amount", is_dimension=False)],
+                "metrics": [{"name": "total", "expression": {"sql": "SUM(amount)"}}],
+            },
+            {
+                "name": "returns",
+                "source": "shop.public.returns",
+                "fields": [_minimal_ossie_field("amount", "amount", is_dimension=False)],
+                "metrics": [{"name": "total", "expression": {"sql": "SUM(amount)"}}],
+            },
+        ],
+    }
+    files = convert_ossie_to_honeydew(_ossie(model))
+    assert sorted(path for path in files if "/metrics/" in path) == [
+        "schema/orders/metrics/total.yml",
+        "schema/returns/metrics/total.yml",
+    ]
+    assert yaml.safe_load(files["schema/orders/metrics/total.yml"])["entity"] == "orders"
+    assert yaml.safe_load(files["schema/returns/metrics/total.yml"])["entity"] == "returns"
+
+
+def test_ossie_to_honeydew_dataset_scoped_metric_source_column_passed_through():
+    model = {
+        "name": "shop",
+        "datasets": [
+            {
+                "name": "orders",
+                "source": "shop.public.orders",
+                "fields": [_minimal_ossie_field("amount", "amount", is_dimension=False)],
+                "metrics": [
+                    {"name": "raw_qty", "expression": {"sql": "SUM(source.quantity)"}}
+                ],
+            }
+        ],
+    }
+    files = convert_ossie_to_honeydew(_ossie(model))
+    metric = yaml.safe_load(files["schema/orders/metrics/raw_qty.yml"])
+    assert metric["sql"] == "SUM(source.quantity)"
+
+
+def test_ossie_to_honeydew_dataset_and_root_metric_name_collision_warns():
+    model = {
+        "name": "shop",
+        "datasets": [
+            {
+                "name": "orders",
+                "source": "shop.public.orders",
+                "fields": [],
+                "metrics": [
+                    {"name": "total", "expression": {"sql": "SUM(amount)"}},
+                ],
+            }
+        ],
+        "metrics": [
+            {
+                "name": "total",
+                "expression": {
+                    "nonportable_dialects": [
+                        {"dialect": "ANSI_SQL", "expression": "SUM(orders.amount)"}
+                    ]
+                },
+            }
+        ],
+    }
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        files = convert_ossie_to_honeydew(_ossie(model))
+    assert any("total" in str(w.message) for w in caught)
+    assert yaml.safe_load(files["schema/orders/metrics/total.yml"])["sql"] == "SUM(amount)"
+
+
+def test_ossie_to_honeydew_empty_dataset_scoped_metric_expression_skipped():
+    model = {
+        "name": "shop",
+        "datasets": [
+            {
+                "name": "orders",
+                "source": "shop.public.orders",
+                "fields": [],
+                "metrics": [
+                    {
+                        "name": "bad",
+                        "expression": {
+                            "nonportable_dialects": [
+                                {"dialect": "ANSI_SQL", "expression": "   "}
+                            ]
+                        },
+                    }
+                ],
+            }
+        ],
+    }
+    files = convert_ossie_to_honeydew(_ossie(model))
+    assert "schema/orders/metrics/bad.yml" not in files
+
+
 def test_ossie_to_honeydew_invalid_version_raises():
     with pytest.raises(HoneydewConversionError, match="Unsupported"):
         convert_ossie_to_honeydew("version: '9.9.9'\nname: m\n")
