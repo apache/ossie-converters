@@ -30,6 +30,7 @@ from ossie import (
     OssieDialectExpression,
     OssieExpression,
     OssieField,
+    OssieRelationship,
     OssieSemanticModel,
     OssieVendor,
 )
@@ -286,10 +287,30 @@ class OssieToMSIConverter:
         primary_entity = self._primary_entity_from_extensions(main_dataset.nonportable_extensions) or (
             main_dataset.primary_key[0] if main_dataset.primary_key and len(main_dataset.primary_key) == 1 else None
         )
-        entity_to = {}
+        # The entity each related dataset is reached through. MetricFlow joins on entities of the same name,
+        # from this dataset's foreign entity to a key of the related one, so a relationship only counts when
+        # it is many-to-one or one-to-one on one column with the same name on both sides, and that column is
+        # the related dataset's primary or unique key. A dataset reached by two relationships has none.
+        relationships_to: Dict[str, List[OssieRelationship]] = {}
         for relationship in getattr(self, "_relationships", []):
-            if relationship.from_dataset == main and len(relationship.from_columns) == 1:
-                entity_to.setdefault(relationship.to, []).append(relationship.from_columns[0])
+            if relationship.from_dataset == main:
+                relationships_to.setdefault(relationship.to, []).append(relationship)
+        entity_to = {}
+        for related, found in relationships_to.items():
+            relationship = found[0]
+            target = by_name.get(related)
+            if (
+                len(found) == 1
+                and target is not None
+                and relationship.cardinality is not OssieCardinality.ONE_TO_MANY
+                and len(relationship.from_columns) == 1
+                and relationship.to_columns == relationship.from_columns
+                and (
+                    target.primary_key == relationship.to_columns
+                    or relationship.to_columns in (target.unique_keys or [])
+                )
+            ):
+                entity_to[related] = relationship.from_columns[0]
 
         def conjuncts(node: exp.Expression) -> List[exp.Expression]:
             node = node.unnest()
@@ -315,8 +336,8 @@ class OssieToMSIConverter:
                         reference = "{{ Dimension('%s__%s') }}" % (primary_entity, column.name)
                     else:
                         return None
-                elif column.table in by_name and len(entity_to.get(column.table, [])) == 1:
-                    entity = entity_to[column.table][0]
+                elif column.table in entity_to:
+                    entity = entity_to[column.table]
                     field = next((f for f in by_name[column.table].fields or [] if f.name == column.name), None)
                     if field is None:
                         return None

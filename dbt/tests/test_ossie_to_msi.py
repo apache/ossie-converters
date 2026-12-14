@@ -2228,6 +2228,69 @@ class TestJoinedFilterConditions:
         assert metric is None
         assert ConverterIssue(ConverterIssueType.UNSUPPORTED_METRIC_EXPRESSION, "filtered_revenue") in result.issues
 
+    @pytest.mark.parametrize(
+        "relationship",
+        [
+            # customers gets the entity id, not customer_id, so MetricFlow cannot resolve customer_id__region.
+            _ossie_relationship("orders_customers", "orders", "customers", ["customer_id"], ["id"]),
+            # From the value's dataset to many related rows: no join MetricFlow allows through the entity.
+            _ossie_relationship("orders_customers", "orders", "customers", ["customer_id"], ["customer_id"]).model_copy(
+                update={"cardinality": OssieCardinality.ONE_TO_MANY}
+            ),
+        ],
+    )
+    def test_relationship_metricflow_cannot_join_through_is_still_dropped(self, relationship) -> None:
+        doc = self._doc("SUM(CASE WHEN customers.region = 'EMEA' THEN orders.amount END)")
+        customers = next(d for d in doc.datasets if d.name == "customers")
+        customers = customers.model_copy(
+            update={"fields": [*customers.fields, _ossie_field("id")], "primary_key": relationship.to_columns}
+        )
+        doc = doc.model_copy(
+            update={
+                "datasets": [customers if d.name == "customers" else d for d in doc.datasets],
+                "relationships": [relationship],
+            }
+        )
+
+        result, metric = self._converted(doc)
+
+        assert metric is None
+        assert ConverterIssue(ConverterIssueType.UNSUPPORTED_METRIC_EXPRESSION, "filtered_revenue") in result.issues
+
+    def test_related_column_that_is_not_a_key_of_the_related_dataset_is_still_dropped(self) -> None:
+        doc = self._doc("SUM(CASE WHEN customers.region = 'EMEA' THEN orders.amount END)")
+        doc = doc.model_copy(
+            update={
+                "datasets": [
+                    d.model_copy(update={"primary_key": None}) if d.name == "customers" else d for d in doc.datasets
+                ]
+            }
+        )
+
+        result, metric = self._converted(doc)
+
+        assert metric is None
+        assert ConverterIssue(ConverterIssueType.UNSUPPORTED_METRIC_EXPRESSION, "filtered_revenue") in result.issues
+
+    def test_round_trip_refuses_a_constant_filtered_through_an_entity(self) -> None:
+        # dbt -> Ossie leaves the reference unresolved, so the count is refused rather than read as one of customers.
+        manifest = OssieToMSIConverter().convert(
+            self._doc("SUM(CASE WHEN customers.region = 'EMEA' THEN orders.amount END)")
+        ).output
+        orders_metric = next(m for m in manifest.metrics if m.name == "filtered_revenue")
+        constant = orders_metric.copy(
+            update={
+                "name": "emea_orders",
+                "type_params": orders_metric.type_params.copy(update={"expr": "1"}),
+            }
+        )
+        manifest = manifest.copy(update={"metrics": [*manifest.metrics, constant]})
+
+        again = OssieToMSIConverter().convert(MSIToOssieConverter().convert(manifest).output)
+
+        assert not any(m.name == "emea_orders" for m in again.output.metrics)
+        assert ConverterIssue(ConverterIssueType.UNSUPPORTED_METRIC_EXPRESSION, "emea_orders") in again.issues
+
     def test_round_trip_keeps_a_metric_filtered_through_an_entity(self) -> None:
         doc = self._doc("SUM(CASE WHEN customers.region = 'EMEA' THEN orders.amount END)")
         manifest = OssieToMSIConverter().convert(doc).output

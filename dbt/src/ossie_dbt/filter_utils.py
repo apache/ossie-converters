@@ -83,6 +83,7 @@ class _TimeDimensionStub:
             self._resolved = True
         self._granularity = (granularities or {}).get(self._col)
         self._grain = time_granularity_name
+        self._is_date_part = False
 
     def grain(self, time_granularity: str) -> "_TimeDimensionStub":
         self._grain = time_granularity
@@ -90,6 +91,7 @@ class _TimeDimensionStub:
 
     def date_part(self, date_part_name: str) -> "_TimeDimensionStub":
         self._grain = date_part_name
+        self._is_date_part = True
         return self
 
     def descending(self, _is_descending: bool) -> "_TimeDimensionStub":
@@ -97,8 +99,14 @@ class _TimeDimensionStub:
 
     def __str__(self) -> str:
         if self._grain:
-            # At the dimension's own granularity the reference is the field itself.
-            if self._resolved and self._granularity is not None and self._grain.lower() == self._granularity:
+            # At the dimension's own granularity the reference is the field itself. A date part (day of
+            # month, ...) is not a granularity: it stays as MetricFlow wrote it.
+            if (
+                self._resolved
+                and not self._is_date_part
+                and self._granularity is not None
+                and self._grain.lower() == self._granularity
+            ):
                 return self._field
             return f"{self._col}__{self._grain.lower()}"
         return self._field

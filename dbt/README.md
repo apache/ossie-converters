@@ -129,9 +129,12 @@ uses the default `ManyToOne` direction.
 A metric filter that reaches another semantic model through an entity, such as
 `{{ Dimension('customer_id__region') }}`, resolves to that model's dataset
 (`customers.region`) when exactly one other semantic model has the entity as its
-primary, unique or natural key; otherwise it is left as written.
+primary, unique or natural key, and the metric aggregates a column rather than a
+constant (`SUM(1)` names no column of its own dataset, so it would count the related
+one's rows); otherwise it is left as written.
 `{{ TimeDimension('metric_time', 'day') }}` resolves to the metric's aggregation time
-dimension, and a time dimension referenced at its own granularity to its field. A
+dimension, and a time dimension referenced at its own granularity to its field; a date
+part (`.date_part('day')`) is left as written. A
 semantic model's `primary_entity` is kept in a `DBT` `nonportable_extensions` entry.
 
 A RATIO metric becomes `(numerator) / NULLIF(denominator, 0)`: MetricFlow returns NULL for a group whose
@@ -187,9 +190,11 @@ and a metric's aggregation time dimension as `{"agg_time_dimension": "..."}` on 
 - Compound expressions resolve each referenced column independently. All columns
   must identify one dataset; ambiguous unqualified or cross-dataset references
   are refused, with one exception: in `AGG(CASE WHEN condition THEN value END)`,
-  a condition on a dataset the value's dataset has exactly one relationship to
-  (with one `from_columns` entry), naming its declared dataset and field names,
-  becomes a metric filter through that entity, e.g.
+  a condition on a dataset the value's dataset has exactly one relationship to,
+  naming its declared dataset and field names, becomes a metric filter through that
+  entity when MetricFlow can join through it: a `ManyToOne` or `OneToOne` relationship
+  on one column with the same name on both sides, the related dataset's primary or
+  unique key, e.g.
   `customers.region = 'EMEA'` becomes `{{ Dimension('customer_id__region') }} = 'EMEA'`.
   The value's own aggregation time dimension in such a condition becomes
   `{{ TimeDimension('metric_time', 'day') }}`, and its other fields need the dataset's

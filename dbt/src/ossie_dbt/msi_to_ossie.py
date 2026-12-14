@@ -582,14 +582,17 @@ class MSIToOssieConverter:
             raise ValueError(
                 f"SIMPLE metric has no metric_aggregation_params after transformation: metric_name={metric.name!r}"
             )
-        # Resolve inherited filters where the input metric's semantic model is known.
+        col = metric.type_params.expr if metric.type_params.expr is not None else metric.name
+        # Resolve inherited filters where the input metric's semantic model is known. References through an
+        # entity resolve to the related dataset only when the aggregated value reads the metric's own dataset:
+        # in SUM(CASE WHEN customers.region = 'EMEA' THEN 1 END) the related dataset is the only one named, so
+        # the expression would count its rows instead.
         filter_sql = _render_metric_filter(
             filter_templates,
             semantic_model_index.get(agg_params_obj.semantic_model),
-            semantic_model_index,
+            None if _is_constant_expr(col) else semantic_model_index,
             agg_params_obj.agg_time_dimension,
         )
-        col = metric.type_params.expr if metric.type_params.expr is not None else metric.name
         dataset = dataset_index[agg_params_obj.semantic_model]
         measure = metric.type_params.measure
         qualified = self._qualify_col(col, dataset, fields_by_dataset[dataset.name], measure.name if measure else None)

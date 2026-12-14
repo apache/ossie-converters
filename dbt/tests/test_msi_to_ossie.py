@@ -2570,6 +2570,9 @@ class TestJoinedFilterReferences:
             # A coarser grain has no field to stand for it: the reference stays as MetricFlow wrote it.
             ("TimeDimension('customer_id__first_order_on', 'month')", "customer_id__first_order_on__month"),
             ("TimeDimension('metric_time', 'week')", "metric_time__week"),
+            # A date part is not a granularity: day of month stays unresolved, as MetricFlow wrote it.
+            ("TimeDimension('order__ordered_at').date_part('day')", "order__ordered_at__day"),
+            ("TimeDimension('customer_id__first_order_on').date_part('day')", "customer_id__first_order_on__day"),
         ],
     )
     def test_reference_through_an_entity_resolves_to_the_related_dataset(self, reference: str, field: str) -> None:
@@ -2596,6 +2599,21 @@ class TestJoinedFilterReferences:
 
         assert _expression_text(_ossie_metrics(result)[0].expression) == (
             "SUM(CASE WHEN customer_id__region = 'EMEA' THEN orders.amount END)"
+        )
+
+    def test_reference_stays_unresolved_when_the_aggregated_value_is_a_constant(self) -> None:
+        # SUM(CASE WHEN customers.region = 'EMEA' THEN 1 END) names only customers, so it would count customers.
+        metric = _metric_with_agg(
+            "emea_orders",
+            AggregationType.SUM,
+            "1",
+            "orders",
+            filter_sql="{{ Dimension('customer_id__region') }} = 'EMEA'",
+        )
+        result = MSIToOssieConverter().convert(_manifest(semantic_models=self._models(), metrics=[metric])).output
+
+        assert _expression_text(_ossie_metrics(result)[0].expression) == (
+            "SUM(CASE WHEN customer_id__region = 'EMEA' THEN 1 END)"
         )
 
     def test_primary_entity_without_a_key_column_travels_as_a_dbt_extension(self) -> None:
