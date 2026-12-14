@@ -194,7 +194,7 @@ and a metric's aggregation time dimension as `{"agg_time_dimension": "..."}` on 
   naming its declared dataset and field names, becomes a metric filter through that
   entity when MetricFlow can join through it: a `ManyToOne` or `OneToOne` relationship
   on one column with the same name on both sides, the related dataset's primary or
-  unique key, e.g.
+  unique key (key columns match field names case-insensitively, as for entities), e.g.
   `customers.region = 'EMEA'` becomes `{{ Dimension('customer_id__region') }} = 'EMEA'`.
   The value's own aggregation time dimension in such a condition becomes
   `{{ TimeDimension('metric_time', 'day') }}`, and its other fields need the dataset's

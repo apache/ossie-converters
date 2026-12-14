@@ -2257,6 +2257,28 @@ class TestJoinedFilterConditions:
         assert metric is None
         assert ConverterIssue(ConverterIssueType.UNSUPPORTED_METRIC_EXPRESSION, "filtered_revenue") in result.issues
 
+    def test_key_columns_match_field_names_case_insensitively(self) -> None:
+        # As in entity classification (#476): the entity is the field's name, whatever the key's case.
+        doc = self._doc("SUM(CASE WHEN customers.region = 'EMEA' THEN orders.amount END)")
+        doc = doc.model_copy(
+            update={
+                "datasets": [
+                    d.model_copy(update={"primary_key": ["CUSTOMER_ID"]}) if d.name == "customers" else d
+                    for d in doc.datasets
+                ],
+                "relationships": [
+                    _ossie_relationship("orders_customers", "orders", "customers", ["Customer_Id"], ["CUSTOMER_ID"])
+                ],
+            }
+        )
+
+        _, metric = self._converted(doc)
+
+        assert metric is not None
+        assert [f.where_sql_template for f in metric.filter.where_filters] == [
+            "{{ Dimension('customer_id__region') }} = 'EMEA'"
+        ]
+
     def test_related_column_that_is_not_a_key_of_the_related_dataset_is_still_dropped(self) -> None:
         doc = self._doc("SUM(CASE WHEN customers.region = 'EMEA' THEN orders.amount END)")
         doc = doc.model_copy(

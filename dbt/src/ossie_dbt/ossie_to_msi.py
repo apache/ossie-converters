@@ -291,6 +291,14 @@ class OssieToMSIConverter:
         # from this dataset's foreign entity to a key of the related one, so a relationship only counts when
         # it is many-to-one or one-to-one on one column with the same name on both sides, and that column is
         # the related dataset's primary or unique key. A dataset reached by two relationships has none.
+        # Key columns match field names case-insensitively, as in entity classification; entities are named
+        # after the fields, so the field must have the same name in both datasets.
+        def folded(columns: Optional[List[str]]) -> List[str]:
+            return [name.casefold() for name in columns or []]
+
+        def field_named(dataset: OssieDataset, column: str) -> Optional[str]:
+            return next((f.name for f in dataset.fields or [] if f.name.casefold() == column.casefold()), None)
+
         relationships_to: Dict[str, List[OssieRelationship]] = {}
         for relationship in getattr(self, "_relationships", []):
             if relationship.from_dataset == main:
@@ -300,17 +308,20 @@ class OssieToMSIConverter:
             relationship = found[0]
             target = by_name.get(related)
             if (
-                len(found) == 1
-                and target is not None
-                and relationship.cardinality is not OssieCardinality.ONE_TO_MANY
-                and len(relationship.from_columns) == 1
-                and relationship.to_columns == relationship.from_columns
-                and (
-                    target.primary_key == relationship.to_columns
-                    or relationship.to_columns in (target.unique_keys or [])
+                len(found) != 1
+                or target is None
+                or relationship.cardinality is OssieCardinality.ONE_TO_MANY
+                or len(relationship.from_columns) != 1
+                or folded(relationship.to_columns) != folded(relationship.from_columns)
+                or not (
+                    folded(target.primary_key) == folded(relationship.to_columns)
+                    or folded(relationship.to_columns) in [folded(keys) for keys in target.unique_keys or []]
                 )
             ):
-                entity_to[related] = relationship.from_columns[0]
+                continue
+            entity = field_named(main_dataset, relationship.from_columns[0])
+            if entity is not None and entity == field_named(target, relationship.to_columns[0]):
+                entity_to[related] = entity
 
         def conjuncts(node: exp.Expression) -> List[exp.Expression]:
             node = node.unnest()
