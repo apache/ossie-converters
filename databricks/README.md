@@ -194,6 +194,7 @@ the code, such as `E_NO_PATH`.
 |---|---|---|
 | `compile_ossie_wide_table_query(model, query)` | `compile-wide-table-query in.yaml --query query.json -o query.sql` | The Databricks SQL statements that answer a wide table query |
 | `deploy_ossie_model_to_databricks(model, catalog=..., schema=...)` | `deploy in.yaml -o out/ --catalog main --schema sales` | A metric view file for each dataset, and the model rewritten to read the metric views |
+| `flatten_ossie_dataset_to_metric_view(model, root=...)` | `flatten in.yaml --root orders -o orders.yaml` | One metric view whose source is the root dataset, with many-to-one joins folded in |
 | `wrap_metric_view_in_ossie_model(name, view)` | `wrap view.yaml --name main.sales.orders -o out.yaml` | A one-dataset model whose source is the metric view |
 | `convert_ossie_model_to_databricks(model)` | `to-databricks in.yaml -o out.yaml` | The model, unchanged |
 | `convert_ossie_model_from_databricks(model)` | `from-databricks in.yaml -o out.yaml` | The model, with `sql` filled from the `DATABRICKS` entry |
@@ -217,6 +218,14 @@ of warnings. The CLI writes each warning to stderr as `[CODE] at <path>: <messag
   warning; use `sql` for the portable expression. Source columns are not exposed by the view,
   so alternatives that read them are also omitted with a warning.
   This reference check does not establish that every dialect can evaluate the Databricks view.
+- `flatten` builds one metric view for a chosen root dataset. It folds each many-to-one (or
+  one-to-one) relationship reachable from that root into nested `joins`, exposes fields of the
+  joined datasets as dimensions, and turns root dataset-scoped metrics plus reachable
+  model-scoped metrics into measures. Flattening is semantically lossy: it fixes the grain at
+  the root. Relationships that would fan out, and metrics that do not read the root or that
+  read a dataset outside the star, are omitted with `RELATIONSHIP_OMITTED` or `METRIC_OMITTED`.
+  Join keys must be plain source columns. Prefer `deploy` with `compile-wide-table-query` when
+  the full model grain must be preserved.
 - `wrap` makes an existing metric view one dataset, also when the view joins several tables: its
   dimensions and measures are defined over the joined rows. It keeps every measure as
   `MEASURE(source.<measure>)`. It also writes `sql` for a measure when each input of the measure
