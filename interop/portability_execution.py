@@ -81,26 +81,33 @@ NOT_RUN = "NOT_RUN"
 TOLERANCE = 1e-9
 
 # Every connection: no file or network access, no extension loading, and no
-# changing that from inside an expression.
+# changing that from inside an expression. connect() locks the configuration
+# once the time zone is set.
 LOCKED = {
     "enable_external_access": False,
     "ieee_floating_point_ops": False,
     "autoinstall_known_extensions": False,
     "autoload_known_extensions": False,
-    "lock_configuration": True,
 }
 # DuckDB 2 raises on x / 0 unless this is off too; DuckDB 1.5 does not know it.
 NULL_ON_DIVISION_BY_ZERO = {"error_on_division_by_zero": False}
 
 
 def connect(duckdb):
-    """A locked connection where x / 0 is NULL, on DuckDB 1.5 and 2."""
+    """A locked connection in UTC where x / 0 is NULL, on DuckDB 1.5 and 2."""
     try:
-        return duckdb.connect(config={**NULL_ON_DIVISION_BY_ZERO, **LOCKED})
+        con = duckdb.connect(config={**NULL_ON_DIVISION_BY_ZERO, **LOCKED})
     except duckdb.InvalidInputException as exc:
         if "error_on_division_by_zero" not in str(exc):
             raise
-    return duckdb.connect(config=LOCKED)
+        con = duckdb.connect(config=LOCKED)
+    # Without this, a TIMESTAMPTZ value, such as a string with a UTC offset
+    # next to a TIMESTAMP column, is read in the machine's time zone. DuckDB
+    # does not accept TimeZone as a connect() option while extension
+    # autoloading is off, so set it before locking.
+    con.execute("SET GLOBAL TimeZone = 'UTC'")
+    con.execute("SET lock_configuration = true")
+    return con
 
 
 # DuckDB type and default non-NULL test values per Ossie datatype. The first
@@ -116,9 +123,15 @@ TEST_VALUES = {
     "Boolean": ("BOOLEAN", [True, False]),
     "Date": ("DATE", [date(2026, 1, 1), date(2026, 12, 31)]),
     "Time": ("TIME", [time(0, 0), time(23, 59, 59)]),
+    # The last value is one second before the ordinary one, across midnight, so
+    # counting day boundaries and counting whole elapsed days give 1 and 0.
     "DateTime": (
         "TIMESTAMP",
-        [datetime(2026, 1, 1), datetime(2026, 12, 31, 23, 59, 59)],
+        [
+            datetime(2026, 1, 1),
+            datetime(2026, 12, 31, 23, 59, 59),
+            datetime(2025, 12, 31, 23, 59, 59),
+        ],
     ),
 }
 # A physical column whose fields carry no datatype is assumed numeric.
