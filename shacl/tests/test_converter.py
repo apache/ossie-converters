@@ -48,14 +48,14 @@ XSD_DECIMAL = URIRef("http://www.w3.org/2001/XMLSchema#decimal")
 PEOPLE_OSSIE = """\
 version: 0.3.0.dev0
 name: People
-ontology:
-- concept: Name
+concepts:
+- name: Name
   type: ValueType
   extends: [String]
-- concept: Salary
+- name: Salary
   type: ValueType
   extends: [Decimal]
-- concept: Person
+- name: Person
   type: EntityType
   identify_by: [name]
   relationships:
@@ -63,7 +63,7 @@ ontology:
     roles: [{concept: Name}]
     verbalizes: ['{Person} is called {Name}']
     multiplicity: OneToOne
-- concept: Employee
+- name: Employee
   type: EntityType
   extends: [Person]
   relationships:
@@ -116,11 +116,16 @@ def flights_shapes(flights_model: OssieOntology) -> Graph:
 
 def test_every_entity_type_gets_a_node_shape(flights_model: OssieOntology, flights_shapes: Graph):
     entity_types = {
-        c.concept for c in OssieToSpecConverter.convert(flights_model).ontology
+        c.name for c in OssieToSpecConverter.convert(flights_model).concepts
         if c.type == "EntityType"
     }
     shapes = set(flights_shapes.subjects(RDF.type, SH.NodeShape))
-    assert shapes == {FLIGHTS[name] for name in entity_types}
+    # A relationship with several roles becomes a class of its own, named
+    # after its concept and itself, and so gets a shape too.
+    assert shapes == {FLIGHTS[name] for name in entity_types} | {
+        FLIGHTS.FlightRegistersLatitudeSeries,
+        FLIGHTS.FlightRegistersLongitudeSeries,
+    }
     for shape in shapes:
         # Each shape targets the class of the same IRI.
         assert flights_shapes.value(shape, SH.targetClass) == shape
@@ -162,19 +167,26 @@ def test_what_shacl_cannot_hold_is_warned_about(flights_model: OssieOntology):
     assert all(w.filename == __file__ for w in record)
 
 
+def _is_closed(shapes: Graph, shape: URIRef) -> bool:
+    # An open shape may say `sh:closed false` or, as `false` is the default,
+    # nothing at all.
+    return shapes.value(shape, SH.closed) == Literal(True)
+
+
 def test_shapes_are_open_by_default(people_spec: OssieOntologyModel):
     shapes = _convert(people_spec)
-    closed = {shapes.value(s, SH.closed) for s in shapes.subjects(RDF.type, SH.NodeShape)}
-    assert closed == {Literal(False)}
+    node_shapes = set(shapes.subjects(RDF.type, SH.NodeShape))
+    assert node_shapes == {PEOPLE.Person, PEOPLE.Employee}
+    assert not any(_is_closed(shapes, s) for s in node_shapes)
 
 
 def test_shapes_can_be_closed(people_spec: OssieOntologyModel):
     shapes = _convert(people_spec, closed=True)
-    assert shapes.value(PEOPLE.Employee, SH.closed) == Literal(True)
+    assert _is_closed(shapes, PEOPLE.Employee)
     # A concept with subtypes stays open: an Employee has properties Person's
     # shape does not list, and a validator that knows Employee is a Person
     # would otherwise reject every Employee.
-    assert shapes.value(PEOPLE.Person, SH.closed) == Literal(False)
+    assert not _is_closed(shapes, PEOPLE.Person)
 
 
 def test_subtype_shape_carries_the_supertype_properties(people_spec: OssieOntologyModel):

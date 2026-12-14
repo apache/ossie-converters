@@ -380,7 +380,8 @@ def test_iris_are_written_in_full_without_a_prefix_to_shorten_them():
 
     Strip the two prefix declarations and the explicit URIs from the schema —
     leaving `linkml:`, which the import needs — and the same IRIs come back,
-    written out in full, with no `prefixes` block to resolve them against.
+    written out in full, with no `prefixes` block to resolve them against. The
+    exception is a value type: without a `uri` of its own it gets no IRI.
     """
     stripped = EXAMPLE_LINKML
     for line in ("  ex: https://example.org/books/\n",
@@ -396,8 +397,9 @@ def test_iris_are_written_in_full_without_a_prefix_to_shorten_them():
     concepts = {c.name: c for c in spec.concepts}
     # A class with no class_uri of its own is named by the schema id plus its name.
     assert concepts["Book"].iri == "https://example.org/books/Book"
-    # A value type falls back to the XSD type it transitively extends.
-    assert concepts["Isbn"].iri == "http://www.w3.org/2001/XMLSchema#string"
+    # A value type gets an IRI only from a `uri` of its own; it no longer falls
+    # back to the XSD type it extends.
+    assert concepts["Isbn"].iri is None
     # A slot URI is built from the snake_case slot name, not the alias.
     isbn, written_by = concepts["Book"].relationships[0], concepts["Book"].relationships[2]
     assert isbn.iri == "https://example.org/books/isbn"
