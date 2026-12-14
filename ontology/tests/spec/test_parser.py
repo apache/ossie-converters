@@ -919,7 +919,7 @@ def test_pattern_matching_mapping_is_rejected(
 ):
     """Reject pattern matching in mappings until execution is supported."""
     concepts = [
-        {"concept": "StoreCode", "type": "ValueType", "extends": ["String"]},
+        {"name": "StoreCode", "type": "ValueType", "extends": ["String"]},
         _keyed_entity("Store", "StoreCode"),
     ]
     path = _write_mapped_spec(
