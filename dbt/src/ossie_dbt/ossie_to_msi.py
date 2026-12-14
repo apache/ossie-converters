@@ -297,7 +297,12 @@ class OssieToMSIConverter:
             return [name.casefold() for name in columns or []]
 
         def field_named(dataset: OssieDataset, column: str) -> Optional[str]:
-            return next((f.name for f in dataset.fields or [] if f.name.casefold() == column.casefold()), None)
+            # The field of that exact name, else the only one that matches case-insensitively.
+            names = [f.name for f in dataset.fields or []]
+            if column in names:
+                return column
+            matches = [name for name in names if name.casefold() == column.casefold()]
+            return matches[0] if len(matches) == 1 else None
 
         relationships_to: Dict[str, List[OssieRelationship]] = {}
         for relationship in getattr(self, "_relationships", []):

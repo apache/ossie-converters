@@ -2279,6 +2279,44 @@ class TestJoinedFilterConditions:
             "{{ Dimension('customer_id__region') }} = 'EMEA'"
         ]
 
+    @pytest.mark.parametrize(
+        ("on_customers", "column", "expected"),
+        [
+            # customers has no CUSTOMER_ID, so the CUSTOMER_ID relationship has no entity of that name.
+            (False, "CUSTOMER_ID", None),
+            # Two fields of orders match Customer_Id case-insensitively and neither exactly.
+            (False, "Customer_Id", None),
+            (True, "CUSTOMER_ID", "{{ Dimension('CUSTOMER_ID__region') }} = 'EMEA'"),
+            (True, "customer_id", "{{ Dimension('customer_id__region') }} = 'EMEA'"),
+        ],
+    )
+    def test_fields_differing_only_in_case_join_through_the_declared_one(
+        self, on_customers: bool, column: str, expected: Optional[str]
+    ) -> None:
+        doc = self._doc("SUM(CASE WHEN customers.region = 'EMEA' THEN orders.amount END)")
+        datasets = []
+        for dataset in doc.datasets:
+            if dataset.name == "orders" or on_customers:
+                dataset = dataset.model_copy(update={"fields": [*dataset.fields, _ossie_field("CUSTOMER_ID")]})
+            if dataset.name == "customers":
+                dataset = dataset.model_copy(update={"primary_key": [column]})
+            datasets.append(dataset)
+        doc = doc.model_copy(
+            update={
+                "datasets": datasets,
+                "relationships": [_ossie_relationship("orders_customers", "orders", "customers", [column], [column])],
+            }
+        )
+
+        result, metric = self._converted(doc)
+
+        if expected is None:
+            assert metric is None
+            assert ConverterIssue(ConverterIssueType.UNSUPPORTED_METRIC_EXPRESSION, "filtered_revenue") in result.issues
+        else:
+            assert metric is not None
+            assert [f.where_sql_template for f in metric.filter.where_filters] == [expected]
+
     def test_related_column_that_is_not_a_key_of_the_related_dataset_is_still_dropped(self) -> None:
         doc = self._doc("SUM(CASE WHEN customers.region = 'EMEA' THEN orders.amount END)")
         doc = doc.model_copy(
