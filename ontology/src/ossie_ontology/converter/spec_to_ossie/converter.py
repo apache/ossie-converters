@@ -164,6 +164,9 @@ class SpecToOssieConverter:
                         f"identify_by '{ref_name}' on concept '{concept.name}' refers to an "
                         f"unknown relationship in ontology '{spec.name}'."
                     )
+                _check_identifying_relationship(
+                    rel, f"identify_by '{ref_name}' on concept '{concept.name}'", spec.name
+                )
                 identifiers[rel.full_name] = rel
             concept.set_identify_by(identifiers)
 
@@ -347,6 +350,9 @@ class SpecToOssieConverter:
                 f"ReferentMapping references unknown relationship "
                 f"'{container.name}.{rm_spec.relationship}' in ontology '{model.name}'."
             )
+        _check_identifying_relationship(
+            rel, f"referent_mappings '{rm_spec.relationship}' for concept '{container.name}'", model.name
+        )
         sibling_player = rel.last_role.player
         expression: DatasetField | Formula | None = None
         if rm_spec.expression is not None:
@@ -486,6 +492,21 @@ class SpecToOssieConverter:
         return topological_sort(nodes, edges)
 
 
+def _check_identifying_relationship(relationship: Relationship, reference: str, ontology_name: str) -> None:
+    """Reject a non-binary relationship used as an identifier.
+
+    *reference* says where it is used, such as "identify_by 'nr' on concept
+    'Store'". It names the concept that uses the relationship, because the
+    `full_name` of an inherited relationship names only the supertype that
+    owns it.
+    """
+    if not relationship.binary:
+        raise ValueError(
+            f"{reference} refers to '{relationship.full_name}' with arity {relationship.arity} "
+            f"in ontology '{ontology_name}', but identifying relationships must be binary."
+        )
+
+
 def _check_field_datatype(field: DatasetField, expected_type: Concept | None) -> None:
     """Reject a column whose declared `datatype` cannot hold *expected_type*.
 
@@ -572,6 +593,7 @@ def _convert_dataset(ds: OssieDataset) -> Dataset:
     return Dataset(
         name=ds.name,
         source=ds.source,
+        metrics=[_convert_metric(metric) for metric in ds.metrics or []],
         fields=fields,
         primary_key=ds.primary_key,
         unique_keys=ds.unique_keys,
@@ -606,6 +628,7 @@ def _convert_join_path(jp: OssieRelationship, lm: SemanticModel) -> JoinPath:
         to_columns.append(field)
     return JoinPath(
         name=jp.name,
+        cardinality=jp.cardinality,
         from_dataset=from_dataset,
         to_dataset=to_dataset,
         from_columns=from_columns,
@@ -618,6 +641,8 @@ def _convert_join_path(jp: OssieRelationship, lm: SemanticModel) -> JoinPath:
 def _convert_metric(m: OssieMetric) -> Metric:
     return Metric(
         name=m.name,
+        display_name=m.display_name,
+        extended_metadata=m.extended_metadata,
         expression=_convert_expression(m.expression),
         description=m.description,
         ai_context=m.ai_context,
