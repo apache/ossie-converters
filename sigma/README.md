@@ -170,8 +170,9 @@ Every `OssieExpression` produced by `sigma-to-ossie` always carries **both**:
 
 `ossie-to-sigma` prefers the original `SIGMA` formula. Otherwise it translates
 the top-level `expression.sql` when present. If absent, it uses the first
-available entry among `ANSI_SQL`, `OSSIE_SQL_2026`, `DATABRICKS`,
-`SNOWFLAKE`, and `BIGQUERY`. The same SQL expression determines
+available entry among `ANSI_SQL`, `DATABRICKS`, `SNOWFLAKE`, and `BIGQUERY`.
+An `OSSIE_SQL_2026` entry in `nonportable_dialects` stays opaque.
+The same SQL expression determines
 the owning dataset for metrics without a preserved Sigma element ID. When
 translation fails, the column or metric is **omitted** and flagged in `ConverterResult.issues`
 (`ConverterIssueType.EXPRESSION_NOT_TRANSLATABLE`). `formula` is a required property and the data
