@@ -25,7 +25,6 @@ from typing import Any, Protocol, Sequence, get_args
 from ossie.models import (
     OssieAIContext,
     OssieCardinality,
-    OssieDialect,
     OssieMetricExtendedMetadata,
     OssieVersion,
 )
@@ -561,6 +560,10 @@ class DialectExpression:
     expression: str
 
 
+# The language of the top-level `sql`, and the dialect label of that expression here.
+PORTABLE_SQL = "OSSIE_SQL_2026"
+
+
 @dataclass
 class DialectExpressionSet:
     """Runtime equivalent of `ossie.models.OssieExpression` — the portable `sql`
@@ -570,9 +573,10 @@ class DialectExpressionSet:
     sql: str | None = None
 
     def by_dialect(self, dialect: str) -> DialectExpression | None:
-        # The portable form wins over an OSSIE_SQL_2026 entry in `nonportable_dialects`.
-        if dialect == OssieDialect.OSSIE_SQL_2026.value and self.sql is not None:
-            return DialectExpression(dialect=dialect, expression=self.sql)
+        # OSSIE_SQL_2026 names the portable `sql`; an entry with that label is
+        # opaque (apache/ossie#868).
+        if dialect == PORTABLE_SQL:
+            return DialectExpression(dialect=dialect, expression=self.sql) if self.sql is not None else None
         for d in self.nonportable_dialects:
             if d.dialect == dialect:
                 return d
@@ -581,7 +585,7 @@ class DialectExpressionSet:
     @property
     def primary(self) -> DialectExpression | None:
         if self.sql is not None:
-            return DialectExpression(dialect=OssieDialect.OSSIE_SQL_2026.value, expression=self.sql)
+            return DialectExpression(dialect=PORTABLE_SQL, expression=self.sql)
         return self.nonportable_dialects[0] if self.nonportable_dialects else None
 
 

@@ -217,7 +217,7 @@ def test_missing_branch_rows():
         header,
         [("EAST", 350, 1, 4, 2), ("NORTH", None, 1, 1, 2), ("WEST", 300, 0, 1, 0)],
     )
-    west = {"metrics": metrics, "filter": "customers.region = 'WEST'"}
+    west = {"metrics": metrics, "filters": ["customers.region = 'WEST'"]}
     assert _rows(model, west) == (header[1:], [(300, 0, 1, 0)])
 
 
@@ -352,7 +352,7 @@ def test_expression_without_a_verified_translation():
         compile_ossie_wide_table_query(model, {"metrics": ["large"]})
     with pytest.raises(ConversionError, match="MY_UDF"):
         compile_ossie_wide_table_query(
-            model, {**REVENUE_BY_REGION, "filter": "MY_UDF(orders.amount) > 0"}
+            model, {**REVENUE_BY_REGION, "filters": ["MY_UDF(orders.amount) > 0"]}
         )
 
 
@@ -540,7 +540,7 @@ def test_approx_percentile_is_an_aggregate():
 
     assert "- name: c1\n  expr: APPROX_PERCENTILE(amount, 0.95)\n" in views[1]
     assert "MEASURE(orders.c1) AS p95" in _flat(final)
-    query = {**REVENUE_BY_REGION, "filter": "APPROX_PERCENTILE(orders.amount, 0.5) > 0"}
+    query = {**REVENUE_BY_REGION, "filters": ["APPROX_PERCENTILE(orders.amount, 0.5) > 0"]}
     with pytest.raises(QueryError) as error:
         compile_ossie_wide_table_query(model, query)
     assert error.value.code == "E_AGGREGATE_IN_WHERE"
@@ -562,7 +562,10 @@ def test_expressions_keep_their_translation_in_the_query():
             },
         }
     )
-    query = {"metrics": ["median_share"], "filter": "CAST(orders.order_id AS DATE) < CURRENT_DATE"}
+    query = {
+        "metrics": ["median_share"],
+        "filters": ["CAST(orders.order_id AS DATE) < CURRENT_DATE"],
+    }
     *views, final = compile_ossie_wide_table_query(model, query).value
 
     assert "expr: PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY amount)\n" in views[0]
