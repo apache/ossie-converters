@@ -76,7 +76,15 @@ def _fill(owner: dict[str, Any], path: str, dataset_metric: bool, result: Result
     expression = owner["expression"]
     entries = list(expression.get("nonportable_dialects") or [])
     text = next((e["expression"] for e in entries if e["dialect"] == DATABRICKS), None)
-    if expression.get("sql") or text is None:
+    if expression.get("sql"):
+        return
+    if text is None:
+        # An entry of a known dialect is not read, as documented. A dialect name Ossie does not
+        # know, such as a misspelled DATABRICKS_SQL, is reported, so the gap does not go unseen.
+        unknown = [m for m in map(_ossie.unknown_dialect_message, _dialects(entries)) if m]
+        if unknown:
+            reason = "no DATABRICKS entry and no sql; " + "; ".join(unknown)
+            result.warn(WarningCode.PORTABLE_EXPRESSION_MISSING, path, reason)
         return
     try:
         tree = parse(text, DATABRICKS)
@@ -89,3 +97,7 @@ def _fill(owner: dict[str, Any], path: str, dataset_metric: bool, result: Result
 
 def _expression(sql: str, entries: list[dict[str, Any]]) -> dict[str, Any]:
     return {"sql": sql, "nonportable_dialects": entries} if entries else {"sql": sql}
+
+
+def _dialects(entries: list[dict[str, Any]]) -> list[str]:
+    return list(dict.fromkeys(entry["dialect"] for entry in entries))
