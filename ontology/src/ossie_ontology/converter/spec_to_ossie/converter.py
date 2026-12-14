@@ -164,7 +164,9 @@ class SpecToOssieConverter:
                         f"identify_by '{ref_name}' on concept '{concept.name}' refers to an "
                         f"unknown relationship in ontology '{spec.name}'."
                     )
-                _check_identifying_relationship(rel, "identify_by")
+                _check_identifying_relationship(
+                    rel, f"identify_by '{ref_name}' on concept '{concept.name}'", spec.name
+                )
                 identifiers[rel.full_name] = rel
             concept.set_identify_by(identifiers)
 
@@ -348,7 +350,9 @@ class SpecToOssieConverter:
                 f"ReferentMapping references unknown relationship "
                 f"'{container.name}.{rm_spec.relationship}' in ontology '{model.name}'."
             )
-        _check_identifying_relationship(rel, "referent_mappings")
+        _check_identifying_relationship(
+            rel, f"referent_mappings '{rm_spec.relationship}' for concept '{container.name}'", model.name
+        )
         sibling_player = rel.last_role.player
         expression: DatasetField | Formula | None = None
         if rm_spec.expression is not None:
@@ -488,11 +492,18 @@ class SpecToOssieConverter:
         return topological_sort(nodes, edges)
 
 
-def _check_identifying_relationship(relationship: Relationship, reference: str) -> None:
+def _check_identifying_relationship(relationship: Relationship, reference: str, ontology_name: str) -> None:
+    """Reject a non-binary relationship used as an identifier.
+
+    *reference* says where it is used, such as "identify_by 'nr' on concept
+    'Store'". It names the concept that uses the relationship, because the
+    `full_name` of an inherited relationship names only the supertype that
+    owns it.
+    """
     if not relationship.binary:
         raise ValueError(
-            f"{reference} references '{relationship.full_name}' with arity {relationship.arity}, "
-            "but identifying relationships must be binary."
+            f"{reference} refers to '{relationship.full_name}' with arity {relationship.arity} "
+            f"in ontology '{ontology_name}', but identifying relationships must be binary."
         )
 
 

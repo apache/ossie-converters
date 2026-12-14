@@ -621,16 +621,30 @@ def test_a_referent_key_must_match_the_column_datatype(tmp_path: Path):
         OssieParser().parse(path)
 
 
+def _store_fact(arity: int) -> dict:
+    """A unary or ternary relationship of Store, which cannot identify anything."""
+    if arity == 1:
+        return {"name": "active", "verbalizes": ["{Store} is active"]}
+    return {
+        "name": "stock",
+        "roles": [{"concept": "String"}, {"concept": "Integer"}],
+        "verbalizes": ["{Store} stocks {String} in quantity {Integer}"],
+    }
+
+
+def _not_binary(reference: str, name: str, concept: str, arity: int) -> str:
+    """The whole error for *reference* naming Store's *name* where *concept* uses it."""
+    where = "on" if reference == "identify_by" else "for"
+    return (
+        rf"^{reference} '{name}' {where} concept '{concept}' refers to 'Store\.{name}' with arity {arity} "
+        rf"in ontology 'Demo', but identifying relationships must be binary\.$"
+    )
+
+
 @pytest.mark.parametrize("arity", [1, 3])
 @pytest.mark.parametrize("reference", ["identify_by", "referent_mappings"])
 def test_only_binary_relationships_can_identify_objects(tmp_path: Path, reference: str, arity: int):
-    relationship = {"name": "active", "verbalizes": ["{Store} is active"]}
-    if arity == 3:
-        relationship = {
-            "name": "stock",
-            "roles": [{"concept": "String"}, {"concept": "Integer"}],
-            "verbalizes": ["{Store} stocks {String} in quantity {Integer}"],
-        }
+    relationship = _store_fact(arity)
     store = _keyed_entity("Store", "StoreNr", relationship)
     name = relationship["name"]
     mappings = []
@@ -640,7 +654,46 @@ def test_only_binary_relationships_can_identify_objects(tmp_path: Path, referenc
         mappings = [_key("Store", {"referent_mappings": [{"relationship": name, "expression": "T.id"}]})]
     path = _write_mapped_spec(tmp_path, [*_KEY_TYPES, store], mappings)
 
-    with pytest.raises(ValueError, match=rf"Store\.{name}.*arity {arity}.*binary"):
+    with pytest.raises(ValueError, match=_not_binary(reference, name, "Store", arity)):
+        OssieParser().parse(path)
+
+
+@pytest.mark.parametrize("arity", [1, 3])
+@pytest.mark.parametrize("reference", ["identify_by", "referent_mappings"])
+def test_an_inherited_identifier_must_be_binary(tmp_path: Path, reference: str, arity: int):
+    """`Outlet` uses a relationship it inherits from `Store`. The error names
+    `Outlet`, which holds the bad reference, besides `Store.<name>`."""
+    relationship = _store_fact(arity)
+    name = relationship["name"]
+    outlet = {**_keyed_entity("Outlet", "WarehouseNr"), "extends": ["Store"]}
+    mappings = []
+    if reference == "identify_by":
+        outlet["identify_by"] = [name]
+    else:
+        mappings = [_key("Outlet", {"referent_mappings": [{"relationship": name, "expression": "T.id"}]})]
+    concepts = [*_KEY_TYPES, _keyed_entity("Store", "StoreNr", relationship), outlet]
+    path = _write_mapped_spec(tmp_path, concepts, mappings)
+
+    with pytest.raises(ValueError, match=_not_binary(reference, name, "Outlet", arity)):
+        OssieParser().parse(path)
+
+
+@pytest.mark.parametrize("arity", [1, 3])
+def test_a_nested_referent_must_be_binary(tmp_path: Path, arity: int):
+    """`Line` is identified by its number and its store. The nested referent
+    that finds the store names a relationship that cannot identify it."""
+    relationship = _store_fact(arity)
+    name = relationship["name"]
+    store = {"name": "store", "roles": [{"concept": "Store"}], "verbalizes": ["{Line} is sold in {Store}"]}
+    line = {**_keyed_entity("Line", "WarehouseNr", store), "identify_by": ["nr", "store"]}
+    referents = {"referent_mappings": [
+        {"relationship": "nr", "expression": "T.id"},
+        {"relationship": "store", "referent_mappings": [{"relationship": name, "expression": "T.id"}]},
+    ]}
+    concepts = [*_KEY_TYPES, _keyed_entity("Store", "StoreNr", relationship), line]
+    path = _write_mapped_spec(tmp_path, concepts, [_key("Line", referents)])
+
+    with pytest.raises(ValueError, match=_not_binary("referent_mappings", name, "Store", arity)):
         OssieParser().parse(path)
 
 
