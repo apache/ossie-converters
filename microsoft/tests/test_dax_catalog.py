@@ -194,3 +194,31 @@ def test_every_spec_gap_feature_is_described():
     for name, (_tier, verdict) in CATALOG.items():
         if verdict.startswith("SPEC-GAP("):
             assert verdict[len("SPEC-GAP(") : -1] in _SPEC_GAP_FEATURES, name
+
+
+_NOT_YET_PHRASES = ("later tier", "not translated yet")
+_GAP_OR_REFUSED = sorted(
+    name for name, (_tier, verdict) in CATALOG.items()
+    if verdict == "REFUSE" or verdict.startswith("SPEC-GAP(")
+)
+
+
+@pytest.mark.parametrize("arguments", ["()", "('Sales'[Amount])", "('Sales'[Amount], 1)"])
+@pytest.mark.parametrize("name", _GAP_OR_REFUSED)
+def test_spec_gap_and_refused_reasons_do_not_say_later_tier_or_not_yet(name, arguments):
+    # A SPEC-GAP or REFUSE function has no exact form, so neither the catalogue reason nor the
+    # translator's reason may say it waits on a later tier or on a translation not yet written.
+    sql, translator_reason = translate_measure(f"{name}{arguments}", _resolve_sales_amount)
+    assert sql is None, name
+    assert translator_reason, name
+    for text in (refusal_reason(name), translator_reason):
+        for phrase in _NOT_YET_PHRASES:
+            assert phrase not in text, (name, phrase, text)
+
+
+def test_related_refusal_is_the_catalogue_reason():
+    # RELATED is a SPEC-GAP, and the reason a user sees is the catalogue's, word for word.
+    sql, reason = translate_measure("RELATED('Sales'[Amount])", _resolve_sales_amount)
+    assert sql is None
+    assert reason == refusal_reason("RELATED")
+    assert "which the Apache Ossie specification does not define yet" in reason

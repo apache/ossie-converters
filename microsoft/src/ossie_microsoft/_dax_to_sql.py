@@ -185,8 +185,9 @@ of its own table (row context). The same rules apply, plus:
   would round or truncate it. Overflow of the 64-bit range is not modelled.
 * Refused: an aggregate (in a calculated column it ranges over the whole table, which a
   field expression cannot express), a measure reference (evaluated with context
-  transition), a column of another table (needs ``RELATED``, a later tier), and a column
-  that is not text, number, boolean, date or datetime (a later tier). A ``dateTime``
+  transition), a column of another table (needs ``RELATED``, which the specification does
+  not define yet), and a column that is not text, number, boolean, date or datetime (a later
+  tier). A ``dateTime``
   column with a date-only format string is a date, as on import.
 
 Fixed-decimal rounding (not reproduced)
@@ -570,7 +571,8 @@ class _Translator:
             if node.table.upper() != self.row_table.upper():
                 raise _RefusedError(
                     f"'{node.table}'[{node.column}] is a column of another table; reading "
-                    "it from a calculated column needs RELATED, a later tier"
+                    "it from a calculated column needs RELATED, which the Apache Ossie "
+                    "specification does not define yet"
                 )
             return self.row_column(node.column)
         if isinstance(node, Column):
@@ -765,7 +767,8 @@ class _Translator:
         if node.table.upper() != self.iter_table.upper():
             raise _RefusedError(
                 f"'{node.table}'[{node.column}] is a column of another table than the "
-                f"iterated '{self.iter_table}'; reading it needs RELATED, a later tier"
+                f"iterated '{self.iter_table}'; reading it needs RELATED, which the Apache "
+                "Ossie specification does not define yet"
             )
         resolved = self.resolve(node.table, node.column)
         if resolved is None:
@@ -1595,14 +1598,13 @@ _DATE_REFUSED = {
     "say which zone it uses, so the UTC form has no exact equivalent",
 }
 
-#: Functions that read the filter or row context, or a relationship, or a hierarchy path,
-#: refused for the reason each one needs. The translator has no filter context to read.
+#: Functions that read the filter or row context, or a hierarchy path, refused for the
+#: reason each one needs. The translator has no filter context to read. RELATED is not here:
+#: its refusal is the catalogue's SPEC-GAP reason, as the catalogue gives it.
 _CONTEXT_REFUSED = {
     "SELECTEDVALUE": "SELECTEDVALUE returns the one value of a column in the filter context, "
     "or an alternate result, so it depends on the filter context, which a metric expression "
     "does not have",
-    "RELATED": "RELATED follows a relationship to a column of another table, which is a "
-    "later tier (a column of another table is refused for the same reason)",
     "FIRSTDATE": "FIRSTDATE returns the first date of a dates column in the filter context, "
     "which a metric expression does not have (it is a time-intelligence function)",
     "LASTDATE": "LASTDATE returns the last date of a dates column in the filter context, which "
