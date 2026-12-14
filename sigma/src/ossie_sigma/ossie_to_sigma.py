@@ -204,7 +204,8 @@ def _resolve_formula(
         )
         if translated is not None:
             return translated
-        detail = f"{sql.dialect} expression {sql.expression!r} has no Sigma formula equivalent"
+        label = "portable SQL" if expression.sql is not None else sql.dialect
+        detail = f"{label} expression {sql.expression!r} has no Sigma formula equivalent"
     else:
         dialects = ", ".join(d.dialect for d in expression.nonportable_dialects or []) or "none"
         detail = f"no supported SQL dialect expression to translate from (have: {dialects})"
@@ -274,6 +275,18 @@ class OssieToSigmaConverter:
             ext = _sigma_ext(dataset) or {}
             dataset_element_id[dataset.name] = ext.get("id") or _stable_id("element", dataset.name)
 
+        element_ids = set(dataset_element_id.values())
+
+        def missing_owner(element_id: str, kind: str, name: str) -> bool:
+            if isinstance(element_id, str) and element_id in element_ids:
+                return False
+            issues.append(ConverterIssue(
+                ConverterIssueType.STALE_ELEMENT_REFERENCE,
+                name,
+                f"{kind} omitted because Sigma element {element_id!r} does not exist in the exported model.",
+            ))
+            return True
+
         metrics_by_element: dict[str, list[OssieMetric]] = {}
         for metric in model.metrics or []:
             ext = _sigma_ext(metric) or {}
@@ -300,6 +313,8 @@ class OssieToSigmaConverter:
                         )
                     )
                     continue
+            elif missing_owner(element_id, "Metric", metric.name):
+                continue
             metrics_by_element.setdefault(element_id, []).append(metric)
 
         for dataset in model.datasets:
@@ -314,6 +329,8 @@ class OssieToSigmaConverter:
         for rel in model.relationships or []:
             ext = _sigma_ext(rel) or {}
             element_id = ext.get("element_id") or dataset_element_id.get(rel.from_dataset, "")
+            if missing_owner(element_id, "Relationship", f"{rel.from_dataset}.{rel.name}"):
+                continue
             relationships_by_element.setdefault(element_id, []).append(rel)
 
         # A relationship key names a column on each side, so every dataset's column ids
@@ -468,9 +485,17 @@ class OssieToSigmaConverter:
             # references, neither of which `field_ids` can reconstruct.
             element["uniqueKeys"] = ext["unique_keys_raw"]
         elif dataset.primary_key:
-            unique_keys = [field_ids[name] for name in dataset.primary_key if name in field_ids]
-            if unique_keys:
-                element["uniqueKeys"] = unique_keys
+            ids_by_name = {name.casefold(): col_id for name, col_id in field_ids.items()}
+            missing = [name for name in dataset.primary_key if name.casefold() not in ids_by_name]
+            if missing:
+                issues.append(ConverterIssue(
+                    ConverterIssueType.UNIQUE_KEY_COLUMN_UNRESOLVED,
+                    dataset.name,
+                    f"Primary key fields {missing!r} have no exported columns. "
+                    "The entire key was omitted because a subset need not be unique.",
+                ))
+            else:
+                element["uniqueKeys"] = [ids_by_name[name.casefold()] for name in dataset.primary_key]
         element.update(ext.get("native") or {})
 
         metrics = [self._build_metric(m, dataset.name, issues) for m in metrics_by_element.get(element_id, [])]
@@ -698,4 +723,11 @@ class OssieToSigmaConverter:
                 return None
             result["keys"] = keys
         result.update(ext.get("native") or {})
+        # Explicit Ossie cardinality wins over metadata from an earlier import.
+        if rel.cardinality is not None:
+            result["relationshipType"] = {
+                "ManyToOne": "N:1", "OneToMany": "1:N", "OneToOne": "1:1",
+            }[rel.cardinality]
+        elif "relationshipType" not in result and not ext.get("id"):
+            result["relationshipType"] = "N:1"
         return result

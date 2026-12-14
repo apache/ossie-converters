@@ -227,7 +227,16 @@ def test_import_reports_vendor_metadata_and_original_source_paths(tmp_path, proj
     assert entries["/model/tables/0"]["detail"]
     assert entries["/model/tables/0/columns/0"]["table"] == "Private"
     assert entries["/model/tables/0/measures/0"]["table"] == "Private"
-    assert entries["/model/tables/1/columns/0"]["metadata_properties"] == ["isHidden"]
+    assert "metadata_properties" not in entries["/model/tables/1/columns/0"]
+    imported = yaml.safe_load(output.read_text(encoding="utf-8"))
+    hidden = next(
+        field
+        for dataset in imported["datasets"]
+        if dataset["name"] == "Orders"
+        for field in dataset["fields"]
+        if field["name"] == "ID"
+    )
+    assert hidden["extended_metadata"]["hidden"] is True
     assert entries["/model/tables/1/measures/1"]["reason"] == "missing_expression"
     assert entries["/model/relationships/1"]["vendor"] == "POWER_BI"
     assert entries["/model/relationships/0"]["target_name"] == "Orders_ID_to_Orders_ID"

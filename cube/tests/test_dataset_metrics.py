@@ -37,6 +37,8 @@ from ossie_cube import (
 
 
 def expression(sql, dialect="ANSI_SQL"):
+    if dialect == "sql":
+        return {"sql": sql}
     return {"nonportable_dialects": [{"dialect": dialect, "expression": sql}]}
 
 
@@ -184,6 +186,28 @@ def test_primary_sql_survives_for_fields_and_both_metric_scopes(with_legacy):
     )
     assert orders["metrics"][0]["expression"] == primary('SUM("net_amount")', "MAX(id)")
     assert document["metrics"][0]["expression"] == global_expression
+
+
+def test_opaque_entries_alone_cannot_supply_either_metric_scope():
+    local = {"name": "local_total", "expression": expression("SUM(amount)", "OSSIE_SQL_2026")}
+    global_metric = {"name": "total", "expression": expression("SUM(orders.amount)", "OSSIE_SQL_2026")}
+    files, issues = export(model(dataset(metrics=[local]), metrics=[global_metric]))
+    assert not measures(files)
+    assert len(issues.of_type(IssueType.NO_USABLE_DIALECT)) == 2
+
+
+def test_opaque_alternatives_survive_field_renaming_and_strict_import():
+    opaque = expression('SUM("Net Amount") + invalid(', "OSSIE_SQL_2026")
+    ds = dataset(metrics=[{"name": "n", "expression": {"sql": 'SUM("Net Amount")', **opaque}}])
+    ds["fields"][1]["name"] = "Net Amount"
+    global_metric = {"name": "m", "expression": {"sql": 'SUM(orders."Net Amount")', **opaque}}
+    files, _ = export(model(ds, metrics=[global_metric]))
+    returned, _ = convert_cube_to_ossie(files, source_dialect="SNOWFLAKE")
+    doc = yaml.safe_load(returned)
+    for owner in (doc, doc["datasets"][0]):
+        restored = owner["metrics"][0]["expression"]
+        assert "net_amount" in restored["sql"]
+        assert restored["nonportable_dialects"] == opaque["nonportable_dialects"]
 
 
 def test_invalid_primary_sql_keeps_usable_local_alternative():
@@ -514,7 +538,7 @@ def test_authored_native_name_override_survives_with_view_references():
     "dialect,quote",
     [
         ("ANSI_SQL", '"'),
-        ("OSSIE_SQL_2026", '"'),
+        ("sql", '"'),
         ("SNOWFLAKE", '"'),
         ("DATABRICKS", "`"),
         ("BIGQUERY", "`"),
@@ -1142,7 +1166,7 @@ def test_changed_dataset_measure_imports_current_definition_without_restoring_sa
     returned, issues = convert_cube_to_ossie(files)
     back = yaml.safe_load(returned)
     assert not back["datasets"][0].get("metrics")
-    assert back["metrics"][0]["expression"] == expression("SUM(orders.amount)", "OSSIE_SQL_2026")
+    assert back["metrics"][0]["expression"] == expression("SUM(orders.amount)")
     assert not [i for i in issues if i.issue_type.value == "STALE_PARKED_EXPRESSION"]
 
 

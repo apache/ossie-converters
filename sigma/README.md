@@ -130,7 +130,7 @@ Path("data_model.json").write_text(json.dumps(result.output, indent=2))
 | Element (`kind: table`) | `OssieDataset` | `source` = warehouse path joined with `.` for `warehouse-table`; the other five source kinds get a marker plus the native `source` block in `nonportable_extensions` |
 | Element (any other `kind`) | *not modeled* | Preserved verbatim in a model-level `nonportable_extensions` entry so `ossie-to-sigma` restores it unchanged |
 | Column (`formula`) | `OssieField.expression` | See [Expression translation](#expression-translation) |
-| Element `uniqueKeys` | `OssieDataset.primary_key` | Column ids resolved to field names; the raw `uniqueKeys` list (including any entry that failed to resolve) is also preserved in `nonportable_extensions` for exact round-trip reconstruction |
+| Element `uniqueKeys` | `OssieDataset.primary_key` | Export resolves field names case-insensitively. Both directions report and omit an incomplete key, since a subset may not be unique. Import preserves the original `uniqueKeys` in `nonportable_extensions` for exact reconstruction |
 | Element `metrics[]` | `OssieMetric` | Import promotes metrics to model level, qualifies formulas with the owning dataset and renames conflicting metric names (see below). Export places dataset-scoped metrics on their declaring element |
 | `relationships[]` (join keys) | `OssieRelationship` | See [Relationship resolution](#relationship-resolution) |
 | Column/element/relationship native `id` | *(preserved, not surfaced)* | Stashed in `nonportable_extensions` (`vendor_name: SIGMA`) so re-export can reuse Sigma's own stable ids rather than minting new ones — see [Stable ids](#stable-ids) |
@@ -170,8 +170,9 @@ Every `OssieExpression` produced by `sigma-to-ossie` always carries **both**:
 
 `ossie-to-sigma` prefers the original `SIGMA` formula. Otherwise it translates
 the top-level `expression.sql` when present. If absent, it uses the first
-available entry among `ANSI_SQL`, `OSSIE_SQL_2026`, `DATABRICKS`,
-`SNOWFLAKE`, and `BIGQUERY`. The same SQL expression determines
+available entry among `ANSI_SQL`, `DATABRICKS`, `SNOWFLAKE`, and `BIGQUERY`.
+An `OSSIE_SQL_2026` entry in `nonportable_dialects` stays opaque.
+The same SQL expression determines
 the owning dataset for metrics without a preserved Sigma element ID. When
 translation fails, the column or metric is **omitted** and flagged in `ConverterResult.issues`
 (`ConverterIssueType.EXPRESSION_NOT_TRANSLATABLE`). `formula` is a required property and the data
@@ -264,3 +265,15 @@ cd sigma
 uv sync
 uv run pytest
 ```
+
+### Relationship cardinality
+
+Sigma `relationshipType` values `N:1`, `1:N`, and `1:1` map to portable Ossie
+`ManyToOne`, `OneToMany`, and `OneToOne`. Endpoints and composite key pairs keep
+their declared order. Export honors explicit Ossie cardinality over older
+Sigma native metadata; relationships created without a cardinality default
+to `N:1`. Existing native imports with no type keep their original omission.
+
+Unsupported native cardinalities produce a `RELATIONSHIP_DROPPED` issue instead
+of silently claiming a many-to-one constraint. Other relationships continue
+converting. These mappings use Sigma's [data-model spec API](https://help.sigmacomputing.com/reference/get-data-model-spec).

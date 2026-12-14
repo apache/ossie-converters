@@ -60,6 +60,7 @@ from ._common import (
     instructions_of,
     is_referenceable_name,
     is_simple_identifier,
+    join_roots,
     load_yaml,
     ReferenceTables,
     ossie_expr_to_cube_sql,
@@ -1362,7 +1363,7 @@ def _build_measures(model, cube_names, plan, tables, datasets, relationships,
         if not base_cache:
             base_cache.append(cube_names[_pick_base_cube(
                 name, datasets, (relationships if base_relationships is None
-                                 else base_relationships), base_cube)])
+                                 else base_relationships), base_cube, cube_names)])
         return base_cache[0]
 
     # Every measure name the metrics will produce, reserved up front. Allocating part
@@ -1630,7 +1631,7 @@ def _restored_model_metric(metric, restored_fields, tables, cube_names):
     if expression.get("nonportable_dialects") is not None:
         restored["nonportable_dialects"] = [
             {**entry, "expression": rewrite(entry["expression"], entry["dialect"])}
-            if entry["dialect"] in {*SQL_DIALECT_READERS, DIALECT_OSSIE_SQL} else dict(entry)
+            if entry["dialect"] in SQL_DIALECT_READERS else dict(entry)
             for entry in expression["nonportable_dialects"]
         ]
     return {**metric, "expression": restored}
@@ -1718,16 +1719,17 @@ def _build_dataset_measures(datasets, cube_names, plan, tables, measures_by_cube
                 qualified, target, mname, stash, plan, refs, expression_dialect=used)
         # Store the local expression with its scope, rather than handing the
         # model-level importer an unqualified expression in the wrong namespace.
-        translated = {**metric, "expression": {"nonportable_dialects": [
-            {"dialect": used, "expression": qualified}]}}
-        _apply_measure_metadata(translated, measure, stash, used)
+        # The local origin below preserves top-level sql. If a native edit invalidates
+        # it, the new Cube formula must use the import dialect, never an opaque label.
+        native_dialect = None if used == DIALECT_OSSIE_SQL else used
+        _apply_measure_metadata({**metric, "expression": {}}, measure, stash, native_dialect)
         if aliases and restored_expression.get("nonportable_dialects"):
             # Fields re-import under their sanitized Cube identifiers. A local
             # expression must name those fields too, rather than restore dangling
             # references such as "Net Amount" when its field is now net_amount.
             entries = []
             for entry in restored_expression.get("nonportable_dialects") or []:
-                if entry["dialect"] not in {*SQL_DIALECT_READERS, DIALECT_OSSIE_SQL}:
+                if entry["dialect"] not in SQL_DIALECT_READERS:
                     issues.add(
                         IssueType.APPROXIMATED, scope,
                         f"field names were sanitized, but the opaque "
@@ -2616,15 +2618,20 @@ def _build_views(model, model_stash, cube_names, relationships, datasets,
         cube_names, relationships,
         cube_names[_pick_base_cube(model.get("name", "<unnamed>"), datasets,
                                   (relationships if base_relationships is None
-                                   else base_relationships), base_cube)],
+                                   else base_relationships), base_cube, cube_names)],
         emitted_members, vname, issues)
     out[view_file(vname)] = [view]
     return out
 
 
-def _pick_base_cube(model_name, datasets, relationships, hint):
+def _pick_base_cube(model_name, datasets, relationships, hint, cube_names):
     """Choose the cube a generated view is rooted at: an explicit hint, else the
-    dataset that is never a relationship `to` (the FK sink of a many-to-one star)."""
+    one dataset that no Cube join targets.
+
+    A join is declared on `from` unless the CUBE stash puts it on `to`
+    (`declared_join_ends`), so for plain many-to-one relationships this is the FK
+    sink of the star. Counting `to` instead rooted the view on the wrong side of a
+    join declared on `to`, and Cube cannot follow that join from there."""
     if hint is not None:
         if hint not in datasets:
             raise ConversionError(
@@ -2636,14 +2643,11 @@ def _pick_base_cube(model_name, datasets, relationships, hint):
         raise ConversionError(
             f"Model '{model_name}': {len(datasets)} datasets but no relationships; "
             f"name the view's base cube with --base-cube.")
-    incoming = {name: 0 for name in datasets}
-    for rel in relationships:
-        incoming[rel["to"]] += 1
-    roots = [n for n in datasets if incoming[n] == 0]
+    roots = join_roots(datasets, relationships, cube_names)
     if not roots:
         raise ConversionError(
-            f"Model '{model_name}': every dataset is a relationship target (the "
-            f"graph has a cycle); name the view's base cube with --base-cube.")
+            f"Model '{model_name}': every dataset is the target of a Cube join (the "
+            f"join graph has a cycle); name the view's base cube with --base-cube.")
     if len(roots) > 1:
         raise ConversionError(
             f"Model '{model_name}': multiple candidate base cubes {sorted(roots)}; "

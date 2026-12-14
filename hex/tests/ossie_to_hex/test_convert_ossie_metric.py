@@ -50,7 +50,7 @@ def ctx() -> ExportContext:
 
 def test_preserve_name(ctx: ExportContext) -> None:
     name = "foo"
-    foo = Quick.metric(name, "Integer", [("OSSIE_SQL_2026", "bar.baz")])
+    foo = Quick.metric(name, "Integer", "bar.baz")
 
     result = convert_ossie_metric(foo, ctx=ctx)
 
@@ -62,9 +62,7 @@ def test_preserve_name(ctx: ExportContext) -> None:
 
 def test_preserve_description(ctx: ExportContext) -> None:
     description = "Foo bar baz"
-    foo = Quick.metric(
-        "foo", "Integer", [("OSSIE_SQL_2026", "bar.baz")], description=description
-    )
+    foo = Quick.metric("foo", "Integer", "bar.baz", description=description)
 
     result = convert_ossie_metric(foo, ctx=ctx)
 
@@ -76,7 +74,7 @@ def test_preserve_description(ctx: ExportContext) -> None:
 
 def test_defaults_to_number_datatype(ctx: ExportContext) -> None:
     datatype = None
-    foo = Quick.metric("foo", datatype, [("OSSIE_SQL_2026", "bar.baz")])
+    foo = Quick.metric("foo", datatype, "bar.baz")
 
     result = convert_ossie_metric(foo, ctx=ctx)
 
@@ -88,9 +86,7 @@ def test_defaults_to_number_datatype(ctx: ExportContext) -> None:
 
 def test_warns_about_ai_context(ctx: ExportContext) -> None:
     ai_context = OssieAIContextObject(synonyms=("bar", "baz"))
-    foo = Quick.metric(
-        "foo", "Integer", [("OSSIE_SQL_2026", "bar.baz")], ai_context=ai_context
-    )
+    foo = Quick.metric("foo", "Integer", "bar.baz", ai_context=ai_context)
 
     result = convert_ossie_metric(foo, ctx=ctx)
 
@@ -103,7 +99,7 @@ def test_warns_about_custom_extensions(ctx: ExportContext) -> None:
     foo = Quick.metric(
         "foo",
         "Integer",
-        [("OSSIE_SQL_2026", "bar.baz")],
+        "bar.baz",
         nonportable_extensions=[custom_extension],
     )
 
@@ -114,7 +110,7 @@ def test_warns_about_custom_extensions(ctx: ExportContext) -> None:
 
 
 def test_analyzes_expression_with_no_references(ctx: ExportContext) -> None:
-    foo = Quick.metric("foo", "Integer", [("OSSIE_SQL_2026", "COUNT(1)")])
+    foo = Quick.metric("foo", "Integer", "COUNT(1)")
 
     analysis = analyze_ossie_metric(foo, ctx=ctx)
 
@@ -128,7 +124,7 @@ def test_analyzes_expression_with_no_references(ctx: ExportContext) -> None:
 
 
 def test_analyzes_expression_with_one_reference(ctx: ExportContext) -> None:
-    foo = Quick.metric("foo", "Integer", [("OSSIE_SQL_2026", "bar.baz")])
+    foo = Quick.metric("foo", "Integer", "bar.baz")
 
     analysis = analyze_ossie_metric(foo, ctx=ctx)
 
@@ -140,7 +136,7 @@ def test_analyzes_expression_with_one_reference(ctx: ExportContext) -> None:
 
 
 def test_analyzes_expression_with_two_references(ctx: ExportContext) -> None:
-    foo = Quick.metric("foo", "Integer", [("OSSIE_SQL_2026", "bar.baz + baz.qux")])
+    foo = Quick.metric("foo", "Integer", "bar.baz + baz.qux")
 
     ctx.hex_ids.set_for_dataset("baz", "baz")
     ctx.hex_ids.set_for_field("baz", "qux", "qux")
@@ -155,9 +151,7 @@ def test_analyzes_expression_with_two_references(ctx: ExportContext) -> None:
 
 
 def test_analyzes_expression_with_many_references(ctx: ExportContext) -> None:
-    foo = Quick.metric(
-        "foo", "Integer", [("OSSIE_SQL_2026", "bar.baz + baz.qux + qux.corge")]
-    )
+    foo = Quick.metric("foo", "Integer", "bar.baz + baz.qux + qux.corge")
 
     ctx.hex_ids.set_for_dataset("baz", "baz")
     ctx.hex_ids.set_for_field("baz", "qux", "qux")
@@ -179,7 +173,7 @@ def test_compiles_local_field_reference(ctx: ExportContext) -> None:
     foo = Quick.metric(
         "foo",
         "Integer",
-        [("OSSIE_SQL_2026", "bar.baz")],
+        "bar.baz",
     )
 
     result = convert_ossie_metric(foo, ctx=ctx)
@@ -214,7 +208,7 @@ def test_preserves_expression_dialect(ctx: ExportContext) -> None:
 
 
 def test_reports_missing_source_model() -> None:
-    foo = Quick.metric("foo", "Integer", [("OSSIE_SQL_2026", "bar.baz")])
+    foo = Quick.metric("foo", "Integer", "bar.baz")
 
     ctx = ExportContext()
     ctx._set_dialects(None, "duckdb")
@@ -233,9 +227,7 @@ def test_reports_missing_source_model() -> None:
 
 
 def test_analysis_failure_reports_problem(ctx: ExportContext) -> None:
-    metric = Quick.metric(
-        "invalid", "Integer", [("OSSIE_SQL_2026", "SUM(bar.missing)")]
-    )
+    metric = Quick.metric("invalid", "Integer", "SUM(bar.missing)")
 
     analysis = analyze_ossie_metric(metric, ctx=ctx)
 
@@ -246,9 +238,7 @@ Cause: ['invalid', 'expression']""")
 
 
 def test_analysis_failure_does_not_add_duplicate_problem(ctx: ExportContext) -> None:
-    metric = Quick.metric(
-        "invalid", "Integer", [("OSSIE_SQL_2026", "SUM(bar.missing)")]
-    )
+    metric = Quick.metric("invalid", "Integer", "SUM(bar.missing)")
 
     analysis = analyze_ossie_metric(metric, ctx=ctx)
     initial_problems = ctx.problems

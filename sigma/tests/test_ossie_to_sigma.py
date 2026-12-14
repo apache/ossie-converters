@@ -50,11 +50,109 @@ def test_roundtrip_fixture_a_is_byte_identical():
     assert normalize(reconstructed) == normalize(spec)
 
 
+@pytest.mark.parametrize("edit", ["replace", "remove", "update_references"])
+def test_export_reports_stale_element_references(edit):
+    document = SigmaToOssieConverter().convert(load_fixture("fixtureA_sigma.json")).output
+    orders = next(dataset for dataset in document.datasets if dataset.name == "Orders")
+    if edit == "remove":
+        orders.nonportable_extensions.clear()
+    else:
+        orders.nonportable_extensions[0].data["id"] = "newOrders"
+    if edit == "update_references":
+        for item in document.metrics + document.relationships:
+            item.nonportable_extensions[0].data["element_id"] = "newOrders"
+
+    result = OssieToSigmaConverter().convert(document)
+    elements = [element for page in result.output["pages"] for element in page["elements"]]
+    if edit == "update_references":
+        assert not result.issues
+        updated = next(element for element in elements if element["id"] == "newOrders")
+        assert [metric["id"] for metric in updated["metrics"]] == [
+            "metricTotalAmount", "metricOrderCount", "metricUnnamed",
+        ]
+        assert [rel["id"] for rel in updated["relationships"]] == ["relOrdersToCustomers"]
+        return
+
+    assert all(not element.get("metrics") and not element.get("relationships") for element in elements)
+    assert [issue.element_name for issue in result.issues] == [
+        "Total Amount", "Order Count", "metricUnnamed", "Orders.Customers",
+    ]
+    for issue in result.issues:
+        assert issue.issue_type is ConverterIssueType.STALE_ELEMENT_REFERENCE
+        assert "elemOrders" in issue.detail
+
+
+def test_stale_metric_reference_does_not_affect_other_objects():
+    document = SigmaToOssieConverter().convert(load_fixture("fixtureA_sigma.json")).output
+    document.metrics[0].nonportable_extensions[0].data["element_id"] = "missing"
+
+    result = OssieToSigmaConverter().convert(document)
+
+    (issue,) = result.issues
+    assert issue.issue_type is ConverterIssueType.STALE_ELEMENT_REFERENCE
+    assert issue.element_name == "Total Amount"
+    assert "missing" in issue.detail
+    orders = next(e for e in result.output["pages"][0]["elements"] if e["id"] == "elemOrders")
+    assert [metric["id"] for metric in orders["metrics"]] == ["metricOrderCount", "metricUnnamed"]
+    assert [rel["id"] for rel in orders["relationships"]] == ["relOrdersToCustomers"]
+
+
 def test_roundtrip_fixture_b_is_byte_identical():
     spec = load_fixture("fixtureB_sigma.json")
     document = SigmaToOssieConverter().convert(spec).output
     reconstructed = OssieToSigmaConverter().convert(document).output
     assert normalize(reconstructed) == normalize(spec)
+
+
+@pytest.mark.parametrize("key", [["line_no", "order_id"], ["LINE_NO", "order_id"]])
+def test_composite_primary_key_uses_field_ids_in_key_order(key):
+    dataset = OssieDataset(
+        name="lines", source="shop.public.lines", primary_key=key,
+        fields=[
+            OssieField(name="order_id", expression=_ansi("order_id")),
+            OssieField(name="line_no", expression=_ansi("raw_line")),
+        ],
+    )
+    result = OssieToSigmaConverter().convert(OssieSemanticModel(name="shop", datasets=[dataset]))
+    element = result.output["pages"][0]["elements"][0]
+    assert element["uniqueKeys"] == [c["id"] for c in reversed(element["columns"])]
+    assert not result.issues
+
+
+def test_omitted_column_does_not_shorten_a_composite_primary_key():
+    dataset = OssieDataset(
+        name="lines", source="shop.public.lines", primary_key=["order_id", "line_no"],
+        fields=[
+            OssieField(name="order_id", expression=_ansi("order_id")),
+            OssieField(name="line_no", expression=OssieExpression(sql="REGEXP_REPLACE(raw_line, '-', '')")),
+        ],
+    )
+    result = OssieToSigmaConverter().convert(OssieSemanticModel(name="shop", datasets=[dataset]))
+    element = result.output["pages"][0]["elements"][0]
+    assert [c["formula"] for c in element["columns"]] == ["[lines/order_id]"]
+    assert "uniqueKeys" not in element
+    assert [issue.issue_type for issue in result.issues] == [
+        ConverterIssueType.EXPRESSION_NOT_TRANSLATABLE,
+        ConverterIssueType.UNIQUE_KEY_COLUMN_UNRESOLVED,
+    ]
+
+
+@pytest.mark.parametrize("second, expected", [
+    ("inode-abc123/USER_UUID", ["ORGANIZATION_UUID", "USER_UUID"]),
+    ("inode-abc123/UNMODELED", None),
+])
+def test_composite_unique_keys_are_preserved_even_when_not_portable(second, expected):
+    spec = load_fixture("fixtureB_sigma.json")
+    element = next(e for e in spec["pages"][0]["elements"] if e["id"] == "elemOrgUsers")
+    element["uniqueKeys"] = ["colOrgUuid", second]
+
+    result = SigmaToOssieConverter().convert(spec)
+    dataset = next(d for d in result.output.datasets if d.name == "Org Users")
+    assert dataset.primary_key == expected
+    unresolved = [i for i in result.issues if i.issue_type == ConverterIssueType.UNIQUE_KEY_COLUMN_UNRESOLVED]
+    assert [i.element_name for i in unresolved] == (["Org Users"] if expected is None else [])
+    restored = OssieToSigmaConverter().convert(result.output).output
+    assert normalize(restored) == normalize(spec)
 
 
 def test_foreign_origin_document_synthesizes_valid_spec():
@@ -160,13 +258,13 @@ def test_same_element_metric_id_collision_is_reported_without_duplicate_export()
                 metrics=[OssieMetric(name="total", expression=_ansi("SUM(amount)"))],
             )
         ],
-        metrics=[OssieMetric(name="total", expression=_ansi("SUM(orders.amount)"))],
+        metrics=[OssieMetric(name="total", expression=_ansi("MAX(orders.amount)"))],
     )
 
     result = OssieToSigmaConverter().convert(document)
     metrics = result.output["pages"][0]["elements"][0]["metrics"]
 
-    assert len(metrics) == 1
+    assert [metric["formula"] for metric in metrics] == ["Max([amount])"]
     assert [issue.issue_type for issue in result.issues] == [ConverterIssueType.METRIC_COLLISION_DROPPED]
 
 
@@ -506,7 +604,7 @@ def test_model_level_metadata_round_trips_through_ossie_and_back():
 @pytest.mark.parametrize(
     ("dialect", "amount", "metric_sql"),
     [
-        (OssieDialect.OSSIE_SQL_2026, "amount", "SUM(orders.amount)"),
+        (OssieDialect.ANSI_SQL, "amount", "SUM(orders.amount)"),
         (OssieDialect.DATABRICKS, "`amount`", "SUM(`orders`.`amount`)"),
         (OssieDialect.SNOWFLAKE, '"amount"', 'SUM("orders"."amount")'),
         (OssieDialect.BIGQUERY, "`amount`", "SUM(`orders`.`amount`)"),
@@ -665,7 +763,7 @@ def test_null_returning_ansi_metrics_are_kept(sql, expected_formula):
 @pytest.mark.parametrize("with_sibling", [False, True])
 def test_authoritative_sql_exports_fields_and_places_metrics(with_sibling):
     def expression(sql):
-        dialects = [OssieDialectExpression(dialect=OssieDialect.OSSIE_SQL_2026,
+        dialects = [OssieDialectExpression(dialect="OSSIE_SQL_2026",
                                            expression="0")] if with_sibling else None
         return OssieExpression(sql=sql, nonportable_dialects=dialects)
 
@@ -1201,6 +1299,99 @@ def test_format_defaults_allows_explicit_matching_kind_and_copies_input():
     )
     col = converter.convert(document).output["pages"][0]["elements"][0]["columns"][0]
     assert col["format"] == {"kind": "number", "displayNullAs": "-"}
+
+
+@pytest.mark.parametrize("cardinality,native", [
+    ("ManyToOne", "N:1"), ("OneToMany", "1:N"), ("OneToOne", "1:1"),
+])
+def test_relationship_cardinality_is_portable_and_overrides_native_stash(cardinality, native):
+    spec = load_fixture("fixtureA_sigma.json")
+    document = SigmaToOssieConverter().convert(spec).output
+    rel = document.relationships[0]
+    # The fixture's native metadata contains N:1; editing Ossie must win.
+    document.relationships[0] = OssieRelationship.model_validate({
+        **rel.model_dump(mode="json", by_alias=True), "cardinality": cardinality,
+    })
+    result = OssieToSigmaConverter().convert(document).output
+    emitted = next(r for p in result["pages"] for e in p["elements"]
+                   for r in e.get("relationships", []))
+    original = next(r for p in spec["pages"] for e in p["elements"]
+                    for r in e.get("relationships", []))
+    assert emitted["relationshipType"] == native
+    assert emitted["targetElementId"] == original["targetElementId"]
+    assert emitted["keys"] == original["keys"]
+    restored = SigmaToOssieConverter().convert(result).output.relationships[0]
+    assert restored.cardinality == cardinality
+    assert (restored.from_dataset, restored.to) == (rel.from_dataset, rel.to)
+    assert restored.from_columns == rel.from_columns
+    assert restored.to_columns == rel.to_columns
+
+
+@pytest.mark.parametrize("native", ["N:N", "invalid", [], {}])
+def test_unsupported_native_cardinality_does_not_become_many_to_one(native):
+    spec = load_fixture("fixtureA_sigma.json")
+    rel = next(r for p in spec["pages"] for e in p["elements"]
+               for r in e.get("relationships", []))
+    rel["relationshipType"] = native
+    result = SigmaToOssieConverter().convert(spec)
+    assert not result.output.relationships
+    assert any(i.issue_type == ConverterIssueType.RELATIONSHIP_DROPPED
+               and "cardinality" in i.detail for i in result.issues)
+
+
+@pytest.mark.parametrize("cardinality,native", [
+    (None, "N:1"), ("ManyToOne", "N:1"), ("OneToMany", "1:N"), ("OneToOne", "1:1"),
+])
+def test_fresh_relationship_exports_cardinality_and_composite_keys(cardinality, native):
+    model = OssieSemanticModel.model_validate({
+        "version": "0.3.0.dev0", "name": "m", "datasets": [
+            {"name": name, "source": f"db.s.{name}", "fields": [
+                {"name": col, "expression": {"sql": col}} for col in ["id", "tenant"]
+            ]} for name in ["a", "b"]
+        ], "relationships": [{"name": "r", "from": "a", "to": "b",
+                              "from_columns": ["tenant", "id"], "to_columns": ["id", "tenant"],
+                              **({"cardinality": cardinality} if cardinality else {})}],
+    })
+    spec = OssieToSigmaConverter().convert(model).output
+    a, b = [e for p in spec["pages"] for e in p["elements"]]
+    rel = a["relationships"][0]
+    assert rel["relationshipType"] == native
+    a_ids = {c["formula"]: c["id"] for c in a["columns"]}
+    b_ids = {c["formula"]: c["id"] for c in b["columns"]}
+    assert rel["keys"] == [
+        {"sourceColumnId": a_ids["[a/tenant]"], "targetColumnId": b_ids["[b/id]"]},
+        {"sourceColumnId": a_ids["[a/id]"], "targetColumnId": b_ids["[b/tenant]"]},
+    ]
+
+
+@pytest.mark.parametrize("cardinality,native", [
+    ("ManyToOne", "N:1"), ("OneToMany", "1:N"), ("OneToOne", "1:1"),
+])
+def test_imported_omitted_relationship_type_survives_yaml_and_explicit_edit(cardinality, native):
+    spec = load_fixture("fixtureA_sigma.json")
+    original = next(r for p in spec["pages"] for e in p["elements"]
+                    for r in e.get("relationships", []))
+    del original["relationshipType"]
+    imported = SigmaToOssieConverter().convert(spec).output
+    # Exercise serialization, not only the in-memory model: absence must survive
+    # without being confused with a fresh relationship's default N:1.
+    serialized = yaml.safe_dump(imported.model_dump(mode="json", by_alias=True, exclude_none=True))
+    document = OssieSemanticModel.model_validate(yaml.safe_load(serialized))
+    assert document.relationships[0].cardinality is None
+    reconstructed = OssieToSigmaConverter().convert(document).output
+    assert normalize(reconstructed) == normalize(spec)
+    emitted = next(r for p in reconstructed["pages"] for e in p["elements"]
+                   for r in e.get("relationships", []))
+    assert "relationshipType" not in emitted
+
+    rel = document.relationships[0]
+    document.relationships[0] = OssieRelationship.model_validate({
+        **rel.model_dump(mode="json", by_alias=True), "cardinality": cardinality,
+    })
+    edited = OssieToSigmaConverter().convert(document).output
+    emitted = next(r for p in edited["pages"] for e in p["elements"]
+                   for r in e.get("relationships", []))
+    assert emitted == {**original, "relationshipType": native}
 
 
 def test_names_written_in_ossie_survive_a_sigma_extension_without_an_id():

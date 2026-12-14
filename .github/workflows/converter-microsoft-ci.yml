@@ -54,7 +54,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: apache/ossie
-          ref: 35a2ea37e0d852a4da142344f743e5e6981d0598
+          ref: 0d83b6dcdb5e958756524e91cdc99176821d365f
           path: .ossie-microsoft-spec
           persist-credentials: false
 

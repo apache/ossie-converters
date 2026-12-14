@@ -36,6 +36,7 @@ from ._common import (
     OSSIE_VERSION,
     REL_MANY_TO_ONE,
     REL_ONE_TO_MANY,
+    REL_ONE_TO_ONE,
     RELATIONSHIPS_FILE,
     ConversionError,
     dump_yaml,
@@ -466,9 +467,11 @@ def _convert_relationship(rel, view_names, imported=False):
 
     stash = read_stash(rel)
     from_view, to_view = view_names[rel["from"]], view_names[rel["to"]]
-    if stash.get("relationship_type") == REL_ONE_TO_MANY:
-        # The import flipped a one_to_many join so the Ossie `from` is the many
-        # side; flip back to the originally declared orientation.
+    # Import flips a one_to_many join so Ossie `from` is the many side and
+    # stashes the type; flip back first. Portable cardinality (below) is relative
+    # to the live Ossie endpoints and follows that restored orientation.
+    restore_otm_orientation = stash.get("relationship_type") == REL_ONE_TO_MANY
+    if restore_otm_orientation:
         from_view, to_view = to_view, from_view
         from_cols, to_cols = to_cols, from_cols
     entry = {"join_from_view": from_view, "join_to_view": to_view}
@@ -486,10 +489,28 @@ def _convert_relationship(rel, view_names, imported=False):
             "${" + f"{from_view}.{fc}" + "} = ${" + f"{to_view}.{tc}" + "}"
             for fc, tc in zip(from_cols, to_cols)
         )
-    # Ossie orientation is many(from) -> one(to). The stash holds the declared
-    # type/join_type verbatim (even an explicit Omni default). An imported join
-    # with no stashed key genuinely omitted it; fresh Ossie states many_to_one.
-    if "relationship_type" in stash:
+    # Precedence: portable cardinality > stashed relationship_type > fresh
+    # many_to_one. An imported join with neither omitted the type, or had its
+    # portable OneToOne removed; Omni's default reads as many_to_one either way.
+    if "cardinality" in rel:
+        cardinalities = {
+            "ManyToOne": (REL_MANY_TO_ONE, REL_ONE_TO_MANY),
+            "OneToMany": (REL_ONE_TO_MANY, REL_MANY_TO_ONE),
+            "OneToOne": (REL_ONE_TO_ONE, REL_ONE_TO_ONE),
+        }
+        try:
+            forward, backward = cardinalities[rel["cardinality"]]
+        except (KeyError, TypeError):
+            raise ConversionError(
+                f"Relationship '{rname}': cardinality must be ManyToOne, "
+                "OneToMany, or OneToOne") from None
+        entry["relationship_type"] = backward if restore_otm_orientation else forward
+        stashed = stash.get("relationship_type")
+        if stashed is not None and stashed != entry["relationship_type"]:
+            _warn(scope, f"cardinality {rel['cardinality']} replaces the stashed "
+                         f"relationship_type '{stashed}' with "
+                         f"'{entry['relationship_type']}'")
+    elif "relationship_type" in stash:
         entry["relationship_type"] = stash["relationship_type"]
     elif not imported:
         entry["relationship_type"] = REL_MANY_TO_ONE
