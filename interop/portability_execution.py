@@ -121,9 +121,9 @@ TEST_VALUES = {
     ),
     "Float": ("DOUBLE", [1.0, 0.0, -1.0, 2.5, 1.234567]),
     "Boolean": ("BOOLEAN", [True, False]),
-    "Date": ("DATE", [date(2026, 1, 1), date(2026, 12, 31)]),
+    "Date": ("DATE", [date(2026, 1, 1), date(2026, 12, 31), date(2025, 12, 28)]),
     "Time": ("TIME", [time(0, 0), time(23, 59, 59)]),
-    # The last value is one second before the ordinary one, across midnight, so
+    # Dec 31 at 23:59:59 is one second before the ordinary one, across midnight, so
     # counting day boundaries and counting whole elapsed days give 1 and 0.
     "DateTime": (
         "TIMESTAMP",
@@ -131,6 +131,7 @@ TEST_VALUES = {
             datetime(2026, 1, 1),
             datetime(2026, 12, 31, 23, 59, 59),
             datetime(2025, 12, 31, 23, 59, 59),
+            datetime(2025, 12, 28),
         ],
     ),
 }

@@ -426,6 +426,7 @@ loaded.
 **Test data.** Columns come from the dataset's fields and their datatypes; a
 field without a datatype is treated as decimal. Values cover NULLs, an all-NULL
 group, a filter that matches nothing, zeros, duplicates, negatives, fractions,
+a Sunday four days before New Year's Day to cross both week and year boundaries,
 two timestamps one second apart across midnight, values next to every literal in
 either expression, and an empty table. Each side
 is evaluated on its own: exactly one side failing, or not returning a single row,
