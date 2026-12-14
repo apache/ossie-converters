@@ -211,13 +211,13 @@ def test_same_element_metric_id_collision_is_reported_without_duplicate_export()
                 metrics=[OssieMetric(name="total", expression=_ansi("SUM(amount)"))],
             )
         ],
-        metrics=[OssieMetric(name="total", expression=_ansi("SUM(orders.amount)"))],
+        metrics=[OssieMetric(name="total", expression=_ansi("MAX(orders.amount)"))],
     )
 
     result = OssieToSigmaConverter().convert(document)
     metrics = result.output["pages"][0]["elements"][0]["metrics"]
 
-    assert len(metrics) == 1
+    assert [metric["formula"] for metric in metrics] == ["Max([amount])"]
     assert [issue.issue_type for issue in result.issues] == [ConverterIssueType.METRIC_COLLISION_DROPPED]
 
 
