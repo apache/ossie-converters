@@ -125,7 +125,7 @@ SELECT
 FROM `default_catalog`.`osi_raw`.`items` AS `items`;
 
 CREATE SEMANTIC VIEW `default_catalog`.`osi_base`.`sales` (
-  description: 'Orders, customers and their items\nossie.ai_context.instructions: "Use for sales questions"\nossie.ai_context.synonyms: ["revenue model"]\nossie.model: "sales", ossie.component: ["customers","items","orders"]\n\n[dataset orders]\nOne row per order\n\n[relationship items_order] items -> orders\n\n[relationship orders_customer] orders -> customers\nossie.ai_context: "Every order has one customer"'
+  description: 'Orders, customers and their items\nossie.ai_context.instructions: "Use for sales questions"\nossie.ai_context.synonyms: ["revenue model"]\nUnlike Ossie Layer 3, this view also returns groups that no row of a metric\'s dataset reaches, with that metric NULL (0 for a count); the other groups have the same values.\nossie.model: "sales", ossie.component: ["customers","items","orders"]\n\n[dataset orders]\nOne row per order\n\n[relationship items_order] items -> orders\n\n[relationship orders_customer] orders -> customers\nossie.ai_context: "Every order has one customer"'
   reaggregate: true
   entities:
     [`customers__customer_id`, `email`, `name`, `rate`, `region`, `item_id`, `items__order_id`, `qty`, `qty_bucket`, `orders__customer_id`, `order_day`, `orders__order_id`, `status`] UNIQUE

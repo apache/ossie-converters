@@ -67,7 +67,7 @@ SELECT
 FROM `default_catalog`.`sales`.`orders` AS `orders`;
 
 CREATE SEMANTIC VIEW `default_catalog`.`osi_base`.`ecommerce_analytics` (
-  description: 'E-commerce sales and customer analytics\nossie.ai_context.instructions: "Use this model for analyzing sales trends, customer behavior, and product performance"\nossie.model: "ecommerce_analytics", ossie.component: ["customers","orders"]\n\n[dataset customers]\nCustomer information\n\n[dataset orders]\nCustomer orders\n\n[relationship orders_to_customers] orders -> customers'
+  description: 'E-commerce sales and customer analytics\nossie.ai_context.instructions: "Use this model for analyzing sales trends, customer behavior, and product performance"\nUnlike Ossie Layer 3, this view also returns groups that no row of a metric\'s dataset reaches, with that metric NULL (0 for a count); the other groups have the same values.\nossie.model: "ecommerce_analytics", ossie.component: ["customers","orders"]\n\n[dataset customers]\nCustomer information\n\n[dataset orders]\nCustomer orders\n\n[relationship orders_to_customers] orders -> customers'
   reaggregate: true
   entities:
     [`email`, `id`, `amount`, `customer_id`, `order_date`, `order_id`] UNIQUE

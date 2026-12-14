@@ -58,7 +58,7 @@ SELECT
 FROM `default_catalog`.`polaris_ns`.`orders` AS `orders`;
 
 CREATE SEMANTIC VIEW `default_catalog`.`osi_base`.`test_model` (
-  description: 'A test model\nossie.model: "test_model", ossie.component: ["customer","orders"]\n\n[dataset orders]\nOrder fact table\n\n[relationship orders_to_customer] orders -> customer'
+  description: 'A test model\nUnlike Ossie Layer 3, this view also returns groups that no row of a metric\'s dataset reaches, with that metric NULL (0 for a count); the other groups have the same values.\nossie.model: "test_model", ossie.component: ["customer","orders"]\n\n[dataset orders]\nOrder fact table\n\n[relationship orders_to_customer] orders -> customer'
   reaggregate: true
   entities:
     [`customer__customer_id`, `full_name`, `orders__customer_id`, `order_date`, `order_id`, `total_amount`] UNIQUE

@@ -466,6 +466,25 @@ def test_several_components_of_several_datasets_have_one_main_view_each():
     assert "`ossie`.`m` (" not in result.sql
 
 
+@pytest.mark.shape("conv.description-format")
+def test_a_main_view_description_says_where_its_results_differ_from_layer_3():
+    note = (
+        "Unlike Ossie Layer 3, this view also returns groups that no row of a metric\\'s "
+        "dataset reaches, with that metric NULL (0 for a count); the other groups have the "
+        "same values."
+    )
+    result = convert(two_datasets(description="Orders and customers"))
+    # After the model's own description, before the markers; base views do not have it.
+    assert (
+        f"  description: 'Orders and customers\\n{note}\\n"
+        'ossie.model: "m", ossie.component: ["customers","orders"]'
+    ) in view(result, "m")
+    assert "Layer 3" not in view(result, "m__orders")
+    assert "Layer 3" not in view(result, "m__customers")
+    result = convert(two_datasets())
+    assert f"  description: '{note}\\nossie.model: " in view(result, "m")
+
+
 @pytest.mark.rule("rel.cardinality")
 def test_one_to_many_puts_the_foreign_key_on_the_to_side():
     document = model(

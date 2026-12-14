@@ -99,6 +99,12 @@ from ossie_phoenixai.sql import (
 DEFAULT_DATABASE = "ossie"
 HELPER_SUFFIX = "__part"
 SOURCE_QUALIFIER = "source"
+# The description line of every main Semantic View that tells a reader where its results differ
+# from Layer 3 (the extra groups of the README's "Differences from Ossie query semantics").
+MAIN_VIEW_NOTE = (
+    "Unlike Ossie Layer 3, this view also returns groups that no row of a metric's dataset "
+    "reaches, with that metric NULL (0 for a count); the other groups have the same values."
+)
 
 
 def convert_ossie_to_phoenixai(
@@ -1275,6 +1281,7 @@ class _Converter:
             )
             joined.append(step.end)
         lines = description_lines(self.document)
+        lines.append(MAIN_VIEW_NOTE)
         lines.append(
             f"ossie.model: {to_json(self.model_name)}, "
             f"ossie.component: {to_json([d.name for d in component])}"

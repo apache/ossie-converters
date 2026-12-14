@@ -435,7 +435,7 @@ Give the shop model the `description` `Orders and customers`, and give `revenue`
 and the description of `shop` is:
 
 ```sql
-  description: 'Orders and customers\nossie.model: "shop", ossie.component: ["customers","orders"]\n\n[relationship orders_customer] orders -> customers'
+  description: 'Orders and customers\nUnlike Ossie Layer 3, this view also returns groups that no row of a metric\'s dataset reaches, with that metric NULL (0 for a count); the other groups have the same values.\nossie.model: "shop", ossie.component: ["customers","orders"]\n\n[relationship orders_customer] orders -> customers'
 ```
 
 The lines, by the element they describe:
@@ -443,6 +443,7 @@ The lines, by the element they describe:
 | Element | Line | Written when |
 |---|---|---|
 | Base Semantic View | `ossie.model: "<model>", ossie.dataset: "<dataset>"` | Always |
+| Main Semantic View | `Unlike Ossie Layer 3, this view also returns groups that no row of a metric's dataset reaches, with that metric NULL (0 for a count); the other groups have the same values.` | Always, after the model's `description`; see [Extra groups](README.md#differences-from-ossie-query-semantics) |
 | Main Semantic View | `ossie.model: "<model>", ossie.component: ["<dataset>",...]` | Always |
 | Dimension or metric | `ossie.name: "orders.customer_id"` | Its published name in that view is not its Ossie name (see [Generated names](#generated-names)): `<dataset>.<name>` for a field or a dataset-scoped metric, `<name>` for a model-scoped one |
 | Dimension or metric | `ossie.display_name: "Order Day"`, `ossie.label: "Day"` | It sets the property |

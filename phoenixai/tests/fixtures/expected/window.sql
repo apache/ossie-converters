@@ -71,7 +71,7 @@ SELECT
 FROM `default_catalog`.`osi_raw`.`orders` AS `orders`;
 
 CREATE SEMANTIC VIEW `default_catalog`.`osi_base`.`trend` (
-  description: 'Windows over aggregates of a component of two datasets\nossie.model: "trend", ossie.component: ["customers","orders"]\n\n[relationship orders_customer] orders -> customers'
+  description: 'Windows over aggregates of a component of two datasets\nUnlike Ossie Layer 3, this view also returns groups that no row of a metric\'s dataset reaches, with that metric NULL (0 for a count); the other groups have the same values.\nossie.model: "trend", ossie.component: ["customers","orders"]\n\n[relationship orders_customer] orders -> customers'
   reaggregate: true
   entities:
     [`customers__customer_id`, `rate`, `region`, `amount`, `orders__customer_id`, `order_day`, `order_id`] UNIQUE

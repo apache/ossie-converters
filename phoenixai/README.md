@@ -314,7 +314,7 @@ semantic join of the brief and publishes the component's fields and metrics, exc
 
 ```sql
 CREATE SEMANTIC VIEW `default_catalog`.`ossie`.`shop` (
-  description: 'ossie.model: "shop", ossie.component: ["customers","orders"]\n\n[relationship orders_customer] orders -> customers'
+  description: 'Unlike Ossie Layer 3, this view also returns groups that no row of a metric\'s dataset reaches, with that metric NULL (0 for a count); the other groups have the same values.\nossie.model: "shop", ossie.component: ["customers","orders"]\n\n[relationship orders_customer] orders -> customers'
   reaggregate: true
   entities:
     [`customers__customer_id`, `region`, `orders__customer_id`, `order_id`] UNIQUE
@@ -557,7 +557,9 @@ with `FULL OUTER JOIN ... WITH SEMANTIC`, so it also returns groups for dimensio
 metric row reaches, such as US in the shop model, which has no orders. A metric is `NULL` in
 such a group (0 for a count). Layer 3's own way to get such groups is to add a metric of the
 dimension's dataset to the query, such as `customer_count`; the main Semantic View returns them
-whether or not the query asks for it.
+whether or not the query asks for it. The description of every main Semantic View says so, in
+the line `Unlike Ossie Layer 3, this view also returns groups that no row of a metric's dataset
+reaches, ...` (see [Descriptions](CONVERSION.md#descriptions)).
 
 **One-to-many grouping.** Layer 3 attaches a dimension to a metric only along steps from the
 many side to the one side of a relationship, or either way for `OneToOne` (Section 4). A count

@@ -69,7 +69,7 @@ SELECT
 FROM `default_catalog`.`shop`.`sales` AS `sales`;
 
 CREATE SEMANTIC VIEW `default_catalog`.`osi_base`.`shop` (
-  description: 'ossie.model: "shop", ossie.component: ["customers","sales"]\n\n[dataset sales]\nSale lines without a key; a line may repeat\n\n[relationship sales_customer] sales -> customers'
+  description: 'Unlike Ossie Layer 3, this view also returns groups that no row of a metric\'s dataset reaches, with that metric NULL (0 for a count); the other groups have the same values.\nossie.model: "shop", ossie.component: ["customers","sales"]\n\n[dataset sales]\nSale lines without a key; a line may repeat\n\n[relationship sales_customer] sales -> customers'
   reaggregate: true
   entities:
     [`customers__customer_id`, `name`, `rate`, `region`, `channel`, `sales__customer_id`, `qty`, `sale_day`] UNIQUE

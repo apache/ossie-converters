@@ -82,7 +82,7 @@ SELECT
 FROM `default_catalog`.`erp`.`order_items` AS `order_items`;
 
 CREATE SEMANTIC VIEW `default_catalog`.`osi_base`.`erp` (
-  description: 'ossie.model: "erp", ossie.component: ["order_items","orders","tenants"]\n\n[relationship item_order] order_items -> orders\n\n[relationship order_tenant] orders -> tenants'
+  description: 'Unlike Ossie Layer 3, this view also returns groups that no row of a metric\'s dataset reaches, with that metric NULL (0 for a count); the other groups have the same values.\nossie.model: "erp", ossie.component: ["order_items","orders","tenants"]\n\n[relationship item_order] order_items -> orders\n\n[relationship order_tenant] orders -> tenants'
   reaggregate: true
   entities:
     [`line_number`, `order_items__order_id`, `sku`, `order_items__tenant_id`, `orders__order_id`, `order_no`, `orders__tenant_id`, `tenants__tenant_id`, `tenant_name`] UNIQUE
