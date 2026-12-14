@@ -70,10 +70,18 @@ from ossie_ontology.converter.ossie_to_spec.converter import OssieToSpecConverte
 from ossie_ontology.converter.spec_to_ossie.converter import SpecToOssieConverter
 ```
 
-The Spec side is the shared `ossie.models.OssieOntologyModel` from the
-`apache-ossie` package (resolved from the `ossie/` submodule). Read and write
-it with its own `OssieOntologyModel.from_ossie_yaml(text)` and
-`document.to_ossie_yaml()` (or the `_json` variants).
+The Spec side uses the shared `ossie.models` types (`OssieOntologyModel`,
+`OssieMappingDocument`, and `OssieSemanticModel`) from the `apache-ossie`
+package (resolved from the `ossie/` submodule). Read and write them with their
+own `from_ossie_yaml(text)` and `to_ossie_yaml()` methods (or the `_json`
+variants).
+
+For standalone three-document bundles (`*.ontology.yaml`,
+`*.semantic_model.yaml`, `*.mapping.yaml`), load from a mapping file with
+`OssieParser().parse_mapping(Path("flights.mapping.yaml"))` (or attach mapping
+files to an ontology with `OssieParser().parse(ontology_path, mapping_paths=[...])`),
+convert pre-loaded DTOs with `SpecToOssieConverter().convert(ontology_doc, mappings=[(mapping_doc, semantic_model_doc)])`,
+and export split documents with `OssieToSpecConverter.convert_documents(model)`.
 
 `ossie_ontology.spec`, which held the converter's own copy of these models, is
 deprecated. It still re-exports the shared models under their old names

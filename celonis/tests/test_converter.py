@@ -390,7 +390,7 @@ def test_export_rejects_case_distinct_dataset_identities(companions):
     kwargs = {}
     if companions:
         ontology, mapping = build_ontology_documents(model)
-        ontology["ontology"][0]["description"] = "EDITED"
+        ontology["concepts"][0]["description"] = "EDITED"
         kwargs.update(ontology=ontology, mapping=mapping)
     with pytest.raises(ConversionError, match="Dataset identity collision"):
         ossie_to_celonis(model, **kwargs)
