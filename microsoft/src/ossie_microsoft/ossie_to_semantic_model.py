@@ -68,6 +68,7 @@ from ._common import (
     is_date_only_format,
     prune,
     read_stash,
+    set_annotation,
     sql_identifier,
     sql_identifier_name,
     underlying_datetime_type,
@@ -1317,7 +1318,7 @@ def _endpoints_exist(scope, table_columns, from_table, from_column, to_table, to
 def _apply_underlying_datetime_type(column, datatype):
     original = underlying_datetime_type(column)
     if datatype == "Time" or (datatype == "Date" and original == "Time"):
-        _set_annotation(column, UNDERLYING_DATETIME_TYPE_ANNOTATION, datatype)
+        set_annotation(column, UNDERLYING_DATETIME_TYPE_ANNOTATION, datatype)
     elif original and datatype and original != datatype:
         # An edit to the portable type takes precedence over the imported annotation.
         remaining = [
@@ -1350,21 +1351,12 @@ def _apply_ai_context(target, ai_context):
         if isinstance(ai_context, str)
         else json.dumps(ai_context, ensure_ascii=False, sort_keys=True)
     )
-    _set_annotation(target, AI_CONTEXT_ANNOTATION, value)
+    set_annotation(target, AI_CONTEXT_ANNOTATION, value)
 
 
 def _apply_expression_annotations(target, dialect, expression):
-    _set_annotation(target, EXPRESSION_DIALECT_ANNOTATION, dialect)
-    _set_annotation(target, EXPRESSION_ANNOTATION, expression)
-
-
-def _set_annotation(target, name, value):
-    annotations = target.setdefault("annotations", [])
-    for annotation in annotations:
-        if isinstance(annotation, dict) and annotation.get("name") == name:
-            annotation["value"] = str(value)
-            return
-    annotations.append({"name": name, "value": str(value)})
+    set_annotation(target, EXPRESSION_DIALECT_ANNOTATION, dialect)
+    set_annotation(target, EXPRESSION_ANNOTATION, expression)
 
 
 def _tmsl_text(value):
