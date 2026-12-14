@@ -121,6 +121,10 @@ tagged entry of that dialect. It also supports expressions with only `sql`.
 `BIGQUERY` expressions are read as BigQuery. `ANSI_SQL` and `OSSIE_SQL_2026`
 use ANSI-style SQL. The portable reader takes the unit first in `DATEDIFF`,
 including when the end column is named `day` or `month`.
+In `ANSI_SQL`, a call such as `DATEDIFF(week, start_date, day)` could put
+the unit first or last. The converter warns and uses top-level `sql` if
+available. Otherwise it skips the field or metric. An explicit `BIGQUERY`
+expression still takes precedence.
 For example, `"Customer ID"` is an identifier in ANSI and a string literal in
 BigQuery, `DATE_TRUNC('month', d)` becomes `DATE_TRUNC(d, MONTH)`,
 `DATEADD(day, 7, d)` becomes `DATE_ADD(d, INTERVAL 7 DAY)`, and

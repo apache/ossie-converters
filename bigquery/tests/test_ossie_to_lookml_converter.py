@@ -1191,6 +1191,53 @@ class TestSourceDialects:
         portable = {"name": "value", "expression": {"sql": function}}
         assert self._view(portable) == self._view(_field("value", expr=function))
 
+    @pytest.mark.parametrize("end", ["day", "d", "MONTH", "hour"])
+    def test_ambiguous_ansi_datediff_skips_field(self, end):
+        span = _field("span", expr=f"datediff(week, start_date, {end})")
+        with pytest.warns(UserWarning, match="Skipping .*span.*ANSI_SQL.*DATEDIFF"):
+            view = convert_ossie_to_lookml(_model([_dataset("t", [_field("start_date"), span])]))
+        assert "dimension: span" not in view
+        assert "dimension: start_date" in view
+
+    def test_ambiguous_ansi_datediff_in_a_metric(self):
+        ds = _dataset("t", [_field("start_date"), _field("day"), _field("week")])
+        metric = _metric("span", "SUM(DATEDIFF(week, t.start_date, day))")
+        with pytest.warns(UserWarning, match="Skipping .*span.*ANSI_SQL.*DATEDIFF"):
+            out = convert_ossie_to_lookml(_model([ds], metrics=[metric]))
+        assert "measure: span" not in out
+
+    def test_ambiguous_ansi_datediff_uses_portable_sql(self):
+        expr = "DATEDIFF(week, start_date, day)"
+        span = _field("span", expr=expr)
+        span["expression"]["sql"] = expr
+        with pytest.warns(UserWarning, match="ANSI_SQL.*DATEDIFF.*top-level sql"):
+            fields = [_field("start_date"), _field("day"), span]
+            view = convert_ossie_to_lookml(_model([_dataset("t", fields)]))
+        assert "sql: DATE_DIFF(${TABLE}.day, ${TABLE}.start_date, WEEK(MONDAY)) ;;" in view
+
+    def test_native_sql_takes_precedence_over_ambiguous_ansi_datediff(self):
+        span = _field("span", expr="DATEDIFF(week, start_date, day)")
+        span["expression"]["nonportable_dialects"].append(
+            {"dialect": "BIGQUERY", "expression": "42"}
+        )
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            assert "sql: 42 ;;" in convert_ossie_to_lookml(_model([_dataset("t", [span])]))
+
+    @pytest.mark.parametrize("expr", [
+        "DATEDIFF(end_date, start_date, DAY)",
+        "DATEDIFF(end_date, start_date)",
+        "'DATEDIFF(week, start_date, day)'",
+    ])
+    def test_unambiguous_ansi_datediff_keeps_dialect_preference(self, expr):
+        span = _field("span", expr=expr)
+        span["expression"]["sql"] = "42"
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            view = convert_ossie_to_lookml(_model([_dataset("t", [span])]))
+        assert "dimension: span" in view
+        assert "sql: 42 ;;" not in view
+
     def test_ansi_double_quotes_are_an_identifier(self):
         assert "sql: ${TABLE}.`Customer ID` ;;" in self._view(_field("cid", expr='"Customer ID"'))
 

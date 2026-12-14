@@ -724,6 +724,24 @@ def _convert_source(source, dataset_name):
 # Expressions
 # ---------------------------------------------------------------------------
 
+def _ambiguous_ansi_datediff(sql):
+    """Check the original arguments before the default parser chooses a unit."""
+    if "DATEDIFF" not in sql.upper():
+        return False
+    try:
+        tree = sqlglot.parse_one(sql, read=_OssieSQL)
+    except sqlglot.errors.SqlglotError:
+        # Leave malformed SQL and BigQuery fallback to _parse.
+        return False
+    for call in tree.find_all(exp.Anonymous):
+        if call.name.upper() != "DATEDIFF" or isinstance(call.parent, exp.Dot):
+            continue
+        args = call.expressions
+        if len(args) == 3 and _interval_part_name(args[0]) and _interval_part_name(args[2]):
+            return True
+    return False
+
+
 def _extract_expression(expression, context):
     """Selects the best dialect expression for BigQuery/LookML.
 
@@ -769,8 +787,17 @@ def _extract_expression(expression, context):
         available["OSSIE_SQL_2026"] = portable_sql
 
     for dialect_name in _DIALECT_PREFERENCE:
-        if dialect_name in available:
-            return available[dialect_name], dialect_name
+        if dialect_name not in available:
+            continue
+        value = available[dialect_name]
+        if dialect_name == "ANSI_SQL" and _ambiguous_ansi_datediff(value):
+            reason = "ANSI_SQL does not define the argument order of DATEDIFF"
+            if portable_sql is not None:
+                warnings.warn(f"{context}: {reason}, using top-level sql")
+                return portable_sql, "OSSIE_SQL_2026"
+            warnings.warn(f"Skipping {context}: {reason}")
+            return None, None
+        return value, dialect_name
 
     dialect_names = [str(d.get("dialect", "")) for d in dialects]
     warnings.warn(
