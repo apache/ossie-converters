@@ -22,7 +22,7 @@ from ossie import OssieDataType, OssieDialect
 from ossie_lightdash import ConverterIssueType, LightdashToOssieConverter
 
 
-@pytest.mark.parametrize("dialect,sql,expected", [
+_QUALIFICATION_CASES = [
     (OssieDialect.ANSI_SQL, "CAST(x AS date)", "CAST(ds.x AS date)"),
     (OssieDialect.ANSI_SQL, "EXTRACT(year FROM d)", "EXTRACT(year FROM ds.d)"),
     (OssieDialect.SNOWFLAKE, "DATE_TRUNC(year, d)", "DATE_TRUNC(year, ds.d)"),
@@ -36,26 +36,112 @@ from ossie_lightdash import ConverterIssueType, LightdashToOssieConverter
     (OssieDialect.ANSI_SQL, '"date" + "year"', 'ds."date" + ds."year"'),
     (OssieDialect.BIGQUERY, '`date` + `year`', 'ds.`date` + ds.`year`'),
     (OssieDialect.ANSI_SQL, "x + (SELECT MAX(x) FROM other)", "ds.x + (SELECT MAX(x) FROM other)"),
-])
-def test_import_qualifies_only_column_references(dialect, sql, expected):
-    model = {"name": "ds", "columns": [
-        {"name": name} for name in ["x", "d", "date", "year", "other", "col", "decimal"]
-    ] + [{"name": "calculated", "meta": {"dimension": {"sql": sql}}}]}
+]
+_COLUMNS = ["x", "d", "date", "year", "other", "col", "decimal"]
+
+
+@pytest.mark.parametrize("dialect,sql,expected", _QUALIFICATION_CASES)
+def test_import_qualifies_only_column_references_in_a_metric(dialect, sql, expected):
+    # A metric refers to fields, so the model's own columns are `dataset.field`.
+    model = {"name": "ds", "meta": {"metrics": {"calculated": {"type": "number", "sql": sql}}},
+             "columns": [{"name": name} for name in _COLUMNS]}
     result = LightdashToOssieConverter(dialect).convert({"models": [model]}, schema="public")
-    assert result.output.datasets[0].fields[-1].expression.nonportable_dialects[0].expression == expected
+    assert result.output.metrics[0].expression.nonportable_dialects[0].expression == expected
     assert result.issues == []
 
 
-def test_import_reports_unparsed_sql_without_guessing_column_positions():
-    sql = "x + vendor_syntax @@@"
-    model = {"name": "ds", "columns": [
-        {"name": "x"}, {"name": "calculated", "meta": {"dimension": {"sql": sql}}}
+@pytest.mark.parametrize("dialect,sql,qualified", _QUALIFICATION_CASES)
+def test_import_keeps_a_dimensions_own_columns_unqualified(dialect, sql, qualified):
+    # A field expression refers to its dataset's source columns by
+    # unqualified name, so the SQL is kept as written, and `${TABLE}.col`
+    # loses its qualifier the same way.
+    model = {"name": "ds", "columns": [{"name": name} for name in _COLUMNS] + [
+        {"name": "calculated", "meta": {"dimension": {"sql": sql}}},
+        {"name": "from_table", "meta": {"dimension": {"sql": qualified.replace("ds.", "${TABLE}.")}}},
     ]}
+    result = LightdashToOssieConverter(dialect).convert({"models": [model]}, schema="public")
+    fields = {f.name: f.expression.nonportable_dialects[0].expression for f in result.output.datasets[0].fields}
+    assert fields["calculated"] == sql
+    assert fields["from_table"] == sql
+    assert result.issues == []
+
+
+def test_import_reports_unparsed_metric_sql_without_guessing_column_positions():
+    sql = "x + vendor_syntax @@@"
+    model = {"name": "ds", "meta": {"metrics": {"calculated": {"type": "number", "sql": sql}}},
+             "columns": [{"name": "x"}]}
     result = LightdashToOssieConverter().convert({"models": [model]}, schema="public")
-    assert result.output.datasets[0].fields[-1].expression.nonportable_dialects[0].expression == sql
+    assert result.output.metrics[0].expression.nonportable_dialects[0].expression == sql
     assert [(issue.issue_type, issue.element_name) for issue in result.issues] == [
         (ConverterIssueType.COLUMN_QUALIFICATION_SKIPPED, "calculated")
     ]
+
+
+def test_import_reports_an_unparsed_dimension_only_when_a_qualifier_is_left():
+    model = {"name": "ds", "columns": [
+        {"name": "x"},
+        {"name": "bare", "meta": {"dimension": {"sql": "x + vendor_syntax @@@"}}},
+        {"name": "from_table", "meta": {"dimension": {"sql": "${TABLE}.x + vendor_syntax @@@"}}},
+    ]}
+    result = LightdashToOssieConverter().convert({"models": [model]}, schema="public")
+    fields = {f.name: f.expression.nonportable_dialects[0].expression for f in result.output.datasets[0].fields}
+    assert fields["bare"] == "x + vendor_syntax @@@"
+    assert fields["from_table"] == "ds.x + vendor_syntax @@@"
+    assert [(issue.issue_type, issue.element_name) for issue in result.issues] == [
+        (ConverterIssueType.COLUMN_QUALIFICATION_SKIPPED, "from_table")
+    ]
+
+
+def test_import_inlines_a_dimension_a_dimension_references():
+    # Lightdash compiles `${dimension}` to that dimension's SQL. An Ossie field
+    # can't refer to another field, so the expression is inlined, as a
+    # `${metric}` is in a metric.
+    model = {"name": "users", "columns": [
+        {"name": "birth_date"},
+        {"name": "age", "meta": {"dimension": {"sql": "extract(year from age(${birth_date}))"}}},
+        {"name": "age_bucket", "meta": {"dimension": {"sql": "FLOOR(${age} / 10)"}}},
+        {"name": "age_label", "meta": {"dimension": {"sql": "'age ' || ${users.age_bucket}"}}},
+    ]}
+    result = LightdashToOssieConverter().convert({"models": [model]}, schema="public")
+    fields = {f.name: f.expression.nonportable_dialects[0].expression for f in result.output.datasets[0].fields}
+    assert fields["age"] == "extract(year from age(birth_date))"
+    assert fields["age_bucket"] == "FLOOR((extract(year from age(birth_date))) / 10)"
+    assert fields["age_label"] == "'age ' || (FLOOR((extract(year from age(birth_date))) / 10))"
+    assert sorted((i.issue_type, i.element_name) for i in result.issues) == [
+        (ConverterIssueType.DIMENSION_REFERENCE_INLINED, "age_bucket"),
+        (ConverterIssueType.DIMENSION_REFERENCE_INLINED, "age_label"),
+    ]
+
+
+def test_a_dimensions_table_references_survive_the_round_trip():
+    # The import writes `${TABLE}.x` bare, and the export writes the bare
+    # column back as `${TABLE}.x`.
+    from ossie_lightdash import OssieToLightdashConverter
+
+    sql = "${TABLE}.x * 1.1 + COALESCE(${TABLE}.y, 0)"
+    model = {"name": "ds", "columns": [
+        {"name": "x"}, {"name": "y"}, {"name": "calculated", "meta": {"dimension": {"sql": sql}}},
+    ]}
+    imported = LightdashToOssieConverter().convert({"models": [model]}, schema="public")
+    fields = {f.name: f.expression.nonportable_dialects[0].expression for f in imported.output.datasets[0].fields}
+    assert fields["calculated"] == "x * 1.1 + COALESCE(y, 0)"
+
+    exported = OssieToLightdashConverter().convert(imported.output)
+    columns = {column["name"]: column for column in exported.output["models"][0]["columns"]}
+    assert columns["calculated"]["meta"]["dimension"]["sql"] == sql
+
+
+def test_import_reads_a_dimension_cycle_as_columns():
+    # Lightdash rejects a cycle. The import still terminates: the reference
+    # that closes the cycle is read as the column of that name.
+    model = {"name": "ds", "columns": [
+        {"name": "a", "meta": {"dimension": {"sql": "${b} + 1"}}},
+        {"name": "b", "meta": {"dimension": {"sql": "${a} + 1"}}},
+    ]}
+    result = LightdashToOssieConverter().convert({"models": [model]}, schema="public")
+    fields = {f.name: f.expression.nonportable_dialects[0].expression for f in result.output.datasets[0].fields}
+    assert fields == {"a": "(a + 1) + 1", "b": "a + 1"}
+
 
 SCHEMA_YML = {
     "version": 2,
@@ -422,7 +508,7 @@ class TestLightdashToOssie:
             if issue.issue_type is ConverterIssueType.METRIC_REFERENCE_INLINED
         ] == ["amount_per_customer", "amount_per_customer"]
 
-    def test_bare_field_references_resolve_to_the_dataset(self):
+    def test_dimension_references_are_unqualified_outside_a_nested_query(self):
         schema_yml = {
             "models": [
                 {
@@ -456,7 +542,9 @@ class TestLightdashToOssie:
             field.name: field.expression.nonportable_dialects[0].expression
             for field in result.output.datasets[0].fields
         }
-        assert by_name["full_name"] == "customers.first_name || ' ' || customers.last_name"
+        assert by_name["full_name"] == "first_name || ' ' || last_name"
+        # Inside a nested query the qualifier is a correlated reference to the
+        # outer row, which a bare name would lose.
         assert by_name["order_count"] == (
             "(SELECT COUNT(*) FROM orders WHERE orders.customer_id = customers.customer_id)"
         )
@@ -721,9 +809,9 @@ class TestLightdashToOssie:
         assert _metric(result.output, "mobile_share").expression.nonportable_dialects[0].expression == (
             "SUM(CASE WHEN budgets.device_type = 'device_type' THEN 1 END) / COUNT(*)"
         )
-        # A column named like a function is not qualified when called.
+        # A field expression keeps the model's own columns unqualified.
         fields = {f.name: f.expression.nonportable_dialects[0].expression for f in result.output.datasets[0].fields}
-        assert fields["count"] == "COUNT(budgets.budget_use) OVER ()"
+        assert fields["count"] == "COUNT(budget_use) OVER ()"
 
     def test_chained_and_expression_joins_are_stashed_and_edges_derived(self):
         schema_yml = {
@@ -987,7 +1075,7 @@ class TestLightdashToOssie:
         assert fields["amount"].expression.nonportable_dialects[0].expression == "amount"  # ${TABLE}.amount collapses
         assert _lightdash_data(fields["amount"]) == {"type": "number", "format": "usd"}
         assert fields["amount_bucket"].expression.nonportable_dialects[0].expression == (
-            "CASE WHEN orders.amount > 100 THEN 'big' ELSE 'small' END"
+            "CASE WHEN amount > 100 THEN 'big' ELSE 'small' END"
         )
         assert _metric(result.output, "aov").expression.nonportable_dialects[0].expression == (
             "(SUM(orders.amount)) / NULLIF((COUNT(DISTINCT orders.order_id)), 0)"

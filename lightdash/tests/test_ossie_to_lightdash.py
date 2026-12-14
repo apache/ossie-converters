@@ -345,9 +345,12 @@ class TestOssieToLightdash:
         )
         result = OssieToLightdashConverter(OssieDialect.BIGQUERY).convert(tampered)
         model = _model(result.output, "orders")
-        assert _column(model, "status")["meta"]["dimension"]["sql"] == "LOWER(status)"
+        # The field's own column is written `${TABLE}.col`, so a joined table
+        # with a `status` column can't make the reference ambiguous.
+        assert _column(model, "status")["meta"]["dimension"]["sql"] == "LOWER(${TABLE}.status)"
         assert (
-            _column(model, "snowflake_only")["meta"]["dimension"]["sql"] == "status::VARCHAR"
+            _column(model, "snowflake_only")["meta"]["dimension"]["sql"]
+            == "${TABLE}.status::VARCHAR"
         )
         assert [
             issue.element_name
