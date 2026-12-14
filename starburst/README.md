@@ -42,7 +42,7 @@ default. Import uses the document's domain or `context_studio` by default.
 | Physical field with the same name | Column annotation |
 | Computed or aliased field | Table-bound dimension |
 | Dataset metric or model metric bound to one dataset | Table-bound metric |
-| Relationship with physical key columns | Positional join, including composite joins |
+| Relationship with physical key columns | Positional join, including composite joins and cardinality |
 | Descriptions and synonyms | Descriptions and synonyms on equivalent entries |
 
 The converter accepts explicit `TRINO` SQL, a subset of portable

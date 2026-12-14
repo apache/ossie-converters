@@ -57,6 +57,12 @@ ANNOTATION = ("summary", "externalLinks", "relationships")
 SQL_ANNOTATION = ("name", "description", "synonyms", *ANNOTATION)
 NATIVE_HEADER = {"apiVersion": "v1", "kind": "SemanticModel"}
 SEMANTIC_NAME = re.compile(r"[a-z][a-z0-9_]*")
+OSSIE_CARDINALITY = {
+    "MANY_TO_ONE": "ManyToOne",
+    "ONE_TO_MANY": "OneToMany",
+    "ONE_TO_ONE": "OneToOne",
+}
+STARBURST_CARDINALITY = {ossie: native for native, ossie in OSSIE_CARDINALITY.items()}
 
 
 def convert_ossie_to_starburst(text, *, domain=None, skip_unsupported_metrics=False):
@@ -336,9 +342,13 @@ def _export_join(join, datasets):
             sources[side].append(reference((*relation, column)))
     if len(sources["from"]) != len(sources["to"]):
         raise ConversionError(f"{name}: join sides have different column counts")
-    cardinality = _extension(join).get("cardinality", "MANY_TO_ONE")
-    if cardinality == "ONE_TO_MANY":
-        sources = {"from": sources["to"], "to": sources["from"]}
+    if "cardinality" in join:
+        cardinality = STARBURST_CARDINALITY[join["cardinality"]]
+    else:
+        cardinality = _extension(join).get("cardinality", "MANY_TO_ONE")
+        # Older imports stored the native cardinality after reversing the relationship.
+        if cardinality == "ONE_TO_MANY":
+            sources = {"from": sources["to"], "to": sources["from"]}
     return {
         "name": name,
         **sources,
@@ -393,18 +403,16 @@ def _import_join(join, dataset_for):
         dataset = dataset_for(columns[0][:-1])
         field_names = [_import_column(dataset, column[-1]) for column in columns]
         sides.append((dataset["name"], field_names))
-    if cardinality not in ("MANY_TO_ONE", "ONE_TO_MANY", "ONE_TO_ONE"):
+    if cardinality not in OSSIE_CARDINALITY:
         _warn(
             f"{name}: {cardinality or 'unspecified'} cardinality preserved in the STARBURST extension"
         )
         return None
-    if cardinality == "ONE_TO_MANY":
-        sides.reverse()
-    result = {"name": name}
+    result = {"name": name, "cardinality": OSSIE_CARDINALITY[cardinality]}
     for side, (dataset_name, field_names) in zip(("from", "to"), sides):
         result[side] = dataset_name
         result[f"{side}_columns"] = field_names
-    _import_annotation(join, result, description=False, cardinality=cardinality)
+    _import_annotation(join, result, description=False)
     return result
 
 

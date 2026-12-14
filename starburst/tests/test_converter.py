@@ -39,8 +39,9 @@ def test_context_studio_round_trip():
     assert orders["fields"][0]["ai_context"] == {"synonyms": ["net sales"]}
     assert orders["metrics"][0]["expression"]["sql"] == "SUM(source.net_amount)"
     assert buyers["source"] == "commerce.sales.buyers"
-    assert model["relationships"][0]["from"] == "orders"
+    assert model["relationships"][0]["from"] == "buyers"
     assert model["relationships"][0]["from_columns"] == ["buyer_key", "tenant_key"]
+    assert model["relationships"][0]["cardinality"] == "OneToMany"
 
     roundtrip = yaml.safe_load(convert_ossie_to_starburst(ossie))
     assert roundtrip["joins"] == original["joins"]
@@ -52,6 +53,72 @@ def test_context_studio_round_trip():
     )
     assert schema["views"][0]["columns"][0]["description"] == "Stable buyer identifier"
     assert roundtrip["catalogs"][0]["summary"] == "Commerce catalog"
+
+
+@pytest.mark.parametrize(
+    ("native_cardinality", "ossie_cardinality"),
+    [("MANY_TO_ONE", "ManyToOne"), ("ONE_TO_ONE", "OneToOne")],
+)
+def test_import_uses_portable_cardinality(native_cardinality, ossie_cardinality):
+    native = yaml.safe_load(FIXTURE.read_text())
+    native["joins"][0]["cardinality"] = native_cardinality
+    ossie = convert_starburst_to_ossie(yaml.safe_dump(native))
+    relationship = yaml.safe_load(ossie)["relationships"][0]
+    assert relationship["cardinality"] == ossie_cardinality
+    assert relationship["from"] == "buyers"
+    assert relationship["to"] == "orders"
+    assert "cardinality" not in relationship["nonportable_extensions"][0]["data"]
+    assert yaml.safe_load(convert_ossie_to_starburst(ossie))["joins"] == native["joins"]
+
+
+@pytest.mark.parametrize(
+    ("ossie_cardinality", "native_cardinality"),
+    [("OneToMany", "ONE_TO_MANY"), ("OneToOne", "ONE_TO_ONE"), (None, "MANY_TO_ONE")],
+)
+def test_export_preserves_portable_cardinality_direction(
+    ossie_cardinality, native_cardinality
+):
+    native = yaml.safe_load(FIXTURE.read_text())
+    ossie = yaml.safe_load(convert_starburst_to_ossie(yaml.safe_dump(native)))
+    relationship = ossie["relationships"][0]
+    relationship.update(
+        {
+            "from": "buyers",
+            "to": "orders",
+            "from_columns": ["buyer_key", "tenant_key"],
+            "to_columns": ["buyer_key", "tenant_key"],
+        }
+    )
+    if ossie_cardinality is None:
+        relationship.pop("cardinality", None)
+        relationship.pop("nonportable_extensions", None)
+    else:
+        relationship["cardinality"] = ossie_cardinality
+        if ossie_cardinality == "OneToOne":
+            relationship["nonportable_extensions"][0]["data"]["cardinality"] = (
+                "ONE_TO_MANY"
+            )
+        else:
+            relationship.pop("nonportable_extensions", None)
+
+    join = yaml.safe_load(convert_ossie_to_starburst(yaml.safe_dump(ossie)))["joins"][0]
+    assert join["cardinality"] == native_cardinality
+    assert join["from"] == native["joins"][0]["from"]
+    assert join["to"] == native["joins"][0]["to"]
+
+
+def test_export_preserves_legacy_starburst_cardinality_extension():
+    native = yaml.safe_load(FIXTURE.read_text())
+    ossie = yaml.safe_load(convert_starburst_to_ossie(yaml.safe_dump(native)))
+    relationship = ossie["relationships"][0]
+    relationship.pop("cardinality", None)
+    relationship["from"] = "orders"
+    relationship["to"] = "buyers"
+    relationship["nonportable_extensions"][0]["data"]["cardinality"] = "ONE_TO_MANY"
+    assert (
+        yaml.safe_load(convert_ossie_to_starburst(yaml.safe_dump(ossie)))["joins"]
+        == native["joins"]
+    )
 
 
 def test_export_resolves_aliases_and_calculated_fields():
@@ -301,7 +368,7 @@ def test_import_joins_use_declared_column_spelling():
     model = yaml.safe_load(ossie)
     buyers = model["datasets"][1]
     assert [field["name"] for field in buyers["fields"]] == ["buyer_key", "tenant_key"]
-    assert model["relationships"][0]["to_columns"] == ["buyer_key", "tenant_key"]
+    assert model["relationships"][0]["from_columns"] == ["buyer_key", "tenant_key"]
     restored = yaml.safe_load(convert_ossie_to_starburst(ossie))
     assert restored["joins"][0]["from"][0] == original
 
