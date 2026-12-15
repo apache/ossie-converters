@@ -1449,7 +1449,10 @@ class _Translator:
                 "per-row condition cannot express; KEEPFILTERS(...) keeps the outer filter "
                 "and is translated"
             )
-        raise _RefusedError("this CALCULATE filter argument is a later tier")
+        raise _RefusedError(
+            "this CALCULATE filter argument reads no column; only a condition on one table's "
+            "columns, given as FILTER(table, condition) or KEEPFILTERS(condition), is translated"
+        )
 
     def filter_table(self, call):
         """FILTER(table, condition) over a table named directly, as (table, condition)."""
