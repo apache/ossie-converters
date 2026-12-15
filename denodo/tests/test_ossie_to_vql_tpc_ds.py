@@ -546,3 +546,33 @@ class TestRenamedFieldsToVql:
         assert "name AS customers.c_name" in self.vql
         assert "segment AS customers.c_mktsegment" in self.vql
 
+# ---------------------------------------------------------------------------
+# Bare aggregate and filter clause metrics (m2 & m3 bare fixtures)
+# ---------------------------------------------------------------------------
+
+class TestSqlKeywordsNotPrefixedInMetrics:
+    """Suite to verify that SQL reserved keywords are not prefixed with dataset alias in metrics."""
+
+    M2_FIXTURE = pathlib.Path(__file__).parent / "tpc-ds-examples" / "m2_aggregates_bare.ossie.yaml"
+    M3_FIXTURE = pathlib.Path(__file__).parent / "tpc-ds-examples" / "m3_filter_clause_bare.ossie.yaml"
+
+    def test_m2_aggregates_distinct_keyword_not_prefixed(self):
+        """Ensure DISTINCT keyword is not prefixed as sales.DISTINCT."""
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            vql = convert_ossie_to_vql(self.M2_FIXTURE.read_text(encoding="utf-8"))
+
+        assert "COUNT(sales.DISTINCT" not in vql
+        assert "distinct_customers AS COUNT(DISTINCT sales.customer_id)" in vql
+
+    def test_m3_filter_clause_keywords_not_prefixed(self):
+        """Ensure FILTER and WHERE keywords are not prefixed with dataset alias."""
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            vql = convert_ossie_to_vql(self.M3_FIXTURE.read_text(encoding="utf-8"))
+
+        assert "sales.FILTER" not in vql
+        assert "sales.WHERE" not in vql
+        assert "sales.CASE" not in vql
+        assert "completed_amount AS SUM(sales.amount) FILTER (WHERE sales.status = 'completed')" in vql
+

@@ -47,6 +47,20 @@ from ossie_denodo.models import (
 _IDENT = r'(?:[A-Za-z_][A-Za-z0-9_]*|"(?:[^"]|"")*")'
 _FIELD_REF_RE = re.compile(rf"('(?:[^']|'')*')|({_IDENT})\s*\.\s*({_IDENT})(?!\s*\()")
 
+# Words that _prefix_identifiers_in_expr must never qualify with a view name.
+_SQL_KEYWORDS = frozenset({
+    "AND", "OR", "NOT", "IS", "NULL", "IN", "LIKE", "BETWEEN", "EXISTS", "ESCAPE",
+    "CASE", "WHEN", "THEN", "ELSE", "END", "AS", "DISTINCT", "ALL", "FROM",
+    "TRUE", "FALSE", "INTERVAL", "OVER", "PARTITION", "BY", "ORDER", "ASC", "DESC",
+    "NULLS", "FIRST", "LAST", "ROWS", "RANGE", "PRECEDING", "FOLLOWING",
+    "UNBOUNDED", "CURRENT", "ROW", "FILTER", "WHERE",
+    "CURRENT_DATE", "CURRENT_TIME", "CURRENT_TIMESTAMP",
+    "INTEGER", "INT", "BIGINT", "SMALLINT", "DECIMAL", "NUMERIC", "DOUBLE",
+    "PRECISION", "FLOAT", "REAL", "VARCHAR", "CHAR", "TEXT", "BOOLEAN",
+    "DATE", "TIME", "TIMESTAMP",
+    "YEAR", "QUARTER", "MONTH", "WEEK", "DAY", "HOUR", "MINUTE", "SECOND",
+})
+
 SUPPORTED_VERSIONS = ["0.3.0.dev0","0.2.0.dev0","0.1.1"]
 
 
@@ -503,26 +517,11 @@ def _metric_to_field(metric: dict, fields: dict[tuple[str, str], str]) -> Metric
 
 
 def _is_simple_unprefixed(expr: str) -> bool:
-    """Return True if *expr* is a bare column name with no view prefix or complexity.
-
-    A simple unprefixed expression:
-    - contains no "." (not already prefixed)
-    - contains no "(" (not a function call)
-    - contains no arithmetic operators (+, -, *, /) outside of identifiers
-    - is not wrapped in parentheses
-    """
+    """Return True if *expr* is a single bare column name (``col`` or ``"col"``)."""
     stripped = expr.strip()
-    if stripped.startswith("(") or stripped.endswith(")"):
-        return False
-    if "." in stripped:
-        return False
-    if "(" in stripped:
-        return False
-    for op in ("+", "-", "*", "/", "||"):
-        if op in stripped:
-            return False
-    return True
-
+    if len(stripped) > 1 and stripped[0] == stripped[-1] == '"':
+        return '"' not in stripped[1:-1].replace('""', "")
+    return stripped.isidentifier()
 
 def _prefix_identifiers_in_expr(expr: str, source_view: str) -> str:
     """Tokenize *expr* and prefix bare column identifiers with *source_view*.
@@ -564,7 +563,12 @@ def _prefix_identifiers_in_expr(expr: str, source_view: str) -> str:
             before = expr[: m.start()].rstrip()
             after = expr[m.end() :].lstrip()
 
-            if after.startswith("(") or before.endswith(".") or after.startswith("."):
+            if (
+                plain.upper() in _SQL_KEYWORDS
+                or after.startswith("(")
+                or before.endswith(".")
+                or after.startswith(".")
+            ):
                 result.append(plain)
             else:
                 result.append(f"{source_view}.{plain}")
