@@ -388,7 +388,7 @@ def foreign_vendor_extensions(obj, what="object"):
 
 def pick_expression(ossie_expression, dialect, what):
     """Choose the SQL string for an Apache Ossie expression: `dialect`, else ANSI_SQL,
-    else OSSIE_SQL_2026.
+    else top-level sql.
 
     Returns (expression, fallback) where `fallback` is None when the requested dialect
     was found and otherwise names the portable dialect the value came from, so the
@@ -396,8 +396,8 @@ def pick_expression(ossie_expression, dialect, what):
 
     A dialect listed twice with different SQL raises, since which one is read would
     otherwise come down to list order. An exact repeat says nothing new and is read
-    once. The top-level `sql` is the OSSIE_SQL_2026 form, and the spec makes it
-    authoritative over an OSSIE_SQL_2026 entry in `nonportable_dialects`; either may stand alone.
+    once. Only top-level `sql` supplies the OSSIE_SQL_2026 form. A tagged entry
+    with that name is opaque, even for the duplicate check.
     `what` names the field or metric for the error message.
     """
     dialects = {}
@@ -408,6 +408,8 @@ def pick_expression(ossie_expression, dialect, what):
                 f"{what}: each expression dialect entry must be a mapping, got "
                 f"{type(entry).__name__}")
         name = as_str(entry.get("dialect"), f"{what}: expression dialect")
+        if name == DIALECT_OSSIE_SQL:
+            continue
         expr = entry.get("expression")
         if name in dialects and dialects[name] != expr:
             raise ConversionError(
@@ -419,11 +421,6 @@ def pick_expression(ossie_expression, dialect, what):
         if not isinstance(sql, str):
             raise ConversionError(
                 f"{what}: expression sql must be a string, got {type(sql).__name__}")
-        listed = dialects.get(DIALECT_OSSIE_SQL)
-        if listed is not None and listed != sql:
-            warn("expression", f"{what}: the top-level sql and the {DIALECT_OSSIE_SQL} "
-                               f"entry in nonportable_dialects differ; the top-level sql is "
-                               f"authoritative and was used")
         dialects[DIALECT_OSSIE_SQL] = sql
     candidates = (dialect,) + tuple(d for d in PORTABLE_DIALECTS if d != dialect)
     for candidate in candidates:
@@ -440,10 +437,9 @@ def pick_expression(ossie_expression, dialect, what):
 def readable_dialects(dialect):
     """Name the dialects `pick_expression` will accept, for an error message.
 
-    Reads as "SNOWFLAKE, ANSI_SQL or OSSIE_SQL_2026", and as "ANSI_SQL or
-    OSSIE_SQL_2026" when the selected dialect *is* ANSI_SQL.
+    Label the portable form by its location so an opaque entry is never suggested.
     """
-    names = [dialect] + [d for d in PORTABLE_DIALECTS if d != dialect]
+    names = ([dialect] if dialect != DIALECT_ANSI else []) + [DIALECT_ANSI, "top-level sql"]
     return f"{', '.join(names[:-1])} or {names[-1]}"
 
 

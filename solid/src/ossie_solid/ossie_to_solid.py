@@ -385,8 +385,7 @@ def _resolve_dialect(explicit, stash, ossie):
 
     An explicit choice wins, then the dialect the SOLID stash recorded at import time,
     then the single non-portable dialect the model's expressions use. A model written
-    purely in ANSI_SQL or OSSIE_SQL_2026 resolves to ANSI_SQL, which also reads
-    OSSIE_SQL_2026 (see pick_expression).
+    purely in ANSI_SQL or top-level sql resolves to ANSI_SQL (see pick_expression).
     """
     if explicit:
         return datatypes.normalize_dialect(explicit)
@@ -412,7 +411,7 @@ def _resolve_dialect(explicit, stash, ossie):
     if unreadable:
         warn("model", f"the model carries {', '.join(sorted(unreadable))} expressions, "
                       f"which are not SQL this converter can read; only the "
-                      f"{' or '.join(PORTABLE_DIALECTS)} form of each expression will "
+                      f"ANSI_SQL or top-level sql form of each expression will "
                       f"be used")
     if len(found) == 1:
         return found.pop()

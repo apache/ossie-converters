@@ -464,7 +464,7 @@ def test_forcing_a_dialect_the_model_does_not_carry_is_an_error():
     # The TPC-DS fixture is SNOWFLAKE-only, with no ANSI_SQL fallback to read.
     with pytest.raises(
         ConversionError,
-        match="No field has a DATABRICKS, ANSI_SQL or OSSIE_SQL_2026 expression",
+        match="No field has a DATABRICKS, ANSI_SQL or top-level sql expression",
     ):
         convert_ossie_to_solid(fixture("tpcds_ossie.yaml"), dialect="DATABRICKS")
 
@@ -752,19 +752,18 @@ def _one_field_model(dialects, metric_dialects=None):
     return model
 
 
-def test_an_ossie_sql_2026_only_model_is_read_as_portable_sql():
-    """OSSIE_SQL_2026 is the spec's portable dialect, so it is read like ANSI_SQL,
-    without being reported as a dialect this converter cannot read."""
+def test_opaque_entries_cannot_supply_fields_or_metrics():
     ossie = _one_field_model(
         [{"dialect": "OSSIE_SQL_2026", "expression": "amt"}],
         metric_dialects=[{"dialect": "OSSIE_SQL_2026", "expression": "SUM(a.amt)"}],
     )
+    with pytest.raises(ConversionError, match="No field has"):
+        convert_quietly(convert_ossie_to_solid, yaml.safe_dump(ossie))
+
+    ossie["datasets"][0]["fields"][0]["expression"]["sql"] = "amt"
     solid, warnings_ = convert_quietly(convert_ossie_to_solid, yaml.safe_dump(ossie))
-    assert warnings_ == [NO_WAREHOUSE]
-    model = solid_model_of(solid)
-    assert model["tables"][0]["facts"][0]["name"] == "amt"
-    assert model["metrics"][0]["expression"] == "SUM(amt)"
-    assert model["metrics"][0]["tables"] == ["db.s.a"]
+    assert "metrics" not in solid_model_of(solid)
+    assert any("'total' has no" in w for w in warnings_)
 
 
 def test_ansi_sql_is_preferred_over_ossie_sql_2026():
@@ -781,10 +780,9 @@ def test_ansi_sql_is_preferred_over_ossie_sql_2026():
 
 def test_a_vendor_dialect_falling_back_to_ossie_sql_2026_names_it():
     """The fallback warning names the dialect actually read, not ANSI_SQL."""
-    ossie = _one_field_model(
-        [{"dialect": "OSSIE_SQL_2026", "expression": "amt"}],
-        metric_dialects=[{"dialect": "OSSIE_SQL_2026", "expression": "SUM(a.amt)"}],
-    )
+    ossie = _one_field_model([], metric_dialects=[])
+    ossie["datasets"][0]["fields"][0]["expression"] = {"sql": "amt"}
+    ossie["metrics"][0]["expression"] = {"sql": "SUM(a.amt)"}
     _, warnings_ = convert_quietly(
         convert_ossie_to_solid, yaml.safe_dump(ossie), dialect="SNOWFLAKE"
     )
@@ -801,7 +799,7 @@ def test_a_vendor_dialect_falling_back_to_ossie_sql_2026_names_it():
 def test_a_vendor_dialect_beside_ossie_sql_2026_is_still_resolved():
     """OSSIE_SQL_2026 does not vote, so a model's one vendor dialect still wins."""
     ossie = _one_field_model([
-        {"dialect": "OSSIE_SQL_2026", "expression": "amt"},
+        {"dialect": "OSSIE_SQL_2026", "expression": "wrong_column"},
         {"dialect": "SNOWFLAKE", "expression": "amt"},
     ])
     solid, warnings_ = convert_quietly(convert_ossie_to_solid, yaml.safe_dump(ossie))
@@ -842,7 +840,7 @@ def test_a_model_with_no_field_in_sql_is_an_error():
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         with pytest.raises(
-            ConversionError, match="No field has a ANSI_SQL or OSSIE_SQL_2026 expression"
+            ConversionError, match="No field has a ANSI_SQL or top-level sql expression"
         ):
             convert_ossie_to_solid(yaml.safe_dump(ossie))
 
@@ -861,9 +859,9 @@ def test_a_field_or_metric_only_in_a_non_sql_language_is_dropped_with_what_names
     assert [c["name"] for c in model["tables"][0]["facts"]] == ["amt"]
     assert "primary_key" not in model["tables"][0]
     assert "metrics" not in model
-    for expected in (("'a.region' has no ANSI_SQL or OSSIE_SQL_2026 expression, which is "
+    for expected in (("'a.region' has no ANSI_SQL or top-level sql expression, which is "
                      "SQL Solid can run, so it was dropped"),
-                     "'total' has no ANSI_SQL or OSSIE_SQL_2026 expression",
+                     "'total' has no ANSI_SQL or top-level sql expression",
                      "primary_key names region, which was dropped from the table"):
         assert any(expected in w for w in warnings_), (expected, warnings_)
 
@@ -1237,12 +1235,13 @@ def test_an_expression_given_only_as_top_level_sql_is_read():
 def test_top_level_sql_is_authoritative_over_an_ossie_sql_2026_entry():
     ossie = _one_field_model([{"dialect": "OSSIE_SQL_2026", "expression": "amt"}],
                              metric_dialects=[
-                                 {"dialect": "OSSIE_SQL_2026", "expression": "MAX(a.amt)"}])
+                                 {"dialect": "OSSIE_SQL_2026", "expression": "MAX(a.amt)"},
+                                 {"dialect": "OSSIE_SQL_2026", "expression": "MIN(a.amt)"}])
+    ossie["datasets"][0]["fields"][0]["expression"]["sql"] = "amt"
     ossie["metrics"][0]["expression"]["sql"] = "SUM(a.amt)"
     solid, warnings_ = convert_quietly(convert_ossie_to_solid, yaml.safe_dump(ossie))
     assert solid_model_of(solid)["metrics"][0]["expression"] == "SUM(amt)"
-    assert any("the top-level sql and the OSSIE_SQL_2026 entry in nonportable_dialects differ" in w
-               for w in warnings_), warnings_
+    assert warnings_ == [NO_WAREHOUSE]
 
 
 def test_a_vendor_dialect_is_still_preferred_over_top_level_sql():
