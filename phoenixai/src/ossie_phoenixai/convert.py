@@ -277,8 +277,8 @@ class _Converter:
         """The expression of a field or metric to convert: its STARROCKS entry as written, or
         else its portable form translated; None, with a warning, when there is neither."""
         # The validator lists the top-level `sql` first, as OSSIE_SQL_2026, and leaves out
-        # empty texts and an OSSIE_SQL_2026 entry that `sql` supersedes; the first of a
-        # dialect wins.
+        # empty texts and an OSSIE_SQL_2026 entry in nonportable_dialects, which is opaque
+        # (apache/ossie#868); the first of a dialect wins.
         entries: dict[str, str] = {}
         for entry in _ossie.read_expressions(spec):
             entries.setdefault(entry.dialect, entry.text)

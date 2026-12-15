@@ -1110,11 +1110,14 @@ def test_an_expression_only_in_another_dialect_is_left_out():
 
 
 @pytest.mark.rule("expr.source-order")
-def test_an_ossie_sql_entry_is_translated_like_the_portable_sql():
+def test_an_ossie_sql_entry_is_opaque_like_any_other_dialect():
+    # apache/ossie#868: only the top-level `sql` is portable; an OSSIE_SQL_2026 entry in
+    # nonportable_dialects has no meaning in Ossie, so the converter does not read it.
     expression = {"nonportable_dialects": [{"dialect": "OSSIE_SQL_2026", "expression": "a || b"}]}
-    result = convert(model([dataset("t", [{"name": "ab", "expression": expression}])]))
-    assert result.warnings == []
-    assert "CONCAT(`t`.`a`, `t`.`b`) AS `ab`" in result.sql
+    result = convert(model([dataset("t", [field("a"), {"name": "ab", "expression": expression}])]))
+    assert codes(result) == [WarningCode.NO_EXPRESSION]
+    ddl = view(result, "m__t")
+    assert "`t`.`a` AS `a`" in ddl and "`ab`" not in ddl
 
 
 @pytest.mark.rule("expr.source-order")

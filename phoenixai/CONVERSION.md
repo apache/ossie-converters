@@ -271,13 +271,13 @@ For each field and metric, the converter takes:
    and aggregates are replaced. If sqlglot cannot read the text, or cannot locate a reference or
    an aggregate in it (it records no position for some calls, such as `max_by` and
    `string_agg`), the converter warns (`NOT_TRANSLATED`) and takes the next form;
-2. else the portable `sql` (`OSSIE_SQL_2026`), or an `OSSIE_SQL_2026` entry, translated to
-   StarRocks SQL;
+2. else the portable `sql` (`OSSIE_SQL_2026`), translated to StarRocks SQL;
 3. else an `ANSI_SQL` entry, which Ossie does not define, read as `OSSIE_SQL_2026`, with one
    warning per document (`ANSI_SQL_READ_AS_OSSIE`).
 
 A field or metric with none of these is left out (`NO_EXPRESSION`); other dialects are not
-translated.
+translated. An `OSSIE_SQL_2026` entry in `nonportable_dialects` is one of them: Ossie gives it
+no meaning, like any other entry there.
 
 ### The allow-list
 
