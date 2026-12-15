@@ -1938,16 +1938,14 @@ def _extract_extraction_syntax_functions(text: str) -> set[str]:
     date parts they accept (an argument vocabulary, not a construct).
     That list needs no special exclusion - it is a bullet list, not a table,
     so `_extract_tables()` never looks at it in the first place.
-
-    Only the section's code fences are read: its prose may mention other
-    functions, as the note on `DAYOFWEEK` does with `DATE_TRUNC('week', d)`.
     """
     section = re.search(
         r"### Alternative Extraction Syntax.*?\n(.*?)\n###", text, re.S
     )
     if not section:
         return set()
-    fences = re.findall(r"^```[^\n]*\n(.*?)^```", section.group(1), re.S | re.M)
+    # Only the code fences: the prose of the section mentions other functions.
+    fences = re.findall(r"```.*?\n(.*?)```", section.group(1), re.S)
     return {name for fence in fences for name in re.findall(r"\b([A-Z_]+)\(", fence)}
 
 

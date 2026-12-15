@@ -160,9 +160,9 @@ def test_model_metrics_and_relationships_are_semantic_objects_not_omissions():
     [
         (missing, dialect)
         for missing in ("source_column", "unexported_field")
-        for dialect in (None, "DATABRICKS", "ANSI_SQL", "OSSIE_SQL_2026")
+        for dialect in (None, "DATABRICKS", "ANSI_SQL")
     ]
-    + [("unexported_metric", dialect) for dialect in (None, "DATABRICKS", "OSSIE_SQL_2026")],
+    + [("unexported_metric", dialect) for dialect in (None, "DATABRICKS")],
 )
 def test_model_metric_cannot_read_an_unexposed_view_member(dialect, missing):
     model = yaml.safe_load(fixture("retail.ossie.yaml"))

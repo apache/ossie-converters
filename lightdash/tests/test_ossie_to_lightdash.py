@@ -200,9 +200,9 @@ def test_model_extension_cannot_override_validated_identity():
 def test_export_prefers_portable_sql_over_an_unrelated_vendor_dialect():
     document = _document()
     document.datasets[0].fields[0] = document.datasets[0].fields[0].model_copy(update={
-        "expression": OssieExpression(nonportable_dialects=[
+        "expression": OssieExpression(sql="order_date", nonportable_dialects=[
             OssieDialectExpression(dialect=OssieDialect.MDX, expression="[wrong]"),
-            OssieDialectExpression(dialect=OssieDialect.OSSIE_SQL_2026, expression="order_date"),
+            OssieDialectExpression(dialect="OSSIE_SQL_2026", expression="[opaque]"),
         ])
     })
     result = OssieToLightdashConverter(OssieDialect.BIGQUERY).convert_models(document)
