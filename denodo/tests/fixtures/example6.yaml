@@ -65,7 +65,9 @@ datasets:
   fields:
   - name: customer_address_full
     expression:
-      sql: concat(customer.c_address, '-', nation.n_name)
+      nonportable_dialects:
+      - dialect: DENODO
+        expression: concat(customer.c_address, '-', nation.n_name)
   - name: customer_name
     expression:
       sql: c_name

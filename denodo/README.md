@@ -33,6 +33,7 @@ Bidirectional converter between Apache Ossie semantic model YAML and Denodo Metr
   ```
   DESC VQL VIEW <metric_view>
   ```
+- It is a requirement to have the source views previously created/imported on Denodo in order to complete the import of the YAML → VQL conversor.
 
 ## Setup
 
@@ -98,7 +99,7 @@ uv run pytest -v
 - Denodo metric views do not support `ai_context` (a warning will be issued and it will not be included in the generated VQL).
 - Apache Ossie level limitations. These points are handled within specific `custom_extension` properties.
 
-### The YAML does not group dataset fields into dimensions.
+### The YAML does not group dataset fields into dimensions and does not allow multisource dimensions
 
 Example:
 ```yaml
@@ -108,21 +109,23 @@ datasets:
     fields:
       - name: customer_address_full
         expression:
-          sql: concat(customer.c_address, '-', nation.n_name)
+          nonportable_dialects:
+          - dialect: DENODO
+            expression: concat(customer.c_address, '-', nation.n_name)
       - name: customer_name
         expression:
-          sql: customer.c_name
+          sql: c_name
       - name: customer_address
         expression:
-          sql: customer.c_address
+          sql: c_address
       - name: customer_comment
         expression:
-          sql: customer.c_comment
+          sql: c_comment
     nonportable_extensions:
       - vendor_name: DENODO
         data: {"fields_dimension": {"customer_address_full": "dim_customer", "customer_name": "dim_customer"}}
 ```
-The `fields_dimension` entry maps fields to their corresponding dimension groups.
+The `fields_dimension` entry maps fields to their corresponding dimension groups. Besides if the dimension field contaions multiple sources from different datasets, the expression would be in a nonportable_dialect
 
 ### The YAML does not capture the different types of cardinality supported by Denodo.
 
@@ -209,7 +212,7 @@ Example:
 fields:
   - name: year
     expression:
-      sql: getyear(dates.full_date)
+      sql: getyear(full_date)
     nonportable_extensions:
       - vendor_name: DENODO
         data: {"sourcetyperadix": "10", "sourcetypesize": "10", "sourcetypeid": "4"}
@@ -234,7 +237,7 @@ datasets:
     fields:
       - name: order_date
         expression:
-          sql: orders.o_orderdate
+          sql: o_orderdate
       - name: o_totalprice
         expression:
           sql: o_totalprice

@@ -22,10 +22,10 @@ datasets:
   fields:
   - name: date_full
     expression:
-      sql: dates.full_date
+      sql: full_date
   - name: year
     expression:
-      sql: getyear(dates.full_date)
+      sql: getyear(full_date)
     nonportable_extensions:
     - vendor_name: DENODO
       data: {"sourcetyperadix": "10", "sourcetypesize": "10", "sourcetypeid": "4"}
@@ -43,13 +43,13 @@ datasets:
   fields:
   - name: customer_name
     expression:
-      sql: concat(customers.last_name, ', ', customers.first_name)
+      sql: concat(last_name, ', ', first_name)
   - name: customer_email
     expression:
-      sql: customers.email
+      sql: email
   - name: customer_id
     expression:
-      sql: customers.customer_key
+      sql: customer_key
   - name: customer_key
     expression:
       sql: customer_key
@@ -64,7 +64,7 @@ datasets:
   fields:
   - name: unit_price_sales
     expression:
-      sql: (sales.unit_price||'test')
+      sql: (unit_price||'test')
     description: unit prices per sale
   - name: customer_key
     expression:
@@ -105,7 +105,7 @@ datasets:
     description: Product name
   - name: product_sku
     expression:
-      sql: products.sku
+      sql: sku
     description: product sku description
   - name: product_key
     expression:

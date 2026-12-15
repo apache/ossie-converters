@@ -37,8 +37,11 @@ from ossie_denodo.models import (
 )
 from ossie_denodo.parser import parse_vql
 
-SUPPORTED_VERSION = "0.3.0.dev0"
 
+_IDENT = r'(?:[A-Za-z_][A-Za-z0-9_$]*|"(?:[^"]|"")*")'
+_QUALIFIED_RE = re.compile(rf"('(?:[^']|'')*')|({_IDENT})\s*\.\s*({_IDENT})")
+
+SUPPORTED_VERSION = "0.3.0.dev0"
 
 class VqlConversionError(Exception):
     """Raised when a Denodo VQL string cannot be converted to Ossie YAML."""
@@ -252,8 +255,17 @@ def _infer_alias_from_single_field(
     # Fallback: return first source alias
     return sources[0].alias if sources else ""
 
-
-
+def _unqualify_own_alias(expr: str, alias: str) -> tuple[str, set[str]]:
+    """Drop ``alias.`` from *expr*; also return the other qualifiers it uses."""
+    others: set[str] = set()
+    def repl(m: re.Match) -> str:
+        if m.group(1):  # string literal
+            return m.group(0)
+        if m.group(2) == alias:
+            return m.group(3)
+        others.add(m.group(2))
+        return m.group(0)
+    return _QUALIFIED_RE.sub(repl, expr), others
 
 def _dim_field_to_ossie(
     field: DimensionFieldModel, alias: str, description: str | None = None,
@@ -261,19 +273,20 @@ def _dim_field_to_ossie(
 ) -> dict:
     """Convert a DimensionFieldModel to an Ossie field dict."""
     field_name = field.name
-
-    # Determine the expression string:
-    # - "alias.field_name" → simple field reference → expression = field_name
-    # - anything else → complex expression → preserve as-is
-    simple_ref = f"{alias}.{field_name}"
-    if field.expression == simple_ref:
-        expr_str = field_name
+    # A field expression may only use its own dataset's source columns, by
+    # unqualified name (spec.md, Name Resolution). Drop the dataset's own
+    # qualifier. A dimension that reads several sources has no portable form,
+    # so keep it as an opaque DENODO entry.
+    expr_str, other_aliases = _unqualify_own_alias(field.expression, alias)
+    if other_aliases:
+        expression: dict = {"nonportable_dialects": [
+            {"dialect": "DENODO", "expression": field.expression}
+        ]}
     else:
-        expr_str = field.expression
-
+        expression = {"sql": expr_str}
     result = {
         "name": field_name,
-        "expression": {"sql": expr_str},
+        "expression": expression,
     }
     if description:
         result["description"] = description

@@ -22,13 +22,13 @@ datasets:
   fields:
   - name: customer_name
     expression:
-      sql: psql_tpch_customer.c_name
+      sql: c_name
   - name: full_name
     expression:
-      sql: concat(psql_tpch_customer.c_name, '_', psql_tpch_customer.c_address)
+      sql: concat(c_name, '_', c_address)
   - name: customer_address
     expression:
-      sql: psql_tpch_customer.c_address
+      sql: c_address
   - name: n_nationkey
     expression:
       sql: n_nationkey
@@ -46,7 +46,7 @@ datasets:
   fields:
   - name: nation_name
     expression:
-      sql: psql_tpch_nation.n_name
+      sql: n_name
   - name: r_regionkey
     expression:
       sql: r_regionkey
@@ -76,7 +76,7 @@ datasets:
   fields:
   - name: region_name
     expression:
-      sql: psql_tpch_region.r_name
+      sql: r_name
   - name: n_regionkey
     expression:
       sql: n_regionkey
@@ -88,13 +88,13 @@ datasets:
   fields:
   - name: id_supplier
     expression:
-      sql: psql_tpch_supplier.s_suppkey
+      sql: s_suppkey
   - name: supplier_name
     expression:
-      sql: psql_tpch_supplier.s_name
+      sql: s_name
   - name: supplier_addres
     expression:
-      sql: psql_tpch_supplier.s_address
+      sql: s_address
   - name: n_nationkey
     expression:
       sql: n_nationkey
@@ -112,13 +112,13 @@ datasets:
   fields:
   - name: line_number
     expression:
-      sql: psql_tpch_lineitem.l_linenumber
+      sql: l_linenumber
   - name: return_flag
     expression:
-      sql: psql_tpch_lineitem.l_returnflag
+      sql: l_returnflag
   - name: line_status
     expression:
-      sql: psql_tpch_lineitem.l_linestatus
+      sql: l_linestatus
   - name: o_orderkey
     expression:
       sql: o_orderkey
@@ -130,7 +130,7 @@ datasets:
   fields:
   - name: order_id
     expression:
-      sql: psql_tpch_orders.o_orderkey
+      sql: o_orderkey
   - name: c_custkey
     expression:
       sql: c_custkey

@@ -91,9 +91,10 @@ class TestExample1:
         field = next((f for f in customer.get("fields", []) if f.get("name") == "customer_address_full"), None)
         assert field is not None
 
-        dialect_expr = {"expression": field.get("expression", {}).get("sql")}
-        assert dialect_expr is not None
-        assert dialect_expr["expression"] == "concat(customer.c_address, '-', nation.n_name)"
+        nonportable_dialects = field.get("expression", {}).get("nonportable_dialects", [])
+        denodo_expr = next((d for d in nonportable_dialects if d.get("dialect") == "DENODO"), None)
+        assert denodo_expr is not None
+        assert denodo_expr["expression"] == "concat(customer.c_address, '-', nation.n_name)"
 
     def test_dataset_nation_fields(self):
         osi_dict = self._convert(self.FIXTURE)
@@ -106,7 +107,7 @@ class TestExample1:
 
         dialect_expr = {"expression": field.get("expression", {}).get("sql")}
         assert dialect_expr is not None
-        assert dialect_expr["expression"] == "nation.n_name"
+        assert dialect_expr["expression"] == "n_name"
 
     def test_dataset_orders_fields(self):
         osi_dict = self._convert(self.FIXTURE)
@@ -119,7 +120,7 @@ class TestExample1:
 
         dialect_expr = {"expression": field.get("expression", {}).get("sql")}
         assert dialect_expr is not None
-        assert dialect_expr["expression"] == "(orders.o_orderkey+5)"
+        assert dialect_expr["expression"] == "(o_orderkey+5)"
 
     def test_relationships(self):
         osi_dict = self._convert(self.FIXTURE)
@@ -242,7 +243,7 @@ class TestExample4:
         assert field is not None
         dialect_expr = {"expression": field.get("expression", {}).get("sql")}
         assert dialect_expr is not None
-        assert dialect_expr["expression"] == '"#nation".n_name'
+        assert dialect_expr["expression"] == 'n_name'
 
     def test_dataset_orders_quoted_expressions(self):
         osi_dict = self._convert(self.FIXTURE)
@@ -254,7 +255,7 @@ class TestExample4:
         assert field is not None
         dialect_expr = {"expression": field.get("expression", {}).get("sql")}
         assert dialect_expr is not None
-        assert dialect_expr["expression"] == '"#orders".o_orderdate'
+        assert dialect_expr["expression"] == 'o_orderdate'
 
     def test_dataset_customer_quoted_expressions(self):
         osi_dict = self._convert(self.FIXTURE)
@@ -265,16 +266,17 @@ class TestExample4:
         # Test concat with quoted nation
         field_full = next((f for f in customer.get("fields", []) if f.get("name") == "customer_address_full"), None)
         assert field_full is not None
-        dialect_expr_full = {"expression": field_full.get("expression", {}).get("sql")}
-        assert dialect_expr_full is not None
-        assert dialect_expr_full["expression"] == "concat(customer.c_address, '-', \"#nation\".n_name)"
+        nonportable_dialects = field_full.get("expression", {}).get("nonportable_dialects", [])
+        denodo_expr = next((d for d in nonportable_dialects if d.get("dialect") == "DENODO"), None)
+        assert denodo_expr is not None
+        assert denodo_expr["expression"] == "concat(customer.c_address, '-', \"#nation\".n_name)"
 
         # Test quoted field name
         field_quoted = next((f for f in customer.get("fields", []) if f.get("name") == '"#customer_address"'), None)
         assert field_quoted is not None
         dialect_expr_quoted = {"expression": field_quoted.get("expression", {}).get("sql")}
         assert dialect_expr_quoted is not None
-        assert dialect_expr_quoted["expression"] == "customer.c_address"
+        assert dialect_expr_quoted["expression"] == "c_address"
 
     def test_relationships_quoted_names(self):
         osi_dict = self._convert(self.FIXTURE)
@@ -325,7 +327,7 @@ class TestExample4b:
         assert field is not None
         dialect_expr = {"expression": field.get("expression", {}).get("sql")}
         assert dialect_expr is not None
-        assert dialect_expr["expression"] == '"nat****ion".n_name'
+        assert dialect_expr["expression"] == 'n_name'
 
     def test_dataset_orders_quoted_expressions(self):
         osi_dict = self._convert(self.FIXTURE)
@@ -337,7 +339,7 @@ class TestExample4b:
         assert field is not None
         dialect_expr = {"expression": field.get("expression", {}).get("sql")}
         assert dialect_expr is not None
-        assert dialect_expr["expression"] == '"#orders".o_orderdate'
+        assert dialect_expr["expression"] == 'o_orderdate'
 
     def test_dataset_customer_quoted_expressions(self):
         osi_dict = self._convert(self.FIXTURE)
@@ -348,9 +350,10 @@ class TestExample4b:
         # Test concat with quoted nation
         field_full = next((f for f in customer.get("fields", []) if f.get("name") == "customer_address_full"), None)
         assert field_full is not None
-        dialect_expr_full = {"expression": field_full.get("expression", {}).get("sql")}
-        assert dialect_expr_full is not None
-        assert dialect_expr_full["expression"] == "concat(customer.c_address, '-', \"nat****ion\".n_name)"
+        nonportable_dialects = field_full.get("expression", {}).get("nonportable_dialects", [])
+        denodo_expr = next((d for d in nonportable_dialects if d.get("dialect") == "DENODO"), None)
+        assert denodo_expr is not None
+        assert denodo_expr["expression"] == "concat(customer.c_address, '-', \"nat****ion\".n_name)"
 
         # Test quoted field names with special characters
         field_hash = next((f for f in customer.get("fields", []) if f.get("name") == '"#customer_address"'), None)

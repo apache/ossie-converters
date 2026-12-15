@@ -23,7 +23,7 @@ datasets:
   fields:
   - name: nation_name
     expression:
-      sql: nation.n_name
+      sql: n_name
   - name: n_nationkey
     expression:
       sql: n_nationkey
@@ -35,7 +35,7 @@ datasets:
   fields:
   - name: order_date
     expression:
-      sql: orders.o_orderdate
+      sql: o_orderdate
   - name: o_custkey
     expression:
       sql: o_custkey
@@ -59,16 +59,18 @@ datasets:
   fields:
   - name: customer_address
     expression:
-      sql: customer.c_address
+      sql: c_address
   - name: customer_name
     expression:
-      sql: customer.c_name
+      sql: c_name
   - name: customer_address_full
     expression:
-      sql: concat(customer.c_address, '-', nation.n_name)
+      nonportable_dialects:
+      - dialect: DENODO
+        expression: concat(customer.c_address, '-', nation.n_name)
   - name: customer_comment
     expression:
-      sql: customer.c_comment
+      sql: c_comment
   - name: c_nationkey
     expression:
       sql: c_nationkey
