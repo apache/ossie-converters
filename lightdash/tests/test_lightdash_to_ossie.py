@@ -725,6 +725,105 @@ class TestLightdashToOssie:
         fields = {f.name: f.expression.nonportable_dialects[0].expression for f in result.output.datasets[0].fields}
         assert fields["count"] == "COUNT(budgets.budget_use) OVER ()"
 
+    def test_portable_import_distinguishes_raw_and_calculated_columns(self):
+        model = {
+            "name": "orders",
+            "columns": [
+                {"name": "amount_cents"},
+                {"name": "amount", "meta": {"dimension": {"sql": "amount_cents / 100"}}},
+            ],
+            "meta": {
+                "metrics": {
+                    "raw_total": {"type": "sum", "sql": "${TABLE}.amount"},
+                    "calculated_total": {"type": "sum", "sql": "${amount}"},
+                }
+            },
+        }
+        # Older SDKs represent the portable dialect as an enum member.
+        dialect = getattr(OssieDialect, "OSSIE_SQL_2026", "OSSIE_SQL_2026")
+        result = LightdashToOssieConverter(dialect).convert({"models": [model]}, schema="marts")
+
+        [raw] = result.output.datasets[0].metrics
+        [calculated] = result.output.metrics
+        if hasattr(OssieDialect, "OSSIE_SQL_2026"):
+            assert raw.expression.nonportable_dialects[0].expression == "SUM(source.amount)"
+            assert calculated.expression.nonportable_dialects[0].expression == "SUM(orders.amount)"
+        else:
+            assert raw.expression.sql == "SUM(source.amount)"
+            assert calculated.expression.sql == "SUM(orders.amount)"
+
+    @pytest.mark.parametrize(
+        ("raw_sql", "expected_source", "dimension"),
+        [
+            ("${TABLE}.amount", "SUM(source.amount)", {"sql": "amount_cents / 100"}),
+            (
+                '${TABLE} . "amount"',
+                'SUM(source."amount")',
+                {"sql": "amount_cents / 100"},
+            ),
+            (
+                "${TABLE}.amount",
+                "SUM(source.amount)",
+                {"hidden": True, "sql": "amount_cents / 100"},
+            ),
+        ],
+    )
+    def test_import_keeps_a_raw_column_distinct_from_a_same_named_dimension(
+        self, raw_sql, expected_source, dimension
+    ):
+        schema_yml = {
+            "models": [
+                {
+                    "name": "orders",
+                    "meta": {
+                        "metrics": {
+                            "raw_total": {"type": "sum", "sql": raw_sql},
+                            "calculated_total": {"type": "sum", "sql": "${amount}"},
+                        }
+                    },
+                    "columns": [
+                        {
+                            "name": "amount",
+                            "meta": {"dimension": dimension},
+                        }
+                    ],
+                }
+            ]
+        }
+
+        result = LightdashToOssieConverter().convert(schema_yml, schema="marts")
+
+        assert [
+            metric.expression.nonportable_dialects[0].expression
+            for metric in result.output.datasets[0].metrics
+        ] == [expected_source]
+        assert [
+            metric.expression.nonportable_dialects[0].expression
+            for metric in result.output.metrics
+        ] == ["SUM(orders.amount)"]
+
+    @pytest.mark.parametrize("name", ["source", "SOURCE"])
+    def test_source_field_prevents_raw_column_qualification(self, name):
+        model = {
+            "name": "orders",
+            "meta": {"metrics": {"raw_total": {"type": "sum", "sql": "${TABLE}.amount"}}},
+            "columns": [
+                {"name": "amount", "meta": {"dimension": {"sql": "amount_cents / 100"}}},
+                {"name": name},
+            ],
+        }
+
+        result = LightdashToOssieConverter().convert({"models": [model]}, schema="marts")
+
+        assert not result.output.datasets[0].metrics
+        [metric] = result.output.metrics
+        assert metric.expression.nonportable_dialects[0].expression == "SUM(orders.amount)"
+        assert any(
+            issue.issue_type is ConverterIssueType.SOURCE_FIELD_COLLISION
+            and issue.element_name == "raw_total"
+            for issue in result.issues
+        )
+
     def test_chained_and_expression_joins_are_stashed_and_edges_derived(self):
         schema_yml = {
             "models": [
