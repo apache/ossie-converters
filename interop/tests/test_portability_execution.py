@@ -388,16 +388,29 @@ def test_portable_comparison_without_nulls(function, expected):
 
 
 @requires_engine
-@pytest.mark.parametrize("tag", ["ANSI_SQL", "OSSIE_SQL_2026"])
+@pytest.mark.parametrize("tag", ["ANSI_SQL", "OSSIE_SQL_2026", "DATABRICKS"])
 def test_tagged_comparisons_keep_existing_dialect_behavior(tag):
     src = _comparison_model()
     authored = _with_metric(src, "m", "MAX(GREATEST(NULL, 1) + LEAST(2, NULL))", tag)
     returned = _with_metric(src, "m", "MAX(3)", tag)
+    # A tagged entry can be opaque even when its name matches the portable form.
+    _, text = execute._portable_text(authored["metrics"][0]["expression"])
     finding = execute._check_metric("m", authored, returned)
-    if tag not in grade.PORTABLE_DIALECTS:
+    if text is None:
         assert finding.outcome == execute.NOT_RUN, finding.detail
         return
     assert finding.outcome == execute.SAME_ON_TEST_DATA, finding.detail
+
+
+@requires_engine
+def test_portable_comparison_with_a_conflicting_tagged_entry():
+    src = _comparison_model()
+    authored = _with_metric(src, "m", "MAX(3)", "OSSIE_SQL_2026")
+    authored["metrics"][0]["expression"]["sql"] = "MAX(GREATEST(NULL, 1) + LEAST(2, NULL))"
+    returned = _sql_form(src, "MAX(3)")
+    finding = execute._check_metric("m", authored, returned)
+    assert finding.outcome == execute.DIFFERENT, finding.detail
+    assert (finding.authored_result, finding.returned_result) == (None, 3)
 
 
 @requires_engine
