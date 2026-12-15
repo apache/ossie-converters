@@ -364,3 +364,25 @@ def test_assigns_relationship_not_used_by_a_metric(
     assert _relation_ids(models[0]) == snapshot(["order_customer"])
     assert _relation_ids(models[1]) == snapshot([])
     assert not ctx.problems
+
+
+def test_join_on_aliased_field(ctx: ExportContext, customers: OssieDataset) -> None:
+    orders = Quick.dataset(
+        "orders", "public.orders", [("customer", "String", "customer_id")]
+    )
+    order_customer = Quick.relationship(
+        "order_customer", "orders", "customers", ["customer"], ["id"]
+    )
+    semantic_model = OssieSemanticModel(
+        name="sales", datasets=[orders, customers], relationships=[order_customer]
+    )
+
+    result = convert_ossie_semantic_model(semantic_model, ctx=ctx)
+
+    orders_model = _model_by_id(result.resources, "orders")
+    assert orders_model is not None
+    assert orders_model.dimensions[0].expr_sql == "customer_id"
+    relation = orders_model.relations[0]
+    # The exporter incorrectly treats customer as a column on orders.
+    assert relation.join_sql == snapshot("customer = ${order_customer}.id")
+    assert not ctx.problems
