@@ -132,7 +132,12 @@ documented identity; SQL ``MOD`` takes the sign of the dividend); ``EVEN``, whic
 away from zero to an even integer, -> ``2 * SIGN(x) * CEIL(CAST(ABS(x) AS DOUBLE) / 2)``;
 ``ISO.CEILING(x)``, and ``ISO.CEILING(x, 1)``, -> ``CEIL(x)``; and ``SQRTPI(x)`` ->
 ``SQRT(x * PI())``. ``MOD``, ``QUOTIENT`` and ``EVEN`` force true division so an engine
-that truncates integer division gives the same result.
+that truncates integer division gives the same result. Their domains are checked too,
+because DAX and SQL disagree outside them: ``SQRT`` and ``SQRTPI`` need a number known not
+to be negative, ``LN``, ``LOG10`` and ``LOG`` a number known to be positive (and a base
+that is a positive literal other than 1), and ``POWER`` a positive base or a positive
+whole-number literal exponent. "Known" means the sign follows from the expression: a
+literal, ``ABS(...)``, or a variable bound to one. Anything else is refused.
 
 and text functions, again only for arguments that can never be BLANK (a text literal,
 ``COALESCE(x, "")``, a column that is not nullable), for the same reason: ``LEFT`` /
@@ -1067,6 +1072,9 @@ class _Translator:
                 f"{node.name} of a value that may be BLANK: its BLANK behaviour is not "
                 "documented (wrap the argument in COALESCE(x, 0) to translate it)"
             )
+        domain = _domain_refusal(node, variables)
+        if domain is not None:
+            raise _RefusedError(domain)
         text, precedence = render([arg.text for arg in args], args)
         return _Sql(text, precedence, False)
 
@@ -1967,6 +1975,79 @@ def _sql_number(text):
 
 def _is_nonzero_number(node):
     return isinstance(node, Number) and float(node.text) != 0
+
+
+def _known_sign(node, variables):
+    """What the sign of a number expression is known to be: "positive", "nonnegative",
+    or None when it may be negative (or the translator cannot tell).
+
+    Only expressions whose sign follows from their syntax are known: a number literal, a
+    unary + or - of one, ABS(...) (never negative), and a variable bound to one of these.
+    ``variables`` maps a variable name to ``(expression, scope)``, as in ``variable``.
+    """
+    if isinstance(node, Number):
+        value = float(node.text)
+        return "positive" if value > 0 else "nonnegative" if value == 0 else None
+    if isinstance(node, Unary) and node.op == "+":
+        return _known_sign(node.operand, variables)
+    if isinstance(node, Unary) and node.op == "-" and isinstance(node.operand, Number):
+        return "nonnegative" if float(node.operand.text) == 0 else None
+    if isinstance(node, Call) and node.name == "ABS" and len(node.args) == 1:
+        return "nonnegative"
+    if isinstance(node, Name) and node.name.upper() in variables:
+        value, scope = variables[node.name.upper()]
+        return _known_sign(value, scope)
+    return None
+
+
+def _domain_refusal(node, variables):
+    """The reason a math call's arguments may fall outside its domain, or None if they cannot.
+
+    DAX documents SQRT of a negative number as an error, and LN / LOG take a positive
+    number. SQL engines return NaN, NULL or an error for these, so a call is translated
+    only when the sign of its argument is known from the expression (see ``_known_sign``).
+    POWER's base "can be any real number", but DAX documents no result for a negative
+    base with a fractional exponent or for zero with a negative exponent, so a POWER is
+    translated only for a positive base or a positive whole-number exponent (for which
+    every base has a defined result).
+    """
+    name, args = node.name, node.args
+    if name in ("SQRT", "SQRTPI"):
+        # SQRTPI(x) is translated as SQRT(x * PI()), so it has the domain of SQRT.
+        if _known_sign(args[0], variables) is None:
+            return (
+                f"{name} of a number that may be negative: DAX raises an error for a negative "
+                "number, where SQL engines return NaN, NULL or an error (translated for a "
+                "literal >= 0, ABS(...) or a variable holding one)"
+            )
+    elif name in ("LN", "LOG10", "LOG"):
+        if _known_sign(args[0], variables) != "positive":
+            return (
+                f"{name} of a number that may be zero or negative: DAX documents a positive "
+                "number, and SQL engines return NaN, NULL or an error for zero or a negative "
+                "number (translated for a positive literal or a variable holding one)"
+            )
+        if name == "LOG" and len(args) == 2:
+            base = args[1]
+            if not (isinstance(base, Number) and float(base.text) > 0 and float(base.text) != 1):
+                return (
+                    "LOG with a base that is not a positive literal other than 1: the base "
+                    "must be positive and not 1, which SQL engines reject as a divisor"
+                )
+    elif name == "POWER":
+        exponent = args[1]
+        whole = isinstance(exponent, Number) and _INTEGER.fullmatch(exponent.text)
+        if whole and int(exponent.text) >= 1:
+            return None
+        if _known_sign(args[0], variables) != "positive":
+            return (
+                "POWER of a base that may be zero or negative with an exponent that is not a "
+                "positive whole-number literal: DAX documents no result for a negative base "
+                "with a fractional exponent or for zero with a negative exponent, where SQL "
+                "engines return NaN, NULL, Infinity or an error (translated for a positive "
+                "base, or a positive whole-number literal exponent)"
+            )
+    return None
 
 
 def _wrap(fragment, precedence, strict=False):

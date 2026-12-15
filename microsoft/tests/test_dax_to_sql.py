@@ -597,8 +597,16 @@ def test_a_date_comparison_measure_stays_dax_on_import(bim):
         ("MOD(-3, 2)", "-3 - 2 * FLOOR(CAST(-3 AS DOUBLE) / 2)"),
         ("PI()", "PI()"),
         ("DEGREES(PI())", "DEGREES(PI())"),
-        ("VAR s = COALESCE([Total Sales], 0) RETURN SQRT(s)",
-         "SQRT(COALESCE(SUM(Sales.Amount), 0))"),
+        # A domain is known from the expression: ABS is never negative, a literal has a sign.
+        ("VAR s = ABS(COALESCE([Total Sales], 0)) RETURN SQRT(s)",
+         "SQRT(ABS(COALESCE(SUM(Sales.Amount), 0)))"),
+        ("SQRT(0)", "SQRT(0)"),
+        ("SQRT(ABS(-4))", "SQRT(ABS(-4))"),
+        ("LN(2.5)", "LN(2.5)"),
+        # POWER: a positive base, or a positive whole-number exponent for any base.
+        ("POWER(-2, 3)", "POWER(-2, 3)"),
+        ("POWER(0.5, -1)", "POWER(0.5, -1)"),
+        ("POWER(0, 2)", "POWER(0, 2)"),
     ],
 )
 def test_translates_math(dax, expected):
@@ -610,6 +618,26 @@ def test_translates_math(dax, expected):
 @pytest.mark.parametrize(
     "dax, fragment",
     [
+        # SQRT: DAX raises an error for a negative number, so the sign must be known.
+        ("SQRT(-4)", "SQRT of a number that may be negative"),
+        ("SQRT(COALESCE([Total Sales], 0))", "SQRT of a number that may be negative"),
+        ("VAR s = COALESCE([Total Sales], 0) RETURN SQRT(s)",
+         "SQRT of a number that may be negative"),
+        # ABS can return zero, which LN and LOG reject: only a positive literal is known.
+        ("LOG(ABS(-100))", "LOG of a number that may be zero or negative"),
+        # LN, LOG and LOG10 take a positive number; zero is not positive.
+        ("LN(0)", "LN of a number that may be zero or negative"),
+        ("LN(-1)", "LN of a number that may be zero or negative"),
+        ("LOG10(COALESCE([Total Sales], 0))", "LOG10 of a number that may be zero or negative"),
+        ("LOG(0)", "LOG of a number that may be zero or negative"),
+        ("LOG(8, 0)", "LOG with a base that is not a positive literal"),
+        ("LOG(8, -2)", "LOG with a base that is not a positive literal"),
+        ("LOG(8, 1)", "LOG with a base that is not a positive literal"),
+        # POWER: no documented result for a negative base with a fractional exponent, or
+        # zero with a negative exponent.
+        ("POWER(-2, 0.5)", "POWER of a base that may be zero or negative"),
+        ("POWER(0, -1)", "POWER of a base that may be zero or negative"),
+        ("POWER(-2, 0)", "POWER of a base that may be zero or negative"),
         ("ABS([Total Sales])", "may be BLANK"),
         ("ROUND([Total Sales], 2)", "may be BLANK"),
         ("ROUND(1234.5, -2)", "integer literal number of decimal places"),
