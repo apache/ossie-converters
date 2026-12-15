@@ -551,11 +551,11 @@ class TestFixtureRoundTrip:
         nation_name AS nation.n_name,
         order_date AS orders.o_orderdate,
         order_dim_extra AS (orders.o_orderkey+5),
+        generic_attribute AS (orders.o_orderkey-1),
         customer_address_full AS concat(customer.c_address, '-', nation.n_name),
         customer_name AS customer.c_name,
         customer_address AS customer.c_address,
-        customer_comment AS customer.c_comment,
-        generic_attribute AS (orders.o_orderkey-1)
+        customer_comment AS customer.c_comment
     )"""
         assert expected_dimensions in vql
 
@@ -1008,8 +1008,48 @@ class TestMappingFunctionCustomExtensionOsiToVql:
             "version": "0.3.0.dev0",
             "name": "test_view",
             "datasets": [
-                {"name": "sales", "source": "dw_fact_sales", "fields": []},
-                {"name": "customers", "source": "dw_dim_customers", "fields": []},
+                {
+                    "name": "sales",
+                    "source": "dw_fact_sales",
+                    "fields": [
+                        {
+                            "name": "customer_key",
+                            "expression": {"sql": "customer_key"},
+                            "nonportable_extensions": [
+                                {
+                                    "vendor_name": "DENODO",
+                                    "data": {"isAssociationField": True},
+                                }
+                            ],
+                        },
+                        {
+                            "name": "id",
+                            "expression": {"sql": "id"},
+                            "nonportable_extensions": [
+                                {
+                                    "vendor_name": "DENODO",
+                                    "data": {"isMetricField": True},
+                                }
+                            ],
+                        },
+                    ],
+                },
+                {
+                    "name": "customers",
+                    "source": "dw_dim_customers",
+                    "fields": [
+                        {
+                            "name": "customer_key",
+                            "expression": {"sql": "customer_key"},
+                            "nonportable_extensions": [
+                                {
+                                    "vendor_name": "DENODO",
+                                    "data": {"isAssociationField": True},
+                                }
+                            ],
+                        }
+                    ],
+                },
             ],
             "relationships": [
                 {
@@ -1044,29 +1084,7 @@ class TestMappingFunctionCustomExtensionOsiToVql:
 
     def test_no_function_generates_plain_add_mapping(self):
         """When no custom_extension is present, ADD MAPPING uses plain column names."""
-        ossie_yaml = yaml.dump({
-            "version": "0.3.0.dev0",
-            "name": "test_view",
-            "datasets": [
-                {"name": "sales", "source": "dw_fact_sales", "fields": []},
-                {"name": "customers", "source": "dw_dim_customers", "fields": []},
-            ],
-            "relationships": [
-                {
-                    "name": "dw_dim_customers_dw_fact_sales",
-                    "from": "sales",
-                    "to": "customers",
-                    "from_columns": ["customer_key"],
-                    "to_columns": ["customer_key"],
-                }
-            ],
-            "metrics": [
-                {
-                    "name": "total",
-                    "expression": {"sql": "count(sales.id)"},
-                }
-            ],
-        }, default_flow_style=False, sort_keys=False)
+        ossie_yaml = self._ossie_with_function_mapping()
         vql = convert_ossie_to_vql(ossie_yaml)
         assert "ADD MAPPING customer_key=customer_key" in vql
 

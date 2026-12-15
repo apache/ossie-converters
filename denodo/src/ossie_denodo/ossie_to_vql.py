@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import json
 import warnings
+import re
 
 import yaml
 
@@ -42,6 +43,9 @@ from ossie_denodo.models import (
     MetricViewModel,
     SourceModel,
 )
+
+_IDENT = r'(?:[A-Za-z_][A-Za-z0-9_]*|"(?:[^"]|"")*")'
+_FIELD_REF_RE = re.compile(rf"('(?:[^']|'')*')|({_IDENT})\s*\.\s*({_IDENT})(?!\s*\()")
 
 SUPPORTED_VERSIONS = ["0.3.0.dev0","0.2.0.dev0","0.1.1"]
 
@@ -132,6 +136,7 @@ def _build_internal_models(
         raise OssieConversionError("Missing required 'name' field in Ossie model")
 
     datasets: list[dict] = ossie.get("datasets") or []
+    fields = _field_expressions(datasets)
     relationships: list[dict] = ossie.get("relationships") or []
     metrics_raw: list[dict] = ossie.get("metrics") or []
     description = ossie.get("description")
@@ -153,7 +158,7 @@ def _build_internal_models(
     # Build a lookup: association_name → AssociationModel (for mapping resolution)
     assoc_by_name: dict[str, AssociationModel] = {}
     for rel in relationships:
-        assoc = _relationship_to_association(rel, alias_to_source)
+        assoc = _relationship_to_association(rel, alias_to_source, fields)
         if assoc:
             assoc_by_name[assoc.name] = assoc
 
@@ -169,7 +174,7 @@ def _build_internal_models(
     dimensions = _build_dimensions(datasets)
 
     # METRICS
-    metric_fields = [_metric_to_field(m) for m in metrics_raw if m.get("name")]
+    metric_fields = [_metric_to_field(m,fields) for m in metrics_raw if m.get("name")]
 
     # Dataset-level metrics
     for ds in datasets:
@@ -177,7 +182,7 @@ def _build_internal_models(
         ds_metrics = ds.get("metrics") or []
         for m in ds_metrics:
             if m.get("name"):
-                field = _metric_to_field(m)
+                field = _metric_to_field(m,fields)
                 # If expression is simple and unqualified, prefix it with dataset alias
                 if _is_simple_unprefixed(field.expression):
                     field.expression = f"{ds_alias}.{field.expression}"
@@ -276,7 +281,7 @@ def _dataset_to_source(dataset: dict) -> SourceModel:
     return SourceModel(alias=alias, database=database, view=view)
 
 
-def _relationship_to_association(rel: dict, alias_to_source: dict[str, str] | None = None) -> AssociationModel | None:
+def _relationship_to_association(rel: dict, alias_to_source: dict[str, str] | None = None, fields: dict[tuple[str, str], str] | None = None) -> AssociationModel | None:
     """Convert an Ossie relationship dict to an AssociationModel."""
     name = rel.get("name")
     if not name:
@@ -303,8 +308,8 @@ def _relationship_to_association(rel: dict, alias_to_source: dict[str, str] | No
     ext_data = _extract_denodo_ext_data(rel)
 
     # Apply functions: replace bare column names with function expressions
-    from_columns_vql = [from_func_map.get(col, col) for col in from_columns]
-    to_columns_vql = [to_func_map.get(col, col) for col in to_columns]
+    from_columns_vql = [from_func_map.get(col, _mapping_column(from_alias, col, fields)) for col in from_columns]
+    to_columns_vql = [to_func_map.get(col, _mapping_column(to_alias, col, fields)) for col in to_columns]
 
     # isReferentialConstraint: default True, only False when explicitly set
     referential_constraint = ext_data.get("isReferentialConstraint", True)
@@ -448,7 +453,7 @@ def _build_dimensions(datasets: list[dict]) -> list[DimensionGroupModel]:
             ):
                 # Support fields (used by metrics/associations) are not dimensions
                 continue
-            expr = _extract_expression(f.get("expression"))
+            expr = _qualify(_extract_expression(f.get("expression")), source_view)
             if expr is None:
                 warnings.warn(
                     "Field with name '%s' has no expression and will be ignored." % field_name
@@ -486,10 +491,10 @@ def _build_dimensions(datasets: list[dict]) -> list[DimensionGroupModel]:
     return groups
 
 
-def _metric_to_field(metric: dict) -> MetricFieldModel:
+def _metric_to_field(metric: dict, fields: dict[tuple[str, str], str]) -> MetricFieldModel:
     """Convert an Ossie metric dict to a MetricFieldModel."""
     name = metric.get("name") or ""
-    expr = _extract_expression(metric.get("expression")) or ""
+    expr = _resolve_field_refs(_extract_expression(metric.get("expression")) or "", fields)
     if not expr:
         raise OssieConversionError(
             f"Metric '{name}' has no expression that can be converted to VQL."
@@ -761,3 +766,49 @@ def _render_metric_view(mv: MetricViewModel) -> str:
 
     return "\n".join(lines)
 
+def _qualify(expr: str, alias: str) -> str:
+    """Qualify the bare column names of *expr* with *alias*."""
+    if _is_simple_unprefixed(expr):
+        return f"{alias}.{expr.strip()}"
+    return _prefix_identifiers_in_expr(expr, alias)
+
+
+def _field_expressions(datasets: list[dict]) -> dict[tuple[str, str], str]:
+    """Map (dataset, field) to the field's expression, qualified with the dataset."""
+    result: dict[tuple[str, str], str] = {}
+    for ds in datasets:
+        alias = ds.get("name") or ""
+        for f in ds.get("fields") or []:
+            expr = _extract_expression(f.get("expression"))
+            if f.get("name") and expr:
+                result[(alias, f["name"])] = _qualify(expr, alias)
+    return result
+
+def _resolve_field_refs(expr: str, fields: dict[tuple[str, str], str]) -> str:
+    """Replace each ``dataset.field`` in *expr* with that field's expression.
+
+    Ossie metrics name dataset fields, while VQL needs the source view's
+    columns (spec.md, Name Resolution).
+    """
+    def repl(m: re.Match) -> str:
+        if m.group(1):  # string literal
+            return m.group(0)
+        alias, name = m.group(2), m.group(3)
+        resolved = fields.get((alias, name))
+        if resolved is None or resolved == f"{alias}.{name}":
+            return m.group(0)
+        if re.fullmatch(rf"{_IDENT}\.{_IDENT}", resolved):
+            return resolved
+        return f"({resolved})"
+
+    return _FIELD_REF_RE.sub(repl, expr)
+
+
+def _mapping_column(alias: str, name: str, fields: dict[tuple[str, str], str]) -> str:
+    """The ADD MAPPING operand for field *name* of *alias* (unqualified columns)."""
+    if not fields:
+        return name
+    resolved = fields.get((alias, name))
+    if resolved is None:
+        return name
+    return re.sub(rf"(?<![\w\"]){re.escape(alias)}\s*\.\s*", "", resolved)

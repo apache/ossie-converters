@@ -508,3 +508,41 @@ class TestTpcDsAiContextWarnings:
             if issubclass(w.category, UserWarning) and "ai_context" in str(w.message).lower()
         ]
         assert len(ai_warnings) >= 1
+
+
+# ---------------------------------------------------------------------------
+# Renamed fields fixture (renamed_fields.yaml)
+# ---------------------------------------------------------------------------
+
+class TestRenamedFieldsToVql:
+    """Suite to verify OSSIE -> VQL conversion for renamed_fields.yaml fixture."""
+
+    FIXTURE = pathlib.Path(__file__).parent / "tpc-ds-examples" / "renamed_fields.yaml"
+
+    @classmethod
+    def setup_class(cls):
+        cls.ossie_yaml = cls.FIXTURE.read_text(encoding="utf-8")
+        cls.vql = convert_ossie_to_vql(cls.ossie_yaml)
+
+    def test_relationship_mapping(self):
+        """Verify that relationship uses mapped column expressions rather than raw field names."""
+        assert "ADD MAPPING c_custkey=o_custkey" in self.vql
+
+    def test_metrics_field_expressions(self):
+        """Verify that metrics resolve renamed field references to their underlying column expressions."""
+        assert "total_revenue AS SUM((orders.total_cents / 100.0))" in self.vql
+        assert "order_count AS COUNT(DISTINCT orders.o_orderkey)" in self.vql
+        assert "customer_count AS COUNT(DISTINCT orders.o_custkey)" in self.vql
+        assert "gross_revenue AS SUM(orders.o_totalprice)" in self.vql
+
+    def test_dimensions_field_expressions(self):
+        """Verify dimensions in renamed_fields view."""
+        assert "order_id AS orders.o_orderkey" in self.vql
+        assert "customer_id AS orders.o_custkey" in self.vql
+        assert "order_date AS orders.o_orderdate" in self.vql
+        assert "total_amount AS orders.o_totalprice" in self.vql
+        assert "total_usd AS orders.total_cents / 100.0" in self.vql
+        assert "id AS customers.c_custkey" in self.vql
+        assert "name AS customers.c_name" in self.vql
+        assert "segment AS customers.c_mktsegment" in self.vql
+
