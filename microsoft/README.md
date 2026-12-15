@@ -33,9 +33,12 @@ into an object. Flat inputs with legacy `custom_extensions` or string-valued Pow
 extension data are rejected on export.
 
 Microsoft tests use a [snapshot of the 0.3 schema](tests/fixtures/ossie-schema-0.3.0.dev0.json)
-from [apache/ossie at `0d83b6d`](https://github.com/apache/ossie/blob/0d83b6dcdb5e958756524e91cdc99176821d365f/core-spec/ossie-schema.json),
-the same revision as the Ossie submodule. That schema defines `extended_metadata`.
-Microsoft CI checks the snapshot and validates output with that revision's validator.
+from [apache/ossie at `0d83b6d`](https://github.com/apache/ossie/blob/0d83b6dcdb5e958756524e91cdc99176821d365f/core-spec/ossie-schema.json).
+That schema defines `extended_metadata`. The revision is the `ref` of the apache/ossie
+checkout in [`converter-microsoft-ci.yml`](../.github/workflows/converter-microsoft-ci.yml).
+Microsoft CI compares the snapshot with that revision's schema and validates output with
+its validator. The root `ossie` submodule is pinned separately and does not set the schema
+revision; the Microsoft tests read only its shared examples.
 
 Power BI imports write one flat Ossie model with `name`, `datasets`, `relationships`,
 and `metrics` at the root alongside `version`. Power BI exports also accept an Ossie
@@ -612,9 +615,12 @@ invisible to any other consumer of the document — and each one is reported on 
 | Column | date table variations, sort-by-column |
 | Measure | KPIs, detail rows definitions |
 
-Purely presentational properties (`isHidden`, `displayFolder`, `formatString`) are
-preserved just as faithfully but are not reported: a warning on every cosmetic property
-would bury the ones that matter.
+`isHidden`, `displayFolder`, a `summarizeBy` that Ossie can represent, and the
+`default_time_granularity` and `desired_direction` annotations are mapped to
+`extended_metadata` (see [Mapping](#mapping)) and are not reported when they map. A value
+Ossie cannot represent stays in the stash and is reported. Other purely presentational
+properties, such as `formatString`, are preserved in the stash and not reported: a warning
+on every cosmetic property would bury the ones that matter.
 
 In the other direction, Apache Ossie's `ai_context` is stored in an `OssieAIContext`
 annotation. On import, a JSON object in this annotation becomes structured `ai_context`
