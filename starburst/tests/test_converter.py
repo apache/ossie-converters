@@ -401,3 +401,74 @@ def test_export_supports_portable_case_with_logical_operators():
         "SUM(CASE WHEN status = 'completed' AND "
         "(channel = 'web' OR channel = 'store') THEN net_amount END)"
     )
+
+
+@pytest.mark.parametrize(
+    ("dialects", "portable", "expected"),
+    [
+        (["ANSI_SQL"], None, "SUM(net_amount)"),
+        (["OSSIE_SQL_2026", "ANSI_SQL"], None, "SUM(net_amount)"),
+        (["ANSI_SQL", "OSSIE_SQL_2026"], None, "SUM(net_amount)"),
+        (["OSSIE_SQL_2026", "ANSI_SQL"], "SUM(net_amount * 3)", "SUM(net_amount * 3)"),
+        (
+            ["ANSI_SQL", "TRINO", "OSSIE_SQL_2026"],
+            "SUM(net_amount * 3)",
+            "SUM(net_amount * 2)",
+        ),
+    ],
+)
+def test_metric_expression_precedence(dialects, portable, expected):
+    model = yaml.safe_load(convert_starburst_to_ossie(FIXTURE.read_text()))
+    alternatives = {
+        "ANSI_SQL": "SUM(net_amount)",
+        "TRINO": "SUM(net_amount * 2)",
+        "OSSIE_SQL_2026": "SUM(net_amount * 100)",
+    }
+    expression = {
+        "nonportable_dialects": [
+            {"dialect": dialect, "expression": alternatives[dialect]}
+            for dialect in dialects
+        ]
+    }
+    if portable:
+        expression["sql"] = portable
+    model["datasets"][0]["metrics"][0]["expression"] = expression
+
+    native = convert_ossie_to_starburst(yaml.safe_dump(model))
+    assert yaml.safe_load(native)["semantics"]["metrics"][0]["sql"] == expected
+    returned = yaml.safe_load(convert_starburst_to_ossie(native))
+    metric = returned["datasets"][0]["metrics"][0]
+    assert metric["expression"]["sql"] == expected.replace(
+        "net_amount", "source.net_amount"
+    )
+
+
+@pytest.mark.parametrize("skip", [False, True])
+def test_cli_opaque_only_metric(tmp_path, capsys, skip):
+    model = yaml.safe_load(convert_starburst_to_ossie(FIXTURE.read_text()))
+    model["datasets"][0]["metrics"].append(
+        {
+            "name": "opaque",
+            "expression": {
+                "nonportable_dialects": [
+                    {"dialect": "OSSIE_SQL_2026", "expression": "SUM(net_amount * 100)"}
+                ]
+            },
+        }
+    )
+    path = tmp_path / "model.yaml"
+    path.write_text(yaml.safe_dump(model))
+    args = ["export", "-i", str(path)]
+    if skip:
+        args.append("--skip-unsupported-metrics")
+    status = main(args)
+    captured = capsys.readouterr()
+    if skip:
+        assert status == 0
+        assert captured.err.count("skipping metric opaque") == 1
+        metrics = yaml.safe_load(captured.out)["semantics"]["metrics"]
+        assert [metric["name"] for metric in metrics] == ["total_sales"]
+    else:
+        assert status == 1
+        assert "opaque" in captured.err
+        assert not captured.out

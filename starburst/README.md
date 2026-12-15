@@ -45,8 +45,9 @@ default. Import uses the document's domain or `context_studio` by default.
 | Relationship with physical key columns | Positional join, including composite joins and cardinality |
 | Descriptions and synonyms | Descriptions and synonyms on equivalent entries |
 
-The converter accepts explicit `TRINO` SQL, a subset of portable
-`OSSIE_SQL_2026` SQL, and `ANSI_SQL`. For portable forms with different Trino
+The converter selects explicit `TRINO` first, then portable SQL in the top-level
+`sql` field, then `ANSI_SQL`. It ignores `OSSIE_SQL_2026` entries in
+`nonportable_dialects`. For portable forms with different Trino
 semantics, such as division, supply a Trino alternative. Cross-dataset metrics,
 measure evaluation with `AGG`, and query-backed datasets fail export. Ossie
 primary and unique keys, datatypes, time-role overrides, and model-level AI
