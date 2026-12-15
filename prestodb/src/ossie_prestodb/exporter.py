@@ -125,6 +125,25 @@ def exact_decimal(expression: str, label: str, *, check_only: bool = False) -> s
     return f"IF({exact}, {'TRUE' if check_only else expression}, FAIL(CONCAT({message}, {actual})))"
 
 
+def _metadata_warnings(model: OssieSemanticModel) -> list[str]:
+    """Report omitted attribute names without printing their contents."""
+    common = ("description", "ai_context", "nonportable_extensions")
+    field_attributes = (*common, "dimension", "label", "display_name", "extended_metadata")
+    warnings = []
+
+    def report(scope, item, attributes):
+        omitted = [name for name in attributes if getattr(item, name)]
+        if omitted:
+            warnings.append(f"warning: omitted metadata on {scope}: {', '.join(omitted)}")
+
+    report(f"model {model.name}", model, common)
+    for dataset in model.datasets:
+        report(f"dataset {dataset.name}", dataset, common)
+        for field in dataset.fields or ():
+            report(f"field {dataset.name}.{field.name}", field, field_attributes)
+    return warnings
+
+
 def export_views(
     model: OssieSemanticModel,
     catalog: str,
@@ -214,6 +233,8 @@ def export_views(
         raise ValueError(f"target view collides with a source table: {sorted(collisions)!r}")
     notes.extend(f"warning: omitted metric {metric.name}" for metric in model.metrics or ())
     notes.extend(f"warning: omitted relationship {rel.name}" for rel in model.relationships or ())
+    if not check_types:
+        notes.extend(_metadata_warnings(model))
     if check_types and not statements:
         statements.append('SELECT TRUE AS "no_declared_decimal_fields";')
     return Export("\n\n".join(statements) + "\n", tuple(notes))

@@ -46,7 +46,8 @@ error and retains its definition.
 | Dataset and field names | A qualified view name and explicit, quoted output aliases in model order. PrestoDB can expose mixed-case names in lowercase metadata. Names colliding after case normalization are rejected. |
 | Physical table name | One to three identifier parts. Double quotes delimit parts containing spaces, dots or a literal quote (escaped as `""`). Missing parts default to the destination catalog and schema. Override those defaults with `--source-catalog` and `--source-schema`. Fully qualified sources retain all three parts. Backtick-delimited source parts used by existing converter fixtures are accepted and rendered with double quotes. |
 | Row expression | Fields and metrics use the portable `expression.sql` when present. Otherwise they require exactly one `ANSI_SQL` entry. An `OSSIE_SQL_2026` entry in `nonportable_dialects` is ignored. The initial subset covers unqualified physical columns, strings, numeric and boolean literals, NULL in typed expressions, parentheses, unary minus, addition, subtraction, multiplication, string concatenation, `UPPER` and `COALESCE`. The source engine determines physical types and validates operator arguments when deploying the view. |
-| Keys, relationships and metrics | Each primary key, unique key, named relationship, dataset metric and model metric omitted from the views is reported on stderr. Row projections preserve underlying types and guard the declared Decimal contract. Descriptions, AI context and vendor metadata are omitted. |
+| Keys, relationships and metrics | Each primary key, unique key, named relationship, dataset metric and model metric omitted from the views is reported on stderr. Row projections preserve underlying types and guard the declared Decimal contract. |
+| Descriptive metadata | View export prints one warning on stderr per affected model, dataset or field. It lists omitted attribute names (`description`, `ai_context`, `nonportable_extensions` and, for fields, `dimension`, `label`, `display_name`, `extended_metadata`). The values stay out of the SQL and diagnostics. |
 
 The CLI reports the expression source for every projected field. Unsupported
 expressions, datasets without fields, SQL-query sources, duplicate targets, and
@@ -103,9 +104,16 @@ Execute the output SELECT on the same views. For each output group and each
 measure's source, it partitions the joined rows by the complete declared
 primary key. The aggregate reads one copy per contributing source row. Two
 different orders with equal prices both contribute to revenue. An unmatched
-side of an outer join contributes zero rows. A participating source row with a
-NULL or duplicate declared key raises an error. Source key checks and ranking
-use windows and may be expensive on large tables.
+side of an outer join contributes zero rows.
+
+This converter uses the complete declared primary key as the measure's
+[source row identity](https://github.com/apache/ossie/blob/42f87adcb25d1d45417c55c31ff4f464035860f3/core-spec/relational_semantics.md#32-row-identity).
+A NULL key component or a duplicate key on a participating source row raises
+an error because the converter cannot reliably distinguish source rows.
+Relationship cardinality is informational. Multiple matches created by the
+join are valid, and the NULLs added by an outer join do not indicate a broken
+source key. Source key checks and ranking use windows and may be expensive
+on large tables.
 
 The initial interface accepts two model-qualified datasets (including a
 self-join), field equalities joined by AND, and INNER, LEFT, RIGHT or FULL JOIN.

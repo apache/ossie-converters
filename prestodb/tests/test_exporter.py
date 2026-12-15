@@ -33,6 +33,68 @@ def project(data):
     return export_views(OssieSemanticModel.model_validate(data), "memory", "publish")
 
 
+def test_dataset_description_warns_without_changing_the_view():
+    doc = {
+        "version": "0.3.0.dev0",
+        "name": "shop",
+        "datasets": [
+            {
+                "name": "orders",
+                "source": "raw.orders",
+                "fields": [{"name": "id", "expression": {"sql": "id"}}],
+            }
+        ],
+    }
+    before = project(doc)
+    assert not any("omitted metadata" in note for note in before.diagnostics)
+
+    doc["datasets"][0]["description"] = "one row per order"
+    after = project(doc)
+    assert after.ddl == before.ddl
+    assert after.diagnostics == (
+        *before.diagnostics,
+        "warning: omitted metadata on dataset orders: description",
+    )
+
+
+def test_cli_groups_omitted_metadata_by_object(tmp_path, capsys):
+    doc = _model()
+    dataset = doc["datasets"][0]
+    field = dataset["fields"][0]
+    for item in (doc, dataset, field):
+        item["ai_context"] = "private context"
+        item["nonportable_extensions"] = [{"vendor_name": "example", "data": {"note": "private value"}}]
+    field.update(label="Order", display_name="Order ID", dimension={}, extended_metadata={"hidden": False})
+    dataset["fields"].append({"name": "amount", "expression": {"sql": "amount"}, "dimension": {}})
+    src, out = tmp_path / "in.yaml", tmp_path / "out.sql"
+    _write(src, doc, "utf-8")
+
+    assert main(["-i", str(src), "-o", str(out), "--catalog", "memory", "--schema", "publish"]) == 0
+
+    captured = capsys.readouterr()
+    assert not captured.out
+    assert "private" not in captured.err and TEXT not in captured.err
+    assert "warning: omitted primary key orders ['id']" in captured.err
+    assert [line for line in captured.err.splitlines() if "omitted metadata" in line] == [
+        "warning: omitted metadata on model shop: description, ai_context, nonportable_extensions",
+        "warning: omitted metadata on dataset orders: description, ai_context, nonportable_extensions",
+        (
+            "warning: omitted metadata on field orders.id: description, ai_context, nonportable_extensions, "
+            "dimension, label, display_name, extended_metadata"
+        ),
+        "warning: omitted metadata on field orders.amount: dimension",
+    ]
+    ddl = out.read_text(encoding="utf-8")
+    assert "private" not in ddl and TEXT not in ddl
+    assert ddl == project(doc).ddl
+
+
+def test_type_checks_do_not_report_view_metadata_omissions():
+    model = OssieSemanticModel.model_validate(_model())
+    result = export_views(model, "memory", "publish", check_types=True)
+    assert not any("omitted metadata" in note for note in result.diagnostics)
+
+
 def test_canonical_tpcds_and_diagnostics():
     path = ROOT / "ossie/examples/tpcds_semantic_model.yaml"
     model = OssieSemanticModel.from_ossie_yaml(path.read_text(encoding="utf-8"))
