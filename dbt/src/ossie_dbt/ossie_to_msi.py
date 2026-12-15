@@ -276,7 +276,11 @@ class OssieToMSIConverter:
         issues: List[ConverterIssue] = []
 
         for field in dataset.fields or []:
-            expr = self._get_expression(field.expression)
+            selected = self._get_dialect_expression(field.expression)
+            if selected is None:
+                issues.append(ConverterIssue(ConverterIssueType.UNSUPPORTED_FIELD_EXPRESSION, field.name))
+                continue
+            expr = selected.expression
             issues.extend(
                 self._classify_field(
                     field,
@@ -484,7 +488,7 @@ class OssieToMSIConverter:
         # Names of document metrics and of sub-metrics generated so far; generated names must not reuse them.
         taken_names: Set[str] = {metric.name for metric in ossie_sm.metrics or []}
         for metric in ossie_sm.metrics or []:
-            dialect_expr = self._get_dialect_expression(metric.expression, sql_only=True)
+            dialect_expr = self._get_dialect_expression(metric.expression)
             dialect = self._sql_dialect(dialect_expr.dialect) if dialect_expr is not None else None
             if dialect_expr is None or dialect is None:
                 issues.append(
@@ -695,7 +699,7 @@ class OssieToMSIConverter:
             if field is None:
                 # Earlier converters emitted source column names directly.
                 continue
-            expression = self._get_dialect_expression(field.expression, sql_only=True)
+            expression = self._get_dialect_expression(field.expression)
             if expression is None:
                 raise _UnsupportedMetricExpression(f"Field {field.name!r} has no SQL expression")
             try:
@@ -723,7 +727,7 @@ class OssieToMSIConverter:
     def _field_matches_column(self, field: OssieField, column: exp.Column) -> bool:
         if field.name == column.name:
             return True
-        dialect_expr = self._get_dialect_expression(field.expression, sql_only=True)
+        dialect_expr = self._get_dialect_expression(field.expression)
         if dialect_expr is None:
             return False
         try:
@@ -763,13 +767,8 @@ class OssieToMSIConverter:
             f"'COUNT({qualifier}.*)' does not match exactly one dataset ({', '.join(dataset_names)})"
         )
 
-    def _get_expression(self, ossie_expr: OssieExpression) -> str:
-        """Return the expression string for the preferred dialect."""
-        dialect_expr = self._get_dialect_expression(ossie_expr)
-        return dialect_expr.expression if dialect_expr is not None else ""
-
     def _get_dialect_expression(
-        self, ossie_expr: OssieExpression, sql_only: bool = False
+        self, ossie_expr: OssieExpression
     ) -> Optional[OssieDialectExpression]:
         """Return the expression for the preferred dialect.
 
@@ -778,7 +777,7 @@ class OssieToMSIConverter:
         Ossie's portable expression language, based on ANSI SQL:2003 Core, so it is
         read as ANSI_SQL is. A ``nonportable_dialects`` entry labelled OSSIE_SQL_2026
         is opaque (apache/ossie#868), so it is never selected.
-        With ``sql_only``, non-SQL entries are excluded before applying that order.
+        Exclude non-SQL entries before applying that order to fields and metrics.
 
         `nonportable_dialects` has no `uniqueItems` constraint, so one dialect may appear
         more than once. The first entry wins in that case, as it already does
@@ -792,9 +791,9 @@ class OssieToMSIConverter:
         first_expr: Optional[OssieDialectExpression] = ossie_sql_expr
 
         for dialect_expr in ossie_expr.nonportable_dialects or []:
-            if dialect_expr.dialect == _PORTABLE_SQL:
+            if dialect_expr.dialect.upper() == _PORTABLE_SQL:
                 continue
-            if sql_only and self._sql_dialect(dialect_expr.dialect) is None:
+            if self._sql_dialect(dialect_expr.dialect) is None:
                 continue
             if first_expr is None:
                 first_expr = dialect_expr

@@ -52,6 +52,7 @@ from ossie_lightdash.expression_utils import (
     is_column_reference,
     ossie_sql_to_lightdash,
     parse_aggregation,
+    postgres_weekday_sql,
     qualifier_of,
     qualify_bare_columns,
     referenced_datasets,
@@ -282,6 +283,8 @@ class OssieToLightdashConverter:
         if self._dialect in by_dialect:
             return by_dialect[self._dialect]
         if expression.sql is not None:
+            if self._dialect == OssieDialect.POSTGRES:
+                return postgres_weekday_sql(expression.sql)
             return expression.sql
         if OssieDialect.ANSI_SQL in by_dialect:
             return by_dialect[OssieDialect.ANSI_SQL]

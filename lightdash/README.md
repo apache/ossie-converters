@@ -163,7 +163,7 @@ format stores in the extension (`sql_filter`, `group_details`,
 Lightdash SQL is written for the project's warehouse, so `import --dialect`
 labels the emitted expressions with that warehouse's Ossie dialect
 (`BIGQUERY`, `SNOWFLAKE`, `DATABRICKS`). For a warehouse without an Ossie
-dialect, such as Postgres or Redshift, keep the default `ANSI_SQL`. Lightdash
+dialect, keep the default `ANSI_SQL`. Lightdash
 records which warehouse a project runs on, not which SQL subset an expression
 uses, so the converter doesn't write the portable top-level `sql` on its own.
 For a project whose SQL is written in the portable language, pass
@@ -184,6 +184,11 @@ parts, function names, literals, comments, and already-qualified references
 are unchanged. A reference inside a nested query keeps its own scope. If
 parsing fails, the SQL keeps its bare names and a `COLUMN_QUALIFICATION_SKIPPED`
 issue identifies the field or metric. Review that expression manually.
+
+For `export --dialect POSTGRES`, the converter rewrites top-level
+`EXTRACT(DAYOFWEEK FROM d)` and `DATE_PART('dayofweek', d)` to use
+PostgreSQL's `isodow` part (Monday = 1, Sunday = 7). An explicit PostgreSQL
+expression still wins. Warehouse expressions keep their original text.
 
 ## Input shape
 
@@ -227,6 +232,9 @@ document won't see.
 or the dataset-scoped `SUM(AMOUNT)` can bind to a field declared as `amount`.
 The exporter tries the exact name first, then a unique case-insensitive match.
 An explicit `SUM(source.AMOUNT)` still reads the underlying column.
+On import, a field named `source` hides that qualifier. If a raw column
+would require it, the importer keeps the metric at model scope and reports
+`SOURCE_FIELD_COLLISION` because the metric may read the calculated dimension.
 
 **Scope of metric names.** Lightdash scopes metric names per model and Ossie
 per semantic model, and most Lightdash projects have a `count` on several

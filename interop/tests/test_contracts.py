@@ -96,6 +96,12 @@ def test_independent_inputs_pass_core_validation_and_their_oracles(name):
     assert set(contract.targets) == base_targets | dialect_targets | portable_only
 
 
+def test_portable_dialect_contract_supplies_top_level_sql():
+    data = document("dialect-ossie-sql-2026-only")
+    for member in data["datasets"][0]["fields"] + data["metrics"]:
+        assert set(member["expression"]) == {"sql"}
+
+
 @pytest.mark.parametrize("name", ["portable-sql-only", "portable-sql-precedence"])
 def test_portable_sql_fixtures_pass_validation_and_their_oracles(name):
     contract = regression(name)

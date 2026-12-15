@@ -115,8 +115,9 @@ _BIGQUERY_BACKTICK_UNESCAPE_RE = re.compile(r"\\([`\\])")
 # Ossie models this" and "this survived in an opaque vendor blob".
 #
 # These catalogues list constructs with *semantic* meaning -- security, navigation,
-# calculation, localization. `isHidden`, `displayFolder`, and a representable
-# `summarizeBy` are mapped to `extended_metadata` instead of being reported.
+# calculation, localization. `isHidden`, `displayFolder`, a representable
+# `summarizeBy`, and the `default_time_granularity` and `desired_direction`
+# annotations are mapped to `extended_metadata` instead of being reported.
 # `formatString` stays in the stash and is not reported, because a warning on every
 # format string would bury the losses that matter.
 
@@ -136,6 +137,10 @@ DEFAULT_AGGREGATION_TO_SUMMARIZE_BY = {
 }
 # Ossie aggregations the Power BI `summarizeBy` enum cannot express.
 UNREPRESENTABLE_DEFAULT_AGGREGATIONS = frozenset({"median", "stddev", "variance"})
+# Schema enums for the two extended_metadata keys Power BI stores as annotations.
+# The annotation name is the Ossie key.
+DEFAULT_TIME_GRANULARITIES = frozenset({"day", "week", "month", "quarter", "year", "auto"})
+DESIRED_DIRECTIONS = frozenset({"higher_is_better", "lower_is_better", "neutral"})
 TMSL_UNSUPPORTED_MODEL = {
     "roles": "row-level security roles",
     "perspectives": "perspectives",
@@ -363,6 +368,81 @@ def read_stash(obj):
     return {}
 
 
+def set_annotation(target, name, value):
+    """Set a TMSL annotation, replacing an existing one with the same name.
+
+    Annotation values are strings. This is the same write the export uses for
+    ``OssieAIContext`` and expression annotations, so TOM emits
+    ``annotation <name> = <value>`` in TMDL.
+    """
+    annotations = target.setdefault("annotations", [])
+    text_value = str(value)
+    for annotation in annotations:
+        if isinstance(annotation, dict) and annotation.get("name") == name:
+            annotation["value"] = text_value
+            return
+    annotations.append({"name": name, "value": text_value})
+
+
+def _clear_annotation(target, name):
+    """Drop a named annotation so an invalid extended_metadata value is not replayed."""
+    annotations = target.get("annotations")
+    if not isinstance(annotations, list):
+        return
+    remaining = [
+        annotation
+        for annotation in annotations
+        if not (isinstance(annotation, dict) and annotation.get("name") == name)
+    ]
+    if remaining:
+        target["annotations"] = remaining
+    else:
+        target.pop("annotations", None)
+
+
+def _lift_enum_annotation(stash, name, allowed, kind, scope):
+    """Move one annotation into extended_metadata when its value is in ``allowed``.
+
+    A value outside the schema enum stays in the stash and is reported. A lifted
+    annotation is removed so export does not write it twice.
+    """
+    annotations = stash.get("annotations")
+    if not isinstance(annotations, list):
+        return None
+    for index, annotation in enumerate(annotations):
+        if not isinstance(annotation, dict) or annotation.get("name") != name:
+            continue
+        value = annotation.get("value")
+        if isinstance(value, str) and value in allowed:
+            del annotations[index]
+            if annotations:
+                stash["annotations"] = annotations
+            else:
+                stash.pop("annotations", None)
+            return value
+        warn(
+            scope,
+            f"{name} {value!r} is not an Ossie {kind}; kept in nonportable_extensions",
+        )
+        return None
+    return None
+
+
+def _apply_enum_annotation(target, metadata, key, allowed, kind, scope):
+    """Write one extended_metadata enum as an annotation, only when the key is present."""
+    if key not in metadata:
+        return
+    value = metadata[key]
+    if isinstance(value, str) and value in allowed:
+        set_annotation(target, key, value)
+        return
+    _clear_annotation(target, key)
+    warn(
+        scope,
+        f"extended_metadata.{key} {value!r} is not an Ossie {kind}; annotation omitted",
+    )
+
+
 def lift_extended_metadata(stash, *, include_aggregation, scope):
     """Move portable presentation properties from a POWER_BI stash onto extended_metadata.
 
@@ -373,6 +453,10 @@ def lift_extended_metadata(stash, *, include_aggregation, scope):
     becomes one ``group_labels`` entry. A backslash stays inside that entry: Ossie
     group labels are not a hierarchy, so a nested folder is one label, not a path.
     Joining the labels with ``;`` reproduces the original folder string.
+
+    ``default_time_granularity`` (columns) and ``desired_direction`` (measures) are
+    annotations. A value in the schema enum is lifted; any other value stays in the
+    stash and is reported.
     """
     metadata = {}
     if "isHidden" in stash:
@@ -415,6 +499,26 @@ def lift_extended_metadata(stash, *, include_aggregation, scope):
                 f"summarizeBy {raw!r} is not an Ossie default_aggregation; omitted and "
                 "kept in nonportable_extensions",
             )
+    if include_aggregation:
+        granularity = _lift_enum_annotation(
+            stash,
+            "default_time_granularity",
+            DEFAULT_TIME_GRANULARITIES,
+            "time granularity",
+            scope,
+        )
+        if granularity is not None:
+            metadata["default_time_granularity"] = granularity
+    else:
+        direction = _lift_enum_annotation(
+            stash,
+            "desired_direction",
+            DESIRED_DIRECTIONS,
+            "desired direction",
+            scope,
+        )
+        if direction is not None:
+            metadata["desired_direction"] = direction
     return metadata or None
 
 
@@ -425,6 +529,10 @@ def apply_extended_metadata(target, source, *, include_aggregation, scope):
     ``target``. A value Power BI cannot represent is omitted, including a stashed
     ``summarizeBy`` that would contradict it. Absent properties leave the stash
     alone, so a document written before this mapping still round-trips.
+
+    ``default_time_granularity`` and ``desired_direction`` are written as
+    annotations, and only when present. A value outside the schema enum omits
+    the annotation, including a stashed copy of the same name.
     """
     metadata = source.get("extended_metadata")
     if metadata is None:
@@ -483,6 +591,24 @@ def apply_extended_metadata(target, source, *, include_aggregation, scope):
                     f"default_aggregation {value!r} is not an Ossie aggregation; "
                     "summarizeBy omitted",
                 )
+    if include_aggregation:
+        _apply_enum_annotation(
+            target,
+            metadata,
+            "default_time_granularity",
+            DEFAULT_TIME_GRANULARITIES,
+            "time granularity",
+            scope,
+        )
+    else:
+        _apply_enum_annotation(
+            target,
+            metadata,
+            "desired_direction",
+            DESIRED_DIRECTIONS,
+            "desired direction",
+            scope,
+        )
 
 
 def write_stash(obj, data):

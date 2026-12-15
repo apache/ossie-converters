@@ -21,7 +21,7 @@ from pathlib import Path
 from textwrap import dedent, indent
 
 import pytest
-from _util import by_name, expr_of, model_of, parse
+from _util import by_name, expr_of, model_of, parse, stash_of
 
 from _util import import_model_scoped as convert_cube_to_ossie
 from ossie_cube import (
@@ -956,6 +956,47 @@ def test_generated_view_is_rooted_at_the_fk_sink():
         # Cube's own remedy rather than a stylistic choice.
         {"join_path": "orders.users", "includes": "*", "prefix": True},
     ]
+
+
+def test_generated_view_follows_restored_non_equi_join():
+    datasets = _ORDERS + (
+        "    nonportable_extensions:\n"
+        "    - vendor_name: CUBE\n"
+        "      data:\n"
+        "        extra_joins:\n"
+        "        - index: 0\n"
+        "          join: {name: users, sql: '{CUBE}.id >= {users}.id', relationship: many_to_one}\n"
+    ) + _TWO_DATASETS[len(_ORDERS):]
+    files, issues = convert_ossie_to_cube(_ossie(datasets), base_cube="orders")
+    paths = [entry["join_path"] for entry in parse(files["model/views/shop.yml"])["views"][0]["cubes"]]
+    assert paths == ["orders", "orders.users"]
+    assert _cubes(files)["orders"]["joins"][0]["name"] == "users"
+    assert not any("left out of the generated view" in i.detail
+                   for i in issues.of_type(IssueType.APPROXIMATED))
+
+
+def test_generated_view_with_extra_join_is_recognized_on_import():
+    datasets = _ORDERS + (
+        "    nonportable_extensions:\n"
+        "    - vendor_name: CUBE\n"
+        "      data:\n"
+        "        extra_joins:\n"
+        "        - index: 0\n"
+        "          join: {name: payments, sql: '{CUBE}.id >= {payments}.id', relationship: many_to_one}\n"
+    ) + _TWO_DATASETS[len(_ORDERS):] + (
+        "  - name: payments\n    source: sales.public.payments\n"
+        "    primary_key: [id]\n    fields:\n    - name: id\n      datatype: Integer\n"
+        "      expression: {nonportable_dialects: [{dialect: ANSI_SQL, expression: id}]}\n"
+    )
+    relationships = _REL + (
+        "  - name: users_to_payments\n    from: users\n    to: payments\n"
+        "    from_columns: [id]\n    to_columns: [id]\n"
+    )
+    files, _ = convert_ossie_to_cube(_ossie(datasets, relationships))
+    paths = [entry["join_path"] for entry in parse(files["model/views/shop.yml"])["views"][0]["cubes"]]
+    assert paths == ["orders", "orders.payments", "orders.users"]
+    imported, _ = convert_cube_to_ossie(files)
+    assert "views" not in stash_of(parse(imported))
 
 
 def test_ambiguous_base_cube_is_rejected_and_the_hint_resolves_it():

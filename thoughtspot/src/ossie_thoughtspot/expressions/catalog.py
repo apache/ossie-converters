@@ -178,8 +178,9 @@ CATALOG.update(
             note=(
                 "No native percentile function. p is a literal in the specification's "
                 "syntax, so it is baked into the template rather than passed as a "
-                "placeholder. p = 0.5 is the one case with a native equivalent — "
-                "median ( [x] ) — and the converter should prefer it."
+                "placeholder. Not median ( [x] ) at p = 0.5: median's "
+                "interpolation is unverified, so the converter keeps the "
+                "pass-through."
             ),
         ),
         "PERCENTILE_DISC(p) WITHIN GROUP (ORDER BY expr)": Construct(
@@ -188,8 +189,10 @@ CATALOG.update(
             exemplar_literals=("p",),
             variant=Variant.DOUBLE_AGGREGATE,
             note=(
-                "As PERCENTILE_CONT; the discrete/interpolated distinction is "
-                "preserved only because the template is emitted verbatim."
+                "Numeric keys only. PERCENTILE_DISC returns a value of the "
+                "ORDER BY key's own type, but this variant types the result as "
+                "a double. The converter cannot see the key's type, so it "
+                "refuses PERCENTILE_DISC rather than mistype a date or string."
             ),
         ),
         "APPROX_COUNT_DISTINCT(expr)": Construct(
@@ -241,12 +244,10 @@ CATALOG.update(
             "TRY_CAST", Classification.DIRECT,
             template="the same functions as CAST",
             note=(
-                "ThoughtSpot's to_integer / to_double / to_string already return "
-                "NULL on failure, which is exactly TRY_CAST semantics — so the two "
-                "rows share a mapping and it is CAST, not TRY_CAST, that is the "
-                "imprecise one. A strict CAST that must error rather than null is "
-                "not expressible; the converter records that in the issue log when "
-                "the source distinguishes them."
+                "The mapping document says to_integer / to_double return NULL on "
+                "failure. They do not: to_double ( 'abc' ) fails the query (live, "
+                "2026-10-06). So the translator passes TRY_CAST through to the "
+                "warehouse instead of using these functions."
             ),
         ),
     }
@@ -589,7 +590,9 @@ CATALOG.update(
             note=(
                 "Operand order is reversed (haystack first in ThoughtSpot) and "
                 "the specification's infix IN form becomes a comma. 1-based, "
-                "returning 0 when absent, on both sides."
+                "returning 0 when absent, on both sides. But strpos lowercases "
+                "both sides (live, 2026-10-06), so the translator passes POSITION "
+                "through to the warehouse instead."
             ),
         ),
         "CHARINDEX(substr, str)": Construct(
