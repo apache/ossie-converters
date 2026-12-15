@@ -15,6 +15,7 @@
 # specific language governing permissions and limitations
 # under the License.
 
+from decimal import Decimal, InvalidOperation
 from typing import Optional, Set, Tuple
 
 import sqlglot
@@ -386,7 +387,7 @@ def _extract_agg_info(
         if (
             isinstance(inner, (exp.PercentileCont, exp.PercentileDisc))
             and isinstance(order, exp.Order)
-            and order.expressions
+            and len(order.expressions) == 1
         ):
             ordered = order.expressions[0]
             col_node = ordered.this if isinstance(ordered, exp.Ordered) else ordered
@@ -394,12 +395,18 @@ def _extract_agg_info(
                 return None
             col = _col_name(col_node, dialect)
             try:
-                p = float(inner.this.name)
-            except (AttributeError, ValueError):
+                p = Decimal(inner.this.name)
+            except (AttributeError, InvalidOperation):
                 return None
-            if p == 0.5 and isinstance(inner, exp.PercentileCont):
+            if not p.is_finite():
+                return None
+            if p == Decimal("0.5") and isinstance(inner, exp.PercentileCont):
                 return AggregationType.MEDIAN, col, None, False
-            return AggregationType.PERCENTILE, col, p, isinstance(inner, exp.PercentileDisc)
+            # MetricFlow orders percentiles ascending. Only a continuous median
+            # is unchanged by reversing the order.
+            if isinstance(ordered, exp.Ordered) and ordered.args.get("desc"):
+                return None
+            return AggregationType.PERCENTILE, col, float(p), isinstance(inner, exp.PercentileDisc)
 
     return None
 
