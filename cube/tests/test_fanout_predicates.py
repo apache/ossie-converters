@@ -169,3 +169,89 @@ def test_the_reported_cause_is_the_join_from_the_measures_own_cube():
         "        sql: \"{stores}.headcount\"\n"
         "        type: sum\n")
     assert "relationship 'orders_to_stores'" in flagged["orders.store_headcount"]
+
+
+_MODEL_NO_LINES = (
+    "cubes:\n"
+    "  - name: orders\n"
+    "    sql_table: public.orders\n"
+    "    joins:\n"
+    "      - name: stores\n"
+    "        sql: \"{CUBE}.store_id = {stores}.id\"\n"
+    "        relationship: many_to_one\n"
+    "    dimensions:\n"
+    "      - name: id\n"
+    "        sql: id\n"
+    "        type: number\n"
+    "        primary_key: true\n"
+    "      - name: store_id\n"
+    "        sql: store_id\n"
+    "        type: number\n"
+    "    measures:\n"
+    "{measures}"
+    "  - name: stores\n"
+    "    sql_table: public.stores\n"
+    "    dimensions:\n"
+    "      - name: id\n"
+    "        sql: id\n"
+    "        type: number\n"
+    "        primary_key: true\n"
+    "      - name: region\n"
+    "        sql: region\n"
+    "        type: string\n"
+    "  - name: shipments\n"
+    "    sql_table: public.shipments\n"
+    "    joins:\n"
+    "      - name: stores\n"
+    "        sql: \"{CUBE}.store_id = {stores}.id\"\n"
+    "        relationship: many_to_one\n"
+    "    dimensions:\n"
+    "      - name: id\n"
+    "        sql: id\n"
+    "        type: number\n"
+    "        primary_key: true\n"
+    "      - name: store_id\n"
+    "        sql: store_id\n"
+    "        type: number\n"
+    "      - name: weight\n"
+    "        sql: weight\n"
+    "        type: number\n"
+)
+
+
+def _fanout_issues_no_lines(measures):
+    ossie, issues = convert_cube_to_ossie(
+        {"model/cubes/m.yml": _MODEL_NO_LINES.replace("{measures}", measures)})
+    return model_of(ossie), {
+        issue.element_name: issue.detail
+        for issue in issues.of_type(IssueType.FANOUT_UNSAFE_METRIC)}
+
+
+def test_a_condition_is_not_excused_when_the_summed_value_is_fanned_out_from_the_cube():
+    """Measure on `orders` summing `shipments.weight` filtered by `stores.region`.
+
+    With no `shipment_lines`, `shipments` is on no relationship's one side, so the
+    summed value is never caught as a fanned-out value on its own -- the only signal is
+    the `stores` condition. `shipments` reaches `stores` many-to-one, which alone would
+    excuse that condition. But the measure lives on `orders`, which reaches `shipments`
+    only through the one-to-many `stores -> shipments` hop, so each shipment is already
+    repeated once per order in its store before the condition applies. The condition
+    must stay flagged (as it is without the CASE-condition excuse at all).
+    """
+    _, flagged = _fanout_issues_no_lines(
+        "      - name: eu_shipment_weight\n"
+        "        sql: \"CASE WHEN {stores}.region = 'EU' THEN {shipments}.weight END\"\n"
+        "        type: sum\n")
+    assert "orders.eu_shipment_weight" in flagged
+
+
+def test_a_condition_stays_excused_when_the_summed_value_is_at_the_cube_grain():
+    """The guard above must not over-flag: a measure on `orders` summing its own
+    `orders.amount` filtered by `stores.region` is still safe, since `orders` reaches
+    `stores` many-to-one and the summed rows are the cube's own.
+    """
+    _, flagged = _fanout_issues_no_lines(
+        "      - name: eu_revenue\n"
+        "        sql: \"CASE WHEN {stores}.region = 'EU' THEN {CUBE}.amount END\"\n"
+        "        type: sum\n")
+    assert "orders.eu_revenue" not in flagged

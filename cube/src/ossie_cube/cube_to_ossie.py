@@ -2050,10 +2050,12 @@ def _fanout_unsafe_datasets(expr, own_cube, dataset_names, source_dialect=None,
 
     With `reach` (from `_many_to_one_reach`), a dataset an aggregate reads only in a
     CASE/IF condition is left out when it is reachable from every dataset the aggregate
-    sums, so joining it multiplies none of their rows: `SUM(CASE WHEN stores.region = 'EU' THEN orders.amount END)` over
+    sums and each of those datasets sits at the measure's own grain, so joining it
+    multiplies none of their rows: `SUM(CASE WHEN stores.region = 'EU' THEN orders.amount END)` over
     `orders -> stores` many-to-one sums each order once. A predicate reached any other
     way -- through a shared dimension, say -- still counts, since joining it can
-    multiply the rows being summed.
+    multiply the rows being summed, and so does one whose summed rows are themselves
+    fanned out from the measure's cube (see `_unsafe_datasets_of_reads`).
     """
     if reach is not None:
         reads = unsafe_aggregate_reads(expr, source_dialect,
@@ -2083,8 +2085,9 @@ def _unsafe_datasets_of_reads(reads, own_cube, canonical, reach):
     """The datasets `unsafe_aggregate_reads` entries make fan-out sensitive.
 
     Every dataset an aggregate reads as a value counts. A dataset it reads only in a
-    condition counts unless it is reachable from each of those value datasets (`reach`,
-    from `_many_to_one_reach`).
+    condition counts unless it is reachable from each value dataset and those value
+    datasets are themselves unfanned -- the measure's own cube, or reachable from it
+    many-to-one (`reach`, from `_many_to_one_reach`).
     """
     found = set()
     for values, predicates, unqualified_value, unqualified_predicate in reads:
@@ -2099,8 +2102,12 @@ def _unsafe_datasets_of_reads(reads, own_cube, canonical, reach):
         # A value naming no dataset may be multiplied by any join, so no condition
         # can be shown to select among its rows.
         excusable = None not in resolved
+        # A value the measure's own cube reaches only through a one-to-many hop is
+        # already multiplied before any condition applies, so the excuse cannot hold.
+        values_at_base = all(value == own_cube or value in reach.get(own_cube, ())
+                             for value in read_values)
         for dataset in read_predicates - read_values:
-            if not (excusable
+            if not (excusable and values_at_base
                     and all(dataset in reach.get(value, ()) for value in read_values)):
                 found.add(dataset)
     return found
