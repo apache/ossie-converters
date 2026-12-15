@@ -186,7 +186,7 @@ def test_assigns_metric_and_relationship(
     assert relation.id == "order_customer"
     assert relation.target == "customers"
     assert relation.type == HexRelationType.MANY_TO_ONE
-    assert relation.join_sql == snapshot("customer_id = ${order_customer}.id")
+    assert relation.join_sql == snapshot("${customer_id} = ${order_customer.id}")
 
     assert not ctx.problems
 
@@ -243,10 +243,18 @@ def test_drops_metric_that_no_dataset_can_resolve(
 
 def test_does_not_choose_between_parallel_relationships(
     ctx: ExportContext,
-    orders: OssieDataset,
     customers: OssieDataset,
     sales_per_customer: OssieMetric,
 ) -> None:
+    orders = Quick.dataset(
+        "orders",
+        "public.orders",
+        [
+            ("amount", "Integer", "amount"),
+            ("billing_customer_id", "String", "billing_customer_id"),
+            ("shipping_customer_id", "String", "shipping_customer_id"),
+        ],
+    )
     billing_customer = Quick.relationship(
         "billing_customer", "orders", "customers", ["billing_customer_id"], ["id"]
     )
@@ -383,6 +391,34 @@ def test_join_on_aliased_field(ctx: ExportContext, customers: OssieDataset) -> N
     assert orders_model is not None
     assert orders_model.dimensions[0].expr_sql == "customer_id"
     relation = orders_model.relations[0]
-    # The exporter incorrectly treats customer as a column on orders.
-    assert relation.join_sql == snapshot("customer = ${order_customer}.id")
+    assert relation.join_sql == snapshot("${customer} = ${order_customer.id}")
     assert not ctx.problems
+
+
+def test_missing_join_field_prevents_metric_assignment(
+    ctx: ExportContext,
+    orders: OssieDataset,
+    customers: OssieDataset,
+    sales_per_customer: OssieMetric,
+) -> None:
+    relationship = Quick.relationship(
+        "order_customer", "orders", "customers", ["customer_id"], ["missing"]
+    )
+    semantic_model = OssieSemanticModel(
+        name="sales",
+        datasets=[orders, customers],
+        relationships=[relationship],
+        metrics=[sales_per_customer],
+    )
+
+    result = convert_ossie_semantic_model(semantic_model, ctx=ctx)
+
+    assert all(
+        not model.relations and not model.measures
+        for model in _models(result.resources)
+    )
+    assert problems_snapshot(ctx.problems) == snapshot("""\
+[ERROR] Unable to resolve field customers.missing to a Hex ID
+
+[ERROR] Cannot assign metric. Unable to find a relationship between referenced datasets: orders, customers.\
+""")
