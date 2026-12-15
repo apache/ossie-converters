@@ -36,8 +36,8 @@ import org.slf4j.LoggerFactory;
  *
  * <p>Supports both conversion directions:
  * <ul>
- *   <li>Ossie → Salesforce: unwrap expression from dialects structure</li>
- *   <li>Salesforce → Ossie: wrap expression in dialects structure</li>
+ *   <li>Ossie → Salesforce: unwrap expression from nonportable_dialects structure</li>
+ *   <li>Salesforce → Ossie: wrap expression in nonportable_dialects structure</li>
  * </ul>
  *
  */
@@ -107,7 +107,7 @@ public class MetricMappingHandler implements PipelineStep {
 
     /**
      * Ossie metrics have no label field; Salesforce requires one. Default it to apiName,
-     * matching DatasetMappingHandler/SemanticModelMappingHandler, unless custom_extensions
+     * matching DatasetMappingHandler/SemanticModelMappingHandler, unless nonportable_extensions
      * already restored an exact Salesforce label.
      */
     private void applyDefaults(List<Object> sfMetrics) {
@@ -146,7 +146,7 @@ public class MetricMappingHandler implements PipelineStep {
             wrapExpressions(sfMetrics, ossieMetrics);
         }
 
-        // Store unmapped SF properties in custom_extensions
+        // Store unmapped SF properties in nonportable_extensions
         customExtensionHandler.storeUnmappedProperties(outputData, sourceData, allHandledProps, Level.METRICS);
 
         // Cleanup: remove processed structural key
@@ -171,7 +171,7 @@ public class MetricMappingHandler implements PipelineStep {
             MetricExpressionTranslator.Result translated =
                     MetricExpressionTranslator.translate(ossieMetric, resolver);
             sfMetric.put(EXPRESSION, translated.expression());
-            // Exact Salesforce dataType restored from custom_extensions (e.g. "Currency")
+            // Exact Salesforce dataType restored from nonportable_extensions (e.g. "Currency")
             // wins over the Tua compiler's derived type.
             sfMetric.putIfAbsent(DATA_TYPE, translated.dataType());
             sfMetric.put(SYNTAX, SYNTAX_TUA);
@@ -202,7 +202,7 @@ public class MetricMappingHandler implements PipelineStep {
     }
 
     /**
-     * Wraps a simple expression string in Ossie's expression.dialects structure.
+     * Wraps a simple expression string in Ossie's expression.nonportable_dialects structure.
      * Tags expressions with TABLEAU dialect as they come from Salesforce (Tableau CRM).
      */
     private Map<String, Object> wrapExpression(String expressionValue) {
@@ -214,7 +214,7 @@ public class MetricMappingHandler implements PipelineStep {
         dialects.add(dialect);
 
         Map<String, Object> expression = new LinkedHashMap<>();
-        expression.put(DIALECTS, dialects);
+        expression.put(NONPORTABLE_DIALECTS, dialects);
 
         return expression;
     }

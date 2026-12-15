@@ -40,6 +40,7 @@ from .native_converter import (
     _is_plain_name,
     _keys_as_columns,
     _relationship_as_columns,
+    _relationship_from_many_side,
     _simple_source_column,
     convert_auto_ontology_to_ossie,
 )
@@ -158,7 +159,9 @@ def build_ontology_documents(
         for dataset in semantic_model.get("datasets") or []
     ]
     relationships = [
-        _relationship_as_columns(relationship, field_columns)
+        _relationship_from_many_side(
+            _relationship_as_columns(relationship, field_columns)
+        )
         for relationship in semantic_model.get("relationships") or []
     ]
     concepts = _read_concepts(datasets, relationships)
@@ -309,7 +312,9 @@ def _relationships(
             {
                 "name": name,
                 "roles": [role],
-                "multiplicity": "ManyToOne",
+                "multiplicity": (
+                    "OneToOne" if link.get("cardinality") == "OneToOne" else "ManyToOne"
+                ),
                 "verbalizes": [f"{{{concept.name}}} has {{{reference}}}"],
             }
         )
@@ -460,7 +465,7 @@ def _field(concept: _Concept, field_name: str) -> dict[str, Any]:
 
 def _field_column(dataset: dict[str, Any], item: dict[str, Any]) -> str | None:
     """Return the source column a field passes through, if it is one."""
-    dialects = (item.get("expression") or {}).get("dialects") or []
+    dialects = (item.get("expression") or {}).get("nonportable_dialects") or []
     if not dialects:
         return None
     return _simple_source_column(

@@ -77,7 +77,7 @@ def _field(name, dialects, *, label=None, datatype=None, description=None, field
     field: dict = {"name": name}
     if label is not None:
         field["label"] = label
-    field["expression"] = {"dialects": dialects}
+    field["expression"] = {"nonportable_dialects": dialects}
     if datatype is not None:
         field["datatype"] = datatype
     if description is not None:
@@ -102,7 +102,7 @@ def _hand_authored_physical(name, identifier=None, **kwargs):
 
 
 def _metric(name, dialects, *, description=None, metric_stash=None):
-    metric: dict = {"name": name, "expression": {"dialects": dialects}}
+    metric: dict = {"name": name, "expression": {"nonportable_dialects": dialects}}
     if description is not None:
         metric["description"] = description
     if metric_stash is not None:
@@ -366,10 +366,12 @@ class TestJoinPlacementThroughConvert:
     def test_missing_type_and_cardinality_default_rather_than_being_omitted(self):
         # TML requires both keys on every join -- a document with
         # neither stashed must still emit both, never leave one out.
+        # The assumed `type` is the row-preserving one and is reported as an
+        # assumption; `tests/test_join_type_assumed.py` is where that lives.
         result = convert(_ossie_document(self._model_with_join()))
         [orders_entry] = [t for t in result.documents.model.body["model_tables"] if t["name"] == "orders"]
         [join] = orders_entry["joins"]
-        assert join["type"] == "INNER"
+        assert join["type"] == "LEFT_OUTER"
         assert join["cardinality"] == "MANY_TO_ONE"
         assert set(join) == {"with", "on", "type", "cardinality"}
 
@@ -536,13 +538,13 @@ class TestEndpointsSwapWitness:
         log = IssueLog()
         doc = build_model(self._model(relationship), [cust, orders], log)
 
-        # The cardinality falls back with the swap. An Ossie relationship has no
-        # cardinality field -- `from` is the many side, `to` is the one side, so
-        # direction IS cardinality, and the two stashed facts describe one thing.
-        # Keeping the stashed ONE_TO_MANY beside the live (unswapped) orientation
-        # declared the join backwards; ThoughtSpot uses cardinality for fan-out,
-        # so the model returned multiplied rows. This test previously asserted
-        # ONE_TO_MANY here and so pinned that defect.
+        # The cardinality falls back with the swap. This relationship declares
+        # no cardinality, so it is Ossie's default ManyToOne -- `from` is the
+        # many side, `to` is the one side -- and the two stashed facts describe
+        # one thing. Keeping the stashed ONE_TO_MANY beside the live
+        # (unswapped) orientation declared the join backwards; ThoughtSpot uses
+        # cardinality for fan-out, so the model returned multiplied rows. This
+        # test previously asserted ONE_TO_MANY here and so pinned that defect.
         [orders_entry] = [t for t in doc.body["model_tables"] if t["name"] == "ORDERS"]
         assert orders_entry["joins"] == [{
             "with": "CUST",
@@ -717,8 +719,8 @@ class TestFullRoundTripBothEntryPoints:
         # "foreign vendor extension" can meaningfully appear in a
         # TML -> Ossie -> TML round trip, since TML itself has no
         # extension mechanism at all for one to originate from.
-        foreign_entry = {"vendor_name": "DATABRICKS", "data": json.dumps({"note": "unrelated"})}
-        orders_dataset.setdefault("custom_extensions", []).append(foreign_entry)
+        foreign_entry = {"vendor_name": "DATABRICKS", "data": {"note": "unrelated"}}
+        orders_dataset.setdefault("nonportable_extensions", []).append(foreign_entry)
 
         result = convert(ossie_document)
         assert not result.issues.has_errors()
@@ -729,7 +731,7 @@ class TestFullRoundTripBothEntryPoints:
         orders_dataset = next(
             d for d in ossie_document["datasets"] if d["name"] == "ORDERS"
         )
-        assert foreign_entry in orders_dataset["custom_extensions"]
+        assert foreign_entry in orders_dataset["nonportable_extensions"]
 
     def test_both_joins_restore_their_exact_original_condition_type_and_cardinality(self):
         original, _ossie_document, _foreign, result = self._round_trip()
@@ -842,7 +844,7 @@ class TestAliasedSelfJoinEmitsOneTableDocument:
             "source": f"D.S.{source_table}",
             "fields": [{
                 "name": column,
-                "expression": {"dialects": [
+                "expression": {"nonportable_dialects": [
                     {"dialect": "THOUGHTSPOT", "expression": f"[{name}::{column}]"}
                 ]},
             }],
@@ -924,7 +926,7 @@ class TestMergingTwoDatasetsThatShareOneSqlView:
             "name": alias, "source": "SELECT 1",
             "fields": [{
                 "name": column,
-                "expression": {"dialects": [
+                "expression": {"nonportable_dialects": [
                     {"dialect": "THOUGHTSPOT", "expression": f"[{alias}::{column}]"}
                 ]},
             }],
@@ -970,7 +972,7 @@ class TestDeduplicationRefusesUnsafeMerges:
             payload["sql_output_columns"] = {column: column}
         field = {
             "name": column, "datatype": datatype,
-            "expression": {"dialects": [
+            "expression": {"nonportable_dialects": [
                 {"dialect": "THOUGHTSPOT", "expression": f"[{alias}::{column}]"}
             ]},
         }
@@ -1040,7 +1042,7 @@ class TestDeduplicationRefusesUnsafeMerges:
         # this test gave them names and so passed without exercising the path.
         nameless = [
             {"name": "", "source": "",
-             "fields": [{"name": column, "expression": {"dialects": [
+             "fields": [{"name": column, "expression": {"nonportable_dialects": [
                  {"dialect": "THOUGHTSPOT", "expression": f"[::{column}]"}]}}],
              "custom_extensions": [{"vendor_name": "THOUGHTSPOT",
                                     "data": json.dumps({"_v": 1, "connection_name": "C"})}]}
@@ -1066,7 +1068,7 @@ class TestARenamedDatasetDoesNotDangleItsReferences:
     def _dataset(name, stashed_alias, column):
         return {
             "name": name, "source": "D.S.EMPLOYEES",
-            "fields": [{"name": column, "expression": {"dialects": [
+            "fields": [{"name": column, "expression": {"nonportable_dialects": [
                 {"dialect": "THOUGHTSPOT", "expression": f"[{name}::{column}]"}]}}],
             "custom_extensions": [{"vendor_name": "THOUGHTSPOT", "data": json.dumps(
                 {"_v": 1, "connection_name": "C", "tml_name": "EMPLOYEES",
@@ -1123,14 +1125,14 @@ class TestFormulaIdsAreUniqueAcrossBothSources:
         return {
             "version": "0.3.0.dev0", "name": "M",
             "datasets": [{"name": "t", "source": "D.S.T", "fields": [
-                {"name": "a", "expression": {"dialects": [
+                {"name": "a", "expression": {"nonportable_dialects": [
                     {"dialect": "THOUGHTSPOT", "expression": "[t::a]"}]}}]}],
             "metrics": list(metrics),
         }
 
     @staticmethod
     def _metric(name, expression, preserved_id=None):
-        metric = {"name": name, "expression": {"dialects": [
+        metric = {"name": name, "expression": {"nonportable_dialects": [
             {"dialect": "THOUGHTSPOT", "expression": expression}]}}
         if preserved_id:
             metric["custom_extensions"] = [{"vendor_name": "THOUGHTSPOT", "data": json.dumps(
@@ -1214,7 +1216,7 @@ class TestFormulaIdsAreUniqueAcrossBothSources:
         )
         document["datasets"][0]["fields"].append({
             "name": "margin_f", "label": "Margin",
-            "expression": {"dialects": [
+            "expression": {"nonportable_dialects": [
                 {"dialect": "THOUGHTSPOT", "expression": "[t::a] + 1"}]},
         })
         body = convert(document).documents.model.body
@@ -1263,10 +1265,10 @@ class TestAnUnsurfacedFormulaIdIsReservedAgainstMinting:
                 "name": "ds", "source": "D.S.T",
                 "custom_extensions": _stash_ext(connection_name="C", tml_name="T", alias="ds"),
                 "fields": [
-                    {"name": "amount", "expression": {"dialects": [
+                    {"name": "amount", "expression": {"nonportable_dialects": [
                         {"dialect": "THOUGHTSPOT", "expression": "[ds::amount]"}]}},
                     # Minted, not preserved -- and it mints `formula_revenue`.
-                    {"name": "Revenue", "expression": {"dialects": [
+                    {"name": "Revenue", "expression": {"nonportable_dialects": [
                         {"dialect": "THOUGHTSPOT", "expression": "sum ( [ds::amount] )"}]}},
                 ],
             }],

@@ -41,7 +41,7 @@ Ossie input and output use the flat document format: `version`, `name`,
 rejects the legacy `semantic_model` wrapper. Migrate each wrapped model into
 its own document before exporting.
 
-Lightdash-only attributes are stored in `custom_extensions` under the vendor
+Lightdash-only attributes are stored in `nonportable_extensions` under the vendor
 name `LIGHTDASH`. A Lightdash to Ossie to Lightdash round trip restores the
 project exactly, and every other consumer reads the core vocabulary only.
 
@@ -114,7 +114,7 @@ from ossie_lightdash import LightdashToOssieConverter, OssieToLightdashConverter
 result = LightdashToOssieConverter(OssieDialect.BIGQUERY).convert(
     schema_yml, database="analytics_db", schema="marts"
 )
-result.output   # OssieDocument
+result.output   # OssieSemanticModel
 result.issues   # [ConverterIssue(issue_type, element_name), ...]
 
 models = OssieToLightdashConverter(OssieDialect.BIGQUERY).convert_models(document)
@@ -156,23 +156,26 @@ format stores in the extension (`sql_filter`, `group_details`,
 | Model meta without Ossie vocabulary (`label`, `hidden`, `sql_filter`, `group_details`, `default_time_dimension`, `required_filters`, `order_fields_by`) and column meta outside `dimension` and `metrics` (`additional_dimensions`) | Stored in the dataset's or field's `LIGHTDASH` extension (column meta under `column_meta`) and restored on export. Other consumers don't read them. |
 | Bare column names in Lightdash SQL (`SUM(budget_use)`) | Qualified with the dataset when they name one of the model's columns, outside string literals and function names. The extension also records the model under `model`, so an expression that names no dataset can be placed on export. |
 | `${TABLE}.col`, `${col}`, and `${other_model.col}` in Lightdash SQL | `dataset.col` and `other_model.col`. `${alias.col}` is rewritten to the aliased model. `${metric}` is replaced by that metric's expression. |
-| Lightdash presentation attributes (`label`, `format`, `round`, `compact`, `group_label`, `hidden`) | `custom_extensions` with `vendor_name: LIGHTDASH`. The lowercase name from earlier documents is still read. On export, the extension data is merged into the generated definition. Structural keys are protected and can't be overridden: `sql` and `label` on dimensions, `sql` and `description` on metrics, `type` and `percentile` on metrics whose expression is a recognized aggregation, and `join` and `sql_on` on joins. |
+| Lightdash presentation attributes (`label`, `format`, `round`, `compact`, `group_label`, `hidden`) | `nonportable_extensions` with `vendor_name: LIGHTDASH`. The lowercase name from earlier documents is still read. On export, the extension data is merged into the generated definition. Structural keys are protected and can't be overridden: `sql` and `label` on dimensions, `sql` and `description` on metrics, `type` and `percentile` on metrics whose expression is a recognized aggregation, and `join` and `sql_on` on joins. |
 
 ## Dialects
 
 Lightdash SQL is written for the project's warehouse, so `import --dialect`
 labels the emitted expressions with that warehouse's Ossie dialect
 (`BIGQUERY`, `SNOWFLAKE`, `DATABRICKS`). For a warehouse without an Ossie
-dialect, such as Postgres or Redshift, keep the default `ANSI_SQL`. Lightdash
+dialect, keep the default `ANSI_SQL`. Lightdash
 records which warehouse a project runs on, not which SQL subset an expression
-uses, so the converter doesn't label expressions `OSSIE_SQL_2026` on its own.
+uses, so the converter doesn't write the portable top-level `sql` on its own.
 For a project whose SQL is written in the portable language, pass
-`import --dialect OSSIE_SQL_2026`, and the label survives the round trip.
+`import --dialect OSSIE_SQL_2026`: the import writes each expression as the
+top-level `sql`, and the export reads it back.
 `tests/test_portability.py` checks this for the M0-M3 measurements of
 [apache/ossie#576](https://github.com/apache/ossie/issues/576).
 
 `export --dialect` selects that dialect when an expression offers it, then
-`OSSIE_SQL_2026`, then `ANSI_SQL`. When none of these is present, the export
+the top-level `sql`, then `ANSI_SQL`. A `nonportable_dialects` entry labelled
+`OSSIE_SQL_2026` is opaque ([apache/ossie#868](https://github.com/apache/ossie/pull/868)),
+so the export does not read it. When none of these is present, the export
 takes the first dialect offered and reports `DIALECT_UNAVAILABLE`.
 
 The import qualifies bare column references with SQLGlot's parser for the
@@ -181,6 +184,11 @@ parts, function names, literals, comments, and already-qualified references
 are unchanged. A reference inside a nested query keeps its own scope. If
 parsing fails, the SQL keeps its bare names and a `COLUMN_QUALIFICATION_SKIPPED`
 issue identifies the field or metric. Review that expression manually.
+
+For `export --dialect POSTGRES`, the converter rewrites top-level
+`EXTRACT(DAYOFWEEK FROM d)` and `DATE_PART('dayofweek', d)` to use
+PostgreSQL's `isodow` part (Monday = 1, Sunday = 7). An explicit PostgreSQL
+expression still wins. Warehouse expressions keep their original text.
 
 ## Input shape
 
@@ -219,6 +227,14 @@ The two models differ in five places. The converter handles each difference
 the same way: it converts what has vocabulary on both sides, keeps the rest in
 the `LIGHTDASH` extension, and reports whatever another consumer of the
 document won't see.
+
+**Column aggregates.** On export, a simple aggregate such as `SUM(orders.AMOUNT)`
+or the dataset-scoped `SUM(AMOUNT)` can bind to a field declared as `amount`.
+The exporter tries the exact name first, then a unique case-insensitive match.
+An explicit `SUM(source.AMOUNT)` still reads the underlying column.
+On import, a field named `source` hides that qualifier. If a raw column
+would require it, the importer keeps the metric at model scope and reports
+`SOURCE_FIELD_COLLISION` because the metric may read the calculated dimension.
 
 **Scope of metric names.** Lightdash scopes metric names per model and Ossie
 per semantic model, and most Lightdash projects have a `count` on several
@@ -339,8 +355,8 @@ only), `JOIN_TARGET_UNKNOWN`, `METRIC_FILTER_NOT_PORTABLE`,
 On export: `CROSS_DATASET_METRIC_DROPPED`, `FIELD_REFERENCE_UNJOINED`,
 `TIME_ROLE_NOT_REPRESENTABLE`, `DIMENSION_TYPE_DEFAULTED`,
 `COLUMN_META_NOT_REPRESENTABLE`, `CATALOG_MODEL_MISSING`, `DIALECT_UNAVAILABLE`,
-`RELATIONSHIP_COLUMNS_MISMATCHED`, `EXTENSION_DATA_INVALID`,
-`FOREIGN_EXTENSION_IGNORED`, `METRIC_NAME_COLLISION`.
+`RELATIONSHIP_COLUMNS_MISMATCHED`, `FOREIGN_EXTENSION_IGNORED`,
+`METRIC_NAME_COLLISION`.
 
 ## Development
 
@@ -405,3 +421,21 @@ uv run --project ossie/python ossie/validation/validate.py /tmp/ossie-lightdash-
 These checks cover conversion, schema and SQL validation, and Lightdash
 compilation. They don't run warehouse queries or check a deployed project in
 the browser.
+
+### Relationship cardinality
+
+When generating `sql_on`, the exporter resolves each key against the fields
+of its own dataset, ignoring case. The join uses the declared dimension
+names and retains any join alias.
+
+Direct joins import `many-to-one`, `one-to-many`, and `one-to-one` as Ossie
+`ManyToOne`, `OneToMany`, and `OneToOne`, with the declared endpoints and
+composite key order intact. Unsupported cardinalities are reported and the
+whole native join is kept in the Lightdash extension, without inventing its
+direct portable relationship. Chained equality pairs through already joined
+references can still derive separate portable edges; those references also
+remain available to subsequent joins.
+
+Both dbt schema and native model exports honor explicit Ossie cardinality,
+even if older Lightdash metadata says otherwise. Without an explicit value,
+legacy native metadata is retained; otherwise the default is `many-to-one`.

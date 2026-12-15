@@ -95,10 +95,12 @@ ontology:
   - name: firstName
     roles:
     - concept: String
+    verbalizes: ['{Employee} has first name {String}']
     multiplicity: ManyToOne
   - name: lastName
     roles:
     - concept: String
+    verbalizes: ['{Employee} has last name {String}']
     multiplicity: ManyToOne
 - concept: Contractor
   description: Employee with temporary contract.
@@ -133,6 +135,7 @@ ontology:
   - name: description
     roles:
     - concept: String
+    verbalizes: ['{Item} has description {String}']
     multiplicity: ManyToOne
   - name: itemToClass
     roles:
@@ -411,10 +414,12 @@ ontology:
   - name: type
     roles:
     - concept: String
+    verbalizes: ['{Payment} has type {String}']
     multiplicity: ManyToOne
   - name: amount
     roles:
     - concept: Decimal
+    verbalizes: ['{Payment} has amount {Decimal}']
     multiplicity: ManyToOne
 - concept: CardPayment
   description: Payment made by card.
@@ -425,10 +430,12 @@ ontology:
   - name: cardNumber
     roles:
     - concept: String
+    verbalizes: ['{CardPayment} has card number {String}']
     multiplicity: ManyToOne
   - name: cardHolderName
     roles:
     - concept: String
+    verbalizes: ['{CardPayment} has card holder name {String}']
     multiplicity: ManyToOne
 - concept: CashPayment
   description: Payment made in cash.
@@ -439,10 +446,12 @@ ontology:
   - name: cashReceived
     roles:
     - concept: Decimal
+    verbalizes: ['{CashPayment} has cash received {Decimal}']
     multiplicity: ManyToOne
   - name: change
     roles:
     - concept: Decimal
+    verbalizes: ['{CashPayment} has change {Decimal}']
     multiplicity: ManyToOne
 ontology_mappings:
 - name: retail_refactored_mapping
@@ -455,46 +464,46 @@ ontology_mappings:
       fields:
       - name: empNr
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: empNr
         datatype: Integer
       - name: lastName
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: lastName
         datatype: String
       - name: firstName
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: firstName
         datatype: String
       - name: mgr
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: mgr
         datatype: Integer
       - name: addr
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: addr
       - name: city
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: city
       - name: state
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: state
       - name: zip
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: zip
     - name: CONTRACTORS
@@ -502,13 +511,13 @@ ontology_mappings:
       fields:
       - name: empNr
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: empNr
         datatype: Integer
       - name: hourlyRate
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: hourlyRate
         datatype: Integer
@@ -517,13 +526,13 @@ ontology_mappings:
       fields:
       - name: empNr
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: empNr
         datatype: Integer
       - name: salary
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: salary
         datatype: Integer
@@ -532,40 +541,40 @@ ontology_mappings:
       fields:
       - name: storeNr
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: storeNr
         datatype: Integer
       - name: mgr
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: mgr
         datatype: Integer
       - name: region
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: region
         datatype: String
       - name: addr
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: addr
       - name: city
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: city
       - name: state
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: state
       - name: zip
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: zip
     - name: PRODUCTS
@@ -573,31 +582,31 @@ ontology_mappings:
       fields:
       - name: upc
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: upc
         datatype: Integer
       - name: description
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: description
         datatype: String
       - name: classNr
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: classNr
         datatype: Integer
       - name: classLabel
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: classLabel
         datatype: String
       - name: category
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: category
         datatype: String
@@ -606,35 +615,35 @@ ontology_mappings:
       fields:
       - name: txn
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: txn
         datatype: Integer
       - name: sku
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: sku
         datatype: Integer
       - name: terminal
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: terminal
         datatype: Integer
       - name: amt
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: amt
       - name: refundYN
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: refundYN
       - name: timestamp
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: timestamp
     - name: TERMINALS
@@ -642,19 +651,19 @@ ontology_mappings:
       fields:
       - name: id
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: id
         datatype: Integer
       - name: store
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: store
         datatype: Integer
       - name: svcDate
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: svcDate
     - name: LINEITEMS
@@ -662,61 +671,61 @@ ontology_mappings:
       fields:
       - name: quantity
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: quantity
       - name: extendedPrice
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: extendedPrice
         datatype: Decimal
       - name: discount
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: discount
         datatype: Decimal
       - name: tax
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: tax
       - name: orderNr
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: orderNr
         datatype: Integer
       - name: lineItemNr
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: lineItemNr
         datatype: Integer
       - name: upc
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: upc
       - name: status
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: status
       - name: shipMode
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: shipMode
       - name: shipDate
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: shipDate
       - name: receiptDate
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: receiptDate
     - name: ORDERS
@@ -724,18 +733,18 @@ ontology_mappings:
       fields:
       - name: nr
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: nr
         datatype: Integer
       - name: store
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: store
       - name: ordDate
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: ordDate
         datatype: Date
@@ -744,52 +753,52 @@ ontology_mappings:
       fields:
       - name: id
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: id
         datatype: Integer
       - name: orderNr
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: orderNr
       - name: paymentDate
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: paymentDate
       - name: amount
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: amount
         datatype: Decimal
       - name: type
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: type
         datatype: String
       - name: cardNumber
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: cardNumber
         datatype: String
       - name: cardExpiry
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: cardExpiry
       - name: cardHolderName
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: cardHolderName
         datatype: String
       - name: cashReceived
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: cashReceived
         datatype: Decimal
@@ -798,31 +807,31 @@ ontology_mappings:
       fields:
       - name: item_nr
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: item_nr
         datatype: Integer
       - name: store_nr
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: store_nr
         datatype: Integer
       - name: week_nr
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: week_nr
         datatype: Integer
       - name: sls
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: sls
         datatype: Decimal
       - name: returns
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: returns
         datatype: Decimal

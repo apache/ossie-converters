@@ -17,15 +17,16 @@
 
 """Apache Ossie semantic model -> Cube data model."""
 
-from textwrap import dedent
+from pathlib import Path
+from textwrap import dedent, indent
 
 import pytest
-from _util import by_name, expr_of, model_of, parse
+from _util import by_name, expr_of, model_of, parse, stash_of
 
+from _util import import_model_scoped as convert_cube_to_ossie
 from ossie_cube import (
     ConversionError,
     IssueType,
-    convert_cube_to_ossie,
     convert_ossie_to_cube,
 )
 from ossie_cube._common import OSSIE_VERSION
@@ -51,13 +52,19 @@ _ORDERS = (
     "    fields:\n"
     "    - name: id\n"
     "      expression:\n"
-    "        dialects:\n"
+    "        nonportable_dialects:\n"
     "        - dialect: ANSI_SQL\n"
     "          expression: id\n"
     "      datatype: Integer\n"
+    "    - name: user_id\n"
+    "      expression: {nonportable_dialects: [{dialect: ANSI_SQL, expression: user_id}]}\n"
+    "      datatype: Integer\n"
+    "    - name: region\n"
+    "      expression: {nonportable_dialects: [{dialect: ANSI_SQL, expression: region}]}\n"
+    "      datatype: String\n"
     "    - name: amount\n"
     "      expression:\n"
-    "        dialects:\n"
+    "        nonportable_dialects:\n"
     "        - dialect: ANSI_SQL\n"
     "          expression: amount\n"
     "      datatype: Decimal\n"
@@ -116,13 +123,13 @@ def test_computed_dimension_sql_qualifies_its_columns():
         "    fields:\n"
         "    - name: c_first_name\n"
         "      expression:\n"
-        "        dialects:\n"
+        "        nonportable_dialects:\n"
         "        - dialect: ANSI_SQL\n"
         "          expression: c_first_name\n"
         "      datatype: String\n"
         "    - name: full_name\n"
         "      expression:\n"
-        "        dialects:\n"
+        "        nonportable_dialects:\n"
         "        - dialect: ANSI_SQL\n"
         "          expression: c_first_name || ' ' || c_last_name\n"
         "      datatype: String\n"
@@ -170,7 +177,7 @@ def test_every_dimension_declares_a_type():
         "    fields:\n"
         "    - name: note\n"
         "      expression:\n"
-        "        dialects:\n"
+        "        nonportable_dialects:\n"
         "        - dialect: ANSI_SQL\n"
         "          expression: note\n"
     )
@@ -198,7 +205,7 @@ def test_datatype_maps_to_cube_type(datatype, expected):
         "    fields:\n"
         "    - name: f\n"
         "      expression:\n"
-        "        dialects:\n"
+        "        nonportable_dialects:\n"
         "        - dialect: ANSI_SQL\n"
         "          expression: f\n"
         f"      datatype: {datatype}\n"
@@ -216,7 +223,7 @@ def test_is_time_on_a_non_temporal_datatype_is_reported():
         "    fields:\n"
         "    - name: d_year\n"
         "      expression:\n"
-        "        dialects:\n"
+        "        nonportable_dialects:\n"
         "        - dialect: ANSI_SQL\n"
         "          expression: d_year\n"
         "      datatype: Integer\n"
@@ -231,7 +238,7 @@ def test_is_time_on_a_non_temporal_datatype_is_reported():
     assert "temporal role is not carried" in detail
 
 
-def test_primary_key_column_without_a_field_is_synthesized():
+def test_legacy_primary_key_without_a_declared_field_is_private_and_reported():
     ds = (
         "  - name: orders\n"
         "    source: t\n"
@@ -240,19 +247,16 @@ def test_primary_key_column_without_a_field_is_synthesized():
         "    fields:\n"
         "    - name: amount\n"
         "      expression:\n"
-        "        dialects:\n"
+        "        nonportable_dialects:\n"
         "        - dialect: ANSI_SQL\n"
         "          expression: amount\n"
         "      datatype: Decimal\n"
     )
     files, issues = convert_ossie_to_cube(_ossie(ds))
-    dims = by_name(_cubes(files)["orders"]["dimensions"])
-    assert dims["ticket_no"] == {
-        "name": "ticket_no", "sql": "ticket_no", "type": "string",
-        "primary_key": True, "public": False,
-        "meta": {"ossie": {"synthetic_key": True}}}
-    # `type: string` is chosen by the converter, not carried by Ossie.
-    assert issues.of_type(IssueType.APPROXIMATED)
+    dim = by_name(_cubes(files)["orders"]["dimensions"])["ticket_no"]
+    assert dim["primary_key"] is True and dim["public"] is False
+    assert any("ticket_no" in i.detail and "legacy source column" in i.detail
+               for i in issues.of_type(IssueType.APPROXIMATED))
 
 
 def test_field_name_is_sanitized_and_collisions_are_rejected():
@@ -262,12 +266,12 @@ def test_field_name_is_sanitized_and_collisions_are_rejected():
         "    fields:\n"
         "    - name: Order Status\n"
         "      expression:\n"
-        "        dialects:\n"
+        "        nonportable_dialects:\n"
         "        - dialect: ANSI_SQL\n"
         "          expression: status\n"
         "    - name: order status\n"
         "      expression:\n"
-        "        dialects:\n"
+        "        nonportable_dialects:\n"
         "        - dialect: ANSI_SQL\n"
         "          expression: status2\n"
     )
@@ -286,12 +290,12 @@ def test_field_collision_is_rejected_before_any_metric_is_placed():
         "    fields:\n"
         "    - name: Order Status\n"
         "      expression:\n"
-        "        dialects:\n"
+        "        nonportable_dialects:\n"
         "        - dialect: ANSI_SQL\n"
         "          expression: status\n"
         "    - name: order status\n"
         "      expression:\n"
-        "        dialects:\n"
+        "        nonportable_dialects:\n"
         "        - dialect: ANSI_SQL\n"
         "          expression: status2\n"
     )
@@ -307,7 +311,7 @@ def test_missing_dialect_drops_the_field_with_an_issue():
         "    fields:\n"
         "    - name: f\n"
         "      expression:\n"
-        "        dialects:\n"
+        "        nonportable_dialects:\n"
         "        - dialect: MDX\n"
         "          expression: '[f]'\n"
     )
@@ -323,7 +327,7 @@ def test_preferred_dialect_wins_over_ansi():
         "    fields:\n"
         "    - name: email\n"
         "      expression:\n"
-        "        dialects:\n"
+        "        nonportable_dialects:\n"
         "        - dialect: ANSI_SQL\n"
         "          expression: LOWER(email)\n"
         "        - dialect: SNOWFLAKE\n"
@@ -345,10 +349,13 @@ _TWO_DATASETS = _ORDERS + (
     "    fields:\n"
     "    - name: id\n"
     "      expression:\n"
-    "        dialects:\n"
+    "        nonportable_dialects:\n"
     "        - dialect: ANSI_SQL\n"
     "          expression: id\n"
     "      datatype: Integer\n"
+    "    - name: region\n"
+    "      expression: {nonportable_dialects: [{dialect: ANSI_SQL, expression: region}]}\n"
+    "      datatype: String\n"
 )
 _REL = ("  relationships:\n"
         "  - name: orders_to_users\n"
@@ -367,6 +374,77 @@ def test_relationship_lands_on_the_many_side_as_many_to_one():
                     "relationship": "many_to_one"}
     # The one side declares nothing; Cube needs the join on one side only.
     assert "joins" not in _cubes(files, "model/cubes/users.yml")["users"]
+
+
+def test_credit_metric_join_preserves_one_to_many():
+    """Cube needs the one-to-many join to sum each qualifying customer's credit once.
+
+    A customer with 1,000 in credit and three qualifying orders plus a
+    customer with 2,000 in credit and one order should total 3,000.
+    """
+    model = Path(__file__).with_name("fixtures") / "credit_fanout.ossie.yaml"
+    files, _ = convert_ossie_to_cube(model.read_text(encoding="utf-8"))
+    customer = _cubes(files, "model/cubes/customer.yml")["customer"]
+    assert customer["joins"] == [{
+        "name": "orders",
+        "sql": "{CUBE}.customer_id = {orders}.order_customer_id",
+        "relationship": "one_to_many",
+    }]
+    credit = by_name(customer["measures"])["total_credit"]
+    assert (credit["type"], credit["sql"]) == ("sum", "{CUBE}.credit_limit")
+
+
+@pytest.mark.parametrize(("cardinality", "expected"), [
+    ("ManyToOne", "many_to_one"),
+    ("OneToOne", "one_to_one"),
+])
+def test_portable_cardinality_is_relative_to_from(cardinality, expected):
+    rel = _REL + f"    cardinality: {cardinality}\n"
+    files, _ = convert_ossie_to_cube(_ossie(_TWO_DATASETS, rel))
+    assert _cubes(files)["orders"]["joins"][0]["relationship"] == expected
+
+
+@pytest.mark.parametrize(("cardinality", "expected"), [
+    ("ManyToOne", "one_to_many"),
+    ("OneToMany", "many_to_one"),
+    ("OneToOne", "one_to_one"),
+])
+def test_portable_cardinality_follows_restored_cube_join_direction(cardinality, expected):
+    rel = _REL + indent(dedent(f"""\
+        cardinality: {cardinality}
+        nonportable_extensions:
+          - vendor_name: CUBE
+            data:
+              declared_on: users
+              relationship: has_many
+        """), "    ")
+    files, _ = convert_ossie_to_cube(_ossie(_TWO_DATASETS, rel))
+    assert _cubes(files, "model/cubes/users.yml")["users"]["joins"] == [{
+        "name": "orders",
+        "sql": "{CUBE}.id = {orders}.user_id",
+        "relationship": expected,
+    }]
+
+
+def test_renamed_native_declaring_cube_does_not_hide_portable_cardinality():
+    rel = _REL + indent(dedent("""\
+        cardinality: OneToOne
+        nonportable_extensions:
+          - vendor_name: CUBE
+            data:
+              declared_on: old_users
+              relationship: has_many
+        """), "    ")
+    files, issues = convert_ossie_to_cube(_ossie(_TWO_DATASETS, rel))
+    assert _cubes(files)["orders"]["joins"][0]["relationship"] == "one_to_one"
+    assert issues.of_type(IssueType.APPROXIMATED)
+
+
+@pytest.mark.parametrize("value", ["[OneToMany]", "ManyToMany", "null"])
+def test_invalid_portable_cardinality_is_rejected(value):
+    rel = _REL + f"    cardinality: {value}\n"
+    with pytest.raises(ConversionError, match="cardinality"):
+        convert_ossie_to_cube(_ossie(_TWO_DATASETS, rel))
 
 
 def test_composite_relationship_becomes_an_and_chain():
@@ -398,7 +476,7 @@ def _metric(name, expr):
     return ("  metrics:\n"
             f"  - name: {name}\n"
             "    expression:\n"
-            "      dialects:\n"
+            "      nonportable_dialects:\n"
             "      - dialect: ANSI_SQL\n"
             f"        expression: {expr}\n")
 
@@ -484,7 +562,7 @@ def _metrics(*pairs):
     for name, expr in pairs:
         out += [f"  - name: {name}",
                 "    expression:",
-                "      dialects:",
+                "      nonportable_dialects:",
                 "      - dialect: ANSI_SQL",
                 f"        expression: {expr}"]
     return "\n".join(out) + "\n"
@@ -548,13 +626,13 @@ def test_the_metric_namespace_wins_over_field_attribution():
         "    fields:\n"
         "    - name: id\n"
         "      expression:\n"
-        "        dialects:\n"
+        "        nonportable_dialects:\n"
         "        - dialect: ANSI_SQL\n"
         "          expression: id\n"
         "      datatype: Integer\n"
         "    - name: score\n"
         "      expression:\n"
-        "        dialects:\n"
+        "        nonportable_dialects:\n"
         "        - dialect: ANSI_SQL\n"
         "          expression: score\n"
         "      datatype: Decimal\n"
@@ -596,17 +674,17 @@ def test_a_metric_referencing_a_dropped_metric_is_dropped_too():
         "  metrics:\n"
         "  - name: tableau_only\n"
         "    expression:\n"
-        "      dialects:\n"
+        "      nonportable_dialects:\n"
         "      - dialect: TABLEAU\n"
         "        expression: SUM([Amount])\n"
         "  - name: doubled\n"
         "    expression:\n"
-        "      dialects:\n"
+        "      nonportable_dialects:\n"
         "      - dialect: ANSI_SQL\n"
         "        expression: tableau_only * 2\n"
         "  - name: quadrupled\n"
         "    expression:\n"
-        "      dialects:\n"
+        "      nonportable_dialects:\n"
         "      - dialect: ANSI_SQL\n"
         "        expression: doubled * 2\n"
     )
@@ -857,10 +935,10 @@ def test_metric_lands_on_the_dataset_its_expression_references():
 def test_two_metrics_colliding_on_one_cube_are_rejected():
     metrics = ("  metrics:\n"
                "  - name: Total Amount\n"
-               "    expression:\n      dialects:\n      - dialect: ANSI_SQL\n"
+               "    expression:\n      nonportable_dialects:\n      - dialect: ANSI_SQL\n"
                "        expression: SUM(orders.amount)\n"
                "  - name: total amount\n"
-               "    expression:\n      dialects:\n      - dialect: ANSI_SQL\n"
+               "    expression:\n      nonportable_dialects:\n      - dialect: ANSI_SQL\n"
                "        expression: SUM(orders.id)\n")
     with pytest.raises(ConversionError, match="two metrics map to measure"):
         convert_ossie_to_cube(_ossie(_ORDERS, metrics=metrics))
@@ -880,6 +958,47 @@ def test_generated_view_is_rooted_at_the_fk_sink():
     ]
 
 
+def test_generated_view_follows_restored_non_equi_join():
+    datasets = _ORDERS + (
+        "    nonportable_extensions:\n"
+        "    - vendor_name: CUBE\n"
+        "      data:\n"
+        "        extra_joins:\n"
+        "        - index: 0\n"
+        "          join: {name: users, sql: '{CUBE}.id >= {users}.id', relationship: many_to_one}\n"
+    ) + _TWO_DATASETS[len(_ORDERS):]
+    files, issues = convert_ossie_to_cube(_ossie(datasets), base_cube="orders")
+    paths = [entry["join_path"] for entry in parse(files["model/views/shop.yml"])["views"][0]["cubes"]]
+    assert paths == ["orders", "orders.users"]
+    assert _cubes(files)["orders"]["joins"][0]["name"] == "users"
+    assert not any("left out of the generated view" in i.detail
+                   for i in issues.of_type(IssueType.APPROXIMATED))
+
+
+def test_generated_view_with_extra_join_is_recognized_on_import():
+    datasets = _ORDERS + (
+        "    nonportable_extensions:\n"
+        "    - vendor_name: CUBE\n"
+        "      data:\n"
+        "        extra_joins:\n"
+        "        - index: 0\n"
+        "          join: {name: payments, sql: '{CUBE}.id >= {payments}.id', relationship: many_to_one}\n"
+    ) + _TWO_DATASETS[len(_ORDERS):] + (
+        "  - name: payments\n    source: sales.public.payments\n"
+        "    primary_key: [id]\n    fields:\n    - name: id\n      datatype: Integer\n"
+        "      expression: {nonportable_dialects: [{dialect: ANSI_SQL, expression: id}]}\n"
+    )
+    relationships = _REL + (
+        "  - name: users_to_payments\n    from: users\n    to: payments\n"
+        "    from_columns: [id]\n    to_columns: [id]\n"
+    )
+    files, _ = convert_ossie_to_cube(_ossie(datasets, relationships))
+    paths = [entry["join_path"] for entry in parse(files["model/views/shop.yml"])["views"][0]["cubes"]]
+    assert paths == ["orders", "orders.payments", "orders.users"]
+    imported, _ = convert_cube_to_ossie(files)
+    assert "views" not in stash_of(parse(imported))
+
+
 def test_ambiguous_base_cube_is_rejected_and_the_hint_resolves_it():
     two_facts = _TWO_DATASETS  # no relationships at all
     with pytest.raises(ConversionError, match="no relationships"):
@@ -892,6 +1011,74 @@ def test_ambiguous_base_cube_is_rejected_and_the_hint_resolves_it():
 def test_unknown_base_cube_is_rejected():
     with pytest.raises(ConversionError, match="not a dataset"):
         convert_ossie_to_cube(_ossie(_TWO_DATASETS, _REL), base_cube="nope")
+
+
+_REL_DECLARED_ON_USERS = _REL + indent(dedent("""\
+    nonportable_extensions:
+      - vendor_name: CUBE
+        data:
+          declared_on: users
+          relationship: one_to_many
+    """), "    ")
+
+
+def test_generated_view_follows_a_join_declared_on_to():
+    """Cube follows a join only from the cube it is declared on. Rooted at `from`,
+    this view's `orders.users` path ran against the join, and Cube 1.7.22 rejected
+    every query on it ("Can't find join path")."""
+    files, _ = convert_ossie_to_cube(_ossie(_TWO_DATASETS, _REL_DECLARED_ON_USERS))
+    assert _cubes(files, "model/cubes/users.yml")["users"]["joins"][0]["name"] == "orders"
+    view = parse(files["model/views/shop.yml"])["views"][0]
+    assert view["cubes"] == [
+        {"join_path": "users", "includes": "*"},
+        {"join_path": "users.orders", "includes": "*", "prefix": True},
+    ]
+
+
+def test_a_cross_cube_model_metric_lands_on_the_view_root():
+    """The model's base cube hosts a metric spanning several cubes, and it is the
+    root of the generated view, so both follow the declared join direction."""
+    metrics = ("  metrics:\n  - name: amount_per_user\n    expression:\n"
+               "      sql: SUM(orders.amount) / COUNT(users.id)\n")
+    files, _ = convert_ossie_to_cube(
+        _ossie(_TWO_DATASETS, _REL_DECLARED_ON_USERS, metrics))
+    users = _cubes(files, "model/cubes/users.yml")["users"]
+    assert "amount_per_user" in by_name(users["measures"])
+    orders = _cubes(files)["orders"]
+    assert "amount_per_user" not in by_name(orders.get("measures") or [])
+
+
+def test_a_base_cube_against_the_join_direction_leaves_the_cube_out_and_says_so():
+    """`--base-cube users` with the join declared on orders: a `users.orders` path
+    runs against the join and Cube cannot query it, so orders is left out of the
+    view, with an issue rather than silently."""
+    files, issues = convert_ossie_to_cube(_ossie(_TWO_DATASETS, _REL), base_cube="users")
+    view = parse(files["model/views/shop.yml"])["views"][0]
+    assert view["cubes"] == [{"join_path": "users", "includes": "*"}]
+    [issue] = [i for i in issues.of_type(IssueType.APPROXIMATED)
+               if i.element_name == "view 'shop'"]
+    assert "orders" in issue.detail and "declared" in issue.detail
+
+
+def test_two_one_to_many_dimensions_still_need_a_base_cube():
+    """Both joins are declared on the `from` (one) side, so no cube reaches the
+    other two along them, and no single view root exists."""
+    datasets = _TWO_DATASETS + (
+        "  - name: products\n"
+        "    source: sales.public.products\n"
+        "    primary_key: [id]\n"
+        "    fields:\n"
+        "    - name: id\n"
+        "      expression: {sql: id}\n")
+    rels = ("  relationships:\n"
+            "  - name: users_to_orders\n    from: users\n    to: orders\n"
+            "    from_columns: [id]\n    to_columns: [user_id]\n"
+            "    cardinality: OneToMany\n"
+            "  - name: products_to_orders\n    from: products\n    to: orders\n"
+            "    from_columns: [id]\n    to_columns: [id]\n"
+            "    cardinality: OneToMany\n")
+    with pytest.raises(ConversionError, match="multiple candidate base cubes"):
+        convert_ossie_to_cube(_ossie(datasets, rels))
 
 
 def test_synonyms_reach_cube_as_prose_and_are_parked_structurally():
@@ -908,7 +1095,7 @@ def test_synonyms_reach_cube_as_prose_and_are_parked_structurally():
         "    fields:\n"
         "    - name: id\n"
         "      expression:\n"
-        "        dialects:\n"
+        "        nonportable_dialects:\n"
         "        - dialect: ANSI_SQL\n"
         "          expression: id\n"
         "      datatype: Integer\n"
@@ -945,9 +1132,9 @@ def test_a_stashed_path_may_not_escape_the_output_directory(key, path):
     else:
         stash["cube_files"] = {"orders": path}
     ossie = _ossie(_ORDERS) + (
-        "custom_extensions:\n"
+        "nonportable_extensions:\n"
         "- vendor_name: CUBE\n"
-        f"  data: '{json.dumps(stash)}'\n")
+        f"  data: {json.dumps(stash)}\n")
     with pytest.raises(ConversionError, match="absolute|escapes the output|NUL byte"):
         convert_ossie_to_cube(ossie)
 
@@ -965,7 +1152,7 @@ def test_a_metric_datatype_survives_the_round_trip():
     for the count family -- so anything else has to be parked or it is lost."""
     ossie = _ossie(_ORDERS, metrics=(
         "  metrics:\n  - name: total\n    datatype: Decimal\n"
-        "    expression:\n      dialects:\n      - dialect: ANSI_SQL\n"
+        "    expression:\n      nonportable_dialects:\n      - dialect: ANSI_SQL\n"
         "        expression: SUM(orders.amount)\n"))
     files, _ = convert_ossie_to_cube(ossie)
     measure = _cubes(files)["orders"]["measures"][0]
@@ -977,7 +1164,7 @@ def test_a_metric_datatype_survives_the_round_trip():
 def test_a_count_metric_datatype_is_not_parked_because_import_infers_it():
     ossie = _ossie(_ORDERS, metrics=(
         "  metrics:\n  - name: n\n    datatype: Integer\n"
-        "    expression:\n      dialects:\n      - dialect: ANSI_SQL\n"
+        "    expression:\n      nonportable_dialects:\n      - dialect: ANSI_SQL\n"
         "        expression: COUNT(DISTINCT orders.id)\n"))
     files, _ = convert_ossie_to_cube(ossie)
     assert "meta" not in _cubes(files)["orders"]["measures"][0]
@@ -988,15 +1175,15 @@ def test_relationship_extensions_are_parked_on_the_declaring_cube():
     extensions have nowhere to go on the join itself. They used to vanish silently."""
     rel = ("  relationships:\n  - name: r\n    from: orders\n    to: users\n"
            "    from_columns: [user_id]\n    to_columns: [id]\n"
-           "    custom_extensions:\n    - vendor_name: DBT\n      data: keep-me\n")
+           "    nonportable_extensions:\n    - vendor_name: DBT\n      data: {note: keep-me}\n")
     files, issues = convert_ossie_to_cube(_ossie(_TWO_DATASETS, rel))
     parked = _cubes(files)["orders"]["meta"]["ossie"]["join_extensions"]
-    assert parked["users"] == [{"vendor_name": "DBT", "data": "keep-me"}]
+    assert parked["users"] == [{"vendor_name": "DBT", "data": {"note": "keep-me"}}]
     assert issues.of_type(IssueType.PARKED_IN_META)
     # And they come back onto the relationship.
     ossie2, _ = convert_cube_to_ossie(files)
-    restored = model_of(ossie2)["relationships"][0]["custom_extensions"]
-    assert {"vendor_name": "DBT", "data": "keep-me"} in restored
+    restored = model_of(ossie2)["relationships"][0]["nonportable_extensions"]
+    assert {"vendor_name": "DBT", "data": {"note": "keep-me"}} in restored
 
 
 # --- review round three ----------------------------------------------------------
@@ -1026,11 +1213,11 @@ def test_a_metric_over_a_field_with_no_usable_dialect_is_dropped_too():
         "    primary_key:\n    - id\n"
         "    fields:\n"
         "    - name: id\n"
-        "      expression:\n        dialects:\n"
+        "      expression:\n        nonportable_dialects:\n"
         "        - dialect: ANSI_SQL\n          expression: id\n"
         "      datatype: Integer\n"
         "    - name: legacy_amount\n"
-        "      expression:\n        dialects:\n"
+        "      expression:\n        nonportable_dialects:\n"
         "        - dialect: TABLEAU\n          expression: amount\n"
         "      datatype: Decimal\n"
     )
@@ -1050,7 +1237,7 @@ def test_a_generated_part_name_avoids_an_existing_dimension():
         "      datatype: Decimal\n",
         "      datatype: Decimal\n"
         "    - name: ratio_part_1\n"
-        "      expression:\n        dialects:\n"
+        "      expression:\n        nonportable_dialects:\n"
         "        - dialect: ANSI_SQL\n          expression: ratio_part_1\n"
         "      datatype: Decimal\n", 1)
     files, _ = convert_ossie_to_cube(_ossie(ds, _REL, _metric(
@@ -1104,17 +1291,17 @@ def test_a_generated_view_excludes_members_a_prefix_cannot_disambiguate():
         "    source: shop.public.orders\n"
         "    primary_key:\n    - id\n"
         "    fields:\n"
-        "    - name: id\n      expression:\n        dialects:\n"
+        "    - name: id\n      expression:\n        nonportable_dialects:\n"
         "        - dialect: ANSI_SQL\n          expression: id\n"
         "      datatype: Integer\n"
-        "    - name: users_id\n      expression:\n        dialects:\n"
+        "    - name: users_id\n      expression:\n        nonportable_dialects:\n"
         "        - dialect: ANSI_SQL\n          expression: users_id\n"
         "      datatype: Integer\n"
         "  - name: users\n"
         "    source: shop.public.users\n"
         "    primary_key:\n    - id\n"
         "    fields:\n"
-        "    - name: id\n      expression:\n        dialects:\n"
+        "    - name: id\n      expression:\n        nonportable_dialects:\n"
         "        - dialect: ANSI_SQL\n          expression: id\n"
         "      datatype: Integer\n"
     )
@@ -1147,11 +1334,11 @@ def test_a_reference_may_use_either_the_ossie_or_the_cube_name(reference, expect
         "- name: Order Items\n"
         "  source: shop.public.oi\n"
         "  fields:\n"
-        "  - name: Gross Amount\n    expression:\n      dialects:\n"
+        "  - name: Gross Amount\n    expression:\n      nonportable_dialects:\n"
         "      - dialect: ANSI_SQL\n        expression: gross_raw * 2\n"
         "    datatype: Decimal\n"
         "metrics:\n"
-        "- name: m\n  expression:\n    dialects:\n"
+        "- name: m\n  expression:\n    nonportable_dialects:\n"
         f"    - dialect: ANSI_SQL\n      expression: SUM({reference})\n"
     )
     files, _ = convert_ossie_to_cube(ossie)
@@ -1167,10 +1354,10 @@ def test_a_quoted_reference_to_a_dropped_field_drops_its_metric_too():
         "    source: shop.public.orders\n"
         "    primary_key:\n    - id\n"
         "    fields:\n"
-        "    - name: id\n      expression:\n        dialects:\n"
+        "    - name: id\n      expression:\n        nonportable_dialects:\n"
         "        - dialect: ANSI_SQL\n          expression: id\n"
         "      datatype: Integer\n"
-        "    - name: legacy_amount\n      expression:\n        dialects:\n"
+        "    - name: legacy_amount\n      expression:\n        nonportable_dialects:\n"
         "        - dialect: TABLEAU\n          expression: amount\n"
         "      datatype: Decimal\n"
     )
@@ -1193,9 +1380,9 @@ def test_mapping_form_stashed_segments_are_reserved_and_checked():
     ds = _TWO_DATASETS.replace(
         "      datatype: Decimal\n",
         "      datatype: Decimal\n"
-        "    custom_extensions:\n"
+        "    nonportable_extensions:\n"
         "    - vendor_name: CUBE\n"
-        f"      data: '{json.dumps(stash)}'\n", 1)
+        f"      data: {json.dumps(stash)}\n", 1)
     files, _ = convert_ossie_to_cube(_ossie(ds, _REL, _metric(
         "ratio", "SUM(orders.amount) / COUNT(DISTINCT users.id)")))
     cube = _cubes(files)["orders"]
@@ -1215,11 +1402,11 @@ def test_a_name_that_must_be_quoted_resolves_when_quoted_exactly():
         "- name: Order Items\n"
         "  source: shop.public.oi\n"
         "  fields:\n"
-        "  - name: Gross Amount\n    expression:\n      dialects:\n"
+        "  - name: Gross Amount\n    expression:\n      nonportable_dialects:\n"
         "      - dialect: ANSI_SQL\n        expression: gross_raw * 2\n"
         "    datatype: Decimal\n"
         "metrics:\n"
-        "- name: m\n  expression:\n    dialects:\n"
+        "- name: m\n  expression:\n    nonportable_dialects:\n"
         '      - dialect: ANSI_SQL\n        expression: SUM("Order Items"."Gross Amount")\n'
     )
     files, _ = convert_ossie_to_cube(ossie)
@@ -1235,7 +1422,7 @@ def test_a_plain_field_reference_is_canonicalized_to_its_column():
         "  - name: orders\n"
         "    source: shop.public.orders\n"
         "    fields:\n"
-        "    - name: amount\n      expression:\n        dialects:\n"
+        "    - name: amount\n      expression:\n        nonportable_dialects:\n"
         "        - dialect: ANSI_SQL\n          expression: amount\n"
         "      datatype: Decimal\n"
     )
@@ -1256,20 +1443,20 @@ def test_a_mapping_form_segment_is_counted_when_disambiguating_a_view():
         "    source: shop.public.orders\n"
         "    primary_key:\n    - id\n"
         "    fields:\n"
-        "    - name: id\n      expression:\n        dialects:\n"
+        "    - name: id\n      expression:\n        nonportable_dialects:\n"
         "        - dialect: ANSI_SQL\n          expression: id\n"
         "      datatype: Integer\n"
-        "    - name: user_id\n      expression:\n        dialects:\n"
+        "    - name: user_id\n      expression:\n        nonportable_dialects:\n"
         "        - dialect: ANSI_SQL\n          expression: user_id\n"
         "      datatype: Integer\n"
-        "    custom_extensions:\n"
+        "    nonportable_extensions:\n"
         "    - vendor_name: CUBE\n"
-        f"      data: '{json.dumps(stash)}'\n"
+        f"      data: {json.dumps(stash)}\n"
         "  - name: users\n"
         "    source: shop.public.users\n"
         "    primary_key:\n    - id\n"
         "    fields:\n"
-        "    - name: id\n      expression:\n        dialects:\n"
+        "    - name: id\n      expression:\n        nonportable_dialects:\n"
         "        - dialect: ANSI_SQL\n          expression: id\n"
         "      datatype: Integer\n"
     )
@@ -1300,8 +1487,7 @@ def test_a_model_with_only_a_warehouse_dialect_still_converts():
     Cube compiles, so nothing downstream noticed either."""
     files, issues = convert_ossie_to_cube(_databricks_ossie())
     cube = _cubes(files)["orders"]
-    assert [d["name"] for d in cube["dimensions"]] == [
-        "o_orderkey", "o_custkey", "o_orderdate"]
+    assert [d["name"] for d in cube["dimensions"]] == ["o_custkey", "o_orderkey", "o_orderdate"]
     assert [m["name"] for m in cube["measures"]] == ["total_revenue", "order_count"]
     # Reported, because Cube will pass that SQL to whatever the data source is.
     assert any("first warehouse dialect on offer" in i.detail
@@ -1315,7 +1501,7 @@ def test_a_non_sql_dialect_is_still_not_usable():
         "  - name: orders\n"
         "    source: shop.public.orders\n"
         "    fields:\n"
-        "    - name: note\n      expression:\n        dialects:\n"
+        "    - name: note\n      expression:\n        nonportable_dialects:\n"
         "        - dialect: TABLEAU\n          expression: note\n"
     )
     files, issues = convert_ossie_to_cube(_ossie(ds))
@@ -1360,7 +1546,7 @@ def test_any_warehouse_dialect_alone_is_enough_to_convert(dialect):
         "    source: shop.public.orders\n"
         "    primary_key:\n    - id\n"
         "    fields:\n"
-        "    - name: id\n      expression:\n        dialects:\n"
+        "    - name: id\n      expression:\n        nonportable_dialects:\n"
         f"        - dialect: {dialect}\n          expression: id\n"
         "      datatype: Integer\n"
     )
@@ -1373,42 +1559,33 @@ def test_any_warehouse_dialect_alone_is_enough_to_convert(dialect):
                for i in issues.of_type(IssueType.APPROXIMATED))
 
 
-def test_ossie_sql_converts_and_keeps_its_label():
-    """OSSIE_SQL_2026 is Ossie's portable SQL, so it is used as readily as ANSI_SQL --
-    no fallback issue -- and its label survives the round trip."""
-    ds = (
-        "  - name: orders\n"
-        "    source: shop.public.orders\n"
-        "    primary_key:\n    - id\n"
-        "    fields:\n"
-        "    - name: id\n      expression:\n        dialects:\n"
-        "        - dialect: OSSIE_SQL_2026\n          expression: id\n"
-        "      datatype: Integer\n"
-    )
-    ossie = _ossie(ds)
-    files, issues = convert_ossie_to_cube(ossie)
-    assert [d["name"] for d in _cubes(files)["orders"]["dimensions"]] == ["id"]
-    assert not issues.of_type(IssueType.APPROXIMATED)
-    back = model_of(convert_cube_to_ossie(files)[0])
-    assert back["datasets"][0]["fields"][0]["expression"] == {
-        "dialects": [{"dialect": "OSSIE_SQL_2026", "expression": "id"}]}
+@pytest.mark.parametrize("dialect", ["OSSIE_SQL_2026", "ossie_sql_2026"])
+def test_an_opaque_entry_cannot_supply_a_field_even_when_requested(dialect):
+    ds = _ORDERS.replace("dialect: ANSI_SQL, expression: region",
+                         f"dialect: {dialect}, expression: wrong_column")
+    files, issues = convert_ossie_to_cube(_ossie(ds), dialect=dialect)
+    assert "region" not in by_name(_cubes(files)["orders"]["dimensions"])
+    assert [i.element_name for i in issues.of_type(IssueType.NO_USABLE_DIALECT)] == ["orders.region"]
 
 
-def test_ansi_sql_is_preferred_over_ossie_sql():
+def test_opaque_ossie_entry_never_outranks_sql_or_a_warehouse():
     from ossie_cube._common import pick_expression
-    expression = {"dialects": [
-        {"dialect": "OSSIE_SQL_2026", "expression": "a"},
-        {"dialect": "ANSI_SQL", "expression": "b"}]}
-    assert pick_expression(expression) == ("b", "ANSI_SQL")
-    assert pick_expression(expression, "OSSIE_SQL_2026") == ("a", "OSSIE_SQL_2026")
+    expression = {"nonportable_dialects": [
+        {"dialect": "OSSIE_SQL_2026", "expression": "wrong"},
+        {"dialect": "SNOWFLAKE", "expression": "amount"}]}
+    assert pick_expression(expression) == ("amount", "SNOWFLAKE")
+    assert pick_expression(expression, "OSSIE_SQL_2026") == ("amount", "SNOWFLAKE")
+    expression["sql"] = "price"
+    assert pick_expression(expression) == ("price", "OSSIE_SQL_2026")
+    assert pick_expression(expression, "SNOWFLAKE") == ("amount", "SNOWFLAKE")
 
 
 def test_a_non_string_stashed_path_is_rejected():
     import json
     stash = {"_v": 1, "views": {}, "cube_files": {"orders": ["a", "b"]}}
     ossie = _ossie(_ORDERS) + (
-        "custom_extensions:\n"
+        "nonportable_extensions:\n"
         "- vendor_name: CUBE\n"
-        f"  data: '{json.dumps(stash)}'\n")
+        f"  data: {json.dumps(stash)}\n")
     with pytest.raises(ConversionError, match="must be a string"):
         convert_ossie_to_cube(ossie)

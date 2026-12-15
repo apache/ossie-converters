@@ -59,12 +59,12 @@ EXPECTED: dict[str, Classification] = {
 #: column that imports cleanly and aggregates wrongly, and nothing downstream
 #: catches it.
 EXPECTED_VARIANTS: dict[str, Variant] = {
-    "STDDEV_POP(expr)": Variant.NUMBER_AGGREGATE,
-    "VAR_POP(expr)": Variant.NUMBER_AGGREGATE,
-    "PERCENTILE_CONT(p) WITHIN GROUP (ORDER BY expr)": Variant.NUMBER_AGGREGATE,
-    "PERCENTILE_DISC(p) WITHIN GROUP (ORDER BY expr)": Variant.NUMBER_AGGREGATE,
+    "STDDEV_POP(expr)": Variant.DOUBLE_AGGREGATE,
+    "VAR_POP(expr)": Variant.DOUBLE_AGGREGATE,
+    "PERCENTILE_CONT(p) WITHIN GROUP (ORDER BY expr)": Variant.DOUBLE_AGGREGATE,
+    "PERCENTILE_DISC(p) WITHIN GROUP (ORDER BY expr)": Variant.DOUBLE_AGGREGATE,
     "APPROX_COUNT_DISTINCT(expr)": Variant.INT_AGGREGATE,
-    "APPROX_PERCENTILE(expr, p)": Variant.NUMBER_AGGREGATE,
+    "APPROX_PERCENTILE(expr, p)": Variant.DOUBLE_AGGREGATE,
 }
 
 
@@ -129,9 +129,9 @@ def test_population_statistics_are_passthrough_because_ts_stddev_is_sample_only(
 
 
 def test_try_cast_shares_casts_mapping():
-    # ThoughtSpot's to_integer/to_double/to_string already return NULL on
-    # failure, which is exactly TRY_CAST semantics — so CAST and TRY_CAST
-    # share a mapping, and it is CAST that is the imprecise one, not TRY_CAST.
+    # The mapping document's classification. Its reason, that to_integer and
+    # to_double return NULL on failure, is wrong (they fail the query), so the
+    # translator passes TRY_CAST through; see test_portable_passthrough_gaps.
     cast = CATALOG["CAST"]
     try_cast = CATALOG["TRY_CAST"]
     assert cast.classification is Classification.DIRECT

@@ -89,13 +89,13 @@ def check_metric_expression(expression: str, dataset_names: list[str]) -> None:
 
 def snowflake_expression(expression: str) -> dict:
     check_expression(expression)
-    return {"dialects": [{"dialect": "SNOWFLAKE", "expression": expression}]}
+    return {"nonportable_dialects": [{"dialect": "SNOWFLAKE", "expression": expression}]}
 
 
 def only_snowflake(expression: dict) -> str:
-    dialects = expression.get("dialects") if isinstance(expression, dict) else None
+    dialects = expression.get("nonportable_dialects") if isinstance(expression, dict) else None
     if not isinstance(dialects, list) or len(dialects) != 1:
-        die("dialects")
+        die("nonportable_dialects")
     entry = dialects[0]
     if not isinstance(entry, dict) or entry.get("dialect") != "SNOWFLAKE":
         reject_key(str(entry.get("dialect", "dialect")) if isinstance(entry, dict) else "dialect")

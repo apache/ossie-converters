@@ -33,38 +33,38 @@ datasets:
     primary_key: [id]
     fields:
       - name: id
-        expression: {dialects: [{dialect: ANSI_SQL, expression: id}]}
+        expression: {nonportable_dialects: [{dialect: ANSI_SQL, expression: id}]}
         datatype: Decimal
       - name: user_id
-        expression: {dialects: [{dialect: ANSI_SQL, expression: user_id}]}
+        expression: {nonportable_dialects: [{dialect: ANSI_SQL, expression: user_id}]}
         datatype: Decimal
       - name: status
-        expression: {dialects: [{dialect: ANSI_SQL, expression: status}]}
+        expression: {nonportable_dialects: [{dialect: ANSI_SQL, expression: status}]}
         datatype: String
 
   - name: items
     source: "`ecommerce`.`order_items`"
     fields:
       - name: order_id
-        expression: {dialects: [{dialect: ANSI_SQL, expression: order_id}]}
+        expression: {nonportable_dialects: [{dialect: ANSI_SQL, expression: order_id}]}
         datatype: Decimal
       - name: quantity
-        expression: {dialects: [{dialect: ANSI_SQL, expression: quantity}]}
+        expression: {nonportable_dialects: [{dialect: ANSI_SQL, expression: quantity}]}
         datatype: Decimal
       # No datatype. A metric sums it, which is the only evidence that it is a
       # number, and `text` would make AQL refuse the aggregate.
       - name: product_id
-        expression: {dialects: [{dialect: ANSI_SQL, expression: product_id}]}
+        expression: {nonportable_dialects: [{dialect: ANSI_SQL, expression: product_id}]}
 
   - name: users
     source: "`ecommerce`.`users`"
     primary_key: [id]
     fields:
       - name: id
-        expression: {dialects: [{dialect: ANSI_SQL, expression: id}]}
+        expression: {nonportable_dialects: [{dialect: ANSI_SQL, expression: id}]}
         datatype: Decimal
       - name: full_name
-        expression: {dialects: [{dialect: ANSI_SQL, expression: full_name}]}
+        expression: {nonportable_dialects: [{dialect: ANSI_SQL, expression: full_name}]}
         datatype: String
 
 relationships:
@@ -84,7 +84,7 @@ metrics:
     description: The plain path. SUM and COUNT DISTINCT both have AQL names
     datatype: Decimal
     expression:
-      dialects:
+      nonportable_dialects:
         - dialect: ANSI_SQL
           expression: SUM(items.quantity) / COUNT(DISTINCT users.id)
 
@@ -92,7 +92,7 @@ metrics:
     description: Functions AQL has. ROUND, SAFE_DIVIDE and ABS are written natively
     datatype: Decimal
     expression:
-      dialects:
+      nonportable_dialects:
         - dialect: ANSI_SQL
           expression: ROUND(SAFE_DIVIDE(SUM(items.quantity), ABS(COUNT(users.id))), 2)
 
@@ -100,7 +100,7 @@ metrics:
     description: A field with no datatype, summed, so the metric is what types it
     datatype: Decimal
     expression:
-      dialects:
+      nonportable_dialects:
         - dialect: ANSI_SQL
           expression: SUM(items.product_id) + COUNT(users.id)
 
@@ -108,7 +108,7 @@ metrics:
     description: A column no dataset declares as a field, so one is added for it
     datatype: Decimal
     expression:
-      dialects:
+      nonportable_dialects:
         - dialect: ANSI_SQL
           expression: SUM(items.sale_price) + COUNT(users.id)
 
@@ -116,7 +116,7 @@ metrics:
     description: A function sqlglot does not model, carried by AQL's raw-SQL call
     datatype: Decimal
     expression:
-      dialects:
+      nonportable_dialects:
         - dialect: ANSI_SQL
           expression: SUM(items.quantity) + MY_WAREHOUSE_UDF(COUNT(users.id), 3)
 
@@ -124,7 +124,7 @@ metrics:
     description: A window function, which the converter does not translate
     datatype: Decimal
     expression:
-      dialects:
+      nonportable_dialects:
         - dialect: ANSI_SQL
           expression: RANK() OVER (PARTITION BY users.id ORDER BY SUM(items.quantity) DESC)
 
@@ -132,6 +132,6 @@ metrics:
     description: A function sqlglot models but the AQL table omits
     datatype: Decimal
     expression:
-      dialects:
+      nonportable_dialects:
         - dialect: ANSI_SQL
           expression: SUM(items.quantity) + LOG10(COUNT(users.id))

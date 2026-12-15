@@ -15,7 +15,6 @@
 # specific language governing permissions and limitations
 # under the License.
 
-import json
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Set, Tuple
 
@@ -23,18 +22,19 @@ import sqlglot
 from sqlglot import exp
 
 from ossie import (
-    OssieCustomExtension,
+    OssieCardinality,
+    OssieNonportableExtension,
     OssieDataset,
     OssieDataType,
     OssieDialect,
     OssieDialectExpression,
-    OssieDocument,
     OssieExpression,
     OssieField,
     OssieSemanticModel,
     OssieVendor,
 )
 from ossie_dbt.converter_issues import ConverterIssue, ConverterIssueType, ConverterResult
+from ossie_dbt.ratio_helpers import mark_ratio_helpers
 from ossie_dbt.expression_utils import (
     ROW_COUNT_EXPR,
     _extract_agg_info,
@@ -65,12 +65,14 @@ from metricflow_semantic_interfaces.implementations.metric import (
 from metricflow_semantic_interfaces.implementations.project_configuration import (
     PydanticProjectConfiguration,
 )
+from metricflow_semantic_interfaces.implementations.time_spine import PydanticTimeSpine
 from metricflow_semantic_interfaces.implementations.semantic_manifest import (
     PydanticSemanticManifest,
 )
 from metricflow_semantic_interfaces.implementations.semantic_model import (
     PydanticNodeRelation,
     PydanticSemanticModel,
+    PydanticSemanticModelDefaults,
 )
 from metricflow_semantic_interfaces.type_enums import (
     AggregationType,
@@ -79,6 +81,10 @@ from metricflow_semantic_interfaces.type_enums import (
     MetricType,
     TimeGranularity,
 )
+
+
+# The language of the top-level `sql`; the label this converter gives that expression.
+_PORTABLE_SQL = "OSSIE_SQL_2026"
 
 
 @dataclass(frozen=True)
@@ -147,7 +153,7 @@ class OssieToMSIConverter:
     def __init__(self, dialect: OssieDialect = OssieDialect.ANSI_SQL) -> None:
         self._dialect = dialect
 
-    def convert(self, document: OssieDocument) -> ConverterResult[PydanticSemanticManifest]:
+    def convert(self, document: OssieSemanticModel) -> ConverterResult[PydanticSemanticManifest]:
         semantic_models: List[PydanticSemanticModel] = []
         issues: List[ConverterIssue] = []
 
@@ -155,17 +161,104 @@ class OssieToMSIConverter:
             model, dataset_issues = self._convert_dataset(dataset, document)
             semantic_models.append(model)
             issues.extend(dataset_issues)
-        metrics, metric_issues = self._convert_metrics(document)
+        metrics, metric_issues, sub_metric_owners = self._convert_metrics(document)
         issues.extend(metric_issues)
+
+        time_spines, spine_issues = self._time_spines_from_extensions(document.nonportable_extensions, document.name)
+        issues.extend(spine_issues)
+        issues.extend(self._time_binding_issues(document, semantic_models, metrics, time_spines, sub_metric_owners))
 
         return ConverterResult(
             output=PydanticSemanticManifest(
                 semantic_models=semantic_models,
                 metrics=metrics,
-                project_configuration=PydanticProjectConfiguration(),
+                project_configuration=PydanticProjectConfiguration(time_spines=time_spines),
             ),
             issues=issues,
         )
+
+    # ------------------------------------------------------------------
+    # Time spine and aggregation time dimension (#302)
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _dbt_extension_values(
+        nonportable_extensions: Optional[List[OssieNonportableExtension]], key: str
+    ) -> List[Any]:
+        """The value under `key` of every `DBT` entry that has it, in document order."""
+        return [
+            ext.data[key]
+            for ext in nonportable_extensions or []
+            if ext.vendor_name == OssieVendor.DBT.value and isinstance(ext.data, dict) and key in ext.data
+        ]
+
+    @classmethod
+    def _time_spines_from_extensions(
+        cls, nonportable_extensions: Optional[List[OssieNonportableExtension]], element_name: str
+    ) -> Tuple[List[PydanticTimeSpine], List[ConverterIssue]]:
+        spines: List[PydanticTimeSpine] = []
+        issues: List[ConverterIssue] = []
+        for value in cls._dbt_extension_values(nonportable_extensions, "time_spines"):
+            try:
+                if not isinstance(value, list):
+                    raise ValueError("time_spines must be a list")
+                spines.extend(PydanticTimeSpine.parse_obj(item) for item in value)
+            except ValueError:  # a pydantic v1 ValidationError is a ValueError
+                issues.append(ConverterIssue(ConverterIssueType.INVALID_DBT_CUSTOM_EXTENSION, element_name))
+        return spines, issues
+
+    @classmethod
+    def _agg_time_dimension_from_extensions(
+        cls, nonportable_extensions: Optional[List[OssieNonportableExtension]]
+    ) -> Optional[str]:
+        """The stored aggregation time dimension; a malformed or repeated value is ignored."""
+        values = [
+            v
+            for v in cls._dbt_extension_values(nonportable_extensions, "agg_time_dimension")
+            if isinstance(v, str) and v
+        ]
+        return values[0] if len(values) == 1 else None
+
+    @classmethod
+    def _defaults_from_extensions(
+        cls, nonportable_extensions: Optional[List[OssieNonportableExtension]]
+    ) -> Optional[PydanticSemanticModelDefaults]:
+        for value in cls._dbt_extension_values(nonportable_extensions, "defaults"):
+            if isinstance(value, dict) and isinstance(value.get("agg_time_dimension"), str):
+                return PydanticSemanticModelDefaults(agg_time_dimension=value["agg_time_dimension"])
+        return None
+
+    @staticmethod
+    def _time_binding_issues(
+        document: OssieSemanticModel,
+        semantic_models: List[PydanticSemanticModel],
+        metrics: List[PydanticMetric],
+        time_spines: List[PydanticTimeSpine],
+        owners: Dict[str, str],
+    ) -> List[ConverterIssue]:
+        """Report what MetricFlow needs to load the manifest but the Ossie model did not carry.
+
+        Nothing is guessed: with several time dimensions to choose from, or none declared, the
+        converter leaves the binding out and says so. `owners` maps every generated sub-metric to
+        the metric it was generated from.
+        """
+        issues: List[ConverterIssue] = []
+        simple = [m for m in metrics if m.type_params.metric_aggregation_params is not None]
+        if simple and not time_spines:
+            issues.append(ConverterIssue(ConverterIssueType.TIME_SPINE_LOSS, document.name))
+        defaults = {sm.name: sm.defaults.agg_time_dimension for sm in semantic_models if sm.defaults is not None}
+        # Report under the metric the author declared, so a ratio sub-metric is never named, and never
+        # under a different metric that merely shares a prefix with it.
+        reported: Set[str] = set()
+        for metric in simple:
+            params = metric.type_params.metric_aggregation_params
+            if params.agg_time_dimension or defaults.get(params.semantic_model):
+                continue
+            owner = owners.get(metric.name, metric.name)
+            if owner not in reported:
+                reported.add(owner)
+                issues.append(ConverterIssue(ConverterIssueType.AGG_TIME_DIMENSION_LOSS, owner))
+        return issues
 
     # ------------------------------------------------------------------
     # Dataset conversion
@@ -183,7 +276,11 @@ class OssieToMSIConverter:
         issues: List[ConverterIssue] = []
 
         for field in dataset.fields or []:
-            expr = self._get_expression(field.expression)
+            selected = self._get_dialect_expression(field.expression)
+            if selected is None:
+                issues.append(ConverterIssue(ConverterIssueType.UNSUPPORTED_FIELD_EXPRESSION, field.name))
+                continue
+            expr = selected.expression
             issues.extend(
                 self._classify_field(
                     field,
@@ -197,7 +294,7 @@ class OssieToMSIConverter:
                 )
             )
 
-        config, config_issues = self._config_from_custom_extensions(dataset.custom_extensions, dataset.name)
+        config, config_issues = self._config_from_custom_extensions(dataset.nonportable_extensions, dataset.name)
         issues.extend(config_issues)
         return (
             PydanticSemanticModel(
@@ -208,13 +305,14 @@ class OssieToMSIConverter:
                 dimensions=dimensions,
                 measures=[],
                 config=config,
+                defaults=self._defaults_from_extensions(dataset.nonportable_extensions),
             ),
             issues,
         )
 
     @staticmethod
     def _config_from_custom_extensions(
-        custom_extensions: Optional[List[OssieCustomExtension]],
+        nonportable_extensions: Optional[List[OssieNonportableExtension]],
         element_name: str,
         datatype: Optional[OssieDataType] = None,
     ) -> Tuple[Optional[PydanticSemanticLayerElementConfig], List[ConverterIssue]]:
@@ -235,14 +333,10 @@ class OssieToMSIConverter:
         """
         issues: List[ConverterIssue] = []
         restored: Optional[Dict[str, Any]] = None
-        for ext in custom_extensions or []:
+        for ext in nonportable_extensions or []:
             if ext.vendor_name != OssieVendor.DBT.value:
                 continue
-            try:
-                payload = json.loads(ext.data)
-            except (ValueError, RecursionError):
-                # RecursionError: nesting too deep to decode.
-                payload = None
+            payload = ext.data
             if isinstance(payload, dict) and "meta" not in payload:
                 continue
             meta = payload.get("meta") if isinstance(payload, dict) else None
@@ -273,15 +367,20 @@ class OssieToMSIConverter:
                         "MetricFlow entities cannot represent composite keys losslessly"
                     )
 
+        foreign = set()
+        for relationship in ossie_sm.relationships or []:
+            foreign_dataset = relationship.from_dataset
+            foreign_columns = relationship.from_columns
+            if relationship.cardinality is OssieCardinality.ONE_TO_MANY:
+                foreign_dataset = relationship.to
+                foreign_columns = relationship.to_columns
+            if foreign_dataset == dataset.name:
+                foreign.update(name.casefold() for name in foreign_columns)
+
         return _KeySets(
-            primary=set(dataset.primary_key or []),
-            unique={col for keys in (dataset.unique_keys or []) for col in keys},
-            foreign={
-                col
-                for rel in (ossie_sm.relationships or [])
-                if rel.from_dataset == dataset.name
-                for col in rel.from_columns
-            },
+            primary={name.casefold() for name in dataset.primary_key or []},
+            unique={col.casefold() for keys in (dataset.unique_keys or []) for col in keys},
+            foreign=foreign,
         )
 
     def _classify_field(
@@ -307,8 +406,9 @@ class OssieToMSIConverter:
         Aggregation info lives on metrics (`metric_aggregation_params`), not on
         semantic model measures, so there is no measure classification step.
         """
-        config, issues = self._config_from_custom_extensions(field.custom_extensions, field.name, field.datatype)
-        if field.name in primary_key_cols:
+        config, issues = self._config_from_custom_extensions(field.nonportable_extensions, field.name, field.datatype)
+        key_name = field.name.casefold()
+        if key_name in primary_key_cols:
             entities.append(
                 PydanticEntity(
                     name=field.name,
@@ -321,7 +421,7 @@ class OssieToMSIConverter:
                 )
             )
             return issues
-        if field.name in unique_key_cols:
+        if key_name in unique_key_cols:
             entities.append(
                 PydanticEntity(
                     name=field.name,
@@ -334,7 +434,7 @@ class OssieToMSIConverter:
                 )
             )
             return issues
-        if field.name in foreign_key_cols:
+        if key_name in foreign_key_cols:
             entities.append(
                 PydanticEntity(
                     name=field.name,
@@ -378,13 +478,17 @@ class OssieToMSIConverter:
     # Metric conversion
     # ------------------------------------------------------------------
 
-    def _convert_metrics(self, ossie_sm: OssieSemanticModel) -> Tuple[List[PydanticMetric], List[ConverterIssue]]:
+    def _convert_metrics(
+        self, ossie_sm: OssieSemanticModel
+    ) -> Tuple[List[PydanticMetric], List[ConverterIssue], Dict[str, str]]:
+        """The manifest metrics, the issues, and every generated sub-metric with the metric that owns it."""
         metrics: List[PydanticMetric] = []
         issues: List[ConverterIssue] = []
+        owners: Dict[str, str] = {}
         # Names of document metrics and of sub-metrics generated so far; generated names must not reuse them.
         taken_names: Set[str] = {metric.name for metric in ossie_sm.metrics or []}
         for metric in ossie_sm.metrics or []:
-            dialect_expr = self._get_dialect_expression(metric.expression, sql_only=True)
+            dialect_expr = self._get_dialect_expression(metric.expression)
             dialect = self._sql_dialect(dialect_expr.dialect) if dialect_expr is not None else None
             if dialect_expr is None or dialect is None:
                 issues.append(
@@ -392,23 +496,26 @@ class OssieToMSIConverter:
                 )
                 continue
             config, config_issues = self._config_from_custom_extensions(
-                metric.custom_extensions, metric.name, metric.datatype
+                metric.nonportable_extensions, metric.name, metric.datatype
             )
             # Reserve sub-metric names on a copy, so a dropped metric leaves no gap in the numbering.
             reserved_names = set(taken_names)
             try:
-                metrics.extend(
-                    self._convert_metric(
-                        metric.name,
-                        dialect_expr.expression,
-                        metric.description,
-                        ossie_sm.datasets,
-                        dialect,
-                        taken_names=reserved_names,
-                        config=config,
-                    )
+                converted = self._convert_metric(
+                    metric.name,
+                    dialect_expr.expression,
+                    metric.description,
+                    ossie_sm.datasets,
+                    dialect,
+                    taken_names=reserved_names,
+                    config=config,
+                    agg_time_dimension=self._agg_time_dimension_from_extensions(metric.nonportable_extensions),
                 )
+                # Sign after restoring user metadata; never replace that metadata.
+                mark_ratio_helpers(converted)
+                metrics.extend(converted)
                 taken_names = reserved_names
+                owners.update({m.name: metric.name for m in converted if m.name != metric.name})
             except _UnresolvedRowCountDataset:
                 # Also drops a ratio and its sub-metrics as a whole, so nothing references a missing metric.
                 issues.append(
@@ -420,7 +527,7 @@ class OssieToMSIConverter:
                 )
             else:
                 issues.extend(config_issues)
-        return metrics, issues
+        return metrics, issues, owners
 
     def _convert_metric(
         self,
@@ -432,6 +539,7 @@ class OssieToMSIConverter:
         *,
         taken_names: Optional[Set[str]] = None,
         config: Optional[PydanticSemanticLayerElementConfig] = None,
+        agg_time_dimension: Optional[str] = None,
     ) -> List[PydanticMetric]:
         """Return one or more PydanticMetric objects for the given Ossie expression.
 
@@ -439,8 +547,9 @@ class OssieToMSIConverter:
         and column expression directly — no intermediate measure is created.
 
         Multiple metrics are returned when a RATIO metric requires auto-generated
-        sub-metrics for its numerator and denominator. Their names are added to
-        `taken_names`, which holds every metric name already in use.
+        sub-metrics for its numerator and denominator. Helpers remain public,
+        while the owning ratio carries provenance alongside its restored metadata.
+        Their names are added to `taken_names`, which holds every name already in use.
         """
         if taken_names is None:
             taken_names = {name}
@@ -454,6 +563,8 @@ class OssieToMSIConverter:
                 semantic_model_name = self._find_dataset_for_row_count(expr_str, datasets, dialect)
             else:
                 semantic_model_name = self._find_dataset_for_col(expr_str, datasets, dialect)
+                dataset = next(dataset for dataset in datasets if dataset.name == semantic_model_name)
+                col = self._expand_metric_fields(col, dataset, dialect)
             agg_params = (
                 PydanticMeasureAggregationParameters(
                     percentile=percentile,
@@ -473,7 +584,7 @@ class OssieToMSIConverter:
                             semantic_model=semantic_model_name,
                             agg=agg,
                             agg_params=agg_params,
-                            agg_time_dimension=None,
+                            agg_time_dimension=agg_time_dimension,
                             non_additive_dimension=None,
                         ),
                     ),
@@ -492,8 +603,14 @@ class OssieToMSIConverter:
             den_name = _unique_metric_name(f"{name}_denominator", taken_names)
             # Helpers are converter-generated. Copying the author's meta onto them
             # would duplicate it on the next dbt -> Ossie pass.
-            num_metrics = self._convert_metric(num_name, num_expr, None, datasets, dialect, taken_names=taken_names)
-            den_metrics = self._convert_metric(den_name, den_expr, None, datasets, dialect, taken_names=taken_names)
+            num_metrics = self._convert_metric(
+                num_name, num_expr, None, datasets, dialect,
+                taken_names=taken_names, agg_time_dimension=agg_time_dimension,
+            )
+            den_metrics = self._convert_metric(
+                den_name, den_expr, None, datasets, dialect,
+                taken_names=taken_names, agg_time_dimension=agg_time_dimension,
+            )
             ratio_metric = PydanticMetric(
                 name=name,
                 description=description,
@@ -567,10 +684,50 @@ class OssieToMSIConverter:
             )
         return owners.pop()
 
+    def _expand_metric_fields(self, sql: str, dataset: OssieDataset, dialect: str) -> str:
+        """Replace logical field names with source SQL before writing a dbt metric."""
+        fields = {field.name: field for field in dataset.fields or []}
+        tree = sqlglot.parse_one(sql, read=dialect)
+        changed = False
+        for column in list(tree.find_all(exp.Column)):
+            field = fields.get(column.name)
+            if field is None and not column.this.quoted:
+                matches = [field for name, field in fields.items() if name.casefold() == column.name.casefold()]
+                if len(matches) > 1:
+                    raise _UnsupportedMetricExpression(f"Ambiguous field {column.name!r} in {dataset.name!r}")
+                field = matches[0] if matches else None
+            if field is None:
+                # Earlier converters emitted source column names directly.
+                continue
+            expression = self._get_dialect_expression(field.expression)
+            if expression is None:
+                raise _UnsupportedMetricExpression(f"Field {field.name!r} has no SQL expression")
+            try:
+                reader = self._sql_dialect(expression.dialect)
+                source = sqlglot.parse_one(expression.expression, read=reader)
+            except sqlglot.errors.SqlglotError as exc:
+                raise _UnsupportedMetricExpression(f"Cannot parse source SQL for {field.name!r}") from exc
+            if source == column:
+                continue
+            if isinstance(source, exp.Alias):
+                # Older documents sometimes repeat an unquoted display name as
+                # the source, even when the metric reads it as one quoted column.
+                if column.this.quoted and expression.expression == field.name:
+                    continue
+                raise _UnsupportedMetricExpression(f"Field {field.name!r} does not contain scalar SQL")
+            if not isinstance(source, (exp.Column, exp.Literal)):
+                source = exp.Paren(this=source)
+            if tree is column:
+                tree = source
+            else:
+                column.replace(source)
+            changed = True
+        return tree.sql(dialect=dialect) if changed else sql
+
     def _field_matches_column(self, field: OssieField, column: exp.Column) -> bool:
         if field.name == column.name:
             return True
-        dialect_expr = self._get_dialect_expression(field.expression, sql_only=True)
+        dialect_expr = self._get_dialect_expression(field.expression)
         if dialect_expr is None:
             return False
         try:
@@ -610,46 +767,38 @@ class OssieToMSIConverter:
             f"'COUNT({qualifier}.*)' does not match exactly one dataset ({', '.join(dataset_names)})"
         )
 
-    def _get_expression(self, ossie_expr: OssieExpression) -> str:
-        """Return the expression string for the preferred dialect."""
-        dialect_expr = self._get_dialect_expression(ossie_expr)
-        return dialect_expr.expression if dialect_expr is not None else ""
-
     def _get_dialect_expression(
-        self, ossie_expr: OssieExpression, sql_only: bool = False
+        self, ossie_expr: OssieExpression
     ) -> Optional[OssieDialectExpression]:
         """Return the expression for the preferred dialect.
 
-        Preference order: the converter's dialect, then the top-level ``sql``
-        (which wins over an OSSIE_SQL_2026 entry), then OSSIE_SQL_2026, then the
-        first entry available. OSSIE_SQL_2026 is Ossie's portable expression
-        language, based on ANSI SQL:2003 Core, so it is treated as an ANSI_SQL
-        equivalent rather than left to the positional fallback.
-        With ``sql_only``, non-SQL entries are excluded before applying that order.
+        Preference order: the converter's dialect, then the top-level ``sql``, then
+        the first entry available. The top-level ``sql`` is written in OSSIE_SQL_2026,
+        Ossie's portable expression language, based on ANSI SQL:2003 Core, so it is
+        read as ANSI_SQL is. A ``nonportable_dialects`` entry labelled OSSIE_SQL_2026
+        is opaque (apache/ossie#868), so it is never selected.
+        Exclude non-SQL entries before applying that order to fields and metrics.
 
-        `dialects` has no `uniqueItems` constraint, so one dialect may appear
+        `nonportable_dialects` has no `uniqueItems` constraint, so one dialect may appear
         more than once. The first entry wins in that case, as it already does
-        for the converter's own dialect. The scan is not cut short on an
-        OSSIE_SQL_2026 match because the converter's dialect outranks it and
-        may still appear further down the list.
+        for the converter's own dialect.
         """
-        # The top-level `sql` is written in OSSIE_SQL_2026 and wins over an OSSIE_SQL_2026 entry.
         ossie_sql_expr: Optional[OssieDialectExpression] = (
-            OssieDialectExpression(dialect=OssieDialect.OSSIE_SQL_2026, expression=ossie_expr.sql)
+            OssieDialectExpression(dialect=_PORTABLE_SQL, expression=ossie_expr.sql)
             if ossie_expr.sql is not None
             else None
         )
         first_expr: Optional[OssieDialectExpression] = ossie_sql_expr
 
-        for dialect_expr in ossie_expr.dialects or []:
-            if sql_only and self._sql_dialect(dialect_expr.dialect) is None:
+        for dialect_expr in ossie_expr.nonportable_dialects or []:
+            if dialect_expr.dialect.upper() == _PORTABLE_SQL:
+                continue
+            if self._sql_dialect(dialect_expr.dialect) is None:
                 continue
             if first_expr is None:
                 first_expr = dialect_expr
             if dialect_expr.dialect == self._dialect:
                 return dialect_expr
-            if dialect_expr.dialect == OssieDialect.OSSIE_SQL_2026 and ossie_sql_expr is None:
-                ossie_sql_expr = dialect_expr
 
         if ossie_sql_expr is not None:
             return ossie_sql_expr
@@ -668,7 +817,7 @@ class OssieToMSIConverter:
         }:
             return None
         # The portable core's DATEADD/DATEDIFF unit-first syntax matches this reader.
-        if dialect in {OssieDialect.ANSI_SQL, OssieDialect.OSSIE_SQL_2026}:
+        if dialect in {OssieDialect.ANSI_SQL, _PORTABLE_SQL}:
             return "snowflake"
         reader = dialect.lower()
         try:

@@ -29,7 +29,7 @@ MINIMAL = dump_yaml({
     "version": "0.3.0.dev0",
     "name": "m",
     "datasets": [{"name": "orders", "source": "db.sch.orders", "fields": [
-        {"name": "amount", "expression": {"dialects": [
+        {"name": "amount", "expression": {"nonportable_dialects": [
             {"dialect": "ANSI_SQL", "expression": "amount"}]}}]}],
 })
 

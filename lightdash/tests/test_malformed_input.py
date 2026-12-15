@@ -124,12 +124,12 @@ _VALID_DOCUMENT = {
         {
             "name": "a",
             "source": "s.a",
-            "fields": [{"name": "id", "expression": {"dialects": [{"dialect": "ANSI_SQL", "expression": "id"}]}}],
+            "fields": [{"name": "id", "expression": {"nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": "id"}]}}],
         },
         {
             "name": "b",
             "source": "s.b",
-            "fields": [{"name": "id", "expression": {"dialects": [{"dialect": "ANSI_SQL", "expression": "id"}]}}],
+            "fields": [{"name": "id", "expression": {"nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": "id"}]}}],
         },
     ],
 }

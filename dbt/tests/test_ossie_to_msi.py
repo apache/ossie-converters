@@ -17,7 +17,6 @@
 
 """Tests for OssieToMSIConverter."""
 
-import json
 from typing import Optional
 
 import pytest
@@ -26,15 +25,16 @@ from pydantic import ValidationError
 from syrupy.assertion import SnapshotAssertion
 
 from ossie import (
-    OssieCustomExtension,
+    OssieCardinality,
+    OssieNonportableExtension,
     OssieDataType,
     OssieDialect,
     OssieDialectExpression,
     OssieDimension,
-    OssieDocument,
     OssieExpression,
     OssieField,
     OssieMetric,
+    OssieSemanticModel,
     OssieVendor,
 )
 from ossie_dbt.converter_issues import ConverterIssue, ConverterIssueType
@@ -209,6 +209,44 @@ class TestOssieToMSIFieldClassification:
         assert len(orders_sm.entities) == 1
         assert orders_sm.entities[0].name == "user_id"
         assert orders_sm.entities[0].type.value == "foreign"
+
+    @pytest.mark.parametrize(
+        "cardinality", [None, OssieCardinality.MANY_TO_ONE, OssieCardinality.ONE_TO_MANY]
+    )
+    def test_relationship_cardinality_selects_foreign_side(
+        self, cardinality: OssieCardinality | None
+    ) -> None:
+        relationship = _ossie_relationship("customer_orders", "orders", "customers", ["customer"], ["customer"])
+        if cardinality is OssieCardinality.ONE_TO_MANY:
+            relationship = relationship.model_copy(update={"from_dataset": "customers", "to": "orders"})
+        relationship = relationship.model_copy(update={"cardinality": cardinality})
+        doc = _ossie_doc(
+            datasets=[
+                _ossie_dataset("orders", fields=[_ossie_field("customer", expression="buyer_id")]),
+                _ossie_dataset(
+                    "customers", fields=[_ossie_field("customer", expression="customer_id")], primary_key=["customer"]
+                ),
+            ],
+            relationships=[relationship],
+        )
+
+        manifest = OssieToMSIConverter().convert(doc).output
+        entities = {
+            model.name: [(entity.name, entity.type.value, entity.expr) for entity in model.entities]
+            for model in manifest.semantic_models
+        }
+        assert entities == {
+            "orders": [("customer", "foreign", "buyer_id")],
+            "customers": [("customer", "primary", "customer_id")],
+        }
+
+        returned = MSIToOssieConverter().convert(manifest).output
+        assert returned.relationships is not None
+        assert len(returned.relationships) == 1
+        relation = returned.relationships[0]
+        assert (relation.from_dataset, relation.to) == ("orders", "customers")
+        assert relation.from_columns == relation.to_columns == ["customer"]
+        assert relation.cardinality in (None, OssieCardinality.MANY_TO_ONE)
 
     @pytest.mark.parametrize(
         "field_name, is_time, expected_type",
@@ -566,6 +604,8 @@ class TestOssieToMSIMetricConversion:
         assert len(simple_metrics) == 2
         names = {m.name for m in simple_metrics}
         assert names == {"ratio_numerator", "ratio_denominator"}
+        assert all(m.type_params.is_private is False for m in simple_metrics)
+        assert next(m for m in result.metrics if m.name == "ratio").type_params.is_private is False
 
     def test_ratio_with_nullif_zero_denominator_produces_ratio_metric(self) -> None:
         """MetricFlow adds NULLIF(denominator, 0) to a RATIO itself, so the denominator metric is the bare aggregate."""
@@ -600,7 +640,7 @@ class TestOssieToMSIMetricConversion:
             datasets=[
                 _ossie_dataset(
                     "orders",
-                    fields=[_ossie_field("order_id"), _ossie_field("amount")],
+                    fields=[_ossie_field("order_id"), _ossie_field("amount"), _ossie_field("ordered_on", is_time=True)],
                     primary_key=["order_id"],
                 )
             ],
@@ -632,6 +672,8 @@ class TestOssieToMSIMetricConversion:
         names = [m.name for m in result.metrics]
         assert len(names) == len(set(names))
         assert set(names) == {"ratio", "ratio_numerator", "ratio_numerator_2", "ratio_denominator"}
+        assert next(m for m in result.metrics if m.name == "ratio_numerator").type_params.is_private is False
+        assert next(m for m in result.metrics if m.name == "ratio_numerator_2").type_params.is_private is False
 
     def test_ratio_sub_metric_name_does_not_reuse_a_generated_name(self) -> None:
         """A metric named like another ratio's generated helper keeps its name; the helper moves aside."""
@@ -868,19 +910,20 @@ class TestOssieToMSIMetricConversion:
         assert m.type_params.expr == "amount"
 
 
-def _multi_dialect_expr(*pairs: tuple[OssieDialect, str]) -> OssieExpression:
+def _multi_dialect_expr(*pairs: tuple[str, str], sql: str | None = None) -> OssieExpression:
     """Build an expression carrying more than one dialect, in the given order."""
     return OssieExpression(
-        dialects=[OssieDialectExpression(dialect=dialect, expression=expr) for dialect, expr in pairs]
+        sql=sql,
+        nonportable_dialects=[OssieDialectExpression(dialect=dialect, expression=expr) for dialect, expr in pairs],
     )
 
 
 _SNOWFLAKE_METRIC = (OssieDialect.SNOWFLAKE, "SUM(orders.amt_snowflake_only)")
-_OSSIE_SQL_METRIC = (OssieDialect.OSSIE_SQL_2026, "SUM(orders.amount)")
+_PORTABLE_SQL_METRIC = "SUM(orders.amount)"
 _ANSI_METRIC = (OssieDialect.ANSI_SQL, "SUM(orders.amount_ansi)")
 
 
-def _doc_with_metric_expression(expression: OssieExpression) -> OssieDocument:
+def _doc_with_metric_expression(expression: OssieExpression) -> OssieSemanticModel:
     return _ossie_doc(
         datasets=[_ossie_dataset("orders", fields=[_ossie_field("amount")])],
         metrics=[OssieMetric(name="revenue", expression=expression)],
@@ -888,41 +931,21 @@ def _doc_with_metric_expression(expression: OssieExpression) -> OssieDocument:
 
 
 class TestOssieToMSIDialectSelection:
-    @pytest.mark.parametrize(
-        "order",
-        [
-            (_OSSIE_SQL_METRIC, _SNOWFLAKE_METRIC),
-            (_SNOWFLAKE_METRIC, _OSSIE_SQL_METRIC),
-        ],
-        ids=["ossie_sql_first", "vendor_first"],
-    )
-    def test_ossie_sql_2026_wins_over_a_vendor_dialect_in_either_order(
-        self, order: tuple[tuple[OssieDialect, str], ...]
-    ) -> None:
-        doc = _doc_with_metric_expression(_multi_dialect_expr(*order))
+    def test_the_top_level_sql_wins_over_a_vendor_dialect(self) -> None:
+        doc = _doc_with_metric_expression(_multi_dialect_expr(_SNOWFLAKE_METRIC, sql=_PORTABLE_SQL_METRIC))
 
         result = OssieToMSIConverter().convert(doc).output
 
         assert result.metrics[0].type_params.expr == "amount"
 
-    @pytest.mark.parametrize(
-        "order",
-        [
-            (_ANSI_METRIC, _OSSIE_SQL_METRIC),
-            (_OSSIE_SQL_METRIC, _ANSI_METRIC),
-        ],
-        ids=["ansi_first", "ossie_sql_first"],
-    )
-    def test_ansi_sql_still_takes_precedence_over_ossie_sql_2026(
-        self, order: tuple[tuple[OssieDialect, str], ...]
-    ) -> None:
-        doc = _doc_with_metric_expression(_multi_dialect_expr(*order))
+    def test_ansi_sql_still_takes_precedence_over_the_top_level_sql(self) -> None:
+        doc = _doc_with_metric_expression(_multi_dialect_expr(_ANSI_METRIC, sql=_PORTABLE_SQL_METRIC))
 
         result = OssieToMSIConverter().convert(doc).output
 
         assert result.metrics[0].type_params.expr == "amount_ansi"
 
-    def test_field_expression_prefers_ossie_sql_2026_over_a_vendor_dialect(self) -> None:
+    def test_field_expression_prefers_the_top_level_sql_over_a_vendor_dialect(self) -> None:
         doc = _ossie_doc(
             datasets=[
                 _ossie_dataset(
@@ -931,8 +954,7 @@ class TestOssieToMSIDialectSelection:
                         OssieField(
                             name="region",
                             expression=_multi_dialect_expr(
-                                (OssieDialect.SNOWFLAKE, "region_snowflake_only"),
-                                (OssieDialect.OSSIE_SQL_2026, "region_portable"),
+                                (OssieDialect.SNOWFLAKE, "region_snowflake_only"), sql="region_portable"
                             ),
                         )
                     ],
@@ -959,7 +981,7 @@ class TestOssieToMSIDialectSelection:
     def test_an_unregistered_dialect_is_valid_but_the_metric_is_dropped_with_an_issue(self) -> None:
         doc = _doc_with_metric_expression(
             OssieExpression(
-                dialects=[OssieDialectExpression(dialect="FakeDB", expression="SUM(orders.amount)")]
+                nonportable_dialects=[OssieDialectExpression(dialect="FakeDB", expression="SUM(orders.amount)")]
             )
         )
 
@@ -991,28 +1013,73 @@ class TestOssieToMSIDialectSelection:
         assert result.output.semantic_models[0].dimensions[0].expr == "amount * 1.1"
         assert result.issues == []
 
-    def test_the_top_level_sql_wins_over_an_ossie_sql_2026_entry(self) -> None:
+    def test_an_ossie_sql_2026_entry_is_opaque(self) -> None:
+        # apache/ossie#868: only the top-level `sql` is portable.
+        doc = _doc_with_metric_expression(_multi_dialect_expr(("OSSIE_SQL_2026", "SUM(orders.amount)")))
+
+        result = OssieToMSIConverter().convert(doc)
+
+        assert result.output.metrics == []
+        assert ConverterIssue(ConverterIssueType.UNSUPPORTED_METRIC_EXPRESSION, "revenue") in result.issues
+
+    @pytest.mark.parametrize("opaque_first", [False, True])
+    def test_opaque_entry_does_not_displace_a_vendor_expression(self, opaque_first: bool) -> None:
+        entries = [("OSSIE_SQL_2026", "SUM(orders.wrong_amount)"), _SNOWFLAKE_METRIC]
+        if not opaque_first:
+            entries.reverse()
+        doc = _doc_with_metric_expression(_multi_dialect_expr(*entries))
+
+        result = OssieToMSIConverter().convert(doc)
+
+        assert result.output.metrics[0].type_params.expr == "amt_snowflake_only"
+        assert result.issues == []
+
+    def test_the_top_level_sql_wins_over_an_opaque_entry(self) -> None:
         doc = _doc_with_metric_expression(
-            OssieExpression(
-                sql="SUM(orders.amount)",
-                dialects=[
-                    OssieDialectExpression(
-                        dialect=OssieDialect.OSSIE_SQL_2026, expression="SUM(orders.amount_other)"
-                    )
-                ],
-            )
+            _multi_dialect_expr(("OSSIE_SQL_2026", "SUM(orders.wrong_amount)"), sql=_PORTABLE_SQL_METRIC)
         )
 
         result = OssieToMSIConverter().convert(doc)
 
         assert result.output.metrics[0].type_params.expr == "amount"
+        assert result.issues == []
 
-    def test_the_first_ossie_sql_2026_entry_wins_when_the_dialect_is_repeated(self) -> None:
-        # `dialects` has no `uniqueItems` constraint, so the same dialect may be listed twice.
+    @pytest.mark.parametrize("tag", ["OSSIE_SQL_2026", "ossie_sql_2026"])
+    def test_opaque_only_field_is_omitted(self, tag: str) -> None:
+        field = OssieField(name="region", expression=_multi_dialect_expr((tag, "UPPER(region)")))
+        doc = _ossie_doc(datasets=[_ossie_dataset("orders", fields=[field])])
+
+        result = OssieToMSIConverter().convert(doc)
+
+        assert result.output.semantic_models[0].dimensions == []
+        assert result.issues == [ConverterIssue(ConverterIssueType.UNSUPPORTED_FIELD_EXPRESSION, "region")]
+
+    @pytest.mark.parametrize("preferred", [OssieDialect.ANSI_SQL, OssieDialect.DAX])
+    def test_non_sql_entries_cannot_supply_a_dimension(self, preferred: OssieDialect) -> None:
+        expression = _multi_dialect_expr(
+            ("OSSIE_SQL_2026", "UPPER(region)"),
+            (OssieDialect.DAX, "UPPER(Orders[Region])"),
+        )
+        field = OssieField(name="region", expression=expression)
+        doc = _ossie_doc(datasets=[_ossie_dataset("orders", fields=[field])])
+
+        result = OssieToMSIConverter(dialect=preferred).convert(doc)
+
+        assert result.output.semantic_models[0].dimensions == []
+        assert result.issues == [ConverterIssue(ConverterIssueType.UNSUPPORTED_FIELD_EXPRESSION, "region")]
+
+        with_sql = expression.model_copy(update={"sql": "UPPER(region)"})
+        doc.datasets[0].fields[0] = field.model_copy(update={"expression": with_sql})
+        result = OssieToMSIConverter(dialect=preferred).convert(doc)
+        assert result.output.semantic_models[0].dimensions[0].expr == "UPPER(region)"
+        assert result.issues == []
+
+    def test_the_first_entry_of_the_converter_dialect_wins_when_the_dialect_is_repeated(self) -> None:
+        # `nonportable_dialects` has no `uniqueItems` constraint, so the same dialect may be listed twice.
         doc = _doc_with_metric_expression(
             _multi_dialect_expr(
-                (OssieDialect.OSSIE_SQL_2026, "SUM(orders.amount)"),
-                (OssieDialect.OSSIE_SQL_2026, "SUM(orders.amount_duplicate)"),
+                (OssieDialect.ANSI_SQL, "SUM(orders.amount)"),
+                (OssieDialect.ANSI_SQL, "SUM(orders.amount_duplicate)"),
             )
         )
 
@@ -1032,8 +1099,7 @@ class TestOssieToMSIDialectSelection:
                         OssieField(
                             name="amount",
                             expression=_multi_dialect_expr(
-                                (OssieDialect.SNOWFLAKE, "amt_snowflake_only"),
-                                (OssieDialect.OSSIE_SQL_2026, "amount_portable"),
+                                (OssieDialect.SNOWFLAKE, "amt_snowflake_only"), sql="amount_portable"
                             ),
                         )
                     ],
@@ -1042,9 +1108,7 @@ class TestOssieToMSIDialectSelection:
             metrics=[
                 OssieMetric(
                     name="revenue",
-                    expression=_multi_dialect_expr(
-                        (OssieDialect.OSSIE_SQL_2026, "SUM(amount_portable)"),
-                    ),
+                    expression=OssieExpression(sql="SUM(amount_portable)"),
                 )
             ],
         )
@@ -1253,7 +1317,7 @@ class TestOssieToMSIReviewRegressions:
                     ],
                 ),
             ],
-            metrics=[_ossie_metric("m", f"MAX({scalar})", dialect=OssieDialect.OSSIE_SQL_2026)],
+            metrics=[OssieMetric(name="m", expression=OssieExpression(sql=f"MAX({scalar})"))],
         )
         result = OssieToMSIConverter().convert(doc)
 
@@ -1286,9 +1350,7 @@ class TestOssieToMSIReviewRegressions:
     def test_review_non_sql_preference_falls_back_to_portable_metric(self, preferred: OssieDialect) -> None:
         doc = _doc_with_metric_expression(
             _multi_dialect_expr(
-                (OssieDialect.DAX, "SUM(Sales[Amount])"),
-                _SNOWFLAKE_METRIC,
-                _OSSIE_SQL_METRIC,
+                (OssieDialect.DAX, "SUM(Sales[Amount])"), _SNOWFLAKE_METRIC, sql=_PORTABLE_SQL_METRIC
             )
         )
         result = OssieToMSIConverter(dialect=preferred).convert(doc)
@@ -1306,7 +1368,7 @@ class TestOssieToMSIReviewRegressions:
         assert result.output.metrics[0].type_params.expr == "amt_snowflake_only"
 
     def test_review_configured_sql_dialect_still_wins_over_portable_alternative(self) -> None:
-        doc = _doc_with_metric_expression(_multi_dialect_expr(_OSSIE_SQL_METRIC, _SNOWFLAKE_METRIC))
+        doc = _doc_with_metric_expression(_multi_dialect_expr(_SNOWFLAKE_METRIC, sql=_PORTABLE_SQL_METRIC))
         result = OssieToMSIConverter(dialect=OssieDialect.SNOWFLAKE).convert(doc)
 
         assert result.issues == []
@@ -1356,13 +1418,13 @@ class TestOssieToMSIReviewRegressions:
             assert {column.name for column in tree.find_all(sqlglot.exp.Column)} <= {"start_date", "end_date"}
 
 
-def _dbt_meta(meta: dict) -> OssieCustomExtension:
+def _dbt_meta(meta: dict) -> OssieNonportableExtension:
     """The `DBT` entry dbt -> Ossie writes for a `config.meta` dict."""
-    return OssieCustomExtension(vendor_name=OssieVendor.DBT.value, data=json.dumps({"meta": meta}))
+    return OssieNonportableExtension(vendor_name=OssieVendor.DBT.value, data={"meta": meta})
 
 
 class TestOssieToMSIConfigMetaRoundTrip:
-    """The DBT custom_extensions entry this converter's forward direction writes (#42)
+    """The DBT nonportable_extensions entry this converter's forward direction writes (#42)
     round-trips back to config.meta; extensions from another vendor do not."""
 
     def test_field_custom_extension_becomes_entity_config_meta(self) -> None:
@@ -1371,7 +1433,7 @@ class TestOssieToMSIConfigMetaRoundTrip:
             datasets=[
                 _ossie_dataset(
                     "orders",
-                    fields=[_ossie_field("order_id", custom_extensions=ext)],
+                    fields=[_ossie_field("order_id", nonportable_extensions=ext)],
                     primary_key=["order_id"],
                 )
             ]
@@ -1384,7 +1446,7 @@ class TestOssieToMSIConfigMetaRoundTrip:
     def test_field_custom_extension_becomes_dimension_config_meta(self) -> None:
         ext = [_dbt_meta({"value_format": "$#,##0"})]
         doc = _ossie_doc(
-            datasets=[_ossie_dataset("orders", fields=[_ossie_field("amount", custom_extensions=ext)])]
+            datasets=[_ossie_dataset("orders", fields=[_ossie_field("amount", nonportable_extensions=ext)])]
         )
         sm = OssieToMSIConverter().convert(doc).output.semantic_models[0]
 
@@ -1393,7 +1455,7 @@ class TestOssieToMSIConfigMetaRoundTrip:
 
     def test_dataset_custom_extension_becomes_semantic_model_config_meta(self) -> None:
         ext = [_dbt_meta({"view_label": "Orders"})]
-        doc = _ossie_doc(datasets=[_ossie_dataset("orders", custom_extensions=ext)])
+        doc = _ossie_doc(datasets=[_ossie_dataset("orders", nonportable_extensions=ext)])
         sm = OssieToMSIConverter().convert(doc).output.semantic_models[0]
 
         assert sm.config is not None
@@ -1403,7 +1465,7 @@ class TestOssieToMSIConfigMetaRoundTrip:
         ext = [_dbt_meta({"group_label": "Revenue"})]
         doc = _ossie_doc(
             datasets=[_ossie_dataset("orders", fields=[_ossie_field("amount")])],
-            metrics=[_ossie_metric("revenue", "SUM(amount)", custom_extensions=ext)],
+            metrics=[_ossie_metric("revenue", "SUM(amount)", nonportable_extensions=ext)],
         )
         result = OssieToMSIConverter().convert(doc).output
 
@@ -1414,20 +1476,25 @@ class TestOssieToMSIConfigMetaRoundTrip:
         ext = [_dbt_meta({"group_label": "ARPU"})]
         doc = _ossie_doc(
             datasets=[_ossie_dataset("orders", fields=[_ossie_field("amount"), _ossie_field("order_id")])],
-            metrics=[_ossie_metric("arpu", "(SUM(amount)) / (COUNT(order_id))", custom_extensions=ext)],
+            metrics=[_ossie_metric("arpu", "(SUM(amount)) / (COUNT(order_id))", nonportable_extensions=ext)],
         )
         result = OssieToMSIConverter().convert(doc).output
 
         ratio = next(m for m in result.metrics if m.type == MetricType.RATIO)
         assert ratio.config is not None
-        assert ratio.config.meta == {"group_label": "ARPU"}
+        assert ratio.config.meta["group_label"] == "ARPU"
+        assert set(ratio.config.meta) == {"group_label", "ossie"}
+        assert set(ratio.config.meta["ossie"]) == {"generated_ratio_helpers"}
+        provenance = ratio.config.meta["ossie"]["generated_ratio_helpers"]
+        assert provenance["version"] == 2
+        assert provenance["names"] == ["arpu_numerator", "arpu_denominator"]
         sub_metrics = [m for m in result.metrics if m.type == MetricType.SIMPLE]
         assert {m.name for m in sub_metrics} == {"arpu_numerator", "arpu_denominator"}
         assert all(m.config is None for m in sub_metrics)
 
     def test_non_dbt_vendor_extension_does_not_become_config_meta(self) -> None:
-        ext = [OssieCustomExtension(vendor_name=OssieVendor.SIGMA.value, data=json.dumps({"foo": "bar"}))]
-        doc = _ossie_doc(datasets=[_ossie_dataset("orders", fields=[_ossie_field("status", custom_extensions=ext)])])
+        ext = [OssieNonportableExtension(vendor_name=OssieVendor.SIGMA.value, data={"foo": "bar"})]
+        doc = _ossie_doc(datasets=[_ossie_dataset("orders", fields=[_ossie_field("status", nonportable_extensions=ext)])])
         sm = OssieToMSIConverter().convert(doc).output.semantic_models[0]
 
         assert sm.dimensions[0].config is None
@@ -1438,35 +1505,12 @@ class TestOssieToMSIConfigMetaRoundTrip:
 
         assert sm.dimensions[0].config is None
 
-    def test_malformed_dbt_extension_json_is_skipped_with_issue(self) -> None:
-        ext = [OssieCustomExtension(vendor_name=OssieVendor.DBT.value, data="{not json")]
-        doc = _ossie_doc(datasets=[_ossie_dataset("orders", fields=[_ossie_field("status", custom_extensions=ext)])])
-        result = OssieToMSIConverter().convert(doc)
-
-        assert result.output.semantic_models[0].dimensions[0].config is None
-        assert result.issues == [
-            ConverterIssue(ConverterIssueType.INVALID_DBT_CUSTOM_EXTENSION, "status")
-        ]
-
-    def test_non_object_dbt_extension_json_is_skipped_with_issue(self) -> None:
-        ext = [OssieCustomExtension(vendor_name=OssieVendor.DBT.value, data=json.dumps(["not", "an", "object"]))]
-        doc = _ossie_doc(
-            datasets=[_ossie_dataset("orders", fields=[_ossie_field("amount")])],
-            metrics=[_ossie_metric("revenue", "SUM(amount)", custom_extensions=ext)],
-        )
-        result = OssieToMSIConverter().convert(doc)
-
-        assert result.output.metrics[0].config is None
-        assert result.issues == [
-            ConverterIssue(ConverterIssueType.INVALID_DBT_CUSTOM_EXTENSION, "revenue")
-        ]
-
     def test_extra_dbt_extension_records_duplicate_issue(self) -> None:
         ext = [
             _dbt_meta({"group_label": "First"}),
             _dbt_meta({"group_label": "Second"}),
         ]
-        doc = _ossie_doc(datasets=[_ossie_dataset("orders", fields=[_ossie_field("status", custom_extensions=ext)])])
+        doc = _ossie_doc(datasets=[_ossie_dataset("orders", fields=[_ossie_field("status", nonportable_extensions=ext)])])
         result = OssieToMSIConverter().convert(doc)
 
         assert result.output.semantic_models[0].dimensions[0].config is not None
@@ -1476,13 +1520,13 @@ class TestOssieToMSIConfigMetaRoundTrip:
         ]
 
     def test_malformed_extension_on_dropped_metric_is_not_reported(self) -> None:
-        ext = [OssieCustomExtension(vendor_name=OssieVendor.DBT.value, data="{not json")]
+        ext = [_dbt_meta("not an object")]
         doc = _ossie_doc(
             datasets=[
                 _ossie_dataset("customers", fields=[_ossie_field("customer_id")]),
                 _ossie_dataset("orders", fields=[_ossie_field("order_id")]),
             ],
-            metrics=[_ossie_metric("order_count", "COUNT(*)", custom_extensions=ext)],
+            metrics=[_ossie_metric("order_count", "COUNT(*)", nonportable_extensions=ext)],
         )
         result = OssieToMSIConverter().convert(doc)
 
@@ -1493,8 +1537,8 @@ class TestOssieToMSIConfigMetaRoundTrip:
 
     def test_dbt_entry_without_meta_key_is_left_alone(self) -> None:
         # dbt config, as in the spec's dataset example, is not config.meta.
-        ext = [OssieCustomExtension(vendor_name=OssieVendor.DBT.value, data=json.dumps({"materialized": "table"}))]
-        doc = _ossie_doc(datasets=[_ossie_dataset("orders", custom_extensions=ext)])
+        ext = [OssieNonportableExtension(vendor_name=OssieVendor.DBT.value, data={"materialized": "table"})]
+        doc = _ossie_doc(datasets=[_ossie_dataset("orders", nonportable_extensions=ext)])
         result = OssieToMSIConverter().convert(doc)
 
         assert result.output.semantic_models[0].config is None
@@ -1502,10 +1546,10 @@ class TestOssieToMSIConfigMetaRoundTrip:
 
     def test_dbt_config_entry_does_not_take_the_meta_slot(self) -> None:
         ext = [
-            OssieCustomExtension(vendor_name=OssieVendor.DBT.value, data=json.dumps({"materialized": "table"})),
+            OssieNonportableExtension(vendor_name=OssieVendor.DBT.value, data={"materialized": "table"}),
             _dbt_meta({"view_label": "Orders"}),
         ]
-        doc = _ossie_doc(datasets=[_ossie_dataset("orders", custom_extensions=ext)])
+        doc = _ossie_doc(datasets=[_ossie_dataset("orders", nonportable_extensions=ext)])
         result = OssieToMSIConverter().convert(doc)
 
         assert result.output.semantic_models[0].config is not None
@@ -1514,8 +1558,8 @@ class TestOssieToMSIConfigMetaRoundTrip:
 
     @pytest.mark.parametrize("meta", [None, "Orders", ["not", "an", "object"]])
     def test_non_object_meta_is_skipped_with_issue(self, meta: object) -> None:
-        ext = [OssieCustomExtension(vendor_name=OssieVendor.DBT.value, data=json.dumps({"meta": meta}))]
-        doc = _ossie_doc(datasets=[_ossie_dataset("orders", fields=[_ossie_field("status", custom_extensions=ext)])])
+        ext = [OssieNonportableExtension(vendor_name=OssieVendor.DBT.value, data={"meta": meta})]
+        doc = _ossie_doc(datasets=[_ossie_dataset("orders", fields=[_ossie_field("status", nonportable_extensions=ext)])])
         result = OssieToMSIConverter().convert(doc)
 
         assert result.output.semantic_models[0].dimensions[0].config is None
@@ -1525,27 +1569,16 @@ class TestOssieToMSIConfigMetaRoundTrip:
 
     def test_empty_meta_does_not_take_the_meta_slot(self) -> None:
         ext = [_dbt_meta({}), _dbt_meta({"group_label": "IDs"})]
-        doc = _ossie_doc(datasets=[_ossie_dataset("orders", fields=[_ossie_field("status", custom_extensions=ext)])])
+        doc = _ossie_doc(datasets=[_ossie_dataset("orders", fields=[_ossie_field("status", nonportable_extensions=ext)])])
         result = OssieToMSIConverter().convert(doc)
 
         assert result.output.semantic_models[0].dimensions[0].config is not None
         assert result.output.semantic_models[0].dimensions[0].config.meta == {"group_label": "IDs"}
         assert result.issues == []
 
-    def test_deeply_nested_dbt_extension_is_skipped_with_issue(self) -> None:
-        depth = 100_000
-        ext = [OssieCustomExtension(vendor_name=OssieVendor.DBT.value, data="[" * depth + "]" * depth)]
-        doc = _ossie_doc(datasets=[_ossie_dataset("orders", fields=[_ossie_field("status", custom_extensions=ext)])])
-        result = OssieToMSIConverter().convert(doc)
-
-        assert result.output.semantic_models[0].dimensions[0].config is None
-        assert result.issues == [
-            ConverterIssue(ConverterIssueType.INVALID_DBT_CUSTOM_EXTENSION, "status")
-        ]
-
     def test_field_datatype_replaces_meta_ossie_datatype(self) -> None:
         ext = [_dbt_meta({"ossie": {"datatype": "Integer", "note": "kept"}, "group_label": "Amounts"})]
-        field = _ossie_field("amount", custom_extensions=ext, datatype=OssieDataType.DECIMAL)
+        field = _ossie_field("amount", nonportable_extensions=ext, datatype=OssieDataType.DECIMAL)
         doc = _ossie_doc(datasets=[_ossie_dataset("orders", fields=[field])])
         sm = OssieToMSIConverter().convert(doc).output.semantic_models[0]
 
@@ -1559,7 +1592,7 @@ class TestOssieToMSIConfigMetaRoundTrip:
         ext = [_dbt_meta({"ossie": {"datatype": "Integer"}})]
         doc = _ossie_doc(
             datasets=[_ossie_dataset("orders", fields=[_ossie_field("amount")])],
-            metrics=[_ossie_metric("revenue", "SUM(amount)", custom_extensions=ext, datatype=OssieDataType.DECIMAL)],
+            metrics=[_ossie_metric("revenue", "SUM(amount)", nonportable_extensions=ext, datatype=OssieDataType.DECIMAL)],
         )
         result = OssieToMSIConverter().convert(doc).output
 
@@ -1568,7 +1601,7 @@ class TestOssieToMSIConfigMetaRoundTrip:
 
     def test_datatype_is_not_added_to_meta(self) -> None:
         ext = [_dbt_meta({"group_label": "Amounts"})]
-        field = _ossie_field("amount", custom_extensions=ext, datatype=OssieDataType.DECIMAL)
+        field = _ossie_field("amount", nonportable_extensions=ext, datatype=OssieDataType.DECIMAL)
         doc = _ossie_doc(datasets=[_ossie_dataset("orders", fields=[field])])
         sm = OssieToMSIConverter().convert(doc).output.semantic_models[0]
 
@@ -1577,7 +1610,7 @@ class TestOssieToMSIConfigMetaRoundTrip:
 
     def test_meta_ossie_datatype_is_kept_without_ossie_datatype(self) -> None:
         ext = [_dbt_meta({"ossie": {"datatype": "Integer"}})]
-        doc = _ossie_doc(datasets=[_ossie_dataset("orders", fields=[_ossie_field("amount", custom_extensions=ext)])])
+        doc = _ossie_doc(datasets=[_ossie_dataset("orders", fields=[_ossie_field("amount", nonportable_extensions=ext)])])
         sm = OssieToMSIConverter().convert(doc).output.semantic_models[0]
 
         assert sm.dimensions[0].config is not None
@@ -1617,10 +1650,10 @@ class TestOssieToMSIConfigMetaRoundTrip:
         doc = _ossie_doc(
             datasets=[
                 _ossie_dataset(
-                    "orders", fields=[_ossie_field("amount", custom_extensions=stale, datatype=OssieDataType.DECIMAL)]
+                    "orders", fields=[_ossie_field("amount", nonportable_extensions=stale, datatype=OssieDataType.DECIMAL)]
                 )
             ],
-            metrics=[_ossie_metric("revenue", "SUM(amount)", custom_extensions=stale, datatype=OssieDataType.DECIMAL)],
+            metrics=[_ossie_metric("revenue", "SUM(amount)", nonportable_extensions=stale, datatype=OssieDataType.DECIMAL)],
         )
 
         again = MSIToOssieConverter().convert(OssieToMSIConverter().convert(doc).output).output
@@ -1630,6 +1663,116 @@ class TestOssieToMSIConfigMetaRoundTrip:
 
 
 class TestOssieToMSIRoundTrip:
+    def test_ratio_round_trips_do_not_accumulate_generated_metrics(self) -> None:
+        """Generated helpers remain public in MSI but do not accumulate on an unchanged round trip."""
+        doc = _ossie_doc(
+            datasets=[
+                _ossie_dataset(
+                    "orders",
+                    fields=[_ossie_field("amount"), _ossie_field("order_id")],
+                    primary_key=["order_id"],
+                )
+            ],
+            metrics=[
+                _ossie_metric("avg_order_value", "SUM(orders.amount) / COUNT(DISTINCT orders.order_id)")
+            ],
+        )
+
+        canonical_expression = None
+        for _ in range(3):
+            forward = OssieToMSIConverter().convert(doc)
+            assert forward.issues == []
+            assert {m.name for m in forward.output.metrics} == {
+                "avg_order_value",
+                "avg_order_value_numerator",
+                "avg_order_value_denominator",
+            }
+            assert {m.name for m in forward.output.metrics if m.name != "avg_order_value"} == {
+                "avg_order_value_numerator",
+                "avg_order_value_denominator",
+            }
+
+            backward = MSIToOssieConverter().convert(forward.output)
+            assert backward.issues == []
+            assert [m.name for m in backward.output.metrics or []] == ["avg_order_value"]
+            output_expression = backward.output.metrics[0].expression
+            expression = output_expression.sql or output_expression.nonportable_dialects[0].expression
+            if canonical_expression is not None:
+                assert expression == canonical_expression
+            canonical_expression = expression
+            doc = backward.output
+
+    def test_ratio_helpers_do_not_hide_document_metrics_with_colliding_names(self) -> None:
+        doc = _ossie_doc(
+            datasets=[
+                _ossie_dataset("orders", fields=[_ossie_field("amount"), _ossie_field("order_id")])
+            ],
+            metrics=[
+                _ossie_metric("avg", "SUM(amount) / COUNT(order_id)"),
+                _ossie_metric("avg_numerator", "SUM(amount)"),
+                _ossie_metric("second_avg", "SUM(amount) / COUNT(order_id)"),
+            ],
+        )
+
+        forward = OssieToMSIConverter().convert(doc)
+        assert forward.issues == []
+        assert next(m for m in forward.output.metrics if m.name == "avg_numerator").type_params.is_private is False
+        assert next(m for m in forward.output.metrics if m.name == "avg_numerator_2").type_params.is_private is False
+
+        backward = MSIToOssieConverter().convert(forward.output)
+        assert backward.issues == []
+        assert {m.name for m in backward.output.metrics or []} == {"avg", "avg_numerator", "second_avg"}
+
+    def test_nested_ratio_helpers_are_inlined_without_false_warnings(self) -> None:
+        doc = _ossie_doc(
+            datasets=[_ossie_dataset("orders", fields=[_ossie_field("amount"), _ossie_field("order_id")])],
+            metrics=[
+                _ossie_metric(
+                    "nested_avg",
+                    "(SUM(orders.amount) / COUNT(orders.order_id)) / SUM(orders.amount)",
+                )
+            ],
+        )
+
+        forward = OssieToMSIConverter().convert(doc)
+        assert forward.issues == []
+        assert {m.name for m in forward.output.metrics if m.name != "nested_avg"} == {
+            "nested_avg_numerator",
+            "nested_avg_numerator_numerator",
+            "nested_avg_numerator_denominator",
+            "nested_avg_denominator",
+        }
+
+        backward = MSIToOssieConverter().convert(forward.output)
+        assert backward.issues == []
+        assert [m.name for m in backward.output.metrics or []] == ["nested_avg"]
+
+    def test_metric_field_alias_round_trips_to_its_source_expression(self) -> None:
+        orders = semantic_model_with_guaranteed_meta(
+            name="orders",
+            measures=[_measure("distinct_names", AggregationType.COUNT_DISTINCT, expr="customer_full_name")],
+        )
+        original = _manifest([orders], [_simple_metric("unique_customer_names", "distinct_names")])
+        exported = MSIToOssieConverter().convert(original).output
+        result = OssieToMSIConverter().convert(exported)
+
+        # The source manifest has no time spine or aggregation time dimension, so both are reported (#309).
+        assert {i.issue_type for i in result.issues} == {
+            ConverterIssueType.TIME_SPINE_LOSS,
+            ConverterIssueType.AGG_TIME_DIMENSION_LOSS,
+        }
+        assert result.output.metrics[0].type_params.expr == "customer_full_name"
+
+    def test_compound_field_expression_expands_with_correct_precedence(self) -> None:
+        original = _ossie_doc(
+            datasets=[_ossie_dataset("orders", fields=[_ossie_field("net", "gross - tax")])],
+            metrics=[_ossie_metric("doubled_net", "SUM(2 * orders.net)")],
+        )
+        result = OssieToMSIConverter().convert(original)
+
+        assert result.issues == []
+        assert result.output.metrics[0].type_params.expr == "2 * (gross - tax)"
+
     def test_sum_over_case_round_trip_does_not_double_aggregate(self) -> None:
         expression = "SUM(CASE WHEN orders.status = 'paid' THEN amount ELSE 0 END)"
         original = _ossie_doc(
@@ -1654,8 +1797,8 @@ class TestOssieToMSIRoundTrip:
 
         assert backward.issues == []
         assert (
-            backward.output.metrics[0].expression.dialects[0].expression
-            == "SUM(CASE WHEN status = 'paid' THEN amount ELSE 0 END)"
+            backward.output.metrics[0].expression.sql
+            == "SUM(CASE WHEN orders.status = 'paid' THEN orders.amount ELSE 0 END)"
         )
 
     def test_ossie_to_msi_to_ossie_preserves_structure(self, snapshot: SnapshotAssertion) -> None:
@@ -1672,10 +1815,14 @@ class TestOssieToMSIRoundTrip:
                         _ossie_field("amount"),
                     ],
                     primary_key=["order_id"],
+                    nonportable_extensions=[],
                 )
             ],
             metrics=[_ossie_metric("revenue", "SUM(orders.amount)")],
         )
+
+        # This snapshot is about structure, so leave out the time spine the builder adds.
+        original = original.model_copy(update={"nonportable_extensions": None})
 
         msi = OssieToMSIConverter().convert(original).output
         assert msi.semantic_models[0].measures == []
@@ -1694,7 +1841,7 @@ class TestOssieToMSIRoundTrip:
         metrics = ossie_doc.metrics or []
         assert len(metrics) == 1
         assert metrics[0].name == "revenue"
-        assert metrics[0].expression.dialects[0].expression == "SUM(orders.amount)"
+        assert metrics[0].expression.sql == "SUM(orders.amount)"
         assert ossie_doc.to_ossie_yaml() == snapshot
 
     def test_count_star_round_trips_to_a_portable_sum_one(self) -> None:
@@ -1727,21 +1874,17 @@ class TestOssieToMSIRoundTrip:
         msi = OssieToMSIConverter().convert(original).output
         ossie_doc = MSIToOssieConverter().convert(msi).output
 
-        expressions = {m.name: m.expression.dialects[0].expression for m in ossie_doc.metrics or []}
+        expressions = {m.name: m.expression.sql for m in ossie_doc.metrics or []}
+        assert set(expressions) == {"order_count", "avg_order_value", "avg_order_value_numerator", "avg_order_value_denominator"}
         assert expressions["order_count"] == "SUM(1)"
         assert "SUM(1)" in expressions["avg_order_value"]
 
-        # The first round trip already flattened the ratio into independent metrics (numerator,
-        # denominator, and the ratio's own expression string). Only the ones that are still row
-        # counts drop here: the denominator (SUM(1), ambiguous) and the ratio itself, which depends
-        # on it. The numerator (SUM(orders.amount), not a row count) is a valid metric on its own
-        # and survives, same as it would have before any of this.
+        # A lossy family is deliberately not folded away. Its public numerator
+        # remains, while ambiguous row counts and their dependent ratio are dropped.
         again = OssieToMSIConverter().convert(ossie_doc)
         assert [m.name for m in again.output.metrics] == ["avg_order_value_numerator"]
         assert {i.element_name for i in again.issues} == {
-            "order_count",
-            "avg_order_value",
-            "avg_order_value_denominator",
+            "order_count", "avg_order_value", "avg_order_value_denominator"
         }
 
     def test_ratio_round_trips_with_nullif_denominator(self) -> None:
@@ -1774,7 +1917,11 @@ class TestOssieToMSIRoundTrip:
 
         back = OssieToMSIConverter().convert(ossie_doc)
 
-        assert back.issues == []
+        # The source manifest has no time spine or aggregation time dimension, so both are reported.
+        assert {i.issue_type for i in back.issues} == {
+            ConverterIssueType.TIME_SPINE_LOSS,
+            ConverterIssueType.AGG_TIME_DIMENSION_LOSS,
+        }
         metrics = {m.name: m for m in back.output.metrics}
         assert metrics["arpu"].type == MetricType.RATIO
         assert metrics["arpu_numerator"].type == MetricType.SIMPLE
@@ -1812,7 +1959,7 @@ class TestOssieToMSIRoundTrip:
             _manifest(semantic_models=[orders], metrics=[metric])
         ).output
 
-        ossie_expr = ossie_doc.metrics[0].expression.dialects[0].expression
+        ossie_expr = ossie_doc.metrics[0].expression.sql
         assert ossie_expr == "PERCENTILE_DISC(0.95) WITHIN GROUP (ORDER BY orders.amount)"
 
         back = OssieToMSIConverter().convert(ossie_doc).output
@@ -1837,10 +1984,41 @@ class TestOssieToMSIRoundTrip:
         ossie_doc = MSIToOssieConverter().convert(msi).output
 
         metrics = ossie_doc.metrics or []
-        expressions = {m.name: m.expression.dialects[0].expression for m in metrics}
-        # msi_to_ossie._qualify_col re-qualifies only bare identifiers,
-        # so the exported argument comes back unqualified.
+        expressions = {m.name: m.expression.sql for m in metrics}
         assert expressions == {
-            "net_sales": "SUM(gross - tax)",
-            "tax_or_zero": "SUM(COALESCE(tax, 0))",
+            "net_sales": "SUM(orders.gross - orders.tax)",
+            "tax_or_zero": "SUM(COALESCE(orders.tax, 0))",
         }
+
+
+@pytest.mark.parametrize("upper", [False, True])
+@pytest.mark.parametrize("reverse", [False, True])
+def test_key_roles_keep_field_names_and_source_expressions(upper: bool, reverse: bool) -> None:
+    def key(name: str) -> str:
+        return name.upper() if upper else name
+
+    orders = _ossie_dataset(
+        "orders", fields=[_ossie_field("order_id"), _ossie_field("customer_id", "buyer_id")],
+        primary_key=[key("order_id")],
+    )
+    customers = _ossie_dataset(
+        "customers", fields=[_ossie_field("customer_id", "id"), _ossie_field("customer_code", "code")],
+        primary_key=[key("customer_id")], unique_keys=[[key("customer_code")]],
+    )
+    source, target = ("customers", "orders") if reverse else ("orders", "customers")
+    rel = _ossie_relationship("buyer", source, target, [key("customer_id")], [key("customer_id")])
+    if reverse:
+        rel = rel.model_copy(update={"cardinality": OssieCardinality.ONE_TO_MANY})
+    doc = _ossie_doc(datasets=[orders, customers], relationships=[rel])
+    manifest = OssieToMSIConverter().convert(doc).output
+    entities = {
+        sm.name: [(e.name, e.type.value, e.expr) for e in sm.entities]
+        for sm in manifest.semantic_models
+    }
+    assert entities == {
+        "orders": [("order_id", "primary", None), ("customer_id", "foreign", "buyer_id")],
+        "customers": [("customer_id", "primary", "id"), ("customer_code", "unique", "code")],
+    }
+    [back] = MSIToOssieConverter().convert(manifest).output.relationships
+    assert (back.from_dataset, back.to) == ("orders", "customers")
+    assert back.from_columns == back.to_columns == ["customer_id"]

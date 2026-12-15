@@ -241,7 +241,7 @@ class TestTpcdsFixtureCoversItsRequiredConstructs:
     def test_store_has_a_display_name_differing_from_its_db_column_name(self, dataset):
         store = next(d for d in dataset["datasets"] if d["name"] == "store")
         field = next(f for f in store["fields"] if f["name"] == "s_store_name")
-        dialects = {d["dialect"]: d["expression"] for d in field["expression"]["dialects"]}
+        dialects = {d["dialect"]: d["expression"] for d in field["expression"]["nonportable_dialects"]}
         assert dialects[PORTABLE_DIALECT] == "STORE_NM"
 
     def test_the_on_column_survives_as_a_string_not_a_boolean(self, dataset):
@@ -252,7 +252,7 @@ class TestTpcdsFixtureCoversItsRequiredConstructs:
 
     def test_a_brace_carrying_window_formula_round_trips_verbatim(self, dataset):
         metric = next(m for m in dataset["metrics"] if m["name"] == "prior_period_profit")
-        dialects = {d["dialect"]: d["expression"] for d in metric["expression"]["dialects"]}
+        dialects = {d["dialect"]: d["expression"] for d in metric["expression"]["nonportable_dialects"]}
         assert dialects[DIALECT] == (
             "last_value ( sum ( [store_sales::ss_net_profit] ) , query_groups ( ) , "
             "{ [date_dim::d_date] } )"
@@ -260,26 +260,26 @@ class TestTpcdsFixtureCoversItsRequiredConstructs:
 
     def test_a_formula_cross_reference_is_preserved(self, dataset):
         metric = next(m for m in dataset["metrics"] if m["name"] == "profit_margin")
-        dialects = {d["dialect"]: d["expression"] for d in metric["expression"]["dialects"]}
+        dialects = {d["dialect"]: d["expression"] for d in metric["expression"]["nonportable_dialects"]}
         assert dialects[DIALECT] == "[formula_total_profit] / [formula_total_sales]"
         assert PORTABLE_DIALECT not in dialects  # a cross-reference is never portable
 
     def test_a_bool_column_keeps_its_connection_specific_spelling(self, dataset):
         store = next(d for d in dataset["datasets"] if d["name"] == "store")
         field = next(f for f in store["fields"] if f["name"] == "on")
-        extensions = {e["vendor_name"]: json.loads(e["data"]) for e in field["custom_extensions"]}
+        extensions = {e["vendor_name"]: e["data"] for e in field["nonportable_extensions"]}
         assert extensions[VENDOR_KEY][FIELD_STASH_DATA_TYPE] == "BOOL"
 
     def test_a_sql_view_is_present_with_a_differing_output_alias(self, dataset):
         sv = next(d for d in dataset["datasets"] if d["name"] == "store_returns_sv")
         field = next(f for f in sv["fields"] if f["name"] == "sr_return_amt")
-        dialects = {d["dialect"]: d["expression"] for d in field["expression"]["dialects"]}
+        dialects = {d["dialect"]: d["expression"] for d in field["expression"]["nonportable_dialects"]}
         assert dialects[PORTABLE_DIALECT] == "RETURN_AMT"
 
     def test_a_physical_column_the_model_does_not_surface_is_stashed(self, dataset):
         store_sales = next(d for d in dataset["datasets"] if d["name"] == "store_sales")
         extensions = {
-            e["vendor_name"]: json.loads(e["data"]) for e in store_sales["custom_extensions"]
+            e["vendor_name"]: e["data"] for e in store_sales["nonportable_extensions"]
         }
         unsurfaced = {
             c["name"] for c in extensions[VENDOR_KEY][DATASET_STASH_UNSURFACED_COLUMNS]
@@ -299,7 +299,7 @@ class TestTpcdsFixtureCoversItsRequiredConstructs:
             r for r in dataset["relationships"] if r["name"] == "store_returns_sv_to_item"
         )
         extensions = {
-            e["vendor_name"]: json.loads(e["data"]) for e in relationship["custom_extensions"]
+            e["vendor_name"]: e["data"] for e in relationship["nonportable_extensions"]
         }
         assert extensions[VENDOR_KEY][RELATIONSHIP_STASH_ON_EXPRESSION] == (
             "[store_returns_sv::sr_item_sk] = [item::i_item_sk] and "
@@ -317,16 +317,16 @@ class TestTpcdsFixtureCoversItsRequiredConstructs:
         # no stash", and broke the moment an unrelated key was added.
         bare_aggregate = metrics_by_name["total_sales"]
         bare_extensions = {
-            e["vendor_name"]: json.loads(e["data"])
-            for e in bare_aggregate.get("custom_extensions") or []
+            e["vendor_name"]: e["data"]
+            for e in bare_aggregate.get("nonportable_extensions") or []
         }
         assert METRIC_STASH_SHAPE not in bare_extensions.get(VENDOR_KEY, {})
 
         # A physical column plus a load-bearing aggregation.
         column_aggregation = metrics_by_name["total_return_quantity"]
         extensions = {
-            e["vendor_name"]: json.loads(e["data"])
-            for e in column_aggregation["custom_extensions"]
+            e["vendor_name"]: e["data"]
+            for e in column_aggregation["nonportable_extensions"]
         }
         assert extensions[VENDOR_KEY][METRIC_STASH_SHAPE] == METRIC_SHAPE_COLUMN_AGGREGATION
 
@@ -334,7 +334,7 @@ class TestTpcdsFixtureCoversItsRequiredConstructs:
         # one expression.
         scalar_plus_agg = metrics_by_name["avg_price_adjustment"]
         extensions = {
-            e["vendor_name"]: json.loads(e["data"]) for e in scalar_plus_agg["custom_extensions"]
+            e["vendor_name"]: e["data"] for e in scalar_plus_agg["nonportable_extensions"]
         }
         assert (
             extensions[VENDOR_KEY][METRIC_STASH_SHAPE]

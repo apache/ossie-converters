@@ -46,16 +46,16 @@ Original file paths are preserved through a round trip.
   view they reference, and the model becomes a topic (rooted at the
   fact/FK-sink dataset, or `--base-view`).
 - **Import** (`ossie-omni import`): Omni files -> Ossie. Omni features Ossie has no
-  native field for are preserved in `custom_extensions[OMNI]`, so
+  native field for are preserved in `nonportable_extensions[OMNI]`, so
   **Omni -> Ossie -> Omni is lossless**.
 
 On **export** (Ossie -> Omni), Ossie features with no Omni slot -- `unique_keys`,
 relationship `ai_context`, dataset-level `ai_context` synonyms, model-level
-`ai_context` synonyms/examples, foreign-vendor `custom_extensions`, fields and
+`ai_context` synonyms/examples, foreign-vendor `nonportable_extensions`, fields and
 metrics without a usable dialect -- are **dropped with a warning**. On
 **import** (Omni -> Ossie), Omni-only features (formats, timeframes, hidden/tags,
 topic curation, the model file, ...) are instead **preserved** in
-`custom_extensions[OMNI]`. Any input that breaks a
+`nonportable_extensions[OMNI]`. Any input that breaks a
 [requirement](#requirements) **raises a `ConversionError`** -- the converter
 never silently drops a field or produces an invalid result.
 
@@ -118,12 +118,14 @@ specific to **export** (Ossie -> Omni) or **import** (Omni -> Ossie).
 | `field.dimension.is_time` | dimension `timeframes` | Export: the Omni default list; import stashes the exact list. |
 | `field.label` / `description` | `label` / `description` | |
 | `field.ai_context` synonyms / instructions | `synonyms` / `ai_context` | |
-| relationship | `relationships.yaml` entry | `from`(many) -> `join_from_view`, `to`(one) -> `join_to_view`, columns -> `on_sql` equi-join. Declared `join_type`/`relationship_type` (even Omni defaults) and any `on_sql` the rebuild would not reproduce (aliases, `and` casing, spacing) are stashed verbatim. |
+| relationship | `relationships.yaml` entry | `from` -> `join_from_view`, `to` -> `join_to_view`, columns -> `on_sql` equi-join. Which side is the many side follows `cardinality` (absent means `ManyToOne`: `from` is the many side). Declared `join_type`/`relationship_type` (even Omni defaults; `one_to_one` rides in `cardinality` instead) and any `on_sql` the rebuild would not reproduce (aliases, `and` casing, spacing) are stashed verbatim. |
+| `relationship.cardinality` | `relationship_type` | Import writes portable `OneToOne` only, with no stashed copy (`many_to_one` is the default reading, `one_to_many` is the endpoint flip, `assumed_many_to_one`/`many_to_many` stay stash-only). A `one_to_one` join whose `from` columns are not a declared key draws the spec validator's key-coverage warning. Export prefers portable (`ManyToOne`/`OneToMany`/`OneToOne`) over a stashed type and warns when it replaces a different one (`ManyToOne` over a stashed `many_to_many`), reversing the portable value when restoring a stashed `one_to_many` orientation; without portable, a stashed type (incl. `assumed_`/`many_to_many`) is restored, else an imported join omits the type (Omni's default) and fresh Ossie gets `many_to_one`. |
 | `relationship.name` | -- | Regenerated as `<from>_to_<to>` on import (suffixed `_2`, `_3`, ... when several joins share a view pair). |
 | `dataset.metrics[]` | measure on the owning dataset's view | Export: unqualified declared fields (`SUM(net_amount)`) reference the corresponding Omni dimensions, including computed fields. `COUNT(*)` stays on its owning view even when another view is the topic base. |
 | model-root `metrics[]` | measure on the view its expression references (else the base view) | `AGG(view.field)` <-> `aggregate_type` + `sql: ${field}`; `COUNT(*)` <-> `aggregate_type: count`; anything else <-> a raw-`sql` measure. |
+| window measure (`window:`) | `fn(...) OVER (PARTITION BY ... ORDER BY ... frame)` | `partition_by`, `order_by` (`desc`, `null_sort` -> `NULLS FIRST/LAST`) and `offset_start`/`offset_end` (negative = `PRECEDING`, `0` = `CURRENT ROW`, positive = `FOLLOWING`; `offset_type: range` -> `RANGE`, else `ROWS`) become the `OVER` clause; ranking and offset functions (`RANK`, `ROW_NUMBER`, `LAG`, ...) get no frame, in either direction. Export reads a trailing `OVER (...)` back into `window:` only when the function's arguments are view-qualified metrics or there are none (`RANK()`), because Omni needs measures there, and the clause is plain fields (a dataset-scoped metric's own fields, unqualified); a field, a bare name or `COUNT(*)` as an argument, or anything else, stays a raw-`sql` measure with a warning. The measure lands on the view its function references, else on the view its window fields belong to, else on the base view. |
 | `metric.description` / `ai_context` | measure `description` / `synonyms` / `ai_context` | |
-| `custom_extensions[OMNI]` | everything Omni-only | Import stashes; export restores -- keeping `Omni -> Ossie -> Omni` lossless. |
+| `nonportable_extensions[OMNI]` | everything Omni-only | Import stashes; export restores -- keeping `Omni -> Ossie -> Omni` lossless. |
 
 **Stashed on import** (and restored on export): the model file (verbatim),
 topics (verbatim, minus the natively-mapped description/AI context), original
@@ -142,11 +144,12 @@ unrecognized files).
 Import emits `ANSI_SQL`. Export first uses an exact `--dialect` match, then
 `ANSI_SQL`, preserving either verbatim. It can also translate
 `OSSIE_SQL_2026`, `DATABRICKS`, `SNOWFLAKE`, and `BIGQUERY` expressions into
-the selected warehouse dialect or SQLGlot's generic SQL when no dialect is
-selected. The top-level `expression.sql` takes precedence over a sibling
-`OSSIE_SQL_2026` entry. Export warns whenever it translates warehouse SQL to
-generic SQL without an explicit target. Pass `--dialect` for the Omni
-connection to get SQL for that warehouse.
+the selected warehouse dialect or SQLGlot's generic SQL. The top-level
+`expression.sql` takes precedence over a sibling `OSSIE_SQL_2026` entry.
+Export warns when it translates warehouse SQL to generic SQL without a
+warehouse target. This includes exports with no `--dialect` and exports
+with `--dialect ANSI_SQL` or `--dialect OSSIE_SQL_2026`. Pass `--dialect`
+for the Omni connection to get SQL for that warehouse.
 A field or metric with no usable expression is dropped with a warning.
 
 ## Requirements
@@ -179,6 +182,18 @@ something invalid) when an input breaks one of these:
 - A model containing *only* query/extends views (e.g. a pure GA4-export model)
   has nothing to convert and is rejected.
 - Ossie metric order is regrouped by view on import (order is not semantic).
+- Window measures: the `OVER` clause is added to the portable expression, so
+  other Ossie consumers see the window. A window on a `sql` that is not a single
+  function call (`${a} - LAG(${a})`) is not translated; the expression omits it
+  and the original measure is preserved in the stash. `RANGE` frames with
+  offsets are outside the frame forms the Ossie spec lists and are emitted with
+  a warning. A timeframe on a window field (`created_at[month]`) is flattened to
+  the base field with a warning, as in measure `sql`. References to other
+  measures inside a window measure are written as for other raw-`sql`
+  measures, not as `AGG(...)`: `${view.measure}` becomes `view.measure`, and a
+  same-view `${measure}` (the form Omni's own examples use) becomes a bare
+  `measure`. Without the stash, export cannot place a bare name on a view, so
+  such a measure comes back as raw `sql` with a warning.
 - Import retains the existing model-root metric representation, qualifying
   same-view fields and stashing placement when needed. Importing exported
   dataset-scoped metrics therefore normalizes their Ossie placement, while the

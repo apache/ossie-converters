@@ -211,7 +211,7 @@ public class FieldMappingHandler implements PipelineStep {
             ossieField.put(EXPRESSION, wrapExpression(dataObjectFieldName));
         }
 
-        // Store unmapped properties in custom_extensions
+        // Store unmapped properties in nonportable_extensions
         customExtensionHandler.storeUnmappedItemProperties(ossieField, sfDimension, SF_FIELD_HANDLED_PROPS);
 
         return ossieField;
@@ -230,7 +230,7 @@ public class FieldMappingHandler implements PipelineStep {
             ossieField.put(EXPRESSION, wrapExpression(dataObjectFieldName));
         }
 
-        // Store unmapped properties in custom_extensions
+        // Store unmapped properties in nonportable_extensions
         customExtensionHandler.storeUnmappedItemProperties(ossieField, sfMeasurement, SF_FIELD_HANDLED_PROPS);
 
         return ossieField;
@@ -261,7 +261,7 @@ public class FieldMappingHandler implements PipelineStep {
     }
 
     /**
-     * Wraps a simple expression string in Ossie's expression.dialects structure.
+     * Wraps a simple expression string in Ossie's expression.nonportable_dialects structure.
      * Tags expressions with TABLEAU dialect as they come from Salesforce (Tableau CRM).
      */
     private Map<String, Object> wrapExpression(String expressionValue) {
@@ -273,7 +273,7 @@ public class FieldMappingHandler implements PipelineStep {
         dialects.add(dialect);
 
         Map<String, Object> expression = new LinkedHashMap<>();
-        expression.put(DIALECTS, dialects);
+        expression.put(NONPORTABLE_DIALECTS, dialects);
 
         return expression;
     }
@@ -529,7 +529,7 @@ public class FieldMappingHandler implements PipelineStep {
 
     /**
      * Extracts the expression value and dialect from Ossie field's expression: a TABLEAU entry,
-     * then the top-level sql, then expression.dialects[0].expression.
+     * then the top-level sql, then expression.nonportable_dialects[0].expression.
      * This unwraps the nested structure to get the simple column reference and its dialect.
      *
      * @param ossieField The Ossie field containing expression structure
@@ -539,7 +539,7 @@ public class FieldMappingHandler implements PipelineStep {
         Object expressionObj = ossieField.get(EXPRESSION);
 
         Map<String, Object> expression = asMap(expressionObj);
-        Object dialectsObj = expression.get(DIALECTS);
+        Object dialectsObj = expression.get(NONPORTABLE_DIALECTS);
 
         // An expression that carries only `sql` has no dialect entries.
         List<Object> dialects = dialectsObj == null ? List.of() : asList(dialectsObj);
@@ -645,7 +645,7 @@ public class FieldMappingHandler implements PipelineStep {
      * Defaults are applied AFTER custom extensions and mappings.
      *
      * <p>An Ossie field's label is optional, so an exported dimension or measurement carries
-     * one only when the field sets it or custom_extensions restored it. Salesforce requires a
+     * one only when the field sets it or nonportable_extensions restored it. Salesforce requires a
      * label, so it falls back to the apiName, matching
      * DatasetMappingHandler/MetricMappingHandler. An empty or blank label is treated as
      * missing, because Salesforce rejects it with the same RequiredFieldException.
@@ -678,7 +678,7 @@ public class FieldMappingHandler implements PipelineStep {
 
     /**
      * Applies the portable Ossie datatype when no exact Salesforce dataType was
-     * restored from custom_extensions. Exact extension data wins to preserve
+     * restored from nonportable_extensions. Exact extension data wins to preserve
      * Salesforce-specific distinctions such as Email and Currency.
      */
     private void applyOssieDatatype(
@@ -758,7 +758,7 @@ public class FieldMappingHandler implements PipelineStep {
             Map<String, Object> calcDim = asMap(calcDimObj);
 
             // Salesforce returns formulas HTML-escaped; decode before the dimension is
-            // either converted to a field or preserved in custom_extensions.
+            // either converted to a field or preserved in nonportable_extensions.
             String expressionValue = getString(calcDim, EXPRESSION);
             if (expressionValue != null) {
                 calcDim.put(EXPRESSION, SalesforceFormulaEscaping.unescape(expressionValue));

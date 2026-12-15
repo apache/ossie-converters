@@ -28,7 +28,7 @@ datasets:
   fields:
   - name: booking_id
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: SNOWFLAKE
         expression: booking_id
     datatype: Integer
@@ -36,7 +36,7 @@ datasets:
       is_time: false
   - name: customer_id
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: SNOWFLAKE
         expression: customer_id
     datatype: Integer
@@ -44,7 +44,7 @@ datasets:
       is_time: false
   - name: close_date
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: SNOWFLAKE
         expression: close_date
     datatype: Date
@@ -52,7 +52,7 @@ datasets:
       is_time: true
   - name: amount
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: SNOWFLAKE
         expression: amount
     datatype: Decimal
@@ -63,7 +63,7 @@ datasets:
   fields:
   - name: fiscal_year
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: SNOWFLAKE
         expression: fiscal_year
     datatype: Integer
@@ -71,7 +71,7 @@ datasets:
       is_time: false
   - name: fiscal_quarter
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: SNOWFLAKE
         expression: fiscal_quarter
     datatype: String
@@ -79,7 +79,7 @@ datasets:
       is_time: false
   - name: fiscal_date
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: SNOWFLAKE
         expression: fiscal_date
     datatype: Date
@@ -97,13 +97,13 @@ metrics:
 - name: booking_amount
   description: Sum of booking amount
   expression:
-    dialects:
+    nonportable_dialects:
     - dialect: SNOWFLAKE
       expression: SUM(bookings.amount)
 - name: revenue
   description: 'Board revenue: recognized bookings. Not cash collected.'
   expression:
-    dialects:
+    nonportable_dialects:
     - dialect: SNOWFLAKE
       expression: SUM(bookings.amount)
   ai_context:

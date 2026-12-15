@@ -26,7 +26,7 @@ datasets:
   fields:
   - name: date
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: date
     dimension:
@@ -37,7 +37,7 @@ datasets:
       - Calendar Date
   - name: ym
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: ym
     dimension:
@@ -48,7 +48,7 @@ datasets:
       - Year Month
   - name: weekday
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: weekday
     dimension:
@@ -56,7 +56,7 @@ datasets:
     description: Weekday
   - name: public_holiday
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: public_holiday
     description: Public Holiday
@@ -68,7 +68,7 @@ datasets:
   fields:
   - name: country_id
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: country_id
     description: Country ID
@@ -77,7 +77,7 @@ datasets:
       - Country ID
   - name: country_name
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: country_name
     dimension:
@@ -91,7 +91,7 @@ datasets:
   fields:
   - name: client_id
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: client_id
     description: Client ID
@@ -100,7 +100,7 @@ datasets:
       - Client ID
   - name: client_name
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: client_name
     dimension:
@@ -111,7 +111,7 @@ datasets:
       - Client Name
   - name: client_gender
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: client_gender
     dimension:
@@ -122,7 +122,7 @@ datasets:
       - Client Gender
   - name: client_country_id
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: client_country_id
     description: Client Country ID
@@ -134,7 +134,7 @@ datasets:
   fields:
   - name: supplier_id
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: supplier_id
     description: Supplier ID
@@ -143,7 +143,7 @@ datasets:
       - Supplier ID
   - name: supplier_name
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: supplier_name
     dimension:
@@ -154,7 +154,7 @@ datasets:
       - Supplier Name
   - name: supplier_country_id
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: supplier_country_id
     description: Supplier Country ID
@@ -166,7 +166,7 @@ datasets:
   fields:
   - name: product_id
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: product_id
     description: Product ID
@@ -175,7 +175,7 @@ datasets:
       - Product ID
   - name: product_name
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: product_name
     dimension:
@@ -186,7 +186,7 @@ datasets:
       - Product Name
   - name: product_cat
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: product_cat
     dimension:
@@ -197,7 +197,7 @@ datasets:
       - Product Category
   - name: product_suppl
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: product_suppl
     description: Product Supplier
@@ -206,7 +206,7 @@ datasets:
       - Product Supplier
   - name: unit_cost
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: unit_cost
     description: Unit Cost
@@ -215,7 +215,7 @@ datasets:
       - Unit Cost
   - name: unit_price
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: unit_price
     description: Unit Price
@@ -227,7 +227,7 @@ datasets:
   fields:
   - name: employee_id
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: employee_id
     description: Employee ID
@@ -236,7 +236,7 @@ datasets:
       - Employee ID
   - name: employee_name
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: employee_name
     dimension:
@@ -247,7 +247,7 @@ datasets:
       - Employee Name
   - name: department_name
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: department_name
     dimension:
@@ -262,7 +262,7 @@ datasets:
   fields:
   - name: account_id
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: account_id
     description: Account ID
@@ -271,13 +271,13 @@ datasets:
       - Account ID
   - name: iban
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: iban
     description: IBAN
   - name: balance
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: balance
     description: Balance
@@ -286,7 +286,7 @@ datasets:
   fields:
   - name: sales_id
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: sales_id
     description: Sales ID
@@ -295,7 +295,7 @@ datasets:
       - Sales ID
   - name: sales_date
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: sales_date
     dimension:
@@ -306,7 +306,7 @@ datasets:
       - Sales Date
   - name: sales_ym
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: sales_ym
     description: Sales YM
@@ -315,7 +315,7 @@ datasets:
       - Sales YM
   - name: sales_client
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: sales_client
     description: Sales Client
@@ -324,7 +324,7 @@ datasets:
       - Sales Client
   - name: product
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: product
     description: Sales Product
@@ -333,7 +333,7 @@ datasets:
       - Sales Product
   - name: sales_emp_id
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: sales_emp_id
     description: Sales Employee
@@ -342,7 +342,7 @@ datasets:
       - Sales Employee
   - name: sales_payment_type
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: sales_payment_type
     dimension:
@@ -354,7 +354,7 @@ datasets:
       - Payment Type
   - name: sales_quantity
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: sales_quantity
     description: Sales Quantity
@@ -363,7 +363,7 @@ datasets:
       - Sales Quantity
   - name: sales_amount
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: sales_amount
     description: Sales Amount
@@ -372,7 +372,7 @@ datasets:
       - Sales Amount
   - name: notes
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: notes
     description: Sales Notes
@@ -384,7 +384,7 @@ datasets:
   fields:
   - name: return_id
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: return_id
     description: Return ID
@@ -393,7 +393,7 @@ datasets:
       - Return ID
   - name: return_sales_id
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: return_sales_id
     description: Return Sales ID
@@ -402,7 +402,7 @@ datasets:
       - Return Sales ID
   - name: return_date
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: return_date
     dimension:
@@ -413,7 +413,7 @@ datasets:
       - Return Date
   - name: return_ym
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: return_ym
     description: Return YM
@@ -422,7 +422,7 @@ datasets:
       - Return YM
   - name: return_quantity
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: return_quantity
     description: Return Quantity
@@ -431,7 +431,7 @@ datasets:
       - Return Quantity
   - name: return_amount
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: return_amount
     description: Return Amount
@@ -440,7 +440,7 @@ datasets:
       - Return Amount
   - name: notes
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: notes
     description: Return Notes
@@ -452,7 +452,7 @@ datasets:
   fields:
   - name: shipment_id
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: shipment_id
     description: Shipment ID
@@ -461,7 +461,7 @@ datasets:
       - Shipment ID
   - name: shipment_sales_id
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: shipment_sales_id
     description: Shipment Sales ID
@@ -470,7 +470,7 @@ datasets:
       - Shipment Sales ID
   - name: shipment_date
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: shipment_date
     dimension:
@@ -481,7 +481,7 @@ datasets:
       - Shipment Date
   - name: shipment_ym
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: shipment_ym
     description: Shipment YM
@@ -490,7 +490,7 @@ datasets:
       - Shipment YM
   - name: shipment_product
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: shipment_product
     description: Shipment Product
@@ -499,7 +499,7 @@ datasets:
       - Shipment Product
   - name: shipment_quantity
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: shipment_quantity
     description: Shipment Quantity
@@ -508,7 +508,7 @@ datasets:
       - Shipment Quantity
   - name: shipment_amount
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: shipment_amount
     description: Shipment Amount
@@ -517,7 +517,7 @@ datasets:
       - Shipment Amount
   - name: notes
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: notes
     description: Shipment Notes
@@ -529,7 +529,7 @@ datasets:
   fields:
   - name: purchase_id
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: purchase_id
     description: Purchase ID
@@ -538,7 +538,7 @@ datasets:
       - Purchase ID
   - name: purchase_date
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: purchase_date
     dimension:
@@ -549,7 +549,7 @@ datasets:
       - Purchase Date
   - name: purchase_ym
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: purchase_ym
     description: Purchase YM
@@ -558,7 +558,7 @@ datasets:
       - Purchase YM
   - name: purchase_product_id
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: purchase_product_id
     description: Purchase Product ID
@@ -567,7 +567,7 @@ datasets:
       - Purchase Product ID
   - name: purchase_emp_id
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: purchase_emp_id
     description: Purchase Employee
@@ -576,7 +576,7 @@ datasets:
       - Purchase Employee
   - name: purchase_supplier
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: purchase_supplier
     description: Purchase Supplier
@@ -585,7 +585,7 @@ datasets:
       - Purchase Supplier
   - name: purchase_quantity
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: purchase_quantity
     description: Purchase Quantity
@@ -594,7 +594,7 @@ datasets:
       - Purchase Quantity
   - name: purchase_price
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: purchase_price
     description: Purchase Price
@@ -707,7 +707,7 @@ relationships:
 metrics:
 - name: total_sales
   expression:
-    dialects:
+    nonportable_dialects:
     - dialect: ANSI_SQL
       expression: SUM(sales.sales_amount)
   description: Total Sales
@@ -716,7 +716,7 @@ metrics:
     - Total Sales
 - name: sales_count
   expression:
-    dialects:
+    nonportable_dialects:
     - dialect: ANSI_SQL
       expression: COUNT(DISTINCT sales.sales_id)
   description: Sales Count
@@ -725,7 +725,7 @@ metrics:
     - Sales Count
 - name: total_sales_qty
   expression:
-    dialects:
+    nonportable_dialects:
     - dialect: ANSI_SQL
       expression: SUM(sales.sales_quantity)
   description: Total Sales Qty
@@ -734,7 +734,7 @@ metrics:
     - Total Sales Qty
 - name: total_returns
   expression:
-    dialects:
+    nonportable_dialects:
     - dialect: ANSI_SQL
       expression: SUM(returns.return_amount)
   description: Total Returns
@@ -743,7 +743,7 @@ metrics:
     - Total Returns
 - name: return_count
   expression:
-    dialects:
+    nonportable_dialects:
     - dialect: ANSI_SQL
       expression: COUNT(DISTINCT sales.sales_id)
   description: Return Count
@@ -752,7 +752,7 @@ metrics:
     - Return Count
 - name: total_shipments
   expression:
-    dialects:
+    nonportable_dialects:
     - dialect: ANSI_SQL
       expression: SUM(shipments.shipment_amount)
   description: Total Shipments
@@ -761,7 +761,7 @@ metrics:
     - Total Shipments
 - name: total_shipment_qty
   expression:
-    dialects:
+    nonportable_dialects:
     - dialect: ANSI_SQL
       expression: SUM(shipments.shipment_quantity)
   description: Total Shipment Qty
@@ -770,7 +770,7 @@ metrics:
     - Total Shipment Qty
 - name: total_purchases
   expression:
-    dialects:
+    nonportable_dialects:
     - dialect: ANSI_SQL
       expression: SUM(purchases.purchase_price)
   description: Total Purchases
@@ -779,7 +779,7 @@ metrics:
     - Total Purchases
 - name: total_purchase_qty
   expression:
-    dialects:
+    nonportable_dialects:
     - dialect: ANSI_SQL
       expression: SUM(purchases.purchase_quantity)
   description: Total Purchase Qty
@@ -788,16 +788,16 @@ metrics:
     - Total Purchase Qty
 - name: return_rate
   expression:
-    dialects:
+    nonportable_dialects:
     - dialect: ANSI_SQL
       expression: SUM(returns.return_amount) / SUM(sales.sales_amount)
   description: Return Rate
 - name: average_sale
   expression:
-    dialects:
+    nonportable_dialects:
     - dialect: ANSI_SQL
       expression: SUM(sales.sales_amount) / COUNT(DISTINCT sales.sales_id)
   description: Average Sale
-custom_extensions:
+nonportable_extensions:
 - vendor_name: COMMON
-  data: '{"source_format": "OBML", "source_version": "1.0", "converter": "ossie-orionbelt"}'
+  data: {"source_format": "OBML", "source_version": "1.0", "converter": "ossie-orionbelt"}

@@ -25,6 +25,7 @@ from pathlib import Path
 
 import pytest
 import yaml
+from ossie.models import OssieDialectExpression, OssieExpression, OssieOntologyModel
 from pydantic import ValidationError
 
 from ossie_ontology.converter.ossie_to_spec.converter import (
@@ -48,8 +49,6 @@ from ossie_ontology.model import (
     RelationshipMultiplicity,
 )
 from ossie_ontology.parser import OssieParser
-from ossie_ontology.spec import DialectExpression as SpecDialectExpression
-from ossie_ontology.spec import Expression as SpecExpression
 
 
 # ----- Document-level metadata ------------------------------------------
@@ -66,7 +65,7 @@ def test_embedded_core_document_version_survives_roundtrip(flights_model, tmp_pa
         for mapping in flights_model.ontology_mappings
     )
 
-    exported = OssieToSpecConverter.convert(flights_model).dump_yaml()
+    exported = OssieToSpecConverter.convert(flights_model).to_ossie_yaml()
     document = yaml.safe_load(exported)
     assert all(
         mapping["semantic_model"]["version"] == "0.3.0.dev0"
@@ -82,14 +81,10 @@ def test_embedded_core_document_version_survives_roundtrip(flights_model, tmp_pa
     )
 
 
-@pytest.mark.parametrize("version", ["missing", "0.1.0", "0.2.0", None, 2])
+@pytest.mark.parametrize("version", ["0.1.0", "0.2.0", 2])
 def test_parse_rejects_invalid_embedded_version(flights_path, tmp_path, version):
     document = yaml.safe_load(flights_path.read_text())
-    model = document["ontology_mappings"][0]["semantic_model"]
-    if version == "missing":
-        del model["version"]
-    else:
-        model["version"] = version
+    document["ontology_mappings"][0]["semantic_model"]["version"] = version
     path = tmp_path / "invalid.yaml"
     path.write_text(yaml.safe_dump(document))
 
@@ -97,6 +92,42 @@ def test_parse_rejects_invalid_embedded_version(flights_path, tmp_path, version)
         OssieParser().parse(path)
 
     assert exc.value.errors()[0]["loc"] == ("ontology_mappings", 0, "semantic_model", "version")
+
+
+def test_parse_rejects_a_null_embedded_version(flights_path, tmp_path):
+    """The shared loader rejects any property set to null before validating."""
+    document = yaml.safe_load(flights_path.read_text())
+    document["ontology_mappings"][0]["semantic_model"]["version"] = None
+    path = tmp_path / "invalid.yaml"
+    path.write_text(yaml.safe_dump(document))
+
+    with pytest.raises(ValueError, match=r"set to null.*ontology_mappings\[0\]\.semantic_model\.version"):
+        OssieParser().parse(path)
+
+
+def test_parse_rejects_a_missing_document_version(flights_path, tmp_path):
+    document = yaml.safe_load(flights_path.read_text())
+    del document["version"]
+    path = tmp_path / "unversioned.yaml"
+    path.write_text(yaml.safe_dump(document))
+
+    with pytest.raises(ValueError, match="missing the required property: version"):
+        OssieParser().parse(path)
+
+
+def test_parse_rejects_a_missing_embedded_version(flights_path, tmp_path):
+    """The embedded semantic model is a whole core document, so its `version` is
+    required too."""
+    document = yaml.safe_load(flights_path.read_text())
+    del document["ontology_mappings"][0]["semantic_model"]["version"]
+    path = tmp_path / "unversioned.yaml"
+    path.write_text(yaml.safe_dump(document))
+
+    with pytest.raises(
+        ValueError,
+        match=r"missing the required property: ontology_mappings\[0\]\.semantic_model\.version",
+    ):
+        OssieParser().parse(path)
 
 
 @pytest.mark.parametrize("missing", [True, False], ids=["missing", "empty"])
@@ -202,16 +233,23 @@ def test_ontology_mapping(flights_model):
 
 # ----- load_data --------------------------------------------------------
 
+_MINIMAL_SPEC = {
+    "version": "0.3.0.dev0",
+    "name": "Minimal",
+    "ontology": [{"concept": "Thing", "type": "EntityType"}],
+}
+
+
 def test_load_data_reads_yaml(tmp_path: Path):
     path = tmp_path / "spec.yaml"
-    path.write_text("a: 1\nb:\n  - x\n  - y\n")
-    assert OssieParser.load_data(path) == {"a": 1, "b": ["x", "y"]}
+    path.write_text(yaml.safe_dump(_MINIMAL_SPEC))
+    assert OssieParser.load_data(path) == OssieOntologyModel.model_validate(_MINIMAL_SPEC)
 
 
 def test_load_data_reads_json(tmp_path: Path):
     path = tmp_path / "spec.json"
-    path.write_text(json.dumps({"a": 1, "b": ["x", "y"]}))
-    assert OssieParser.load_data(path) == {"a": 1, "b": ["x", "y"]}
+    path.write_text(json.dumps(_MINIMAL_SPEC))
+    assert OssieParser.load_data(path) == OssieOntologyModel.model_validate(_MINIMAL_SPEC)
 
 
 def test_parse_of_flights_as_json(flights_path: Path, tmp_path: Path):
@@ -268,7 +306,7 @@ def test_roundtrip_preserves_structure(flights_path, tmp_path: Path):
     rather than the raw YAML.
     """
     model1 = OssieParser().parse(flights_path)
-    yaml1 = OssieToSpecConverter.convert(model1).dump_yaml()
+    yaml1 = OssieToSpecConverter.convert(model1).to_ossie_yaml()
 
     roundtrip_path = tmp_path / "roundtrip.yaml"
     roundtrip_path.write_text(yaml1)
@@ -277,11 +315,11 @@ def test_roundtrip_preserves_structure(flights_path, tmp_path: Path):
     assert _structure_sets(model1) == _structure_sets(model2)
 
 
-def test_dump_yaml_is_deterministic_for_fixed_input(flights_path):
+def test_to_ossie_yaml_is_deterministic_for_fixed_input(flights_path):
     """The same input file always dumps to identical YAML (so the snapshot is
     stable across runs)."""
-    yaml_a = OssieToSpecConverter.convert(OssieParser().parse(flights_path)).dump_yaml()
-    yaml_b = OssieToSpecConverter.convert(OssieParser().parse(flights_path)).dump_yaml()
+    yaml_a = OssieToSpecConverter.convert(OssieParser().parse(flights_path)).to_ossie_yaml()
+    yaml_b = OssieToSpecConverter.convert(OssieParser().parse(flights_path)).to_ossie_yaml()
     assert yaml_a == yaml_b
 
 
@@ -289,7 +327,7 @@ def test_dump_yaml_is_deterministic_for_fixed_input(flights_path):
 
 def _write_spec(tmp_path: Path, concepts: list[dict]) -> Path:
     path = tmp_path / "spec.yaml"
-    path.write_text(yaml.safe_dump({"version": "0.1.0", "name": "Demo", "ontology": concepts}))
+    path.write_text(yaml.safe_dump({"version": "0.3.0.dev0", "name": "Demo", "ontology": concepts}))
     return path
 
 
@@ -297,7 +335,11 @@ def _concept(name: str, *, extends: list[str] | None = None) -> dict:
     concept: dict = {
         "concept": name,
         "type": "EntityType",
-        "relationships": [{"name": f"{name.lower()}_id", "roles": [{"concept": "String"}]}],
+        "relationships": [{
+            "name": f"{name.lower()}_id",
+            "roles": [{"concept": "String"}],
+            "verbalizes": [f"{{{name}}} has {{String}}"],
+        }],
         "identify_by": [f"{name.lower()}_id"],
     }
     if extends:
@@ -405,7 +447,7 @@ def _write_mapped_spec(
     *untyped_columns* that declare none."""
     fields: list[dict] = []
     for name, field_datatype in [("id", datatype), *((name, None) for name in untyped_columns)]:
-        field: dict = {"name": name, "expression": {"dialects": [{"dialect": "ANSI_SQL", "expression": name}]}}
+        field: dict = {"name": name, "expression": {"nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": name}]}}
         if field_datatype is not None:
             field["datatype"] = field_datatype
         fields.append(field)
@@ -496,7 +538,7 @@ def test_datatype_survives_a_round_trip(tmp_path: Path):
     """`datatype` on a field and on a metric is read, and written back out."""
     metric = {
         "name": "site_count",
-        "expression": {"dialects": [{"dialect": "ANSI_SQL", "expression": "COUNT(T.id)"}]},
+        "expression": {"nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": "COUNT(T.id)"}]},
         "datatype": "Integer",
     }
     path = _write_mapped_spec(
@@ -508,7 +550,7 @@ def test_datatype_survives_a_round_trip(tmp_path: Path):
     assert _field(model).datatype is DataType.INTEGER
     assert model.ontology_mappings[0].semantic_model.metrics[0].datatype is DataType.INTEGER
 
-    dumped = yaml.safe_load(OssieToSpecConverter.convert(model).dump_yaml())
+    dumped = yaml.safe_load(OssieToSpecConverter.convert(model).to_ossie_yaml())
     semantic_model = dumped["ontology_mappings"][0]["semantic_model"]
     assert semantic_model["datasets"][0]["fields"][0]["datatype"] == "Integer"
     assert semantic_model["metrics"][0]["datatype"] == "Integer"
@@ -576,6 +618,82 @@ def test_a_referent_key_must_match_the_column_datatype(tmp_path: Path):
         r"^Field 'T\.id' is declared 'String' but this mapping reads it as 'StoreNr', which extends "
         r"'Integer'\. A 'String' column cannot hold 'Integer' values\.$"
     )):
+        OssieParser().parse(path)
+
+
+def _store_fact(arity: int) -> dict:
+    """A unary or ternary relationship of Store, which cannot identify anything."""
+    if arity == 1:
+        return {"name": "active", "verbalizes": ["{Store} is active"]}
+    return {
+        "name": "stock",
+        "roles": [{"concept": "String"}, {"concept": "Integer"}],
+        "verbalizes": ["{Store} stocks {String} in quantity {Integer}"],
+    }
+
+
+def _not_binary(reference: str, name: str, concept: str, arity: int) -> str:
+    """The whole error for *reference* naming Store's *name* where *concept* uses it."""
+    where = "on" if reference == "identify_by" else "for"
+    return (
+        rf"^{reference} '{name}' {where} concept '{concept}' refers to 'Store\.{name}' with arity {arity} "
+        rf"in ontology 'Demo', but identifying relationships must be binary\.$"
+    )
+
+
+@pytest.mark.parametrize("arity", [1, 3])
+@pytest.mark.parametrize("reference", ["identify_by", "referent_mappings"])
+def test_only_binary_relationships_can_identify_objects(tmp_path: Path, reference: str, arity: int):
+    relationship = _store_fact(arity)
+    store = _keyed_entity("Store", "StoreNr", relationship)
+    name = relationship["name"]
+    mappings = []
+    if reference == "identify_by":
+        store["identify_by"] = [name]
+    else:
+        mappings = [_key("Store", {"referent_mappings": [{"relationship": name, "expression": "T.id"}]})]
+    path = _write_mapped_spec(tmp_path, [*_KEY_TYPES, store], mappings)
+
+    with pytest.raises(ValueError, match=_not_binary(reference, name, "Store", arity)):
+        OssieParser().parse(path)
+
+
+@pytest.mark.parametrize("arity", [1, 3])
+@pytest.mark.parametrize("reference", ["identify_by", "referent_mappings"])
+def test_an_inherited_identifier_must_be_binary(tmp_path: Path, reference: str, arity: int):
+    """`Outlet` uses a relationship it inherits from `Store`. The error names
+    `Outlet`, which holds the bad reference, besides `Store.<name>`."""
+    relationship = _store_fact(arity)
+    name = relationship["name"]
+    outlet = {**_keyed_entity("Outlet", "WarehouseNr"), "extends": ["Store"]}
+    mappings = []
+    if reference == "identify_by":
+        outlet["identify_by"] = [name]
+    else:
+        mappings = [_key("Outlet", {"referent_mappings": [{"relationship": name, "expression": "T.id"}]})]
+    concepts = [*_KEY_TYPES, _keyed_entity("Store", "StoreNr", relationship), outlet]
+    path = _write_mapped_spec(tmp_path, concepts, mappings)
+
+    with pytest.raises(ValueError, match=_not_binary(reference, name, "Outlet", arity)):
+        OssieParser().parse(path)
+
+
+@pytest.mark.parametrize("arity", [1, 3])
+def test_a_nested_referent_must_be_binary(tmp_path: Path, arity: int):
+    """`Line` is identified by its number and its store. The nested referent
+    that finds the store names a relationship that cannot identify it."""
+    relationship = _store_fact(arity)
+    name = relationship["name"]
+    store = {"name": "store", "roles": [{"concept": "Store"}], "verbalizes": ["{Line} is sold in {Store}"]}
+    line = {**_keyed_entity("Line", "WarehouseNr", store), "identify_by": ["nr", "store"]}
+    referents = {"referent_mappings": [
+        {"relationship": "nr", "expression": "T.id"},
+        {"relationship": "store", "referent_mappings": [{"relationship": name, "expression": "T.id"}]},
+    ]}
+    concepts = [*_KEY_TYPES, _keyed_entity("Store", "StoreNr", relationship), line]
+    path = _write_mapped_spec(tmp_path, concepts, [_key("Line", referents)])
+
+    with pytest.raises(ValueError, match=_not_binary("referent_mappings", name, "Store", arity)):
         OssieParser().parse(path)
 
 
@@ -803,7 +921,7 @@ def test_iri_and_prefixes_survive_a_round_trip(tmp_path: Path):
     assert person_name.iri == "foaf:name"
 
     roundtrip_path = tmp_path / "roundtrip.yaml"
-    roundtrip_path.write_text(OssieToSpecConverter.convert(model).dump_yaml())
+    roundtrip_path.write_text(OssieToSpecConverter.convert(model).to_ossie_yaml())
     reparsed = OssieParser().parse(roundtrip_path)
 
     assert reparsed.prefixes == model.prefixes
@@ -820,7 +938,7 @@ def test_a_document_without_iris_dumps_neither_field(tmp_path: Path):
     exactly as it did before they existed."""
     path = _write_spec(tmp_path, [_concept("Gadget")])
 
-    dumped = OssieToSpecConverter.convert(OssieParser().parse(path)).dump_yaml()
+    dumped = OssieToSpecConverter.convert(OssieParser().parse(path)).to_ossie_yaml()
 
     assert "iri:" not in dumped
     assert "prefixes:" not in dumped
@@ -831,7 +949,7 @@ def test_a_document_without_iris_dumps_neither_field(tmp_path: Path):
 def test_a_field_with_only_sql_is_read_from_it():
     """Read without its `sql`, such a field had no dialect and fell back to
     the column it is named after."""
-    expression = spec_to_ossie_expression(SpecExpression(sql="amount * 1.1"))
+    expression = spec_to_ossie_expression(OssieExpression(sql="amount * 1.1"))
     field = DatasetField(name="amount_usd", expression=expression)
 
     assert field_expression(field, ("SNOWFLAKE", "ANSI_SQL")) == "amount * 1.1"
@@ -839,28 +957,392 @@ def test_a_field_with_only_sql_is_read_from_it():
 
 def test_the_top_level_sql_wins_over_an_ossie_sql_entry():
     expression = spec_to_ossie_expression(
-        SpecExpression(
+        OssieExpression(
             sql="amount * 1.1",
-            dialects=[
-                SpecDialectExpression(dialect="OSSIE_SQL_2026", expression="amount"),
-                SpecDialectExpression(dialect="SNOWFLAKE", expression="amount * 1.2"),
+            nonportable_dialects=[
+                OssieDialectExpression(dialect="OSSIE_SQL_2026", expression="amount"),
+                OssieDialectExpression(dialect="SNOWFLAKE", expression="amount * 1.2"),
             ],
         )
     )
 
-    assert [(d.dialect, d.expression) for d in expression.dialects] == [
-        ("OSSIE_SQL_2026", "amount * 1.1"),
-        ("SNOWFLAKE", "amount * 1.2"),
-    ]
+    assert expression.by_dialect("OSSIE_SQL_2026").expression == "amount * 1.1"
+    assert expression.primary.expression == "amount * 1.1"
+    assert expression.by_dialect("SNOWFLAKE").expression == "amount * 1.2"
 
 
 def test_a_field_with_only_sql_is_written_back_with_its_expression():
     """Written without its `sql`, such a field was saved as `expression: {}`,
     which the core schema rejects."""
     written = ossie_to_spec_expression(
-        spec_to_ossie_expression(SpecExpression(sql="amount * 1.1"))
+        spec_to_ossie_expression(OssieExpression(sql="amount * 1.1"))
     )
 
-    assert written.model_dump(exclude_none=True) == {
-        "dialects": [{"dialect": "OSSIE_SQL_2026", "expression": "amount * 1.1"}]
-    }
+    assert written.model_dump(exclude_none=True) == {"sql": "amount * 1.1"}
+
+
+@pytest.mark.parametrize(
+    "expression",
+    [
+        "T.id LIKE 'A%'",
+        "T.id ILIKE 'a%'",
+        "T.id LIKE 'A%' OR T.id == 'B'",
+        "REGEXP_LIKE(T.id, '^[A-Z]+$')",
+    ],
+)
+def test_pattern_matching_mapping_is_rejected(
+    tmp_path: Path, expression: str
+):
+    """Reject pattern matching in mappings until execution is supported."""
+    concepts = [
+        {"concept": "StoreCode", "type": "ValueType", "extends": ["String"]},
+        _keyed_entity("Store", "StoreCode"),
+    ]
+    path = _write_mapped_spec(
+        tmp_path,
+        concepts,
+        [_key("Store", {"expression": expression})],
+        datatype="String",
+    )
+
+    with pytest.raises(ValueError, match="Pattern matching"):
+        OssieParser().parse(path)
+
+
+@pytest.mark.parametrize(
+    "relationship_name, shadowed, expected, exported_name",
+    [
+        ("order_key", True, "Order.order_key", "order_key"),
+        ("Order.order_key", True, "Order.order_key", "order_key"),
+        (
+            "BaseOrder.order_key",
+            True,
+            "BaseOrder.order_key",
+            "BaseOrder.order_key",
+        ),
+        (
+            "BaseOrder.order_key",
+            False,
+            "BaseOrder.order_key",
+            "order_key",
+        ),
+    ],
+    ids=[
+        "unqualified-child",
+        "qualified-child",
+        "shadowed-parent",
+        "unshadowed-parent",
+    ],
+)
+def test_nested_referent_mapping_relationship_name(
+    specs_dir: Path,
+    tmp_path: Path,
+    relationship_name: str,
+    shadowed: bool,
+    expected: str,
+    exported_name: str,
+):
+    """Nested relationship references preserve identity across a round trip."""
+    from copy import deepcopy
+
+    source = specs_dir / "AutoOntologyTPCH.yaml"
+    document = yaml.safe_load(source.read_text())
+
+    order = next(
+        c for c in document["ontology"]
+        if c["concept"] == "Order"
+    )
+
+    order_key = next(
+        r for r in order["relationships"]
+        if r["name"] == "order_key"
+    )
+
+    base_key = deepcopy(order_key)
+    base_key["verbalizes"] = [
+        v.replace("{Order}", "{BaseOrder}")
+        for v in base_key.get("verbalizes", [])
+    ]
+
+    document["ontology"].insert(
+        0,
+        {
+            "concept": "BaseOrder",
+            "type": order["type"],
+            "relationships": [base_key],
+        },
+    )
+
+    order.setdefault("extends", []).append("BaseOrder")
+
+    if not shadowed:
+        order["relationships"].remove(order_key)
+
+    def nested_references(node):
+        if isinstance(node, dict):
+            if node.get("relationship") == "order":
+                for mapping in node.get("referent_mappings") or []:
+                    if mapping.get("relationship") in (
+                        "order_key",
+                        "Order.order_key",
+                        "BaseOrder.order_key",
+                    ):
+                        yield mapping
+
+            for value in node.values():
+                yield from nested_references(value)
+
+        elif isinstance(node, list):
+            for item in node:
+                yield from nested_references(item)
+
+    references = list(nested_references(document))
+    assert references
+
+    for mapping in references:
+        mapping["relationship"] = relationship_name
+
+    def assert_relationship_identity(model):
+        ontology = model.ontology
+        order = ontology.lookup_concept("Order")
+        assert order is not None
+
+        relationship = ontology.lookup_concept_relationship(
+            order, expected
+        )
+
+        assert relationship is not None
+        assert relationship.full_name == expected
+
+        nested_mappings = [
+            child
+            for om in model.ontology_mappings
+            for cm in om.concept_mappings
+            if cm.concept.name == "OrderLineItem"
+            for obj in cm.object_mappings
+            for referent in (obj.referent_mappings or [])
+            if referent.relationship.full_name == "OrderLineItem.order"
+            for child in (referent.referent_mappings or [])
+            if child.relationship.name == "order_key"
+        ]
+
+        assert nested_mappings
+        assert all(
+            mapping.relationship is relationship
+            for mapping in nested_mappings
+        )
+
+    path = tmp_path / "nested_referent_mapping.yaml"
+    path.write_text(yaml.safe_dump(document))
+
+    model = OssieParser().parse(path)
+    assert_relationship_identity(model)
+
+    exported = OssieToSpecConverter.convert(model).to_ossie_yaml()
+
+    roundtrip_path = tmp_path / "roundtrip.yaml"
+    roundtrip_path.write_text(exported)
+
+    reparsed = OssieParser().parse(roundtrip_path)
+    assert_relationship_identity(reparsed)
+
+    exported_references = list(
+        nested_references(yaml.safe_load(exported))
+    )
+
+    assert exported_references
+    assert all(
+        mapping["relationship"] == exported_name
+        for mapping in exported_references
+    )
+
+
+@pytest.mark.parametrize(
+    "reference, expected, exported_name",
+    [
+        ("nr", "Customer.nr", "nr"),
+        ("Customer.nr", "Customer.nr", "nr"),
+        (
+            "BusinessPartner.nr",
+            "BusinessPartner.nr",
+            "BusinessPartner.nr",
+        ),
+    ],
+    ids=[
+        "unqualified-child",
+        "qualified-child",
+        "shadowed-parent",
+    ],
+)
+def test_identify_by_relationship_roundtrip(
+    tmp_path: Path,
+    reference: str,
+    expected: str,
+    exported_name: str,
+):
+    """Identifier references preserve relationship identity on export."""
+    partner = _keyed_entity("BusinessPartner", "String")
+    customer = _keyed_entity("Customer", "String")
+
+    customer["extends"] = ["BusinessPartner"]
+    customer["identify_by"] = [reference]
+
+    path = _write_mapped_spec(
+        tmp_path,
+        [partner, customer],
+        [_key("Customer")],
+        datatype="String",
+    )
+
+    def assert_identifier_identity(model):
+        ontology = model.ontology
+        concept = ontology.lookup_concept("Customer")
+        assert concept is not None
+
+        relationship = ontology.lookup_concept_relationship(
+            concept, expected
+        )
+        assert relationship is not None
+        assert relationship.full_name == expected
+
+        identifiers = list(concept.identify_by.values())
+        assert len(identifiers) == 1
+        assert identifiers[0] is relationship
+
+    model = OssieParser().parse(path)
+    assert_identifier_identity(model)
+
+    exported = OssieToSpecConverter.convert(model).to_ossie_yaml()
+
+    document = yaml.safe_load(exported)
+    exported_customer = next(
+        concept
+        for concept in document["ontology"]
+        if concept["concept"] == "Customer"
+    )
+
+    assert exported_customer["identify_by"] == [exported_name]
+
+    roundtrip_path = tmp_path / "identifier_roundtrip.yaml"
+    roundtrip_path.write_text(exported)
+
+    reparsed = OssieParser().parse(roundtrip_path)
+    assert_identifier_identity(reparsed)
+
+
+@pytest.mark.parametrize(
+    "reference, expected, exported_name",
+    [
+        ("code", "Store.code", "code"),
+        ("Store.code", "Store.code", "code"),
+        (
+            "BaseStore.code",
+            "BaseStore.code",
+            "BaseStore.code",
+        ),
+    ],
+    ids=[
+        "unqualified-child",
+        "qualified-child",
+        "shadowed-parent",
+    ],
+)
+def test_link_mapping_relationship_roundtrip(
+    tmp_path: Path,
+    reference: str,
+    expected: str,
+    exported_name: str,
+):
+    """Link mappings preserve relationship identity on export."""
+
+    def code_relationship(concept_name):
+        return {
+            "name": "code",
+            "roles": [{"concept": "StoreNr", "name": "c"}],
+            "verbalizes": [
+                f"{{{concept_name}}} has {{StoreNr:c}}"
+            ],
+            "multiplicity": "ManyToOne",
+        }
+
+    base = _keyed_entity(
+        "BaseStore", "StoreNr", code_relationship("BaseStore")
+    )
+    store = _keyed_entity(
+        "Store", "StoreNr", code_relationship("Store")
+    )
+    store["extends"] = ["BaseStore"]
+
+    mappings = [
+        {
+            "concept": "Store",
+            "link_mappings": [
+                {
+                    "object_mapping": {"expression": "T.key"},
+                    "children": [
+                        {
+                            "relationship": reference,
+                            "object_mapping": {
+                                "expression": "T.id"
+                            },
+                        }
+                    ],
+                }
+            ],
+        }
+    ]
+
+    path = _write_mapped_spec(
+        tmp_path,
+        [*_KEY_TYPES, base, store],
+        mappings,
+        datatype="Integer",
+        untyped_columns=("key",),
+    )
+
+    def assert_link_identity(model):
+        ontology = model.ontology
+        concept = ontology.lookup_concept("Store")
+        assert concept is not None
+
+        relationship = ontology.lookup_concept_relationship(
+            concept, expected
+        )
+        assert relationship is not None
+        assert relationship.full_name == expected
+
+        concept_mapping = next(
+            cm
+            for om in model.ontology_mappings
+            for cm in om.concept_mappings
+            if cm.concept.name == "Store"
+        )
+
+        root = concept_mapping.link_mappings[0]
+        assert root.relationship is None
+        assert root.children is not None
+        assert len(root.children) == 1
+        assert root.children[0].relationship is relationship
+
+    model = OssieParser().parse(path)
+    assert_link_identity(model)
+
+    exported = OssieToSpecConverter.convert(model).to_ossie_yaml()
+
+    document = yaml.safe_load(exported)
+
+    concept_mapping = next(
+        cm
+        for om in document["ontology_mappings"]
+        for cm in om["concept_mappings"]
+        if cm["concept"] == "Store"
+    )
+
+    child = concept_mapping["link_mappings"][0]["children"][0]
+    assert child["relationship"] == exported_name
+
+    roundtrip_path = tmp_path / "link_roundtrip.yaml"
+    roundtrip_path.write_text(exported)
+
+    reparsed = OssieParser().parse(roundtrip_path)
+    assert_link_identity(reparsed)

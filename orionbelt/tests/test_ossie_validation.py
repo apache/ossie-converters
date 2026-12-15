@@ -234,7 +234,7 @@ def test_a_non_string_concept_name_is_reported_not_raised():
 
 def _triplicate_document(kind: str) -> dict:
     """A flat document whose *kind* names collide three times over."""
-    expression = {"dialects": [{"dialect": "ANSI_SQL", "expression": "x"}]}
+    expression = {"nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": "x"}]}
     document: dict = {
         "version": "0.3.0.dev0",
         "name": "m",

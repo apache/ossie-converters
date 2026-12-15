@@ -71,9 +71,50 @@ def test_unknown_function_reason():
     assert "not a DAX function known" in refusal_reason("FOO")
 
 
-@pytest.mark.parametrize("name", ["ALL", "REMOVEFILTERS", "HASONEVALUE", "ISFILTERED", "ISINSCOPE"])
+@pytest.mark.parametrize(
+    "name",
+    ["ALL", "REMOVEFILTERS", "HASONEVALUE", "ISFILTERED", "ISINSCOPE", "SELECTEDVALUE"],
+)
 def test_filter_context_reason_fits_functions_that_only_inspect_it(name):
-    # HASONEVALUE, ISFILTERED and ISINSCOPE read the filter context without changing it.
+    # HASONEVALUE, ISFILTERED, ISINSCOPE and SELECTEDVALUE read the filter context without
+    # changing it.
     reason = refusal_reason(name)
     assert "depends on the filter context" in reason
     assert "changes" not in reason
+
+
+@pytest.mark.parametrize(
+    ("name", "fragment"),
+    [
+        ("SELECTEDVALUE", "depends on the filter context"),
+        ("FIRSTDATE", "window measures"),
+        ("LASTDATE", "window measures"),
+        ("PATHITEM", "parent-child hierarchies"),
+        ("PATHCONTAINS", "parent-child hierarchies"),
+        ("PATHLENGTH", "parent-child hierarchies"),
+        ("RELATED", "a field reached through a relationship"),
+        ("LTRIM", "no page in the DAX function reference"),
+        ("RTRIM", "no page in the DAX function reference"),
+        ("ATAN2", "no page in the DAX function reference"),
+    ],
+)
+def test_functions_without_an_exact_form_are_not_classified_as_portable(name, fragment):
+    # Each reads the filter context, a relationship or a hierarchy path, or has no DAX
+    # reference page, so no OSSIE_SQL_2026 expression is exact for it.
+    _tier, verdict = CATALOG[name]
+    assert verdict not in ("PORTABLE", "PORTABLE+RULE"), (name, verdict)
+    assert name not in TRANSLATED_FUNCTIONS
+    assert fragment in refusal_reason(name)
+
+
+@pytest.mark.parametrize(
+    ("name", "context"),
+    [("EARLIER", "an outer row context"), ("EARLIEST", "the outermost row context")],
+)
+def test_row_context_functions_say_they_need_an_outer_row_context(name, context):
+    # EARLIER and EARLIEST read a row context outside the current one; a measure has none.
+    reason = refusal_reason(name)
+    assert context in reason
+    assert "measure does not have" in reason
+    assert "filter context" not in reason
+    assert "operates on tables" not in reason

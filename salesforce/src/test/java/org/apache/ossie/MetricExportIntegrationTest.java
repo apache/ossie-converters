@@ -152,7 +152,7 @@ class MetricExportIntegrationTest {
     @Test
     void selectedUnsupportedTableauExpressionDoesNotFallBackToSql() throws Exception {
         Map<String, Object> metric = metric("chosen_tableau", "TABLEAU", "BOGUS([orders].[profit])");
-        metric.put("expression", Map.of("dialects", List.of(
+        metric.put("expression", Map.of("nonportable_dialects", List.of(
                 dialect("ANSI_SQL", "SUM(orders.profit)"),
                 dialect("TABLEAU", "BOGUS([orders].[profit])"),
                 dialect("SNOWFLAKE", "SUM(orders.profit)"))));
@@ -237,7 +237,7 @@ class MetricExportIntegrationTest {
     void declaredButOmittedCalculatedSqlFieldCannotSatisfyAMetricReference() throws Exception {
         Map<String, Object> source = model("sales", List.of());
         Map<String, Object> calculated = field("adjusted", "Decimal");
-        calculated.put("expression", Map.of("dialects", List.of(dialect("ANSI_SQL", "profit__c + 1"))));
+        calculated.put("expression", Map.of("nonportable_dialects", List.of(dialect("ANSI_SQL", "profit__c + 1"))));
         items(source, "datasets").get(0).put("fields", List.of(field("profit", "Decimal"), calculated));
         Map<String, Object> output = convertOne(source);
         assertEquals(List.of("profit"), items(items(output, "semanticDataObjects").get(0),
@@ -256,7 +256,7 @@ class MetricExportIntegrationTest {
     void metricCanReferenceAFieldWhoseColumnNameIsASqlKeyword() throws Exception {
         Map<String, Object> source = model("sales", List.of(metric("total", "ANSI_SQL", "SUM(orders.profit)")));
         Map<String, Object> keywordColumn = field("profit", "Decimal");
-        keywordColumn.put("expression", Map.of("dialects", List.of(dialect("ANSI_SQL", "COUNT"))));
+        keywordColumn.put("expression", Map.of("nonportable_dialects", List.of(dialect("ANSI_SQL", "COUNT"))));
         items(source, "datasets").get(0).put("fields", List.of(keywordColumn));
 
         Map<String, Object> output = convertOne(source);
@@ -324,7 +324,7 @@ class MetricExportIntegrationTest {
 
         // OSI expression objects cannot be emitted where Salesforce requires a scalar formula.
         Map<String, Object> measurement = measurements(output).get(0);
-        Object expression = measurement.put("expression", Map.of("dialects", List.of(
+        Object expression = measurement.put("expression", Map.of("nonportable_dialects", List.of(
                 dialect("ANSI_SQL", "SUM(orders.profit)"))));
         ValidationException error = assertThrows(ValidationException.class, () -> validator.validate(output));
         assertTrue(error.getMessage().contains("expression"), error.getMessage());
@@ -337,7 +337,7 @@ class MetricExportIntegrationTest {
     @ValueSource(strings = {"profit__c+1", "profit__c-1", "profit__c=1", "1"})
     void rejectsDerivedExpressionsMisclassifiedAsPhysicalColumns(String expression) throws Exception {
         Map<String, Object> calculated = field("adjusted", "Decimal");
-        calculated.put("expression", Map.of("dialects", List.of(dialect("ANSI_SQL", expression))));
+        calculated.put("expression", Map.of("nonportable_dialects", List.of(dialect("ANSI_SQL", expression))));
         Map<String, Object> source = model("sales", List.of(metric("adjusted_total", "ANSI_SQL", "SUM(orders.adjusted)")));
         items(source, "datasets").get(0).put("fields", List.of(field("profit", "Decimal"), calculated));
         var error = assertThrows(ConversionException.class, () -> convertOne(source));
@@ -390,13 +390,13 @@ class MetricExportIntegrationTest {
     private static Map<String, Object> model(String name, List<Map<String, Object>> metrics) {
         Map<String, Object> model = new LinkedHashMap<>();
         model.put("name", name);
-        model.put("custom_extensions", List.of(Map.of("vendor_name", "SALESFORCE",
-                "data", "{\"dataspace\":\"default\"}")));
+        model.put("nonportable_extensions", List.of(Map.of("vendor_name", "SALESFORCE",
+                "data", Map.of("dataspace", "default"))));
         Map<String, Object> dataset = new LinkedHashMap<>();
         dataset.put("name", "orders");
         dataset.put("source", "orders__dll");
-        dataset.put("custom_extensions", List.of(Map.of("vendor_name", "SALESFORCE",
-                "data", "{\"dataObjectType\":\"Dlo\"}")));
+        dataset.put("nonportable_extensions", List.of(Map.of("vendor_name", "SALESFORCE",
+                "data", Map.of("dataObjectType", "Dlo"))));
         dataset.put("fields", List.of(field("profit", "Decimal"), field("revenue", "Decimal"),
                 field("quantity", "Integer"), field("customer_id", "String")));
         model.put("datasets", List.of(dataset));
@@ -408,7 +408,7 @@ class MetricExportIntegrationTest {
         Map<String, Object> field = new LinkedHashMap<>();
         field.put("name", name);
         field.put("datatype", datatype);
-        field.put("expression", Map.of("dialects", List.of(dialect("ANSI_SQL", name + "__c"))));
+        field.put("expression", Map.of("nonportable_dialects", List.of(dialect("ANSI_SQL", name + "__c"))));
         if (datatype.equals("String")) {
             field.put("dimension", Map.of("is_time", false));
         }
@@ -419,7 +419,7 @@ class MetricExportIntegrationTest {
         Map<String, Object> metric = new LinkedHashMap<>();
         metric.put("name", name);
         metric.put("datatype", "Decimal");
-        metric.put("expression", Map.of("dialects", List.of(dialect(dialect, expression))));
+        metric.put("expression", Map.of("nonportable_dialects", List.of(dialect(dialect, expression))));
         return metric;
     }
 

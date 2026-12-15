@@ -76,19 +76,19 @@ ontology_mappings:
       fields:
       - name: id
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: id
         datatype: Integer
       - name: cap
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: cap
         datatype: Integer
       - name: raw
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: raw
   concept_mappings:

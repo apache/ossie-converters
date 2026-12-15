@@ -36,7 +36,8 @@ from _cube_gate import (
 from _util import (REPO_ROOT, canon, load_fixture, load_fixture_dir, parse,
                    parse_files)
 
-from ossie_cube import IssueType, convert_cube_to_ossie, convert_ossie_to_cube
+from _util import import_model_scoped as convert_cube_to_ossie
+from ossie_cube import IssueType, convert_ossie_to_cube
 from ossie_cube._common import OSSIE_VERSION
 
 FIXTURES = ["fixtureA_cube", "tpcds_cube"]
@@ -70,8 +71,8 @@ def test_joined_sum_grain_comes_from_the_cube_that_owns_the_aggregate():
     metrics = {metric["name"]: metric for metric in yaml.safe_load(ossie)["metrics"]}
 
     def grain(name):
-        return next((json.loads(ext["data"]).get("integer_sum_grain")
-                     for ext in metrics[name].get("custom_extensions", [])
+        return next((ext["data"].get("integer_sum_grain")
+                     for ext in metrics[name].get("nonportable_extensions", [])
                      if ext["vendor_name"] == "CUBE"), None)
 
     assert grain("store_productivity") == ["store"]
@@ -169,7 +170,7 @@ _INLINE_COMPOSITE = {
 
 
 def test_an_inline_composite_measure_travels_with_no_extension():
-    """Both composite shapes carry nothing in custom_extensions: the expression is
+    """Both composite shapes carry nothing in nonportable_extensions: the expression is
     the whole record. This is the review principle -- everything parseable from
     the expression stays out of the stash -- applied to the last measure shape
     that used to keep a rendered copy of its own SQL."""
@@ -177,8 +178,8 @@ def test_an_inline_composite_measure_travels_with_no_extension():
 
     ossie, _ = convert_cube_to_ossie(_INLINE_COMPOSITE)
     metrics = by_name(model_of(ossie)["metrics"])
-    assert "custom_extensions" not in metrics["spread"]
-    assert "custom_extensions" not in metrics["value_per_user"]
+    assert "nonportable_extensions" not in metrics["spread"]
+    assert "nonportable_extensions" not in metrics["value_per_user"]
 
 
 def test_a_single_cube_composite_round_trips_verbatim():
@@ -302,6 +303,34 @@ def test_an_edited_generated_view_is_stashed_verbatim_again():
     assert stash["mapped_view"] == "ecommerce"
 
 
+def test_a_one_to_many_relationship_does_not_freeze_the_generated_view():
+    """Export declares `customer -> orders` (OneToMany) on customer and roots the
+    view there. Import flips the join so `from` is orders, the many side. Predicting
+    the root from `to` then expected orders, so the unedited view was stashed as if
+    a user had curated it, and a dataset added afterwards never reached it."""
+    from _util import stash_of
+    files, _ = convert_ossie_to_cube(load_fixture("credit_fanout.ossie.yaml"))
+    view = parse(files["model/views/credit_fanout.yml"])["views"][0]
+    assert view["cubes"][0] == {"join_path": "customer", "includes": "*"}
+
+    ossie2, _ = convert_cube_to_ossie(files)
+    doc = parse(ossie2)
+    assert "views" not in stash_of(doc)
+
+    doc["datasets"].append({
+        "name": "region", "source": "analytics.public.region",
+        "primary_key": ["region_id"],
+        "fields": [{"name": "region_id", "expression": {"sql": "region_id"}}]})
+    customer = next(d for d in doc["datasets"] if d["name"] == "customer")
+    customer["fields"].append({"name": "region_id", "expression": {"sql": "region_id"}})
+    doc["relationships"].append({
+        "name": "customer_to_region", "from": "customer", "from_columns": ["region_id"],
+        "to": "region", "to_columns": ["region_id"]})
+    files2, _ = convert_ossie_to_cube(yaml.safe_dump(doc, sort_keys=False))
+    view2 = parse(files2["model/views/credit_fanout.yml"])["views"][0]
+    assert "customer.region" in [c["join_path"] for c in view2["cubes"]]
+
+
 def test_ossie_only_constructs_are_parked_not_dropped():
     """`unique_keys` and a foreign vendor's extensions have no Cube field, so they
     ride under `meta.ossie` and come back intact."""
@@ -309,12 +338,12 @@ def test_ossie_only_constructs_are_parked_not_dropped():
     orders = parse(files["model/cubes/orders.yml"])["cubes"][0]
     parked = orders["meta"]["ossie"]
     assert parked["unique_keys"] == [["order_number"]]
-    assert parked["custom_extensions"][0]["vendor_name"] == "SNOWFLAKE"
+    assert parked["nonportable_extensions"][0]["vendor_name"] == "SNOWFLAKE"
 
     ossie2, _ = convert_cube_to_ossie(files)
     ds = {d["name"]: d for d in parse(ossie2)["datasets"]}
     assert ds["orders"]["unique_keys"] == [["order_number"]]
-    vendors = {e["vendor_name"] for e in ds["orders"]["custom_extensions"]}
+    vendors = {e["vendor_name"] for e in ds["orders"]["nonportable_extensions"]}
     assert "SNOWFLAKE" in vendors
 
 
@@ -342,11 +371,11 @@ def test_a_model_from_another_converter_survives_the_round_trip_exactly():
             "datasets": {ds["name"]: {
                 "primary_key": ds.get("primary_key"),
                 "unique_keys": ds.get("unique_keys"),
-                "fields": {f["name"]: (f["expression"]["dialects"][0]["dialect"],
+                "fields": {f["name"]: (f["expression"]["nonportable_dialects"][0]["dialect"],
                                        "dimension" in f, f.get("datatype"))
                            for f in ds.get("fields", [])}}
                 for ds in model["datasets"]},
-            "metrics": {m["name"]: m["expression"]["dialects"][0]["dialect"]
+            "metrics": {m["name"]: m["expression"]["nonportable_dialects"][0]["dialect"]
                         for m in model.get("metrics", [])},
         }
 
@@ -432,7 +461,7 @@ _SALES_MODEL = (
     "  primary_key:\n  - id\n"
     "  fields:\n"
     "  - name: id\n    dimension: {}\n    datatype: Integer\n"
-    "    expression:\n      dialects:\n"
+    "    expression:\n      nonportable_dialects:\n"
     "      - dialect: ANSI_SQL\n        expression: id\n"
 )
 
@@ -603,7 +632,7 @@ def test_a_model_from_another_converter_is_stable_after_one_cycle():
     assert second == first
 
 
-_SHADOWED_KEY_COLUMN = (
+_COMPUTED_KEY_FIELD = (
     f"version: {OSSIE_VERSION}\n"
     "name: shop\n"
     "datasets:\n"
@@ -611,7 +640,7 @@ _SHADOWED_KEY_COLUMN = (
     "  source: shop.public.orders\n"
     "  primary_key:\n  - id\n"
     "  fields:\n"
-    "  - name: id\n    expression:\n      dialects:\n"
+    "  - name: id\n    expression:\n      nonportable_dialects:\n"
     "      - dialect: ANSI_SQL\n        expression: LOWER(email)\n"
     "    datatype: String\n"
 )
@@ -624,28 +653,46 @@ def _two_export_cycles(ossie):
 
 
 def test_two_export_cycles_produce_the_same_cube_model():
-    """`Ossie -> Cube -> Ossie -> Cube`, on the collision that made the first differ from
-    the second: a key column `id` alongside a computed field also named `id`.
-
-    Comparing only the Ossie ends cannot see this class. A record meant to be read one way
-    that the next export reads another leaves both Ossie documents identical while the Cube
-    model changes -- here the key moved off the column and onto `LOWER(email)`, so Cube
-    deduplicated on a different value and returned different counts.
-
-    Ungated: comparing two exports needs no Cube installation, and putting the whole test
-    behind the optional gate meant the regression it exists for went unchecked on every
-    machine without a built Cube checkout -- including CI.
-    """
-    first, second = _two_export_cycles(_SHADOWED_KEY_COLUMN)
+    """Repeated exports keep a declared computed field as the key, without
+    replacing it with a same-named source column on the second cycle."""
+    first, second = _two_export_cycles(_COMPUTED_KEY_FIELD)
     assert parse_files(second) == parse_files(first)
 
     keys = [d for d in parse_files(first)["model/cubes/orders.yml"]["cubes"][0][
         "dimensions"] if d.get("primary_key")]
-    assert [(d["name"], d["sql"]) for d in keys] == [("id_pk", "id")]
+    assert [(d["name"], d["sql"]) for d in keys] == [("id", "LOWER(email)")]
 
 
 @cube_gate
 def test_the_second_export_cycle_still_compiles():
     """The half of the above that genuinely needs Cube."""
-    _, second = _two_export_cycles(_SHADOWED_KEY_COLUMN)
+    _, second = _two_export_cycles(_COMPUTED_KEY_FIELD)
     assert_cube_compiles(second, "second export cycle")
+
+
+def test_default_dataset_scope_roundtrip_keeps_native_metadata_and_documents_normalization():
+    from ossie_cube import convert_cube_to_ossie as import_default
+
+    files = load_fixture_dir("fixtureA_cube")
+    original = parse_files(files)
+    for content in original.values():
+        for cube in content.get("cubes", []):
+            for measure in cube.get("measures", []):
+                if measure["name"] == "total_amount":
+                    measure["drill_members"] = ["id"]
+                    measure["meta"] = {"custom": {"owner": "finance"}}
+    files = {path: yaml.safe_dump(content) for path, content in original.items()}
+    imported, _ = import_default(files)
+    exported, _ = convert_ossie_to_cube(imported)
+    actual = parse_files(exported)
+    measures = {m["name"]: m for c in actual.values() for cube in c.get("cubes", [])
+                for m in cube.get("measures", [])}
+    assert measures["total_amount"]["format"] == "currency"
+    assert measures["total_amount"]["drill_members"] == ["id"]
+    assert measures["total_amount"]["meta"]["custom"] == {"owner": "finance"}
+    assert "dataset_metric" in measures["total_amount"]["meta"]["ossie"]
+    assert measures["avg_order_value"]["sql"].replace("{CUBE}.", "") == "SUM(amount) / COUNT(DISTINCT id)"
+    # Confirm the normalized default representation stabilizes after one round trip.
+    imported_again, _ = import_default(exported)
+    exported_again, _ = convert_ossie_to_cube(imported_again)
+    assert parse_files(exported_again) == actual

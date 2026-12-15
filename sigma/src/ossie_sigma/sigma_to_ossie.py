@@ -15,23 +15,23 @@
 # specific language governing permissions and limitations
 # under the License.
 
-"""Sigma data model spec (JSON) -> Apache Ossie (OssieDocument)."""
+"""Sigma data model spec (JSON) -> Apache Ossie (OssieSemanticModel)."""
 
 from __future__ import annotations
 
-import json
+from collections import Counter
 from typing import Any, Optional
 
 from ossie import (
-    OssieCustomExtension,
+    OssieNonportableExtension,
     OssieDataset,
     OssieDialect,
     OssieDialectExpression,
-    OssieDocument,
     OssieExpression,
     OssieField,
     OssieMetric,
     OssieRelationship,
+    OssieSemanticModel,
     OssieVendor,
 )
 
@@ -45,8 +45,8 @@ _MODEL_LEVEL_SPEC_KEYS = MODEL_LEVEL_SPEC_KEYS
 # Spec keys this converter maps onto a portable Ossie concept. Everything else on an
 # element/column/metric/relationship is Sigma-native presentation or governance state
 # (`filters`, `folders`, `order`, `sort`, `summary`, `groupings`, `columnSecurities`,
-# `visibleAsSource`, `hidden`, `isHighlighted`, `timeline`, `relationshipType`, ...)
-# and is preserved verbatim under a `native` key in `custom_extensions`. Capturing the
+# `visibleAsSource`, `hidden`, `isHighlighted`, `timeline`, ...)
+# and is preserved verbatim under a `native` key in `nonportable_extensions`. Capturing the
 # residue by subtraction rather than by an allow-list means a future `schemaVersion`
 # that adds a field still round-trips losslessly instead of silently dropping it.
 _MAPPED_MODEL_KEYS = frozenset({"name", "description", "pages"})
@@ -55,6 +55,9 @@ _MAPPED_ELEMENT_KEYS = frozenset(
 )
 _MAPPED_COLUMN_KEYS = frozenset({"id", "formula", "name", "description", "format"})
 _MAPPED_METRIC_KEYS = frozenset({"id", "formula", "name", "description"})
+# Keep the original relationshipType in native metadata for old-document
+# compatibility and to distinguish an omitted type from an explicit N:1.
+# Export always gives explicit portable cardinality precedence over this copy.
 _MAPPED_RELATIONSHIP_KEYS = frozenset({"id", "name", "description", "targetElementId", "keys"})
 
 # Sigma column formats describe *display* formatting, not storage type — the data model
@@ -78,7 +81,7 @@ def _native_residue(obj: dict[str, Any], mapped: frozenset) -> dict[str, Any]:
 def _derived_source_marker(source: dict[str, Any], element_id: str) -> str:
     """A readable ``OssieDataset.source`` stand-in for a non-warehouse-table source.
 
-    The authoritative copy is the full native `source` block in `custom_extensions`;
+    The authoritative copy is the full native `source` block in `nonportable_extensions`;
     this only has to be human-readable and stable.
     """
     kind = source.get("kind") or "unknown"
@@ -91,8 +94,8 @@ def _derived_source_marker(source: dict[str, Any], element_id: str) -> str:
     return f"{kind}:{element_id}"
 
 
-def _vendor_ext(data: dict[str, Any]) -> OssieCustomExtension:
-    return OssieCustomExtension(vendor_name=OssieVendor.SIGMA.value, data=json.dumps(data, sort_keys=True))
+def _vendor_ext(data: dict[str, Any]) -> OssieNonportableExtension:
+    return OssieNonportableExtension(vendor_name=OssieVendor.SIGMA.value, data=data)
 
 
 def _require_id(obj: dict[str, Any], kind: str, dataset_name: str, issues: list[ConverterIssue]) -> Optional[str]:
@@ -190,9 +193,9 @@ class _ElementIndex:
 
 
 class SigmaToOssieConverter:
-    """Converts a Sigma data model spec (as parsed JSON) into an :class:`OssieDocument`."""
+    """Converts a Sigma data model spec (as parsed JSON) into an :class:`OssieSemanticModel`."""
 
-    def convert(self, spec: dict[str, Any]) -> ConverterResult[OssieDocument]:
+    def convert(self, spec: dict[str, Any]) -> ConverterResult[OssieSemanticModel]:
         issues: list[ConverterIssue] = []
 
         elements: list[tuple[dict[str, Any], dict[str, Any]]] = []  # (page, element)
@@ -221,6 +224,15 @@ class SigmaToOssieConverter:
         relationships: list[OssieRelationship] = []
         metrics: list[OssieMetric] = []
 
+        # Reserve even names on later tables before assigning model-level aliases.
+        metric_counts = Counter(
+            metric.get("name") or metric["id"]
+            for _, table in table_elements
+            for metric in table.get("metrics") or []
+            if metric.get("id")
+        )
+        reserved_names = set(metric_counts)
+
         for page, element in table_elements:
             dataset_name = element.get("name", element["id"])
             source = element.get("source") or {}
@@ -239,19 +251,28 @@ class SigmaToOssieConverter:
                         f"Element source kind {source_kind!r} is not a warehouse table; Ossie's "
                         "OssieDataset.source is a physical location string and Ossie has no "
                         "first-class 'derived dataset' concept, so the full native source block "
-                        "is carried in custom_extensions and `source` holds a marker only.",
+                        "is carried in nonportable_extensions and `source` holds a marker only.",
                     )
                 )
 
             fields: list[OssieField] = []
+            field_sources = {
+                _column_display_name(column): column.get("formula", "")
+                for column in element.get("columns") or []
+                if column.get("id")
+            } if source_kind == "warehouse-table" else None
             for column in element.get("columns") or []:
                 column_id = _require_id(column, "column", dataset_name, issues)
                 if column_id is None:
                     continue
                 formula = column.get("formula", "")
                 field_name = _column_display_name(column)
-                expression = build_expression(formula, dataset_alias=dataset_name)
-                if not any(d.dialect == OssieDialect.ANSI_SQL for d in expression.dialects):
+                expression = build_expression(
+                    formula, dataset_alias=dataset_name, field_sources=field_sources,
+                    field_name=field_name,
+                    source_alias=(source.get("path") or [None])[-1] if source_kind == "warehouse-table" else None,
+                )
+                if not any(d.dialect == OssieDialect.ANSI_SQL for d in expression.nonportable_dialects):
                     issues.append(
                         ConverterIssue(
                             ConverterIssueType.EXPRESSION_NOT_TRANSLATABLE,
@@ -294,7 +315,7 @@ class SigmaToOssieConverter:
                         expression=expression,
                         description=column.get("description"),
                         datatype=datatype,
-                        custom_extensions=[_vendor_ext(ext_data)],
+                        nonportable_extensions=[_vendor_ext(ext_data)],
                     )
                 )
 
@@ -316,29 +337,32 @@ class SigmaToOssieConverter:
                         "Sigma element filters (`number-range`, `date-range`, `top-n`, `list`, "
                         "`text-match`, `hierarchy`) restrict which rows an element shows; Ossie "
                         "models the shape of a dataset, not a saved row restriction on it, so "
-                        "they are preserved verbatim in custom_extensions only.",
+                        "they are preserved verbatim in nonportable_extensions only.",
                     )
                 )
 
             index = index_by_id[element["id"]]
             raw_unique_keys = element.get("uniqueKeys") or []
             unique_keys: list[str] = []
+            modeled_names = {field.name for field in fields}
             for key in raw_unique_keys:
                 name, resolved = index.resolve(key)
-                if not resolved:
+                if not resolved or name not in modeled_names:
                     issues.append(
                         ConverterIssue(
                             ConverterIssueType.UNIQUE_KEY_COLUMN_UNRESOLVED,
                             dataset_name,
                             f"Could not resolve uniqueKeys entry {key!r} to a modeled Ossie field "
-                            "name; dropped from Ossie's primary_key, though the raw Sigma "
-                            "uniqueKeys list is preserved in custom_extensions for exact "
-                            "round-trip reconstruction.",
+                            "name. The entire primary_key was omitted. The raw Sigma uniqueKeys "
+                            "list is preserved in nonportable_extensions for round trips.",
                         )
                     )
                     continue
                 unique_keys.append(name)
             if raw_unique_keys:
+                if len(unique_keys) != len(raw_unique_keys):
+                    # The resolved subset need not identify a row.
+                    unique_keys.clear()
                 # Preserved verbatim (including any entries that failed to resolve
                 # above, and regardless of whether a resolved entry was a raw
                 # warehouse column reference or a modeled column id) so Ossie -> Sigma
@@ -353,7 +377,7 @@ class SigmaToOssieConverter:
                     primary_key=unique_keys or None,
                     description=element.get("description"),
                     fields=fields or None,
-                    custom_extensions=[_vendor_ext(dataset_ext)],
+                    nonportable_extensions=[_vendor_ext(dataset_ext)],
                 )
             )
 
@@ -384,6 +408,30 @@ class SigmaToOssieConverter:
                 metric_ext: dict[str, Any] = {"id": metric_id, "element_id": element["id"]}
                 if metric.get("name"):
                     metric_ext["explicit_name"] = True
+                if metric_counts[metric_name] > 1:
+                    base = f"{dataset_name}_{metric_name}"
+                    alias = base
+                    suffix = 2
+                    while alias in reserved_names:
+                        alias = f"{base}_{suffix}"
+                        suffix += 1
+                    reserved_names.add(alias)
+                    metric_ext["imported_name"] = alias
+                    if metric.get("name"):
+                        metric_ext["original_name"] = metric_name
+                    clash = (
+                        "Multiple metrics use this name."
+                        if metric.get("name")
+                        else "This unnamed metric's ID is also the name or ID of another metric."
+                    )
+                    issues.append(
+                        ConverterIssue(
+                            ConverterIssueType.METRIC_RENAMED,
+                            f"{dataset_name}.{metric_name}",
+                            f"{clash} Imported as '{alias}' at model scope.",
+                        )
+                    )
+                    metric_name = alias
                 native = _native_residue(metric, _MAPPED_METRIC_KEYS)
                 if native:
                     metric_ext["native"] = native
@@ -391,15 +439,25 @@ class SigmaToOssieConverter:
                 metrics.append(
                     OssieMetric(
                         name=metric_name,
-                        expression=OssieExpression(dialects=dialect_exprs),
+                        expression=OssieExpression(nonportable_dialects=dialect_exprs),
                         description=metric.get("description"),
-                        custom_extensions=[_vendor_ext(metric_ext)],
+                        nonportable_extensions=[_vendor_ext(metric_ext)],
                     )
                 )
 
             for rel in element.get("relationships") or []:
                 rel_id = _require_id(rel, "relationship", dataset_name, issues)
                 if rel_id is None:
+                    continue
+                native_cardinality = rel.get("relationshipType", "N:1")
+                cardinalities = {"N:1": "ManyToOne", "1:N": "OneToMany", "1:1": "OneToOne"}
+                if not isinstance(native_cardinality, str) or native_cardinality not in cardinalities:
+                    issues.append(ConverterIssue(
+                        ConverterIssueType.RELATIONSHIP_DROPPED,
+                        rel.get("name") or rel_id,
+                        f"Unsupported Sigma relationship cardinality {native_cardinality!r}; "
+                        "no portable relationship was emitted.",
+                    ))
                     continue
                 target_id = rel.get("targetElementId")
                 target_element = element_by_id.get(target_id)
@@ -428,7 +486,7 @@ class SigmaToOssieConverter:
                                 rel.get("name") or rel_id,
                                 "Could not resolve one or both join key columns to a modeled Ossie "
                                 "field name; the raw Sigma column reference is preserved in "
-                                "custom_extensions for exact round-trip reconstruction.",
+                                "nonportable_extensions for exact round-trip reconstruction.",
                             )
                         )
 
@@ -463,7 +521,8 @@ class SigmaToOssieConverter:
                         to=target_name,
                         from_columns=from_columns,
                         to_columns=to_columns,
-                        custom_extensions=[_vendor_ext(rel_ext)],
+                        cardinality=cardinalities[native_cardinality] if "relationshipType" in rel else None,
+                        nonportable_extensions=[_vendor_ext(rel_ext)],
                     )
                 )
 
@@ -483,17 +542,17 @@ class SigmaToOssieConverter:
                         element.get("name") or element.get("id") or "<unnamed>",
                         f"Sigma element kind {element.get('kind')!r} is not a table and has no "
                         "equivalent in the Ossie semantic model; preserved verbatim in "
-                        "custom_extensions only. See LIMITATIONS.md.",
+                        "nonportable_extensions only. See LIMITATIONS.md.",
                     )
                 )
 
-        document = OssieDocument(
+        document = OssieSemanticModel(
             name=spec.get("name", "sigma_data_model"),
             description=spec.get("description"),
             datasets=datasets,
             relationships=relationships or None,
             metrics=metrics or None,
-            custom_extensions=[_vendor_ext(model_ext)] if model_ext else None,
+            nonportable_extensions=[_vendor_ext(model_ext)] if model_ext else None,
         )
 
         return ConverterResult(output=document, issues=issues)

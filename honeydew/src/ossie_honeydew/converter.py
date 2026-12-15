@@ -94,7 +94,7 @@ def convert_ossie_to_honeydew(ossie_yaml_str: str) -> dict[str, str]:
     ``ai_context`` is mapped to Honeydew's native fields (``description``,
     ``labels``, and the AI metadata section); the structured form is also
     stored in ``metadata`` for lossless round-tripping. ``unique_keys`` and
-    non-Honeydew ``custom_extensions`` have no direct Honeydew equivalent and
+    non-Honeydew ``nonportable_extensions`` have no direct Honeydew equivalent and
     are stored in the Honeydew ``metadata`` section under a section named
     ``"ossie"`` so they can be recovered on the return trip.
 
@@ -139,9 +139,9 @@ def _model_to_files(sm: dict[str, Any]) -> dict[str, str]:
     if sm.get("description"):
         workspace["description"] = sm["description"]
 
-    # Preserve model-level ai_context and non-HONEYDEW custom_extensions.
+    # Preserve model-level ai_context and non-HONEYDEW nonportable_extensions.
     model_ai_ctx = sm.get("ai_context")
-    model_ext = [e for e in (sm.get("custom_extensions") or []) if e.get("vendor_name") != HONEYDEW_VENDOR]
+    model_ext = [e for e in (sm.get("nonportable_extensions") or []) if e.get("vendor_name") != HONEYDEW_VENDOR]
     ws_meta = _build_ossie_metadata(
         ai_context=model_ai_ctx,
         custom_extensions=model_ext or None,
@@ -203,7 +203,7 @@ def _fields_to_honeydew(
         field_desc = field.get("description")
         field_label = field.get("label")
         field_ai_ctx = field.get("ai_context")
-        field_ext = [e for e in (field.get("custom_extensions") or []) if e.get("vendor_name") != HONEYDEW_VENDOR]
+        field_ext = [e for e in (field.get("nonportable_extensions") or []) if e.get("vendor_name") != HONEYDEW_VENDOR]
 
         # Merge ai_context instructions into description; keep full object in metadata
         effective_desc = field_desc
@@ -276,16 +276,16 @@ def _dataset_to_files(
 
     primary_key = ds.get("primary_key") or []
     unique_keys = ds.get("unique_keys")
-    # A unique key identical to the primary key is re-derived from the entity's
-    # keys on the Honeydew → Ossie path, so don't persist it as metadata — that
+    # A unique key over the primary key's columns (in any order) is re-derived from
+    # the entity's keys on the Honeydew → Ossie path, so don't persist it as metadata — that
     # would inject a redundant metadata block on a Honeydew → Ossie → Honeydew round-trip.
     if unique_keys:
-        pk_tuple = tuple(primary_key)
-        unique_keys = [uk for uk in unique_keys if tuple(uk) != pk_tuple] or None
+        pk_cols = set(primary_key)
+        unique_keys = [uk for uk in unique_keys if set(uk) != pk_cols] or None
     description = ds.get("description")
     ai_context = ds.get("ai_context")
     fields = ds.get("fields") or []
-    ds_ext = [e for e in (ds.get("custom_extensions") or []) if e.get("vendor_name") != HONEYDEW_VENDOR]
+    ds_ext = [e for e in (ds.get("nonportable_extensions") or []) if e.get("vendor_name") != HONEYDEW_VENDOR]
 
     # ── entity YAML ────────────────────────────────────────────────────────────
     entity_dict: dict[str, Any] = {"type": "entity", "name": entity_name}
@@ -361,7 +361,7 @@ def _dataset_to_files(
             existing = metric_dict.get("description", "")
             metric_dict["description"] = f"{existing}\n{metric_ai_ctx}".strip() if existing else metric_ai_ctx
 
-        metric_ext = [e for e in (metric.get("custom_extensions") or []) if e.get("vendor_name") != HONEYDEW_VENDOR]
+        metric_ext = [e for e in (metric.get("nonportable_extensions") or []) if e.get("vendor_name") != HONEYDEW_VENDOR]
         metric_meta = _build_ossie_metadata(
             ai_context=metric_ai_ctx,
             custom_extensions=metric_ext or None,
@@ -395,9 +395,21 @@ def _ossie_relation_to_honeydew(rel: dict[str, Any]) -> dict[str, Any] | None:
             f"({len(from_cols)} vs {len(to_cols)})"
         )
 
+    cardinality = rel.get("cardinality", "ManyToOne")
+    if cardinality == "OneToOne":
+        raise HoneydewConversionError(
+            f"Relationship '{rel_name}': cardinality OneToOne cannot be represented "
+            "by Honeydew; choose a many-to-one direction or model a combined entity"
+        )
+    cardinalities = {"ManyToOne": "many-to-one", "OneToMany": "one-to-many"}
+    if not isinstance(cardinality, str) or cardinality not in cardinalities:
+        raise HoneydewConversionError(
+            f"Relationship '{rel_name}': invalid cardinality {cardinality!r}; "
+            "expected ManyToOne or OneToMany"
+        )
     honeydew_rel: dict[str, Any] = {
         "target_entity": to_ds,
-        "rel_type": "many-to-one",
+        "rel_type": cardinalities[cardinality],
     }
     if rel.get("name"):
         honeydew_rel["name"] = rel["name"]
@@ -435,7 +447,7 @@ def _pick_expression(expression: Any, element_name: str) -> str | None:
 
     portable_expr = None
     first_expr = None
-    for entry in expression.get("dialects") or []:
+    for entry in expression.get("nonportable_dialects") or []:
         if not isinstance(entry, dict):
             continue
         expr = entry.get("expression")
@@ -574,7 +586,7 @@ def convert_honeydew_to_ossie(workspace_dir: str) -> str:
     if not os.path.exists(workspace_path):
         raise HoneydewConversionError(f"workspace.yml not found in '{workspace_dir}'")
 
-    with open(workspace_path) as f:
+    with open(workspace_path, encoding="utf-8-sig") as f:
         workspace = yaml.safe_load(f) or {}
 
     model_name = workspace.get("name") or os.path.basename(workspace_dir.rstrip("/\\"))
@@ -620,7 +632,7 @@ def convert_honeydew_to_ossie(workspace_dir: str) -> str:
 
     restored_ws_ext = ws_ossie_meta.get("custom_extensions") or []
     if restored_ws_ext:
-        sm["custom_extensions"] = restored_ws_ext
+        sm["nonportable_extensions"] = restored_ws_ext
 
     if ossie_relationships:
         sm["relationships"] = ossie_relationships
@@ -650,7 +662,7 @@ def _read_entity_dir(entity_dir: str, entity_name: str) -> dict[str, Any]:
 
     entity_yml = os.path.join(entity_dir, f"{entity_name}.yml")
     if os.path.exists(entity_yml):
-        with open(entity_yml) as f:
+        with open(entity_yml, encoding="utf-8-sig") as f:
             ey = yaml.safe_load(f) or {}
         data["keys"] = _coerce_list(ey.get("keys"))
         data["description"] = ey.get("description")
@@ -667,7 +679,7 @@ def _read_entity_dir(entity_dir: str, entity_name: str) -> dict[str, Any]:
         all_ds: list[dict[str, Any]] = []
         for fn in sorted(os.listdir(datasets_dir)):
             if fn.endswith((".yml", ".yaml")):
-                with open(os.path.join(datasets_dir, fn)) as f:
+                with open(os.path.join(datasets_dir, fn), encoding="utf-8-sig") as f:
                     all_ds.append(yaml.safe_load(f) or {})
         if len(all_ds) > 1:
             warnings.warn(
@@ -685,14 +697,14 @@ def _read_entity_dir(entity_dir: str, entity_name: str) -> dict[str, Any]:
     if os.path.isdir(attrs_dir):
         for fn in sorted(os.listdir(attrs_dir)):
             if fn.endswith((".yml", ".yaml")):
-                with open(os.path.join(attrs_dir, fn)) as f:
+                with open(os.path.join(attrs_dir, fn), encoding="utf-8-sig") as f:
                     data["calculated_attributes"].append(yaml.safe_load(f) or {})
 
     metrics_dir = os.path.join(entity_dir, "metrics")
     if os.path.isdir(metrics_dir):
         for fn in sorted(os.listdir(metrics_dir)):
             if fn.endswith((".yml", ".yaml")):
-                with open(os.path.join(metrics_dir, fn)) as f:
+                with open(os.path.join(metrics_dir, fn), encoding="utf-8-sig") as f:
                     data["metrics"].append(yaml.safe_load(f) or {})
 
     return data
@@ -720,9 +732,9 @@ def _entity_to_ossie_dataset(entity_data: dict[str, Any]) -> dict[str, Any]:
     # A Honeydew entity's keys uniquely identify its rows — Honeydew enforces this
     # and validates that relationships join to those keys — so surface them as a
     # unique key as well as the primary key. Union with any unique keys preserved
-    # from an Ossie source, de-duplicated.
+    # from an Ossie source, de-duplicated as column sets.
     unique_keys = [list(uk) for uk in (ossie_meta.get("unique_keys") or [])]
-    if keys and tuple(keys) not in {tuple(uk) for uk in unique_keys}:
+    if keys and frozenset(keys) not in {frozenset(uk) for uk in unique_keys}:
         unique_keys.append(list(keys))
     if unique_keys:
         ds["unique_keys"] = unique_keys
@@ -730,9 +742,9 @@ def _entity_to_ossie_dataset(entity_data: dict[str, Any]) -> dict[str, Any]:
     restored_ext = list(ossie_meta.get("custom_extensions") or [])
     honeydew_extra = entity_data.get("honeydew_extra") or {}
     if honeydew_extra:
-        restored_ext.append({"vendor_name": HONEYDEW_VENDOR, "data": json.dumps(honeydew_extra)})
+        restored_ext.append({"vendor_name": HONEYDEW_VENDOR, "data": honeydew_extra})
     if restored_ext:
-        ds["custom_extensions"] = restored_ext
+        ds["nonportable_extensions"] = restored_ext
 
     # Build fields
     fields: list[dict[str, Any]] = []
@@ -748,7 +760,7 @@ def _entity_to_ossie_dataset(entity_data: dict[str, Any]) -> dict[str, Any]:
 
             field: dict[str, Any] = {
                 "name": aname,
-                "expression": {"dialects": [{"dialect": "ANSI_SQL", "expression": col}]},
+                "expression": {"nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": col}]},
             }
             datatype = attr.get("datatype") or "string"
             dim = _honeydew_datatype_to_ossie_dimension(datatype)
@@ -787,9 +799,9 @@ def _entity_to_ossie_dataset(entity_data: dict[str, Any]) -> dict[str, Any]:
 
             all_ext = list(attr_ossie_meta.get("custom_extensions") or [])
             if attr_honeydew_extra:
-                all_ext.append({"vendor_name": HONEYDEW_VENDOR, "data": json.dumps(attr_honeydew_extra)})
+                all_ext.append({"vendor_name": HONEYDEW_VENDOR, "data": attr_honeydew_extra})
             if all_ext:
-                field["custom_extensions"] = all_ext
+                field["nonportable_extensions"] = all_ext
 
             fields.append(field)
 
@@ -804,7 +816,7 @@ def _entity_to_ossie_dataset(entity_data: dict[str, Any]) -> dict[str, Any]:
 
         field = {
             "name": aname,
-            "expression": {"dialects": [{"dialect": "ANSI_SQL", "expression": sql}]},
+            "expression": {"nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": sql}]},
         }
         dim = _honeydew_datatype_to_ossie_dimension(datatype)
         if dim is not None:
@@ -838,9 +850,9 @@ def _entity_to_ossie_dataset(entity_data: dict[str, Any]) -> dict[str, Any]:
         # Always mark as calculated_attribute so Ossie → Honeydew routes it correctly
         all_calc_ext.append({
             "vendor_name": HONEYDEW_VENDOR,
-            "data": json.dumps(dict({"type": "calculated_attribute", "entity": entity_name}, **calc_honeydew_extra)),
+            "data": dict({"type": "calculated_attribute", "entity": entity_name}, **calc_honeydew_extra),
         })
-        field["custom_extensions"] = all_calc_ext
+        field["nonportable_extensions"] = all_calc_ext
 
         fields.append(field)
 
@@ -900,8 +912,8 @@ def _honeydew_relation_to_ossie(
 
     if connection_expr and not connection:
         sql_expr = (connection_expr.get("sql") or "") if isinstance(connection_expr, dict) else str(connection_expr)
-        ossie_rel["custom_extensions"] = [
-            {"vendor_name": HONEYDEW_VENDOR, "data": json.dumps({"connection_expr": sql_expr})}
+        ossie_rel["nonportable_extensions"] = [
+            {"vendor_name": HONEYDEW_VENDOR, "data": {"connection_expr": sql_expr}}
         ]
 
     return ossie_rel
@@ -919,9 +931,9 @@ def _honeydew_metric_to_ossie(metric: dict[str, Any], entity_name: str) -> dict[
 
     ossie_m: dict[str, Any] = {
         "name": mname,
-        "expression": {"dialects": [{"dialect": "ANSI_SQL", "expression": sql}]},
-        "custom_extensions": [
-            {"vendor_name": HONEYDEW_VENDOR, "data": json.dumps({"entity": entity_name})}
+        "expression": {"nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": sql}]},
+        "nonportable_extensions": [
+            {"vendor_name": HONEYDEW_VENDOR, "data": {"entity": entity_name}}
         ],
     }
 
@@ -936,7 +948,7 @@ def _honeydew_metric_to_ossie(metric: dict[str, Any], entity_name: str) -> dict[
 
     restored_ext = metric_ossie_meta.get("custom_extensions") or []
     if restored_ext:
-        ossie_m["custom_extensions"] = ossie_m["custom_extensions"] + list(restored_ext)
+        ossie_m["nonportable_extensions"] = ossie_m["nonportable_extensions"] + list(restored_ext)
 
     return ossie_m
 
@@ -1000,13 +1012,11 @@ def _read_ossie_metadata(obj: dict[str, Any]) -> dict[str, Any]:
 
 
 def _get_honeydew_extension(obj: dict[str, Any]) -> dict[str, Any]:
-    """Extract the HONEYDEW custom_extension data from an Ossie object."""
-    for ext in (obj.get("custom_extensions") or []):
+    """Extract the HONEYDEW nonportable_extensions entry data from an Ossie object."""
+    for ext in (obj.get("nonportable_extensions") or []):
         if ext.get("vendor_name") == HONEYDEW_VENDOR:
-            try:
-                return json.loads(ext.get("data") or "{}")
-            except (json.JSONDecodeError, TypeError):
-                return {}
+            data = ext.get("data") or {}
+            return data if isinstance(data, dict) else {}
     return {}
 
 
@@ -1055,7 +1065,7 @@ def main() -> None:
     args = parser.parse_args()
 
     if args.command == "ossie-to-honeydew":
-        with open(args.input) as f:
+        with open(args.input, encoding="utf-8-sig") as f:
             ossie_yaml = f.read()
         try:
             files = convert_ossie_to_honeydew(ossie_yaml)
@@ -1070,7 +1080,7 @@ def main() -> None:
                 sys.exit(1)
             full_path = os.path.normpath(os.path.join(output_abs, rel_path))
             os.makedirs(os.path.dirname(full_path), exist_ok=True)
-            with open(full_path, "w") as f:
+            with open(full_path, "w", encoding="utf-8") as f:
                 f.write(content)
         print(f"Wrote {len(files)} file(s) to {args.output}")
 
@@ -1081,7 +1091,7 @@ def main() -> None:
             print(f"Error: {e}", file=sys.stderr)
             sys.exit(1)
 
-        with open(args.output, "w") as f:
+        with open(args.output, "w", encoding="utf-8") as f:
             f.write(ossie_yaml)
         print(f"Converted {args.input} → {args.output}")
 

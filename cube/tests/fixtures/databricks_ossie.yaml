@@ -33,20 +33,20 @@ datasets:
 - name: orders
   source: samples.tpch.orders
   fields:
+  - name: o_custkey
+    expression:
+      nonportable_dialects:
+      - dialect: DATABRICKS
+        expression: o_custkey
   - name: o_orderkey
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: DATABRICKS
         expression: o_orderkey
     description: Order identifier
-  - name: o_custkey
-    expression:
-      dialects:
-      - dialect: DATABRICKS
-        expression: o_custkey
   - name: o_orderdate
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: DATABRICKS
         expression: o_orderdate
     label: Order Date
@@ -63,12 +63,12 @@ datasets:
   fields:
   - name: c_custkey
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: DATABRICKS
         expression: c_custkey
   - name: c_name
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: DATABRICKS
         expression: c_name
     description: Customer name
@@ -80,13 +80,13 @@ relationships:
   - o_custkey
   to_columns:
   - c_custkey
-  custom_extensions:
+  nonportable_extensions:
   - vendor_name: DATABRICKS
-    data: '{"_v": 1, "rely": {"at_most_one_match": true}}'
+    data: {"_v": 1, "rely": {"at_most_one_match": true}}
 metrics:
 - name: total_revenue
   expression:
-    dialects:
+    nonportable_dialects:
     - dialect: DATABRICKS
       expression: SUM(o_totalprice)
   description: Total order revenue
@@ -97,7 +97,7 @@ metrics:
     - sales
 - name: order_count
   expression:
-    dialects:
+    nonportable_dialects:
     - dialect: DATABRICKS
       expression: COUNT(*)
   description: Number of orders

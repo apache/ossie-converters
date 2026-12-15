@@ -15,8 +15,6 @@
 # specific language governing permissions and limitations
 # under the License.
 
-import json
-
 import pytest
 
 from ossie import OssieDataType, OssieDialect
@@ -44,7 +42,7 @@ def test_import_qualifies_only_column_references(dialect, sql, expected):
         {"name": name} for name in ["x", "d", "date", "year", "other", "col", "decimal"]
     ] + [{"name": "calculated", "meta": {"dimension": {"sql": sql}}}]}
     result = LightdashToOssieConverter(dialect).convert({"models": [model]}, schema="public")
-    assert result.output.datasets[0].fields[-1].expression.dialects[0].expression == expected
+    assert result.output.datasets[0].fields[-1].expression.nonportable_dialects[0].expression == expected
     assert result.issues == []
 
 
@@ -54,7 +52,7 @@ def test_import_reports_unparsed_sql_without_guessing_column_positions():
         {"name": "x"}, {"name": "calculated", "meta": {"dimension": {"sql": sql}}}
     ]}
     result = LightdashToOssieConverter().convert({"models": [model]}, schema="public")
-    assert result.output.datasets[0].fields[-1].expression.dialects[0].expression == sql
+    assert result.output.datasets[0].fields[-1].expression.nonportable_dialects[0].expression == sql
     assert [(issue.issue_type, issue.element_name) for issue in result.issues] == [
         (ConverterIssueType.COLUMN_QUALIFICATION_SKIPPED, "calculated")
     ]
@@ -152,9 +150,9 @@ SCHEMA_YML = {
 
 
 def _raw_lightdash_data(element):
-    for extension in element.custom_extensions or []:
+    for extension in element.nonportable_extensions or []:
         if extension.vendor_name.upper() == "LIGHTDASH":
-            return json.loads(extension.data)
+            return extension.data
     return {}
 
 
@@ -227,7 +225,7 @@ class TestLightdashToOssie:
     def test_typed_metric_becomes_aggregation_expression(self):
         result = LightdashToOssieConverter().convert(SCHEMA_YML, schema="marts")
         metric = _metric(result.output, "total_amount")
-        assert metric.expression.dialects[0].expression == "SUM(orders.amount)"
+        assert metric.expression.nonportable_dialects[0].expression == "SUM(orders.amount)"
         assert _lightdash_data(metric) == {"label": "Total amount", "format": "usd"}
         assert metric.ai_context == "Revenue before refunds."
 
@@ -235,7 +233,7 @@ class TestLightdashToOssie:
         result = LightdashToOssieConverter().convert(SCHEMA_YML, schema="marts")
         metric = _metric(result.output, "unique_customers")
         assert (
-            metric.expression.dialects[0].expression
+            metric.expression.nonportable_dialects[0].expression
             == "COUNT(DISTINCT orders.customer_id)"
         )
 
@@ -243,7 +241,7 @@ class TestLightdashToOssie:
         result = LightdashToOssieConverter().convert(SCHEMA_YML, schema="marts")
         metric = _metric(result.output, "p90_amount")
         assert (
-            metric.expression.dialects[0].expression
+            metric.expression.nonportable_dialects[0].expression
             == "PERCENTILE_CONT(0.9) WITHIN GROUP (ORDER BY orders.amount)"
         )
         assert _lightdash_data(metric) == {}
@@ -252,7 +250,7 @@ class TestLightdashToOssie:
         result = LightdashToOssieConverter().convert(SCHEMA_YML, schema="marts")
         metric = _metric(result.output, "conversion_rate")
         assert (
-            metric.expression.dialects[0].expression
+            metric.expression.nonportable_dialects[0].expression
             == "SUM(orders.completed_count) / NULLIF(SUM(orders.total_count), 0)"
         )
         assert _lightdash_data(metric) == {
@@ -290,7 +288,7 @@ class TestLightdashToOssie:
         result = LightdashToOssieConverter().convert(schema_yml, schema="marts")
         metric = _metric(result.output, "p90_custom")
         assert (
-            metric.expression.dialects[0].expression
+            metric.expression.nonportable_dialects[0].expression
             == "PERCENTILE_CONT(0.9) WITHIN GROUP (ORDER BY orders.amount - orders.discount)"
         )
         assert _lightdash_data(metric) == {}
@@ -315,7 +313,7 @@ class TestLightdashToOssie:
         result = LightdashToOssieConverter().convert(schema_yml, schema="marts")
         metric = _metric(result.output, "orders_per_customer")
         assert (
-            metric.expression.dialects[0].expression
+            metric.expression.nonportable_dialects[0].expression
             == "COUNT(orders.order_id) / COUNT(DISTINCT customers.customer_id)"
         )
 
@@ -380,12 +378,12 @@ class TestLightdashToOssie:
         }
         result = LightdashToOssieConverter().convert(schema_yml, schema="marts")
         assert (
-            _metric(result.output, "completion_rate").expression.dialects[0].expression
+            _metric(result.output, "completion_rate").expression.nonportable_dialects[0].expression
             == "AVG(CASE WHEN work_orders.status = 'Completed' THEN 1 ELSE 0 END)"
         )
         distinct_total = _metric(result.output, "distinct_total")
         assert (
-            distinct_total.expression.dialects[0].expression
+            distinct_total.expression.nonportable_dialects[0].expression
             == "SUM(DISTINCT work_orders.status)"
         )
         assert _lightdash_data(distinct_total) == {}
@@ -415,7 +413,7 @@ class TestLightdashToOssie:
         }
         result = LightdashToOssieConverter().convert(schema_yml, schema="marts")
         assert (
-            _metric(result.output, "amount_per_customer").expression.dialects[0].expression
+            _metric(result.output, "amount_per_customer").expression.nonportable_dialects[0].expression
             == "(SUM(orders.amount)) / NULLIF((COUNT(DISTINCT orders.customer_id)), 0)"
         )
         assert [
@@ -455,7 +453,7 @@ class TestLightdashToOssie:
         }
         result = LightdashToOssieConverter().convert(schema_yml, schema="marts")
         by_name = {
-            field.name: field.expression.dialects[0].expression
+            field.name: field.expression.nonportable_dialects[0].expression
             for field in result.output.datasets[0].fields
         }
         assert by_name["full_name"] == "customers.first_name || ' ' || customers.last_name"
@@ -551,7 +549,7 @@ class TestLightdashToOssie:
             "relationship": "many-to-one",
         }
         field = result.output.datasets[0].fields[0]
-        assert field.expression.dialects[0].expression == "date_dim.year"
+        assert field.expression.nonportable_dialects[0].expression == "date_dim.year"
         assert any(
             issue.issue_type is ConverterIssueType.ALIAS_REFERENCE_FLATTENED
             and issue.element_name == "sold_year"
@@ -563,9 +561,9 @@ class TestLightdashToOssie:
             SCHEMA_YML, schema="marts"
         )
         metric = _metric(result.output, "total_amount")
-        assert [d.dialect for d in metric.expression.dialects] == [OssieDialect.BIGQUERY]
+        assert [d.dialect for d in metric.expression.nonportable_dialects] == [OssieDialect.BIGQUERY]
         field = result.output.datasets[0].fields[0]
-        assert field.expression.dialects[0].dialect == OssieDialect.BIGQUERY
+        assert field.expression.nonportable_dialects[0].dialect == OssieDialect.BIGQUERY
 
     def test_primary_key_and_ai_hint_become_dataset_attributes(self):
         result = LightdashToOssieConverter().convert(SCHEMA_YML, schema="marts")
@@ -622,7 +620,7 @@ class TestLightdashToOssie:
         assert orders.primary_key == ["order_id"]
         assert orders.fields[0].label == "Order amount"
         assert orders.fields[0].datatype is OssieDataType.DECIMAL
-        assert _metric(result.output, "total_amount").expression.dialects[0].expression == (
+        assert _metric(result.output, "total_amount").expression.nonportable_dialects[0].expression == (
             "SUM(orders.amount)"
         )
         assert result.output.relationships[0].to == "customers"
@@ -716,16 +714,115 @@ class TestLightdashToOssie:
             ]
         }
         result = LightdashToOssieConverter().convert(schema_yml, schema="marts")
-        assert _metric(result.output, "use_percentage").expression.dialects[0].expression == (
+        assert _metric(result.output, "use_percentage").expression.nonportable_dialects[0].expression == (
             "SUM(budgets.budget_use) / NULLIF(SUM(budgets.budget_total), 0)"
         )
         # The literal is untouched; the column reference is qualified.
-        assert _metric(result.output, "mobile_share").expression.dialects[0].expression == (
+        assert _metric(result.output, "mobile_share").expression.nonportable_dialects[0].expression == (
             "SUM(CASE WHEN budgets.device_type = 'device_type' THEN 1 END) / COUNT(*)"
         )
         # A column named like a function is not qualified when called.
-        fields = {f.name: f.expression.dialects[0].expression for f in result.output.datasets[0].fields}
+        fields = {f.name: f.expression.nonportable_dialects[0].expression for f in result.output.datasets[0].fields}
         assert fields["count"] == "COUNT(budgets.budget_use) OVER ()"
+
+    def test_portable_import_distinguishes_raw_and_calculated_columns(self):
+        model = {
+            "name": "orders",
+            "columns": [
+                {"name": "amount_cents"},
+                {"name": "amount", "meta": {"dimension": {"sql": "amount_cents / 100"}}},
+            ],
+            "meta": {
+                "metrics": {
+                    "raw_total": {"type": "sum", "sql": "${TABLE}.amount"},
+                    "calculated_total": {"type": "sum", "sql": "${amount}"},
+                }
+            },
+        }
+        # Older SDKs represent the portable dialect as an enum member.
+        dialect = getattr(OssieDialect, "OSSIE_SQL_2026", "OSSIE_SQL_2026")
+        result = LightdashToOssieConverter(dialect).convert({"models": [model]}, schema="marts")
+
+        [raw] = result.output.datasets[0].metrics
+        [calculated] = result.output.metrics
+        if hasattr(OssieDialect, "OSSIE_SQL_2026"):
+            assert raw.expression.nonportable_dialects[0].expression == "SUM(source.amount)"
+            assert calculated.expression.nonportable_dialects[0].expression == "SUM(orders.amount)"
+        else:
+            assert raw.expression.sql == "SUM(source.amount)"
+            assert calculated.expression.sql == "SUM(orders.amount)"
+
+    @pytest.mark.parametrize(
+        ("raw_sql", "expected_source", "dimension"),
+        [
+            ("${TABLE}.amount", "SUM(source.amount)", {"sql": "amount_cents / 100"}),
+            (
+                '${TABLE} . "amount"',
+                'SUM(source."amount")',
+                {"sql": "amount_cents / 100"},
+            ),
+            (
+                "${TABLE}.amount",
+                "SUM(source.amount)",
+                {"hidden": True, "sql": "amount_cents / 100"},
+            ),
+        ],
+    )
+    def test_import_keeps_a_raw_column_distinct_from_a_same_named_dimension(
+        self, raw_sql, expected_source, dimension
+    ):
+        schema_yml = {
+            "models": [
+                {
+                    "name": "orders",
+                    "meta": {
+                        "metrics": {
+                            "raw_total": {"type": "sum", "sql": raw_sql},
+                            "calculated_total": {"type": "sum", "sql": "${amount}"},
+                        }
+                    },
+                    "columns": [
+                        {
+                            "name": "amount",
+                            "meta": {"dimension": dimension},
+                        }
+                    ],
+                }
+            ]
+        }
+
+        result = LightdashToOssieConverter().convert(schema_yml, schema="marts")
+
+        assert [
+            metric.expression.nonportable_dialects[0].expression
+            for metric in result.output.datasets[0].metrics
+        ] == [expected_source]
+        assert [
+            metric.expression.nonportable_dialects[0].expression
+            for metric in result.output.metrics
+        ] == ["SUM(orders.amount)"]
+
+    @pytest.mark.parametrize("name", ["source", "SOURCE"])
+    def test_source_field_prevents_raw_column_qualification(self, name):
+        model = {
+            "name": "orders",
+            "meta": {"metrics": {"raw_total": {"type": "sum", "sql": "${TABLE}.amount"}}},
+            "columns": [
+                {"name": "amount", "meta": {"dimension": {"sql": "amount_cents / 100"}}},
+                {"name": name},
+            ],
+        }
+
+        result = LightdashToOssieConverter().convert({"models": [model]}, schema="marts")
+
+        assert not result.output.datasets[0].metrics
+        [metric] = result.output.metrics
+        assert metric.expression.nonportable_dialects[0].expression == "SUM(orders.amount)"
+        assert any(
+            issue.issue_type is ConverterIssueType.SOURCE_FIELD_COLLISION
+            and issue.element_name == "raw_total"
+            for issue in result.issues
+        )
 
     def test_chained_and_expression_joins_are_stashed_and_edges_derived(self):
         schema_yml = {
@@ -892,7 +989,7 @@ class TestLightdashToOssie:
         result = LightdashToOssieConverter().convert(schema_yml, schema="marts")
         # The values are stashed for Lightdash, and the loss for everyone else is reported.
         paid = _metric(result.output, "paid_amount")
-        assert paid.expression.dialects[0].expression == "SUM(orders.amount)"
+        assert paid.expression.nonportable_dialects[0].expression == "SUM(orders.amount)"
         assert _lightdash_data(paid) == {"filters": [{"status": "paid"}]}
         assert [
             issue.element_name
@@ -986,13 +1083,109 @@ class TestLightdashToOssie:
         fields = {f.name: f for f in orders.fields}
         assert fields["order_id"].dimension is None  # hidden
         assert fields["amount"].datatype is OssieDataType.DECIMAL
-        assert fields["amount"].expression.dialects[0].expression == "amount"  # ${TABLE}.amount collapses
+        assert fields["amount"].expression.nonportable_dialects[0].expression == "amount"  # ${TABLE}.amount collapses
         assert _lightdash_data(fields["amount"]) == {"type": "number", "format": "usd"}
-        assert fields["amount_bucket"].expression.dialects[0].expression == (
+        assert fields["amount_bucket"].expression.nonportable_dialects[0].expression == (
             "CASE WHEN orders.amount > 100 THEN 'big' ELSE 'small' END"
         )
-        assert _metric(result.output, "aov").expression.dialects[0].expression == (
+        assert _metric(result.output, "aov").expression.nonportable_dialects[0].expression == (
             "(SUM(orders.amount)) / NULLIF((COUNT(DISTINCT orders.order_id)), 0)"
         )
         assert result.output.relationships[0].to == "customers"
         assert not any(i.issue_type is ConverterIssueType.SOURCE_UNQUALIFIED for i in result.issues)
+
+
+@pytest.mark.parametrize("native,cardinality", [
+    ("many-to-one", "ManyToOne"), ("one-to-many", "OneToMany"), ("one-to-one", "OneToOne"),
+])
+def test_import_promotes_join_cardinality(native, cardinality, assert_valid_ossie):
+    schema = {"models": [
+        {"name": "customers", "meta": {"joins": [{
+            "join": "orders", "alias": "purchases", "relationship": native,
+            "sql_on": "${customers.tenant} = ${purchases.tenant_id} AND ${customers.id} = ${purchases.customer_id}",
+        }]}, "columns": [{"name": "tenant"}, {"name": "id"}]},
+        {"name": "orders", "columns": [{"name": "tenant_id"}, {"name": "customer_id"}]},
+    ]}
+    model = LightdashToOssieConverter().convert(schema, schema="public").output
+    rel = model.relationships[0]
+    assert rel.cardinality == cardinality
+    assert (rel.from_dataset, rel.to) == ("customers", "orders")
+    assert rel.from_columns == ["tenant", "id"]
+    assert rel.to_columns == ["tenant_id", "customer_id"]
+    assert_valid_ossie(model)
+
+
+@pytest.mark.parametrize("native", ["many-to-many", "invalid", [], {}])
+def test_unsupported_join_cardinality_is_stashed_without_portable_edge(native):
+    from ossie_lightdash import OssieToLightdashConverter
+
+    join = {"join": "b", "relationship": native, "sql_on": "${a.id} = ${b.id}"}
+    schema = {"models": [{"name": "a", "meta": {"joins": [join]}, "columns": [{"name": "id"}]},
+                         {"name": "b", "columns": [{"name": "id"}]}]}
+    result = LightdashToOssieConverter().convert(schema, schema="public")
+    assert not result.output.relationships
+    assert any(i.issue_type is ConverterIssueType.JOIN_CARDINALITY_UNSUPPORTED for i in result.issues)
+    restored = OssieToLightdashConverter().convert(result.output).output
+    assert next(m for m in restored["models"] if m["name"] == "a")["meta"]["joins"] == [join]
+
+
+@pytest.mark.parametrize("alias", ["assigned_roles", None])
+def test_unsupported_cardinality_keeps_reference_for_later_chained_join(alias):
+    from ossie_lightdash import OssieToLightdashConverter
+
+    reference = alias or "roles"
+    roles_join = {"join": "roles", "relationship": "many-to-many",
+                  "sql_on": f"${{users.role_id}} = ${{{reference}.id}}"}
+    if alias:
+        roles_join["alias"] = alias
+    projects_join = {"join": "projects", "relationship": "many-to-one",
+                     "sql_on": f"${{{reference}.project_id}} = ${{projects.id}}"}
+    schema = {"models": [
+        {"name": "users", "columns": [{"name": "role_id"}],
+         "meta": {"joins": [roles_join, projects_join]}},
+        {"name": "roles", "columns": [{"name": "id"}, {"name": "project_id"}]},
+        {"name": "projects", "columns": [{"name": "id"}]},
+    ]}
+    result = LightdashToOssieConverter().convert(schema, schema="public")
+    [rel] = result.output.relationships
+    assert (rel.from_dataset, rel.to) == ("roles", "projects")
+    assert rel.from_columns == ["project_id"]
+    assert rel.to_columns == ["id"]
+    assert any(i.issue_type is ConverterIssueType.JOIN_CARDINALITY_UNSUPPORTED for i in result.issues)
+    assert not any(i.issue_type is ConverterIssueType.JOIN_SQL_UNPARSED for i in result.issues)
+    restored = OssieToLightdashConverter().convert(result.output).output
+    users = next(m for m in restored["models"] if m["name"] == "users")
+    assert users["meta"]["joins"] == [roles_join, projects_join]
+
+
+@pytest.mark.parametrize("cardinality", ["many-to-many", "unknown", [], {}])
+@pytest.mark.parametrize("alias", [None, "assigned_warehouses"])
+def test_unsupported_cardinality_keeps_chained_pairs_in_its_own_condition(cardinality, alias):
+    from ossie_lightdash import OssieToLightdashConverter
+
+    target = alias or "warehouses"
+    roles_join = {"join": "roles", "alias": "assigned_roles", "relationship": "many-to-one",
+                  "sql_on": "${users.role_id} = ${assigned_roles.id}"}
+    warehouses_join = {"join": "warehouses", "relationship": cardinality,
+        "sql_on": (f"${{users.wh_id}} = ${{{target}.id}} AND "
+                   f"${{assigned_roles.region}} = ${{{target}.region}} AND "
+                   f"${{{target}.tenant}} = ${{assigned_roles.tenant}}")}
+    if alias:
+        warehouses_join["alias"] = alias
+    schema = {"models": [
+        {"name": "users", "columns": [{"name": "role_id"}, {"name": "wh_id"}],
+         "meta": {"joins": [roles_join, warehouses_join]}},
+        {"name": "roles", "columns": [{"name": col} for col in ["id", "region", "tenant"]]},
+        {"name": "warehouses", "columns": [{"name": col} for col in ["id", "region", "tenant"]]},
+    ]}
+    result = LightdashToOssieConverter().convert(schema, schema="public")
+    rels = result.output.relationships or []
+    assert {(r.from_dataset, r.to) for r in rels} == {("users", "roles"), ("roles", "warehouses")}
+    chained = next(r for r in rels if r.from_dataset == "roles")
+    assert chained.from_columns == ["region", "tenant"]
+    assert chained.to_columns == ["region", "tenant"]
+    assert any(i.issue_type is ConverterIssueType.JOIN_CARDINALITY_UNSUPPORTED for i in result.issues)
+    assert not any(i.issue_type is ConverterIssueType.JOIN_SQL_UNPARSED for i in result.issues)
+    restored = OssieToLightdashConverter().convert(result.output).output
+    users = next(m for m in restored["models"] if m["name"] == "users")
+    assert users["meta"]["joins"] == [roles_join, warehouses_join]

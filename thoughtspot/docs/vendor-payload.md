@@ -25,13 +25,15 @@
      tests/test_reference_docs_current.py fails the suite if this file
      drifts from what the generator currently produces. -->
 
-# The `custom_extensions[THOUGHTSPOT]` Payload
+# The `nonportable_extensions[THOUGHTSPOT]` Payload
 
-TML carries properties Ossie's core specification has no field for. `TML -> Ossie` stashes each one under a single `custom_extensions` entry attached to the Ossie object it came from; `Ossie -> TML` reads the same entry back. This page is generated from `constants.py`'s own key vocabulary and `STASH_KEY_CLASSIFICATION` — the table `test_stash_key_classification.py` enforces every key read on the `Ossie -> TML` direction must appear in.
+TML carries properties Ossie's core specification has no field for. `TML -> Ossie` stashes each one under a single `nonportable_extensions` entry attached to the Ossie object it came from; `Ossie -> TML` reads the same entry back. This page is generated from `constants.py`'s own key vocabulary and `STASH_KEY_CLASSIFICATION` — the table `test_stash_key_classification.py` enforces every key read on the `Ossie -> TML` direction must appear in.
 
 ## Envelope
 
-Every `custom_extensions` entry this converter writes uses `vendor_name` `THOUGHTSPOT`. `data` is a single JSON-encoded string (never a nested object) whose own top-level `_v` field is the shape version (`1` today) — bumped only when the payload's shape changes, never for a value change; an unrecognised version is a hard failure rather than a silent misread.
+Every `nonportable_extensions` entry this converter writes uses `vendor_name` `THOUGHTSPOT`. `data` is an object whose own top-level `_v` field is the shape version (`1` today) — bumped only when the payload's shape changes, never for a value change; an unrecognised version is a hard failure rather than a silent misread.
+
+The reader is wider than the writer, deliberately. It takes the entry list from either `nonportable_extensions` or `custom_extensions` — the name before apache/ossie#522 renamed the field — and takes `data` as either the object above or a JSON string (the shape before the same change). A document may use either name with either shape. What this converter *writes* is the name and shape described above, except that a document still using the old name is kept on it, with JSON-string `data`, rather than moved; a document carrying both names is refused.
 
 ## Payload keys
 
@@ -57,7 +59,7 @@ Every `custom_extensions` entry this converter writes uses `vendor_name` `THOUGH
 | `sql_output_columns` | Dataset | information_only | Restored as-is whenever present: nothing on the Ossie side could have diverged from it. |
 | `on_expression` | Relationship | shadows_derivable | Restored only if its witness companion key still matches the live document's current value; a mismatch means the document changed since the stash was written, so the value is re-derived instead. |
 | `type` | Relationship | information_only | Restored as-is whenever present: nothing on the Ossie side could have diverged from it. |
-| `cardinality` | Relationship | information_only | Restored as-is whenever present: nothing on the Ossie side could have diverged from it. |
+| `cardinality` | Relationship | shadows_derivable | Restored only if its witness companion key still matches the live document's current value; a mismatch means the document changed since the stash was written, so the value is re-derived instead. |
 | `endpoints_swapped` | Relationship | shadows_derivable | Restored only if its witness companion key still matches the live document's current value; a mismatch means the document changed since the stash was written, so the value is re-derived instead. |
 | `referencing_join` | Relationship | shadows_derivable | Restored only if reconstructing it from the live document still agrees with the stashed value (self-verifying — no separate witness key); disagreement re-derives instead. |
 | `join_shape` | Relationship | information_only | Restored as-is whenever present: nothing on the Ossie side could have diverged from it. |
@@ -82,6 +84,7 @@ A `SHADOWS_DERIVABLE` key's stashed value is checked for currency before being r
 | `tml_object_source_witness` | `tml_object` |
 | `data_type_ossie_datatype_witness` | `data_type` |
 | `db_column_name_display_name_witness` | `db_column_name` |
+| `cardinality_portable_witness` | `cardinality` |
 | `endpoints_swapped_witness` | `endpoints_swapped` |
 | `on_expression_equality_witness` | `on_expression` |
 
@@ -109,6 +112,6 @@ The same key name, reclassified when it is read off a stash-only carrier (an `un
 |---|---|---|
 | `on_expression` | shadows_derivable | information_only |
 | `type` | information_only | information_only |
-| `cardinality` | information_only | information_only |
+| `cardinality` | shadows_derivable | information_only |
 | `column_properties` | information_only | information_only |
 

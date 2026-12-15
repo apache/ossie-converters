@@ -23,7 +23,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from ossie import OssieDocument
+from ossie import OssieSemanticModel
 from ossie_lightdash.cli import main
 
 from tests.conftest import LIGHTDASH_CLI, TPCDS_PATH, needs_lightdash_cli
@@ -42,9 +42,9 @@ def test_import_writes_a_loadable_document(tmp_path, suffix):
     assert "semantic_model" not in raw
     assert raw["name"] == "lightdash_semantic_model"
     if suffix == ".json":
-        document = OssieDocument.model_validate_json(text)
+        document = OssieSemanticModel.model_validate_json(text)
     else:
-        document = OssieDocument.model_validate(yaml.safe_load(text))
+        document = OssieSemanticModel.model_validate(yaml.safe_load(text))
     assert {dataset.name for dataset in document.datasets} == {
         "store_sales", "date_dim", "customer", "item", "store"
     }
@@ -111,7 +111,7 @@ def test_import_reads_a_whole_dbt_project(tmp_path, capsys):
 
     document_path = tmp_path / "model.yaml"
     assert main(["import", "--input", str(project), "--output", str(document_path), "--schema", "marts"]) == 0
-    document = OssieDocument.model_validate(yaml.safe_load(document_path.read_text()))
+    document = OssieSemanticModel.model_validate(yaml.safe_load(document_path.read_text()))
     assert [d.name for d in document.datasets] == ["customers", "orders", "statuses"]
     err = capsys.readouterr().err
     assert "Skipped" in err and "template.yml" in err
@@ -136,6 +136,28 @@ def test_input_and_output_are_required(capsys):
     with pytest.raises(SystemExit):
         main(["export", "-i", str(TPCDS_PATH)])
     assert "both --input and --output are required" in capsys.readouterr().err
+
+
+def test_export_rejects_duplicate_ossie_yaml_keys(tmp_path, capsys):
+    source = tmp_path / "duplicate-expression.yaml"
+    fixture = Path(__file__).parents[2] / "ossie/compliance/portability/m0/m0_ansi_qualified.ossie.yaml"
+    source.write_text(
+        fixture.read_text(encoding="utf-8").replace(
+            "          expression: SUM(sales.amount)\n",
+            "          expression: SUM(sales.amount)\n          expression: MAX(sales.amount)\n",
+        ),
+        encoding="utf-8",
+    )
+    output = tmp_path / "project"
+
+    with pytest.raises(SystemExit) as error:
+        main(["export", "-i", str(source), "-o", str(output)])
+
+    captured = capsys.readouterr()
+    assert error.value.code == 2
+    assert "not valid YAML" in captured.err
+    assert "duplicate key 'expression'" in captured.err
+    assert not output.exists()
 
 def test_issues_are_grouped_by_type_unless_verbose(tmp_path, capsys):
     schema_yml = tmp_path / "schema.yml"
@@ -165,8 +187,8 @@ def test_lightdash_model_files_import_and_round_trip(tmp_path):
     back = tmp_path / "back.yaml"
     # No --database/--schema: the model files name their own sources.
     assert main(["import", "-i", str(project), "-o", str(back), "--dialect", "SNOWFLAKE"]) == 0
-    original = OssieDocument.model_validate(yaml.safe_load(TPCDS_PATH.read_text()))
-    roundtripped = OssieDocument.model_validate(yaml.safe_load(back.read_text()))
+    original = OssieSemanticModel.model_validate(yaml.safe_load(TPCDS_PATH.read_text()))
+    roundtripped = OssieSemanticModel.model_validate(yaml.safe_load(back.read_text()))
     assert {d.name: d.source for d in roundtripped.datasets} == {d.name: d.source for d in original.datasets}
     assert {d.name: d.primary_key for d in roundtripped.datasets} == {d.name: d.primary_key for d in original.datasets}
     assert {(d.name, f.name): f.dimension is not None for d in roundtripped.datasets for f in d.fields} == {
@@ -232,3 +254,19 @@ def test_exported_project_compiles_with_the_lightdash_cli(tmp_path):
     output = completed.stdout + completed.stderr
     assert completed.returncode == 0, output
     assert "Compiled 5 explores, SUCCESS=5 ERRORS=0" in output, output
+
+@pytest.mark.parametrize("suffix", [".yaml", ".json"])
+def test_export_rejects_python_relationship_key(tmp_path, capsys, suffix):
+    source = Path(__file__).resolve().parents[2] / "ossie/examples/renamed_fields.yaml"
+    document = yaml.safe_load(source.read_text(encoding="utf-8"))
+    rel = document["relationships"][0]
+    rel["from_dataset"] = rel.pop("from")
+    model = tmp_path / f"model{suffix}"
+    model.write_text(json.dumps(document) if suffix == ".json" else yaml.safe_dump(document), encoding="utf-8")
+    output = tmp_path / "project"
+
+    with pytest.raises(SystemExit) as error:
+        main(["export", "-i", str(model), "-o", str(output)])
+    assert error.value.code == 2
+    assert "relationships.0.from" in capsys.readouterr().err
+    assert not output.exists()

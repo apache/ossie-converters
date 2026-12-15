@@ -29,6 +29,16 @@ from enum import Enum
 #: `custom_extensions[].vendor_name` value for ThoughtSpot-owned entries.
 VENDOR_KEY = "THOUGHTSPOT"
 
+#: The document field holding vendor extension entries, under the name the spec
+#: carried before apache/ossie#522.
+EXTENSIONS_FIELD = "custom_extensions"
+
+#: The same field under the name apache/ossie#522 renames it to. That change does
+#: NOT accept the old name. `read_stash` takes either name, while `write_stash`
+#: keeps a document on whichever name it already carries, and writes this one
+#: when it carries neither.
+EXTENSIONS_FIELD_RENAMED = "nonportable_extensions"
+
 #: Expression-language dialect label. A registered member of the Ossie Dialect enum.
 DIALECT = "THOUGHTSPOT"
 
@@ -61,13 +71,14 @@ PORTABLE_DIALECT = "ANSI_SQL"
 #: list.
 #:
 #: Scope, and it is narrower than "this converter now reads OSSIE_SQL_2026":
-#: what is accepted reaches `_translate_ansi_sql`, which resolves a qualified
-#: `dataset.field` and nothing else. That is the model-scoped metric namespace
-#: (apache/ossie#486). The other two namespaces the specification defines --
-#: a dataset-scoped metric's unqualified field names, and a field expression's
-#: source columns -- are NOT resolved correctly here, for ANSI_SQL just as much
-#: as for OSSIE_SQL_2026. Widening the accepted list does not change that
-#: either way; see apache/ossie-converters#101.
+#: what is accepted reaches `_translate_ansi_sql`, which matches a reference of
+#: either arity and asks the resolver its caller scoped. Two of the three
+#: namespaces apache/ossie#486 defines resolve that way: a model-scoped
+#: metric's qualified `dataset.field`, and a dataset-scoped metric's
+#: unqualified field name. The third, a field expression's source columns, is
+#: still NOT resolved, for ANSI_SQL just as much as for OSSIE_SQL_2026.
+#: Widening the accepted list does not change that either way; see
+#: apache/ossie-converters#101.
 PORTABLE_DIALECTS_ACCEPTED = (PORTABLE_DIALECT, "OSSIE_SQL_2026")
 
 #: The dialect a top-level `expression.sql` is, by definition. apache/ossie#617
@@ -78,9 +89,8 @@ PORTABLE_DIALECTS_ACCEPTED = (PORTABLE_DIALECT, "OSSIE_SQL_2026")
 PORTABLE_SQL_DIALECT = "OSSIE_SQL_2026"
 
 
-#: Ossie spec series this converter targets, matched on major.minor. Not an exact
-#: version: upstream's first release is proposed as 0.3.0, not 0.2.0.
-SPEC_SERIES = "0.2"
+#: Ossie spec series this converter targets, matched on major.minor.
+SPEC_SERIES = "0.3"
 
 #: The exact `version` this converter writes at the root of every document it
 #: emits (`{"version": DOCUMENT_VERSION, "name": ..., "datasets": [...]}`). Unlike
@@ -386,22 +396,91 @@ RELATIONSHIP_STASH_TYPE = "type"
 #: ThoughtSpot's join cardinality (`MANY_TO_ONE`, `ONE_TO_ONE`, `ONE_TO_MANY`,
 #: `MANY_TO_MANY`). Always the exact TML value, verbatim, regardless of
 #: whether `RELATIONSHIP_STASH_ENDPOINTS_SWAPPED` (below) also fired for this
-#: relationship -- the two facts are independent: this one is never stale
-#: (TML's cardinality has no Ossie-side counterpart to disagree with), while
-#: whether the endpoint swap it triggered is still trustworthy is a separate,
-#: witnessed question.
+#: relationship. Explicit portable cardinality overrides this fallback, with
+#: direction inverted when a witnessed endpoint swap is restored. Without one,
+#: the fallback is used only while RELATIONSHIP_STASH_CARDINALITY_WITNESS
+#: (below) still matches the relationship's live `cardinality`.
 RELATIONSHIP_STASH_CARDINALITY = "cardinality"
 
+#: The witness copy for RELATIONSHIP_STASH_CARDINALITY: the portable
+#: `cardinality` the import wrote beside it (`"OneToOne"` for a `ONE_TO_ONE`
+#: join, the only value the import writes). Written only when the import
+#: wrote a portable value, so an absent witness stands for an absent field.
+#: `Ossie -> TML` compares it against the relationship's CURRENT `cardinality`
+#: when that field is missing: agreement means the field was never there, so
+#: the stashed TML value is still the relationship's cardinality and is
+#: restored; disagreement means someone deleted `cardinality: OneToOne`, which
+#: reads as `ManyToOne`, so the stashed `ONE_TO_ONE` is dropped and
+#: `MANY_TO_ONE` is written instead. A document imported before this witness
+#: existed carries none, which matches its absent field, so it keeps its
+#: stashed cardinality exactly as before.
+RELATIONSHIP_STASH_CARDINALITY_WITNESS = "cardinality_portable_witness"
+
+#: The join type written when nothing in the document declares one.
+#:
+#: An Ossie `Relationship` carries no join type at all, so a document this
+#: converter did not write has none to recover -- only `RELATIONSHIP_STASH_TYPE`
+#: ever supplies one, and that exists solely on a document that came from
+#: ThoughtSpot in the first place. ThoughtSpot, for its part, REQUIRES `type` on
+#: an inline join; there is no "omit it and let the platform decide". So a value
+#: has to be invented, and every value in the vocabulary imports -- which makes a
+#: bad choice a wrong number rather than a failed conversion.
+#:
+#: `LEFT_OUTER`, not `INNER`. With Ossie's default `ManyToOne` cardinality, `from`
+#: is the many side and `to` is the one side, so an inner join drops every `from`
+#: row whose key matches nothing on the `to` side -- in a star schema, every fact
+#: row with an unmatched or NULL foreign key -- and a dropped fact row lowers every
+#: measure computed over it with nothing on screen to say so. A left outer join
+#: keeps them.
+#:
+#: It is also what the one vendor that fixes the semantics outright means. Databricks offers no `type:` field on a metric-view join because it
+#: joins the fact `source` to every dimension with a LEFT OUTER JOIN; a converter
+#: reading that into a format which DOES carry a type must emit the left-outer
+#: equivalent, because anything narrower silently drops rows.
+#: Keyed by the join's cardinality, because `from` is not always the many
+#: side: an Ossie relationship can declare `OneToMany` or `OneToOne`, and a
+#: document that came from ThoughtSpot carries the original cardinality in
+#: its stash. The type and cardinality are written independently, so a
+#: relationship can arrive with a cardinality and no type. `ONE_TO_MANY`
+#: inverts the sides: `from` is then the ONE side, and LEFT_OUTER would keep
+#: unmatched DIMENSION rows and NULL-extend every measure grouped by them --
+#: the same wrong-number failure, pointing the other way.
+#: The cardinalities ThoughtSpot will accept on a join. Live-probed
+#: 2026-11-17 with `--policy VALIDATE_ONLY`: a Model whose inline join
+#: declares `MANY_TO_MANY` is refused with
+#:
+#:   Invalid value MANY_TO_MANY of field
+#:   worksheet->model_tables(1st)->joins(1st)->cardinality.
+#:   Allowed values are MANY_TO_ONE, ONE_TO_MANY, ONE_TO_ONE.
+#:
+#: So many-to-many is not a join whose type we have to choose; it is not a
+#: join this platform can hold at all. (This repository's own Table TML
+#: reference listed a four-value enum including MANY_TO_MANY; the probe says
+#: otherwise.)
+WRITABLE_CARDINALITIES = frozenset({"MANY_TO_ONE", "ONE_TO_MANY", "ONE_TO_ONE"})
+
+ASSUMED_JOIN_TYPE_BY_CARDINALITY = {
+    "MANY_TO_ONE": "LEFT_OUTER",
+    "ONE_TO_ONE": "LEFT_OUTER",
+    "ONE_TO_MANY": "RIGHT_OUTER",
+}
+
+#: The assumption for the ordinary case, and the fallback for a cardinality
+#: outside the vocabulary above.
+ASSUMED_JOIN_TYPE = ASSUMED_JOIN_TYPE_BY_CARDINALITY["MANY_TO_ONE"]
+
 #: Whether this relationship's `from`/`to`/`from_columns`/`to_columns` were
-#: swapped relative to TML's own declared join direction. core-spec/spec.yaml
-#: requires a Relationship's `from` to name the many side and `to` the one
-#: side, but TML's `from`/`to` (the model_tables[] entry a join is declared
-#: under, and its `with`/`destination` target) do not themselves encode which
-#: side is which -- `cardinality` does. Only a `ONE_TO_MANY` join has TML's
-#: `from` naming the one side and `to` naming the many side -- the wrong way
-#: around for Ossie's spec -- so only that cardinality ever sets this `True`
-#: and swaps the emitted relationship's endpoints to compensate. `MANY_TO_ONE`
-#: and `ONE_TO_ONE` are already oriented correctly and never set it.
+#: swapped relative to TML's own declared join direction. The import writes
+#: a one-to-many join as a `ManyToOne` relationship (Ossie's default, written
+#: with no `cardinality` field), so its `from` names the many side and `to`
+#: the one side. TML's `from`/`to` (the model_tables[] entry a join is
+#: declared under, and its `with`/`destination` target) do not themselves
+#: encode which side is which -- `cardinality` does. Only a `ONE_TO_MANY`
+#: join has TML's `from` naming the one side and `to` naming the many side --
+#: the reverse of that orientation -- so only that cardinality ever sets this
+#: `True` and swaps the emitted relationship's endpoints to compensate.
+#: `MANY_TO_ONE` and `ONE_TO_ONE` are already oriented correctly and never
+#: set it.
 RELATIONSHIP_STASH_ENDPOINTS_SWAPPED = "endpoints_swapped"
 
 #: The witness copy for RELATIONSHIP_STASH_ENDPOINTS_SWAPPED: `[from, to,
@@ -442,9 +521,10 @@ RELATIONSHIP_STASH_ON_EXPRESSION = "on_expression"
 #: and is restored; disagreement means the stash is stale, so both are
 #: dropped and the plain equality condition is re-derived from the live
 #: from_columns/to_columns instead, with an issue recording it. This is one of
-#: the FIVE witness copies this converter keeps -- the others being
+#: the SIX witness copies this converter keeps -- the others being
 #: FIELD_STASH_DB_COLUMN_NAME_WITNESS, DATASET_STASH_TML_OBJECT_WITNESS,
-#: RELATIONSHIP_STASH_ENDPOINTS_SWAPPED_WITNESS and FIELD_STASH_DATA_TYPE_WITNESS.
+#: RELATIONSHIP_STASH_ENDPOINTS_SWAPPED_WITNESS, RELATIONSHIP_STASH_CARDINALITY_WITNESS
+#: and FIELD_STASH_DATA_TYPE_WITNESS.
 #: What this one witnesses: "a relationship's verbatim on_expression".
 RELATIONSHIP_STASH_ON_EXPRESSION_WITNESS = "on_expression_equality_witness"
 
@@ -613,7 +693,12 @@ STASH_KEY_CLASSIFICATION: dict[str, "StashKeyClass"] = {
     # -- Relationship scope --
     RELATIONSHIP_STASH_ON_EXPRESSION: StashKeyClass.SHADOWS_DERIVABLE,
     RELATIONSHIP_STASH_TYPE: StashKeyClass.INFORMATION_ONLY,
-    RELATIONSHIP_STASH_CARDINALITY: StashKeyClass.INFORMATION_ONLY,
+    # SHADOWS_DERIVABLE, corrected from INFORMATION_ONLY once Ossie gained a
+    # relationship `cardinality` field: the import writes `OneToOne` beside a
+    # stashed `ONE_TO_ONE`, and deleting that field (which reads as
+    # `ManyToOne`) must not leave the stashed value in charge. Witnessed
+    # against the live `cardinality` by RELATIONSHIP_STASH_CARDINALITY_WITNESS.
+    RELATIONSHIP_STASH_CARDINALITY: StashKeyClass.SHADOWS_DERIVABLE,
     # Witnessed against [from, to, from_columns, to_columns]: a ONE_TO_MANY
     # join's endpoint swap is only undone while nothing has retargeted the
     # relationship since it was stashed.

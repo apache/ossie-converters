@@ -257,7 +257,7 @@ def test_mapping_expressions_quote_only_names_sql_cannot_read_bare() -> None:
                     {
                         "name": "select",
                         "expression": {
-                            "dialects": [{"dialect": "ANSI_SQL", "expression": "ID"}]
+                            "nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": "ID"}]
                         },
                         "datatype": "Integer",
                     }
@@ -289,6 +289,37 @@ def test_keys_naming_fields_or_columns_read_as_the_same_ontology() -> None:
     by_column["relationships"][0]["to_columns"] = ["customer_id"]
 
     assert build_ontology_documents(by_field) == build_ontology_documents(by_column)
+
+
+def test_a_one_to_many_relationship_links_from_its_many_side() -> None:
+    semantic_model = yaml.safe_load(
+        convert_auto_ontology_to_ossie(yaml.safe_dump(_native()))
+    )
+    reversed_side = yaml.safe_load(yaml.safe_dump(semantic_model))
+    relationship = reversed_side["relationships"][0]
+    relationship |= {
+        "from": relationship["to"],
+        "to": relationship["from"],
+        "from_columns": relationship["to_columns"],
+        "to_columns": relationship["from_columns"],
+        "cardinality": "OneToMany",
+    }
+
+    assert build_ontology_documents(reversed_side) == build_ontology_documents(
+        semantic_model
+    )
+
+
+def test_a_one_to_one_relationship_links_with_one_to_one_multiplicity() -> None:
+    semantic_model = yaml.safe_load(
+        convert_auto_ontology_to_ossie(yaml.safe_dump(_native()))
+    )
+    semantic_model["relationships"][0]["cardinality"] = "OneToOne"
+
+    ontology, _ = build_ontology_documents(semantic_model)
+
+    link = _relationships(_concept(ontology, "Orders"))["customers"]
+    assert link["multiplicity"] == "OneToOne"
 
 
 def test_the_embedded_form_carries_the_mapping_and_its_semantic_model() -> None:

@@ -79,43 +79,43 @@ ontology_mappings:
       fields:
       - name: nr
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: I_NR
         datatype: Integer
       - name: label
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: i_label
         datatype: String
       - name: code
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: '"i_code"'
         datatype: String
       - name: price
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: I_PRICE
         datatype: Decimal
       - name: full_label
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: "i_label || ' #' || \"i_code\""
         datatype: String
       - name: gross
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: I_PRICE * 1.2
         datatype: Decimal
       - name: missing_label
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: i_label IS NULL
           - dialect: SNOWFLAKE
@@ -123,13 +123,13 @@ ontology_mappings:
         datatype: Boolean
       - name: is_cheap
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: NOT (I_PRICE >= 10)
         datatype: Boolean
       - name: raw
         expression:
-          dialects:
+          nonportable_dialects:
           - dialect: ANSI_SQL
             expression: I_RAW
   concept_mappings:

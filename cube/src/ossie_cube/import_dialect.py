@@ -24,6 +24,7 @@ from ._common import (
     DIALECT_OSSIE_SQL,
     SQL_DIALECT_READERS,
     ConversionError,
+    sql_expressions,
 )
 
 # Portable Ossie SQL restored from metadata is read by the generic ANSI reader; it is
@@ -68,12 +69,8 @@ def validate_imported_expressions(model):
         for ds in model.get("datasets", []) for metric in ds.get("metrics", [])
     )
     for scope, item in items:
-        for entry in item.get("expression", {}).get("dialects", []):
-            dialect = entry.get("dialect")
-            reader = _EXPRESSION_DIALECTS.get(dialect)
-            if reader is None:
-                continue
-            sql = entry.get("expression")
+        for dialect, sql in sql_expressions(item.get("expression", {})):
+            reader = _EXPRESSION_DIALECTS[dialect]
             if not isinstance(sql, str):
                 raise ConversionError(f"{scope} ({dialect}): expression must be a string")
             try:

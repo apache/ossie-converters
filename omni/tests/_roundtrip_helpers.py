@@ -264,7 +264,7 @@ def _ossie_field(rnd, names):
     else:
         expr = f"{rnd.colname()} || {rnd.colname()}"  # computed expression
     field = {"name": fname,
-             "expression": {"dialects": [{"dialect": "ANSI_SQL",
+             "expression": {"nonportable_dialects": [{"dialect": "ANSI_SQL",
                                           "expression": expr}]}}
     if rnd.chance(0.4):
         field["description"] = rnd.text()
@@ -331,7 +331,7 @@ def build_ossie(rnd):
         else:
             expr = f"SUM({fact}.{fields_of[fact][0]}) / COUNT(*)"
         metric = {"name": mname,
-                  "expression": {"dialects": [{"dialect": "ANSI_SQL",
+                  "expression": {"nonportable_dialects": [{"dialect": "ANSI_SQL",
                                                "expression": expr}]}}
         if rnd.chance(0.4):
             metric["description"] = rnd.text()

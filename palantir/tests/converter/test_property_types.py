@@ -187,7 +187,7 @@ def test_column_name_becomes_an_identifier_and_keeps_reading_its_column(tmp_path
 
     [dataset] = [ds for om in model.ontology_mappings for ds in om.semantic_model.datasets]
     expressions = {
-        field.name: field.expression.dialects[0].expression
+        field.name: field.expression.nonportable_dialects[0].expression
         for field in dataset.fields
         if field.expression is not None
     }
@@ -223,7 +223,7 @@ def test_field_name_survives_a_round_trip_as_a_field(tmp_path: Path):
     model = _convert(tmp_path, object_types, datasets=datasets)
 
     roundtrip = tmp_path / "roundtrip.yaml"
-    roundtrip.write_text(OssieToSpecConverter.convert(model).dump_yaml())
+    roundtrip.write_text(OssieToSpecConverter.convert(model).to_ossie_yaml())
     reparsed = OssieParser().parse(roundtrip)
 
     expressions = [

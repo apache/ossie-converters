@@ -17,6 +17,7 @@
 
 """Tests for the Power BI (TMSL ``model.bim``) -> Apache Ossie converter."""
 
+import importlib.util
 import json
 import logging
 import warnings
@@ -46,7 +47,11 @@ def _metric(model, name):
 
 
 def _expression(node, dialect):
-    return next(d["expression"] for d in node["expression"]["dialects"] if d["dialect"] == dialect)
+    return next(
+        d["expression"]
+        for d in node["expression"]["nonportable_dialects"]
+        if d["dialect"] == dialect
+    )
 
 
 # --- public API ------------------------------------------------------------
@@ -68,6 +73,7 @@ def test_public_module_exports_the_converters():
         "build_ossie_document",
         "convert_ossie_to_semantic_model",
         "convert_semantic_model_to_ossie",
+        "export_powerbi_project",
         "import_powerbi_project",
         "validate_bim",
         "validate_tmsl",
@@ -314,6 +320,135 @@ def test_plain_column_uses_source_column_as_sql(model):
     assert _expression(amount, "ANSI_SQL") == "amount"
     assert amount["datatype"] == "Decimal"
     assert amount["description"] == "Extended sales amount"
+
+
+@pytest.mark.parametrize(
+    ("source_column", "expected_sql"),
+    [
+        # Issue 407 and ANSI SQL:2003 delimited identifiers: names outside bare
+        # [A-Za-z_][A-Za-z0-9_]* must be double-quoted with embedded " doubled.
+        ("Unit Physical Id", '"Unit Physical Id"'),
+        ("Sales-Amount", '"Sales-Amount"'),
+        ("123Code", '"123Code"'),
+        ("col%", '"col%"'),
+        ("a/b", '"a/b"'),
+        ("!flag", '"!flag"'),
+        ("#id", '"#id"'),
+        ("a.b", '"a.b"'),
+        ('a"b', '"a""b"'),
+        ("Кол-во (шт)", '"Кол-во (шт)"'),
+        ("id\n", '"id\n"'),
+    ],
+)
+def test_non_identifier_source_column_is_quoted_in_ansi_sql(source_column, expected_sql):
+    bim = {
+        "name": "m",
+        "model": {
+            "tables": [
+                {
+                    "name": "f",
+                    "columns": [
+                        {"name": "C", "dataType": "string", "sourceColumn": source_column}
+                    ],
+                }
+            ]
+        },
+    }
+    ossie = build_ossie_document(bim)
+    field = _field(_dataset(ossie, "f"), "C")
+    assert _expression(field, "ANSI_SQL") == expected_sql
+    assert read_stash(field)["sourceColumn"] == source_column
+
+
+def test_column_without_source_column_quotes_its_name_when_needed():
+    # Issue 407: when TMSL omits sourceColumn, the column name is the source column
+    # and must still be quoted in ANSI_SQL if it is not a bare identifier.
+    bim = {
+        "name": "m",
+        "model": {
+            "tables": [
+                {
+                    "name": "f",
+                    "columns": [{"name": "Unit Physical Id", "dataType": "int64"}],
+                }
+            ]
+        },
+    }
+    ossie = build_ossie_document(bim)
+    field = _field(_dataset(ossie, "f"), "Unit Physical Id")
+    assert _expression(field, "ANSI_SQL") == '"Unit Physical Id"'
+    assert read_stash(field)["sourceColumn"] == "Unit Physical Id"
+
+
+def test_imported_quoted_source_columns_pass_ossie_validator():
+    # Issue 407: imported ANSI_SQL expressions for columns with spaces or special
+    # characters must pass apache/ossie's own validation/validate.py (schema + SQL).
+    repo_root = Path(__file__).resolve().parents[2]
+    validator_path = next(
+        (
+            candidate
+            for candidate in (
+                repo_root / ".ossie-microsoft-spec" / "validation" / "validate.py",
+                repo_root / "ossie" / "validation" / "validate.py",
+            )
+            if candidate.exists()
+        ),
+        None,
+    )
+    if validator_path is None:
+        pytest.skip("ossie validator not found")
+
+    spec = importlib.util.spec_from_file_location("_ossie_validate_test", validator_path)
+    validator = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(validator)
+    assert validator.SQLGLOT_AVAILABLE
+
+    columns = [
+        {"name": "amount", "dataType": "double", "sourceColumn": "amount"},
+        {"name": "Unit Physical Id", "dataType": "int64", "sourceColumn": "Unit Physical Id"},
+        {"name": "Sales-Amount", "dataType": "decimal", "sourceColumn": "Sales-Amount"},
+        {"name": "123Code", "dataType": "string", "sourceColumn": "123Code"},
+        {"name": "Quoted", "dataType": "string", "sourceColumn": 'a"b'},
+        {"name": "Dotted", "dataType": "string", "sourceColumn": "a.b"},
+        {"name": "Cyrillic", "dataType": "int64", "sourceColumn": "Кол-во (шт)"},
+        {"name": "Bang", "dataType": "string", "sourceColumn": "!flag"},
+        {"name": "Hash", "dataType": "string", "sourceColumn": "#id"},
+        {"name": "Slash", "dataType": "string", "sourceColumn": "a/b"},
+        {"name": "Newline", "dataType": "string", "sourceColumn": "id\n"},
+    ]
+    bim = {
+        "name": "m",
+        "compatibilityLevel": 1600,
+        "model": {
+            "culture": "en-US",
+            "tables": [
+                {
+                    "name": "f",
+                    "columns": columns,
+                    "partitions": [
+                        {
+                            "name": "f",
+                            "mode": "import",
+                            "source": {
+                                "type": "m",
+                                "expression": (
+                                    'let Source = #table({"Unit Physical Id"}, {{1}}) in Source'
+                                ),
+                            },
+                        }
+                    ],
+                }
+            ],
+        },
+    }
+    doc = yaml.safe_load(convert_semantic_model_to_ossie(bim))
+    schema = json.loads(SCHEMA_PATH.read_text(encoding="utf-8"))
+    errors = [
+        err
+        for err in validator.validate_document(doc, schema)
+        if not isinstance(err, validator.ValidationWarning)
+    ]
+    assert errors == []
 
 
 def test_dax_string_literal_remains_a_calculated_column():
@@ -664,6 +799,7 @@ def test_a_one_to_many_relationship_is_flipped_to_many_to_one():
     assert rel["from_columns"] == ["OrderDate"]
     assert rel["to"] == "Calendar"
     assert rel["to_columns"] == ["Date"]
+    assert "cardinality" not in rel
 
 
 def test_a_flipped_relationship_records_its_original_orientation():
@@ -677,6 +813,60 @@ def test_a_flipped_relationship_records_its_original_orientation():
         "Calendar",
         "Date",
     ]
+
+
+def test_a_one_to_one_relationship_writes_portable_cardinality():
+    bim = {
+        "name": "m",
+        "model": {
+            "tables": [
+                {"name": "A", "columns": [{"name": "K", "dataType": "int64"}]},
+                {"name": "B", "columns": [{"name": "K", "dataType": "int64"}]},
+            ],
+            "relationships": [
+                {
+                    "name": "r",
+                    "fromTable": "A",
+                    "fromColumn": "K",
+                    "toTable": "B",
+                    "toColumn": "K",
+                    "fromCardinality": "one",
+                    "toCardinality": "one",
+                }
+            ],
+        },
+    }
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        model = yaml.safe_load(convert_semantic_model_to_ossie(bim))
+    assert model["relationships"][0]["cardinality"] == "OneToOne"
+
+
+def test_a_many_to_one_relationship_omits_portable_cardinality():
+    bim = {
+        "name": "m",
+        "model": {
+            "tables": [
+                {"name": "Sales", "columns": [{"name": "CustomerKey"}]},
+                {"name": "Customer", "columns": [{"name": "CustomerKey"}]},
+            ],
+            "relationships": [
+                {
+                    "name": "customer_sales",
+                    "fromTable": "Sales",
+                    "fromColumn": "CustomerKey",
+                    "toTable": "Customer",
+                    "toColumn": "CustomerKey",
+                    "fromCardinality": "many",
+                    "toCardinality": "one",
+                }
+            ],
+        },
+    }
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        model = yaml.safe_load(convert_semantic_model_to_ossie(bim))
+    assert "cardinality" not in model["relationships"][0]
 
 
 def test_a_flipped_relationship_is_exported_the_way_power_bi_wrote_it():
@@ -947,10 +1137,16 @@ def test_dataset_stash_preserves_partitions_and_annotations(model):
     assert stash["annotations"]
 
 
-def test_field_stash_preserves_format_string_and_display_folder(model):
-    stash = read_stash(_field(_dataset(model, "Sales"), "Amount"))
+def test_field_format_stays_stashed_and_folder_and_aggregation_move_to_extended_metadata(model):
+    field = _field(_dataset(model, "Sales"), "Amount")
+    stash = read_stash(field)
     assert stash["formatString"] == "#,0.00"
-    assert stash["summarizeBy"] == "sum"
+    assert "summarizeBy" not in stash
+    assert "displayFolder" not in stash
+    assert field["extended_metadata"] == {
+        "default_aggregation": "sum",
+        "group_labels": ["Financials"],
+    }
 
 
 def test_metric_stash_records_the_home_table(model):
@@ -1162,6 +1358,33 @@ def test_unstructured_ai_context_json_is_kept_as_text_and_schema_valid(value):
 )
 def test_data_types_map_to_the_portable_equivalent(tmsl_type, expected):
     assert _single_field_datatype(tmsl_type) == expected
+
+
+def test_the_decimal_type_is_stashed_because_the_scale_does_not_survive():
+    """Power BI keeps exactly 4 decimal places; the portable type cannot record that.
+
+    Stashing the TMSL type is what lets the export tell a column that already fits
+    (this one, imported from Power BI) from an authored `Decimal` it cannot prove fits.
+    """
+    column = {"name": "C", "dataType": "decimal", "sourceColumn": "C"}
+    bim = {"name": "m", "model": {"tables": [{"name": "T", "columns": [column]}]}}
+    osi = yaml.safe_load(convert_semantic_model_to_ossie(bim))
+    field = osi["datasets"][0]["fields"][0]
+    assert read_stash(field).get("dataType") == "decimal"
+
+
+def test_a_decimal_column_round_trips_without_reporting_precision_loss():
+    """A column that came from Power BI already fits, so nothing is reported."""
+    column = {"name": "C", "dataType": "decimal", "sourceColumn": "C"}
+    bim = {"name": "m", "model": {"tables": [{"name": "T", "columns": [column]}]}}
+    osi = yaml.safe_load(convert_semantic_model_to_ossie(bim))
+    with warnings.catch_warnings():
+        # The round trip is lossless, so any warning at all is a failure.
+        warnings.simplefilter("error")
+        result = convert_ossie_to_semantic_model(
+            osi, source={"workspaceId": "w", "itemId": "i"}
+        )
+    assert result["model"]["tables"][0]["columns"][0]["dataType"] == "decimal"
 
 
 @pytest.mark.parametrize("tmsl_type", ["binary", "variant"])

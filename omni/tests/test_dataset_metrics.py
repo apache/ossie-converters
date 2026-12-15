@@ -25,15 +25,15 @@ from ossie_omni._common import dump_yaml
 
 
 def metric(name, expression, **metadata):
-    return {"name": name, "expression": {"dialects": [
+    return {"name": name, "expression": {"nonportable_dialects": [
         {"dialect": "ANSI_SQL", "expression": expression}]}, **metadata}
 
 
 def dataset(name, metrics):
     return {"name": name, "source": "sales." + name, "fields": [
-        {"name": "net_amount", "expression": {"dialects": [
+        {"name": "net_amount", "expression": {"nonportable_dialects": [
             {"dialect": "ANSI_SQL", "expression": "price - discount"}]}},
-        {"name": "order_id", "expression": {"dialects": [
+        {"name": "order_id", "expression": {"nonportable_dialects": [
             {"dialect": "ANSI_SQL", "expression": "id"}]}}], "metrics": metrics}
 
 
@@ -86,7 +86,7 @@ def test_local_field_rewriting_leaves_sql_literals_and_comments_alone(expression
 
 def test_declared_field_name_wins_over_underlying_column_alias():
     ds = dataset("orders", [metric("total", "SUM(net_amount)")])
-    ds["fields"].append({"name": "raw_alias", "expression": {"dialects": [
+    ds["fields"].append({"name": "raw_alias", "expression": {"nonportable_dialects": [
         {"dialect": "ANSI_SQL", "expression": "net_amount"}]}})
     files = export(ds)
     assert parse(files["views/orders.view.yaml"])["measures"]["total"]["sql"] == "${net_amount}"
@@ -113,7 +113,7 @@ def test_unquoted_declared_field_reference_is_case_insensitive(declared_name, re
 
 def test_unquoted_discarded_declared_field_cannot_become_a_raw_column():
     ds = dataset("orders", [metric("total", "SUM(NET_AMOUNT)")])
-    ds["fields"][0]["expression"]["dialects"][0]["dialect"] = "MDX"
+    ds["fields"][0]["expression"]["nonportable_dialects"][0]["dialect"] = "MDX"
     with pytest.warns(UserWarning, match="dropping field"):
         with pytest.raises(ConversionError, match="NET_AMOUNT.*no usable expression"):
             export(ds)
@@ -175,14 +175,14 @@ def test_sql_types_and_keywords_are_not_rewritten_as_declared_fields(expression,
     ds = dataset("orders", [metric("total", expression)])
     for name in ("date", "year", "sold_at", "from", "timestamp", "CASE", "WHEN", "IS",
                  "NULL", "THEN", "ELSE", "END"):
-        ds["fields"].append({"name": name, "expression": {"dialects": [
+        ds["fields"].append({"name": name, "expression": {"nonportable_dialects": [
             {"dialect": "ANSI_SQL", "expression": "source_column"}]}})
     files = export(ds)
     assert parse(files["views/orders.view.yaml"])["measures"]["total"]["sql"] == expected
 
 
 def test_dataset_metric_without_usable_dialect_warns_and_drops():
-    ds = dataset("orders", [{"name": "total", "expression": {"dialects": [
+    ds = dataset("orders", [{"name": "total", "expression": {"nonportable_dialects": [
         {"dialect": "MDX", "expression": "[Measures].[Total]"}]}}])
     with pytest.warns(UserWarning, match="dropping metric"):
         files = export(ds)

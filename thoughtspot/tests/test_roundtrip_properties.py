@@ -270,7 +270,7 @@ def _ossie_documents(draw):
             bracket = identifiers.format_column_ref(dataset_name, effective)
             field: dict = {
                 "name": name, "label": label,
-                "expression": {"dialects": [{"dialect": DIALECT, "expression": bracket}]},
+                "expression": {"nonportable_dialects": [{"dialect": DIALECT, "expression": bracket}]},
             }
             if datatype is not None:
                 field["datatype"] = datatype
@@ -455,13 +455,13 @@ class TestDisplayNameCollisionAllocator:
                 "fields": [
                     {
                         "name": "field_a", "label": label_a,
-                        "expression": {"dialects": [
+                        "expression": {"nonportable_dialects": [
                             {"dialect": DIALECT, "expression": identifiers.format_column_ref("widgets", label_a)}
                         ]},
                     },
                     {
                         "name": "field_b", "label": label_b,
-                        "expression": {"dialects": [
+                        "expression": {"nonportable_dialects": [
                             {"dialect": DIALECT, "expression": identifiers.format_column_ref("widgets", label_b)}
                         ]},
                     },
@@ -514,7 +514,7 @@ class TestWarehouseColumnNameDiffersFromDisplayName:
             {
                 "name": "field_0",
                 "label": display_name,
-                "expression": {"dialects": [
+                "expression": {"nonportable_dialects": [
                     {"dialect": DIALECT, "expression": identifiers.format_column_ref("widgets", display_name)}
                 ]},
             },

@@ -16,7 +16,7 @@
 # under the License.
 
 # An Ossie model authored by hand rather than imported from Cube: no
-# custom_extensions[CUBE] stash anywhere. Export therefore has to derive
+# nonportable_extensions[CUBE] stash anywhere. Export therefore has to derive
 # everything -- the cube layout, the join orientation, and a generated view --
 # instead of restoring it. Also carries the constructs Cube has no field for
 # (unique_keys, a foreign vendor's extensions, structured ai_context), which
@@ -38,27 +38,33 @@ datasets:
   unique_keys:
   - - order_number
   fields:
+  - name: order_number
+    expression:
+      nonportable_dialects:
+      - dialect: ANSI_SQL
+        expression: order_number
+    datatype: String
   - name: id
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: id
     datatype: Integer
   - name: customer_id
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: customer_id
     datatype: Integer
   - name: ordered_at
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: ordered_at
     datatype: Date
-  custom_extensions:
+  nonportable_extensions:
   - vendor_name: SNOWFLAKE
-    data: '{"warehouse": "ANALYTICS_WH"}'
+    data: {"warehouse": "ANALYTICS_WH"}
 - name: customers
   source: sales.public.customers
   primary_key:
@@ -66,13 +72,13 @@ datasets:
   fields:
   - name: id
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: id
     datatype: Integer
   - name: email
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: LOWER(email)
     datatype: String
@@ -87,7 +93,7 @@ relationships:
 metrics:
 - name: total_revenue
   expression:
-    dialects:
+    nonportable_dialects:
     - dialect: ANSI_SQL
       expression: SUM(orders.amount)
   description: Total revenue

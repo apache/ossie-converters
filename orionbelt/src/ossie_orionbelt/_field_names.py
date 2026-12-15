@@ -122,7 +122,7 @@ def rename_metric(
     expression = metric.get("expression")
     if not isinstance(expression, dict):
         return
-    for entry in expression.get("dialects") or []:
+    for entry in expression.get("nonportable_dialects") or []:
         if not isinstance(entry, dict):
             continue
         dialect = entry.get("dialect")

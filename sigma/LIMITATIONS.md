@@ -31,7 +31,7 @@ model — they describe how Sigma displays it and who may see it — and Ossie h
 equivalent for any of them.
 
 All of it is preserved verbatim under a `native` key in the owning object's
-`custom_extensions` (`vendor_name: SIGMA`) and restored unchanged on export, matching
+`nonportable_extensions` (`vendor_name: SIGMA`) and restored unchanged on export, matching
 how the Databricks, Omni, and Orion Belt converters handle vendor-only features. The
 residue is captured **by subtraction** — everything the converter does not explicitly
 map — so a future `schemaVersion` that adds fields still round-trips rather than
@@ -55,7 +55,7 @@ document and is rejected with a `ValueError`.
 `union`. Only the first is a `database.schema.table` location, which is what
 `OssieDataset.source` is defined to hold. The other five get a readable marker
 (`sql:<connectionId>`, `join:<elementId>`, ...) plus a `DERIVED_ELEMENT_NOT_MODELED`
-issue; the full native `source` block lives in `custom_extensions`, so export
+issue; the full native `source` block lives in `nonportable_extensions`, so export
 reproduces it exactly. An Ossie document that never came from Sigma can only ever
 produce a `warehouse-table` source, since that is all a location string implies.
 
@@ -65,7 +65,7 @@ Sigma addresses a relationship key either by the element's own column id or by a
 `inode-<file>/<PHYSICAL_COLUMN>` reference straight to the warehouse column, bypassing
 the modeled column list. The converter resolves both to a modeled field name where it
 can, records `RELATIONSHIP_COLUMN_UNRESOLVED` where it cannot, and **always** keeps the
-raw `keys` in `custom_extensions`, so Sigma → Ossie → Sigma is exact either way.
+raw `keys` in `nonportable_extensions`, so Sigma → Ossie → Sigma is exact either way.
 A relationship with no join keys (`keys: []` or missing keys) cannot be represented as
 an Ossie relationship (which requires at least one join column on each side) and is
 dropped with a `RELATIONSHIP_DROPPED` issue.
@@ -128,6 +128,32 @@ because it rounds to a scale (`DECIMAL` and `NUMBER` default to scale 0). `Int(x
 translates to `FLOOR(x)`: Sigma's `Int()` rounds down (`Int(-3.2)` is `-4`), which is not
 what `CAST(x AS INT)` does. Date casts are not mapped yet.
 
+### Median and percentile limits
+
+`Median(x)` emits `PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY x)`.
+`PercentileCont(x, k)` and `PercentileDisc(x, k)` emit their continuous and
+discrete SQL counterparts; the existing `Percentile(x, k)` alias remains
+continuous. Continuous and discrete percentiles are kept distinct.
+See Sigma's [Median](https://help.sigmacomputing.com/docs/median),
+[PercentileCont](https://help.sigmacomputing.com/docs/percentilecont), and
+[PercentileDisc](https://help.sigmacomputing.com/docs/percentiledisc) references.
+
+SQL `MEDIAN(x)` reads back as `Median(x)`. A SQL ordered-set percentile reads
+back as `PercentileCont(x, k)` or `PercentileDisc(x, k)`, including `k = 0.5`.
+Portable SQL therefore preserves the operation rather than the original
+`Median` or legacy `Percentile` spelling. The converter still prefers a preserved
+native `SIGMA` expression when one is available.
+
+Sigma documents `0 < k < 1` for both percentile functions. The endpoints
+`k = 0` and `k = 1` have not been verified in Sigma.
+
+The reverse mapping requires exactly one ascending `WITHIN GROUP` ordering
+expression. Descending ordering is not mapped: discarding `DESC` would change
+the result. Multiple ordering expressions, standalone/two-argument SQL
+percentile forms, `OVER`/`FILTER` modifiers, `MEDIAN(DISTINCT ...)`, and unsupported
+value expressions remain untranslatable. Incorrect Sigma argument counts are
+also left untranslated. `Count()` / `COUNT(*)` behavior is unchanged.
+
 ## Untranslatable expressions are omitted on export, not approximated
 
 `formula` is required on every Sigma column and metric, and the data model API
@@ -138,23 +164,41 @@ translatable `ANSI_SQL` one is available, the column or metric is **omitted** wi
 
 ## Cross-dataset metrics have no Sigma equivalent
 
-A Sigma metric is scoped to exactly one element; an `OssieMetric` is model-level and may
-span datasets via relationships. Sigma → Ossie always promotes cleanly (the owning
-`element_id` is preserved). Ossie → Sigma places a metric by its preserved
-`element_id`, or, failing that, by the single dataset its ANSI SQL unambiguously
-qualifies. A metric that references several datasets or none is dropped with
-`CROSS_DATASET_METRIC_DROPPED`.
+A Sigma metric belongs to one element. Sigma → Ossie preserves the owning
+`element_id` on the model-level metric. On export, Ossie → Sigma uses that ID.
+Only when the ID is absent does the exporter infer the owner from the metric's SQL.
+If the SQL does not identify exactly one dataset, the exporter omits the metric
+with `CROSS_DATASET_METRIC_DROPPED`.
+
+If a model-level metric or relationship has an `element_id` that no longer
+matches an exported element, the exporter omits that object and reports
+`STALE_ELEMENT_REFERENCE` with its name and the missing ID. When changing a
+table's Sigma ID, update the `element_id` on its metrics and relationships too.
+
+## Same-named metrics are renamed at model scope
+
+A Sigma metric belongs to one element, but Sigma → Ossie puts every metric at model
+scope, where names must be unique across the model. When several metrics share a name,
+each is imported as `<dataset>_<name>`, with `_2`, `_3` and so on if that name is taken,
+and a `METRIC_RENAMED` issue. For an unnamed metric, the shared name is its ID.
+Ossie → Sigma restores the original Sigma name unless the metric was renamed in Ossie.
+
+Only clashing names are renamed, so adding a metric that shares a name with one on
+another element renames the existing metric on the next import. When two clashing
+metrics belong to the same element, their order in the spec decides which one gets the
+higher suffix.
 
 ## Column formats carry only a coarse datatype
 
 The spec has no column datatype — only a display `format`, and Sigma accepts two kinds,
 `number` and `datetime`. So Sigma → Ossie can infer no more than `Decimal`/`DateTime`, any
 other kind becomes `Opaque` (`OPAQUE_DATATYPE`), and a column with no format correctly
-gets no `datatype` at all. Ossie → Sigma emits only `number`, and only for numeric
+gets no `datatype` at all. By default, Ossie → Sigma emits only `number`, and only for numeric
 columns (`Integer`, `Decimal`, `Float`). Sigma rejects the whole model for a kind it does
 not know, and writing `datetime` ourselves would mean choosing a default date format, so
-`Date`, `DateTime` and `DateTimeTz` get no `format` and Sigma shows its own default.
-A format kept in `custom_extensions` is still written back. `String`,
+`Date`, `DateTime` and `DateTimeTz` (and metrics) get no `format` unless configured via
+`--format-defaults` (`format_defaults=`); otherwise Sigma shows its own default.
+A format kept in `nonportable_extensions` is still written back. `String`,
 `Boolean`, `Time`, and `Opaque` produce no `format` key, because an invented `kind`
 would be rejected for the whole document. The full native format object is always
 preserved, so display detail (`formatString`, `currencySymbol`, ...) survives.
@@ -163,7 +207,7 @@ preserved, so display detail (`formatString`, `currencySymbol`, ...) survives.
 
 Sigma element/column/relationship ids are load-bearing — controls, other data models,
 and materializations reference them — so the converter never invents an id for an
-object that has one. Native ids ride in `custom_extensions` and are reused verbatim.
+object that has one. Native ids ride in `nonportable_extensions` and are reused verbatim.
 Objects originating outside Sigma get a `uuid5` of a fixed namespace plus their
 dataset/field path: deterministic across runs, processes, and machines (pinned by
 `test_synthesized_ids_are_stable_across_processes`), but not pre-registered with

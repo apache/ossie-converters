@@ -19,7 +19,6 @@ from dataclasses import dataclass
 
 from ossie import (
     OssieAIContext,
-    OssieCustomExtension,
     OssieDataset,
     OssieDataType,
     OssieDialect,
@@ -28,6 +27,7 @@ from ossie import (
     OssieExpression,
     OssieField,
     OssieMetric,
+    OssieNonportableExtension,
     OssieRelationship,
     OssieSemanticModel,
 )
@@ -48,14 +48,17 @@ class Quick:
     @staticmethod
     def dialect_expression(dialect: str, sql: str) -> OssieDialectExpression:
         return OssieDialectExpression(
-            dialect=Quick.dialect(dialect),
+            dialect=dialect,
             expression=sql,
         )
 
     @staticmethod
-    def expression(dialects: list[tuple[str, str]]) -> OssieExpression:
+    def expression(dialects: list[tuple[str, str]] | str) -> OssieExpression:
+        """Use plain SQL for portable examples, pairs for tagged examples."""
+        if isinstance(dialects, str):
+            return OssieExpression(sql=dialects)
         return OssieExpression(
-            dialects=[
+            nonportable_dialects=[
                 Quick.dialect_expression(dialect, sql) for dialect, sql in dialects
             ],
         )
@@ -65,13 +68,13 @@ class Quick:
     def field(
         name: str,
         datatype: str | None,
-        expression: list[tuple[str, str]],
+        expression: list[tuple[str, str]] | str,
         *,
         description: str | None = None,
         label: str | None = None,
         dimension: OssieDimension | None = None,
         ai_context: OssieAIContext | None = None,
-        custom_extensions: list[OssieCustomExtension] | None = None,
+        nonportable_extensions: list[OssieNonportableExtension] | None = None,
     ) -> OssieField:
         return OssieField(
             name=name,
@@ -81,20 +84,20 @@ class Quick:
             label=label,
             description=description,
             ai_context=ai_context,
-            custom_extensions=custom_extensions,
+            nonportable_extensions=nonportable_extensions,
         )
 
     @staticmethod
     def dataset(
         name: str,
         source: str,
-        fields: list[tuple[str, str, list[tuple[str, str]]]],
+        fields: list[tuple[str, str, list[tuple[str, str]] | str]],
         *,
         description: str | None = None,
         primary_key: list[str] | None = None,
         unique_keys: list[list[str]] | None = None,
         ai_context: OssieAIContext | None = None,
-        custom_extensions: list[OssieCustomExtension] | None = None,
+        nonportable_extensions: list[OssieNonportableExtension] | None = None,
     ) -> OssieDataset:
         return OssieDataset(
             name=name,
@@ -107,18 +110,18 @@ class Quick:
             primary_key=primary_key,
             unique_keys=unique_keys,
             ai_context=ai_context,
-            custom_extensions=custom_extensions,
+            nonportable_extensions=nonportable_extensions,
         )
 
     @staticmethod
     def metric(
         name: str,
         datatype: str | None,
-        expression: list[tuple[str, str]],
+        expression: list[tuple[str, str]] | str,
         *,
         description: str | None = None,
         ai_context: OssieAIContext | None = None,
-        custom_extensions: list[OssieCustomExtension] | None = None,
+        nonportable_extensions: list[OssieNonportableExtension] | None = None,
     ) -> OssieMetric:
         return OssieMetric(
             name=name,
@@ -126,7 +129,7 @@ class Quick:
             expression=Quick.expression(expression),
             description=description,
             ai_context=ai_context,
-            custom_extensions=custom_extensions,
+            nonportable_extensions=nonportable_extensions,
         )
 
     @staticmethod
@@ -138,7 +141,7 @@ class Quick:
         to_columns: list[str],
         *,
         ai_context: OssieAIContext | None = None,
-        custom_extensions: list[OssieCustomExtension] | None = None,
+        nonportable_extensions: list[OssieNonportableExtension] | None = None,
     ) -> OssieRelationship:
         return OssieRelationship(
             name=name,
@@ -147,7 +150,7 @@ class Quick:
             from_columns=from_columns,
             to_columns=to_columns,
             ai_context=ai_context,
-            custom_extensions=custom_extensions,
+            nonportable_extensions=nonportable_extensions,
         )
 
     @staticmethod
@@ -159,7 +162,7 @@ class Quick:
         *,
         description: str | None = None,
         ai_context: OssieAIContext | None = None,
-        custom_extensions: list[OssieCustomExtension] | None = None,
+        nonportable_extensions: list[OssieNonportableExtension] | None = None,
     ) -> OssieSemanticModel:
         return OssieSemanticModel(
             name=name,
@@ -168,5 +171,5 @@ class Quick:
             relationships=relationships,
             description=description,
             ai_context=ai_context,
-            custom_extensions=custom_extensions,
+            nonportable_extensions=nonportable_extensions,
         )

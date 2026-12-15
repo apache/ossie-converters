@@ -17,18 +17,24 @@
 
 """Regression fixtures and mutations for the remaining interoperability traps."""
 
-from copy import deepcopy
-from dataclasses import replace
 import json
 import os
-from pathlib import Path
 import sys
+from copy import deepcopy
+from dataclasses import replace
+from pathlib import Path
 
 import pytest
 import yaml
 
-from interop.contracts import check_document, check_native_sources, table_parts
 from interop.checks import Validator
+from interop.contracts import (
+    _DIALECTS,
+    check_document,
+    check_lookml_portable_sql,
+    check_native_sources,
+    table_parts,
+)
 from interop.manifest import (
     Manifest,
     ManifestError,
@@ -38,8 +44,11 @@ from interop.manifest import (
 from interop.report import write_report
 from interop.runner import Runner, exit_code
 
-
 ROOT = Path(__file__).resolve().parents[2]
+# Every dialect the contract reads, so a new row is exercised without a test edit.
+SQL_DIALECTS = sorted(_DIALECTS)
+# These quote an identifier with backticks. In BigQuery a double-quoted token is a string.
+BACKTICK_DIALECTS = {"BIGQUERY", "DATABRICKS"}
 
 
 def regression(name):
@@ -79,24 +88,57 @@ def test_independent_inputs_pass_core_validation_and_their_oracles(name):
     )
     base_targets = {"cube", "databricks", "dbt"}
     dialect_targets = {"omni", "sigma"} if contract.category == "dialect" else set()
-    assert set(contract.targets) == base_targets | dialect_targets
+    # thoughtspot reads the portable dialect but not another vendor's SQL, so
+    # it is registered on the portable contract alone. On the two vendor-only
+    # contracts a FAIL would be permanent noise about a capability that
+    # converter does not claim.
+    portable_only = {"thoughtspot"} if name == "dialect-ossie-sql-2026-only" else set()
+    assert set(contract.targets) == base_targets | dialect_targets | portable_only
+
+
+def test_portable_dialect_contract_supplies_top_level_sql():
+    data = document("dialect-ossie-sql-2026-only")
+    for member in data["datasets"][0]["fields"] + data["metrics"]:
+        assert set(member["expression"]) == {"sql"}
+
+
+@pytest.mark.parametrize("name", ["portable-sql-only", "portable-sql-precedence"])
+def test_portable_sql_fixtures_pass_validation_and_their_oracles(name):
+    contract = regression(name)
+    data, validation = Validator(ROOT).validate(contract.input)
+    assert not validation["errors"], validation
+    assert (
+        check_document(data, contract.category, contract.assertions, input_stage=True)[
+            "grade"
+        ]
+        == "OK"
+    )
+    assert set(contract.targets) == {
+        "bigquery",
+        "cube",
+        "databricks",
+        "dbt",
+        "honeydew",
+        "omni",
+        "sigma",
+    }
 
 
 @pytest.mark.parametrize(
     "mutation",
     [
         lambda data: data["datasets"][0]["fields"].pop(2),
-        lambda data: data["datasets"][0]["fields"][2]["expression"]["dialects"][
+        lambda data: data["datasets"][0]["fields"][2]["expression"]["nonportable_dialects"][
             0
         ].update(expression="discounted_amount"),
         lambda data: data.update(metrics=[]),
-        lambda data: data["metrics"][0]["expression"]["dialects"][0].update(
+        lambda data: data["metrics"][0]["expression"]["nonportable_dialects"][0].update(
             expression="0"
         ),
-        lambda data: data["metrics"][0]["expression"]["dialects"][0].update(
+        lambda data: data["metrics"][0]["expression"]["nonportable_dialects"][0].update(
             expression="SUM(other.amount)"
         ),
-        lambda data: data["metrics"][0]["expression"]["dialects"][0].update(
+        lambda data: data["metrics"][0]["expression"]["nonportable_dialects"][0].update(
             dialect="DAX"
         ),
     ],
@@ -111,17 +153,17 @@ def test_missing_members_and_defaulted_or_wrong_expressions_fail(mutation):
 
 
 @pytest.mark.parametrize(
-    "dialect", ["ANSI_SQL", "OSSIE_SQL_2026", "DATABRICKS", "SNOWFLAKE"]
+    "dialect", SQL_DIALECTS
 )
 def test_returned_dialect_labels_and_self_qualification_may_normalize(dialect):
     name = "dialect-databricks-only"
     data = document(name)
     for field in data["datasets"][0]["fields"]:
-        field["expression"]["dialects"][0]["dialect"] = dialect
-    data["datasets"][0]["fields"][2]["expression"]["dialects"][0]["expression"] = (
+        field["expression"]["nonportable_dialects"][0]["dialect"] = dialect
+    data["datasets"][0]["fields"][2]["expression"]["nonportable_dialects"][0]["expression"] = (
         "orders.amount * 0.9"
     )
-    data["metrics"][0]["expression"]["dialects"][0].update(
+    data["metrics"][0]["expression"]["nonportable_dialects"][0].update(
         dialect=dialect, expression="sum(amount)"
     )
     assert check_document(data, "dialect", regression(name).assertions)["grade"] == "OK"
@@ -135,9 +177,9 @@ def test_sigma_return_requires_matching_sql_beside_native_formula(sql, expected)
     name = "dialect-databricks-only"
     data = document(name)
     field = data["datasets"][0]["fields"][1]
-    field["expression"]["dialects"] = [{"dialect": "SIGMA", "expression": "[amount]"}]
+    field["expression"]["nonportable_dialects"] = [{"dialect": "SIGMA", "expression": "[amount]"}]
     if sql is not None:
-        field["expression"]["dialects"].append(
+        field["expression"]["nonportable_dialects"].append(
             {"dialect": "ANSI_SQL", "expression": sql}
         )
     result = check_document(
@@ -147,35 +189,35 @@ def test_sigma_return_requires_matching_sql_beside_native_formula(sql, expected)
 
 
 @pytest.mark.parametrize(
-    "dialect", ["ANSI_SQL", "OSSIE_SQL_2026", "DATABRICKS", "SNOWFLAKE"]
+    "dialect", SQL_DIALECTS
 )
 @pytest.mark.parametrize("qualifier", ["ORDERS", "OrDeRs", '"orders"'])
 def test_self_qualifier_ownership_normalizes_unquoted_case(dialect, qualifier):
-    if dialect == "DATABRICKS":
+    if dialect in BACKTICK_DIALECTS:
         qualifier = qualifier.replace('"', "`")
     name = "dialect-databricks-only"
     data = document(name)
-    data["metrics"][0]["expression"]["dialects"][0].update(
+    data["metrics"][0]["expression"]["nonportable_dialects"][0].update(
         dialect=dialect, expression=f"SUM({qualifier}.AMOUNT)"
     )
-    data["datasets"][0]["fields"][2]["expression"]["dialects"][0].update(
+    data["datasets"][0]["fields"][2]["expression"]["nonportable_dialects"][0].update(
         dialect=dialect, expression=f"{qualifier}.AMOUNT * 0.9"
     )
     assert check_document(data, "dialect", regression(name).assertions)["grade"] == "OK"
 
 
 @pytest.mark.parametrize(
-    "dialect", ["ANSI_SQL", "OSSIE_SQL_2026", "DATABRICKS", "SNOWFLAKE"]
+    "dialect", SQL_DIALECTS
 )
 @pytest.mark.parametrize(
     "qualifier", ['"ORDERS"', '"OrDeRs"', "customers", "analytics.orders"]
 )
 def test_qualifier_case_normalization_cannot_hide_other_owners(dialect, qualifier):
-    if dialect == "DATABRICKS":
+    if dialect in BACKTICK_DIALECTS:
         qualifier = qualifier.replace('"', "`")
     name = "dialect-databricks-only"
     data = document(name)
-    data["metrics"][0]["expression"]["dialects"][0].update(
+    data["metrics"][0]["expression"]["nonportable_dialects"][0].update(
         dialect=dialect, expression=f"SUM({qualifier}.amount)"
     )
     result = check_document(data, "dialect", regression(name).assertions)
@@ -189,7 +231,7 @@ def test_qualifier_case_normalization_cannot_hide_other_owners(dialect, qualifie
 def test_input_with_an_accidental_ansi_fallback_cannot_claim_dialect_only_coverage():
     name = "dialect-databricks-only"
     data = document(name)
-    data["datasets"][0]["fields"][0]["expression"]["dialects"].append(
+    data["datasets"][0]["fields"][0]["expression"]["nonportable_dialects"].append(
         {"dialect": "ANSI_SQL", "expression": "order_id"}
     )
     assert (
@@ -197,6 +239,139 @@ def test_input_with_an_accidental_ansi_fallback_cannot_claim_dialect_only_covera
             "grade"
         ]
         == "FAIL"
+    )
+
+
+@pytest.mark.parametrize(
+    ("mutation", "path"),
+    [
+        (lambda data: data["datasets"][1]["fields"].pop(), "datasets.orders.fields"),
+        (lambda data: data["metrics"].clear(), "metrics.names"),
+        (
+            lambda data: data["datasets"][1].update(source="analytics.public.refunds"),
+            "datasets.orders.source",
+        ),
+        (
+            lambda data: data["metrics"][0]["expression"].update(
+                sql="SUM(refunds.refund_amount)"
+            ),
+            "metrics.total_amount.expression",
+        ),
+        (
+            lambda data: data["metrics"][0]["expression"].update(sql="SUM(amount)"),
+            "metrics.total_amount.expression",
+        ),
+        (
+            lambda data: data["datasets"][1]["fields"][-1]["expression"].update(
+                sql="amount * 0.8"
+            ),
+            "datasets.orders.fields.net_amount.expression.sql",
+        ),
+    ],
+)
+def test_portable_sql_contract_rejects_changed_members_and_bindings(mutation, path):
+    name = "portable-sql-precedence"
+    data = document(name)
+    mutation(data)
+    result = check_document(data, "portable-sql", regression(name).assertions)
+    assert any(
+        check["path"] == path and check["grade"] == "FAIL" for check in result["checks"]
+    )
+
+
+@pytest.mark.parametrize("owner", ["orders", "refunds"])
+def test_portable_sql_metric_can_return_with_its_binding_in_dataset_scope(owner):
+    name = "portable-sql-only"
+    data = document(name)
+    metric = data.pop("metrics")[0]
+    metric["expression"] = {
+        "nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": "SUM(amount)"}]
+    }
+    next(dataset for dataset in data["datasets"] if dataset["name"] == owner)[
+        "metrics"
+    ] = [metric]
+    result = check_document(data, "portable-sql", regression(name).assertions)
+    assert result["grade"] == ("OK" if owner == "orders" else "FAIL")
+    if owner == "refunds":
+        assert any(
+            check["path"] == "metrics.total_amount.dataset" and check["grade"] == "FAIL"
+            for check in result["checks"]
+        )
+
+
+@pytest.fixture
+def portable_lookml(tmp_path):
+    path = tmp_path / "native.lkml"
+    path.write_text("""
+view: refunds {
+  sql_table_name: `analytics.public.refunds` ;;
+  dimension: refund_id { sql: ${TABLE}.refund_id ;; }
+  dimension: refund_amount { sql: ${TABLE}.amount ;; }
+}
+view: orders {
+  sql_table_name: `analytics.public.orders` ;;
+  dimension: id { sql: ${TABLE}.id ;; }
+  dimension: amount { sql: ${TABLE}.amount ;; }
+  dimension: net_amount { sql: ${TABLE}.amount * 0.9 ;; }
+  measure: total_amount { type: sum sql: ${orders.amount} ;; }
+}
+""")
+    return path
+
+
+@pytest.mark.parametrize(("before", "after", "grade"), [
+    ("", "", "OK"),
+    ("${TABLE}.refund_id", "${TABLE}.refund_id + 1", "FAIL"),
+    ("${orders.amount}", "${refunds.refund_amount}", "FAIL"),
+    ("analytics.public.orders", "other.public.orders", "FAIL"),
+    ("dimension: amount", "dimension: other_amount", "FAIL"),
+])
+def test_native_lookml_checks_portable_expressions_sources_and_bindings(
+    portable_lookml, before, after, grade,
+):
+    if before:
+        portable_lookml.write_text(portable_lookml.read_text().replace(before, after))
+    result = check_lookml_portable_sql(
+        portable_lookml, regression("portable-sql-precedence").assertions,
+    )
+    assert result["grade"] == grade, result
+
+
+@pytest.mark.parametrize("changed", [False, True])
+def test_lookml_export_contract_is_checked_without_an_importer(
+    tmp_path, portable_lookml, monkeypatch, changed,
+):
+    if changed:
+        portable_lookml.write_text(
+            portable_lookml.read_text().replace("${TABLE}.refund_id", "${TABLE}.refund_id + 1")
+        )
+    manifest = load_manifest(ROOT / "interop/manifest.yaml", ROOT)
+    converter = manifest.converters["bigquery"]
+    assert converter.import_command is None
+    runner = Runner(ROOT, Manifest({"bigquery": converter}, {}), tmp_path / "run", prepare=False)
+    monkeypatch.setattr(runner, "acceptance", lambda *args, **kwargs: {
+        "grade": "OK", "reason": "", "commands": [], "diagnostics": [],
+        "native_gate": {"grade": "SKIP"}, "output": str(portable_lookml),
+        "content": {"files": [str(portable_lookml)], "members": 6},
+    })
+    result = runner.document_regression(
+        "portable-sql-precedence", regression("portable-sql-precedence"), "bigquery",
+    )
+    assert result["grade"] == ("FAIL" if changed else "OK"), result
+    assert result["native_assertions"]["grade"] == result["grade"]
+    assert result["output"] == str(portable_lookml)
+
+
+def test_portable_sql_precedence_fixture_requires_a_distinct_legacy_expression():
+    name = "portable-sql-precedence"
+    data = document(name)
+    data["metrics"][0]["expression"]["nonportable_dialects"][0]["expression"] = "sum(ORDERS.amount)"
+    result = check_document(
+        data, "portable-sql", regression(name).assertions, input_stage=True
+    )
+    assert any(
+        check["path"] == "metrics.total_amount.conflict" and check["grade"] == "FAIL"
+        for check in result["checks"]
     )
 
 
@@ -414,6 +589,11 @@ def test_document_regression_configuration_is_validated_before_execution(
         ("dialect-databricks-only", lambda data: data.update(metrics={})),
         ("source-three-part", lambda data: data.update(sources=[])),
         ("source-three-part", lambda data: data.update(version=True)),
+        ("portable-sql-only", lambda data: data.update(input_form="dialects-only")),
+        (
+            "portable-sql-only",
+            lambda data: data["metrics"]["total_amount"].update(dataset="missing"),
+        ),
     ],
 )
 def test_malformed_document_oracles_are_configuration_errors(tmp_path, name, mutation):
@@ -458,13 +638,14 @@ def test_document_runner_retains_failures_snapshots_and_strict_status(
         "else:\n"
         "    if mode == 'drop-key': data['datasets'][0].pop('primary_key')\n"
         "    if mode == 'wrong-source': data['datasets'][0]['source'] = 'other.public.orders'\n"
-        "    if mode == 'wrong-expression': data['metrics'][0]['expression']['dialects'][0]['expression'] = '0'\n"
+        "    if mode == 'wrong-expression': data['metrics'][0]['expression']['nonportable_dialects'][0]['expression'] = '0'\n"
         "pathlib.Path(out).write_text(json.dumps(data))\n"
     )
     prefix = [sys.executable, str(helper)]
     target = replace(
-        manifest.converters["databricks"],
+        manifest.converters["dbt"],
         name="fake",
+        native_format="databricks",
         cwd=tmp_path,
         export_command=prefix + ["export", mode, str(payload), "{input}", "{output}"],
         import_command=prefix + ["import", mode, str(payload), "{input}", "{output}"],
@@ -527,8 +708,11 @@ def test_converter_subset_filters_document_targets(tmp_path, monkeypatch):
         ("dialect-databricks-only", "databricks"),
         ("dialect-databricks-only", "dbt"),
         ("dialect-snowflake-only", "cube"),
+        ("dialect-snowflake-only", "databricks"),
         ("dialect-ossie-sql-2026-only", "databricks"),
+        ("dialect-ossie-sql-2026-only", "dbt"),
         ("keys-single", "dbt"),
+        ("keys-single", "databricks"),
         ("keys-composite", "cube"),
         ("keys-unique-only", "cube"),
         ("keys-joined", "dbt"),

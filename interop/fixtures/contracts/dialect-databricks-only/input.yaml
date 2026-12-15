@@ -23,31 +23,31 @@ datasets:
   fields:
   - name: order_id
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: DATABRICKS
         expression: order_id
     datatype: Integer
   - name: amount
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: DATABRICKS
         expression: amount
     datatype: Decimal
   - name: discounted_amount
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: DATABRICKS
         expression: amount * 0.9
     datatype: Decimal
   - name: currency
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: DATABRICKS
         expression: UPPER(currency)
     datatype: String
 metrics:
 - name: total_amount
   expression:
-    dialects:
+    nonportable_dialects:
     - dialect: DATABRICKS
       expression: SUM(orders.amount)

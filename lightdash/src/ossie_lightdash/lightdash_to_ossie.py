@@ -21,23 +21,22 @@ The input is a dictionary in the shape of a dbt ``schema.yml``, whose
 information becomes Ossie vocabulary: datasets, fields, metrics, and
 relationships. Lightdash presentation attributes without Ossie vocabulary
 (``format``, ``round``, ``group_label``, ``hidden``, and so on) are stored in
-``custom_extensions`` entries with ``vendor_name: LIGHTDASH``, so the export
+``nonportable_extensions`` entries with ``vendor_name: LIGHTDASH``, so the export
 direction reproduces them exactly.
 """
 
-import json
 import re
 from typing import Any, Dict, List, Optional, Set, Tuple
 
 from sqlglot.errors import SqlglotError
 
 from ossie import (
-    OssieCustomExtension,
+    OssieNonportableExtension,
     OssieDataset,
     OssieDialect,
     OssieDialectExpression,
     OssieDimension,
-    OssieDocument,
+    OssieSemanticModel,
     OssieExpression,
     OssieField,
     OssieMetric,
@@ -68,6 +67,10 @@ LIGHTDASH_VENDOR_NAME = "LIGHTDASH"
 
 # Keys that Ossie vocabulary encodes. They must not be copied into the
 # extension, because a stale copy would win on export.
+# The language of the top-level `sql`. An import told that the SQL is written in it
+# writes the top-level `sql`; an OSSIE_SQL_2026 dialect entry is opaque (apache/ossie#868).
+PORTABLE_SQL = "OSSIE_SQL_2026"
+
 _STRUCTURAL_METRIC_KEYS = {"sql", "description", "ai_hint", "name", "model"}
 _STRUCTURAL_DIMENSION_KEYS = {"label", "sql", "ai_hint", "hidden"}
 _STRUCTURAL_JOIN_KEYS = {"join", "sql_on"}
@@ -79,6 +82,10 @@ _ROW_FILTER_KEYS = ("sql_filter", "sql_where", "required_filters")
 
 _JOIN_PAIR_RE = re.compile(
     r"\$\{(\w+)\.(\w+)\}\s*=\s*\$\{(\w+)\.(\w+)\}",
+)
+_CURRENT_TABLE_COLUMN_RE = re.compile(
+    r'^\s*\$\{TABLE\}\s*\.\s*(?P<column>\w+|"(?:[^"]|"")*")\s*$',
+    re.IGNORECASE,
 )
 
 
@@ -103,19 +110,29 @@ class _Edge:
         return (*self.columns_key, self.reference)
 
 
-def _expression(expression: str, dialect: OssieDialect) -> OssieExpression:
+def _expression(expression: str, dialect: OssieDialect | str) -> OssieExpression:
+    if dialect == PORTABLE_SQL:
+        return OssieExpression(sql=expression)
     return OssieExpression(
-        dialects=[OssieDialectExpression(dialect=dialect, expression=expression)]
+        nonportable_dialects=[OssieDialectExpression(dialect=dialect, expression=expression)]
     )
 
 
-def _lightdash_extension(data: Dict[str, Any]) -> List[OssieCustomExtension]:
+def _field_sql(expression: OssieExpression) -> str:
+    """Read the portable SQL or the single dialect entry written by _expression."""
+    if expression.sql is not None:
+        return expression.sql
+    assert expression.nonportable_dialects
+    return expression.nonportable_dialects[0].expression
+
+
+def _lightdash_extension(data: Dict[str, Any]) -> List[OssieNonportableExtension]:
     if not data:
         return []
     return [
-        OssieCustomExtension(
+        OssieNonportableExtension(
             vendor_name=LIGHTDASH_VENDOR_NAME,
-            data=json.dumps(data, ensure_ascii=False, sort_keys=True),
+            data=data,
         )
     ]
 
@@ -265,7 +282,7 @@ class _ModelContext:
                 result.expression,
                 self.dataset_name,
                 self.column_names,
-                dialect=self.dialect.value,
+                dialect=getattr(self.dialect, "value", self.dialect),
             )
         except (SqlglotError, ValueError):
             self.issues.append(
@@ -330,15 +347,16 @@ class _ModelContext:
 
 
 class LightdashToOssieConverter:
-    """Converts a dbt ``schema.yml`` dictionary with Lightdash meta into an ``OssieDocument``.
+    """Converts a dbt ``schema.yml`` dictionary with Lightdash meta into an ``OssieSemanticModel``.
 
     Lightdash SQL is written for the project's warehouse, and ``dialect``
     labels the emitted expressions with that warehouse's Ossie dialect. Use
     ``ANSI_SQL`` for a warehouse that has no Ossie dialect, such as Postgres
-    or Redshift.
+    or Redshift. Use ``OSSIE_SQL_2026`` for SQL written in the portable
+    language: the expressions are then the top-level ``sql``.
     """
 
-    def __init__(self, dialect: OssieDialect = OssieDialect.ANSI_SQL) -> None:
+    def __init__(self, dialect: OssieDialect | str = OssieDialect.ANSI_SQL) -> None:
         self._dialect = dialect
 
     def convert(
@@ -349,7 +367,7 @@ class LightdashToOssieConverter:
         schema: Optional[str] = None,
         semantic_model_name: str = "lightdash_semantic_model",
         catalog: Optional[Catalog] = None,
-    ) -> ConverterResult[OssieDocument]:
+    ) -> ConverterResult[OssieSemanticModel]:
         issues: List[ConverterIssue] = []
         datasets: List[OssieDataset] = []
         metrics: List[OssieMetric] = []
@@ -410,12 +428,17 @@ class LightdashToOssieConverter:
                         "to": edge.to_model,
                         "from_columns": edge.from_columns,
                         "to_columns": edge.to_columns,
-                        "custom_extensions": _lightdash_extension(edge.extras) or None,
+                        "cardinality": {
+                            "many-to-one": "ManyToOne",
+                            "one-to-many": "OneToMany",
+                            "one-to-one": "OneToOne",
+                        }.get(edge.extras.get("relationship")),
+                        "nonportable_extensions": _lightdash_extension(edge.extras) or None,
                     }
                 )
             )
 
-        document = OssieDocument(
+        document = OssieSemanticModel(
             version="0.3.0.dev0",
             name=semantic_model_name,
             datasets=datasets,
@@ -522,13 +545,33 @@ class LightdashToOssieConverter:
             if field is not None:
                 fields.append(field)
 
+        source_is_field = any(field.name.casefold() == "source" for field in fields)
+        calculated_dimensions = {
+            field.name.casefold(): field.name
+            for field in fields
+            if _field_sql(field.expression) not in (field.name, f"{name}.{field.name}")
+        }
+        dataset_metrics: List[OssieMetric] = []
         metrics: List[OssieMetric] = []
         for metric_name, (definition, column_name) in definitions.items():
             metric = self._convert_metric(
                 metric_name, definition, column_name, context, metric_names
             )
             if metric is not None:
-                metrics.append(metric)
+                source_expression = self._source_column_expression(
+                    definition, column_name, calculated_dimensions
+                )
+                if source_expression is not None and source_is_field:
+                    issues.append(ConverterIssue(ConverterIssueType.SOURCE_FIELD_COLLISION, metric_name))
+                    source_expression = None
+                if source_expression is None:
+                    metrics.append(metric)
+                else:
+                    dataset_metrics.append(
+                        metric.model_copy(
+                            update={"expression": _expression(source_expression, self._dialect)}
+                        )
+                    )
 
         direct_edges, derived_edges, stashed_joins = self._convert_joins(
             joins, from_model=name, aliases=aliases, issues=issues
@@ -557,9 +600,42 @@ class LightdashToOssieConverter:
             primary_key=_primary_key(model_meta.get("primary_key")),
             ai_context=_ai_context(model_meta.get("ai_hint")),
             fields=fields or None,
-            custom_extensions=_lightdash_extension(stash) or None,
+            metrics=dataset_metrics or None,
+            nonportable_extensions=_lightdash_extension(stash) or None,
         )
         return dataset, metrics, direct_edges, derived_edges
+
+    @staticmethod
+    def _source_column_expression(
+        definition: Dict[str, Any],
+        column: Optional[str],
+        calculated_dimensions: Dict[str, str],
+    ) -> Optional[str]:
+        """Preserves an unambiguous Lightdash source-column metric.
+
+        `${TABLE}.column` in a Lightdash model metric reads the physical
+        source column. If a calculated dimension has the same name, use
+        dataset scope and `source.column` in the imported Ossie document.
+        Bare `${column}` and `${other.column}` keep their normal meanings.
+        """
+        sql = definition.get("sql")
+        if column is not None or not isinstance(sql, str):
+            return None
+        match = _CURRENT_TABLE_COLUMN_RE.fullmatch(sql)
+        if match is None:
+            return None
+        source_column_token = match.group("column")
+        column_name = source_column_token
+        if column_name.startswith('"'):
+            column_name = column_name[1:-1].replace('""', '"')
+        if calculated_dimensions.get(column_name.casefold()) is None:
+            return None
+        metric_type = definition.get("type", "number")
+        if not isinstance(metric_type, str):
+            return None
+        return build_aggregation(
+            metric_type, f"source.{source_column_token}", definition.get("percentile")
+        )
 
     def _convert_column(
         self, column: Dict[str, Any], context: _ModelContext
@@ -628,7 +704,7 @@ class LightdashToOssieConverter:
             label=label,
             description=column.get("description"),
             ai_context=ai_context,
-            custom_extensions=_lightdash_extension(extension_data) or None,
+            nonportable_extensions=_lightdash_extension(extension_data) or None,
         )
 
     def _convert_metric(
@@ -694,7 +770,7 @@ class LightdashToOssieConverter:
             ),
             description=definition.get("description"),
             ai_context=_ai_context(definition.get("ai_hint")),
-            custom_extensions=_lightdash_extension(extension_data) or None,
+            nonportable_extensions=_lightdash_extension(extension_data) or None,
         )
 
     @staticmethod
@@ -728,8 +804,21 @@ class LightdashToOssieConverter:
             if not to_model:
                 stashed.append(join)
                 continue
+            # Even a native-only join introduces a reference that later
+            # chained joins may use; it need not create a portable edge itself.
             reference = join.get("alias") or to_model
             joined.add(reference)
+            native_cardinality = join.get("relationship")
+            unsupported_cardinality = native_cardinality is not None and native_cardinality not in (
+                "many-to-one", "one-to-many", "one-to-one"
+            )
+            if unsupported_cardinality:
+                issues.append(ConverterIssue(
+                    issue_type=ConverterIssueType.JOIN_CARDINALITY_UNSUPPORTED,
+                    element_name=f"{from_model} -> {to_model}",
+                ))
+            # Unsupported cardinality excludes this join's direct edge, not
+            # equality pairs through other references already in the explore.
             pairs = _JOIN_PAIR_RE.findall(join.get("sql_on") or "")
             direct_columns: Tuple[List[str], List[str]] = ([], [])
             chained: Dict[str, Tuple[List[str], List[str]]] = {}
@@ -750,7 +839,7 @@ class LightdashToOssieConverter:
             extras = {
                 key: value for key, value in join.items() if key not in _STRUCTURAL_JOIN_KEYS
             }
-            if direct_columns[0]:
+            if direct_columns[0] and not unsupported_cardinality:
                 direct.append(
                     _Edge(from_model, to_model, *direct_columns, reference, extras)
                 )
@@ -772,7 +861,9 @@ class LightdashToOssieConverter:
                 original_pairs == rebuilt_pairs
                 and not residue.replace("AND", "").replace("and", "").strip()
             )
-            if not direct_columns[0] and not chained:
+            if unsupported_cardinality:
+                stashed.append(join)
+            elif not direct_columns[0] and not chained:
                 issues.append(
                     ConverterIssue(
                         issue_type=ConverterIssueType.JOIN_SQL_UNPARSED,

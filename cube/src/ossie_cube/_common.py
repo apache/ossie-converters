@@ -18,12 +18,13 @@
 """Shared helpers for the Apache Ossie <-> Cube converters.
 
 Both directions are pure offline YAML transforms. The cross-cutting concerns
-live here: version constants, the `custom_extensions` stash protocol, Cube
+live here: version constants, the `nonportable_extensions` stash protocol, Cube
 identifier rules, key-spelling normalization, the type/aggregate mapping tables,
 and the member-reference translation between Cube's f-string SQL and the plain
 column references Ossie expressions use.
 """
 
+import copy
 import dataclasses
 import datetime
 import hashlib
@@ -38,7 +39,7 @@ from .converter_issues import IssueType
 # Ossie semantic model spec version this converter targets (see core-spec).
 OSSIE_VERSION = "0.3.0.dev0"
 
-# Vendor id used for the `custom_extensions` stash.
+# Vendor id used for the `nonportable_extensions` stash.
 VENDOR = "CUBE"
 
 # The Ossie model name import synthesizes when the Cube model offers none -- no view is
@@ -51,7 +52,7 @@ DEFAULT_MODEL_NAME = "cube_model"
 # the caller prepend a warehouse dialect the actual data source would accept.
 DIALECT_ANSI = "ANSI_SQL"
 # Ossie's own portable SQL expression language (see core-spec/expression_language.md).
-# ANSI-compatible, so it is the next choice after ANSI_SQL itself.
+# This label identifies top-level sql internally. A dialect entry with this name is opaque.
 DIALECT_OSSIE_SQL = "OSSIE_SQL_2026"
 
 # Dialects whose expressions are SQL a warehouse executes, so Cube can pass them
@@ -112,8 +113,9 @@ _ESC_OPEN = "\x00ossie_lbrace\x00"
 _ESC_CLOSE = "\x00ossie_rbrace\x00"
 _SELF_MARK = "\x00ossie_self\x00"
 
-# Jinja templating in a data model has no static form at all.
-JINJA_RE = re.compile(r"{%|%}|{{|}}")
+# Only opening delimiters indicate Jinja. Closing braces also occur in static
+# YAML, e.g. a nested flow mapping: `meta: {owner: {team: example}}`.
+JINJA_RE = re.compile(r"{%|{{")
 
 
 class ConversionError(Exception):
@@ -156,6 +158,32 @@ class _Yaml12Loader(yaml.SafeLoader):
     """SafeLoader with YAML 1.2 boolean semantics."""
 
 
+class _OssieYamlLoader(_Yaml12Loader):
+    """YAML 1.2 loader that rejects repeated explicit Ossie object keys."""
+
+    def compose_mapping_node(self, anchor):
+        node = super().compose_mapping_node(anchor)
+        seen = set()
+        for key_node, _ in node.value:
+            if key_node.tag == "tag:yaml.org,2002:merge":
+                continue
+            if not isinstance(key_node, yaml.ScalarNode):
+                continue
+            # SafeLoader normalizes `!!value` keys to strings while flattening
+            # mappings, so compare them as strings here as well.  Constructing
+            # every other scalar preserves YAML's normal key equivalence.
+            if key_node.tag == "tag:yaml.org,2002:value":
+                key = self.construct_scalar(key_node)
+            else:
+                key = self.construct_object(key_node, deep=True)
+            if key in seen:
+                raise yaml.constructor.ConstructorError(
+                    "while composing a mapping", node.start_mark,
+                    f"found duplicate key {key!r}", key_node.start_mark)
+            seen.add(key)
+        return node
+
+
 class _Yaml12Dumper(yaml.SafeDumper):
     """SafeDumper with YAML 1.2 boolean semantics."""
 
@@ -187,11 +215,11 @@ def _represent_str(dumper, data):
 _Yaml12Dumper.add_representer(str, _represent_str)
 
 
-def load_yaml(text, what="input"):
+def load_yaml(text, what="input", loader=_Yaml12Loader):
     """Parse YAML with 1.2 boolean semantics. A syntax error is surfaced as a
     ConversionError so callers (and the CLI) get a clean message."""
     try:
-        return yaml.load(text, Loader=_Yaml12Loader)
+        return yaml.load(text, Loader=loader)
     except yaml.YAMLError as e:
         raise ConversionError(f"Invalid YAML in {what}: {e}") from e
 
@@ -295,23 +323,18 @@ def read_stash(obj):
 
     The entry is input like any other -- hand-authored, or written by some other
     tool that picked the same vendor id -- so its `data` is validated rather than
-    trusted. It used to be parsed bare, which turned malformed JSON into a
-    `JSONDecodeError` and a valid non-object (a list, a string, `null`) into an
-    `AttributeError` on the next line; neither is caught by the CLI, so both
-    surfaced as a traceback instead of a message.
+    trusted: a non-object (a list, a string) would otherwise raise an
+    `AttributeError` the CLI does not catch, surfacing as a traceback instead of a
+    message.
     """
-    for ext in (obj or {}).get("custom_extensions") or []:
+    for ext in (obj or {}).get("nonportable_extensions") or []:
         if ext.get("vendor_name") == VENDOR:
-            try:
-                data = json.loads(ext.get("data") or "{}")
-            except ValueError as exc:
-                raise ConversionError(
-                    f"custom_extensions entry for vendor '{VENDOR}' has malformed "
-                    f"JSON in 'data': {exc}") from exc
+            data = ext.get("data") or {}
             if not isinstance(data, dict):
                 raise ConversionError(
-                    f"custom_extensions entry for vendor '{VENDOR}' has a "
-                    f"'data' of {type(data).__name__}, expected a JSON object")
+                    f"nonportable_extensions entry for vendor '{VENDOR}' has a "
+                    f"'data' of {type(data).__name__}, expected an object")
+            data = copy.deepcopy(data)
             data.pop("_v", None)
             return data
     return {}
@@ -320,9 +343,9 @@ def read_stash(obj):
 def json_safe(value):
     """Coerce YAML scalars JSON cannot hold into strings, recursively.
 
-    The stash is a JSON blob, and PyYAML resolves an unquoted `2022-01-01` to a
-    `datetime.date` -- which `json.dumps` refuses, so a Cube model with a date in an
-    access policy used to abort the conversion with a raw TypeError. Dates become ISO
+    Stash data must hold JSON values only, and PyYAML resolves an unquoted
+    `2022-01-01` to a `datetime.date` -- which Ossie validation rejects under `data`,
+    and `json.dumps` refuses outright. Dates become ISO
     strings, which is what Cube compares against anyway (every value in a policy
     filter reaches SQL as text).
     """
@@ -343,8 +366,16 @@ def measure_signature(measure):
     return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
 
 
+def native_expression_signature(member):
+    """Fingerprint the native expression without labels or other presentation keys."""
+    keys = {"sql", "type", "filters", "case", "latitude", "longitude", "sub_query",
+            "multi_stage", "time_shift", "rolling_window", "group_by", "reduce_by",
+            "add_group_by"}
+    return measure_signature({k: v for k, v in member.items() if k in keys})
+
+
 def write_stash(obj, data):
-    """Attach a CUBE `custom_extensions` entry holding `data` (a dict).
+    """Attach a CUBE `nonportable_extensions` entry holding `data` (a dict).
 
     No-op when `data` is empty, so hand-authored Ossie stays clean. Merges into an
     existing CUBE entry if one is already present.
@@ -353,38 +384,59 @@ def write_stash(obj, data):
         return
     payload = {"_v": STASH_VERSION}
     payload.update(json_safe(data))
-    blob = json.dumps(payload)
-    exts = obj.setdefault("custom_extensions", [])
+    exts = obj.setdefault("nonportable_extensions", [])
     for ext in exts:
         if ext.get("vendor_name") == VENDOR:
-            ext["data"] = blob
+            ext["data"] = payload
             return
-    exts.append({"vendor_name": VENDOR, "data": blob})
+    exts.append({"vendor_name": VENDOR, "data": payload})
 
 
 def foreign_vendor_extensions(obj):
-    """Return non-CUBE custom_extensions.
+    """Return non-CUBE nonportable_extensions.
 
     Unlike Omni, Cube has a `meta` field at every level, so export parks these
-    under `meta.ossie.custom_extensions` instead of dropping them -- which keeps
+    under `meta.ossie.nonportable_extensions` instead of dropping them -- which keeps
     `Ossie -> Cube -> Ossie` lossless for models carrying several vendors.
     """
     return [
         ext
-        for ext in (obj or {}).get("custom_extensions") or []
+        for ext in (obj or {}).get("nonportable_extensions") or []
         if ext.get("vendor_name") != VENDOR
     ]
 
 
+def relationship_binding(relationship, datasets):
+    """The declared field expressions a saved native join SQL was imported against."""
+    binding = []
+    for side in ("from", "to"):
+        name = relationship[side]
+        fields = lookup_map({f["name"]: f for f in datasets[name].get("fields") or []})
+        for column in relationship[side + "_columns"]:
+            field = resolve_identifier(fields, column)
+            binding.append([name, field["name"], field["expression"]])
+    return binding
+
+
 # --- expressions ----------------------------------------------------------------
+
+def sql_expressions(expression):
+    """Yield SQL we can parse, keeping opaque alternatives out of validation and binding."""
+    if expression.get("sql") is not None:
+        yield DIALECT_OSSIE_SQL, expression["sql"]
+    for entry in expression.get("nonportable_dialects") or []:
+        dialect = entry.get("dialect")
+        if dialect in SQL_DIALECT_READERS:
+            yield dialect, entry.get("expression")
+
 
 def pick_expression(ossie_expression, preferred=None):
     """Choose the SQL string for an Ossie expression. Returns (sql, dialect).
 
     Preference order: the caller-chosen warehouse dialect (Cube passes SQL through to
     the data source, so e.g. SNOWFLAKE SQL is valid on a Snowflake-backed Cube model),
-    then ANSI_SQL, then OSSIE_SQL_2026, then the first dialect on offer that is
-    warehouse SQL.
+    then primary portable SQL, ANSI_SQL, and the first
+    warehouse SQL alternative.
 
     The last step matters for real interop. Converters commonly emit their own dialect
     and no ANSI: everything from the Databricks converter is `DATABRICKS`. Requiring
@@ -401,13 +453,18 @@ def pick_expression(ossie_expression, preferred=None):
     document order and reporting it keeps the model; the alternatives are parked, so
     nothing is lost on the way back.
     """
-    dialects = [(d.get("dialect"), d.get("expression"))
-                for d in (ossie_expression or {}).get("dialects") or []
-                if d.get("expression") is not None]
+    expression = ossie_expression or {}
+    dialects = [(d.get("dialect"), d["expression"])
+                for d in expression.get("nonportable_dialects") or []
+                if d.get("expression") is not None
+                and str(d.get("dialect")).upper() != DIALECT_OSSIE_SQL]
     by_dialect = dict(dialects)
-    for candidate in (preferred, DIALECT_ANSI, DIALECT_OSSIE_SQL):
-        if candidate and candidate in by_dialect:
-            return _checked_expression(by_dialect[candidate]), candidate
+    if preferred and preferred in by_dialect:
+        return _checked_expression(by_dialect[preferred]), preferred
+    if expression.get("sql") is not None:
+        return _checked_expression(expression["sql"]), DIALECT_OSSIE_SQL
+    if DIALECT_ANSI in by_dialect:
+        return _checked_expression(by_dialect[DIALECT_ANSI]), DIALECT_ANSI
     for dialect, expr in dialects:
         if dialect in WAREHOUSE_DIALECTS:
             return _checked_expression(expr), dialect
@@ -1040,10 +1097,41 @@ def ossie_expr_to_cube_sql(expr, own_cube, tables):
 # produces on its own -- the same predict-what-export-does pattern the measure
 # classification uses.
 
-def generated_view_cubes(cube_names, relationships, base, emitted_members, view_name,
+def declared_join_ends(rel, cube_names):
+    """(declaring, target): the datasets a relationship's Cube join goes between.
+
+    Export declares the join on `from` unless the CUBE stash records it on `to`
+    (an imported `one_to_many` join, or a `one_to_one` declared there). A stash
+    naming neither endpoint is ignored, as the join builder ignores it. Cube follows
+    a join only from the cube it is declared on, so the root of a generated view and
+    its join paths have to follow this direction too.
+    """
+    declared_on = read_stash(rel).get("declared_on")
+    if declared_on is not None and declared_on == cube_names[rel["to"]]:
+        return rel["to"], rel["from"]
+    return rel["from"], rel["to"]
+
+
+def join_roots(names, relationships, cube_names):
+    """The datasets in `names` that no Cube join targets, in `names` order.
+
+    These are the candidate roots of a generated view: a view's join paths start
+    at its root and follow joins from their declaring cube, so a dataset that some
+    join targets is reached from that join's declaring side instead.
+    """
+    targeted = {declared_join_ends(rel, cube_names)[1] for rel in relationships}
+    return [name for name in names if name not in targeted]
+
+
+def generated_view_cubes(cube_names, adjacency, base, emitted_members, view_name,
                 issues):
     """Build a generated view's `cubes:` list: the base cube plus every cube
     reachable from it, each addressed by its full `join_path`.
+
+    A join path follows each join from the cube it is declared on, the only
+    direction Cube can follow: Cube rejects every query on a view whose path runs
+    the other way ("Can't find join path"). A cube that is related to the base only
+    against that direction is left out and reported.
 
     A view flattens every included member into one namespace, and Cube refuses one
     where two members collide ("Included member 'id' conflicts with existing member").
@@ -1051,11 +1139,12 @@ def generated_view_cubes(cube_names, relationships, base, emitted_members, view_
     whose members would collide gets `prefix: true` -- Cube's own remedy, which renames
     its members to `<cube>_<member>` within the view only.
     """
-    adjacency = {}
-    for rel in relationships:
-        a, b = cube_names[rel["from"]], cube_names[rel["to"]]
-        adjacency.setdefault(a, []).append(b)
-        adjacency.setdefault(b, []).append(a)
+    linked = {}
+    for own, neighbors in adjacency.items():
+        for other in neighbors:
+            if other in cube_names.values():
+                linked.setdefault(own, set()).add(other)
+                linked.setdefault(other, set()).add(own)
 
     def members(cname):
         return emitted_members.get(cname) or []
@@ -1067,7 +1156,7 @@ def generated_view_cubes(cube_names, relationships, base, emitted_members, view_
     while queue:
         current = queue.popleft()
         for neighbor in adjacency.get(current, []):
-            if neighbor in paths:
+            if neighbor not in cube_names.values() or neighbor in paths:
                 continue
             paths[neighbor] = f"{paths[current]}.{neighbor}"
             own = members(neighbor)
@@ -1100,6 +1189,23 @@ def generated_view_cubes(cube_names, relationships, base, emitted_members, view_
             queue.append(neighbor)
     # A cube no relationship reaches cannot be addressed by a join path, so it is
     # simply not part of the generated view; it is still exported and joinable.
+    # One that is related to the base, but only against a join's declared
+    # direction, is left out too. That one is reported: the model relates it, and
+    # without a note it would vanish from the view silently.
+    related, pending = {base}, [base]
+    while pending:
+        for neighbor in linked.get(pending.pop(), ()):
+            if neighbor not in related:
+                related.add(neighbor)
+                pending.append(neighbor)
+    unreachable = sorted(related - set(paths))
+    if unreachable:
+        issues.add(
+            IssueType.APPROXIMATED, f"view '{view_name}'",
+            f"dataset(s) {', '.join(unreachable)} are left out of the generated view: "
+            f"they relate to its base '{base}' only against the direction a Cube join "
+            f"is declared in, and a view's join path can follow a join only from its "
+            f"declaring cube. They remain queryable on their own cubes.")
     return entries
 
 
@@ -1203,10 +1309,33 @@ def parse_source(source, dataset_name):
     s = str(source).strip()
     # Leading comments and parentheses are not part of the query's first keyword:
     # `/* note */ SELECT ...` and `(SELECT ...)` are subqueries too, and would break
-    # Cube's compile if emitted as a table reference. The source itself is kept as is.
+    # Cube's compile if emitted as a table reference. The query itself is only trimmed.
     if _SOURCE_QUERY_HEAD_RE.match(_LEADING_NOISE_RE.sub("", s)):
-        return ("sql", s)
+        return ("sql", trim_sql_source(s))
     return ("sql_table", s)
+
+
+def trim_sql_source(sql):
+    """A `sql` source without surrounding whitespace, except a final comment's newline.
+
+    Cube embeds a `sql` source as `(<sql>)`, so a last line ending in a `--` or `#`
+    comment needs its line break, or the comment swallows the closing parenthesis.
+    The check is textual: a `--` or `#` in a literal on the last line also keeps a
+    newline, which is harmless.
+    """
+    text = str(sql).strip()
+    if re.search(r"--|#", text.rsplit("\n", 1)[-1]):
+        text += "\n"
+    return text
+
+
+def skipped_files_hint(cube_name, skipped_files):
+    """Explain a missing cube that may be defined in a file the import does not parse."""
+    if not skipped_files:
+        return ""
+    return (f"; note that no cube was converted from "
+            f"{', '.join(repr(f) for f in skipped_files)} -- if "
+            f"'{cube_name}' is defined there, that is why")
 
 
 def join_source(cube, cube_name, *, default_catalog=None, default_schema=None,
@@ -1239,7 +1368,7 @@ def join_source(cube, cube_name, *, default_catalog=None, default_schema=None,
                     return f"{default_catalog}.{default_schema}.{source}"
         return source
     if sql is not None:
-        return str(sql).strip()
+        return trim_sql_source(sql)
     raise ConversionError(
         f"Cube '{cube_name}': has neither 'sql' nor 'sql_table' (an `extends`-only "
         f"cube?); Ossie datasets require a source")
@@ -1271,7 +1400,7 @@ DIM_TYPE_TO_DATATYPE = {
 # The datatype each Cube type maps back to by default. Export parks the original in
 # `meta.ossie.datatype` only when it is *not* the default -- Cube cannot hold the
 # distinction, and `meta.ossie` is Cube-side, so this keeps Ossie -> Cube -> Ossie
-# exact without putting anything in `custom_extensions`.
+# exact without putting anything in `nonportable_extensions`.
 DEFAULT_DATATYPE_FOR_CUBE_TYPE = dict(DIM_TYPE_TO_DATATYPE)
 
 # Ossie `datatype` -> Cube dimension `type`, which is required on every
@@ -1332,8 +1461,8 @@ def primary_key_operand(cube_name, primary_keys, render=None, source_dialect=Non
     language, so the result stays portable.
 
     `render` turns one key into the SQL that reads it, `cube.key` by default. View
-    projection passes the key member's own SQL instead, since a projected model
-    publishes no field for a hidden key to name.
+    projection passes physical key SQL for dependency and fan-out analysis, and
+    uses declared field aliases for the published expression.
     """
     if not primary_keys:
         raise ConversionError(

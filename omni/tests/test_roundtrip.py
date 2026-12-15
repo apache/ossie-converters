@@ -79,11 +79,11 @@ def test_ossie_roundtrip_up_to_documented_normalizations(path, dataset_metric_pr
             ds.pop("metrics")
         # Import reads the portable `sql` form; export re-emits it as an explicit
         # ANSI_SQL dialect entry with the dataset qualifier added.
-        metric["expression"] = {"dialects": [{"dialect": "ANSI_SQL", "expression": qualified_sql}]}
+        metric["expression"] = {"nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": qualified_sql}]}
         original_model.setdefault("metrics", []).append(metric)
     original = strip_normalized(original_model)
     # Foreign-vendor extensions are dropped on export (documented); Ossie-side
-    # normalization strips all custom_extensions from both sides.
+    # normalization strips all nonportable_extensions from both sides.
     assert strip_normalized(parse(ossie2)) == original
 
 

@@ -72,7 +72,7 @@ def flatten(fqn: str) -> str:
 
 
 def _expression(expression: str, dialect: str) -> dict[str, Any]:
-    return {"dialects": [{"dialect": dialect, "expression": expression}]}
+    return {"nonportable_dialects": [{"dialect": dialect, "expression": expression}]}
 
 
 class _Converter:

@@ -22,7 +22,7 @@ import warnings
 
 import pytest
 
-from ossie_omni import ConversionError, convert_omni_to_ossie
+from ossie_omni import ConversionError, convert_omni_to_ossie, convert_ossie_to_omni
 from ossie_omni._common import dump_yaml
 from _util import load_fixture_dir, parse
 
@@ -41,9 +41,9 @@ def minimal_files(**view_overrides):
 
 
 def stash_of(obj):
-    for ext in obj.get("custom_extensions") or []:
+    for ext in obj.get("nonportable_extensions") or []:
         if ext.get("vendor_name") == "OMNI":
-            return json.loads(ext["data"])
+            return ext["data"]
     return {}
 
 
@@ -56,7 +56,7 @@ def field(ds, name):
 
 
 def expr_of(obj):
-    return obj["expression"]["dialects"][0]["expression"]
+    return obj["expression"]["nonportable_dialects"][0]["expression"]
 
 
 # --- structure --------------------------------------------------------------
@@ -178,6 +178,7 @@ def test_many_to_one_join_decomposes():
     assert rel["from_columns"] == ["user_id"]
     assert rel["to_columns"] == ["id"]
     assert rel["name"] == "orders_to_users"
+    assert "cardinality" not in rel
 
 
 def test_one_to_many_join_flips_to_many_side_first():
@@ -190,6 +191,58 @@ def test_one_to_many_join_flips_to_many_side_first():
     assert rel["from_columns"] == ["user_id"]
     assert rel["to_columns"] == ["id"]
     assert stash_of(rel)["relationship_type"] == "one_to_many"
+    assert "cardinality" not in rel
+
+
+def test_one_to_one_writes_portable_cardinality():
+    model = imp(_two_view_files([
+        {"join_from_view": "orders", "join_to_view": "users",
+         "on_sql": "${orders.user_id} = ${users.id}",
+         "relationship_type": "one_to_one"}]))
+    rel = model["relationships"][0]
+    assert (rel["from"], rel["to"]) == ("orders", "users")
+    assert rel["cardinality"] == "OneToOne"
+    assert "relationship_type" not in stash_of(rel)
+
+
+def test_removing_imported_one_to_one_cardinality_exports_many_to_one():
+    # Absent cardinality means ManyToOne, so no stashed copy of one_to_one may
+    # outlive the portable key.
+    model = imp(_two_view_files([
+        {"join_from_view": "orders", "join_to_view": "users",
+         "on_sql": "${orders.user_id} = ${users.id}",
+         "relationship_type": "one_to_one"}]))
+    del model["relationships"][0]["cardinality"]
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        files = convert_ossie_to_omni(dump_yaml(model))
+    entry = parse(files["relationships.yaml"])[0]
+    assert entry.get("relationship_type", "many_to_one") == "many_to_one"
+    assert "cardinality" not in imp(files)["relationships"][0]
+
+
+def test_assumed_many_to_one_omits_portable_cardinality():
+    model = imp(_two_view_files([
+        {"join_from_view": "orders", "join_to_view": "users",
+         "on_sql": "${orders.user_id} = ${users.id}",
+         "relationship_type": "assumed_many_to_one"}]))
+    rel = model["relationships"][0]
+    assert "cardinality" not in rel
+    assert stash_of(rel)["relationship_type"] == "assumed_many_to_one"
+
+
+def test_many_to_many_warns_and_omits_portable_cardinality():
+    files = _two_view_files([
+        {"join_from_view": "orders", "join_to_view": "users",
+         "on_sql": "${orders.user_id} = ${users.id}",
+         "relationship_type": "many_to_many"}])
+    with warnings.catch_warnings(record=True) as ws:
+        warnings.simplefilter("always")
+        model = parse(convert_omni_to_ossie(files))
+    rel = model["relationships"][0]
+    assert "cardinality" not in rel
+    assert stash_of(rel)["relationship_type"] == "many_to_many"
+    assert any("many_to_many" in str(w.message) for w in ws)
 
 
 def test_composite_on_sql_decomposes_in_order():

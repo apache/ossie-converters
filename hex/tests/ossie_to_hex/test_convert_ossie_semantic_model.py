@@ -19,9 +19,9 @@ import pytest
 from inline_snapshot import snapshot
 from ossie import (
     OssieAIContextObject,
-    OssieCustomExtension,
     OssieDataset,
     OssieMetric,
+    OssieNonportableExtension,
     OssieRelationship,
     OssieSemanticModel,
 )
@@ -67,7 +67,7 @@ def sales_per_customer() -> OssieMetric:
     return Quick.metric(
         "sales_per_customer",
         "Decimal",
-        [("OSSIE_SQL_2026", "SUM(orders.amount) / COUNT(DISTINCT customers.id)")],
+        "SUM(orders.amount) / COUNT(DISTINCT customers.id)",
     )
 
 
@@ -77,8 +77,8 @@ def orders() -> OssieDataset:
         "orders",
         "public.orders",
         [
-            ("amount", "Integer", [("OSSIE_SQL_2026", "amount")]),
-            ("customer_id", "String", [("OSSIE_SQL_2026", "customer_id")]),
+            ("amount", "Integer", "amount"),
+            ("customer_id", "String", "customer_id"),
         ],
     )
 
@@ -88,7 +88,7 @@ def customers() -> OssieDataset:
     return Quick.dataset(
         "customers",
         "public.customers",
-        [("id", "String", [("OSSIE_SQL_2026", "id")])],
+        [("id", "String", "id")],
     )
 
 
@@ -134,9 +134,9 @@ def test_warns_about_ai_context(ctx: ExportContext, orders: OssieDataset) -> Non
 def test_warns_about_custom_extensions(
     ctx: ExportContext, orders: OssieDataset
 ) -> None:
-    custom_extension = OssieCustomExtension(vendor_name="foo", data="bar")
+    custom_extension = OssieNonportableExtension(vendor_name="foo", data={"foo": "bar"})
     semantic_model = OssieSemanticModel(
-        name="sales", datasets=[orders], custom_extensions=[custom_extension]
+        name="sales", datasets=[orders], nonportable_extensions=[custom_extension]
     )
 
     convert_ossie_semantic_model(semantic_model, ctx=ctx)
@@ -280,7 +280,7 @@ def test_drops_metric_without_a_dataset_reference(
     ctx: ExportContext,
     orders: OssieDataset,
 ) -> None:
-    row_count = Quick.metric("row_count", "Integer", [("OSSIE_SQL_2026", "COUNT(*)")])
+    row_count = Quick.metric("row_count", "Integer", "COUNT(*)")
     semantic_model = OssieSemanticModel(
         name="sales",
         datasets=[orders],
@@ -303,12 +303,12 @@ def test_reports_metric_with_more_than_two_dataset_references(
     stores = Quick.dataset(
         "stores",
         "public.stores",
-        [("id", "String", [("OSSIE_SQL_2026", "id")])],
+        [("id", "String", "id")],
     )
     metric = Quick.metric(
         "three_dataset_metric",
         "Integer",
-        [("OSSIE_SQL_2026", "orders.amount + customers.id + stores.id")],
+        "orders.amount + customers.id + stores.id",
     )
     semantic_model = OssieSemanticModel(
         name="sales",
@@ -329,7 +329,7 @@ def test_fully_processes_unassigned_metric(
     ctx: ExportContext,
     orders: OssieDataset,
 ) -> None:
-    metric = Quick.metric("row_count", "Integer", [("OSSIE_SQL_2026", "COUNT(*)")])
+    metric = Quick.metric("row_count", "Integer", "COUNT(*)")
     semantic_model = OssieSemanticModel(
         name="sales",
         datasets=[orders],

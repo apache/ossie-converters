@@ -1,0 +1,52 @@
+# Licensed to the Apache Software Foundation (ASF) under one
+# or more contributor license agreements.  See the NOTICE file
+# distributed with this work for additional information
+# regarding copyright ownership.  The ASF licenses this file
+# to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance
+# with the License.  You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+version: 0.3.0.dev0
+name: credit_fanout
+datasets:
+  - name: customer
+    source: analytics.public.customer
+    primary_key: [customer_id]
+    fields:
+      - name: customer_id
+        datatype: Integer
+        expression: {sql: customer_id}
+      - name: credit_limit
+        datatype: Decimal
+        expression: {sql: credit_limit}
+    metrics:
+      - name: total_credit
+        expression: {sql: SUM(credit_limit)}
+  - name: orders
+    source: analytics.public.orders
+    primary_key: [order_id]
+    fields:
+      - name: order_id
+        datatype: Integer
+        expression: {sql: order_id}
+      - name: order_customer_id
+        datatype: Integer
+        expression: {sql: order_customer_id}
+      - name: amount
+        datatype: Decimal
+        expression: {sql: amount}
+relationships:
+  - name: customer_to_orders
+    from: customer
+    from_columns: [customer_id]
+    to: orders
+    to_columns: [order_customer_id]
+    cardinality: OneToMany

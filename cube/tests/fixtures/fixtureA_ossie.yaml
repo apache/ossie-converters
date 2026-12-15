@@ -39,21 +39,21 @@ datasets:
   fields:
   - name: id
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: id
     datatype: Decimal
     dimension: {}
   - name: user_id
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: user_id
     datatype: Decimal
     dimension: {}
   - name: status
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: status
     datatype: String
@@ -64,7 +64,7 @@ datasets:
       instructions: Values are pending, shipped, and completed.
   - name: created_at
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: created_at
     datatype: DateTime
@@ -72,7 +72,7 @@ datasets:
       is_time: true
   - name: is_large
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: amount > 500
     datatype: Boolean
@@ -84,93 +84,90 @@ datasets:
   fields:
   - name: id
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: id
     datatype: Decimal
     dimension: {}
   - name: city
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: city
     datatype: String
     dimension: {}
   - name: location_latitude
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: lat
     datatype: Float
     dimension: {}
-    custom_extensions:
+    nonportable_extensions:
     - vendor_name: CUBE
-      data: '{"_v": 1, "geo": {"of": "location", "part": "latitude"}}'
+      data: {"_v": 1, "geo": {"of": "location", "part": "latitude"}}
   - name: location_longitude
     expression:
-      dialects:
+      nonportable_dialects:
       - dialect: ANSI_SQL
         expression: lon
     datatype: Float
     dimension: {}
-    custom_extensions:
+    nonportable_extensions:
     - vendor_name: CUBE
-      data: '{"_v": 1, "geo": {"of": "location", "part": "longitude"}}'
+      data: {"_v": 1, "geo": {"of": "location", "part": "longitude"}}
   primary_key:
   - id
-  custom_extensions:
+  nonportable_extensions:
   - vendor_name: CUBE
-    data: '{"_v": 1, "cube_extras": {"segments": [{"name": "active", "sql": "{CUBE}.status
-      = ''active''"}]}}'
+    data: {"_v": 1, "cube_extras": {"segments": [{"name": "active", "sql": "{CUBE}.status = 'active'"}]}}
 metrics:
 - name: orders__count
   expression:
-    dialects:
+    nonportable_dialects:
     - dialect: ANSI_SQL
       expression: COUNT(DISTINCT orders.id)
   datatype: Integer
-  custom_extensions:
+  nonportable_extensions:
   - vendor_name: CUBE
-    data: '{"_v": 1, "name": "count"}'
+    data: {"_v": 1, "name": "count"}
 - name: total_amount
   expression:
-    dialects:
+    nonportable_dialects:
     - dialect: ANSI_SQL
       expression: SUM(orders.amount)
   description: Total order amount
   ai_context:
     instructions: Use this for revenue questions.
-  custom_extensions:
+  nonportable_extensions:
   - vendor_name: CUBE
-    data: '{"_v": 1, "format": "currency"}'
+    data: {"_v": 1, "format": "currency"}
 - name: completed_amount
   expression:
-    dialects:
+    nonportable_dialects:
     - dialect: ANSI_SQL
       expression: SUM(CASE WHEN (orders.status = 'completed') THEN orders.amount
         END)
 - name: avg_order_value
   expression:
-    dialects:
+    nonportable_dialects:
     - dialect: ANSI_SQL
       expression: total_amount / orders__count
 - name: users__count
   expression:
-    dialects:
+    nonportable_dialects:
     - dialect: ANSI_SQL
       expression: COUNT(DISTINCT users.id)
   datatype: Integer
-  custom_extensions:
+  nonportable_extensions:
   - vendor_name: CUBE
-    data: '{"_v": 1, "name": "count"}'
+    data: {"_v": 1, "name": "count"}
 - name: cities
   expression:
-    dialects:
+    nonportable_dialects:
     - dialect: ANSI_SQL
       expression: COUNT(DISTINCT users.city)
   datatype: Integer
-custom_extensions:
+nonportable_extensions:
 - vendor_name: CUBE
-  data: '{"_v": 1, "views": {"sales": {"name": "sales", "cubes": [{"join_path":
-    "orders", "includes": "*"}, {"join_path": "orders.users", "includes": ["city"]}]}},
-    "mapped_view": "sales"}'
+  data: {"_v": 1, "views": {"sales": {"name": "sales", "cubes": [{"join_path": "orders", "includes": "*"}, {"join_path": "orders.users", "includes": ["city"]}]}}, "mapped_view": "sales"}
