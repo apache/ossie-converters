@@ -29,7 +29,7 @@ from interop.manifest import Manifest, ManifestError, _portability, load_manifes
 from interop import portability_execution
 from interop.portability import (
     GRADER,
-    PORTABLE_DIALECTS,
+    portable_dialects,
     diagnostics_text,
     load_grader,
     tally,
@@ -38,7 +38,7 @@ from interop.report import write_report
 from interop.runner import Runner, exit_code
 
 ROOT = Path(__file__).resolve().parents[2]
-VARIANT = "M0.ansi.qualified"
+VARIANT = "M0.ossiesql.qualified"
 
 # Exports a Metric View-shaped file carrying the input document, and re-imports it
 # with one mutation per mode.
@@ -53,7 +53,12 @@ if action == 'export':
     pathlib.Path(out).write_text(json.dumps(native))
     sys.exit(0)
 data = data['ossie']
-metric = data['metrics'][0]['expression']['nonportable_dialects'][0]
+expression = data['metrics'][0]['expression']
+if 'sql' in expression and mode in ('vendor', 'relabel-portable', 'relabel-vendor'):
+    # The fixture authors the metric in the top-level sql form; these modes return the
+    # text as one nonportable entry, as a converter that relabels it would.
+    expression = data['metrics'][0]['expression'] = {'nonportable_dialects': [{'dialect': 'OSSIE_SQL_2026', 'expression': expression.pop('sql')}]}
+metric = expression.get('nonportable_dialects', [{}])[0]
 if mode == 'refuse-import': sys.exit(1)
 if mode == 'garbage':
     pathlib.Path(out).write_text('fields: [unclosed')
@@ -68,8 +73,10 @@ if mode == 'drop-diagnosed':
 if mode == 'drop-chatter':
     data['metrics'] = []
     print(f'Converted total_amount and the rest into {out}')
-if mode == 'cosmetic': metric['expression'] = 'sum(sales.amount)'
-if mode == 'review': metric['expression'] = 'SUM(sales.amount) + 1'
+if mode in ('cosmetic', 'review'):
+    text = 'sum(sales.amount)' if mode == 'cosmetic' else 'SUM(sales.amount) + 1'
+    if 'sql' in expression: expression['sql'] = text
+    else: metric['expression'] = text
 if mode == 'vendor': metric.update(dialect='DATABRICKS', expression='SUM(`amount`)')
 if mode == 'relabel-vendor': metric['dialect'] = 'DATABRICKS'
 if mode == 'relabel-portable': metric['dialect'] = 'OSSIE_SQL_2026'
@@ -485,7 +492,7 @@ def test_the_columns():
 
 def test_the_portable_tags_are_the_grader_ones():
     grader = load_grader(ROOT / GRADER)
-    assert PORTABLE_DIALECTS == grader.PORTABLE_DIALECTS
+    assert portable_dialects() == grader.PORTABLE_DIALECTS
 
 
 def execution_findings(result):

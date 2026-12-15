@@ -49,8 +49,7 @@ COLUMNS = (
 # The element kinds the grader reports, each totalled in its own table.
 KINDS = ("metric", "field")
 
-# The grader's PORTABLE_DIALECTS (a test keeps the two equal).
-PORTABLE_DIALECTS = frozenset({"ANSI_SQL", "OSSIE_SQL_2026"})
+REPO_ROOT = Path(__file__).resolve().parents[1]
 
 _COLUMN = {
     "PORTABLE": "portable",
@@ -90,6 +89,16 @@ def load_grader(path: Path):
         del sys.modules[spec.name]
         raise
     return module
+
+
+@cache
+def portable_dialects() -> frozenset[str]:
+    """The grader's PORTABLE_DIALECTS at the pinned submodule.
+
+    Read from the grader, not copied: the set moved with apache/ossie#872 (ANSI_SQL
+    was portable before it, only the top-level sql after it), so a copy here goes
+    stale at every pin bump."""
+    return frozenset(load_grader(REPO_ROOT / GRADER).PORTABLE_DIALECTS)
 
 
 def diagnostics_text(diagnostics):
@@ -144,7 +153,7 @@ def _column(outcome, detail):
         relabeled = _RELABELED.fullmatch(detail)
         if relabeled is None:
             return "other"
-        return "portable" if relabeled.group(1) in PORTABLE_DIALECTS else "vendor"
+        return "portable" if relabeled.group(1) in portable_dialects() else "vendor"
     if outcome == "REWRITTEN":
         return next(
             (column for prefix, column in _REWRITTEN if detail.startswith(prefix)),
