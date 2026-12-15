@@ -163,16 +163,19 @@ format stores in the extension (`sql_filter`, `group_details`,
 Lightdash SQL is written for the project's warehouse, so `import --dialect`
 labels the emitted expressions with that warehouse's Ossie dialect
 (`BIGQUERY`, `SNOWFLAKE`, `DATABRICKS`). For a warehouse without an Ossie
-dialect, such as Postgres or Redshift, keep the default `ANSI_SQL`. Lightdash
+dialect, keep the default `ANSI_SQL`. Lightdash
 records which warehouse a project runs on, not which SQL subset an expression
-uses, so the converter doesn't label expressions `OSSIE_SQL_2026` on its own.
+uses, so the converter doesn't write the portable top-level `sql` on its own.
 For a project whose SQL is written in the portable language, pass
-`import --dialect OSSIE_SQL_2026`, and the label survives the round trip.
+`import --dialect OSSIE_SQL_2026`: the import writes each expression as the
+top-level `sql`, and the export reads it back.
 `tests/test_portability.py` checks this for the M0-M3 measurements of
 [apache/ossie#576](https://github.com/apache/ossie/issues/576).
 
 `export --dialect` selects that dialect when an expression offers it, then
-`OSSIE_SQL_2026`, then `ANSI_SQL`. When none of these is present, the export
+the top-level `sql`, then `ANSI_SQL`. A `nonportable_dialects` entry labelled
+`OSSIE_SQL_2026` is opaque ([apache/ossie#868](https://github.com/apache/ossie/pull/868)),
+so the export does not read it. When none of these is present, the export
 takes the first dialect offered and reports `DIALECT_UNAVAILABLE`.
 
 The import qualifies bare column references with SQLGlot's parser for the
@@ -181,6 +184,11 @@ parts, function names, literals, comments, and already-qualified references
 are unchanged. A reference inside a nested query keeps its own scope. If
 parsing fails, the SQL keeps its bare names and a `COLUMN_QUALIFICATION_SKIPPED`
 issue identifies the field or metric. Review that expression manually.
+
+For `export --dialect POSTGRES`, the converter rewrites top-level
+`EXTRACT(DAYOFWEEK FROM d)` and `DATE_PART('dayofweek', d)` to use
+PostgreSQL's `isodow` part (Monday = 1, Sunday = 7). An explicit PostgreSQL
+expression still wins. Warehouse expressions keep their original text.
 
 ## Input shape
 
@@ -219,6 +227,14 @@ The two models differ in five places. The converter handles each difference
 the same way: it converts what has vocabulary on both sides, keeps the rest in
 the `LIGHTDASH` extension, and reports whatever another consumer of the
 document won't see.
+
+**Column aggregates.** On export, a simple aggregate such as `SUM(orders.AMOUNT)`
+or the dataset-scoped `SUM(AMOUNT)` can bind to a field declared as `amount`.
+The exporter tries the exact name first, then a unique case-insensitive match.
+An explicit `SUM(source.AMOUNT)` still reads the underlying column.
+On import, a field named `source` hides that qualifier. If a raw column
+would require it, the importer keeps the metric at model scope and reports
+`SOURCE_FIELD_COLLISION` because the metric may read the calculated dimension.
 
 **Scope of metric names.** Lightdash scopes metric names per model and Ossie
 per semantic model, and most Lightdash projects have a `count` on several
@@ -405,3 +421,21 @@ uv run --project ossie/python ossie/validation/validate.py /tmp/ossie-lightdash-
 These checks cover conversion, schema and SQL validation, and Lightdash
 compilation. They don't run warehouse queries or check a deployed project in
 the browser.
+
+### Relationship cardinality
+
+When generating `sql_on`, the exporter resolves each key against the fields
+of its own dataset, ignoring case. The join uses the declared dimension
+names and retains any join alias.
+
+Direct joins import `many-to-one`, `one-to-many`, and `one-to-one` as Ossie
+`ManyToOne`, `OneToMany`, and `OneToOne`, with the declared endpoints and
+composite key order intact. Unsupported cardinalities are reported and the
+whole native join is kept in the Lightdash extension, without inventing its
+direct portable relationship. Chained equality pairs through already joined
+references can still derive separate portable edges; those references also
+remain available to subsequent joins.
+
+Both dbt schema and native model exports honor explicit Ossie cardinality,
+even if older Lightdash metadata says otherwise. Without an explicit value,
+legacy native metadata is retained; otherwise the default is `many-to-one`.

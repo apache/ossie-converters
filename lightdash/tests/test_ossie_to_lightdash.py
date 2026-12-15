@@ -200,14 +200,80 @@ def test_model_extension_cannot_override_validated_identity():
 def test_export_prefers_portable_sql_over_an_unrelated_vendor_dialect():
     document = _document()
     document.datasets[0].fields[0] = document.datasets[0].fields[0].model_copy(update={
-        "expression": OssieExpression(nonportable_dialects=[
+        "expression": OssieExpression(sql="order_date", nonportable_dialects=[
             OssieDialectExpression(dialect=OssieDialect.MDX, expression="[wrong]"),
-            OssieDialectExpression(dialect=OssieDialect.OSSIE_SQL_2026, expression="order_date"),
+            OssieDialectExpression(dialect="OSSIE_SQL_2026", expression="[opaque]"),
         ])
     })
     result = OssieToLightdashConverter(OssieDialect.BIGQUERY).convert_models(document)
     assert result.output[0]["dimensions"][0]["sql"] == "${TABLE}.order_date"
     assert not any(issue.issue_type is ConverterIssueType.DIALECT_UNAVAILABLE for issue in result.issues)
+
+
+@pytest.mark.parametrize(
+    ("sql", "expected"),
+    [
+        ("EXTRACT(DAYOFWEEK FROM d)", "EXTRACT(ISODOW FROM d)"),
+        ("DATE_PART('DayOfWeek', d)", "DATE_PART('isodow', d)"),
+        ("DATE_PART('dayofweek', d) + EXTRACT(dayofweek FROM d)",
+         "DATE_PART('isodow', d) + EXTRACT(ISODOW FROM d)"),
+        ("EXTRACT(/* fiscal */ DAYOFWEEK FROM d)", "EXTRACT(/* fiscal */ ISODOW FROM d)"),
+        ("vendor.date_part('dayofweek', d)", "vendor.date_part('dayofweek', d)"),
+        ("CASE WHEN d IS NULL THEN 'EXTRACT(DAYOFWEEK FROM d)' ELSE 'dayofweek' END",
+         "CASE WHEN d IS NULL THEN 'EXTRACT(DAYOFWEEK FROM d)' ELSE 'dayofweek' END"),
+    ],
+)
+def test_postgres_portable_weekday_dimension(sql, expected):
+    expr = {"sql": sql}
+    assert _export_weekday_dimension(expr, OssieDialect.POSTGRES) == expected
+    assert _export_weekday_dimension(expr, OssieDialect.ANSI_SQL) == sql
+
+
+def test_postgres_weekday_dialect_selection():
+    sql = "EXTRACT(DAYOFWEEK FROM d)"
+    expr = {
+        "sql": sql,
+        "nonportable_dialects": [{"dialect": "OSSIE_SQL_2026", "expression": "wrong_column"}],
+    }
+    assert _export_weekday_dimension(expr, OssieDialect.POSTGRES) == "EXTRACT(ISODOW FROM d)"
+    expr["nonportable_dialects"].append({"dialect": "POSTGRES", "expression": "EXTRACT(DOW FROM d)"})
+    assert _export_weekday_dimension(expr, OssieDialect.POSTGRES) == "EXTRACT(DOW FROM d)"
+
+
+def test_postgres_preserves_weekday_in_a_warehouse_fallback():
+    sql = "EXTRACT(DAYOFWEEK FROM d)"
+    expression = {"nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": sql}]}
+    assert _export_weekday_dimension(expression, OssieDialect.POSTGRES) == sql
+
+
+def _weekday_document(expression):
+    return OssieSemanticModel.model_validate({
+        "version": "0.3.0.dev0",
+        "name": "calendar",
+        "datasets": [{"name": "events", "source": "public.events", "fields": [
+            {"name": "d", "datatype": "Date", "dimension": {}, "expression": {"sql": "d"}},
+            {"name": "weekday", "datatype": "Integer", "dimension": {}, "expression": expression},
+        ]}],
+    })
+
+
+def _export_weekday_dimension(expression, dialect):
+    document = _weekday_document(expression)
+    model = OssieToLightdashConverter(dialect).convert(document).output["models"][0]
+    return _column(model, "weekday")["meta"]["dimension"]["sql"]
+
+
+def test_postgres_weekday_in_aggregate_input():
+    document = OssieSemanticModel.model_validate({
+        "version": "0.3.0.dev0",
+        "name": "calendar",
+        "datasets": [{"name": "events", "source": "public.events", "fields": [
+            {"name": "d", "datatype": "Date", "dimension": {}, "expression": {"sql": "d"}},
+        ]}],
+        "metrics": [{"name": "last_weekday", "expression": {"sql": "MAX(EXTRACT(DAYOFWEEK FROM events.d))"}}],
+    })
+    model = OssieToLightdashConverter(OssieDialect.POSTGRES).convert(document).output["models"][0]
+    assert model["meta"]["metrics"]["last_weekday"]["sql"] == "EXTRACT(ISODOW FROM ${TABLE}.d)"
 
 
 class TestOssieToLightdash:
@@ -422,6 +488,28 @@ class TestOssieToLightdash:
             and issue.element_name == "broken"
             for issue in result.issues
         )
+
+    @pytest.mark.parametrize("key", ["customer_id", "CUSTOMER_ID"])
+    def test_join_uses_declared_dimension_names_with_alias(self, key):
+        doc = _document()
+        rel = doc.relationships[0].model_copy(update={"from_columns": [key], "to_columns": [key]})
+        doc.relationships[0] = rel
+        doc.relationships.append(rel.model_copy(update={"name": "referrer"}))
+        result = OssieToLightdashConverter().convert(doc)
+        joins = _model(result.output, "orders")["meta"]["joins"]
+        assert [j["sql_on"] for j in joins] == [
+            "${orders.customer_id} = ${customers.customer_id}",
+            "${orders.customer_id} = ${referrer.customer_id}",
+        ]
+
+    def test_join_resolves_each_dataset_independently(self):
+        doc = _document()
+        doc.datasets[1].fields[0] = OssieField(name="Customer_Id", expression=_ansi("id"))
+        doc.relationships[0].from_columns[0] = "CUSTOMER_ID"
+        doc.relationships[0].to_columns[0] = "CUSTOMER_ID"
+        result = OssieToLightdashConverter().convert(doc)
+        [join] = _model(result.output, "orders")["meta"]["joins"]
+        assert join["sql_on"] == "${orders.customer_id} = ${customers.Customer_Id}"
 
     def test_relationship_becomes_join(self):
         result = OssieToLightdashConverter().convert(_document())
@@ -1231,6 +1319,44 @@ class TestDatasetScopedMetrics:
         }
         assert result.issues == []
 
+    def test_source_column_metric_round_trips_past_a_same_named_dimension(self):
+        document = self._document(
+            OssieMetric(name="raw_total", expression=_ansi("SUM(source.amount)")),
+            OssieMetric(name="calculated_total", expression=_ansi("SUM(amount)")),
+        ).model_copy(deep=True)
+        document.datasets[0].fields[2] = document.datasets[0].fields[2].model_copy(
+            update={
+                "expression": _ansi("amount_cents / 100"),
+                "dimension": OssieDimension(),
+            }
+        )
+
+        exported = OssieToLightdashConverter().convert(document)
+        reimported = LightdashToOssieConverter().convert(
+            exported.output,
+            database="analytics_db",
+            schema="marts",
+            semantic_model_name="sales",
+        )
+        assert [
+            metric.expression.nonportable_dialects[0].expression
+            for metric in reimported.output.datasets[0].metrics
+        ] == ["SUM(source.amount)"]
+        assert [
+            metric.expression.nonportable_dialects[0].expression
+            for metric in reimported.output.metrics
+        ] == ["SUM(orders.amount)"]
+        reexported = OssieToLightdashConverter().convert(reimported.output)
+
+        orders = _model(reexported.output, "orders")
+        assert orders["meta"]["metrics"] == {
+            "raw_total": {"type": "sum", "sql": "${TABLE}.amount"}
+        }
+        assert _column(orders, "amount")["meta"]["metrics"] == {
+            "calculated_total": {"type": "sum"}
+        }
+        assert reimported.issues == []
+
     def test_source_columns_rewrite_only_outside_literals(self):
         document = self._document(
             OssieMetric(
@@ -1339,8 +1465,12 @@ class TestDatasetScopedMetrics:
         assert reimported.issues == []
         assert [
             metric.expression.nonportable_dialects[0].expression
-            for metric in reimported.output.metrics
-        ] == ["SUM(raw_source.amount)"]
+            for metric in reimported.output.datasets[0].metrics
+        ] == ["SUM(source.amount)"]
+        reexported = OssieToLightdashConverter().convert(reimported.output)
+        assert _model(reexported.output, "raw_source")["meta"]["metrics"] == {
+            "total_source_amount": {"type": "sum", "sql": "${TABLE}.amount"}
+        }
 
         # Qualifying a bare field adds the same prefix internally. It must
         # still bind to the calculated dimension, not to the raw column.
@@ -1419,3 +1549,57 @@ class TestDatasetScopedMetrics:
             for metric in reimported.output.metrics
         }
         assert metrics == {"orders_total_amount": "SUM(orders.amount)"}
+
+
+@pytest.mark.parametrize("cardinality,native", [
+    ("ManyToOne", "many-to-one"), ("OneToMany", "one-to-many"), ("OneToOne", "one-to-one"),
+])
+@pytest.mark.parametrize("models_format", [False, True])
+@pytest.mark.parametrize("residual", ["", " AND ${orders.amount} > 0"])
+def test_relationship_cardinality_overrides_stale_native_metadata(cardinality, native, models_format, residual):
+    document = _document()
+    rel = document.relationships[0].model_dump(mode="json", by_alias=True)
+    rel["cardinality"] = cardinality
+    rel["nonportable_extensions"] = [{"vendor_name": "LIGHTDASH", "data": {
+        "relationship": "many-to-one", "alias": "buyer", "label": "Buyer",
+    }}]
+    document.relationships[0] = OssieRelationship.model_validate(rel)
+    if residual:
+        document.datasets[0] = document.datasets[0].model_copy(update={"nonportable_extensions": [
+            OssieNonportableExtension(vendor_name="LIGHTDASH", data={"joins": [{
+                "join": "customers", "alias": "buyer", "label": "Buyer",
+                "relationship": "many-to-one",
+                "sql_on": "${orders.customer_id} = ${buyer.customer_id}" + residual,
+            }]})
+        ]})
+    converter = OssieToLightdashConverter()
+    if models_format:
+        output = converter.convert_models(document).output
+        join = next(m for m in output if m["name"] == "orders")["joins"][0]
+    else:
+        output = converter.convert(document).output
+        join = _model(output, "orders")["meta"]["joins"][0]
+    assert join["relationship"] == native
+    assert join["join"] == "customers"
+    assert join["alias"] == "buyer"
+    assert join["label"] == "Buyer"
+    assert join["sql_on"] == "${orders.customer_id} = ${buyer.customer_id}" + residual
+
+
+@pytest.mark.parametrize("scoped", [False, True])
+@pytest.mark.parametrize("field", ["amount", "AMOUNT"])
+def test_simple_metric_uses_declared_column_spelling(scoped, field):
+    operand = field if scoped else f"orders.{field}"
+    metric = OssieMetric(name="total", expression=OssieExpression(sql=f"SUM({operand})"))
+    raw = OssieMetric(name="physical", expression=OssieExpression(sql="SUM(source.AMOUNT)"))
+    dataset = OssieDataset(
+        name="orders", source="public.orders",
+        fields=[OssieField(name="amount", expression=OssieExpression(sql="net_amount"))],
+        metrics=[raw, metric] if scoped else [raw],
+    )
+    doc = OssieSemanticModel(name="billing", datasets=[dataset], metrics=None if scoped else [metric])
+    result = OssieToLightdashConverter().convert(doc)
+    model = _model(result.output, "orders")
+    assert _column(model, "amount")["meta"]["metrics"] == {"total": {"type": "sum"}}
+    assert model["meta"]["metrics"] == {"physical": {"type": "sum", "sql": "${TABLE}.AMOUNT"}}
+    assert not result.issues

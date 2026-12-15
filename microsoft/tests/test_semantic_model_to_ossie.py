@@ -799,6 +799,7 @@ def test_a_one_to_many_relationship_is_flipped_to_many_to_one():
     assert rel["from_columns"] == ["OrderDate"]
     assert rel["to"] == "Calendar"
     assert rel["to_columns"] == ["Date"]
+    assert "cardinality" not in rel
 
 
 def test_a_flipped_relationship_records_its_original_orientation():
@@ -812,6 +813,60 @@ def test_a_flipped_relationship_records_its_original_orientation():
         "Calendar",
         "Date",
     ]
+
+
+def test_a_one_to_one_relationship_writes_portable_cardinality():
+    bim = {
+        "name": "m",
+        "model": {
+            "tables": [
+                {"name": "A", "columns": [{"name": "K", "dataType": "int64"}]},
+                {"name": "B", "columns": [{"name": "K", "dataType": "int64"}]},
+            ],
+            "relationships": [
+                {
+                    "name": "r",
+                    "fromTable": "A",
+                    "fromColumn": "K",
+                    "toTable": "B",
+                    "toColumn": "K",
+                    "fromCardinality": "one",
+                    "toCardinality": "one",
+                }
+            ],
+        },
+    }
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        model = yaml.safe_load(convert_semantic_model_to_ossie(bim))
+    assert model["relationships"][0]["cardinality"] == "OneToOne"
+
+
+def test_a_many_to_one_relationship_omits_portable_cardinality():
+    bim = {
+        "name": "m",
+        "model": {
+            "tables": [
+                {"name": "Sales", "columns": [{"name": "CustomerKey"}]},
+                {"name": "Customer", "columns": [{"name": "CustomerKey"}]},
+            ],
+            "relationships": [
+                {
+                    "name": "customer_sales",
+                    "fromTable": "Sales",
+                    "fromColumn": "CustomerKey",
+                    "toTable": "Customer",
+                    "toColumn": "CustomerKey",
+                    "fromCardinality": "many",
+                    "toCardinality": "one",
+                }
+            ],
+        },
+    }
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        model = yaml.safe_load(convert_semantic_model_to_ossie(bim))
+    assert "cardinality" not in model["relationships"][0]
 
 
 def test_a_flipped_relationship_is_exported_the_way_power_bi_wrote_it():
@@ -1082,10 +1137,16 @@ def test_dataset_stash_preserves_partitions_and_annotations(model):
     assert stash["annotations"]
 
 
-def test_field_stash_preserves_format_string_and_display_folder(model):
-    stash = read_stash(_field(_dataset(model, "Sales"), "Amount"))
+def test_field_format_stays_stashed_and_folder_and_aggregation_move_to_extended_metadata(model):
+    field = _field(_dataset(model, "Sales"), "Amount")
+    stash = read_stash(field)
     assert stash["formatString"] == "#,0.00"
-    assert stash["summarizeBy"] == "sum"
+    assert "summarizeBy" not in stash
+    assert "displayFolder" not in stash
+    assert field["extended_metadata"] == {
+        "default_aggregation": "sum",
+        "group_labels": ["Financials"],
+    }
 
 
 def test_metric_stash_records_the_home_table(model):

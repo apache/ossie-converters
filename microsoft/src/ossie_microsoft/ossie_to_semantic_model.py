@@ -62,11 +62,13 @@ from ._common import (
     UNDERLYING_DATETIME_TYPE_ANNOTATION,
     VENDOR,
     ConversionError,
+    apply_extended_metadata,
     dialect_expressions,
     foreign_vendor_extensions,
     is_date_only_format,
     prune,
     read_stash,
+    set_annotation,
     sql_identifier,
     sql_identifier_name,
     underlying_datetime_type,
@@ -93,6 +95,15 @@ _TABLE_CONTROL_KEYS = frozenset({"excludedColumns"})
 _RELATIONSHIP_CONTROL_KEYS = frozenset({"flipped", "name", "normalizedEndpoints"})
 _MEASURE_CONTROL_KEYS = frozenset({"table", "name"})
 _COLUMN_CONTROL_KEYS = frozenset({"dataType", "sourceColumn"})
+
+# Portable Ossie cardinality → TMSL (fromCardinality, toCardinality) relative to
+# the relationship's current endpoints. Export inverts ManyToOne↔OneToMany when it
+# restores a historically flipped Power BI orientation.
+_PORTABLE_CARDINALITY = {
+    "ManyToOne": ("many", "one"),
+    "OneToMany": ("one", "many"),
+    "OneToOne": ("one", "one"),
+}
 
 AI_CONTEXT_ANNOTATION = "OssieAIContext"
 EXPRESSION_DIALECT_ANNOTATION = "OssieExpressionDialect"
@@ -798,6 +809,7 @@ def _convert_field(field, dataset_scope, resolve_column, source_path, dataset_na
         if key not in _COLUMN_CONTROL_KEYS:
             column.setdefault(key, value)
     _apply_underlying_datetime_type(column, logical_type)
+    apply_extended_metadata(column, field, include_aggregation=True, scope=scope)
     _apply_ai_context(column, field.get("ai_context"))
     record(
         "field", source_path, field, "placeholder" if placeholder else "translated",
@@ -1089,6 +1101,9 @@ def _apply_measures(
         for key, value in stash.items():
             if key not in _MEASURE_CONTROL_KEYS:
                 measure.setdefault(key, value)
+        apply_extended_metadata(
+            measure, metric, include_aggregation=False, scope=scope
+        )
         metadata_properties = None
         if dialect != DIALECT_DAX:
             _apply_expression_annotations(measure, dialect, expression)
@@ -1202,10 +1217,12 @@ def _convert_relationships(relationships, table_columns):
         metadata_is_current = _relationship_metadata_is_current(
             relationship, stash, endpoints
         )
+        unflipped = False
         if metadata_is_current and stash.get("flipped"):
             # Restore the original orientation the import normalized away.
             from_table, to_table = to_table, from_table
             from_column, to_column = to_column, from_column
+            unflipped = True
 
         tmsl = {
             "name": _relationship_name(relationship, stash, endpoints),
@@ -1214,12 +1231,37 @@ def _convert_relationships(relationships, table_columns):
             "toTable": to_table,
             "toColumn": to_column,
         }
+        portable_cardinality_applied = False
+        if "cardinality" in relationship:
+            portable = relationship["cardinality"]
+            if not isinstance(portable, str) or portable not in _PORTABLE_CARDINALITY:
+                warn(
+                    scope,
+                    f"invalid Ossie cardinality {portable!r}; expected "
+                    "ManyToOne, OneToMany, or OneToOne",
+                )
+            else:
+                # Cardinality is relative to the live Ossie endpoints. Restoring a
+                # flipped Power BI orientation also reverses the directional constraint.
+                mapped = portable
+                if unflipped:
+                    mapped = {
+                        "ManyToOne": "OneToMany",
+                        "OneToMany": "ManyToOne",
+                        "OneToOne": "OneToOne",
+                    }[portable]
+                from_cardinality, to_cardinality = _PORTABLE_CARDINALITY[mapped]
+                tmsl["fromCardinality"] = from_cardinality
+                tmsl["toCardinality"] = to_cardinality
+                portable_cardinality_applied = True
         guarded_metadata = (
             RELATIONSHIP_ENDPOINT_METADATA
             if "normalizedEndpoints" in stash
             else RELATIONSHIP_CARDINALITY_METADATA
         )
         for key, value in stash.items():
+            if portable_cardinality_applied and key in RELATIONSHIP_CARDINALITY_METADATA:
+                continue
             if key not in _RELATIONSHIP_CONTROL_KEYS and (
                 metadata_is_current or key not in guarded_metadata
             ):
@@ -1276,7 +1318,7 @@ def _endpoints_exist(scope, table_columns, from_table, from_column, to_table, to
 def _apply_underlying_datetime_type(column, datatype):
     original = underlying_datetime_type(column)
     if datatype == "Time" or (datatype == "Date" and original == "Time"):
-        _set_annotation(column, UNDERLYING_DATETIME_TYPE_ANNOTATION, datatype)
+        set_annotation(column, UNDERLYING_DATETIME_TYPE_ANNOTATION, datatype)
     elif original and datatype and original != datatype:
         # An edit to the portable type takes precedence over the imported annotation.
         remaining = [
@@ -1309,21 +1351,12 @@ def _apply_ai_context(target, ai_context):
         if isinstance(ai_context, str)
         else json.dumps(ai_context, ensure_ascii=False, sort_keys=True)
     )
-    _set_annotation(target, AI_CONTEXT_ANNOTATION, value)
+    set_annotation(target, AI_CONTEXT_ANNOTATION, value)
 
 
 def _apply_expression_annotations(target, dialect, expression):
-    _set_annotation(target, EXPRESSION_DIALECT_ANNOTATION, dialect)
-    _set_annotation(target, EXPRESSION_ANNOTATION, expression)
-
-
-def _set_annotation(target, name, value):
-    annotations = target.setdefault("annotations", [])
-    for annotation in annotations:
-        if isinstance(annotation, dict) and annotation.get("name") == name:
-            annotation["value"] = str(value)
-            return
-    annotations.append({"name": name, "value": str(value)})
+    set_annotation(target, EXPRESSION_DIALECT_ANNOTATION, dialect)
+    set_annotation(target, EXPRESSION_ANNOTATION, expression)
 
 
 def _tmsl_text(value):

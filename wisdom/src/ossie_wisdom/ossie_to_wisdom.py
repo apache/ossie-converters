@@ -292,8 +292,7 @@ class OssieToWisdomConverter:
         return "", "", source
 
     def _has_dialects(self, expression: OssieExpression, element_name: str, issues: List[ConverterIssue]) -> bool:
-        # An expression that carries only `sql` has no dialect entry to pick from.
-        if expression.nonportable_dialects:
+        if expression.sql is not None or expression.nonportable_dialects:
             return True
         issues.append(
             ConverterIssue(issue_type=ConverterIssueType.MISSING_DIALECT_EXPRESSION, element_name=element_name)
@@ -303,14 +302,15 @@ class OssieToWisdomConverter:
     def _pick_expression(
         self, expression: OssieExpression, dialect: OssieDialect, element_name: str, issues: List[ConverterIssue]
     ) -> str:
-        by_dialect = {entry.dialect: entry.expression for entry in expression.nonportable_dialects}
+        by_dialect = {entry.dialect: entry.expression for entry in expression.nonportable_dialects or []}
         if dialect in by_dialect:
             return by_dialect[dialect]
         if OssieDialect.ANSI_SQL in by_dialect:
             return by_dialect[OssieDialect.ANSI_SQL]
-        # OSSIE_SQL_2026 is ANSI-SQL-compatible; treat it as an ANSI_SQL-equivalent fallback.
-        if OssieDialect.OSSIE_SQL_2026 in by_dialect:
-            return by_dialect[OssieDialect.OSSIE_SQL_2026]
+        # The top-level `sql` is OSSIE_SQL_2026, which is ANSI-SQL-compatible; it is the
+        # ANSI_SQL-equivalent fallback. An OSSIE_SQL_2026 entry is opaque (apache/ossie#868).
+        if expression.sql is not None:
+            return expression.sql
         issues.append(
             ConverterIssue(issue_type=ConverterIssueType.MISSING_DIALECT_EXPRESSION, element_name=element_name)
         )
@@ -332,7 +332,8 @@ class OssieToWisdomConverter:
             if not self._has_dialects(metric.expression, metric.name, issues):
                 continue
             # Attach to a dataset first so the expression can be picked in that dataset's dialect.
-            reference_text = " ".join(entry.expression for entry in metric.expression.nonportable_dialects)
+            texts = [entry.expression for entry in metric.expression.nonportable_dialects or []]
+            reference_text = " ".join([metric.expression.sql or "", *texts])
             dataset_name = self._find_referenced_dataset(reference_text, dataset_names)
             if dataset_name is None:
                 dataset_name = dataset_names[0]

@@ -217,7 +217,7 @@ def test_missing_branch_rows():
         header,
         [("EAST", 350, 1, 4, 2), ("NORTH", None, 1, 1, 2), ("WEST", 300, 0, 1, 0)],
     )
-    west = {"metrics": metrics, "filter": "customers.region = 'WEST'"}
+    west = {"metrics": metrics, "filters": ["customers.region = 'WEST'"]}
     assert _rows(model, west) == (header[1:], [(300, 0, 1, 0)])
 
 
@@ -352,7 +352,7 @@ def test_expression_without_a_verified_translation():
         compile_ossie_wide_table_query(model, {"metrics": ["large"]})
     with pytest.raises(ConversionError, match="MY_UDF"):
         compile_ossie_wide_table_query(
-            model, {**REVENUE_BY_REGION, "filter": "MY_UDF(orders.amount) > 0"}
+            model, {**REVENUE_BY_REGION, "filters": ["MY_UDF(orders.amount) > 0"]}
         )
 
 
@@ -403,6 +403,22 @@ def test_names_that_are_one_name_on_databricks():
     query["metrics"][1] = {"metric": query["metrics"][1], "alias": "other"}
     with pytest.raises(ConversionError, match="datasets order lines and Order Lines are one"):
         compile_ossie_wide_table_query(model, query)
+
+
+def test_names_that_are_one_name_in_ossie():
+    """Ossie compares regular names without regard to case, so a reference matches both."""
+    model, _, _ = _case(CASES[0])
+    model["datasets"].append({**_orders(model), "name": "ORDERS", "source": "other.orders"})
+    with pytest.raises(ConversionError, match="datasets orders and ORDERS are one name in Ossie"):
+        compile_ossie_wide_table_query(model, REVENUE_BY_REGION)
+    model["datasets"].pop()
+
+    model["metrics"] += [
+        {"name": "net", "expression": {"sql": "SUM(orders.amount)"}},
+        {"name": "NET", "expression": {"sql": "SUM(orders.amount) * 2"}},
+    ]
+    with pytest.raises(ConversionError, match="metrics net and NET are one name in Ossie"):
+        compile_ossie_wide_table_query(model, {"metrics": ["net"]})
 
 
 def test_generated_names():
@@ -513,6 +529,23 @@ def test_ordered_set_aggregate_in_model_metric():
     assert error.value.code == "E_AMBIGUOUS_MEASURE_GRAIN"
 
 
+def test_approx_percentile_is_an_aggregate():
+    """sqlglot keeps APPROX_PERCENTILE as a plain call; it is an aggregate all the same."""
+    model, _, _ = _case(CASES[0])
+    model["metrics"].append(
+        {"name": "p95", "expression": {"sql": "APPROX_PERCENTILE(orders.amount, 0.95)"}}
+    )
+    query = {"dimensions": ["customers.region"], "metrics": ["p95"]}
+    *views, final = compile_ossie_wide_table_query(model, query).value
+
+    assert "- name: c1\n  expr: APPROX_PERCENTILE(amount, 0.95)\n" in views[1]
+    assert "MEASURE(orders.c1) AS p95" in _flat(final)
+    query = {**REVENUE_BY_REGION, "filters": ["APPROX_PERCENTILE(orders.amount, 0.5) > 0"]}
+    with pytest.raises(QueryError) as error:
+        compile_ossie_wide_table_query(model, query)
+    assert error.value.code == "E_AGGREGATE_IN_WHERE"
+
+
 def test_expressions_keep_their_translation_in_the_query():
     """The query prints an expression as `translate` does, not as stock sqlglot does.
 
@@ -529,7 +562,10 @@ def test_expressions_keep_their_translation_in_the_query():
             },
         }
     )
-    query = {"metrics": ["median_share"], "filter": "CAST(orders.order_id AS DATE) < CURRENT_DATE"}
+    query = {
+        "metrics": ["median_share"],
+        "filters": ["CAST(orders.order_id AS DATE) < CURRENT_DATE"],
+    }
     *views, final = compile_ossie_wide_table_query(model, query).value
 
     assert "expr: PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY amount)\n" in views[0]

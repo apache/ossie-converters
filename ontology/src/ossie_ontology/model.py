@@ -22,7 +22,12 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any, Protocol, Sequence, get_args
 
-from ossie.models import OssieAIContext, OssieDialect, OssieVersion
+from ossie.models import (
+    OssieAIContext,
+    OssieCardinality,
+    OssieMetricExtendedMetadata,
+    OssieVersion,
+)
 
 
 def _copy_annotations(annotations: dict[str, Any] | None) -> dict[str, Any] | None:
@@ -555,6 +560,10 @@ class DialectExpression:
     expression: str
 
 
+# The language of the top-level `sql`, and the dialect label of that expression here.
+PORTABLE_SQL = "OSSIE_SQL_2026"
+
+
 @dataclass
 class DialectExpressionSet:
     """Runtime equivalent of `ossie.models.OssieExpression` — the portable `sql`
@@ -564,9 +573,10 @@ class DialectExpressionSet:
     sql: str | None = None
 
     def by_dialect(self, dialect: str) -> DialectExpression | None:
-        # The portable form wins over an OSSIE_SQL_2026 entry in `nonportable_dialects`.
-        if dialect == OssieDialect.OSSIE_SQL_2026.value and self.sql is not None:
-            return DialectExpression(dialect=dialect, expression=self.sql)
+        # OSSIE_SQL_2026 names the portable `sql`; an entry with that label is
+        # opaque (apache/ossie#868).
+        if dialect == PORTABLE_SQL:
+            return DialectExpression(dialect=dialect, expression=self.sql) if self.sql is not None else None
         for d in self.nonportable_dialects:
             if d.dialect == dialect:
                 return d
@@ -575,7 +585,7 @@ class DialectExpressionSet:
     @property
     def primary(self) -> DialectExpression | None:
         if self.sql is not None:
-            return DialectExpression(dialect=OssieDialect.OSSIE_SQL_2026.value, expression=self.sql)
+            return DialectExpression(dialect=PORTABLE_SQL, expression=self.sql)
         return self.nonportable_dialects[0] if self.nonportable_dialects else None
 
 
@@ -615,6 +625,7 @@ class Dataset:
     _description: str | None
     _ai_context: AiContext | None
     _fields: list[DatasetField]
+    _metrics: list[Metric]
     _nonportable_extensions: list[CustomExtension]
     _field_name_map: dict[str, DatasetField]
 
@@ -628,10 +639,12 @@ class Dataset:
         description: str | None = None,
         ai_context: AiContext | None = None,
         nonportable_extensions: list[CustomExtension] | None = None,
+        metrics: list[Metric] | None = None,
     ):
         self._name = name
         self._source = source
         self._fields = fields
+        self._metrics = metrics or []
         self._primary_key = primary_key
         self._unique_keys = unique_keys
         self._description = description
@@ -680,6 +693,10 @@ class Dataset:
         return list(self._nonportable_extensions)
 
     @property
+    def metrics(self) -> list[Metric]:
+        return list(self._metrics)
+
+    @property
     def schema(self) -> dict[str, DataType | None]:
         return {fl.name: fl.datatype for fl in self._fields}
 
@@ -695,6 +712,7 @@ class JoinPath:
     _to_dataset: Dataset
     _from_columns: list[DatasetField]
     _to_columns: list[DatasetField]
+    _cardinality: OssieCardinality | None
     _ai_context: AiContext | None
     _nonportable_extensions: list[CustomExtension]
 
@@ -707,6 +725,7 @@ class JoinPath:
         to_columns: list[DatasetField],
         ai_context: AiContext | None = None,
         nonportable_extensions: list[CustomExtension] | None = None,
+        cardinality: OssieCardinality | None = None,
     ):
         if len(from_columns) != len(to_columns):
             raise ValueError(
@@ -718,6 +737,7 @@ class JoinPath:
         self._to_dataset = to_dataset
         self._from_columns = from_columns
         self._to_columns = to_columns
+        self._cardinality = cardinality
         self._ai_context = ai_context
         self._nonportable_extensions = nonportable_extensions or []
 
@@ -742,6 +762,10 @@ class JoinPath:
         return list(self._to_columns)
 
     @property
+    def cardinality(self) -> OssieCardinality | None:
+        return self._cardinality
+
+    @property
     def ai_context(self) -> AiContext | None:
         return self._ai_context
 
@@ -754,13 +778,15 @@ class JoinPath:
 
 
 class Metric:
-    """Logical-model-level metric defined as a multi-dialect aggregate expression."""
+    """Metric scoped to a dataset or its semantic model."""
     _name: str
     _expression: DialectExpressionSet
     _description: str | None
     _ai_context: AiContext | None
     _nonportable_extensions: list[CustomExtension]
     _datatype: DataType | None
+    _display_name: str | None
+    _extended_metadata: OssieMetricExtendedMetadata | None
 
     def __init__(
         self,
@@ -770,6 +796,8 @@ class Metric:
         ai_context: AiContext | None = None,
         nonportable_extensions: list[CustomExtension] | None = None,
         datatype: DataType | None = None,
+        display_name: str | None = None,
+        extended_metadata: OssieMetricExtendedMetadata | None = None,
     ):
         self._name = name
         self._expression = expression
@@ -777,6 +805,8 @@ class Metric:
         self._ai_context = ai_context
         self._nonportable_extensions = nonportable_extensions or []
         self._datatype = datatype
+        self._display_name = display_name
+        self._extended_metadata = extended_metadata
 
     @property
     def name(self) -> str:
@@ -793,6 +823,14 @@ class Metric:
     @property
     def datatype(self) -> DataType | None:
         return self._datatype
+
+    @property
+    def display_name(self) -> str | None:
+        return self._display_name
+
+    @property
+    def extended_metadata(self) -> OssieMetricExtendedMetadata | None:
+        return self._extended_metadata
 
     @property
     def ai_context(self) -> AiContext | None:
@@ -1115,14 +1153,38 @@ class OntologyComponent:
         return None
 
     def lookup_concept_relationship(self, concept: Concept, name: str) -> Relationship | None:
-        rel = self._relationship_name_map.get(f"{concept.name}.{name}")
-        if rel:
+        # Preserve literal-name lookup across the entire hierarchy before
+        # interpreting a name as a qualified relationship reference.
+        rel = self._lookup_literal_relationship(concept, name)
+        if rel is not None:
             return rel
-        for ext in concept.extends:
-            rel = self.lookup_concept_relationship(ext, name)
-            if rel:
-                return rel
+
+        rel = self._relationship_name_map.get(name)
+        if rel is not None and self._relationship_in_scope(concept, rel.container):
+            return rel
+
         return None
+
+    def _lookup_literal_relationship(self, concept: Concept, name: str) -> Relationship | None:
+        rel = self._relationship_name_map.get(f"{concept.name}.{name}")
+        if rel is not None:
+            return rel
+
+        for ext in concept.extends:
+            rel = self._lookup_literal_relationship(ext, name)
+            if rel is not None:
+                return rel
+
+        return None
+
+    def _relationship_in_scope(self, concept: Concept, container: Concept) -> bool:
+        if concept is container:
+            return True
+
+        return any(
+            self._relationship_in_scope(ext, container)
+            for ext in concept.extends
+        )
 
 
 # ---------------------------------------------------------------------------

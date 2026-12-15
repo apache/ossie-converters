@@ -40,6 +40,7 @@ from ossie_databricks.expressions import (
     DATABRICKS,
     OSSIE,
     Untranslatable,
+    canonical_databricks,
     columns,
     identifier,
     measure_reference,
@@ -166,14 +167,25 @@ def _source_tables(source: Any) -> list[exp.Table]:
     return [table for table in tree.find_all(exp.Table) if _is_three_part(table)]
 
 
+def _same_meaning(portable: str, databricks: str) -> bool:
+    """Whether the OSSIE_SQL_2026 `portable` and the DATABRICKS `databricks` have one meaning.
+
+    Both are compared in their Databricks form. A text with no verified Databricks form cannot
+    be shown to have the meaning, so it does not.
+    """
+    try:
+        return canonical_databricks(portable, OSSIE) == canonical_databricks(databricks, DATABRICKS)
+    except Untranslatable:
+        return False
+
+
 def _deployed_metric(
     metric: Mapping[str, Any], dataset: Mapping[str, Any], path: str, result: Result
 ) -> dict[str, Any]:
     """Evaluate the measure, and keep `sql` when it still holds over the view.
 
-    The view exposes the fields of the dataset and no source columns. The other entries of
-    `nonportable_dialects` were written for the source of the dataset, and the package cannot
-    tell whether they hold over the view, so the rewritten metric does not keep them.
+    The view exposes the fields of the dataset and no source columns. Keep other SQL dialect
+    entries only when their references can be checked against the exposed fields.
     """
     fields = {field["name"] for field in dataset.get("fields") or []}
 
@@ -182,11 +194,32 @@ def _deployed_metric(
             tree = parse(text, OSSIE)
         except Untranslatable:
             return False
-        return all(c.name in fields and c.table in ("", dataset["name"]) for c in columns(tree))
+        return all(
+            c.table.casefold() != "source" and c.name in fields and c.table in ("", dataset["name"])
+            for c in columns(tree)
+        )
 
     sql = metric["expression"].get("sql")
+    # The view builds the measure from the DATABRICKS entry when there is one
+    # (`metric_view.from_dataset`), so a `sql` with another meaning would give the deployed
+    # metric two meanings. A `sql` that from-databricks filled from that entry has the same one.
+    entry = next(
+        (
+            item["expression"]
+            for item in metric["expression"].get("nonportable_dialects") or []
+            if item.get("dialect") == DATABRICKS
+        ),
+        None,
+    )
     deployed: dict[str, Any] = {}
-    if sql and holds(sql):
+    if sql and entry is not None and not _same_meaning(sql, entry):
+        result.warn(
+            WarningCode.METRIC_NOT_PORTABLE,
+            path,
+            "the metric view builds the measure from the DATABRICKS expression, which does not "
+            "have the meaning of the portable expression, so the portable expression is not kept",
+        )
+    elif sql and holds(sql):
         deployed["sql"] = sql
     elif sql:
         result.warn(
@@ -196,5 +229,37 @@ def _deployed_metric(
             "expose; the metric only evaluates the measure",
         )
     evaluate = {"dialect": DATABRICKS, "expression": measure_reference(metric["name"], DATABRICKS)}
-    deployed["nonportable_dialects"] = [evaluate]
+    alternatives = []
+    for entry in metric["expression"].get("nonportable_dialects") or []:
+        dialect = entry["dialect"]
+        if dialect == DATABRICKS:
+            continue
+        # OSSIE_SQL_2026 entries are opaque; portable Ossie expressions belong in `sql`.
+        tree = (
+            None
+            if dialect == "OSSIE_SQL_2026"
+            else _ossie.sql_expression_tree(entry["expression"], dialect)
+        )
+        if (
+            tree is not None
+            # exp.Query, not only exp.Subquery: EXISTS (SELECT ...) holds a bare Select.
+            and not any(tree.find_all(exp.Subquery, exp.Query, exp.Star))
+            and all(
+                not c.db
+                and not c.catalog
+                and c.table.casefold() != "source"
+                and c.name in fields
+                and c.table in ("", dataset["name"])
+                for c in columns(tree)
+            )
+        ):
+            alternatives.append(entry)
+        else:
+            result.warn(
+                WarningCode.METRIC_NOT_PORTABLE,
+                path,
+                f"the {dialect} expression was omitted: its references cannot be verified "
+                "against the metric view's exposed fields",
+            )
+    deployed["nonportable_dialects"] = [*alternatives, evaluate]
     return deployed

@@ -115,9 +115,32 @@ _BIGQUERY_BACKTICK_UNESCAPE_RE = re.compile(r"\\([`\\])")
 # Ossie models this" and "this survived in an opaque vendor blob".
 #
 # These catalogues list constructs with *semantic* meaning -- security, navigation,
-# calculation, localization. Purely presentational TMSL properties (`isHidden`,
-# `displayFolder`, `formatString`) are preserved just as faithfully but are not reported,
-# because a warning on every cosmetic property would bury the ones that matter.
+# calculation, localization. `isHidden`, `displayFolder`, a representable
+# `summarizeBy`, and the `default_time_granularity` and `desired_direction`
+# annotations are mapped to `extended_metadata` instead of being reported.
+# `formatString` stays in the stash and is not reported, because a warning on every
+# format string would bury the losses that matter.
+
+# Power BI `summarizeBy` -> Ossie `extended_metadata.default_aggregation`.
+# `default` and any unknown value are not in this table: they stay in the stash.
+SUMMARIZE_BY_TO_DEFAULT_AGGREGATION = {
+    "sum": "sum",
+    "average": "avg",
+    "min": "min",
+    "max": "max",
+    "count": "count",
+    "distinctCount": "count_distinct",
+    "none": "none",
+}
+DEFAULT_AGGREGATION_TO_SUMMARIZE_BY = {
+    value: key for key, value in SUMMARIZE_BY_TO_DEFAULT_AGGREGATION.items()
+}
+# Ossie aggregations the Power BI `summarizeBy` enum cannot express.
+UNREPRESENTABLE_DEFAULT_AGGREGATIONS = frozenset({"median", "stddev", "variance"})
+# Schema enums for the two extended_metadata keys Power BI stores as annotations.
+# The annotation name is the Ossie key.
+DEFAULT_TIME_GRANULARITIES = frozenset({"day", "week", "month", "quarter", "year", "auto"})
+DESIRED_DIRECTIONS = frozenset({"higher_is_better", "lower_is_better", "neutral"})
 TMSL_UNSUPPORTED_MODEL = {
     "roles": "row-level security roles",
     "perspectives": "perspectives",
@@ -343,6 +366,249 @@ def read_stash(obj):
                 f"understands {STASH_VERSION}); upgrade ossie-microsoft")
         return data
     return {}
+
+
+def set_annotation(target, name, value):
+    """Set a TMSL annotation, replacing an existing one with the same name.
+
+    Annotation values are strings. This is the same write the export uses for
+    ``OssieAIContext`` and expression annotations, so TOM emits
+    ``annotation <name> = <value>`` in TMDL.
+    """
+    annotations = target.setdefault("annotations", [])
+    text_value = str(value)
+    for annotation in annotations:
+        if isinstance(annotation, dict) and annotation.get("name") == name:
+            annotation["value"] = text_value
+            return
+    annotations.append({"name": name, "value": text_value})
+
+
+def _clear_annotation(target, name):
+    """Drop a named annotation so an invalid extended_metadata value is not replayed."""
+    annotations = target.get("annotations")
+    if not isinstance(annotations, list):
+        return
+    remaining = [
+        annotation
+        for annotation in annotations
+        if not (isinstance(annotation, dict) and annotation.get("name") == name)
+    ]
+    if remaining:
+        target["annotations"] = remaining
+    else:
+        target.pop("annotations", None)
+
+
+def _lift_enum_annotation(stash, name, allowed, kind, scope):
+    """Move one annotation into extended_metadata when its value is in ``allowed``.
+
+    A value outside the schema enum stays in the stash and is reported. A lifted
+    annotation is removed so export does not write it twice.
+    """
+    annotations = stash.get("annotations")
+    if not isinstance(annotations, list):
+        return None
+    for index, annotation in enumerate(annotations):
+        if not isinstance(annotation, dict) or annotation.get("name") != name:
+            continue
+        value = annotation.get("value")
+        if isinstance(value, str) and value in allowed:
+            del annotations[index]
+            if annotations:
+                stash["annotations"] = annotations
+            else:
+                stash.pop("annotations", None)
+            return value
+        warn(
+            scope,
+            f"{name} {value!r} is not an Ossie {kind}; kept in nonportable_extensions",
+        )
+        return None
+    return None
+
+
+def _apply_enum_annotation(target, metadata, key, allowed, kind, scope):
+    """Write one extended_metadata enum as an annotation, only when the key is present."""
+    if key not in metadata:
+        return
+    value = metadata[key]
+    if isinstance(value, str) and value in allowed:
+        set_annotation(target, key, value)
+        return
+    _clear_annotation(target, key)
+    warn(
+        scope,
+        f"extended_metadata.{key} {value!r} is not an Ossie {kind}; annotation omitted",
+    )
+
+
+def lift_extended_metadata(stash, *, include_aggregation, scope):
+    """Move portable presentation properties from a POWER_BI stash onto extended_metadata.
+
+    Mapped keys are removed from ``stash`` so the same fact is not stored twice.
+    ``summarizeBy`` values Ossie cannot represent stay in the stash and are reported.
+
+    A Power BI ``displayFolder`` separates multiple folders with ``;``. Each folder
+    becomes one ``group_labels`` entry. A backslash stays inside that entry: Ossie
+    group labels are not a hierarchy, so a nested folder is one label, not a path.
+    Joining the labels with ``;`` reproduces the original folder string.
+
+    ``default_time_granularity`` (columns) and ``desired_direction`` (measures) are
+    annotations. A value in the schema enum is lifted; any other value stays in the
+    stash and is reported.
+    """
+    metadata = {}
+    if "isHidden" in stash:
+        raw = stash["isHidden"]
+        if isinstance(raw, bool):
+            metadata["hidden"] = raw
+            del stash["isHidden"]
+        else:
+            warn(scope, f"isHidden {raw!r} is not a boolean; kept in nonportable_extensions")
+    if "displayFolder" in stash:
+        raw = stash["displayFolder"]
+        if isinstance(raw, str):
+            if raw:
+                metadata["group_labels"] = raw.split(";")
+            del stash["displayFolder"]
+        else:
+            warn(
+                scope,
+                f"displayFolder {raw!r} is not a string; kept in nonportable_extensions",
+            )
+    if include_aggregation and "summarizeBy" in stash:
+        raw = stash["summarizeBy"]
+        # A list or object is unhashable; looking it up would abort the import.
+        mapped = (
+            SUMMARIZE_BY_TO_DEFAULT_AGGREGATION.get(raw) if isinstance(raw, str) else None
+        )
+        if mapped is not None:
+            metadata["default_aggregation"] = mapped
+            del stash["summarizeBy"]
+        elif raw == "default":
+            warn(
+                scope,
+                "summarizeBy 'default' is the Power BI engine default, not an Ossie "
+                "aggregation; default_aggregation omitted and the value kept in "
+                "nonportable_extensions",
+            )
+        else:
+            warn(
+                scope,
+                f"summarizeBy {raw!r} is not an Ossie default_aggregation; omitted and "
+                "kept in nonportable_extensions",
+            )
+    if include_aggregation:
+        granularity = _lift_enum_annotation(
+            stash,
+            "default_time_granularity",
+            DEFAULT_TIME_GRANULARITIES,
+            "time granularity",
+            scope,
+        )
+        if granularity is not None:
+            metadata["default_time_granularity"] = granularity
+    else:
+        direction = _lift_enum_annotation(
+            stash,
+            "desired_direction",
+            DESIRED_DIRECTIONS,
+            "desired direction",
+            scope,
+        )
+        if direction is not None:
+            metadata["desired_direction"] = direction
+    return metadata or None
+
+
+def apply_extended_metadata(target, source, *, include_aggregation, scope):
+    """Write Power BI presentation properties from ``extended_metadata``.
+
+    A property that is present replaces a stashed copy already copied onto
+    ``target``. A value Power BI cannot represent is omitted, including a stashed
+    ``summarizeBy`` that would contradict it. Absent properties leave the stash
+    alone, so a document written before this mapping still round-trips.
+
+    ``default_time_granularity`` and ``desired_direction`` are written as
+    annotations, and only when present. A value outside the schema enum omits
+    the annotation, including a stashed copy of the same name.
+    """
+    metadata = source.get("extended_metadata")
+    if metadata is None:
+        return
+    if not isinstance(metadata, dict):
+        warn(scope, "extended_metadata is not an object; ignored")
+        return
+    if "hidden" in metadata:
+        hidden = metadata["hidden"]
+        if isinstance(hidden, bool):
+            target["isHidden"] = hidden
+        else:
+            target.pop("isHidden", None)
+            warn(scope, "extended_metadata.hidden must be a boolean; isHidden omitted")
+    if "group_labels" in metadata:
+        labels = metadata["group_labels"]
+        if isinstance(labels, list) and all(isinstance(label, str) for label in labels):
+            if any(";" in label for label in labels):
+                warn(
+                    scope,
+                    "a group label contains ';', which Power BI uses to separate "
+                    "display folders; displayFolder may be ambiguous",
+                )
+            if labels:
+                target["displayFolder"] = ";".join(labels)
+            else:
+                target.pop("displayFolder", None)
+        else:
+            target.pop("displayFolder", None)
+            warn(
+                scope,
+                "extended_metadata.group_labels must be a list of strings; "
+                "displayFolder omitted",
+            )
+    if include_aggregation and "default_aggregation" in metadata:
+        value = metadata["default_aggregation"]
+        # A list or object is unhashable. Skip the lookup and the set test so
+        # export warns and omits the value instead of aborting.
+        if isinstance(value, str):
+            summarize = DEFAULT_AGGREGATION_TO_SUMMARIZE_BY.get(value)
+        else:
+            summarize = None
+        if summarize is not None:
+            target["summarizeBy"] = summarize
+        else:
+            target.pop("summarizeBy", None)
+            if isinstance(value, str) and value in UNREPRESENTABLE_DEFAULT_AGGREGATIONS:
+                warn(
+                    scope,
+                    f"default_aggregation {value!r} has no Power BI summarizeBy; "
+                    "summarizeBy omitted",
+                )
+            else:
+                warn(
+                    scope,
+                    f"default_aggregation {value!r} is not an Ossie aggregation; "
+                    "summarizeBy omitted",
+                )
+    if include_aggregation:
+        _apply_enum_annotation(
+            target,
+            metadata,
+            "default_time_granularity",
+            DEFAULT_TIME_GRANULARITIES,
+            "time granularity",
+            scope,
+        )
+    else:
+        _apply_enum_annotation(
+            target,
+            metadata,
+            "desired_direction",
+            DESIRED_DIRECTIONS,
+            "desired direction",
+            scope,
+        )
 
 
 def write_stash(obj, data):

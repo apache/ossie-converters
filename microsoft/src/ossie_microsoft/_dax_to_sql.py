@@ -32,7 +32,7 @@ that must be proven exact.
 
 The measure is parsed in full (``_dax_parser``), so anything outside the translated
 set is refused by name, with the reason recorded for that function in
-``_dax_catalog``.
+``_dax_catalog``, or a more specific one from the refusal tables below.
 
 What is translated
 ------------------
@@ -64,8 +64,9 @@ and, each by a rule that makes it exact:
 
 and the X-iterators over a table named directly: ``SUMX(T, e)`` -> ``SUM(e)``, likewise
 ``AVERAGEX`` (``AVG``), ``MINX`` / ``MAXX``, ``COUNTX`` (``COUNT``, not over TRUE/FALSE),
-``MEDIANX``, ``PERCENTILEX.INC`` (``PERCENTILE_CONT ... WITHIN GROUP``), ``STDEVX.S`` and
-``VARX.S``. ``STDEVX.P`` and ``VARX.P`` are refused for the same reason as ``STDEV.P``.
+``COUNTAX`` (``COUNT``, TRUE/FALSE included, as ``COUNTA`` counts them), ``MEDIANX``,
+``PERCENTILEX.INC`` (``PERCENTILE_CONT ... WITHIN GROUP``), ``STDEVX.S`` and ``VARX.S``.
+``STDEVX.P`` and ``VARX.P`` are refused for the same reason as ``STDEV.P``.
 The row expression ``e`` is translated in the row context of ``T``:
 ``T[col]`` is the column's value on the row, and the BLANK rules above apply per row. DAX
 skips BLANK results as SQL skips NULL. ``e`` may read only columns of ``T`` (another table
@@ -101,6 +102,9 @@ and logic and conditionals, again matching DAX's documented BLANK rules:
 * Comparisons ``= <> < > <= >=`` between numbers. DAX compares a BLANK number as 0
   (``BLANK = 0`` is TRUE), so each nullable operand is wrapped in ``COALESCE(x, 0)``;
   a comparison is therefore never NULL, as in DAX.
+* ``=`` and ``<>`` of text against a text literal, as ``COALESCE(x, '') ILIKE 'literal'``:
+  DAX compares text without regard to case and a BLANK as the empty string. Outside a
+  filter as well as inside one.
 * Strict ``==``, which does not coerce (``BLANK == 0`` is FALSE, ``BLANK == BLANK`` is
   TRUE): ``a IS NOT DISTINCT FROM b``.
 * ``IF(test, a[, b])`` and ``IF.EAGER`` -> ``CASE WHEN test THEN a [ELSE b] END``; without
@@ -124,8 +128,16 @@ they return for BLANK: ``ABS``, ``SIGN``, ``SQRT``, ``POWER``, ``EXP``, ``LN``, 
 number)`` (base 10 when omitted, ``LOG10``); ``INT`` -> ``FLOOR``; ``TRUNC`` and ``ROUNDDOWN``
 -> ``TRUNC(x, d)``; ``QUOTIENT`` -> ``TRUNC(CAST(n AS DOUBLE) / d, 0)``; and ``MOD``, whose
 result takes the sign of the divisor, -> ``n - d * FLOOR(CAST(n AS DOUBLE) / d)`` (the
-documented identity; SQL ``MOD`` takes the sign of the dividend). ``MOD`` and ``QUOTIENT``
-force true division so an engine that truncates integer division gives the same result.
+documented identity; SQL ``MOD`` takes the sign of the dividend); ``EVEN``, which rounds
+away from zero to an even integer, -> ``2 * SIGN(x) * CEIL(CAST(ABS(x) AS DOUBLE) / 2)``;
+``ISO.CEILING(x)``, and ``ISO.CEILING(x, 1)``, -> ``CEIL(x)``; and ``SQRTPI(x)`` ->
+``SQRT(x * PI())``. ``MOD``, ``QUOTIENT`` and ``EVEN`` force true division so an engine
+that truncates integer division gives the same result. Their domains are checked too,
+because DAX and SQL disagree outside them: ``SQRT`` and ``SQRTPI`` need a number known not
+to be negative, ``LN``, ``LOG10`` and ``LOG`` a number known to be positive (and a base
+that is a positive literal other than 1), and ``POWER`` a positive base or a positive
+whole-number literal exponent. "Known" means the sign follows from the expression: a
+literal, ``ABS(...)``, or a variable bound to one. Anything else is refused.
 
 and text functions, again only for arguments that can never be BLANK (a text literal,
 ``COALESCE(x, "")``, a column that is not nullable), for the same reason: ``LEFT`` /
@@ -138,6 +150,10 @@ and date functions, only for a date that can never be BLANK (DAX reads a BLANK d
 December 1899, so ``YEAR(BLANK())`` is 1899, where SQL gives NULL): ``YEAR``, ``QUARTER``,
 ``MONTH`` and ``DAY`` of a date or datetime, and ``HOUR``, ``MINUTE`` and ``SECOND`` of a
 datetime (DAX gives 0 for a date-only value, while the spec's ``HOUR`` takes a timestamp);
+``WEEKDAY(date, t)`` for a date that can never be BLANK and a literal ``t`` of 1, 2 or 3
+(default 1), by the spec's ``EXTRACT(DAYOFWEEK FROM date)``, the ISO day number (Monday 1 ..
+Sunday 7): ``t`` = 2 is that day, ``t`` = 3 is that day minus 1, and ``t`` = 1 is
+``MOD(day, 7) + 1`` (Sunday 1 .. Saturday 7); the other return types are refused;
 ``DATE(y, m, d)`` with integer literals for a valid date from 1900 on -> ``DATE 'YYYY-MM-DD'``
 (DAX shifts earlier years and rolls out-of-range months and days over);
 ``EDATE(date, n)`` -> ``DATEADD(month, n, date)`` for a date-only value and an integer
@@ -167,7 +183,8 @@ of its own table (row context). The same rules apply, plus:
 * A column declared ``int64`` holds a whole number and one declared ``decimal`` a fixed
   decimal (four decimal places). Such a column is translated only when its expression
   is one already, by DAX's own typing, so that no conversion is needed: an integer
-  literal, an ``int64`` column, ``LEN`` and the date parts are whole numbers, a
+  literal, an ``int64`` column, ``LEN``, the date parts, ``DATEDIFF`` and ``WEEKDAY`` are
+  whole numbers, a
   ``decimal`` column is a fixed decimal, ``+``, ``-`` and ``*`` of whole numbers give a
   whole number, and ``+`` and ``-`` of fixed decimals and whole numbers, and ``*`` of a
   fixed decimal and a whole number, give a fixed decimal. A whole number also fits a
@@ -220,7 +237,8 @@ What is refused (and why, so the refusal is defensible)
   not documented, so only the ``SWITCH(TRUE, ...)`` form is translated.
 * Logical operators over a boolean that may be BLANK: DAX's logic with BLANK
   (``TRUE AND BLANK`` is FALSE, ``BLANK OR BLANK`` is BLANK) is not SQL's NULL logic.
-* Comparisons of text, and results that mix types (text in one branch, a number in
+* Comparisons of text other than ``=`` and ``<>`` against a text literal (``<``, ``>``, or
+  two text values), and results that mix types (text in one branch, a number in
   another): later tiers. This includes ``SUM``, ``AVERAGE``, ``MIN`` and ``MAX`` over a
   column that is not numeric (``MAX('Sales'[ShipDate]) > MAX('Sales'[OrderDate])``,
   ``MIN('Customer'[Country]) = MAX('Customer'[Country])``) or whose type the model does not
@@ -233,8 +251,9 @@ What is refused (and why, so the refusal is defensible)
   ``SEARCH`` (an error when not found), ``CONTAINSSTRING`` (case-insensitive, with
   wildcards), and a text function over a number (DAX formats the number as text). A text
   function over a value that may be BLANK.
-* ``DATEDIFF``: DAX counts the interval boundaries crossed, and whether the spec's
-  ``DATEDIFF`` counts boundaries or whole elapsed units is not specified (engines differ).
+* ``DATEDIFF`` with ``WEEK``: the spec's weeks start on Monday (``DATE_TRUNC('week')``),
+  and DAX does not document the week start of ``DATEDIFF``. ``DATEDIFF`` of a date and a
+  datetime, and ``HOUR`` / ``MINUTE`` / ``SECOND`` between date-only values.
   Date arithmetic and comparisons (``[Date] + 1``), ``EDATE`` of a datetime, a time of day
   or a timestamp with a time zone, and a date that may be BLANK.
 * ``ROUND``: DAX breaks ties half away from zero, and the spec's ``ROUND`` does not say how
@@ -242,7 +261,9 @@ What is refused (and why, so the refusal is defensible)
   ``ROUNDUP``: later tiers. A math function over a value that may be BLANK.
 * Every other function, with the reason ``_dax_catalog`` records for it (a later
   tier of this converter, a feature the specification does not define yet, or no
-  portable form at all).
+  portable form at all), unless a refusal table here gives it a more specific one:
+  ``_SEMANTIC_MISMATCH``, ``_MATH_REFUSED``, ``_LONG_TAIL_REFUSED``, ``_TEXT_REFUSED``,
+  ``_DATE_REFUSED`` and ``_CONTEXT_REFUSED``. These win over a ``PORTABLE`` verdict.
 * A column that is not fully qualified as ``Table[Column]``, a column that does not
   resolve to exactly one dataset field, and a table or column name that would need
   SQL quoting.
@@ -354,13 +375,13 @@ TRANSLATED_FUNCTIONS = frozenset(_AGGREGATES) | frozenset(
      "DEGREES", "RADIANS")
 ) | {
     "DIVIDE", "IF", "IF.EAGER", "SWITCH", "COALESCE", "BLANK", "ISBLANK",
-    "TRUE", "FALSE", "AND", "OR", "NOT",
+    "TRUE", "FALSE", "AND", "OR", "NOT", "FILTER", "KEEPFILTERS",
     "LEFT", "RIGHT", "MID", "LEN", "UPPER", "LOWER", "CONCATENATE",
     "YEAR", "QUARTER", "MONTH", "DAY", "HOUR", "MINUTE", "SECOND", "DATE", "EDATE",
-    "EOMONTH",
+    "EOMONTH", "DATEDIFF", "WEEKDAY",
 } | frozenset(("COUNT", "DISTINCTCOUNT", "MEDIAN", "PERCENTILE.INC", "STDEV.S", "VAR.S")) | (
     frozenset(("SUMX", "AVERAGEX", "MINX", "MAXX", "COUNTX", "MEDIANX", "PERCENTILEX.INC",
-               "STDEVX.S", "VARX.S")))
+               "STDEVX.S", "VARX.S"))) | frozenset(("EVEN", "ISO.CEILING", "SQRTPI", "COUNTAX"))
 
 # A simple identifier: a letter or underscore, then letters, digits, underscores.
 _IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
@@ -520,6 +541,9 @@ class _Translator:
         # other X-iterators over ``iter_table``; ``reads`` counts the columns it reads.
         self.iter_table = iter_table
         self.reads = 0
+        # Filters of the enclosing CALCULATE(..., KEEPFILTERS(...) / FILTER(...)): a list of
+        # (table, condition) that every aggregate in the expression is restricted by.
+        self.filters = []
         self.measures = {name.upper(): dax for name, dax in (measures or {}).items()}
         self.expanding = []
         # Row context: set when translating a calculated column of ``row_table``.
@@ -606,6 +630,8 @@ class _Translator:
             if node.name == "PERCENTILE.INC":
                 return self.percentile(node, variables)
             return self.column_aggregate(node)
+        if node.name == "CALCULATE":
+            return self.calculate(node, variables)
         if node.name == "DIVIDE":
             return self.divide(node, variables)
         if node.name in _LOGIC_FUNCTIONS:
@@ -620,8 +646,12 @@ class _Translator:
             raise _RefusedError(_TEXT_REFUSED[node.name])
         if node.name in _DATE_FUNCTIONS:
             return getattr(self, _DATE_FUNCTIONS[node.name])(node, variables)
+        if node.name in _LONG_TAIL_REFUSED:
+            raise _RefusedError(_LONG_TAIL_REFUSED[node.name])
         if node.name in _DATE_REFUSED:
             raise _RefusedError(_DATE_REFUSED[node.name])
+        if node.name in _CONTEXT_REFUSED:
+            raise _RefusedError(_CONTEXT_REFUSED[node.name])
         if node.name in _SEMANTIC_MISMATCH:
             raise _RefusedError(_SEMANTIC_MISMATCH[node.name])
         raise _RefusedError(refusal_reason(node.name))
@@ -643,9 +673,9 @@ class _Translator:
             raise _RefusedError("a dataset or field name needing SQL quoting is a later tier")
         # A count is a number; the other aggregates take the type of their column.
         kind = _NUM if node.name in _COUNTS else _column_kind(datatype)
-        return _Sql(
-            _AGGREGATES[node.name].format(f"{dataset}.{field}"), _ATOM, nullable=True, kind=kind
-        )
+        text = self.filtered(_AGGREGATES[node.name].format(f"{dataset}.{field}"), column.table,
+                             node.name)
+        return _Sql(text, _ATOM, nullable=True, kind=kind)
 
     def column_field(self, node, function):
         """Resolve the one ``Table[Column]`` argument of an aggregate to (sql, kind)."""
@@ -674,7 +704,8 @@ class _Translator:
         field, kind = self.column_field(node, node.name)
         if kind not in accepted:
             raise _RefusedError(_aggregate_kind_reason(node.name, kind))
-        return _Sql(template.format(c=field), _ATOM, nullable=True, kind=result)
+        text = self.filtered(template.format(c=field), node.args[0].table, node.name)
+        return _Sql(text, _ATOM, nullable=True, kind=result)
 
     def percentile(self, node, variables):
         """PERCENTILE.INC(column, k) -> PERCENTILE_CONT(k) WITHIN GROUP (ORDER BY column).
@@ -694,7 +725,8 @@ class _Translator:
                 "PERCENTILE.INC is translated only with a literal k between 0 and 1 (DAX "
                 "raises an error outside that range)"
             )
-        return _Sql(f"PERCENTILE_CONT({k.text}) WITHIN GROUP (ORDER BY {field})", _ATOM, True)
+        text = f"PERCENTILE_CONT({k.text}) WITHIN GROUP (ORDER BY {field})"
+        return _Sql(self.filtered(text, node.args[0].table, "PERCENTILE.INC"), _ATOM, True)
 
     def iterator(self, node, variables):
         """SUMX(Table, expression) and the other X-iterators -> the aggregate of the row
@@ -711,14 +743,21 @@ class _Translator:
         if len(node.args) != expected:
             raise _RefusedError(f"{node.name} takes {expected} arguments")
         table = node.args[0]
-        if isinstance(table, (Table, Name)) and not (
+        row_filter = []
+        if isinstance(table, Call) and table.name == "FILTER":
+            # FILTER(T, condition) keeps the rows of T, in the current filter context, on
+            # which the condition holds: the aggregate over exactly those rows.
+            row_filter = [self.filter_table(table)]
+            table_name = row_filter[0][0]
+        elif isinstance(table, (Table, Name)) and not (
             isinstance(table, Name) and table.name.upper() in variables
         ):
             table_name = table.name
         else:
             raise _RefusedError(
-                f"{node.name} is translated only over a table named directly; a table "
-                "expression (FILTER, VALUES, ...) is a later tier"
+                f"{node.name} is translated only over a table named directly or "
+                "FILTER(table, condition); another table expression (VALUES, ALL, ...) is "
+                "a later tier"
             )
         inner = _Translator(self.resolve, None, iter_table=table_name)
         value = inner.translate(node.args[1], {})
@@ -741,6 +780,7 @@ class _Translator:
             text = f"PERCENTILE_CONT({k.text}) WITHIN GROUP (ORDER BY {value.text})"
         else:
             text = template.format(value.text)
+        text = self.filtered(text, table_name, node.name, row_filter)
         result = value.kind if node.name in ("MINX", "MAXX") else _NUM
         return _Sql(text, _ATOM, nullable=True, kind=result)
 
@@ -873,11 +913,39 @@ class _Translator:
         raise _RefusedError(f"a {fragment.kind} value is not a condition")
 
     def comparison(self, node, variables):
+        if node.op in ("=", "<>") and (isinstance(node.left, String)
+                                        or isinstance(node.right, String)):
+            return self.text_equality(node, variables)
         # DAX compares a BLANK number as 0 (BLANK = 0 is TRUE); SQL would give NULL.
         left = self.number(node.left, variables)
         right = self.number(node.right, variables)
         text = f"{_blank_as_zero(left)} {_COMPARISONS[node.op]} {_blank_as_zero(right)}"
         return _Sql(text, _CMP, False, _BOOL)
+
+    def text_equality(self, node, variables):
+        """``text = "literal"`` and ``<>``: DAX compares text without regard to case, and a
+        BLANK as the empty string ("" = BLANK() is TRUE). The spec's ILIKE is the
+        case-insensitive match, so ``COALESCE(text, '') ILIKE 'literal'`` is the same test.
+        A literal holding an ILIKE wildcard (``%``, ``_``) or a backslash is refused rather
+        than escaped, since the spec defines no escape character.
+        """
+        literal, other = (node.left, node.right) if isinstance(node.left, String) else (
+            node.right, node.left)
+        if isinstance(other, String):
+            raise _RefusedError("a comparison of two text literals is a later tier")
+        if any(c in literal.value for c in "%_\\"):
+            raise _RefusedError(
+                "a text comparison with %, _ or a backslash in the literal is not translated: "
+                "ILIKE treats them as wildcards and the spec defines no escape character"
+            )
+        value = self.translate(other, variables)
+        if value.kind not in (_TEXT, _BLANK):
+            raise _RefusedError(f"comparing a {value.kind} value with text is not translated")
+        pattern = "'" + literal.value.replace("'", "''") + "'"
+        test = f"COALESCE({value.text}, '') ILIKE {pattern}"
+        if node.op == "<>":
+            return _Sql(f"NOT ({test})", _NOT, False, _BOOL)
+        return _Sql(test, _CMP, False, _BOOL)
 
     def strict_equality(self, node, variables):
         # == does not coerce BLANK: BLANK == 0 is FALSE, BLANK == BLANK is TRUE.
@@ -988,12 +1056,25 @@ class _Translator:
                     "ROUND is translated only with an integer literal number of decimal "
                     "places of at least 0: the spec defines ROUND(x, d) for d decimal places"
                 )
+        if node.name == "ISO.CEILING" and len(node.args) == 2:
+            # A significance of 1 rounds up to a whole number, as the default does.
+            significance = node.args[1]
+            if not (isinstance(significance, Number) and float(significance.text) == 1):
+                raise _RefusedError(
+                    "ISO.CEILING with a significance other than 1 is not translated: "
+                    "rounding to a multiple divides and multiplies, which is not exact in "
+                    "floating point (with no significance, or 1, it rounds up to a whole "
+                    "number, which is)"
+                )
         args = [self.number(arg, variables) for arg in node.args]
         if any(arg.nullable for arg in args):
             raise _RefusedError(
                 f"{node.name} of a value that may be BLANK: its BLANK behaviour is not "
                 "documented (wrap the argument in COALESCE(x, 0) to translate it)"
             )
+        domain = _domain_refusal(node, variables)
+        if domain is not None:
+            raise _RefusedError(domain)
         text, precedence = render([arg.text for arg in args], args)
         return _Sql(text, precedence, False)
 
@@ -1106,6 +1187,45 @@ class _Translator:
             )
         return _Sql(f"DATE '{value.isoformat()}'", _ATOM, False, _DATE)
 
+    def datediff(self, node, variables):
+        """DATEDIFF(date1, date2, interval) -> DATEDIFF(part, date1, date2).
+
+        DAX counts the interval boundaries crossed going from ``date1`` to ``date2``,
+        negative when ``date1`` is the later one. The spec's ``DATEDIFF(part, start, end)``
+        counts the boundaries of ``part`` crossed the same way (apache/ossie#816), so the
+        arguments map one to one. Both values must be of the same kind: engines convert a
+        date next to a datetime differently. Hours, minutes and seconds are counted only
+        between datetimes, as ``HOUR`` is translated only for a datetime.
+        """
+        if len(node.args) != 3:
+            raise _RefusedError("DATEDIFF takes 3 arguments")
+        interval = node.args[2]
+        if not isinstance(interval, Name) or interval.name.upper() in variables:
+            raise _RefusedError(
+                "DATEDIFF is translated only with an interval keyword (DAY, MONTH, ...)"
+            )
+        key = interval.name.upper()
+        if key == "WEEK":
+            raise _RefusedError(
+                "DATEDIFF with WEEK is not translated: the spec's weeks start on Monday "
+                "(DATE_TRUNC('week')), and DAX does not document the week start of DATEDIFF"
+            )
+        part = _DATEDIFF_PARTS.get(key)
+        if part is None:
+            raise _RefusedError(
+                f"DATEDIFF interval {interval.name} is not one of SECOND, MINUTE, HOUR, DAY, "
+                "MONTH, QUARTER, YEAR"
+            )
+        kinds = frozenset({_DATETIME}) if part in _TIME_OF_DAY_PARTS else _DATE_KINDS
+        start = self.date_value(node.args[0], variables, "DATEDIFF", kinds)
+        end = self.date_value(node.args[1], variables, "DATEDIFF", kinds)
+        if start.kind != end.kind:
+            raise _RefusedError(
+                f"DATEDIFF of a {start.kind} and a {end.kind} value is not translated "
+                "(engines convert a date next to a datetime differently)"
+            )
+        return _Sql(f"DATEDIFF({part}, {start.text}, {end.text})", _ATOM, False, _NUM, _WHOLE)
+
     def edate(self, node, variables):
         """EDATE(date, months) -> DATEADD(month, months, date) for a date-only value."""
         if len(node.args) != 2:
@@ -1131,6 +1251,38 @@ class _Translator:
         text = (f"CAST(DATEADD(day, -1, DATEADD(month, {months}, "
                 f"DATE_TRUNC('month', {value.text}))) AS DATE)")
         return _Sql(text, _ATOM, False, _DATE)
+
+    def weekday(self, node, variables):
+        """WEEKDAY(date, return_type) from the spec's ISO day number, DAYOFWEEK.
+
+        DAYOFWEEK is Monday 1 .. Sunday 7 (apache/ossie#848). DAX return type 2 is the same
+        numbering; type 3 (Monday 0) is that minus 1; type 1 (Sunday 1 .. Saturday 7) is
+        MOD(ISO, 7) + 1: Sunday's ISO 7 gives 0 + 1, Saturday's 6 gives 6 + 1. MOD is only
+        taken over these positive values, so the sign convention of MOD does not matter.
+        """
+        if len(node.args) not in (1, 2):
+            raise _RefusedError("WEEKDAY takes 1 or 2 arguments")
+        return_type = 1
+        if len(node.args) == 2:
+            arg = node.args[1]
+            if not (isinstance(arg, Number) and _INTEGER.fullmatch(arg.text)):
+                raise _RefusedError(
+                    "WEEKDAY is translated only with a literal return_type (1, 2 or 3)"
+                )
+            return_type = int(arg.text)
+        if return_type not in (1, 2, 3):
+            raise _RefusedError(
+                f"WEEKDAY return_type {return_type} is not translated: only 1, 2 and 3 are, "
+                "and the 11 to 17 numbering is a later tier"
+            )
+        value = self.date_value(node.args[0], variables, "WEEKDAY")
+        iso_day = f"EXTRACT(DAYOFWEEK FROM {value.text})"
+        # Every return type is a whole number: EXTRACT and MOD of integers are integers.
+        if return_type == 2:
+            return _Sql(iso_day, _ATOM, False, _NUM, _WHOLE)
+        if return_type == 3:
+            return _Sql(f"{iso_day} - 1", _ADD, False, _NUM, _WHOLE)
+        return _Sql(f"MOD({iso_day}, 7) + 1", _ADD, False, _NUM, _WHOLE)
 
     # --- row context ------------------------------------------------------------
 
@@ -1222,15 +1374,119 @@ class _Translator:
     def var_block(self, node, variables):
         scope = dict(variables)
         for name, value in node.bindings:
-            scope[name.upper()] = (value, dict(scope))
+            # A variable is evaluated where it is defined: inside a CALCULATE it sees that
+            # CALCULATE's filters, and a CALCULATE that later reads it does not filter it.
+            scope[name.upper()] = (value, dict(scope), list(self.filters))
         return self.translate(node.body, scope)
 
     def variable(self, name, variables):
         binding = variables.get(name.upper())
         if binding is None:
             raise _RefusedError(f"'{name}' is not a variable defined in this measure")
-        value, scope = binding
-        return self.translate(value, scope)
+        value, scope, filters = binding
+        saved, self.filters = self.filters, filters
+        try:
+            return self.translate(value, scope)
+        finally:
+            self.filters = saved
+
+    # --- filtered aggregates: CALCULATE, FILTER, KEEPFILTERS ------------------
+
+    def calculate(self, node, variables):
+        """CALCULATE(expression, filter, ...) for filters that only narrow the context.
+
+        KEEPFILTERS(condition) and FILTER(table, condition) intersect with the filter the
+        metric is evaluated in, so every aggregate in the expression becomes the same
+        aggregate over the rows that also satisfy the condition: ``aggregate(...) FILTER
+        (WHERE condition)``. A plain filter argument (``'Sales'[Region] = "EU"``) instead
+        replaces the outer filter on its columns, and ALL / REMOVEFILTERS remove filters;
+        neither has a per-row form, so both are refused. In a row context CALCULATE also
+        performs context transition, which a metric expression cannot express.
+        """
+        if self.iter_table is not None or self.row_table is not None:
+            raise _RefusedError(
+                "CALCULATE in a row context performs context transition, which a metric "
+                "expression cannot express"
+            )
+        if not node.args:
+            raise _RefusedError("CALCULATE takes an expression to evaluate")
+        added = [self.filter_argument(arg) for arg in node.args[1:]]
+        saved = self.filters
+        self.filters = saved + added
+        try:
+            return self.translate(node.args[0], variables)
+        except _RefusedError as refusal:
+            if "CALCULATE" in str(refusal) or str(refusal).startswith("referenced measure ["):
+                raise
+            raise _RefusedError(
+                f"the expression in CALCULATE is not translated: {refusal}"
+            ) from None
+        finally:
+            self.filters = saved
+
+    def filter_argument(self, arg):
+        """One filter argument of CALCULATE, as a (table, condition) pair."""
+        if isinstance(arg, Call) and arg.name == "KEEPFILTERS":
+            if len(arg.args) != 1:
+                raise _RefusedError("KEEPFILTERS takes one filter")
+            inner = arg.args[0]
+            if isinstance(inner, Call) and inner.name == "FILTER":
+                return self.filter_table(inner)
+            return self.filter_condition(_single_table(inner, "KEEPFILTERS"), inner, "KEEPFILTERS")
+        if isinstance(arg, Call) and arg.name == "FILTER":
+            return self.filter_table(arg)
+        if isinstance(arg, Call) and arg.name in _FILTER_REMOVERS:
+            raise _RefusedError(
+                f"{arg.name} in CALCULATE removes filters from the context, which a metric "
+                "expression cannot express"
+            )
+        if _columns(arg):
+            raise _RefusedError(
+                "a plain CALCULATE filter replaces the outer filter on its columns, which a "
+                "per-row condition cannot express; KEEPFILTERS(...) keeps the outer filter "
+                "and is translated"
+            )
+        raise _RefusedError("this CALCULATE filter argument is a later tier")
+
+    def filter_table(self, call):
+        """FILTER(table, condition) over a table named directly, as (table, condition)."""
+        if len(call.args) != 2:
+            raise _RefusedError("FILTER takes a table and a condition")
+        table = call.args[0]
+        if not isinstance(table, (Table, Name)):
+            raise _RefusedError(
+                "FILTER is translated only over a table named directly; a table expression "
+                "(ALL, VALUES, ...) is a later tier"
+            )
+        return self.filter_condition(table.name, call.args[1], "FILTER")
+
+    def filter_condition(self, table, node, function):
+        """A row condition on ``table``'s own columns, translated in its row context."""
+        inner = _Translator(self.resolve, None, iter_table=table)
+        condition = inner.condition(node, {})
+        if inner.reads == 0:
+            raise _RefusedError(f"the {function} condition reads no column of '{table}'")
+        return table, condition
+
+    def filtered(self, text, table, function, extra=()):
+        """``text`` (one aggregate over ``table``) restricted by the active filters."""
+        filters = list(self.filters) + list(extra)
+        if not filters:
+            return text
+        for filter_table, _ in filters:
+            if filter_table.upper() != table.upper():
+                raise _RefusedError(
+                    f"the filter is on '{filter_table}' but {function} reads '{table}': "
+                    "applying it would follow relationships between tables, a later tier"
+                )
+        if function in _FILTER_COUNTS:
+            raise _RefusedError(
+                f"{function} under a filter is not translated: where no row matches, SQL "
+                "counts 0 while DAX returns BLANK"
+            )
+        where = " AND ".join(_wrap(condition, _AND) for _, condition in filters)
+        # The result is marked as an atom by its callers, so it is parenthesised as a whole.
+        return f"({text} FILTER (WHERE {where}))"
 
 
 #: DAX logic functions and the translator method for each.
@@ -1289,9 +1545,34 @@ def _log(texts, args):
     return f"LOG({texts[1]}, {texts[0]})", _ATOM
 
 
+def _even(texts, args):
+    # DAX EVEN rounds away from zero to the nearest even integer, and returns 0 for 0. The
+    # sign times the ceiling of half the absolute value does that: 2.5 -> 2 * CEIL(1.25) = 4,
+    # -2.5 -> -4, 0 -> 0. Halving and doubling are exact in binary floating point. The
+    # division is forced to be true division, as for MOD: an engine that truncates 3 / 2
+    # for integers would give EVEN(3) = 2.
+    n = texts[0]
+    return f"2 * SIGN({n}) * CEIL(CAST(ABS({n}) AS DOUBLE) / 2)", _MUL
+
+
+def _iso_ceiling(texts, args):
+    # ISO.CEILING(x) and ISO.CEILING(x, 1) round up to the nearest integer, toward positive
+    # infinity for negative x too, which is SQL CEIL. Another significance is refused in
+    # math().
+    return f"CEIL({texts[0]})", _ATOM
+
+
+def _sqrtpi(texts, args):
+    # DAX SQRTPI(number) is the square root of number * pi.
+    return f"SQRT({_wrap(args[0], _MUL)} * PI())", _ATOM
+
+
 #: Math functions translated for never-BLANK arguments: name -> (arities, renderer).
 _MATH_FUNCTIONS = {
     "ABS": ({1}, _call("ABS")),
+    "EVEN": ({1}, _even),
+    "ISO.CEILING": ({1, 2}, _iso_ceiling),
+    "SQRTPI": ({1}, _sqrtpi),
     "SIGN": ({1}, _call("SIGN")),
     "SQRT": ({1}, _call("SQRT")),
     "POWER": ({2}, _call("POWER")),
@@ -1323,6 +1604,65 @@ _MATH_REFUSED = {
     "FLOOR": "DAX FLOOR rounds to a multiple of a significance, unlike SQL FLOOR",
 }
 
+#: Numeric functions refused for a reason of their own: the reason says what the spec lacks,
+#: what the reference does not settle, or why the closed form is not exact.
+_HYPERBOLIC_REASON = (
+    "the spec has no hyperbolic function, and the exponential or logarithmic form overflows "
+    "for large arguments and cancels for small ones, so it is not exact"
+)
+_FINANCIAL_REASON = (
+    "is a financial function, which OSSIE_SQL_2026 does not have: DAX raises an error on "
+    "arguments outside its domain (for example a period count or fraction below 1, or a "
+    "rate or price of zero or less), and some financial functions also follow payment "
+    "timing, cash-flow sign or 360-day conventions; the translator reproduces none of these"
+)
+_LONG_TAIL_REFUSED = {
+    "ODD": "ODD is refused: DAX rounds a value away from zero to the nearest odd integer, "
+    "but the reference does not say what ODD(0) returns, and the translation would guess it",
+    "ATAN2": "ATAN2 has no page in the DAX function reference, so its argument order and "
+    "result cannot be checked against DAX",
+    "SINH": f"SINH {_HYPERBOLIC_REASON}",
+    "COSH": f"COSH {_HYPERBOLIC_REASON}",
+    "TANH": f"TANH {_HYPERBOLIC_REASON}",
+    "ASINH": f"ASINH {_HYPERBOLIC_REASON}",
+    "ACOSH": f"ACOSH {_HYPERBOLIC_REASON}",
+    "ATANH": f"ATANH {_HYPERBOLIC_REASON}",
+    "COT": "COT is 1 / TAN(x), and TAN(x) is zero at multiples of pi, where the spec defines "
+    "no result for a division by zero",
+    "COTH": "COTH is 1 / TANH(x), which divides by zero at x = 0, and TANH is refused: "
+    f"{_HYPERBOLIC_REASON}",
+    "ACOT": "ACOT is ATAN(1 / x), which divides by zero at x = 0, or PI / 2 - ATAN(x), which "
+    "cancels for large x, so no single form is exact",
+    "ACOTH": "ACOTH is ATANH(1 / x), which is undefined at x = 1 and x = -1, and ATANH is "
+    f"refused: {_HYPERBOLIC_REASON}",
+    "GCD": "GCD needs a loop over its arguments (Euclid's algorithm), which OSSIE_SQL_2026 "
+    "expressions cannot express",
+    "LCM": "LCM needs a loop over its arguments, which OSSIE_SQL_2026 expressions cannot express",
+    "FACT": "FACT multiplies the integers from 1 to n, which needs a product aggregate or a "
+    "loop; OSSIE_SQL_2026 has neither",
+    "MROUND": "MROUND rounds to a multiple of a significance; the spec's ROUND rounds to "
+    "decimal places only, so there is no exact form",
+    "CURRENCY": "CURRENCY rounds to the four decimal places of the Currency type, which the "
+    "translator does not reproduce (see the fixed-decimal note in the README)",
+    "CONVERT": "CONVERT changes the data type of its value, and the translator does not "
+    "translate type conversions",
+    "GEOMEAN": "GEOMEAN is the exponential of the average of logarithms, which is undefined "
+    "for zero and negative values; the translator does not verify DAX's result for them",
+    "GEOMEANX": "GEOMEANX is the exponential of the average of logarithms, which is undefined "
+    "for zero and negative values; the translator does not verify DAX's result for them",
+    "APPROXIMATEDISTINCTCOUNT": "APPROXIMATEDISTINCTCOUNT is an estimate from a sketch whose "
+    "method the spec leaves to each engine (APPROX_COUNT_DISTINCT is one such), so the two do "
+    "not return the same number",
+    "YEARFRAC": "YEARFRAC is a day count under one of five basis conventions, which the "
+    "translator does not reproduce",
+}
+_LONG_TAIL_REFUSED.update({
+    name: f"{name} {_FINANCIAL_REASON}"
+    for name in ("FV", "IPMT", "NPER", "PMT", "PPMT", "PV", "RRI", "ISPMT", "SLN", "SYD",
+                 "DOLLARDE", "DOLLARFR", "EFFECT", "NOMINAL", "TBILLEQ", "TBILLPRICE",
+                 "TBILLYIELD", "PDURATION", "CUMIPMT", "CUMPRINC")
+})
+
 
 #: DAX text functions and the translator method for each.
 _TEXT_FUNCTIONS = {
@@ -1351,6 +1691,17 @@ _TEXT_REFUSED = {
     "SEARCH": "DAX SEARCH is case-insensitive with wildcards and raises an error when the "
     "text is not found; POSITION is neither",
     "CONTAINSSTRING": "DAX CONTAINSSTRING is case-insensitive and supports wildcards",
+    "CONTAINSSTRINGEXACT": "DAX CONTAINSSTRINGEXACT is case-sensitive, and the spec's CONTAINS "
+    "does not say whether its match is: that depends on the engine's collation",
+    "REPLACE": "DAX REPLACE replaces the characters from a start position for a count, where "
+    "the spec's REPLACE replaces every occurrence of a string, so the two differ on the same "
+    "input",
+    # The DAX reference has no page for these two (the URLs return 404), so their behaviour
+    # cannot be checked against DAX; the catalogue's PORTABLE entries are unverified.
+    "LTRIM": "LTRIM has no page in the DAX function reference, so its DAX behaviour cannot be "
+    "checked against the spec's LTRIM",
+    "RTRIM": "RTRIM has no page in the DAX function reference, so its DAX behaviour cannot be "
+    "checked against the spec's RTRIM",
 }
 
 
@@ -1366,14 +1717,107 @@ _DATE_FUNCTIONS = {
     "DATE": "date_literal",
     "EDATE": "edate",
     "EOMONTH": "eomonth",
+    "DATEDIFF": "datediff",
+    "WEEKDAY": "weekday",
 }
+
+#: DAX DATEDIFF intervals and the part of the spec's DATEDIFF for each. Both count the
+#: boundaries of the part crossed (apache/ossie#816). WEEK is not here: the spec's weeks
+#: start on Monday, and DAX does not document the week start of DATEDIFF.
+_DATEDIFF_PARTS = {
+    "YEAR": "year",
+    "QUARTER": "quarter",
+    "MONTH": "month",
+    "DAY": "day",
+    "HOUR": "hour",
+    "MINUTE": "minute",
+    "SECOND": "second",
+}
+_TIME_OF_DAY_PARTS = frozenset({"hour", "minute", "second"})
 
 #: Date functions refused for a semantic reason more specific than "not yet".
 _DATE_REFUSED = {
-    "DATEDIFF": "DAX DATEDIFF counts the interval boundaries crossed; whether the spec's "
-    "DATEDIFF counts boundaries or whole elapsed units is not specified, and engines "
-    "differ (31 December to 1 January is 1 month or 0; apache/ossie#743)",
+    "DATEVALUE": "DAX DATEVALUE parses text under the model's locale and raises an error on "
+    "text it cannot read, where the spec's TO_DATE takes ISO strings; the text accepted differs",
+    "TIMEVALUE": "DAX TIMEVALUE parses text under the model's locale and raises an error on "
+    "text it cannot read, where the spec's TO_TIMESTAMP takes ISO strings; the text accepted "
+    "differs",
+    "TIME": "DAX TIME rolls an hour, minute or second over (TIME(27, 0, 0) is 3:00 AM) and "
+    "returns a DAX datetime, which the spec's TIME type does not model",
+    "TODAY": "DAX TODAY returns the current date in a time zone the spec does not define "
+    "(CURRENT_DATE leaves the zone to the engine)",
+    "NOW": "DAX NOW returns the current datetime in a time zone the spec does not define "
+    "(CURRENT_TIMESTAMP leaves the zone to the engine)",
+    "UTCTODAY": "UTCTODAY is the current date in UTC, and the spec's CURRENT_DATE does not say "
+    "which zone it uses, so the UTC form has no exact equivalent",
+    "UTCNOW": "UTCNOW is the current datetime in UTC, and the spec's CURRENT_TIMESTAMP does not "
+    "say which zone it uses, so the UTC form has no exact equivalent",
 }
+
+#: Functions that read the filter or row context, or a relationship, or a hierarchy path,
+#: refused for the reason each one needs. The translator has no filter context to read.
+_CONTEXT_REFUSED = {
+    "SELECTEDVALUE": "SELECTEDVALUE returns the one value of a column in the filter context, "
+    "or an alternate result, so it depends on the filter context, which a metric expression "
+    "does not have",
+    "RELATED": "RELATED follows a relationship to a column of another table, which is a "
+    "later tier (a column of another table is refused for the same reason)",
+    "FIRSTDATE": "FIRSTDATE returns the first date of a dates column in the filter context, "
+    "which a metric expression does not have (it is a time-intelligence function)",
+    "LASTDATE": "LASTDATE returns the last date of a dates column in the filter context, which "
+    "a metric expression does not have (it is a time-intelligence function)",
+    "PATHCONTAINS": "PATHCONTAINS reads the parent-child path that PATH builds, and the spec "
+    "defines no path encoding (PATH is a SPEC-GAP(hierarchy)), so it has no exact form",
+    "PATHITEM": "PATHITEM reads the parent-child path that PATH builds, and the spec defines no "
+    "path encoding (PATH is a SPEC-GAP(hierarchy)), so it has no exact form",
+    "PATHITEMREVERSE": "PATHITEMREVERSE reads the parent-child path that PATH builds, and the "
+    "spec defines no path encoding (PATH is a SPEC-GAP(hierarchy)), so it has no exact form",
+    "PATHLENGTH": "PATHLENGTH reads the parent-child path that PATH builds, and the spec defines "
+    "no path encoding (PATH is a SPEC-GAP(hierarchy)), so it has no exact form",
+}
+
+
+#: CALCULATE filter arguments that remove filters rather than narrow them.
+_FILTER_REMOVERS = frozenset({"ALL", "ALLEXCEPT", "ALLNOBLANKROW", "ALLSELECTED", "REMOVEFILTERS"})
+
+#: Counts are not translated under a filter: over no matching rows SQL gives 0, DAX BLANK.
+_FILTER_COUNTS = frozenset({
+    "COUNTA", "DISTINCTCOUNTNOBLANK", "COUNT", "DISTINCTCOUNT", "COUNTX", "COUNTAX",
+})
+
+
+def _columns(node):
+    """Every ``Table[Column]`` reference in a DAX expression tree."""
+    if isinstance(node, Column):
+        return [node]
+    found = []
+    for child in _children(node):
+        found.extend(_columns(child))
+    return found
+
+
+def _children(node):
+    if isinstance(node, Call):
+        return node.args
+    if isinstance(node, Binary):
+        return (node.left, node.right)
+    if isinstance(node, Unary):
+        return (node.operand,)
+    if isinstance(node, Var):
+        return tuple(value for _, value in node.bindings) + (node.body,)
+    return ()
+
+
+def _single_table(node, function):
+    """The one table whose columns a filter condition reads."""
+    tables = {column.table.upper(): column.table for column in _columns(node)}
+    if not tables:
+        raise _RefusedError(f"the {function} condition reads no column")
+    if len(tables) > 1:
+        raise _RefusedError(
+            f"a {function} condition over columns of several tables is a later tier"
+        )
+    return next(iter(tables.values()))
 
 
 #: X-iterators: name -> (SQL aggregate template, kinds of row expression it accepts).
@@ -1384,6 +1828,8 @@ _ITERATORS = {
     "MAXX": ("MAX({})", frozenset({_NUM, _DATE, _DATETIME, _TIME})),
     # DAX COUNTX counts the non-blank results that are not TRUE/FALSE, as COUNT does.
     "COUNTX": ("COUNT({})", frozenset({_NUM, _TEXT, _DATE, _DATETIME, _TIME})),
+    # DAX COUNTAX counts every non-blank result, TRUE and FALSE included, as COUNTA does.
+    "COUNTAX": ("COUNT({})", frozenset({_NUM, _TEXT, _BOOL, _DATE, _DATETIME, _TIME})),
     "MEDIANX": ("MEDIAN({})", frozenset({_NUM})),
     "PERCENTILEX.INC": (None, frozenset({_NUM})),
     "STDEVX.S": ("STDDEV_SAMP({})", frozenset({_NUM})),
@@ -1529,6 +1975,79 @@ def _sql_number(text):
 
 def _is_nonzero_number(node):
     return isinstance(node, Number) and float(node.text) != 0
+
+
+def _known_sign(node, variables):
+    """What the sign of a number expression is known to be: "positive", "nonnegative",
+    or None when it may be negative (or the translator cannot tell).
+
+    Only expressions whose sign follows from their syntax are known: a number literal, a
+    unary + or - of one, ABS(...) (never negative), and a variable bound to one of these.
+    ``variables`` maps a variable name to ``(expression, scope)``, as in ``variable``.
+    """
+    if isinstance(node, Number):
+        value = float(node.text)
+        return "positive" if value > 0 else "nonnegative" if value == 0 else None
+    if isinstance(node, Unary) and node.op == "+":
+        return _known_sign(node.operand, variables)
+    if isinstance(node, Unary) and node.op == "-" and isinstance(node.operand, Number):
+        return "nonnegative" if float(node.operand.text) == 0 else None
+    if isinstance(node, Call) and node.name == "ABS" and len(node.args) == 1:
+        return "nonnegative"
+    if isinstance(node, Name) and node.name.upper() in variables:
+        value, scope = variables[node.name.upper()]
+        return _known_sign(value, scope)
+    return None
+
+
+def _domain_refusal(node, variables):
+    """The reason a math call's arguments may fall outside its domain, or None if they cannot.
+
+    DAX documents SQRT of a negative number as an error, and LN / LOG take a positive
+    number. SQL engines return NaN, NULL or an error for these, so a call is translated
+    only when the sign of its argument is known from the expression (see ``_known_sign``).
+    POWER's base "can be any real number", but DAX documents no result for a negative
+    base with a fractional exponent or for zero with a negative exponent, so a POWER is
+    translated only for a positive base or a positive whole-number exponent (for which
+    every base has a defined result).
+    """
+    name, args = node.name, node.args
+    if name in ("SQRT", "SQRTPI"):
+        # SQRTPI(x) is translated as SQRT(x * PI()), so it has the domain of SQRT.
+        if _known_sign(args[0], variables) is None:
+            return (
+                f"{name} of a number that may be negative: DAX raises an error for a negative "
+                "number, where SQL engines return NaN, NULL or an error (translated for a "
+                "literal >= 0, ABS(...) or a variable holding one)"
+            )
+    elif name in ("LN", "LOG10", "LOG"):
+        if _known_sign(args[0], variables) != "positive":
+            return (
+                f"{name} of a number that may be zero or negative: DAX documents a positive "
+                "number, and SQL engines return NaN, NULL or an error for zero or a negative "
+                "number (translated for a positive literal or a variable holding one)"
+            )
+        if name == "LOG" and len(args) == 2:
+            base = args[1]
+            if not (isinstance(base, Number) and float(base.text) > 0 and float(base.text) != 1):
+                return (
+                    "LOG with a base that is not a positive literal other than 1: the base "
+                    "must be positive and not 1, which SQL engines reject as a divisor"
+                )
+    elif name == "POWER":
+        exponent = args[1]
+        whole = isinstance(exponent, Number) and _INTEGER.fullmatch(exponent.text)
+        if whole and int(exponent.text) >= 1:
+            return None
+        if _known_sign(args[0], variables) != "positive":
+            return (
+                "POWER of a base that may be zero or negative with an exponent that is not a "
+                "positive whole-number literal: DAX documents no result for a negative base "
+                "with a fractional exponent or for zero with a negative exponent, where SQL "
+                "engines return NaN, NULL, Infinity or an error (translated for a positive "
+                "base, or a positive whole-number literal exponent)"
+            )
+    return None
 
 
 def _wrap(fragment, precedence, strict=False):

@@ -577,16 +577,8 @@ def test_silent_key_loss_is_lossy_even_without_warnings(matrix):
     )  # LOSSY is reported, not an automatic blocker.
 
 
-def test_silent_extension_move_is_lossy_even_without_warnings(matrix):
+def _pair_with_returned_model(matrix, before, after):
     converter, _, path = matrix
-    before = deepcopy(MODEL)
-    before["datasets"][0]["fields"][0]["nonportable_extensions"] = [
-        {"vendor_name": "CUBE", "data": {}}
-    ]
-    after = deepcopy(before)
-    after["datasets"][0]["nonportable_extensions"] = after["datasets"][0]["fields"][0].pop(
-        "nonportable_extensions"
-    )
     payload = path / "returned.json"
     payload.write_text(json.dumps(after))
     target = replace(
@@ -600,18 +592,88 @@ def test_silent_extension_move_is_lossy_even_without_warnings(matrix):
         ],
     )
     runner = Runner(ROOT, Manifest({"beta": target}, {}), path / "results")
+    source_path = path / "source.json"
+    source_path.write_text(json.dumps(before))
+    source, before = runner.source("canonical", "orders", source_path)
+    assert source["validation"] == {"errors": [], "warnings": []}
     case = runner.pair(
-        {"id": "alpha--orders"},
+        source,
         before,
         target,
         {
-            "id": "alpha--orders--to--beta",
+            "id": "canonical--orders--to--beta",
             "grade": "OK",
             "diagnostics": [],
             "output": str(path / "results/native.json"),
             "native_gate": {"grade": "SKIP"},
         },
     )
+    assert case["validation"] == {"errors": [], "warnings": []}
+    return case
+
+
+@pytest.mark.parametrize(
+    ("initial", "returned", "grade"),
+    [
+        ("OneToOne", "ManyToOne", "LOSSY"),
+        ("OneToOne", None, "LOSSY"),
+        ("OneToMany", None, "LOSSY"),
+        ("ManyToOne", None, "OK"),
+        ("OneToOne", "OneToOne", "OK"),
+    ],
+)
+def test_pair_compares_effective_relationship_cardinality(matrix, initial, returned, grade):
+    before = yaml.safe_load(
+        (ROOT / "interop/fixtures/contracts/keys-joined/input.yaml").read_text()
+    )
+    relationship = before["relationships"][0]
+    # Both endpoints must cover a key for all three cardinalities to validate.
+    relationship["from_columns"] = ["order_id"]
+    relationship["cardinality"] = initial
+    after = deepcopy(before)
+    if returned is None:
+        del after["relationships"][0]["cardinality"]
+    else:
+        after["relationships"][0]["cardinality"] = returned
+
+    case = _pair_with_returned_model(matrix, before, after)
+    assert case["grade"] == grade
+    assert not case["diagnostics"]
+    changes = case["inventory_changes"]
+    join = ["relationship", "orders", "customer", "order_id=customer_id"]
+    assert changes["removed"] == ([join + [initial]] if grade == "LOSSY" else [])
+    assert changes["added"] == ([join + [returned or "ManyToOne"]] if grade == "LOSSY" else [])
+
+
+def test_relationship_comparison_preserves_composite_column_pairs():
+    relationship = {
+        "name": "orders_to_customer",
+        "from": "orders",
+        "to": "customer",
+        "from_columns": ["customer_id", "region"],
+        "to_columns": ["id", "region_code"],
+    }
+    before = {"relationships": [relationship]}
+    after = deepcopy(before)
+    join = after["relationships"][0]
+    join["from_columns"].reverse()
+    assert compare_inventory(before, after)["removed"]
+    join["to_columns"].reverse()
+    assert not compare_inventory(before, after)["removed"]
+    join["to"] = "archived_customer"
+    assert compare_inventory(before, after)["removed"]
+
+
+def test_silent_extension_move_is_lossy_even_without_warnings(matrix):
+    before = deepcopy(MODEL)
+    before["datasets"][0]["fields"][0]["nonportable_extensions"] = [
+        {"vendor_name": "CUBE", "data": {}}
+    ]
+    after = deepcopy(before)
+    after["datasets"][0]["nonportable_extensions"] = after["datasets"][0]["fields"][0].pop(
+        "nonportable_extensions"
+    )
+    case = _pair_with_returned_model(matrix, before, after)
     assert case["grade"] == "LOSSY"
     assert not case["diagnostics"]
     assert case["inventory_before"] == case["inventory_after"]

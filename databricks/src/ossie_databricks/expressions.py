@@ -27,6 +27,7 @@ original text or fails; it never writes a translation that is not verified.
 """
 
 import re
+from collections.abc import Callable
 
 import sqlglot
 from sqlglot import exp
@@ -365,7 +366,7 @@ def translate(tree: exp.Expression, target: str) -> str:
     if target == DATABRICKS:
         return databricks_sql(databricks_tree(tree))
     _check_verified(tree, target)
-    return tree.copy().transform(_to_ossie).sql(dialect=_OssieSql)
+    return _rewrite(tree, _to_ossie).sql(dialect=_OssieSql)
 
 
 def _check_verified(tree: exp.Expression, target: str) -> None:
@@ -382,12 +383,49 @@ def databricks_tree(tree: exp.Expression) -> exp.Expression:
     `CURRENT_DATE()` as `CURRENT_DATE`, and an exact percentile as `PERCENTILE_APPROX`.
     """
     _check_verified(tree, DATABRICKS)
-    return tree.copy().transform(_to_databricks)
+    return _rewrite(tree, _to_databricks)
+
+
+def _rewrite(
+    tree: exp.Expression, rewrite: Callable[[exp.Expression], exp.Expression]
+) -> exp.Expression:
+    """A copy of `tree` with `rewrite` applied to each node, the arguments of a node first.
+
+    `Expression.transform` visits a node before its arguments and does not descend into a
+    node that the function replaced, so the arguments of a rewritten call would keep their
+    original form: a datetime format inside DATEDIFF, for example.
+    """
+    root = tree.copy()
+    for node in reversed(list(root.dfs())):
+        new = rewrite(node)
+        if new is node:
+            continue
+        if node is root:
+            root = new
+        else:
+            node.replace(new)
+    return root
 
 
 def databricks_sql(tree: exp.Expression, pretty: bool = False) -> str:
     """Print a Databricks tree, or a statement that holds Databricks trees."""
     return tree.sql(dialect=_DatabricksSql, pretty=pretty)
+
+
+def canonical_databricks(text: str, dialect: str) -> str:
+    """The Databricks meaning of `text`, in a form that compares equal for equal meanings.
+
+    Both sides of a comparison go through the same path: `text` is read in `dialect` and put in
+    its Databricks form with `databricks_tree`, then printed. Layout is normalised by the
+    printer. Databricks names are case-insensitive, so each identifier is lower-cased and a
+    quote that Databricks does not need is dropped. String literals keep their case.
+    Raises `Untranslatable` when `text` has no verified Databricks form.
+    """
+    tree = databricks_tree(parse(text, dialect))
+    for identifier_node in tree.find_all(exp.Identifier):
+        identifier_node.set("this", identifier_node.this.lower())
+        _drop_unneeded_quotes(identifier_node)
+    return databricks_sql(tree)
 
 
 def _drop_unneeded_quotes(node: exp.Identifier) -> None:
