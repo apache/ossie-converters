@@ -696,6 +696,48 @@ def test_converter_subset_filters_document_targets(tmp_path, monkeypatch):
     )
 
 
+def _prepared_runner(tmp_path, converter):
+    target = converter.name
+    runner = Runner(ROOT, Manifest({target: converter}, {}), tmp_path, prepare=False)
+    runner.report["preparations"][target] = runner.prepare(converter)
+    return runner
+
+
+@pytest.mark.integration
+@pytest.mark.skipif(
+    os.environ.get("OSSIE_INTEROP_INTEGRATION") != "1",
+    reason="set OSSIE_INTEROP_INTEGRATION=1 with prepared converters and Java 21+",
+)
+@pytest.mark.parametrize("name", ["dialect-databricks-only", "dialect-snowflake-only"])
+def test_cube_reports_warehouse_fallback_for_every_expression(tmp_path, name):
+    manifest = load_manifest(ROOT / "interop/manifest.yaml", ROOT)
+    contract = manifest.document_regressions[name]
+    runner = _prepared_runner(tmp_path, manifest.converters["cube"])
+    result = runner.document_regression(name, contract, "cube")
+
+    assert result["grade"] == "LOSSY", json.dumps(result, indent=2)
+    assert result["input_assertions"]["grade"] == "OK"
+    assert result["assertions"]["grade"] == "OK"
+    assert not result["inventory_changes"]["removed"]
+    assert not result["inventory_changes"]["added"]
+    for stage in ("input_validation", "validation"):
+        assert result[stage] == {"errors": [], "warnings": []}
+
+    oracle = contract.assertions
+    expected = [f"{ds}.{field}" for ds, fields in oracle["datasets"].items() for field in fields]
+    expected.extend(f"metric '{metric}'" for metric in oracle["metrics"])
+    scopes = []
+    for diagnostic in result["diagnostics"]:
+        assert diagnostic["converter"] == "cube"
+        assert diagnostic["severity"] == "WARNING"
+        assert diagnostic["code"] == "APPROXIMATED"
+        assert diagnostic["stage"].endswith("/conversion/export")
+        message = diagnostic["message"]
+        assert f"--dialect {oracle['dialect']}" in message
+        scopes.append(message.removeprefix("[APPROXIMATED] ").split(":", 1)[0])
+    assert sorted(scopes) == sorted(expected)
+
+
 @pytest.mark.integration
 @pytest.mark.skipif(
     os.environ.get("OSSIE_INTEROP_INTEGRATION") != "1",
@@ -723,13 +765,13 @@ def test_converter_subset_filters_document_targets(tmp_path, monkeypatch):
 )
 def test_real_converter_preserves_declared_document_contracts(tmp_path, name, target):
     manifest = load_manifest(ROOT / "interop/manifest.yaml", ROOT)
-    runner = Runner(
-        ROOT,
-        Manifest({target: manifest.converters[target]}, {}),
-        tmp_path,
-        prepare=False,
-    )
-    runner.report["preparations"][target] = runner.prepare(manifest.converters[target])
+    converter = manifest.converters[target]
+    if target == "cube" and name in {"dialect-databricks-only", "dialect-snowflake-only"}:
+        dialect = manifest.document_regressions[name].assertions["dialect"]
+        converter = replace(
+            converter, export_command=[*converter.export_command, "--dialect", dialect]
+        )
+    runner = _prepared_runner(tmp_path, converter)
     result = runner.document_regression(
         name, manifest.document_regressions[name], target
     )
