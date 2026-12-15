@@ -106,7 +106,7 @@ class TestSchoolGraph:
         ddl = """CREATE PROPERTY GRAPH graph_db.G
         NODE TABLES (
           graph_db.Account KEY(id)
-          PROPERTIES (id, MEASURE(SUM(balance)) AS total OPTIONS(extensions=[('unit', 'USD')]))
+          PROPERTIES (id, balance, MEASURE(SUM(balance)) AS total OPTIONS(extensions=[('unit', 'USD')]))
         )"""
         with pytest.warns(UserWarning, match="BIGQUERY extension vendor"):
             model = _convert(ddl)
@@ -201,6 +201,73 @@ class TestSchoolGraph:
         )"""
         with pytest.raises(BigQueryConversionError, match="Circular BigQuery measure"):
             _convert(circular)
+
+    def test_rejects_measure_referencing_undeclared_graph_property(self):
+        ddl = """CREATE PROPERTY GRAPH graph_db.G NODE TABLES (
+          graph_db.Account KEY(id)
+          PROPERTIES (id, MEASURE(SUM(unlisted_amount)) AS total)
+        )"""
+        with pytest.raises(
+            BigQueryConversionError,
+            match="not declared as a graph property",
+        ):
+            _convert(ddl)
+
+    def test_rejects_metric_name_that_collides_with_key_field(self):
+        ddl = """CREATE PROPERTY GRAPH graph_db.G NODE TABLES (
+          graph_db.Department KEY(id)
+          PROPERTIES (name, MEASURE(COUNT(name)) AS id)
+        )"""
+        with pytest.raises(
+            BigQueryConversionError,
+            match="both a field and a metric named 'id'",
+        ):
+            _convert(ddl)
+
+    def test_rejects_metric_name_that_collides_with_relationship_field(self):
+        ddl = """CREATE PROPERTY GRAPH graph_db.G
+        NODE TABLES (
+          graph_db.Department KEY(id)
+            PROPERTIES (id, MEASURE(COUNT(id)) AS owner_id),
+          graph_db.Owner KEY(id) PROPERTIES(id)
+        )
+        EDGE TABLES (
+          graph_db.Department AS DepartmentOwner
+            SOURCE KEY(id) REFERENCES Department(id)
+            DESTINATION KEY(owner_id) REFERENCES Owner(id)
+            NO PROPERTIES
+        )"""
+        with pytest.raises(
+            BigQueryConversionError,
+            match="both a field and a metric named 'owner_id'",
+        ):
+            _convert(ddl)
+
+    def test_reports_field_and_measure_name_collision_clearly(self):
+        ddl = """CREATE PROPERTY GRAPH graph_db.G NODE TABLES (
+          graph_db.Account KEY(id)
+          PROPERTIES (name, MEASURE(COUNT(name)) AS name)
+        )"""
+        with pytest.raises(
+            BigQueryConversionError,
+            match="defines both a field and a measure named 'name'",
+        ):
+            _convert(ddl)
+
+    def test_property_measure_does_not_warn_for_unmatched_rows(self):
+        ddl = """CREATE PROPERTY GRAPH graph_db.G NODE TABLES (
+          graph_db.Department KEY(id)
+            PROPERTIES (
+              id,
+              COALESCE(budget, 0) AS budget_or_zero,
+              MEASURE(AVG(budget_or_zero)) AS average_budget
+            )
+        )"""
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            _convert(ddl)
+
+        assert not any("unmatched rows" in str(item.message) for item in caught)
 
     @pytest.mark.parametrize(
         "expression, message",
@@ -340,6 +407,31 @@ class TestSchoolGraph:
             "Orders", "Customers"
         ]
         assert "relationships" not in model
+
+    def test_imports_bigquery_information_schema_aliases_with_hyphenated_project_ids(self):
+        ddl = """CREATE PROPERTY GRAPH `project-1.graphs.Graph`
+        NODE TABLES (
+          `project-1.data.Account` AS project-1.data.Account
+            KEY(id) PROPERTIES(id),
+          `project-1.data.Merchant` AS project-1.data.Merchant
+            KEY(id) PROPERTIES(id)
+        )
+        EDGE TABLES (
+          `project-1.data.Purchase` AS project-1.data.Purchase
+            KEY(purchase_id)
+            SOURCE KEY(account_id) REFERENCES project-1.data.Account(id)
+            DESTINATION KEY(merchant_id) REFERENCES project-1.data.Merchant(id)
+            NO PROPERTIES
+        )"""
+        model = _convert(ddl)
+
+        assert [dataset["name"] for dataset in model["datasets"]] == [
+            "Account",
+            "Merchant",
+            "Purchase",
+        ]
+        assert model["relationships"][0]["to"] == "Account"
+        assert model["relationships"][1]["to"] == "Merchant"
 
     def test_node_keys_remain_fields_when_not_listed_as_properties(self):
         ddl = """CREATE PROPERTY GRAPH bank.Graph

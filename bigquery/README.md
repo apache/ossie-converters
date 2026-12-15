@@ -84,8 +84,11 @@ named properties and key or relationship columns are emitted, with a warning.
 Custom graph labels are not represented in v1; their properties are combined on
 the dataset and a warning is emitted. BigQuery property `extensions` are omitted
 with a warning because Ossie has no `BIGQUERY` extension vendor yet. Measures
-using `COALESCE`, `IFNULL`, `IF`, or `CASE` are also warned: BigQuery can count
-the null rows introduced by `GRAPH_EXPAND`, while Ossie measures exclude them.
+that use `COALESCE`, `IFNULL`, `IF`, or `CASE` inside the aggregate are warned:
+BigQuery can count the null rows introduced by `GRAPH_EXPAND`, while Ossie
+measures exclude them. When a measure references a declared property containing
+one of these expressions, no warning is needed: BigQuery evaluates that property
+on the element table's rows, so unmatched rows do not contribute.
 
 Ontology and mapping documents, query translation, BigQuery export, and lossless
 round-tripping are outside this importer.

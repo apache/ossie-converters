@@ -57,10 +57,12 @@ CREATE OR REPLACE PROPERTY GRAPH university.SchoolGraph
   )
   EDGE TABLES (
     university.Department AS CollegeDept
+      KEY (dept_id)
       SOURCE KEY (college_id) REFERENCES College (college_id)
       DESTINATION KEY (dept_id) REFERENCES Department (dept_id)
       NO PROPERTIES,
     university.Course AS DeptCourse
+      KEY (course_id)
       SOURCE KEY (dept_id) REFERENCES Department (dept_id)
       DESTINATION KEY (course_id) REFERENCES Course (course_id)
       NO PROPERTIES

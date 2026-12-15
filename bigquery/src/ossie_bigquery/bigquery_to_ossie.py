@@ -86,6 +86,11 @@ class _Element:
             for prop in group.properties:
                 key = prop.name.casefold()
                 previous = result.get(key)
+                if previous and previous.is_measure != prop.is_measure:
+                    raise BigQueryConversionError(
+                        f"Element '{self.name}' defines both a field and a measure "
+                        f"named '{prop.name}'"
+                    )
                 if previous and previous != prop:
                     raise BigQueryConversionError(
                         f"Element '{self.name}' defines property '{prop.name}' "
@@ -144,22 +149,59 @@ class _DdlParser:
 
     def identifier(self, context):
         first = self.take()
-        token = first
-        if token.token_type.name not in {"IDENTIFIER", "VAR"}:
+        if first.token_type.name not in {"IDENTIFIER", "VAR"}:
             raise BigQueryConversionError(
-                f"Expected {context} identifier, found '{token.text}'"
+                f"Expected {context} identifier, found '{first.text}'"
             )
-        parts = [token.text]
-        last = token
-        while self.peek() and self.peek().token_type.name == "DOT":
-            self.take()
-            last = self.take()
-            if last.token_type.name not in {"IDENTIFIER", "VAR"}:
+        parts = [first.text]
+        last = first
+        while self.peek():
+            token = self.peek()
+            if token.token_type.name == "DASH":
+                parts.append(self.take().text)
+                last = self.take()
+            elif token.token_type.name == "DOT":
+                parts.append(self.take().text)
+                last = self.take()
+            elif last.token_type.name == "NUMBER" and last.text.endswith("."):
+                last = self.take()
+            else:
+                break
+            if last.token_type.name not in {"IDENTIFIER", "VAR", "NUMBER"}:
                 raise BigQueryConversionError(
                     f"Expected {context} identifier after '.', found '{last.text}'"
                 )
             parts.append(last.text)
-        return ".".join(parts), self._raw([first, last])
+        return "".join(parts), self._raw([first, last])
+
+    def element_alias(self):
+        """Read an alias from DDL, including BigQuery's unquoted table paths."""
+        start = self.index
+        clause_words = {
+            "KEY",
+            "SOURCE",
+            "DESTINATION",
+            "LABEL",
+            "DEFAULT",
+            "NO",
+            "PROPERTIES",
+        }
+        while self.peek():
+            token = self.peek()
+            is_clause = (
+                token.token_type.name in {"VAR", "IDENTIFIER", "ALIAS"}
+                and token.text.upper() in clause_words
+            )
+            if is_clause or token.token_type.name in {
+                "COMMA",
+                "R_PAREN",
+                "SEMICOLON",
+            }:
+                break
+            self.take()
+        if self.index == start:
+            raise BigQueryConversionError("Expected an element alias after AS")
+        return _last_path_part(self._raw(self.tokens[start:self.index]))
 
     def _raw(self, tokens):
         if not tokens:
@@ -244,7 +286,7 @@ class _DdlParser:
         table, table_raw = self.identifier("table")
         alias = None
         if self.accept("AS"):
-            alias, _ = self.identifier("element alias")
+            alias = self.element_alias()
         name = alias or _last_path_part(table)
         element = _Element(table, table_raw, name, is_edge=is_edge)
 
@@ -566,15 +608,14 @@ def _canonical_table(identifier):
     return identifier.strip("`").casefold()
 
 
-def _property_fields(element):
+def _property_fields(properties):
     fields = {}
     metrics = {}
-    for prop in element.properties.values():
+    for key, prop in properties.items():
         target = metrics if prop.is_measure else fields
-        key = prop.name.casefold()
         if key in target:
             raise BigQueryConversionError(
-                f"Element '{element.name}' defines '{prop.name}' more than once"
+                f"Element defines '{prop.name}' more than once"
             )
         target[key] = prop
     return fields, metrics
@@ -586,37 +627,37 @@ def _ensure_field(fields, name):
         fields[key] = _Property(name, name)
 
 
+def _validate_field_metric_names(dataset):
+    field_names = {field["name"].casefold() for field in dataset["fields"]}
+    for metric in dataset.get("metrics", ()):
+        if metric["name"].casefold() in field_names:
+            raise BigQueryConversionError(
+                f"Dataset '{dataset['name']}' defines both a field and a metric "
+                f"named '{metric['name']}'"
+            )
+
+
 def _expand_metric_expression(prop, properties, metric_asts, stack):
     parsed = _parse_sql(prop.expression, f"measure '{prop.name}'")
     _validate_measure_expression(prop.name, parsed)
     expanded = _inline_measure_references(parsed, metric_asts, stack)
 
-    def qualify_source_columns(node):
-        if not isinstance(node, exp.Column):
-            return node
-        if node.db or node.catalog:
-            raise BigQueryConversionError(
-                f"Measure '{prop.name}' uses a multi-part column reference that Ossie cannot represent"
-            )
-        if not node.table:
-            return node
-        if node.table.casefold() != "source":
-            raise BigQueryConversionError(
-                f"Measure '{prop.name}' qualifies column '{node.name}' with unsupported table '{node.table}'"
-            )
-        return node
-
-    # Ossie permits `source.column` for a base-table column, while every other
-    # unqualified name must resolve to a declared dataset field.
+    # BigQuery measures can only reference properties exposed by the graph.
     def resolve_columns(node):
         if not isinstance(node, exp.Column):
             return node
-        if node.table:
-            return qualify_source_columns(node)
-        if node.name.casefold() in properties:
-            node.set("this", exp.to_identifier(properties[node.name.casefold()].name))
-            return node
-        node.set("table", exp.to_identifier("source"))
+        if node.db or node.catalog or (node.table and node.table.casefold() != "source"):
+            raise BigQueryConversionError(
+                f"Measure '{prop.name}' uses unsupported qualified column '{node.sql()}'"
+            )
+        key = node.name.casefold()
+        if key not in properties:
+            raise BigQueryConversionError(
+                f"Measure '{prop.name}' references '{node.name}', which is not "
+                "declared as a graph property"
+            )
+        if not node.table:
+            node.set("this", exp.to_identifier(properties[key].name))
         return node
 
     resolved = expanded.transform(resolve_columns, copy=True)
@@ -730,7 +771,11 @@ def _field_document(prop):
 
 
 def _dataset_document(element, name=None, required_columns=()):
-    fields, measures = _property_fields(element)
+    properties = element.properties
+    fields, measures = _property_fields(properties)
+    declared_fields = {
+        key: prop for key, prop in properties.items() if not prop.is_measure
+    }
     for column in [*(element.key or ()), *required_columns]:
         _ensure_field(fields, column)
 
@@ -771,7 +816,7 @@ def _dataset_document(element, name=None, required_columns=()):
         result["metrics"] = []
         for key, prop in measures.items():
             parsed = _parse_sql(prop.expression, f"measure '{prop.name}'")
-            expanded = _expand_metric_expression(prop, fields, asts, [key])
+            expanded = _expand_metric_expression(prop, declared_fields, asts, [key])
             output = {
                 "name": prop.name,
                 "expression": {
@@ -810,6 +855,7 @@ def _dataset_document(element, name=None, required_columns=()):
                     stacklevel=3,
                 )
             result["metrics"].append(output)
+    _validate_field_metric_names(result)
     return result
 
 
@@ -860,6 +906,7 @@ def _add_relationship_fields(dataset, columns):
         if column.casefold() not in known:
             dataset["fields"].append(_field_document(_Property(column, column)))
             known.add(column.casefold())
+    _validate_field_metric_names(dataset)
 
 
 def _edge_relationships(edge, nodes, datasets, relationships, used_relationship_names):
