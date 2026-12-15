@@ -284,15 +284,8 @@ class OssieToMSIConverter:
             (self._defaults_from_extensions(main_dataset.nonportable_extensions) or
              PydanticSemanticModelDefaults(agg_time_dimension="")).agg_time_dimension or None
         )
-        primary_entity = self._primary_entity_from_extensions(main_dataset.nonportable_extensions) or (
-            main_dataset.primary_key[0] if main_dataset.primary_key and len(main_dataset.primary_key) == 1 else None
-        )
-        # The entity each related dataset is reached through. MetricFlow joins on entities of the same name,
-        # from this dataset's foreign entity to a key of the related one, so a relationship only counts when
-        # it is many-to-one or one-to-one on one column with the same name on both sides, and that column is
-        # the related dataset's primary or unique key. A dataset reached by two relationships has none.
-        # Key columns match field names case-insensitively, as in entity classification; entities are named
-        # after the fields, so the field must have the same name in both datasets.
+        # Key columns match field names case-insensitively, as in entity classification, and entities are
+        # named after the fields.
         def folded(columns: Optional[List[str]]) -> List[str]:
             return [name.casefold() for name in columns or []]
 
@@ -303,6 +296,26 @@ class OssieToMSIConverter:
                 return column
             matches = [name for name in names if name.casefold() == column.casefold()]
             return matches[0] if len(matches) == 1 else None
+
+        def key_entities(dataset: OssieDataset) -> Set[str]:
+            # The entities a dataset declares as its primary or unique key (or its stored primary entity).
+            keys = set(folded(dataset.primary_key))
+            for unique_key in dataset.unique_keys or []:
+                keys.update(folded(unique_key))
+            names = {f.name for f in dataset.fields or [] if f.name.casefold() in keys}
+            stored = self._primary_entity_from_extensions(dataset.nonportable_extensions)
+            return names | ({stored} if stored else set())
+
+        primary_entity = self._primary_entity_from_extensions(main_dataset.nonportable_extensions) or (
+            field_named(main_dataset, main_dataset.primary_key[0])
+            if main_dataset.primary_key and len(main_dataset.primary_key) == 1
+            else None
+        )
+        # The entity each related dataset is reached through. MetricFlow joins on entities of the same name,
+        # from this dataset's foreign entity to a key of the related one, so a relationship only counts when
+        # it is many-to-one or one-to-one on one column with the same name on both sides, and that column is
+        # the related dataset's primary or unique key. A dataset reached by two relationships has none, and
+        # so has an entity that another dataset also declares as a key: the reference would be ambiguous.
 
         relationships_to: Dict[str, List[OssieRelationship]] = {}
         for relationship in getattr(self, "_relationships", []):
@@ -325,7 +338,12 @@ class OssieToMSIConverter:
             ):
                 continue
             entity = field_named(main_dataset, relationship.from_columns[0])
-            if entity is not None and entity == field_named(target, relationship.to_columns[0]):
+            if (
+                entity is not None
+                and entity == field_named(target, relationship.to_columns[0])
+                and [dataset.name for dataset in datasets if dataset.name != main and entity in key_entities(dataset)]
+                == [related]
+            ):
                 entity_to[related] = entity
 
         def conjuncts(node: exp.Expression) -> List[exp.Expression]:

@@ -194,11 +194,12 @@ and a metric's aggregation time dimension as `{"agg_time_dimension": "..."}` on 
   naming its declared dataset and field names, becomes a metric filter through that
   entity when MetricFlow can join through it: a `ManyToOne` or `OneToOne` relationship
   on one column with the same name on both sides, the related dataset's primary or
-  unique key (key columns match field names case-insensitively, as for entities), e.g.
+  unique key (key columns match field names case-insensitively, as for entities), and
+  no other dataset keys on that entity, e.g.
   `customers.region = 'EMEA'` becomes `{{ Dimension('customer_id__region') }} = 'EMEA'`.
   The value's own aggregation time dimension in such a condition becomes
   `{{ TimeDimension('metric_time', 'day') }}`, and its other fields need the dataset's
-  primary entity (from the dataset key or a `DBT` `primary_entity` entry); conditions
+  primary entity (from the dataset key's field or a `DBT` `primary_entity` entry); conditions
   on the value's own dataset alone stay in the `CASE`. MetricFlow applies a filter before
   aggregating, so a group with no matching rows is left out of a grouped result instead of
   returned with 0 (`COUNT`) or NULL; every other group and the total are unchanged. Each such

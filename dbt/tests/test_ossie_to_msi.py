@@ -2317,6 +2317,68 @@ class TestJoinedFilterConditions:
             assert metric is not None
             assert [f.where_sql_template for f in metric.filter.where_filters] == [expected]
 
+    @pytest.mark.parametrize(
+        ("key", "expected"),
+        [
+            # customers_snapshot also keys on customer_id: import could not tell which dataset customer_id__region is.
+            ({"primary_key": ["customer_id"]}, None),
+            ({"unique_keys": [["customer_id"]]}, None),
+            ({"primary_key": ["CUSTOMER_ID"]}, None),
+            # customer_id is only a column of customers_snapshot, not a key: the reference stays unambiguous.
+            ({"primary_key": ["snapshot_id"]}, "{{ Dimension('customer_id__region') }} = 'EMEA'"),
+        ],
+    )
+    def test_entity_that_another_dataset_also_keys_on_is_dropped(self, key: dict, expected: Optional[str]) -> None:
+        doc = self._doc("SUM(CASE WHEN customers.region = 'EMEA' THEN orders.amount END)")
+        snapshot = _ossie_dataset(
+            "customers_snapshot",
+            fields=[_ossie_field("snapshot_id"), _ossie_field("customer_id"), _ossie_field("region")],
+            nonportable_extensions=[],
+        ).model_copy(update=key)
+        doc = doc.model_copy(update={"datasets": [*doc.datasets, snapshot]})
+
+        result, metric = self._converted(doc)
+
+        if expected is None:
+            assert metric is None
+            assert ConverterIssue(ConverterIssueType.UNSUPPORTED_METRIC_EXPRESSION, "filtered_revenue") in result.issues
+        else:
+            assert metric is not None
+            assert [f.where_sql_template for f in metric.filter.where_filters] == [expected]
+            again = OssieToMSIConverter().convert(MSIToOssieConverter().convert(result.output).output)
+            assert [
+                f.where_sql_template
+                for m in again.output.metrics
+                if m.name == "filtered_revenue"
+                for f in m.filter.where_filters
+            ] == [expected]
+
+    def test_own_column_resolves_through_the_primary_key_field_name(self) -> None:
+        # As for related datasets: the primary entity is named after the field, whatever the key's case.
+        doc = self._doc(
+            "SUM(CASE WHEN orders.channel = customers.region THEN orders.amount END)", primary_entity=None
+        )
+        doc = doc.model_copy(
+            update={
+                "datasets": [
+                    d.model_copy(update={"fields": [_ossie_field("order_id"), *d.fields], "primary_key": ["ORDER_ID"]})
+                    if d.name == "orders"
+                    else d
+                    for d in doc.datasets
+                ]
+            }
+        )
+        expected = ["{{ Dimension('order_id__channel') }} = {{ Dimension('customer_id__region') }}"]
+
+        result, metric = self._converted(doc)
+
+        assert metric is not None
+        assert [f.where_sql_template for f in metric.filter.where_filters] == expected
+        again = OssieToMSIConverter().convert(MSIToOssieConverter().convert(result.output).output)
+        metric = next(m for m in again.output.metrics if m.name == "filtered_revenue")
+        assert [f.where_sql_template for f in metric.filter.where_filters] == expected
+        assert not SemanticManifestValidator().validate_semantic_manifest(again.output).errors
+
     def test_related_column_that_is_not_a_key_of_the_related_dataset_is_still_dropped(self) -> None:
         doc = self._doc("SUM(CASE WHEN customers.region = 'EMEA' THEN orders.amount END)")
         doc = doc.model_copy(
