@@ -150,6 +150,18 @@ def test_preparation_rejects_legacy_or_unexpected_export(model, mutation):
         prepare_model(yaml.safe_dump(model), DEFAULT_SOURCE)
 
 
+def test_projection_uses_native_field_sql_and_rejects_ansi_only(prepared, tmp_path):
+    field = prepared["datasets"][0]["fields"][0]
+    entries = [{"dialect": "ANSI_SQL", "expression": "other_column"}]
+    field["expression"] = {"nonportable_dialects": entries}
+    write_deployment(prepared, tmp_path)
+    with pytest.raises(LiveCheckError, match="Databricks or portable expression"):
+        deployment_plan(prepared, tmp_path, "catalog.scratch", "test")
+    entries.append({"dialect": "DATABRICKS", "expression": "id"})
+    assets = deployment_plan(prepared, tmp_path, "catalog.scratch", "test")
+    assert "SELECT `id`," in assets[0]["projection"]
+
+
 def test_deployment_binds_all_datasets_to_unique_run_assets(prepared, assets, tmp_path):
     assert {a["dataset"] for a in assets} == DATASETS
     assert all(
@@ -521,32 +533,21 @@ def test_matrix_requires_live_check_only_when_opted_in(tmp_path, monkeypatch):
 )
 def test_real_cube_import_and_current_databricks_deploy_without_warehouse(tmp_path):
     manifest = load_manifest(ROOT / "interop/manifest.yaml", ROOT)
-    input_path = tmp_path / "cube.ossie.yaml"
+    runner = Runner(ROOT, manifest, tmp_path, live_databricks=True, prepare=False)
+    for name in ("cube", "databricks"):
+        runner.report["preparations"][name] = runner.prepare(manifest.converters[name])
+    source, data = runner.source(
+        "cube", "tpcds", manifest.converters["cube"].fixtures["tpcds"]
+    )
+    assert data, source
+    export = runner.acceptance(source, data, manifest.converters["databricks"])
+    assert export["grade"] in {"OK", "LOSSY"}, export
+    prepared = prepare_model(Path(export["output"]).read_text(), DEFAULT_SOURCE)
     environment = {
         k: v
         for k, v in os.environ.items()
         if k not in {"VIRTUAL_ENV", "UV_PROJECT_ENVIRONMENT"}
     }
-    imported = subprocess.run(
-        [
-            "uv",
-            "run",
-            "--no-sync",
-            "ossie-cube",
-            "import",
-            "-i",
-            str(manifest.converters["cube"].fixtures["tpcds"]),
-            "-o",
-            str(input_path),
-        ],
-        cwd=ROOT / "cube",
-        capture_output=True,
-        check=False,
-        text=True,
-        env=environment,
-    )
-    assert imported.returncode == 0, imported.stderr
-    prepared = prepare_model(input_path.read_text(), DEFAULT_SOURCE)
     adapted = tmp_path / "input.ossie.yaml"
     adapted.write_text(yaml.safe_dump(prepared))
     deployed = subprocess.run(

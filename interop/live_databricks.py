@@ -196,11 +196,18 @@ def deployment_plan(model, directory, scratch, token):
         columns = []
         for field in dataset["fields"]:
             expression = field["expression"]
-            sql = expression.get("sql") or next(
-                d["expression"]
-                for d in expression.get("nonportable_dialects", [])
-                if d["dialect"] in ("OSSIE_SQL_2026", "ANSI_SQL")
+            sql = next(
+                (
+                    d["expression"]
+                    for d in expression.get("nonportable_dialects", [])
+                    if d["dialect"] == "DATABRICKS"
+                ),
+                expression.get("sql"),
             )
+            if not sql:
+                raise LiveCheckError(
+                    "TPC-DS field lacks a Databricks or portable expression"
+                )
             parsed = sqlglot.parse_one(sql, read="databricks")
             if (
                 isinstance(parsed, exp.Column)

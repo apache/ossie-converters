@@ -350,6 +350,9 @@ uv run --project interop --locked --with databricks-sdk python -m interop \
   --converters cube,databricks --live-databricks
 ```
 
+With `--live-databricks`, the matrix imports the Cube TPC-DS fixture with
+`--source-dialect DATABRICKS` for all selected targets. This gives the deployment
+native expressions where the default import would supply only `ANSI_SQL`.
 The check passes the matrix's exported **Ossie model** to `ossie-databricks deploy`.
 It reads the generated dataset Metric Views and rewritten Ossie model, checks that
 model-scoped metrics and relationships are preserved, and binds each dataset to

@@ -316,9 +316,14 @@ class Runner:
             if unavailable:
                 _skip(result, unavailable, declared=bool(converter.import_skip))
                 return result, None
+            command = expand(converter.import_command, self.root, path, target)
+            if self.live_databricks and owner == "cube" and fixture == "tpcds":
+                # The live fixture runs on Databricks. Deploy cannot use an
+                # ANSI_SQL-only expression as native warehouse SQL.
+                command.extend(["--source-dialect", "DATABRICKS"])
             stage = self.command(
                 result,
-                expand(converter.import_command, self.root, path, target),
+                command,
                 converter.cwd,
                 target.parent / "import",
                 owner,
