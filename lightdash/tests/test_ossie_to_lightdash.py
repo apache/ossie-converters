@@ -210,6 +210,72 @@ def test_export_prefers_portable_sql_over_an_unrelated_vendor_dialect():
     assert not any(issue.issue_type is ConverterIssueType.DIALECT_UNAVAILABLE for issue in result.issues)
 
 
+@pytest.mark.parametrize(
+    ("sql", "expected"),
+    [
+        ("EXTRACT(DAYOFWEEK FROM d)", "EXTRACT(ISODOW FROM d)"),
+        ("DATE_PART('DayOfWeek', d)", "DATE_PART('isodow', d)"),
+        ("DATE_PART('dayofweek', d) + EXTRACT(dayofweek FROM d)",
+         "DATE_PART('isodow', d) + EXTRACT(ISODOW FROM d)"),
+        ("EXTRACT(/* fiscal */ DAYOFWEEK FROM d)", "EXTRACT(/* fiscal */ ISODOW FROM d)"),
+        ("vendor.date_part('dayofweek', d)", "vendor.date_part('dayofweek', d)"),
+        ("CASE WHEN d IS NULL THEN 'EXTRACT(DAYOFWEEK FROM d)' ELSE 'dayofweek' END",
+         "CASE WHEN d IS NULL THEN 'EXTRACT(DAYOFWEEK FROM d)' ELSE 'dayofweek' END"),
+    ],
+)
+def test_postgres_portable_weekday_dimension(sql, expected):
+    expr = {"sql": sql}
+    assert _export_weekday_dimension(expr, OssieDialect.POSTGRES) == expected
+    assert _export_weekday_dimension(expr, OssieDialect.ANSI_SQL) == sql
+
+
+def test_postgres_weekday_dialect_selection():
+    sql = "EXTRACT(DAYOFWEEK FROM d)"
+    expr = {
+        "sql": sql,
+        "nonportable_dialects": [{"dialect": "OSSIE_SQL_2026", "expression": "wrong_column"}],
+    }
+    assert _export_weekday_dimension(expr, OssieDialect.POSTGRES) == "EXTRACT(ISODOW FROM d)"
+    expr["nonportable_dialects"].append({"dialect": "POSTGRES", "expression": "EXTRACT(DOW FROM d)"})
+    assert _export_weekday_dimension(expr, OssieDialect.POSTGRES) == "EXTRACT(DOW FROM d)"
+
+
+def test_postgres_preserves_weekday_in_a_warehouse_fallback():
+    sql = "EXTRACT(DAYOFWEEK FROM d)"
+    expression = {"nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": sql}]}
+    assert _export_weekday_dimension(expression, OssieDialect.POSTGRES) == sql
+
+
+def _weekday_document(expression):
+    return OssieSemanticModel.model_validate({
+        "version": "0.3.0.dev0",
+        "name": "calendar",
+        "datasets": [{"name": "events", "source": "public.events", "fields": [
+            {"name": "d", "datatype": "Date", "dimension": {}, "expression": {"sql": "d"}},
+            {"name": "weekday", "datatype": "Integer", "dimension": {}, "expression": expression},
+        ]}],
+    })
+
+
+def _export_weekday_dimension(expression, dialect):
+    document = _weekday_document(expression)
+    model = OssieToLightdashConverter(dialect).convert(document).output["models"][0]
+    return _column(model, "weekday")["meta"]["dimension"]["sql"]
+
+
+def test_postgres_weekday_in_aggregate_input():
+    document = OssieSemanticModel.model_validate({
+        "version": "0.3.0.dev0",
+        "name": "calendar",
+        "datasets": [{"name": "events", "source": "public.events", "fields": [
+            {"name": "d", "datatype": "Date", "dimension": {}, "expression": {"sql": "d"}},
+        ]}],
+        "metrics": [{"name": "last_weekday", "expression": {"sql": "MAX(EXTRACT(DAYOFWEEK FROM events.d))"}}],
+    })
+    model = OssieToLightdashConverter(OssieDialect.POSTGRES).convert(document).output["models"][0]
+    assert model["meta"]["metrics"]["last_weekday"]["sql"] == "EXTRACT(ISODOW FROM ${TABLE}.d)"
+
+
 class TestOssieToLightdash:
     def test_time_dimension_exports_date_type(self):
         result = OssieToLightdashConverter().convert(_document())
