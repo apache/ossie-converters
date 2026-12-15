@@ -18,18 +18,18 @@
 import copy
 import json
 import os
-from pathlib import Path
 import subprocess
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 import sqlglot
-from sqlglot import exp
 import yaml
+from sqlglot import exp
 
 from interop.live_databricks import (
-    DEFAULT_SOURCE,
     DATASETS,
+    DEFAULT_SOURCE,
     GRAINS,
     MEASURES,
     ROW_COUNT,
@@ -444,6 +444,35 @@ def test_live_lifecycle_checks_all_assets_and_cleans_up_only_created_views(
         assert "5 run-owned" in result["cleanup_error"]
 
 
+@pytest.mark.parametrize("failure", ["timeout", "transport"])
+def test_cleanup_includes_create_with_unknown_outcome(assets, failure):
+    calls = []
+    cancelled = []
+
+    def execute_statement(*, statement, **kwargs):
+        calls.append(statement)
+        if len(calls) == 2:
+            if failure == "transport":
+                raise RuntimeError("response lost")
+            return response(state="RUNNING")
+        return response()
+
+    api = SimpleNamespace(
+        execute_statement=execute_statement, cancel_execution=cancelled.append
+    )
+    result = result_record()
+    if failure == "transport":
+        with pytest.raises(RuntimeError, match="response lost"):
+            compare(api, "warehouse", assets, {}, 0, result)
+    else:
+        compare(api, "warehouse", assets, {}, 0, result)
+        assert cancelled == ["test"]
+        assert "timed out" in result["reason"]
+    assert calls[2:] == [
+        f"DROP VIEW IF EXISTS {asset['target']}" for asset in reversed(assets[:2])
+    ]
+
+
 def test_statement_timeout_cancels_without_exposing_sdk_details(monkeypatch):
     times = iter([0, 2, 3])
     monkeypatch.setattr("interop.live_databricks.time.monotonic", lambda: next(times))
@@ -512,6 +541,7 @@ def test_real_cube_import_and_current_databricks_deploy_without_warehouse(tmp_pa
         ],
         cwd=ROOT / "cube",
         capture_output=True,
+        check=False,
         text=True,
         env=environment,
     )
@@ -536,6 +566,7 @@ def test_real_cube_import_and_current_databricks_deploy_without_warehouse(tmp_pa
         ],
         cwd=ROOT / "databricks",
         capture_output=True,
+        check=False,
         text=True,
         env=environment,
     )
@@ -553,6 +584,7 @@ def test_real_cube_import_and_current_databricks_deploy_without_warehouse(tmp_pa
     if os.environ.get("OSSIE_CUBE_REPO"):
         requests = tmp_path / "requests.json"
         requests.write_text(json.dumps(cube_requests(prepared)))
+        output = tmp_path / "queries.json"
         fixture = manifest.converters["cube"].fixtures["tpcds"]
         files = sorted([*fixture.rglob("*.yml"), *fixture.rglob("*.yaml")])
         compiled = subprocess.run(
@@ -561,15 +593,17 @@ def test_real_cube_import_and_current_databricks_deploy_without_warehouse(tmp_pa
                 str(ROOT / "cube/tools/cube_compile.js"),
                 "--databricks-queries",
                 str(requests),
+                str(output),
                 *map(str, files),
             ],
             cwd=ROOT,
             capture_output=True,
+            check=False,
             text=True,
             env=environment,
         )
         assert compiled.returncode == 0, compiled.stdout + compiled.stderr
-        queries = json.loads(compiled.stdout)
+        queries = json.loads(output.read_text())
         assert set(queries) == set(cube_requests(prepared))
         for sql, params in queries.values():
             assert not params
@@ -584,7 +618,8 @@ def test_real_cube_import_and_current_databricks_deploy_without_warehouse(tmp_pa
 
 
 @pytest.mark.parametrize(
-    "failure", [None, "deploy", "compile", "params", "export", "fields", "binding"]
+    "failure",
+    [None, "deploy", "compile", "params", "sql", "export", "fields", "binding"],
 )
 def test_run_check_uses_current_deploy_before_any_remote_calls(
     model, tmp_path, monkeypatch, failure
@@ -628,11 +663,14 @@ def test_run_check_uses_current_deploy_before_any_remote_calls(
             assert argv[2] == "--databricks-queries"
             requested = json.loads(Path(argv[3]).read_text())
             assert "dataset:store_sales" in requested
-            stdout.write_text(
+            stdout.write_text("Cube compiler diagnostic\n")
+            Path(argv[4]).write_text(
                 json.dumps(
                     {
                         k: [
-                            "SELECT * FROM tpcds.public.store_sales",
+                            "SELECT * FROM ("
+                            if failure == "sql"
+                            else "SELECT * FROM tpcds.public.store_sales",
                             [1] if failure == "params" else [],
                         ]
                         for k in requested
@@ -694,6 +732,9 @@ def test_run_check_uses_current_deploy_before_any_remote_calls(
         else 2
     )
     assert bool(remote) == (failure is None)
+    if failure == "sql":
+        assert "Cube SQL" in result["reason"]
+        assert "SDK" not in result["reason"]
     if not failure:
         assert len([s for s in remote if s.startswith("CREATE")]) == 5
         assert len([s for s in remote if s.startswith("DROP")]) == 5

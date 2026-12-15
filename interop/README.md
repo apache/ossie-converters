@@ -352,9 +352,10 @@ uv run --project interop --locked --with databricks-sdk python -m interop \
 The check passes the matrix's exported **Ossie model** to `ossie-databricks deploy`.
 It reads the generated dataset Metric Views and rewritten Ossie model, checks that
 model-scoped metrics and relationships are preserved, and binds each dataset to
-a uniquely named scratch view. Only views successfully created by this run are
-removed, in reverse order, including after a partial failure. A cleanup failure
-fails the check. `--timeout` also applies to each warehouse statement.
+a uniquely named scratch view. Cleanup runs in reverse order and includes a
+view if its CREATE timed out or the response was lost. It skips a name when
+the warehouse explicitly reports that CREATE failed. A cleanup failure fails
+the check. `--timeout` also applies to each warehouse statement.
 
 Two checks run on the same warehouse:
 

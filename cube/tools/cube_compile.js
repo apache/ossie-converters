@@ -71,9 +71,9 @@ try {
 const { prepareCompiler } = require(path.join(compilerDist, 'compiler/PrepareCompiler'));
 
 const files = process.argv.slice(2);
-const queries = files[0] === '--databricks-queries' ? files.splice(0, 2)[1] : null;
+const [, queries, output] = files[0] === '--databricks-queries' ? files.splice(0, 3) : [];
 if (!files.length) {
-  console.log('usage: cube_compile.js [--databricks-queries <json>] <model file> [...]');
+  console.log('usage: cube_compile.js [--databricks-queries <requests.json> <output.json>] <model file> [...]');
   process.exit(2);
 }
 
@@ -131,7 +131,8 @@ compilers.compiler.compile()
         ...query, timezone: 'UTC', useNativeSqlPlanner: false,
       }).buildSqlAndParams(),
     ]));
-    console.log(JSON.stringify(result));
+    // Keep compiler diagnostics on stdout separate from the machine-readable result.
+    fs.writeFileSync(output, JSON.stringify(result), { flag: 'wx' });
   })
   .catch((e) => {
     // Cube's compile errors are the useful part; the stack is noise here.

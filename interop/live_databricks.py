@@ -22,15 +22,15 @@ Cube supplies model-level SQL; this is not a general Ossie query executor.
 
 import json
 import os
-from pathlib import Path
 import re
 import time
+from pathlib import Path
 from uuid import uuid4
 
 import sqlglot
+import yaml
 from sqlglot import exp
 from sqlglot.errors import SqlglotError
-import yaml
 
 from .execution import succeeded
 
@@ -52,6 +52,10 @@ DATASETS = {"store_sales", "date_dim", "customer", "item", "store"}
 
 class LiveCheckError(Exception):
     pass
+
+
+class _StatementFailed(LiveCheckError):
+    """The warehouse confirmed that a statement did not succeed."""
 
 
 def cube_requests(model=None):
@@ -263,10 +267,15 @@ def bind_query(sql, assets, *, deployed):
         )
         return replacement
 
-    query = sqlglot.parse_one(sql, read="databricks").transform(replace)
-    if not seen:
-        raise LiveCheckError("Cube SQL does not read the expected TPC-DS source")
-    return query.sql(dialect="databricks")
+    try:
+        query = sqlglot.parse_one(sql, read="databricks").transform(replace)
+        if not seen:
+            raise LiveCheckError("Cube SQL does not read the expected TPC-DS source")
+        return query.sql(dialect="databricks")
+    except SqlglotError as error:
+        raise LiveCheckError(
+            f"Could not bind Cube SQL ({type(error).__name__})"
+        ) from error
 
 
 def comparison_sql(cube_sql, candidate_sql, field, measures=MEASURES, prefix=CUBE_VIEW):
@@ -309,7 +318,7 @@ def execute(api, warehouse, sql, timeout):
         response = api.get_statement(response.statement_id)
     if response.status.state.value != "SUCCEEDED":
         # SDK error messages may include connection details and submitted SQL.
-        raise LiveCheckError("Databricks statement " + response.status.state.value)
+        raise _StatementFailed("Databricks statement " + response.status.state.value)
     return response.result.data_array if response.result else None
 
 
@@ -326,17 +335,23 @@ def record_comparison(rows, measures):
 
 
 def compare(api, warehouse, assets, queries, timeout, result):
-    created = []
+    cleanup_targets = []
     stage = "create metric views"
     try:
         for asset in assets:
-            execute(
-                api,
-                warehouse,
-                f"CREATE VIEW {asset['target']} WITH METRICS LANGUAGE YAML AS $$\n{asset['definition']}$$",
-                timeout,
-            )
-            created.append(asset["target"])
+            # A timeout or lost response can follow a successful CREATE. Keep the
+            # UUID-scoped target unless the warehouse confirms failure (e.g. collision).
+            cleanup_targets.append(asset["target"])
+            try:
+                execute(
+                    api,
+                    warehouse,
+                    f"CREATE VIEW {asset['target']} WITH METRICS LANGUAGE YAML AS $$\n{asset['definition']}$$",
+                    timeout,
+                )
+            except _StatementFailed:
+                cleanup_targets.pop()
+                raise
         for asset in assets:
             stage = "check row multiplicity: " + asset["dataset"]
             rows = execute(
@@ -391,10 +406,10 @@ def compare(api, warehouse, assets, queries, timeout, result):
         result.update(grade="FAIL", reason=f"{stage}: {error}")
     finally:
         errors = []
-        for name in reversed(created):
+        for name in reversed(cleanup_targets):
             try:
                 execute(api, warehouse, f"DROP VIEW IF EXISTS {name}", timeout)
-            except Exception as error:
+            except Exception as error:  # noqa: BLE001 - attempt every remaining DROP
                 errors.append(type(error).__name__)
         if errors:
             result["cleanup_error"] = (
@@ -475,6 +490,7 @@ def run_check(runner):
         assets = deployment_plan(model, deployment, scratch, uuid4().hex)
         requests = directory / "cube-requests.json"
         requests.write_text(json.dumps(cube_requests(model), indent=2) + "\n")
+        queries_path = directory / "cube-queries.json"
         fixture = runner.manifest.converters["cube"].fixtures["tpcds"]
         files = sorted([*fixture.rglob("*.yml"), *fixture.rglob("*.yaml")])
         stage = runner.command(
@@ -484,6 +500,7 @@ def run_check(runner):
                 str(runner.root / "cube/tools/cube_compile.js"),
                 "--databricks-queries",
                 str(requests),
+                str(queries_path),
                 *map(str, files),
             ],
             runner.root,
@@ -494,7 +511,7 @@ def run_check(runner):
             raise LiveCheckError(
                 "Cube SQL generation failed; see live-databricks/cube-queries logs"
             )
-        generated = json.loads(Path(stage["stdout"]).read_text())
+        generated = json.loads(queries_path.read_text())
         queries = {}
         for key in cube_requests(model):
             sql, params = generated[key]
@@ -512,7 +529,7 @@ def run_check(runner):
             ) from None
         try:
             api = WorkspaceClient().statement_execution
-        except Exception as error:
+        except Exception as error:  # noqa: BLE001 - redact SDK authentication details
             raise LiveCheckError(
                 f"Databricks authentication failed ({type(error).__name__})"
             ) from None
@@ -527,7 +544,7 @@ def run_check(runner):
         yaml.YAMLError,
     ) as error:
         result.update(grade="FAIL", reason=str(error))
-    except Exception as error:
+    except Exception as error:  # noqa: BLE001 - redact SDK request details
         result.update(
             grade="FAIL",
             reason=f"Databricks SDK request failed ({type(error).__name__})",
