@@ -344,6 +344,19 @@ class TestOssieToMSIFieldClassification:
         assert dim.description == "Order status"
         assert dim.label == "Status"
 
+    def test_display_name_preferred_over_legacy_label(self) -> None:
+        doc = _ossie_doc(
+            datasets=[
+                _ossie_dataset(
+                    "orders",
+                    fields=[_ossie_field("status", display_name="Order Status", label="legacy")],
+                )
+            ]
+        )
+        sm = OssieToMSIConverter().convert(doc).output.semantic_models[0]
+
+        assert sm.dimensions[0].label == "Order Status"
+
 
 class TestOssieToMSIMetricConversion:
     def test_sum_expression_produces_simple_metric(self) -> None:
