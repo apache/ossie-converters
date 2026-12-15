@@ -310,6 +310,28 @@ def test_expression_given_as_top_level_sql():
     assert [(i.element_name, i.detail) for i in issues] == [("csat", "expression has neither sql nor nonportable_dialects")]
 
 
+def test_registry_export_reports_an_opaque_only_metric():
+    doc = _ossie_yaml("count_rows")
+    doc["metrics"][0]["expression"] = {"nonportable_dialects": [
+        {"dialect": A.OSSIE_DIALECT, "expression": "COUNT(store_sales.*)"},
+    ]}
+    records, issues = convert_ossie_to_records(doc)
+    assert records["artifacts"] == []
+    assert [(issue.element_name, issue.detail) for issue in issues.of_type(IssueType.METRIC_NOT_CONVERTIBLE)] == [
+        ("store_sales_count", "expression has no usable SQL"),
+    ]
+
+
+@pytest.mark.parametrize("dialect", ["ANSI_SQL", "SNOWFLAKE"])
+@pytest.mark.parametrize("opaque_first", [True, False])
+def test_registry_export_ignores_opaque_entries_in_dataset_metrics(dialect, opaque_first):
+    doc = _with_dataset_metric("SUM(ss_quantity)")
+    metric = doc["datasets"][0]["metrics"][0]
+    opaque = {"dialect": A.OSSIE_DIALECT, "expression": "COUNT(*)"}
+    usable = {"dialect": dialect, "expression": "SUM(ss_quantity)"}
+    metric["expression"] = {"nonportable_dialects": [opaque, usable] if opaque_first else [usable, opaque]}
+    assert convert_ossie_to_registry(doc, "total_quantity")["definition"]["formula"] == "SUM(m.SS_QUANTITY)"
+
 def test_agent_context_naming_a_removed_field_is_refused_not_a_crash(tmp_path, capsys):
     """A field renamed in the Ossie file while agent_context still names it has nothing to
     rebuild the dimension or time field from."""
