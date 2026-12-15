@@ -882,10 +882,29 @@ class TestOssieToMSIMetricConversion:
         assert m.type_params.metric_aggregation_params.semantic_model == "orders"
         assert m.type_params.expr == expected_expr
 
-    def test_percentile_cont_0_5_produces_median(self) -> None:
+    @pytest.mark.parametrize("function, fraction, order", [
+        ("PERCENTILE_CONT", "0.25", "amount DESC"),
+        ("PERCENTILE_CONT", "0.50000000000000001", "amount DESC"),
+        ("PERCENTILE_DISC", "0.25", "amount DESC"),
+        ("PERCENTILE_DISC", "0.5", "amount DESC"),
+        ("PERCENTILE_CONT", "0.5", "amount, tax"),
+    ])
+    def test_unrepresentable_percentile_order_is_reported(self, function: str, fraction: str, order: str) -> None:
+        sql = f"{function}({fraction}) WITHIN GROUP (ORDER BY {order})"
+        metric = OssieMetric(name="p", expression=OssieExpression(sql=sql))
+        doc = _ossie_doc(
+            datasets=[_ossie_dataset("orders", fields=[_ossie_field("amount"), _ossie_field("tax")])],
+            metrics=[metric, _ossie_metric("total", "SUM(amount)")],
+        )
+        result = OssieToMSIConverter().convert(doc)
+        assert [m.name for m in result.output.metrics] == ["total"]
+        assert result.issues == [ConverterIssue(ConverterIssueType.UNSUPPORTED_METRIC_EXPRESSION, "p")]
+
+    @pytest.mark.parametrize("order", ["amount", "amount ASC", "amount DESC"])
+    def test_percentile_cont_0_5_produces_median(self, order: str) -> None:
         doc = _ossie_doc(
             datasets=[_ossie_dataset("orders", fields=[_ossie_field("amount")])],
-            metrics=[_ossie_metric("median_amount", "PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY amount)")],
+            metrics=[_ossie_metric("median_amount", f"PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY {order})")],
         )
         result = OssieToMSIConverter().convert(doc).output
 
