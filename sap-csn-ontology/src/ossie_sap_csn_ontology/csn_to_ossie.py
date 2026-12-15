@@ -44,7 +44,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
-from .csn import CsnModel, Definition, Element
+from .csn import CDS_WITHOUT_ONTOLOGY_BUILTIN, CsnModel, Definition, Element, JoinCondition
 from .curation import Curation
 from .naming import relationship_name, value_type_name
 
@@ -158,7 +158,7 @@ def fixed_value_constraint(concept: str, enum: dict[str, Any]) -> str:
     form the spec's own corpus uses. Declaration order is preserved so the
     emitted expression is stable.
     """
-    return " OR ".join(f"{concept} == {_literal(entry.get('val'))}" for entry in enum.values())
+    return " OR ".join(f"{concept} == {_literal((entry or {}).get('val', symbol))}" for symbol, entry in enum.items())
 
 
 def length_note(length: int) -> str:
@@ -297,12 +297,39 @@ def _inverse_fold(model: CsnModel, source: Definition, association: Element, tar
     return None
 
 
+def _scalar_domain(model: CsnModel, element: Element) -> str:
+    """The derived value-type name a scalar element was registered under.
+
+    An element typed by a CSN named scalar type (``P : s.Payload``) uses that
+    type's value type; any other scalar element is its own domain.
+    """
+    named_type = model.resolve(element.type)
+    if named_type is not None and named_type.kind == "type" and named_type.builtin:
+        return value_type_name(named_type.label, named_type.simple_name)
+    return value_type_name(element.label, element.name)
+
+
+def _local_field(condition: JoinCondition, definition: Definition) -> str | None:
+    """The source element a join condition's local side refers to, if it is one.
+
+    Only a bare element path or one rooted at ``$self``/``$projection`` names a
+    local field; ``$user.locale`` and other paths do not, even when the source
+    happens to declare an element of the same name.
+    """
+    local = condition.local
+    if len(local) == 2 and local[0] in ("$self", "$projection"):
+        local = local[1:]
+    if len(local) == 1 and local[0] in definition.elements:
+        return local[0]
+    return None
+
+
 def _identifying_value_type(conversion: Conversion, definition: Definition) -> str | None:
     """The value type a single-key entity is referenced by, if it has one."""
     keys = definition.key_elements
     if len(keys) != 1 or keys[0].is_association:
         return None
-    derived = value_type_name(keys[0].label, keys[0].name)
+    derived = _scalar_domain(conversion.model, keys[0])
     return conversion.curation.value_type_name(derived) if derived in conversion.value_types else None
 
 
@@ -335,11 +362,18 @@ def _plan_entity(conversion: Conversion, definition: Definition) -> ConceptPlan:
             )
             continue
         target_keys = {e.name for e in target.key_elements}
-        for condition in element.on:
-            if condition.remote_element in target_keys and condition.local_element in definition.elements:
-                folds[condition.local_element] = element
-                consumed[element.name] = element
-                break
+        # Conditions joining a direct target key path to a real local field.
+        eligible = [
+            (c.remote[1], local)
+            for c in element.on
+            if len(c.remote) == 2
+            and c.remote[1] in target_keys
+            and (local := _local_field(c, definition)) is not None
+        ]
+        if not eligible or {remote for remote, _ in eligible} != target_keys:
+            continue  # not a foreign key: part of the target's key is bound elsewhere (`localized`: $user.locale)
+        folds[eligible[0][1]] = element
+        consumed[element.name] = element
 
     if role_view is not None:
         # A role view inherits identity from its parent, so neither its own key
@@ -444,7 +478,7 @@ def _plan_entity(conversion: Conversion, definition: Definition) -> ConceptPlan:
             )
             source_element = element
         else:
-            derived = value_type_name(element.label, element.name)
+            derived = _scalar_domain(model, element)
             plan = RelationshipPlan(
                 kind=IDENTITY_SCALAR if element.is_key else ATTRIBUTE_SCALAR,
                 csn_element=element.name,
@@ -493,23 +527,36 @@ def _plan_entity(conversion: Conversion, definition: Definition) -> ConceptPlan:
     return concept
 
 
+def _has_string_domain(source: Definition | Element) -> bool:
+    """A binary byte limit cannot constrain the length of its String fallback."""
+    return source.builtin == "String" and source.type not in CDS_WITHOUT_ONTOLOGY_BUILTIN
+
+
 def _collect_value_types(conversion: Conversion) -> None:
     """Build the value-type registry from CSN named types and element domains."""
     model, curation = conversion.model, conversion.curation
-    # Constraints as derived from CSN, before curation overrides, so that the
-    # duplicate check below compares like with like.
-    derived_requires: dict[str, list[str]] = {}
+    # Compare domains before curation. Keep fallback types distinct from
+    # actual strings and from each other even though they all extend String.
+    domains: dict[str, tuple[str | None, tuple[str, ...]]] = {}
 
-    def register(derived: str, extends: str, description: str | None, requires: list[str]) -> None:
-        existing = conversion.value_types.get(derived)
-        if existing is not None:
-            if existing.extends != extends or derived_requires[derived] != requires:
+    def register(
+        derived: str, cds_type: str | None, extends: str, description: str | None, requires: list[str]
+    ) -> None:
+        fallback = cds_type in CDS_WITHOUT_ONTOLOGY_BUILTIN
+        domain = (cds_type if fallback else extends, tuple(requires))
+        if derived in domains:
+            if domains[derived] != domain:
                 conversion.warnings.append(
                     f"value type {curation.value_type_name(derived)}: CSN elements sharing this "
                     "domain name disagree on type or constraints; keeping the first definition"
                 )
             return
-        derived_requires[derived] = list(requires)
+        domains[derived] = domain
+        if fallback:
+            conversion.warnings.append(
+                f"value type {curation.value_type_name(derived)}: Ossie has no built-in concept for "
+                f"{cds_type}. Using `extends: [{extends}]` loses the original type."
+            )
         conversion.value_types[derived] = ValueTypeSpec(
             derived_name=derived,
             extends=extends,
@@ -526,12 +573,12 @@ def _collect_value_types(conversion: Conversion) -> None:
         description = _joined(definition.label, definition.comment)
         if definition.enum:
             requires.append(fixed_value_constraint(final, definition.enum))
-        elif definition.length is not None and definition.builtin == "String":
+        elif definition.length is not None and _has_string_domain(definition):
             description = _joined(description, length_note(definition.length))
             requires.append(length_constraint(final, definition.length))
             if requires[-1] in curation.value_type_requires(derived, requires):
                 conversion.warnings.append(length_warning(final))
-        register(derived, definition.builtin, description, requires)
+        register(derived, definition.type, definition.builtin, description, requires)
 
     for definition in model.entities():
         for element in definition.elements.values():
@@ -546,14 +593,14 @@ def _collect_value_types(conversion: Conversion) -> None:
             description = _joined(element.label, element.comment)
             if element.enum:
                 requires.append(fixed_value_constraint(final, element.enum))
-            elif element.length is not None and element.builtin == "String":
+            elif element.length is not None and _has_string_domain(element):
                 description = _joined(description, length_note(element.length))
                 requires.append(length_constraint(final, element.length))
                 if derived not in conversion.value_types and requires[-1] in curation.value_type_requires(
                     derived, requires
                 ):
                     conversion.warnings.append(length_warning(final))
-            register(derived, element.builtin, description, requires)
+            register(derived, element.type, element.builtin, description, requires)
 
 
 #: The one CSN annotation this converter carries (as ``description``).

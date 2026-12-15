@@ -31,12 +31,19 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+#: CSN scalar types with no matching ontology built-in. ``Time`` and ``Opaque``
+#: are core data types only (``core-spec/spec.md``), not concepts a value type
+#: can extend (``ontology.md``, "Built-in concepts"), and the pinned validator
+#: requires every value type to reach a built-in. They fall back to ``String``
+#: and the conversion reports the loss.
+CDS_WITHOUT_ONTOLOGY_BUILTIN = frozenset({"cds.Time", "cds.Binary", "cds.LargeBinary"})
+
 #: CSN scalar types to Apache Ossie built-in value types (``extends``).
 CDS_TO_OSSIE_BUILTIN = {
     "cds.String": "String",
     "cds.LargeString": "String",
-    "cds.Binary": "Opaque",
-    "cds.LargeBinary": "Opaque",
+    "cds.Binary": "String",  # fallback, see CDS_WITHOUT_ONTOLOGY_BUILTIN
+    "cds.LargeBinary": "String",  # fallback, see CDS_WITHOUT_ONTOLOGY_BUILTIN
     "cds.Boolean": "Boolean",
     "cds.UUID": "String",
     "cds.Integer": "Integer",
@@ -49,9 +56,11 @@ CDS_TO_OSSIE_BUILTIN = {
     "cds.DecimalFloat": "Decimal",
     "cds.Double": "Float",
     "cds.Date": "Date",
-    "cds.Time": "Time",
+    "cds.Time": "String",  # fallback, see CDS_WITHOUT_ONTOLOGY_BUILTIN
     "cds.DateTime": "DateTime",
-    "cds.Timestamp": "DateTimeTz",
+    # The ontology has no zoned datetime; the shared `ontology/` package reads
+    # the core DateTimeTz as DateTime too (DataType.builtin_name).
+    "cds.Timestamp": "DateTime",
 }
 
 ASSOCIATION_TYPES = frozenset({"cds.Association", "cds.Composition"})

@@ -80,14 +80,21 @@ Rules:
 - `enum` → one disjunction of equalities, values in CSN declaration order.
   String values are quoted; numeric values are not. The ontology expression
   language has comparison and boolean operators but no `IN`; the spec's own
-  corpus (`flights.yaml`, `CancelationCode`) writes closed sets this way.
+  corpus (`flights.yaml`, `CancelationCode`) writes closed sets this way. A
+  symbol without `val` (CAP's default form, `enum { open; closed; }`, written
+  `{"open": {}, "closed": {}}` in CSN) is its own value, as CAP defines it:
+  `Status == 'open' OR Status == 'closed'`.
 - `length` becomes `requires: LENGTH(x) <= n`, the form the merged SAP Business
   Partner example in apache/ossie uses, and is also appended to the value type's
   description (`CSN length 10.`). `LENGTH` is an `OSSIE_SQL_2026` function; the
   reference ontology parser does not accept it yet, so each emitted length is reported as a warning. An overlay `requires: []`
   clears it for a value type whose length is not a business rule.
-- `cds.*` scalar types map to Ossie built-ins (`String`, `Integer`, `Decimal`,
-  `Float`, `Boolean`, `Date`, `Time`, `DateTime`, `DateTimeTz`).
+- `cds.*` scalar types map to the ontology's built-in value types (`String`,
+  `Integer`, `Decimal`, `Float`, `Boolean`, `Date`, `DateTime`; `ontology.md`,
+  "Built-in concepts"). `Time`, `DateTimeTz` and `Opaque` are core data types
+  only, not concepts a value type can extend: `cds.Timestamp` becomes
+  `DateTime`, and `cds.Time`, `cds.Binary` and `cds.LargeBinary`, which have no
+  built-in, fall back to `String` with a warning (see §9a).
 - Elements across entities that resolve to the same value-type name produce one
   concept. Disagreement on type or constraints keeps the first definition and
   reports a warning rather than emitting two concepts with one name.
@@ -149,7 +156,8 @@ the `ON` clause is what distinguishes the two interesting ones.
 |---|---|---|
 | to-many (`max: "*"`), inverse of a to-one on the target | mirrored `ON` | **not emitted**; its verbalizations join the target's foreign-key relationship |
 | to-many (`max: "*"`), otherwise | any | relationship to the target entity, **no** `multiplicity` |
-| to-one, `ON` references the **target's** key | foreign key | one relationship to the target entity, `ManyToOne`; the local foreign-key element does **not** also appear |
+| to-one, `ON` binds the **target's** whole key to source elements | foreign key | one relationship to the target entity, `ManyToOne`; the local foreign-key element does **not** also appear |
+| to-one, `ON` binds only part of the target's key to source elements | not a foreign key (CAP `localized`: `locale = $user.locale`) | ordinary relationship to the target entity, `ManyToOne`; the source keeps its own key |
 | to-one, no `ON` (managed) | CAP generates the key | same as a foreign key |
 | to-one, `ON` references the **source's** key | back-reference | relationship to the target's *identifier* value type, `ManyToOne` |
 
@@ -313,11 +321,17 @@ expression objects, and are unchanged.
 | `cds.Double` | `Float` | |
 | `cds.Boolean` | — | becomes a unary relationship, not a value type |
 | `cds.Date` | `Date` | |
-| `cds.Time` | `Time` | |
+| `cds.Time` | `String` | no ontology built-in (`Time` is a core data type only); fallback, reported as a warning |
 | `cds.DateTime` | `DateTime` | CAP: second precision |
-| `cds.Timestamp` | `DateTimeTz` | CAP: microsecond precision, UTC; the precision difference is not modeled |
+| `cds.Timestamp` | `DateTime` | CAP: microsecond precision, UTC; the ontology has no `DateTimeTz` (core data type only), and the precision difference is not modeled |
 | `cds.UUID` | `String` | |
-| `cds.Binary`, `cds.LargeBinary` | `Opaque` | |
+| `cds.Binary`, `cds.LargeBinary` | `String` | no ontology built-in (`Opaque` is a core data type only); fallback, reported as a warning |
+
+The pinned validator requires every value type to extend a built-in value type
+directly or indirectly. The converter warns once per value type that falls back
+to `String`. This fallback describes the model only. The converter does not
+encode binary data or format time values. A binary byte limit does not become
+a character limit on the fallback string.
 
 ## 10 · Naming
 

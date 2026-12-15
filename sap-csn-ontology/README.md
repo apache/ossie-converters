@@ -106,14 +106,15 @@ data-product binding. Nothing in it changes structure.
 |---|---|
 | `kind: entity` | `EntityType` |
 | `kind: type`, scalar element with a domain | `ValueType` `extends` a built-in |
-| `enum` (fixed values) | `requires: x == 'a' OR x == 'b' …` — closed world |
+| `enum` (fixed values) | `requires: x == 'a' OR x == 'b' …` — closed world; a symbol without `val` is its own value, as in CAP |
 | `length` on strings | `requires: LENGTH(x) <= n`, as in the merged apache/ossie SAP example; also in `description` |
 | `precision`, `scale` | dropped without a warning; the value type only `extends: [ Decimal ]` |
 | Check-table domain | description provenance only; population arrives via `ontology_mappings` |
 | Single `key` | `identify_by` + one `OneToOne` identifying relationship |
 | Compound `key` | one `ManyToOne` identifying relationship per part + a `requires` per part |
 | `cds.Boolean` | unary relationship (no `roles`, no `multiplicity`) |
-| Association to one, joined on the target's key (or managed) | one relationship to the target; the foreign-key element is folded in |
+| Association to one, joined on the target's whole key (or managed) | one relationship to the target; the foreign-key element is folded in |
+| Association to one, part of the target's key bound elsewhere (CAP `localized`: `$user.locale`) | ordinary to-one relationship; the source keeps its own key |
 | Association to one, joined on the source's key | relationship to the target's identifier value type |
 | Association to many that inverts a to-one on the target | folded into that relationship; verbalized in both directions |
 | Association to many, otherwise | relationship with no `multiplicity` |
@@ -130,7 +131,8 @@ data-product binding. Nothing in it changes structure.
 | Association `ON` predicates | read for their shape only; a relationship carries no join predicate | open |
 | `cds.Composition` containment | emitted as an association | open |
 | Cardinality `min` | `Multiplicity` offers `ManyToOne` and `OneToOne` only | open |
-| `cds.Timestamp` vs `cds.DateTime` precision | both become a datetime built-in (`DateTimeTz`, `DateTime`); µs vs s precision has no home | recorded in docs |
+| `cds.Timestamp` vs `cds.DateTime` precision | both become the `DateTime` built-in; the ontology has no `DateTimeTz` (a core data type only), and µs vs s precision has no home | recorded in docs |
+| `cds.Time`, `cds.Binary`, `cds.LargeBinary` | the ontology's built-ins (`ontology.md`, "Built-in concepts") have no time of day and no binary; `Time` and `Opaque` are core data types only, and every value type must extend a built-in | emitted as `extends: [ String ]`, with one warning per value type |
 | Multi-language labels | no multi-language keys in the spec | future work |
 | Actions and events | the ontology layer is structural | behaviour-layer proposal |
 | Conversion routines (ALPHA) | representation, not meaning | `description`, by design |
@@ -142,28 +144,22 @@ containment, and minimum cardinality can be lost without a warning.
 
 ## Parser acceptance
 
-The output is checked against `ontology/ontology.json` from the pinned `ossie`
-submodule, and was run through the reference parser in [`../ontology`](../ontology)
-(`OssieParser`). On the shipped fixture the parser rejects two constructs, both
-kept in the project's own form:
+The shipped Business Partner fixture passes the pinned Ossie validator.
+The [reference parser](../ontology) accepts the qualified nested referent
+`BusinessPartner.nr` since [#452](https://github.com/apache/ossie-converters/pull/452)
+fixed [#129](https://github.com/apache/ossie-converters/issues/129). It still rejects
+the six `LENGTH(x) <= n` constraints in `requires`.
 
-- the **concept-qualified nested referent** `BusinessPartner.nr`, which the spec's
-  own `CustOrder.nr` example uses: `lookup_concept_relationship` prefixes the
-  container name onto an already qualified name (#129);
-- the six **`LENGTH(x) <= n`** constraints in `requires` (see below).
-
-With that one reference written bare **and** the six `LENGTH` constraints removed,
-the parser resolves all 11 concepts, 10 relationships,
-`Customer.identify_by == ['BusinessPartner.nr']`, the `EXISTS` derivation, and
-both concept mappings. Either change alone is not enough.
+On a copy with only those six constraints removed, the parser resolves all 11 concepts,
+10 relationships, `Customer.identify_by == ['BusinessPartner.nr']`, the `EXISTS`
+derivation, and both concept mappings.
 
 **Known parser finding: `LENGTH`.** String lengths are emitted as
 `requires: LENGTH(x) <= n`, the form the merged SAP Business Partner example in
 apache/ossie uses. `LENGTH` is an `OSSIE_SQL_2026` function, but the reference
 parser rejects it ("Unresolved reference 'LENGTH'"), and `ontology.md` does not say
 which expression language `requires` uses. Each emitted length is reported as a
-warning and kept in the description too. Same rule as #129: keep the project's
-own form and report the parser's limit.
+warning and kept in the description too.
 
 Two earlier parser findings (`datatype` on dataset fields; reverse-direction
 verbalizations) are fixed on the current `ontology` converter.

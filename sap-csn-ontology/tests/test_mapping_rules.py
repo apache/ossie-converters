@@ -1088,7 +1088,7 @@ class TestTypeFidelity:
         [
             ("DocumentNumber", "String"),   # cds.String(10)
             ("CreatedAt", "DateTime"),      # cds.DateTime: second precision
-            ("ChangedAt", "DateTimeTz"),    # cds.Timestamp: microsecond precision, UTC
+            ("ChangedAt", "DateTime"),      # cds.Timestamp: microsecond precision, UTC; no DateTimeTz built-in
             ("LongText", "String"),         # cds.LargeString: unbounded
             ("NetAmount", "Decimal"),       # cds.Decimal(15, 2)
             ("PostingDate", "Date"),        # cds.Date
@@ -1105,3 +1105,194 @@ class TestTypeFidelity:
     def test_string_length_is_a_constraint_and_is_recorded_in_the_description(self, cds_types_document):
         assert "CSN length 10." in concept(cds_types_document, "DocumentNumber")["description"]
         assert concept(cds_types_document, "DocumentNumber")["requires"] == ["LENGTH(DocumentNumber) <= 10"]
+
+
+# ---------------------------------------------------------------------------
+# Review regressions: ontology built-ins, enum symbols, CAP `localized`
+# ---------------------------------------------------------------------------
+
+#: ontology.md, "Built-in concepts". Time, DateTimeTz and Opaque are core DataTypes only.
+ONTOLOGY_BUILTINS = {"Any", "Boolean", "Date", "DateTime", "Decimal", "Float", "Integer", "String"}
+
+TEMPORAL_AND_BINARY = {
+    "s.E": entity(
+        {
+            "Id": string_element(4, key=True, label="Identifier"),
+            "Changed": {"type": "cds.Timestamp", "@EndUserText.label": "Changed At"},
+            "Start": {"type": "cds.Time", "@EndUserText.label": "Start Time"},
+            "Blob": {"type": "cds.LargeBinary", "@EndUserText.label": "Attachment"},
+        }
+    )
+}
+
+
+def test_value_types_extend_only_ontology_builtins():
+    document = build(TEMPORAL_AND_BINARY)
+    assert concept(document, "ChangedAt")["extends"] == ["DateTime"]
+    declared = {c["concept"] for c in document["ontology"]}
+    for component in document["ontology"]:
+        assert set(component.get("extends", [])) <= ONTOLOGY_BUILTINS | declared, component
+
+
+def test_a_cds_type_without_an_ontology_builtin_is_reported():
+    from ossie_sap_csn_ontology import convert, parse_csn
+
+    conversion = convert(parse_csn({"definitions": TEMPORAL_AND_BINARY}))
+    reported = [w for w in conversion.warnings if "no built-in concept" in w]
+    assert {w.split(":")[0] for w in reported} == {"value type StartTime", "value type Attachment"}
+
+
+@pytest.mark.parametrize("cds_type", ["cds.Time", "cds.Binary", "cds.LargeBinary"])
+def test_a_named_type_without_an_ontology_builtin_falls_back_to_string_and_is_reported(cds_type):
+    """`type Payload : LargeBinary` takes the same path as an element of that type."""
+    from ossie_sap_csn_ontology import convert, parse_csn, render
+
+    conversion = convert(
+        parse_csn(
+            {
+                "definitions": {
+                    "s.Payload": {"kind": "type", "type": cds_type},
+                    "s.E": entity({"Id": string_element(4, key=True, label="Identifier"), "P": {"type": "s.Payload"}}),
+                }
+            }
+        )
+    )
+    document = render(conversion, name="test_model")
+    assert concept(document, "Payload")["extends"] == ["String"]
+    assert [w.split(":")[0] for w in conversion.warnings if "no built-in concept" in w] == ["value type Payload"]
+    assert relationship(document, "E", "p")["roles"] == [{"concept": "Payload"}]
+
+
+def test_binary_byte_limits_do_not_become_string_length_constraints():
+    binary = {"type": "cds.Binary", "length": 8}
+    document = build({
+        "s.Payload": {"kind": "type", **binary},
+        "s.E": entity({"Id": string_element(key=True), "Digest": binary, "Data": {"type": "s.Payload"}}),
+    })
+    for name in ("Digest", "Payload"):
+        assert "requires" not in concept(document, name)
+
+
+def test_named_scalar_types_are_the_role_of_their_elements_and_of_identifying_references():
+    """An element typed `s.Code` points at the registered `Code` value type, curated name included."""
+    document = build(
+        {
+            "s.Code": {"kind": "type", "type": "cds.String", "length": 4},
+            "s.Parent": entity({"Id": {"key": True, "type": "s.Code"}, "Name": string_element(20, label="Name")}),
+            "s.Child": entity(
+                {
+                    "Id": string_element(4, key=True, label="Child Identifier"),
+                    "ParentId": {"type": "s.Code"},
+                    "ParentName": string_element(20, label="Name"),
+                    # Joined on a non-key element: not a foreign key, so it points at the target's identifier.
+                    "_Parent": {
+                        "type": "cds.Association",
+                        "target": "s.Parent",
+                        "on": [{"ref": ["_Parent", "Name"]}, "=", {"ref": ["ParentName"]}],
+                    },
+                }
+            ),
+        },
+        {"value_types": {"Code": {"rename": "PartnerCode"}}},
+    )
+    declared = {c["concept"] for c in document["ontology"]}
+    assert "PartnerCode" in declared
+    assert relationship(document, "Parent", "id")["roles"] == [{"concept": "PartnerCode"}]
+    assert relationship(document, "Child", "parent_id")["roles"] == [{"concept": "PartnerCode"}]
+    assert relationship(document, "Child", "parent")["roles"] == [{"concept": "PartnerCode"}]
+    for component in document["ontology"]:
+        for rel in component.get("relationships", []):
+            assert {r["concept"] for r in rel.get("roles", [])} <= declared, rel
+
+
+def test_enum_symbols_without_a_value_are_their_own_value():
+    """CAP: 'if omitted, the actual values are the string counterparts of the symbols'."""
+    document = build(
+        {
+            "s.Status": {"kind": "type", "type": "cds.String", "enum": {"open": {}, "closed": {}}},
+            "s.E": entity({"Id": string_element(4, key=True, label="Identifier")}),
+        }
+    )
+    assert concept(document, "Status")["requires"] == ["Status == 'open' OR Status == 'closed'"]
+
+
+BOOK_TEXTS = entity(
+    {
+        "locale": {"key": True, "type": "cds.String", "length": 14, "@EndUserText.label": "Locale"},
+        "ID": {"key": True, "type": "cds.Integer", "@EndUserText.label": "Book ID"},
+        "title": {"type": "cds.String", "@EndUserText.label": "Title"},
+    }
+)
+
+
+@pytest.mark.parametrize("with_locale_column", [False, True])
+def test_the_cap_localized_association_does_not_replace_the_key(with_locale_column):
+    """`localized` is to-one only through $user.locale, so its ID join is not a foreign key.
+
+    That holds even when the source declares its own `locale` column: `$user.locale` is not it.
+    """
+    locale_column = (
+        {"locale": {"type": "cds.String", "length": 14, "@EndUserText.label": "Locale"}} if with_locale_column else {}
+    )
+    document = build(
+        {
+            "my.Books": entity(
+                {
+                    "ID": {"key": True, "type": "cds.Integer", "@EndUserText.label": "Book ID"},
+                    **locale_column,
+                    "title": {"type": "cds.String", "localized": True, "@EndUserText.label": "Title"},
+                    "texts": {
+                        "type": "cds.Composition",
+                        "target": "my.Books.texts",
+                        "cardinality": {"max": "*"},
+                        "on": [{"ref": ["texts", "ID"]}, "=", {"ref": ["ID"]}],
+                    },
+                    "localized": {
+                        "type": "cds.Association",
+                        "target": "my.Books.texts",
+                        "on": [
+                            {"ref": ["localized", "ID"]}, "=", {"ref": ["ID"]},
+                            "and",
+                            {"ref": ["localized", "locale"]}, "=", {"ref": ["$user", "locale"]},
+                        ],
+                    },
+                }
+            ),
+            "my.Books.texts": BOOK_TEXTS,
+        }
+    )
+    books_id = relationship(document, "Books", "id")
+    assert books_id["roles"] == [{"concept": "BookID"}]
+    assert books_id["multiplicity"] == "OneToOne"
+    if with_locale_column:
+        assert relationship(document, "Books", "locale")["roles"] == [{"concept": "Locale"}]
+
+
+def test_a_full_key_join_through_a_real_local_locale_column_is_a_foreign_key():
+    """`$self.locale` is a local field, so ID + locale cover the target key and the join folds."""
+    document = build(
+        {
+            "my.Notes": entity(
+                {
+                    "noteID": {"key": True, "type": "cds.Integer", "@EndUserText.label": "Note ID"},
+                    "bookID": {"type": "cds.Integer", "@EndUserText.label": "Book ID"},
+                    "locale": {"type": "cds.String", "length": 14, "@EndUserText.label": "Locale"},
+                    "_text": {
+                        "type": "cds.Association",
+                        "target": "my.Books.texts",
+                        "on": [
+                            {"ref": ["_text", "ID"]}, "=", {"ref": ["bookID"]},
+                            "and",
+                            {"ref": ["_text", "locale"]}, "=", {"ref": ["$self", "locale"]},
+                        ],
+                    },
+                }
+            ),
+            "my.Books.texts": BOOK_TEXTS,
+        }
+    )
+    book_id = relationship(document, "Notes", "book_id")
+    assert book_id["roles"] == [{"concept": "texts"}]
+    assert book_id["multiplicity"] == "ManyToOne"
+    assert relationship(document, "Notes", "locale")["roles"] == [{"concept": "Locale"}]
+    assert relationship(document, "Notes", "note_id")["roles"] == [{"concept": "NoteID"}]
