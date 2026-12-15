@@ -426,7 +426,7 @@ including failed output writes, produce an `Error: ...` diagnostic and exit 1.
 | `model.tables[]` | `datasets[]` |
 | table partition source (`entity`, `m`, `query`, `calculated`) | `dataset.source` |
 | `table.columns[]` | `dataset.fields[]` |
-| `column.sourceColumn` | field `expression` (`ANSI_SQL` dialect) |
+| `column.sourceColumn` | field `expression.sql` (the top-level portable `sql`, no dialect entry) |
 | calculated `column.expression` | field `expression` (`DAX` dialect) |
 | `column.dataType` | field `datatype` |
 | `dateTime` column with `UnderlyingDateTimeDataType: Date` / `Time` annotation | field `datatype: Date` / `Time` |
@@ -461,7 +461,7 @@ Concretely:
   in `ANSI_SQL`, `OSSIE_SQL_2026`, or `SNOWFLAKE`, or backtick-quoted in `DATABRICKS`
   or `BIGQUERY`), which exports with its exact unquoted spelling. On import, a
   `sourceColumn` that is not a bare identifier (such as one with spaces, a hyphen, or
-  a leading digit) is written as a double-quoted `ANSI_SQL` identifier while its
+  a leading digit) is written as a double-quoted identifier in `sql` while its
   unquoted name is preserved in the stash. SQL concatenation can become a calculated
   column; other computed SQL is reported and emitted as an annotated `BLANK()` column.
 
