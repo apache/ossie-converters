@@ -1983,7 +1983,8 @@ def _known_sign(node, variables):
 
     Only expressions whose sign follows from their syntax are known: a number literal, a
     unary + or - of one, ABS(...) (never negative), and a variable bound to one of these.
-    ``variables`` maps a variable name to ``(expression, scope)``, as in ``variable``.
+    ``variables`` maps a variable name to ``(expression, scope, filters)``, as in
+    ``variable``. A sign known from the syntax does not depend on the filters.
     """
     if isinstance(node, Number):
         value = float(node.text)
@@ -1995,7 +1996,7 @@ def _known_sign(node, variables):
     if isinstance(node, Call) and node.name == "ABS" and len(node.args) == 1:
         return "nonnegative"
     if isinstance(node, Name) and node.name.upper() in variables:
-        value, scope = variables[node.name.upper()]
+        value, scope, _filters = variables[node.name.upper()]
         return _known_sign(value, scope)
     return None
 

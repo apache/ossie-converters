@@ -38,7 +38,7 @@ from interop.report import write_report
 from interop.runner import Runner, exit_code
 
 ROOT = Path(__file__).resolve().parents[2]
-VARIANT = "M0.ansi.qualified"
+VARIANT = "M0.ossiesql.qualified"
 
 # Exports a Metric View-shaped file carrying the input document, and re-imports it
 # with one mutation per mode.
@@ -53,7 +53,7 @@ if action == 'export':
     pathlib.Path(out).write_text(json.dumps(native))
     sys.exit(0)
 data = data['ossie']
-metric = data['metrics'][0]['expression']['nonportable_dialects'][0]
+metric = data['metrics'][0]['expression']
 if mode == 'refuse-import': sys.exit(1)
 if mode == 'garbage':
     pathlib.Path(out).write_text('fields: [unclosed')
@@ -68,11 +68,15 @@ if mode == 'drop-diagnosed':
 if mode == 'drop-chatter':
     data['metrics'] = []
     print(f'Converted total_amount and the rest into {out}')
-if mode == 'cosmetic': metric['expression'] = 'sum(sales.amount)'
-if mode == 'review': metric['expression'] = 'SUM(sales.amount) + 1'
-if mode == 'vendor': metric.update(dialect='DATABRICKS', expression='SUM(`amount`)')
-if mode == 'relabel-vendor': metric['dialect'] = 'DATABRICKS'
-if mode == 'relabel-portable': metric['dialect'] = 'OSSIE_SQL_2026'
+if mode == 'cosmetic': metric['sql'] = 'sum(sales.amount)'
+if mode == 'review': metric['sql'] = 'SUM(sales.amount) + 1'
+# The portable sql comes back only as a nonportable_dialects entry.
+relabels = {'vendor': 'DATABRICKS', 'relabel-vendor': 'DATABRICKS',
+            'relabel-ansi': 'ANSI_SQL', 'relabel-portable': 'OSSIE_SQL_2026'}
+if mode in relabels:
+    sql = metric.pop('sql')
+    text = 'SUM(`amount`)' if mode == 'vendor' else sql
+    metric['nonportable_dialects'] = [{'dialect': relabels[mode], 'expression': text}]
 if mode == 'rename': data['metrics'][0]['name'] = 'total_amount_renamed'
 pathlib.Path(out).write_text(json.dumps(data))
 if mode == 'write-then-fail': sys.exit(1)
@@ -153,6 +157,8 @@ def test_the_registered_fixtures_are_the_core_ladder():
         ("vendor", ("SURVIVED_VENDOR_ONLY", "vendor")),
         # An OSSIE_SQL_2026 entry is opaque (apache/ossie#868), so it is not portable.
         ("relabel-portable", ("RELABELED", "vendor")),
+        # An ANSI_SQL entry is opaque too (apache/ossie#872).
+        ("relabel-ansi", ("RELABELED", "vendor")),
         ("relabel-vendor", ("RELABELED", "vendor")),
         ("rename", ("REWRITTEN", "review")),
         ("drop-silent", ("DROPPED_SILENT", "dropped")),
