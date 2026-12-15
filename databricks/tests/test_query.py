@@ -392,10 +392,15 @@ def test_names_that_are_one_name_on_databricks():
         ],
         "metrics": ["orders.total_revenue"],
     }
-    compile_ossie_wide_table_query(model, query)
+    with pytest.raises(ConversionError, match="output names Region and region are one name"):
+        compile_ossie_wide_table_query(model, query)
 
     model["datasets"] += [{**orders, "name": name} for name in ("order lines", "Order Lines")]
     query = {"metrics": ['"order lines".total_revenue', '"Order Lines".total_revenue']}
+    with pytest.raises(QueryError):
+        # The output names are equal in Ossie too.
+        compile_ossie_wide_table_query(model, query)
+    query["metrics"][1] = {"metric": query["metrics"][1], "alias": "other"}
     with pytest.raises(ConversionError, match="datasets order lines and Order Lines are one"):
         compile_ossie_wide_table_query(model, query)
 

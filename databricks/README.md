@@ -176,8 +176,7 @@ whose meaning they cannot keep. They raise `ConversionError`, which names each o
 - A field or a dataset-scoped metric has no `DATABRICKS` entry and no `sql`, or its `sql` has
   no verified translation (see [Expression translation](#expression-translation)).
 - Two names are distinct in Ossie and one name in Databricks SQL, which compares names without
-  regard to case: datasets, or members of a dataset. The output names of a query need not
-  be unique, and the compiler keeps each one as it is.
+  regard to case: datasets, members of a dataset, or output names of a query.
 - Two datasets, or two model-scoped metrics, are one name in Ossie, which compares regular
   names without regard to case. The query compiler checks this for the whole model, because a
   reference would match either one.

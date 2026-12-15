@@ -36,9 +36,8 @@ the `sql` of that metric only. The filter of a query is OSSIE_SQL_2026. An expre
 a verified Databricks form is an error.
 
 Databricks compares names without regard to case, and Ossie compares a name that is not a
-regular identifier with regard to case. So the compiler rejects datasets and members of a
-dataset that are distinct in Ossie and one name on Databricks. Output names need not be
-unique (apache/ossie#881), and the final SELECT keeps each one as it is. The name of a
+regular identifier with regard to case. So the compiler rejects datasets, members of a dataset
+and output names that are distinct in Ossie and one name on Databricks. The name of a
 temporary view is `<model>__<dataset>`. A dataset source of that name is an error, because the
 view would hide it, and so is a branch of the query with that name.
 
@@ -472,6 +471,7 @@ def _lower(
         )
     dimensions, refs, columns = _resolve_query(index, query)
     filter_dataset, condition = _check_filter(index, query, columns)
+    _check_names(query)
     parsed = [
         _parse(r["item"], f"metric {_label(r)}") if r["kind"] == "model_metric" else None
         for _, r in refs
@@ -492,6 +492,7 @@ def _lower(
     branches = [f"{kind}_{_name(index, home)}" for home in homes for kind in "be"]
     for what, names in (
         ("datasets", [_name(index, key) for key in datasets]),
+        ("output names", [e["name"] for e in (*query["dimensions"], *query["metrics"])]),
         ("relations", [*views, *branches]),
     ):
         pairs = one_name_on_databricks(names)
@@ -567,14 +568,28 @@ def _check_filter(index: dict[str, Any], query: dict[str, Any], columns: list[di
     return (datasets[0] if datasets else None), condition.transform(qualify)
 
 
-# Rows 10 to 12.
+# Row 10.
+
+
+def _check_names(query: dict[str, Any]) -> None:
+    seen: dict[str, dict[str, Any]] = {}
+    for e in (*query["dimensions"], *query["metrics"]):
+        if e["key"] in seen:
+            raise QueryError(
+                "E_NAME_COLLISION",
+                f"{seen[e['key']]['text']} and {e['text']} have output name {e['name']}",
+            )
+        seen[e["key"]] = e
+
+
+# Rows 11 to 13.
 
 
 def _check_model_metrics(index: dict[str, Any], metrics: list[tuple]) -> None:
     """Check each model metric of the query, given as its ref and its parsed expression."""
     for r, tree in metrics:
         for c in tree.find_all(exp.Column):
-            # A column of a window's PARTITION BY or ORDER BY is row 11.
+            # A column of a window's PARTITION BY or ORDER BY is row 12.
             if not _within_aggregate(c) and not c.find_ancestor(exp.Window):
                 raise QueryError(
                     "E_UNAGGREGATED_FINER_GRAIN_REFERENCE",
@@ -698,7 +713,7 @@ def _fresh(index: dict[str, Any], home: str, taken: set[str], numbers: Iterator[
     raise AssertionError("numbers is infinite")
 
 
-# Rows 13 to 17.
+# Rows 14 to 18.
 
 
 def _check_paths(index: dict[str, Any], dimensions, metrics, filter_dataset: str | None):
@@ -755,7 +770,7 @@ def _check_paths(index: dict[str, Any], dimensions, metrics, filter_dataset: str
 
 
 def _join_tree(index: dict[str, Any], home: str, targets: list[str]) -> list[tuple]:
-    """The steps of a branch, in join order. Two paths to a joined dataset are row 17."""
+    """The steps of a branch, in join order. Two paths to a joined dataset are row 18."""
     paths = _paths(index, home)
     steps: list[tuple] = []
     joined = {home}
