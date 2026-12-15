@@ -412,6 +412,22 @@ def databricks_sql(tree: exp.Expression, pretty: bool = False) -> str:
     return tree.sql(dialect=_DatabricksSql, pretty=pretty)
 
 
+def canonical_databricks(text: str, dialect: str) -> str:
+    """The Databricks meaning of `text`, in a form that compares equal for equal meanings.
+
+    Both sides of a comparison go through the same path: `text` is read in `dialect` and put in
+    its Databricks form with `databricks_tree`, then printed. Layout is normalised by the
+    printer. Databricks names are case-insensitive, so each identifier is lower-cased and a
+    quote that Databricks does not need is dropped. String literals keep their case.
+    Raises `Untranslatable` when `text` has no verified Databricks form.
+    """
+    tree = databricks_tree(parse(text, dialect))
+    for identifier_node in tree.find_all(exp.Identifier):
+        identifier_node.set("this", identifier_node.this.lower())
+        _drop_unneeded_quotes(identifier_node)
+    return databricks_sql(tree)
+
+
 def _drop_unneeded_quotes(node: exp.Identifier) -> None:
     if (
         node.quoted
