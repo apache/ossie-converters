@@ -261,6 +261,11 @@ def _dialects(element):
     return {d["dialect"]: d["expression"] for d in element["expression"]["nonportable_dialects"]}
 
 
+def _sql(element):
+    """The portable form: the translation goes into the top-level `sql`."""
+    return element["expression"].get("sql")
+
+
 def _field(document, name):
     sales = next(d for d in document["datasets"] if d["name"] == "Sales")
     return next(f for f in sales["fields"] if f["name"] == name)
@@ -300,21 +305,20 @@ def test_import_reads_date_and_datetime_columns_from_the_format_string(bim):
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         document = build_ossie_document(_with_columns(bim, *_DATE_COLUMNS), translate_dax=True)
-    assert _dialects(_field(document, "BookedYear"))["OSSIE_SQL_2026"] == "YEAR(booked_on)"
-    assert _dialects(_field(document, "LoggedHour"))["OSSIE_SQL_2026"] == "HOUR(logged_at)"
+    assert _sql(_field(document, "BookedYear")) == "YEAR(booked_on)"
+    assert _sql(_field(document, "LoggedHour")) == "HOUR(logged_at)"
     assert list(_dialects(_field(document, "BookedHour"))) == ["DAX"]
-    whole = _dialects(_field(document, "BookedYearWhole"))
-    assert whole["OSSIE_SQL_2026"] == "YEAR(booked_on)"
-    days = _dialects(_field(document, "BookedDaysWhole"))
-    assert days["OSSIE_SQL_2026"] == "DATEDIFF(day, booked_on, DATE '2026-01-01')"
+    assert _sql(_field(document, "BookedYearWhole")) == "YEAR(booked_on)"
+    assert _sql(_field(document, "BookedDaysWhole")) == (
+        "DATEDIFF(day, booked_on, DATE '2026-01-01')")
     # WEEKDAY in an int64 column, for each return type, and in a decimal column.
-    assert _dialects(_field(document, "BookedWeekdayWhole"))["OSSIE_SQL_2026"] == (
+    assert _sql(_field(document, "BookedWeekdayWhole")) == (
         "EXTRACT(DAYOFWEEK FROM booked_on)")
-    assert _dialects(_field(document, "BookedWeekdayType1Whole"))["OSSIE_SQL_2026"] == (
+    assert _sql(_field(document, "BookedWeekdayType1Whole")) == (
         "MOD(EXTRACT(DAYOFWEEK FROM booked_on), 7) + 1")
-    assert _dialects(_field(document, "BookedWeekdayType3Whole"))["OSSIE_SQL_2026"] == (
+    assert _sql(_field(document, "BookedWeekdayType3Whole")) == (
         "EXTRACT(DAYOFWEEK FROM booked_on) - 1")
-    assert _dialects(_field(document, "BookedWeekdayDecimal"))["OSSIE_SQL_2026"] == (
+    assert _sql(_field(document, "BookedWeekdayDecimal")) == (
         "EXTRACT(DAYOFWEEK FROM booked_on)")
 
 
@@ -343,7 +347,7 @@ def test_an_annotated_time_column_does_not_translate_year(bim):
     assert _field(document, "Clock")["datatype"] == "Time"
     assert _field(document, "Opened")["datatype"] == "Date"
     assert _dialects(_field(document, "ClockYear")) == {"DAX": "YEAR([Clock])"}
-    assert _dialects(_field(document, "OpenedYear"))["OSSIE_SQL_2026"] == "YEAR(opened_on)"
+    assert _sql(_field(document, "OpenedYear")) == "YEAR(opened_on)"
     assert _dialects(_field(document, "OpenedHour")) == {"DAX": "HOUR([Opened])"}
 
 
@@ -371,12 +375,12 @@ def test_count_of_an_annotated_time_column_translates(bim):
         return next(item for item in document["metrics"] if item["name"] == name)
 
     assert _field(document, "Clock")["datatype"] == "Time"
-    assert _dialects(metric("Clock Count"))["OSSIE_SQL_2026"] == "COUNT(Sales.Clock)"
-    assert _dialects(metric("Clock Distinct"))["OSSIE_SQL_2026"] == (
+    assert _sql(metric("Clock Count")) == "COUNT(Sales.Clock)"
+    assert _sql(metric("Clock Distinct")) == (
         "(COUNT(DISTINCT Sales.Clock) + MAX(CASE WHEN Sales.Clock IS NULL THEN 1 ELSE 0 END))"
     )
-    assert _dialects(metric("Clock Min"))["OSSIE_SQL_2026"] == "MIN(Sales.Clock)"
-    assert _dialects(metric("Clock Max"))["OSSIE_SQL_2026"] == "MAX(Sales.Clock)"
+    assert _sql(metric("Clock Min")) == "MIN(Sales.Clock)"
+    assert _sql(metric("Clock Max")) == "MAX(Sales.Clock)"
 
 
 # A calculated column stores its value converted to its declared type, so a date in a
