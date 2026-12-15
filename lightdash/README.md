@@ -185,10 +185,10 @@ are unchanged. A reference inside a nested query keeps its own scope. If
 parsing fails, the SQL keeps its bare names and a `COLUMN_QUALIFICATION_SKIPPED`
 issue identifies the field or metric. Review that expression manually.
 
-For `export --dialect POSTGRES`, the converter rewrites top-level
-`EXTRACT(DAYOFWEEK FROM d)` and `DATE_PART('dayofweek', d)` to use
-PostgreSQL's `isodow` part (Monday = 1, Sunday = 7). An explicit PostgreSQL
-expression still wins. Warehouse expressions keep their original text.
+For `export --dialect POSTGRES`, `EXTRACT` and `DATE_PART` in top-level
+`sql` use `ISODOW` for `DAYOFWEEK` (Monday = 1, Sunday = 7) and `DOY` for
+`DAYOFYEAR` (1–366). An explicit PostgreSQL expression still wins.
+Warehouse expressions keep their original text.
 
 ## Input shape
 

@@ -21,7 +21,7 @@ from ossie_lightdash.expression_utils import (
     ParsedAggregation,
     ossie_sql_to_lightdash,
     parse_aggregation,
-    postgres_weekday_sql,
+    postgres_date_part_sql,
     referenced_datasets,
 )
 
@@ -71,6 +71,12 @@ def test_ossie_sql_to_lightdash_rewrites_only_dataset_references(expression, exp
     assert ossie_sql_to_lightdash(expression, "orders", {"customers": "customers"}) == expected
 
 
+@pytest.mark.parametrize("part", ["DAYOFWEEK", "DAYOFYEAR"])
+def test_postgres_date_part_keeps_sql_that_cannot_be_tokenized(part):
+    sql = f"EXTRACT({part} FROM d) || 'unterminated"
+    assert postgres_date_part_sql(sql) == sql
+
+
 @pytest.mark.parametrize(
     "expression,expected",
     [
@@ -93,8 +99,3 @@ def test_percentile_fraction_is_free_of_float_noise():
     parsed = parse_aggregation("PERCENTILE_CONT(0.07) WITHIN GROUP (ORDER BY x)")
     assert parsed.percentile == 7
     assert isinstance(parsed.percentile, int)
-
-
-def test_postgres_weekday_keeps_sql_that_cannot_be_tokenized():
-    sql = "EXTRACT(DAYOFWEEK FROM d) || 'unterminated"
-    assert postgres_weekday_sql(sql) == sql
