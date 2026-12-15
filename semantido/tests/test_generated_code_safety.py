@@ -228,9 +228,9 @@ def _dialects(*entries):
     }
 
 
-def test_ossie_sql_2026_entry_is_the_portable_form_of_a_plain_field():
-    # With no top-level sql, the OSSIE_SQL_2026 entry is the portable form; a
-    # bare column ref in it is not a computed expression.
+def test_ossie_sql_2026_entry_alone_is_opaque():
+    # An OSSIE_SQL_2026 entry in nonportable_dialects is opaque (apache/ossie#868):
+    # with no top-level sql and no ANSI_SQL entry the field has no readable form.
     document = _doc(
         "t",
         "t",
@@ -243,12 +243,14 @@ def test_ossie_sql_2026_entry_is_the_portable_form_of_a_plain_field():
         ],
     )
     result = ossie_to_semantido_source(document)
-    assert _issues_of(result, ConverterIssueType.NON_ANSI_EXPRESSION_DROPPED) == set()
+    assert _issues_of(result, ConverterIssueType.NON_ANSI_EXPRESSION_DROPPED) == {
+        "t.amount"
+    }
 
 
-def test_computed_ossie_sql_2026_entry_wins_over_plain_ansi_entry():
-    # The OSSIE_SQL_2026 form is preferred to ANSI_SQL, so a computed portable
-    # form is reported even when the ANSI_SQL entry is a bare column ref.
+def test_ossie_sql_2026_entry_does_not_override_the_ansi_entry():
+    # The opaque OSSIE_SQL_2026 entry is not read, so a plain ANSI_SQL entry
+    # decides and nothing is dropped.
     document = _doc(
         "t",
         "t",
@@ -264,9 +266,7 @@ def test_computed_ossie_sql_2026_entry_wins_over_plain_ansi_entry():
         ],
     )
     result = ossie_to_semantido_source(document)
-    assert _issues_of(result, ConverterIssueType.NON_ANSI_EXPRESSION_DROPPED) == {
-        "t.email_lower"
-    }
+    assert _issues_of(result, ConverterIssueType.NON_ANSI_EXPRESSION_DROPPED) == set()
 
 
 def test_top_level_sql_is_authoritative_over_dialect_entries():

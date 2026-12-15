@@ -158,21 +158,16 @@ def _parse_source(source: str) -> tuple[str, Optional[str]]:
 
 
 def _portable_expression(field: OssieField) -> Optional[str]:
-    """The field's expression in the portable form, or ``None`` if it has none.
+    """The field's expression in a form this converter can read, or ``None``.
 
-    The top-level ``sql`` is the OSSIE_SQL_2026 form and is authoritative over an
-    OSSIE_SQL_2026 entry. Without it, that entry is the portable form, and the
-    ANSI_SQL entry is the fallback.
+    Only the top-level ``sql`` is portable (apache/ossie#872). Without it, the
+    ANSI_SQL entry is the fallback. An ``OSSIE_SQL_2026`` entry in
+    ``nonportable_dialects`` is opaque (apache/ossie#868) and is never read.
     """
     if field.expression.sql is not None:
         return field.expression.sql
     dialects = field.expression.nonportable_dialects or []
-    # A plain string, not an OssieDialect member: apache/ossie#868 removes the member from the SDK.
-    for wanted in ("OSSIE_SQL_2026", OssieDialect.ANSI_SQL):
-        entry = next((d.expression for d in dialects if d.dialect == wanted), None)
-        if entry is not None:
-            return entry
-    return None
+    return next((d.expression for d in dialects if d.dialect == OssieDialect.ANSI_SQL), None)
 
 
 def _is_plain_column_ref(field: OssieField) -> bool:
@@ -181,7 +176,7 @@ def _is_plain_column_ref(field: OssieField) -> bool:
     semantido models a field as a bare SQLAlchemy ``Column``; it cannot carry a
     computed expression. A field whose expression is anything other than its own
     (optionally qualified) column name loses that logic, and a field with no
-    portable form (top-level ``sql``, OSSIE_SQL_2026 or ANSI_SQL entry) at all
+    readable form (top-level ``sql`` or an ANSI_SQL entry) at all
     cannot be represented either.
     """
     expression = _portable_expression(field)
