@@ -402,10 +402,17 @@ def _extract_agg_info(
                 return None
             if p == Decimal("0.5") and isinstance(inner, exp.PercentileCont):
                 return AggregationType.MEDIAN, col, None, False
-            # MetricFlow orders percentiles ascending. Only a continuous median
-            # is unchanged by reversing the order.
+            # MetricFlow orders percentiles ascending. A descending continuous
+            # percentile p interpolates at the same position as the ascending
+            # percentile 1 - p, counted from the other end, so it has the same
+            # value up to floating-point rounding. Subtracting in Decimal keeps
+            # 1 - 0.7 at 0.3 instead of 0.30000000000000004. A discrete
+            # percentile has no such counterpart: over 1, 2, 3 and 4, p25
+            # descending is 4 but p75 ascending is 3.
             if isinstance(ordered, exp.Ordered) and ordered.args.get("desc"):
-                return None
+                if isinstance(inner, exp.PercentileDisc):
+                    return None
+                p = 1 - p
             return AggregationType.PERCENTILE, col, float(p), isinstance(inner, exp.PercentileDisc)
 
     return None
