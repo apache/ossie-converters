@@ -416,13 +416,11 @@ def celonis_to_ossie(pig, *, name=None):
 def _sql(expression):
     if "sql" in expression:
         return _text(expression["sql"], "field expression.sql")
-    for dialect in ("OSSIE_SQL_2026", "ANSI_SQL"):
-        for entry in expression.get("nonportable_dialects", []):
-            if entry["dialect"] == dialect:
-                return _text(entry["expression"], "field expression")
-    raise ConversionError(
-        "A field needs sql, ANSI_SQL or OSSIE_SQL_2026 for Celonis SQL generation"
-    )
+    for entry in expression.get("nonportable_dialects", []):
+        if entry["dialect"] == "ANSI_SQL":
+            return _text(entry["expression"], "field expression")
+    raise ConversionError("A field needs sql or ANSI_SQL for Celonis SQL generation")
+
 
 
 def _binding_sql(dataset):
