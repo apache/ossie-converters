@@ -279,6 +279,15 @@ A field or metric with none of these is left out (`NO_EXPRESSION`); other dialec
 translated. An `OSSIE_SQL_2026` entry in `nonportable_dialects` is one of them: Ossie gives it
 no meaning, like any other entry there.
 
+The order follows two rules of the spec. Only the top-level `sql` is portable, and an entry in
+`nonportable_dialects` never stands in for it (`spec.md`, Expression Object): an entry is not
+what other consumers read, and Ossie gives it no meaning. An implementation may still read an
+entry in a dialect it chooses, or ignore it (`spec.md`, Dialects), as long as it chooses
+deterministically (`expression_language.md`, Dialect Extensions). The converter chooses two: a
+`STARROCKS` entry, which is written for the engine that runs the view, before `sql`; and an
+`ANSI_SQL` entry only when there is no `sql`, as OST does, with a warning, since reading it as
+`OSSIE_SQL_2026` is the converter's assumption.
+
 ### The allow-list
 
 The translation parses with sqlglot's default dialect, as the Ossie validator does for

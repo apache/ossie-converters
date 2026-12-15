@@ -293,18 +293,20 @@ class _Converter:
                     f"the {STARROCKS} expression of {what} cannot be read ({error}); the "
                     "next form is used instead",
                 )
-        portable = next(((entries[d], d) for d in (OSSIE, ANSI) if d in entries), None)
-        if portable is None:
+        # The portable `sql`, else an ANSI_SQL entry. Ossie does not define ANSI_SQL, so reading
+        # it as OSSIE_SQL_2026 is this converter's choice, reported once per document.
+        chosen = next(((entries[d], d) for d in (OSSIE, ANSI) if d in entries), None)
+        if chosen is None:
             self.warn(
                 WarningCode.NO_EXPRESSION,
                 path,
                 f"{what} has no usable {STARROCKS}, {OSSIE} or {ANSI} expression; it is left out",
             )
             return None
-        if portable[1] == ANSI:
+        if chosen[1] == ANSI:
             self.ansi_reads += 1
         try:
-            return read_portable(portable[0], portable[1])
+            return read_portable(chosen[0], chosen[1])
         except Untranslatable as error:
             self.warn(WarningCode.NOT_TRANSLATED, path, f"{what} is left out: {error}")
             return None

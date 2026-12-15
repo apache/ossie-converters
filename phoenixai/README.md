@@ -109,8 +109,9 @@ error (a bug in the converter), with its traceback only under `--debug`.
 The package does not reimplement Ossie's validation. It loads `validation/validate.py` from the
 `ossie` submodule and runs it on the input. Installed wheels include the pinned validator and
 schema. To use another apache/ossie checkout, set `OSSIE_REPO` to its root directory. The
-converter also rejects declared names that Ossie reads as one identifier (see
-[How references resolve](CONVERSION.md#how-references-resolve)).
+converter also rejects declared names that Ossie reads as one identifier, and a key, a
+relationship column or a reference in another dialect that, compared without case, matches two
+fields (see [How references resolve](CONVERSION.md#how-references-resolve)).
 
 ## Semantic View DDL in brief
 

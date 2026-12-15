@@ -1142,6 +1142,33 @@ def test_an_ansi_sql_expression_is_read_as_the_portable_language_with_a_warning(
     assert "`t`.`a` AS `a`" in result.sql
 
 
+@pytest.mark.rule("expr.source-order")
+def test_the_portable_sql_is_read_before_an_ansi_sql_entry_and_ansi_warns_once():
+    def ansi(text):
+        return {"dialect": "ANSI_SQL", "expression": text}
+
+    document = model(
+        [
+            dataset(
+                "t",
+                [
+                    {
+                        "name": "a",
+                        "expression": {"sql": "a + 1", "nonportable_dialects": [ansi("a + 2")]},
+                    },
+                    {"name": "b", "expression": {"nonportable_dialects": [ansi("b + 2")]}},
+                    {"name": "c", "expression": {"nonportable_dialects": [ansi("c + 2")]}},
+                ],
+            )
+        ]
+    )
+    result = convert(document)
+    assert codes(result) == [WarningCode.ANSI_SQL_READ_AS_OSSIE]
+    ddl = view(result, "m__t")
+    assert "`t`.`a` + 1 AS `a`" in ddl and "`t`.`a` + 2" not in ddl
+    assert "`t`.`b` + 2 AS `b`" in ddl and "`t`.`c` + 2 AS `c`" in ddl
+
+
 @pytest.mark.parametrize(
     ("source", "relation"),
     [
