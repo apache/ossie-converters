@@ -60,6 +60,7 @@ Severities: `info`, `warning`, `error` (`--strict` fails on `error`).
 | `source_qualified` | approximated | info | A two-part table source was qualified with the database named by the Tableau connection. |
 | `unsupported_datatype` | parked | info | Spatial, tuple and table types are kept as Opaque with the original type stashed and restored. |
 | `untranslatable_expression` | dropped | error | Provide a TABLEAU-dialect expression or simplify the SQL expression. |
+| `dataset_metric` | dropped | error | Tableau does not scope calculations to a logical table, so only each dataset's first COUNT(*) metric is written, as the table's count column. Move the metric to the model's metrics with dataset-qualified field references to write it as a calculation. |
 | `relationship_key_synthesized` | approximated | info | A join column that is not a declared field was added as a hidden column. |
 | `datatype_defaulted` | approximated | info | The field has no datatype; one was chosen from its dimension flags. |
 | `field_renamed` | approximated | info | Tableau names fields by physical column; the Ossie name survives as the caption. |

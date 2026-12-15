@@ -21,6 +21,7 @@ The package reuses `validation/validate.py` instead of re-implementing Ossie's c
 validator comes from `$OSSIE_REPO`, the installed bundle, or the source checkout.
 """
 
+import difflib
 import importlib.util
 import os
 import sys
@@ -55,14 +56,6 @@ def _validator() -> ModuleType:
     raise ConversionError(
         "cannot find an apache/ossie checkout: set OSSIE_REPO to its root directory"
     )
-
-
-def sqlglot_dialect(dialect: str) -> str | None:
-    """The sqlglot dialect that the Ossie validator parses `dialect` with."""
-    dialects = _validator().SQLGLOT_DIALECTS
-    if dialect not in dialects:
-        raise KeyError(dialect)
-    return dialects[dialect]
 
 
 def load(source: str | Mapping[str, Any]) -> dict[str, Any]:
@@ -121,6 +114,27 @@ def check(model: Mapping[str, Any], what: str) -> None:
     errors = validate(model)
     if errors:
         raise ConversionError(f"{what} is not a valid Ossie model:\n  " + "\n  ".join(errors))
+
+
+def unknown_dialect_message(dialect: str) -> str | None:
+    """Why a dialect name the Ossie validator does not know is not read, or None for a known one.
+
+    As in the validator, only a close match is suggested, so a new dialect gets no spurious hint.
+    """
+    known = _validator().KNOWN_DIALECTS
+    if dialect in known:
+        return None
+    message = f"{dialect} is not a dialect Ossie knows"
+    suggestion = difflib.get_close_matches(dialect, known, n=1, cutoff=0.8)
+    return message + (f"; did you mean {suggestion[0]}?" if suggestion else "")
+
+
+def sql_expression_tree(text: str, dialect: str) -> exp.Expression | None:
+    """Parse only SQL dialects understood by the Ossie validator."""
+    module = _validator()
+    if dialect not in module.SQLGLOT_DIALECTS:
+        return None
+    return module.parse_tree(text, dialect, "dataset metric")
 
 
 def _databricks_measure_argument_problem(
@@ -190,12 +204,12 @@ def model_metric_reference_problems(model: Mapping[str, Any]) -> list[str]:
                     # FILTER/OVER still parse and their field references are checked.
                     call.set("expressions", [exp.Literal.number(0)])
                 text = tree.sql(dialect="databricks")
-            probe_metric = {
-                **metric,
-                "expression": {
-                    "nonportable_dialects": [{"dialect": expression.dialect, "expression": text}]
-                },
-            }
+            if expression.dialect == module.PORTABLE_DIALECT:
+                probe_expression = {"sql": text}
+            else:
+                entry = {"dialect": expression.dialect, "expression": text}
+                probe_expression = {"nonportable_dialects": [entry]}
+            probe_metric = {**metric, "expression": probe_expression}
             probe = {**model, "metrics": [probe_metric]}
             problems.extend(str(finding) for finding in module.validate_metric_references(probe))
     return problems

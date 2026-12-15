@@ -1512,7 +1512,9 @@ def convert_datasource(ds: ET.Element, source_file: str = "", params: list[ET.El
         if c.get("datatype") != "table" or not om or om.group(1) not in by_obj:
             continue
         t = by_obj[om.group(1)]
-        mname = _unique(c.get(OSSIE_NAME_ATTR) or object_count_name(c.get("caption") or t.caption), used_m)
+        # A dataset metric shares its dataset's namespace with the fields (spec rule 4), not the model metrics' namespace.
+        # Every field is named by now, so on a clash the count metric gets the suffix.
+        mname = _unique(c.get(OSSIE_NAME_ATTR) or object_count_name(c.get("caption") or t.caption), t.used_fields)
         sq = _sql_dialect("COUNT(*)", t.name, mname, losses)
         ds_metrics[t.name].append(OssieMetric(
             name=mname,
@@ -1885,7 +1887,7 @@ def convert_datasource(ds: ET.Element, source_file: str = "", params: list[ET.El
     )
     res.document = doc
     res.stats = {"datasets": len(datasets), "fields": field_count, "relationships": len(relationships), "metrics": len(metrics),
-                 "unconverted_calcs": len(unconverted), "row_level_fields": row_fields}
+                 "dataset_metrics": sum(len(v) for v in ds_metrics.values()), "unconverted_calcs": len(unconverted), "row_level_fields": row_fields}
     return res
 
 

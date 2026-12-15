@@ -256,8 +256,7 @@ def test_a_duplicate_measure_name_is_qualified_by_its_table():
     assert [m["name"] for m in model["metrics"]] == ["Total", "B.Total"]
 
 
-def test_a_qualified_measure_still_returns_to_its_original_name():
-    """The rename must not leak into the Power BI model on the way back."""
+def test_a_qualified_measure_round_trips_with_a_model_wide_unique_name():
     measure = {"name": "Total", "expression": "SUM(1)"}
     bim = {
         "name": "m",
@@ -272,7 +271,8 @@ def test_a_qualified_measure_still_returns_to_its_original_name():
         document = build_ossie_document(bim)
         out = convert_ossie_to_semantic_model(document)
     by_name = {t["name"]: t for t in out["model"]["tables"]}
-    assert [m["name"] for m in by_name["B"]["measures"]] == ["Total"]
+    assert [m["name"] for m in by_name["A"]["measures"]] == ["Total"]
+    assert [m["name"] for m in by_name["B"]["measures"]] == ["Total_2"]
 
 
 def test_a_relationship_missing_an_endpoint_is_reported_and_preserved():

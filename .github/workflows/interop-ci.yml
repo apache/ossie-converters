@@ -47,6 +47,7 @@ on:
       - 'slayer/**'
       - 'snowflake/**'
       - 'solid/**'
+      - 'starburst/**'
       - 'tableau/**'
       - 'thoughtspot/**'
       - 'wisdom/**'
@@ -59,6 +60,7 @@ on:
       - 'shacl/**'
       - 'polaris/**'
       - 'salesforce/**'
+      - 'semantido/**'
   pull_request:
     branches: [main]
     paths:
@@ -88,6 +90,7 @@ on:
       - 'slayer/**'
       - 'snowflake/**'
       - 'solid/**'
+      - 'starburst/**'
       - 'tableau/**'
       - 'thoughtspot/**'
       - 'wisdom/**'
@@ -100,6 +103,7 @@ on:
       - 'shacl/**'
       - 'polaris/**'
       - 'salesforce/**'
+      - 'semantido/**'
   workflow_dispatch:
 
 permissions:

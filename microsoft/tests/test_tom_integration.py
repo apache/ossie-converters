@@ -19,6 +19,7 @@ import copy
 import json
 import os
 import shutil
+import warnings
 from pathlib import Path
 
 import pytest
@@ -35,9 +36,13 @@ from ossie_microsoft import (  # noqa: E402
     validate_bim,
     validate_tmsl,
 )
-from ossie_microsoft._common import read_stash  # noqa: E402
+from ossie_microsoft._common import OSSIE_VERSION, make_expression, read_stash  # noqa: E402
 from ossie_microsoft.cli import main  # noqa: E402
-from ossie_microsoft.pbip import import_powerbi_project  # noqa: E402
+from ossie_microsoft.pbip import (  # noqa: E402
+    import_powerbi_project,
+    resolve_definition_dir,
+    tmdl_documents,
+)
 
 HERE = Path(__file__).parent
 FIXTURE = HERE / "fixtures" / "sales_model.bim"
@@ -62,10 +67,22 @@ def test_a_split_pbip_imports_an_inline_table(input_path, translate_dax, tmp_pat
     assert document["datasets"][0]["name"] == "Orders"
     # Inline M has no physical relation; the converter uses the model table name.
     assert document["datasets"][0]["source"] == "Orders"
-    expected = [{"dialect": "DAX", "expression": "SUM(Orders[id])"}]
+    expected = {
+        "Total IDs": [{"dialect": "DAX", "expression": "SUM(Orders[id])"}],
+        "ID Ccount": [{"dialect": "DAX", "expression": "COUNT(Orders[id])"}],
+    }
     if translate_dax:
-        expected.insert(0, {"dialect": "OSSIE_SQL_2026", "expression": "SUM(Orders.id)"})
-    assert document["metrics"][0]["expression"]["nonportable_dialects"] == expected
+        expected["Total IDs"].insert(
+            0, {"dialect": "OSSIE_SQL_2026", "expression": "SUM(Orders.id)"}
+        )
+        expected["ID Ccount"].insert(
+            0, {"dialect": "OSSIE_SQL_2026", "expression": "COUNT(Orders.id)"}
+        )
+    metrics = {
+        metric["name"]: metric["expression"]["nonportable_dialects"]
+        for metric in document["metrics"]
+    }
+    assert metrics == expected
 
     output = tmp_path / "model.yaml"
     args = ["import", "-i", str(project / input_path), "-o", str(output)]
@@ -73,6 +90,43 @@ def test_a_split_pbip_imports_an_inline_table(input_path, translate_dax, tmp_pat
         args.append("--translate-dax")
     assert main(args) == 0
     assert yaml.safe_load(output.read_text(encoding="utf-8")) == document
+
+
+def test_split_pbip_maps_columns_and_round_trips_power_bi_properties():
+    project = HERE / "fixtures" / "mini-pbip" / "mini.pbip"
+    document = import_powerbi_project(project)
+    portable = yaml.safe_load(document)
+    assert [dataset["name"] for dataset in portable["datasets"]] == ["Orders"]
+    fields = {field["name"]: field for field in portable["datasets"][0]["fields"]}
+    assert {name: field["datatype"] for name, field in fields.items()} == {
+        "id": "Integer",
+        "text": "String",
+        "decimal": "Float",
+        "date": "Date",
+        "time": "Time",
+        "latitude": "Float",
+        "longitude": "Float",
+        "url": "String",
+    }
+    for name, field in fields.items():
+        assert field["expression"] == {
+            "nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": name}],
+        }
+    assert {name: field["dimension"] for name, field in fields.items() if "dimension" in field} == {
+        "date": {"is_time": True},
+        "time": {"is_time": True},
+    }
+    assert not portable.get("relationships")
+
+    original = tom.deserialize_tmdl_documents(tmdl_documents(resolve_definition_dir(project)))
+    exported = convert_ossie_to_semantic_model(document)
+    for collection in ("tables", "relationships"):
+        # Compare by name: the collections include excluded auto-date objects,
+        # whose position relative to portable objects is not significant.
+        assert {item["name"]: item for item in exported["model"][collection]} == {
+            item["name"]: item for item in original["model"][collection]
+        }
+    validate_tmsl(exported, assembly_dir=ASSEMBLIES).raise_for_errors()
 
 
 def test_split_tmdl_keeps_a_table_with_a_leading_dot(tmp_path):
@@ -90,18 +144,23 @@ def test_split_tmdl_keeps_a_table_with_a_leading_dot(tmp_path):
     assert [dataset["name"] for dataset in document["datasets"]] == ["Orders", ".Hidden"]
 
 
-def test_a_missing_table_ref_follows_tom_behavior(tmp_path):
+def test_a_missing_table_ref_follows_tom_behavior(tmp_path, capsys):
+    fixture = HERE / "fixtures" / "mini-pbip"
+    baseline = tmp_path / "baseline.yaml"
+    assert main(["import", "-i", str(fixture / "mini.pbip"), "-o", str(baseline)]) == 0
+    baseline_warnings = capsys.readouterr().err
+
     project = tmp_path / "mini"
-    shutil.copytree(HERE / "fixtures" / "mini-pbip", project)
+    shutil.copytree(fixture, project)
     with (project / "mini.SemanticModel" / "definition" / "model.tmdl").open(
         "a", encoding="utf-8"
     ) as model:
         model.write("\nref table Missing\n")
 
     output = tmp_path / "model.yaml"
-    assert main(["import", "--strict", "-i", str(project / "mini.pbip"), "-o", str(output)]) == 0
-    document = yaml.safe_load(output.read_text(encoding="utf-8"))
-    assert [dataset["name"] for dataset in document["datasets"]] == ["Orders"]
+    assert main(["import", "-i", str(project / "mini.pbip"), "-o", str(output)]) == 0
+    assert capsys.readouterr().err == baseline_warnings
+    assert output.read_text(encoding="utf-8") == baseline.read_text(encoding="utf-8")
 
 
 def test_split_tmdl_preserves_model_collections_and_vendor_metadata(tmp_path):
@@ -181,6 +240,74 @@ def test_a_tmdl_document_imports_back_to_an_equivalent_ossie_model(monkeypatch):
     assert [r["name"] for r in received["relationships"]] == [
         r["name"] for r in expected["relationships"]
     ]
+
+
+def _time_granularity_document():
+    """A field granularity and a metric direction, written as annotations."""
+    return {
+        "version": OSSIE_VERSION,
+        "name": "m",
+        "datasets": [
+            {
+                "name": "Orders",
+                "source": "dbo.orders",
+                "fields": [
+                    {
+                        "name": "OrderDate",
+                        "datatype": "String",
+                        "expression": make_expression("order_date", "ANSI_SQL"),
+                        "extended_metadata": {"default_time_granularity": "month"},
+                    },
+                    {
+                        "name": "Amount",
+                        "datatype": "Integer",
+                        "expression": make_expression("amount", "ANSI_SQL"),
+                    },
+                ],
+            }
+        ],
+        "metrics": [
+            {
+                "name": "Total",
+                "expression": make_expression("SUM(Orders[Amount])", "DAX"),
+                "extended_metadata": {"desired_direction": "higher_is_better"},
+            },
+            {
+                "name": "Other",
+                "expression": make_expression("1", "DAX"),
+            },
+        ],
+    }
+
+
+def test_time_granularity_and_desired_direction_round_trip_through_tmdl(monkeypatch):
+    monkeypatch.setenv("OSSIE_MICROSOFT_TOM_ASSEMBLIES", os.fspath(ASSEMBLIES))
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", UserWarning)
+        tmdl = convert_ossie_to_semantic_model(
+            _time_granularity_document(), output_format="TMDL"
+        )
+    assert "annotation default_time_granularity = month" in tmdl
+    assert "annotation desired_direction = higher_is_better" in tmdl
+
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        restored = yaml.safe_load(convert_semantic_model_to_ossie(tmdl))
+    assert not any(
+        "default_time_granularity" in str(item.message)
+        or "desired_direction" in str(item.message)
+        for item in caught
+    )
+    field = next(
+        item
+        for dataset in restored["datasets"]
+        if dataset["name"] == "Orders"
+        for item in dataset["fields"]
+        if item["name"] == "OrderDate"
+    )
+    assert field["extended_metadata"]["default_time_granularity"] == "month"
+    metric = next(item for item in restored["metrics"] if item["name"] == "Total")
+    assert metric["extended_metadata"]["desired_direction"] == "higher_is_better"
 
 
 def test_tom_validation_catches_a_dangling_hierarchy_reference(tmp_path):

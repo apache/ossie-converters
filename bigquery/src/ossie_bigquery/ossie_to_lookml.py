@@ -21,8 +21,8 @@ language for Looker (Google Cloud's semantic layer over BigQuery). Pure offline
 conversion: no BigQuery or Looker connection required.
 
 The converter prefers BIGQUERY-dialect expressions, then ANSI_SQL, then
-OSSIE_SQL_2026. The primary expression.sql supplies the authoritative
-OSSIE_SQL_2026 expression. Expressions are parsed with sqlglot so that every column
+top-level expression.sql. Only that last form carries portable SQL semantics.
+Expressions are parsed with sqlglot so that every column
 reference can be rewritten to the LookML substitution operator (`${TABLE}.col`
 inside a view, `${view.field}` across views) and so that aggregate metrics can
 be typed as native LookML measures.
@@ -47,15 +47,20 @@ from sqlglot import exp
 
 SUPPORTED_VERSION = "0.3.0.dev0"
 
-# Dialects the converter can emit, in order of preference.
-_DIALECT_PREFERENCE = ("BIGQUERY", "ANSI_SQL", "OSSIE_SQL_2026")
+# Only these named alternatives can override the top-level portable SQL.
+_DIALECT_PREFERENCE = ("BIGQUERY", "ANSI_SQL")
 
-# How sqlglot reads each dialect. ANSI_SQL and OSSIE_SQL_2026 use sqlglot's
-# default (ANSI-style) dialect and are transpiled to BigQuery on output, since
-# the two disagree on quoting ("x" is an identifier in ANSI, a string literal
-# in BigQuery) and on argument order (DATE_TRUNC, DATEADD, DATEDIFF). Same
-# mapping as interop/contracts.py and the orionbelt converter.
-_SQLGLOT_DIALECTS = {"BIGQUERY": "bigquery", "ANSI_SQL": None, "OSSIE_SQL_2026": None}
+class _OssieSQL(sqlglot.Dialect):
+    class Parser(sqlglot.Dialect.parser_class):
+        # Preserve the three authored operands until the column types are known.
+        # In particular, an end column named day is still an expression.
+        FUNCTIONS = {
+            **sqlglot.Dialect.parser_class.FUNCTIONS,
+            "DATEDIFF": lambda args: exp.Anonymous(this="DATEDIFF", expressions=args),
+        }
+
+
+_SQLGLOT_DIALECTS = {"BIGQUERY": "bigquery", "ANSI_SQL": None, "OSSIE_SQL_2026": _OssieSQL}
 
 # Ossie DATEADD/DATEDIFF take a unit as the first argument. sqlglot's default
 # reader treats that unit as a column, so _qualify would emit ${TABLE}.day and
@@ -722,8 +727,8 @@ def _convert_source(source, dataset_name):
 def _extract_expression(expression, context):
     """Selects the best dialect expression for BigQuery/LookML.
 
-    Prefers BIGQUERY, then ANSI_SQL, then OSSIE_SQL_2026, where primary sql
-    supersedes a tagged OSSIE_SQL_2026 entry. Returns
+    Prefer BIGQUERY, then ANSI_SQL, then top-level sql. The OSSIE_SQL_2026
+    label identifies top-level sql internally. A tagged entry is opaque. Return
     (expression, dialect), or (None, None) if only unsupported or blank
     dialect entries are present (the caller skips the entry). Raises OssieConversionError if the
     expression block is missing or malformed.
@@ -732,15 +737,6 @@ def _extract_expression(expression, context):
         raise OssieConversionError(f"Missing or malformed expression for {context}")
 
     dialects = _require_list(expression, "nonportable_dialects", context)
-    # The top-level sql is the authoritative OSSIE_SQL_2026 expression.
-    portable_sql = expression.get("sql")
-    if not isinstance(portable_sql, str) or not portable_sql.strip():
-        portable_sql = None
-    if not dialects:
-        if portable_sql is not None:
-            return portable_sql, "OSSIE_SQL_2026"
-        raise OssieConversionError(f"Missing expression for {context}")
-
     available = {}
     for index, d in enumerate(dialects, 1):
         _require_mapping(d, f"{context}: dialect #{index}")
@@ -760,18 +756,21 @@ def _extract_expression(expression, context):
             continue
         available.setdefault(dialect_name.upper(), value)
 
-    if portable_sql is not None:
-        available["OSSIE_SQL_2026"] = portable_sql
-
     for dialect_name in _DIALECT_PREFERENCE:
         if dialect_name in available:
             return available[dialect_name], dialect_name
 
+    portable_sql = expression.get("sql")
+    if isinstance(portable_sql, str) and portable_sql.strip():
+        return portable_sql, "OSSIE_SQL_2026"
+    if not dialects:
+        raise OssieConversionError(f"Missing expression for {context}")
+
     dialect_names = [str(d.get("dialect", "")) for d in dialects]
     warnings.warn(
         f"Skipping {context}: no usable BigQuery-compatible expression "
-        f"(has nonportable_dialects: {', '.join(dialect_names)}; requires one of "
-        f"{', '.join(_DIALECT_PREFERENCE)})"
+        f"(has nonportable_dialects: {', '.join(dialect_names)}; requires top-level sql "
+        f"or one of {', '.join(_DIALECT_PREFERENCE)})"
     )
     return None, None
 
@@ -895,6 +894,15 @@ def _rewrite_ossie_date_functions(tree, dialect, context, home, types):
 def _rewrite_ossie_date_function(node, dialect, context, home, types):
     """DATE_TRUNC('week', d) -> DATE_TRUNC(d, WEEK(MONDAY));
     DATEADD/DATEDIFF -> DATE_/DATETIME_/TIMESTAMP_ ADD or DIFF."""
+    if dialect == "OSSIE_SQL_2026":
+        if isinstance(node, exp.Extract) and node.name.upper() == "DAYOFWEEK":
+            return exp.DayOfWeekIso(this=node.expression)
+        if isinstance(node, exp.Anonymous) and node.name.upper() == "DATE_PART" and not isinstance(node.parent, exp.Dot):
+            args = node.expressions
+            if len(args) == 2:
+                part, value = args
+                if isinstance(part, exp.Literal) and part.is_string and part.name.upper() == "DAYOFWEEK":
+                    return exp.DayOfWeekIso(this=value)
     if isinstance(node, exp.Anonymous):
         name = str(node.this).upper()
         args = list(node.expressions)
@@ -1596,11 +1604,12 @@ def _metric_home(tree, plans, context):
 # ---------------------------------------------------------------------------
 
 class _Relationship:
-    def __init__(self, name, from_ds, to_ds, columns):
+    def __init__(self, name, from_ds, to_ds, columns, cardinality):
         self.name = name
         self.from_ds = from_ds
         self.to_ds = to_ds
         self.columns = columns  # list of (from_column, to_column)
+        self.cardinality = cardinality
 
 
 def _plan_relationships(relationships, plans):
@@ -1636,6 +1645,17 @@ def _plan_relationships(relationships, plans):
                 f"(got {len(from_cols)} and {len(to_cols)})"
             )
 
+        cardinality = rel.get("cardinality", "ManyToOne")
+        cardinalities = {
+            "ManyToOne": "many_to_one",
+            "OneToMany": "one_to_many",
+            "OneToOne": "one_to_one",
+        }
+        if not isinstance(cardinality, str) or cardinality not in cardinalities:
+            raise OssieConversionError(
+                f"{context}: cardinality must be ManyToOne, OneToMany, or OneToOne"
+            )
+
         _warn_dropped_fields(
             rel, f"relationship '{rel_name}'",
             extra=["ai_context"] if rel.get("ai_context") else None,
@@ -1653,7 +1673,9 @@ def _plan_relationships(relationships, plans):
                 f"primary_key; Looker needs one for symmetric aggregates"
             )
 
-        planned.append(_Relationship(rel_name, from_ds, to_ds, list(zip(from_cols, to_cols))))
+        planned.append(_Relationship(
+            rel_name, from_ds, to_ds, list(zip(from_cols, to_cols)), cardinalities[cardinality]
+        ))
     return planned
 
 
@@ -1738,7 +1760,7 @@ def _render_explore(base, out_edges, plans):
             if aliased:
                 lines.append(f"  from: {rel.to_ds}")
             lines.append("  type: left_outer")
-            lines.append("  relationship: many_to_one")
+            lines.append(f"  relationship: {rel.cardinality}")
             lines.append(f"  sql_on: {' AND '.join(predicates)} ;;")
             lines.append("}")
             joins.append("\n".join(lines))

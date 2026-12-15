@@ -39,6 +39,7 @@ from ._common import (
     OSSIE_VERSION,
     REL_MANY_TO_ONE,
     REL_ONE_TO_MANY,
+    REL_ONE_TO_ONE,
     RELATIONSHIPS_FILE,
     TOPIC_DIR,
     dump_yaml,
@@ -51,6 +52,7 @@ from ._common import (
     view_file,
     write_stash,
 )
+from ._window import function_name, is_single_call, split_over, window_to_over
 
 
 def _warn(scope, msg):
@@ -511,6 +513,14 @@ def _convert_relationship(entry, index, views):
 
     rel = {"name": f"{from_view}_to_{to_view}", "from": from_view, "to": to_view,
            "from_columns": from_cols, "to_columns": to_cols}
+    # Portable OneToOne is the only Omni type Ossie's many/one orientation cannot
+    # encode; many_to_one is the default reading, one_to_many is the flip, and
+    # assumed_/many_to_many stay stash-only. The portable key alone carries
+    # one_to_one: a stashed copy would outlive an edit that removes the key, and
+    # an absent cardinality means ManyToOne.
+    if rel_type == REL_ONE_TO_ONE:
+        rel["cardinality"] = "OneToOne"
+        stash.pop("relationship_type", None)
 
     if entry.get("join_type"):
         stash["join_type"] = entry["join_type"]
@@ -620,6 +630,11 @@ def _convert_measure(vname, mname, metric_name, measure, effective_base):
         raise ConversionError(
             f"{scope}: unknown aggregate_type '{agg}'")
 
+    window = measure.get("window")
+    if window is not None:
+        expr = _apply_window(scope, vname, expr, window)
+        reconstructible = False
+
     if measure.get("filters"):
         _warn(scope, "measure filters have no Ossie form; expression emitted "
                      "unfiltered, original measure preserved in nonportable_extensions")
@@ -658,6 +673,24 @@ def _convert_measure(vname, mname, metric_name, measure, effective_base):
         metric["ai_context"] = ai
     write_stash(metric, stash)
     return metric
+
+
+def _apply_window(scope, vname, expr, window):
+    """Append the measure's `window:` to its expression as an `OVER (...)` clause."""
+    if split_over(expr):
+        _warn(scope, "window on a measure whose sql already has an OVER clause; "
+                     "expression emitted as written, original measure preserved in "
+                     "nonportable_extensions")
+        return expr
+    if not is_single_call(expr):
+        _warn(scope, "window on a measure whose sql is not a single function call "
+                     "has no Ossie form; expression emitted without the window, "
+                     "original measure preserved in nonportable_extensions")
+        return expr
+    clause, notes = window_to_over(window, vname, function_name(expr), scope)
+    for note in notes:
+        _warn(scope, note)
+    return f"{expr} OVER {clause}"
 
 
 def _measure_operand(vname, sql):

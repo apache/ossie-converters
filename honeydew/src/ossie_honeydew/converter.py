@@ -395,9 +395,21 @@ def _ossie_relation_to_honeydew(rel: dict[str, Any]) -> dict[str, Any] | None:
             f"({len(from_cols)} vs {len(to_cols)})"
         )
 
+    cardinality = rel.get("cardinality", "ManyToOne")
+    if cardinality == "OneToOne":
+        raise HoneydewConversionError(
+            f"Relationship '{rel_name}': cardinality OneToOne cannot be represented "
+            "by Honeydew; choose a many-to-one direction or model a combined entity"
+        )
+    cardinalities = {"ManyToOne": "many-to-one", "OneToMany": "one-to-many"}
+    if not isinstance(cardinality, str) or cardinality not in cardinalities:
+        raise HoneydewConversionError(
+            f"Relationship '{rel_name}': invalid cardinality {cardinality!r}; "
+            "expected ManyToOne or OneToMany"
+        )
     honeydew_rel: dict[str, Any] = {
         "target_entity": to_ds,
-        "rel_type": "many-to-one",
+        "rel_type": cardinalities[cardinality],
     }
     if rel.get("name"):
         honeydew_rel["name"] = rel["name"]

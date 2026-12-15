@@ -114,8 +114,10 @@ _CONSUMED_MEMBER_KEYS = frozenset({"case", *_VISIBILITY_KEYS, *_PRESENTATION_KEY
 _VIEW_KEYS = frozenset({"name", "cubes", "description", "meta", *_VISIBILITY_KEYS})
 
 # Multi-stage measure keys and the value shape Cube accepts. An empty value is Cube's own
-# default and changes nothing; anything else computes over another grain. Covers every
-# key in `_WINDOWING_KEYS` (a test checks), plus `grain`, which the import does not know.
+# default and changes nothing; anything else changes the query grain or filter context.
+# Covers every key in `_WINDOWING_KEYS` (a test checks), plus `grain` and `filter`, which
+# the import does not know. A bare `multi_stage: true` on `type: number` is the
+# same-grain exception in `_refuse_windowing`.
 _MULTI_STAGE_SHAPES = {
     "multi_stage": bool,
     "group_by": list,
@@ -123,6 +125,7 @@ _MULTI_STAGE_SHAPES = {
     "add_group_by": list,
     "time_shift": list,
     "grain": dict,
+    "filter": dict,
 }
 
 
@@ -646,25 +649,42 @@ def _reduced_measure(inliner, cubes, measure, cname, mname):
 
 
 def _refuse_windowing(measure, scope):
-    """Refuse a measure computed over a grain other than the query's.
+    """Refuse a measure whose stage modifiers Ossie cannot express statically.
 
     The lossless import parks these and carries on; a projection that did the same
     would publish a view missing a member it names.
+
+    Exception: `type: number` with only `multi_stage: true` (no stage modifiers) is a
+    same-grain calculated ratio and is allowed. Dependencies still pass through here.
+    A measure `case` is refused even next to `sql`: Cube renders the `case` and
+    ignores the `sql`.
     """
     if measure.get("rolling_window") is not None:
         raise ConversionError(
             f"{scope} uses rolling_window, which aggregates over a trailing range "
             f"rather than the query's grain; an Ossie expression has no form for that")
+    if measure.get("case") is not None:
+        raise ConversionError(
+            f"{scope} uses case, which picks its SQL by the value of a switch "
+            f"dimension; an Ossie expression has no form for that")
     for key, shape in _MULTI_STAGE_SHAPES.items():
         if key not in measure:
             continue
         if not isinstance(measure[key], shape):
             raise ConversionError(
                 f"{scope} has malformed {key}; expected a {shape.__name__}")
-        if measure[key]:
+        if not measure[key]:
+            continue
+        if (key == "multi_stage"
+                and snake(measure.get("type") or "") == "number"):
+            continue
+        if key == "filter":
             raise ConversionError(
-                f"{scope} uses multi-stage {key}, which computes over a grain other "
-                f"than the query's; an Ossie expression has no form for that")
+                f"{scope} uses multi-stage filter, which overrides the query's "
+                f"filter context; an Ossie expression has no form for that")
+        raise ConversionError(
+            f"{scope} uses multi-stage {key}, which computes over a grain other "
+            f"than the query's; an Ossie expression has no form for that")
 
 
 def _primary_key_sql(inliner, cubes, cname, source_dialect=None):
@@ -736,8 +756,9 @@ def _attach_dependencies(vname, tree, dependencies, cubes):
     """Join every cube a hidden dependency reads into the tree.
 
     A member reading `{accounts.x}` without the view naming a path to `accounts` is
-    joined the way Cube joins it: along the declared joins. Only a unique path is
-    followed; with two, the member's value would depend on which one a consumer took.
+    joined the way Cube joins it: along the unique shortest declared join path (Cube's
+    JoinGraph uses unit-weight shortest-path search). Equal-length ties are refused;
+    longer alternatives are ignored.
     """
     adjacency = {
         cname: [j.get("name") for j in _as_named_list(cube.get("joins"),
@@ -755,9 +776,9 @@ def _attach_dependencies(vname, tree, dependencies, cubes):
         if len(paths) > 1:
             raise ConversionError(
                 f"view '{vname}': published members depend on cube '{target}', which "
-                f"the declared joins reach through multiple declared join paths "
-                f"({' and '.join('.'.join(p) for p in paths)}); add a join_path for it "
-                f"to the view to choose one")
+                f"the declared joins reach through multiple shortest declared join "
+                f"paths ({' and '.join('.'.join(p) for p in paths)}); add a join_path "
+                f"for it to the view to choose one")
         for left, right in pairwise(paths[0]):
             _add_edge(vname, tree, cubes, left, right,
                       "reached by a hidden dependency through another join path")
@@ -766,12 +787,12 @@ def _attach_dependencies(vname, tree, dependencies, cubes):
 
 
 def _declared_join_paths(adjacency, start, target):
-    """One declared join path from `start` to `target`, plus a second when there is one.
+    """The unique shortest declared join path from `start` to `target`, or a tie.
 
-    `adjacency` is {cube: [cubes it declares a join to]}. Breadth-first, so an unreachable
-    target costs one pass over the graph rather than an enumeration of every simple path.
-    Any other path omits at least one edge of the first, so searching again with each of
-    its edges removed in turn finds it if it exists.
+    `adjacency` is {cube: [cubes it declares a join to]}. Breadth-first search finds a
+    shortest path; searching again with each of its edges removed finds an equal-length
+    alternative when one exists. Longer routes are ignored — Cube's JoinGraph picks the
+    unit-weight shortest path the same way.
     """
 
     def search(blocked=None):
@@ -793,9 +814,10 @@ def _declared_join_paths(adjacency, start, target):
     first = search()
     if first is None:
         return []
+    shortest = len(first)
     for edge in pairwise(first):
         other = search(edge)
-        if other is not None:
+        if other is not None and len(other) == shortest:
             return [first, other]
     return [first]
 
@@ -1222,9 +1244,15 @@ def _dropped_member_keys(member):
     """The Cube keys of a published member with no place in the published model."""
     native = _DIM_NATIVE_KEYS if member.kind == "dimension" else _MEASURE_NATIVE_KEYS
     definition = member.definition
+    # A measure's stage keys are refused unless empty (`_refuse_windowing`). Nothing
+    # checks a dimension's, so a set one is reported like any other Cube-only key.
     dropped = [k for k in definition if k not in native
-               and k not in _CONSUMED_MEMBER_KEYS and k not in _MULTI_STAGE_SHAPES
-               and k != "rolling_window"]
+               and k not in _CONSUMED_MEMBER_KEYS and k != "rolling_window"
+               and not (k in _MULTI_STAGE_SHAPES
+                        and (member.kind == "measure" or not definition[k]))]
+    if (member.kind == "measure" and definition.get("multi_stage") is True
+            and snake(definition.get("type") or "") == "number"):
+        dropped.append("multi_stage")
     meta = definition.get("meta")
     if isinstance(meta, dict) and any(k not in ("ai_context", "ossie") for k in meta):
         dropped.append("meta")

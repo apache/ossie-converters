@@ -23,6 +23,8 @@ import re
 from typing import Any, Optional, Union
 from uuid import NAMESPACE_URL, uuid5
 
+import sqlglot
+from sqlglot.errors import ParseError, TokenError
 from ossie import (
     OssieDataset,
     OssieField,
@@ -136,7 +138,44 @@ def _export_name(name: Optional[str], ext: dict[str, Any]) -> Optional[str]:
     if not ext or ext.get("explicit_name"):
         return name
     # Without an alias, the importer used the ID as the unnamed object's name.
-    return name if ext.get("id") and name != ext["id"] else None
+    # Only imported objects carry an `id`, so any other name was written in Ossie.
+    return None if ext.get("id") and name == ext["id"] else name
+
+
+def _dataset_metric_issue(metric: OssieMetric, dataset_name: str) -> ConverterIssue | None:
+    """Check the SQL fallback only when no native Sigma formula takes precedence."""
+    native = (_sigma_ext(metric) or {}).get("native") or {}
+    formula = native.get("formula") if isinstance(native, dict) else None
+    if isinstance(formula, str) and formula.strip():
+        return None
+    if sigma_dialect_text(metric.expression) is not None:
+        return None
+    sql = preferred_sql_expression(metric.expression)
+    if sql is None:
+        return None
+    try:
+        tree = sqlglot.parse_one(sql.expression, read=SQL_DIALECT_READERS[sql.dialect])
+    except (ParseError, TokenError):
+        return None
+    for column in tree.find_all(sqlglot.exp.Column):
+        if not column.table:
+            continue
+        if len(column.parts) == 2 and column.table.casefold() == "source":
+            return ConverterIssue(
+                ConverterIssueType.EXPRESSION_NOT_TRANSLATABLE,
+                f"{dataset_name}.{metric.name}",
+                "Metric references source.column. Sigma metrics must reference modeled "
+                "element columns, and this converter cannot prove which physical column "
+                "the source reference denotes, so the metric was omitted.",
+            )
+        if len(column.parts) != 2 or column.table != dataset_name:
+            return ConverterIssue(
+                ConverterIssueType.CROSS_DATASET_METRIC_DROPPED,
+                f"{dataset_name}.{metric.name}",
+                f"Metric references {column.sql()} outside its declaring dataset "
+                f"{dataset_name!r} and was omitted.",
+            )
+    return None
 
 
 def _resolve_formula(
@@ -165,7 +204,8 @@ def _resolve_formula(
         )
         if translated is not None:
             return translated
-        detail = f"{sql.dialect} expression {sql.expression!r} has no Sigma formula equivalent"
+        label = "portable SQL" if expression.sql is not None else sql.dialect
+        detail = f"{label} expression {sql.expression!r} has no Sigma formula equivalent"
     else:
         dialects = ", ".join(d.dialect for d in expression.nonportable_dialects or []) or "none"
         detail = f"no supported SQL dialect expression to translate from (have: {dialects})"
@@ -235,6 +275,18 @@ class OssieToSigmaConverter:
             ext = _sigma_ext(dataset) or {}
             dataset_element_id[dataset.name] = ext.get("id") or _stable_id("element", dataset.name)
 
+        element_ids = set(dataset_element_id.values())
+
+        def missing_owner(element_id: str, kind: str, name: str) -> bool:
+            if isinstance(element_id, str) and element_id in element_ids:
+                return False
+            issues.append(ConverterIssue(
+                ConverterIssueType.STALE_ELEMENT_REFERENCE,
+                name,
+                f"{kind} omitted because Sigma element {element_id!r} does not exist in the exported model.",
+            ))
+            return True
+
         metrics_by_element: dict[str, list[OssieMetric]] = {}
         for metric in model.metrics or []:
             ext = _sigma_ext(metric) or {}
@@ -261,12 +313,24 @@ class OssieToSigmaConverter:
                         )
                     )
                     continue
+            elif missing_owner(element_id, "Metric", metric.name):
+                continue
             metrics_by_element.setdefault(element_id, []).append(metric)
+
+        for dataset in model.datasets:
+            for metric in dataset.metrics or []:
+                issue = _dataset_metric_issue(metric, dataset.name)
+                if issue is not None:
+                    issues.append(issue)
+                    continue
+                metrics_by_element.setdefault(dataset_element_id[dataset.name], []).append(metric)
 
         relationships_by_element: dict[str, list[OssieRelationship]] = {}
         for rel in model.relationships or []:
             ext = _sigma_ext(rel) or {}
             element_id = ext.get("element_id") or dataset_element_id.get(rel.from_dataset, "")
+            if missing_owner(element_id, "Relationship", f"{rel.from_dataset}.{rel.name}"):
+                continue
             relationships_by_element.setdefault(element_id, []).append(rel)
 
         # A relationship key names a column on each side, so every dataset's column ids
@@ -286,7 +350,12 @@ class OssieToSigmaConverter:
             page = _page(ext.get("page_id"), ext.get("page_name"))
             page["elements"].append(element)
 
-        declared_fields = {d.name: {f.name for f in d.fields or []} for d in model.datasets}
+        declared_fields: dict[str, dict[str, list[str]]] = {}
+        for dataset in model.datasets:
+            names: dict[str, list[str]] = {}
+            for field in dataset.fields or []:
+                names.setdefault(field.name.casefold(), []).append(field.name)
+            declared_fields[dataset.name] = names
         for dataset, element in built_elements:
             relationships = relationships_by_element.get(dataset_element_id[dataset.name], [])
             built = [
@@ -335,6 +404,7 @@ class OssieToSigmaConverter:
         columns = []
         dependencies_by_field: dict[str, set[str]] = {}
         columns_by_field: dict[str, dict[str, Any]] = {}
+        omitted_fields: set[str] = set()
         for field in dataset.fields or []:
             dependencies: set[str] = set()
             field_ext = _sigma_ext(field) or {}
@@ -346,6 +416,7 @@ class OssieToSigmaConverter:
                 modeled_dependencies=dependencies,
             )
             if column is None:
+                omitted_fields.add(field.name)
                 continue
             if (sigma_dialect_text(field.expression) is not None
                     or "formula" in (field_ext.get("native") or {})):
@@ -394,6 +465,7 @@ class OssieToSigmaConverter:
         for name in sorted(remaining):
             columns.remove(columns_by_field[name])
             field_ids.pop(name, None)
+            omitted_fields.add(name)
             issues.append(ConverterIssue(
                 ConverterIssueType.EXPRESSION_NOT_TRANSLATABLE,
                 f"{dataset.name}.{name}",
@@ -416,21 +488,30 @@ class OssieToSigmaConverter:
             # references, neither of which `field_ids` can reconstruct.
             element["uniqueKeys"] = ext["unique_keys_raw"]
         elif dataset.primary_key:
-            unique_keys = [field_ids[name] for name in dataset.primary_key if name in field_ids]
-            if unique_keys:
-                element["uniqueKeys"] = unique_keys
+            ids_by_name = {name.casefold(): col_id for name, col_id in field_ids.items()}
+            missing = [name for name in dataset.primary_key if name.casefold() not in ids_by_name]
+            if missing:
+                issues.append(ConverterIssue(
+                    ConverterIssueType.UNIQUE_KEY_COLUMN_UNRESOLVED,
+                    dataset.name,
+                    f"Primary key fields {missing!r} have no exported columns. "
+                    "The entire key was omitted because a subset need not be unique.",
+                ))
+            else:
+                element["uniqueKeys"] = [ids_by_name[name.casefold()] for name in dataset.primary_key]
         element.update(ext.get("native") or {})
 
         metrics = [self._build_metric(m, dataset.name, issues) for m in metrics_by_element.get(element_id, [])]
         metrics = [m for m in metrics if m is not None]
-        if remaining:
+        if omitted_fields:
+            omitted_names = {name.casefold() for name in omitted_fields}
             valid_metrics = []
             for metric in metrics:
                 try:
                     references = column_references(metric["formula"])
                     missing = any(
                         ref.table in (None, dataset.name)
-                        and ref.column.casefold() in {name.casefold() for name in remaining}
+                        and ref.column.casefold() in omitted_names
                         for ref in references
                     )
                 except FormulaParseError:
@@ -444,6 +525,26 @@ class OssieToSigmaConverter:
                 else:
                     valid_metrics.append(metric)
             metrics = valid_metrics
+        # A native id is Sigma's identity for a metric. A model-scoped metric and a
+        # dataset-scoped metric can target the same element and synthesize the same
+        # id, so do not emit a document Sigma cannot distinguish. The first metric is
+        # retained deterministically after invalid metrics are pruned (model-scoped
+        # metrics preserve their prior order).
+        metric_ids: set[str] = set()
+        unique_metrics: list[dict[str, Any]] = []
+        for metric in metrics:
+            metric_id = metric["id"]
+            if metric_id in metric_ids:
+                issues.append(ConverterIssue(
+                    ConverterIssueType.METRIC_COLLISION_DROPPED,
+                    f"{dataset.name}.{metric.get('name', metric_id)}",
+                    f"Multiple metrics targeting Sigma element {element_id!r} have id {metric_id!r}; "
+                    "the later metric was omitted because Sigma metric ids must be unique within an element.",
+                ))
+                continue
+            metric_ids.add(metric_id)
+            unique_metrics.append(metric)
+        metrics = unique_metrics
         if metrics:
             element["metrics"] = metrics
 
@@ -539,7 +640,7 @@ class OssieToSigmaConverter:
         dataset_element_id: dict[str, str],
         field_ids_by_dataset: dict[str, dict[str, str]],
         expr_ids_by_dataset: dict[str, dict[str, Optional[str]]],
-        declared_fields: dict[str, set[str]],
+        declared_fields: dict[str, dict[str, list[str]]],
         issues: list[ConverterIssue],
     ) -> Optional[dict[str, Any]]:
         ext = _sigma_ext(rel) or {}
@@ -577,49 +678,56 @@ class OssieToSigmaConverter:
                 )
             keys = []
             omitted = False
+
             def resolved(side: str, column: str, ids: dict[str, str]) -> Optional[str]:
-                """Field name first, then an unambiguous field expression."""
-                if column in ids:
-                    return ids[column]
-                return (expr_ids_by_dataset.get(side) or {}).get(column)
+                names = declared_fields.get(side, {}).get(column.casefold(), [])
+                if names:
+                    # An omitted field still owns its name. Never substitute an expression.
+                    if len(names) == 1 or names.count(column) == 1:
+                        field = names[0] if len(names) == 1 else column
+                        if field in ids:
+                            return ids[field]
+                        reason = "was omitted from the Sigma output (no usable expression)"
+                    else:
+                        reason = "is ambiguous because multiple fields match ignoring case"
+                    detail = (
+                        f"Join column '{column}' of dataset '{side}' {reason}, "
+                        "so the relationship was dropped."
+                    )
+                else:
+                    expression_id = expr_ids_by_dataset.get(side, {}).get(column)
+                    if expression_id is not None:
+                        return expression_id
+                    detail = (
+                        f"Join column '{column}' is not a modeled field of dataset '{side}'; "
+                        "it was written unchanged as the Sigma column id. That is only valid "
+                        "if it is a raw warehouse reference (inode-<file>/<COLUMN>), so check it."
+                    )
+                issues.append(
+                    ConverterIssue(
+                        ConverterIssueType.RELATIONSHIP_COLUMN_UNRESOLVED,
+                        f"{dataset_name}.{rel.name}",
+                        detail,
+                    )
+                )
+                return None if names else column
 
             for from_col, to_col in zip(rel.from_columns, rel.to_columns):
-                # Each side is a column of its own dataset: the target key must carry the
-                # target element's column id, not a lookup in the source element.
-                for side, column, ids in ((dataset_name, from_col, source_ids), (rel.to, to_col, target_ids)):
-                    if resolved(side, column, ids) is not None:
-                        continue
-                    if column not in ids and column in declared_fields.get(side, set()):
-                        # A declared field with no usable expression gets no Sigma column, so
-                        # no key can point at it and Sigma would reject the whole spec.
-                        omitted = True
-                        issues.append(
-                            ConverterIssue(
-                                ConverterIssueType.RELATIONSHIP_COLUMN_UNRESOLVED,
-                                f"{dataset_name}.{rel.name}",
-                                f"Join column '{column}' of dataset '{side}' was omitted from the "
-                                "Sigma output (no usable expression), so the relationship was dropped.",
-                            )
-                        )
-                    elif column not in ids:
-                        issues.append(
-                            ConverterIssue(
-                                ConverterIssueType.RELATIONSHIP_COLUMN_UNRESOLVED,
-                                f"{dataset_name}.{rel.name}",
-                                f"Join column '{column}' is not a modeled field of dataset '{side}'; "
-                                "it was written unchanged as the Sigma column id. That is only valid "
-                                "if it is a raw warehouse reference (inode-<file>/<COLUMN>), so "
-                                "check it.",
-                            )
-                        )
-                keys.append(
-                    {
-                        "sourceColumnId": resolved(dataset_name, from_col, source_ids) or from_col,
-                        "targetColumnId": resolved(rel.to, to_col, target_ids) or to_col,
-                    }
-                )
+                source_id = resolved(dataset_name, from_col, source_ids)
+                target_id = resolved(rel.to, to_col, target_ids)
+                if source_id is None or target_id is None:
+                    omitted = True
+                    continue
+                keys.append({"sourceColumnId": source_id, "targetColumnId": target_id})
             if omitted:
                 return None
             result["keys"] = keys
         result.update(ext.get("native") or {})
+        # Explicit Ossie cardinality wins over metadata from an earlier import.
+        if rel.cardinality is not None:
+            result["relationshipType"] = {
+                "ManyToOne": "N:1", "OneToMany": "1:N", "OneToOne": "1:1",
+            }[rel.cardinality]
+        elif "relationshipType" not in result and not ext.get("id"):
+            result["relationshipType"] = "N:1"
         return result

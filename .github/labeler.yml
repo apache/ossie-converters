@@ -112,6 +112,10 @@ converter/salesforce:
   - changed-files:
       - any-glob-to-any-file: 'salesforce/**'
 
+converter/semantido:
+  - changed-files:
+      - any-glob-to-any-file: 'semantido/**'
+
 converter/shacl:
   - changed-files:
       - any-glob-to-any-file: 'shacl/**'
@@ -131,6 +135,10 @@ converter/snowflake:
 converter/solid:
   - changed-files:
       - any-glob-to-any-file: 'solid/**'
+
+converter/starburst:
+  - changed-files:
+      - any-glob-to-any-file: 'starburst/**'
 
 converter/tableau:
   - changed-files:

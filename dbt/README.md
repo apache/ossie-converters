@@ -116,6 +116,16 @@ manifest_json = result.output.model_dump_json(by_alias=True, exclude_none=True, 
 
 ### Conversion notes
 
+On export, primary, unique and foreign keys match declared field names
+case-insensitively. The entity keeps the field's spelling and source expression.
+
+Relationship cardinality determines which side becomes a FOREIGN entity. A
+`OneToMany` relationship uses its `to` side, while `ManyToOne` and omitted
+cardinality use the `from` side. PRIMARY and UNIQUE entities follow the declared
+dataset keys. On conversion back to Ossie, a shared entity that is PRIMARY or
+UNIQUE in both datasets produces `OneToOne`. A FOREIGN-to-PRIMARY/UNIQUE pair
+uses the default `ManyToOne` direction.
+
 A RATIO metric becomes `(numerator) / NULLIF(denominator, 0)`: MetricFlow returns NULL for a group whose
 denominator is 0, and the Ossie expression does the same rather than leave division by zero to the engine.
 
@@ -165,9 +175,10 @@ and a metric's aggregation time dimension as `{"agg_time_dimension": "..."}` on 
   must identify one dataset; ambiguous unqualified or cross-dataset references
   are refused. A sole unknown qualifier is accepted as an alias only in a
   single-dataset document; multiple unknown qualifiers are never collapsed.
-- Field and metric dialect selection skips non-SQL entries, then prefers the configured
-  dialect, the top-level `sql` (portable `OSSIE_SQL_2026`, which wins over an
-  `OSSIE_SQL_2026` entry), and the first available SQLGlot-readable SQL entry.
+- Field and metric selection prefers the configured dialect, then top-level
+  `sql`, then the first eligible entry. Both require SQLGlot-readable SQL.
+  An `OSSIE_SQL_2026` entry in `nonportable_dialects` is opaque. A field or
+  metric with only opaque or non-SQL entries is omitted with a warning.
   Parsing and rendering retain that dialect through ratio decomposition.
   The ANSI/portable core uses SQLGlot's Snowflake reader for its unit-first
   `DATEADD`/`DATEDIFF` syntax; this is syntax handling, not Snowflake execution.

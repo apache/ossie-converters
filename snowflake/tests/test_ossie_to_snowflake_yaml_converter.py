@@ -481,13 +481,40 @@ class TestExtractExpression:
         assert len(w) == 1
         assert "my_field" in str(w[0].message)
 
-    def test_sql_only_returns_none_with_warning(self):
-        with warnings.catch_warnings(record=True) as w:
+    @pytest.mark.parametrize("expression", [
+        {"sql": "orders.amount"},
+        {"sql": "orders.amount", "nonportable_dialects": []},
+        {"sql": "orders.amount", "nonportable_dialects": None},
+    ])
+    def test_portable_sql_stands_alone(self, expression):
+        """The portable sql is the OSSIE_SQL_2026 expression and needs no dialect entry."""
+        with warnings.catch_warnings(record=True) as caught:
             warnings.simplefilter("always")
-            result = _extract_expression({"sql": "orders.amount"}, "my_field")
-        assert result is None
-        assert len(w) == 1
-        assert "my_field" in str(w[0].message)
+            assert _extract_expression(expression, "my_field") == "orders.amount"
+        assert not caught
+
+    def test_snowflake_preferred_over_portable_sql(self):
+        expression = {
+            "sql": "portable_expr",
+            "nonportable_dialects": [{"dialect": "SNOWFLAKE", "expression": "snow_expr"}],
+        }
+        assert _extract_expression(expression, "f") == "snow_expr"
+
+    @pytest.mark.parametrize("dialect, sql", [
+        ("ANSI_SQL", "ansi_expr"),
+        ("OSSIE_SQL_2026", "tagged_expr"),
+        ("BIGQUERY", "CAST(amount AS FLOAT64)"),
+        ("DAX", "dax_expr"),
+    ])
+    def test_portable_sql_preferred_over_other_dialects(self, dialect, sql):
+        expression = {
+            "sql": "portable_expr",
+            "nonportable_dialects": [{"dialect": dialect, "expression": sql}],
+        }
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            assert _extract_expression(expression, "f") == "portable_expr"
+        assert not caught
 
     def test_missing_expression_raises(self):
         with pytest.raises(OssieConversionError, match="Missing or malformed"):
@@ -789,6 +816,22 @@ class TestConvertOssieToSnowflake:
         ossie_yaml = _wrap_ossie(_minimal_model(description="A model"))
         result = yaml.safe_load(convert_ossie_to_snowflake(ossie_yaml))
         assert result["description"] == "A model"
+
+    def test_fields_and_metrics_with_only_portable_sql_are_kept(self):
+        model = _minimal_model(metrics=[{"name": "total", "expression": {"sql": "SUM(my_table.col1)"}}])
+        model["datasets"][0]["fields"] = [
+            {"name": "col1", "expression": {"sql": "col1"}, "dimension": {"is_time": False}},
+            {"name": "amount", "expression": {"sql": "amount * 2"}},
+        ]
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            result = yaml.safe_load(convert_ossie_to_snowflake(_wrap_ossie(model)))
+        assert not caught
+        table = result["tables"][0]
+        assert [(d["name"], d["expr"]) for d in table["dimensions"]] == [("col1", "col1")]
+        assert [(f["name"], f["expr"]) for f in table["facts"]] == [("amount", "amount * 2")]
+        metrics = table.get("metrics", []) + result.get("metrics", [])
+        assert [m["name"] for m in metrics] == ["total"]
 
     def test_model_with_relationships(self):
         model = _minimal_model(
@@ -1446,3 +1489,58 @@ class TestDroppedFieldsEndToEnd:
         dim = result["tables"][0]["dimensions"][0]
         assert "label" not in dim
         assert any("label" in str(x.message) for x in w)
+
+
+@pytest.mark.parametrize("cardinality, reverse", [
+    ("ManyToOne", False), ("OneToMany", True), ("OneToOne", False),
+])
+def test_relationship_cardinality_preserves_composite_key_pairs(cardinality, reverse):
+    rel = {"name": "customer_orders", "from": "customers", "to": "orders",
+           "from_columns": ["tenant", "id"], "to_columns": ["tenant_id", "customer_id"],
+           "cardinality": cardinality}
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        result = _convert_relationship(rel)
+    assert result["left_table"] == ("orders" if reverse else "customers")
+    assert result["right_table"] == ("customers" if reverse else "orders")
+    assert result["relationship_columns"] == [
+        {"left_column": "tenant_id" if reverse else "tenant",
+         "right_column": "tenant" if reverse else "tenant_id"},
+        {"left_column": "customer_id" if reverse else "id",
+         "right_column": "id" if reverse else "customer_id"},
+    ]
+    assert "relationship_type" not in result  # Inferred by semantic views.
+    assert rel["from"] == "customers"  # Never mutate the input model.
+
+
+@pytest.mark.parametrize("cardinality", ["ManyToMany", "one-to-many", None, [], {}])
+def test_relationship_invalid_cardinality_is_rejected(cardinality):
+    with pytest.raises(OssieConversionError, match="Relationship 'r'.*cardinality"):
+        _convert_relationship({"name": "r", "from": "a", "to": "b",
+                               "from_columns": ["id"], "to_columns": ["fk"],
+                               "cardinality": cardinality})
+
+
+def test_one_to_one_reports_snowflake_key_inference():
+    with pytest.warns(UserWarning, match="OneToOne.*primary.key"):
+        _convert_relationship({"name": "r", "from": "a", "to": "b",
+                               "from_columns": ["id"], "to_columns": ["fk"],
+                               "cardinality": "OneToOne"})
+
+
+def test_public_export_reverses_one_to_many_relationship():
+    model = {"name": "retail", "datasets": [
+        {"name": "customers", "source": "db.s.customers", "primary_key": ["id"],
+         "fields": [{"name": "id", "expression": {"nonportable_dialects": [{"dialect": "SNOWFLAKE", "expression": "id"}]}}]},
+        {"name": "orders", "source": "db.s.orders", "primary_key": ["order_id"],
+         "fields": [{"name": col, "expression": {"nonportable_dialects": [{"dialect": "SNOWFLAKE", "expression": col}]}} for col in ["order_id", "customer_id"]]},
+    ], "relationships": [{"name": "customer_orders", "from": "customers", "to": "orders",
+                          "from_columns": ["id"], "to_columns": ["customer_id"],
+                          "cardinality": "OneToMany"}]}
+    native = yaml.safe_load(convert_ossie_to_snowflake(_wrap_ossie(model)))
+    assert native["relationships"] == [{
+        "name": "customer_orders", "left_table": "orders", "right_table": "customers",
+        "relationship_columns": [{"left_column": "customer_id", "right_column": "id"}],
+    }]
+    assert native["tables"][0]["primary_key"]["columns"] == ["id"]
+    assert native["tables"][1]["primary_key"]["columns"] == ["order_id"]
