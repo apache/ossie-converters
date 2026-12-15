@@ -19,7 +19,7 @@ import pytest
 
 from ossie import OssieDataType, OssieDialect
 
-from ossie_lightdash import ConverterIssueType, LightdashToOssieConverter
+from ossie_lightdash import ConverterIssueType, LightdashToOssieConverter, OssieToLightdashConverter
 
 
 @pytest.mark.parametrize("dialect,sql,expected", [
@@ -824,13 +824,46 @@ class TestLightdashToOssie:
         assert raw.expression.nonportable_dialects[0].expression == expected
         assert calculated.expression.nonportable_dialects[0].expression == "SUM(orders.amount)"
 
-    @pytest.mark.parametrize("sql", [
-        "SUM(${TABLE}.amount) + 1",
-        "SUM(DISTINCT ${TABLE}.amount)",
-        "SUM(${TABLE}.amount * 2)",
-        "SUM(${TABLE}.amount) OVER ()",
+    @pytest.mark.parametrize("sql, expected", [
+        ("SUM(${TABLE}.amount) + 1", "SUM(source.amount) + 1"),
+        ("SUM(${TABLE}.amount) / 100", "SUM(source.amount) / 100"),
+        ("SUM(DISTINCT ${TABLE}.amount)", "SUM(DISTINCT source.amount)"),
+        ("AVG(DISTINCT ${TABLE}.amount)", "AVG(DISTINCT source.amount)"),
+        ("SUM(${TABLE}.amount * 2)", "SUM(source.amount * 2)"),
+        ("SUM(${TABLE}.amount) + SUM(${TABLE}.units)", "SUM(source.amount) + SUM(source.units)"),
+        ('SUM(${TABLE}."AMOUNT") / 2', 'SUM(source."AMOUNT") / 2'),
+        ("SUM(${TABLE}.amount) /* ${TABLE}.units */", "SUM(source.amount) /* ${TABLE}.units */"),
+        ("SUM(CASE WHEN ${TABLE}.code = 'source.code' THEN ${TABLE}.amount END)",
+         "SUM(CASE WHEN source.code = 'source.code' THEN source.amount END)"),
     ])
-    def test_number_expression_is_not_reduced_to_a_source_sum(self, sql):
+    def test_number_expression_preserves_source_binding_and_operations(self, sql, expected):
+        model = {
+            "name": "orders",
+            "columns": [{"name": "amount", "meta": {"dimension": {"sql": "amount_cents / 100"}}}],
+            "meta": {"metrics": {"total": {"type": "number", "sql": sql}}},
+        }
+        converter = LightdashToOssieConverter()
+        result = converter.convert({"models": [model]}, schema="marts")
+        assert not result.output.metrics
+        [metric] = result.output.datasets[0].metrics
+        assert metric.expression.nonportable_dialects[0].expression == expected
+        exporter = OssieToLightdashConverter()
+        if "DISTINCT" in sql:
+            [exported_model] = exporter.convert_models(result.output).output
+            assert exported_model["metrics"]["total"] == {"type": "number", "sql": sql}
+        exported = exporter.convert(result.output)
+        restored = converter.convert(exported.output, schema="marts")
+        [metric] = restored.output.datasets[0].metrics
+        assert metric.expression.nonportable_dialects[0].expression == expected
+
+    @pytest.mark.parametrize("sql", [
+        "SUM(${TABLE}.amount) + SUM(${customers.credit})",
+        "SUM(${TABLE}.amount) + SUM(${amount})",
+        "SUM(${TABLE}.amount) OVER ()",
+        "SUM(${TABLE}.amount) + (SELECT 1)",
+        "SUM(${TABLE}.amount) +",
+    ])
+    def test_unsafe_source_binding_is_reported_and_skipped(self, sql):
         model = {
             "name": "orders",
             "columns": [{"name": "amount", "meta": {"dimension": {"sql": "amount_cents / 100"}}}],
@@ -838,8 +871,54 @@ class TestLightdashToOssie:
         }
         result = LightdashToOssieConverter().convert({"models": [model]}, schema="marts")
         assert not result.output.datasets[0].metrics
-        [metric] = result.output.metrics
-        assert metric.expression.nonportable_dialects[0].expression == sql.replace("${TABLE}", "orders")
+        assert not result.output.metrics
+        assert any(
+            issue.issue_type is ConverterIssueType.SOURCE_METRIC_UNSUPPORTED
+            and issue.element_name == "total" for issue in result.issues
+        )
+
+    @pytest.mark.parametrize("raw_sql", ["SUM(${TABLE}.amount)", "SUM(${TABLE}.amount) OVER ()"])
+    def test_source_metric_is_not_inlined_at_model_scope(self, raw_sql):
+        model = {
+            "name": "orders",
+            "columns": [{"name": "amount", "meta": {"dimension": {"sql": "amount_cents / 100"}}}],
+            "meta": {"metrics": {
+                "adjusted": {"type": "number", "sql": "${raw} + 1"},
+                "raw": {"type": "number", "sql": raw_sql},
+            }},
+        }
+        result = LightdashToOssieConverter().convert({"models": [model]}, schema="marts")
+        assert not result.output.metrics
+        if "OVER" in raw_sql:
+            assert not result.output.datasets[0].metrics
+        else:
+            [raw] = result.output.datasets[0].metrics
+            assert raw.expression.nonportable_dialects[0].expression == "SUM(source.amount)"
+        assert any(
+            issue.issue_type is ConverterIssueType.SOURCE_METRIC_UNSUPPORTED
+            and issue.element_name == "adjusted" for issue in result.issues
+        )
+
+    def test_source_metric_preserves_backticks_and_filter_warning(self):
+        model = {
+            "name": "orders",
+            "columns": [{"name": "amount", "meta": {"dimension": {"sql": "amount_cents / 100"}}}],
+            "meta": {"metrics": {
+                "raw": {"type": "number", "sql": "SUM(${TABLE}.`amount`) + 1",
+                        "filters": [{"units": "> 0"}]},
+                "other": {"type": "number", "sql": "SUM(${TABLE}.units) + 1"},
+            }},
+        }
+        result = LightdashToOssieConverter(OssieDialect.BIGQUERY).convert(
+            {"models": [model]}, schema="marts"
+        )
+        [raw] = result.output.datasets[0].metrics
+        [other] = result.output.metrics
+        assert raw.expression.nonportable_dialects[0].expression == "SUM(source.`amount`) + 1"
+        assert other.expression.nonportable_dialects[0].expression == "SUM(orders.units) + 1"
+        assert [i.issue_type for i in result.issues] == [ConverterIssueType.METRIC_FILTER_NOT_PORTABLE]
+        exported = OssieToLightdashConverter(OssieDialect.BIGQUERY).convert(result.output)
+        assert exported.output["models"][0]["meta"]["metrics"]["raw"] == model["meta"]["metrics"]["raw"]
 
     @pytest.mark.parametrize("metric_type, sql", [
         ("sum", "${TABLE}.amount"),
@@ -859,8 +938,7 @@ class TestLightdashToOssie:
         result = LightdashToOssieConverter().convert({"models": [model]}, schema="marts")
 
         assert not result.output.datasets[0].metrics
-        [metric] = result.output.metrics
-        assert metric.expression.nonportable_dialects[0].expression == "SUM(orders.amount)"
+        assert not result.output.metrics
         assert any(
             issue.issue_type is ConverterIssueType.SOURCE_FIELD_COLLISION
             and issue.element_name == "raw_total"

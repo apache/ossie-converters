@@ -60,8 +60,8 @@ from ossie_lightdash.expression_utils import (
     build_aggregation,
     has_non_portable_reference,
     lightdash_sql_to_ossie,
-    parse_aggregation,
     qualify_bare_columns,
+    source_metric_sql,
 )
 
 LIGHTDASH_VENDOR_NAME = "LIGHTDASH"
@@ -83,10 +83,6 @@ _ROW_FILTER_KEYS = ("sql_filter", "sql_where", "required_filters")
 
 _JOIN_PAIR_RE = re.compile(
     r"\$\{(\w+)\.(\w+)\}\s*=\s*\$\{(\w+)\.(\w+)\}",
-)
-_CURRENT_TABLE_COLUMN_RE = re.compile(
-    r'^\s*\$\{TABLE\}\s*\.\s*(?P<column>\w+|"(?:[^"]|"")*")\s*$',
-    re.IGNORECASE,
 )
 
 
@@ -256,13 +252,16 @@ class _ModelContext:
         self.catalog_datatypes: Dict[str, "OssieDataType"] = {}
         self._expressions: Dict[str, Optional[str]] = {}
         self._resolving: Set[str] = set()
+        self.calculated_dimensions: Set[str] = set()
+        self.source_is_field = False
+        self.source_metrics: Set[str] = set()
 
-    def rewrite(self, sql: str, element_name: str) -> Optional[str]:
+    def rewrite(self, sql: str, element_name: str, *, model_metric: bool = False) -> Optional[str]:
         """Rewrites Lightdash SQL into an Ossie expression.
 
         Returns:
-            The expression, or None when the SQL references parameters or
-            user attributes. In that case an issue is recorded.
+            The expression, or None with an issue when its references cannot
+            be preserved.
         """
         if has_non_portable_reference(sql):
             self.issues.append(
@@ -272,18 +271,46 @@ class _ModelContext:
                 )
             )
             return None
+
+        dialect = getattr(self.dialect, "value", self.dialect)
+        if model_metric:
+            try:
+                source_sql = source_metric_sql(sql, self.calculated_dimensions, dialect)
+            except (SqlglotError, ValueError):
+                self._skip_source_metric(element_name)
+                return None
+            if source_sql is not None:
+                if self.source_is_field:
+                    self._skip_source_metric(element_name, ConverterIssueType.SOURCE_FIELD_COLLISION)
+                    return None
+                self.source_metrics.add(element_name)
+                return source_sql
+
+        # A dataset-scoped source reference cannot be inlined at model scope.
+        references_source = False
+
+        def resolve(name: str) -> Optional[str]:
+            nonlocal references_source
+            expression = self.metric_expression(name)
+            if name in self.source_metrics:
+                references_source = True
+            return expression
+
         result = lightdash_sql_to_ossie(
             sql,
             self.dataset_name,
             aliases=self.aliases,
-            resolve_metric=self.metric_expression,
+            resolve_metric=resolve,
         )
+        if references_source:
+            self._skip_source_metric(element_name)
+            return None
         try:
             result.expression = qualify_bare_columns(
                 result.expression,
                 self.dataset_name,
                 self.column_names,
-                dialect=getattr(self.dialect, "value", self.dialect),
+                dialect=dialect,
             )
         except (SqlglotError, ValueError):
             self.issues.append(
@@ -307,6 +334,14 @@ class _ModelContext:
                 )
             )
         return result.expression
+
+    def _skip_source_metric(
+        self, name: str, issue: ConverterIssueType = ConverterIssueType.SOURCE_METRIC_UNSUPPORTED
+    ) -> None:
+        # Remember skipped metrics too, or a dependent metric would treat
+        # the unresolved name as a dimension.
+        self.source_metrics.add(name)
+        self.issues.append(ConverterIssue(issue, name))
 
     def metric_expression(self, name: str) -> Optional[str]:
         """Gets the Ossie expression of one of this model's metrics.
@@ -333,7 +368,7 @@ class _ModelContext:
     ) -> Optional[str]:
         sql = definition.get("sql")
         if sql:
-            inner = self.rewrite(sql, name)
+            inner = self.rewrite(sql, name, model_metric=column is None)
             if inner is None:
                 return None
         elif column is not None:
@@ -546,9 +581,9 @@ class LightdashToOssieConverter:
             if field is not None:
                 fields.append(field)
 
-        source_is_field = any(field.name.casefold() == "source" for field in fields)
-        calculated_dimensions = {
-            field.name.casefold(): field.name
+        context.source_is_field = any(field.name.casefold() == "source" for field in fields)
+        context.calculated_dimensions = {
+            field.name.casefold()
             for field in fields
             if _field_sql(field.expression) not in (field.name, f"{name}.{field.name}")
         }
@@ -559,20 +594,10 @@ class LightdashToOssieConverter:
                 metric_name, definition, column_name, context, metric_names
             )
             if metric is not None:
-                source_expression = self._source_column_expression(
-                    definition, column_name, calculated_dimensions
-                )
-                if source_expression is not None and source_is_field:
-                    issues.append(ConverterIssue(ConverterIssueType.SOURCE_FIELD_COLLISION, metric_name))
-                    source_expression = None
-                if source_expression is None:
-                    metrics.append(metric)
+                if metric_name in context.source_metrics:
+                    dataset_metrics.append(metric)
                 else:
-                    dataset_metrics.append(
-                        metric.model_copy(
-                            update={"expression": _expression(source_expression, self._dialect)}
-                        )
-                    )
+                    metrics.append(metric)
 
         direct_edges, derived_edges, stashed_joins = self._convert_joins(
             joins, from_model=name, aliases=aliases, issues=issues
@@ -605,44 +630,6 @@ class LightdashToOssieConverter:
             nonportable_extensions=_lightdash_extension(stash) or None,
         )
         return dataset, metrics, direct_edges, derived_edges
-
-    @staticmethod
-    def _source_column_expression(
-        definition: Dict[str, Any],
-        column: Optional[str],
-        calculated_dimensions: Dict[str, str],
-    ) -> Optional[str]:
-        """Preserves an unambiguous Lightdash source-column metric.
-
-        `${TABLE}.column` in a Lightdash model metric reads the physical
-        source column. If a calculated dimension has the same name, use
-        dataset scope and `source.column` in the imported Ossie document.
-        Bare `${column}` and `${other.column}` keep their normal meanings.
-        """
-        sql = definition.get("sql")
-        if column is not None or not isinstance(sql, str):
-            return None
-        metric_type = definition.get("type", "number")
-        if not isinstance(metric_type, str):
-            return None
-        if metric_type == "number":
-            aggregation = parse_aggregation(sql)
-            if aggregation is None or aggregation.lightdash_type != "sum":
-                return None
-            metric_type = aggregation.lightdash_type
-            sql = aggregation.inner
-        match = _CURRENT_TABLE_COLUMN_RE.fullmatch(sql)
-        if match is None:
-            return None
-        source_column_token = match.group("column")
-        column_name = source_column_token
-        if column_name.startswith('"'):
-            column_name = column_name[1:-1].replace('""', '"')
-        if calculated_dimensions.get(column_name.casefold()) is None:
-            return None
-        return build_aggregation(
-            metric_type, f"source.{source_column_token}", definition.get("percentile")
-        )
 
     def _convert_column(
         self, column: Dict[str, Any], context: _ModelContext

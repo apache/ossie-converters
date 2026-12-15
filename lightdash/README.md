@@ -227,12 +227,17 @@ document won't see.
 or the dataset-scoped `SUM(AMOUNT)` can bind to a field declared as `amount`.
 The exporter tries the exact name first, then a unique case-insensitive match.
 An explicit `SUM(source.AMOUNT)` still reads the underlying column.
-On import, both a `sum` metric over `${TABLE}.amount` and a `number` metric
-whose entire SQL is `SUM(${TABLE}.amount)` use `SUM(source.amount)` when
-`amount` is a calculated dimension. `SUM(${amount})` still uses the dimension.
-A field named `source` hides that qualifier. If a raw column
-would require it, the importer keeps the metric at model scope and reports
-`SOURCE_FIELD_COLLISION` because the metric may read the calculated dimension.
+On import, when a calculated dimension is also named `amount`, a model metric
+over `${TABLE}.amount` uses `source.amount` at dataset scope. For example,
+`SUM(${TABLE}.amount) + 1` becomes `SUM(source.amount) + 1`. A reference to
+`${amount}` alone still uses the dimension. On export, `SUM(DISTINCT ...)` and
+`AVG(DISTINCT ...)` over source columns keep their SQL as `number` metrics
+when there are no Lightdash `distinct_keys`.
+
+When a field named `source` hides the qualifier, the importer skips the metric
+and reports `SOURCE_FIELD_COLLISION`. It reports `SOURCE_METRIC_UNSUPPORTED`
+and skips expressions that cannot safely use dataset scope, including mixed
+references, windows, subqueries and model metrics that inline a source metric.
 
 **Scope of metric names.** Lightdash scopes metric names per model and Ossie
 per semantic model, and most Lightdash projects have a `count` on several
