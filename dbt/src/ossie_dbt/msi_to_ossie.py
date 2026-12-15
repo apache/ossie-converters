@@ -47,7 +47,12 @@ from ossie_dbt.filter_utils import _collect_filter_templates, _render_metric_fil
 from ossie_dbt.ratio_helpers import unchanged_ratio_helpers
 
 from metricflow_semantic_interfaces.enum_extension import assert_values_exhausted
+from metricflow_semantic_interfaces.implementations.node_relation import PydanticNodeRelation
 from metricflow_semantic_interfaces.implementations.semantic_manifest import PydanticSemanticManifest
+from metricflow_semantic_interfaces.implementations.time_spine import (
+    PydanticTimeSpine,
+    PydanticTimeSpinePrimaryColumn,
+)
 from metricflow_semantic_interfaces.protocols.dimension import Dimension
 from metricflow_semantic_interfaces.protocols.entity import Entity
 from metricflow_semantic_interfaces.protocols.measure import (
@@ -454,8 +459,32 @@ class MSIToOssieConverter:
 
     @staticmethod
     def _time_spine_extension(project_configuration: Any) -> Optional[Dict[str, Any]]:
-        """The project's time spines as JSON, or None when there are none (#302)."""
+        """Preserve modern and legacy time spines in the modern format (#302, #433)."""
         spines = list(getattr(project_configuration, "time_spines", None) or [])
+        configured_grains = {spine.primary_column.time_granularity for spine in spines}
+
+        # Match MetricFlow's backward compatibility behavior: modern spines
+        # take precedence, and the first legacy spine wins for each remaining
+        # granularity.
+        legacy_spines = getattr(
+            project_configuration, "time_spine_table_configurations", None
+        ) or []
+
+        for legacy in legacy_spines:
+            if legacy.grain in configured_grains:
+                continue
+
+            spines.append(
+                PydanticTimeSpine(
+                    node_relation=PydanticNodeRelation.from_string(legacy.location),
+                    primary_column=PydanticTimeSpinePrimaryColumn(
+                        name=legacy.column_name,
+                        time_granularity=legacy.grain,
+                    ),
+                )
+            )
+            configured_grains.add(legacy.grain)
+
         if not spines:
             return None
         return {"time_spines": [json.loads(spine.json(exclude_none=True)) for spine in spines]}
