@@ -20,7 +20,7 @@
 # Cross-converter interoperability
 
 Repository-owned acceptance and pairwise checks for [issue #41](https://github.com/apache/ossie-converters/issues/41).
-The registry includes **all 33 converter projects**, with explicit capability skips.
+The registry includes **all 35 converter projects**, with explicit capability skips.
 The agreed design and remaining milestones are in [the implementation plan](../docs/plans/issue-41-interop-matrix.md).
 
 ## Run
@@ -83,7 +83,8 @@ Timed-out process groups are killed on POSIX systems. Logs go directly to files.
 | ThoughtSpot | CLI export; adapter expands a directory into the complete sorted TML input set |
 | Salesforce | Java CLI in a temporary staging directory; collects exactly one generated output without modifying source fixtures. Import requires its separately obtained Salesforce JSON schema |
 | Wisdom Semantic View | API adapter for its native Snowflake semantic-view boundary and the intermediate core Ossie model |
-| BigQuery, Hex, Snowflake | Export only; native-to-Ossie import is not implemented |
+| BigQuery, Hex | Export only; native-to-Ossie import is not implemented |
+| Snowflake | Cortex Analyst YAML import and Ossie YAML export |
 | Holistics | Compiled dataset JSON import and AML source export; re-import of generated AML requires a Holistics compiler |
 | Ataccama, Polaris | Explicit skip: requires a provisioned live REST catalog, outside the file runner |
 | Ontology, Palantir, RelationalAI | Explicit skip: uses the ontology domain/schema, requiring a separate matrix |
@@ -425,23 +426,34 @@ loaded.
 **Test data.** Columns come from the dataset's fields and their datatypes; a
 field without a datatype is treated as decimal. Values cover NULLs, an all-NULL
 group, a filter that matches nothing, zeros, duplicates, negatives, fractions,
-values next to every literal in either expression, and an empty table. Each side
+two timestamps one second apart across midnight, values next to every literal in
+either expression, and an empty table. Each side
 is evaluated on its own: exactly one side failing, or not returning a single row,
 is a difference; both sides failing on the same rows counts as agreeing. A
 counterexample is shrunk greedily until no single row can be dropped.
+
+**Date differences.** In top-level `sql`, `DATEDIFF(part, start_date, end_date)`
+counts year, quarter, month, week, day, hour, minute or second boundaries from
+`start_date` to `end_date`. Weeks start on Monday, so Sunday to Monday crosses
+one week boundary. A qualified name such as `sales.month` remains a column.
 
 **Engine settings.** DuckDB runs in memory with external access and extension
 loading off and its configuration locked. Division by zero is NULL
 (`ieee_floating_point_ops = false`, plus `error_on_division_by_zero = false` on
 DuckDB 2), so a rewrite that only adds a `NULLIF(..., 0)` guard agrees. `/` stays
-floating-point division.
+floating-point division. The time zone is UTC, so a timestamp string with a UTC
+offset gets the same verdict on every machine.
 
-**Scope.** Top-level metrics over one dataset, in the portable `sql` form or under
-`ANSI_SQL` or `OSSIE_SQL_2026`. The `sql` form is read as `OSSIE_SQL_2026` and
+**Scope.** The check covers model-scoped and dataset-scoped metrics over a single
+dataset, in the portable `sql` form or under `ANSI_SQL` or `OSSIE_SQL_2026`.
+In a dataset-scoped metric, a bare field name resolves to the declaring dataset.
+For example, `SUM(amount)` in `sales.total_amount` reads `sales.amount` even if
+`refunds` also declares an `amount` field.
+The `sql` form is read as `OSSIE_SQL_2026` and
 shadows an `OSSIE_SQL_2026` dialect entry, as the grader reads it.
 An expression must be a single expression with no subquery or statement. Field
-rewrites, metrics over several datasets or over other metrics, dataset-scoped
-metrics, window functions, the `DateTimeTz` and `Opaque` datatypes, numeric
+rewrites, metrics over several datasets or over other metrics, window functions,
+the `DateTimeTz` and `Opaque` datatypes, numeric
 literals that do not fit the column, and fields whose names differ only in case
 are not covered. Numbers match within `|a - b| <= 1e-9 * max(|a|, |b|, 1)`. Agreement on test data is
 not an equivalence proof, and the results are DuckDB's, not every warehouse's.

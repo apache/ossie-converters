@@ -17,9 +17,9 @@
   under the License.
 -->
 
-# Apache Ossie to Snowflake Converter
+# Apache Ossie ↔ Snowflake Converter
 
-Converts Ossie YAML semantic models to [Snowflake Cortex Analyst](https://docs.snowflake.com/en/user-guide/snowflake-cortex/cortex-analyst) semantic model YAML. Pure offline conversion — no Snowflake connection required.
+Converts between Ossie YAML semantic models and [Snowflake Cortex Analyst](https://docs.snowflake.com/en/user-guide/snowflake-cortex/cortex-analyst) semantic model YAML. Conversion is offline and does not require a Snowflake connection.
 
 > **Note:** This converter is under active development. It handles common cases but has not been thoroughly tested against all edge cases — use with caution in production.
 
@@ -36,20 +36,29 @@ uv sync
 ## Usage
 
 ```bash
-uv run ossie-snowflake -i input.yaml -o output.yaml
+# Snowflake Cortex Analyst YAML -> Ossie YAML
+uv run ossie-snowflake snowflake-to-ossie -i cortex_analyst.yaml -o semantic_model.yaml
+
+# Ossie YAML -> Snowflake Cortex Analyst YAML
+uv run ossie-snowflake ossie-to-snowflake -i semantic_model.yaml -o cortex_analyst.yaml
 ```
+
+The original bare `-i` / `-o` form remains an alias for `ossie-to-snowflake`.
 
 ## Expression dialects
 
-The exporter prefers `SNOWFLAKE`, `ANSI_SQL`, and tagged `OSSIE_SQL_2026`
-expressions in that order. It then translates supported `BIGQUERY` field and
-metric expressions to Snowflake SQL using SQLGlot. Untranslatable expressions
-are skipped with a warning.
+The exporter prefers a `SNOWFLAKE` entry, the portable `sql`, an `ANSI_SQL`
+entry, and a tagged `OSSIE_SQL_2026` entry, in that order. The portable `sql`
+is the `OSSIE_SQL_2026` expression: it may stand alone, with no dialect
+entries, and it wins over the legacy `ANSI_SQL` and `OSSIE_SQL_2026` entries.
+The exporter then translates supported `BIGQUERY` field and metric expressions
+to Snowflake SQL using SQLGlot. Untranslatable expressions are skipped with a
+warning.
 
 ## Data Type Mapping
 
 The exporter maps the optional logical `datatype` on Ossie fields to Snowflake
-`data_type` as follows:
+`data_type`; the importer uses the same mappings in reverse where possible:
 
 | Ossie | Snowflake |
 |---|---|
@@ -65,6 +74,26 @@ The exporter maps the optional logical `datatype` on Ossie fields to Snowflake
 
 An omitted datatype remains unspecified. `Opaque` has no portable Snowflake
 mapping, so the exporter omits `data_type` and emits a warning.
+
+On import, Snowflake types without an Ossie equivalent become `Opaque`, with the
+concrete Snowflake type retained in a `SNOWFLAKE` `nonportable_extensions` entry.
+The exporter currently warns and drops nonportable extensions, so that concrete
+type is preserved in the Ossie document but is not restored by a round trip.
+
+## Import mapping
+
+Snowflake `tables[].base_table` becomes `datasets[].source`; dimensions,
+time dimensions, and facts become fields; table metrics are lifted to the
+model-level metrics list. Synonyms and custom instructions become `ai_context`,
+and column uniqueness becomes a dataset `unique_keys` entry. Selected
+Snowflake-only properties (`sample_values`, `cortex_search_service`, `is_enum`,
+`filters`, `verified_queries`, and `module_custom_instructions`) are retained in
+`nonportable_extensions`; known unsupported properties such as `tags`, `labels`,
+`access_modifier`, and relationship join types are reported with warnings.
+
+Expressions proven to use standard SQL are labelled `ANSI_SQL`. Expressions
+that cannot be verified as portable retain the `SNOWFLAKE` dialect and produce
+a warning, so other vendor converters do not mistake them for portable SQL.
 
 ## Tests
 
@@ -98,3 +127,22 @@ field or metric. A translation that parses successfully can still change results
 including failed-cast behavior and NULL handling; review the generated SQL before use.
 Existing Snowflake, ANSI_SQL and OSSIE_SQL_2026 alternatives retain their precedence
 and do not produce this translation warning.
+
+On import, table-scoped metrics are lifted to model scope and their column
+references are qualified with the source table name. Metrics with duplicate
+names after lifting produce a warning. Legacy Snowflake `join_type` and
+`relationship_type` annotations are currently dropped with a warning; the
+importer does not translate them into Ossie cardinality.
+
+### Relationship cardinality
+
+`ManyToOne` (also the default when `cardinality` is absent) keeps the Ossie
+`from` table on the left. `OneToMany` reverses both tables and every join-column
+pair, so Snowflake receives the foreign-key side as `left_table`. `OneToOne`
+keeps the declared direction and warns that Snowflake infers this constraint
+from keys on both tables. The converter does not invent or modify table keys.
+Invalid cardinalities are rejected.
+
+The [semantic-view YAML specification](https://docs.snowflake.com/en/user-guide/views-semantic/semantic-view-yaml-spec)
+defines `left_table` as the foreign-key table and infers relationship types;
+the converter therefore does not emit the legacy `relationship_type` property.

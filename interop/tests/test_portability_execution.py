@@ -18,9 +18,9 @@
 """Tests for the report-only execution check behind the core portability grader.
 
 Each test grades an input document against a returned document whose metric was
-rewritten, then checks what running both expressions in DuckDB found. The M0-M3
-fixtures from the pinned ossie submodule are used where they fit; a test that
-depends on how a fixture writes a metric sets that metric itself, so a later
+rewritten, then checks what running both expressions in DuckDB found. Tests use
+the pinned M0-M3 and M6 fixtures where they fit. A test that depends on how a
+fixture writes a metric sets that metric itself, so a later
 submodule bump cannot change what it checks. Tests that execute SQL are skipped
 when duckdb or sqlglot is not installed; the last test simulates that case.
 """
@@ -29,6 +29,7 @@ import copy
 import importlib.util
 import json
 import os
+import subprocess
 import sys
 
 import pytest
@@ -151,11 +152,54 @@ def test_dbt_count_rewrite_differs_on_an_empty_table():
 
 
 @requires_engine
+def test_m6_datediff_distinguishes_an_extra_day():
+    src = _fixture("m6/m6_date_scalars.ossie.yaml")
+    changed = _with_metric(
+        src,
+        "avg_fulfillment_days",
+        "AVG(DATEDIFF(day, sales.order_date, sales.ship_date)) + 1",
+    )
+    (finding,) = execute.check(src, changed).findings
+    assert finding.outcome == execute.DIFFERENT
+    assert len(finding.rows) == 1
+    assert finding.returned_result == finding.authored_result + 1
+
+
+@requires_engine
+def test_datediff_counts_from_start_to_end_with_a_column_named_day():
+    finding = _run(
+        [("day", "Date"), ("shipped", "Date")],
+        "AVG(DATEDIFF(day, sales.day, sales.shipped))",
+        "AVG(DATEDIFF('DAY', shipped, day))",
+    )
+    assert finding.outcome == execute.DIFFERENT
+    (row,) = finding.rows
+    values = dict(zip(finding.columns, row))
+    days = (values["shipped"] - values["day"]).days
+    assert days != 0
+    assert (finding.authored_result, finding.returned_result) == (days, -days)
+
+
+@requires_engine
+def test_datediff_does_not_turn_a_qualified_column_into_a_unit():
+    src = _fixture("m6/m6_date_scalars.ossie.yaml")
+    changed = _with_metric(
+        src,
+        "avg_fulfillment_days",
+        "AVG(DATEDIFF(sales.day, sales.order_date, sales.ship_date))",
+    )
+    (finding,) = execute.check(src, changed, all_rewrites=True).findings
+    assert finding.outcome == execute.NOT_RUN
+    assert "'day' is not a field" in finding.detail
+
+
+@requires_engine
 def test_bare_and_qualified_variants_of_every_rung_are_same_on_test_data():
     pairs = [
         ("m0/m0_ansi_qualified.ossie.yaml", 1),
         ("m2/m2_aggregates_qualified.ossie.yaml", 6),
         ("m3/m3_filtered_agg_qualified.ossie.yaml", 1),
+        ("m6/m6_date_scalars.ossie.yaml", 1),
     ]
     for qualified, metric_count in pairs:
         report = execute.check(
@@ -203,9 +247,82 @@ def _sql_form(document, text):
 
 
 @requires_engine
+@pytest.mark.parametrize("part", ["year", "quarter", "month", "week", "day", "hour", "minute", "second"])
+@pytest.mark.parametrize("column_named_part", [False, True])
+def test_portable_datediff_counts_boundaries_in_both_directions(part, column_named_part):
+    # Midnight is also a Monday, the start of a quarter and the start of a year.
+    # Two tenths of a second cross one boundary of each supported part.
+    field = part if column_named_part else "row_id"
+    src = _sales([(field, "Integer")], "")
+    early = "CAST('2017-12-31 23:59:59.9' AS TIMESTAMP)"
+    late = "CAST('2018-01-01 00:00:00.1' AS TIMESTAMP)"
+    forward = _sql_form(src, f"MAX(DATEDIFF({part}, {early}, {late}))")
+    reverse = _sql_form(src, f"MAX(DATEDIFF({part}, {late}, {early}))")
+
+    (finding,) = execute.check(forward, reverse).findings
+    assert finding.outcome == execute.DIFFERENT, finding.detail
+    assert (finding.authored_result, finding.returned_result) == (1, -1)
+
+
+@requires_engine
+def test_portable_datediff_in_a_calculated_field_counts_monday_boundaries():
+    src = _sales([("n", "Integer")], "MAX(sales.weeks)")
+    src["datasets"][0]["fields"].append({
+        "name": "weeks",
+        "datatype": "Integer",
+        "expression": {"sql": "DATEDIFF(week, CAST('2026-01-04' AS DATE), CAST('2026-01-05' AS DATE))"},
+    })
+    returned = _with_metric(src, "m", "MAX(sales.weeks) + 1")
+    (finding,) = execute.check(src, returned).findings
+    assert finding.outcome == execute.DIFFERENT, finding.detail
+    assert (finding.authored_result, finding.returned_result) == (1, 2)
+
+
+@requires_engine
+@pytest.mark.parametrize(
+    "tag, end_column",
+    [("ANSI_SQL", "month"), ("OSSIE_SQL_2026", "month"), ("sql", "sales.month"), ("sql", '"month"')],
+)
+def test_datediff_keeps_end_first_columns_on_the_default_reader(tag, end_column):
+    # On the default reader this form means end, start, unit; "month" is a date column.
+    src = _sales([("month", "Date")], "")
+    text = f"MAX(DATEDIFF({end_column}, CAST('2026-01-01' AS DATE), DAY))"
+    reference = "MAX(DATEDIFF(day, CAST('2026-01-01' AS DATE), sales.month)) + 1"
+    authored = _sql_form(src, text) if tag == "sql" else _with_metric(src, "m", text, tag)
+    returned = _sql_form(src, reference)
+    finding = execute._check_metric("m", authored, returned)
+    assert finding.outcome == execute.DIFFERENT, finding.detail
+    assert finding.returned_result == finding.authored_result + 1
+
+
+@requires_engine
 def test_the_portable_sql_form_is_executed():
     src = _sql_form(_sales(AMOUNT_STATUS, ELSE_ZERO), ELSE_ZERO)
     finding = execute._check_metric("m", src, _sql_form(src, NO_ELSE))
+    assert finding.outcome == execute.DIFFERENT
+    assert (finding.authored_result, finding.returned_result) == (0, None)
+
+
+@requires_engine
+@pytest.mark.parametrize(
+    "original_sql, returned_sql, returned_ansi",
+    [
+        (None, NO_ELSE, ELSE_ZERO),
+        (NO_ELSE, NO_ELSE, NO_ELSE),
+        (ELSE_ZERO, NO_ELSE, "SUM(sales.amount)"),
+        (None, "SUM(sales.amount)", NO_ELSE),
+    ],
+)
+def test_execute_the_rewrite_selected_by_the_grader(
+    original_sql, returned_sql, returned_ansi
+):
+    src = _sales(AMOUNT_STATUS, ELSE_ZERO)
+    returned = _sales(AMOUNT_STATUS, returned_ansi)
+    if original_sql is not None:
+        src["metrics"][0]["expression"]["sql"] = original_sql
+    returned["metrics"][0]["expression"]["sql"] = returned_sql
+
+    (finding,) = execute.check(src, returned).findings
     assert finding.outcome == execute.DIFFERENT
     assert (finding.authored_result, finding.returned_result) == (0, None)
 
@@ -246,6 +363,23 @@ def test_division_by_zero_is_null_and_division_stays_fractional():
 
     con = execute.connect(duckdb)
     assert con.execute("SELECT 1 / 0, 7 / 2").fetchone() == (None, 3.5)
+
+
+@requires_engine
+def test_datediff_counts_day_boundaries_not_elapsed_days():
+    # One second across midnight is one day boundary and no whole elapsed day.
+    finding = _run(
+        [("a", "DateTime"), ("b", "DateTime")],
+        "SUM(DATEDIFF(day, sales.a, sales.b))",
+        "SUM(TRUNC(EXTRACT(EPOCH FROM (sales.b - sales.a)) / 86400))",
+    )
+    assert finding.outcome == execute.DIFFERENT
+    (row,) = finding.rows
+    values = dict(zip(finding.columns, row))
+    assert values["a"].date() != values["b"].date()
+    assert abs(values["b"] - values["a"]).total_seconds() == 1
+    assert abs(finding.authored_result) == 1
+    assert finding.returned_result == 0
 
 
 @requires_engine
@@ -403,6 +537,47 @@ def test_connections_have_no_file_access(tmp_path):
 
 
 @requires_engine
+def test_connections_are_in_utc_and_stay_there():
+    import duckdb
+
+    con = execute.connect(duckdb)
+    assert con.execute("SELECT current_setting('TimeZone')").fetchone() == ("UTC",)
+    with pytest.raises(duckdb.Error):
+        con.execute("SET TimeZone = 'Asia/Tokyo'")
+
+
+@requires_engine
+def test_a_utc_offset_gets_the_same_verdict_in_every_time_zone():
+    # A string with a UTC offset is a TIMESTAMPTZ, so the TIMESTAMP column next
+    # to it was read in the machine's time zone: in Tokyo the offset form came
+    # out a day apart from the same timestamp without the offset. The zone is
+    # read when the process starts, so each one runs in a child process.
+    fields = [("ts", "DateTime")]
+    documents = [
+        _sales(fields, "AVG(DATEDIFF(day, sales.ts, '2026-06-01 23:30:00+00'))"),
+        _sales(fields, "AVG(DATEDIFF(day, sales.ts, '2026-06-01 23:30:00'))"),
+    ]
+    child = (
+        "import json, sys\n"
+        "from interop import portability_execution as execute\n"
+        "src, returned = json.load(sys.stdin)\n"
+        "(finding,) = execute.check(src, returned, all_rewrites=True).findings\n"
+        "print(finding.outcome, finding.detail)\n"
+    )
+    for zone in ("UTC", "Asia/Tokyo", "America/Los_Angeles"):
+        result = subprocess.run(
+            [sys.executable, "-c", child],
+            input=json.dumps(documents),
+            capture_output=True,
+            text=True,
+            cwd=execute.ROOT,
+            env={**os.environ, "TZ": zone},
+            check=True,
+        )
+        assert result.stdout.startswith(execute.SAME_ON_TEST_DATA), (zone, result)
+
+
+@requires_engine
 def test_unsupported_shapes_are_not_run():
     two = _sales(AMOUNT_STATUS, "SUM(sales.amount)")
     two["datasets"].append(copy.deepcopy(two["datasets"][0]))
@@ -544,6 +719,32 @@ def _scoped(authored, returned, metric_name="total"):
 
 
 @requires_engine
+@pytest.mark.parametrize("qualifier", ["source", "SOURCE"])
+def test_scoped_source_column_does_not_read_a_dataset_named_source(qualifier):
+    src, returned, _ = _scoped(
+        f"SUM({qualifier}.amount)", f"SUM({qualifier}.amount * 2)"
+    )
+    for doc in (src, returned):
+        other = doc["datasets"][1]
+        other["name"] = "source"
+        # Comparing on this dataset would make both sums zero.
+        other["fields"][0]["expression"] = {"sql": "amount * 0"}
+
+    (finding,) = execute.check(src, returned).findings
+    assert finding.outcome == execute.NOT_RUN
+    assert "source column" in finding.detail
+
+
+@requires_engine
+def test_model_metric_can_read_a_dataset_named_source():
+    src = _sales(AMOUNT_STATUS, "SUM(source.amount)")
+    src["datasets"][0]["name"] = "source"
+    returned = _with_metric(src, "m", "SUM(source.amount * 2)")
+    (finding,) = execute.check(src, returned).findings
+    assert finding.outcome == execute.DIFFERENT
+
+
+@requires_engine
 def test_a_dataset_scoped_metric_is_found_and_run():
     # A bare name in a dataset-scoped metric is the home dataset's, even though
     # ``refunds`` declares ``amount`` too.
@@ -553,6 +754,25 @@ def test_a_dataset_scoped_metric_is_found_and_run():
     (finding,) = execute.check(src, returned, graded=graded).findings
     assert finding.name == "sales.total"
     assert finding.outcome == execute.DIFFERENT
+
+
+@requires_engine
+def test_scoped_count_star_uses_its_declaring_dataset():
+    src, returned, _ = _scoped("COUNT(*)", "COUNT(amount)")
+    (finding,) = execute.check(src, returned).findings
+    assert finding.name == "sales.total"
+    assert finding.outcome == execute.DIFFERENT
+    assert (finding.authored_result, finding.returned_result) == (1, 0)
+
+
+@requires_engine
+def test_model_scoped_count_star_still_needs_an_unambiguous_dataset():
+    src, returned, _ = _scoped("COUNT(*)", "COUNT(sales.amount)")
+    for document in (src, returned):
+        document["metrics"] = document["datasets"][0].pop("metrics")
+    (finding,) = execute.check(src, returned).findings
+    assert finding.outcome == execute.NOT_RUN
+    assert "metric references no dataset" in finding.detail
 
 
 @requires_engine

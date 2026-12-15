@@ -47,7 +47,8 @@ def _ansi(expr, dialect="ANSI_SQL"):
 
 
 def _field(name, expr=None, is_time=None, datatype=None, label=None, description=None, dialect="ANSI_SQL"):
-    field = {"name": name, "expression": _ansi(expr or name, dialect)}
+    expression = {"sql": expr or name} if dialect is None else _ansi(expr or name, dialect)
+    field = {"name": name, "expression": expression}
     if is_time is not None:
         field["dimension"] = {"is_time": is_time}
     if datatype is not None:
@@ -231,12 +232,13 @@ class TestExtractExpression:
         assert _extract_expression(expression, "f") == ("preferred_column", dialect)
 
     @pytest.mark.parametrize("primary", [None, "", "   "])
-    def test_unusable_primary_sql_falls_back_to_tagged_portable_sql(self, primary):
+    def test_unusable_primary_sql_cannot_be_replaced_by_an_opaque_entry(self, primary):
         expression = {
             "sql": primary,
             "nonportable_dialects": [{"dialect": "OSSIE_SQL_2026", "expression": "legacy_column"}],
         }
-        assert _extract_expression(expression, "f") == ("legacy_column", "OSSIE_SQL_2026")
+        with pytest.warns(UserWarning, match="no usable BigQuery-compatible expression"):
+            assert _extract_expression(expression, "f") == (None, None)
 
     @pytest.mark.parametrize("blank", ["", "   "])
     @pytest.mark.parametrize("dialect", ["BIGQUERY", "ANSI_SQL"])
@@ -276,14 +278,15 @@ class TestExtractExpression:
         expression = {"nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": "x"}]}
         assert _extract_expression(expression, "f") == ("x", "ANSI_SQL")
 
-    def test_falls_back_to_ossie_sql_after_ansi(self):
+    def test_opaque_and_unsupported_entries_warn_and_skip(self):
         expression = {
             "nonportable_dialects": [
                 {"dialect": "OSSIE_SQL_2026", "expression": "ossie_expr"},
                 {"dialect": "SNOWFLAKE", "expression": "snow_expr"},
             ]
         }
-        assert _extract_expression(expression, "f") == ("ossie_expr", "OSSIE_SQL_2026")
+        with pytest.warns(UserWarning, match="no usable BigQuery-compatible expression"):
+            assert _extract_expression(expression, "f") == (None, None)
 
     def test_unsupported_only_warns_and_skips(self):
         expression = {"nonportable_dialects": [{"dialect": "SNOWFLAKE", "expression": "x"}]}
@@ -755,6 +758,28 @@ class TestMetrics:
 # ---------------------------------------------------------------------------
 
 class TestRelationships:
+    @pytest.mark.parametrize("cardinality, native", [
+        ("ManyToOne", "many_to_one"),
+        ("OneToMany", "one_to_many"),
+        ("OneToOne", "one_to_one"),
+    ])
+    def test_declared_cardinality_preserves_join_direction(self, cardinality, native):
+        rel = _rel("c2o", "customers", "orders", ["id"], ["customer_id"])
+        rel["cardinality"] = cardinality
+        out = _convert(_model([CUSTOMERS, ORDERS], [rel]))
+        join = _block(_block(out, "explore: customers"), "join: orders")
+        assert f"relationship: {native}" in join
+        assert "sql_on: ${customers.id} = ${orders.customer_id} ;;" in join
+        parsed = lkml.load(out)["explores"][0]["joins"][0]
+        assert parsed["relationship"] == native
+
+    @pytest.mark.parametrize("cardinality", ["ManyToMany", "one-to-many", None, [], {}])
+    def test_invalid_cardinality_is_a_conversion_error(self, cardinality):
+        rel = _rel("c2o", "customers", "orders", ["id"], ["customer_id"])
+        rel["cardinality"] = cardinality
+        with pytest.raises(OssieConversionError, match="Relationship 'c2o'.*cardinality"):
+            convert_ossie_to_lookml(_model([CUSTOMERS, ORDERS], [rel]))
+
     def test_simple_join(self):
         out = _convert(_model([ORDERS, CUSTOMERS], [_rel("o2c", "orders", "customers", ["customer_id"], ["id"])]))
         join = _block(_block(out, "explore: orders"), "join: customers")
@@ -763,10 +788,13 @@ class TestRelationships:
         assert "relationship: many_to_one" in join
         assert "sql_on: ${orders.customer_id} = ${customers.id} ;;" in join
 
-    def test_composite_join_uses_and(self):
+    @pytest.mark.parametrize("cardinality", ["ManyToOne", "OneToMany", "OneToOne"])
+    def test_composite_join_uses_and(self, cardinality):
         a = _dataset("a", [_field("x"), _field("y")], primary_key=["x", "y"])
         b = _dataset("b", [_field("x"), _field("y")], primary_key=["x", "y"])
-        out = _convert(_model([a, b], [_rel("a2b", "a", "b", ["x", "y"], ["x", "y"])]))
+        rel = _rel("a2b", "a", "b", ["x", "y"], ["x", "y"])
+        rel["cardinality"] = cardinality
+        out = _convert(_model([a, b], [rel]))
         assert "sql_on: ${a.x} = ${b.x} AND ${a.y} = ${b.y} ;;" in out
 
     def test_mismatched_columns_raise(self):
@@ -786,8 +814,10 @@ class TestRelationships:
         model = _model(
             [orders, addresses],
             [
-                _rel("billing_address", "orders", "addresses", ["billing_addr"], ["id"]),
-                _rel("shipping_address", "orders", "addresses", ["shipping_addr"], ["id"]),
+                {**_rel("billing_address", "orders", "addresses", ["billing_addr"], ["id"]),
+                 "cardinality": "OneToOne"},
+                {**_rel("shipping_address", "orders", "addresses", ["shipping_addr"], ["id"]),
+                 "cardinality": "OneToMany"},
             ],
         )
         out = _convert(model)
@@ -795,9 +825,11 @@ class TestRelationships:
         assert "join: addresses {" not in explore
         billing = _block(explore, "join: billing_address")
         assert "from: addresses" in billing
+        assert "relationship: one_to_one" in billing
         assert "sql_on: ${orders.billing_addr} = ${billing_address.id} ;;" in billing
         shipping = _block(explore, "join: shipping_address")
         assert "from: addresses" in shipping
+        assert "relationship: one_to_many" in shipping
         assert "sql_on: ${orders.shipping_addr} = ${shipping_address.id} ;;" in shipping
         assert lkml.load(out)["explores"][0]["joins"][0]["from"] == "addresses"
 
@@ -1148,18 +1180,31 @@ class TestSourceDialects:
     def _view(self, *fields):
         return _block(_convert(_model([_dataset("t", list(fields))])), "view: t")
 
+    @pytest.mark.parametrize("end", ["day", "d", '"Month"'])
+    def test_portable_datediff_end_column_can_look_like_a_unit(self, end):
+        field = {"name": "span", "expression": {"sql": f"DATEDIFF(week, start_date, {end})"}}
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            view = self._view(_field("start_date", datatype="Date"), _field(end.strip('"'), datatype="Date"), field)
+        column = "`Month`" if end.startswith('"') else end
+        assert f"sql: DATE_DIFF(${{TABLE}}.{column}, ${{TABLE}}.start_date, WEEK(MONDAY)) ;;" in view
+
+    @pytest.mark.parametrize("function", ["SESSION_USER", "LOCALTIME", "LOCALTIMESTAMP", "CURRENT_CATALOG"])
+    def test_portable_functions_use_the_default_reader(self, function):
+        portable = {"name": "value", "expression": {"sql": function}}
+        assert self._view(portable) == self._view(_field("value", expr=function))
+
     def test_ansi_double_quotes_are_an_identifier(self):
         assert "sql: ${TABLE}.`Customer ID` ;;" in self._view(_field("cid", expr='"Customer ID"'))
 
-    def test_ansi_date_trunc_is_transpiled(self):
-        view = self._view(_field("m", expr="DATE_TRUNC('month', order_date)", dialect="OSSIE_SQL_2026"))
+    def test_portable_date_trunc_is_transpiled(self):
+        view = self._view(_field("m", expr="DATE_TRUNC('month', order_date)", dialect=None))
         assert "sql: DATE_TRUNC(${TABLE}.order_date, MONTH) ;;" in view
 
-    @pytest.mark.parametrize("dialect", ["ANSI_SQL", "OSSIE_SQL_2026"])
-    def test_ansi_date_trunc_week_uses_monday_start(self, dialect):
+    def test_ansi_date_trunc_week_uses_monday_start(self):
         with warnings.catch_warnings():
             warnings.simplefilter("error")
-            view = self._view(_field("w", expr="DATE_TRUNC('week', order_date)", dialect=dialect))
+            view = self._view(_field("w", expr="DATE_TRUNC('week', order_date)"))
         assert "sql: DATE_TRUNC(${TABLE}.order_date, WEEK(MONDAY)) ;;" in view
 
     def test_primary_sql_date_trunc_week_uses_monday_start(self):
@@ -1194,13 +1239,42 @@ class TestSourceDialects:
             in measure
         )
 
+    @pytest.mark.parametrize("expr", ["EXTRACT(DAYOFWEEK FROM d)", "DATE_PART('dayofweek', d)"])
+    def test_portable_weekday_uses_iso_numbering(self, expr):
+        field = {"name": "weekend", "expression": {"sql": f"{expr} IN (6, 7)"}}
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            view = self._view(_field("d", datatype="Date"), field)
+        assert "(MOD(EXTRACT(DAYOFWEEK FROM ${TABLE}.d) + 5, 7) + 1) IN (6, 7)" in view
+
+    @pytest.mark.parametrize("tag", ["OSSIE_SQL_2026", "ossie_sql_2026"])
+    def test_opaque_weekday_cannot_supply_a_dimension_or_measure(self, tag):
+        ds = _dataset("events", [
+            _field("d", datatype="Date"),
+            _field("weekday", expr="EXTRACT(DAYOFWEEK FROM d)", dialect=tag),
+        ])
+        metric = _metric("weekday_sum", "SUM(EXTRACT(DAYOFWEEK FROM events.d))", dialect=tag)
+        with pytest.warns(UserWarning, match="no usable BigQuery-compatible expression") as caught:
+            output = convert_ossie_to_lookml(_model([ds], metrics=[metric]))
+        assert len(caught) == 2
+        assert "dimension_group: d {" in output
+        assert "dimension: weekday {" not in output
+        assert "measure: weekday_sum {" not in output
+
+    def test_bigquery_weekday_keeps_native_numbering(self):
+        expr = "EXTRACT(DAYOFWEEK FROM d)"
+        field = _field("weekday", expr=expr, dialect="BIGQUERY")
+        field["expression"]["sql"] = expr
+        view = self._view(field)
+        assert "sql: EXTRACT(DAYOFWEEK FROM ${TABLE}.d) ;;" in view
+
     def test_bigquery_date_trunc_week_is_preserved(self):
         with warnings.catch_warnings():
             warnings.simplefilter("error")
             view = self._view(_field("w", expr="DATE_TRUNC(order_date, WEEK)", dialect="BIGQUERY"))
         assert "sql: DATE_TRUNC(${TABLE}.order_date, WEEK) ;;" in view
 
-    @pytest.mark.parametrize("dialect", ["ANSI_SQL", "OSSIE_SQL_2026"])
+    @pytest.mark.parametrize("dialect", ["ANSI_SQL", pytest.param(None, id="portable")])
     @pytest.mark.parametrize(
         "expr, sql",
         [
@@ -1379,7 +1453,7 @@ class TestSourceDialects:
         ("created_ts", "ANSI_SQL"),
         ("`created_ts`", "BIGQUERY"),
         ("`created_ts`", "ANSI_SQL"),
-        ('"created_ts"', "OSSIE_SQL_2026"),
+        ('"created_ts"', None),
     ])
     def test_pass_through_column_types_a_field_declared_before_it(self, column, dialect):
         view = self._view(

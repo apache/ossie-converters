@@ -538,13 +538,13 @@ class TestEndpointsSwapWitness:
         log = IssueLog()
         doc = build_model(self._model(relationship), [cust, orders], log)
 
-        # The cardinality falls back with the swap. An Ossie relationship has no
-        # cardinality field -- `from` is the many side, `to` is the one side, so
-        # direction IS cardinality, and the two stashed facts describe one thing.
-        # Keeping the stashed ONE_TO_MANY beside the live (unswapped) orientation
-        # declared the join backwards; ThoughtSpot uses cardinality for fan-out,
-        # so the model returned multiplied rows. This test previously asserted
-        # ONE_TO_MANY here and so pinned that defect.
+        # The cardinality falls back with the swap. This relationship declares
+        # no cardinality, so it is Ossie's default ManyToOne -- `from` is the
+        # many side, `to` is the one side -- and the two stashed facts describe
+        # one thing. Keeping the stashed ONE_TO_MANY beside the live
+        # (unswapped) orientation declared the join backwards; ThoughtSpot uses
+        # cardinality for fan-out, so the model returned multiplied rows. This
+        # test previously asserted ONE_TO_MANY here and so pinned that defect.
         [orders_entry] = [t for t in doc.body["model_tables"] if t["name"] == "ORDERS"]
         assert orders_entry["joins"] == [{
             "with": "CUST",

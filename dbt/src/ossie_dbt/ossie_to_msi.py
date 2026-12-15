@@ -22,6 +22,7 @@ import sqlglot
 from sqlglot import exp
 
 from ossie import (
+    OssieCardinality,
     OssieNonportableExtension,
     OssieDataset,
     OssieDataType,
@@ -80,6 +81,10 @@ from metricflow_semantic_interfaces.type_enums import (
     MetricType,
     TimeGranularity,
 )
+
+
+# The language of the top-level `sql`; the label this converter gives that expression.
+_PORTABLE_SQL = "OSSIE_SQL_2026"
 
 
 @dataclass(frozen=True)
@@ -271,7 +276,11 @@ class OssieToMSIConverter:
         issues: List[ConverterIssue] = []
 
         for field in dataset.fields or []:
-            expr = self._get_expression(field.expression)
+            selected = self._get_dialect_expression(field.expression)
+            if selected is None:
+                issues.append(ConverterIssue(ConverterIssueType.UNSUPPORTED_FIELD_EXPRESSION, field.name))
+                continue
+            expr = selected.expression
             issues.extend(
                 self._classify_field(
                     field,
@@ -358,15 +367,20 @@ class OssieToMSIConverter:
                         "MetricFlow entities cannot represent composite keys losslessly"
                     )
 
+        foreign = set()
+        for relationship in ossie_sm.relationships or []:
+            foreign_dataset = relationship.from_dataset
+            foreign_columns = relationship.from_columns
+            if relationship.cardinality is OssieCardinality.ONE_TO_MANY:
+                foreign_dataset = relationship.to
+                foreign_columns = relationship.to_columns
+            if foreign_dataset == dataset.name:
+                foreign.update(name.casefold() for name in foreign_columns)
+
         return _KeySets(
-            primary=set(dataset.primary_key or []),
-            unique={col for keys in (dataset.unique_keys or []) for col in keys},
-            foreign={
-                col
-                for rel in (ossie_sm.relationships or [])
-                if rel.from_dataset == dataset.name
-                for col in rel.from_columns
-            },
+            primary={name.casefold() for name in dataset.primary_key or []},
+            unique={col.casefold() for keys in (dataset.unique_keys or []) for col in keys},
+            foreign=foreign,
         )
 
     def _classify_field(
@@ -393,7 +407,8 @@ class OssieToMSIConverter:
         semantic model measures, so there is no measure classification step.
         """
         config, issues = self._config_from_custom_extensions(field.nonportable_extensions, field.name, field.datatype)
-        if field.name in primary_key_cols:
+        key_name = field.name.casefold()
+        if key_name in primary_key_cols:
             entities.append(
                 PydanticEntity(
                     name=field.name,
@@ -406,7 +421,7 @@ class OssieToMSIConverter:
                 )
             )
             return issues
-        if field.name in unique_key_cols:
+        if key_name in unique_key_cols:
             entities.append(
                 PydanticEntity(
                     name=field.name,
@@ -419,7 +434,7 @@ class OssieToMSIConverter:
                 )
             )
             return issues
-        if field.name in foreign_key_cols:
+        if key_name in foreign_key_cols:
             entities.append(
                 PydanticEntity(
                     name=field.name,
@@ -473,7 +488,7 @@ class OssieToMSIConverter:
         # Names of document metrics and of sub-metrics generated so far; generated names must not reuse them.
         taken_names: Set[str] = {metric.name for metric in ossie_sm.metrics or []}
         for metric in ossie_sm.metrics or []:
-            dialect_expr = self._get_dialect_expression(metric.expression, sql_only=True)
+            dialect_expr = self._get_dialect_expression(metric.expression)
             dialect = self._sql_dialect(dialect_expr.dialect) if dialect_expr is not None else None
             if dialect_expr is None or dialect is None:
                 issues.append(
@@ -684,7 +699,7 @@ class OssieToMSIConverter:
             if field is None:
                 # Earlier converters emitted source column names directly.
                 continue
-            expression = self._get_dialect_expression(field.expression, sql_only=True)
+            expression = self._get_dialect_expression(field.expression)
             if expression is None:
                 raise _UnsupportedMetricExpression(f"Field {field.name!r} has no SQL expression")
             try:
@@ -712,7 +727,7 @@ class OssieToMSIConverter:
     def _field_matches_column(self, field: OssieField, column: exp.Column) -> bool:
         if field.name == column.name:
             return True
-        dialect_expr = self._get_dialect_expression(field.expression, sql_only=True)
+        dialect_expr = self._get_dialect_expression(field.expression)
         if dialect_expr is None:
             return False
         try:
@@ -752,46 +767,38 @@ class OssieToMSIConverter:
             f"'COUNT({qualifier}.*)' does not match exactly one dataset ({', '.join(dataset_names)})"
         )
 
-    def _get_expression(self, ossie_expr: OssieExpression) -> str:
-        """Return the expression string for the preferred dialect."""
-        dialect_expr = self._get_dialect_expression(ossie_expr)
-        return dialect_expr.expression if dialect_expr is not None else ""
-
     def _get_dialect_expression(
-        self, ossie_expr: OssieExpression, sql_only: bool = False
+        self, ossie_expr: OssieExpression
     ) -> Optional[OssieDialectExpression]:
         """Return the expression for the preferred dialect.
 
-        Preference order: the converter's dialect, then the top-level ``sql``
-        (which wins over an OSSIE_SQL_2026 entry), then OSSIE_SQL_2026, then the
-        first entry available. OSSIE_SQL_2026 is Ossie's portable expression
-        language, based on ANSI SQL:2003 Core, so it is treated as an ANSI_SQL
-        equivalent rather than left to the positional fallback.
-        With ``sql_only``, non-SQL entries are excluded before applying that order.
+        Preference order: the converter's dialect, then the top-level ``sql``, then
+        the first entry available. The top-level ``sql`` is written in OSSIE_SQL_2026,
+        Ossie's portable expression language, based on ANSI SQL:2003 Core, so it is
+        read as ANSI_SQL is. A ``nonportable_dialects`` entry labelled OSSIE_SQL_2026
+        is opaque (apache/ossie#868), so it is never selected.
+        Exclude non-SQL entries before applying that order to fields and metrics.
 
         `nonportable_dialects` has no `uniqueItems` constraint, so one dialect may appear
         more than once. The first entry wins in that case, as it already does
-        for the converter's own dialect. The scan is not cut short on an
-        OSSIE_SQL_2026 match because the converter's dialect outranks it and
-        may still appear further down the list.
+        for the converter's own dialect.
         """
-        # The top-level `sql` is written in OSSIE_SQL_2026 and wins over an OSSIE_SQL_2026 entry.
         ossie_sql_expr: Optional[OssieDialectExpression] = (
-            OssieDialectExpression(dialect=OssieDialect.OSSIE_SQL_2026, expression=ossie_expr.sql)
+            OssieDialectExpression(dialect=_PORTABLE_SQL, expression=ossie_expr.sql)
             if ossie_expr.sql is not None
             else None
         )
         first_expr: Optional[OssieDialectExpression] = ossie_sql_expr
 
         for dialect_expr in ossie_expr.nonportable_dialects or []:
-            if sql_only and self._sql_dialect(dialect_expr.dialect) is None:
+            if dialect_expr.dialect.upper() == _PORTABLE_SQL:
+                continue
+            if self._sql_dialect(dialect_expr.dialect) is None:
                 continue
             if first_expr is None:
                 first_expr = dialect_expr
             if dialect_expr.dialect == self._dialect:
                 return dialect_expr
-            if dialect_expr.dialect == OssieDialect.OSSIE_SQL_2026 and ossie_sql_expr is None:
-                ossie_sql_expr = dialect_expr
 
         if ossie_sql_expr is not None:
             return ossie_sql_expr
@@ -810,7 +817,7 @@ class OssieToMSIConverter:
         }:
             return None
         # The portable core's DATEADD/DATEDIFF unit-first syntax matches this reader.
-        if dialect in {OssieDialect.ANSI_SQL, OssieDialect.OSSIE_SQL_2026}:
+        if dialect in {OssieDialect.ANSI_SQL, _PORTABLE_SQL}:
             return "snowflake"
         reader = dialect.lower()
         try:

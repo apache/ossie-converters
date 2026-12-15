@@ -1,0 +1,76 @@
+# Licensed to the Apache Software Foundation (ASF) under one
+# or more contributor license agreements.  See the NOTICE file
+# distributed with this work for additional information
+# regarding copyright ownership.  The ASF licenses this file
+# to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance
+# with the License.  You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+
+statements:
+- |-
+  CREATE OR REPLACE TEMPORARY VIEW stores_model__item WITH METRICS LANGUAGE YAML AS $$
+  version: '1.1'
+  source: stores.item
+  dimensions:
+  - name: item_id
+    expr: item_id
+  - name: brand
+    expr: brand
+  $$
+- |-
+  CREATE OR REPLACE TEMPORARY VIEW stores_model__store WITH METRICS LANGUAGE YAML AS $$
+  version: '1.1'
+  source: stores.store
+  dimensions:
+  - name: store_id
+    expr: store_id
+  - name: state
+    expr: state
+  - name: closing_date_id
+    expr: closing_date_id
+  $$
+- |-
+  CREATE OR REPLACE TEMPORARY VIEW stores_model__store_sales WITH METRICS LANGUAGE YAML AS $$
+  version: '1.1'
+  source: stores.store_sales
+  dimensions:
+  - name: sale_id
+    expr: sale_id
+  - name: item_id
+    expr: item_id
+  - name: sale_date_id
+    expr: sale_date_id
+  - name: store_id
+    expr: store_id
+  - name: customer_id
+    expr: customer_id
+  - name: sales_amount
+    expr: sales_amount
+  measures:
+  - name: total_sales
+    expr: SUM(sales_amount)
+    comment: Total sales amount
+  $$
+- |-
+  SELECT
+    item.brand,
+    store.state,
+    MEASURE(store_sales.total_sales) AS total_sales
+  FROM stores_model__store_sales AS store_sales
+  LEFT JOIN stores_model__item AS item
+    ON store_sales.item_id = item.item_id
+  LEFT JOIN stores_model__store AS store
+    ON store_sales.store_id = store.store_id
+  GROUP BY
+    item.brand,
+    store.state
+warnings: []

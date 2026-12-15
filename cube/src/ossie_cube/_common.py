@@ -52,7 +52,7 @@ DEFAULT_MODEL_NAME = "cube_model"
 # the caller prepend a warehouse dialect the actual data source would accept.
 DIALECT_ANSI = "ANSI_SQL"
 # Ossie's own portable SQL expression language (see core-spec/expression_language.md).
-# ANSI-compatible, so it is the next choice after ANSI_SQL itself.
+# This label identifies top-level sql internally. A dialect entry with this name is opaque.
 DIALECT_OSSIE_SQL = "OSSIE_SQL_2026"
 
 # Dialects whose expressions are SQL a warehouse executes, so Cube can pass them
@@ -158,6 +158,32 @@ class _Yaml12Loader(yaml.SafeLoader):
     """SafeLoader with YAML 1.2 boolean semantics."""
 
 
+class _OssieYamlLoader(_Yaml12Loader):
+    """YAML 1.2 loader that rejects repeated explicit Ossie object keys."""
+
+    def compose_mapping_node(self, anchor):
+        node = super().compose_mapping_node(anchor)
+        seen = set()
+        for key_node, _ in node.value:
+            if key_node.tag == "tag:yaml.org,2002:merge":
+                continue
+            if not isinstance(key_node, yaml.ScalarNode):
+                continue
+            # SafeLoader normalizes `!!value` keys to strings while flattening
+            # mappings, so compare them as strings here as well.  Constructing
+            # every other scalar preserves YAML's normal key equivalence.
+            if key_node.tag == "tag:yaml.org,2002:value":
+                key = self.construct_scalar(key_node)
+            else:
+                key = self.construct_object(key_node, deep=True)
+            if key in seen:
+                raise yaml.constructor.ConstructorError(
+                    "while composing a mapping", node.start_mark,
+                    f"found duplicate key {key!r}", key_node.start_mark)
+            seen.add(key)
+        return node
+
+
 class _Yaml12Dumper(yaml.SafeDumper):
     """SafeDumper with YAML 1.2 boolean semantics."""
 
@@ -189,11 +215,11 @@ def _represent_str(dumper, data):
 _Yaml12Dumper.add_representer(str, _represent_str)
 
 
-def load_yaml(text, what="input"):
+def load_yaml(text, what="input", loader=_Yaml12Loader):
     """Parse YAML with 1.2 boolean semantics. A syntax error is surfaced as a
     ConversionError so callers (and the CLI) get a clean message."""
     try:
-        return yaml.load(text, Loader=_Yaml12Loader)
+        return yaml.load(text, Loader=loader)
     except yaml.YAMLError as e:
         raise ConversionError(f"Invalid YAML in {what}: {e}") from e
 
@@ -394,12 +420,22 @@ def relationship_binding(relationship, datasets):
 
 # --- expressions ----------------------------------------------------------------
 
+def sql_expressions(expression):
+    """Yield SQL we can parse, keeping opaque alternatives out of validation and binding."""
+    if expression.get("sql") is not None:
+        yield DIALECT_OSSIE_SQL, expression["sql"]
+    for entry in expression.get("nonportable_dialects") or []:
+        dialect = entry.get("dialect")
+        if dialect in SQL_DIALECT_READERS:
+            yield dialect, entry.get("expression")
+
+
 def pick_expression(ossie_expression, preferred=None):
     """Choose the SQL string for an Ossie expression. Returns (sql, dialect).
 
     Preference order: the caller-chosen warehouse dialect (Cube passes SQL through to
     the data source, so e.g. SNOWFLAKE SQL is valid on a Snowflake-backed Cube model),
-    then primary portable SQL, ANSI_SQL, tagged OSSIE_SQL_2026, and the first
+    then primary portable SQL, ANSI_SQL, and the first
     warehouse SQL alternative.
 
     The last step matters for real interop. Converters commonly emit their own dialect
@@ -418,17 +454,17 @@ def pick_expression(ossie_expression, preferred=None):
     nothing is lost on the way back.
     """
     expression = ossie_expression or {}
-    dialects = [(d.get("dialect"), d.get("expression"))
+    dialects = [(d.get("dialect"), d["expression"])
                 for d in expression.get("nonportable_dialects") or []
-                if d.get("expression") is not None]
+                if d.get("expression") is not None
+                and str(d.get("dialect")).upper() != DIALECT_OSSIE_SQL]
     by_dialect = dict(dialects)
-    primary = expression.get("sql")
-    if primary is not None:
-        by_dialect[DIALECT_OSSIE_SQL] = primary
-    primary_dialect = DIALECT_OSSIE_SQL if primary is not None else None
-    for candidate in dict.fromkeys((preferred, primary_dialect, DIALECT_ANSI, DIALECT_OSSIE_SQL)):
-        if candidate and candidate in by_dialect:
-            return _checked_expression(by_dialect[candidate]), candidate
+    if preferred and preferred in by_dialect:
+        return _checked_expression(by_dialect[preferred]), preferred
+    if expression.get("sql") is not None:
+        return _checked_expression(expression["sql"]), DIALECT_OSSIE_SQL
+    if DIALECT_ANSI in by_dialect:
+        return _checked_expression(by_dialect[DIALECT_ANSI]), DIALECT_ANSI
     for dialect, expr in dialects:
         if dialect in WAREHOUSE_DIALECTS:
             return _checked_expression(expr), dialect
@@ -1061,10 +1097,41 @@ def ossie_expr_to_cube_sql(expr, own_cube, tables):
 # produces on its own -- the same predict-what-export-does pattern the measure
 # classification uses.
 
-def generated_view_cubes(cube_names, relationships, base, emitted_members, view_name,
+def declared_join_ends(rel, cube_names):
+    """(declaring, target): the datasets a relationship's Cube join goes between.
+
+    Export declares the join on `from` unless the CUBE stash records it on `to`
+    (an imported `one_to_many` join, or a `one_to_one` declared there). A stash
+    naming neither endpoint is ignored, as the join builder ignores it. Cube follows
+    a join only from the cube it is declared on, so the root of a generated view and
+    its join paths have to follow this direction too.
+    """
+    declared_on = read_stash(rel).get("declared_on")
+    if declared_on is not None and declared_on == cube_names[rel["to"]]:
+        return rel["to"], rel["from"]
+    return rel["from"], rel["to"]
+
+
+def join_roots(names, relationships, cube_names):
+    """The datasets in `names` that no Cube join targets, in `names` order.
+
+    These are the candidate roots of a generated view: a view's join paths start
+    at its root and follow joins from their declaring cube, so a dataset that some
+    join targets is reached from that join's declaring side instead.
+    """
+    targeted = {declared_join_ends(rel, cube_names)[1] for rel in relationships}
+    return [name for name in names if name not in targeted]
+
+
+def generated_view_cubes(cube_names, adjacency, base, emitted_members, view_name,
                 issues):
     """Build a generated view's `cubes:` list: the base cube plus every cube
     reachable from it, each addressed by its full `join_path`.
+
+    A join path follows each join from the cube it is declared on, the only
+    direction Cube can follow: Cube rejects every query on a view whose path runs
+    the other way ("Can't find join path"). A cube that is related to the base only
+    against that direction is left out and reported.
 
     A view flattens every included member into one namespace, and Cube refuses one
     where two members collide ("Included member 'id' conflicts with existing member").
@@ -1072,11 +1139,12 @@ def generated_view_cubes(cube_names, relationships, base, emitted_members, view_
     whose members would collide gets `prefix: true` -- Cube's own remedy, which renames
     its members to `<cube>_<member>` within the view only.
     """
-    adjacency = {}
-    for rel in relationships:
-        a, b = cube_names[rel["from"]], cube_names[rel["to"]]
-        adjacency.setdefault(a, []).append(b)
-        adjacency.setdefault(b, []).append(a)
+    linked = {}
+    for own, neighbors in adjacency.items():
+        for other in neighbors:
+            if other in cube_names.values():
+                linked.setdefault(own, set()).add(other)
+                linked.setdefault(other, set()).add(own)
 
     def members(cname):
         return emitted_members.get(cname) or []
@@ -1088,7 +1156,7 @@ def generated_view_cubes(cube_names, relationships, base, emitted_members, view_
     while queue:
         current = queue.popleft()
         for neighbor in adjacency.get(current, []):
-            if neighbor in paths:
+            if neighbor not in cube_names.values() or neighbor in paths:
                 continue
             paths[neighbor] = f"{paths[current]}.{neighbor}"
             own = members(neighbor)
@@ -1121,6 +1189,23 @@ def generated_view_cubes(cube_names, relationships, base, emitted_members, view_
             queue.append(neighbor)
     # A cube no relationship reaches cannot be addressed by a join path, so it is
     # simply not part of the generated view; it is still exported and joinable.
+    # One that is related to the base, but only against a join's declared
+    # direction, is left out too. That one is reported: the model relates it, and
+    # without a note it would vanish from the view silently.
+    related, pending = {base}, [base]
+    while pending:
+        for neighbor in linked.get(pending.pop(), ()):
+            if neighbor not in related:
+                related.add(neighbor)
+                pending.append(neighbor)
+    unreachable = sorted(related - set(paths))
+    if unreachable:
+        issues.add(
+            IssueType.APPROXIMATED, f"view '{view_name}'",
+            f"dataset(s) {', '.join(unreachable)} are left out of the generated view: "
+            f"they relate to its base '{base}' only against the direction a Cube join "
+            f"is declared in, and a view's join path can follow a join only from its "
+            f"declaring cube. They remain queryable on their own cubes.")
     return entries
 
 

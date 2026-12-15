@@ -27,6 +27,7 @@ from sqlglot import exp
 from sqlglot.errors import SqlglotError
 
 from ossie import (
+    OssieCardinality,
     OssieNonportableExtension,
     OssieDataType,
     OssieDataset,
@@ -653,7 +654,7 @@ class MSIToOssieConverter:
 
     def _sql_reader(self) -> str:
         # SQLGlot's Snowflake reader handles Ossie's unit-first DATEADD and DATEDIFF.
-        if self._dialect in (None, OssieDialect.ANSI_SQL, OssieDialect.OSSIE_SQL_2026):
+        if self._dialect in (None, OssieDialect.ANSI_SQL, "OSSIE_SQL_2026"):
             return "snowflake"
         reader = self._dialect.lower()
         try:
@@ -872,8 +873,8 @@ class MSIToOssieConverter:
         """Resolve implicit MSI entity links into explicit Ossie relationships.
 
         Every pair of datasets sharing an entity name is a candidate join path, except when
-        both sides declare that entity as FOREIGN: `to_columns` must be a primary/unique key
-        of the `to` dataset (per the Ossie spec), which no FOREIGN-side column is.
+        both sides declare that entity as FOREIGN. A pair of PRIMARY or UNIQUE entities
+        yields OneToOne; a FOREIGN entity points to the other side with the default ManyToOne.
         """
         relationships: List[OssieRelationship] = []
         for entity_name, entries in entity_index.items():
@@ -893,6 +894,12 @@ class MSIToOssieConverter:
                         to=to_dataset,
                         from_columns=[entity_name],
                         to_columns=[entity_name],
+                        cardinality=(
+                            OssieCardinality.ONE_TO_ONE
+                            if entry_a.entity_type in MSIToOssieConverter._ONE_SIDE_ENTITY_TYPES
+                            and entry_b.entity_type in MSIToOssieConverter._ONE_SIDE_ENTITY_TYPES
+                            else None
+                        ),
                     )
                 )
         return relationships

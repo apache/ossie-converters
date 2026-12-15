@@ -32,6 +32,7 @@ from typing import Optional, Sequence
 import yaml
 
 from ossie import OssieSemanticModel
+from ossie._loading import UniqueKeyLoader
 from ossie_sigma.ossie_to_sigma import OssieToSigmaConverter
 from ossie_sigma.sigma_to_ossie import SigmaToOssieConverter
 
@@ -68,8 +69,12 @@ def _cmd_ossie_to_sigma(args: argparse.Namespace) -> None:
         print(f"Error: invalid --format-defaults: {exc}", file=sys.stderr)
         raise SystemExit(1) from exc
 
-    raw = yaml.safe_load(input_path.read_text(encoding="utf-8-sig"))
-    document = OssieSemanticModel.model_validate(raw)
+    try:
+        raw = yaml.load(input_path.read_text(encoding="utf-8-sig"), Loader=UniqueKeyLoader)
+    except yaml.YAMLError as exc:
+        print(f"Error: {input_path}: not valid Ossie YAML: {exc}", file=sys.stderr)
+        raise SystemExit(1) from exc
+    document = OssieSemanticModel.model_validate(raw, by_alias=True, by_name=False)
     result = converter.convert(document)
 
     for issue in result.issues:

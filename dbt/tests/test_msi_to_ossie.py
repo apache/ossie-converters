@@ -26,7 +26,7 @@ from syrupy.assertion import SnapshotAssertion
 from ossie_dbt.converter_issues import ConverterIssue, ConverterIssueType
 from ossie_dbt.expression_utils import is_portable_sql
 from ossie_dbt.filter_utils import _render_filter_template
-from ossie import OssieDataType, OssieDialect, OssieExpression, OssieSemanticModel
+from ossie import OssieCardinality, OssieDataType, OssieDialect, OssieExpression, OssieSemanticModel
 from ossie_dbt.msi_to_ossie import MSIToOssieConverter
 from metricflow_semantics.model.dbt_manifest_parser import parse_manifest_from_dbt_generated_manifest
 from metricflow_semantic_interfaces.implementations.element_config import PydanticSemanticLayerElementConfig
@@ -581,15 +581,20 @@ class TestRelationshipConversion:
         assert rel.to == "listings"
         assert rel.from_columns == ["listing"]
         assert rel.to_columns == ["listing"]
+        assert rel.cardinality is None
 
-    def test_same_type_entities_produce_relationship(self) -> None:
+    @pytest.mark.parametrize("left_type", [EntityType.PRIMARY, EntityType.UNIQUE])
+    @pytest.mark.parametrize("right_type", [EntityType.PRIMARY, EntityType.UNIQUE])
+    def test_one_side_entities_produce_one_to_one_relationship(
+        self, left_type: EntityType, right_type: EntityType
+    ) -> None:
         users_a = semantic_model_with_guaranteed_meta(
             name="users_a",
-            entities=[_entity("user", entity_type=EntityType.PRIMARY, expr="user_id")],
+            entities=[_entity("user", entity_type=left_type, expr="user_id")],
         )
         users_b = semantic_model_with_guaranteed_meta(
             name="users_b",
-            entities=[_entity("user", entity_type=EntityType.PRIMARY, expr="uid")],
+            entities=[_entity("user", entity_type=right_type, expr="uid")],
         )
         result = MSIToOssieConverter().convert(_manifest(semantic_models=[users_a, users_b])).output
 
@@ -598,6 +603,7 @@ class TestRelationshipConversion:
         assert len(rels) == 1
         assert rels[0].from_columns == ["user"]
         assert rels[0].to_columns == ["user"]
+        assert rels[0].cardinality is OssieCardinality.ONE_TO_ONE
 
     def test_single_dataset_with_entity_produces_no_relationship(self) -> None:
         bookings = semantic_model_with_guaranteed_meta(

@@ -36,6 +36,7 @@ from ._common import (
     OSSIE_VERSION,
     REL_MANY_TO_ONE,
     REL_ONE_TO_MANY,
+    REL_ONE_TO_ONE,
     RELATIONSHIPS_FILE,
     ConversionError,
     dump_yaml,
@@ -55,6 +56,7 @@ from ._common import (
     view_file,
     write_stash,  # noqa: F401  (re-exported for symmetry in tests)
 )
+from ._window import WindowUnmappable, function_name, over_to_window, split_over
 
 
 def _warn(scope, msg):
@@ -84,6 +86,26 @@ _AGG_CALL_RE = re.compile(
 _DOTTED_REF_RE = re.compile(
     r"(?<![\w.$])([A-Za-z_][A-Za-z0-9_]*)\.([A-Za-z_][A-Za-z0-9_]*)(?![\w.])"
 )
+
+# A bare identifier that is not a function name or the head of a dotted reference.
+_BARE_NAME_RE = re.compile(r"(?<![\w.$\"])([A-Za-z_]\w*)(?![\w.])(?!\s*\()")
+_WINDOW_ARG_KEYWORDS = {"ALL", "DISTINCT", "FALSE", "NULL", "TRUE"}
+
+
+def _non_measure_window_arg(head, views, metric_names):
+    """Why a window function's arguments are not all metrics, or None when they are.
+    Omni reads a window measure's sql as a function over other measures, so only
+    view-qualified metric names (or no argument, as in `RANK()`) map to `window:`."""
+    head = re.sub(r"'(?:''|[^'])*'", "''", head)  # string literals are not names
+    if re.search(r"\(\s*\*\s*\)", head):
+        return "'*' counts rows, not a measure"
+    for m in _DOTTED_REF_RE.finditer(head):
+        if m.group(1) in views and m.group(2) not in metric_names:
+            return f"{m.group(2)!r} is not a metric"
+    for m in _BARE_NAME_RE.finditer(head):
+        if m.group(1).upper() not in _WINDOW_ARG_KEYWORDS:
+            return f"{m.group(1)!r} is not a view-qualified metric"
+    return None
 
 
 def convert_ossie_to_omni(ossie_yaml_str, base_view=None, dialect=None):
@@ -201,9 +223,10 @@ def _convert_model(model, explicit_base_view, dialect):
     for ds_name, ds in datasets.items():
         metric_sources.extend((view_names[ds_name], m)
                               for m in ds.get("metrics", []) or [])
+    metric_names = {m.get("name") for _, m in metric_sources}
     for own_view, metric in metric_sources:
         placed = _convert_metric(metric, resolve_base, view_names, dims_by_view,
-                                 dialect, own_view)
+                                 dialect, own_view, metric_names)
         if placed is None:
             continue
         target_view, mname, measure = placed
@@ -444,9 +467,11 @@ def _convert_relationship(rel, view_names, imported=False):
 
     stash = read_stash(rel)
     from_view, to_view = view_names[rel["from"]], view_names[rel["to"]]
-    if stash.get("relationship_type") == REL_ONE_TO_MANY:
-        # The import flipped a one_to_many join so the Ossie `from` is the many
-        # side; flip back to the originally declared orientation.
+    # Import flips a one_to_many join so Ossie `from` is the many side and
+    # stashes the type; flip back first. Portable cardinality (below) is relative
+    # to the live Ossie endpoints and follows that restored orientation.
+    restore_otm_orientation = stash.get("relationship_type") == REL_ONE_TO_MANY
+    if restore_otm_orientation:
         from_view, to_view = to_view, from_view
         from_cols, to_cols = to_cols, from_cols
     entry = {"join_from_view": from_view, "join_to_view": to_view}
@@ -464,10 +489,28 @@ def _convert_relationship(rel, view_names, imported=False):
             "${" + f"{from_view}.{fc}" + "} = ${" + f"{to_view}.{tc}" + "}"
             for fc, tc in zip(from_cols, to_cols)
         )
-    # Ossie orientation is many(from) -> one(to). The stash holds the declared
-    # type/join_type verbatim (even an explicit Omni default). An imported join
-    # with no stashed key genuinely omitted it; fresh Ossie states many_to_one.
-    if "relationship_type" in stash:
+    # Precedence: portable cardinality > stashed relationship_type > fresh
+    # many_to_one. An imported join with neither omitted the type, or had its
+    # portable OneToOne removed; Omni's default reads as many_to_one either way.
+    if "cardinality" in rel:
+        cardinalities = {
+            "ManyToOne": (REL_MANY_TO_ONE, REL_ONE_TO_MANY),
+            "OneToMany": (REL_ONE_TO_MANY, REL_MANY_TO_ONE),
+            "OneToOne": (REL_ONE_TO_ONE, REL_ONE_TO_ONE),
+        }
+        try:
+            forward, backward = cardinalities[rel["cardinality"]]
+        except (KeyError, TypeError):
+            raise ConversionError(
+                f"Relationship '{rname}': cardinality must be ManyToOne, "
+                "OneToMany, or OneToOne") from None
+        entry["relationship_type"] = backward if restore_otm_orientation else forward
+        stashed = stash.get("relationship_type")
+        if stashed is not None and stashed != entry["relationship_type"]:
+            _warn(scope, f"cardinality {rel['cardinality']} replaces the stashed "
+                         f"relationship_type '{stashed}' with "
+                         f"'{entry['relationship_type']}'")
+    elif "relationship_type" in stash:
         entry["relationship_type"] = stash["relationship_type"]
     elif not imported:
         entry["relationship_type"] = REL_MANY_TO_ONE
@@ -599,7 +642,7 @@ def _dataset_metric_expression(expr, dims, scope):
 
 
 def _convert_metric(metric, resolve_base, view_names, dims_by_view, dialect,
-                    own_view=None):
+                    own_view=None, metric_names=None):
     """Map one Ossie metric to an Omni measure. Returns (view_name, measure_name,
     measure_dict), or None when the metric has no usable expression."""
     mname_raw = require_str(metric, "name", "metric")
@@ -621,10 +664,30 @@ def _convert_metric(metric, resolve_base, view_names, dims_by_view, dialect,
     if expr is None:
         _warn(scope, "no usable SQL expression; dropping metric")
         return None
+    sanitized_views = set(view_names.values())
+    window = None
+    split = split_over(expr)
+    if split:
+        head, body = split
+        try:
+            fields = ({n.lower(): d for n, d in dims_by_view[own_view]["fields"].items()}
+                      if own_view else None)
+            window = over_to_window(body, own_view, sanitized_views, function_name(head),
+                                    fields)
+            reason = _non_measure_window_arg(head, sanitized_views, metric_names or set())
+            if reason:
+                window = None
+                raise WindowUnmappable(f"Omni window sql must reference measures, but {reason}")
+            expr = head
+        except WindowUnmappable as exc:
+            _warn(scope, f"window not mapped to Omni window parameters ({exc}); "
+                         f"emitted as raw SQL")
+    elif re.search(r"\bOVER\s*\(", expr, re.IGNORECASE):
+        _warn(scope, "window is not a trailing OVER clause on one function call; "
+                     "emitted as raw SQL, not Omni window parameters")
     if own_view:
         expr = _dataset_metric_expression(expr, dims_by_view[own_view], scope)
 
-    sanitized_views = set(view_names.values())
     referenced = {
         m.group(1)
         for m in _DOTTED_REF_RE.finditer(expr)
@@ -633,7 +696,13 @@ def _convert_metric(metric, resolve_base, view_names, dims_by_view, dialect,
 
     measure = None
     target = None
-    m = _AGG_CALL_RE.match(expr)
+    if window is not None:
+        # `RANK()` names no view; place it like the rest by the views its window uses.
+        homes = referenced or {f.split(".")[0] for f in window.get("partition_by", [])} | {
+            e["field"].split(".")[0] for e in window.get("order_by", [])}
+        target = next(iter(homes)) if len(homes) == 1 else None
+        measure = {"sql": ossie_expr_refs_to_omni(expr, sanitized_views), "window": window}
+    m = None if window is not None else _AGG_CALL_RE.match(expr)
     if m and _balanced(m.group(2)):
         func, inner = m.group(1).upper(), m.group(2).strip()
         distinct = re.match(r"(?i)^DISTINCT\s+(.+)$", inner, re.DOTALL)

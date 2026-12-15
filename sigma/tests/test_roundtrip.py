@@ -258,3 +258,18 @@ def test_editing_an_unnamed_relationship_survives_export():
     exported = OssieToSigmaConverter().convert(edited).output
     relationship["name"] = "buyer"
     assert exported == spec
+
+
+def test_metric_renamed_says_when_an_unnamed_metric_id_clashes():
+    spec = load_fixture("fixtureA_sigma.json")
+    orders = spec["pages"][0]["elements"][0]
+    orders["metrics"] = [
+        {"id": "total", "formula": "Sum([Amount])"},
+        {"id": "other", "name": "total", "formula": "Count([Order ID])"},
+    ]
+
+    issues = SigmaToOssieConverter().convert(spec).issues
+    assert [issue.detail for issue in issues if issue.issue_type.value == "METRIC_RENAMED"] == [
+        "This unnamed metric's ID is also the name or ID of another metric. Imported as 'Orders_total' at model scope.",
+        "Multiple metrics use this name. Imported as 'Orders_total_2' at model scope.",
+    ]

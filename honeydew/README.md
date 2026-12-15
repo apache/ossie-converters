@@ -47,7 +47,7 @@ Ossie documents contain one model directly at the root, with `version`, `name`,
 | Simple column field | Source Attribute (`dataset.attributes` entry) |
 | Computed field expression | Calculated Attribute (`calculated_attribute` YAML) |
 | `field.ai_context` | AI Metadata on the attribute or entity |
-| `relationship` (from → to) | `entity.relations` on the "from" entity (`rel_type: many-to-one`) |
+| `relationship` (from → to) | `entity.relations` on the "from" entity (`rel_type` follows Ossie cardinality) |
 | `metric` | `metric` YAML (assigned to entity by expression parse) |
 
 ### Honeydew → Ossie mapping
@@ -99,3 +99,15 @@ uv run pytest
 - **Connection expressions** (`connection_expr`): Preserved in `HONEYDEW` custom extensions on the Ossie relationship and restored on the return trip.
 - **`ai_context`**: Ossie `ai_context` fields (synonyms, instructions) are stored in Honeydew `metadata` for round-trip recovery. Instructions are also merged into `description` for human readability.
 - **`unique_keys`**: A Honeydew entity's `keys` uniquely identify its rows — Honeydew enforces this and validates that relations join to those keys — so they are emitted as the Ossie dataset's `primary_key` *and* a `unique_keys` entry. This surfaces the join-target cardinality for Ossie consumers (e.g. a many-to-one relation's `to_columns` are always covered by the target's `unique_keys`). A unique key over the primary key's columns, in any order, is not stored back in Honeydew `metadata` on the return trip, so `Honeydew → Ossie → Honeydew` stays clean; `Ossie → Honeydew → Ossie` normalizes by surfacing the primary key as a unique key.
+
+### Relationship cardinality
+
+Export maps Ossie `ManyToOne` (the default) and `OneToMany` to Honeydew
+`many-to-one` and `one-to-many`, keeping the owning entity, target entity and
+column-pair order. Import continues to normalize one-to-many relations into
+an equivalent many-to-one Ossie relationship with endpoints and keys reversed.
+
+`OneToOne` fails explicitly: [Honeydew does not support one-to-one relations](https://honeydew.ai/docs/modeling/relations).
+Choose a many-to-one direction or model a combined entity if that loss of
+constraint is acceptable. Unknown and malformed cardinalities also fail rather
+than silently becoming many-to-one.

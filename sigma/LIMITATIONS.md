@@ -164,12 +164,29 @@ translatable `ANSI_SQL` one is available, the column or metric is **omitted** wi
 
 ## Cross-dataset metrics have no Sigma equivalent
 
-A Sigma metric is scoped to exactly one element; an `OssieMetric` is model-level and may
-span datasets via relationships. Sigma → Ossie always promotes cleanly (the owning
-`element_id` is preserved). Ossie → Sigma places a metric by its preserved
-`element_id`, or, failing that, by the single dataset its ANSI SQL unambiguously
-qualifies. A metric that references several datasets or none is dropped with
-`CROSS_DATASET_METRIC_DROPPED`.
+A Sigma metric belongs to one element. Sigma → Ossie preserves the owning
+`element_id` on the model-level metric. On export, Ossie → Sigma uses that ID.
+Only when the ID is absent does the exporter infer the owner from the metric's SQL.
+If the SQL does not identify exactly one dataset, the exporter omits the metric
+with `CROSS_DATASET_METRIC_DROPPED`.
+
+If a model-level metric or relationship has an `element_id` that no longer
+matches an exported element, the exporter omits that object and reports
+`STALE_ELEMENT_REFERENCE` with its name and the missing ID. When changing a
+table's Sigma ID, update the `element_id` on its metrics and relationships too.
+
+## Same-named metrics are renamed at model scope
+
+A Sigma metric belongs to one element, but Sigma → Ossie puts every metric at model
+scope, where names must be unique across the model. When several metrics share a name,
+each is imported as `<dataset>_<name>`, with `_2`, `_3` and so on if that name is taken,
+and a `METRIC_RENAMED` issue. For an unnamed metric, the shared name is its ID.
+Ossie → Sigma restores the original Sigma name unless the metric was renamed in Ossie.
+
+Only clashing names are renamed, so adding a metric that shares a name with one on
+another element renames the existing metric on the next import. When two clashing
+metrics belong to the same element, their order in the spec decides which one gets the
+higher suffix.
 
 ## Column formats carry only a coarse datatype
 

@@ -115,6 +115,7 @@ from .constants import (
     PORTABLE_SQL_DIALECT,
     VENDOR_KEY,
     RELATIONSHIP_STASH_CARDINALITY,
+    RELATIONSHIP_STASH_CARDINALITY_WITNESS,
     RELATIONSHIP_STASH_ENDPOINTS_SWAPPED,
     RELATIONSHIP_STASH_ENDPOINTS_SWAPPED_WITNESS,
     RELATIONSHIP_STASH_JOIN_SHAPE,
@@ -129,6 +130,7 @@ from .constants import (
 )
 from .errors import ConversionError
 from .expressions import CATALOG, Classification, emit_direct, emit_passthrough, emit_unmappable
+from .expressions import portable
 from .issues import IssueLog, Severity
 from .tml import DocumentSet, TmlDocument, block_scalar
 
@@ -858,17 +860,41 @@ def _pre_aggregated_source_measure(metric: dict) -> str | None:
     pre-aggregated measure as a COLUMN, and a composite is not one.
     """
     for entry in portable_expression_entries(metric.get("expression")):
-        expr = (entry.get("expression") or "").strip()
-        call = formula.split_call(expr)
-        if call is None:
-            continue
-        name, args = call
-        if name.upper() != "AGG" or len(args) != 1:
-            continue
-        qualifier, _, column = args[0].strip().partition(".")
-        if qualifier.casefold() == _SOURCE_QUALIFIER and column:
+        column = _agg_source_column(entry.get("expression"))
+        if column is not None:
             return column
     return None
+
+
+def _agg_source_column(expression: Any) -> str | None:
+    """`x` when `expression` is exactly `AGG(source.x)`, else `None`."""
+    call = formula.split_call((expression or "").strip() if isinstance(expression, str) else "")
+    if call is None:
+        return None
+    name, args = call
+    if name.upper() != "AGG" or len(args) != 1:
+        return None
+    qualifier, _, column = args[0].strip().partition(".")
+    if qualifier.casefold() == _SOURCE_QUALIFIER and column:
+        return column
+    return None
+
+
+def _portable_says_agg_source(metric: dict, column: str) -> bool:
+    """Whether the metric's portable expression is itself `AGG(source.column)`.
+
+    `_pre_aggregated_source_measure` reads every dialect entry, so a
+    vendor-only `AGG(source.x)` beside a portable `SUM(amount)` still makes a
+    pre-aggregated column. `AGG(dataset.metric)` means the portable
+    expression, so it reads that column only when every portable entry agrees.
+    """
+    portable = [
+        e for e in portable_expression_entries(metric.get("expression"))
+        if e.get("dialect") in PORTABLE_DIALECTS_ACCEPTED
+    ]
+    return bool(portable) and all(
+        _agg_source_column(e.get("expression")) == column for e in portable
+    )
 
 
 def _is_pre_aggregated(column: dict) -> bool:
@@ -1540,84 +1566,21 @@ def _translate_ansi_sql(
     *,
     object_ref: str,
     resolve_reference: _ReferenceResolver | None = None,
+    resolve_metric: _ReferenceResolver | None = None,
 ) -> str | None:
-    """One ANSI_SQL expression -> a ThoughtSpot formula string, or `None`.
+    """One portable expression -> a ThoughtSpot formula string, or `None`.
 
-    Recognises a column reference or a single catalog-matched function call,
-    recursively. Scoped callers supply a resolver bound to the enclosing dataset
-    and to the emitted Table/Model members. Without a scoped resolver, the
-    caller's existing reference lookup is used. Unsupported operators
-    and unresolved names are reported rather than approximated.
+    Delegates to `expressions.portable`, which parses the expression with
+    sqlglot and lowers an explicit allowlist of node types through the catalog.
+    This used to match a bare reference or one outer single-argument call and
+    refuse everything else, which reached 20 of the catalog's 146 rows.
+    Unsupported shapes and unresolved names are still reported rather than
+    approximated.
     """
-    match = _SQL_REFERENCE_RE.fullmatch(expr)
-    if match is not None:
-        parts = tuple(p for p in match.groups() if p is not None)
-        if resolve_reference is not None:
-            rendered = resolve_reference(parts)
-        else:
-            resolved = resolve_field(".".join(parts))
-            rendered = identifiers.format_column_ref(*resolved) if resolved else None
-        if rendered is None:
-            log.add(
-                code="TS-EXPR-ANSI-UNRESOLVED",
-                severity=Severity.WARNING,
-                message=(f"reference {expr!r} does not resolve in this expression's "
-                         "namespace to an emitted field or source column; "
-                         "no ThoughtSpot expression is produced"),
-                object_ref=object_ref,
-            )
-        return rendered
-
-    call = formula.split_call(expr)
-    if call is None:
-        log.add(
-            code="TS-EXPR-ANSI-UNSTRUCTURED",
-            severity=Severity.WARNING,
-            message=(
-                f"ANSI_SQL expression {expr!r} is neither a bare dataset.field "
-                f"reference nor a single function call this converter's catalog "
-                f"matches structurally; it is not re-rendered rather than guessed"
-            ),
-            object_ref=object_ref,
-        )
-        return None
-
-    name, args = call
-    matched = _match_ansi_call(name, args)
-    if matched is None:
-        log.add(
-            code="TS-EXPR-ANSI-UNMATCHED",
-            severity=Severity.WARNING,
-            message=(
-                f"{name}(...) in {expr!r} has no catalog construct this converter "
-                f"matches structurally; it is not re-rendered rather than guessed"
-            ),
-            object_ref=object_ref,
-        )
-        return None
-
-    spec_key, inner_args = matched
-    construct = CATALOG[spec_key]
-    translated: list[str] = []
-    for arg in inner_args:
-        piece = _translate_ansi_sql(
-            arg, resolve_field, log, object_ref=object_ref, resolve_reference=resolve_reference,
-        )
-        if piece is None:
-            return None
-        # A catalog argument may expand into a conditional or arithmetic.
-        # Preserve its grouping when the outer template embeds it in an operator.
-        if formula.split_call(arg) is not None:
-            piece = f"({piece})"
-        translated.append(piece)
-
-    if construct.classification is Classification.DIRECT:
-        return emit_direct(construct, translated)
-    if construct.classification is Classification.PASSTHROUGH:
-        return emit_passthrough(construct, translated, log, object_ref=object_ref)
-    emit_unmappable(construct, log, object_ref=object_ref)
-    return None
-
+    return portable.lower_portable(
+        expr, resolve_field, log, object_ref=object_ref,
+        resolve_reference=resolve_reference, resolve_metric=resolve_metric,
+    )
 
 def to_thoughtspot_expression(
     expression: Any,
@@ -1626,6 +1589,7 @@ def to_thoughtspot_expression(
     *,
     object_ref: str,
     resolve_reference: _ReferenceResolver | None = None,
+    resolve_metric: _ReferenceResolver | None = None,
 ) -> str | None:
     """One Ossie `expression` -> a ThoughtSpot formula string, or `None`.
 
@@ -1655,10 +1619,12 @@ def to_thoughtspot_expression(
     Only when there is no THOUGHTSPOT entry at all — a hand-authored document,
     or the worked-shape example in the construct-mapping document, both of
     which carry only an ANSI_SQL sibling — does this fall through to
-    `_translate_ansi_sql`, which structurally matches a reference or a single
-    catalog-recognised function call. `resolve_reference` supplies the explicit
-    source-column, dataset-metric or model-metric namespace; callers without
-    it retain the model-level `resolve_field` interface. Anything else raises an issue and returns `None` (the
+    `_translate_ansi_sql`, which parses the expression and lowers it node by
+    node (`expressions/portable.py`): operators, CASE, references, and the
+    functions that module has vetted or ported. `resolve_reference` supplies
+    the explicit source-column, dataset-metric or model-metric namespace;
+    callers without it retain the model-level `resolve_field` interface. A
+    construct it does not lower raises an issue and returns `None` (the
     caller stashes rather than guessing); one dialect is never re-rendered
     into another.
     """
@@ -1691,6 +1657,7 @@ def to_thoughtspot_expression(
 
     return _translate_ansi_sql(
         ansi_expr, resolve_field, log, object_ref=object_ref, resolve_reference=resolve_reference,
+        resolve_metric=resolve_metric,
     )
 
 
@@ -2004,6 +1971,23 @@ _KNOWN_METRIC_SHAPES = frozenset(
 )
 
 
+def _formula_carries_its_aggregate(metric: dict) -> bool:
+    """Whether `_build_metric` emits this metric's aggregate inside its formula.
+
+    Not so for `scalar_formula_plus_aggregation`, which moves the outer
+    aggregate onto the column, nor when the stash sets the column's
+    aggregation separately (a preserved aggregation, or NONE): the formula
+    alone may then be a row-level expression.
+    """
+    payload = stash.read_stash(metric)
+    shape = payload.get(METRIC_STASH_SHAPE, METRIC_SHAPE_FORMULA)
+    return (
+        shape in (METRIC_SHAPE_FORMULA, METRIC_SHAPE_COLUMN_AGGREGATION)
+        and not payload.get(METRIC_STASH_COLUMN_AGGREGATION)
+        and not payload.get(METRIC_STASH_AGGREGATION_NONE)
+    )
+
+
 def _build_metric(
     metric: dict,
     allocator: _DisplayNameAllocator,
@@ -2011,6 +1995,7 @@ def _build_metric(
     log: IssueLog,
     *,
     resolve_reference: _ReferenceResolver | None = None,
+    resolve_metric: _ReferenceResolver | None = None,
     dataset_name: str | None = None,
 ) -> tuple[dict, dict] | None:
     """One Ossie metric -> `(formulas[] entry, columns[] entry)`, or `None`
@@ -2038,7 +2023,7 @@ def _build_metric(
 
     ts_expr = to_thoughtspot_expression(
         metric.get("expression"), resolve_field, log, object_ref=object_ref,
-        resolve_reference=resolve_reference,
+        resolve_reference=resolve_reference, resolve_metric=resolve_metric,
     )
     if ts_expr is None:
         log.add(
@@ -2369,18 +2354,28 @@ def _join_type_for(
     if stashed:
         return _normalise_join_type(str(stashed))
     assumed = ASSUMED_JOIN_TYPE_BY_CARDINALITY.get(cardinality, ASSUMED_JOIN_TYPE)
-    many_side = "to" if assumed == "RIGHT_OUTER" else "from"
+    if cardinality == "ONE_TO_ONE":
+        # Neither side is the many side, so there is none to name.
+        kept = (
+            f"with cardinality ONE_TO_ONE neither side is the many side, and "
+            f"{assumed} keeps every `from` row where INNER would drop those "
+            f"that match nothing on `to`"
+        )
+    else:
+        many_side = "to" if assumed == "RIGHT_OUTER" else "from"
+        kept = (
+            f"with cardinality {cardinality} the many side is `{many_side}`, "
+            f"and {assumed} keeps every row of it where INNER would drop those "
+            f"that match nothing on the one side and lower every measure "
+            f"computed over them without saying so"
+        )
     log.add(
         code="TS-JOIN-TYPE-ASSUMED",
         severity=Severity.WARNING,
         message=(
             f"relationship {name!r} declares no join type -- an Ossie "
             f"relationship has no field for one -- but ThoughtSpot requires "
-            f"`type` on every join, so {assumed} is assumed; with cardinality "
-            f"{cardinality} the many side is `{many_side}`, and {assumed} keeps "
-            f"every row of it where INNER would drop those that match nothing "
-            f"on the one side and lower every measure computed over them "
-            f"without saying so"
+            f"`type` on every join, so {assumed} is assumed; {kept}"
         ),
         object_ref=object_ref,
         remedy=(
@@ -2579,10 +2574,39 @@ def _join_entry_for_relationship(
     # stale about it. Only a swap that WAS stashed and has since gone stale
     # invalidates it.
     stashed_swap_is_stale = had_stashed_swap and not endpoints_swapped
+    # The stash only matters when the relationship declares no cardinality of
+    # its own (an explicit one wins below). Its witness is the portable value
+    # the import wrote beside it, so a deleted `cardinality: OneToOne` -- which
+    # reads as ManyToOne -- no longer matches, and the stashed ONE_TO_ONE is
+    # dropped instead of overriding what the live document now says.
+    stashed_cardinality = stash.restore(
+        payload, RELATIONSHIP_STASH_CARDINALITY, None,
+        witness=rel.get("cardinality"),
+        witness_key=RELATIONSHIP_STASH_CARDINALITY_WITNESS,
+    )
     cardinality = (
         "MANY_TO_ONE" if stashed_swap_is_stale
-        else (payload.get(RELATIONSHIP_STASH_CARDINALITY) or "MANY_TO_ONE")
+        else (stashed_cardinality or "MANY_TO_ONE")
     )
+    if (
+        "cardinality" not in rel
+        and not stashed_swap_is_stale
+        and stashed_cardinality is None
+        and payload.get(RELATIONSHIP_STASH_CARDINALITY)
+    ):
+        log.add(
+            code="TS-JOIN-CARDINALITY-STALE",
+            severity=Severity.INFO,
+            message=(
+                f"relationship {rel.get('name')!r} has a stashed cardinality "
+                f"{payload.get(RELATIONSHIP_STASH_CARDINALITY)!r}, but the "
+                f"cardinality it was imported with "
+                f"({payload.get(RELATIONSHIP_STASH_CARDINALITY_WITNESS)!r}) has "
+                f"since been removed, which means ManyToOne; the stashed value "
+                f"is dropped and MANY_TO_ONE is written"
+            ),
+            object_ref=f"relationship:{rel.get('name')}",
+        )
 
     if "cardinality" in rel:
         portable_cardinality = rel["cardinality"]
@@ -2925,6 +2949,7 @@ def build_model(semantic_model: dict, tables: Sequence[TmlDocument], log: IssueL
                 physical_bindings[(ds_name, field_name)] = (
                     identifiers.format_column_ref(*binding))
     field_bindings = dict(physical_bindings)
+    metric_bindings: dict[tuple[str, str], str] = {}
 
     allocator = _DisplayNameAllocator()
     columns: list[dict] = []
@@ -3066,6 +3091,15 @@ def build_model(semantic_model: dict, tables: Sequence[TmlDocument], log: IssueL
                 if description:
                     entry["description"] = description
                 columns.append(entry)
+                # A model-scoped AGG of this metric reads the column. A formula
+                # over a pre-aggregated column compiles to AGG(column) in the
+                # consuming query (live-probed on a cluster against a Snowflake
+                # semantic view), which is what AGG(dataset.metric) means.
+                if (isinstance(metric.get("name"), str) and _declared_name(dataset)
+                        and _portable_says_agg_source(metric, source_measure)):
+                    metric_bindings[(_declared_name(dataset), metric["name"])] = (
+                        f"[{entry['column_id']}]"
+                    )
                 continue
 
             resolve_in_dataset = _dataset_scoped_resolver(
@@ -3088,11 +3122,54 @@ def build_model(semantic_model: dict, tables: Sequence[TmlDocument], log: IssueL
             )
             formulas.append(formulas_entry)
             columns.append(columns_entry)
+            # What a model-scoped AGG(dataset.metric) names: read after the
+            # id is allocated, since allocation may rename it. Only a formula
+            # that carries its own aggregate: a reference reads the formula's
+            # expression, never its column's aggregation, so a metric whose
+            # aggregate was split onto the column would be read row by row.
+            if (isinstance(metric.get("name"), str) and _declared_name(dataset)
+                    and _formula_carries_its_aggregate(metric)):
+                metric_bindings[(_declared_name(dataset), metric["name"])] = (
+                    f"[{formulas_entry['id']}]"
+                )
+
+    def resolve_metric(parts: tuple[str, ...]) -> str | None:
+        """`AGG(dataset.metric)`: a dataset-scoped metric built as a formula.
+
+        A dataset metric built as a formula that carries its own aggregate
+        binds to the formula, and one carried as a pre-aggregated column
+        (`AGG(source.measure)`) to that column. Any other metric, or one that
+        failed to build, has no binding, so the reference is unresolved
+        rather than read row by row.
+        """
+        if len(parts) != 2:
+            return None
+        # Counted over every declared metric, not only those bound: a binding
+        # is stored by exact name, so a second metric of the same name
+        # overwrites the first, and which one wins depends on order.
+        declared = [
+            (owner, metric.get("name"))
+            for dataset in semantic_model.get("datasets") or []
+            if isinstance(dataset, dict) and (owner := _declared_name(dataset))
+            for metric in dataset.get("metrics") or []
+            if isinstance(metric, dict) and isinstance(metric.get("name"), str)
+        ]
+        if sum(
+            1 for owner, name in declared
+            if _identifier_matches(parts[0], owner) and _identifier_matches(parts[1], name)
+        ) > 1:
+            return None
+        candidates = [
+            value for (owner, name), value in metric_bindings.items()
+            if _identifier_matches(parts[0], owner) and _identifier_matches(parts[1], name)
+        ]
+        return candidates[0] if len(candidates) == 1 else None
 
     for metric in semantic_model.get("metrics") or []:
         built = _build_metric(
             metric, allocator, resolve_field, log,
             resolve_reference=_scoped_reference_resolver(None, field_bindings),
+            resolve_metric=resolve_metric,
         )
         if built is None:
             continue

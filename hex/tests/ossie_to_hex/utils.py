@@ -48,12 +48,15 @@ class Quick:
     @staticmethod
     def dialect_expression(dialect: str, sql: str) -> OssieDialectExpression:
         return OssieDialectExpression(
-            dialect=Quick.dialect(dialect),
+            dialect=dialect,
             expression=sql,
         )
 
     @staticmethod
-    def expression(dialects: list[tuple[str, str]]) -> OssieExpression:
+    def expression(dialects: list[tuple[str, str]] | str) -> OssieExpression:
+        """Use plain SQL for portable examples, pairs for tagged examples."""
+        if isinstance(dialects, str):
+            return OssieExpression(sql=dialects)
         return OssieExpression(
             nonportable_dialects=[
                 Quick.dialect_expression(dialect, sql) for dialect, sql in dialects
@@ -65,7 +68,7 @@ class Quick:
     def field(
         name: str,
         datatype: str | None,
-        expression: list[tuple[str, str]],
+        expression: list[tuple[str, str]] | str,
         *,
         description: str | None = None,
         label: str | None = None,
@@ -88,7 +91,7 @@ class Quick:
     def dataset(
         name: str,
         source: str,
-        fields: list[tuple[str, str, list[tuple[str, str]]]],
+        fields: list[tuple[str, str, list[tuple[str, str]] | str]],
         *,
         description: str | None = None,
         primary_key: list[str] | None = None,
@@ -114,7 +117,7 @@ class Quick:
     def metric(
         name: str,
         datatype: str | None,
-        expression: list[tuple[str, str]],
+        expression: list[tuple[str, str]] | str,
         *,
         description: str | None = None,
         ai_context: OssieAIContext | None = None,

@@ -52,6 +52,7 @@ def resolve(table, column):
         ("Sales", "ShipDate"): ("Sales", "ShipDate", "Date"),
         ("Sales", "OrderDate"): ("Sales", "OrderDate", "Date"),
         ("Sales", "Note"): ("Sales", "Note", None),  # the model gives no datatype
+        ("Sales", "Paid"): ("Sales", "Paid", "Boolean"),
         ("Customer", "Country"): ("Customer", "Country", "String"),
         ("Order Lines", "Qty"): ("Order Lines", "Qty", "Integer"),  # table name needs quoting
     }
@@ -90,11 +91,11 @@ def test_leading_equals_and_whitespace_are_tolerated():
 @pytest.mark.parametrize(
     "dax",
     [
-        "COUNT('Sales'[Amount])",            # TRUE/FALSE unsupported in DAX
-        "DISTINCTCOUNT('Sales'[Customer])",  # BLANK counted as distinct
-        "COUNTROWS('Sales')",                # row count, not single column
-        "MEDIAN('Sales'[Amount])",           # later tier
-        "SUMX('Sales', 'Sales'[Amount])",    # iterator, two args
+        "COUNT('Sales'[Paid])",              # TRUE/FALSE unsupported in DAX
+        "DISTINCTCOUNT('Sales'[Note])",      # column type unknown
+        "COUNTROWS('Sales')",                # COUNT(*) reads no dataset
+        "MEDIAN('Sales'[Customer])",         # statistics over text
+        "SUMX('Sales', 'Product'[Cost])",    # iterator reading another table
         "CALCULATE(SUM('Sales'[Amount]), 'Sales'[Status] = \"done\")",  # filter context
         "DIVIDE(SUM('Sales'[Amount]), COUNTA('Sales'[Customer]), 0)",   # alternate result
         "SUM('Sales'[Amount]) / COUNTA('Sales'[Customer])",             # / operator
@@ -110,11 +111,11 @@ def test_refuses_everything_outside_the_safe_set(dax):
     assert reason  # a non-empty reason is always given
 
 
-def test_count_and_distinctcount_refusals_name_the_semantic_difference():
-    _, count_reason = translate_measure("COUNT('Sales'[Amount])", resolve)
-    _, distinct_reason = translate_measure("DISTINCTCOUNT('Sales'[Customer])", resolve)
+def test_count_refusal_names_the_semantic_difference():
+    # COUNT and DISTINCTCOUNT are translated by rule (test_dax_aggregates.py); a boolean
+    # column is where DAX COUNT and SQL COUNT part ways.
+    _, count_reason = translate_measure("COUNT('Sales'[Paid])", resolve)
     assert "TRUE/FALSE" in count_reason
-    assert "BLANK" in distinct_reason
 
 
 def test_unqualified_column_is_refused():
@@ -237,7 +238,8 @@ def test_var_return_is_substituted():
         ("[Nope]", "is not a measure of this model"),
         ("VAR a = 1 RETURN b", "'b' is not a variable"),
         ("SUM('Sales'[Amount]) / 0", "the / operator"),
-        ("CALCULATE(SUM('Sales'[Amount]), 'Sales'[Status] = \"done\")", "filter-context"),
+        ("CALCULATE(SUM('Sales'[Amount]), 'Sales'[Status] = \"done\")",
+         "replaces the outer filter"),
         ("TOTALYTD(SUM('Sales'[Amount]), 'Date'[Date])", "window measures"),
         ("SUMMARIZE('Sales', 'Sales'[Status])", "returns a table"),
         ("FOO('Sales'[Amount])", "not a DAX function known"),
@@ -448,7 +450,7 @@ def test_translates_logic(dax, expected):
     [
         ('SWITCH([Customers], 1, "one", "many")', "SWITCH matching a value"),
         ('IF([Total Sales] > 0, "High", 0)', "results of different types"),
-        ('"a" = "b"', "comparison on a text value"),
+        ('"a" = "b"', "two text literals"),
         ("ISBLANK([Total Sales]) + 1", "arithmetic or comparison on a boolean"),
         ("IF(ISBLANK([Total Sales]), TRUE(), BLANK()) && TRUE()", "logical operand"),
         ("IF('Sales'[Amount] > 0, 1, 0)", "bare column reference"),
@@ -588,12 +590,23 @@ def test_a_date_comparison_measure_stays_dax_on_import(bim):
         ("INT(-8.9)", "FLOOR(-8.9)"),
         ("TRUNC(-8.9)", "TRUNC(-8.9, 0)"),
         ("ROUNDDOWN(3.14159, 2)", "TRUNC(3.14159, 2)"),
+        # DAX ROUND and the spec's ROUND both break ties half away from zero (#687).
+        ("ROUND(2.5, 0)", "ROUND(2.5, 0)"),
+        ("ROUND(COALESCE([Total Sales], 0), 2)", "ROUND(COALESCE(SUM(Sales.Amount), 0), 2)"),
         ("QUOTIENT(-10, 3)", "TRUNC(CAST(-10 AS DOUBLE) / 3, 0)"),
         ("MOD(-3, 2)", "-3 - 2 * FLOOR(CAST(-3 AS DOUBLE) / 2)"),
         ("PI()", "PI()"),
         ("DEGREES(PI())", "DEGREES(PI())"),
-        ("VAR s = COALESCE([Total Sales], 0) RETURN SQRT(s)",
-         "SQRT(COALESCE(SUM(Sales.Amount), 0))"),
+        # A domain is known from the expression: ABS is never negative, a literal has a sign.
+        ("VAR s = ABS(COALESCE([Total Sales], 0)) RETURN SQRT(s)",
+         "SQRT(ABS(COALESCE(SUM(Sales.Amount), 0)))"),
+        ("SQRT(0)", "SQRT(0)"),
+        ("SQRT(ABS(-4))", "SQRT(ABS(-4))"),
+        ("LN(2.5)", "LN(2.5)"),
+        # POWER: a positive base, or a positive whole-number exponent for any base.
+        ("POWER(-2, 3)", "POWER(-2, 3)"),
+        ("POWER(0.5, -1)", "POWER(0.5, -1)"),
+        ("POWER(0, 2)", "POWER(0, 2)"),
     ],
 )
 def test_translates_math(dax, expected):
@@ -605,14 +618,37 @@ def test_translates_math(dax, expected):
 @pytest.mark.parametrize(
     "dax, fragment",
     [
+        # SQRT: DAX raises an error for a negative number, so the sign must be known.
+        ("SQRT(-4)", "SQRT of a number that may be negative"),
+        ("SQRT(COALESCE([Total Sales], 0))", "SQRT of a number that may be negative"),
+        ("VAR s = COALESCE([Total Sales], 0) RETURN SQRT(s)",
+         "SQRT of a number that may be negative"),
+        # ABS can return zero, which LN and LOG reject: only a positive literal is known.
+        ("LOG(ABS(-100))", "LOG of a number that may be zero or negative"),
+        # LN, LOG and LOG10 take a positive number; zero is not positive.
+        ("LN(0)", "LN of a number that may be zero or negative"),
+        ("LN(-1)", "LN of a number that may be zero or negative"),
+        ("LOG10(COALESCE([Total Sales], 0))", "LOG10 of a number that may be zero or negative"),
+        ("LOG(0)", "LOG of a number that may be zero or negative"),
+        ("LOG(8, 0)", "LOG with a base that is not a positive literal"),
+        ("LOG(8, -2)", "LOG with a base that is not a positive literal"),
+        ("LOG(8, 1)", "LOG with a base that is not a positive literal"),
+        # POWER: no documented result for a negative base with a fractional exponent, or
+        # zero with a negative exponent.
+        ("POWER(-2, 0.5)", "POWER of a base that may be zero or negative"),
+        ("POWER(0, -1)", "POWER of a base that may be zero or negative"),
+        ("POWER(-2, 0)", "POWER of a base that may be zero or negative"),
         ("ABS([Total Sales])", "may be BLANK"),
-        ("ROUND(2.5, 0)", "ties half away from zero"),
+        ("ROUND([Total Sales], 2)", "may be BLANK"),
+        ("ROUND(1234.5, -2)", "integer literal number of decimal places"),
+        ("ROUND(2.5, COALESCE([Total Sales], 0))", "integer literal number of decimal places"),
+        ("ROUND(2.5)", "ROUND takes 2 argument(s)"),
         ("ROUNDUP(2.1, 0)", "ROUNDUP"),
         ("CEILING(2.1, 1)", "significance"),
         ("FLOOR(2.1, 1)", "significance"),
         ("POWER(2)", "POWER takes 2 argument(s)"),
         ("ABS(TRUE())", "boolean"),
-        ("MROUND(7, 2)", "not translated yet"),
+        ("MROUND(7, 2)", "rounds to a multiple of a significance"),
     ],
 )
 def test_math_refusals_carry_a_reason(dax, fragment):
@@ -652,6 +688,12 @@ def _evaluate_math(sql):
         ("INT(-8.9)", -9),
         ("TRUNC(-8.9)", -8),
         ("ROUNDDOWN(3.14159, 2)", 3.14),
+        # Ties go away from zero. The ties are exact in binary: SQLite runs on doubles,
+        # where 2.15 is stored below the tie, the case the spec calls best effort.
+        ("ROUND(2.5, 0)", 3),
+        ("ROUND(-2.5, 0)", -3),
+        ("ROUND(0.125, 2)", 0.13),
+        ("ROUND(21.5, 0)", 22),
         ("LOG(100)", 2),
         ("LOG(8, 2)", 3),
         ("POWER(2, 3)", 8),
@@ -758,3 +800,36 @@ def test_a_table_constructor_is_refused_by_name(dax):
 def test_divide_by_a_short_literal_is_normalised_too():
     sql, reason = translate_measure("DIVIDE(SUM('Sales'[Amount]), .5)", resolve, MEASURES)
     assert (sql, reason) == ("SUM(Sales.Amount) / NULLIF(0.5, 0)", None)
+
+
+# --- Fixed-decimal rounding: documented in README and _dax_to_sql, not reproduced ---
+
+
+@pytest.mark.parametrize(
+    "dax, expected",
+    [
+        # DAX rounds these to four decimal places; the SQL keeps full precision, as
+        # documented under "Fixed-decimal rounding" (no ROUND, no warning).
+        ("SUM('Sales'[Amount]) * 1.2", "SUM(Sales.Amount) * 1.2"),
+        ("SUM('Sales'[Amount]) / 3", "SUM(Sales.Amount) / 3"),
+        ("DIVIDE(SUM('Sales'[Amount]), 3)", "SUM(Sales.Amount) / NULLIF(3, 0)"),
+        # A whole-number factor is exact in DAX too, so it is translated as it is.
+        ("SUM('Sales'[Amount]) * 2", "SUM(Sales.Amount) * 2"),
+    ],
+)
+def test_fixed_decimal_measures_are_translated_without_rounding(dax, expected):
+    sql, reason = translate_measure(dax, resolve)
+    assert reason is None, reason
+    assert sql == expected
+    assert "ROUND" not in sql.upper()
+
+
+def test_fixed_decimal_measure_keeps_dax_and_emits_no_rounding_warning(bim):
+    model = _bim_with_measures(bim, {"Scaled Amount": "SUM('Sales'[Amount]) * 1.2"})
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        document = build_ossie_document(model, translate_dax=True)
+    dialects = _dialects(_metric(document, "Scaled Amount"))
+    assert dialects["OSSIE_SQL_2026"] == "SUM(Sales.Amount) * 1.2"
+    assert dialects["DAX"] == "SUM('Sales'[Amount]) * 1.2"
+    assert not [w for w in caught if "Scaled Amount" in str(w.message)]

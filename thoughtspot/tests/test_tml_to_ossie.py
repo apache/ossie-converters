@@ -50,6 +50,7 @@ from ossie_thoughtspot.constants import (
     MODEL_STASH_UNATTRIBUTED_FORMULAS,
     MODEL_STASH_UNREPRESENTABLE_JOINS,
     RELATIONSHIP_STASH_CARDINALITY,
+    RELATIONSHIP_STASH_CARDINALITY_WITNESS,
     RELATIONSHIP_STASH_ENDPOINTS_SWAPPED,
     RELATIONSHIP_STASH_ENDPOINTS_SWAPPED_WITNESS,
     RELATIONSHIP_STASH_JOIN_SHAPE,
@@ -409,12 +410,12 @@ class TestRelationshipColumnsResolveToWarehouseNames:
 
 
 class TestOneToManyEndpointSwap:
-    """core-spec/spec.yaml requires a Relationship's `from` to name the many
-    side and `to` the one side, but TML's own `from`/`to` -- the
-    model_tables[] entry a join is declared under, and its `with` target --
-    do not encode which side is which; `cardinality` does. A `ONE_TO_MANY`
-    join is the one case where TML's `from` names the one side and `to`
-    names the many side: the wrong way around for Ossie's spec, so its
+    """The import writes a one-to-many join as Ossie's default `ManyToOne`,
+    whose `from` names the many side and `to` the one side, but TML's own
+    `from`/`to` -- the model_tables[] entry a join is declared under, and its
+    `with` target -- do not encode which side is which; `cardinality` does. A
+    `ONE_TO_MANY` join is the one case where TML's `from` names the one side
+    and `to` names the many side: the reverse of that orientation, so its
     emitted endpoints are swapped to compensate. `MANY_TO_ONE`/`ONE_TO_ONE`
     are already oriented correctly and must be left alone.
     """
@@ -495,6 +496,9 @@ class TestOneToManyEndpointSwap:
         assert rel_stash[RELATIONSHIP_STASH_CARDINALITY] == "MANY_TO_ONE"
         assert RELATIONSHIP_STASH_ENDPOINTS_SWAPPED not in rel_stash
         assert RELATIONSHIP_STASH_ENDPOINTS_SWAPPED_WITNESS not in rel_stash
+        # No portable cardinality is written, so there is nothing to witness.
+        assert "cardinality" not in rel
+        assert RELATIONSHIP_STASH_CARDINALITY_WITNESS not in rel_stash
 
     def test_one_to_one_is_not_swapped(self):
         people = _table("PEOPLE", columns=[_column("Id", "ID", "INT64")])
@@ -522,6 +526,7 @@ class TestOneToManyEndpointSwap:
         rel_stash = _own_stash(rel)
         assert rel["cardinality"] == "OneToOne"
         assert rel_stash[RELATIONSHIP_STASH_CARDINALITY] == "ONE_TO_ONE"
+        assert rel_stash[RELATIONSHIP_STASH_CARDINALITY_WITNESS] == "OneToOne"
         assert RELATIONSHIP_STASH_ENDPOINTS_SWAPPED not in rel_stash
 
     def test_a_referencing_shaped_one_to_many_join_keeps_its_own_name(self):
