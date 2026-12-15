@@ -467,6 +467,14 @@ _NILADIC_VALUES = frozenset("""
 """.split())
 
 
+def _is_niladic_value(text, source_dialect):
+    name = str(text).strip().upper()
+    # GoogleSQL uses SESSION_USER() for the principal and allows a column named user.
+    if name == "USER" and source_dialect == "BIGQUERY":
+        return False
+    return name in _NILADIC_VALUES
+
+
 def is_sql_value(text, source_dialect=None):
     """Whether a bare word denotes a SQL value instead of a physical column.
 
@@ -474,7 +482,7 @@ def is_sql_value(text, source_dialect=None):
     every column spelling: command-like names and genuine columns resembling
     converter sentinels must keep their existing join behavior.
     """
-    if str(text).strip().upper() in _NILADIC_VALUES:
+    if _is_niladic_value(text, source_dialect):
         return True
     return isinstance(parse(text, source_dialect), (exp.Boolean, exp.Null, exp.Func))
 
@@ -824,6 +832,11 @@ def qualify_column_paths(cube_sql, own_cube=None, cube_names=(), source_dialect=
             continue
         if not isinstance(start, int):
             raise UnattributableSQL(f"sqlglot gives '{column.sql()}' no source position")
+        # Projection runs before join extraction. Qualifying USER as {CUBE}.USER
+        # here would make a context value indistinguishable from an explicit key.
+        if (len(column.parts) == 1 and not head.quoted
+                and _is_niladic_value(head.name, source_dialect)):
+            continue
         folded = head.name.casefold()
         if len(column.parts) > 1 and folded == own:
             edits.append((start, head.meta["end"] + 1, "{CUBE}"))

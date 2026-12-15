@@ -20,7 +20,7 @@
 import pytest
 from _util import by_name, expr_of, model_of, parse, stash_of
 
-from ossie_cube import (IssueType, convert_cube_to_ossie,
+from ossie_cube import (ConversionError, IssueType, convert_cube_to_ossie,
                         convert_cube_view_to_ossie, convert_ossie_to_cube)
 from ossie_cube._common import dump_yaml
 
@@ -88,7 +88,7 @@ def test_a_member_reading_a_literal_is_not_a_join_column(literal, reference):
     ("user_id", None), ("{CUBE}.user_id", None),
     ("comment", None), ("if", None), ("qualify", None), ("pivot", None),
     ("unpivot", None), ("merge", None), ("__ossie_unit_8__", None),
-    ("list", "SNOWFLAKE"), ("end", "BIGQUERY"),
+    ("list", "SNOWFLAKE"), ("end", "BIGQUERY"), ("user", "BIGQUERY"),
 ])
 def test_real_column_equalities_remain_portable(column, dialect):
     ossie, _ = convert_cube_to_ossie(_files(column + " = {users}.id"), source_dialect=dialect)
@@ -199,13 +199,37 @@ def test_join_endpoint_detection_accepts_columns_that_parse_as_commands(column, 
     assert _ref_target(column, "orders", "users", cubes, dialect) == ("orders", column, True)
 
 
-def test_projection_through_a_keyword_column_keeps_its_join():
-    model = parse(_files("{flag} = {users}.id", member_sql="comment")["model.yml"])
+def _project(files, dialect=None):
+    model = parse(files["model.yml"])
     model["views"] = [{"name": "sales", "cubes": [
         {"join_path": "orders", "includes": ["id"]},
         {"join_path": "orders.users", "includes": [{"name": "id", "alias": "user_id"}]},
     ]}]
-    ossie, source, _ = convert_cube_view_to_ossie({"model.yml": dump_yaml(model)}, "sales")
+    return convert_cube_view_to_ossie({"model.yml": dump_yaml(model)}, "sales",
+                                      source_dialect=dialect)
+
+
+@pytest.mark.parametrize("value,dialect", [
+    ("USER", None), ("user", "SNOWFLAKE"), ("SESSION_USER", "SNOWFLAKE"),
+    ("LOCALTIMESTAMP", "DATABRICKS"), ("TRUE", None),
+])
+@pytest.mark.parametrize("member", [False, True])
+def test_projection_refuses_a_join_filtered_by_a_context_value(value, dialect, member):
+    operand = "{flag}" if member else value
+    files = _files("{CUBE}.user_id = {users}.id AND {users}.created_by = " + operand,
+                   member_sql=value if member else None)
+    with pytest.raises(ConversionError, match="has no Ossie relationship form"):
+        _project(files, dialect)
+
+
+@pytest.mark.parametrize("column,dialect", [("{CUBE}.user", None), ("user", "BIGQUERY")])
+def test_projection_keeps_a_physical_user_column(column, dialect):
+    ossie, _, _ = _project(_files(column + " = {users}.id"), dialect)
+    assert _join_field_expression(model_of(ossie)) == "user"
+
+
+def test_projection_through_a_keyword_column_keeps_its_join():
+    ossie, source, _ = _project(_files("{flag} = {users}.id", member_sql="comment"))
     assert source == "orders"
     assert _join_field_expression(model_of(ossie)) == "comment"
 
