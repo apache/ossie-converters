@@ -725,6 +725,105 @@ class TestLightdashToOssie:
         fields = {f.name: f.expression.nonportable_dialects[0].expression for f in result.output.datasets[0].fields}
         assert fields["count"] == "COUNT(budgets.budget_use) OVER ()"
 
+    def test_portable_import_distinguishes_raw_and_calculated_columns(self):
+        model = {
+            "name": "orders",
+            "columns": [
+                {"name": "amount_cents"},
+                {"name": "amount", "meta": {"dimension": {"sql": "amount_cents / 100"}}},
+            ],
+            "meta": {
+                "metrics": {
+                    "raw_total": {"type": "sum", "sql": "${TABLE}.amount"},
+                    "calculated_total": {"type": "sum", "sql": "${amount}"},
+                }
+            },
+        }
+        # Older SDKs represent the portable dialect as an enum member.
+        dialect = getattr(OssieDialect, "OSSIE_SQL_2026", "OSSIE_SQL_2026")
+        result = LightdashToOssieConverter(dialect).convert({"models": [model]}, schema="marts")
+
+        [raw] = result.output.datasets[0].metrics
+        [calculated] = result.output.metrics
+        if hasattr(OssieDialect, "OSSIE_SQL_2026"):
+            assert raw.expression.nonportable_dialects[0].expression == "SUM(source.amount)"
+            assert calculated.expression.nonportable_dialects[0].expression == "SUM(orders.amount)"
+        else:
+            assert raw.expression.sql == "SUM(source.amount)"
+            assert calculated.expression.sql == "SUM(orders.amount)"
+
+    @pytest.mark.parametrize(
+        ("raw_sql", "expected_source", "dimension"),
+        [
+            ("${TABLE}.amount", "SUM(source.amount)", {"sql": "amount_cents / 100"}),
+            (
+                '${TABLE} . "amount"',
+                'SUM(source."amount")',
+                {"sql": "amount_cents / 100"},
+            ),
+            (
+                "${TABLE}.amount",
+                "SUM(source.amount)",
+                {"hidden": True, "sql": "amount_cents / 100"},
+            ),
+        ],
+    )
+    def test_import_keeps_a_raw_column_distinct_from_a_same_named_dimension(
+        self, raw_sql, expected_source, dimension
+    ):
+        schema_yml = {
+            "models": [
+                {
+                    "name": "orders",
+                    "meta": {
+                        "metrics": {
+                            "raw_total": {"type": "sum", "sql": raw_sql},
+                            "calculated_total": {"type": "sum", "sql": "${amount}"},
+                        }
+                    },
+                    "columns": [
+                        {
+                            "name": "amount",
+                            "meta": {"dimension": dimension},
+                        }
+                    ],
+                }
+            ]
+        }
+
+        result = LightdashToOssieConverter().convert(schema_yml, schema="marts")
+
+        assert [
+            metric.expression.nonportable_dialects[0].expression
+            for metric in result.output.datasets[0].metrics
+        ] == [expected_source]
+        assert [
+            metric.expression.nonportable_dialects[0].expression
+            for metric in result.output.metrics
+        ] == ["SUM(orders.amount)"]
+
+    @pytest.mark.parametrize("name", ["source", "SOURCE"])
+    def test_source_field_prevents_raw_column_qualification(self, name):
+        model = {
+            "name": "orders",
+            "meta": {"metrics": {"raw_total": {"type": "sum", "sql": "${TABLE}.amount"}}},
+            "columns": [
+                {"name": "amount", "meta": {"dimension": {"sql": "amount_cents / 100"}}},
+                {"name": name},
+            ],
+        }
+
+        result = LightdashToOssieConverter().convert({"models": [model]}, schema="marts")
+
+        assert not result.output.datasets[0].metrics
+        [metric] = result.output.metrics
+        assert metric.expression.nonportable_dialects[0].expression == "SUM(orders.amount)"
+        assert any(
+            issue.issue_type is ConverterIssueType.SOURCE_FIELD_COLLISION
+            and issue.element_name == "raw_total"
+            for issue in result.issues
+        )
+
     def test_chained_and_expression_joins_are_stashed_and_edges_derived(self):
         schema_yml = {
             "models": [
@@ -994,3 +1093,99 @@ class TestLightdashToOssie:
         )
         assert result.output.relationships[0].to == "customers"
         assert not any(i.issue_type is ConverterIssueType.SOURCE_UNQUALIFIED for i in result.issues)
+
+
+@pytest.mark.parametrize("native,cardinality", [
+    ("many-to-one", "ManyToOne"), ("one-to-many", "OneToMany"), ("one-to-one", "OneToOne"),
+])
+def test_import_promotes_join_cardinality(native, cardinality, assert_valid_ossie):
+    schema = {"models": [
+        {"name": "customers", "meta": {"joins": [{
+            "join": "orders", "alias": "purchases", "relationship": native,
+            "sql_on": "${customers.tenant} = ${purchases.tenant_id} AND ${customers.id} = ${purchases.customer_id}",
+        }]}, "columns": [{"name": "tenant"}, {"name": "id"}]},
+        {"name": "orders", "columns": [{"name": "tenant_id"}, {"name": "customer_id"}]},
+    ]}
+    model = LightdashToOssieConverter().convert(schema, schema="public").output
+    rel = model.relationships[0]
+    assert rel.cardinality == cardinality
+    assert (rel.from_dataset, rel.to) == ("customers", "orders")
+    assert rel.from_columns == ["tenant", "id"]
+    assert rel.to_columns == ["tenant_id", "customer_id"]
+    assert_valid_ossie(model)
+
+
+@pytest.mark.parametrize("native", ["many-to-many", "invalid", [], {}])
+def test_unsupported_join_cardinality_is_stashed_without_portable_edge(native):
+    from ossie_lightdash import OssieToLightdashConverter
+
+    join = {"join": "b", "relationship": native, "sql_on": "${a.id} = ${b.id}"}
+    schema = {"models": [{"name": "a", "meta": {"joins": [join]}, "columns": [{"name": "id"}]},
+                         {"name": "b", "columns": [{"name": "id"}]}]}
+    result = LightdashToOssieConverter().convert(schema, schema="public")
+    assert not result.output.relationships
+    assert any(i.issue_type is ConverterIssueType.JOIN_CARDINALITY_UNSUPPORTED for i in result.issues)
+    restored = OssieToLightdashConverter().convert(result.output).output
+    assert next(m for m in restored["models"] if m["name"] == "a")["meta"]["joins"] == [join]
+
+
+@pytest.mark.parametrize("alias", ["assigned_roles", None])
+def test_unsupported_cardinality_keeps_reference_for_later_chained_join(alias):
+    from ossie_lightdash import OssieToLightdashConverter
+
+    reference = alias or "roles"
+    roles_join = {"join": "roles", "relationship": "many-to-many",
+                  "sql_on": f"${{users.role_id}} = ${{{reference}.id}}"}
+    if alias:
+        roles_join["alias"] = alias
+    projects_join = {"join": "projects", "relationship": "many-to-one",
+                     "sql_on": f"${{{reference}.project_id}} = ${{projects.id}}"}
+    schema = {"models": [
+        {"name": "users", "columns": [{"name": "role_id"}],
+         "meta": {"joins": [roles_join, projects_join]}},
+        {"name": "roles", "columns": [{"name": "id"}, {"name": "project_id"}]},
+        {"name": "projects", "columns": [{"name": "id"}]},
+    ]}
+    result = LightdashToOssieConverter().convert(schema, schema="public")
+    [rel] = result.output.relationships
+    assert (rel.from_dataset, rel.to) == ("roles", "projects")
+    assert rel.from_columns == ["project_id"]
+    assert rel.to_columns == ["id"]
+    assert any(i.issue_type is ConverterIssueType.JOIN_CARDINALITY_UNSUPPORTED for i in result.issues)
+    assert not any(i.issue_type is ConverterIssueType.JOIN_SQL_UNPARSED for i in result.issues)
+    restored = OssieToLightdashConverter().convert(result.output).output
+    users = next(m for m in restored["models"] if m["name"] == "users")
+    assert users["meta"]["joins"] == [roles_join, projects_join]
+
+
+@pytest.mark.parametrize("cardinality", ["many-to-many", "unknown", [], {}])
+@pytest.mark.parametrize("alias", [None, "assigned_warehouses"])
+def test_unsupported_cardinality_keeps_chained_pairs_in_its_own_condition(cardinality, alias):
+    from ossie_lightdash import OssieToLightdashConverter
+
+    target = alias or "warehouses"
+    roles_join = {"join": "roles", "alias": "assigned_roles", "relationship": "many-to-one",
+                  "sql_on": "${users.role_id} = ${assigned_roles.id}"}
+    warehouses_join = {"join": "warehouses", "relationship": cardinality,
+        "sql_on": (f"${{users.wh_id}} = ${{{target}.id}} AND "
+                   f"${{assigned_roles.region}} = ${{{target}.region}} AND "
+                   f"${{{target}.tenant}} = ${{assigned_roles.tenant}}")}
+    if alias:
+        warehouses_join["alias"] = alias
+    schema = {"models": [
+        {"name": "users", "columns": [{"name": "role_id"}, {"name": "wh_id"}],
+         "meta": {"joins": [roles_join, warehouses_join]}},
+        {"name": "roles", "columns": [{"name": col} for col in ["id", "region", "tenant"]]},
+        {"name": "warehouses", "columns": [{"name": col} for col in ["id", "region", "tenant"]]},
+    ]}
+    result = LightdashToOssieConverter().convert(schema, schema="public")
+    rels = result.output.relationships or []
+    assert {(r.from_dataset, r.to) for r in rels} == {("users", "roles"), ("roles", "warehouses")}
+    chained = next(r for r in rels if r.from_dataset == "roles")
+    assert chained.from_columns == ["region", "tenant"]
+    assert chained.to_columns == ["region", "tenant"]
+    assert any(i.issue_type is ConverterIssueType.JOIN_CARDINALITY_UNSUPPORTED for i in result.issues)
+    assert not any(i.issue_type is ConverterIssueType.JOIN_SQL_UNPARSED for i in result.issues)
+    restored = OssieToLightdashConverter().convert(result.output).output
+    users = next(m for m in restored["models"] if m["name"] == "users")
+    assert users["meta"]["joins"] == [roles_join, warehouses_join]

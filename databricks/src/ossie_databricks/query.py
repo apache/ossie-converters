@@ -92,6 +92,8 @@ _COMPONENT = "__component"
 
 # The clauses of an aggregate call, each of which holds the call as `this`.
 _CLAUSES = (exp.Filter, exp.WithinGroup)
+# Ossie aggregates that sqlglot keeps as plain function calls.
+_AGGREGATE_CALLS = frozenset({"APPROX_PERCENTILE"})
 
 
 class QueryError(ConversionError):
@@ -174,7 +176,7 @@ def _invalid(detail: str) -> QueryError:
 
 
 def _parse_query(query: str | Mapping[str, Any]) -> dict[str, Any]:
-    """The dimensions and metrics of a query, as entries, and its filter."""
+    """The dimensions and metrics of a query, as entries, and its filters."""
     if isinstance(query, str):
 
         def no_duplicates(pairs):
@@ -191,26 +193,33 @@ def _parse_query(query: str | Mapping[str, Any]) -> dict[str, Any]:
     if not isinstance(query, Mapping):
         raise _invalid("a query must be an object")
     for key in query:
-        if key not in ("dimensions", "metrics", "filter"):
+        if key not in ("dimensions", "metrics", "filters"):
             raise _invalid(f"unsupported key {json.dumps(key)}")
-    parsed = {
-        "dimensions": _entries(query, "dimensions", "field"),
-        "metrics": _entries(query, "metrics", "metric"),
-        "filter": None,
-        "filter_text": None,
+    dimensions = _entries(query, "dimensions", "field")
+    metrics = _entries(query, "metrics", "metric")
+    texts = query.get("filters", [])
+    if not isinstance(texts, list):
+        raise _invalid("filters must be an array")
+    conditions = [_filter(text) for text in texts]
+    return {
+        "dimensions": dimensions,
+        "metrics": metrics,
+        "filter_count": len(conditions),
+        "filter": conditions[0] if conditions else None,
+        "filter_text": texts[0] if texts else None,
     }
-    if "filter" not in query:
-        return parsed
-    text = query["filter"]
+
+
+def _filter(text: Any) -> exp.Expression:
     if not isinstance(text, str):
-        raise _invalid("filter must be a string")
+        raise _invalid(f"a filter must be a string: {json.dumps(text)}")
     try:
         condition = parse(text, OSSIE)
     except Untranslatable:
         condition = None
     if condition is None or not _is_condition(condition) or condition.find(exp.Query):
         raise _invalid(f"filter is not a boolean expression: {text}")
-    return {**parsed, "filter": condition, "filter_text": text}
+    return condition
 
 
 def _entries(query: Mapping[str, Any], part: str, key: str) -> list[dict[str, Any]]:
@@ -252,7 +261,7 @@ def _is_condition(node: exp.Expression) -> bool:
         node = node.this
     if isinstance(node, exp.Cast):
         return node.to.is_type(exp.DataType.Type.BOOLEAN)
-    # A window is a condition by its form, so that Section 8, row 7, reports it.
+    # A window is a condition by its form, so that Section 8, row 8, reports it.
     forms = (exp.Predicate, exp.Connector, exp.Not, exp.Boolean, exp.Null, exp.Column, exp.Case)
     return isinstance(node, (*forms, exp.Window, exp.Func))
 
@@ -280,11 +289,24 @@ def _index(model: dict[str, Any]) -> dict[str, Any]:
             steps.setdefault(target, []).append((target, source, backward))
     return {
         "model": model,
-        "datasets": {_name_key(d["name"]): d for d in model["datasets"]},
-        "metrics": {_name_key(m["name"]): m for m in model.get("metrics") or []},
+        "datasets": _by_name(model["datasets"], "datasets"),
+        "metrics": _by_name(model.get("metrics") or [], "metrics"),
         "steps": steps,
         "paths": {},
     }
+
+
+def _by_name(items: list[dict[str, Any]], what: str) -> dict[str, dict[str, Any]]:
+    """The items by their normalized name. Ossie compares regular names without regard to case."""
+    named: dict[str, dict[str, Any]] = {}
+    for item in items:
+        key = _name_key(item["name"])
+        if key in named:
+            raise ConversionError(
+                f"the {what} {named[key]['name']} and {item['name']} are one name in Ossie"
+            )
+        named[key] = item
+    return named
 
 
 def _resolve(index: dict[str, Any], parts: tuple[str, ...]) -> dict[str, Any] | None:
@@ -387,6 +409,13 @@ def _is_measure(node: exp.Expression) -> bool:
     )
 
 
+def _is_aggregate_call(node: exp.Expression) -> bool:
+    """An aggregate function, `AGG(m)` or `MEASURE(m)`, without its clauses."""
+    if isinstance(node, exp.Anonymous) and node.name.upper() in _AGGREGATE_CALLS:
+        return True
+    return isinstance(node, exp.AggFunc) or _is_measure(node)
+
+
 def _measured(node: exp.Expression) -> exp.Expression:
     return node.this if isinstance(node, exp.Agg) else node.expressions[0]
 
@@ -396,7 +425,7 @@ def _is_aggregate(node: exp.Expression) -> bool:
     call = node
     while isinstance(call, _CLAUSES):
         call = call.this
-    if not (isinstance(call, exp.AggFunc) or _is_measure(call)):
+    if not _is_aggregate_call(call):
         return False
     return not (isinstance(node.parent, _CLAUSES) and node.arg_key == "this")
 
@@ -431,6 +460,11 @@ def _lower(
     index: dict[str, Any], query: dict[str, Any]
 ) -> tuple[str, list[dict[str, Any]], list[str]]:
     """The final query, the components of its metrics, and the datasets that it reads."""
+    if query["filter_count"] > 1:
+        raise QueryError(
+            "E_DEFERRED_MULTIPLE_FILTERS",
+            f"the query has {query['filter_count']} filters; this version allows at most one",
+        )
     if not query["dimensions"] and not query["metrics"]:
         raise QueryError(
             "E_EMPTY_AGGREGATION_QUERY", "the query has neither dimensions nor metrics"
@@ -469,7 +503,7 @@ def _lower(
     return databricks_sql(select, pretty=True), components, datasets
 
 
-# Section 8, rows 3 to 5.
+# Section 8, rows 4 to 6.
 
 
 def _resolve_query(index: dict[str, Any], query: dict[str, Any]):
@@ -502,7 +536,7 @@ def _resolve_query(index: dict[str, Any], query: dict[str, Any]):
     return dimensions, metrics, columns
 
 
-# Rows 6 to 8.
+# Rows 7 to 9.
 
 
 def _check_filter(index: dict[str, Any], query: dict[str, Any], columns: list[dict[str, Any]]):
@@ -511,7 +545,7 @@ def _check_filter(index: dict[str, Any], query: dict[str, Any], columns: list[di
     if condition is None:
         return None, None
     for node in condition.walk():
-        if (isinstance(node, exp.AggFunc) or _is_measure(node)) and not _is_windowed(node):
+        if _is_aggregate_call(node) and not _is_windowed(node):
             raise QueryError("E_AGGREGATE_IN_WHERE", f"filter has an aggregate: {text}")
     for r in columns:
         if r["kind"] != "field":
@@ -534,7 +568,7 @@ def _check_filter(index: dict[str, Any], query: dict[str, Any], columns: list[di
     return (datasets[0] if datasets else None), condition.transform(qualify)
 
 
-# Row 9.
+# Row 10.
 
 
 def _check_names(query: dict[str, Any]) -> None:
@@ -548,14 +582,14 @@ def _check_names(query: dict[str, Any]) -> None:
         seen[e["key"]] = e
 
 
-# Rows 10 to 12.
+# Rows 11 to 13.
 
 
 def _check_model_metrics(index: dict[str, Any], metrics: list[tuple]) -> None:
     """Check each model metric of the query, given as its ref and its parsed expression."""
     for r, tree in metrics:
         for c in tree.find_all(exp.Column):
-            # A column of a window's PARTITION BY or ORDER BY is row 11.
+            # A column of a window's PARTITION BY or ORDER BY is row 12.
             if not _within_aggregate(c) and not c.find_ancestor(exp.Window):
                 raise QueryError(
                     "E_UNAGGREGATED_FINER_GRAIN_REFERENCE",
@@ -679,7 +713,7 @@ def _fresh(index: dict[str, Any], home: str, taken: set[str], numbers: Iterator[
     raise AssertionError("numbers is infinite")
 
 
-# Rows 13 to 17.
+# Rows 14 to 18.
 
 
 def _check_paths(index: dict[str, Any], dimensions, metrics, filter_dataset: str | None):
@@ -736,7 +770,7 @@ def _check_paths(index: dict[str, Any], dimensions, metrics, filter_dataset: str
 
 
 def _join_tree(index: dict[str, Any], home: str, targets: list[str]) -> list[tuple]:
-    """The steps of a branch, in join order. Two paths to a joined dataset are row 17."""
+    """The steps of a branch, in join order. Two paths to a joined dataset are row 18."""
     paths = _paths(index, home)
     steps: list[tuple] = []
     joined = {home}

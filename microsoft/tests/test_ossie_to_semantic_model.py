@@ -2161,10 +2161,144 @@ def test_a_one_to_one_relationship_keeps_its_cardinality():
     }
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
-        result = convert_ossie_to_semantic_model(
-            yaml.safe_load(convert_semantic_model_to_ossie(bim))
-        )
+        osi = yaml.safe_load(convert_semantic_model_to_ossie(bim))
+        result = convert_ossie_to_semantic_model(osi)
+    assert osi["relationships"][0]["cardinality"] == "OneToOne"
     assert result["model"]["relationships"] == [bim["model"]["relationships"][0]]
+
+
+def _two_table_relationship_model(**relationship_overrides):
+    relationship = {
+        "name": "A_K_to_B_K",
+        "from": "A",
+        "to": "B",
+        "from_columns": ["K"],
+        "to_columns": ["K"],
+    }
+    relationship.update(relationship_overrides)
+    return {
+        "name": "m",
+        "datasets": [
+            {
+                "name": "A",
+                "source": "a",
+                "fields": [{"name": "K", "expression": make_expression("k", "ANSI_SQL")}],
+            },
+            {
+                "name": "B",
+                "source": "b",
+                "fields": [{"name": "K", "expression": make_expression("k", "ANSI_SQL")}],
+            },
+        ],
+        "relationships": [relationship],
+    }
+
+
+def test_authored_one_to_many_exports_tmsl_cardinalities():
+    result = _convert(_two_table_relationship_model(cardinality="OneToMany"))
+    relationship = result["model"]["relationships"][0]
+    assert (relationship["fromTable"], relationship["toTable"]) == ("A", "B")
+    assert relationship["fromCardinality"] == "one"
+    assert relationship["toCardinality"] == "many"
+
+
+def test_authored_one_to_one_exports_tmsl_cardinalities():
+    result = _convert(_two_table_relationship_model(cardinality="OneToOne"))
+    relationship = result["model"]["relationships"][0]
+    assert relationship["fromCardinality"] == "one"
+    assert relationship["toCardinality"] == "one"
+
+
+def test_authored_many_to_one_exports_tmsl_cardinalities():
+    result = _convert(_two_table_relationship_model(cardinality="ManyToOne"))
+    relationship = result["model"]["relationships"][0]
+    assert relationship["fromCardinality"] == "many"
+    assert relationship["toCardinality"] == "one"
+
+
+def test_absent_portable_cardinality_omits_tmsl_default():
+    result = _convert(_two_table_relationship_model())
+    relationship = result["model"]["relationships"][0]
+    assert "fromCardinality" not in relationship
+    assert "toCardinality" not in relationship
+
+
+def test_portable_cardinality_overrides_stale_stash():
+    semantic_model = _two_table_relationship_model(cardinality="OneToOne")
+    write_stash(
+        semantic_model["relationships"][0],
+        {"fromCardinality": "many", "toCardinality": "one"},
+    )
+    relationship = _convert(semantic_model)["model"]["relationships"][0]
+    assert relationship["fromCardinality"] == "one"
+    assert relationship["toCardinality"] == "one"
+
+
+def test_invalid_portable_cardinality_falls_back_to_stash():
+    semantic_model = _two_table_relationship_model(cardinality="Nope")
+    write_stash(
+        semantic_model["relationships"][0],
+        {
+            "fromCardinality": "many",
+            "toCardinality": "one",
+            "normalizedEndpoints": ["A", "K", "B", "K"],
+        },
+    )
+    with pytest.warns(UserWarning, match="invalid Ossie cardinality"):
+        relationship = _convert(semantic_model)["model"]["relationships"][0]
+    assert relationship["fromCardinality"] == "many"
+    assert relationship["toCardinality"] == "one"
+
+
+def test_portable_cardinality_is_inverted_when_export_unflips():
+    # Import flipped one/many into Ossie many/one. Explicit ManyToOne on those
+    # endpoints must become one/many again on the restored TMSL orientation.
+    osi = {
+        "name": "flip",
+        "datasets": [
+            {
+                "name": "Sales",
+                "source": "sales",
+                "fields": [
+                    {
+                        "name": "OrderDate",
+                        "expression": make_expression("order_date", "ANSI_SQL"),
+                    }
+                ],
+            },
+            {
+                "name": "Calendar",
+                "source": "calendar",
+                "fields": [
+                    {"name": "Date", "expression": make_expression("date", "ANSI_SQL")}
+                ],
+            },
+        ],
+        "relationships": [
+            {
+                "name": "Sales_OrderDate_to_Calendar_Date",
+                "from": "Sales",
+                "to": "Calendar",
+                "from_columns": ["OrderDate"],
+                "to_columns": ["Date"],
+                "cardinality": "ManyToOne",
+            }
+        ],
+    }
+    write_stash(
+        osi["relationships"][0],
+        {
+            "name": "flipme",
+            "fromCardinality": "one",
+            "toCardinality": "many",
+            "flipped": True,
+            "normalizedEndpoints": ["Sales", "OrderDate", "Calendar", "Date"],
+        },
+    )
+    relationship = _convert(osi)["model"]["relationships"][0]
+    assert (relationship["fromTable"], relationship["toTable"]) == ("Calendar", "Sales")
+    assert relationship["fromCardinality"] == "one"
+    assert relationship["toCardinality"] == "many"
 
 
 @pytest.mark.parametrize("tmsl_type", ["binary", "variant", "automatic", "unknown"])

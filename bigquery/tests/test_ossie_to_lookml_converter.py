@@ -1177,6 +1177,20 @@ class TestSourceDialects:
     def _view(self, *fields):
         return _block(_convert(_model([_dataset("t", list(fields))])), "view: t")
 
+    @pytest.mark.parametrize("end", ["day", "d", '"Month"'])
+    def test_portable_datediff_end_column_can_look_like_a_unit(self, end):
+        field = {"name": "span", "expression": {"sql": f"DATEDIFF(week, start_date, {end})"}}
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            view = self._view(_field("start_date", datatype="Date"), _field(end.strip('"'), datatype="Date"), field)
+        column = "`Month`" if end.startswith('"') else end
+        assert f"sql: DATE_DIFF(${{TABLE}}.{column}, ${{TABLE}}.start_date, WEEK(MONDAY)) ;;" in view
+
+    @pytest.mark.parametrize("function", ["SESSION_USER", "LOCALTIME", "LOCALTIMESTAMP", "CURRENT_CATALOG"])
+    def test_portable_functions_use_the_default_reader(self, function):
+        portable = {"name": "value", "expression": {"sql": function}}
+        assert self._view(portable) == self._view(_field("value", expr=function))
+
     def test_ansi_double_quotes_are_an_identifier(self):
         assert "sql: ${TABLE}.`Customer ID` ;;" in self._view(_field("cid", expr='"Customer ID"'))
 

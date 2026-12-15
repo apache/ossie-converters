@@ -81,26 +81,33 @@ NOT_RUN = "NOT_RUN"
 TOLERANCE = 1e-9
 
 # Every connection: no file or network access, no extension loading, and no
-# changing that from inside an expression.
+# changing that from inside an expression. connect() locks the configuration
+# once the time zone is set.
 LOCKED = {
     "enable_external_access": False,
     "ieee_floating_point_ops": False,
     "autoinstall_known_extensions": False,
     "autoload_known_extensions": False,
-    "lock_configuration": True,
 }
 # DuckDB 2 raises on x / 0 unless this is off too; DuckDB 1.5 does not know it.
 NULL_ON_DIVISION_BY_ZERO = {"error_on_division_by_zero": False}
 
 
 def connect(duckdb):
-    """A locked connection where x / 0 is NULL, on DuckDB 1.5 and 2."""
+    """A locked connection in UTC where x / 0 is NULL, on DuckDB 1.5 and 2."""
     try:
-        return duckdb.connect(config={**NULL_ON_DIVISION_BY_ZERO, **LOCKED})
+        con = duckdb.connect(config={**NULL_ON_DIVISION_BY_ZERO, **LOCKED})
     except duckdb.InvalidInputException as exc:
         if "error_on_division_by_zero" not in str(exc):
             raise
-    return duckdb.connect(config=LOCKED)
+        con = duckdb.connect(config=LOCKED)
+    # Without this, a TIMESTAMPTZ value, such as a string with a UTC offset
+    # next to a TIMESTAMP column, is read in the machine's time zone. DuckDB
+    # does not accept TimeZone as a connect() option while extension
+    # autoloading is off, so set it before locking.
+    con.execute("SET GLOBAL TimeZone = 'UTC'")
+    con.execute("SET lock_configuration = true")
+    return con
 
 
 # DuckDB type and default non-NULL test values per Ossie datatype. The first
@@ -116,9 +123,15 @@ TEST_VALUES = {
     "Boolean": ("BOOLEAN", [True, False]),
     "Date": ("DATE", [date(2026, 1, 1), date(2026, 12, 31)]),
     "Time": ("TIME", [time(0, 0), time(23, 59, 59)]),
+    # The last value is one second before the ordinary one, across midnight, so
+    # counting day boundaries and counting whole elapsed days give 1 and 0.
     "DateTime": (
         "TIMESTAMP",
-        [datetime(2026, 1, 1), datetime(2026, 12, 31, 23, 59, 59)],
+        [
+            datetime(2026, 1, 1),
+            datetime(2026, 12, 31, 23, 59, 59),
+            datetime(2025, 12, 31, 23, 59, 59),
+        ],
     ),
 }
 # A physical column whose fields carry no datatype is assumed numeric.
@@ -152,6 +165,35 @@ class _Side:
     strings: list  # string literals in the metric
 
 
+@cache
+def _execution_dialect(top_level_sql):
+    """Read the part-first DATEDIFF forms before sqlglot treats end as a unit."""
+    import sqlglot
+    from sqlglot import exp
+
+    def datediff(args):
+        if len(args) == 3:
+            part, start, end = args
+            bare = (
+                isinstance(part, exp.Column)
+                and not part.table
+                and isinstance(part.this, exp.Identifier)
+                and not part.this.quoted
+            )
+            unit = part.name.upper()
+            if (bare or part.is_string) and unit == "DAY":
+                return exp.DateDiff(this=end, expression=start, unit=exp.var(unit))
+            if top_level_sql and bare and unit in {"YEAR", "QUARTER", "MONTH", "WEEK", "HOUR", "MINUTE", "SECOND"}:
+                return exp.DateDiff(this=end, expression=start, unit=exp.var(unit), date_part_boundary=True)
+        return sqlglot.Parser.FUNCTIONS["DATEDIFF"](args)
+
+    class ExecutionDialect(sqlglot.Dialect):
+        class Parser(sqlglot.Parser):
+            FUNCTIONS = sqlglot.Parser.FUNCTIONS | {"DATEDIFF": datediff}
+
+    return ExecutionDialect
+
+
 def _first_line(exc):
     return str(exc).splitlines()[0] if str(exc) else type(exc).__name__
 
@@ -181,13 +223,17 @@ def _portable_text(expression_obj, prefer=None):
     return next(iter(portable.items()), (None, None))
 
 
-def _parse(text, what):
-    """Parse exactly one scalar or aggregate expression; refuse anything else."""
+def _parse(expression, what, prefer=None):
+    """Parse one scalar or aggregate, returning None if no portable text is available."""
     import sqlglot
     from sqlglot import exp
 
+    tag, text = _portable_text(expression, prefer)
+    if text is None:
+        return None
+    top_level_sql = tag == "OSSIE_SQL_2026" and text == expression.get("sql")
     try:
-        trees = sqlglot.parse(str(text))
+        trees = sqlglot.parse(str(text), read=_execution_dialect(top_level_sql))
     except Exception as exc:
         raise NotRunnable(f"could not parse {what}: {_first_line(exc)}") from exc
     if len(trees) != 1 or trees[0] is None:
@@ -252,6 +298,11 @@ def _resolve_dataset(tree, datasets, home=None):
     used = set()
     for column in tree.find_all(exp.Column):
         if column.table:
+            # The execution view exposes declared fields, not physical columns.
+            if home is not None and column.table.lower() == "source":
+                raise NotRunnable(
+                    f"dataset-scoped source column {column.sql()!r} is not supported"
+                )
             used.add(column.table.lower())
             continue
         if home is not None:
@@ -291,10 +342,9 @@ def _build_view(fields):
     view, columns = {}, {}
     for field_def in fields.values():
         name = str(field_def["name"])
-        _, text = _portable_text(field_def.get("expression"))
-        if text is None:
+        tree = _parse(field_def.get("expression"), f"field {name!r}")
+        if tree is None:
             continue
-        tree = _parse(text, f"field {name!r}")
         datatype = field_def.get("datatype")
         for column in tree.find_all(exp.Column):
             _strip_qualifier(column)
@@ -338,10 +388,9 @@ def _prepare(document, metric_name, expression, home, prefer):
     """Resolve one document's metric to a single dataset and build that dataset's view."""
     from sqlglot import exp
 
-    _, text = _portable_text(expression, prefer)
-    if text is None:
+    tree = _parse(expression, f"metric {metric_name!r}", prefer)
+    if tree is None:
         raise NotRunnable("vendor dialect: no ANSI_SQL or OSSIE_SQL_2026 expression")
-    tree = _parse(text, f"metric {metric_name!r}")
     dataset_name, fields = _resolve_dataset(tree, _datasets(document), home)
     view, columns = _build_view(fields)
     known = {name.lower() for name in view}

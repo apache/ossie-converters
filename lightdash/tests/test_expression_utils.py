@@ -21,6 +21,7 @@ from ossie_lightdash.expression_utils import (
     ParsedAggregation,
     ossie_sql_to_lightdash,
     parse_aggregation,
+    postgres_weekday_sql,
     referenced_datasets,
 )
 
@@ -92,3 +93,8 @@ def test_percentile_fraction_is_free_of_float_noise():
     parsed = parse_aggregation("PERCENTILE_CONT(0.07) WITHIN GROUP (ORDER BY x)")
     assert parsed.percentile == 7
     assert isinstance(parsed.percentile, int)
+
+
+def test_postgres_weekday_keeps_sql_that_cannot_be_tokenized():
+    sql = "EXTRACT(DAYOFWEEK FROM d) || 'unterminated"
+    assert postgres_weekday_sql(sql) == sql

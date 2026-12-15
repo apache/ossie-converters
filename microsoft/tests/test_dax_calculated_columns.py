@@ -488,6 +488,9 @@ def typed(dax, number):
         ("LEN([Code])", "LENGTH(code)"),
         ("YEAR([Placed])", "YEAR(placed_on)"),
         ("YEAR([Placed]) * 100 + MONTH([Placed])", "YEAR(placed_on) * 100 + MONTH(placed_on)"),
+        ("WEEKDAY([Placed], 2)", "EXTRACT(DAYOFWEEK FROM placed_on)"),
+        ("WEEKDAY([Placed])", "MOD(EXTRACT(DAYOFWEEK FROM placed_on), 7) + 1"),
+        ("WEEKDAY([Placed], 3) + 1", "EXTRACT(DAYOFWEEK FROM placed_on) - 1 + 1"),
         ("[Twice] + 1", "packs * 2 + 1"),
         ("BLANK()", "NULL"),
         ("[Packs] + BLANK()", "packs + COALESCE(NULL, 0)"),  # BLANK counts as 0

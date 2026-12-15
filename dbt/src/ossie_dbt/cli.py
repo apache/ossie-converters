@@ -63,6 +63,7 @@ _ISSUE_REASON: dict[ConverterIssueType, str] = {
         "an input metric is listed more than once under one reference with differing filters, "
         "so the expression reference is ambiguous; give each occurrence a distinct alias"
     ),
+    ConverterIssueType.UNSUPPORTED_FIELD_EXPRESSION: "the field has no usable expression",
     ConverterIssueType.UNSUPPORTED_METRIC_EXPRESSION: (
         "MetricFlow SIMPLE metrics require one supported aggregation over a safe scalar expression "
         "owned by exactly one semantic model"
@@ -91,6 +92,7 @@ _DROPPED_ISSUE_TYPES = {
     ConverterIssueType.NATURAL_ENTITY_DROPPED,
     ConverterIssueType.ROW_COUNT_METRIC_DROPPED,
     ConverterIssueType.AMBIGUOUS_REFERENCE_METRIC_DROPPED,
+    ConverterIssueType.UNSUPPORTED_FIELD_EXPRESSION,
     ConverterIssueType.UNSUPPORTED_METRIC_EXPRESSION,
     ConverterIssueType.NON_PORTABLE_METRIC_SEMANTICS,
 }
@@ -125,7 +127,7 @@ def _cmd_ossie_to_msi(args: argparse.Namespace) -> None:
     except yaml.YAMLError as exc:
         print(f"Error: {input_path}: not valid Ossie YAML: {exc}", file=sys.stderr)
         raise SystemExit(1) from exc
-    document = OssieSemanticModel.model_validate(raw)
+    document = OssieSemanticModel.model_validate(raw, by_alias=True, by_name=False)
     result = OssieToMSIConverter().convert(document)
     _print_issues(result.issues)
 
