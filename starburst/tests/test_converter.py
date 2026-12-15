@@ -472,3 +472,21 @@ def test_cli_opaque_only_metric(tmp_path, capsys, skip):
         assert status == 1
         assert "opaque" in captured.err
         assert not captured.out
+
+
+@pytest.mark.parametrize("skip", [False, True])
+def test_cli_opaque_only_field_aborts_export_even_when_skipping_metrics(tmp_path, capsys, skip):
+    model = yaml.safe_load(convert_starburst_to_ossie(FIXTURE.read_text()))
+    model["datasets"][0]["fields"][0]["expression"] = {
+        "nonportable_dialects": [{"dialect": "OSSIE_SQL_2026", "expression": "net_amount"}]
+    }
+    path = tmp_path / "model.yaml"
+    path.write_text(yaml.safe_dump(model))
+    args = ["export", "-i", str(path)]
+    if skip:
+        args.append("--skip-unsupported-metrics")
+
+    assert main(args) == 1
+    captured = capsys.readouterr()
+    assert "expression needs TRINO, top-level sql, or ANSI_SQL" in captured.err
+    assert not captured.out

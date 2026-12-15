@@ -54,6 +54,9 @@ primary and unique keys, datatypes, time-role overrides, and model-level AI
 context have no matching Starburst Context Studio declarations and produce warnings.
 Use `--skip-unsupported-metrics` to export the rest of a model when a metric
 cannot be converted. The converter prints a warning for each skipped metric.
+This option applies only to metrics. A field without a usable expression
+stops the export even with this option, since other metrics and relationships
+can depend on that field.
 
 The `STARBURST` nonportable extension carries native domain metadata,
 catalog and schema annotations, terms, rules, constraints, sample queries,
