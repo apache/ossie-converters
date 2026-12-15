@@ -159,6 +159,14 @@ Each measure is `survives` (its Ossie `sql` reaches a metric view with an equal 
 absent; it fails once a view carries it), or `refused` (the import reports it and no view
 carries it). Undeclared measures in either stage fail the chain.
 
+A chain may declare an `export_refusal`: the export must fail for one named dataset, with each
+listed field refused under its declared reason, and no measure refused. This is the documented
+`ossie-databricks deploy` behaviour (#424), which refuses a whole dataset when any of its fields
+has no evaluable expression. The `pbi-measures-to-metric-view` chain declares it for the calculated
+column `AmountWithTax`, so the chain is not failing on the refusal it expects. Its measures are
+still asserted on the Ossie document. Other refused plain columns are accepted, because #564
+removes those refusals. Any other export outcome fails the chain.
+
 | Grade | Meaning |
 |---|---|
 | `OK` | Applicable checks passed with no detected degradation |

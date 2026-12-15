@@ -39,6 +39,7 @@ from .checks import (
 )
 from .contracts import (
     check_document,
+    check_export_refusal,
     check_lookml_portable_sql,
     check_metric_view_chain,
     check_native_sources,
@@ -843,19 +844,30 @@ class Runner:
             directory / "deploy",
             target.name,
         )
-        if not succeeded(exported):
+        if chain.refusal is None and not succeeded(exported):
             result.update(grade="FAIL", reason="metric view export failed; see logs")
             return result
+        # A declared refusal is the export's documented outcome: the export must fail for that
+        # dataset and name its fields, and the measures are still asserted on the Ossie document.
         documents = {
             path.stem: yaml.load(path.read_text(encoding="utf-8"), Loader=UniqueLoader)
             for path in sorted((views / "metric_views").glob("*.yaml"))
         }
         stderr = Path(imported["stderr"]).read_text(encoding="utf-8", errors="replace")
+        export_stderr = Path(exported["stderr"]).read_text(encoding="utf-8", errors="replace")
+        result["export"] = check_export_refusal(
+            succeeded(exported), export_stderr, chain.refusal
+        )
         result["assertions"] = check_metric_view_chain(
             data, documents, stderr, {"measures": chain.measures}
         )
         result["known_losses"] = result["assertions"]["known_losses"]
-        if result["assertions"]["grade"] != "OK":
+        if result["export"]["grade"] != "OK":
+            result.update(
+                grade="FAIL",
+                reason="export did not match its declared refusal; see the export checks",
+            )
+        elif result["assertions"]["grade"] != "OK":
             result.update(
                 grade="FAIL",
                 reason="measure assertions failed; see expected/actual evidence",

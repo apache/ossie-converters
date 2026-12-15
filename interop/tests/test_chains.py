@@ -23,13 +23,25 @@ from pathlib import Path
 import pytest
 import yaml
 
-from interop.contracts import check_metric_view_chain
+from interop.contracts import check_export_refusal, check_metric_view_chain
 from interop.manifest import ManifestError, _chain, load_manifest
 from interop.runner import exit_code
 
 ROOT = Path(__file__).resolve().parents[2]
 CHAIN = "pbi-measures-to-metric-view"
 STDERR = "[table 'Sales' measure 'Order Count'] DAX measure kept as-is; not translated\n"
+DAX_REASON = "no DATABRICKS entry and no sql; the DAX text is not read as Databricks SQL"
+REFUSAL = {"dataset": "Sales", "fields": {"AmountWithTax": DAX_REASON}}
+# The deploy stderr with #424 and without #564 (every plain column refused as well).
+REFUSED_WITHOUT_564 = """error: dataset Sales has no metric view:
+  fields[SalesKey]: no DATABRICKS entry and no sql; the ANSI_SQL text is not read as Databricks SQL
+  fields[Amount]: no DATABRICKS entry and no sql; the ANSI_SQL text is not read as Databricks SQL
+  fields[AmountWithTax]: no DATABRICKS entry and no sql; the DAX text is not read as Databricks SQL
+"""
+# The deploy stderr with #564 merged: AmountWithTax is the only refused field.
+REFUSED_WITH_564 = """error: dataset Sales has no metric view:
+  fields[AmountWithTax]: no DATABRICKS entry and no sql; the DAX text is not read as Databricks SQL
+"""
 
 
 def _ossie(total_sql="SUM(Sales.Amount)"):
@@ -212,6 +224,7 @@ def test_manifest_registers_the_power_bi_chain():
     assert chain.export_command[:4] == ["uv", "run", "--no-sync", "ossie-databricks"]
     assert "deploy" in chain.export_command
     assert set(chain.measures) == {"Total Sales", "Order Count"}
+    assert chain.refusal == REFUSAL
 
 
 def test_well_formed_chain_entry_is_accepted(tmp_path, converters):
@@ -245,6 +258,72 @@ def test_malformed_chain_entries_are_rejected(tmp_path, converters, mutation):
     )
     with pytest.raises(ManifestError):
         _chain(CHAIN, entry, tmp_path, converters)
+
+
+@pytest.mark.parametrize("stderr", [REFUSED_WITH_564, REFUSED_WITHOUT_564])
+def test_declared_refusal_passes_with_or_without_the_column_change(stderr):
+    result = check_export_refusal(False, stderr, REFUSAL)
+    assert result["grade"] == "OK", _failed(result)
+
+
+def test_undeclared_export_success_is_a_failure():
+    assert check_export_refusal(True, "", None)["grade"] == "OK"
+    assert check_export_refusal(False, "boom\n", None)["grade"] == "FAIL"
+
+
+def test_declared_refusal_that_exports_fails():
+    result = check_export_refusal(True, "", REFUSAL)
+    assert result["grade"] == "FAIL"
+    assert "export.exit" in _failed(result)
+
+
+@pytest.mark.parametrize(
+    "stderr",
+    [
+        # The field is refused with a different reason.
+        REFUSED_WITH_564.replace("the DAX text", "the ANSI_SQL text"),
+        # AmountWithTax is not refused at all.
+        "error: dataset Sales has no metric view:\n  fields[Amount]: other\n",
+        # The dataset-level header is missing.
+        REFUSED_WITH_564.replace("dataset Sales has no metric view:", "dataset Other:"),
+        # A measure was refused: a translated measure would be lost.
+        REFUSED_WITH_564 + "  metrics[Total Sales]: no DATABRICKS entry and no sql\n",
+    ],
+)
+def test_declared_refusal_with_other_evidence_fails(stderr):
+    assert check_export_refusal(False, stderr, REFUSAL)["grade"] == "FAIL"
+
+
+def test_manifest_accepts_a_declared_export_refusal(tmp_path, converters):
+    (tmp_path / "expectations.yaml").write_text(
+        yaml.safe_dump(
+            {"version": 1, "measures": _expectations()["measures"], "export_refusal": REFUSAL}
+        ),
+        encoding="utf-8",
+    )
+    chain = _chain(CHAIN, _chain_entry("expectations.yaml"), tmp_path, converters)
+    assert chain.refusal == REFUSAL
+
+
+@pytest.mark.parametrize(
+    "refusal",
+    [
+        {"dataset": "", "fields": REFUSAL["fields"]},
+        {"dataset": "Sales", "fields": {}},
+        {"dataset": "Sales", "fields": {"AmountWithTax": ""}},
+        {"dataset": "Sales", "fields": REFUSAL["fields"], "extra": "x"},
+        {"fields": REFUSAL["fields"]},
+    ],
+)
+def test_malformed_export_refusal_is_rejected(tmp_path, converters, refusal):
+    (tmp_path / "expectations.yaml").write_text(
+        yaml.safe_dump(
+            {"version": 1, "measures": _expectations()["measures"], "export_refusal": refusal}
+        ),
+        encoding="utf-8",
+    )
+    with pytest.raises(ManifestError):
+        _chain(CHAIN, _chain_entry("expectations.yaml"), tmp_path, converters)
 
 
 def test_strict_exit_code_counts_chain_failures_but_not_known_losses():

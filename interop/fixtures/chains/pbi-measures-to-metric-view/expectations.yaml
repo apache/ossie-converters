@@ -26,7 +26,29 @@
 #             until this entry is changed to `survives`.
 #   refused   the import writes no `sql` and reports the refusal in its diagnostics, and no metric
 #             view carries the measure.
+#
+# Export refusal (`export_refusal`): `ossie-databricks deploy` refuses the whole `Sales` dataset
+# (#424): it reads only a field's top-level `sql` or its DATABRICKS entry, and it writes no metric
+# view for a dataset that has any field it cannot evaluate. The calculated column AmountWithTax
+# (`Sales[Amount] * 1.2`) keeps its DAX text on purpose, because fixed-decimal DAX is not
+# translated, so the refusal is the documented outcome, not a regression. The chain asserts that
+# refusal: the export must fail with `dataset Sales has no metric view:`, AmountWithTax must be
+# refused with the reason below, and no measure may be refused. Plain columns are refused too
+# until #564 writes their top-level sql; the check accepts them either way.
+#
+# Options considered for AmountWithTax:
+#   1. Expect deploy to drop the field with a warning (the behaviour before #424). Rejected: #424
+#      made deploy refuse instead, so this would assert behaviour the converter no longer has.
+#   2. Remove or rewrite the field in the harness before deploy. Rejected: the chain would test an
+#      edited document, and the refusal would stay unverified.
+#   3. Assert the documented refusal (chosen). The chain stays green because it expects the
+#      refusal; the refusal is shown, not hidden. Measures are still asserted on the Ossie
+#      document, since the refused dataset has no metric view.
 version: 1
+export_refusal:
+  dataset: Sales
+  fields:
+    AmountWithTax: no DATABRICKS entry and no sql; the DAX text is not read as Databricks SQL
 measures:
   Total Sales:
     table: Sales
@@ -36,7 +58,8 @@ measures:
       ossie-databricks deploy promotes only dataset-level measures (deploy.py:85); the
       microsoft converter writes every measure at model level (semantic_model_to_ossie.py:226),
       so the measure stays in the rewritten model and no metric view receives it. Silent: deploy
-      emits no warning for it.
+      emits no warning for it. Sales is also refused by deploy (see export_refusal), so no metric
+      view of Sales exists on this fixture; the loss would stand even without the refusal.
   Order Count:
     table: Sales
     outcome: refused

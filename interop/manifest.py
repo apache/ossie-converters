@@ -112,6 +112,7 @@ class MetricViewChain:
     export_command: list[str]
     expectations: Path
     measures: dict[str, dict]
+    refusal: dict | None
 
 
 @dataclass(frozen=True)
@@ -574,9 +575,10 @@ def _chain(name, entry, root, converters):
         expectations = yaml.load(path.read_text(encoding="utf-8"), Loader=UniqueLoader)
     except (OSError, yaml.YAMLError) as error:
         raise ManifestError(str(error)) from error
-    _keys(expectations, {"version", "measures"}, set(), str(path))
+    _keys(expectations, {"version", "measures"}, {"export_refusal"}, str(path))
     if type(expectations["version"]) is not int or expectations["version"] != 1:
         raise ManifestError(f"chains.{name}: unsupported chain expectations version")
+    refusal = _refusal(name, expectations.get("export_refusal"))
     measures = expectations["measures"]
     if not isinstance(measures, dict) or not measures:
         raise ManifestError(f"chains.{name}: expected non-empty measure assertions")
@@ -598,7 +600,25 @@ def _chain(name, entry, root, converters):
         _command(entry["export"], {"root", "input", "output"}, {"input", "output"}),
         path,
         measures,
+        refusal,
     )
+
+
+def _refusal(name, value):
+    """The export refusal a chain declares: one dataset, and the fields it refuses by reason."""
+    if value is None:
+        return None
+    where = f"chains.{name}.export_refusal"
+    _keys(value, {"dataset", "fields"}, set(), where)
+    if not isinstance(value["dataset"], str) or not value["dataset"]:
+        raise ManifestError(f"{where}: dataset must be a non-empty string")
+    fields = value["fields"]
+    if not isinstance(fields, dict) or not fields:
+        raise ManifestError(f"{where}: fields must be a non-empty mapping of names to reasons")
+    for column, reason in fields.items():
+        if not isinstance(column, str) or not column or not isinstance(reason, str) or not reason:
+            raise ManifestError(f"{where}: each field needs a non-empty name and reason")
+    return {"dataset": value["dataset"], "fields": dict(fields)}
 
 
 # A variant id names a directory under the run's output: no separators.

@@ -558,3 +558,42 @@ def check_metric_view_chain(ossie, views, import_stderr, expectations):
         elif not found:
             known_losses.append({"measure": name, "reason": entry["reason"]})
     return {**_result(checks), "known_losses": known_losses}
+
+
+_REFUSED_ITEM = re.compile(r"^(fields|metrics|datasets)\[(.+?)\]: (.+)$")
+
+
+def check_export_refusal(exported, stderr, refusal):
+    """The export stage's outcome against the refusal its chain declares, if any.
+
+    `exported` is whether the export exited 0 and `stderr` is its diagnostics text. Without a
+    declared `refusal` the export must succeed. With one, the export must fail for that dataset
+    (`dataset <name> has no metric view:`), each declared field must be refused with the declared
+    reason, and no measure or other dataset item may be refused. Other refused fields are
+    accepted: they depend on the merge state of the microsoft column change (#564).
+    """
+    checks = []
+    if refusal is None:
+        _check(checks, "export.exit", "exported", "exported" if exported else "refused")
+        return _result(checks)
+    _check(checks, "export.exit", "refused", "exported" if exported else "refused")
+    lines = [line.strip() for line in stderr.splitlines()]
+    header = f"dataset {refusal['dataset']} has no metric view:"
+    heads = [line.removeprefix("error: ") for line in lines]
+    _check(checks, "export.dataset", header, header if header in heads else None)
+    items = [m.groups() for m in map(_REFUSED_ITEM.match, lines) if m]
+    refused_fields = {name: reason for kind, name, reason in items if kind == "fields"}
+    _check(
+        checks,
+        "export.refused_non_fields",
+        [],
+        sorted(f"{kind}[{name}]" for kind, name, _ in items if kind != "fields"),
+    )
+    for name, reason in refusal["fields"].items():
+        _check(
+            checks,
+            f"export.fields.{name}",
+            reason,
+            refused_fields.get(name),
+        )
+    return _result(checks)
