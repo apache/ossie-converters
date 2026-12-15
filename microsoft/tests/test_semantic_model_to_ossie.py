@@ -1137,7 +1137,7 @@ def test_dataset_stash_preserves_partitions_and_annotations(model):
     assert stash["annotations"]
 
 
-def test_field_stash_preserves_format_string_and_display_folder(model):
+def test_field_format_stays_stashed_and_folder_and_aggregation_move_to_extended_metadata(model):
     field = _field(_dataset(model, "Sales"), "Amount")
     stash = read_stash(field)
     assert stash["formatString"] == "#,0.00"

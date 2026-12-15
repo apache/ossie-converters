@@ -30,6 +30,7 @@ from typing import Callable, Dict, List, Optional
 
 import sqlglot
 from sqlglot import exp
+from sqlglot.tokens import TokenType
 
 _SQLGLOT_DIALECTS = {
     "BIGQUERY": "bigquery",
@@ -103,6 +104,32 @@ class ParsedAggregation:
     lightdash_type: str
     inner: str
     percentile: Optional[float] = None
+
+
+def postgres_weekday_sql(sql: str) -> str:
+    """Use PostgreSQL's ISO weekday part while preserving the rest of the portable SQL."""
+    if "dayofweek" not in sql.lower():
+        return sql
+    try:
+        tokens = sqlglot.tokenize(sql)
+    except sqlglot.errors.TokenError:
+        return sql
+    # Work backwards so that replacing a later part preserves earlier source positions.
+    for i in reversed(range(len(tokens) - 3)):
+        call, left, part, separator = tokens[i : i + 4]
+        if left.token_type != TokenType.L_PAREN or part.text.upper() != "DAYOFWEEK":
+            continue
+        if i and tokens[i - 1].token_type == TokenType.DOT:
+            continue
+        name = sql[call.start : call.end + 1].upper()
+        if name == "EXTRACT" and part.token_type == TokenType.VAR and separator.token_type == TokenType.FROM:
+            replacement = "ISODOW"
+        elif name == "DATE_PART" and part.token_type == TokenType.STRING and separator.token_type == TokenType.COMMA:
+            replacement = "'isodow'"
+        else:
+            continue
+        sql = sql[:part.start] + replacement + sql[part.end + 1:]
+    return sql
 
 
 def _is_single_call_body(body: str) -> bool:

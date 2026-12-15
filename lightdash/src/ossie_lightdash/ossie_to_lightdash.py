@@ -52,6 +52,7 @@ from ossie_lightdash.expression_utils import (
     is_column_reference,
     ossie_sql_to_lightdash,
     parse_aggregation,
+    postgres_weekday_sql,
     qualifier_of,
     qualify_bare_columns,
     referenced_datasets,
@@ -231,7 +232,7 @@ class OssieToLightdashConverter:
     """Converts an ``OssieSemanticModel`` into Lightdash definitions.
 
     ``dialect`` is the expression dialect to prefer, the project's warehouse.
-    ``OSSIE_SQL_2026`` and ``ANSI_SQL`` are the fallbacks. For an expression
+    The top-level ``sql`` and ``ANSI_SQL`` are the fallbacks. For an expression
     that offers none of these, the converter takes the first dialect offered
     and records a ``DIALECT_UNAVAILABLE`` issue.
     """
@@ -276,12 +277,17 @@ class OssieToLightdashConverter:
         by_dialect = {
             dialect_expression.dialect: dialect_expression.expression
             for dialect_expression in expression.nonportable_dialects or []
+            # An OSSIE_SQL_2026 entry is opaque (apache/ossie#868).
+            if dialect_expression.dialect != "OSSIE_SQL_2026"
         }
-        for dialect in (self._dialect, OssieDialect.OSSIE_SQL_2026, OssieDialect.ANSI_SQL):
-            if dialect in by_dialect:
-                return by_dialect[dialect]
+        if self._dialect in by_dialect:
+            return by_dialect[self._dialect]
         if expression.sql is not None:
+            if self._dialect == OssieDialect.POSTGRES:
+                return postgres_weekday_sql(expression.sql)
             return expression.sql
+        if OssieDialect.ANSI_SQL in by_dialect:
+            return by_dialect[OssieDialect.ANSI_SQL]
         if not expression.nonportable_dialects:
             return ""
         issues.append(

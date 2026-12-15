@@ -45,6 +45,8 @@ class ConverterIssueType(Enum):
     # Import: the model-level metric has no `sql`, so it has no Ossie
     # expression. The metric is skipped.
     METRIC_SQL_MISSING = "METRIC_SQL_MISSING"
+    # Import: a field named source shadows the raw column qualifier.
+    SOURCE_FIELD_COLLISION = "SOURCE_FIELD_COLLISION"
     # Export: the field has a time-axis role (`dimension.is_time`) that its
     # datatype does not imply. Lightdash has no equivalent marker.
     TIME_ROLE_NOT_REPRESENTABLE = "TIME_ROLE_NOT_REPRESENTABLE"
@@ -107,13 +109,17 @@ ISSUE_EXPLANATIONS = {
     ConverterIssueType.JOIN_STASHED: "chained join, expression join or extra conditions; kept verbatim for Lightdash, relationships derived from the column pairs",
     ConverterIssueType.CROSS_DATASET_METRIC_DROPPED: "no single model joins every dataset the expression references",
     ConverterIssueType.RELATIONSHIP_COLUMNS_MISMATCHED: "from_columns and to_columns differ in length; skipped",
+    ConverterIssueType.SOURCE_FIELD_COLLISION: (
+        "a field named 'source' hides the raw column qualifier, "
+        "so the model metric may read the calculated dimension"
+    ),
     ConverterIssueType.METRIC_SQL_MISSING: "model-level metric without sql; skipped",
     ConverterIssueType.TIME_ROLE_NOT_REPRESENTABLE: "is_time on a non-date type (for example, an integer year); Lightdash has no such marker, so the column is a plain dimension",
     ConverterIssueType.FOREIGN_EXTENSION_IGNORED: "another vendor's extension; left untouched in the Ossie document",
     ConverterIssueType.EXPRESSION_NOT_PORTABLE: "SQL uses parameters, user attributes or Liquid, which only Lightdash can evaluate; skipped",
     ConverterIssueType.METRIC_REFERENCE_INLINED: "${metric} reference replaced by that metric's expression",
     ConverterIssueType.ALIAS_REFERENCE_FLATTENED: "${alias.column} now points at the joined model; which join was meant is lost",
-    ConverterIssueType.DIALECT_UNAVAILABLE: "neither --dialect, OSSIE_SQL_2026 nor ANSI_SQL offered; first available dialect used",
+    ConverterIssueType.DIALECT_UNAVAILABLE: "neither --dialect, the top-level sql nor ANSI_SQL offered; first available dialect used",
     ConverterIssueType.FIELD_REFERENCE_UNJOINED: "expression names a dataset this model does not join; emitted as is",
     ConverterIssueType.METRIC_NAME_COLLISION: "two metrics map to one name on the same model; the later one is renamed",
     ConverterIssueType.METRIC_FILTER_NOT_PORTABLE: "filters kept for Lightdash only; other tools see the unfiltered aggregate",

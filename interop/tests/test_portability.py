@@ -151,7 +151,8 @@ def test_the_registered_fixtures_are_the_core_ladder():
         ("cosmetic", ("REWRITTEN", "portable")),
         ("review", ("REWRITTEN", "review")),
         ("vendor", ("SURVIVED_VENDOR_ONLY", "vendor")),
-        ("relabel-portable", ("RELABELED", "portable")),
+        # An OSSIE_SQL_2026 entry is opaque (apache/ossie#868), so it is not portable.
+        ("relabel-portable", ("RELABELED", "vendor")),
         ("relabel-vendor", ("RELABELED", "vendor")),
         ("rename", ("REWRITTEN", "review")),
         ("drop-silent", ("DROPPED_SILENT", "dropped")),

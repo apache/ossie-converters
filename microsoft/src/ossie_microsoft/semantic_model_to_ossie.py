@@ -21,8 +21,10 @@ Concepts that exist in both formats are mapped to the Apache Ossie core: model n
 description, tables -> datasets, columns -> fields, measures -> metrics, relationships ->
 relationships, and ``OssieAIContext`` annotations -> AI context.
 
-``isHidden`` and ``displayFolder`` on columns and measures, and a ``summarizeBy``
-value Ossie can represent, are written to ``extended_metadata``. Other Power BI
+``isHidden`` and ``displayFolder`` on columns and measures, a
+``summarizeBy`` value Ossie can represent, and the ``default_time_granularity``
+and ``desired_direction`` annotations are written to ``extended_metadata``.
+Other Power BI
 constructs with no Apache Ossie counterpart -- format strings, perspectives,
 row-level security, KPIs, hierarchies, partitions, calculation groups, cross-filter
 direction and so on -- are not discarded. They are preserved verbatim in a

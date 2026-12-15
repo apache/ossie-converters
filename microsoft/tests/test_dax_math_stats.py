@@ -63,7 +63,7 @@ def _parses_everywhere(sql):
         ("ISO.CEILING(4.42)", "CEIL(4.42)"),
         ("ISO.CEILING(4.42, 1)", "CEIL(4.42)"),
         ("SQRTPI(2)", "SQRT(2 * PI())"),
-        ("SQRTPI(1 + 1)", "SQRT((1 + 1) * PI())"),
+        ("SQRTPI(ABS(1 - 3))", "SQRT(ABS(1 - 3) * PI())"),
         ("COUNTAX('Sales', 'Sales'[Customer])", "COUNT(Sales.Customer)"),
         ("COUNTAX('Sales', 'Sales'[Qty] > 5)", "COUNT(COALESCE(Sales.Qty, 0) > 5)"),
         ("COUNTAX('Sales', 'Sales'[Qty] * 2)", "COUNT(Sales.Qty * 2)"),
@@ -82,7 +82,7 @@ def test_translates_the_new_functions_in_measures(dax, sql):
         ("EVEN([Qty])", "2 * SIGN(qty) * CEIL(CAST(ABS(qty) AS DOUBLE) / 2)"),
         ("ISO.CEILING([Qty])", "CEIL(qty)"),
         ("ISO.CEILING([Qty], 1.0)", "CEIL(qty)"),
-        ("SQRTPI([Qty])", "SQRT(qty * PI())"),
+        ("SQRTPI(ABS([Qty]))", "SQRT(ABS(qty) * PI())"),
         ("EVEN([Qty]) + 1", "2 * SIGN(qty) * CEIL(CAST(ABS(qty) AS DOUBLE) / 2) + 1"),
     ],
 )
@@ -207,9 +207,9 @@ def test_even_of_a_nullable_argument_is_refused():
 
 
 def test_countax_over_a_table_expression_is_refused():
-    sql, reason = translate_measure("COUNTAX(FILTER('Sales', 'Sales'[Qty] > 5), 1)", resolve)
+    sql, reason = translate_measure("COUNTAX(VALUES('Sales'[Qty]), 'Sales'[Qty])", resolve)
     assert sql is None
-    assert "table named directly" in reason
+    assert "another table expression (VALUES, ALL, ...) is a later tier" in reason
 
 
 def test_countax_reading_another_table_is_refused():
@@ -282,3 +282,18 @@ def test_countax_counts_the_non_blank_results_including_false_comparisons():
     over_five, _ = translate_measure("COUNTAX('Sales', 'Sales'[Qty] > 5)", resolve)
     # A BLANK quantity compares as 0, so the comparison is FALSE, and FALSE is counted.
     assert connection.execute(f"SELECT {over_five} FROM Sales").fetchone()[0] == 4
+
+
+@pytest.mark.parametrize("dax", ["SQRTPI(-1)", "SQRTPI(1 - 3)"])
+def test_sqrtpi_of_a_number_that_may_be_negative_is_refused_in_measures(dax):
+    # SQRTPI(x) is SQRT(x * PI()), so it has SQRT's domain: DAX raises an error for a
+    # negative number, where SQL engines return NaN, NULL or an error.
+    sql, reason = translate_measure(dax, resolve)
+    assert sql is None
+    assert reason.startswith("SQRTPI of a number that may be negative")
+
+
+def test_sqrtpi_of_a_column_that_may_be_negative_is_refused():
+    sql, reason = translate_column("SQRTPI([Qty])", "Orders", COLUMNS)
+    assert sql is None
+    assert reason.startswith("SQRTPI of a number that may be negative")
