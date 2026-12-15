@@ -41,7 +41,6 @@ import yaml
 
 from ._common import (
     AUTO_DATE_TABLE_RE,
-    DIALECT_ANSI,
     DIALECT_DAX,
     DIALECT_OSSIE_SQL,
     IDENTIFIER_RE,
@@ -533,8 +532,10 @@ def _convert_column(column, table_scope, table_name=None, row_columns=None):
             text(column.get("expression", "")), scope, table_name, row_columns, name
         )
     else:
+        # A column reads its source column, which is the portable `sql` itself. It is not an
+        # ANSI_SQL entry: an entry of nonportable_dialects never stands in for `sql`.
         source_column = column.get("sourceColumn") or name
-        expression = make_expression(sql_identifier(source_column), DIALECT_ANSI)
+        expression = {"sql": sql_identifier(source_column)}
 
     field = {"name": name, "expression": expression}
 
