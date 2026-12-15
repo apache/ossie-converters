@@ -910,7 +910,7 @@ class TestOssieToMSIMetricConversion:
         assert m.type_params.expr == "amount"
 
 
-def _multi_dialect_expr(*pairs: tuple[OssieDialect, str], sql: str | None = None) -> OssieExpression:
+def _multi_dialect_expr(*pairs: tuple[str, str], sql: str | None = None) -> OssieExpression:
     """Build an expression carrying more than one dialect, in the given order."""
     return OssieExpression(
         sql=sql,
@@ -1021,6 +1021,58 @@ class TestOssieToMSIDialectSelection:
 
         assert result.output.metrics == []
         assert ConverterIssue(ConverterIssueType.UNSUPPORTED_METRIC_EXPRESSION, "revenue") in result.issues
+
+    @pytest.mark.parametrize("opaque_first", [False, True])
+    def test_opaque_entry_does_not_displace_a_vendor_expression(self, opaque_first: bool) -> None:
+        entries = [("OSSIE_SQL_2026", "SUM(orders.wrong_amount)"), _SNOWFLAKE_METRIC]
+        if not opaque_first:
+            entries.reverse()
+        doc = _doc_with_metric_expression(_multi_dialect_expr(*entries))
+
+        result = OssieToMSIConverter().convert(doc)
+
+        assert result.output.metrics[0].type_params.expr == "amt_snowflake_only"
+        assert result.issues == []
+
+    def test_the_top_level_sql_wins_over_an_opaque_entry(self) -> None:
+        doc = _doc_with_metric_expression(
+            _multi_dialect_expr(("OSSIE_SQL_2026", "SUM(orders.wrong_amount)"), sql=_PORTABLE_SQL_METRIC)
+        )
+
+        result = OssieToMSIConverter().convert(doc)
+
+        assert result.output.metrics[0].type_params.expr == "amount"
+        assert result.issues == []
+
+    @pytest.mark.parametrize("tag", ["OSSIE_SQL_2026", "ossie_sql_2026"])
+    def test_opaque_only_field_is_omitted(self, tag: str) -> None:
+        field = OssieField(name="region", expression=_multi_dialect_expr((tag, "UPPER(region)")))
+        doc = _ossie_doc(datasets=[_ossie_dataset("orders", fields=[field])])
+
+        result = OssieToMSIConverter().convert(doc)
+
+        assert result.output.semantic_models[0].dimensions == []
+        assert result.issues == [ConverterIssue(ConverterIssueType.UNSUPPORTED_FIELD_EXPRESSION, "region")]
+
+    @pytest.mark.parametrize("preferred", [OssieDialect.ANSI_SQL, OssieDialect.DAX])
+    def test_non_sql_entries_cannot_supply_a_dimension(self, preferred: OssieDialect) -> None:
+        expression = _multi_dialect_expr(
+            ("OSSIE_SQL_2026", "UPPER(region)"),
+            (OssieDialect.DAX, "UPPER(Orders[Region])"),
+        )
+        field = OssieField(name="region", expression=expression)
+        doc = _ossie_doc(datasets=[_ossie_dataset("orders", fields=[field])])
+
+        result = OssieToMSIConverter(dialect=preferred).convert(doc)
+
+        assert result.output.semantic_models[0].dimensions == []
+        assert result.issues == [ConverterIssue(ConverterIssueType.UNSUPPORTED_FIELD_EXPRESSION, "region")]
+
+        with_sql = expression.model_copy(update={"sql": "UPPER(region)"})
+        doc.datasets[0].fields[0] = field.model_copy(update={"expression": with_sql})
+        result = OssieToMSIConverter(dialect=preferred).convert(doc)
+        assert result.output.semantic_models[0].dimensions[0].expr == "UPPER(region)"
+        assert result.issues == []
 
     def test_the_first_entry_of_the_converter_dialect_wins_when_the_dialect_is_repeated(self) -> None:
         # `nonportable_dialects` has no `uniqueItems` constraint, so the same dialect may be listed twice.
