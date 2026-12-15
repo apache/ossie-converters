@@ -36,7 +36,7 @@ keywords = [
     "SLayer"
 ]
 dependencies = [
-    "motley-slayer==2.0.0",
+    "motley-slayer==2.2.0",
 ]
 
 [project.urls]
