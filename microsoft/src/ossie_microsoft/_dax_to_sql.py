@@ -472,7 +472,8 @@ def translate_measure(expression, resolve, measures=None, dataset=None):
     without it a measure reference is refused. With ``dataset``, the measure is
     translated as a metric of that dataset: its fields are written by single-part name,
     as a dataset-scoped metric writes them. A column of any other dataset, or a field
-    named like a reserved word, which cannot be written bare, is refused.
+    named like a reserved word, which cannot be written bare, is refused. A measure that
+    reads no field of the dataset is refused too: a constant is not an aggregate over it.
 
     Returns ``(sql, None)`` on success or ``(None, reason)`` on refusal. The
     caller keeps the original DAX and attaches ``reason`` as a diagnostic when a
@@ -490,11 +491,21 @@ def translate_measure(expression, resolve, measures=None, dataset=None):
         return None, too_deep
     translator = _Translator(resolve, measures, home_dataset=dataset)
     try:
-        return translator.translate(tree, {}).text, None
+        text = translator.translate(tree, {}).text
     except _RefusedError as refusal:
         return None, str(refusal)
     except RecursionError:
         return None, too_deep
+    if dataset is not None and not translator.home_fields:
+        # Every field a translation reads sits inside an aggregate (a bare column is refused),
+        # so a measure that reads one field of the dataset is an aggregate expression over it
+        # (relational_semantics.md 5.1 and 5.2). One that reads none is a constant or a
+        # row-level expression, and stays a model-level metric.
+        return None, (
+            "the measure reads no field of its table, so it is not an aggregate over the "
+            "dataset (a constant or a row-level expression stays a model-level metric)"
+        )
+    return text, None
 
 
 @dataclass(frozen=True)
@@ -555,6 +566,8 @@ class _Translator:
         self.resolve = resolve
         # The dataset a dataset-scoped metric belongs to: its fields are single-part.
         self.home_dataset = home_dataset
+        # The fields of ``home_dataset`` the translation reads, as written in the metric.
+        self.home_fields = set()
         # Iterator row context: set while translating the row expression of SUMX and the
         # other X-iterators over ``iter_table``; ``reads`` counts the columns it reads.
         self.iter_table = iter_table
@@ -585,6 +598,7 @@ class _Translator:
                 f"the field '{field}' is named like a reserved word, so it cannot be "
                 "written bare in the metric"
             )
+        self.home_fields.add(field)
         return field
 
     def translate(self, node, variables):
@@ -802,6 +816,7 @@ class _Translator:
             self.resolve, None, iter_table=table_name, home_dataset=self.home_dataset
         )
         value = inner.translate(node.args[1], {})
+        self.home_fields |= inner.home_fields
         if inner.reads == 0:
             raise _RefusedError(
                 f"the row expression of {node.name} reads no column of '{table_name}', so "

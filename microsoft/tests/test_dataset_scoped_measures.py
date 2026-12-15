@@ -122,6 +122,47 @@ def test_a_measure_on_a_measure_table_stays_at_model_level():
     assert _dialects(document["metrics"][0])["OSSIE_SQL_2026"] == "SUM(Sales.Amount)"
 
 
+@pytest.mark.parametrize(
+    "dax",
+    [
+        # A constant, arithmetic on literals, and a blank: no field, no aggregate.
+        "1000000",
+        "1 + 2 * 3",
+        "BLANK()",
+        # A conditional whose branches are constants: the condition reads no field.
+        "SWITCH(TRUE(), 1 > 0, 5, 0)",
+        "IF(1 > 0, 5, 0)",
+        "VAR Limit = 5 RETURN Limit",
+        # A reference to a constant measure, directly and through arithmetic.
+        "[Target]",
+        "[Target] * 2",
+    ],
+)
+def test_a_measure_that_reads_no_field_stays_at_model_level(dax):
+    # The constant is a model-level metric too, so the dataset has no metrics of its own.
+    model = _model([_measure("Target", "1000000"), _measure("M", dax)])
+    document = _build(model)
+    assert _model_metric_names(document) == ["Target", "M"]
+    assert not _dataset(document, "Sales").get("metrics")
+
+
+@pytest.mark.parametrize(
+    ("dax", "sql"),
+    [
+        # Aggregate arithmetic and a conditional over an aggregate still read the table.
+        ("SUM(Sales[Amount]) + 1", "COALESCE(SUM(Amount), 0) + 1"),
+        ("IF(SUM(Sales[Quantity]) > 1, 1, 0)",
+         "CASE WHEN COALESCE(SUM(Quantity), 0) > 1 THEN 1 ELSE 0 END"),
+        ("SWITCH(TRUE(), SUM(Sales[Quantity]) > 1, 5, 0)",
+         "CASE WHEN COALESCE(SUM(Quantity), 0) > 1 THEN 5 ELSE 0 END"),
+    ],
+)
+def test_an_aggregate_with_literals_around_it_is_scoped(dax, sql):
+    document = _build(_model([_measure("M", dax)]))
+    assert _dialects(_dataset_metric(document, "Sales", "M"))["OSSIE_SQL_2026"] == sql
+    assert _model_metric_names(document) == []
+
+
 @pytest.mark.parametrize("translate_dax", [False, True])
 def test_an_untranslated_measure_stays_at_model_level(translate_dax):
     # COUNTROWS is not translated; without --translate-dax nothing is. DAX alone says
