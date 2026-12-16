@@ -24,6 +24,7 @@ from contextlib import contextmanager
 from ossie_hex.ossie import OssieDialectName
 
 from ...hex import HexDialect, HexDialectName, HexEntityId, HexModel
+from ...ossie.namespace import OssieNamespace
 from ...util.context import Context
 from ..problem_code import ExportProblemCode
 from .analysis import ExportAnalysis
@@ -41,6 +42,7 @@ class ExportContext(Context[ExportProblemCode]):
     hex_dialect: HexDialect
 
     # conversion state
+    _ossie_namespace: OssieNamespace
     _hex_ids: ExportHexIds
     _analysis: ExportAnalysis
     _assignment: ExportAssignment
@@ -52,6 +54,7 @@ class ExportContext(Context[ExportProblemCode]):
 
     def __init__(self) -> None:
         super().__init__(logger=logger)
+        self._ossie_namespace = OssieNamespace()
         self._hex_ids = ExportHexIds()
         self._analysis = ExportAnalysis()
         self._assignment = ExportAssignment()
@@ -72,6 +75,10 @@ class ExportContext(Context[ExportProblemCode]):
         """Convenience method for tests to set the dialects."""
         self.ossie_dialect = ossie_dialect
         self.hex_dialect = HexDialect(hex_dialect)
+
+    @property
+    def ossie_namespace(self) -> OssieNamespace:
+        return self._ossie_namespace
 
     @property
     def hex_ids(self) -> ExportHexIds:

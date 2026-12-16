@@ -60,13 +60,9 @@ def load_ossie_field_expression(
 def load_ossie_metric_expression(
     expression: OssieExpression,
     *,
-    field_names: list[tuple[str, str]],
     ctx: ExportContext,
 ) -> OssieExpression:
     """Load an Ossie expression declared on an Ossie metric.
-
-    Args:
-      - `field_names`: reachable (dataset, field) name pairs in the semantic model.
 
     Attempts to find the preferred dialect and validates the expression.
 
@@ -75,9 +71,7 @@ def load_ossie_metric_expression(
     choice = _pick(expression, ctx=ctx)
     if choice is not None:
         with ctx.problem_scope(*_scope_of(choice)):
-            validate_ossie_metric_dialect_expression(
-                choice, field_names=field_names, ctx=ctx
-            )
+            validate_ossie_metric_dialect_expression(choice, ctx=ctx)
     return expression
 
 
