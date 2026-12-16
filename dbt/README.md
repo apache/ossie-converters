@@ -163,8 +163,9 @@ and a metric's aggregation time dimension as `{"agg_time_dimension": "..."}` on 
 **Ossie → MSI** reconstructs a best-effort MSI manifest from Ossie's simpler schema. Nothing is dropped for supported inputs apart from the `nonportable_extensions` noted below, but Ossie carries less structural information than MSI, so the converter makes the following choices:
 
 - Composite primary and unique keys are rejected because MSI entities cannot preserve grouped key semantics
-- A declared single-column relationship between two same-named FOREIGN entities
-  reports `FOREIGN_ENTITY_RELATIONSHIP_LOSS`. Both fields remain in the manifest,
+- A declared single-column relationship between two FOREIGN entities with matching
+  names, including names that differ only in case, reports `FOREIGN_ENTITY_RELATIONSHIP_LOSS`.
+  Both fields remain in the manifest,
   but the importer cannot rebuild their direct link. Two foreign keys pointing to
   a shared primary key do not trigger this warning on their own.
 - Single aggregations (`SUM(col)`, `COUNT(DISTINCT col)`, etc.) → SIMPLE metric with `metric_aggregation_params`
