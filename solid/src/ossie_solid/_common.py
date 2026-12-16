@@ -391,7 +391,7 @@ def pick_expression(ossie_expression, dialect, what):
     else top-level sql.
 
     Returns (expression, fallback) where `fallback` is None when the requested dialect
-    was found and otherwise names the portable dialect the value came from, so the
+    was found and otherwise names the source of the SQL (ANSI_SQL or top-level sql), so the
     caller can warn. Returns (None, None) when none of them is present.
 
     A dialect listed twice with different SQL raises, since which one is read would
@@ -430,7 +430,9 @@ def pick_expression(ossie_expression, dialect, what):
         if not isinstance(expr, str):
             raise ConversionError(
                 f"{what}: expression must be a string, got {type(expr).__name__}")
-        return expr, None if candidate == dialect else candidate
+        if candidate == dialect:
+            return expr, None
+        return expr, "top-level sql" if candidate == DIALECT_OSSIE_SQL else candidate
     return None, None
 
 

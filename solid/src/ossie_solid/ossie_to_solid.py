@@ -706,8 +706,8 @@ def _convert_field(field, dialect, recorded_dialect, dataset_name, marks_dimensi
         raise _Unreadable(f"'{dataset_name}.{name}' has no {readable_dialects(dialect)} "
                           f"expression, which is SQL Solid can run, so it was dropped")
     if fallback and dialect != DIALECT_ANSI:
-        warn("field", f"'{dataset_name}.{name}' has no {dialect} expression; the "
-                      f"{fallback} one was used")
+        warn("field", f"'{dataset_name}.{name}' has no {dialect} expression. "
+                      f"Using {fallback}")
 
     # A field over another column (`cust` reading `customer_id`, or `amount` reading the
     # case-sensitive `"Amount"`) is an alias Solid has no slot for: a Solid column is a
@@ -1113,8 +1113,7 @@ def _convert_metrics(metrics, by_name, dialect, scope=None, taken=None,
             taken.discard(solid_name.lower())
             continue
         if fallback and dialect != DIALECT_ANSI:
-            warn("metric", f"'{label}' has no {dialect} expression; the {fallback} "
-                           f"one was used")
+            warn("metric", f"'{label}' has no {dialect} expression. Using {fallback}")
 
         renamed_expression, status = rename_fields(expression, dialect, renames, scope)
         if status in (UNPARSED, AMBIGUOUS, SCOPED):

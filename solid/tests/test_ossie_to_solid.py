@@ -766,7 +766,7 @@ def test_opaque_entries_cannot_supply_fields_or_metrics():
     assert any("'total' has no" in w for w in warnings_)
 
 
-def test_ansi_sql_is_preferred_over_ossie_sql_2026():
+def test_opaque_entry_does_not_shadow_ansi_sql():
     ossie = _one_field_model([], metric_dialects=[
         {"dialect": "OSSIE_SQL_2026", "expression": "SUM(a.amt)"},
         {"dialect": "ANSI_SQL", "expression": "MAX(a.amt)"},
@@ -778,20 +778,24 @@ def test_ansi_sql_is_preferred_over_ossie_sql_2026():
     assert solid_model_of(solid)["metrics"][0]["expression"] == "MAX(amt)"
 
 
-def test_a_vendor_dialect_falling_back_to_ossie_sql_2026_names_it():
-    """The fallback warning names the dialect actually read, not ANSI_SQL."""
+def test_warehouse_fallback_names_top_level_sql():
+    """A translated measure can carry the original DAX alongside the SQL."""
     ossie = _one_field_model([], metric_dialects=[])
     ossie["datasets"][0]["fields"][0]["expression"] = {"sql": "amt"}
-    ossie["metrics"][0]["expression"] = {"sql": "SUM(a.amt)"}
-    _, warnings_ = convert_quietly(
+    ossie["metrics"][0]["expression"] = {
+        "sql": "SUM(a.amt)",
+        "nonportable_dialects": [{"dialect": "DAX", "expression": "SUM(a[amt])"}],
+    }
+    solid, warnings_ = convert_quietly(
         convert_ossie_to_solid, yaml.safe_dump(ossie), dialect="SNOWFLAKE"
     )
+    assert solid_model_of(solid)["metrics"][0]["expression"] == "SUM(amt)"
     assert any(
-        "'a.amt' has no SNOWFLAKE expression; the OSSIE_SQL_2026 one was used" in w
+        "'a.amt' has no SNOWFLAKE expression. Using top-level sql" in w
         for w in warnings_
     )
     assert any(
-        "'total' has no SNOWFLAKE expression; the OSSIE_SQL_2026 one was used" in w
+        "'total' has no SNOWFLAKE expression. Using top-level sql" in w
         for w in warnings_
     )
 
