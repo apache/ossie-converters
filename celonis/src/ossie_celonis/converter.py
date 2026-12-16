@@ -422,7 +422,6 @@ def _sql(expression):
     raise ConversionError("A field needs sql or ANSI_SQL for Celonis SQL generation")
 
 
-
 def _binding_sql(dataset):
     source = dataset["source"]
     if re.match(r"\s*(SELECT\b|WITH\b|\()", source, re.I):
