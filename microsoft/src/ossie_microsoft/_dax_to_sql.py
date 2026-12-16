@@ -265,8 +265,8 @@ What is refused (and why, so the refusal is defensible)
   ``_SEMANTIC_MISMATCH``, ``_MATH_REFUSED``, ``_LONG_TAIL_REFUSED``, ``_TEXT_REFUSED``,
   ``_DATE_REFUSED`` and ``_CONTEXT_REFUSED``. These win over a ``PORTABLE`` verdict.
 * A column that is not fully qualified as ``Table[Column]``, a column that does not
-  resolve to exactly one dataset field, and a table or column name that would need
-  SQL quoting.
+  resolve to exactly one dataset field, and a calculated column reading a source
+  column whose name needs SQL quoting.
 
 One reading is shared with ``_sql_to_dax`` rather than settled by the specification:
 ``OSSIE_SQL_2026`` division is taken to be true division, as DAX division is.
@@ -282,6 +282,7 @@ import datetime
 import re
 from dataclasses import dataclass, replace
 
+from ._common import sql_identifier
 from ._dax_catalog import refusal_reason
 from ._dax_parser import (
     Binary,
@@ -662,18 +663,10 @@ class _Translator:
                 "only an aggregate over one fully qualified column (Table[Column]) is translated"
             )
         column = node.args[0]
-        resolved = self.resolve(column.table, column.column)
-        if resolved is None:
-            raise _RefusedError(
-                f"column '{column.table}'[{column.column}] does not resolve to exactly one "
-                "dataset field"
-            )
-        dataset, field, datatype = resolved
-        if not _is_simple_identifier(dataset) or not _is_simple_identifier(field):
-            raise _RefusedError("a dataset or field name needing SQL quoting is a later tier")
+        field, kind = self.resolve_column(column)
         # A count is a number; the other aggregates take the type of their column.
-        kind = _NUM if node.name in _COUNTS else _column_kind(datatype)
-        text = self.filtered(_AGGREGATES[node.name].format(f"{dataset}.{field}"), column.table,
+        kind = _NUM if node.name in _COUNTS else kind
+        text = self.filtered(_AGGREGATES[node.name].format(field), column.table,
                              node.name)
         return _Sql(text, _ATOM, nullable=True, kind=kind)
 
@@ -684,6 +677,10 @@ class _Translator:
             raise _RefusedError(
                 f"{function} is translated only over one fully qualified column (Table[Column])"
             )
+        return self.resolve_column(column)
+
+    def resolve_column(self, column):
+        """Resolve a DAX column to a qualified SQL field reference and its kind."""
         resolved = self.resolve(column.table, column.column)
         if resolved is None:
             raise _RefusedError(
@@ -691,9 +688,7 @@ class _Translator:
                 "dataset field"
             )
         dataset, field, datatype = resolved
-        if not _is_simple_identifier(dataset) or not _is_simple_identifier(field):
-            raise _RefusedError("a dataset or field name needing SQL quoting is a later tier")
-        return f"{dataset}.{field}", _column_kind(datatype)
+        return f"{sql_identifier(dataset)}.{sql_identifier(field)}", _column_kind(datatype)
 
     def column_aggregate(self, node):
         template, accepted, result = _COLUMN_AGGREGATES[node.name]
@@ -791,17 +786,9 @@ class _Translator:
                 f"'{node.table}'[{node.column}] is a column of another table than the "
                 f"iterated '{self.iter_table}'; reading it needs RELATED, a later tier"
             )
-        resolved = self.resolve(node.table, node.column)
-        if resolved is None:
-            raise _RefusedError(
-                f"column '{node.table}'[{node.column}] does not resolve to exactly one "
-                "dataset field"
-            )
-        dataset, field, datatype = resolved
-        if not _is_simple_identifier(dataset) or not _is_simple_identifier(field):
-            raise _RefusedError("a dataset or field name needing SQL quoting is a later tier")
+        field, kind = self.resolve_column(node)
         self.reads += 1
-        return _Sql(f"{dataset}.{field}", _ATOM, nullable=True, kind=_column_kind(datatype))
+        return _Sql(field, _ATOM, nullable=True, kind=kind)
 
     def divide(self, node, variables):
         if len(node.args) == 3:

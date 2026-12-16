@@ -258,7 +258,13 @@ def _with_columns(bim, *columns):
 
 
 def _dialects(element):
-    return {d["dialect"]: d["expression"] for d in element["expression"]["nonportable_dialects"]}
+    expression = element["expression"]
+    dialects = {
+        d["dialect"]: d["expression"] for d in expression.get("nonportable_dialects", [])
+    }
+    if expression.get("sql"):
+        dialects["OSSIE_SQL_2026"] = expression["sql"]
+    return dialects
 
 
 def _sql(element):

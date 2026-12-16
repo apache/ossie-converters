@@ -68,18 +68,18 @@ def test_a_split_pbip_imports_an_inline_table(input_path, translate_dax, tmp_pat
     # Inline M has no physical relation; the converter uses the model table name.
     assert document["datasets"][0]["source"] == "Orders"
     expected = {
-        "Total IDs": [{"dialect": "DAX", "expression": "SUM(Orders[id])"}],
-        "ID Ccount": [{"dialect": "DAX", "expression": "COUNT(Orders[id])"}],
+        "Total IDs": {
+            "nonportable_dialects": [{"dialect": "DAX", "expression": "SUM(Orders[id])"}],
+        },
+        "ID Ccount": {
+            "nonportable_dialects": [{"dialect": "DAX", "expression": "COUNT(Orders[id])"}],
+        },
     }
     if translate_dax:
-        expected["Total IDs"].insert(
-            0, {"dialect": "OSSIE_SQL_2026", "expression": "SUM(Orders.id)"}
-        )
-        expected["ID Ccount"].insert(
-            0, {"dialect": "OSSIE_SQL_2026", "expression": "COUNT(Orders.id)"}
-        )
+        expected["Total IDs"]["sql"] = "SUM(Orders.id)"
+        expected["ID Ccount"]["sql"] = "COUNT(Orders.id)"
     metrics = {
-        metric["name"]: metric["expression"]["nonportable_dialects"]
+        metric["name"]: metric["expression"]
         for metric in document["metrics"]
     }
     assert metrics == expected

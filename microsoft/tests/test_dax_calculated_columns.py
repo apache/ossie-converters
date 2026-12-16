@@ -275,7 +275,13 @@ def _field(document, dataset, name):
 
 
 def _dialects(element):
-    return {d["dialect"]: d["expression"] for d in element["expression"]["nonportable_dialects"]}
+    expression = element["expression"]
+    dialects = {
+        d["dialect"]: d["expression"] for d in expression.get("nonportable_dialects", [])
+    }
+    if expression.get("sql"):
+        dialects["OSSIE_SQL_2026"] = expression["sql"]
+    return dialects
 
 
 def _sql(element):
@@ -295,8 +301,12 @@ def test_flag_translates_a_calculated_column_and_keeps_the_dax(bim):
          "expression": "Sales[Amount] * 1.2"},
     )
     field = _field(build_ossie_document(model, translate_dax=True), "Sales", "AmountGross")
-    assert _sql(field) == "amount * 1.2"  # Amount reads the source column `amount`
-    assert _dialects(field) == {"DAX": "Sales[Amount] * 1.2"}
+    assert field["expression"] == {
+        "sql": "amount * 1.2",  # Amount reads the source column `amount`
+        "nonportable_dialects": [
+            {"dialect": "DAX", "expression": "Sales[Amount] * 1.2"},
+        ],
+    }
 
 
 def test_flag_keeps_the_fixture_decimal_calculated_column_as_dax(bim):

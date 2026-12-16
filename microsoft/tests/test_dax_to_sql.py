@@ -33,7 +33,13 @@ from ossie_microsoft.semantic_model_to_ossie import build_ossie_document
 
 
 def _dialects(metric):
-    return {d["dialect"]: d["expression"] for d in metric["expression"]["nonportable_dialects"]}
+    expression = metric["expression"]
+    dialects = {
+        d["dialect"]: d["expression"] for d in expression.get("nonportable_dialects", [])
+    }
+    if expression.get("sql"):
+        dialects["OSSIE_SQL_2026"] = expression["sql"]
+    return dialects
 
 
 def _sql(element):
@@ -59,7 +65,8 @@ def resolve(table, column):
         ("Sales", "Note"): ("Sales", "Note", None),  # the model gives no datatype
         ("Sales", "Paid"): ("Sales", "Paid", "Boolean"),
         ("Customer", "Country"): ("Customer", "Country", "String"),
-        ("Order Lines", "Qty"): ("Order Lines", "Qty", "Integer"),  # table name needs quoting
+        ("Fact Sales", "Qty"): ("Fact Sales", "Qty", "Integer"),
+        ("Fact Sales", 'Gross "Sales"'): ("Fact Sales", 'Gross "Sales"', "Decimal"),
     }
     return model.get((table, column))
 
@@ -68,6 +75,8 @@ def resolve(table, column):
     "dax, expected",
     [
         ("SUM('Sales'[Amount])", "SUM(Sales.Amount)"),
+        ("SUM('Fact Sales'[Qty])", 'SUM("Fact Sales".Qty)'),
+        ('SUM(\'Fact Sales\'[Gross "Sales"])', 'SUM("Fact Sales"."Gross ""Sales""")'),
         ("AVERAGE('Sales'[Amount])", "AVG(Sales.Amount)"),
         ("MIN('Sales'[Amount])", "MIN(Sales.Amount)"),
         ("MAX('Sales'[Amount])", "MAX(Sales.Amount)"),
@@ -133,14 +142,6 @@ def test_unresolved_column_is_refused():
     sql, reason = translate_measure("SUM('Ghost'[Nope])", resolve)
     assert sql is None
     assert "does not resolve" in reason
-
-
-def test_name_needing_quoting_is_refused_in_this_tier():
-    # 'Order Lines' resolves, but the dataset name has a space and would need
-    # SQL quoting, which this first tier declines rather than risk getting wrong.
-    sql, reason = translate_measure("SUM('Order Lines'[Qty])", resolve)
-    assert sql is None
-    assert "quoting" in reason
 
 
 def test_empty_measure_is_refused():
@@ -336,11 +337,27 @@ def test_default_keeps_every_measure_as_dax_only(bim):
 
 def test_flag_translates_a_single_column_aggregate_and_keeps_dax_fallback(bim):
     document = _build(bim, translate_dax=True)
-    metric = _metric(document, "Total Sales")
-    # The translation is the portable `sql` ...
-    assert _sql(metric) == "SUM(Sales.Amount)"
-    # ... and the original DAX is preserved as the only dialect entry, so nothing is lost.
-    assert _dialects(metric) == {"DAX": "SUM ( Sales[Amount] )"}
+    expression = _metric(document, "Total Sales")["expression"]
+    assert expression == {
+        "sql": "SUM(Sales.Amount)",
+        "nonportable_dialects": [
+            {"dialect": "DAX", "expression": "SUM ( Sales[Amount] )"},
+        ],
+    }
+
+
+def test_flag_translates_a_measure_with_spaced_model_names():
+    dax = "SUM('Fact Sales'[Gross Sales])"
+    model = {"model": {"tables": [{
+        "name": "Fact Sales",
+        "columns": [{"name": "Gross Sales", "dataType": "decimal", "sourceColumn": "Gross"}],
+        "measures": [{"name": "Total Gross Sales", "expression": dax}],
+    }]}}
+    document = _build(model, translate_dax=True)
+    assert _metric(document, "Total Gross Sales")["expression"] == {
+        "sql": 'SUM("Fact Sales"."Gross Sales")',
+        "nonportable_dialects": [{"dialect": "DAX", "expression": dax}],
+    }
 
 
 def test_flag_refuses_countrows_and_leaves_it_as_dax(bim):

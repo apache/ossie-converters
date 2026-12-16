@@ -324,12 +324,17 @@ def test_cli_import_translation_preserves_dax_and_adds_sql_only_when_requested(
     assert main(args) == 0
     document = yaml.safe_load(capsys.readouterr().out)
     metric = next(item for item in document["metrics"] if item["name"] == "Total Sales")
+    expression = metric["expression"]
     dialects = {
         item["dialect"]: item["expression"]
-        for item in metric["expression"]["nonportable_dialects"]
+        for item in expression.get("nonportable_dialects", [])
     }
-    assert dialects == {"DAX": "SUM ( Sales[Amount] )"}
-    assert metric["expression"].get("sql") == ("SUM(Sales.Amount)" if translate_dax else None)
+    expected = {"DAX": "SUM ( Sales[Amount] )"}
+    if translate_dax:
+        assert expression["sql"] == "SUM(Sales.Amount)"
+    else:
+        assert "sql" not in expression
+    assert dialects == expected
 
 
 def test_project_api_translates_measures_with_the_existing_converter(tmp_path, monkeypatch, bim):
@@ -341,7 +346,9 @@ def test_project_api_translates_measures_with_the_existing_converter(tmp_path, m
     metric = next(item for item in document["metrics"] if item["name"] == "Total Sales")
     assert metric["expression"] == {
         "sql": "SUM(Sales.Amount)",
-        "nonportable_dialects": [{"dialect": "DAX", "expression": "SUM ( Sales[Amount] )"}],
+        "nonportable_dialects": [
+            {"dialect": "DAX", "expression": "SUM ( Sales[Amount] )"},
+        ],
     }
 
 

@@ -695,6 +695,10 @@ specification defines expression semantics, and the original DAX stays as a
 A measure that cannot be translated exactly stays DAX only, with a warning that names the
 reason.
 
+Dataset and field names that contain spaces or otherwise need quoting are quoted
+separately, for example `SUM('Fact Sales'[Gross Sales])` becomes
+`SUM("Fact Sales"."Gross Sales")`.
+
 Translated: `SUM`, `AVERAGE`, `MIN`, `MAX`, `COUNTA` and `DISTINCTCOUNTNOBLANK` over one
 `Table[Column]`; `COUNT` over a typed, non-boolean column; `DISTINCTCOUNT` (BLANK counts as
 one more distinct value, so 1 is added when the column holds a NULL); `MEDIAN`,
