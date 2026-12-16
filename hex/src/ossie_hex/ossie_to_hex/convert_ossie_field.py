@@ -83,10 +83,10 @@ def convert_ossie_field(
             if ossie_field.nonportable_extensions is not None:
                 ctx.warn("Not supported", code="custom-extensions")
 
-        spec["unique"] = ctx.is_unique_field(ossie_field.name)
-
         if spec["id"] is None:
             return None
+
+        spec["unique"] = ctx.is_unique_dimension(spec["id"])
 
         # Attributes not set:
         # - HexDimension.expr_calc: Ossie does not express Hex calculation language

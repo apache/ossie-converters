@@ -39,10 +39,10 @@ def ctx() -> Iterator[ExportContext]:
     ctx._set_dialects(None, "duckdb")
     ctx.hex_ids.set_for_dataset("dataset", "dataset")
     ctx.hex_ids.set_for_field("dataset", "foo", "foo")
-    unique_field_names = set()
+    unique_dimension_ids = set()
     dataset_name = "dataset"
     with ctx.fields_scope(
-        unique_field_names=unique_field_names,
+        unique_dimension_ids=unique_dimension_ids,
         dataset_name=dataset_name,
     ):
         yield ctx

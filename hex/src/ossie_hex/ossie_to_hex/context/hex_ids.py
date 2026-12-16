@@ -19,12 +19,14 @@ from collections.abc import MutableMapping
 from dataclasses import dataclass, field
 
 from ...hex import HexEntityId
+from ...ossie.namespace import OssieNamespace
 
 
 @dataclass
 class ExportHexIds:
     """Hex identifiers indexed by the Ossie names that produced them."""
 
+    ossie_namespace: OssieNamespace
     datasets: MutableMapping[str, HexEntityId] = field(default_factory=dict)
     fields: MutableMapping[tuple[str, str], HexEntityId] = field(default_factory=dict)
     model_metrics: MutableMapping[str, HexEntityId] = field(default_factory=dict)
@@ -47,6 +49,17 @@ class ExportHexIds:
         field_name: str,
     ) -> HexEntityId | None:
         return self.fields.get((dataset_name, field_name))
+
+    def resolve_field_ref(
+        self, dataset_name: str, field_name: str
+    ) -> HexEntityId | None:
+        """Look up the current Hex ID for an Ossie field reference."""
+        declared_field_name = self.ossie_namespace.resolve_field_ref(
+            dataset_name, field_name
+        )
+        if declared_field_name is None:
+            return None
+        return self.for_field(dataset_name, declared_field_name)
 
     def set_for_model_metric(self, name: str, hex_id: HexEntityId) -> None:
         self.model_metrics[name] = hex_id
