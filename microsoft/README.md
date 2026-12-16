@@ -701,18 +701,32 @@ and [VAR.P](https://learn.microsoft.com/en-us/dax/var-p-function-dax)); the X-it
 a table named directly, whose row expression reads only that table's columns
 (`SUMX('Sales', 'Sales'[Qty] * 'Sales'[Price])` -> `SUM(Sales.Qty * Sales.Price)`; `STDEVX.P`
 and `VARX.P` are refused for the same reason, see [STDEVX.P](https://learn.microsoft.com/en-us/dax/stdevx-p-function-dax)
-and [VARX.P](https://learn.microsoft.com/en-us/dax/varx-p-function-dax)); `DIVIDE(a, b)`; `+`, `-` and `*` between them (with DAX's BLANK rules:
+and [VARX.P](https://learn.microsoft.com/en-us/dax/varx-p-function-dax)); filtered aggregates, where the filter only narrows the
+context: `CALCULATE(e, KEEPFILTERS(condition))`, `CALCULATE(e, FILTER('T', condition))` and
+the X-iterators over `FILTER('T', condition)` restrict every aggregate in `e` to the rows the
+condition keeps (`CALCULATE(SUM('Sales'[Qty]), KEEPFILTERS('Sales'[Region] = "EU"))` ->
+`SUM(Sales.Qty) FILTER (WHERE COALESCE(Sales.Region, '') ILIKE 'EU')`), with the condition
+on the aggregated table's own columns; `DIVIDE(a, b)`; `+`, `-` and `*` between them (with DAX's BLANK rules:
 `BLANK + 5` is 5, `BLANK + BLANK` is BLANK); `/` by a non-zero literal; references to
 other measures; `VAR` / `RETURN`; and logic: `IF`, `SWITCH(TRUE, ...)`, `COALESCE`,
 `BLANK()`, `ISBLANK`, `TRUE` / `FALSE`, `AND` / `OR` / `NOT`, and comparisons (DAX
 compares a BLANK number as 0, so `BLANK = 0` is TRUE; strict `==` does not); and math
 functions (`ABS`, `SQRT`, `POWER`, `LOG`, `INT`, `TRUNC`, `ROUND`, `MOD`, `QUOTIENT`,
 trigonometry, ...) when their argument can never be BLANK, for example `ABS(COALESCE([Sales], 0))`,
-since what they return for BLANK is not documented; and the text functions `LEFT`, `RIGHT`,
+since what they return for BLANK is not documented. Their domains are checked as well:
+`SQRT` and `SQRTPI` need an argument known not to be negative (DAX returns an error for a negative number),
+`LN`, `LOG` and `LOG10` a positive one, and `POWER` a positive base or a positive whole-number
+exponent, because DAX documents no result for a negative base with a fractional exponent.
+"Known" means the sign follows from the expression: a literal, `ABS(...)`, or a variable bound
+to one. So `SQRT(-4)`, `SQRT(SUM('Sales'[Amount]))` and `LN(0)` stay DAX, while `SQRT(ABS(...))`
+and `LN(2)` translate. The text functions `LEFT`, `RIGHT`,
 `MID`, `LEN`, `UPPER`, `LOWER` and `CONCATENATE` / `&`, again only for values that can
 never be BLANK: a literal, `COALESCE(x, "")`, or, in a calculated column, a column the
 model declares `isNullable: false` (`UPPER(COALESCE(MAX('Customer'[Country]), ""))`).
-Arithmetic, comparisons and conditions take only numbers: `SUM`, `AVERAGE`, `MIN` and
+Arithmetic and conditions take only numbers. A comparison takes numbers, or, for `=` and `<>`
+only, text against a text literal: `IF(MAX('Customer'[Country]) = "DE", 1, 0)` is translated
+outside filters too, as `COALESCE(MAX(Customer.Country), '') ILIKE 'DE'`, case-insensitively as
+DAX compares text. `<`, `>` and comparisons of two text values stay DAX. `SUM`, `AVERAGE`, `MIN` and
 `MAX` count as numbers when their column's `datatype` is numeric, so
 `MAX('Sales'[ShipDate]) > MAX('Sales'[OrderDate])` (dates) or a column without a datatype
 stays DAX. `ROUND(x, d)` is translated as is, since DAX and the spec both round ties half
@@ -728,10 +742,11 @@ true division, as for `MOD`, so an engine that truncates integer division does n
 `CEIL(x)`, which rounds toward positive infinity for negative values too, as the reference
 gives for ISO.CEILING; with another significance it is refused, because rounding to a
 multiple divides and multiplies and is not exact in floating point. `SQRTPI(x)` is `SQRT(x * PI())`,
-with the same behaviour for a negative argument as `SQRT`. `COUNTAX(table, expression)` over a
+with the same domain check as `SQRT`. `COUNTAX(table, expression)` over a
 table named directly is `COUNT` of the expression, which counts every non-blank result,
 TRUE and FALSE included, as `COUNTA` does. An empty table gives 0 where DAX gives BLANK, the
-convention `COUNTX` already follows.
+convention `COUNTX` already follows. Under a filter `COUNTAX` is refused, as `COUNTX` is: over no
+matching row SQL counts 0 where DAX returns BLANK.
 
 Refused, each with its reason: `ODD` (the reference does not say what `ODD(0)` returns),
 `ATAN2` (it has no page in the DAX function reference), the hyperbolic functions (the spec
@@ -805,6 +820,17 @@ nothing. An aggregate (which in a calculated
 column ranges over the whole table), a measure, a column of another table (`RELATED`),
 and `TRIM`, `SUBSTITUTE`, `EXACT`, `VALUE`, `FIND`, `SEARCH` and `CONTAINSSTRING` are
 refused with a reason.
+
+Text is compared as DAX compares it: without regard to case, and a BLANK as the empty
+string, so `'Sales'[Region] = "EU"` becomes `COALESCE(Sales.Region, '') ILIKE 'EU'` (only
+`=` and `<>` against a literal; a literal holding `%`, `_` or a backslash is refused, since
+ILIKE reads them as wildcards). Equivalences of a particular collation beyond case are not
+reproduced. A plain `CALCULATE` filter (`CALCULATE(e, 'Sales'[Region] = "EU")`) is refused:
+it replaces the outer filter on its column rather than narrowing it, which a per-row condition
+cannot express. So are `ALL` and `REMOVEFILTERS` (they remove filters), a filter on another
+table than the aggregate's (it would follow relationships), counts under a filter (over no
+matching row SQL counts 0 and DAX returns BLANK), and `CALCULATE` in a row context (context
+transition). A `VAR` defined outside a `CALCULATE` keeps its unfiltered value, as in DAX.
 
 Date functions, in measures and calculated columns, again only for a date that can never
 be BLANK (DAX reads BLANK as 30 December 1899, SQL gives NULL): `YEAR`, `QUARTER`,

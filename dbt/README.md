@@ -190,6 +190,9 @@ and a metric's aggregation time dimension as `{"agg_time_dimension": "..."}` on 
 - Expressions that cannot be decomposed without changing aggregation semantics,
   and non-SQL measure expressions such as DAX, are dropped with an
   `UNSUPPORTED_METRIC_EXPRESSION` issue
+- MetricFlow percentiles use one ascending sort key. A descending continuous
+  median can still use `MEDIAN`. Other descending percentiles and percentiles
+  with multiple sort keys are omitted with `UNSUPPORTED_METRIC_EXPRESSION`.
 - Time dimensions always receive `TimeGranularity.DAY` (Ossie carries no granularity field)
 - A `DBT` `nonportable_extensions` entry whose `data` has a `meta` object is restored to `config.meta` on the matching semantic model, entity, dimension, or metric. When the element has an Ossie `datatype`, it replaces any `meta.ossie.datatype` in the entry, so an edited datatype is not undone on the next dbt → Ossie pass
 - A `DBT` entry on the Ossie model with a `time_spines` list is restored to `project_configuration.time_spines`; a `DBT` entry on a dataset with `defaults.agg_time_dimension` is restored to the semantic model's defaults; and a `DBT` entry on a metric with `agg_time_dimension` is restored to that metric's aggregation time dimension, including on the sub-metrics generated for a ratio. A malformed `time_spines` value is skipped with `INVALID_DBT_CUSTOM_EXTENSION`

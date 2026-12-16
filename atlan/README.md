@@ -148,6 +148,10 @@ consumer could run, so the record becomes an issue instead:
 
 ## Conversion issues
 
+On export, fields and metrics use top-level `sql`, then `ANSI_SQL`, then the first
+other usable dialect. An `OSSIE_SQL_2026` entry in `nonportable_dialects` is
+opaque. A metric that relies on it alone is reported as `METRIC_NOT_CONVERTIBLE`.
+
 `convert_registry_to_ossie` returns an `IssueLog`:
 
 | Type | Meaning |

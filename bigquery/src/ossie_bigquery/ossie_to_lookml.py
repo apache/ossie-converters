@@ -21,8 +21,8 @@ language for Looker (Google Cloud's semantic layer over BigQuery). Pure offline
 conversion: no BigQuery or Looker connection required.
 
 The converter prefers BIGQUERY-dialect expressions, then ANSI_SQL, then
-OSSIE_SQL_2026. The primary expression.sql supplies the authoritative
-OSSIE_SQL_2026 expression. Expressions are parsed with sqlglot so that every column
+top-level expression.sql. Only that last form carries portable SQL semantics.
+Expressions are parsed with sqlglot so that every column
 reference can be rewritten to the LookML substitution operator (`${TABLE}.col`
 inside a view, `${view.field}` across views) and so that aggregate metrics can
 be typed as native LookML measures.
@@ -47,8 +47,8 @@ from sqlglot import exp
 
 SUPPORTED_VERSION = "0.3.0.dev0"
 
-# Dialects the converter can emit, in order of preference.
-_DIALECT_PREFERENCE = ("BIGQUERY", "ANSI_SQL", "OSSIE_SQL_2026")
+# Only these named alternatives can override the top-level portable SQL.
+_DIALECT_PREFERENCE = ("BIGQUERY", "ANSI_SQL")
 
 class _OssieSQL(sqlglot.Dialect):
     class Parser(sqlglot.Dialect.parser_class):
@@ -745,8 +745,8 @@ def _ambiguous_ansi_datediff(sql):
 def _extract_expression(expression, context):
     """Selects the best dialect expression for BigQuery/LookML.
 
-    Prefers BIGQUERY, then ANSI_SQL, then OSSIE_SQL_2026, where primary sql
-    supersedes a tagged OSSIE_SQL_2026 entry. Returns
+    Prefer BIGQUERY, then ANSI_SQL, then top-level sql. The OSSIE_SQL_2026
+    label identifies top-level sql internally. A tagged entry is opaque. Return
     (expression, dialect), or (None, None) if only unsupported or blank
     dialect entries are present (the caller skips the entry). Raises OssieConversionError if the
     expression block is missing or malformed.
@@ -755,15 +755,6 @@ def _extract_expression(expression, context):
         raise OssieConversionError(f"Missing or malformed expression for {context}")
 
     dialects = _require_list(expression, "nonportable_dialects", context)
-    # The top-level sql is the authoritative OSSIE_SQL_2026 expression.
-    portable_sql = expression.get("sql")
-    if not isinstance(portable_sql, str) or not portable_sql.strip():
-        portable_sql = None
-    if not dialects:
-        if portable_sql is not None:
-            return portable_sql, "OSSIE_SQL_2026"
-        raise OssieConversionError(f"Missing expression for {context}")
-
     available = {}
     for index, d in enumerate(dialects, 1):
         _require_mapping(d, f"{context}: dialect #{index}")
@@ -783,8 +774,9 @@ def _extract_expression(expression, context):
             continue
         available.setdefault(dialect_name.upper(), value)
 
-    if portable_sql is not None:
-        available["OSSIE_SQL_2026"] = portable_sql
+    portable_sql = expression.get("sql")
+    if not isinstance(portable_sql, str) or not portable_sql.strip():
+        portable_sql = None
 
     for dialect_name in _DIALECT_PREFERENCE:
         if dialect_name not in available:
@@ -799,11 +791,16 @@ def _extract_expression(expression, context):
             return None, None
         return value, dialect_name
 
+    if portable_sql is not None:
+        return portable_sql, "OSSIE_SQL_2026"
+    if not dialects:
+        raise OssieConversionError(f"Missing expression for {context}")
+
     dialect_names = [str(d.get("dialect", "")) for d in dialects]
     warnings.warn(
         f"Skipping {context}: no usable BigQuery-compatible expression "
-        f"(has nonportable_dialects: {', '.join(dialect_names)}; requires one of "
-        f"{', '.join(_DIALECT_PREFERENCE)})"
+        f"(has nonportable_dialects: {', '.join(dialect_names)}; requires top-level sql "
+        f"or one of {', '.join(_DIALECT_PREFERENCE)})"
     )
     return None, None
 
@@ -927,6 +924,15 @@ def _rewrite_ossie_date_functions(tree, dialect, context, home, types):
 def _rewrite_ossie_date_function(node, dialect, context, home, types):
     """DATE_TRUNC('week', d) -> DATE_TRUNC(d, WEEK(MONDAY));
     DATEADD/DATEDIFF -> DATE_/DATETIME_/TIMESTAMP_ ADD or DIFF."""
+    if dialect == "OSSIE_SQL_2026":
+        if isinstance(node, exp.Extract) and node.name.upper() == "DAYOFWEEK":
+            return exp.DayOfWeekIso(this=node.expression)
+        if isinstance(node, exp.Anonymous) and node.name.upper() == "DATE_PART" and not isinstance(node.parent, exp.Dot):
+            args = node.expressions
+            if len(args) == 2:
+                part, value = args
+                if isinstance(part, exp.Literal) and part.is_string and part.name.upper() == "DAYOFWEEK":
+                    return exp.DayOfWeekIso(this=value)
     if isinstance(node, exp.Anonymous):
         name = str(node.this).upper()
         args = list(node.expressions)
