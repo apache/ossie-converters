@@ -44,7 +44,6 @@ def validate_ossie_field_dialect_expression(
 def validate_ossie_model_metric_dialect_expression(
     ossie_dialect_expression: OssieDialectExpression,
     *,
-    field_names: list[tuple[str, str]],
     ctx: ExportContext,
 ) -> bool:
     """Validate a dialect expression for a model-scoped metric.
@@ -62,7 +61,7 @@ def validate_ossie_model_metric_dialect_expression(
     else:
         for identifier in parsed.expr.find_all(exp.Column):
             pair = (identifier.table, identifier.name)
-            if pair not in field_names:
+            if not ctx.ossie_namespace.has_field(*pair):
                 ctx.error(
                     f"Field expression references field not in semantic model: {pair[0]}.{pair[1]}"
                 )
