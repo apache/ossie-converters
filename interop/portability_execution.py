@@ -198,25 +198,36 @@ def _first_line(exc):
     return str(exc).splitlines()[0] if str(exc) else type(exc).__name__
 
 
-def _portable_text(expression_obj, prefer=None):
-    """Select the grader's portable form, preserving the raw text for execution.
+def _execution_text(expression, prefer=None):
+    """Let the grader choose an eligible key, then read its unnormalized SQL."""
+    core = grader()
+    dialects = core._dialect_map(expression)
+    if prefer not in dialects or prefer not in core.PORTABLE_DIALECTS:
+        prefer = core._authored_tag(dialects)
+    if prefer not in core.PORTABLE_DIALECTS:
+        return None, None
+    return _portable_text(expression, prefer)
 
-    Only top-level sql has the key OSSIE_SQL_2026. The grader assigns a
-    different key to the same name inside nonportable_dialects.
+
+def _portable_text(expression_obj, prefer=None):
+    """Look up raw text by label. Only _execution_text checks eligibility.
+
+    The grader normalizes whitespace even inside literals, so its comparison
+    text cannot be used to execute the selected expression.
     """
     if not isinstance(expression_obj, dict):
         return None, None
     core = grader()
     portable = {}
-    sql = expression_obj.get("sql")
-    if isinstance(sql, str) and sql.strip():
-        portable["OSSIE_SQL_2026"] = sql
     for entry in expression_obj.get("nonportable_dialects") or []:
         if not isinstance(entry, dict):
             continue
-        key = core._entry_key(entry.get("dialect"))
+        key = entry.get("dialect")
         if key in core.PORTABLE_DIALECTS:
             portable[key] = entry.get("expression")
+    sql = expression_obj.get("sql")
+    if isinstance(sql, str) and sql.strip():
+        portable["OSSIE_SQL_2026"] = sql
     if prefer in portable:
         return prefer, portable[prefer]
     if "OSSIE_SQL_2026" in portable:
@@ -229,7 +240,7 @@ def _parse(expression, what, prefer=None):
     import sqlglot
     from sqlglot import exp
 
-    tag, text = _portable_text(expression, prefer)
+    tag, text = _execution_text(expression, prefer)
     if text is None:
         return None
     top_level_sql = tag == "OSSIE_SQL_2026"

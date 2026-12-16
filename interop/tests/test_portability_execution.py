@@ -299,6 +299,23 @@ def test_datediff_keeps_end_first_columns_on_the_default_reader(tag, end_column)
     assert finding.returned_result == finding.authored_result + 1
 
 
+def test_execution_uses_only_a_graded_portable_key_and_keeps_literal_spaces():
+    opaque = {"dialect": "OSSIE_SQL_2026", "expression": "SUM(b)"}
+    expression = {"nonportable_dialects": [opaque]}
+    assert execute._execution_text(expression, "OSSIE_SQL_2026") == (None, None)
+
+    ansi = "SUM(CASE WHEN a = 'x  y' THEN 1 END)"
+    expression["nonportable_dialects"].append({"dialect": "ANSI_SQL", "expression": ansi})
+    expected = ("ANSI_SQL", ansi) if "ANSI_SQL" in grade.PORTABLE_DIALECTS else (None, None)
+    assert execute._execution_text(expression, "OSSIE_SQL_2026") == expected
+
+    sql = "SUM(CASE WHEN a = 'x   y' THEN 2 END)"
+    expression["sql"] = sql
+    assert execute._execution_text(expression) == ("OSSIE_SQL_2026", sql)
+    preferred = expected if "ANSI_SQL" in grade.PORTABLE_DIALECTS else ("OSSIE_SQL_2026", sql)
+    assert execute._execution_text(expression, "ANSI_SQL") == preferred
+
+
 @requires_engine
 @pytest.mark.parametrize("target", ["metric", "field"])
 def test_opaque_ossie_entry_cannot_supply_portable_sql(target):
@@ -364,8 +381,7 @@ def test_the_sql_form_is_ossie_sql_2026_and_shadows_that_entry():
     assert execute._portable_text(expression) == ("OSSIE_SQL_2026", "SUM(c)")
     assert execute._portable_text(expression, "ANSI_SQL") == ("ANSI_SQL", "SUM(a)")
     del expression["sql"]
-    expected = ("ANSI_SQL", "SUM(a)") if "ANSI_SQL" in grade.PORTABLE_DIALECTS else (None, None)
-    assert execute._portable_text(expression) == expected
+    assert execute._portable_text(expression) == ("OSSIE_SQL_2026", "SUM(b)")
     assert execute._portable_text({"sql": "  "}) == (None, None)
 
 
