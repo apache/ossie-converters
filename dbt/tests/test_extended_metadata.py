@@ -148,8 +148,6 @@ class TestExtendedMetadataExport:
 
 class TestExtendedMetadataRoundTrip:
     def test_display_name_and_categorization_label_both_preserved(self) -> None:
-        from ossie_dbt.converter_issues import ConverterIssue, ConverterIssueType
-
         doc = _ossie_doc(
             datasets=[
                 _ossie_dataset(
@@ -164,9 +162,7 @@ class TestExtendedMetadataRoundTrip:
         assert dim.label == "Order Status"
         assert dim.config is not None
         assert dim.config.meta == {"ossie": {"label": "status_cat"}}
-        assert result.issues == [
-            ConverterIssue(ConverterIssueType.CATEGORIZATION_LABEL_LOSS, "status")
-        ]
+        assert result.issues == []
 
         back = MSIToOssieConverter().convert(
             _manifest(semantic_models=[result.output.semantic_models[0]])
@@ -174,6 +170,58 @@ class TestExtendedMetadataRoundTrip:
         field = _fields(back)[0]
         assert field.display_name == "Order Status"
         assert field.label == "status_cat"
+
+    def test_dataset_and_metric_ossie_label_are_not_stripped(self) -> None:
+        from metricflow_semantic_interfaces.implementations.semantic_model import (
+            PydanticNodeRelation,
+            PydanticSemanticModel,
+        )
+        from metricflow_semantic_interfaces.test_utils import default_meta
+
+        meta = {"ossie": {"label": "finance", "note": "keep"}, "owner": "team"}
+        sm = PydanticSemanticModel(
+            name="orders",
+            defaults=None,
+            description=None,
+            node_relation=PydanticNodeRelation(schema_name="analytics", alias="orders_table"),
+            primary_entity=None,
+            metadata=default_meta(),
+            measures=[_measure("revenue", agg=AggregationType.SUM, expr="amount")],
+            config=PydanticSemanticLayerElementConfig(meta=meta),
+        )
+        metric = _simple_metric(
+            "revenue",
+            "revenue",
+            config=PydanticSemanticLayerElementConfig(meta=dict(meta)),
+        )
+        result = MSIToOssieConverter().convert(
+            _manifest(semantic_models=[sm], metrics=[metric])
+        ).output
+
+        assert result.datasets[0].nonportable_extensions is not None
+        assert result.datasets[0].nonportable_extensions[0].data == {"meta": meta}
+        assert result.metrics is not None
+        assert result.metrics[0].nonportable_extensions is not None
+        assert result.metrics[0].nonportable_extensions[0].data == {"meta": meta}
+
+    def test_non_string_group_label_stays_in_stash(self) -> None:
+        sm = semantic_model_with_guaranteed_meta(
+            name="orders",
+            dimensions=[
+                _dimension(
+                    "status",
+                    config=PydanticSemanticLayerElementConfig(
+                        meta={"group_labels": ["A", "B"], "group_label": 123}
+                    ),
+                )
+            ],
+        )
+        field = _fields(MSIToOssieConverter().convert(_manifest(semantic_models=[sm])).output)[0]
+
+        assert field.extended_metadata is not None
+        assert field.extended_metadata.group_labels == ["A", "B"]
+        assert field.nonportable_extensions is not None
+        assert field.nonportable_extensions[0].data == {"meta": {"group_label": 123}}
 
     def test_extended_metadata_restores_config_meta(self) -> None:
         doc = _ossie_doc(

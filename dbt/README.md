@@ -170,7 +170,10 @@ are mapped first-class rather than left only in that stash:
   appended if it is not already in the list
 - When an Ossie field has both `display_name` and a different categorization
   `label`, MSI gets `display_name` as its label and the categorization value is
-  kept under `config.meta.ossie.label` (with `CATEGORIZATION_LABEL_LOSS`)
+  kept under `config.meta.ossie.label` (stripped from the stash only on fields
+  that actually lifted it; semantic-model and metric `ossie.label` is left alone)
+- A non-string `group_label` alongside a valid `group_labels` list stays in the
+  stash rather than being dropped
 - Vendor-specific keys such as `looker_group_label` and `value_format` stay in
   the meta stash until a later Ossie part covers them
 

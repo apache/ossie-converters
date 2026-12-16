@@ -398,26 +398,22 @@ class OssieToMSIConverter:
         config: Optional[PydanticSemanticLayerElementConfig],
         display_name: Optional[str],
         label: Optional[str],
-        element_name: str,
-    ) -> Tuple[Optional[PydanticSemanticLayerElementConfig], List[ConverterIssue]]:
+    ) -> Optional[PydanticSemanticLayerElementConfig]:
         """Keep Ossie categorization `label` when `display_name` takes the MSI label slot.
 
         MetricFlow has a single `label`. Ossie `display_name` is the dbt display label;
         Ossie `label` is categorization (apache/ossie#287). When both are set and differ,
         MSI gets `display_name` and the categorization value is stored under
-        `config.meta.ossie.label` so it is not dropped silently.
+        `config.meta.ossie.label` so it is not dropped.
         """
         if not (display_name and label and display_name != label):
-            return config, []
+            return config
         meta: Dict[str, Any] = dict(config.meta) if config is not None and config.meta else {}
         ossie_meta = meta.get("ossie")
         ossie_meta = dict(ossie_meta) if isinstance(ossie_meta, dict) else {}
         ossie_meta["label"] = label
         meta["ossie"] = ossie_meta
-        return (
-            cls._with_meta(config, meta),
-            [ConverterIssue(ConverterIssueType.CATEGORIZATION_LABEL_LOSS, element_name)],
-        )
+        return cls._with_meta(config, meta)
 
     @staticmethod
     def _build_key_sets(dataset: OssieDataset, ossie_sm: OssieSemanticModel) -> _KeySets:
@@ -474,10 +470,7 @@ class OssieToMSIConverter:
         """
         config, issues = self._config_from_custom_extensions(field.nonportable_extensions, field.name, field.datatype)
         config = self._merge_extended_metadata_into_config(config, field.extended_metadata)
-        config, label_issues = self._config_preserving_categorization_label(
-            config, field.display_name, field.label, field.name
-        )
-        issues.extend(label_issues)
+        config = self._config_preserving_categorization_label(config, field.display_name, field.label)
         label = self._msi_label(field.display_name, field.label)
         key_name = field.name.casefold()
         if key_name in primary_key_cols:
