@@ -46,6 +46,9 @@ _ISSUE_REASON: dict[ConverterIssueType, str] = {
         "Ossie expressions cannot represent time-spine null filling "
         "(join_to_timespine / fill_nulls_with); the aggregation was preserved"
     ),
+    ConverterIssueType.FOREIGN_ENTITY_RELATIONSHIP_LOSS: (
+        "both join fields export as FOREIGN entities, so the importer cannot reconstruct their direct relationship"
+    ),
     ConverterIssueType.NON_PORTABLE_METRIC_SEMANTICS: (
         "the metric uses window, grain, offset, time-spine, non-additive dimension, or conversion semantics "
         "that Ossie cannot represent in an expression string"
