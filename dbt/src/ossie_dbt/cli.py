@@ -84,6 +84,11 @@ _ISSUE_REASON: dict[ConverterIssueType, str] = {
         "no single aggregation time dimension could be carried across, and the converter does not guess one, "
         "so MetricFlow cannot tell which time dimension the metric aggregates on"
     ),
+    ConverterIssueType.CATEGORIZATION_LABEL_LOSS: (
+        "the field has both display_name and a different Ossie label; MetricFlow only has one label slot, "
+        "so display_name became the MSI label and the Ossie categorization label was kept under "
+        "config.meta.ossie.label"
+    ),
 }
 
 _DROPPED_ISSUE_TYPES = {

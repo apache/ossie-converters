@@ -374,6 +374,7 @@ class MSIToOssieConverter:
             dimension=OssieDimension(is_time=is_time),
             # dbt `label` is a display name; Ossie `label` is categorization (apache/ossie#287).
             display_name=dim.label,
+            label=self._categorization_label_from_meta(dim.config),
             description=dim.description,
             datatype=self._resolve_datatype(dim.datatype, dim.config),
             extended_metadata=extended,
@@ -409,6 +410,7 @@ class MSIToOssieConverter:
             name=entity.name,
             expression=self._make_expression(expr),
             display_name=entity.label,
+            label=self._categorization_label_from_meta(entity.config),
             description=entity.description,
             datatype=self._resolve_datatype(None, entity.config),
             extended_metadata=extended,
@@ -423,11 +425,23 @@ class MSIToOssieConverter:
             name=measure.name,
             expression=self._make_expression(expr),
             display_name=measure.label,
+            label=self._categorization_label_from_meta(measure.config),
             description=measure.description,
             datatype=self._resolve_datatype(None, measure.config),
             extended_metadata=extended,
             nonportable_extensions=self._custom_extensions_from_meta(measure.config, strip_keys=meta_keys),
         )
+
+    @staticmethod
+    def _categorization_label_from_meta(config: Optional[SemanticLayerElementConfig]) -> Optional[str]:
+        """Ossie categorization `label` stashed under `config.meta.ossie.label` on import."""
+        if config is None or not config.meta:
+            return None
+        ossie_meta = config.meta.get("ossie")
+        if not isinstance(ossie_meta, dict):
+            return None
+        label = ossie_meta.get("label")
+        return label if isinstance(label, str) and label else None
 
     @staticmethod
     def _enum_or_none(enum_cls: Any, value: Any) -> Any:
@@ -440,13 +454,23 @@ class MSIToOssieConverter:
 
     @classmethod
     def _group_labels_from_meta(cls, meta: Dict[str, Any]) -> Optional[List[str]]:
+        """Merge `group_labels` and `group_label` without dropping either.
+
+        A list under `group_labels` is the base. A string `group_label` is appended
+        when it is not already in that list, so authors who set both do not lose the
+        singular value.
+        """
+        labels: List[str] = []
         raw_labels = meta.get("group_labels")
         if isinstance(raw_labels, list) and all(isinstance(item, str) and item for item in raw_labels):
-            return list(raw_labels)
+            labels.extend(raw_labels)
+        elif raw_labels is not None:
+            # Malformed list: do not treat group_label as a substitute; leave both in the stash.
+            return None
         group_label = meta.get("group_label")
-        if isinstance(group_label, str) and group_label:
-            return [group_label]
-        return None
+        if isinstance(group_label, str) and group_label and group_label not in labels:
+            labels.append(group_label)
+        return labels or None
 
     @classmethod
     def _field_extended_metadata_from_meta(
@@ -530,6 +554,14 @@ class MSIToOssieConverter:
         if config is None or not config.meta:
             return None
         meta = {key: value for key, value in config.meta.items() if key not in strip_keys}
+        # Categorization Ossie labels live first-class on the field; drop the stash copy only.
+        ossie_meta = meta.get("ossie")
+        if isinstance(ossie_meta, dict) and "label" in ossie_meta:
+            ossie_meta = {key: value for key, value in ossie_meta.items() if key != "label"}
+            if ossie_meta:
+                meta["ossie"] = ossie_meta
+            else:
+                meta.pop("ossie", None)
         if not meta:
             return None
         # YAML-parsed meta can hold datetime.date, which extension data rejects.

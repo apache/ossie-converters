@@ -67,6 +67,24 @@ class TestDisplayNameExport:
 
 
 class TestExtendedMetadataExport:
+    def test_group_label_appended_when_group_labels_also_set(self) -> None:
+        sm = semantic_model_with_guaranteed_meta(
+            name="orders",
+            dimensions=[
+                _dimension(
+                    "status",
+                    config=PydanticSemanticLayerElementConfig(
+                        meta={"group_label": "X", "group_labels": ["A", "B"]}
+                    ),
+                )
+            ],
+        )
+        field = _fields(MSIToOssieConverter().convert(_manifest(semantic_models=[sm])).output)[0]
+
+        assert field.extended_metadata is not None
+        assert field.extended_metadata.group_labels == ["A", "B", "X"]
+        assert field.nonportable_extensions is None
+
     def test_hidden_and_group_label_lifted_from_dimension_meta(self) -> None:
         sm = semantic_model_with_guaranteed_meta(
             name="orders",
@@ -129,6 +147,34 @@ class TestExtendedMetadataExport:
 
 
 class TestExtendedMetadataRoundTrip:
+    def test_display_name_and_categorization_label_both_preserved(self) -> None:
+        from ossie_dbt.converter_issues import ConverterIssue, ConverterIssueType
+
+        doc = _ossie_doc(
+            datasets=[
+                _ossie_dataset(
+                    "orders",
+                    fields=[_ossie_field("status", display_name="Order Status", label="status_cat")],
+                )
+            ]
+        )
+        result = OssieToMSIConverter().convert(doc)
+        dim = result.output.semantic_models[0].dimensions[0]
+
+        assert dim.label == "Order Status"
+        assert dim.config is not None
+        assert dim.config.meta == {"ossie": {"label": "status_cat"}}
+        assert result.issues == [
+            ConverterIssue(ConverterIssueType.CATEGORIZATION_LABEL_LOSS, "status")
+        ]
+
+        back = MSIToOssieConverter().convert(
+            _manifest(semantic_models=[result.output.semantic_models[0]])
+        ).output
+        field = _fields(back)[0]
+        assert field.display_name == "Order Status"
+        assert field.label == "status_cat"
+
     def test_extended_metadata_restores_config_meta(self) -> None:
         doc = _ossie_doc(
             datasets=[

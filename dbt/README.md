@@ -164,7 +164,13 @@ are mapped first-class rather than left only in that stash:
   `desired_direction`, `default_aggregation`, `default_time_granularity`)
 - Keys lifted into `extended_metadata` are omitted from the `DBT` meta stash so
   they are not duplicated; the reverse converter restores them to `config.meta`
-  (a single `group_labels` entry becomes `group_label`)
+  (a single `group_labels` entry becomes `group_label`, which is the usual dbt
+  shape; multiple entries stay as `group_labels`)
+- When both `group_label` and `group_labels` are set, the singular value is
+  appended if it is not already in the list
+- When an Ossie field has both `display_name` and a different categorization
+  `label`, MSI gets `display_name` as its label and the categorization value is
+  kept under `config.meta.ossie.label` (with `CATEGORIZATION_LABEL_LOSS`)
 - Vendor-specific keys such as `looker_group_label` and `value_format` stay in
   the meta stash until a later Ossie part covers them
 
