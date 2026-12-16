@@ -287,3 +287,16 @@ def test_analysis_failure_does_not_add_duplicate_problem(ctx: ExportContext) -> 
 
     assert result is None
     assert ctx.problems == initial_problems
+
+
+def test_quoted_lowercase_references(ctx: ExportContext) -> None:
+    metrics = [
+        Quick.metric("quoted_dataset", "Integer", 'SUM("bar".baz)'),
+        Quick.metric("quoted_field", "Integer", 'SUM(bar."baz")'),
+    ]
+
+    analyses = [analyze_ossie_metric(metric, ctx=ctx) for metric in metrics]
+
+    # Quoted lowercase identifiers should not match unquoted declarations.
+    assert all(analysis is not None for analysis in analyses)
+    assert problems_snapshot(ctx.problems) == snapshot("")

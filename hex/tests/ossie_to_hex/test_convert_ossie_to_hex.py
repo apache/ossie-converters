@@ -779,3 +779,43 @@ resources:
     visibility: internal
 """)
     assert problems_snapshot(problems, include_causes=True) == snapshot("")
+
+
+def test_metric_reference_with_different_case(tmp_path: Path) -> None:
+    orders = Quick.dataset("orders", "public.orders", [("amount", "Integer", "amount")])
+    metrics = [
+        Quick.metric("uppercase_dataset", "Integer", "SUM(ORDERS.amount)"),
+        Quick.metric("uppercase_field", "Integer", "SUM(orders.AMOUNT)"),
+        Quick.metric("quoted", "Integer", 'SUM("ORDERS"."AMOUNT")'),
+    ]
+    sales = Quick.semantic_model("sales", [orders], metrics, [])
+    source = tmp_path / "model.yml"
+    data = sales.model_dump(mode="json", exclude_none=True)
+    source.write_text(dump_yaml(data), encoding="utf-8")
+
+    project, problems = convert_ossie_to_hex(source)
+
+    assert project is not None
+    model = project.resources[0]
+    assert isinstance(model, HexModel)
+    # All three references should resolve to orders.amount.
+    assert model.measures == []
+    assert problems_snapshot(problems, include_causes=True) == snapshot("""\
+[ERROR] Field expression references field not in semantic model: ORDERS.amount
+Cause: ['metrics', 'uppercase_dataset', 'expression', 'sql']
+
+[ERROR] Field expression references field not in semantic model: orders.AMOUNT
+Cause: ['metrics', 'uppercase_field', 'expression', 'sql']
+
+[ERROR] Field expression references field not in semantic model: ORDERS.AMOUNT
+Cause: ['metrics', 'quoted', 'expression', 'sql']
+
+[ERROR] Unable to resolve all references to Hex IDs
+Cause: ['metrics', 'uppercase_dataset', 'expression']
+
+[ERROR] Unable to resolve all references to Hex IDs
+Cause: ['metrics', 'uppercase_field', 'expression']
+
+[ERROR] Unable to resolve all references to Hex IDs
+Cause: ['metrics', 'quoted', 'expression']\
+""")
