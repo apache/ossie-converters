@@ -377,14 +377,24 @@ class OssieToMSIConverter:
 
         issues = []
         for name, entries in by_name.items():
+            # A common key such as "id" can imply hundreds of extra pairs.
+            examples = []
+            count = 0
             for (left, a), (right, b) in combinations(entries, 2):
                 if left == right or a.type == b.type == EntityType.FOREIGN:
                     continue
                 if frozenset({(left.lower(), name), (right.lower(), name)}) in declared:
                     continue
-                first, second = sorted((f"{left}.{a.name}", f"{right}.{b.name}"))
+                count += 1
+                if len(examples) < 3:
+                    first, second = sorted((f"{left}.{a.name}", f"{right}.{b.name}"))
+                    examples.append(f"{first} = {second}")
+            if count:
+                if count > len(examples):
+                    examples.append(f"and {count - len(examples)} more")
                 issues.append(ConverterIssue(
-                    ConverterIssueType.IMPLICIT_ENTITY_RELATIONSHIP, f"entity pair {first} and {second}"
+                    ConverterIssueType.IMPLICIT_ENTITY_RELATIONSHIP,
+                    f"entity '{name}' ({', '.join(examples)})",
                 ))
         return issues
 

@@ -25,7 +25,7 @@ import yaml
 from pydantic import ValidationError
 
 from ossie_dbt import cli
-from tests.helpers import _ossie_dataset, _ossie_doc, _ossie_field, _ossie_metric
+from tests.helpers import _ossie_dataset, _ossie_doc, _ossie_field, _ossie_metric, _ossie_relationship
 
 
 def _run_cli(argv: list[str], monkeypatch: pytest.MonkeyPatch) -> None:
@@ -142,3 +142,29 @@ def test_export_rejects_python_relationship_key(tmp_path: Path, monkeypatch: pyt
     with pytest.raises(ValidationError, match=r"relationships\.0\.from"):
         _run_cli(["ossie-to-msi", "-i", str(model), "-o", str(output)], monkeypatch)
     assert not output.exists()
+
+
+def test_composite_relationship_warns_about_the_single_column_join(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    keys = ["tenant_id", "region"]
+    document = _ossie_doc(
+        datasets=[
+            _ossie_dataset("orders", fields=[_ossie_field(k) for k in keys]),
+            _ossie_dataset("tenant", fields=[_ossie_field(k) for k in keys], primary_key=["tenant_id"]),
+        ],
+        relationships=[_ossie_relationship("tenant_region", "orders", "tenant", keys, keys)],
+    )
+    source = tmp_path / "model.yaml"
+    manifest = tmp_path / "manifest.json"
+    returned = tmp_path / "returned.yaml"
+    source.write_text(document.to_ossie_yaml(), encoding="utf-8")
+    _run_cli(["ossie-to-msi", "-i", str(source), "-o", str(manifest)], monkeypatch)
+    warning = capsys.readouterr().err
+    assert "IMPLICIT_ENTITY_RELATIONSHIP" in warning
+    assert "orders.tenant_id" in warning and "tenant.tenant_id" in warning
+    assert "single-column" in warning
+
+    _run_cli(["msi-to-ossie", "-i", str(manifest), "-o", str(returned)], monkeypatch)
+    [link] = yaml.safe_load(returned.read_text(encoding="utf-8"))["relationships"]
+    assert link["from_columns"] == link["to_columns"] == ["tenant_id"]

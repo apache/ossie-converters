@@ -126,12 +126,13 @@ dataset keys. On conversion back to Ossie, a shared entity that is PRIMARY or
 UNIQUE in both datasets produces `OneToOne`. A FOREIGN-to-PRIMARY/UNIQUE pair
 uses the default `ManyToOne` direction.
 
-**Ossie → MSI** reports `IMPLICIT_ENTITY_RELATIONSHIP` for each extra link
-that shared entity names would create on reimport. For example, if both
-`customer` and `archive` declare a primary key named `customer_id`, an order
-linked only to `customer` also gains a path to `archive`. The warning names
-both endpoints and leaves the manifest unchanged. Give unrelated keys distinct
-logical names while retaining their physical column expressions.
+**Ossie → MSI** reports `IMPLICIT_ENTITY_RELATIONSHIP` once per shared entity
+name that would introduce extra single-column joins on reimport. For example,
+a declared join on `(tenant_id, region)` can become a join on `tenant_id` alone
+when the target uses `tenant_id` as its primary key. The warning lists up to
+three affected pairs and counts any others. It leaves the manifest unchanged.
+Give unrelated keys distinct logical names while retaining their physical
+column expressions.
 
 A RATIO metric becomes `(numerator) / NULLIF(denominator, 0)`: MetricFlow returns NULL for a group whose
 denominator is 0, and the Ossie expression does the same rather than leave division by zero to the engine.

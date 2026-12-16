@@ -77,8 +77,8 @@ _ISSUE_REASON: dict[ConverterIssueType, str] = {
         "was restored to config.meta"
     ),
     ConverterIssueType.IMPLICIT_ENTITY_RELATIONSHIP: (
-        "the shared entity name implies a relationship absent from the Ossie model. "
-        "Give unrelated keys distinct logical names to prevent the extra join"
+        "reimport infers single-column joins that the Ossie model does not declare. "
+        "Give unrelated keys distinct logical names to prevent extra joins"
     ),
     ConverterIssueType.TIME_SPINE_LOSS: (
         "the Ossie model carries no DBT time spine, so the manifest has none and MetricFlow cannot load it; "
