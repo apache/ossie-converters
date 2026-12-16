@@ -132,6 +132,57 @@ def postgres_weekday_sql(sql: str) -> str:
     return sql
 
 
+_POSTGRES_EXTRACTION_CALLS = {"YEAR", "QUARTER", "MONTH", "DAY", "DAYOFYEAR", "HOUR", "MINUTE", "SECOND"}
+
+
+def postgres_extraction_sql(sql: str) -> str:
+    """Rewrite unqualified, single-argument date calls without re-rendering the SQL."""
+    if "(" not in sql:
+        return sql
+    try:
+        tokens = sqlglot.tokenize(sql)
+    except sqlglot.errors.TokenError:
+        return sql
+
+    # Match parentheses so a comma inside COALESCE, for example, belongs
+    # to that call rather than the surrounding YEAR.
+    stack = []
+    edits = {}
+    for i, token in enumerate(tokens):
+        if token.token_type == TokenType.L_PAREN:
+            stack.append(i)
+        elif token.token_type == TokenType.COMMA and stack:
+            stack[-1] = None
+        elif token.token_type == TokenType.R_PAREN and stack:
+            left = stack.pop()
+            if left is None or left == 0 or i == left + 1:
+                continue
+            if left >= 2 and tokens[left - 2].token_type == TokenType.DOT:
+                continue
+            call = tokens[left - 1]
+            name = sql[call.start:call.end + 1].upper()
+            if name not in _POSTGRES_EXTRACTION_CALLS:
+                continue
+            part = "DOY" if name == "DAYOFYEAR" else name
+            edits[left - 1] = "EXTRACT"
+            edits[left] = f"({part} FROM "
+            if name == "SECOND":
+                # PostgreSQL includes fractional seconds. An integer cast would round.
+                edits[left - 1] = "FLOOR(EXTRACT"
+                edits[i] = "))"
+
+    if not edits:
+        return sql
+    parts = []
+    start = 0
+    for i in sorted(edits):
+        token = tokens[i]
+        parts.extend((sql[start:token.start], edits[i]))
+        start = token.end + 1
+    parts.append(sql[start:])
+    return "".join(parts)
+
+
 def _is_single_call_body(body: str) -> bool:
     """Checks whether the parentheses in ``body`` are balanced, that is,
     whether the parentheses around it belong to one function call."""
