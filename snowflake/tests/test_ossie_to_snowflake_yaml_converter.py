@@ -435,7 +435,7 @@ class TestExtractExpression:
         with pytest.warns(UserWarning, match="BIGQUERY to SNOWFLAKE"):
             assert _extract_expression(expr, "region") == 'UPPER("Region Name")'
 
-    def test_snowflake_preferred_over_ossie_sql_2026(self):
+    def test_opaque_entry_does_not_shadow_snowflake(self):
         expr = {
             "nonportable_dialects": [
                 {"dialect": "OSSIE_SQL_2026", "expression": "ossie_expr"},
@@ -444,7 +444,7 @@ class TestExtractExpression:
         }
         assert _extract_expression(expr, "f") == "snow_expr"
 
-    def test_ansi_preferred_over_ossie_sql_2026(self):
+    def test_opaque_entry_does_not_shadow_ansi(self):
         expr = {
             "nonportable_dialects": [
                 {"dialect": "OSSIE_SQL_2026", "expression": "ossie_expr"},
