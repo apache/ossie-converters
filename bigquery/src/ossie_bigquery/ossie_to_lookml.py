@@ -60,7 +60,23 @@ class _OssieSQL(sqlglot.Dialect):
         }
 
 
-_SQLGLOT_DIALECTS = {"BIGQUERY": "bigquery", "ANSI_SQL": None, "OSSIE_SQL_2026": _OssieSQL}
+def _quoted_column(arg):
+    return isinstance(arg, exp.Column) and isinstance(arg.this, exp.Identifier) and arg.this.quoted
+
+
+def _ansi_datediff(args):
+    # The default DateDiff builder turns a quoted end column into an uppercase unit.
+    if len(args) == 3 and _quoted_column(args[2]) and _interval_part_name(args[0]):
+        return exp.Anonymous(this="DATEDIFF", expressions=args)
+    return sqlglot.Dialect.parser_class.FUNCTIONS["DATEDIFF"](args)
+
+
+class _AnsiSQL(sqlglot.Dialect):
+    class Parser(sqlglot.Dialect.parser_class):
+        FUNCTIONS = {**sqlglot.Dialect.parser_class.FUNCTIONS, "DATEDIFF": _ansi_datediff}
+
+
+_SQLGLOT_DIALECTS = {"BIGQUERY": "bigquery", "ANSI_SQL": _AnsiSQL, "OSSIE_SQL_2026": _OssieSQL}
 
 # Ossie DATEADD/DATEDIFF take a unit as the first argument. sqlglot's default
 # reader treats that unit as a column, so _qualify would emit ${TABLE}.day and
@@ -738,7 +754,9 @@ def _ambiguous_ansi_datediff(sql):
             continue
         args = call.expressions
         if len(args) == 3 and _interval_part_name(args[0]) and _interval_part_name(args[2]):
-            return True
+            # Exactly one quoted identifier leaves only one possible unit.
+            if _quoted_column(args[0]) == _quoted_column(args[2]):
+                return True
     return False
 
 
@@ -883,6 +901,8 @@ def _normalize_ossie_date_function(node, original, dialect):
         # Default reader: DATEDIFF(day, start, end) has this=day (a column)
         # and unit=END_DATE. Skip on BIGQUERY so DATE_DIFF(day, first_day,
         # ISOWEEK) stays a column named day.
+        if dialect == "ANSI_SQL" and _quoted_column(node.this):
+            return node
         part = _interval_part_name(node.this)
         if part and not _date_part_name(node.args.get("unit")):
             end = _end_from_unit(

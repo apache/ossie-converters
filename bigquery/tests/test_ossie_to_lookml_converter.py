@@ -1202,6 +1202,30 @@ class TestSourceDialects:
         assert "dimension: span" not in view
         assert "dimension: start_date" in view
 
+    @pytest.mark.parametrize("column", ["day", "Month", "year", "hour"])
+    def test_ansi_datediff_quoted_end_is_a_column(self, column):
+        span = _field("span", expr=f'DATEDIFF(week, start_date, "{column}")')
+        span["expression"]["sql"] = "42"
+        fields = [_field("start_date", datatype="Date"), _field(column, datatype="Date"), span]
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            view = convert_ossie_to_lookml(_model([_dataset("t", fields)]))
+        assert f"sql: DATE_DIFF(${{TABLE}}.`{column}`, ${{TABLE}}.start_date, WEEK(MONDAY)) ;;" in view
+
+    def test_ansi_datediff_quoted_first_column_keeps_unit_last(self):
+        span = _field("span", expr='DATEDIFF("week", start_date, DAY)')
+        fields = [_field("start_date", datatype="Date"), _field("week", datatype="Date"), span]
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            view = convert_ossie_to_lookml(_model([_dataset("t", fields)]))
+        assert "sql: DATE_DIFF(${TABLE}.`week`, ${TABLE}.start_date, DAY) ;;" in view
+
+    def test_ansi_datediff_both_unit_names_quoted_still_skips(self):
+        span = _field("span", expr='DATEDIFF("week", start_date, "day")')
+        with pytest.warns(UserWarning, match="Skipping .*span.*ANSI_SQL.*DATEDIFF"):
+            view = convert_ossie_to_lookml(_model([_dataset("t", [_field("start_date"), span])]))
+        assert "dimension: span" not in view
+
     def test_ambiguous_ansi_datediff_cannot_fall_back_to_an_opaque_entry(self):
         span = _field("span", expr="DATEDIFF(week, start_date, day)")
         span["expression"]["sql"] = "  "
