@@ -54,6 +54,9 @@ _ISSUE_REASON: dict[ConverterIssueType, str] = {
         "its expression is a constant such as SUM(1), which has no column to say which semantic model it "
         "counts; with more than one dataset, converting it back to dbt will refuse it"
     ),
+    ConverterIssueType.COMPOSITE_RELATIONSHIP_LOSS: (
+        "exporting columns as separate entities cannot preserve a multi-column join as one relationship"
+    ),
     ConverterIssueType.ROW_COUNT_METRIC_DROPPED: (
         "a row count or constant aggregate (COUNT(*), SUM(1), ...) did not identify exactly one dataset "
         "(qualify a COUNT(*) as COUNT(<dataset>.*)), or has no sensible translation at all, such as "
