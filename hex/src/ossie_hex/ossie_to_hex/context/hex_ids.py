@@ -19,7 +19,9 @@ from collections.abc import MutableMapping
 from dataclasses import dataclass, field
 
 from ...hex import HexEntityId
+from ...ossie import OssieDialectName
 from ...ossie.namespace import OssieNamespace
+from ...util.parse_sql import exp
 
 
 @dataclass
@@ -60,6 +62,26 @@ class ExportHexIds:
         if declared_field_name is None:
             return None
         return self.for_field(dataset_name, declared_field_name)
+
+    def resolve_column(
+        self, column: exp.Column, *, dialect: OssieDialectName
+    ) -> tuple[str, str] | None:
+        """Resolve a SQL reference for metric assignment.
+
+        Metric assignment uses the declared names because the dimension ID
+        can change when the namespace is finalized.
+
+        Returns:
+            ``(dataset_name, field_name)`` as declared in the Ossie model,
+            or ``None`` if the reference is unresolved or either name lacks a Hex ID.
+        """
+        pair = self.ossie_namespace.resolve_column(column, dialect=dialect)
+        if pair is None:
+            return None
+        dataset, field = pair
+        if self.for_dataset(dataset) is None or self.for_field(dataset, field) is None:
+            return None
+        return pair
 
     def set_for_metric(self, name: str, hex_id: HexEntityId) -> None:
         self.metrics[name] = hex_id

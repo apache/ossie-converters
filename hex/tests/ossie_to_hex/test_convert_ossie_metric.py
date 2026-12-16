@@ -42,6 +42,7 @@ from tests.utils import problems_snapshot
 def ctx() -> ExportContext:
     ctx = ExportContext()
     ctx._set_dialects(None, "duckdb")
+    ctx.ossie_namespace.add_field("bar", "baz")
     ctx.hex_ids.set_for_dataset("bar", "bar")
     ctx.hex_ids.set_for_field("bar", "baz", "baz")
     ctx.hex_ids.set_for_metric("foo", "foo")
@@ -177,6 +178,7 @@ def test_analyzes_expression_with_one_reference(ctx: ExportContext) -> None:
 def test_analyzes_expression_with_two_references(ctx: ExportContext) -> None:
     foo = Quick.metric("foo", "Integer", "bar.baz + baz.qux")
 
+    ctx.ossie_namespace.add_field("baz", "qux")
     ctx.hex_ids.set_for_dataset("baz", "baz")
     ctx.hex_ids.set_for_field("baz", "qux", "qux")
 
@@ -192,8 +194,10 @@ def test_analyzes_expression_with_two_references(ctx: ExportContext) -> None:
 def test_analyzes_expression_with_many_references(ctx: ExportContext) -> None:
     foo = Quick.metric("foo", "Integer", "bar.baz + baz.qux + qux.corge")
 
+    ctx.ossie_namespace.add_field("baz", "qux")
     ctx.hex_ids.set_for_dataset("baz", "baz")
     ctx.hex_ids.set_for_field("baz", "qux", "qux")
+    ctx.ossie_namespace.add_field("qux", "corge")
     ctx.hex_ids.set_for_dataset("qux", "qux")
     ctx.hex_ids.set_for_field("qux", "corge", "corge")
 
@@ -272,7 +276,7 @@ def test_analysis_failure_reports_problem(ctx: ExportContext) -> None:
 
     assert analysis is None
     assert problems_snapshot(ctx.problems, include_causes=True) == snapshot("""\
-[ERROR] Unable to resolve all references to Hex IDs
+[ERROR] Unable to resolve field bar.missing to a Hex ID
 Cause: ['invalid', 'expression']""")
 
 
@@ -297,6 +301,54 @@ def test_quoted_lowercase_references(ctx: ExportContext) -> None:
 
     analyses = [analyze_ossie_metric(metric, ctx=ctx) for metric in metrics]
 
-    # Quoted lowercase identifiers should not match unquoted declarations.
-    assert all(analysis is not None for analysis in analyses)
-    assert problems_snapshot(ctx.problems) == snapshot("")
+    assert all(analysis is None for analysis in analyses)
+    assert problems_snapshot(ctx.problems) == snapshot("""\
+[ERROR] Unable to resolve field "bar".baz to a Hex ID
+
+[ERROR] Unable to resolve field bar."baz" to a Hex ID\
+""")
+
+
+def test_analysis_groups_references_by_declared_dataset(ctx: ExportContext) -> None:
+    ctx.ossie_namespace.add_field("bar", "Order ID")
+    ctx.hex_ids.set_for_field("bar", "Order ID", "order_id")
+    foo = Quick.metric("foo", "Integer", 'SUM(BAR.baz) / COUNT(bar."Order ID")')
+
+    analysis = analyze_ossie_metric(foo, ctx=ctx)
+
+    assert analysis is not None
+    assert analysis.dataset_names == ("bar",)
+    assert not ctx.problems
+
+
+def test_ambiguous_metric_references(ctx: ExportContext) -> None:
+    ctx.ossie_namespace.add_field("bar", "Baz")
+    ctx.hex_ids.set_for_field("bar", "Baz", "baz_2")
+    metrics = [
+        Quick.metric("lowercase", "Integer", "SUM(bar.baz)"),
+        Quick.metric("uppercase", "Integer", "SUM(BAR.BAZ)"),
+        Quick.metric("quoted", "Integer", 'SUM("BAR"."BAZ")'),
+    ]
+
+    analyses = [analyze_ossie_metric(metric, ctx=ctx) for metric in metrics]
+
+    assert all(analysis is None for analysis in analyses)
+    assert problems_snapshot(ctx.problems) == snapshot("""\
+[ERROR] Ambiguous field reference: bar.baz
+
+[ERROR] Ambiguous field reference: BAR.BAZ
+
+[ERROR] Ambiguous field reference: "BAR"."BAZ"\
+""")
+
+
+def test_declared_field_without_a_hex_id(ctx: ExportContext) -> None:
+    ctx.ossie_namespace.add_field("bar", "amount")
+    foo = Quick.metric("foo", "Integer", "SUM(bar.AMOUNT)")
+
+    analysis = analyze_ossie_metric(foo, ctx=ctx)
+
+    assert analysis is None
+    assert problems_snapshot(ctx.problems) == snapshot(
+        "[ERROR] Unable to resolve field bar.AMOUNT to a Hex ID"
+    )

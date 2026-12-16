@@ -798,24 +798,9 @@ def test_metric_reference_with_different_case(tmp_path: Path) -> None:
     assert project is not None
     model = project.resources[0]
     assert isinstance(model, HexModel)
-    # All three references should resolve to orders.amount.
-    assert model.measures == []
-    assert problems_snapshot(problems, include_causes=True) == snapshot("""\
-[ERROR] Field expression references field not in semantic model: ORDERS.amount
-Cause: ['metrics', 'uppercase_dataset', 'expression', 'sql']
-
-[ERROR] Field expression references field not in semantic model: orders.AMOUNT
-Cause: ['metrics', 'uppercase_field', 'expression', 'sql']
-
-[ERROR] Field expression references field not in semantic model: ORDERS.AMOUNT
-Cause: ['metrics', 'quoted', 'expression', 'sql']
-
-[ERROR] Unable to resolve all references to Hex IDs
-Cause: ['metrics', 'uppercase_dataset', 'expression']
-
-[ERROR] Unable to resolve all references to Hex IDs
-Cause: ['metrics', 'uppercase_field', 'expression']
-
-[ERROR] Unable to resolve all references to Hex IDs
-Cause: ['metrics', 'quoted', 'expression']\
-""")
+    assert {measure.id: measure.func_sql for measure in model.measures} == {
+        "uppercase_dataset": "SUM(${amount})",
+        "uppercase_field": "SUM(${amount})",
+        "quoted": "SUM(${amount})",
+    }
+    assert problems_snapshot(problems, include_causes=True) == snapshot("")
