@@ -119,6 +119,10 @@ manifest_json = result.output.model_dump_json(by_alias=True, exclude_none=True, 
 On export, primary, unique and foreign keys match declared field names
 case-insensitively. The entity keeps the field's spelling and source expression.
 
+If either field of a single-column relationship is missing from its dataset's
+exported entities, the converter reports `MISSING_RELATIONSHIP_ENTITY` with
+the relationship name. It does not infer a key.
+
 Relationship cardinality determines which side becomes a FOREIGN entity. A
 `OneToMany` relationship uses its `to` side, while `ManyToOne` and omitted
 cardinality use the `from` side. PRIMARY and UNIQUE entities follow the declared
