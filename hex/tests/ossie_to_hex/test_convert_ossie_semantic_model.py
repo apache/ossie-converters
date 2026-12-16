@@ -31,6 +31,7 @@ from ossie_hex.ossie_to_hex.context import ExportContext
 from ossie_hex.ossie_to_hex.convert_ossie_semantic_model import (
     convert_ossie_semantic_model,
 )
+from ossie_hex.ossie_to_hex.load_ossie_namespace import load_ossie_namespace
 from tests.ossie_to_hex.utils import Quick
 from tests.utils import problems_snapshot
 
@@ -103,6 +104,7 @@ def test_preserves_name(ctx: ExportContext, orders: OssieDataset) -> None:
     name = "sales"
     semantic_model = OssieSemanticModel(name=name, datasets=[orders])
 
+    load_ossie_namespace(semantic_model, ctx=ctx)
     result = convert_ossie_semantic_model(semantic_model, ctx=ctx)
 
     assert result.name == name
@@ -115,6 +117,7 @@ def test_warns_about_description(ctx: ExportContext, orders: OssieDataset) -> No
         name="sales", datasets=[orders], description=description
     )
 
+    load_ossie_namespace(semantic_model, ctx=ctx)
     convert_ossie_semantic_model(semantic_model, ctx=ctx)
 
     assert problems_snapshot(ctx.problems) == snapshot("[WARNING] Not supported")
@@ -126,6 +129,7 @@ def test_warns_about_ai_context(ctx: ExportContext, orders: OssieDataset) -> Non
         name="sales", datasets=[orders], ai_context=ai_context
     )
 
+    load_ossie_namespace(semantic_model, ctx=ctx)
     convert_ossie_semantic_model(semantic_model, ctx=ctx)
 
     assert problems_snapshot(ctx.problems) == snapshot("[WARNING] Not supported")
@@ -139,6 +143,7 @@ def test_warns_about_custom_extensions(
         name="sales", datasets=[orders], nonportable_extensions=[custom_extension]
     )
 
+    load_ossie_namespace(semantic_model, ctx=ctx)
     convert_ossie_semantic_model(semantic_model, ctx=ctx)
 
     assert problems_snapshot(ctx.problems) == snapshot("[WARNING] Not supported")
@@ -165,6 +170,7 @@ def test_assigns_model_metric_and_relationship(
         metrics=[sales_per_customer],
     )
 
+    load_ossie_namespace(semantic_model, ctx=ctx)
     result = convert_ossie_semantic_model(semantic_model, ctx=ctx)
 
     assert len(result.resources) == 2
@@ -205,6 +211,7 @@ def test_assignment_prefers_from_to_direction(
         metrics=[sales_per_customer],
     )
 
+    load_ossie_namespace(semantic_model, ctx=ctx)
     result = convert_ossie_semantic_model(semantic_model, ctx=ctx)
 
     assert len(result.resources) == 2
@@ -232,6 +239,7 @@ def test_drops_model_metric_that_no_dataset_can_resolve(
         metrics=[sales_per_customer],
     )
 
+    load_ossie_namespace(semantic_model, ctx=ctx)
     result = convert_ossie_semantic_model(semantic_model, ctx=ctx)
 
     models = _models(result.resources)
@@ -267,6 +275,7 @@ def test_does_not_choose_between_parallel_relationships(
         relationships=[billing_customer, shipping_customer],
         metrics=[sales_per_customer],
     )
+    load_ossie_namespace(semantic_model, ctx=ctx)
     result = convert_ossie_semantic_model(semantic_model, ctx=ctx)
 
     assert len(result.resources) == 2
@@ -294,6 +303,7 @@ def test_drops_model_metric_without_a_dataset_reference(
         datasets=[orders],
         metrics=[row_count],
     )
+    load_ossie_namespace(semantic_model, ctx=ctx)
     result = convert_ossie_semantic_model(semantic_model, ctx=ctx)
 
     models = _models(result.resources)
@@ -324,6 +334,7 @@ def test_reports_model_metric_with_more_than_two_dataset_references(
         metrics=[metric],
     )
 
+    load_ossie_namespace(semantic_model, ctx=ctx)
     result = convert_ossie_semantic_model(semantic_model, ctx=ctx)
 
     models = _models(result.resources)
@@ -344,6 +355,7 @@ def test_fully_processes_unassigned_model_metric(
         metrics=[metric],
     )
 
+    load_ossie_namespace(semantic_model, ctx=ctx)
     result = convert_ossie_semantic_model(semantic_model, ctx=ctx)
 
     models = _models(result.resources)
@@ -366,6 +378,7 @@ def test_assigns_relationship_not_used_by_a_model_metric(
         metrics=[],
     )
 
+    load_ossie_namespace(semantic_model, ctx=ctx)
     result = convert_ossie_semantic_model(semantic_model, ctx=ctx)
 
     models = _models(result.resources)
@@ -411,6 +424,7 @@ def test_missing_join_field_prevents_metric_assignment(
         metrics=[sales_per_customer],
     )
 
+    load_ossie_namespace(semantic_model, ctx=ctx)
     result = convert_ossie_semantic_model(semantic_model, ctx=ctx)
 
     assert all(
@@ -422,3 +436,24 @@ def test_missing_join_field_prevents_metric_assignment(
 
 [ERROR] Cannot assign metric. Unable to find a relationship between referenced datasets: orders, customers.\
 """)
+
+
+def test_key_and_metric_use_final_dimension_id(ctx: ExportContext) -> None:
+    orders = Quick.dataset(
+        "orders",
+        "public.orders",
+        [("Amount", "Integer", "amount")],
+        primary_key=["AMOUNT"],
+    )
+    amount = Quick.metric("amount", "Integer", "SUM(ORDERS.AMOUNT)")
+    sales = Quick.semantic_model("sales", [orders], [amount], [])
+
+    load_ossie_namespace(sales, ctx=ctx)
+    project = convert_ossie_semantic_model(sales, ctx=ctx)
+
+    model = _model_by_id(project.resources, "orders")
+    assert model is not None
+    assert model.dimensions[0].id == "amount_2"
+    assert model.dimensions[0].unique is True
+    assert model.measures[0].func_sql == "SUM(${amount_2})"
+    assert [p.code for p in ctx.problems] == ["identifier-collision"]
