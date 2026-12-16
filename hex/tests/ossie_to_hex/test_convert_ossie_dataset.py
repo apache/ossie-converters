@@ -29,6 +29,7 @@ from tests.utils import problems_snapshot
 def ctx() -> ExportContext:
     ctx = ExportContext()
     ctx._set_dialects(None, "duckdb")
+    ctx.ossie_namespace.add_field("foo", "id")
     ctx.hex_ids.set_for_dataset("foo", "foo")
     ctx.hex_ids.set_for_field("foo", "id", "id")
     return ctx
@@ -222,6 +223,7 @@ def test_empty_measures_relations(ctx: ExportContext) -> None:
 
 
 def test_keys_with_different_case(ctx: ExportContext) -> None:
+    ctx.ossie_namespace.add_field("foo", "email")
     ctx.hex_ids.set_for_field("foo", "email", "email")
     foo = Quick.dataset(
         "foo",
@@ -234,6 +236,27 @@ def test_keys_with_different_case(ctx: ExportContext) -> None:
     result = convert_ossie_dataset(foo, ctx=ctx)
 
     assert result is not None
-    # Both fields should be unique regardless of the spelling in the key.
-    assert [dimension.unique for dimension in result.dimensions] == [False, False]
+    assert [dimension.unique for dimension in result.dimensions] == [True, True]
     assert not ctx.problems
+
+
+@pytest.mark.parametrize("key", ["primary_key", "unique_keys"])
+def test_ambiguous_key_marks_neither_field_unique(ctx: ExportContext, key: str) -> None:
+    ctx.ossie_namespace.add_field("foo", "Id")
+    ctx.hex_ids.set_for_field("foo", "Id", "id_2")
+    foo = Quick.dataset(
+        "foo",
+        "public.foo",
+        [("id", "String", "first_id"), ("Id", "String", "second_id")],
+        primary_key=["id"] if key == "primary_key" else None,
+        unique_keys=[["id"]] if key == "unique_keys" else None,
+    )
+
+    result = convert_ossie_dataset(foo, ctx=ctx)
+
+    assert result is not None
+    assert [dimension.unique for dimension in result.dimensions] == [False, False]
+    assert problems_snapshot(ctx.problems) == snapshot(
+        "[ERROR] Ambiguous field reference: foo.id"
+    )
+    assert ctx.problems[0].cause_path == ["foo", key]
