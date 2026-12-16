@@ -38,6 +38,8 @@ _SQLGLOT_DIALECTS = {
     "DATABRICKS": "databricks",
 }
 
+_POSTGRES_DATE_PARTS = {"DAYOFWEEK": "ISODOW", "DAYOFYEAR": "DOY"}
+
 _REFERENCE_RE = re.compile(r"\$\{([^}]+)\}")
 _NON_PORTABLE_REFERENCE_RE = re.compile(r"\$\{(?:lightdash|ld)\.[^}]*\}")
 # Lightdash evaluates Liquid tags, and the bare `ld.parameters.x`,
@@ -106,12 +108,9 @@ class ParsedAggregation:
     percentile: Optional[float] = None
 
 
-_POSTGRES_DATE_PARTS = {"DAYOFWEEK": "ISODOW", "DAYOFYEAR": "DOY"}
-
-
 def postgres_date_part_sql(sql: str) -> str:
     """Translate portable date parts without reformatting the surrounding SQL."""
-    if "dayof" not in sql.lower():
+    if "(" not in sql:
         return sql
     try:
         tokens = sqlglot.tokenize(sql)
