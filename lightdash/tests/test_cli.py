@@ -169,16 +169,13 @@ def test_export_rejects_duplicate_ossie_yaml_keys(tmp_path, capsys):
 )
 def test_export_rejects_duplicate_ossie_json_keys(tmp_path, capsys, second_key):
     source = tmp_path / "duplicate-expression.json"
-    fixture = Path(__file__).parents[2] / "ossie/compliance/portability/m0/m0_ansi_qualified.ossie.yaml"
-    document = json.dumps(yaml.safe_load(fixture.read_text(encoding="utf-8")))
     source.write_text(
-        document.replace(
-            '"expression": "SUM(sales.amount)"',
-            '"expression": "SUM(sales.amount)", '
-            + second_key
-            + ': "MAX(sales.amount)"',
-            1,
-        ),
+        '{"version":"0.3.0.dev0","name":"sales_model",'
+        '"datasets":[{"name":"sales","source":"orders",'
+        '"fields":[{"name":"amount","expression":{"sql":"amount"}}]}],'
+        '"metrics":[{"name":"total","expression":{"sql":"SUM(sales.amount)"},'
+        + second_key
+        + ':{"sql":"MAX(sales.amount)"}}]}',
         encoding="utf-8",
     )
     output = tmp_path / "project"
