@@ -25,7 +25,7 @@ import yaml
 from pydantic import ValidationError
 
 from ossie_dbt import cli
-from tests.helpers import _ossie_dataset, _ossie_doc, _ossie_field, _ossie_metric
+from tests.helpers import _ossie_dataset, _ossie_doc, _ossie_field, _ossie_metric, _ossie_relationship
 
 
 def _run_cli(argv: list[str], monkeypatch: pytest.MonkeyPatch) -> None:
@@ -104,6 +104,37 @@ def test_ossie_to_msi_reports_unsupported_metric(
         "[WARNING] UNSUPPORTED_METRIC_EXPRESSION: gross_margin was dropped during conversion"
         in capsys.readouterr().err
     )
+
+
+@pytest.mark.parametrize("buyer_field", ["buyer_id", "Buyer_Id"])
+def test_foreign_pair_warning_explains_key_requirement_after_name_matching(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], buyer_field: str
+) -> None:
+    document = _ossie_doc(
+        datasets=[
+            _ossie_dataset("orders", fields=[_ossie_field("buyer_id")]),
+            _ossie_dataset("buyers", fields=[_ossie_field(buyer_field)]),
+            _ossie_dataset("people", fields=[_ossie_field("buyer_id")], primary_key=["buyer_id"]),
+        ],
+        relationships=[
+            _ossie_relationship("order_person", "orders", "people", ["buyer_id"], ["buyer_id"]),
+            _ossie_relationship("buyer", "orders", "buyers", ["buyer_id"], [buyer_field]),
+            _ossie_relationship("buyer_person", "buyers", "people", [buyer_field], ["buyer_id"]),
+        ],
+    )
+    source = tmp_path / "model.yaml"
+    manifest = tmp_path / "manifest.json"
+    returned = tmp_path / "returned.yaml"
+    source.write_text(document.to_ossie_yaml(), encoding="utf-8")
+    _run_cli(["ossie-to-msi", "-i", str(source), "-o", str(manifest)], monkeypatch)
+    warning = capsys.readouterr().err
+    assert warning.count("FOREIGN_ENTITY_RELATIONSHIP_LOSS: buyer ") == 1
+    assert "names differ only in case" in warning
+    assert "PRIMARY or UNIQUE" in warning
+
+    _run_cli(["msi-to-ossie", "-i", str(manifest), "-o", str(returned)], monkeypatch)
+    links = yaml.safe_load(returned.read_text(encoding="utf-8"))["relationships"]
+    assert {(link["from"], link["to"]) for link in links} == {("orders", "people"), ("buyers", "people")}
 
 
 def test_ossie_to_msi_rejects_duplicate_ossie_yaml_keys(

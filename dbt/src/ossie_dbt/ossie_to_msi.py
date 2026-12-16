@@ -167,6 +167,7 @@ class OssieToMSIConverter:
         time_spines, spine_issues = self._time_spines_from_extensions(document.nonportable_extensions, document.name)
         issues.extend(spine_issues)
         issues.extend(self._time_binding_issues(document, semantic_models, metrics, time_spines, sub_metric_owners))
+        issues.extend(self._foreign_pair_issues(document, semantic_models))
 
         return ConverterResult(
             output=PydanticSemanticManifest(
@@ -382,6 +383,30 @@ class OssieToMSIConverter:
             unique={col.casefold() for keys in (dataset.unique_keys or []) for col in keys},
             foreign=foreign,
         )
+
+    @staticmethod
+    def _foreign_pair_issues(
+        document: OssieSemanticModel, semantic_models: List[PydanticSemanticModel]
+    ) -> List[ConverterIssue]:
+        """The importer skips pairs of FOREIGN entities even when their names match."""
+        if not document.relationships:
+            return []
+        foreign = {
+            (model.name, entity.name.casefold())
+            for model in semantic_models
+            for entity in model.entities
+            if entity.type == EntityType.FOREIGN
+        }
+        issues = []
+        for rel in document.relationships:
+            if len(rel.from_columns) != 1 or len(rel.to_columns) != 1:
+                continue
+            name = rel.from_columns[0].casefold()
+            if name != rel.to_columns[0].casefold():
+                continue
+            if (rel.from_dataset, name) in foreign and (rel.to, name) in foreign:
+                issues.append(ConverterIssue(ConverterIssueType.FOREIGN_ENTITY_RELATIONSHIP_LOSS, rel.name))
+        return issues
 
     def _classify_field(
         self,

@@ -248,6 +248,44 @@ class TestOssieToMSIFieldClassification:
         assert relation.from_columns == relation.to_columns == ["customer"]
         assert relation.cardinality in (None, OssieCardinality.MANY_TO_ONE)
 
+    @pytest.mark.parametrize("reverse", [False, True])
+    @pytest.mark.parametrize("unique", [False, True])
+    def test_declared_link_between_shared_foreign_entities(self, reverse: bool, unique: bool) -> None:
+        links = [
+            _ossie_relationship("order_person", "orders", "people", ["buyer_id"], ["buyer_id"]),
+            _ossie_relationship("buyer_person", "buyers", "people", ["buyer_id"], ["buyer_id"]),
+        ]
+        if reverse:
+            direct = _ossie_relationship("buyer", "buyers", "orders", ["BUYER_ID"], ["buyer_id"])
+            direct = direct.model_copy(update={"cardinality": OssieCardinality.ONE_TO_MANY})
+        else:
+            direct = _ossie_relationship("buyer", "orders", "buyers", ["buyer_id"], ["buyer_id"])
+        doc = _ossie_doc(
+            datasets=[
+                _ossie_dataset("orders", fields=[_ossie_field("buyer_id")]),
+                _ossie_dataset(
+                    "buyers", fields=[_ossie_field("buyer_id")], unique_keys=[["buyer_id"]] if unique else None
+                ),
+                _ossie_dataset("people", fields=[_ossie_field("buyer_id")], primary_key=["buyer_id"]),
+            ],
+            relationships=[*links, direct],
+        )
+
+        converter = OssieToMSIConverter()
+        result = converter.convert(doc)
+        returned = MSIToOssieConverter().convert(result.output).output
+        pairs = {(r.from_dataset, r.to) for r in returned.relationships or []}
+        expected = {("orders", "people"), ("buyers", "people")}
+        if unique:
+            assert pairs == expected | {("orders", "buyers")}
+            assert result.issues == []
+        else:
+            assert pairs == expected
+            control = converter.convert(doc.model_copy(update={"relationships": links}))
+            assert control.issues == []
+            assert control.output == result.output
+            assert result.issues == [ConverterIssue(ConverterIssueType.FOREIGN_ENTITY_RELATIONSHIP_LOSS, "buyer")]
+
     @pytest.mark.parametrize(
         "field_name, is_time, expected_type",
         [
