@@ -1631,6 +1631,8 @@ def _export_extraction(expression, dialect):
         ("SECOND(d)", "FLOOR(EXTRACT(SECOND FROM d))"),
         ("YEAR(COALESCE(d, d)) + MONTH(d)", "EXTRACT(YEAR FROM COALESCE(d, d)) + EXTRACT(MONTH FROM d)"),
         ("YEAR(d) + EXTRACT(DAYOFWEEK FROM d)", "EXTRACT(YEAR FROM d) + EXTRACT(ISODOW FROM d)"),
+        ("DATE_PART('dayofweek', d) + SECOND(d) + YEAR(d)",
+         "DATE_PART('isodow', d) + FLOOR(EXTRACT(SECOND FROM d)) + EXTRACT(YEAR FROM d)"),
         ("YEAR(/* keep */ d)", "EXTRACT(YEAR FROM /* keep */ d)"),
         ("vendor.year(d)", "vendor.year(d)"),
         ('"YEAR"(d)', '"YEAR"(d)'),

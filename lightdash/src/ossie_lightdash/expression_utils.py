@@ -106,16 +106,16 @@ class ParsedAggregation:
     percentile: Optional[float] = None
 
 
-def postgres_weekday_sql(sql: str) -> str:
-    """Use PostgreSQL's ISO weekday part while preserving the rest of the portable SQL."""
-    if "dayofweek" not in sql.lower():
+def postgres_date_part_sql(sql: str) -> str:
+    """Translate portable date parts without reformatting the surrounding SQL."""
+    if "(" not in sql:
         return sql
     try:
         tokens = sqlglot.tokenize(sql)
     except sqlglot.errors.TokenError:
         return sql
-    # Work backwards so that replacing a later part preserves earlier source positions.
-    for i in reversed(range(len(tokens) - 3)):
+    edits = _extraction_call_edits(sql, tokens)
+    for i in range(len(tokens) - 3):
         call, left, part, separator = tokens[i : i + 4]
         if left.token_type != TokenType.L_PAREN or part.text.upper() != "DAYOFWEEK":
             continue
@@ -128,22 +128,25 @@ def postgres_weekday_sql(sql: str) -> str:
             replacement = "'isodow'"
         else:
             continue
-        sql = sql[:part.start] + replacement + sql[part.end + 1:]
-    return sql
+        edits[i + 2] = replacement
+
+    if not edits:
+        return sql
+    parts = []
+    start = 0
+    for i in sorted(edits):
+        token = tokens[i]
+        parts.extend((sql[start:token.start], edits[i]))
+        start = token.end + 1
+    parts.append(sql[start:])
+    return "".join(parts)
 
 
 _POSTGRES_EXTRACTION_CALLS = {"YEAR", "QUARTER", "MONTH", "DAY", "DAYOFYEAR", "HOUR", "MINUTE", "SECOND"}
 
 
-def postgres_extraction_sql(sql: str) -> str:
-    """Rewrite unqualified, single-argument date calls without re-rendering the SQL."""
-    if "(" not in sql:
-        return sql
-    try:
-        tokens = sqlglot.tokenize(sql)
-    except sqlglot.errors.TokenError:
-        return sql
-
+def _extraction_call_edits(sql, tokens):
+    """Collect replacements by token index, leaving quoted and qualified names alone."""
     # Match parentheses so a comma inside COALESCE, for example, belongs
     # to that call rather than the surrounding YEAR.
     stack = []
@@ -170,17 +173,7 @@ def postgres_extraction_sql(sql: str) -> str:
                 # PostgreSQL includes fractional seconds. An integer cast would round.
                 edits[left - 1] = "FLOOR(EXTRACT"
                 edits[i] = "))"
-
-    if not edits:
-        return sql
-    parts = []
-    start = 0
-    for i in sorted(edits):
-        token = tokens[i]
-        parts.extend((sql[start:token.start], edits[i]))
-        start = token.end + 1
-    parts.append(sql[start:])
-    return "".join(parts)
+    return edits
 
 
 def _is_single_call_body(body: str) -> bool:

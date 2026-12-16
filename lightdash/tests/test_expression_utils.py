@@ -20,19 +20,19 @@ import pytest
 from ossie_lightdash.expression_utils import (
     ParsedAggregation,
     ossie_sql_to_lightdash,
-    postgres_extraction_sql,
     parse_aggregation,
-    postgres_weekday_sql,
+    postgres_date_part_sql,
     referenced_datasets,
 )
 
 
 @pytest.mark.parametrize("sql", [
     "YEAR(d, 2)", "YEAR()", "YEAR(d) || 'unterminated",
+    "YEAR(d) + EXTRACT(DAYOFWEEK FROM d) || 'unterminated",
     "custom . YEAR(d)", "d /* MONTH(d) */", "MY_YEAR(d)",
 ])
 def test_postgres_extraction_leaves_other_sql_alone(sql):
-    assert postgres_extraction_sql(sql) == sql
+    assert postgres_date_part_sql(sql) == sql
 
 
 @pytest.mark.parametrize(
@@ -102,8 +102,3 @@ def test_percentile_fraction_is_free_of_float_noise():
     parsed = parse_aggregation("PERCENTILE_CONT(0.07) WITHIN GROUP (ORDER BY x)")
     assert parsed.percentile == 7
     assert isinstance(parsed.percentile, int)
-
-
-def test_postgres_weekday_keeps_sql_that_cannot_be_tokenized():
-    sql = "EXTRACT(DAYOFWEEK FROM d) || 'unterminated"
-    assert postgres_weekday_sql(sql) == sql
