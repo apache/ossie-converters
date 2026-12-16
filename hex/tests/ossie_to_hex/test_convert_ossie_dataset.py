@@ -219,3 +219,21 @@ def test_empty_measures_relations(ctx: ExportContext) -> None:
     assert result.measures == []
     assert result.relations == []
     assert not ctx.problems
+
+
+def test_keys_with_different_case(ctx: ExportContext) -> None:
+    ctx.hex_ids.set_for_field("foo", "email", "email")
+    foo = Quick.dataset(
+        "foo",
+        "public.foo",
+        [("id", "String", "id"), ("email", "String", "email")],
+        primary_key=["ID"],
+        unique_keys=[["Email"]],
+    )
+
+    result = convert_ossie_dataset(foo, ctx=ctx)
+
+    assert result is not None
+    # Both fields should be unique regardless of the spelling in the key.
+    assert [dimension.unique for dimension in result.dimensions] == [False, False]
+    assert not ctx.problems
