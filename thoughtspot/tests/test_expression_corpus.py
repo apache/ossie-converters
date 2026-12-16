@@ -163,6 +163,7 @@ COMPARISONS = {
     "(a != b) = TRUE": "( [D::a] != [D::b] ) = true",
     "FALSE = (NULL IS NULL) AND (NULL IS NULL)":
         "(false = ( isnull ( null ) )) and ( isnull ( null ) )",
+    "(x IN (1, 2)) = TRUE": "( [D::x] in { 1 , 2 } ) = true",
     "(x NOT IN (1, 2)) = TRUE": "( not ( [D::x] in { 1 , 2 } ) ) = true",
     "(x IS NOT NULL) = TRUE": "( not ( isnull ( [D::x] ) ) ) = true",
     "(NOT a = b) = c": "( not ( [D::a] = [D::b] ) ) = [D::c]",
@@ -229,6 +230,7 @@ def test_comparisons_in_separate_expressions(expr, expected):
     "a = b = c",
     "FALSE = NULL IS NULL",
     "FALSE = NULL IS NULL AND (NULL IS NULL)",
+    "x IN (1, 2) = TRUE",
     "x NOT IN (1, 2) = TRUE",
     "x NOT BETWEEN 1 AND 2 = TRUE",
     "x IS NOT NULL = TRUE",
