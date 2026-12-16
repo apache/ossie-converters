@@ -681,7 +681,7 @@ class Runner:
         except Exception as error:
             # Report-only, like the grading: a failure stays on this case.
             result["execution_error"] = f"{type(error).__name__}: {error}"
-        return as_dict(report, grader.PORTABLE_DIALECTS)
+        return as_dict(report)
 
     def document_regression(self, name, regression, target):
         case_id = f"{name}--to--{target}"

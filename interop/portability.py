@@ -49,6 +49,9 @@ COLUMNS = (
 # The element kinds the grader reports, each totalled in its own table.
 KINDS = ("metric", "field")
 
+# The grader's PORTABLE_DIALECTS (a test keeps the two equal).
+PORTABLE_DIALECTS = frozenset({"ANSI_SQL", "OSSIE_SQL_2026"})
+
 _COLUMN = {
     "PORTABLE": "portable",
     "SURVIVED_VENDOR_ONLY": "vendor",
@@ -104,18 +107,18 @@ def diagnostics_text(diagnostics):
     )
 
 
-def as_dict(report, portable_dialects):
+def as_dict(report):
     """A grader report as JSON-ready data, plus the columns per element kind."""
     findings = [vars(finding).copy() for finding in report.findings]
     return {
         "rejected": report.rejected,
         "findings": findings,
         "summary": report.counts(),
-        **{kind + "s": tally(findings, portable_dialects, kind) for kind in KINDS},
+        **{kind + "s": tally(findings, kind) for kind in KINDS},
     }
 
 
-def tally(findings, portable_dialects, kind="metric"):
+def tally(findings, kind="metric"):
     """Fold one report's findings of one kind into the table columns.
 
     ADDED elements are invented by the converter, so they are counted on their own
@@ -132,16 +135,16 @@ def tally(findings, portable_dialects, kind="metric"):
             counts["added"] += 1
             continue
         counts["authored"] += 1
-        counts[_column(finding["outcome"], finding.get("detail") or "", portable_dialects)] += 1
+        counts[_column(finding["outcome"], finding.get("detail") or "")] += 1
     return counts
 
 
-def _column(outcome, detail, portable_dialects):
+def _column(outcome, detail):
     if outcome == "RELABELED":
         relabeled = _RELABELED.fullmatch(detail)
         if relabeled is None:
             return "other"
-        return "portable" if relabeled.group(1) in portable_dialects else "vendor"
+        return "portable" if relabeled.group(1) in PORTABLE_DIALECTS else "vendor"
     if outcome == "REWRITTEN":
         return next(
             (column for prefix, column in _REWRITTEN if detail.startswith(prefix)),
