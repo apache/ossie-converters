@@ -72,6 +72,17 @@ def test_preserve_description(ctx: ExportContext) -> None:
     assert not ctx.problems
 
 
+def test_preserve_display_name(ctx: ExportContext) -> None:
+    foo = Quick.metric("foo", "Integer", "bar.baz", display_name="Foo")
+
+    result = convert_ossie_metric(foo, ctx=ctx)
+
+    assert result is not None
+    hex_measure, _ = result
+    assert hex_measure.name == "Foo"
+    assert not ctx.problems
+
+
 def test_defaults_to_number_datatype(ctx: ExportContext) -> None:
     datatype = None
     foo = Quick.metric("foo", datatype, "bar.baz")
