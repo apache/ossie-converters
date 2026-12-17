@@ -152,16 +152,17 @@ def assign_ossie_relationship(
 def _hex_relation_type(
     ossie_relationship: OssieRelationship, assignment: RelationshipAssignment
 ) -> HexRelationType:
-    """Express the relationship's cardinality from the assigned model's perspective."""
+    # Hex RelationType is from the model the relation is attached to.
     cardinality = ossie_relationship.cardinality or OssieCardinality.MANY_TO_ONE
-    match cardinality:
-        case OssieCardinality.ONE_TO_ONE:
-            return HexRelationType.ONE_TO_ONE
-        case OssieCardinality.MANY_TO_ONE:
-            forward, reverse = HexRelationType.MANY_TO_ONE, HexRelationType.ONE_TO_MANY
-        case OssieCardinality.ONE_TO_MANY:
-            forward, reverse = HexRelationType.ONE_TO_MANY, HexRelationType.MANY_TO_ONE
-    return forward if assignment.direction == "from_to" else reverse
+    if cardinality is OssieCardinality.ONE_TO_ONE:
+        return HexRelationType.ONE_TO_ONE
+    if assignment.direction == "from_to":
+        if cardinality is OssieCardinality.ONE_TO_MANY:
+            return HexRelationType.ONE_TO_MANY
+        return HexRelationType.MANY_TO_ONE
+    if cardinality is OssieCardinality.ONE_TO_MANY:
+        return HexRelationType.MANY_TO_ONE
+    return HexRelationType.ONE_TO_MANY
 
 
 def _ordered_columns(
