@@ -47,7 +47,12 @@ from ossie_dbt.filter_utils import _collect_filter_templates, _render_metric_fil
 from ossie_dbt.ratio_helpers import unchanged_ratio_helpers
 
 from metricflow_semantic_interfaces.enum_extension import assert_values_exhausted
+from metricflow_semantic_interfaces.implementations.node_relation import PydanticNodeRelation
 from metricflow_semantic_interfaces.implementations.semantic_manifest import PydanticSemanticManifest
+from metricflow_semantic_interfaces.implementations.time_spine import (
+    PydanticTimeSpine,
+    PydanticTimeSpinePrimaryColumn,
+)
 from metricflow_semantic_interfaces.protocols.dimension import Dimension
 from metricflow_semantic_interfaces.protocols.entity import Entity
 from metricflow_semantic_interfaces.protocols.measure import (
@@ -349,9 +354,15 @@ class MSIToOssieConverter:
             fields=fields if fields else None,
             nonportable_extensions=self._with_dbt_extension(
                 self._custom_extensions_from_meta(sm.config),
-                {"defaults": {"agg_time_dimension": sm.defaults.agg_time_dimension}}
-                if sm.defaults is not None and sm.defaults.agg_time_dimension
-                else None,
+                {
+                    **(
+                        {"defaults": {"agg_time_dimension": sm.defaults.agg_time_dimension}}
+                        if sm.defaults is not None and sm.defaults.agg_time_dimension
+                        else {}
+                    ),
+                    **({"primary_entity": sm.primary_entity} if sm.primary_entity else {}),
+                }
+                or None,
             ),
         )
 
@@ -454,8 +465,32 @@ class MSIToOssieConverter:
 
     @staticmethod
     def _time_spine_extension(project_configuration: Any) -> Optional[Dict[str, Any]]:
-        """The project's time spines as JSON, or None when there are none (#302)."""
+        """Preserve modern and legacy time spines in the modern format (#302, #433)."""
         spines = list(getattr(project_configuration, "time_spines", None) or [])
+        configured_grains = {spine.primary_column.time_granularity for spine in spines}
+
+        # Match MetricFlow's backward compatibility behavior: modern spines
+        # take precedence, and the first legacy spine wins for each remaining
+        # granularity.
+        legacy_spines = getattr(
+            project_configuration, "time_spine_table_configurations", None
+        ) or []
+
+        for legacy in legacy_spines:
+            if legacy.grain in configured_grains:
+                continue
+
+            spines.append(
+                PydanticTimeSpine(
+                    node_relation=PydanticNodeRelation.from_string(legacy.location),
+                    primary_column=PydanticTimeSpinePrimaryColumn(
+                        name=legacy.column_name,
+                        time_granularity=legacy.grain,
+                    ),
+                )
+            )
+            configured_grains.add(legacy.grain)
+
         if not spines:
             return None
         return {"time_spines": [json.loads(spine.json(exclude_none=True)) for spine in spines]}
@@ -576,9 +611,17 @@ class MSIToOssieConverter:
             raise ValueError(
                 f"SIMPLE metric has no metric_aggregation_params after transformation: metric_name={metric.name!r}"
             )
-        # Resolve inherited filters where the input metric's semantic model is known.
-        filter_sql = _render_metric_filter(filter_templates, semantic_model_index.get(agg_params_obj.semantic_model))
         col = metric.type_params.expr if metric.type_params.expr is not None else metric.name
+        # Resolve inherited filters where the input metric's semantic model is known. References through an
+        # entity resolve to the related dataset only when the aggregated value reads the metric's own dataset:
+        # in SUM(CASE WHEN customers.region = 'EMEA' THEN 1 END) the related dataset is the only one named, so
+        # the expression would count its rows instead.
+        filter_sql = _render_metric_filter(
+            filter_templates,
+            semantic_model_index.get(agg_params_obj.semantic_model),
+            None if _is_constant_expr(col) else semantic_model_index,
+            agg_params_obj.agg_time_dimension,
+        )
         dataset = dataset_index[agg_params_obj.semantic_model]
         measure = metric.type_params.measure
         qualified = self._qualify_col(col, dataset, fields_by_dataset[dataset.name], measure.name if measure else None)

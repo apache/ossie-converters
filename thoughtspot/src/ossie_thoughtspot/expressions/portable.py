@@ -22,7 +22,7 @@ defines the dialect -- operator precedence, `CASE`, `CAST`, `EXTRACT`, `POSITION
 shape of an expression is no longer this package's problem. What remains is
 deciding which shapes it may lower, and to what.
 
-**sqlglot parses; it does not validate.** It accepts 18 of the 25 expressions in
+**sqlglot parses; it does not validate.** It accepts invalid expressions from
 `ossie/compliance/expressions/invalid.txt`: `a b` becomes `a AS b`,
 `SELECT a FROM t` parses whole, `ARRAY[1, 2]` becomes a constructor. So what is
 lowered here is an explicit allowlist of node types, and anything outside it is
@@ -462,6 +462,14 @@ class _OssieSql(Dialect):
     NULL_ORDERING = "nulls_are_large"
 
     class Parser(sqlglot_parser.Parser):
+        def _parse_paren(self) -> exp.Expression | None:
+            # SQLGlot also inserts Paren nodes around IS predicates.
+            # Only parentheses present in the input allow another comparison.
+            node = super()._parse_paren()
+            if isinstance(node, exp.Paren):
+                node.meta["explicit_parentheses"] = True
+            return node
+
         FUNCTIONS = {
             **sqlglot_parser.Parser.FUNCTIONS,
             "DATEDIFF": _part_first(exp.DateDiff, "DATEDIFF"),
@@ -472,6 +480,16 @@ class _OssieSql(Dialect):
             "DATE_DIFF": lambda args: exp.Anonymous(this="DATE_DIFF", expressions=args),
             "DATE_ADD": lambda args: exp.Anonymous(this="DATE_ADD", expressions=args),
         }
+
+
+def _check_predicate_operands(tree: exp.Expression) -> None:
+    """The grammar requires a valueExpr on each side and in each IN list slot."""
+    for predicate in tree.find_all(exp.Predicate):
+        for value in predicate.iter_expressions():
+            if isinstance(value, exp.Paren) and not value.meta.get("explicit_parentheses"):
+                value = value.this
+            if isinstance(value, (exp.Predicate, exp.Not, exp.Connector)):
+                raise _Refused("parenthesize a boolean expression used as a predicate operand")
 
 
 def _row_level(*nodes: exp.Expression | None) -> None:
@@ -1318,6 +1336,7 @@ def lower_portable(
             )
             return None
     try:
+        _check_predicate_operands(tree)
         return _lower(tree, resolve, log, object_ref=object_ref,
                       resolve_reference=resolve_reference,
                       resolve_metric=resolve_metric)

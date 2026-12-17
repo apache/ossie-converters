@@ -179,7 +179,7 @@ export.
 | Data type                 | Field / Metric `datatype`                      | Dimension / Measure `type`                                               |
 | Connections               | Relationship                                   | Relation                                                                 |
 | Arbitrary join condition  | _Not supported beyond column-pair equality._   | Relation `join_sql`                                                      |
-| Explicit join cardinality | Relationship `cardinality`                     | Relation `type`                                                          |
+| Explicit join cardinality | Relationship `cardinality`                     | Relation `type` (invert when reverse edge; `OneToOne` stays `one_to_one`) |
 | Quantitative measures     | Metric                                         | Measure                                                                  |
 | Unique identifier         | Dataset / Field / Metric / Relationship `name` | Model / Dimension / Measure / Relation `id`                              |
 | Display metadata          | Field / Metric `description`, Field `label`    | Model / Dimension / Measure / Relation `name`, `description`             |
@@ -188,7 +188,7 @@ export.
 | Cross-dataset reference   | `dataset.field` qualifier                      | `${relation.dimension}` qualifier                                        |
 | Time role                 | Dimension `is_time`, temporal `datatype`       | Temporal `type`; _Additional time metadata not supported._               |
 | Curated view              | _Not supported._                               | View                                                                     |
-| Visibility                | _Not supported._                               | Model / Dimension / Measure / Relation `visibility`                      |
+| Visibility                | Field / Metric `extended_metadata.hidden`      | Model / Dimension / Measure / Relation `visibility`                      |
 | Calculation formula       | _Not supported._                               | Measure `func_calc` / Dimension `expr_calc`                              |
 | Structured filter         | _Not supported._                               | Measure `filters`                                                        |
 | Semi-additive measure     | _Not supported._                               | Measure `semi_additive`                                                  |

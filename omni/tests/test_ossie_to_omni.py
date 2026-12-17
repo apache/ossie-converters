@@ -387,7 +387,35 @@ def test_dialect_preference():
         "sql"] == "snow_col"
 
 
-@pytest.mark.parametrize("dialect", ["OSSIE_SQL_2026", "DATABRICKS", "SNOWFLAKE", "BIGQUERY"])
+@pytest.mark.parametrize("target", [None, "OSSIE_SQL_2026", "SNOWFLAKE"])
+def test_opaque_entries_cannot_supply_field_or_metric_sql(target):
+    source = minimal(
+        datasets=[{"name": "orders", "source": "db.sch.orders", "fields": [
+            _field("amount"), _field("tax", "amount * 0.1", "OSSIE_SQL_2026")
+        ]}],
+        metrics=[_field("total", "SUM(orders.amount)", "OSSIE_SQL_2026")],
+    )
+    with pytest.warns(UserWarning, match="no usable SQL expression") as recorded:
+        files = convert_ossie_to_omni(source, dialect=target)
+    assert len(recorded) == 2
+    view = parse(files["views/orders.view.yaml"])
+    assert "tax" not in view["dimensions"]
+    assert "measures" not in view
+
+
+def test_opaque_entry_does_not_shadow_warehouse_translation():
+    field = _field("currency", "wrong_column", "OSSIE_SQL_2026")
+    field["expression"]["nonportable_dialects"].append(
+        {"dialect": "BIGQUERY", "expression": "UPPER(`Currency Code`)"})
+    files = export(minimal(datasets=[
+        {"name": "orders", "source": "db.sch.orders", "fields": [field]}]),
+        dialect="SNOWFLAKE")
+    assert parse(files["views/orders.view.yaml"])["dimensions"]["currency"]["sql"] == (
+        'UPPER("Currency Code")'
+    )
+
+
+@pytest.mark.parametrize("dialect", ["DATABRICKS", "SNOWFLAKE", "BIGQUERY"])
 def test_sql_only_dialect_exports_fields_and_measures(dialect):
     fields = [_field("amount", dialect=dialect),
               _field("discount", "amount * 0.9", dialect)]

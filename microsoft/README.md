@@ -439,7 +439,7 @@ including failed output writes, produce an `Error: ...` diagnostic and exit 1.
 | measure annotation `desired_direction` | metric `extended_metadata.desired_direction` (model-level `metrics[]` or dataset-scoped `datasets[].metrics`): `higher_is_better`, `lower_is_better`, `neutral`. Written only when present. A value outside the enum stays in the stash and is reported. |
 | `table.measures[]` | `datasets[].metrics` when the measure aggregates one dataset; otherwise model-root `metrics[]` (`DAX` dialect). Export places each dataset-scoped metric on its declaring table and resolves unqualified SQL names there. Measure names are unique model-wide in Power BI; export renames collisions `_2`, `_3`, … |
 | `model.relationships[]` | `relationships[]` |
-| `fromCardinality` / `toCardinality` | `relationships[].cardinality` |
+| `fromCardinality: one` + `toCardinality: one` | `relationships[].cardinality: OneToOne` (other pairs stay in the stash) |
 | everything else | `nonportable_extensions` (vendor `POWER_BI`, object-valued `data`) |
 
 ## Design rule: expressions are never rewritten
@@ -564,7 +564,7 @@ These are reported rather than approximated, in either direction:
 | Construct | Why |
 |-----------|-----|
 | Inactive relationships | Apache Ossie has no inactive-join concept; keeping one would misrepresent the join graph |
-| Many-to-many relationships | Apache Ossie relationships are many-to-one or one-to-one |
+| Many-to-many relationships | Apache Ossie relationships are many-to-one, one-to-many or one-to-one |
 | Composite relationships | A TMSL relationship joins exactly one column pair |
 | Composite primary/unique keys | TMSL marks a single key column per table |
 | `Opaque` fields | Power BI has no untyped data type |
@@ -578,7 +578,9 @@ stash so export restores them. One-to-many relationships are flipped so the many
 portable `cardinality: OneToOne` for TMSL one-to-one relationships; many-to-one and the
 flipped one-to-many shape omit the field (Ossie's ManyToOne default). Export honors an
 explicit Ossie `cardinality` over stashed `fromCardinality`/`toCardinality`, and reverses
-directional values when it restores a historically flipped orientation.
+directional values when it restores a historically flipped orientation. A current stash
+that already means the same pair is replayed as written, so an unedited round trip keeps
+the source spelling and omitted defaults.
 
 ### Relationship cardinality
 
@@ -586,7 +588,7 @@ directional values when it restores a historically flipped orientation.
 |---------------------|------------------------------------------|
 | `ManyToOne` | `many` / `one` |
 | `OneToMany` | `one` / `many` |
-| `OneToOne` | `one` / `one` |
+| `OneToOne` | `one` / `one`, with `crossFilteringBehavior: bothDirections` unless the stash sets one (Power BI one-to-one relationships always filter both ways) |
 | *(absent)* | restored from stash when current; otherwise TMSL's many-to-one default |
 
 Invalid portable values are reported and the relationship falls back to stash behaviour.
@@ -774,6 +776,17 @@ time-intelligence functions); `RELATED` (it follows a relationship to another ta
 tier, as a column of another table is); and
 `PATHCONTAINS`, `PATHITEM`, `PATHITEMREVERSE` and `PATHLENGTH` (they read a parent-child path
 encoding the spec does not define).
+
+Information functions: `ISEVEN` and `ISODD` test the parity of the number truncated toward
+zero, which is what DAX does with a non-integer (`MOD(TRUNC(x, 0), 2)`), for a value that
+cannot be BLANK. The type tests `ISNUMBER` (`ISNUMERIC`), `ISTEXT` (`ISSTRING`), `ISNONTEXT`
+and `ISLOGICAL` (`ISBOOLEAN`) answer from the argument's type. Their BLANK answers come from the
+DAX reference: `ISTEXT` is FALSE and `ISNONTEXT` is TRUE for BLANK, and `ISNUMBER` and
+`ISLOGICAL` are FALSE for any value that is not of their type, so a nullable column of the
+right type is translated (`ISTEXT([Name])` -> `name IS NOT NULL`). A test whose answer the
+reference does not settle is refused: a date for `ISNUMBER`, a column whose type the model
+does not give, `ISERROR` (OSSIE_SQL_2026 has no error values), and the number subtype tests
+`ISCURRENCY`, `ISDECIMAL`, `ISDOUBLE`, `ISINT64` and `ISINTEGER`, and `ISDATETIME`.
 
 **Fixed-decimal rounding is not reproduced.** A Power BI `decimal` column ("Fixed Decimal
 Number") has four decimal places, and DAX rounds some arithmetic on it to four places: a

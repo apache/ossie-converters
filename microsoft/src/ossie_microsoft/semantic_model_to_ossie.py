@@ -955,7 +955,7 @@ def _convert_relationships(relationships, exported_names):
         from_cardinality = str(relationship.get("fromCardinality", "many")).lower()
         to_cardinality = str(relationship.get("toCardinality", "one")).lower()
         if from_cardinality == "many" and to_cardinality == "many":
-            # Apache Ossie relationships are many-to-one or one-to-one only.
+            # Apache Ossie has no many-to-many cardinality.
             warn(scope, "many-to-many relationships have no Apache Ossie counterpart; skipped")
             excluded.append(relationship)
             record(
