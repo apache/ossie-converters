@@ -538,8 +538,6 @@ def test_calculated_column_translation_keeps_report_paths_and_metric_outcomes(tm
     dialects = {
         d["dialect"]: d["expression"] for d in expression.get("nonportable_dialects", [])
     }
-    if expression.get("sql"):
-        dialects["OSSIE_SQL_2026"] = expression["sql"]
     assert dialects["DAX"] == "Orders[Amount] * 1.2"
     assert set(dialects) == {"DAX"}
     assert column["expression"].get("sql") == ("amount * 1.2" if translate else None)

@@ -33,13 +33,11 @@ from ossie_microsoft.semantic_model_to_ossie import build_ossie_document
 
 
 def _dialects(metric):
+    """Dialect entries only. The portable translation is ``expression.sql``, read with ``_sql``."""
     expression = metric["expression"]
-    dialects = {
+    return {
         d["dialect"]: d["expression"] for d in expression.get("nonportable_dialects", [])
     }
-    if expression.get("sql"):
-        dialects["OSSIE_SQL_2026"] = expression["sql"]
-    return dialects
 
 
 def _sql(element):

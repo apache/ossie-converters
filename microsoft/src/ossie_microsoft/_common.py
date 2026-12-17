@@ -35,8 +35,6 @@ import re
 import warnings
 from copy import deepcopy
 
-from sqlglot.dialects import BigQuery, DuckDB, Trino
-
 # Every lossy step is reported twice, on purpose, because the two channels answer
 # different questions. A `UserWarning` is the programmatic contract: a caller can raise
 # `warnings.simplefilter("error")` and get a hard guarantee the conversion was lossless.
@@ -94,16 +92,33 @@ AUTO_DATE_TABLE_RE = re.compile(r"^(LocalDateTable_|DateTableTemplate_)")
 # or a computed expression (which does not).
 IDENTIFIER_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*\Z")
 
-# SQLGlot's reserved-word sets cover common SQL dialects. Also quote analytic
-# keywords and SQLite words that cannot be used bare and are absent from those sets.
-_RESERVED_SQL_IDENTIFIERS = frozenset(
-    {"add", "autoincrement", "commit", "filter", "index", "nothing", "raise", "row",
-     "transaction", "update"}
-).union(
-    BigQuery.generator_class.RESERVED_KEYWORDS,
-    DuckDB.generator_class.RESERVED_KEYWORDS,
-    Trino.generator_class.RESERVED_KEYWORDS,
-)
+# Words that cannot stand bare where this converter emits a column or table name.
+# Quoting is not free: OssieExpression.g4 compares a quoted identifier verbatim and
+# a regular one case-insensitively, so the set is only the words that have to be
+# quoted for the expression to mean that name.
+#
+# `_OSSIE_EXPRESSION_RESERVED` is every keyword in `core-spec/grammar/OssieExpression.g4`
+# except the `nonReservedWord` alternatives. Those stay usable as names (`date`,
+# `row`, `filter`). `_SQLITE_BARE_IDENTIFIER_RESERVED` is the SQLite keywords outside
+# that list which still cannot be a bare column or table name in the SQL we emit:
+# `select` and `index` are syntax errors, and `group` is the one grammar
+# non-reserved word SQLite rejects. `tests/test_reserved_identifiers.py` parses the
+# grammar and re-probes SQLite, so neither half can drift.
+_OSSIE_EXPRESSION_RESERVED = frozenset({
+    "and", "as", "between", "by", "case", "cast", "current_date", "current_time",
+    "current_timestamp", "distinct", "else", "end", "extract", "false", "from",
+    "ilike", "in", "is", "like", "not", "null", "or", "order", "then", "true",
+    "try_cast", "when", "where",
+})
+_SQLITE_BARE_IDENTIFIER_RESERVED = frozenset({
+    "add", "all", "alter", "autoincrement", "check", "collate", "commit",
+    "constraint", "create", "default", "deferrable", "delete", "drop", "escape",
+    "except", "exists", "foreign", "group", "having", "index", "insert",
+    "intersect", "into", "isnull", "join", "limit", "nothing", "notnull", "on",
+    "primary", "raise", "references", "returning", "select", "set", "table", "to",
+    "transaction", "union", "unique", "update", "using", "values",
+})
+_RESERVED_SQL_IDENTIFIERS = _OSSIE_EXPRESSION_RESERVED | _SQLITE_BARE_IDENTIFIER_RESERVED
 
 # SQL dialects whose quoted identifiers use ANSI double quotes ("" escapes ").
 # Kept aligned with `_sql_to_dax.READABLE_DIALECTS` so non-SQL dialects (such as

@@ -266,7 +266,7 @@ What is refused (and why, so the refusal is defensible)
   ``_DATE_REFUSED`` and ``_CONTEXT_REFUSED``. These win over a ``PORTABLE`` verdict.
 * A column that is not fully qualified as ``Table[Column]``, a column that does not
   resolve to exactly one dataset field, and a calculated column reading a source
-  column whose name needs SQL quoting.
+  column that is not a simple identifier. A reserved word is quoted, not refused.
 
 One reading is shared with ``_sql_to_dax`` rather than settled by the specification:
 ``OSSIE_SQL_2026`` division is taken to be true division, as DAX division is.
@@ -1294,7 +1294,11 @@ class _Translator:
                 f"column [{column_name}] reads a source column whose name needs SQL quoting, "
                 "a later tier"
             )
-        return _Sql(column.source, _ATOM, column.nullable, column.kind, column.number)
+        # Reserved words are simple identifiers and still cannot stand bare: `Null` is
+        # the NULL literal, `Current_Date` is today's date, and `select` is a syntax error.
+        return _Sql(
+            sql_identifier(column.source), _ATOM, column.nullable, column.kind, column.number
+        )
 
     def calculated_column(self, name, column):
         key = ("column", name.upper())

@@ -455,6 +455,10 @@ For example, a TMDL `column CountryAColumnNameAlias` with
 The field name is the semantic-model column name; `expression.sql` is the
 source-column reference. SQL identifiers with spaces, special characters, or
 reserved words are double-quoted, for example `sql: '"Sale Price"'` or `sql: '"select"'`.
+A reserved word is one `OssieExpression.g4` cannot use as an identifier, or a
+SQLite keyword that cannot stand bare as a column or table name (`select`,
+`index`, `null`, `current_date`). A word the grammar lists as non-reserved and
+that SQLite accepts, such as `row`, stays bare.
 
 ## Design rule: expressions are never rewritten
 
