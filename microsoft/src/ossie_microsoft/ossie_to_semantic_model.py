@@ -885,7 +885,7 @@ def _source_column(expressions, name, stash):
         # A preserved source column the source query exposes under a name that is not a
         # bare SQL identifier, still unedited. Restrict stash matching to double-quoted
         # SQL dialects so string literals in other dialects cannot replay an old stash,
-        # while accepting both current quoted and legacy unquoted imports.
+        # while accepting both quoted and unquoted imports from older versions.
         return stashed
 
     return sql_identifier_name(expression, dialect)

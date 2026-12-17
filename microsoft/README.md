@@ -426,7 +426,8 @@ including failed output writes, produce an `Error: ...` diagnostic and exit 1.
 | `model.tables[]` | `datasets[]` |
 | table partition source (`entity`, `m`, `query`, `calculated`) | `dataset.source` |
 | `table.columns[]` | `dataset.fields[]` |
-| `column.sourceColumn` | field `expression` (`ANSI_SQL` dialect) |
+| `column.name` (the column declaration in TMDL) | field `name` |
+| `column.sourceColumn` | field `expression.sql` (portable source-column reference) |
 | calculated `column.expression` | field `expression` (`DAX` dialect) |
 | `column.dataType` | field `datatype` |
 | `dateTime` column with `UnderlyingDateTimeDataType: Date` / `Time` annotation | field `datatype: Date` / `Time` |
@@ -442,6 +443,23 @@ including failed output writes, produce an `Error: ...` diagnostic and exit 1.
 | `fromCardinality: one` + `toCardinality: one` | `relationships[].cardinality: OneToOne` (other pairs stay in the stash) |
 | everything else | `nonportable_extensions` (vendor `POWER_BI`, object-valued `data`) |
 
+For example, a TMDL `column CountryAColumnNameAlias` with
+`sourceColumn: Country` maps to:
+
+```yaml
+- name: CountryAColumnNameAlias
+  expression:
+    sql: Country
+```
+
+The field name is the semantic-model column name; `expression.sql` is the
+source-column reference. SQL identifiers with spaces, special characters, or
+reserved words are double-quoted, for example `sql: '"Sale Price"'` or `sql: '"select"'`.
+A reserved word is one `OssieExpression.g4` cannot use as an identifier, or a
+SQLite keyword that cannot stand bare as a column or table name (`select`,
+`index`, `null`, `current_date`). A word the grammar lists as non-reserved and
+that SQLite accepts, such as `row`, stays bare.
+
 ## Design rule: expressions are never rewritten
 
 Power BI evaluates DAX. Apache Ossie field expressions are usually SQL. The two languages
@@ -453,16 +471,18 @@ Concretely:
 
 - A Power BI measure becomes a metric with a `DAX` dialect expression, not a SQL one.
   With the opt-in `--translate-dax`, a measure or calculated column whose translation is
-  exact also gets an `OSSIE_SQL_2026` expression, with the DAX kept beside it (see below).
+  exact also gets the portable `sql` (`OSSIE_SQL_2026`), with the DAX kept beside it as a
+  `nonportable_dialects` entry (see below).
 - On export, a metric becomes a measure from `DAX` or a supported SQL-to-DAX
   translation. Untranslatable SQL gets a warning and an annotated `BLANK()` measure.
 - A field expression becomes a TMSL `sourceColumn` only when it is a single column
   reference — either a bare identifier or a single quoted identifier (double-quoted
   in `ANSI_SQL`, `OSSIE_SQL_2026`, or `SNOWFLAKE`, or backtick-quoted in `DATABRICKS`
-  or `BIGQUERY`), which exports with its exact unquoted spelling. On import, a
-  `sourceColumn` that is not a bare identifier (such as one with spaces, a hyphen, or
-  a leading digit) is written as a double-quoted `ANSI_SQL` identifier while its
-  unquoted name is preserved in the stash. SQL concatenation can become a calculated
+  or `BIGQUERY`), which exports with its exact unquoted spelling. On import,
+  `sourceColumn` is written only to `expression.sql`, with SQL double quotes when needed.
+  The field `name` still comes from the model's column name, even when it differs from
+  `sourceColumn`. Export still supports older imports with a stashed `sourceColumn`.
+  SQL concatenation can become a calculated
   column; other computed SQL is reported and emitted as an annotated `BLANK()` column.
 
 The reason is that a partial rewrite fails silently. An unrecognized function passed
@@ -687,10 +707,16 @@ warnings and supply a DAX expression before using the exported model for analysi
 ### DAX measures and calculated columns (opt-in `--translate-dax`)
 
 By default an imported measure keeps only its DAX. With `--translate-dax`, the import
-also translates a measure to `OSSIE_SQL_2026` when the translation is exact, and keeps
-the original DAX as a second dialect, so nothing is lost and Power BI export still uses
-the DAX. A measure that cannot be translated exactly stays DAX only, with a warning that
-names the reason.
+also translates a measure to `OSSIE_SQL_2026` when the translation is exact. The
+translation is written to the expression's top-level `sql`, the only place where the
+specification defines expression semantics, and the original DAX stays as a
+`nonportable_dialects` entry, so nothing is lost and Power BI export still uses the DAX.
+A measure that cannot be translated exactly stays DAX only, with a warning that names the
+reason.
+
+Dataset and field names that contain spaces or otherwise need quoting are quoted
+separately, for example `SUM('Fact Sales'[Gross Sales])` becomes
+`SUM("Fact Sales"."Gross Sales")`.
 
 Translated: `SUM`, `AVERAGE`, `MIN`, `MAX`, `COUNTA` and `DISTINCTCOUNTNOBLANK` over one
 `Table[Column]`; `COUNT` over a typed, non-boolean column; `DISTINCTCOUNT` (BLANK counts as

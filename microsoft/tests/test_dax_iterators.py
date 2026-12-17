@@ -51,6 +51,7 @@ def _parses_everywhere(sql):
     [
         ("SUMX('Sales', 'Sales'[Qty] * 'Sales'[Price])", "SUM(Sales.Qty * Sales.Price)"),
         ("SUMX(Sales, Sales[Qty])", "SUM(Sales.Qty)"),
+        ("SUMX('Order Lines', 'Order Lines'[Qty])", 'SUM("Order Lines".Qty)'),
         ("AVERAGEX('Sales', 'Sales'[Qty] * 'Sales'[Price])", "AVG(Sales.Qty * Sales.Price)"),
         ("MINX('Sales', 'Sales'[Price])", "MIN(Sales.Price)"),
         ("MAXX('Sales', 'Sales'[Shipped])", "MAX(Sales.Shipped)"),
@@ -147,7 +148,6 @@ def test_a_mixed_row_expression_sums_the_column_that_remains_on_sqlite():
         ("SUMX('Sales')", "takes 2 arguments"),
         ("PERCENTILEX.INC('Sales', 'Sales'[Price], 2)", "between 0 and 1"),
         ("SUMX('Sales', 'Sales'[Missing])", "does not resolve"),
-        ("SUMX('Order Lines', 'Order Lines'[Qty])", "needing SQL quoting"),
         ("PERCENTILEX.EXC('Sales', 'Sales'[Price], 0.5)", "PERCENTILEX.EXC"),
         # DAX errors below two non-blank values; SQL's population forms give 0 for one row.
         ("STDEVX.P('Sales', 'Sales'[Price])", "STDEVX.P raises an error below two non-blank rows"),
