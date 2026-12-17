@@ -265,6 +265,22 @@ def test_portable_datediff_counts_boundaries_in_both_directions(part, column_nam
 
 
 @requires_engine
+@pytest.mark.parametrize("datatype", ["Date", "DateTime"])
+@pytest.mark.parametrize("part, divisor", [("week", 7), ("year", 365)])
+def test_generated_dates_distinguish_boundaries_from_whole_elapsed_units(datatype, part, divisor):
+    src = _sales([("order_date", datatype), ("ship_date", datatype)], "")
+    dates = "sales.order_date, sales.ship_date"
+    authored = _sql_form(src, f"MAX(DATEDIFF({part}, {dates}))")
+    returned = _sql_form(src, f"MAX(TRUNC(DATEDIFF(day, {dates}) / {divisor}))")
+
+    (finding,) = execute.check(authored, returned).findings
+    assert finding.outcome == execute.DIFFERENT, finding.detail
+    assert len(finding.rows) == 1
+    assert abs(finding.authored_result) == 1
+    assert finding.returned_result == 0
+
+
+@requires_engine
 def test_portable_datediff_in_a_calculated_field_counts_monday_boundaries():
     src = _sales([("n", "Integer")], "MAX(sales.weeks)")
     src["datasets"][0]["fields"].append({
