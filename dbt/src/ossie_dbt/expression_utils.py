@@ -51,6 +51,44 @@ def replace_columns_in_sql(sql: str, replacements: dict[tuple[int, int], str]) -
     return "".join(segments)
 
 
+def postgres_round_sql(sql: str) -> str:
+    """PostgreSQL only accepts a scale argument when the value is numeric."""
+    if "round" not in sql.lower():
+        return sql
+    try:
+        tokens = sqlglot.tokenize(sql)
+    except sqlglot.errors.TokenError:
+        return sql
+
+    # Track commas at each level so a nested function can have its own arguments.
+    stack: list[list[int]] = []
+    edits = []
+    for i, token in enumerate(tokens):
+        if token.token_type == TokenType.L_PAREN:
+            stack.append([i])
+        elif token.token_type == TokenType.COMMA and stack:
+            stack[-1].append(i)
+        elif token.token_type == TokenType.R_PAREN and stack:
+            args = stack.pop()
+            if len(args) != 2:
+                continue
+            left, comma = args
+            if not left or comma == left + 1 or comma + 1 == i:
+                continue
+            name = tokens[left - 1]
+            if sql[name.start:name.end + 1].upper() != "ROUND":
+                continue
+            if left >= 2 and tokens[left - 2].token_type == TokenType.DOT:
+                continue
+            edits.append((tokens[left + 1].start, "CAST("))
+            edits.append((tokens[comma - 1].end + 1, " AS NUMERIC)"))
+
+    # Insert around the original operand, preserving spelling, comments and nesting.
+    for offset, text in sorted(edits, reverse=True):
+        sql = sql[:offset] + text + sql[offset:]
+    return sql
+
+
 def _strip_qualifier(col: str) -> str:
     """Strip a leading dataset qualifier, e.g. 'orders.amount' → 'amount'."""
     return col.rsplit(".", 1)[-1] if "." in col else col

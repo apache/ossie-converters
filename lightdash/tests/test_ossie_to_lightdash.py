@@ -994,6 +994,54 @@ class TestReviewFindings:
         assert result.issues == []
 
 
+def _round_document(expression):
+    return OssieSemanticModel.model_validate({
+        "version": "0.3.0.dev0",
+        "name": "finance",
+        "datasets": [{"name": "events", "source": "public.events", "fields": [
+            {"name": "x", "datatype": "Float", "dimension": {}, "expression": {"sql": "x"}},
+            {"name": "rounded", "datatype": "Float", "dimension": {}, "expression": expression},
+        ]}],
+    })
+
+
+def _export_round(expression, dialect=OssieDialect.POSTGRES):
+    doc = _round_document(expression)
+    model = OssieToLightdashConverter(dialect).convert(doc).output["models"][0]
+    return _column(model, "rounded")["meta"]["dimension"]["sql"]
+
+
+@pytest.mark.parametrize(("sql", "expected"), [
+    ("ROUND(x, 1)", "ROUND(CAST(x AS NUMERIC), 1)"),
+    ("round(COALESCE(x, 0), -1)", "round(CAST(COALESCE(x, 0) AS NUMERIC), -1)"),
+    ("ROUND(ROUND(x, 2), 1)", "ROUND(CAST(ROUND(CAST(x AS NUMERIC), 2) AS NUMERIC), 1)"),
+    ("ROUND(x, 1) + ROUND(y, 2)", "ROUND(CAST(x AS NUMERIC), 1) + ROUND(CAST(y AS NUMERIC), 2)"),
+    ("ROUND(/* , */ x, 0)", "ROUND(/* , */ CAST(x AS NUMERIC), 0)"),
+    ("ROUND(x)", "ROUND(x)"),
+    ("'ROUND(x, 1)'", "'ROUND(x, 1)'"),
+    ('"round"(x, 1)', '"round"(x, 1)'),
+    ("custom.round(x, 1)", "custom.round(x, 1)"),
+])
+def test_postgres_two_argument_round(sql, expected):
+    assert _export_round({"sql": sql}) == expected
+
+
+def test_postgres_round_respects_dialect_selection():
+    sql = "ROUND(x, 1)"
+    assert _export_round({"sql": sql}, OssieDialect.SNOWFLAKE) == sql
+    assert _export_round({"sql": sql, "nonportable_dialects": [
+        {"dialect": "POSTGRES", "expression": "ROUND(y, 1)"},
+    ]}) == "ROUND(y, 1)"
+    assert _export_round({"nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": sql}]}) == sql
+
+
+def test_postgres_round_in_lightdash_aggregate():
+    doc = _round_document({"sql": "ROUND(x, 1)"}).model_dump(exclude_none=True, by_alias=True)
+    doc["metrics"] = [{"name": "total", "expression": {"sql": "SUM(ROUND(events.x, 1))"}}]
+    model = OssieToLightdashConverter(OssieDialect.POSTGRES).convert(OssieSemanticModel.model_validate(doc))
+    assert model.output["models"][0]["meta"]["metrics"]["total"]["sql"] == "ROUND(CAST(${TABLE}.x AS NUMERIC), 1)"
+
+
 class TestSecondReviewFindings:
     """Regressions from the second round of the apache/ossie-converters#7 review."""
 

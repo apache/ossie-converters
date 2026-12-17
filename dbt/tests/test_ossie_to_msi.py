@@ -71,6 +71,56 @@ from tests.helpers import (
 )
 
 
+def _round_document(expression):
+    return OssieSemanticModel.model_validate({
+        "version": "0.3.0.dev0",
+        "name": "finance",
+        "datasets": [{"name": "events", "source": "public.events", "fields": [
+            {"name": "x", "datatype": "Float", "dimension": {}, "expression": {"sql": "x"}},
+            {"name": "rounded", "datatype": "Float", "dimension": {}, "expression": expression},
+        ]}],
+    })
+
+
+def _export_round(expression, dialect=OssieDialect.POSTGRES):
+    doc = _round_document(expression)
+    result = OssieToMSIConverter(dialect=dialect).convert(doc).output
+    return result.semantic_models[0].dimensions[1].expr
+
+
+@pytest.mark.parametrize(("sql", "expected"), [
+    ("ROUND(x, 1)", "ROUND(CAST(x AS NUMERIC), 1)"),
+    ("round(COALESCE(x, 0), -1)", "round(CAST(COALESCE(x, 0) AS NUMERIC), -1)"),
+    ("ROUND(ROUND(x, 2), 1)", "ROUND(CAST(ROUND(CAST(x AS NUMERIC), 2) AS NUMERIC), 1)"),
+    ("ROUND(x, 1) + ROUND(y, 2)", "ROUND(CAST(x AS NUMERIC), 1) + ROUND(CAST(y AS NUMERIC), 2)"),
+    ("ROUND(/* , */ x, 0)", "ROUND(/* , */ CAST(x AS NUMERIC), 0)"),
+    ("ROUND(x)", "ROUND(x)"),
+    ("'ROUND(x, 1)'", "'ROUND(x, 1)'"),
+    ('"round"(x, 1)', '"round"(x, 1)'),
+    ("custom.round(x, 1)", "custom.round(x, 1)"),
+])
+def test_postgres_two_argument_round(sql, expected):
+    assert _export_round({"sql": sql}) == expected
+
+
+def test_postgres_round_respects_dialect_selection():
+    sql = "ROUND(x, 1)"
+    assert _export_round({"sql": sql}, OssieDialect.SNOWFLAKE) == sql
+    assert _export_round({"sql": sql, "nonportable_dialects": [
+        {"dialect": "POSTGRES", "expression": "ROUND(y, 1)"},
+    ]}) == "ROUND(y, 1)"
+    assert _export_round({"nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": sql}]}) == sql
+
+
+@pytest.mark.parametrize("operand", ["ROUND(events.x, 1)", "events.rounded"])
+def test_postgres_round_preserves_fractional_scale_in_metrics(operand):
+    doc = _round_document({"sql": "ROUND(x, 1)"})
+    metric = OssieMetric(name="total", expression=OssieExpression(sql=f"SUM({operand})"))
+    result = OssieToMSIConverter(dialect=OssieDialect.POSTGRES).convert(doc.model_copy(update={"metrics": [metric]}))
+    expected = "ROUND(CAST(x AS DECIMAL), 1)"
+    assert result.output.metrics[0].type_params.expr == (f"({expected})" if operand == "events.rounded" else expected)
+
+
 class TestOssieToMSIBasicConversion:
     def test_empty_document_is_rejected(self) -> None:
         with pytest.raises(ValidationError):
