@@ -591,22 +591,29 @@ def convert_ossie_to_auto_ontology(
             # Metric text still names a field this export does not have, so
             # substitution cannot tell whether the stored SQL is stale.
             physical_unchanged = True
-        full_sql = str(
-            stored_sql
-            if expression_unchanged and physical_unchanged
+        reuse_sql = expression_unchanged and physical_unchanged
+        full_sql = (
+            str(stored_sql)
+            if reuse_sql
             else _wrap_expression(physical, name, refs, datasets, relationships)
         )
+        if reuse_sql and native_relationships and len(refs) == 2:
+            previous = native_relationships.previous_metric_join(
+                refs, table_ids, relationships
+            )
+            if previous:
+                original = _wrap_expression(physical, name, refs, datasets, [previous])
+                updated = _wrap_expression(
+                    physical, name, refs, datasets, relationships
+                )
+                full_sql = _update_generated_join(full_sql, original, updated)
         referenced_column_ids = _sql_column_ids(
             physical, None, refs, datasets, column_ids
         )
         preserved_column_ids = extension.get(
             "sql_column_is", preserved_analysis.get("sql_column_is")
         )
-        if (
-            expression_unchanged
-            and physical_unchanged
-            and _all_resolvable_ids(preserved_column_ids, column_ids)
-        ):
+        if reuse_sql and _all_resolvable_ids(preserved_column_ids, column_ids):
             referenced_column_ids = list(preserved_column_ids)
         if not referenced_column_ids:
             referenced_column_ids = _first_resolvable_column_ids(
@@ -2799,6 +2806,18 @@ def _wrap_expression(
     return f"SELECT {stripped} AS {_quote_identifier(name)} FROM {from_sql}{suffix}"
 
 
+def _update_generated_join(sql: str, original: str, updated: str) -> str:
+    """Only replace SQL matching the old generated query, keeping native filters."""
+    if not sql.startswith(original):
+        return sql
+    suffix = sql[len(original) :]
+    if suffix.strip() not in ("", ";") and not re.match(
+        r"\s+WHERE\b", suffix, re.IGNORECASE
+    ):
+        return sql
+    return updated + suffix
+
+
 def _expression_from_sql(sql: str) -> str:
     parsed = _parse_sql(sql)
     if parsed is None:
@@ -3197,6 +3216,38 @@ class _NativeRelationships:
                 self.reused.add(_record_marker("semantic_fk", semantic_fk))
                 covered.add((source["name"], target["name"]))
         return covered
+
+    def previous_metric_join(
+        self,
+        refs: list[str],
+        table_ids: Mapping[str, str],
+        relationships: list[dict[str, Any]],
+    ) -> dict[str, Any] | None:
+        """Recover the old predicate for an unambiguous two-dataset edit."""
+        endpoints = set(refs)
+        links = [
+            link for link in relationships if {link["from"], link["to"]} == endpoints
+        ]
+        if len(links) != 1:
+            return None
+        link = links[0]
+        if len(link["from_columns"]) != 1:
+            return None
+        pair = (table_ids[link["from"]], table_ids[link["to"]])
+        original = [join for join in self._joins if _join_table_pair(join) == pair]
+        if len(original) != 1:
+            return None
+        # Match only a single, explicit key. Native columns may be IDs or names.
+        columns = original[0].get("join_columns") or []
+        if len(columns) != 1 or not isinstance(columns[0], dict):
+            return None
+        source = _join_column_name(columns[0].get("source"), pair[0], self._catalog)
+        target = _join_column_name(columns[0].get("target"), pair[1], self._catalog)
+        if not source or not target:
+            return None
+        if [source] == link["from_columns"] and [target] == link["to_columns"]:
+            return None
+        return {**link, "from_columns": [source], "to_columns": [target]}
 
     def _column(self, column_id: Any) -> dict[str, Any] | None:
         return self._catalog["columns"].get(str(column_id or ""))

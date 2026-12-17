@@ -277,6 +277,69 @@ def test_relationship_edits_replace_preserved_native_records() -> None:
     assert regenerated["data_layer"]["foreign_keys"][0]["source_column_id"] == order_id
 
 
+@pytest.mark.parametrize(
+    ("suffix", "use_ids"),
+    [
+        ("", False),
+        ("\n", False),
+        (";", False),
+        ("\nWHERE orders.subtotal >= 200", False),
+        ("\nWHERE orders.subtotal >= 200;\n", False),
+        ("", True),
+    ],
+)
+def test_edited_relationship_updates_the_generated_metric_join(
+    suffix: str, use_ids: bool
+) -> None:
+    model = yaml.safe_load(_ossie_yaml())
+    _add_field(model, "orders", "bill_to_id")
+    _add_field(model, "orders", "subtotal")
+    native = yaml.safe_load(convert_ossie_to_auto_ontology(yaml.safe_dump(model)))
+    if use_ids:
+        fk = native["data_layer"]["foreign_keys"][0]
+        native["data_layer"]["joins"][0]["join_columns"] = [
+            {"source": fk["source_column_id"], "target": fk["target_column_id"]}
+        ]
+    analysis = native["semantic_layer"]["custom_analyses"][0]
+    analysis["sql"] += suffix
+    exported = yaml.safe_load(convert_auto_ontology_to_ossie(yaml.safe_dump(native)))
+
+    unchanged = yaml.safe_load(convert_ossie_to_auto_ontology(yaml.safe_dump(exported)))
+    assert unchanged["semantic_layer"]["custom_analyses"][0]["sql"] == analysis["sql"]
+
+    for doc in (model, exported):
+        doc["relationships"][0]["from_columns"] = ["bill_to_id"]
+    fresh = yaml.safe_load(convert_ossie_to_auto_ontology(yaml.safe_dump(model)))
+    edited = yaml.safe_load(convert_ossie_to_auto_ontology(yaml.safe_dump(exported)))
+
+    expected = fresh["semantic_layer"]["custom_analyses"][0]["sql"]
+    assert '"orders"."bill_to_id" = "customers"."customer_id"' in expected
+    actual = edited["semantic_layer"]["custom_analyses"][0]
+    assert actual["sql"] == expected + suffix
+    assert actual["id"] == analysis["id"]
+
+
+@pytest.mark.parametrize(
+    ("prefix", "suffix"),
+    [
+        ("", " AND orders.subtotal > 0"),
+        ("/* custom */ ", ""),
+        ("", " GROUP BY orders.customer_id"),
+    ],
+)
+def test_edit_preserves_custom_native_sql(prefix: str, suffix: str) -> None:
+    native = yaml.safe_load(_auto_ontology_yaml())
+    analysis = native["semantic_layer"]["custom_analyses"][0]
+    analysis["sql"] = prefix + analysis["sql"] + suffix
+    exported = yaml.safe_load(convert_auto_ontology_to_ossie(yaml.safe_dump(native)))
+    _add_field(exported, "orders", "bill_to_id")
+    exported["relationships"][0]["from_columns"] = ["bill_to_id"]
+
+    edited = yaml.safe_load(convert_ossie_to_auto_ontology(yaml.safe_dump(exported)))
+
+    assert edited["semantic_layer"]["custom_analyses"][0]["sql"] == analysis["sql"]
+
+
 def test_relationship_deletion_removes_preserved_native_records() -> None:
     ossie = yaml.safe_load(convert_auto_ontology_to_ossie(_auto_ontology_yaml()))
     ossie.pop("relationships")
@@ -1146,6 +1209,10 @@ def test_a_relationship_added_beside_a_native_join_keeps_that_join() -> None:
     imported = yaml.safe_load(convert_ossie_to_auto_ontology(yaml.safe_dump(ossie)))
 
     assert imported["data_layer"]["joins"] == native["data_layer"]["joins"]
+    assert (
+        imported["semantic_layer"]["custom_analyses"]
+        == native["semantic_layer"]["custom_analyses"]
+    )
     restored = yaml.safe_load(
         convert_auto_ontology_to_ossie(yaml.safe_dump(imported))
     )

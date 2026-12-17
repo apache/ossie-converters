@@ -72,6 +72,11 @@ The same conversions are available from Python as
 | Metric | Custom analysis |
 | Relationship | Join and foreign keys, from the many side; one join per pair of tables |
 
+When you change the single join key between two datasets on a round trip,
+the converter updates the metric join if the stored SQL matches the query
+it generated for the original key. It preserves a trailing native `WHERE`
+filter. Review custom SQL and ambiguous join paths manually after edits.
+
 ## Loading into Auto Ontology
 
 Auto Ontology imports either this converter's output or the Ossie model
