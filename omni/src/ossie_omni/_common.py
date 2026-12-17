@@ -351,6 +351,8 @@ def pick_expression(ossie_expression, preferred=None, *, scope="expression"):
     dialects = {
         d.get("dialect"): d.get("expression")
         for d in ossie_expression.get("nonportable_dialects") or []
+        # Only top-level sql can supply the portable input for translation.
+        if d.get("dialect") != "OSSIE_SQL_2026"
     }
     primary = ossie_expression.get("sql")
     if primary is not None:

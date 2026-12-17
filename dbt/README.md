@@ -119,6 +119,10 @@ manifest_json = result.output.model_dump_json(by_alias=True, exclude_none=True, 
 On export, primary, unique and foreign keys match declared field names
 case-insensitively. The entity keeps the field's spelling and source expression.
 
+If either field of a single-column relationship is missing from its dataset's
+exported entities, the converter reports `MISSING_RELATIONSHIP_ENTITY` with
+the relationship name. It does not infer a key.
+
 Relationship cardinality determines which side becomes a FOREIGN entity. A
 `OneToMany` relationship uses its `to` side, while `ManyToOne` and omitted
 cardinality use the `from` side. PRIMARY and UNIQUE entities follow the declared
@@ -173,6 +177,15 @@ travel as further `DBT` `nonportable_extensions` entries, separate from the `met
 model's `defaults.agg_time_dimension` as `{"defaults": {"agg_time_dimension": "..."}}` on its dataset,
 and a metric's aggregation time dimension as `{"agg_time_dimension": "..."}` on the metric.
 
+Deprecated MetricFlow `project_configuration.time_spine_table_configurations`
+entries are normalized to the modern `time_spines` representation on import.
+Following MetricFlow's precedence rules, modern time spines take precedence over
+legacy entries of the same granularity, and the first legacy entry is retained
+for each remaining granularity. Legacy relation names use MetricFlow's native
+relation parsing rules. Unsupported active legacy relation names raise a parsing
+error. On export, normalized time spines are written to
+`project_configuration.time_spines`, not the deprecated field.
+
 **Ossie → MSI** reconstructs a best-effort MSI manifest from Ossie's simpler schema. Nothing is dropped for supported inputs apart from the `nonportable_extensions` noted below, but Ossie carries less structural information than MSI, so the converter makes the following choices:
 
 - Composite primary and unique keys are rejected because MSI entities cannot preserve grouped key semantics
@@ -189,6 +202,10 @@ and a metric's aggregation time dimension as `{"agg_time_dimension": "..."}` on 
 - A root aggregate over a scalar SQL expression (for example,
   `SUM(CASE WHEN ... THEN amount ELSE 0 END)`) → SIMPLE metric with the
   scalar expression in `expr` and the root function in `agg`
+- With `OssieToMSIConverter(dialect=OssieDialect.POSTGRES)`, portable
+  `ROUND(x, d)` casts the value to unbounded `NUMERIC` because PostgreSQL has
+  no two-argument floating-point overload. One-argument calls and explicit
+  PostgreSQL expressions are unchanged.
 - Compound expressions resolve each referenced column independently. All columns
   must identify one dataset; ambiguous unqualified or cross-dataset references
   are refused, with one exception: in `AGG(CASE WHEN condition THEN value END)`,

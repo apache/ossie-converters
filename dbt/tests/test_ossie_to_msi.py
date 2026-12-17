@@ -71,6 +71,86 @@ from tests.helpers import (
 )
 
 
+def _round_document(expression):
+    return OssieSemanticModel.model_validate({
+        "version": "0.3.0.dev0",
+        "name": "finance",
+        "datasets": [{"name": "events", "source": "public.events", "fields": [
+            {"name": "x", "datatype": "Float", "dimension": {}, "expression": {"sql": "x"}},
+            {"name": "rounded", "datatype": "Float", "dimension": {}, "expression": expression},
+        ]}],
+    })
+
+
+def _export_round(expression, dialect=OssieDialect.POSTGRES):
+    doc = _round_document(expression)
+    result = OssieToMSIConverter(dialect=dialect).convert(doc).output
+    return result.semantic_models[0].dimensions[1].expr
+
+
+@pytest.mark.parametrize(("sql", "expected"), [
+    ("ROUND(x, 1)", "ROUND(CAST(x AS NUMERIC), 1)"),
+    ("round(COALESCE(x, 0), -1)", "round(CAST(COALESCE(x, 0) AS NUMERIC), -1)"),
+    ("ROUND(ROUND(x, 2), 1)", "ROUND(CAST(ROUND(CAST(x AS NUMERIC), 2) AS NUMERIC), 1)"),
+    ("ROUND(x, 1) + ROUND(y, 2)", "ROUND(CAST(x AS NUMERIC), 1) + ROUND(CAST(y AS NUMERIC), 2)"),
+    ("ROUND(/* , */ x, 0)", "ROUND(/* , */ CAST(x AS NUMERIC), 0)"),
+    ("ROUND(x, digits)", "ROUND(CAST(x AS NUMERIC), CAST(digits AS INTEGER))"),
+    ("ROUND(x, CAST(1 AS BIGINT))", "ROUND(CAST(x AS NUMERIC), CAST(CAST(1 AS BIGINT) AS INTEGER))"),
+    ("ROUND(x, NULL)", "ROUND(CAST(x AS NUMERIC), CAST(NULL AS INTEGER))"),
+    (
+        "ROUND(x, /* scale */ COALESCE(digits, -1))",
+        "ROUND(CAST(x AS NUMERIC), /* scale */ CAST(COALESCE(digits, -1) AS INTEGER))",
+    ),
+    ("ROUND(x, +2)", "ROUND(CAST(x AS NUMERIC), +2)"),
+    ("ROUND(x, 2147483648)", "ROUND(CAST(x AS NUMERIC), CAST(2147483648 AS INTEGER))"),
+    ("custom.round(x, digits)", "custom.round(x, digits)"),
+    ("ROUND(x)", "ROUND(x)"),
+    ("'ROUND(x, 1)'", "'ROUND(x, 1)'"),
+    ('"round"(x, 1)', '"round"(x, 1)'),
+    ("custom.round(x, 1)", "custom.round(x, 1)"),
+])
+def test_postgres_two_argument_round(sql, expected):
+    assert _export_round({"sql": sql}) == expected
+
+
+@pytest.mark.parametrize("sql", ["ROUND(x, 1)", "ROUND(x, digits)"])
+def test_postgres_round_respects_dialect_selection(sql):
+    assert _export_round({"sql": sql}, OssieDialect.SNOWFLAKE) == sql
+    assert _export_round({"sql": sql, "nonportable_dialects": [
+        {"dialect": "POSTGRES", "expression": "ROUND(y, digits)"},
+    ]}) == "ROUND(y, digits)"
+    assert _export_round({"nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": sql}]}) == sql
+
+
+@pytest.mark.parametrize("operand", ["ROUND(events.x, 1)", "events.rounded"])
+def test_postgres_round_preserves_fractional_scale_in_metrics(operand):
+    doc = _round_document({"sql": "ROUND(x, 1)"})
+    metric = OssieMetric(name="total", expression=OssieExpression(sql=f"SUM({operand})"))
+    result = OssieToMSIConverter(dialect=OssieDialect.POSTGRES).convert(doc.model_copy(update={"metrics": [metric]}))
+    expected = "ROUND(CAST(x AS DECIMAL), 1)"
+    assert result.output.metrics[0].type_params.expr == (f"({expected})" if operand == "events.rounded" else expected)
+
+
+def test_postgres_round_expands_a_bigint_scale_in_metrics():
+    doc = _round_document({"sql": "ROUND(x, digits)"})
+    metric = OssieMetric(name="total", expression=OssieExpression(sql="SUM(events.rounded)"))
+    result = OssieToMSIConverter(dialect=OssieDialect.POSTGRES).convert(doc.model_copy(update={"metrics": [metric]}))
+    assert result.output.metrics[0].type_params.expr == "(ROUND(CAST(x AS DECIMAL), CAST(digits AS INT)))"
+
+
+@pytest.mark.parametrize("function", ["GREATEST", "LEAST"])
+def test_postgres_rounded_comparison_expands_like_an_inline_metric(function):
+    doc = _round_document({"sql": f"ROUND({function}(x, 0), 1)"})
+    metrics = [
+        OssieMetric(name="via_field", expression=OssieExpression(sql="SUM(events.rounded)")),
+        OssieMetric(name="direct", expression=OssieExpression(sql=f"SUM(ROUND({function}(events.x, 0), 1))")),
+    ]
+    result = OssieToMSIConverter(dialect=OssieDialect.POSTGRES).convert(doc.model_copy(update={"metrics": metrics}))
+    expanded, direct = result.output.metrics
+    assert f"{function}(x, 0)" in direct.type_params.expr
+    assert expanded.type_params.expr == f"({direct.type_params.expr})"
+
+
 class TestOssieToMSIBasicConversion:
     def test_empty_document_is_rejected(self) -> None:
         with pytest.raises(ValidationError):
@@ -209,6 +289,31 @@ class TestOssieToMSIFieldClassification:
         assert len(orders_sm.entities) == 1
         assert orders_sm.entities[0].name == "user_id"
         assert orders_sm.entities[0].type.value == "foreign"
+
+    @pytest.mark.parametrize("target", ["buyer_id", "id"])
+    @pytest.mark.parametrize("reverse", [False, True])
+    def test_missing_relationship_entity_warns_without_inferring_a_key(self, target: str, reverse: bool) -> None:
+        if reverse:
+            rel = _ossie_relationship("buyer", "customers", "orders", [target], ["buyer_id"])
+            rel = rel.model_copy(update={"cardinality": OssieCardinality.ONE_TO_MANY})
+        else:
+            rel = _ossie_relationship("buyer", "orders", "customers", ["buyer_id"], [target])
+        doc = _ossie_doc(
+            datasets=[
+                _ossie_dataset("orders", fields=[_ossie_field("buyer_id")]),
+                _ossie_dataset("customers", fields=[_ossie_field(target)]),
+            ],
+            relationships=[rel],
+        )
+
+        result = OssieToMSIConverter().convert(doc)
+
+        orders, customers = result.output.semantic_models
+        assert [(e.name, e.type.value) for e in orders.entities] == [("buyer_id", "foreign")]
+        assert customers.entities == []
+        assert [dimension.name for dimension in customers.dimensions] == [target]
+        assert not MSIToOssieConverter().convert(result.output).output.relationships
+        assert result.issues == [ConverterIssue(ConverterIssueType.MISSING_RELATIONSHIP_ENTITY, "buyer")]
 
     @pytest.mark.parametrize(
         "cardinality", [None, OssieCardinality.MANY_TO_ONE, OssieCardinality.ONE_TO_MANY]
@@ -2067,7 +2172,9 @@ def test_key_roles_keep_field_names_and_source_expressions(upper: bool, reverse:
     if reverse:
         rel = rel.model_copy(update={"cardinality": OssieCardinality.ONE_TO_MANY})
     doc = _ossie_doc(datasets=[orders, customers], relationships=[rel])
-    manifest = OssieToMSIConverter().convert(doc).output
+    result = OssieToMSIConverter().convert(doc)
+    assert result.issues == []
+    manifest = result.output
     entities = {
         sm.name: [(e.name, e.type.value, e.expr) for e in sm.entities]
         for sm in manifest.semantic_models

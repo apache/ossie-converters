@@ -84,6 +84,32 @@ def test_ossie_to_msi_warns_about_a_dropped_metric(
     assert json.loads(output_path.read_text())["metrics"] == []
 
 
+def test_ossie_to_msi_warns_only_for_the_relationship_missing_an_entity(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    document = _ossie_doc(
+        datasets=[
+            _ossie_dataset("orders", fields=[_ossie_field("buyer_id"), _ossie_field("store_id")]),
+            _ossie_dataset("customers", fields=[_ossie_field("buyer_id")]),
+            _ossie_dataset("stores", fields=[_ossie_field("store_id")], unique_keys=[["store_id"]]),
+        ],
+        relationships=[
+            _ossie_relationship("buyer", "orders", "customers", ["buyer_id"], ["buyer_id"]),
+            _ossie_relationship("store", "orders", "stores", ["store_id"], ["store_id"]),
+        ],
+    )
+    input_path = tmp_path / "model.yaml"
+    output_path = tmp_path / "manifest.json"
+    input_path.write_text(document.to_ossie_yaml())
+
+    _run_cli(["ossie-to-msi", "-i", str(input_path), "-o", str(output_path)], monkeypatch)
+
+    stderr = capsys.readouterr().err
+    assert stderr.count("[WARNING]") == 1
+    assert "MISSING_RELATIONSHIP_ENTITY: buyer" in stderr
+    assert json.loads(output_path.read_text())["semantic_models"][1]["entities"] == []
+
+
 def test_ossie_to_msi_reports_unsupported_metric(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

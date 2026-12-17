@@ -42,6 +42,7 @@ from ossie_dbt.expression_utils import (
     _contains_distinct_row_count,
     _get_dataset_qualifier,
     _is_constant_expr,
+    postgres_round_sql,
     _strip_qualifier,
     _try_parse_ratio,
 )
@@ -169,6 +170,7 @@ class OssieToMSIConverter:
             issues.extend(dataset_issues)
         metrics, metric_issues, sub_metric_owners = self._convert_metrics(document)
         issues.extend(metric_issues)
+        issues.extend(self._missing_relationship_entity_issues(document, semantic_models))
 
         time_spines, spine_issues = self._time_spines_from_extensions(document.nonportable_extensions, document.name)
         issues.extend(spine_issues)
@@ -432,6 +434,26 @@ class OssieToMSIConverter:
     # ------------------------------------------------------------------
     # Dataset conversion
     # ------------------------------------------------------------------
+
+    @staticmethod
+    def _missing_relationship_entity_issues(
+        document: OssieSemanticModel, semantic_models: List[PydanticSemanticModel]
+    ) -> List[ConverterIssue]:
+        """Check both ends of each single-column join against the entities actually exported."""
+        if not document.relationships:
+            return []
+        entities = {
+            (model.name, entity.name.casefold()) for model in semantic_models for entity in model.entities
+        }
+        issues = []
+        for rel in document.relationships:
+            if len(rel.from_columns) != 1 or len(rel.to_columns) != 1:
+                continue
+            left = (rel.from_dataset, rel.from_columns[0].casefold())
+            right = (rel.to, rel.to_columns[0].casefold())
+            if left not in entities or right not in entities:
+                issues.append(ConverterIssue(ConverterIssueType.MISSING_RELATIONSHIP_ENTITY, rel.name))
+        return issues
 
     def _convert_dataset(
         self,
@@ -914,6 +936,11 @@ class OssieToMSIConverter:
                 raise _UnsupportedMetricExpression(f"Cannot parse source SQL for {field.name!r}") from exc
             if source == column:
                 continue
+            if self._dialect == OssieDialect.POSTGRES and reader == "postgres" and dialect == "snowflake":
+                # A portable metric uses the Snowflake renderer. Keep PostgreSQL
+                # function names instead of emitting GREATEST_IGNORE_NULLS or LEAST_IGNORE_NULLS.
+                for comparison in source.find_all(exp.Greatest, exp.Least):
+                    comparison.set("ignore_nulls", False)
             if isinstance(source, exp.Alias):
                 # Older documents sometimes repeat an unquoted display name as
                 # the source, even when the metric reads it as one quoted column.
@@ -1006,6 +1033,11 @@ class OssieToMSIConverter:
                 return dialect_expr
 
         if ossie_sql_expr is not None:
+            if self._dialect == OssieDialect.POSTGRES:
+                sql = postgres_round_sql(ossie_sql_expr.expression)
+                if sql != ossie_sql_expr.expression:
+                    # The Snowflake reader gives a bare NUMERIC cast scale zero.
+                    return OssieDialectExpression(dialect=OssieDialect.POSTGRES, expression=sql)
             return ossie_sql_expr
         return first_expr
 
