@@ -24,7 +24,6 @@ from sqlglot import exp
 from sqlglot.errors import ErrorLevel, SqlglotError
 
 TRINO = "TRINO"
-PORTABLE = "OSSIE_SQL_2026"
 _IDENTIFIER = r'(?:"(?:[^"]|"")+"|[A-Za-z_][A-Za-z0-9_]*)'
 _SOURCE = re.compile(rf"{_IDENTIFIER}(?:\s*\.\s*{_IDENTIFIER}){{2}}")
 _PORTABLE_FUNCTIONS = {
@@ -139,14 +138,14 @@ def select_expression(expression):
     }
     if TRINO in dialects:
         return parse_expression(dialects[TRINO])
-    sql = expression.get("sql", dialects.get(PORTABLE))
+    sql = expression.get("sql")
     if sql is not None:
         node = parse_expression(sql)
         check_portable(node)
         return node
     if "ANSI_SQL" in dialects:
         return parse_expression(dialects["ANSI_SQL"], read=None)
-    raise ConversionError("expression needs TRINO, OSSIE_SQL_2026, or ANSI_SQL")
+    raise ConversionError("expression needs TRINO, top-level sql, or ANSI_SQL")
 
 
 def check_portable(expression):
