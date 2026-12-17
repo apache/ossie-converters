@@ -141,11 +141,12 @@ raw-SQL), and files with no Ossie form (query views, extends-only views,
 unrecognized files).
 
 **Expression dialects.** Omni runs SQL on the model's database connection.
-Import emits `ANSI_SQL`. Export first uses an exact `--dialect` match, then
-`ANSI_SQL`, preserving either verbatim. It can also translate
-`OSSIE_SQL_2026`, `DATABRICKS`, `SNOWFLAKE`, and `BIGQUERY` expressions into
-the selected warehouse dialect or SQLGlot's generic SQL. The top-level
-`expression.sql` takes precedence over a sibling `OSSIE_SQL_2026` entry.
+Import emits `ANSI_SQL`. Export first uses an exact `--dialect` match (or
+top-level `expression.sql` when no target is specified), then `ANSI_SQL`.
+It can also translate top-level SQL, `DATABRICKS`, `SNOWFLAKE`, and `BIGQUERY`
+expressions into the selected warehouse dialect or SQLGlot's generic SQL.
+An `OSSIE_SQL_2026` entry in `nonportable_dialects` is opaque and is ignored
+even when `--dialect OSSIE_SQL_2026` is selected.
 Export warns when it translates warehouse SQL to generic SQL without a
 warehouse target. This includes exports with no `--dialect` and exports
 with `--dialect ANSI_SQL` or `--dialect OSSIE_SQL_2026`. Pass `--dialect`
