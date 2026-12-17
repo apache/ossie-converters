@@ -878,7 +878,7 @@ class TestOssieToLightdash:
         ] == ["orders.status", "orders.amount", "orders.customer_id", "customers.customer_id"]
 
 
-def _postgres_field(sql, dialect=OssieDialect.POSTGRES, override=None):
+def _postgres_field(sql, dialect=OssieDialect.POSTGRES, override=None, *, datatype="Decimal"):
     expression = {"sql": sql}
     if override is not None:
         expression["nonportable_dialects"] = [{"dialect": "POSTGRES", "expression": override}]
@@ -886,7 +886,7 @@ def _postgres_field(sql, dialect=OssieDialect.POSTGRES, override=None):
         "version": "0.3.0.dev0",
         "name": "sample",
         "datasets": [{"name": "events", "source": "public.events", "fields": [
-            {"name": "result", "datatype": "Decimal", "dimension": {}, "expression": expression},
+            {"name": "result", "datatype": datatype, "dimension": {}, "expression": expression},
         ]}],
     })
     model = OssieToLightdashConverter(dialect).convert(document).output["models"][0]
@@ -900,6 +900,25 @@ def test_postgres_portable_comparison_propagates_null(function):
     assert _postgres_field(sql) == f"CASE WHEN {guard} THEN NULL ELSE {sql} END"
     assert _postgres_field(sql, override=sql) == sql
     assert _postgres_field(sql, OssieDialect.SNOWFLAKE) == sql
+
+
+@pytest.mark.parametrize(("function", "other"), [("GREATEST", "TRUE"), ("LEAST", "FALSE")])
+@pytest.mark.parametrize("operand", ["NOT CAST(NULL AS BOOLEAN)", "NOT TRUE", "NOT FALSE", "NOT (x OR y)"])
+def test_postgres_comparison_checks_the_whole_negated_argument(function, other, operand):
+    sql = f"{function}({operand}, {other})"
+    assert _postgres_field(sql, datatype="Boolean") == (
+        f"CASE WHEN ({operand}) IS NULL OR {other} IS NULL THEN NULL ELSE {sql} END"
+    )
+    assert _postgres_field(sql, override=sql, datatype="Boolean") == sql
+    assert _postgres_field(sql, OssieDialect.SNOWFLAKE, datatype="Boolean") == sql
+
+
+def test_postgres_nested_comparison_groups_predicates():
+    sql = "GREATEST(x, LEAST(y IS NULL, NOT z))"
+    assert _postgres_field(sql, datatype="Boolean") == (
+        "CASE WHEN x IS NULL OR (y IS NULL) IS NULL OR (NOT z) IS NULL "
+        f"THEN NULL ELSE {sql} END"
+    )
 
 
 def test_postgres_nested_comparison_checks_every_input():

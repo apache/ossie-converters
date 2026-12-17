@@ -66,6 +66,9 @@ def postgres_comparison_sql(sql: str) -> str:
             if isinstance(arg, (exp.Greatest, exp.Least)):
                 pending.extend(reversed([arg.this, *arg.expressions]))
             else:
+                # IS NULL binds more tightly than NOT in PostgreSQL.
+                if not isinstance(arg, (exp.Column, exp.Literal, exp.Boolean, exp.Null, exp.Paren)):
+                    arg = exp.paren(arg)
                 checks.append(arg.is_(exp.null()))
         guard = exp.or_(*checks)
         guarded = exp.case().when(guard, exp.null()).else_(call)
