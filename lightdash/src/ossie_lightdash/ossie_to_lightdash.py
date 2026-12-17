@@ -573,11 +573,7 @@ class OssieToLightdashConverter:
             native_label = field_data.get("label")
             if field.display_name and isinstance(native_label, str) and native_label:
                 dimension["label"] = native_label
-            if (
-                field.dimension is not None
-                and "hidden" in dimension
-                and isinstance(field_data.get("hidden"), bool)
-            ):
+            if field.dimension is not None and isinstance(field_data.get("hidden"), bool):
                 dimension["hidden"] = field_data["hidden"]
             dimension.update(
                 {

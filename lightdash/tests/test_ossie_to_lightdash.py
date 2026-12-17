@@ -183,6 +183,76 @@ def test_export_rejects_an_unsafe_fallback_name():
         OssieToLightdashConverter().convert_models(document)
 
 
+@pytest.mark.parametrize("native", [True, False])
+@pytest.mark.parametrize("hidden", [True, False])
+def test_presentation_metadata(native, hidden):
+    doc = _document().model_dump(by_alias=True, exclude_none=True)
+    field = doc["datasets"][0]["fields"][0]
+    metric = doc["metrics"][0]
+    for item in [field, metric]:
+        item["display_name"] = "Portable"
+        item["extended_metadata"] = {"hidden": hidden}
+        item["nonportable_extensions"] = []
+        if native:
+            item["nonportable_extensions"].append({
+                "vendor_name": "LIGHTDASH",
+                "data": {"label": "Specific", "hidden": not hidden},
+            })
+    result = OssieToLightdashConverter().convert(OssieSemanticModel.model_validate(doc))
+    orders = _model(result.output, "orders")
+    dimension = _column(orders, "order_date")["meta"]["dimension"]
+    total = _column(orders, "amount")["meta"]["metrics"]["total_amount"]
+    for item in (dimension, total):
+        assert item["label"] == ("Specific" if native else "Portable")
+        assert item["hidden"] is (not hidden if native else hidden)
+    assert total["type"] == "sum"
+
+
+def test_measure_only_field_stays_hidden_with_explicit_false():
+    doc = _document().model_dump(by_alias=True, exclude_none=True)
+    field = doc["datasets"][0]["fields"][2]
+    field["extended_metadata"] = {"hidden": False}
+    field["nonportable_extensions"] = [{"vendor_name": "LIGHTDASH", "data": {"hidden": False}}]
+    result = OssieToLightdashConverter().convert(OssieSemanticModel.model_validate(doc))
+    orders = _model(result.output, "orders")
+    assert _column(orders, "amount")["meta"]["dimension"]["hidden"] is True
+
+
+@pytest.mark.parametrize("scoped", [True, False])
+def test_metric_presentation_preserves_name_and_formula(scoped):
+    doc = _document().model_dump(by_alias=True, exclude_none=True)
+    metric = {
+        "name": "adjusted",
+        "display_name": "Adjusted amount",
+        "extended_metadata": {"hidden": True},
+        "expression": {"sql": "SUM(amount) + 1" if scoped else "SUM(orders.amount) + 1"},
+    }
+    doc["metrics"] = [] if scoped else [metric]
+    if scoped:
+        doc["datasets"][0]["metrics"] = [metric]
+    result = OssieToLightdashConverter().convert(OssieSemanticModel.model_validate(doc))
+    model = _model(result.output, "orders")
+    exported = model["meta"]["metrics"]["adjusted"]
+    assert exported["label"] == "Adjusted amount"
+    assert exported["hidden"] is True
+    assert exported["sql"] == "SUM(${TABLE}.amount) + 1"
+
+
+@pytest.mark.parametrize("hidden", [True, False])
+def test_native_visibility_without_portable_metadata_keeps_legacy_field_label(hidden):
+    doc = _document().model_dump(by_alias=True, exclude_none=True)
+    for item in (doc["datasets"][0]["fields"][0], doc["metrics"][0]):
+        item["nonportable_extensions"] = [
+            {"vendor_name": "LIGHTDASH", "data": {"label": "Native", "hidden": hidden}}
+        ]
+    result = OssieToLightdashConverter().convert(OssieSemanticModel.model_validate(doc))
+    orders = _model(result.output, "orders")
+    assert _column(orders, "order_date")["meta"]["dimension"] == {
+        "label": "Order date", "type": "date", "hidden": hidden,
+    }
+    assert _column(orders, "amount")["meta"]["metrics"]["total_amount"]["hidden"] is hidden
+
+
 def test_model_extension_cannot_override_validated_identity():
     document = _document()
     document.datasets[0] = document.datasets[0].model_copy(update={
@@ -876,71 +946,6 @@ class TestOssieToLightdash:
             for issue in result.issues
             if issue.issue_type is ConverterIssueType.DIMENSION_TYPE_DEFAULTED
         ] == ["orders.status", "orders.amount", "orders.customer_id", "customers.customer_id"]
-
-
-@pytest.mark.parametrize("native", [True, False])
-@pytest.mark.parametrize("hidden", [True, False])
-def test_presentation_metadata(native, hidden):
-    doc = _document().model_dump(by_alias=True, exclude_none=True)
-    field = doc["datasets"][0]["fields"][0]
-    metric = doc["metrics"][0]
-    for item in [field, metric]:
-        item["display_name"] = "Portable"
-        item["extended_metadata"] = {"hidden": hidden}
-        item["nonportable_extensions"] = []
-        if native:
-            item["nonportable_extensions"].append({
-                "vendor_name": "LIGHTDASH",
-                "data": {"label": "Specific", "hidden": not hidden},
-            })
-    result = OssieToLightdashConverter().convert(OssieSemanticModel.model_validate(doc))
-    orders = _model(result.output, "orders")
-    dimension = _column(orders, "order_date")["meta"]["dimension"]
-    total = _column(orders, "amount")["meta"]["metrics"]["total_amount"]
-    for item in (dimension, total):
-        assert item["label"] == ("Specific" if native else "Portable")
-        assert item["hidden"] is (not hidden if native else hidden)
-    assert total["type"] == "sum"
-
-
-def test_measure_only_field_stays_hidden_with_explicit_false():
-    doc = _document().model_dump(by_alias=True, exclude_none=True)
-    doc["datasets"][0]["fields"][2]["extended_metadata"] = {"hidden": False}
-    result = OssieToLightdashConverter().convert(OssieSemanticModel.model_validate(doc))
-    orders = _model(result.output, "orders")
-    assert _column(orders, "amount")["meta"]["dimension"]["hidden"] is True
-
-@pytest.mark.parametrize("scoped", [True, False])
-def test_metric_presentation_preserves_name_and_formula(scoped):
-    doc = _document().model_dump(by_alias=True, exclude_none=True)
-    metric = {
-        "name": "adjusted",
-        "display_name": "Adjusted amount",
-        "extended_metadata": {"hidden": True},
-        "expression": {"sql": "SUM(amount) + 1" if scoped else "SUM(orders.amount) + 1"},
-    }
-    doc["metrics"] = [] if scoped else [metric]
-    if scoped:
-        doc["datasets"][0]["metrics"] = [metric]
-    result = OssieToLightdashConverter().convert(OssieSemanticModel.model_validate(doc))
-    model = _model(result.output, "orders")
-    exported = model["meta"]["metrics"]["adjusted"]
-    assert exported["label"] == "Adjusted amount"
-    assert exported["hidden"] is True
-    assert exported["sql"] == "SUM(${TABLE}.amount) + 1"
-
-def test_field_without_presentation_metadata_keeps_protected_label_and_visibility():
-    doc = _document().model_dump(by_alias=True, exclude_none=True)
-    field = doc["datasets"][0]["fields"][0]
-    field["nonportable_extensions"] = [{
-        "vendor_name": "LIGHTDASH",
-        "data": {"label": "Stale", "hidden": True},
-    }]
-    result = OssieToLightdashConverter().convert(OssieSemanticModel.model_validate(doc))
-    orders = _model(result.output, "orders")
-    assert _column(orders, "order_date")["meta"]["dimension"] == {
-        "label": "Order date", "type": "date",
-    }
 
 
 class TestReviewFindings:
