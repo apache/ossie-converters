@@ -147,7 +147,7 @@ def _is_single_call_body(body: str) -> bool:
 
 
 def postgres_round_sql(sql: str) -> str:
-    """PostgreSQL only accepts a scale argument when the value is numeric."""
+    """Target PostgreSQL ROUND(numeric, integer) for portable two-argument calls."""
     if "round" not in sql.lower():
         return sql
     try:
@@ -178,7 +178,16 @@ def postgres_round_sql(sql: str) -> str:
             edits.append((tokens[left + 1].start, "CAST("))
             edits.append((tokens[comma - 1].end + 1, " AS NUMERIC)"))
 
-    # Insert around the original operand, preserving spelling, comments and nesting.
+            # PostgreSQL infers integer for in-range literals. A column or
+            # expression may be bigint, which has no matching ROUND overload.
+            start, end = tokens[comma + 1].start, tokens[i - 1].end + 1
+            scale = sql[start:end]
+            if re.fullmatch(r"[+-]?[0-9]{1,10}", scale) and -(2**31) <= int(scale) < 2**31:
+                continue
+            edits.append((start, "CAST("))
+            edits.append((end, " AS INTEGER)"))
+
+    # Insert around the original operands, preserving spelling, comments and nesting.
     for offset, text in sorted(edits, reverse=True):
         sql = sql[:offset] + text + sql[offset:]
     return sql

@@ -1017,6 +1017,16 @@ def _export_round(expression, dialect=OssieDialect.POSTGRES):
     ("ROUND(ROUND(x, 2), 1)", "ROUND(CAST(ROUND(CAST(x AS NUMERIC), 2) AS NUMERIC), 1)"),
     ("ROUND(x, 1) + ROUND(y, 2)", "ROUND(CAST(x AS NUMERIC), 1) + ROUND(CAST(y AS NUMERIC), 2)"),
     ("ROUND(/* , */ x, 0)", "ROUND(/* , */ CAST(x AS NUMERIC), 0)"),
+    ("ROUND(x, digits)", "ROUND(CAST(x AS NUMERIC), CAST(digits AS INTEGER))"),
+    ("ROUND(x, CAST(1 AS BIGINT))", "ROUND(CAST(x AS NUMERIC), CAST(CAST(1 AS BIGINT) AS INTEGER))"),
+    ("ROUND(x, NULL)", "ROUND(CAST(x AS NUMERIC), CAST(NULL AS INTEGER))"),
+    (
+        "ROUND(x, /* scale */ COALESCE(digits, -1))",
+        "ROUND(CAST(x AS NUMERIC), /* scale */ CAST(COALESCE(digits, -1) AS INTEGER))",
+    ),
+    ("ROUND(x, +2)", "ROUND(CAST(x AS NUMERIC), +2)"),
+    ("ROUND(x, 2147483648)", "ROUND(CAST(x AS NUMERIC), CAST(2147483648 AS INTEGER))"),
+    ("custom.round(x, digits)", "custom.round(x, digits)"),
     ("ROUND(x)", "ROUND(x)"),
     ("'ROUND(x, 1)'", "'ROUND(x, 1)'"),
     ('"round"(x, 1)', '"round"(x, 1)'),
@@ -1026,20 +1036,27 @@ def test_postgres_two_argument_round(sql, expected):
     assert _export_round({"sql": sql}) == expected
 
 
-def test_postgres_round_respects_dialect_selection():
-    sql = "ROUND(x, 1)"
+@pytest.mark.parametrize("sql", ["ROUND(x, 1)", "ROUND(x, digits)"])
+def test_postgres_round_respects_dialect_selection(sql):
     assert _export_round({"sql": sql}, OssieDialect.SNOWFLAKE) == sql
     assert _export_round({"sql": sql, "nonportable_dialects": [
-        {"dialect": "POSTGRES", "expression": "ROUND(y, 1)"},
-    ]}) == "ROUND(y, 1)"
+        {"dialect": "POSTGRES", "expression": "ROUND(y, digits)"},
+    ]}) == "ROUND(y, digits)"
     assert _export_round({"nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": sql}]}) == sql
 
 
-def test_postgres_round_in_lightdash_aggregate():
+@pytest.mark.parametrize(("scale", "expected"), [
+    ("1", "1"),
+    ("events.digits", "CAST(${TABLE}.digits AS INTEGER)"),
+])
+def test_postgres_round_in_lightdash_aggregate(scale, expected):
     doc = _round_document({"sql": "ROUND(x, 1)"}).model_dump(exclude_none=True, by_alias=True)
-    doc["metrics"] = [{"name": "total", "expression": {"sql": "SUM(ROUND(events.x, 1))"}}]
+    doc["datasets"][0]["fields"].append({"name": "digits", "datatype": "Integer", "expression": {"sql": "digits"}})
+    doc["metrics"] = [{"name": "total", "expression": {"sql": f"SUM(ROUND(events.x, {scale}))"}}]
     model = OssieToLightdashConverter(OssieDialect.POSTGRES).convert(OssieSemanticModel.model_validate(doc))
-    assert model.output["models"][0]["meta"]["metrics"]["total"]["sql"] == "ROUND(CAST(${TABLE}.x AS NUMERIC), 1)"
+    assert model.output["models"][0]["meta"]["metrics"]["total"]["sql"] == (
+        f"ROUND(CAST(${{TABLE}}.x AS NUMERIC), {expected})"
+    )
 
 
 class TestSecondReviewFindings:
