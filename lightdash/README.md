@@ -178,6 +178,10 @@ the top-level `sql`, then `ANSI_SQL`. A `nonportable_dialects` entry labelled
 so the export does not read it. When none of these is present, the export
 takes the first dialect offered and reports `DIALECT_UNAVAILABLE`.
 
+With `export --dialect POSTGRES`, division in top-level `sql` uses a numeric
+factor to keep the fractional part of integer quotients. For example, `5 / 2`
+gives `2.5`. Explicit PostgreSQL expressions keep their original arithmetic.
+
 The import qualifies bare column references with SQLGlot's parser for the
 selected warehouse dialect, without reformatting the SQL. Cast types, date
 parts, function names, literals, comments, and already-qualified references

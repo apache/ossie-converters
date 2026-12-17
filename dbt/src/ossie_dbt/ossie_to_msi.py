@@ -43,6 +43,7 @@ from ossie_dbt.expression_utils import (
     _is_constant_expr,
     _strip_qualifier,
     _try_parse_ratio,
+    postgres_division_sql,
 )
 
 from metricflow_semantic_interfaces.implementations.element_config import (
@@ -281,7 +282,7 @@ class OssieToMSIConverter:
             if selected is None:
                 issues.append(ConverterIssue(ConverterIssueType.UNSUPPORTED_FIELD_EXPRESSION, field.name))
                 continue
-            expr = selected.expression
+            expr = self._field_sql(selected)
             issues.extend(
                 self._classify_field(
                     field,
@@ -532,6 +533,7 @@ class OssieToMSIConverter:
                     metric.description,
                     ossie_sm.datasets,
                     dialect,
+                    portable_postgres=self._dialect == OssieDialect.POSTGRES and dialect_expr.dialect == _PORTABLE_SQL,
                     taken_names=reserved_names,
                     config=config,
                     agg_time_dimension=self._agg_time_dimension_from_extensions(metric.nonportable_extensions),
@@ -562,6 +564,7 @@ class OssieToMSIConverter:
         datasets: List[OssieDataset],
         dialect: str = "",
         *,
+        portable_postgres: bool = False,
         taken_names: Optional[Set[str]] = None,
         config: Optional[PydanticSemanticLayerElementConfig] = None,
         agg_time_dimension: Optional[str] = None,
@@ -582,6 +585,10 @@ class OssieToMSIConverter:
         agg_result = _extract_agg_info(expr_str, dialect)
         if agg_result is not None:
             agg, col, percentile, use_discrete = agg_result
+            # Only scalar inputs use SQL division. MetricFlow handles the
+            # quotients between aggregates, including nested RATIO metrics.
+            if portable_postgres:
+                col = postgres_division_sql(col)
             is_row_count = agg is AggregationType.COUNT and col == ROW_COUNT_EXPR
             if is_row_count or (agg is AggregationType.SUM and _is_constant_expr(col)):
                 # A constant, not a column: it must not go through the column → dataset lookup.
@@ -630,11 +637,11 @@ class OssieToMSIConverter:
             # would duplicate it on the next dbt -> Ossie pass.
             num_metrics = self._convert_metric(
                 num_name, num_expr, None, datasets, dialect,
-                taken_names=taken_names, agg_time_dimension=agg_time_dimension,
+                portable_postgres=portable_postgres, taken_names=taken_names, agg_time_dimension=agg_time_dimension,
             )
             den_metrics = self._convert_metric(
                 den_name, den_expr, None, datasets, dialect,
-                taken_names=taken_names, agg_time_dimension=agg_time_dimension,
+                portable_postgres=portable_postgres, taken_names=taken_names, agg_time_dimension=agg_time_dimension,
             )
             ratio_metric = PydanticMetric(
                 name=name,
@@ -709,6 +716,11 @@ class OssieToMSIConverter:
             )
         return owners.pop()
 
+    def _field_sql(self, selected: OssieDialectExpression) -> str:
+        if self._dialect == OssieDialect.POSTGRES and selected.dialect == _PORTABLE_SQL:
+            return postgres_division_sql(selected.expression)
+        return selected.expression
+
     def _expand_metric_fields(self, sql: str, dataset: OssieDataset, dialect: str) -> str:
         """Replace logical field names with source SQL before writing a dbt metric."""
         fields = {field.name: field for field in dataset.fields or []}
@@ -729,7 +741,7 @@ class OssieToMSIConverter:
                 raise _UnsupportedMetricExpression(f"Field {field.name!r} has no SQL expression")
             try:
                 reader = self._sql_dialect(expression.dialect)
-                source = sqlglot.parse_one(expression.expression, read=reader)
+                source = sqlglot.parse_one(self._field_sql(expression), read=reader)
             except sqlglot.errors.SqlglotError as exc:
                 raise _UnsupportedMetricExpression(f"Cannot parse source SQL for {field.name!r}") from exc
             if source == column:

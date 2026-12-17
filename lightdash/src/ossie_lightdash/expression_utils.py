@@ -435,3 +435,23 @@ def referenced_datasets(expression: str, dataset_names: set) -> set:
 
     _sub_outside_literals(_reference_pattern(dataset_names), record, expression)
     return found
+
+
+def postgres_division_sql(sql: str) -> str:
+    """Promote the left operand of / to exact numeric arithmetic on PostgreSQL."""
+    if "/" not in sql:
+        return sql
+    try:
+        tokens = sqlglot.tokenize(sql)
+    except sqlglot.errors.TokenError:
+        return sql
+    # Multiplication and division associate left to right. The numeric identity
+    # preserves the scale of decimals and avoids a lossy cast to double.
+    parts = []
+    cursor = 0
+    for token in tokens:
+        if token.token_type == TokenType.SLASH:
+            space = "" if sql[token.start - 1:token.start].isspace() else " "
+            parts.extend((sql[cursor:token.start], space, "* CAST(1 AS NUMERIC) /"))
+            cursor = token.end + 1
+    return "".join([*parts, sql[cursor:]])

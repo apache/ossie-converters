@@ -463,3 +463,23 @@ def _get_dataset_qualifiers(expression: str, dialect: str = "") -> Set[str]:
         for column in tree.find_all(exp.Column)
         if len(column.parts) > 1
     }
+
+
+def postgres_division_sql(sql: str) -> str:
+    """Promote the left operand of / to exact numeric arithmetic on PostgreSQL."""
+    if "/" not in sql:
+        return sql
+    try:
+        tokens = sqlglot.tokenize(sql)
+    except sqlglot.errors.TokenError:
+        return sql
+    # Multiplication and division associate left to right. The numeric identity
+    # preserves the scale of decimals and avoids a lossy cast to double.
+    parts = []
+    cursor = 0
+    for token in tokens:
+        if token.token_type == TokenType.SLASH:
+            space = "" if sql[token.start - 1:token.start].isspace() else " "
+            parts.extend((sql[cursor:token.start], space, "* CAST(1 AS NUMERIC) /"))
+            cursor = token.end + 1
+    return "".join([*parts, sql[cursor:]])
