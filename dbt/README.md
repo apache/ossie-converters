@@ -189,6 +189,10 @@ and a metric's aggregation time dimension as `{"agg_time_dimension": "..."}` on 
 - A root aggregate over a scalar SQL expression (for example,
   `SUM(CASE WHEN ... THEN amount ELSE 0 END)`) → SIMPLE metric with the
   scalar expression in `expr` and the root function in `agg`
+- With `OssieToMSIConverter(dialect=OssieDialect.POSTGRES)`, portable
+  `ROUND(x, d)` casts the value to unbounded `NUMERIC` because PostgreSQL has
+  no two-argument floating-point overload. One-argument calls and explicit
+  PostgreSQL expressions are unchanged.
 - Compound expressions resolve each referenced column independently. All columns
   must identify one dataset; ambiguous unqualified or cross-dataset references
   are refused, with one exception: in `AGG(CASE WHEN condition THEN value END)`,
