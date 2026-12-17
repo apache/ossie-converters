@@ -526,6 +526,9 @@ def convert_ossie_to_auto_ontology(
         for field, _, selected, refs in context["computed_fields"]:
             field_name = str(field["name"])
             extension = _auto_ontology_extension_data(field)
+            extension = _retarget_generated_sql(
+                extension, selected, field_name, refs, datasets, preserved
+            )
             preserved_attr = preserved["sql_attributes"].get((name, field_name), {})
             expression_unchanged = _expression_matches(
                 selected, extension.get("ossie_expression")
@@ -577,6 +580,9 @@ def convert_ossie_to_auto_ontology(
     for metric, _, selected, physical, refs in metrics:
         name = str(metric["name"])
         extension = _auto_ontology_extension_data(metric)
+        extension = _retarget_generated_sql(
+            extension, physical, name, refs, datasets, preserved
+        )
         preserved_analysis = preserved["custom_analyses"].get(name, {})
         stored_sql = extension.get("sql")
         expression_unchanged = _expression_matches(
@@ -3072,6 +3078,55 @@ def _split_identifier(value: str) -> list[str]:
         else part
         for part in parts
     ]
+
+
+def _retarget_generated_sql(
+    extension: dict[str, Any],
+    expression: str,
+    name: str,
+    refs: list[str],
+    datasets: Mapping[str, Any],
+    preserved: Mapping[str, Any],
+) -> dict[str, Any]:
+    """Move a generated single-table query with its dataset, keeping a filter."""
+    sql = extension.get("sql")
+    if len(refs) != 1 or not isinstance(sql, str):
+        return extension
+    owner = refs[0]
+    current = datasets[owner]["source"]
+    terms = preserved["terms"]
+    if (owner, _source_key(current)) in terms:
+        return extension
+    previous = [source for dataset, source in terms if dataset == owner]
+    if len(previous) != 1:
+        return extension
+    database, schema, table = previous[0]
+    old = {"database": database, "schema": schema, "table": table}
+    alias = _quote_identifier(owner)
+    marker = f" AS {_quote_identifier(name)} FROM "
+    projection, separator, tail = sql.partition(marker)
+    original = f"{_qualified_table(old)} AS {alias}"
+    if not separator or not projection.startswith("SELECT ") or not tail.startswith(original):
+        return extension
+    old_expression = projection.removeprefix("SELECT ")
+    if not _expression_matches(old_expression, expression):
+        # A simultaneous field remap can change the physical projection.
+        if not _expression_matches(old_expression, extension.get("ossie_expression")):
+            return extension
+        projection = f"SELECT {expression}"
+    suffix = tail[len(original) :]
+    if suffix.strip() not in ("", ";"):
+        parsed = _parse_sql(sql)
+        if not (
+            re.match(r"\s+WHERE\b", suffix, re.IGNORECASE)
+            and isinstance(parsed, exp.Select)
+            and parsed.args.get("where")
+            and _has_only_args(parsed, _FILTER_SELECT_ARGS)
+        ):
+            return extension
+    updated = f"{projection}{marker}{_qualified_table(current)} AS {alias}"
+    # The snapshot can still contain the old table and its column IDs.
+    return {**extension, "sql": updated + suffix, "sql_column_is": []}
 
 
 def _qualified_table(source: Mapping[str, Any]) -> str:
