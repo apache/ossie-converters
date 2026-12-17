@@ -473,7 +473,9 @@ def translate_measure(expression, resolve, measures=None, dataset=None):
     translated as a metric of that dataset: its fields are written by single-part name,
     as a dataset-scoped metric writes them. A column of any other dataset, or a field
     named like a reserved word, which cannot be written bare, is refused. A measure that
-    reads no field of the dataset is refused too: a constant is not an aggregate over it.
+    aggregates no field of the dataset is refused too: a constant is not an aggregate over
+    it, with or without a filter. The columns of a filter condition do not count, since a
+    filter only restricts an aggregate.
 
     Returns ``(sql, None)`` on success or ``(None, reason)`` on refusal. The
     caller keeps the original DAX and attaches ``reason`` as a diagnostic when a
@@ -500,9 +502,10 @@ def translate_measure(expression, resolve, measures=None, dataset=None):
         # Every field a translation reads sits inside an aggregate (a bare column is refused),
         # so a measure that reads one field of the dataset is an aggregate expression over it
         # (relational_semantics.md 5.1 and 5.2). One that reads none is a constant or a
-        # row-level expression, and stays a model-level metric.
+        # row-level expression, and stays a model-level metric. ``home_fields`` leaves out the
+        # columns of filter conditions, so a constant under a filter reads none either.
         return None, (
-            "the measure reads no field of its table, so it is not an aggregate over the "
+            "the measure aggregates no field of its table, so it is not an aggregate over the "
             "dataset (a constant or a row-level expression stays a model-level metric)"
         )
     return text, None
@@ -566,7 +569,8 @@ class _Translator:
         self.resolve = resolve
         # The dataset a dataset-scoped metric belongs to: its fields are single-part.
         self.home_dataset = home_dataset
-        # The fields of ``home_dataset`` the translation reads, as written in the metric.
+        # The fields of ``home_dataset`` the translation reads, as written in the metric, not
+        # counting the columns of filter conditions (see ``filter_condition``).
         self.home_fields = set()
         # Iterator row context: set while translating the row expression of SUMX and the
         # other X-iterators over ``iter_table``; ``reads`` counts the columns it reads.
@@ -1521,12 +1525,13 @@ class _Translator:
     def filter_condition(self, table, node, function):
         """A row condition on ``table``'s own columns, translated in its row context."""
         # The condition is translated in the same dataset as the measure, so in a
-        # dataset-scoped metric its columns are written by single-part name too.
+        # dataset-scoped metric its columns are written by single-part name too. Its
+        # columns are not fields the measure reads: a filter only restricts an aggregate,
+        # which reads its own columns, so they stay out of ``home_fields``.
         inner = _Translator(
             self.resolve, None, iter_table=table, home_dataset=self.home_dataset
         )
         condition = inner.condition(node, {})
-        self.home_fields |= inner.home_fields
         if inner.reads == 0:
             raise _RefusedError(f"the {function} condition reads no column of '{table}'")
         return table, condition

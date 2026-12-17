@@ -876,11 +876,11 @@ def _scope_metrics_to_their_table(metrics, datasets, resolve_field, measures):
     that carries a dataset's metrics with the dataset, such as a metric view. The SQL
     names the fields by single-part name, as the spec requires of a dataset-scoped
     metric, and a metric's expression is an aggregate over the dataset, so a measure that
-    reads no field of its table (a constant) stays too. A measure that reads another table,
-    sits on a table that is not a dataset (a measure table), was not translated, reads a
-    field named like a reserved word, or whose name is also a field name of the table, stays
-    a model-level metric, with its OSSIE_SQL_2026 translation beside the DAX. Return the
-    model-level metrics left.
+    aggregates no field of its table (a constant, with or without a filter on the table)
+    stays too. A measure that reads another table, sits on a table that is not a dataset
+    (a measure table), was not translated, reads a field named like a reserved word, or
+    whose name is also a field name of the table, stays a model-level metric, with its
+    OSSIE_SQL_2026 translation beside the DAX. Return the model-level metrics left.
     """
     by_name = {dataset["name"]: dataset for dataset in datasets}
     remaining = []

@@ -354,6 +354,17 @@ _OWN_TABLE_FILTERS = [
      'KEEPFILTERS(Sales[Region] = "West"))',
      "(SUM(Amount) FILTER (WHERE COALESCE(Region, '') ILIKE 'West' AND "
      "COALESCE(Quantity, 0) > 1))"),
+    # The table named in quotes, and two filter arguments on one aggregate.
+    ("CALCULATE(SUM('Sales'[Amount]), FILTER('Sales', 'Sales'[Region] = \"West\"))",
+     "(SUM(Amount) FILTER (WHERE COALESCE(Region, '') ILIKE 'West'))"),
+    ('CALCULATE(SUM(Sales[Amount]), KEEPFILTERS(Sales[Region] = "West"), '
+     'KEEPFILTERS(Sales[Quantity] > 1))',
+     "(SUM(Amount) FILTER (WHERE COALESCE(Region, '') ILIKE 'West' AND "
+     "COALESCE(Quantity, 0) > 1))"),
+    # A constant next to an aggregate: the aggregate reads the table, so the measure is
+    # scoped; the constant keeps no filter, since a constant does not depend on the context.
+    ('CALCULATE(1000000, KEEPFILTERS(Sales[Region] = "West")) + SUM(Sales[Amount])',
+     "1000000 + COALESCE(SUM(Amount), 0)"),
 ]
 
 
@@ -383,6 +394,42 @@ def test_a_filter_on_another_table_stays_at_model_level(dax):
     # level and nothing is written by single-part name.
     dialects = _dialects(document["metrics"][0])
     assert dialects == {"DAX": dax}
+
+
+# A constant does not aggregate the table, so a filter on it (the column is read by the
+# filter, not by the expression) does not make it a dataset-scoped metric. Each form pins
+# a different route into the filter: KEEPFILTERS, FILTER with a bare or a quoted table,
+# several filter arguments, and arithmetic on the constant.
+_CONSTANTS_UNDER_OWN_FILTERS = [
+    ('CALCULATE(1000000, KEEPFILTERS(Sales[Region] = "West"))', "1000000"),
+    ('CALCULATE(1000000, FILTER(Sales, Sales[Region] = "West"))', "1000000"),
+    ("CALCULATE(1000000, FILTER('Sales', 'Sales'[Region] = \"West\"))", "1000000"),
+    ('CALCULATE(1000000, KEEPFILTERS(Sales[Region] = "West"), KEEPFILTERS(Sales[Quantity] > 1))',
+     "1000000"),
+    ('CALCULATE(1000000 * 2, KEEPFILTERS(Sales[Region] = "West"))', "1000000 * 2"),
+]
+
+
+@pytest.mark.parametrize(("dax", "sql"), _CONSTANTS_UNDER_OWN_FILTERS)
+def test_a_constant_under_a_filter_on_its_own_table_stays_at_model_level(dax, sql):
+    document = _build(_model([_measure("West Target", dax)], sales_columns=_SALES_WITH_REGION))
+    assert _model_metric_names(document) == ["West Target"]
+    assert not _dataset(document, "Sales").get("metrics")
+    assert _dialects(document["metrics"][0])["OSSIE_SQL_2026"] == sql
+
+
+@pytest.mark.parametrize(
+    ("dax", "sql"),
+    [
+        ('CALCULATE(1000000, KEEPFILTERS(Customer[Discount] > 0))', "1000000"),
+        ('CALCULATE(1000000, FILTER(Customer, Customer[Discount] > 0))', "1000000"),
+    ],
+)
+def test_a_constant_under_a_filter_on_another_table_stays_at_model_level(dax, sql):
+    document = _build(_model([_measure("Other Target", dax)], sales_columns=_SALES_WITH_REGION))
+    assert _model_metric_names(document) == ["Other Target"]
+    assert not _dataset(document, "Sales").get("metrics")
+    assert _dialects(document["metrics"][0])["OSSIE_SQL_2026"] == sql
 
 
 def test_a_filtered_measure_passes_the_ossie_validator():
