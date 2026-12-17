@@ -72,6 +72,11 @@ The same conversions are available from Python as
 | Metric | Custom analysis |
 | Relationship | Join and foreign keys, from the many side; one join per pair of tables |
 
+Unquoted field names in primary keys, unique keys and relationship columns
+match without regard to case. For example, if field `buyer` reads
+`customer_id`, a join on `BUYER` uses `customer_id`. Ambiguous matches
+raise an error. Unmatched physical column names still pass through.
+
 ## Loading into Auto Ontology
 
 Auto Ontology imports either this converter's output or the Ossie model
