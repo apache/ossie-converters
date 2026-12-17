@@ -393,17 +393,22 @@ def test_tagged_comparisons_keep_existing_dialect_behavior(tag):
     src = _comparison_model()
     authored = _with_metric(src, "m", "MAX(GREATEST(NULL, 1) + LEAST(2, NULL))", tag)
     returned = _with_metric(src, "m", "MAX(3)", tag)
-    # Check eligibility with a plain aggregate under the same tag. Finding raw
-    # text alone does not mean the execution check will run it.
-    control = execute._check_metric("m", returned, returned)
     finding = execute._check_metric("m", authored, returned)
-    if control.outcome == execute.NOT_RUN:
-        assert control.detail.startswith("vendor dialect:"), control.detail
-        assert finding.outcome == execute.NOT_RUN, finding.detail
-        assert finding.detail == control.detail
-        return
-    assert control.outcome == execute.SAME_ON_TEST_DATA, control.detail
-    assert finding.outcome == execute.SAME_ON_TEST_DATA, finding.detail
+    if tag == "DATABRICKS":
+        expected = execute.NOT_RUN
+    elif tag == "ANSI_SQL":
+        expected = execute.SAME_ON_TEST_DATA if tag in grade.PORTABLE_DIALECTS else execute.NOT_RUN
+    else:
+        # A tagged OSSIE_SQL_2026 entry can be opaque. Use a plain aggregate
+        # to check whether this executor runs it at all.
+        control = execute._check_metric("m", returned, returned)
+        assert control.outcome in (execute.SAME_ON_TEST_DATA, execute.NOT_RUN), control.detail
+        expected = control.outcome
+        if expected == execute.NOT_RUN:
+            assert finding.detail == control.detail
+    assert finding.outcome == expected, finding.detail
+    if expected == execute.NOT_RUN:
+        assert finding.detail.startswith("vendor dialect:"), finding.detail
 
 
 @requires_engine
