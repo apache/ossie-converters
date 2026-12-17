@@ -282,7 +282,7 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "apache-ossie-ontology", editable = "../ontology" },
-    { name = "relationalai", marker = "extra == 'relationalai'", specifier = "==2.2.1" },
+    { name = "relationalai", marker = "extra == 'relationalai'", specifier = "==2.5.0" },
 ]
 provides-extras = ["relationalai"]
 
@@ -630,7 +630,7 @@ wheels = [
 
 [[package]]
 name = "confocal"
-version = "0.3.0"
+version = "0.3.2"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "pydantic" },
@@ -638,9 +638,9 @@ dependencies = [
     { name = "pyyaml" },
     { name = "rich" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/04/d6/9141529d2a68f5294414160ce3409b021eddff7370734c9da5ba4ab55e81/confocal-0.3.0.tar.gz", hash = "sha256:d5d1ff7048ba5a577a3d840daa1429f929d61b118bec774b86565df7f7232c5d", size = 12183, upload-time = "2026-10-22T10:58:49.856Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/f5/c5/61db8af92a7d4832ca91d314f0ba884036992606a4bc3274902092c90219/confocal-0.3.2.tar.gz", hash = "sha256:a39578c08dfc656c26600cc6d99ab01a467b794ecf83939db6469a904a23271a", size = 12591, upload-time = "2026-11-19T12:52:07.374Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/9f/3a/dbd9a7f1ec47f7d33ac0b4d43b3043b79881986616874b341b6f75da5d44/confocal-0.3.0-py3-none-any.whl", hash = "sha256:33fbc0584afc9b19532bda1e7c87dfd37f5bdbe9ff1eef2ccb743165e308e6aa", size = 13983, upload-time = "2026-10-22T10:58:48.809Z" },
+    { url = "https://files.pythonhosted.org/packages/25/5a/1498ae7c49e61f99f50bf78037eb36ad8f36174aa6b080301de0b49e931d/confocal-0.3.2-py3-none-any.whl", hash = "sha256:a3119272c61cb4a547089ecd1286f2f049b9291d7d8033c652e972b6479f9a90", size = 14423, upload-time = "2026-11-19T12:52:06.251Z" },
 ]
 
 [[package]]
@@ -1015,14 +1015,14 @@ wheels = [
 
 [[package]]
 name = "lqp"
-version = "0.5.10"
+version = "0.5.12"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "protobuf" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/7c/52/fd450e4ed738d4aa56351d09981bb43f7cd0bde424cb27a9d03116d4aac1/lqp-0.5.10.tar.gz", hash = "sha256:b98fe0f008cc03d7731d10714368fe34398082d25c94c6674ab23ab1fa525e29", size = 95325, upload-time = "2026-09-28T15:37:30.291Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/02/ae/3f3f0f2da1cc17b0bcf63eefbc89421b9ad736a5f051f595a9f4b132101c/lqp-0.5.12.tar.gz", hash = "sha256:0115f0521420cd9a06e3da6bf202c6b1f59e385dd76d963268f1d175c12bd99f", size = 96435, upload-time = "2026-12-02T18:49:57.614Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/c8/57/e41b6cf9a7f96681b36090817f45cb9d79abb45e254beacbe24494f425c2/lqp-0.5.10-py3-none-any.whl", hash = "sha256:6e488651b609788e3ae21d177beb6588141aa722db345fb3ef1c669ac0c26e7c", size = 88805, upload-time = "2026-09-28T15:37:28.848Z" },
+    { url = "https://files.pythonhosted.org/packages/50/78/15a8367beaee8a31e90d9dc4e612c9b7e4800173167a34501e162474417e/lqp-0.5.12-py3-none-any.whl", hash = "sha256:a2e9930eb531b1954202ce9c80462f3654f664a7f5aeaf695eeb87812559b750", size = 89369, upload-time = "2026-12-02T18:49:56.668Z" },
 ]
 
 [[package]]
@@ -2046,7 +2046,7 @@ wheels = [
 
 [[package]]
 name = "relationalai"
-version = "2.2.1"
+version = "2.5.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "aiohttp" },
@@ -2081,9 +2081,9 @@ dependencies = [
     { name = "websockets" },
     { name = "zstandard" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/7e/2c/f433f1c96aee817b3573a78506e2fb86667a9317b8fc1065c6c3333cc1c6/relationalai-2.2.1.tar.gz", hash = "sha256:76f69cc892998227a5c18fc8029870bef003b79217189a69ad9bff84103823f6", size = 4795594, upload-time = "2026-11-19T05:20:41.067Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/d1/1e/bbed28681cfbdd8220f3904b818fb27fd1de089491481093f4903067188e/relationalai-2.5.0.tar.gz", hash = "sha256:afb9ed21a4e5db388f1ef9f1b434b052d1c5ebad9e7541547f1861a33c13d719", size = 4931890, upload-time = "2026-12-08T23:29:12.184Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/ee/c1/262f8cc0cb3f66f7016520baadbcfabe14655cad3b376d58c81433275081/relationalai-2.2.1-py3-none-any.whl", hash = "sha256:9bb034dd2f4bc59e8a21e6f192c45469ab202adcbdc86466cde9a2be1f09b93d", size = 5539739, upload-time = "2026-11-19T05:20:39.309Z" },
+    { url = "https://files.pythonhosted.org/packages/78/a2/ffbb7186b896b84a1fb8e12f5cb5881672bddff1947981213fcc86e3cc13/relationalai-2.5.0-py3-none-any.whl", hash = "sha256:28aba133ce2e5ba73f6876cdc7a1b8e99dffb15032db9d971d81ed7259ab3fcc", size = 5695027, upload-time = "2026-12-08T23:29:10.058Z" },
 ]
 
 [[package]]
@@ -2245,11 +2245,11 @@ wheels = [
 
 [[package]]
 name = "sqlglot"
-version = "28.10.1"
+version = "30.40.0"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/1c/66/b2b300f325227044aa6f511ea7c9f3109a1dc74b13a0897931c1754b504e/sqlglot-28.10.1.tar.gz", hash = "sha256:66e0dae43b4bce23314b80e9aef41b8c88fea0e17ada62de095b45262084a8c5", size = 5739510, upload-time = "2026-02-09T23:36:23.671Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/e8/3e/18eab3186c09bb3959a9b0ce630f6b3333de266f25bbec7500b7ce60c2cf/sqlglot-30.40.0.tar.gz", hash = "sha256:89be7ff89628da0e61a9ed14fa44df987ec79fab21111acf5b8890721dddc538", size = 6359477, upload-time = "2026-12-10T03:54:25.388Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/55/ff/5a768b34202e1ee485737bfa167bd84592585aa40383f883a8e346d767cc/sqlglot-28.10.1-py3-none-any.whl", hash = "sha256:214aef51fd4ce16407022f81cfc80c173409dab6d0f6ae18c52b43f43b31d4dd", size = 597053, upload-time = "2026-02-09T23:36:21.385Z" },
+    { url = "https://files.pythonhosted.org/packages/50/d7/085597b003ca97e84a0471606de5238fbf1e29550f17dcac80aec693367f/sqlglot-30.40.0-py3-none-any.whl", hash = "sha256:508b8a662e360206b1c5559fba2576f081603a54248db888b623f4d8f89b5617", size = 878426, upload-time = "2026-12-10T03:54:22.902Z" },
 ]
 
 [[package]]
