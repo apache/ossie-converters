@@ -38,7 +38,8 @@ That schema defines `extended_metadata`. The revision is the `ref` of the apache
 checkout in [`converter-microsoft-ci.yml`](../.github/workflows/converter-microsoft-ci.yml).
 Microsoft CI compares the snapshot with that revision's schema and validates output with
 its validator. The root `ossie` submodule is pinned separately and does not set the schema
-revision; the Microsoft tests read only its shared examples.
+revision. The Microsoft tests read its shared examples and its `validation/validate.py`, so a
+submodule bump can change test results even when the schema snapshot does not change.
 
 Power BI imports write one flat Ossie model with `name`, `datasets`, `relationships`,
 and `metrics` at the root alongside `version`. Power BI exports also accept an Ossie
