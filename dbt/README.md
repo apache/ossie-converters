@@ -173,6 +173,15 @@ travel as further `DBT` `nonportable_extensions` entries, separate from the `met
 model's `defaults.agg_time_dimension` as `{"defaults": {"agg_time_dimension": "..."}}` on its dataset,
 and a metric's aggregation time dimension as `{"agg_time_dimension": "..."}` on the metric.
 
+Deprecated MetricFlow `project_configuration.time_spine_table_configurations`
+entries are normalized to the modern `time_spines` representation on import.
+Following MetricFlow's precedence rules, modern time spines take precedence over
+legacy entries of the same granularity, and the first legacy entry is retained
+for each remaining granularity. Legacy relation names use MetricFlow's native
+relation parsing rules. Unsupported active legacy relation names raise a parsing
+error. On export, normalized time spines are written to
+`project_configuration.time_spines`, not the deprecated field.
+
 **Ossie → MSI** reconstructs a best-effort MSI manifest from Ossie's simpler schema. Nothing is dropped for supported inputs apart from the `nonportable_extensions` noted below, but Ossie carries less structural information than MSI, so the converter makes the following choices:
 
 - Composite primary and unique keys are rejected because MSI entities cannot preserve grouped key semantics
