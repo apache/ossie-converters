@@ -89,7 +89,7 @@ Cause: ['relationships', 'bad', 'to']\
     )
 
 
-def test_invalid_metric_expression(ctx: ExportContext) -> None:
+def test_invalid_model_metric_expression(ctx: ExportContext) -> None:
     datasets = [orders, customers]
     metrics = [total_amount]
     relationships = []
