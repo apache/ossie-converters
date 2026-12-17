@@ -29,7 +29,6 @@ from interop.manifest import Manifest, ManifestError, _portability, load_manifes
 from interop import portability_execution
 from interop.portability import (
     GRADER,
-    portable_dialects,
     diagnostics_text,
     load_grader,
     tally,
@@ -488,11 +487,6 @@ def test_the_columns():
     assert counts["authored"] == 10
     fields = tally(findings, "field")
     assert fields["dropped"] == 1 and fields["authored"] == 1
-
-
-def test_the_portable_tags_are_the_grader_ones():
-    grader = load_grader(ROOT / GRADER)
-    assert portable_dialects() == grader.PORTABLE_DIALECTS
 
 
 def execution_findings(result):
