@@ -73,13 +73,13 @@ def test_preserve_description(ctx: ExportContext) -> None:
 
 
 def test_preserve_display_name(ctx: ExportContext) -> None:
-    foo = Quick.metric("foo", "Integer", "bar.baz", display_name="Foo")
+    foo = Quick.metric("foo", "Integer", "bar.baz", display_name="Foobar")
 
     result = convert_ossie_metric(foo, ctx=ctx)
 
     assert result is not None
     hex_measure, _ = result
-    assert hex_measure.name == "Foo"
+    assert hex_measure.name == "Foobar"
     assert not ctx.problems
 
 

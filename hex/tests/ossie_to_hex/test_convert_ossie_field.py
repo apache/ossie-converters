@@ -66,16 +66,18 @@ def test_preserve_description(ctx: ExportContext) -> None:
 
 
 def test_preserve_display_name(ctx: ExportContext) -> None:
-    foo = Quick.field("foo", "String", "foo", display_name="Foo")
+    foo = Quick.field("foo", "String", "foo", display_name="Foobar")
     result = convert_ossie_field(foo, ctx=ctx)
     assert result is not None
-    assert result.name == "Foo"
+    assert result.name == "Foobar"
     assert not ctx.problems
 
 
 def test_warns_about_label(ctx: ExportContext) -> None:
-    foo = Quick.field("foo", "String", "foo", label="Foo")
-    convert_ossie_field(foo, ctx=ctx)
+    foo = Quick.field("foo", "String", "foo", label="Foobar")
+    result = convert_ossie_field(foo, ctx=ctx)
+    assert result is not None
+    assert result.name == "Foo"
     assert problems_snapshot(ctx.problems) == snapshot("[WARNING] Not supported")
 
 
