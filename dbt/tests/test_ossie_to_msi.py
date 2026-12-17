@@ -121,6 +121,19 @@ def test_postgres_round_preserves_fractional_scale_in_metrics(operand):
     assert result.output.metrics[0].type_params.expr == (f"({expected})" if operand == "events.rounded" else expected)
 
 
+@pytest.mark.parametrize("function", ["GREATEST", "LEAST"])
+def test_postgres_rounded_comparison_expands_like_an_inline_metric(function):
+    doc = _round_document({"sql": f"ROUND({function}(x, 0), 1)"})
+    metrics = [
+        OssieMetric(name="via_field", expression=OssieExpression(sql="SUM(events.rounded)")),
+        OssieMetric(name="direct", expression=OssieExpression(sql=f"SUM(ROUND({function}(events.x, 0), 1))")),
+    ]
+    result = OssieToMSIConverter(dialect=OssieDialect.POSTGRES).convert(doc.model_copy(update={"metrics": metrics}))
+    expanded, direct = result.output.metrics
+    assert f"{function}(x, 0)" in direct.type_params.expr
+    assert expanded.type_params.expr == f"({direct.type_params.expr})"
+
+
 class TestOssieToMSIBasicConversion:
     def test_empty_document_is_rejected(self) -> None:
         with pytest.raises(ValidationError):

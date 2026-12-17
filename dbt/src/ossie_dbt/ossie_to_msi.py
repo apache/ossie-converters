@@ -735,6 +735,11 @@ class OssieToMSIConverter:
                 raise _UnsupportedMetricExpression(f"Cannot parse source SQL for {field.name!r}") from exc
             if source == column:
                 continue
+            if self._dialect == OssieDialect.POSTGRES and reader == "postgres" and dialect == "snowflake":
+                # A portable metric uses the Snowflake renderer. Keep PostgreSQL
+                # function names instead of emitting GREATEST_IGNORE_NULLS or LEAST_IGNORE_NULLS.
+                for comparison in source.find_all(exp.Greatest, exp.Least):
+                    comparison.set("ignore_nulls", False)
             if isinstance(source, exp.Alias):
                 # Older documents sometimes repeat an unquoted display name as
                 # the source, even when the metric reads it as one quoted column.
