@@ -774,6 +774,31 @@ def test_real_converter_preserves_declared_document_contracts(tmp_path, name, ta
     result = runner.document_regression(
         name, manifest.document_regressions[name], target
     )
-    assert result["grade"] == "OK", json.dumps(result, indent=2)
+    # These fixtures do not supply MetricFlow time bindings. Keep the warnings
+    # visible and reject any other loss, including a missing relationship.
+    if target == "dbt" and name in {
+        "dialect-databricks-only",
+        "dialect-ossie-sql-2026-only",
+        "keys-single",
+        "source-two-part",
+    }:
+        assert result["grade"] == "LOSSY", json.dumps(result, indent=2)
+        diagnostics = result["diagnostics"]
+        assert sorted(d["code"] for d in diagnostics) == [
+            "AGG_TIME_DIMENSION_LOSS",
+            "TIME_SPINE_LOSS",
+        ]
+        for diagnostic in diagnostics:
+            assert diagnostic["converter"] == "dbt"
+            assert diagnostic["severity"] == "WARNING"
+            assert diagnostic["stage"].endswith("/conversion/export")
+        for stage in ("input_validation", "validation"):
+            assert result[stage] == {"errors": [], "warnings": []}
+        assert not result["inventory_changes"]["removed"]
+        assert not result["inventory_changes"]["added"]
+        if name == "source-two-part":
+            assert result["native_assertions"]["grade"] == "OK"
+    else:
+        assert result["grade"] == "OK", json.dumps(result, indent=2)
     assert result["input_assertions"]["grade"] == "OK"
     assert result["assertions"]["grade"] == "OK"
