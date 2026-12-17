@@ -283,6 +283,31 @@ def test_emitted_sql_parses(dax):
     sqlglot.parse_one(sql)
 
 
+@pytest.mark.parametrize(
+    ("table", "column"),
+    [("Fact Sales", "select"), ("Order", "InDeX")],
+)
+def test_translated_sql_quotes_reserved_names(table, column):
+    import sqlite3
+
+    def resolve_keyword_column(table_name, column_name):
+        if (table_name, column_name) == (table, column):
+            return table, column, "Integer"
+        return None
+
+    sql, reason = translate_measure(f"SUM('{table}'[{column}])", resolve_keyword_column)
+    assert reason is None, reason
+    assert sql == f'SUM("{table}"."{column}")'
+
+    connection = sqlite3.connect(":memory:")
+    try:
+        connection.execute(f'CREATE TABLE "{table}" ("{column}" INT)')
+        connection.executemany(f'INSERT INTO "{table}" VALUES (?)', [(10,), (20,)])
+        assert connection.execute(f'SELECT {sql} FROM "{table}"').fetchone() == (30,)
+    finally:
+        connection.close()
+
+
 def _evaluate(sql, rows):
     """Run an emitted aggregate expression over a Sales table holding ``rows``."""
     import sqlite3

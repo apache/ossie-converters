@@ -35,6 +35,8 @@ import re
 import warnings
 from copy import deepcopy
 
+from sqlglot.dialects import BigQuery, DuckDB, Trino
+
 # Every lossy step is reported twice, on purpose, because the two channels answer
 # different questions. A `UserWarning` is the programmatic contract: a caller can raise
 # `warnings.simplefilter("error")` and get a hard guarantee the conversion was lossless.
@@ -91,6 +93,17 @@ AUTO_DATE_TABLE_RE = re.compile(r"^(LocalDateTable_|DateTableTemplate_)")
 # expression is a plain column reference (which maps to a TMSL `sourceColumn`)
 # or a computed expression (which does not).
 IDENTIFIER_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*\Z")
+
+# SQLGlot's reserved-word sets cover common SQL dialects. Also quote analytic
+# keywords and SQLite words that cannot be used bare and are absent from those sets.
+_RESERVED_SQL_IDENTIFIERS = frozenset(
+    {"add", "autoincrement", "commit", "filter", "index", "nothing", "raise", "row",
+     "transaction", "update"}
+).union(
+    BigQuery.generator_class.RESERVED_KEYWORDS,
+    DuckDB.generator_class.RESERVED_KEYWORDS,
+    Trino.generator_class.RESERVED_KEYWORDS,
+)
 
 # SQL dialects whose quoted identifiers use ANSI double quotes ("" escapes ").
 # Kept aligned with `_sql_to_dax.READABLE_DIALECTS` so non-SQL dialects (such as
@@ -669,8 +682,8 @@ def make_expression(expression, dialect):
 
 
 def sql_identifier(name):
-    """Format a column name as an ANSI SQL identifier, quoting it when needed."""
-    if IDENTIFIER_RE.match(name):
+    """Format a model name as an ANSI SQL identifier, quoting it when needed."""
+    if IDENTIFIER_RE.match(name) and name.lower() not in _RESERVED_SQL_IDENTIFIERS:
         return name
     return '"' + name.replace('"', '""') + '"'
 

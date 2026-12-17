@@ -453,8 +453,8 @@ For example, a TMDL `column CountryAColumnNameAlias` with
 ```
 
 The field name is the semantic-model column name; `expression.sql` is the
-source-column reference. When the source-column name needs quoting, the quotes
-are part of the SQL expression, for example `sql: '"Sale Price"'`.
+source-column reference. SQL identifiers with spaces, special characters, or
+reserved words are double-quoted, for example `sql: '"Sale Price"'` or `sql: '"select"'`.
 
 ## Design rule: expressions are never rewritten
 

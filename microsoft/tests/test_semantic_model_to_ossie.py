@@ -325,8 +325,7 @@ def test_plain_column_uses_source_column_as_sql(model):
 @pytest.mark.parametrize(
     ("source_column", "expected_sql"),
     [
-        # Issue 407 and ANSI SQL:2003 delimited identifiers: names outside bare
-        # [A-Za-z_][A-Za-z0-9_]* must be double-quoted with embedded " doubled.
+        ("Group", '"Group"'),
         ("Unit Physical Id", '"Unit Physical Id"'),
         ("Sales-Amount", '"Sales-Amount"'),
         ("123Code", '"123Code"'),
@@ -340,7 +339,7 @@ def test_plain_column_uses_source_column_as_sql(model):
         ("id\n", '"id\n"'),
     ],
 )
-def test_non_identifier_source_column_is_quoted_in_portable_sql(source_column, expected_sql):
+def test_source_column_that_needs_quoting_is_delimited_in_portable_sql(source_column, expected_sql):
     bim = {
         "name": "m",
         "model": {
