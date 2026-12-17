@@ -288,10 +288,17 @@ def _convert_to_fact(field_def: dict[str, Any], dataset_id: str) -> GdFact:
 
 
 def _get_source_column(field_def: dict[str, Any]) -> str:
-    """Extract the source column name from an Ossie field's ANSI_SQL expression."""
-    for dialect_expr in field_def.get("expression", {}).get("nonportable_dialects", []):
+    """Extract the source column name from an Ossie field's expression.
+
+    The ANSI_SQL entry wins, then the portable top-level ``sql`` (OSSIE_SQL_2026).
+    """
+    expression = field_def.get("expression", {})
+    for dialect_expr in expression.get("nonportable_dialects", []):
         if dialect_expr.get("dialect") == "ANSI_SQL":
             return dialect_expr["expression"]
+    portable = expression.get("sql")
+    if isinstance(portable, str) and portable:
+        return portable
     return field_def["name"]
 
 

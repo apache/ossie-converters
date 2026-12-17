@@ -307,8 +307,9 @@ nothing, so the conversion fails instead of producing that model.
 
 ### Metric expressions
 
-Metrics select `TABLEAU`, then `SNOWFLAKE`, then `ANSI_SQL`, then
-`OSSIE_SQL_2026`, independent of entry order. The selected expression is parsed
+Metrics select a `TABLEAU` entry, then the top-level `sql` (portable
+`OSSIE_SQL_2026`), then `SNOWFLAKE`, then `ANSI_SQL`, then an `OSSIE_SQL_2026`
+entry, independent of entry order, as fields do. The selected expression is parsed
 and validated; an invalid preferred expression fails rather than falling back to
 another dialect. Duplicate selected dialect entries are errors. Successful
 conversion exports every declared metric.

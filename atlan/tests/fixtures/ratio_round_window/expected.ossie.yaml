@@ -25,30 +25,15 @@ datasets:
   fields:
   - name: sr_return_reason
     expression:
-      nonportable_dialects:
-      - dialect: OSSIE_SQL_2026
-        expression: SR_RETURN_REASON
-      - dialect: ANSI_SQL
-        expression: SR_RETURN_REASON
+      sql: SR_RETURN_REASON
   - name: sr_returned_date
     expression:
-      nonportable_dialects:
-      - dialect: OSSIE_SQL_2026
-        expression: SR_RETURNED_DATE
-      - dialect: ANSI_SQL
-        expression: SR_RETURNED_DATE
+      sql: SR_RETURNED_DATE
 metrics:
 - name: defective_return_pct_defective_pct
   expression:
-    nonportable_dialects:
-    - dialect: OSSIE_SQL_2026
-      expression: ROUND(COUNT(CASE WHEN store_returns.sr_return_reason = 'defective' THEN 1 END) * 100.0
-        / NULLIF(COUNT(CASE WHEN store_returns.sr_return_reason IN ('defective', 'changed_mind') THEN
-        1 END), 0), 1)
-    - dialect: ANSI_SQL
-      expression: ROUND(COUNT(CASE WHEN store_returns.sr_return_reason = 'defective' THEN 1 END) * 100.0
-        / NULLIF(COUNT(CASE WHEN store_returns.sr_return_reason IN ('defective', 'changed_mind') THEN
-        1 END), 0), 1)
+    sql: ROUND(COUNT(CASE WHEN store_returns.sr_return_reason = 'defective' THEN 1 END) * 100.0 / NULLIF(COUNT(CASE
+      WHEN store_returns.sr_return_reason IN ('defective', 'changed_mind') THEN 1 END), 0), 1)
   datatype: Integer
   description: 'Share of defective returns among classified returns, and the count of classified returns.
     This part: defective_pct = ROUND(COUNT(CASE WHEN STORE_RETURNS.SR_RETURN_REASON = ''defective'' THEN
@@ -83,13 +68,7 @@ metrics:
           score: 7.5
 - name: defective_return_pct_classified_returns
   expression:
-    nonportable_dialects:
-    - dialect: OSSIE_SQL_2026
-      expression: COUNT(CASE WHEN store_returns.sr_return_reason IN ('defective', 'changed_mind') THEN
-        1 END)
-    - dialect: ANSI_SQL
-      expression: COUNT(CASE WHEN store_returns.sr_return_reason IN ('defective', 'changed_mind') THEN
-        1 END)
+    sql: COUNT(CASE WHEN store_returns.sr_return_reason IN ('defective', 'changed_mind') THEN 1 END)
   datatype: Integer
   description: 'Share of defective returns among classified returns, and the count of classified returns.
     This part: classified_returns = COUNT(CASE WHEN STORE_RETURNS.SR_RETURN_REASON IN (''defective'',

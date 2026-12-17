@@ -42,6 +42,7 @@ def render(report, artifact_url=""):
         ("Tier B returns", [case for case in report["cases"] if case["tier"] == "B"]),
         ("Metric bindings", report["regressions"]),
         ("Document contracts", report["document_regressions"]),
+        ("Metric view chains", report.get("chains", [])),
         ("Portability round trips", report.get("portability", [])),
     ]
     lines = [

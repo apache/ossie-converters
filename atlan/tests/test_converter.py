@@ -47,7 +47,7 @@ def _rec(formula, params=(), **defn):
 
 def _one(rec):
     (m, ds, rels), = A.convert(rec)
-    return m["expression"]["nonportable_dialects"][0]["expression"], ds, rels
+    return m["expression"]["sql"], ds, rels
 
 
 # ---- refusals: each of these would convert to a different number, or crash, unless refused
@@ -125,7 +125,7 @@ def test_malformed_records_are_refused_not_crashed(record):
 def test_business_predicate_next_to_a_date_range_is_kept_and_the_range_is_parked():
     rec = _rec("COUNT(*)", filters=["m.C_FIRST_SALES_DATE >= '2026-01-01' AND m.C_PREFERRED_CUST_FLAG = 'Y'"])
     (m, _, _), = A.convert(rec)
-    assert m["expression"]["nonportable_dialects"][0]["expression"] == "COUNT(CASE WHEN (customer.c_preferred_cust_flag = 'Y') THEN 1 END)"
+    assert m["expression"]["sql"] == "COUNT(CASE WHEN (customer.c_preferred_cust_flag = 'Y') THEN 1 END)"
     assert A.agent_context(m)["window"] == ["customer.c_first_sales_date >= '2026-01-01'"]
     assert "customer.c_first_sales_date >= '2026-01-01'" in m["ai_context"]["instructions"]
 
@@ -139,7 +139,7 @@ def test_predicates_that_are_the_metric_stay_in_it(pred):
     rec = _rec("COUNT(*)", [{"name": "asof", "datatype": "date", "default": "2026-06-16"}], filters=[pred])
     (m, _, _), = A.convert(rec)
     assert "window" not in A.agent_context(m)
-    assert "CASE WHEN" in m["expression"]["nonportable_dialects"][0]["expression"]
+    assert "CASE WHEN" in m["expression"]["sql"]
 
 
 def test_parameter_names_match_as_tokens_not_prefixes():
@@ -155,7 +155,7 @@ def test_parameter_names_match_as_tokens_not_prefixes():
 def test_quoted_mixed_case_column_keeps_its_case():
     e, ds, _ = _one(_rec('SUM(m."MyCol")'))
     assert e == 'SUM(customer.mycol)'
-    assert [(f["name"], f["expression"]["nonportable_dialects"][0]["expression"]) for f in ds[0]["fields"]] == [("mycol", '"MyCol"')]
+    assert [(f["name"], f["expression"]["sql"]) for f in ds[0]["fields"]] == [("mycol", '"MyCol"')]
 
 
 def test_group_by_select_alias_is_that_select_item():
@@ -228,8 +228,7 @@ def test_field_expression_edit_is_written_back_as_a_new_formula():
     doc = _doc(rec)
     assert write_back(doc, "preferred_customer_count", rec) == {}
     f = next(f for f in doc["datasets"][0]["fields"] if f["name"] == "c_balance")
-    for dl in f["expression"]["nonportable_dialects"]:
-        dl["expression"] = "C_BALANCE_INC_TAX"
+    f["expression"]["sql"] = "C_BALANCE_INC_TAX"
     patch = write_back(doc, "preferred_customer_count", rec)["set"]
     assert patch["formula"] == "SUM(CASE WHEN (m.C_PREFERRED_CUST_FLAG = 'Y') THEN m.C_BALANCE_INC_TAX END)"
     assert patch["filters"] == [] and patch["mandatory_filters"] == []
@@ -241,8 +240,7 @@ def test_expression_edit_keeps_the_parked_window_and_the_parameter_pick():
                filters=["m.C_FIRST_SALES_DATE >= :start", "m.C_CUSTOMER_ID = :acct", "m.C_PREFERRED_CUST_FLAG = 'Y'"])
     doc = _doc(rec)
     m = doc["metrics"][0]
-    for dl in m["expression"]["nonportable_dialects"]:
-        dl["expression"] = "2 * " + dl["expression"]
+    m["expression"]["sql"] = "2 * " + m["expression"]["sql"]
     patch = write_back(doc, m["name"], rec)["set"]
     assert patch["formula"].startswith("2 * COUNT(CASE WHEN (m.C_PREFERRED_CUST_FLAG = 'Y')")
     assert patch["filters"] == ["m.C_CUSTOMER_ID = :acct", "m.C_FIRST_SALES_DATE >= :start"]
@@ -353,7 +351,7 @@ def test_date_looking_string_literal_is_not_a_window():
 def test_parenthesised_conjunction_is_split_like_a_bare_one():
     (m, _, _), = A.convert(_rec("COUNT(*)", filters=["((m.A = 1) AND (m.D >= '2026-01-01'))"]))
     assert A.agent_context(m)["window"] == ["customer.d >= '2026-01-01'"]
-    assert m["expression"]["nonportable_dialects"][0]["expression"] == "COUNT(CASE WHEN (customer.a = 1) THEN 1 END)"
+    assert m["expression"]["sql"] == "COUNT(CASE WHEN (customer.a = 1) THEN 1 END)"
 
 
 def test_count_dataset_star_round_trips():
@@ -363,7 +361,7 @@ def test_count_dataset_star_round_trips():
     back = convert_ossie_to_registry(_doc(rec), rec["name"])["definition"]
     assert back["formula"] == "COUNT(m.*)"
     (m, _, _), = A.convert({**rec, "metadata": {"definition": {**rec["metadata"]["definition"], "formula": back["formula"]}}})
-    assert m["expression"]["nonportable_dialects"][0]["expression"] == "COUNT(customer.*)"
+    assert m["expression"]["sql"] == "COUNT(customer.*)"
 
 
 def test_table_name_case_follows_the_dialect():
@@ -400,15 +398,13 @@ def test_write_back_keeps_a_jinja_parameter_pick_and_speaks_the_record_aliases()
     rec = json.loads((golden.FIXTURES / "account_param_as_dimension" / "input.registry.json").read_text())
     doc = A.merge(A.convert(rec))
     m = doc["metrics"][0]
-    for dl in m["expression"]["nonportable_dialects"]:
-        dl["expression"] = "2 * " + dl["expression"]
+    m["expression"]["sql"] = "2 * " + m["expression"]["sql"]
     patch = write_back(doc, m["name"], rec)["set"]
     assert patch["filters"] == ["TPCDS.PUBLIC.STORE_RETURNS.SR_STORE_SK = :store_sk"]
     rec = _rec("COUNT(*)", filters=["sr.SR_STATUS <> 'void'", "sr.SR_D >= '2026-01-01'"])
     rec["metadata"]["definition"]["source"]["alias"] = "sr"
     doc = _doc(rec)
-    for dl in doc["metrics"][0]["expression"]["nonportable_dialects"]:
-        dl["expression"] = "2 * " + dl["expression"]
+    doc["metrics"][0]["expression"]["sql"] = "2 * " + doc["metrics"][0]["expression"]["sql"]
     patch = write_back(doc, doc["metrics"][0]["name"], rec)["set"]
     assert patch["formula"] == "2 * COUNT(CASE WHEN (sr.SR_STATUS <> 'void') THEN 1 END)"
     assert patch["filters"] == ["sr.SR_D >= '2026-01-01'"]
@@ -417,14 +413,12 @@ def test_write_back_keeps_a_jinja_parameter_pick_and_speaks_the_record_aliases()
 def test_expression_edit_on_a_row_set_or_whole_query_record_moves_the_source_too():
     rec = json.loads((golden.FIXTURES / "count_filtered" / "input.registry.json").read_text())   # source.sql with a WHERE
     doc = _doc(rec)
-    for dl in doc["metrics"][0]["expression"]["nonportable_dialects"]:
-        dl["expression"] = "COUNT(customer.*)"                                  # the editor removed the filter
+    doc["metrics"][0]["expression"]["sql"] = "COUNT(customer.*)"                                  # the editor removed the filter
     patch = write_back(doc, doc["metrics"][0]["name"], rec)["set"]
     assert patch["formula"] == "COUNT(m.*)" and patch["source.sql"] is None and patch["source.table"] == "TPCDS.PUBLIC.CUSTOMER"
     rec = _rec(f"SELECT C_BIRTH_COUNTRY, COUNT(*) AS n FROM {TABLE} s WHERE s.C_F = 'Y' GROUP BY 1")
     doc = _doc(rec)
-    for dl in doc["metrics"][0]["expression"]["nonportable_dialects"]:
-        dl["expression"] = "2 * " + dl["expression"]
+    doc["metrics"][0]["expression"]["sql"] = "2 * " + doc["metrics"][0]["expression"]["sql"]
     patch = write_back(doc, doc["metrics"][0]["name"], rec)["set"]
     assert [d["sql"] for d in patch["dimensions"]] == ["s.C_BIRTH_COUNTRY"] and patch["source.alias"] == "s"
 
@@ -436,10 +430,11 @@ def test_deleting_the_datatype_in_ossie_is_no_patch():
     assert write_back(doc, doc["metrics"][0]["name"], rec) == {}
 
 
-def test_reverse_picks_the_portable_dialect_entry_and_the_root_dataset():
+def test_reverse_picks_the_portable_sql_and_the_root_dataset():
     rec = _rec("COUNT(*)")
     doc = _doc(rec)
-    doc["metrics"][0]["expression"]["nonportable_dialects"].insert(0, {"dialect": "BIGQUERY", "expression": "COUNT(DISTINCT `x y`)"})
+    doc["metrics"][0]["expression"].setdefault("nonportable_dialects", []).insert(
+        0, {"dialect": "BIGQUERY", "expression": "COUNT(DISTINCT `x y`)"})
     assert convert_ossie_to_registry(doc, rec["name"])["definition"]["formula"] == "COUNT(m.*)"
     rec = _rec("COUNT(DISTINCT c.C_CUSTOMER_SK)", joins=[{"name": "c", "to": "TPCDS.PUBLIC.CUSTOMER", "cardinality": "many_to_one",
                                                           "sql": "c.C_CUSTOMER_SK = m.SS_CUSTOMER_SK"}])
@@ -468,7 +463,7 @@ def test_unqualified_column_in_a_query_that_joins_tables_is_refused():
     rec = _rec("SELECT c.C_BIRTH_COUNTRY, SUM(s.SS_NET_PAID) AS paid FROM TPCDS.PUBLIC.STORE_SALES s "
                f"JOIN {TABLE} c ON s.SS_CUSTOMER_SK = c.C_CUSTOMER_SK GROUP BY c.C_BIRTH_COUNTRY", joins=join)
     (m, ds, _), = A.convert(rec)                                    # qualified: converts
-    assert m["expression"]["nonportable_dialects"][0]["expression"] == "SUM(store_sales.ss_net_paid)"
+    assert m["expression"]["sql"] == "SUM(store_sales.ss_net_paid)"
     assert A.agent_context(m)["dimensions"] == ["customer.c_birth_country"]
     rec = _rec("COUNT(*)")                                          # a row-set source with a join
     rec["metadata"]["definition"]["source"] = {
@@ -491,11 +486,10 @@ def test_zero_denominator_round_trip_is_idempotent():
     rec = _rec("SUM(m.C_BALANCE) / SUM(m.C_LIMIT)", aggregation={"type": "ratio", "zero_denominator": "zero"})
     doc = _doc(rec)
     m = doc["metrics"][0]
-    assert m["expression"]["nonportable_dialects"][0]["expression"] == \
+    assert m["expression"]["sql"] == \
         "COALESCE(SUM(customer.c_balance) / SUM(customer.c_limit), 0)"
     assert write_back(doc, m["name"], rec) == {}
-    for dl in m["expression"]["nonportable_dialects"]:
-        dl["expression"] = dl["expression"].replace("SUM(customer.c_limit)", "(SUM(customer.c_limit) + 1)")
+    m["expression"]["sql"] = m["expression"]["sql"].replace("SUM(customer.c_limit)", "(SUM(customer.c_limit) + 1)")
     patch = write_back(doc, m["name"], rec)["set"]
     assert patch["formula"] == "SUM(m.C_BALANCE) / (SUM(m.C_LIMIT) + 1)"         # the wrapper is not in the formula
     assert "aggregation.zero_denominator" not in patch
@@ -503,8 +497,7 @@ def test_zero_denominator_round_trip_is_idempotent():
     again["metadata"]["definition"]["formula"] = patch["formula"]
     (m2, _, _), = A.convert(again)
     assert m2["expression"] == m["expression"]                                    # forward again: identical
-    for dl in m["expression"]["nonportable_dialects"]:                                         # wrapper removed in Ossie
-        dl["expression"] = dl["expression"][len("COALESCE("):-len(", 0)")]
+    m["expression"]["sql"] = m["expression"]["sql"][len("COALESCE("):-len(", 0)")]          # wrapper removed in Ossie
     assert write_back(doc, m["name"], rec)["set"]["aggregation.zero_denominator"] == "null"
 
 
@@ -513,8 +506,7 @@ def test_a_coalesce_the_author_wrote_is_part_of_the_formula():
     setting; anywhere else the COALESCE is the author's SQL and must survive a write-back."""
     rec = _rec("COALESCE(SUM(m.C_BALANCE), 0)", aggregation={"type": "sum", "zero_denominator": "null"})
     doc = _doc(rec)
-    for dl in doc["metrics"][0]["expression"]["nonportable_dialects"]:
-        dl["expression"] = "COALESCE(SUM(customer.c_balance) * 2, 0)"
+    doc["metrics"][0]["expression"]["sql"] = "COALESCE(SUM(customer.c_balance) * 2, 0)"
     patch = write_back(doc, doc["metrics"][0]["name"], rec)["set"]
     assert patch["formula"] == "COALESCE(SUM(m.C_BALANCE) * 2, 0)" and "aggregation.zero_denominator" not in patch
     rec = _rec("COALESCE(MAX(m.C_FIRST_NAME), '0')")                   # a string '0' is never the setting
@@ -529,7 +521,7 @@ def test_backticked_bigquery_names():
     rec["metadata"]["definition"]["source"].update({"table": "`proj`.`ds`.`tbl`", "entity": "`proj`.`ds`.`tbl`"})
     (m, ds, _), = A.convert(rec)
     assert ds[0]["name"] == "tbl" and ds[0]["source"] == "`proj`.`ds`.`tbl`"     # quotes as written
-    assert m["expression"]["nonportable_dialects"][0]["expression"] == "COUNT(DISTINCT tbl.cust_id)"
+    assert m["expression"]["sql"] == "COUNT(DISTINCT tbl.cust_id)"
     back = convert_ossie_to_registry(_doc(rec), rec["name"])["definition"]
     assert back["source"]["table"] == "`proj`.`ds`.`tbl`" and back["formula"] == "COUNT(DISTINCT m.cust_id)"
     for table, name, source in [("`proj.ds.tbl`", "tbl", "`proj`.`ds`.`tbl`"),         # the path in one pair

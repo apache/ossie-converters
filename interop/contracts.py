@@ -479,3 +479,121 @@ def check_native_sources(path: Path, native_format, oracle):
     ) as error:
         _check(checks, "native.sources", oracle["sources"], actual, str(error))
     return _result(checks)
+
+
+def check_metric_view_chain(ossie, views, import_stderr, expectations):
+    """Each measure of an Ossie document against the metric views it must reach.
+
+    `ossie` is the parsed model after import, `views` maps a metric view name to its parsed
+    YAML, `import_stderr` is the import stage's diagnostics text, and `expectations` is the
+    chain's oracle. A declared `lost` measure is a known loss: it is listed, not failed, while
+    it stays absent. Once a metric view carries it, the chain fails until the oracle changes.
+    """
+    checks = []
+    entries = expectations["measures"]
+    ossie_measures = {}
+    for metric in ossie.get("metrics") or []:
+        ossie_measures.setdefault(metric["name"], metric)
+    for dataset in ossie.get("datasets") or []:
+        for metric in dataset.get("metrics") or []:
+            ossie_measures.setdefault(metric["name"], metric)
+    view_measures = {
+        view: {measure["name"]: measure for measure in doc.get("measures") or []}
+        for view, doc in views.items()
+    }
+    _check(checks, "measures.names", sorted(entries), sorted(ossie_measures))
+    survivors = sorted(name for name, e in entries.items() if e["outcome"] == "survives")
+    in_views = sorted(name for measures in view_measures.values() for name in measures)
+    _check(checks, "views.measures", survivors, in_views)
+    known_losses = []
+    for name, entry in entries.items():
+        path = f"measures.{name}"
+        table = entry["table"]
+        actual_sql = ((ossie_measures.get(name) or {}).get("expression") or {}).get("sql")
+        expected_sql = entry.get("sql")
+        try:
+            expected = (
+                None
+                if expected_sql is None
+                else _expression(expected_sql, "OSSIE_SQL_2026", table, True)
+            )
+            actual = (
+                None
+                if actual_sql is None
+                else _expression(actual_sql, "OSSIE_SQL_2026", table, True)
+            )
+            _check(checks, path + ".sql", expected, actual)
+        except (ValueError, SqlglotError) as error:
+            _check(checks, path + ".sql", expected_sql, actual_sql, str(error))
+        found = [view for view, measures in view_measures.items() if name in measures]
+        expected_views = [entry["view"]] if entry["outcome"] == "survives" else []
+        _check(checks, path + ".views", expected_views, found)
+        if entry["outcome"] == "survives":
+            measure = view_measures.get(entry["view"], {}).get(name)
+            try:
+                expected_expr = _expression(expected_sql, "OSSIE_SQL_2026", table, True)
+                actual_expr = (
+                    None
+                    if measure is None
+                    else _expression(measure.get("expr"), "DATABRICKS", table, True)
+                )
+                _check(
+                    checks,
+                    f"views.{entry['view']}.measures.{name}.expr",
+                    expected_expr,
+                    actual_expr,
+                    None if measure is not None else "measure missing from the metric view",
+                )
+            except (ValueError, SqlglotError, TypeError) as error:
+                _check(
+                    checks,
+                    f"views.{entry['view']}.measures.{name}.expr",
+                    expected_sql,
+                    None,
+                    str(error),
+                )
+        elif entry["outcome"] == "refused":
+            reported = any(f"measure '{name}'" in line for line in import_stderr.splitlines())
+            _check(checks, path + ".reported", True, reported)
+        elif not found:
+            known_losses.append({"measure": name, "reason": entry["reason"]})
+    return {**_result(checks), "known_losses": known_losses}
+
+
+_REFUSED_ITEM = re.compile(r"^(fields|metrics|datasets)\[(.+?)\]: (.+)$")
+
+
+def check_export_refusal(exported, stderr, refusal):
+    """The export stage's outcome against the refusal its chain declares, if any.
+
+    `exported` is whether the export exited 0 and `stderr` is its diagnostics text. Without a
+    declared `refusal` the export must succeed. With one, the export must fail for that dataset
+    (`dataset <name> has no metric view:`), each declared field must be refused with the declared
+    reason, and no measure or other dataset item may be refused. Other refused fields are
+    accepted: they depend on the merge state of the microsoft column change (#564).
+    """
+    checks = []
+    if refusal is None:
+        _check(checks, "export.exit", "exported", "exported" if exported else "refused")
+        return _result(checks)
+    _check(checks, "export.exit", "refused", "exported" if exported else "refused")
+    lines = [line.strip() for line in stderr.splitlines()]
+    header = f"dataset {refusal['dataset']} has no metric view:"
+    heads = [line.removeprefix("error: ") for line in lines]
+    _check(checks, "export.dataset", header, header if header in heads else None)
+    items = [m.groups() for m in map(_REFUSED_ITEM.match, lines) if m]
+    refused_fields = {name: reason for kind, name, reason in items if kind == "fields"}
+    _check(
+        checks,
+        "export.refused_non_fields",
+        [],
+        sorted(f"{kind}[{name}]" for kind, name, _ in items if kind != "fields"),
+    )
+    for name, reason in refusal["fields"].items():
+        _check(
+            checks,
+            f"export.fields.{name}",
+            reason,
+            refused_fields.get(name),
+        )
+    return _result(checks)

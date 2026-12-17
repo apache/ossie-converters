@@ -58,6 +58,7 @@ from ._common import (
     is_date_only_format,
     lift_extended_metadata,
     make_expression,
+    make_translated_expression,
     read_stash,
     sql_identifier,
     text,
@@ -728,12 +729,7 @@ def _calculated_column_expression(dax_expression, scope, table_name, row_columns
             f"DAX calculated column kept as-is; not translated to OSSIE_SQL_2026 ({reason})",
         )
         return make_expression(dax_expression, DIALECT_DAX), "dax_translation_refused", reason
-    return {
-        "nonportable_dialects": [
-            {"dialect": DIALECT_OSSIE_SQL, "expression": sql},
-            {"dialect": DIALECT_DAX, "expression": dax_expression},
-        ]
-    }, None, None
+    return make_translated_expression(sql, dax_expression), None, None
 
 
 def _measure_expression(dax_expression, scope, translate_dax, resolve_field, measures=None):
@@ -741,8 +737,9 @@ def _measure_expression(dax_expression, scope, translate_dax, resolve_field, mea
 
     By default, and whenever a measure cannot be translated safely, the DAX is kept
     verbatim as the sole dialect. When translation is on and succeeds, the metric
-    carries ``OSSIE_SQL_2026`` as the primary dialect with the original DAX kept as a
-    fallback, so no information is lost and a reader that trusts only DAX still has it.
+    carries the translation as its portable ``sql`` with the original DAX kept as a
+    ``nonportable_dialects`` entry, so no information is lost and a reader that trusts
+    only DAX still has it.
     ``measures`` maps the model's measure names to their DAX, so a reference to another
     measure can be expanded. Return the expression plus a retained-DAX reason code
     and refusal detail for the CLI report.
@@ -758,12 +755,7 @@ def _measure_expression(dax_expression, scope, translate_dax, resolve_field, mea
         warn(scope, f"DAX measure kept as-is; not translated to OSSIE_SQL_2026 ({reason})")
         return make_expression(dax_expression, DIALECT_DAX), "dax_translation_refused", reason
 
-    return {
-        "nonportable_dialects": [
-            {"dialect": DIALECT_OSSIE_SQL, "expression": sql},
-            {"dialect": DIALECT_DAX, "expression": dax_expression},
-        ]
-    }, None, None
+    return make_translated_expression(sql, dax_expression), None, None
 
 
 def _measure_bodies(tables):
