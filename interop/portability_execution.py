@@ -121,9 +121,9 @@ TEST_VALUES = {
     ),
     "Float": ("DOUBLE", [1.0, 0.0, -1.0, 2.5, 1.234567]),
     "Boolean": ("BOOLEAN", [True, False]),
-    "Date": ("DATE", [date(2026, 1, 1), date(2026, 12, 31)]),
+    "Date": ("DATE", [date(2026, 1, 1), date(2026, 12, 31), date(2025, 12, 28)]),
     "Time": ("TIME", [time(0, 0), time(23, 59, 59)]),
-    # The last value is one second before the ordinary one, across midnight, so
+    # Dec 31 at 23:59:59 is one second before the ordinary one, across midnight, so
     # counting day boundaries and counting whole elapsed days give 1 and 0.
     "DateTime": (
         "TIMESTAMP",
@@ -131,6 +131,7 @@ TEST_VALUES = {
             datetime(2026, 1, 1),
             datetime(2026, 12, 31, 23, 59, 59),
             datetime(2025, 12, 31, 23, 59, 59),
+            datetime(2025, 12, 28),
         ],
     ),
 }
@@ -223,6 +224,20 @@ def _portable_text(expression_obj, prefer=None):
     return next(iter(portable.items()), (None, None))
 
 
+def _use_iso_weekdays(tree):
+    """Ossie numbers Sundays 7, DuckDB 0. Only rewrite the two portable forms."""
+    from sqlglot import exp
+
+    for node in tree.find_all(exp.Extract, exp.Anonymous):
+        if isinstance(node, exp.Extract):
+            if node.name.upper() == "DAYOFWEEK":
+                node.set("this", exp.Var(this="ISODOW"))
+        elif node.name.upper() == "DATE_PART" and len(node.expressions) == 2:
+            part = node.expressions[0]
+            if isinstance(part, exp.Literal) and part.is_string and part.name.upper() == "DAYOFWEEK":
+                part.replace(exp.Literal.string("isodow"))
+
+
 def _parse(expression, what, prefer=None):
     """Parse one scalar or aggregate, returning None if no portable text is available."""
     import sqlglot
@@ -243,6 +258,8 @@ def _parse(expression, what, prefer=None):
         raise NotRunnable(f"{what} contains a subquery or statement")
     if tree.find(exp.Window):
         raise NotRunnable(f"{what} uses a window function")
+    if top_level_sql:
+        _use_iso_weekdays(tree)
     return tree
 
 
