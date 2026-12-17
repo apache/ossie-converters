@@ -317,7 +317,7 @@ def test_an_unrecognized_m_navigator_falls_back_to_the_table_name():
 
 def test_plain_column_uses_source_column_as_sql(model):
     amount = _field(_dataset(model, "Sales"), "Amount")
-    assert _expression(amount, "ANSI_SQL") == "amount"
+    assert amount["expression"] == {"sql": "amount"}
     assert amount["datatype"] == "Decimal"
     assert amount["description"] == "Extended sales amount"
 
@@ -340,7 +340,7 @@ def test_plain_column_uses_source_column_as_sql(model):
         ("id\n", '"id\n"'),
     ],
 )
-def test_non_identifier_source_column_is_quoted_in_ansi_sql(source_column, expected_sql):
+def test_non_identifier_source_column_is_quoted_in_portable_sql(source_column, expected_sql):
     bim = {
         "name": "m",
         "model": {
@@ -356,13 +356,13 @@ def test_non_identifier_source_column_is_quoted_in_ansi_sql(source_column, expec
     }
     ossie = build_ossie_document(bim)
     field = _field(_dataset(ossie, "f"), "C")
-    assert _expression(field, "ANSI_SQL") == expected_sql
-    assert read_stash(field)["sourceColumn"] == source_column
+    assert field["expression"] == {"sql": expected_sql}
+    assert "sourceColumn" not in read_stash(field)
 
 
 def test_column_without_source_column_quotes_its_name_when_needed():
     # Issue 407: when TMSL omits sourceColumn, the column name is the source column
-    # and must still be quoted in ANSI_SQL if it is not a bare identifier.
+    # and must still be quoted in SQL if it is not a bare identifier.
     bim = {
         "name": "m",
         "model": {
@@ -376,12 +376,12 @@ def test_column_without_source_column_quotes_its_name_when_needed():
     }
     ossie = build_ossie_document(bim)
     field = _field(_dataset(ossie, "f"), "Unit Physical Id")
-    assert _expression(field, "ANSI_SQL") == '"Unit Physical Id"'
-    assert read_stash(field)["sourceColumn"] == "Unit Physical Id"
+    assert field["expression"] == {"sql": '"Unit Physical Id"'}
+    assert "sourceColumn" not in read_stash(field)
 
 
 def test_imported_quoted_source_columns_pass_ossie_validator():
-    # Issue 407: imported ANSI_SQL expressions for columns with spaces or special
+    # Issue 407: imported SQL expressions for columns with spaces or special
     # characters must pass apache/ossie's own validation/validate.py (schema + SQL).
     repo_root = Path(__file__).resolve().parents[2]
     validator_path = next(

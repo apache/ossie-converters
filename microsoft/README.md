@@ -426,7 +426,8 @@ including failed output writes, produce an `Error: ...` diagnostic and exit 1.
 | `model.tables[]` | `datasets[]` |
 | table partition source (`entity`, `m`, `query`, `calculated`) | `dataset.source` |
 | `table.columns[]` | `dataset.fields[]` |
-| `column.sourceColumn` | field `expression` (`ANSI_SQL` dialect) |
+| `column.name` (the column declaration in TMDL) | field `name` |
+| `column.sourceColumn` | field `expression.sql` (portable source-column reference) |
 | calculated `column.expression` | field `expression` (`DAX` dialect) |
 | `column.dataType` | field `datatype` |
 | `dateTime` column with `UnderlyingDateTimeDataType: Date` / `Time` annotation | field `datatype: Date` / `Time` |
@@ -441,6 +442,19 @@ including failed output writes, produce an `Error: ...` diagnostic and exit 1.
 | `model.relationships[]` | `relationships[]` |
 | `fromCardinality: one` + `toCardinality: one` | `relationships[].cardinality: OneToOne` (other pairs stay in the stash) |
 | everything else | `nonportable_extensions` (vendor `POWER_BI`, object-valued `data`) |
+
+For example, a TMDL `column CountryAColumnNameAlias` with
+`sourceColumn: Country` maps to:
+
+```yaml
+- name: CountryAColumnNameAlias
+  expression:
+    sql: Country
+```
+
+The field name is the semantic-model column name; `expression.sql` is the
+source-column reference. When the source-column name needs quoting, the quotes
+are part of the SQL expression, for example `sql: '"Sale Price"'`.
 
 ## Design rule: expressions are never rewritten
 
@@ -460,10 +474,11 @@ Concretely:
 - A field expression becomes a TMSL `sourceColumn` only when it is a single column
   reference — either a bare identifier or a single quoted identifier (double-quoted
   in `ANSI_SQL`, `OSSIE_SQL_2026`, or `SNOWFLAKE`, or backtick-quoted in `DATABRICKS`
-  or `BIGQUERY`), which exports with its exact unquoted spelling. On import, a
-  `sourceColumn` that is not a bare identifier (such as one with spaces, a hyphen, or
-  a leading digit) is written as a double-quoted `ANSI_SQL` identifier while its
-  unquoted name is preserved in the stash. SQL concatenation can become a calculated
+  or `BIGQUERY`), which exports with its exact unquoted spelling. On import,
+  `sourceColumn` is written only to `expression.sql`, with SQL double quotes when needed.
+  The field `name` still comes from the model's column name, even when it differs from
+  `sourceColumn`. Export still supports older imports with a stashed `sourceColumn`.
+  SQL concatenation can become a calculated
   column; other computed SQL is reported and emitted as an annotated `BLANK()` column.
 
 The reason is that a partial rewrite fails silently. An unrecognized function passed

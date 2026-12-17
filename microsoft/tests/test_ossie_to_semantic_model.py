@@ -2541,8 +2541,8 @@ def test_a_source_column_that_is_not_a_sql_identifier_survives(source_column):
 
 @pytest.mark.parametrize("expression", ['"Order Date"', "Order Date"])
 def test_unedited_quoted_and_legacy_unquoted_source_column_stashes_replay(expression):
-    # Both current quoted imports ('"Order Date"') and earlier unquoted imports
-    # ('Order Date') match the preserved stash and replay the unquoted column name.
+    # Older imports with either quoting style match the preserved stash and
+    # replay the unquoted column name.
     semantic_model = _minimal()
     field = semantic_model["datasets"][0]["fields"][0]
     field["expression"] = make_expression(expression, "ANSI_SQL")

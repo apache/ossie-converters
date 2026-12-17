@@ -109,9 +109,7 @@ def test_split_pbip_maps_columns_and_round_trips_power_bi_properties():
         "url": "String",
     }
     for name, field in fields.items():
-        assert field["expression"] == {
-            "nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": name}],
-        }
+        assert field["expression"] == {"sql": name}
     assert {name: field["dimension"] for name, field in fields.items() if "dimension" in field} == {
         "date": {"is_time": True},
         "time": {"is_time": True},
@@ -240,6 +238,41 @@ def test_a_tmdl_document_imports_back_to_an_equivalent_ossie_model(monkeypatch):
     assert [r["name"] for r in received["relationships"]] == [
         r["name"] for r in expected["relationships"]
     ]
+
+
+def test_tmdl_column_aliases_round_trip_using_only_sql_for_the_source(monkeypatch):
+    monkeypatch.setenv("OSSIE_MICROSOFT_TOM_ASSEMBLIES", os.fspath(ASSEMBLIES))
+    tmdl = (
+        "database Sales\n"
+        "\tcompatibilityLevel: 1600\n\n"
+        "model Model\n"
+        "\tculture: en-US\n\n"
+        "\ttable Sales\n"
+        "\t\tcolumn CountryAColumnNameAlias\n"
+        "\t\t\tdataType: string\n"
+        "\t\t\tsourceColumn: Country\n\n"
+        "\t\tcolumn SalePrice\n"
+        "\t\t\tdataType: int64\n"
+        "\t\t\tsourceColumn: Sale Price\n\n"
+        "\t\tpartition Sales = m\n"
+        "\t\t\tmode: import\n"
+        '\t\t\tsource = #table({"Country", "Sale Price"}, {{"US", 10}})\n'
+    )
+
+    document = yaml.safe_load(convert_semantic_model_to_ossie(tmdl))
+    fields = document["datasets"][0]["fields"]
+    assert {field["name"]: field["expression"] for field in fields} == {
+        "CountryAColumnNameAlias": {"sql": "Country"},
+        "SalePrice": {"sql": '"Sale Price"'},
+    }
+    assert all("sourceColumn" not in read_stash(field) for field in fields)
+
+    exported = convert_ossie_to_semantic_model(document, output_format="TMDL")
+    columns = tom.deserialize_tmdl(exported)["model"]["tables"][0]["columns"]
+    assert {column["name"]: column["sourceColumn"] for column in columns} == {
+        "CountryAColumnNameAlias": "Country",
+        "SalePrice": "Sale Price",
+    }
 
 
 def _time_granularity_document():
