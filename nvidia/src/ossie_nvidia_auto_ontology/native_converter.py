@@ -3108,14 +3108,17 @@ def _retarget_generated_sql(
     original = f"{_qualified_table(old)} AS {alias}"
     if not separator or not projection.startswith("SELECT ") or not tail.startswith(original):
         return extension
+    suffix = tail[len(original) :]
+    has_suffix = suffix.strip() not in ("", ";")
     old_expression = projection.removeprefix("SELECT ")
     if not _expression_matches(old_expression, expression):
-        # A simultaneous field remap can change the physical projection.
+        # A native filter may still reference the old physical column.
+        if has_suffix:
+            return extension
         if not _expression_matches(old_expression, extension.get("ossie_expression")):
             return extension
         projection = f"SELECT {expression}"
-    suffix = tail[len(original) :]
-    if suffix.strip() not in ("", ";"):
+    elif has_suffix:
         parsed = _parse_sql(sql)
         if not (
             re.match(r"\s+WHERE\b", suffix, re.IGNORECASE)

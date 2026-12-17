@@ -229,20 +229,39 @@ def test_generated_sql_follows_an_edited_dataset_source(source: str) -> None:
     assert attribute_ids(edited) == attribute_ids(fresh)
 
 
-def test_source_edit_with_a_new_physical_column() -> None:
-    model = _orders_with_amount_metric("amount")
-    model["metrics"][0]["expression"] = {"sql": "sum(orders.amount)"}
-    native = convert_ossie_to_auto_ontology(yaml.safe_dump(model))
-    imported = yaml.safe_load(convert_auto_ontology_to_ossie(native))
+def _move_orders_and_remap_amount(native: dict[str, Any]) -> dict[str, Any]:
+    imported = yaml.safe_load(convert_auto_ontology_to_ossie(yaml.safe_dump(native)))
     orders = next(d for d in imported["datasets"] if d["name"] == "orders")
     orders["source"] = "analytics.public.orders_archive"
     amount = next(f for f in orders["fields"] if f["name"] == "amount")
     amount["expression"] = {"sql": "subtotal"}
 
     edited = yaml.safe_load(convert_ossie_to_auto_ontology(yaml.safe_dump(imported)))
-    actual = edited["semantic_layer"]["custom_analyses"][0]
+    return edited["semantic_layer"]["custom_analyses"][0]
+
+
+@pytest.mark.parametrize("suffix", ["", ";\n"])
+def test_source_edit_with_a_new_physical_column(suffix: str) -> None:
+    model = _orders_with_amount_metric("amount")
+    model["metrics"][0]["expression"] = {"sql": "sum(orders.amount)"}
+    native = yaml.safe_load(convert_ossie_to_auto_ontology(yaml.safe_dump(model)))
+    native["semantic_layer"]["custom_analyses"][0]["sql"] += suffix
+
+    actual = _move_orders_and_remap_amount(native)
     assert "SUM(orders.subtotal)" in actual["sql"]
-    assert 'FROM "analytics"."public"."orders_archive" AS "orders"' in actual["sql"]
+    assert actual["sql"].endswith(
+        'FROM "analytics"."public"."orders_archive" AS "orders"' + suffix
+    )
+
+
+@pytest.mark.parametrize("predicate", ["orders.amount > 0", "orders.order_id > 0;"])
+def test_source_and_field_edits_preserve_filtered_analysis(predicate: str) -> None:
+    model = _orders_with_amount_metric("amount")
+    native = yaml.safe_load(convert_ossie_to_auto_ontology(yaml.safe_dump(model)))
+    original = native["semantic_layer"]["custom_analyses"][0]
+    original["sql"] += f"\nWHERE {predicate}"
+
+    assert _move_orders_and_remap_amount(native) == original
 
 
 @pytest.mark.parametrize("suffix", [" GROUP BY orders.order_id", " WHERE TRUE LIMIT 1"])
