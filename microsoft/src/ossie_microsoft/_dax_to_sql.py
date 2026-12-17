@@ -133,8 +133,8 @@ away from zero to an even integer, -> ``2 * SIGN(x) * CEIL(CAST(ABS(x) AS DOUBLE
 ``ISO.CEILING(x)``, and ``ISO.CEILING(x, 1)``, -> ``CEIL(x)``; and ``SQRTPI(x)`` ->
 ``SQRT(x * PI())``. ``MOD``, ``QUOTIENT`` and ``EVEN`` force true division so an engine
 that truncates integer division gives the same result. ``MOD`` and ``QUOTIENT`` are
-translated only for a nonzero literal divisor, the rule ``/`` uses, because DAX raises an
-error for a zero divisor where SQL engines return NULL. The domains of the other functions
+translated only for a nonzero literal divisor, signed or not, because DAX raises an error for
+a zero divisor where SQL engines return NULL. The domains of the other functions
 are checked too, because DAX and SQL disagree outside them: ``SQRT`` and ``SQRTPI`` need a
 number known not to be negative, ``LN``, ``LOG10`` and ``LOG`` a number known to be positive
 (and a base that is a positive literal other than 1), and ``POWER`` a positive base or a
@@ -1072,11 +1072,11 @@ class _Translator:
                 )
         if node.name in ("MOD", "QUOTIENT") and not _is_nonzero_literal(node.args[1]):
             # DAX raises an error for a zero divisor; SQL engines return NULL (or raise), so
-            # the divisor must be a nonzero literal, the same rule the / operator uses.
+            # the divisor must be a nonzero literal, signed or not (_is_nonzero_literal).
             raise _RefusedError(
                 f"{node.name} with a divisor that may be zero: DAX raises an error for a zero "
                 "divisor, where SQL engines return NULL or raise an error (translated for a "
-                "nonzero literal divisor)"
+                "nonzero literal divisor, signed or not)"
             )
         args = [self.number(arg, variables) for arg in node.args]
         if any(arg.nullable for arg in args):
