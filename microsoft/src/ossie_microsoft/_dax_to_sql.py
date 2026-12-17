@@ -1520,8 +1520,13 @@ class _Translator:
 
     def filter_condition(self, table, node, function):
         """A row condition on ``table``'s own columns, translated in its row context."""
-        inner = _Translator(self.resolve, None, iter_table=table)
+        # The condition is translated in the same dataset as the measure, so in a
+        # dataset-scoped metric its columns are written by single-part name too.
+        inner = _Translator(
+            self.resolve, None, iter_table=table, home_dataset=self.home_dataset
+        )
         condition = inner.condition(node, {})
+        self.home_fields |= inner.home_fields
         if inner.reads == 0:
             raise _RefusedError(f"the {function} condition reads no column of '{table}'")
         return table, condition

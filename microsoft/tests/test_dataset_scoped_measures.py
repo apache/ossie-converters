@@ -23,6 +23,7 @@ into ``datasets[Sales].metrics`` with its fields by single-part name. Everything
 stays a model-level metric, as before.
 """
 
+import copy
 import importlib.util
 import json
 import warnings
@@ -272,7 +273,7 @@ def test_round_trip_puts_the_measure_back_on_its_table_unchanged():
     assert not tables["Customer"].get("measures")
 
 
-def test_the_scoped_document_passes_the_ossie_validator():
+def _load_validator():
     repo_root = Path(__file__).resolve().parents[2]
     validator_path = next(
         (
@@ -290,6 +291,33 @@ def test_the_scoped_document_passes_the_ossie_validator():
     spec = importlib.util.spec_from_file_location("_ossie_validate_scoped", validator_path)
     validator = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(validator)
+    return validator
+
+
+def _hard_errors(validator, document):
+    schema = json.loads(SCHEMA_PATH.read_text(encoding="utf-8"))
+    return [
+        err for err in validator.validate_document(document, schema)
+        if not isinstance(err, validator.ValidationWarning)
+    ]
+
+
+def _scope_errors(validator, document):
+    """Metric Scoping rules 1 and 2 on each dataset-scoped metric's OSSIE_SQL_2026 text.
+
+    The pinned validator checks scoping only for a portable top-level ``sql``, and reads an
+    OSSIE_SQL_2026 entry under ``nonportable_dialects`` as opaque, so the translation is
+    checked here in the portable form it is written in.
+    """
+    portable = copy.deepcopy(document)
+    for dataset in portable["datasets"]:
+        for metric in dataset.get("metrics") or []:
+            metric["expression"] = {"sql": _dialects(metric)["OSSIE_SQL_2026"]}
+    return validator.validate_metric_scoping(portable)
+
+
+def test_the_scoped_document_passes_the_ossie_validator():
+    validator = _load_validator()
     model = _model([
         _measure("Revenue", "SUM(Sales[Amount])"),
         _measure("Per Unit", "DIVIDE([Revenue], SUM(Sales[Quantity]))"),
@@ -297,9 +325,84 @@ def test_the_scoped_document_passes_the_ossie_validator():
     ])
     document = _build(model)
     assert [m["name"] for m in _dataset(document, "Sales")["metrics"]] == ["Revenue", "Per Unit"]
-    schema = json.loads(SCHEMA_PATH.read_text(encoding="utf-8"))
-    errors = [
-        err for err in validator.validate_document(document, schema)
-        if not isinstance(err, validator.ValidationWarning)
+    assert _hard_errors(validator, document) == []
+
+
+_SALES_WITH_REGION = [
+    {"name": "Amount", "dataType": "decimal", "sourceColumn": "Amount"},
+    {"name": "Quantity", "dataType": "int64", "sourceColumn": "Quantity"},
+    {"name": "Price", "dataType": "double", "sourceColumn": "Price"},
+    {"name": "Region", "dataType": "string", "sourceColumn": "Region"},
+]
+
+
+# A filter condition on the measure's own table is written by single-part name, as the
+# rest of a dataset-scoped metric is; a condition on another table keeps the measure at
+# model level, since the spec's rule 1 forbids a dataset-scoped metric to read another dataset.
+_OWN_TABLE_FILTERS = [
+    ('CALCULATE(SUM(Sales[Amount]), KEEPFILTERS(Sales[Region] = "West"))',
+     "(SUM(Amount) FILTER (WHERE COALESCE(Region, '') ILIKE 'West'))"),
+    ('CALCULATE(SUM(Sales[Amount]), FILTER(Sales, Sales[Region] = "West"))',
+     "(SUM(Amount) FILTER (WHERE COALESCE(Region, '') ILIKE 'West'))"),
+    ('SUMX(FILTER(Sales, Sales[Region] = "West" && Sales[Quantity] > 1), Sales[Price])',
+     "(SUM(Price) FILTER (WHERE COALESCE(Region, '') ILIKE 'West' AND COALESCE(Quantity, 0) > 1))"),
+    ('AVERAGEX(FILTER(Sales, NOT(Sales[Region] = "West")), Sales[Amount])',
+     "(AVG(Amount) FILTER (WHERE NOT COALESCE(Region, '') ILIKE 'West'))"),
+    ('CALCULATE(SUM(Sales[Amount]), FILTER(Sales, Sales[Quantity] = BLANK()))',
+     "(SUM(Amount) FILTER (WHERE COALESCE(Quantity, 0) = COALESCE(NULL, 0)))"),
+    ('CALCULATE(CALCULATE(SUM(Sales[Amount]), KEEPFILTERS(Sales[Quantity] > 1)), '
+     'KEEPFILTERS(Sales[Region] = "West"))',
+     "(SUM(Amount) FILTER (WHERE COALESCE(Region, '') ILIKE 'West' AND "
+     "COALESCE(Quantity, 0) > 1))"),
+]
+
+
+@pytest.mark.parametrize(("dax", "sql"), _OWN_TABLE_FILTERS)
+def test_a_filter_on_the_own_table_is_a_metric_of_that_dataset_with_single_part_names(dax, sql):
+    document = _build(_model([_measure("West Sales", dax)], sales_columns=_SALES_WITH_REGION))
+    assert _model_metric_names(document) == []
+    assert _dialects(_dataset_metric(document, "Sales", "West Sales"))["OSSIE_SQL_2026"] == sql
+    assert _scope_errors(_load_validator(), document) == []
+
+
+@pytest.mark.parametrize(
+    "dax",
+    [
+        'CALCULATE(SUM(Sales[Amount]), KEEPFILTERS(Customer[Discount] > 0))',
+        'CALCULATE(SUM(Sales[Amount]), FILTER(Sales, Customer[Discount] > 0))',
+        'SUMX(FILTER(Sales, Sales[Quantity] > 1 && Customer[Discount] > 0), Sales[Amount])',
+        'CALCULATE(SUM(Sales[Amount]), KEEPFILTERS(Sales[Region] = "West" && '
+        'Customer[Discount] > 0))',
+    ],
+)
+def test_a_filter_on_another_table_stays_at_model_level(dax):
+    document = _build(_model([_measure("Cross", dax)], sales_columns=_SALES_WITH_REGION))
+    assert _model_metric_names(document) == ["Cross"]
+    assert "metrics" not in _dataset(document, "Sales")
+    # The translator refuses a filter on another table, so the measure keeps its DAX at model
+    # level and nothing is written by single-part name.
+    dialects = _dialects(document["metrics"][0])
+    assert dialects == {"DAX": dax}
+
+
+def test_a_filtered_measure_passes_the_ossie_validator():
+    validator = _load_validator()
+    model = _model(sales_columns=_SALES_WITH_REGION, sales_measures=[
+        _measure("Revenue", "SUM(Sales[Amount])"),
+        _measure(
+            "West Sales",
+            'CALCULATE(SUM(Sales[Amount]), KEEPFILTERS(Sales[Region] = "West"))',
+        ),
+        _measure("Big Orders", "SUMX(FILTER(Sales, Sales[Quantity] > 1), Sales[Price])"),
+        _measure(
+            "Cross",
+            "CALCULATE(SUM(Sales[Amount]), KEEPFILTERS(Customer[Discount] > 0))",
+        ),
+    ])
+    document = _build(model)
+    assert [m["name"] for m in _dataset(document, "Sales")["metrics"]] == [
+        "Revenue", "West Sales", "Big Orders",
     ]
-    assert errors == []
+    assert _model_metric_names(document) == ["Cross"]
+    assert _hard_errors(validator, document) == []
+    assert _scope_errors(validator, document) == []

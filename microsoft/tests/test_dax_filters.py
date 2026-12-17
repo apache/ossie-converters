@@ -212,3 +212,66 @@ def test_filtered_sql_returns_the_dax_result_per_group(dax, dax_result):
     sql, reason = translate_measure(dax, resolve, MEASURES)
     assert reason is None, reason
     assert _by_country(sql) == dax_result
+
+
+# --- dataset-scoped: a condition on the measure's own table is written bare -------------
+
+
+@pytest.mark.parametrize(
+    ("dax", "dax_result"),
+    [
+        # The same filters as above, in a metric of Sales: the condition's fields are bare
+        # names, and the SQL still returns DAX's numbers per group.
+        ("CALCULATE(SUM('Sales'[Qty]), KEEPFILTERS('Sales'[Region] = \"EU\"))",
+         {"DE": 6, "FR": 3, "US": None, "CA": None}),
+        ("SUMX(FILTER('Sales', 'Sales'[Region] <> \"EU\"), 'Sales'[Qty] * 'Sales'[Price])",
+         {"DE": 4.0, "FR": None, "US": 5.0, "CA": 14.0}),
+        ("CALCULATE(AVERAGE('Sales'[Price]), FILTER('Sales', 'Sales'[Qty] >= 2))",
+         {"DE": 5.5, "FR": 5.0, "US": 1.0, "CA": 2.0}),
+    ],
+)
+def test_a_filter_in_a_dataset_metric_returns_the_dax_result_per_group(dax, dax_result):
+    sql, reason = translate_measure(dax, resolve, MEASURES, dataset="Sales")
+    assert reason is None, reason
+    assert "Sales." not in sql
+    assert _by_country(sql) == dax_result
+
+
+@pytest.mark.parametrize(
+    ("dax", "reason"),
+    [
+        # A condition on another table: the measure is not a metric of Sales.
+        ("CALCULATE(SUM('Sales'[Qty]), KEEPFILTERS('Product'[Cost] > 1))", "reads 'Product'"),
+        ("CALCULATE(SUM('Sales'[Qty]), FILTER('Sales', 'Product'[Cost] > 1))",
+         "another table than the iterated"),
+        ("CALCULATE(SUM('Sales'[Qty]), KEEPFILTERS('Sales'[Qty] > 1 && 'Product'[Cost] > 1))",
+         "several tables"),
+        ("SUMX(FILTER('Sales', 'Sales'[Qty] > 1 && 'Product'[Cost] > 1), 'Sales'[Price])",
+         "another table than the iterated"),
+    ],
+)
+def test_a_filter_on_another_table_is_refused_in_a_dataset_metric(dax, reason):
+    result, why = translate_measure(dax, resolve, MEASURES, dataset="Sales")
+    assert result is None
+    assert reason in why, why
+
+
+def test_a_filter_on_a_field_that_cannot_be_written_bare_is_refused_in_a_dataset_metric():
+    def names(table, column):
+        model = {
+            ("Sales", "Amount"): ("Sales", "Amount", "Decimal"),
+            ("Sales", "Sub Region"): ("Sales", "Sub Region", "String"),
+            ("Sales", "Order"): ("Sales", "Order", "String"),
+        }
+        return model.get((table, column))
+
+    result, why = translate_measure(
+        "CALCULATE(SUM('Sales'[Amount]), KEEPFILTERS('Sales'[Sub Region] = \"EU\"))",
+        names, None, dataset="Sales",
+    )
+    assert result is None and "needing SQL quoting" in why, why
+    result, why = translate_measure(
+        "CALCULATE(SUM('Sales'[Amount]), KEEPFILTERS('Sales'[Order] = \"EU\"))",
+        names, None, dataset="Sales",
+    )
+    assert result is None and "reserved word" in why, why
