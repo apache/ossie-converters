@@ -170,6 +170,7 @@ class OssieToMSIConverter:
             issues.extend(dataset_issues)
         metrics, metric_issues, sub_metric_owners = self._convert_metrics(document)
         issues.extend(metric_issues)
+        issues.extend(self._missing_relationship_entity_issues(document, semantic_models))
 
         time_spines, spine_issues = self._time_spines_from_extensions(document.nonportable_extensions, document.name)
         issues.extend(spine_issues)
@@ -433,6 +434,26 @@ class OssieToMSIConverter:
     # ------------------------------------------------------------------
     # Dataset conversion
     # ------------------------------------------------------------------
+
+    @staticmethod
+    def _missing_relationship_entity_issues(
+        document: OssieSemanticModel, semantic_models: List[PydanticSemanticModel]
+    ) -> List[ConverterIssue]:
+        """Check both ends of each single-column join against the entities actually exported."""
+        if not document.relationships:
+            return []
+        entities = {
+            (model.name, entity.name.casefold()) for model in semantic_models for entity in model.entities
+        }
+        issues = []
+        for rel in document.relationships:
+            if len(rel.from_columns) != 1 or len(rel.to_columns) != 1:
+                continue
+            left = (rel.from_dataset, rel.from_columns[0].casefold())
+            right = (rel.to, rel.to_columns[0].casefold())
+            if left not in entities or right not in entities:
+                issues.append(ConverterIssue(ConverterIssueType.MISSING_RELATIONSHIP_ENTITY, rel.name))
+        return issues
 
     def _convert_dataset(
         self,

@@ -290,6 +290,31 @@ class TestOssieToMSIFieldClassification:
         assert orders_sm.entities[0].name == "user_id"
         assert orders_sm.entities[0].type.value == "foreign"
 
+    @pytest.mark.parametrize("target", ["buyer_id", "id"])
+    @pytest.mark.parametrize("reverse", [False, True])
+    def test_missing_relationship_entity_warns_without_inferring_a_key(self, target: str, reverse: bool) -> None:
+        if reverse:
+            rel = _ossie_relationship("buyer", "customers", "orders", [target], ["buyer_id"])
+            rel = rel.model_copy(update={"cardinality": OssieCardinality.ONE_TO_MANY})
+        else:
+            rel = _ossie_relationship("buyer", "orders", "customers", ["buyer_id"], [target])
+        doc = _ossie_doc(
+            datasets=[
+                _ossie_dataset("orders", fields=[_ossie_field("buyer_id")]),
+                _ossie_dataset("customers", fields=[_ossie_field(target)]),
+            ],
+            relationships=[rel],
+        )
+
+        result = OssieToMSIConverter().convert(doc)
+
+        orders, customers = result.output.semantic_models
+        assert [(e.name, e.type.value) for e in orders.entities] == [("buyer_id", "foreign")]
+        assert customers.entities == []
+        assert [dimension.name for dimension in customers.dimensions] == [target]
+        assert not MSIToOssieConverter().convert(result.output).output.relationships
+        assert result.issues == [ConverterIssue(ConverterIssueType.MISSING_RELATIONSHIP_ENTITY, "buyer")]
+
     @pytest.mark.parametrize(
         "cardinality", [None, OssieCardinality.MANY_TO_ONE, OssieCardinality.ONE_TO_MANY]
     )
@@ -2147,7 +2172,9 @@ def test_key_roles_keep_field_names_and_source_expressions(upper: bool, reverse:
     if reverse:
         rel = rel.model_copy(update={"cardinality": OssieCardinality.ONE_TO_MANY})
     doc = _ossie_doc(datasets=[orders, customers], relationships=[rel])
-    manifest = OssieToMSIConverter().convert(doc).output
+    result = OssieToMSIConverter().convert(doc)
+    assert result.issues == []
+    manifest = result.output
     entities = {
         sm.name: [(e.name, e.type.value, e.expr) for e in sm.entities]
         for sm in manifest.semantic_models
