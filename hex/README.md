@@ -188,7 +188,7 @@ export.
 | Cross-dataset reference   | `dataset.field` qualifier                      | `${relation.dimension}` qualifier                                        |
 | Time role                 | Dimension `is_time`, temporal `datatype`       | Temporal `type`; _Additional time metadata not supported._               |
 | Curated view              | _Not supported._                               | View                                                                     |
-| Visibility                | _Not supported._                               | Model / Dimension / Measure / Relation `visibility`                      |
+| Visibility                | Field / Metric `extended_metadata.hidden`      | Model / Dimension / Measure / Relation `visibility`                      |
 | Calculation formula       | _Not supported._                               | Measure `func_calc` / Dimension `expr_calc`                              |
 | Structured filter         | _Not supported._                               | Measure `filters`                                                        |
 | Semi-additive measure     | _Not supported._                               | Measure `semi_additive`                                                  |
