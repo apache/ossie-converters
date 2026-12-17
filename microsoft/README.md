@@ -439,7 +439,7 @@ including failed output writes, produce an `Error: ...` diagnostic and exit 1.
 | measure annotation `desired_direction` | metric `extended_metadata.desired_direction` (model-level `metrics[]` or dataset-scoped `datasets[].metrics`): `higher_is_better`, `lower_is_better`, `neutral`. Written only when present. A value outside the enum stays in the stash and is reported. |
 | `table.measures[]` | `datasets[].metrics` when the measure aggregates one dataset; otherwise model-root `metrics[]` (`DAX` dialect). Export places each dataset-scoped metric on its declaring table and resolves unqualified SQL names there. Measure names are unique model-wide in Power BI; export renames collisions `_2`, `_3`, … |
 | `model.relationships[]` | `relationships[]` |
-| `fromCardinality` / `toCardinality` | `relationships[].cardinality` |
+| `fromCardinality: one` + `toCardinality: one` | `relationships[].cardinality: OneToOne` (other pairs stay in the stash) |
 | everything else | `nonportable_extensions` (vendor `POWER_BI`, object-valued `data`) |
 
 ## Design rule: expressions are never rewritten
@@ -564,7 +564,7 @@ These are reported rather than approximated, in either direction:
 | Construct | Why |
 |-----------|-----|
 | Inactive relationships | Apache Ossie has no inactive-join concept; keeping one would misrepresent the join graph |
-| Many-to-many relationships | Apache Ossie relationships are many-to-one or one-to-one |
+| Many-to-many relationships | Apache Ossie relationships are many-to-one, one-to-many or one-to-one |
 | Composite relationships | A TMSL relationship joins exactly one column pair |
 | Composite primary/unique keys | TMSL marks a single key column per table |
 | `Opaque` fields | Power BI has no untyped data type |
@@ -578,7 +578,9 @@ stash so export restores them. One-to-many relationships are flipped so the many
 portable `cardinality: OneToOne` for TMSL one-to-one relationships; many-to-one and the
 flipped one-to-many shape omit the field (Ossie's ManyToOne default). Export honors an
 explicit Ossie `cardinality` over stashed `fromCardinality`/`toCardinality`, and reverses
-directional values when it restores a historically flipped orientation.
+directional values when it restores a historically flipped orientation. A current stash
+that already means the same pair is replayed as written, so an unedited round trip keeps
+the source spelling and omitted defaults.
 
 ### Relationship cardinality
 
@@ -586,7 +588,7 @@ directional values when it restores a historically flipped orientation.
 |---------------------|------------------------------------------|
 | `ManyToOne` | `many` / `one` |
 | `OneToMany` | `one` / `many` |
-| `OneToOne` | `one` / `one` |
+| `OneToOne` | `one` / `one`, with `crossFilteringBehavior: bothDirections` unless the stash sets one (Power BI one-to-one relationships always filter both ways) |
 | *(absent)* | restored from stash when current; otherwise TMSL's many-to-one default |
 
 Invalid portable values are reported and the relationship falls back to stash behaviour.
