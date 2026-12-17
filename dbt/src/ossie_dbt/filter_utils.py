@@ -15,6 +15,7 @@
 # specific language governing permissions and limitations
 # under the License.
 
+from collections import Counter
 from functools import partial
 from typing import Mapping, Optional, Sequence, Tuple
 
@@ -148,12 +149,15 @@ def _joined_references(
 
     `<entity>__<dimension>` resolves to `<model>.<dimension>` when exactly one other semantic model has that
     entity as its primary, unique or natural key: the dataset the Ossie relationship for that entity points to.
+    A model this one reaches through two or more entities has none: `<model>.<dimension>` would not say which
+    relationship the filter joins through.
     Returns (dimensions, time dimensions, time dimension granularities).
     """
     key_types = (EntityType.PRIMARY, EntityType.UNIQUE, EntityType.NATURAL)
     dimensions: dict = {}
     time_dimensions: dict = {}
     granularities: dict = {}
+    target_of = {}
     for entity in model.entities:
         targets = [
             other
@@ -164,11 +168,14 @@ def _joined_references(
                 or any(e.name == entity.name and e.type in key_types for e in other.entities)
             )
         ]
-        if len(targets) != 1:
+        if len(targets) == 1:
+            target_of[entity.name] = targets[0]
+    reached = Counter(target.name for target in target_of.values())
+    for entity_name, target in target_of.items():
+        if reached[target.name] != 1:
             continue
-        target = targets[0]
         for dim in target.dimensions:
-            reference = f"{entity.name}__{dim.name}"
+            reference = f"{entity_name}__{dim.name}"
             dimensions[reference] = f"{target.name}.{dim.name}"
             if dim.type is DimensionType.TIME:
                 time_dimensions[reference] = f"{target.name}.{dim.name}"

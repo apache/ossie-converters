@@ -2601,6 +2601,36 @@ class TestJoinedFilterReferences:
             "SUM(CASE WHEN customer_id__region = 'EMEA' THEN orders.amount END)"
         )
 
+    @pytest.mark.parametrize("entity", ["page", "previous_page"])
+    def test_reference_stays_unresolved_when_two_entities_reach_the_same_model(self, entity: str) -> None:
+        # pages.is_homepage would not say which of the two joins a filter on page or previous_page went through.
+        page_views = semantic_model_with_guaranteed_meta(
+            name="page_views",
+            entities=[
+                _entity("page_view", expr="event_key"),
+                _entity("page", EntityType.FOREIGN, expr="page_location"),
+                _entity("previous_page", EntityType.FOREIGN, expr="previous_page_location"),
+            ],
+            dimensions=[_dimension("viewed_at", DimensionType.TIME, granularity=TimeGranularity.DAY)],
+        )
+        page_views = page_views.copy(update={"defaults": PydanticSemanticModelDefaults(agg_time_dimension="viewed_at")})
+        pages = semantic_model_with_guaranteed_meta(
+            name="pages",
+            entities=[_entity("page", expr="location"), _entity("previous_page", EntityType.UNIQUE, expr="location")],
+            dimensions=[_dimension("is_homepage")],
+        )
+        metric = _metric_with_agg(
+            "views",
+            AggregationType.SUM,
+            "event_key",
+            "page_views",
+            filter_sql=f"{{{{ Dimension('{entity}__is_homepage') }}}} IS TRUE",
+        )
+        result = MSIToOssieConverter().convert(_manifest(semantic_models=[page_views, pages], metrics=[metric])).output
+
+        assert f"{entity}__is_homepage IS TRUE" in _expression_text(_ossie_metrics(result)[0].expression)
+        assert "pages.is_homepage" not in _expression_text(_ossie_metrics(result)[0].expression)
+
     def test_reference_stays_unresolved_when_the_aggregated_value_is_a_constant(self) -> None:
         # SUM(CASE WHEN customers.region = 'EMEA' THEN 1 END) names only customers, so it would count customers.
         metric = _metric_with_agg(

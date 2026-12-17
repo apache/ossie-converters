@@ -129,7 +129,9 @@ uses the default `ManyToOne` direction.
 A metric filter that reaches another semantic model through an entity, such as
 `{{ Dimension('customer_id__region') }}`, resolves to that model's dataset
 (`customers.region`) when exactly one other semantic model has the entity as its
-primary, unique or natural key, and the metric aggregates a column rather than a
+primary, unique or natural key, the metric's model reaches that model through no other
+entity (`pages.is_homepage` would not say whether `page__is_homepage` or
+`previous_page__is_homepage` was meant), and the metric aggregates a column rather than a
 constant (`SUM(1)` names no column of its own dataset, so it would count the related
 one's rows); otherwise it is left as written.
 `{{ TimeDimension('metric_time', 'day') }}` resolves to the metric's aggregation time
