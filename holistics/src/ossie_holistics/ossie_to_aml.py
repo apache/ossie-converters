@@ -137,9 +137,7 @@ def unflatten(name: str) -> str:
     return name.replace("__", "::")
 
 
-#: The dialects a portable body may be written in. Every sibling converter that
-#: reads Ossie treats `OSSIE_SQL_2026` as an `ANSI_SQL` equivalent, including
-#: Snowflake's `_extract_expression` and Cube's `pick_expression`.
+#: The internal OSSIE_SQL_2026 key represents top-level sql only.
 PORTABLE_DIALECTS = ("ANSI_SQL", "OSSIE_SQL_2026")
 
 #: What the compiler fills in for a relationship that declares none of them.
@@ -184,9 +182,8 @@ def dialects_of(expression: Any) -> dict[str, str]:
     A document this converter did not write arrives unchecked, and the CLI
     catches `ConversionError` alone, so the shape is tested rather than assumed.
 
-    The top-level `sql` is written in `OSSIE_SQL_2026`, and the specification has
-    it win over an `OSSIE_SQL_2026` entry, so it takes that entry's place. It is
-    then a portable body like any other, and `pick_body` renders it.
+    Only top-level `sql` supplies an OSSIE_SQL_2026 body. The same label in
+    `nonportable_dialects` is opaque, including for the last-resort fallback.
     """
     if expression is None:
         raise ConversionError("expression is missing, and the specification requires one")
@@ -212,9 +209,16 @@ def dialects_of(expression: Any) -> dict[str, str]:
                 f"expression.nonportable_dialects[{index}] is {type(entry).__name__}, and must be a "
                 f"mapping holding 'dialect' and 'expression'"
             )
-        available[entry.get("dialect", "ANSI_SQL")] = entry.get("expression", "")
+        dialect = entry.get("dialect", "ANSI_SQL")
+        if dialect != "OSSIE_SQL_2026":
+            available[dialect] = entry.get("expression", "")
     if sql is not None:
         available["OSSIE_SQL_2026"] = sql
+    if not available:
+        raise ConversionError(
+            "no usable expression. Supply top-level sql or a warehouse expression "
+            "instead of an opaque OSSIE_SQL_2026 entry"
+        )
     return available
 
 
