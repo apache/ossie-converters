@@ -185,6 +185,10 @@ are unchanged. A reference inside a nested query keeps its own scope. If
 parsing fails, the SQL keeps its bare names and a `COLUMN_QUALIFICATION_SKIPPED`
 issue identifies the field or metric. Review that expression manually.
 
+For PostgreSQL, portable `GREATEST` and `LEAST` return NULL when any input
+is NULL. Explicit PostgreSQL expressions keep native behavior. Calls with
+random values or unknown functions are left alone to avoid evaluating them twice.
+
 For `export --dialect POSTGRES`, the converter rewrites top-level
 `EXTRACT(DAYOFWEEK FROM d)` and `DATE_PART('dayofweek', d)` to use
 PostgreSQL's `isodow` part (Monday = 1, Sunday = 7). An explicit PostgreSQL

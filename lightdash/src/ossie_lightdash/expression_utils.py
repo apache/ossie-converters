@@ -132,6 +132,60 @@ def postgres_weekday_sql(sql: str) -> str:
     return sql
 
 
+def postgres_comparison_sql(sql: str) -> str:
+    """Portable GREATEST and LEAST propagate NULL, unlike PostgreSQL."""
+    if "greatest" not in sql.lower() and "least" not in sql.lower():
+        return sql
+    try:
+        tree = sqlglot.parse_one(sql, read="postgres")
+    except sqlglot.errors.SqlglotError:
+        return sql
+    # Only replace the calls we lower. Rendering the whole tree can change
+    # quoted function names, date parts or comments elsewhere in the SQL.
+    ends = {}
+    stack = []
+    tokens = sqlglot.tokenize(sql, read="postgres")
+    for i, token in enumerate(tokens):
+        if token.token_type == TokenType.L_PAREN:
+            stack.append(tokens[i - 1].start if i else None)
+        elif token.token_type == TokenType.R_PAREN and stack:
+            ends[stack.pop()] = token.end + 1
+    replacements = {}
+    # Visit inner calls first so their NULLs reach the outer comparison.
+    for call in reversed(list(tree.find_all(exp.Greatest, exp.Least))):
+        start, end = call.meta.get("start"), call.meta.get("end")
+        if start is None or start not in ends or end is None or sql[start:end + 1].upper() != call.key.upper():
+            continue
+        # A guard would evaluate volatile or unknown functions twice.
+        if call.find(exp.Rand, exp.Anonymous, exp.Uuid) is not None:
+            continue
+        # Nested comparisons propagate the same NULLs. Check their inputs
+        # once at the outer call instead of duplicating each inner CASE.
+        if isinstance(call.parent, (exp.Greatest, exp.Least)):
+            continue
+        pending = [call]
+        checks = []
+        while pending:
+            arg = pending.pop()
+            if isinstance(arg, (exp.Greatest, exp.Least)):
+                pending.extend(reversed([arg.this, *arg.expressions]))
+            else:
+                checks.append(arg.is_(exp.null()))
+        guard = exp.or_(*checks)
+        guarded = exp.case().when(guard, exp.null()).else_(call)
+        replacements[start] = (ends[start], guarded)
+        if call is not tree:
+            call.replace(guarded)
+    parts = []
+    cursor = 0
+    for start, (end, guarded) in sorted(replacements.items()):
+        if start < cursor:
+            continue  # An outer guard already includes this call.
+        parts.extend((sql[cursor:start], guarded.sql(dialect="postgres")))
+        cursor = end
+    return "".join([*parts, sql[cursor:]])
+
+
 def _is_single_call_body(body: str) -> bool:
     """Checks whether the parentheses in ``body`` are balanced, that is,
     whether the parentheses around it belong to one function call."""
