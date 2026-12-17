@@ -19,6 +19,7 @@ from dataclasses import dataclass
 
 from ossie import (
     OssieAIContext,
+    OssieCardinality,
     OssieDataset,
     OssieDataType,
     OssieDialect,
@@ -26,7 +27,9 @@ from ossie import (
     OssieDimension,
     OssieExpression,
     OssieField,
+    OssieFieldExtendedMetadata,
     OssieMetric,
+    OssieMetricExtendedMetadata,
     OssieNonportableExtension,
     OssieRelationship,
     OssieSemanticModel,
@@ -74,6 +77,7 @@ class Quick:
         label: str | None = None,
         display_name: str | None = None,
         dimension: OssieDimension | None = None,
+        extended_metadata: OssieFieldExtendedMetadata | None = None,
         ai_context: OssieAIContext | None = None,
         nonportable_extensions: list[OssieNonportableExtension] | None = None,
     ) -> OssieField:
@@ -85,6 +89,7 @@ class Quick:
             label=label,
             display_name=display_name,
             description=description,
+            extended_metadata=extended_metadata,
             ai_context=ai_context,
             nonportable_extensions=nonportable_extensions,
         )
@@ -123,6 +128,7 @@ class Quick:
         *,
         description: str | None = None,
         display_name: str | None = None,
+        extended_metadata: OssieMetricExtendedMetadata | None = None,
         ai_context: OssieAIContext | None = None,
         nonportable_extensions: list[OssieNonportableExtension] | None = None,
     ) -> OssieMetric:
@@ -132,6 +138,7 @@ class Quick:
             expression=Quick.expression(expression),
             display_name=display_name,
             description=description,
+            extended_metadata=extended_metadata,
             ai_context=ai_context,
             nonportable_extensions=nonportable_extensions,
         )
@@ -144,6 +151,7 @@ class Quick:
         from_columns: list[str],
         to_columns: list[str],
         *,
+        cardinality: OssieCardinality | None = None,
         ai_context: OssieAIContext | None = None,
         nonportable_extensions: list[OssieNonportableExtension] | None = None,
     ) -> OssieRelationship:
@@ -153,6 +161,7 @@ class Quick:
             to=to_dataset,
             from_columns=from_columns,
             to_columns=to_columns,
+            cardinality=cardinality,
             ai_context=ai_context,
             nonportable_extensions=nonportable_extensions,
         )

@@ -17,9 +17,13 @@
 
 import pytest
 from inline_snapshot import snapshot
-from ossie import OssieAIContextObject, OssieNonportableExtension
+from ossie import (
+    OssieAIContextObject,
+    OssieMetricExtendedMetadata,
+    OssieNonportableExtension,
+)
 
-from ossie_hex.hex import HexDataType
+from ossie_hex.hex import HexDataType, HexVisibility
 from ossie_hex.ossie_to_hex.context import (
     ExportContext,
     MetricAnalysis,
@@ -80,6 +84,30 @@ def test_preserve_display_name(ctx: ExportContext) -> None:
     assert result is not None
     hex_measure, _ = result
     assert hex_measure.name == "Foobar"
+    assert not ctx.problems
+
+
+def test_hidden_metric_is_internal(ctx: ExportContext) -> None:
+    extended_metadata = OssieMetricExtendedMetadata(hidden=True)
+    foo = Quick.metric("foo", "Integer", "bar.baz", extended_metadata=extended_metadata)
+
+    result = convert_ossie_metric(foo, ctx=ctx)
+
+    assert result is not None
+    hex_measure, _ = result
+    assert hex_measure.visibility == HexVisibility.INTERNAL
+    assert not ctx.problems
+
+
+def test_not_hidden_metric_is_public(ctx: ExportContext) -> None:
+    extended_metadata = OssieMetricExtendedMetadata(hidden=False)
+    foo = Quick.metric("foo", "Integer", "bar.baz", extended_metadata=extended_metadata)
+
+    result = convert_ossie_metric(foo, ctx=ctx)
+
+    assert result is not None
+    hex_measure, _ = result
+    assert hex_measure.visibility == HexVisibility.PUBLIC
     assert not ctx.problems
 
 

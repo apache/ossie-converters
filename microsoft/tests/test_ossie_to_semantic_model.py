@@ -2301,6 +2301,101 @@ def test_portable_cardinality_is_inverted_when_export_unflips():
     assert relationship["toCardinality"] == "many"
 
 
+def _flipped_sales_calendar(cardinality, from_table="Sales", to_table="Calendar"):
+    columns = {"Sales": "OrderDate", "Calendar": "Date"}
+    osi = {
+        "name": "flip",
+        "datasets": [
+            {
+                "name": name,
+                "source": name.lower(),
+                "fields": [{"name": column, "expression": make_expression("c", "ANSI_SQL")}],
+            }
+            for name, column in columns.items()
+        ],
+        "relationships": [
+            {
+                "name": "Sales_OrderDate_to_Calendar_Date",
+                "from": from_table,
+                "to": to_table,
+                "from_columns": [columns[from_table]],
+                "to_columns": [columns[to_table]],
+                "cardinality": cardinality,
+            }
+        ],
+    }
+    write_stash(
+        osi["relationships"][0],
+        {
+            "name": "flipme",
+            "fromCardinality": "one",
+            "toCardinality": "many",
+            "flipped": True,
+            "normalizedEndpoints": ["Sales", "OrderDate", "Calendar", "Date"],
+        },
+    )
+    return osi
+
+
+def test_portable_cardinality_that_differs_from_the_stash_is_inverted_on_unflip():
+    # Sales is now the one side; on the restored Calendar -> Sales orientation that is
+    # many/one, which the stashed one/many cannot supply.
+    relationship = _convert(_flipped_sales_calendar("OneToMany"))["model"]["relationships"][0]
+    assert (relationship["fromTable"], relationship["toTable"]) == ("Calendar", "Sales")
+    assert (relationship["fromCardinality"], relationship["toCardinality"]) == ("many", "one")
+
+
+def test_portable_cardinality_on_edited_endpoints_ignores_the_stale_flip():
+    # Endpoints reversed after import: the stash is stale, nothing is unflipped, and the
+    # declared ManyToOne applies to the live endpoints as written.
+    osi = _flipped_sales_calendar("ManyToOne", from_table="Calendar", to_table="Sales")
+    relationship = _convert(osi)["model"]["relationships"][0]
+    assert (relationship["fromTable"], relationship["toTable"]) == ("Calendar", "Sales")
+    assert (relationship["fromCardinality"], relationship["toCardinality"]) == ("many", "one")
+
+
+def test_a_portable_one_to_one_filters_in_both_directions():
+    relationship = _convert(_two_table_relationship_model(cardinality="OneToOne"))["model"][
+        "relationships"
+    ][0]
+    assert relationship["crossFilteringBehavior"] == "bothDirections"
+
+
+@pytest.mark.parametrize(
+    "cardinalities",
+    [
+        {"fromCardinality": "One", "toCardinality": "One"},
+        {"fromCardinality": "one"},
+    ],
+)
+def test_an_unedited_one_to_one_round_trip_keeps_the_source_spelling(cardinalities):
+    bim = {
+        "name": "m",
+        "model": {
+            "tables": [
+                {"name": "A", "columns": [{"name": "K", "dataType": "int64", "sourceColumn": "k"}]},
+                {"name": "B", "columns": [{"name": "K", "dataType": "int64", "sourceColumn": "k"}]},
+            ],
+            "relationships": [
+                {
+                    "name": "r",
+                    "fromTable": "A",
+                    "fromColumn": "K",
+                    "toTable": "B",
+                    "toColumn": "K",
+                    **cardinalities,
+                }
+            ],
+        },
+    }
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        osi = yaml.safe_load(convert_semantic_model_to_ossie(bim))
+        result = convert_ossie_to_semantic_model(osi)
+    assert osi["relationships"][0]["cardinality"] == "OneToOne"
+    assert result["model"]["relationships"] == bim["model"]["relationships"]
+
+
 @pytest.mark.parametrize("tmsl_type", ["binary", "variant", "automatic", "unknown"])
 def test_a_data_type_with_no_portable_equivalent_is_restored(tmsl_type):
     bim = {

@@ -22,10 +22,11 @@ from inline_snapshot import snapshot
 from ossie import (
     OssieAIContextObject,
     OssieDimension,
+    OssieFieldExtendedMetadata,
     OssieNonportableExtension,
 )
 
-from ossie_hex.hex import HexDataType
+from ossie_hex.hex import HexDataType, HexVisibility
 from ossie_hex.ossie_to_hex.context import ExportContext
 from ossie_hex.ossie_to_hex.convert_ossie_field import convert_ossie_field
 from tests.ossie_to_hex.utils import Quick
@@ -79,6 +80,24 @@ def test_warns_about_label(ctx: ExportContext) -> None:
     assert result is not None
     assert result.name == "Foo"
     assert problems_snapshot(ctx.problems) == snapshot("[WARNING] Not supported")
+
+
+def test_hidden_field_is_internal(ctx: ExportContext) -> None:
+    extended_metadata = OssieFieldExtendedMetadata(hidden=True)
+    foo = Quick.field("foo", "String", "foo", extended_metadata=extended_metadata)
+    result = convert_ossie_field(foo, ctx=ctx)
+    assert result is not None
+    assert result.visibility == HexVisibility.INTERNAL
+    assert not ctx.problems
+
+
+def test_not_hidden_field_is_public(ctx: ExportContext) -> None:
+    extended_metadata = OssieFieldExtendedMetadata(hidden=False)
+    foo = Quick.field("foo", "String", "foo", extended_metadata=extended_metadata)
+    result = convert_ossie_field(foo, ctx=ctx)
+    assert result is not None
+    assert result.visibility == HexVisibility.PUBLIC
+    assert not ctx.problems
 
 
 def test_defaults_to_string_datatype(ctx: ExportContext) -> None:

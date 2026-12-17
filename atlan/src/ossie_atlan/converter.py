@@ -1062,7 +1062,9 @@ def _select_expression(expr: dict) -> tuple[str, str | None]:
     entries = expr.get("nonportable_dialects") or []
     if not entries:
         raise NotConvertible("expression has neither sql nor nonportable_dialects")
-    usable = [entry for entry in entries if entry["dialect"] != OSSIE_DIALECT]
+    # An OSSIE_SQL_2026 entry is opaque, and DAX, TABLEAU or another tool's own language is not
+    # SQL: read as SQL, its text can become a formula the warehouse rejects.
+    usable = [entry for entry in entries if entry["dialect"].lower() in SQL_DIALECTS]
     if not usable:
         raise NotConvertible("expression has no usable SQL")
     selected = next((entry for entry in usable if entry["dialect"] == "ANSI_SQL"), usable[0])
@@ -1070,7 +1072,7 @@ def _select_expression(expr: dict) -> tuple[str, str | None]:
 
 
 def expression_text(holder: dict) -> str:
-    """Read top-level SQL, then ANSI_SQL, then the first usable vendor entry."""
+    """Read top-level SQL, then ANSI_SQL, then the first entry in another SQL dialect."""
     text, _ = _select_expression(holder["expression"])
     return text
 
@@ -1197,7 +1199,11 @@ def _reverse_parts(doc: dict, m: dict, aliases: dict[str, str] | None = None,
         f = next((f for f in ds[dname].get("fields", []) if f["name"] == fname), None)
         # a column no field declares (files from dbt's converter write SUM(orders.amount) over
         # physical columns) is read as that column of the dataset's source table, as written
-        node = sqlglot.parse_one(expression_text(f), read=DIALECT) if f else exp.column(fname)
+        try:
+            text = expression_text(f) if f else None
+        except NotConvertible as e:              # the metric is refused; say which field has no SQL
+            raise NotConvertible(f"field {dname}.{fname}: {e}") from None
+        node = sqlglot.parse_one(text, read=DIALECT) if f else exp.column(fname)
         for c in ([node] if isinstance(node, exp.Column) else list(node.find_all(exp.Column))):
             c.set("table", exp.to_identifier(alias[dname]))
         return node

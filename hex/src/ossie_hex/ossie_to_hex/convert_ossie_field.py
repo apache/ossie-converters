@@ -18,7 +18,7 @@ from typing import Any
 
 from ossie import OssieField
 
-from ..hex import HexDataType, HexDimension, is_temporal_hex_datatype
+from ..hex import HexDataType, HexDimension, HexVisibility, is_temporal_hex_datatype
 from .context import ExportContext
 from .convert_ossie_datatype import convert_ossie_datatype
 from .convert_ossie_expression import convert_ossie_expression
@@ -71,6 +71,10 @@ def convert_ossie_field(
             # in the case that it's _not_ a time dimension, the datatype should fully
             # describe it, so no action is needed
 
+        with ctx.problem_scope("extended_metadata"):
+            if ossie_field.extended_metadata and ossie_field.extended_metadata.hidden:
+                spec["visibility"] = HexVisibility.INTERNAL
+
         with ctx.problem_scope("ai_context"):
             if ossie_field.ai_context is not None:
                 ctx.warn("Not supported", code="ai-context")
@@ -85,7 +89,6 @@ def convert_ossie_field(
             return None
 
         # Attributes not set:
-        # - HexDimension.visibility: Ossie does not support this concept
         # - HexDimension.expr_calc: Ossie does not express Hex calculation language
 
         return HexDimension(**spec)
