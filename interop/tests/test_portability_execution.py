@@ -393,12 +393,16 @@ def test_tagged_comparisons_keep_existing_dialect_behavior(tag):
     src = _comparison_model()
     authored = _with_metric(src, "m", "MAX(GREATEST(NULL, 1) + LEAST(2, NULL))", tag)
     returned = _with_metric(src, "m", "MAX(3)", tag)
-    # A tagged entry can be opaque even when its name matches the portable form.
-    _, text = execute._portable_text(authored["metrics"][0]["expression"])
+    # Check eligibility with a plain aggregate under the same tag. Finding raw
+    # text alone does not mean the execution check will run it.
+    control = execute._check_metric("m", returned, returned)
     finding = execute._check_metric("m", authored, returned)
-    if text is None:
+    if control.outcome == execute.NOT_RUN:
+        assert control.detail.startswith("vendor dialect:"), control.detail
         assert finding.outcome == execute.NOT_RUN, finding.detail
+        assert finding.detail == control.detail
         return
+    assert control.outcome == execute.SAME_ON_TEST_DATA, control.detail
     assert finding.outcome == execute.SAME_ON_TEST_DATA, finding.detail
 
 
