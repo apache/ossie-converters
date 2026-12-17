@@ -179,7 +179,7 @@ export.
 | Data type                 | Field / Metric `datatype`                      | Dimension / Measure `type`                                               |
 | Connections               | Relationship                                   | Relation                                                                 |
 | Arbitrary join condition  | _Not supported beyond column-pair equality._   | Relation `join_sql`                                                      |
-| Explicit join cardinality | _Not supported beyond many-to-one direction._  | Relation `type`                                                          |
+| Explicit join cardinality | Relationship `cardinality`                     | Relation `type` (invert when reverse edge; `OneToOne` stays `one_to_one`) |
 | Quantitative measures     | Metric                                         | Measure                                                                  |
 | Unique identifier         | Dataset / Field / Metric / Relationship `name` | Model / Dimension / Measure / Relation `id`                              |
 | Display metadata          | Field / Metric `description`, Field `label`    | Model / Dimension / Measure / Relation `name`, `description`             |
