@@ -2079,3 +2079,68 @@ def test_key_roles_keep_field_names_and_source_expressions(upper: bool, reverse:
     [back] = MSIToOssieConverter().convert(manifest).output.relationships
     assert (back.from_dataset, back.to) == ("orders", "customers")
     assert back.from_columns == back.to_columns == ["customer_id"]
+
+
+def test_shared_entity_reports_only_additional_relationships() -> None:
+    doc = _ossie_doc(
+        datasets=[
+            _ossie_dataset("orders", fields=[_ossie_field("customer_id", "buyer_id")]),
+            _ossie_dataset("customer", fields=[_ossie_field("customer_id", "id")], primary_key=["customer_id"]),
+            _ossie_dataset("archive", fields=[_ossie_field("customer_id", "old_id")], primary_key=["customer_id"]),
+        ],
+        relationships=[_ossie_relationship("buyer", "orders", "customer", ["customer_id"], ["customer_id"])],
+    )
+    result = OssieToMSIConverter().convert(doc)
+    [issue] = result.issues
+    assert issue.issue_type == ConverterIssueType.IMPLICIT_ENTITY_RELATIONSHIP
+    assert issue.element_name == (
+        "entity 'customer_id' (archive.customer_id = orders.customer_id, archive.customer_id = customer.customer_id)"
+    )
+    assert [sm.entities[0].expr for sm in result.output.semantic_models] == ["buyer_id", "id", "old_id"]
+    returned = MSIToOssieConverter().convert(result.output).output
+    assert {(r.from_dataset, r.to) for r in returned.relationships or []} == {
+        ("orders", "customer"), ("orders", "archive"), ("archive", "customer")
+    }
+
+
+def test_shared_foreign_entities_and_declared_reverse_links_are_quiet() -> None:
+    reverse = _ossie_relationship("buyer", "customer", "orders", ["customer_id"], ["CUSTOMER_ID"])
+    reverse = reverse.model_copy(update={"cardinality": OssieCardinality.ONE_TO_MANY})
+    doc = _ossie_doc(
+        datasets=[
+            _ossie_dataset("orders", fields=[_ossie_field("CUSTOMER_ID")]),
+            _ossie_dataset("returns", fields=[_ossie_field("customer_id")]),
+            _ossie_dataset("customer", fields=[_ossie_field("customer_id")], unique_keys=[["customer_id"]]),
+        ],
+        relationships=[
+            reverse,
+            _ossie_relationship("refund", "returns", "customer", ["customer_id"], ["customer_id"]),
+        ],
+    )
+    assert OssieToMSIConverter().convert(doc).issues == []
+
+
+def test_shared_entity_does_not_match_a_different_key_on_the_same_pair() -> None:
+    doc = _ossie_doc(
+        datasets=[
+            _ossie_dataset("orders", fields=[_ossie_field("id"), _ossie_field("customer_id")], primary_key=["id"]),
+            _ossie_dataset("customer", fields=[_ossie_field("ID"), _ossie_field("customer_id")],
+                           primary_key=["ID"], unique_keys=[["customer_id"]]),
+        ],
+        relationships=[_ossie_relationship("buyer", "orders", "customer", ["customer_id"], ["customer_id"])],
+    )
+    result = OssieToMSIConverter().convert(doc)
+    assert [issue.element_name for issue in result.issues] == ["entity 'id' (customer.ID = orders.id)"]
+
+
+def test_many_shared_keys_produce_one_bounded_warning_per_entity() -> None:
+    doc = _ossie_doc(datasets=[
+        _ossie_dataset(f"table_{i}", fields=[_ossie_field("id")], primary_key=["id"])
+        for i in range(30)
+    ])
+    result = OssieToMSIConverter().convert(doc)
+    [issue] = result.issues
+    assert issue.issue_type == ConverterIssueType.IMPLICIT_ENTITY_RELATIONSHIP
+    assert "table_0.id" in issue.element_name
+    assert "432 more" in issue.element_name
+    assert len(MSIToOssieConverter().convert(result.output).output.relationships) == 435

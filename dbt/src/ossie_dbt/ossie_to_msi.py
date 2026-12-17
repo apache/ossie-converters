@@ -15,7 +15,9 @@
 # specific language governing permissions and limitations
 # under the License.
 
+from collections import defaultdict
 from dataclasses import dataclass
+from itertools import combinations
 from typing import Any, Dict, List, Optional, Set, Tuple
 
 import sqlglot
@@ -161,6 +163,7 @@ class OssieToMSIConverter:
             model, dataset_issues = self._convert_dataset(dataset, document)
             semantic_models.append(model)
             issues.extend(dataset_issues)
+        issues.extend(self._implicit_relationship_issues(document, semantic_models))
         metrics, metric_issues, sub_metric_owners = self._convert_metrics(document)
         issues.extend(metric_issues)
 
@@ -353,6 +356,48 @@ class OssieToMSIConverter:
         if restored is None:
             return None, issues
         return PydanticSemanticLayerElementConfig(meta=_with_ossie_datatype(restored, datatype)), issues
+
+    @staticmethod
+    def _implicit_relationship_issues(
+        document: OssieSemanticModel, models: List[PydanticSemanticModel]
+    ) -> List[ConverterIssue]:
+        """Report extra joins implied by the entities actually written to the manifest."""
+        # MSI lowercases names and infers a single-column link in either direction.
+        declared = {
+            frozenset({
+                (r.from_dataset.lower(), r.from_columns[0].lower()),
+                (r.to.lower(), r.to_columns[0].lower()),
+            })
+            for r in document.relationships or []
+            if len(r.from_columns) == len(r.to_columns) == 1
+        }
+        by_name: Dict[str, List[Tuple[str, PydanticEntity]]] = defaultdict(list)
+        for model in models:
+            for entity in model.entities:
+                by_name[entity.name.lower()].append((model.name, entity))
+
+        issues = []
+        for name, entries in by_name.items():
+            # A common key such as "id" can imply hundreds of extra pairs.
+            examples = []
+            count = 0
+            for (left, a), (right, b) in combinations(entries, 2):
+                if left == right or a.type == b.type == EntityType.FOREIGN:
+                    continue
+                if frozenset({(left.lower(), name), (right.lower(), name)}) in declared:
+                    continue
+                count += 1
+                if len(examples) < 3:
+                    first, second = sorted((f"{left}.{a.name}", f"{right}.{b.name}"))
+                    examples.append(f"{first} = {second}")
+            if count:
+                if count > len(examples):
+                    examples.append(f"and {count - len(examples)} more")
+                issues.append(ConverterIssue(
+                    ConverterIssueType.IMPLICIT_ENTITY_RELATIONSHIP,
+                    f"entity '{name}' ({', '.join(examples)})",
+                ))
+        return issues
 
     @staticmethod
     def _build_key_sets(dataset: OssieDataset, ossie_sm: OssieSemanticModel) -> _KeySets:
