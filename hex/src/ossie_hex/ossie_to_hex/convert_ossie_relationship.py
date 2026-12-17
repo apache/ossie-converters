@@ -17,7 +17,7 @@
 
 from typing import Any
 
-from ossie import OssieRelationship
+from ossie import OssieCardinality, OssieRelationship
 
 from ..hex import HexEntityId, HexRelation, HexRelationType
 from .context import (
@@ -108,7 +108,7 @@ def convert_ossie_relationship(
             if not target_model_id:
                 ctx.error(f"Target model not available: {assignment.target}")
                 continue
-            relation_type = _hex_relation_type(assignment)
+            relation_type = _hex_relation_type(ossie_relationship, assignment)
             local_columns, remote_columns = _ordered_columns(
                 ossie_relationship, assignment
             )
@@ -149,11 +149,19 @@ def assign_ossie_relationship(
             hex_model.relations.append(hex_relation)
 
 
-def _hex_relation_type(assignment: RelationshipAssignment) -> HexRelationType:
-    if assignment.direction == "from_to":
-        return HexRelationType.MANY_TO_ONE
-    else:
-        return HexRelationType.ONE_TO_MANY
+def _hex_relation_type(
+    ossie_relationship: OssieRelationship, assignment: RelationshipAssignment
+) -> HexRelationType:
+    """Express the relationship's cardinality from the assigned model's perspective."""
+    cardinality = ossie_relationship.cardinality or OssieCardinality.MANY_TO_ONE
+    match cardinality:
+        case OssieCardinality.ONE_TO_ONE:
+            return HexRelationType.ONE_TO_ONE
+        case OssieCardinality.MANY_TO_ONE:
+            forward, reverse = HexRelationType.MANY_TO_ONE, HexRelationType.ONE_TO_MANY
+        case OssieCardinality.ONE_TO_MANY:
+            forward, reverse = HexRelationType.ONE_TO_MANY, HexRelationType.MANY_TO_ONE
+    return forward if assignment.direction == "from_to" else reverse
 
 
 def _ordered_columns(

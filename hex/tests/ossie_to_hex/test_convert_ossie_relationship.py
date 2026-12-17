@@ -17,7 +17,11 @@
 
 import pytest
 from inline_snapshot import snapshot
-from ossie import OssieAIContextObject, OssieNonportableExtension
+from ossie import (
+    OssieAIContextObject,
+    OssieCardinality,
+    OssieNonportableExtension,
+)
 
 from ossie_hex.hex import HexRelationType
 from ossie_hex.ossie_to_hex.build_assignments import build_assignments
@@ -195,3 +199,117 @@ def test_reports_missing_target_model() -> None:
     assert problems_snapshot(ctx.problems) == snapshot(
         "[ERROR] Target model not available: baz"
     )
+
+
+def test_many_to_one_relationship() -> None:
+    relationship = Quick.relationship(
+        name="orders_to_customers",
+        from_dataset="orders",
+        to_dataset="customers",
+        from_columns=["customer_id"],
+        to_columns=["id"],
+        cardinality=OssieCardinality.MANY_TO_ONE,
+    )
+    ctx = ExportContext()
+    ctx.hex_ids.set_for_dataset("orders", "orders")
+    ctx.hex_ids.set_for_dataset("customers", "customers")
+    ctx.hex_ids.set_for_relationship("orders_to_customers", "orders_to_customers")
+
+    assignment_forward = RelationshipAssignment(
+        "orders_to_customers", "from_to", "orders", "customers"
+    )
+    ctx.assignment.set_for_relationship(assignment_forward)
+    result_forward = convert_ossie_relationship(relationship, ctx=ctx)
+
+    assert result_forward is not None
+    [(forward_relation, forward_model_id)] = result_forward
+    assert forward_model_id == "orders"
+    assert forward_relation.type == HexRelationType.MANY_TO_ONE
+
+    assignment_reverse = RelationshipAssignment(
+        "orders_to_customers", "to_from", "customers", "orders"
+    )
+    ctx.assignment.set_for_relationship(assignment_reverse)
+    result_reverse = convert_ossie_relationship(relationship, ctx=ctx)
+
+    assert result_reverse is not None
+    [(reverse_relation, reverse_model_id)] = result_reverse
+    assert reverse_model_id == "customers"
+    assert reverse_relation.type == HexRelationType.ONE_TO_MANY
+    assert not ctx.problems
+
+
+def test_one_to_many_relationship() -> None:
+    relationship = Quick.relationship(
+        name="customers_to_orders",
+        from_dataset="customers",
+        to_dataset="orders",
+        from_columns=["id"],
+        to_columns=["customer_id"],
+        cardinality=OssieCardinality.ONE_TO_MANY,
+    )
+    ctx = ExportContext()
+    ctx.hex_ids.set_for_dataset("customers", "customers")
+    ctx.hex_ids.set_for_dataset("orders", "orders")
+    ctx.hex_ids.set_for_relationship("customers_to_orders", "customers_to_orders")
+
+    assignment_forward = RelationshipAssignment(
+        "customers_to_orders", "from_to", "customers", "orders"
+    )
+    ctx.assignment.set_for_relationship(assignment_forward)
+    result_forward = convert_ossie_relationship(relationship, ctx=ctx)
+
+    assert result_forward is not None
+    [(forward_relation, forward_model_id)] = result_forward
+    assert forward_model_id == "customers"
+    assert forward_relation.type == HexRelationType.ONE_TO_MANY
+
+    assignment_reverse = RelationshipAssignment(
+        "customers_to_orders", "to_from", "orders", "customers"
+    )
+    ctx.assignment.set_for_relationship(assignment_reverse)
+    result_reverse = convert_ossie_relationship(relationship, ctx=ctx)
+
+    assert result_reverse is not None
+    [(reverse_relation, reverse_model_id)] = result_reverse
+    assert reverse_model_id == "orders"
+    assert reverse_relation.type == HexRelationType.MANY_TO_ONE
+    assert not ctx.problems
+
+
+def test_one_to_one_relationship() -> None:
+    relationship = Quick.relationship(
+        name="customers_to_profiles",
+        from_dataset="customers",
+        to_dataset="profiles",
+        from_columns=["id"],
+        to_columns=["customer_id"],
+        cardinality=OssieCardinality.ONE_TO_ONE,
+    )
+    ctx = ExportContext()
+    ctx.hex_ids.set_for_dataset("customers", "customers")
+    ctx.hex_ids.set_for_dataset("profiles", "profiles")
+    ctx.hex_ids.set_for_relationship("customers_to_profiles", "customers_to_profiles")
+
+    assignment_forward = RelationshipAssignment(
+        "customers_to_profiles", "from_to", "customers", "profiles"
+    )
+    ctx.assignment.set_for_relationship(assignment_forward)
+    result_forward = convert_ossie_relationship(relationship, ctx=ctx)
+
+    assert result_forward is not None
+    [(forward_relation, forward_model_id)] = result_forward
+    assert forward_model_id == "customers"
+    assert forward_relation.type == HexRelationType.ONE_TO_ONE
+
+    assignment_reverse = RelationshipAssignment(
+        "customers_to_profiles", "to_from", "profiles", "customers"
+    )
+    ctx.assignment.set_for_relationship(assignment_reverse)
+    result_reverse = convert_ossie_relationship(relationship, ctx=ctx)
+
+    assert result_reverse is not None
+    [(reverse_relation, reverse_model_id)] = result_reverse
+    assert reverse_model_id == "profiles"
+    assert reverse_relation.type == HexRelationType.ONE_TO_ONE
+    assert not ctx.problems

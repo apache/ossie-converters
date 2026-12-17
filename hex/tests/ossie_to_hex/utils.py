@@ -19,6 +19,7 @@ from dataclasses import dataclass
 
 from ossie import (
     OssieAIContext,
+    OssieCardinality,
     OssieDataset,
     OssieDataType,
     OssieDialect,
@@ -140,6 +141,7 @@ class Quick:
         from_columns: list[str],
         to_columns: list[str],
         *,
+        cardinality: OssieCardinality | None = None,
         ai_context: OssieAIContext | None = None,
         nonportable_extensions: list[OssieNonportableExtension] | None = None,
     ) -> OssieRelationship:
@@ -149,6 +151,7 @@ class Quick:
             to=to_dataset,
             from_columns=from_columns,
             to_columns=to_columns,
+            cardinality=cardinality,
             ai_context=ai_context,
             nonportable_extensions=nonportable_extensions,
         )
