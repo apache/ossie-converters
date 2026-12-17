@@ -1055,21 +1055,24 @@ def agent_context(m: dict) -> dict:
                  if x["vendor_name"] == "ATLAN"), {})
 
 
-def expression_text(holder: dict) -> str:
-    """The SQL of a field or metric: the top-level sql (authoritative over an OSSIE_SQL_2026
-    dialect entry), else OSSIE_SQL_2026, else ANSI_SQL, else the first dialect (files from other
-    converters may list a vendor dialect first)."""
-    expr = holder["expression"]
+def _select_expression(expr: dict) -> tuple[str, str | None]:
+    """Return SQL and its dialect, or None for the top-level portable form."""
     if expr.get("sql") is not None:
-        return expr["sql"]
-    dl = expr.get("nonportable_dialects") or []
-    if not dl:
+        return expr["sql"], None
+    entries = expr.get("nonportable_dialects") or []
+    if not entries:
         raise NotConvertible("expression has neither sql nor nonportable_dialects")
-    for want in (OSSIE_DIALECT, "ANSI_SQL"):
-        for x in dl:
-            if x.get("dialect") == want:
-                return x["expression"]
-    return dl[0]["expression"]
+    usable = [entry for entry in entries if entry["dialect"] != OSSIE_DIALECT]
+    if not usable:
+        raise NotConvertible("expression has no usable SQL")
+    selected = next((entry for entry in usable if entry["dialect"] == "ANSI_SQL"), usable[0])
+    return selected["expression"], selected["dialect"]
+
+
+def expression_text(holder: dict) -> str:
+    """Read top-level SQL, then ANSI_SQL, then the first usable vendor entry."""
+    text, _ = _select_expression(holder["expression"])
+    return text
 
 
 def _metric(doc: dict, name: str) -> dict:
@@ -1085,7 +1088,7 @@ def _metric(doc: dict, name: str) -> dict:
     ds, m = found[0]
     if ds is None:
         return m
-    text = expression_text(m)
+    text, dialect = _select_expression(m["expression"])
     try:
         tree = sqlglot.parse_one(text)
     except (sqlglot.errors.ParseError, sqlglot.errors.TokenError) as e:
@@ -1096,8 +1099,8 @@ def _metric(doc: dict, name: str) -> dict:
         # the dataset's own field wins; another bare metric name stays bare and is refused later
         if not c.table and (c.name in own or c.name not in others):
             c.set("table", exp.to_identifier(ds["name"]))
-    dialect = next((x["dialect"] for x in m["expression"].get("nonportable_dialects") or [] if x["expression"] == text),
-                   OSSIE_DIALECT)
+    if dialect is None:
+        return {**m, "expression": {"sql": tree.sql()}}
     return {**m, "expression": {"nonportable_dialects": [{"dialect": dialect, "expression": tree.sql()}]}}
 
 

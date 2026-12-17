@@ -679,6 +679,49 @@ def test_document_runner_retains_failures_snapshots_and_strict_status(
     assert exit_code(runner.report, strict=True) == (0 if expected == "OK" else 1)
 
 
+@pytest.mark.integration
+@pytest.mark.skipif(
+    os.environ.get("OSSIE_INTEROP_INTEGRATION") != "1",
+    reason="set OSSIE_INTEROP_INTEGRATION=1 with prepared converters",
+)
+@pytest.mark.parametrize("name", ["keys-composite", "keys-unique-only"])
+def test_cube_preserves_keys_with_expected_export_warnings(tmp_path, name):
+    manifest = load_manifest(ROOT / "interop/manifest.yaml", ROOT)
+    contract = manifest.document_regressions[name]
+    cube = manifest.converters["cube"]
+    runner = Runner(ROOT, Manifest({"cube": cube}, {}), tmp_path, prepare=False)
+    runner.report["preparations"]["cube"] = runner.prepare(cube)
+    result = runner.document_regression(name, contract, "cube")
+
+    assert result["grade"] == "LOSSY", json.dumps(result, indent=2)
+    assert result["input_assertions"]["grade"] == "OK"
+    assert result["assertions"]["grade"] == "OK"
+    assert not result["inventory_changes"]["removed"]
+    assert not result["inventory_changes"]["added"]
+    for stage in ("input_validation", "validation"):
+        assert result[stage] == {"errors": [], "warnings": []}
+
+    keys = contract.assertions["datasets"]["orders"]
+    promoted = not keys["primary_key"]
+    codes = ["APPROXIMATED", "PARKED_IN_META"] if promoted else ["PARKED_IN_META"]
+    assert sorted(d["code"] for d in result["diagnostics"]) == codes
+    for diagnostic in result["diagnostics"]:
+        assert diagnostic["converter"] == "cube"
+        assert diagnostic["severity"] == "WARNING"
+        assert diagnostic["stage"].endswith("/conversion/export")
+        assert "dataset 'orders'" in diagnostic["message"]
+        assert "unique_keys" in diagnostic["message"]
+
+    # A successful round trip alone would miss incorrect native key flags.
+    path = Path(result["native_output"]) / "model/cubes/orders.yml"
+    [orders] = yaml.safe_load(path.read_text())["cubes"]
+    meta = orders["meta"]["ossie"]
+    assert meta["unique_keys"] == keys["unique_keys"]
+    assert meta.get("key_from_unique_keys", False) is promoted
+    primary = [d["name"] for d in orders["dimensions"] if d.get("primary_key")]
+    assert sorted(primary) == sorted(keys["primary_key"] or keys["unique_keys"][0])
+
+
 def test_converter_subset_filters_document_targets(tmp_path, monkeypatch):
     from interop.__main__ import main
 
@@ -713,8 +756,6 @@ def test_converter_subset_filters_document_targets(tmp_path, monkeypatch):
         ("dialect-ossie-sql-2026-only", "dbt"),
         ("keys-single", "dbt"),
         ("keys-single", "databricks"),
-        ("keys-composite", "cube"),
-        ("keys-unique-only", "cube"),
         ("keys-joined", "dbt"),
         ("source-two-part", "dbt"),
         ("source-three-part", "databricks"),

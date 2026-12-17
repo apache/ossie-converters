@@ -19,8 +19,9 @@
 
 # Limitations and design tradeoffs
 
-What the Sigma converter does not map onto a portable Ossie concept, and why. Every
-item here is reported at runtime as a `ConverterIssue`, never dropped silently.
+What the Sigma converter does not map onto a portable Ossie concept, and why. Unless
+an item says otherwise, it is reported at runtime as a `ConverterIssue`, never dropped
+silently.
 
 ## Presentation and governance state is preserved, not modeled
 
@@ -170,10 +171,30 @@ Only when the ID is absent does the exporter infer the owner from the metric's S
 If the SQL does not identify exactly one dataset, the exporter omits the metric
 with `CROSS_DATASET_METRIC_DROPPED`.
 
+## Stale element references
+
 If a model-level metric or relationship has an `element_id` that no longer
 matches an exported element, the exporter omits that object and reports
-`STALE_ELEMENT_REFERENCE` with its name and the missing ID. When changing a
-table's Sigma ID, update the `element_id` on its metrics and relationships too.
+`STALE_ELEMENT_REFERENCE` with its name and the missing ID.
+
+When changing a table's Sigma ID (the `id` in the dataset's `SIGMA` extension),
+also update:
+
+- the `element_id` of every metric and relationship whose `element_id` is the
+  old ID. Relationships that only point to the table need no change, because
+  the exporter rebuilds `targetElementId` from `to`.
+- every reference to the old ID in a derived dataset's `SIGMA` extension
+  `source`: `elementId`, `primarySource.elementId`, `joins[].source.elementId`
+  and `sources[].elementId`. Leave a `data-model` source alone: its `elementId`
+  names an element of another data model. The exporter does not check these
+  references yet, so a missed one is exported without a warning.
+
+Removing the table's `SIGMA` extension gives it a generated ID (see
+[Synthesized ids](#synthesized-ids)) that does not appear in the Ossie file, so
+these references cannot be updated to it. Restore the extension instead.
+References from outside the document (controls, other data models,
+materializations) cannot be updated from the Ossie file; see
+[Stable ids](README.md#stable-ids).
 
 ## Same-named metrics are renamed at model scope
 

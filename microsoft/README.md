@@ -439,7 +439,7 @@ including failed output writes, produce an `Error: ...` diagnostic and exit 1.
 | measure annotation `desired_direction` | metric `extended_metadata.desired_direction` (model-level `metrics[]` or dataset-scoped `datasets[].metrics`): `higher_is_better`, `lower_is_better`, `neutral`. Written only when present. A value outside the enum stays in the stash and is reported. |
 | `table.measures[]` | With `--translate-dax`, a measure whose translation reads only fields of its own table, and at least one of them, becomes a metric of that dataset (`datasets[].metrics`, fields by single-part name), so targets that carry a dataset's metrics with it, such as a Databricks metric view, receive it. A metric's expression must be an aggregate over the dataset (`relational_semantics.md` 5.1), so a constant or a measure that reads no field, such as `Target = 1000000`, stays in model-root `metrics[]`. A translated measure that reads another table, sits on a measure-only table, is named like a field of its table, or reads a field named like a reserved word (`Order`, `Current_Date`, `Null`, compared case-insensitively) stays in model-root `metrics[]`, with its `OSSIE_SQL_2026` expression beside the DAX. Such a field is written qualified and unquoted there, which the grammar does not accept (quoting it is a follow-up). A measure that is not translated stays in model-root `metrics[]` with its DAX only (`DAX` dialect). Export places each dataset-scoped metric on its declaring table and resolves unqualified SQL names there. Measure names are unique model-wide in Power BI; export renames collisions `_2`, `_3`, … |
 | `model.relationships[]` | `relationships[]` |
-| `fromCardinality` / `toCardinality` | `relationships[].cardinality` |
+| `fromCardinality: one` + `toCardinality: one` | `relationships[].cardinality: OneToOne` (other pairs stay in the stash) |
 | everything else | `nonportable_extensions` (vendor `POWER_BI`, object-valued `data`) |
 
 ## Design rule: expressions are never rewritten
@@ -564,7 +564,7 @@ These are reported rather than approximated, in either direction:
 | Construct | Why |
 |-----------|-----|
 | Inactive relationships | Apache Ossie has no inactive-join concept; keeping one would misrepresent the join graph |
-| Many-to-many relationships | Apache Ossie relationships are many-to-one or one-to-one |
+| Many-to-many relationships | Apache Ossie relationships are many-to-one, one-to-many or one-to-one |
 | Composite relationships | A TMSL relationship joins exactly one column pair |
 | Composite primary/unique keys | TMSL marks a single key column per table |
 | `Opaque` fields | Power BI has no untyped data type |
@@ -578,7 +578,9 @@ stash so export restores them. One-to-many relationships are flipped so the many
 portable `cardinality: OneToOne` for TMSL one-to-one relationships; many-to-one and the
 flipped one-to-many shape omit the field (Ossie's ManyToOne default). Export honors an
 explicit Ossie `cardinality` over stashed `fromCardinality`/`toCardinality`, and reverses
-directional values when it restores a historically flipped orientation.
+directional values when it restores a historically flipped orientation. A current stash
+that already means the same pair is replayed as written, so an unedited round trip keeps
+the source spelling and omitted defaults.
 
 ### Relationship cardinality
 
@@ -586,7 +588,7 @@ directional values when it restores a historically flipped orientation.
 |---------------------|------------------------------------------|
 | `ManyToOne` | `many` / `one` |
 | `OneToMany` | `one` / `many` |
-| `OneToOne` | `one` / `one` |
+| `OneToOne` | `one` / `one`, with `crossFilteringBehavior: bothDirections` unless the stash sets one (Power BI one-to-one relationships always filter both ways) |
 | *(absent)* | restored from stash when current; otherwise TMSL's many-to-one default |
 
 Invalid portable values are reported and the relationship falls back to stash behaviour.
