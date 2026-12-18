@@ -750,9 +750,14 @@ exponent, because DAX documents no result for a negative base with a fractional 
 "Known" means the sign follows from the expression: a literal, `ABS(...)`, or a variable bound
 to one. So `SQRT(-4)`, `SQRT(SUM('Sales'[Amount]))` and `LN(0)` stay DAX, while `SQRT(ABS(...))`
 and `LN(2)` translate. The text functions `LEFT`, `RIGHT`,
-`MID`, `LEN`, `UPPER`, `LOWER` and `CONCATENATE` / `&`, again only for values that can
-never be BLANK: a literal, `COALESCE(x, "")`, or, in a calculated column, a column the
-model declares `isNullable: false` (`UPPER(COALESCE(MAX('Customer'[Country]), ""))`).
+`MID`, `LEN`, `UPPER` and `LOWER`, again only for values that can never be BLANK: a
+literal, `COALESCE(x, "")`, or, in a calculated column, a column the model declares
+`isNullable: false` (`UPPER(COALESCE(MAX('Customer'[Country]), ""))`). `&` and
+`CONCATENATE` translate over text that may be BLANK: DAX reads a BLANK operand as `""`
+(`BLANK() & "x"` is `"x"`), and the result is BLANK only when every operand is
+(`BLANK() & BLANK()` is BLANK, not `""`), so a nullable operand is wrapped in
+`COALESCE(x, '')` and the result is guarded only when every operand may be BLANK. Numbers
+and dates stay refused, because DAX converts them to text by locale.
 Arithmetic and conditions take only numbers. A comparison takes numbers, or, for `=` and `<>`
 only, text against a text literal: `IF(MAX('Customer'[Country]) = "DE", 1, 0)` is translated
 outside filters too, as `COALESCE(MAX(Customer.Country), '') ILIKE 'DE'`, case-insensitively as
@@ -899,7 +904,8 @@ are translated in a column declared `int64` as well as in one declared `double`.
 
 ```
 LEFT([Code], 2)             ->  LEFT(code, 2)          (Code: isNullable false)
-[First] & " " & [Last]      ->  refused: & of a value that may be BLANK
+[First] & " " & [Last]      ->  CONCAT(CONCAT(COALESCE(first, ''), ' '), COALESCE(last, ''))
+                                (First and Last nullable; the literal keeps it from being BLANK)
 [SalesKey]                  ->  refused in a column declared as text: the column is
                                 declared as text and its expression is a number value
 [Amount] / 3                ->  refused in a column declared as int64: DAX stores a
