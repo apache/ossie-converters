@@ -194,6 +194,11 @@ For `export --dialect POSTGRES`, the converter rewrites top-level
 PostgreSQL's `isodow` part (Monday = 1, Sunday = 7). An explicit PostgreSQL
 expression still wins. Warehouse expressions keep their original text.
 
+With the same option, portable calls to `YEAR`, `QUARTER`, `MONTH`, `DAY`, `DAYOFYEAR`,
+`HOUR`, `MINUTE` and `SECOND` in top-level `sql` use `EXTRACT`. For example,
+`DAYOFYEAR(d)` becomes `EXTRACT(DOY FROM d)`. `SECOND(d)` uses
+`FLOOR(EXTRACT(SECOND FROM d))` to discard fractional seconds.
+
 With `export --dialect POSTGRES`, portable `ROUND(x, d)` casts the value to
 unbounded `NUMERIC` because PostgreSQL has no two-argument floating-point
 overload. One-argument calls and explicit PostgreSQL expressions are unchanged.

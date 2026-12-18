@@ -107,16 +107,16 @@ class ParsedAggregation:
     percentile: Optional[float] = None
 
 
-def postgres_weekday_sql(sql: str) -> str:
-    """Use PostgreSQL's ISO weekday part while preserving the rest of the portable SQL."""
-    if "dayofweek" not in sql.lower():
+def postgres_date_part_sql(sql: str) -> str:
+    """Translate portable date parts without reformatting the surrounding SQL."""
+    if "(" not in sql:
         return sql
     try:
         tokens = sqlglot.tokenize(sql)
     except sqlglot.errors.TokenError:
         return sql
-    # Work backwards so that replacing a later part preserves earlier source positions.
-    for i in reversed(range(len(tokens) - 3)):
+    edits = _extraction_call_edits(sql, tokens)
+    for i in range(len(tokens) - 3):
         call, left, part, separator = tokens[i : i + 4]
         if left.token_type != TokenType.L_PAREN or part.text.upper() != "DAYOFWEEK":
             continue
@@ -129,8 +129,52 @@ def postgres_weekday_sql(sql: str) -> str:
             replacement = "'isodow'"
         else:
             continue
-        sql = sql[:part.start] + replacement + sql[part.end + 1:]
-    return sql
+        edits[i + 2] = replacement
+
+    if not edits:
+        return sql
+    parts = []
+    start = 0
+    for i in sorted(edits):
+        token = tokens[i]
+        parts.extend((sql[start:token.start], edits[i]))
+        start = token.end + 1
+    parts.append(sql[start:])
+    return "".join(parts)
+
+
+_POSTGRES_EXTRACTION_CALLS = {"YEAR", "QUARTER", "MONTH", "DAY", "DAYOFYEAR", "HOUR", "MINUTE", "SECOND"}
+
+
+def _extraction_call_edits(sql, tokens):
+    """Collect replacements by token index, leaving quoted and qualified names alone."""
+    # Match parentheses so a comma inside COALESCE, for example, belongs
+    # to that call rather than the surrounding YEAR.
+    stack = []
+    edits = {}
+    for i, token in enumerate(tokens):
+        if token.token_type == TokenType.L_PAREN:
+            stack.append(i)
+        elif token.token_type == TokenType.COMMA and stack:
+            stack[-1] = None
+        elif token.token_type == TokenType.R_PAREN and stack:
+            left = stack.pop()
+            if left is None or left == 0 or i == left + 1:
+                continue
+            if left >= 2 and tokens[left - 2].token_type == TokenType.DOT:
+                continue
+            call = tokens[left - 1]
+            name = sql[call.start:call.end + 1].upper()
+            if name not in _POSTGRES_EXTRACTION_CALLS:
+                continue
+            part = "DOY" if name == "DAYOFYEAR" else name
+            edits[left - 1] = "EXTRACT"
+            edits[left] = f"({part} FROM "
+            if name == "SECOND":
+                # PostgreSQL includes fractional seconds. An integer cast would round.
+                edits[left - 1] = "FLOOR(EXTRACT"
+                edits[i] = "))"
+    return edits
 
 
 def postgres_comparison_sql(sql: str) -> str:
