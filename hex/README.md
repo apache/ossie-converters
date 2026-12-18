@@ -182,7 +182,8 @@ export.
 | Explicit join cardinality | Relationship `cardinality`                     | Relation `type`                                                          |
 | Quantitative measures     | Metric                                         | Measure                                                                  |
 | Unique identifier         | Dataset / Field / Metric / Relationship `name` | Model / Dimension / Measure / Relation `id`                              |
-| Display metadata          | Field / Metric `description`, Field `label`    | Model / Dimension / Measure / Relation `name`, `description`             |
+| Display metadata          | Field / Metric `display_name`, `description`   | Model / Dimension / Measure / Relation `name`, `description`             |
+| Categorization            | Field `label`                                  | _Not supported._                                                         |
 | AI context                | `ai_context`                                   | _Not supported._                                                         |
 | Custom extension          | `nonportable_extensions`                            | _Not supported._                                                         |
 | Cross-dataset reference   | `dataset.field` qualifier                      | `${relation.dimension}` qualifier                                        |

@@ -89,6 +89,9 @@ def convert_ossie_metric(
 
         spec["id"] = ctx.hex_ids.for_metric(ossie_metric.name)
 
+        if ossie_metric.display_name:
+            spec["name"] = ossie_metric.display_name
+
         if ossie_metric.description:
             spec["description"] = ossie_metric.description
 
@@ -130,7 +133,6 @@ def convert_ossie_metric(
             return None
 
         # not set:
-        # - name: Ossie does not support display names
         # - func_calc: Ossie does not express Hex calculation language
 
         return HexMeasure(**spec), source_model_id
