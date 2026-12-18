@@ -161,6 +161,8 @@ denominator is 0, and the Ossie expression does the same rather than leave divis
 
 By default, the exporter writes supported Ossie SQL to `expression.sql` and uses `expression.dialects` for other expressions. Pass `dialect=...` to `MSIToOssieConverter` to write all expressions under that dialect.
 
+Supported Ossie SQL covers the operators, `CASE`, `COALESCE`, `NULLIF`, `DATEADD`, `DATEDIFF`, the aggregations, and the expression language's string, date-part, math and conditional functions where the source warehouse's own function gives the same result, written in the spelling and with the arguments the language defines. `LEFT`, `RIGHT`, `SUBSTRING` and `SPLIT_PART` count as portable only with positive integer literals for their count, position and length, and `SPLIT_PART` only with a non-empty delimiter, because warehouses disagree on the other values. `CONCAT`, `GREATEST`, `LEAST`, `ROUND` and `LOG` stay in a dialect entry because PostgreSQL or BigQuery evaluates them differently: PostgreSQL's `CONCAT`, `GREATEST` and `LEAST` ignore `NULL` arguments, its `ROUND` on doubles breaks ties in a platform-dependent way, usually to even, and BigQuery's `LOG` takes the base as its second argument.
+
 Ossie `datatype` attributes use native MetricFlow datatype annotations when present,
 falling back to `config.meta.ossie.datatype` annotations on dimensions, entities,
 measures, and metrics in source dbt models, carried into `semantic_manifest.json`
