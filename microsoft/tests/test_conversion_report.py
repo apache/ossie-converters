@@ -421,10 +421,13 @@ def test_import_report_distinguishes_dax_outcomes(tmp_path, translate, expressio
     # Translated, Revenue reads only Orders, so it is a metric of that dataset.
     metrics = document["datasets"][0]["metrics"] if status == "translated" else document["metrics"]
     metric = metrics[0]
-    dialects = metric["expression"]["nonportable_dialects"]
-    assert {e["dialect"] for e in dialects} == (
-        {"DAX", "OSSIE_SQL_2026"} if status == "translated" else {"DAX"}
-    )
+    metric_expression = metric["expression"]
+    dialects = metric_expression.get("nonportable_dialects", [])
+    assert {e["dialect"] for e in dialects} == {"DAX"}
+    if status == "translated":
+        assert metric_expression["sql"] == "SUM(Amount)"
+    else:
+        assert "sql" not in metric_expression
     if reason == "dax_translation_refused":
         assert entry["detail"]
         assert any(entry["detail"] in warning for warning in recorded["warnings"])
@@ -534,12 +537,13 @@ def test_calculated_column_translation_keeps_report_paths_and_metric_outcomes(tm
         "translated" if translate else "source_dialect"
     )
     column = yaml.safe_load(output.read_text())["datasets"][0]["fields"][1]
-    dialects = {d["dialect"]: d["expression"] for d in column["expression"]["nonportable_dialects"]}
+    expression = column["expression"]
+    dialects = {
+        d["dialect"]: d["expression"] for d in expression.get("nonportable_dialects", [])
+    }
     assert dialects["DAX"] == "Orders[Amount] * 1.2"
-    if translate:
-        assert dialects["OSSIE_SQL_2026"] == "amount * 1.2"
-    else:
-        assert set(dialects) == {"DAX"}
+    assert set(dialects) == {"DAX"}
+    assert column["expression"].get("sql") == ("amount * 1.2" if translate else None)
 
 
 @pytest.mark.parametrize(
@@ -576,11 +580,14 @@ def test_calculated_column_report_distinguishes_dax_outcomes(
     assert entry["target_dialect"] == ("OSSIE_SQL_2026" if status == "translated" else "DAX")
     assert entry["table"] == "People"
     field = yaml.safe_load(output.read_text())["datasets"][0]["fields"][1]
-    dialects = field["expression"]["nonportable_dialects"]
-    assert {d["dialect"] for d in dialects} == (
-        {"DAX", "OSSIE_SQL_2026"} if status == "translated" else {"DAX"}
-    )
+    field_expression = field["expression"]
+    dialects = field_expression.get("nonportable_dialects", [])
+    assert {d["dialect"] for d in dialects} == {"DAX"}
     assert next(d["expression"] for d in dialects if d["dialect"] == "DAX") == expression
+    if status == "translated":
+        assert field_expression["sql"] == "UPPER(first_name)"
+    else:
+        assert "sql" not in field_expression
     if reason == "dax_translation_refused":
         assert entry["detail"]
         assert any(entry["detail"] in warning for warning in recorded["warnings"])

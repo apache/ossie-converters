@@ -78,7 +78,13 @@ def _dataset_metric(document, dataset, name):
 
 
 def _dialects(metric):
-    return {e["dialect"]: e["expression"] for e in metric["expression"]["nonportable_dialects"]}
+    entries = metric["expression"].get("nonportable_dialects", [])
+    return {e["dialect"]: e["expression"] for e in entries}
+
+
+def _sql(metric):
+    """The portable translation, the top-level `sql` of the expression."""
+    return metric["expression"].get("sql")
 
 
 def test_a_measure_that_reads_only_its_table_is_a_metric_of_that_dataset():
@@ -87,7 +93,8 @@ def test_a_measure_that_reads_only_its_table_is_a_metric_of_that_dataset():
     metric = _dataset_metric(document, "Sales", "Revenue")
     # Single-part field names, as the spec requires of a dataset-scoped metric, and the
     # DAX kept next to the translation.
-    assert _dialects(metric) == {"OSSIE_SQL_2026": "SUM(Amount)", "DAX": "SUM(Sales[Amount])"}
+    assert _sql(metric) == "SUM(Amount)"
+    assert _dialects(metric) == {"DAX": "SUM(Sales[Amount])"}
 
 
 @pytest.mark.parametrize(
@@ -102,7 +109,7 @@ def test_a_measure_that_reads_only_its_table_is_a_metric_of_that_dataset():
 def test_iterators_composition_and_measure_references_on_one_table_are_scoped(dax, sql):
     model = _model([_measure("Revenue", "SUM(Sales[Amount])"), _measure("M", dax)])
     document = _build(model)
-    assert _dialects(_dataset_metric(document, "Sales", "M"))["OSSIE_SQL_2026"] == sql
+    assert _sql(_dataset_metric(document, "Sales", "M")) == sql
     assert _model_metric_names(document) == []
 
 
@@ -110,7 +117,7 @@ def test_a_measure_that_reads_another_table_stays_at_model_level():
     model = _model([_measure("Mixed", "SUM(Sales[Amount]) - SUM(Customer[Discount])")])
     document = _build(model)
     assert _model_metric_names(document) == ["Mixed"]
-    sql = _dialects(document["metrics"][0])["OSSIE_SQL_2026"]
+    sql = _sql(document["metrics"][0])
     assert "Sales.Amount" in sql and "Customer.Discount" in sql
     assert "metrics" not in _dataset(document, "Sales")
 
@@ -120,7 +127,7 @@ def test_a_measure_on_a_measure_table_stays_at_model_level():
     model = _model(measure_table_measures=[_measure("Revenue", "SUM(Sales[Amount])")])
     document = _build(model)
     assert _model_metric_names(document) == ["Revenue"]
-    assert _dialects(document["metrics"][0])["OSSIE_SQL_2026"] == "SUM(Sales.Amount)"
+    assert _sql(document["metrics"][0]) == "SUM(Sales.Amount)"
 
 
 @pytest.mark.parametrize(
@@ -160,7 +167,7 @@ def test_a_measure_that_reads_no_field_stays_at_model_level(dax):
 )
 def test_an_aggregate_with_literals_around_it_is_scoped(dax, sql):
     document = _build(_model([_measure("M", dax)]))
-    assert _dialects(_dataset_metric(document, "Sales", "M"))["OSSIE_SQL_2026"] == sql
+    assert _sql(_dataset_metric(document, "Sales", "M")) == sql
     assert _model_metric_names(document) == []
 
 
@@ -187,38 +194,34 @@ def test_a_measure_named_like_a_field_of_its_table_stays_at_model_level():
     assert _model_metric_names(document) == ["Amount Total"]
 
 
-@pytest.mark.parametrize(("column", "scoped"), [("Order", False), ("Date", True)])
-def test_a_field_named_like_a_reserved_word_keeps_the_metric_at_model_level(column, scoped):
-    # ORDER is reserved in the OSSIE_SQL_2026 grammar, so it cannot be written bare;
-    # DATE is a non-reserved word and is a valid name.
+@pytest.mark.parametrize(("column", "expected"), [("Order", 'MAX("Order")'), ("Date", "MAX(Date)")])
+def test_a_field_named_like_a_reserved_word_is_quoted_in_a_dataset_metric(column, expected):
+    # ORDER is reserved in the OSSIE_SQL_2026 grammar, so it is quoted; DATE is a
+    # non-reserved word and stays bare. Quoting keeps the measure dataset-scoped.
     model = _model([_measure("Top", f"MAX(Sales[{column}])")], sales_columns=[
         {"name": column, "dataType": "int64", "sourceColumn": column},
     ])
     document = _build(model)
-    if scoped:
-        assert _dialects(_dataset_metric(document, "Sales", "Top"))["OSSIE_SQL_2026"] == (
-            f"MAX({column})"
-        )
-    else:
-        assert _model_metric_names(document) == ["Top"]
+    assert _model_metric_names(document) == []
+    assert _sql(_dataset_metric(document, "Sales", "Top")) == expected
 
 
 @pytest.mark.parametrize(
-    ("column", "scoped"),
+    ("column", "quoted"),
     [
-        # The SQL parser reads these as a function or a literal, not a column, so only the
-        # grammar's reserved words decide: CURRENT_DATE, NULL, TRUE, case-insensitively.
-        ("Current_Date", False),
-        ("Null", False),
-        ("True", False),
-        ("cUrReNt_TiMeStAmP", False),
+        # The SQL parser reads these as a function or a literal, not a column, so the
+        # grammar's reserved words are quoted: CURRENT_DATE, NULL, TRUE, case-insensitively.
+        ("Current_Date", True),
+        ("Null", True),
+        ("True", True),
+        ("cUrReNt_TiMeStAmP", True),
         # A name that only starts with a reserved word is an ordinary field name.
-        ("Current_Date_Key", True),
+        ("Current_Date_Key", False),
     ],
 )
-def test_a_field_named_like_a_grammar_keyword_is_decided_by_the_grammar(column, scoped):
-    # DISTINCTCOUNT of a keyword-named column beside another column is the reported bug:
-    # the bare name would read the keyword, so the measure must stay at model level.
+def test_a_field_named_like_a_grammar_keyword_is_quoted_in_a_dataset_metric(column, quoted):
+    # DISTINCTCOUNT of a keyword-named column beside another column: a bare name would read
+    # the keyword, so the name is quoted and the measure stays dataset-scoped.
     model = _model([
         _measure("Per Day", f"DIVIDE(SUM(Sales[Amount]), DISTINCTCOUNT(Sales[{column}]))"),
     ], sales_columns=[
@@ -226,14 +229,9 @@ def test_a_field_named_like_a_grammar_keyword_is_decided_by_the_grammar(column, 
         {"name": column, "dataType": "int64", "sourceColumn": column},
     ])
     document = _build(model)
-    if scoped:
-        metric = _dataset_metric(document, "Sales", "Per Day")
-        assert f"COUNT(DISTINCT {column})" in _dialects(metric)["OSSIE_SQL_2026"]
-        assert _model_metric_names(document) == []
-    else:
-        assert _model_metric_names(document) == ["Per Day"]
-        assert f"Sales.{column}" in _dialects(document["metrics"][0])["OSSIE_SQL_2026"]
-        assert not _dataset(document, "Sales").get("metrics")
+    name = f'"{column}"' if quoted else column
+    assert f"COUNT(DISTINCT {name})" in _sql(_dataset_metric(document, "Sales", "Per Day"))
+    assert _model_metric_names(document) == []
 
 
 def test_a_datediff_that_reads_only_its_table_is_a_metric_of_that_dataset():
@@ -251,7 +249,7 @@ def test_a_datediff_that_reads_only_its_table_is_a_metric_of_that_dataset():
     ])
     document = _build(model)
     assert _model_metric_names(document) == []
-    sql = _dialects(_dataset_metric(document, "Sales", "Lead Days"))["OSSIE_SQL_2026"]
+    sql = _sql(_dataset_metric(document, "Sales", "Lead Days"))
     assert sql.startswith("DATEDIFF(day, COALESCE(MIN(OrderDate)")
 
 
@@ -303,16 +301,15 @@ def _hard_errors(validator, document):
 
 
 def _scope_errors(validator, document):
-    """Metric Scoping rules 1 and 2 on each dataset-scoped metric's OSSIE_SQL_2026 text.
+    """Metric Scoping rules 1 and 2 on each dataset-scoped metric's portable ``sql``.
 
-    The pinned validator checks scoping only for a portable top-level ``sql``, and reads an
-    OSSIE_SQL_2026 entry under ``nonportable_dialects`` as opaque, so the translation is
-    checked here in the portable form it is written in.
+    The pinned validator checks scoping only for a portable top-level ``sql``, so the
+    translation is checked here in the form it is written in.
     """
     portable = copy.deepcopy(document)
     for dataset in portable["datasets"]:
         for metric in dataset.get("metrics") or []:
-            metric["expression"] = {"sql": _dialects(metric)["OSSIE_SQL_2026"]}
+            metric["expression"] = {"sql": _sql(metric)}
     return validator.validate_metric_scoping(portable)
 
 
@@ -372,7 +369,7 @@ _OWN_TABLE_FILTERS = [
 def test_a_filter_on_the_own_table_is_a_metric_of_that_dataset_with_single_part_names(dax, sql):
     document = _build(_model([_measure("West Sales", dax)], sales_columns=_SALES_WITH_REGION))
     assert _model_metric_names(document) == []
-    assert _dialects(_dataset_metric(document, "Sales", "West Sales"))["OSSIE_SQL_2026"] == sql
+    assert _sql(_dataset_metric(document, "Sales", "West Sales")) == sql
     assert _scope_errors(_load_validator(), document) == []
 
 
@@ -415,7 +412,7 @@ def test_a_constant_under_a_filter_on_its_own_table_stays_at_model_level(dax, sq
     document = _build(_model([_measure("West Target", dax)], sales_columns=_SALES_WITH_REGION))
     assert _model_metric_names(document) == ["West Target"]
     assert not _dataset(document, "Sales").get("metrics")
-    assert _dialects(document["metrics"][0])["OSSIE_SQL_2026"] == sql
+    assert _sql(document["metrics"][0]) == sql
 
 
 @pytest.mark.parametrize(
@@ -429,7 +426,7 @@ def test_a_constant_under_a_filter_on_another_table_stays_at_model_level(dax, sq
     document = _build(_model([_measure("Other Target", dax)], sales_columns=_SALES_WITH_REGION))
     assert _model_metric_names(document) == ["Other Target"]
     assert not _dataset(document, "Sales").get("metrics")
-    assert _dialects(document["metrics"][0])["OSSIE_SQL_2026"] == sql
+    assert _sql(document["metrics"][0]) == sql
 
 
 def test_a_filtered_measure_passes_the_ossie_validator():

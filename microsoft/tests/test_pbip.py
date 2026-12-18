@@ -333,14 +333,17 @@ def test_cli_import_translation_preserves_dax_and_adds_sql_only_when_requested(
     assert main(args) == 0
     document = yaml.safe_load(capsys.readouterr().out)
     metric = next(item for item in _all_metrics(document) if item["name"] == "Total Sales")
+    expression = metric["expression"]
     dialects = {
         item["dialect"]: item["expression"]
-        for item in metric["expression"]["nonportable_dialects"]
+        for item in expression.get("nonportable_dialects", [])
     }
     expected = {"DAX": "SUM ( Sales[Amount] )"}
     if translate_dax:
         # Total Sales reads only its own table, so it is a metric of the Sales dataset.
-        expected["OSSIE_SQL_2026"] = "SUM(Amount)"
+        assert expression["sql"] == "SUM(Amount)"
+    else:
+        assert "sql" not in expression
     assert dialects == expected
 
 
@@ -351,10 +354,12 @@ def test_project_api_translates_measures_with_the_existing_converter(tmp_path, m
     )
     document = yaml.safe_load(import_powerbi_project(root / "mini.pbip", translate_dax=True))
     metric = next(item for item in _all_metrics(document) if item["name"] == "Total Sales")
-    assert metric["expression"]["nonportable_dialects"] == [
-        {"dialect": "OSSIE_SQL_2026", "expression": "SUM(Amount)"},
-        {"dialect": "DAX", "expression": "SUM ( Sales[Amount] )"},
-    ]
+    assert metric["expression"] == {
+        "sql": "SUM(Amount)",
+        "nonportable_dialects": [
+            {"dialect": "DAX", "expression": "SUM ( Sales[Amount] )"},
+        ],
+    }
 
 
 # --- follow-ups from the #26 review ------------------------------------------

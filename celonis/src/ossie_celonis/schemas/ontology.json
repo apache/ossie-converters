@@ -30,7 +30,7 @@
       "uniqueItems": true,
       "description": "Expressions that constrain the population of this ontology"
     },
-    "ontology": {
+    "concepts": {
       "type": "array",
       "items": {
         "$ref": "#/$defs/OntologyComponent"
@@ -62,7 +62,7 @@
   "required": [
     "version",
     "name",
-    "ontology"
+    "concepts"
   ],
   "additionalProperties": false,
   "$defs": {
@@ -75,7 +75,7 @@
       "type": "object",
       "description": "Ontology component that defines a single concept and any relationships that are keyed primarily by that concept",
       "properties": {
-        "concept": {
+        "name": {
           "type": "string",
           "minLength": 1,
           "description": "Unique name of the concept defined by this component"
@@ -138,7 +138,7 @@
         }
       },
       "required": [
-        "concept",
+        "name",
         "type"
       ],
       "additionalProperties": false

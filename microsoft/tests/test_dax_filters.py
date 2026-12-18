@@ -135,7 +135,7 @@ def test_filtered_aggregates_translate(dax, sql):
         ("CALCULATE(CALCULATE(SUM('Sales'[Qty]), ALL('Sales')))", "removes filters"),
         ("CALCULATE(SUM('Sales'[Qty]), KEEPFILTERS('Sales'[Qty] > 1, 'Sales'[Qty] < 9))",
          "KEEPFILTERS takes one filter"),
-        ("CALCULATE(SUM('Sales'[Qty]), TRUE())", "filter argument is a later tier"),
+        ("CALCULATE(SUM('Sales'[Qty]), TRUE())", "filter argument reads no column"),
         ("CALCULATE(SUM('Sales'[Qty]), FILTER('Sales'))", "FILTER takes a table and a condition"),
         ("CALCULATE(SUM('Sales'[Qty]), FILTER('Sales', 1 > 0))", "reads no column of 'Sales'"),
         ("CALCULATE(SUM('Sales'[Qty]), KEEPFILTERS(-'Sales'[Qty] > 1))", "unary"),
@@ -256,7 +256,9 @@ def test_a_filter_on_another_table_is_refused_in_a_dataset_metric(dax, reason):
     assert reason in why, why
 
 
-def test_a_filter_on_a_field_that_cannot_be_written_bare_is_refused_in_a_dataset_metric():
+def test_a_filter_on_a_field_that_needs_quoting_is_quoted_in_a_dataset_metric():
+    # A name with a space or a reserved word is quoted in the dataset-scoped metric, not
+    # refused, as the portable form has no bare spelling for it.
     def names(table, column):
         model = {
             ("Sales", "Amount"): ("Sales", "Amount", "Decimal"),
@@ -269,9 +271,9 @@ def test_a_filter_on_a_field_that_cannot_be_written_bare_is_refused_in_a_dataset
         "CALCULATE(SUM('Sales'[Amount]), KEEPFILTERS('Sales'[Sub Region] = \"EU\"))",
         names, None, dataset="Sales",
     )
-    assert result is None and "needing SQL quoting" in why, why
+    assert result == "(SUM(Amount) FILTER (WHERE COALESCE(\"Sub Region\", '') ILIKE 'EU'))", why
     result, why = translate_measure(
         "CALCULATE(SUM('Sales'[Amount]), KEEPFILTERS('Sales'[Order] = \"EU\"))",
         names, None, dataset="Sales",
     )
-    assert result is None and "reserved word" in why, why
+    assert result == "(SUM(Amount) FILTER (WHERE COALESCE(\"Order\", '') ILIKE 'EU'))", why

@@ -178,6 +178,10 @@ the top-level `sql`, then `ANSI_SQL`. A `nonportable_dialects` entry labelled
 so the export does not read it. When none of these is present, the export
 takes the first dialect offered and reports `DIALECT_UNAVAILABLE`.
 
+With `export --dialect POSTGRES`, division in top-level `sql` uses a numeric
+factor to keep the fractional part of integer quotients. For example, `5 / 2`
+gives `2.5`. Explicit PostgreSQL expressions keep their original arithmetic.
+
 The import qualifies bare column references with SQLGlot's parser for the
 selected warehouse dialect, without reformatting the SQL. Cast types, date
 parts, function names, literals, comments, and already-qualified references
@@ -189,6 +193,19 @@ For `export --dialect POSTGRES`, the converter rewrites top-level
 `EXTRACT(DAYOFWEEK FROM d)` and `DATE_PART('dayofweek', d)` to use
 PostgreSQL's `isodow` part (Monday = 1, Sunday = 7). An explicit PostgreSQL
 expression still wins. Warehouse expressions keep their original text.
+
+With the same option, portable calls to `YEAR`, `QUARTER`, `MONTH`, `DAY`, `DAYOFYEAR`,
+`HOUR`, `MINUTE` and `SECOND` in top-level `sql` use `EXTRACT`. For example,
+`DAYOFYEAR(d)` becomes `EXTRACT(DOY FROM d)`. `SECOND(d)` uses
+`FLOOR(EXTRACT(SECOND FROM d))` to discard fractional seconds.
+
+With `export --dialect POSTGRES`, portable `ROUND(x, d)` casts the value to
+unbounded `NUMERIC` because PostgreSQL has no two-argument floating-point
+overload. One-argument calls and explicit PostgreSQL expressions are unchanged.
+
+For PostgreSQL, portable `GREATEST` and `LEAST` return NULL when any input
+is NULL. Explicit PostgreSQL expressions keep native behavior. Calls with
+random values or unknown functions are left alone to avoid evaluating them twice.
 
 ## Input shape
 
@@ -232,9 +249,17 @@ document won't see.
 or the dataset-scoped `SUM(AMOUNT)` can bind to a field declared as `amount`.
 The exporter tries the exact name first, then a unique case-insensitive match.
 An explicit `SUM(source.AMOUNT)` still reads the underlying column.
-On import, a field named `source` hides that qualifier. If a raw column
-would require it, the importer keeps the metric at model scope and reports
-`SOURCE_FIELD_COLLISION` because the metric may read the calculated dimension.
+On import, when a calculated dimension is also named `amount`, a model metric
+over `${TABLE}.amount` uses `source.amount` at dataset scope. For example,
+`SUM(${TABLE}.amount) + 1` becomes `SUM(source.amount) + 1`. A reference to
+`${amount}` alone still uses the dimension. On export, `SUM(DISTINCT ...)` and
+`AVG(DISTINCT ...)` over source columns keep their SQL as `number` metrics
+when there are no Lightdash `distinct_keys`.
+
+When a field named `source` hides the qualifier, the importer skips the metric
+and reports `SOURCE_FIELD_COLLISION`. It reports `SOURCE_METRIC_UNSUPPORTED`
+and skips expressions that cannot safely use dataset scope, including mixed
+references, windows, subqueries and model metrics that inline a source metric.
 
 **Scope of metric names.** Lightdash scopes metric names per model and Ossie
 per semantic model, and most Lightdash projects have a `count` on several

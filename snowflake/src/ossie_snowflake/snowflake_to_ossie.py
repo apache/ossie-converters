@@ -393,12 +393,8 @@ def _convert_named_expr(entry, kind, qualify_with=None, sibling_renames=None):
             expr, qualify_with, name, sibling_renames=other_sibling_renames
         )
 
-    # Ossie is a hub, and every exporter picks its own dialect, then ANSI_SQL,
-    # then OSSIE_SQL_2026, dropping any field labelled with none of them. A
-    # SNOWFLAKE-only label therefore does not merely lose fidelity downstream, it
-    # deletes the field from every other spoke, so expressions that are provably
-    # standard SQL are labelled ANSI_SQL and the label is narrowed only for SQL
-    # this converter cannot vouch for.
+    # A converter that only reads ANSI_SQL drops SNOWFLAKE-only expressions.
+    # Use ANSI_SQL when we can establish that the SQL is portable.
     if is_portable_sql(expr):
         dialect = DIALECT_ANSI
     else:
