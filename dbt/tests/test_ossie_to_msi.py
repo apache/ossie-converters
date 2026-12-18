@@ -1092,6 +1092,97 @@ def _doc_with_metric_expression(expression: OssieExpression) -> OssieSemanticMod
     )
 
 
+def _postgres_field(sql, dialect=OssieDialect.POSTGRES, override=None, *, datatype="Decimal"):
+    expression = {"sql": sql}
+    if override is not None:
+        expression["nonportable_dialects"] = [{"dialect": "POSTGRES", "expression": override}]
+    document = OssieSemanticModel.model_validate({
+        "version": "0.3.0.dev0",
+        "name": "sample",
+        "datasets": [{"name": "events", "source": "public.events", "fields": [
+            {"name": "result", "datatype": datatype, "dimension": {}, "expression": expression},
+        ]}],
+    })
+    model = OssieToMSIConverter(dialect=dialect).convert(document).output.semantic_models[0]
+    return model.dimensions[0].expr
+
+
+@pytest.mark.parametrize("function", ["GREATEST", "LEAST"])
+def test_postgres_portable_comparison_propagates_null(function):
+    sql = f"{function}(x, y, z)"
+    guard = "x IS NULL OR y IS NULL OR z IS NULL"
+    assert _postgres_field(sql) == f"CASE WHEN {guard} THEN NULL ELSE {sql} END"
+    assert _postgres_field(sql, override=sql) == sql
+    assert _postgres_field(sql, OssieDialect.SNOWFLAKE) == sql
+
+
+@pytest.mark.parametrize(("function", "other"), [("GREATEST", "TRUE"), ("LEAST", "FALSE")])
+@pytest.mark.parametrize("operand", ["NOT CAST(NULL AS BOOLEAN)", "NOT TRUE", "NOT FALSE", "NOT (x OR y)"])
+def test_postgres_comparison_checks_the_whole_negated_argument(function, other, operand):
+    sql = f"{function}({operand}, {other})"
+    assert _postgres_field(sql, datatype="Boolean") == (
+        f"CASE WHEN ({operand}) IS NULL OR {other} IS NULL THEN NULL ELSE {sql} END"
+    )
+    assert _postgres_field(sql, override=sql, datatype="Boolean") == sql
+    assert _postgres_field(sql, OssieDialect.SNOWFLAKE, datatype="Boolean") == sql
+
+
+def test_postgres_nested_comparison_groups_predicates():
+    sql = "GREATEST(x, LEAST(y IS NULL, NOT z))"
+    assert _postgres_field(sql, datatype="Boolean") == (
+        "CASE WHEN x IS NULL OR (y IS NULL) IS NULL OR (NOT z) IS NULL "
+        f"THEN NULL ELSE {sql} END"
+    )
+
+
+def test_postgres_nested_comparison_checks_every_input():
+    sql = _postgres_field("GREATEST(LEAST(x, z), y)")
+    assert sql == "CASE WHEN x IS NULL OR z IS NULL OR y IS NULL THEN NULL ELSE GREATEST(LEAST(x, z), y) END"
+
+
+@pytest.mark.parametrize("sql", [
+    "'GREATEST(x, y)'", "custom.least(x, y)", '"greatest"(x, y)', "GREATEST(RANDOM(), x)",
+])
+def test_postgres_comparison_leaves_other_calls_alone(sql):
+    assert _postgres_field(sql) == sql
+
+
+@pytest.mark.parametrize("function", ["GREATEST", "LEAST"])
+def test_postgres_aggregate_over_portable_comparison_field(function):
+    field = OssieField(name="larger", expression=OssieExpression(sql=f"{function}(x, z)"))
+    doc = _ossie_doc(
+        datasets=[_ossie_dataset("orders", fields=[field])],
+        metrics=[OssieMetric(name="total", expression=OssieExpression(sql="SUM(orders.larger)"))],
+    )
+    result = OssieToMSIConverter(dialect=OssieDialect.POSTGRES).convert(doc)
+    assert result.output.metrics[0].type_params.expr == (
+        f"(CASE WHEN x IS NULL OR z IS NULL THEN NULL ELSE {function}(x, z) END)"
+    )
+
+
+def test_postgres_comparison_in_aggregate():
+    expr = OssieExpression(sql="SUM(GREATEST(orders.amount, 0))")
+    result = OssieToMSIConverter(dialect=OssieDialect.POSTGRES).convert(_doc_with_metric_expression(expr))
+    assert result.output.metrics[0].type_params.expr == (
+        "CASE WHEN amount IS NULL OR 0 IS NULL THEN NULL ELSE GREATEST(amount, 0) END"
+    )
+
+
+@pytest.mark.parametrize("function", ["GREATEST", "LEAST"])
+def test_postgres_round_keeps_the_null_guard_on_a_comparison(function):
+    sql = f"ROUND({function}(x, NULL), 1)"
+    guarded = f"CASE WHEN x IS NULL OR NULL IS NULL THEN NULL ELSE {function}(x, NULL) END"
+    assert _postgres_field(sql) == f"ROUND(CAST({guarded} AS NUMERIC), 1)"
+    assert _postgres_field(sql, override=sql) == sql
+
+
+def test_postgres_comparison_preserves_surrounding_sql():
+    sql = 'GREATEST(x, y) + "greatest"(z, 1) /* untouched */'
+    assert _postgres_field(sql) == (
+        'CASE WHEN x IS NULL OR y IS NULL THEN NULL ELSE GREATEST(x, y) END + "greatest"(z, 1) /* untouched */'
+    )
+
+
 class TestOssieToMSIDialectSelection:
     def test_the_top_level_sql_wins_over_a_vendor_dialect(self) -> None:
         doc = _doc_with_metric_expression(_multi_dialect_expr(_SNOWFLAKE_METRIC, sql=_PORTABLE_SQL_METRIC))
@@ -2186,6 +2277,73 @@ def test_key_roles_keep_field_names_and_source_expressions(upper: bool, reverse:
     [back] = MSIToOssieConverter().convert(manifest).output.relationships
     assert (back.from_dataset, back.to) == ("orders", "customers")
     assert back.from_columns == back.to_columns == ["customer_id"]
+
+
+def _postgres_division_field(sql, dialect=OssieDialect.POSTGRES, override=None):
+    expression = {"sql": sql}
+    if override is not None:
+        expression["nonportable_dialects"] = [{"dialect": "POSTGRES", "expression": override}]
+    document = OssieSemanticModel.model_validate({
+        "version": "0.3.0.dev0",
+        "name": "sample",
+        "datasets": [{"name": "events", "source": "public.events", "fields": [
+            {"name": "result", "datatype": "Decimal", "dimension": {}, "expression": expression},
+        ]}],
+    })
+    model = OssieToMSIConverter(dialect=dialect).convert(document).output.semantic_models[0]
+    return model.dimensions[0].expr
+
+
+@pytest.mark.parametrize(("sql", "expected"), [
+    ("x / y", "x * CAST(1 AS NUMERIC) / y"),
+    ("ROUND(x / y, 0)", "ROUND(CAST(x * CAST(1 AS NUMERIC) / y AS NUMERIC), 0)"),
+    ("x / (y / z)", "x * CAST(1 AS NUMERIC) / (y * CAST(1 AS NUMERIC) / z)"),
+    ("x / y / z", "x * CAST(1 AS NUMERIC) / y * CAST(1 AS NUMERIC) / z"),
+    ("x /* / */ / NULLIF(y, 0)", "x /* / */ * CAST(1 AS NUMERIC) / NULLIF(y, 0)"),
+    ("'a/b'", "'a/b'"),
+    ('"a/b"', '"a/b"'),
+    ("x % y", "x % y"),
+])
+def test_postgres_portable_true_division(sql, expected):
+    assert _postgres_division_field(sql) == expected
+    assert _postgres_division_field(sql, override=sql) == sql
+    assert _postgres_division_field(sql, OssieDialect.SNOWFLAKE) == sql
+
+
+def test_postgres_division_in_ratio_inputs_preserves_ratio():
+    expr = OssieExpression(sql="SUM(orders.amount / 2) / NULLIF(SUM(orders.amount), 0)")
+    result = OssieToMSIConverter(dialect=OssieDialect.POSTGRES).convert(_doc_with_metric_expression(expr))
+    numerator, denominator, ratio = result.output.metrics
+    assert numerator.type_params.expr == "amount * CAST(1 AS NUMERIC) / 2"
+    assert denominator.type_params.expr == "amount"
+    assert ratio.type == MetricType.RATIO
+
+
+def test_postgres_division_in_a_rounded_ratio_input():
+    expr = OssieExpression(sql="SUM(ROUND(orders.amount / 2, 1)) / SUM(orders.amount)")
+    result = OssieToMSIConverter(dialect=OssieDialect.POSTGRES).convert(_doc_with_metric_expression(expr))
+    numerator, denominator, ratio = result.output.metrics
+    assert numerator.type_params.expr == "ROUND(CAST(amount * CAST(1 AS NUMERIC) / 2 AS DECIMAL), 1)"
+    assert denominator.type_params.expr == "amount"
+    assert ratio.type == MetricType.RATIO
+
+
+def test_postgres_division_preserves_nested_ratio_metrics():
+    expr = OssieExpression(sql="(SUM(orders.amount) / COUNT(orders.amount)) / SUM(orders.amount)")
+    result = OssieToMSIConverter(dialect=OssieDialect.POSTGRES).convert(_doc_with_metric_expression(expr))
+    assert [metric.type for metric in result.output.metrics] == [
+        MetricType.SIMPLE, MetricType.SIMPLE, MetricType.RATIO, MetricType.SIMPLE, MetricType.RATIO
+    ]
+
+
+def test_postgres_division_in_expanded_field():
+    field = OssieField(name="rate", expression=OssieExpression(sql="x / y"))
+    doc = _ossie_doc(
+        datasets=[_ossie_dataset("orders", fields=[field])],
+        metrics=[OssieMetric(name="average", expression=OssieExpression(sql="AVG(orders.rate)"))],
+    )
+    result = OssieToMSIConverter(dialect=OssieDialect.POSTGRES).convert(doc)
+    assert result.output.metrics[0].type_params.expr == "(x * CAST(1 AS DECIMAL(38, 0)) / y)"
 
 
 class TestJoinedFilterConditions:

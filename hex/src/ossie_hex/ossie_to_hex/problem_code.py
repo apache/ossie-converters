@@ -19,6 +19,7 @@ from typing import Literal
 
 ExportProblemCode = Literal[
     "ai-context",
+    "categorization",
     "composite-primary-key",
     "composite-unique-key",
     "custom-extensions",
@@ -33,6 +34,7 @@ ExportProblemCode = Literal[
 
 EXPORT_PROBLEM_SUMMARIES: dict[ExportProblemCode, str] = {
     "ai-context": "AI context is not preserved in Hex and was dropped.",
+    "categorization": "Categorization is not supported in Hex and was dropped.",
     "composite-primary-key": (
         "Composite primary keys are not supported in Hex and were dropped."
     ),

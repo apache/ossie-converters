@@ -49,13 +49,16 @@ from ossie_lightdash.converter_issues import (
 )
 from ossie_lightdash.datatype_utils import datatype_to_lightdash_type, is_temporal
 from ossie_lightdash.expression_utils import (
+    has_source_column,
     is_column_reference,
     ossie_sql_to_lightdash,
     parse_aggregation,
-    postgres_weekday_sql,
+    postgres_date_part_sql,
     qualifier_of,
     qualify_bare_columns,
+    postgres_division_sql,
     referenced_datasets,
+    postgres_comparison_sql,
     postgres_round_sql,
     references_omitted_field,
     strip_qualifier,
@@ -284,9 +287,17 @@ class OssieToLightdashConverter:
         by_dialect = {entry.dialect: entry.expression for entry in alternatives}
         if self._dialect in by_dialect:
             return by_dialect[self._dialect]
+        if self._dialect == OssieDialect.POSTGRES and expression.sql is not None:
+            sql = postgres_comparison_sql(expression.sql)
+            if sql != expression.sql:
+                # Keep the guarded call in the portable path for other PostgreSQL rewrites.
+                expression = expression.model_copy(update={"sql": sql})
+
         if expression.sql is not None:
+            if self._dialect == OssieDialect.POSTGRES and "/" in expression.sql:
+                expression = expression.model_copy(update={"sql": postgres_division_sql(expression.sql)})
             if self._dialect == OssieDialect.POSTGRES:
-                return postgres_round_sql(postgres_weekday_sql(expression.sql))
+                return postgres_round_sql(postgres_date_part_sql(expression.sql))
             return expression.sql
         if legacy is not None and legacy in by_dialect:
             return by_dialect[legacy]
@@ -721,6 +732,16 @@ class OssieToLightdashConverter:
         # with raw SQL.
         target_column: Optional[str] = None
         parsed = parse_aggregation(expression)
+        # Lightdash's keyed aggregates require distinct_keys. SQL DISTINCT
+        # over source values has no such key, so keep the complete formula.
+        if (
+            scope_dataset is not None
+            and parsed is not None
+            and parsed.lightdash_type in ("sum_distinct", "average_distinct")
+            and not extension_data.get("distinct_keys")
+            and has_source_column(parsed.inner)
+        ):
+            parsed = None
         if parsed is not None:
             definition["type"] = parsed.lightdash_type
             inner = parsed.inner

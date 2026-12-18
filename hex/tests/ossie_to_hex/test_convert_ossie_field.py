@@ -57,21 +57,29 @@ def test_preserve_name(ctx: ExportContext) -> None:
     assert not ctx.problems
 
 
-def test_preserve_label_description(ctx: ExportContext) -> None:
-    label = "Foo"
+def test_preserve_description(ctx: ExportContext) -> None:
     description = "Foo bar baz"
-    foo = Quick.field(
-        "foo",
-        "String",
-        "foo",
-        label=label,
-        description=description,
-    )
+    foo = Quick.field("foo", "String", "foo", description=description)
     result = convert_ossie_field(foo, ctx=ctx)
     assert result is not None
-    assert result.name == label
     assert result.description == description
     assert not ctx.problems
+
+
+def test_preserve_display_name(ctx: ExportContext) -> None:
+    foo = Quick.field("foo", "String", "foo", display_name="Foobar")
+    result = convert_ossie_field(foo, ctx=ctx)
+    assert result is not None
+    assert result.name == "Foobar"
+    assert not ctx.problems
+
+
+def test_warns_about_label(ctx: ExportContext) -> None:
+    foo = Quick.field("foo", "String", "foo", label="Foobar")
+    result = convert_ossie_field(foo, ctx=ctx)
+    assert result is not None
+    assert result.name == "Foo"
+    assert problems_snapshot(ctx.problems) == snapshot("[WARNING] Not supported")
 
 
 def test_hidden_field_is_internal(ctx: ExportContext) -> None:

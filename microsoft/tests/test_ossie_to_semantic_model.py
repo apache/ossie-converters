@@ -685,19 +685,17 @@ def test_an_ossie_sql_concatenation_becomes_a_calculated_column():
         {
             "name": "FirstName",
             "datatype": "String",
-            "expression": make_expression("customer_name", "OSSIE_SQL_2026"),
+            "expression": {"sql": "customer_name"},
         },
         {
             "name": "LastName",
             "datatype": "String",
-            "expression": make_expression("customer_last_name", "OSSIE_SQL_2026"),
+            "expression": {"sql": "customer_last_name"},
         },
         {
             "name": "FullName",
             "datatype": "String",
-            "expression": make_expression(
-                "customer_name || ' ' || customer_last_name", "OSSIE_SQL_2026"
-            ),
+            "expression": {"sql": "customer_name || ' ' || customer_last_name"},
         },
     ]
 
@@ -706,7 +704,10 @@ def test_an_ossie_sql_concatenation_becomes_a_calculated_column():
     assert _annotation(column, "OssieExpressionDialect") == "OSSIE_SQL_2026"
 
 
-def test_an_ossie_sql_calculated_column_wins_over_a_vendor_expression():
+def test_an_ossie_sql_entry_beside_a_vendor_expression_is_opaque():
+    # apache/ossie#868: the OSSIE_SQL_2026 entry is not read, so the vendor entry is the
+    # only readable form. It is exported as a placeholder, with both entries kept as
+    # annotations, instead of the opaque text being translated.
     semantic_model = _minimal()
     field = {"name": "Label", "datatype": "String"}
     field["expression"] = {
@@ -717,9 +718,37 @@ def test_an_ossie_sql_calculated_column_wins_over_a_vendor_expression():
     }
     semantic_model["datasets"][0]["fields"].append(field)
 
-    column = _column(_table(_convert(semantic_model), "T"), "Label")
-    assert column["expression"] == "'T'[C] & \" suffix\""
-    assert _annotation(column, "OssieExpressionDialect") == "OSSIE_SQL_2026"
+    with pytest.warns(UserWarning, match="a 'BIGQUERY' expression could not be translated"):
+        bim = _convert(semantic_model)
+    column = _column(_table(bim, "T"), "Label")
+    assert column["expression"] == "BLANK()"
+    assert _annotation(column, "OssieExpressionDialect") == "BIGQUERY"
+    assert _annotation(column, "OssieExpression") == "UNSUPPORTED(c)"
+
+
+@pytest.mark.parametrize(
+    "expression",
+    [
+        {"nonportable_dialects": [{"dialect": "OSSIE_SQL_2026", "expression": "amount * 2"}]},
+        {"nonportable_dialects": [{"dialect": "OSSIE_SQL_2026", "expression": "amount"}]},
+    ],
+)
+def test_a_field_whose_only_expression_is_opaque_is_not_a_plain_column(expression):
+    # Without a readable form the field must not fall through to a sourceColumn named
+    # after the field: "amount" here would silently drop the "* 2".
+    semantic_model = _minimal()
+    semantic_model["datasets"][0]["fields"] = [
+        {"name": "amount", "datatype": "Decimal", "expression": expression}
+    ]
+
+    with pytest.warns(UserWarning, match="a 'OSSIE_SQL_2026' expression could not be translated"):
+        bim = _convert(semantic_model)
+    column = _column(_table(bim, "T"), "amount")
+    assert "sourceColumn" not in column
+    assert column["expression"] == "BLANK()"
+    assert _annotation(column, "OssieExpression") == expression["nonportable_dialects"][0][
+        "expression"
+    ]
 
 
 def _customer_name_model(expression):
@@ -1429,8 +1458,9 @@ def test_a_supported_sql_aggregate_is_translated_to_dax(sql, dax):
     assert _metric_dax(sql) == dax
 
 
-def test_an_ossie_sql_metric_is_translated_to_dax():
-    assert _metric_dax("SUM(c)", "OSSIE_SQL_2026") == "SUM('T'[C])"
+def test_an_ossie_sql_metric_entry_is_opaque_and_not_translated():
+    # apache/ossie#868: the entry is kept as a placeholder, not read as SQL.
+    assert _metric_dax("SUM(c)", "OSSIE_SQL_2026") == "BLANK()"
 
 
 def _metric_dax_for(expression):
@@ -1528,11 +1558,11 @@ def test_a_non_string_portable_sql_form_is_rejected():
     [
         (
             [
-                {"dialect": "BIGQUERY", "expression": "SUM(c + c)"},
-                {"dialect": "OSSIE_SQL_2026", "expression": "SUM(c)"},
+                {"dialect": "BIGQUERY", "expression": "SUM(c)"},
+                {"dialect": "OSSIE_SQL_2026", "expression": "MIN(c)"},
             ],
             "SUM('T'[C])",
-            "OSSIE_SQL_2026",
+            "BIGQUERY",
         ),
         (
             [
@@ -1652,7 +1682,9 @@ def _sql_form(expression):
     return {"sql": text}
 
 
-@pytest.mark.parametrize("form", ["ANSI_SQL", "OSSIE_SQL_2026", "sql"])
+# An OSSIE_SQL_2026 dialect entry is opaque (apache/ossie#868) and is not a form this
+# converter reads; the portable form is the top-level `sql`, covered by "sql" below.
+@pytest.mark.parametrize("form", ["ANSI_SQL", "sql"])
 def test_all_tpcds_example_metrics_translate_to_dax(form, tpcds_osi):
     ossie = tpcds_osi
     elements = [field for dataset in ossie["datasets"] for field in dataset["fields"]]

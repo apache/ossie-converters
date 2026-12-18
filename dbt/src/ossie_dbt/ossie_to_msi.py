@@ -41,10 +41,12 @@ from ossie_dbt.expression_utils import (
     _extract_agg_info,
     _contains_distinct_row_count,
     _get_dataset_qualifier,
+    postgres_comparison_sql,
     _is_constant_expr,
     postgres_round_sql,
     _strip_qualifier,
     _try_parse_ratio,
+    postgres_division_sql,
 )
 
 from metricflow_semantic_interfaces.implementations.element_config import (
@@ -471,7 +473,7 @@ class OssieToMSIConverter:
             if selected is None:
                 issues.append(ConverterIssue(ConverterIssueType.UNSUPPORTED_FIELD_EXPRESSION, field.name))
                 continue
-            expr = selected.expression
+            expr = self._field_sql(field.expression, selected)
             issues.extend(
                 self._classify_field(
                     field,
@@ -723,6 +725,7 @@ class OssieToMSIConverter:
                     metric.description,
                     ossie_sm.datasets,
                     dialect,
+                    portable_postgres=self._uses_portable_postgres(metric.expression),
                     taken_names=reserved_names,
                     config=config,
                     agg_time_dimension=self._agg_time_dimension_from_extensions(metric.nonportable_extensions),
@@ -756,6 +759,7 @@ class OssieToMSIConverter:
         datasets: List[OssieDataset],
         dialect: str = "",
         *,
+        portable_postgres: bool = False,
         taken_names: Optional[Set[str]] = None,
         config: Optional[PydanticSemanticLayerElementConfig] = None,
         agg_time_dimension: Optional[str] = None,
@@ -780,6 +784,10 @@ class OssieToMSIConverter:
         agg_result = _extract_agg_info(expr_str, dialect)
         if agg_result is not None:
             agg, col, percentile, use_discrete = agg_result
+            # Only scalar inputs use SQL division. MetricFlow handles the
+            # quotients between aggregates, including nested RATIO metrics.
+            if portable_postgres:
+                col = postgres_division_sql(col)
             is_row_count = agg is AggregationType.COUNT and col == ROW_COUNT_EXPR
             if is_row_count or (agg is AggregationType.SUM and _is_constant_expr(col)):
                 # A constant, not a column: it must not go through the column → dataset lookup.
@@ -832,11 +840,11 @@ class OssieToMSIConverter:
             # would duplicate it on the next dbt -> Ossie pass.
             num_metrics = self._convert_metric(
                 num_name, num_expr, None, datasets, dialect,
-                taken_names=taken_names, agg_time_dimension=agg_time_dimension,
+                portable_postgres=portable_postgres, taken_names=taken_names, agg_time_dimension=agg_time_dimension,
             )
             den_metrics = self._convert_metric(
                 den_name, den_expr, None, datasets, dialect,
-                taken_names=taken_names, agg_time_dimension=agg_time_dimension,
+                portable_postgres=portable_postgres, taken_names=taken_names, agg_time_dimension=agg_time_dimension,
             )
             ratio_metric = PydanticMetric(
                 name=name,
@@ -911,6 +919,20 @@ class OssieToMSIConverter:
             )
         return owners.pop()
 
+    def _uses_portable_postgres(self, expression: OssieExpression) -> bool:
+        # A portable ROUND can already have been rendered as PostgreSQL.
+        # Check which input was selected, not the dialect of the result.
+        return (
+            self._dialect == OssieDialect.POSTGRES
+            and expression.sql is not None
+            and not any(item.dialect == self._dialect for item in expression.nonportable_dialects or [])
+        )
+
+    def _field_sql(self, expression: OssieExpression, selected: OssieDialectExpression) -> str:
+        if self._uses_portable_postgres(expression):
+            return postgres_division_sql(selected.expression)
+        return selected.expression
+
     def _expand_metric_fields(self, sql: str, dataset: OssieDataset, dialect: str) -> str:
         """Replace logical field names with source SQL before writing a dbt metric."""
         fields = {field.name: field for field in dataset.fields or []}
@@ -931,7 +953,7 @@ class OssieToMSIConverter:
                 raise _UnsupportedMetricExpression(f"Field {field.name!r} has no SQL expression")
             try:
                 reader = self._sql_dialect(expression.dialect)
-                source = sqlglot.parse_one(expression.expression, read=reader)
+                source = sqlglot.parse_one(self._field_sql(field.expression, expression), read=reader)
             except sqlglot.errors.SqlglotError as exc:
                 raise _UnsupportedMetricExpression(f"Cannot parse source SQL for {field.name!r}") from exc
             if source == column:
@@ -1034,6 +1056,8 @@ class OssieToMSIConverter:
 
         if ossie_sql_expr is not None:
             if self._dialect == OssieDialect.POSTGRES:
+                sql = postgres_comparison_sql(ossie_sql_expr.expression)
+                ossie_sql_expr = ossie_sql_expr.model_copy(update={"expression": sql})
                 sql = postgres_round_sql(ossie_sql_expr.expression)
                 if sql != ossie_sql_expr.expression:
                     # The Snowflake reader gives a bare NUMERIC cast scale zero.

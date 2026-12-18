@@ -680,8 +680,10 @@ when fewer than two non-blank rows remain, where SQL yields NULL or 0.
 `ANSI_SQL`, `OSSIE_SQL_2026`, `SNOWFLAKE`, `DATABRICKS` and `BIGQUERY` expressions are
 parsed; `MDX`, `TABLEAU` and `MAQL` are not SQL and are not attempted.
 For multi-dialect expressions, export prefers `DAX`, then the portable `sql` form (read
-as `OSSIE_SQL_2026`), then an `ANSI_SQL` entry, then an `OSSIE_SQL_2026` entry, then
-another readable SQL dialect. The `sql` form ranks above the `nonportable_dialects` entries because
+as `OSSIE_SQL_2026`), then an `ANSI_SQL` entry, then another readable SQL dialect. An
+`OSSIE_SQL_2026` entry in `nonportable_dialects` is opaque (apache/ossie#868) and is never
+read: a field or metric whose only expression is one is exported as a placeholder with the
+text kept in annotations. The `sql` form ranks above the `nonportable_dialects` entries because
 the spec makes it the primary form, so a stale `ANSI_SQL` copy next to an edited `sql`
 is not exported. It does not try another
 dialect after a selected expression fails translation: the failure is reported
@@ -776,6 +778,10 @@ TRUE and FALSE included, as `COUNTA` does. An empty table gives 0 where DAX give
 convention `COUNTX` already follows. Under a filter `COUNTAX` is refused, as `COUNTX` is: over no
 matching row SQL counts 0 where DAX returns BLANK.
 
+`MOD` and `QUOTIENT` are translated only for a nonzero literal divisor, signed or not: DAX
+raises an error for a zero divisor, where SQL engines return NULL, so `MOD(x, 3)`
+translates and `MOD(x, [Col])` or `MOD(5, 0)` is refused with that reason.
+
 Refused, each with its reason: `ODD` (the reference does not say what `ODD(0)` returns),
 `ATAN2` (it has no page in the DAX function reference), the hyperbolic functions (the spec
 has none, and the exponential form overflows and cancels), `COT`, `COTH`, `ACOT`, `ACOTH`
@@ -798,8 +804,8 @@ the spec's `CONTAINS` leaves the case of its match to the engine's collation); `
 `TIMEVALUE` (parsed under the model's locale); `TIME` (rolls its parts over and returns a DAX
 datetime); `TODAY`, `NOW`, `UTCTODAY` and `UTCNOW` (a time zone the spec does not define);
 `SELECTEDVALUE`, `FIRSTDATE` and `LASTDATE` (they read the filter context, or are
-time-intelligence functions); `RELATED` (it follows a relationship to another table, a later
-tier, as a column of another table is); and
+time-intelligence functions); `RELATED` (it reaches a field through a relationship, which the
+spec does not define yet, as a column of another table needs it); and
 `PATHCONTAINS`, `PATHITEM`, `PATHITEMREVERSE` and `PATHLENGTH` (they read a parent-child path
 encoding the spec does not define).
 

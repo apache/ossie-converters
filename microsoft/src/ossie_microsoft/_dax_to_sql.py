@@ -132,12 +132,14 @@ documented identity; SQL ``MOD`` takes the sign of the dividend); ``EVEN``, whic
 away from zero to an even integer, -> ``2 * SIGN(x) * CEIL(CAST(ABS(x) AS DOUBLE) / 2)``;
 ``ISO.CEILING(x)``, and ``ISO.CEILING(x, 1)``, -> ``CEIL(x)``; and ``SQRTPI(x)`` ->
 ``SQRT(x * PI())``. ``MOD``, ``QUOTIENT`` and ``EVEN`` force true division so an engine
-that truncates integer division gives the same result. Their domains are checked too,
-because DAX and SQL disagree outside them: ``SQRT`` and ``SQRTPI`` need a number known not
-to be negative, ``LN``, ``LOG10`` and ``LOG`` a number known to be positive (and a base
-that is a positive literal other than 1), and ``POWER`` a positive base or a positive
-whole-number literal exponent. "Known" means the sign follows from the expression: a
-literal, ``ABS(...)``, or a variable bound to one. Anything else is refused.
+that truncates integer division gives the same result. ``MOD`` and ``QUOTIENT`` are
+translated only for a nonzero literal divisor, signed or not, because DAX raises an error for
+a zero divisor where SQL engines return NULL. The domains of the other functions
+are checked too, because DAX and SQL disagree outside them: ``SQRT`` and ``SQRTPI`` need a
+number known not to be negative, ``LN``, ``LOG10`` and ``LOG`` a number known to be positive
+(and a base that is a positive literal other than 1), and ``POWER`` a positive base or a
+positive whole-number literal exponent. "Known" means the sign follows from the expression:
+a literal, ``ABS(...)``, or a variable bound to one. Anything else is refused.
 
 and text functions, again only for arguments that can never be BLANK (a text literal,
 ``COALESCE(x, "")``, a column that is not nullable), for the same reason: ``LEFT`` /
@@ -193,8 +195,9 @@ of its own table (row context). The same rules apply, plus:
   would round or truncate it. Overflow of the 64-bit range is not modelled.
 * Refused: an aggregate (in a calculated column it ranges over the whole table, which a
   field expression cannot express), a measure reference (evaluated with context
-  transition), a column of another table (needs ``RELATED``, a later tier), and a column
-  that is not text, number, boolean, date or datetime (a later tier). A ``dateTime``
+  transition), a column of another table (needs ``RELATED``, which the specification does
+  not define yet), and a column that is not text, number, boolean, date or datetime (a later
+  tier). A ``dateTime``
   column with a date-only format string is a date, as on import.
 
 Fixed-decimal rounding (not reproduced)
@@ -231,6 +234,8 @@ What is refused (and why, so the refusal is defensible)
   form), and ``AVERAGEA`` / ``MINA`` / ``MAXA`` (text counts as 0, ``TRUE`` as 1).
 * The ``/`` operator over anything but a non-zero literal: DAX returns Infinity or
   NaN when dividing by zero or BLANK, which has no portable form (``DIVIDE`` does).
+* ``MOD`` and ``QUOTIENT`` over a divisor that is not a nonzero literal: DAX raises an
+  error for a zero divisor, and SQL engines return NULL for it.
 * ``DIVIDE`` with an alternate result, ``^``, and ``-`` applied to an expression: later
   tiers.
 * ``SWITCH`` matching a value (``SWITCH(x, 1, "a", ...)``): how BLANK matches a value is
@@ -585,7 +590,8 @@ class _Translator:
             if node.table.upper() != self.row_table.upper():
                 raise _RefusedError(
                     f"'{node.table}'[{node.column}] is a column of another table; reading "
-                    "it from a calculated column needs RELATED, a later tier"
+                    "it from a calculated column needs RELATED, which the Apache Ossie "
+                    "specification does not define yet"
                 )
             return self.row_column(node.column)
         if isinstance(node, Column):
@@ -790,7 +796,8 @@ class _Translator:
         if node.table.upper() != self.iter_table.upper():
             raise _RefusedError(
                 f"'{node.table}'[{node.column}] is a column of another table than the "
-                f"iterated '{self.iter_table}'; reading it needs RELATED, a later tier"
+                f"iterated '{self.iter_table}'; reading it needs RELATED, which the Apache "
+                "Ossie specification does not define yet"
             )
         field, kind = self.resolve_column(node)
         self.reads += 1
@@ -1154,6 +1161,14 @@ class _Translator:
                     "floating point (with no significance, or 1, it rounds up to a whole "
                     "number, which is)"
                 )
+        if node.name in ("MOD", "QUOTIENT") and not _is_nonzero_literal(node.args[1]):
+            # DAX raises an error for a zero divisor; SQL engines return NULL (or raise), so
+            # the divisor must be a nonzero literal, signed or not (_is_nonzero_literal).
+            raise _RefusedError(
+                f"{node.name} with a divisor that may be zero: DAX raises an error for a zero "
+                "divisor, where SQL engines return NULL or raise an error (translated for a "
+                "nonzero literal divisor, signed or not)"
+            )
         args = [self.number(arg, variables) for arg in node.args]
         if any(arg.nullable for arg in args):
             raise _RefusedError(
@@ -1538,7 +1553,10 @@ class _Translator:
                 "per-row condition cannot express; KEEPFILTERS(...) keeps the outer filter "
                 "and is translated"
             )
-        raise _RefusedError("this CALCULATE filter argument is a later tier")
+        raise _RefusedError(
+            "this CALCULATE filter argument reads no column; only a condition on one table's "
+            "columns, given as FILTER(table, condition) or KEEPFILTERS(condition), is translated"
+        )
 
     def filter_table(self, call):
         """FILTER(table, condition) over a table named directly, as (table, condition)."""
@@ -1846,14 +1864,13 @@ _DATE_REFUSED = {
     "say which zone it uses, so the UTC form has no exact equivalent",
 }
 
-#: Functions that read the filter or row context, or a relationship, or a hierarchy path,
-#: refused for the reason each one needs. The translator has no filter context to read.
+#: Functions that read the filter or row context, or a hierarchy path, refused for the
+#: reason each one needs. The translator has no filter context to read. RELATED is not here:
+#: its refusal is the catalogue's SPEC-GAP reason, as the catalogue gives it.
 _CONTEXT_REFUSED = {
     "SELECTEDVALUE": "SELECTEDVALUE returns the one value of a column in the filter context, "
     "or an alternate result, so it depends on the filter context, which a metric expression "
     "does not have",
-    "RELATED": "RELATED follows a relationship to a column of another table, which is a "
-    "later tier (a column of another table is refused for the same reason)",
     "FIRSTDATE": "FIRSTDATE returns the first date of a dates column in the filter context, "
     "which a metric expression does not have (it is a time-intelligence function)",
     "LASTDATE": "LASTDATE returns the last date of a dates column in the filter context, which "
@@ -2110,7 +2127,7 @@ def _known_sign(node, variables):
     Only expressions whose sign follows from their syntax are known: a number literal, a
     unary + or - of one, ABS(...) (never negative), and a variable bound to one of these.
     ``variables`` maps a variable name to ``(expression, scope, filters)``, as in
-    ``variable``. Filters do not affect the sign of a syntactic expression.
+    ``variable``. A sign known from the syntax does not depend on the filters.
     """
     if isinstance(node, Number):
         value = float(node.text)
@@ -2175,6 +2192,13 @@ def _domain_refusal(node, variables):
                 "base, or a positive whole-number literal exponent)"
             )
     return None
+
+
+def _is_nonzero_literal(node):
+    """A nonzero numeric literal, optionally signed: the divisor MOD and QUOTIENT need."""
+    if isinstance(node, Unary) and node.op in ("+", "-"):
+        node = node.operand
+    return _is_nonzero_number(node)
 
 
 def _wrap(fragment, precedence, strict=False):

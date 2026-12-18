@@ -37,11 +37,10 @@ version: 0.3.0.dev0
 name: <model name>                 # required
 description: <model description>   # optional
 ai_context: { instructions: ... }  # optional, from ai_instructions / model
-ontology:                          # required, minItems 1
-  - concept:
-      name: <Entity>               # = OBML dataObject display name
-      type: EntityType
-      description: ...
+concepts:                          # required, minItems 1
+  - name: <Entity>                 # = OBML dataObject display name
+    type: EntityType
+    description: ...
     relationships:                 # outgoing joins keyed by this entity
       - name: <A>_to_<B>
         roles: [{ concept: <B> }]  # declaring concept (A) is the implicit first role
