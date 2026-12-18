@@ -297,3 +297,40 @@ def test_sqrtpi_of_a_column_that_may_be_negative_is_refused():
     sql, reason = translate_column("SQRTPI([Qty])", "Orders", COLUMNS)
     assert sql is None
     assert reason.startswith("SQRTPI of a number that may be negative")
+
+
+@pytest.mark.parametrize("dax", ["MOD(5, 0)", "QUOTIENT(5, 0)", "MOD(5, -0)"])
+def test_mod_and_quotient_by_a_zero_divisor_are_refused_in_measures(dax):
+    # DAX raises an error for a zero divisor; the translation would give NULL in SQL.
+    sql, reason = translate_measure(dax, resolve)
+    assert sql is None
+    assert reason.startswith(f"{dax.split('(')[0]} with a divisor that may be zero")
+
+
+@pytest.mark.parametrize("dax", ["MOD([Qty], [Divisor])", "QUOTIENT([Qty], [Divisor])"])
+def test_mod_and_quotient_by_a_column_are_refused(dax):
+    # A column may hold zero, so the divisor is not a nonzero literal.
+    columns = {**COLUMNS, "Divisor": RowColumn("divisor", None, "number", nullable=False)}
+    sql, reason = translate_column(dax, "Orders", columns)
+    assert sql is None
+    assert reason.startswith(f"{dax.split('(')[0]} with a divisor that may be zero")
+
+
+def test_mod_by_a_nonzero_literal_translates_and_matches_dax():
+    # DAX MOD(n, d) = n - d * INT(n / d): the result takes the sign of the divisor, so
+    # MOD(-7, 3) is 2 and MOD(7, 3) is 1; MOD(0, 3) is 0.
+    values = [-7, -3, 0, 5, 7]
+    expected = [2, 0, 0, 2, 1]
+    sql, reason = translate_column("MOD([Qty], 3)", "Orders", COLUMNS)
+    assert reason is None
+    connection = sqlite3.connect(":memory:")
+    connection.execute("CREATE TABLE Orders (qty INTEGER)")
+    connection.executemany("INSERT INTO Orders VALUES (?)", [(v,) for v in values])
+    assert [r[0] for r in connection.execute(f"SELECT {sql} FROM Orders")] == expected
+    quotient, reason = translate_column("QUOTIENT([Qty], -3)", "Orders", COLUMNS)
+    assert reason is None
+    # SQLite has no two-argument TRUNC; the translation uses TRUNC(x, 0), so register it.
+    connection.create_function("TRUNC", 2, lambda x, d: math.trunc(x * 10**d) / 10**d)
+    assert [r[0] for r in connection.execute(f"SELECT {quotient} FROM Orders")] == [
+        2, 1, 0, -1, -2,
+    ]
