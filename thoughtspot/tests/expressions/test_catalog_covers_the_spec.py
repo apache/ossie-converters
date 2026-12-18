@@ -29,7 +29,41 @@ CONVENTION_DIVERGENCES (catalog.py) is the exact, reasoned list of the 9 where
 that difference shows up; test_the_two_counts_reconcile pins the arithmetic so
 the two counts cannot drift apart silently.
 """
+import pytest
+
 from ossie_thoughtspot.expressions import CATALOG, CONVENTION_DIVERGENCES, spec_construct_names
+from ossie_thoughtspot.expressions.catalog import _extract_extraction_syntax_functions
+
+
+def test_extraction_syntax_ignores_examples_in_prose():
+    section = """### Alternative Extraction Syntax (REQUIRED)
+
+```sql
+EXTRACT(YEAR FROM date_expr)
+DATE_PART('year', date_expr)
+```
+
+Monday is the day `DATE_TRUNC('week', d)` returns.
+
+### Date Truncation (REQUIRED)
+"""
+    assert _extract_extraction_syntax_functions(section) == {"EXTRACT", "DATE_PART"}
+
+
+@pytest.mark.parametrize(
+    ("language", "example"),
+    [("sql", "SELECT ADD_DAYS(d, 1)"), ("", "ADD_DAYS(d, 1)")],
+)
+def test_extraction_syntax_finds_calls_in_code_blocks(language, example):
+    section = f"""### Alternative Extraction Syntax (REQUIRED)
+
+```{language}
+{example}
+```
+
+### Date Truncation (REQUIRED)
+"""
+    assert _extract_extraction_syntax_functions(section) == {"ADD_DAYS"}
 
 
 def test_every_spec_construct_has_a_catalog_entry():

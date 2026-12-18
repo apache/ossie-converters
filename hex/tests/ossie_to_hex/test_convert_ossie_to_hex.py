@@ -712,3 +712,70 @@ def test_sql_only_expressions_are_converted(tmp_path: Path) -> None:
     ]
     assert [measure.name for measure in resource.measures] == ["Total"]
     assert problems_snapshot(problems, include_causes=True) == snapshot("")
+
+
+def test_hidden_fields_and_metrics_are_internal(tmp_path: Path) -> None:
+    model = {
+        "version": "0.3.0.dev0",
+        "name": "hidden",
+        "datasets": [
+            {
+                "name": "orders",
+                "source": "public.orders",
+                "fields": [
+                    {
+                        "name": "amount",
+                        "datatype": "Decimal",
+                        "expression": {"sql": "amount"},
+                    },
+                    {
+                        "name": "refund_amount",
+                        "datatype": "Decimal",
+                        "expression": {"sql": "refund_amount"},
+                        "extended_metadata": {"hidden": True},
+                    },
+                ],
+            }
+        ],
+        "metrics": [
+            {
+                "name": "total_amount",
+                "datatype": "Decimal",
+                "expression": {"sql": "SUM(orders.amount)"},
+            },
+            {
+                "name": "total_refunds",
+                "datatype": "Decimal",
+                "expression": {"sql": "SUM(orders.refund_amount)"},
+                "extended_metadata": {"hidden": True},
+            },
+        ],
+    }
+    source = tmp_path / "model.yml"
+    source.write_text(dump_yaml(model), encoding="utf-8")
+
+    project, problems = convert_ossie_to_hex(source)
+
+    assert project is not None
+    assert hex_project_snapshot(project) == snapshot("""\
+name: hidden
+dialect: snowflake
+resources:
+- id: orders
+  base_sql_table: public.orders
+  dimensions:
+  - id: amount
+    type: number
+    expr_sql: amount
+  - id: refund_amount
+    type: number
+    expr_sql: refund_amount
+    visibility: internal
+  measures:
+  - id: total_amount
+    func_sql: SUM(${amount})
+  - id: total_refunds
+    func_sql: SUM(${refund_amount})
+    visibility: internal
+""")
+    assert problems_snapshot(problems, include_causes=True) == snapshot("")
