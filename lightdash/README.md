@@ -190,6 +190,10 @@ For `export --dialect POSTGRES`, `EXTRACT` and `DATE_PART` in top-level
 `DAYOFYEAR` (1–366). An explicit PostgreSQL expression still wins.
 Warehouse expressions keep their original text.
 
+With `export --dialect POSTGRES`, portable `ROUND(x, d)` casts the value to
+unbounded `NUMERIC` because PostgreSQL has no two-argument floating-point
+overload. One-argument calls and explicit PostgreSQL expressions are unchanged.
+
 ## Input shape
 
 `import` reads two shapes, which can be mixed: dbt schema files (`models:` and

@@ -25,7 +25,7 @@ import yaml
 from pydantic import ValidationError
 
 from ossie_dbt import cli
-from tests.helpers import _ossie_dataset, _ossie_doc, _ossie_field, _ossie_metric
+from tests.helpers import _ossie_dataset, _ossie_doc, _ossie_field, _ossie_metric, _ossie_relationship
 
 
 def _run_cli(argv: list[str], monkeypatch: pytest.MonkeyPatch) -> None:
@@ -84,6 +84,32 @@ def test_ossie_to_msi_warns_about_a_dropped_metric(
     assert json.loads(output_path.read_text())["metrics"] == []
 
 
+def test_ossie_to_msi_warns_only_for_the_relationship_missing_an_entity(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    document = _ossie_doc(
+        datasets=[
+            _ossie_dataset("orders", fields=[_ossie_field("buyer_id"), _ossie_field("store_id")]),
+            _ossie_dataset("customers", fields=[_ossie_field("buyer_id")]),
+            _ossie_dataset("stores", fields=[_ossie_field("store_id")], unique_keys=[["store_id"]]),
+        ],
+        relationships=[
+            _ossie_relationship("buyer", "orders", "customers", ["buyer_id"], ["buyer_id"]),
+            _ossie_relationship("store", "orders", "stores", ["store_id"], ["store_id"]),
+        ],
+    )
+    input_path = tmp_path / "model.yaml"
+    output_path = tmp_path / "manifest.json"
+    input_path.write_text(document.to_ossie_yaml())
+
+    _run_cli(["ossie-to-msi", "-i", str(input_path), "-o", str(output_path)], monkeypatch)
+
+    stderr = capsys.readouterr().err
+    assert stderr.count("[WARNING]") == 1
+    assert "MISSING_RELATIONSHIP_ENTITY: buyer" in stderr
+    assert json.loads(output_path.read_text())["semantic_models"][1]["entities"] == []
+
+
 def test_ossie_to_msi_reports_unsupported_metric(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -104,6 +130,37 @@ def test_ossie_to_msi_reports_unsupported_metric(
         "[WARNING] UNSUPPORTED_METRIC_EXPRESSION: gross_margin was dropped during conversion"
         in capsys.readouterr().err
     )
+
+
+@pytest.mark.parametrize("buyer_field", ["buyer_id", "Buyer_Id"])
+def test_foreign_pair_warning_explains_key_requirement_after_name_matching(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], buyer_field: str
+) -> None:
+    document = _ossie_doc(
+        datasets=[
+            _ossie_dataset("orders", fields=[_ossie_field("buyer_id")]),
+            _ossie_dataset("buyers", fields=[_ossie_field(buyer_field)]),
+            _ossie_dataset("people", fields=[_ossie_field("buyer_id")], primary_key=["buyer_id"]),
+        ],
+        relationships=[
+            _ossie_relationship("order_person", "orders", "people", ["buyer_id"], ["buyer_id"]),
+            _ossie_relationship("buyer", "orders", "buyers", ["buyer_id"], [buyer_field]),
+            _ossie_relationship("buyer_person", "buyers", "people", [buyer_field], ["buyer_id"]),
+        ],
+    )
+    source = tmp_path / "model.yaml"
+    manifest = tmp_path / "manifest.json"
+    returned = tmp_path / "returned.yaml"
+    source.write_text(document.to_ossie_yaml(), encoding="utf-8")
+    _run_cli(["ossie-to-msi", "-i", str(source), "-o", str(manifest)], monkeypatch)
+    warning = capsys.readouterr().err
+    assert warning.count("FOREIGN_ENTITY_RELATIONSHIP_LOSS: buyer ") == 1
+    assert "names differ only in case" in warning
+    assert "PRIMARY or UNIQUE" in warning
+
+    _run_cli(["msi-to-ossie", "-i", str(manifest), "-o", str(returned)], monkeypatch)
+    links = yaml.safe_load(returned.read_text(encoding="utf-8"))["relationships"]
+    assert {(link["from"], link["to"]) for link in links} == {("orders", "people"), ("buyers", "people")}
 
 
 def test_ossie_to_msi_rejects_duplicate_ossie_yaml_keys(

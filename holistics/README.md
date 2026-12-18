@@ -79,10 +79,12 @@ Options:
 - `--sql-dialect DIALECT`, required in both directions. The choices are `ANSI_SQL`, `OSSIE_SQL_2026`,
   `BIGQUERY`, `CLICKHOUSE`, `DATABRICKS`, `POSTGRES`, `REDSHIFT`, `SNOWFLAKE` and `TRINO`, the Ossie
   dialects sqlglot can parse.
-  - On `to-ossie` it tags every `@sql` body. AML does not record which warehouse a body was written for.
+  - On `to-ossie`, selecting `OSSIE_SQL_2026` writes each SQL body to top-level `sql`.
+    Other choices tag the body with the selected dialect.
   - On `to-aml` it names the warehouse the Holistics connection reads. An expression already in that dialect
-    is written as it stands. One in `ANSI_SQL` or `OSSIE_SQL_2026` is rendered into it, with a WARNING
-    showing both texts. An expression offering neither gets an ERROR, and its body is written unchanged.
+    is written as it stands. An `ANSI_SQL` entry or top-level `sql` can be rendered into it, with a WARNING
+    showing both texts. The converter ignores `OSSIE_SQL_2026` entries in `nonportable_dialects` and
+    rejects an expression that offers only such entries.
 - `--data-source-name NAME`, on `to-aml`. The Holistics connection the models read from. AML requires it on a
   dataset and Ossie has no field for it. Required when the Ossie document carries no `HOLISTICS` entry in
   `nonportable_extensions`.
