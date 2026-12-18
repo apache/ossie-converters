@@ -2279,6 +2279,73 @@ def test_key_roles_keep_field_names_and_source_expressions(upper: bool, reverse:
     assert back.from_columns == back.to_columns == ["customer_id"]
 
 
+def _postgres_division_field(sql, dialect=OssieDialect.POSTGRES, override=None):
+    expression = {"sql": sql}
+    if override is not None:
+        expression["nonportable_dialects"] = [{"dialect": "POSTGRES", "expression": override}]
+    document = OssieSemanticModel.model_validate({
+        "version": "0.3.0.dev0",
+        "name": "sample",
+        "datasets": [{"name": "events", "source": "public.events", "fields": [
+            {"name": "result", "datatype": "Decimal", "dimension": {}, "expression": expression},
+        ]}],
+    })
+    model = OssieToMSIConverter(dialect=dialect).convert(document).output.semantic_models[0]
+    return model.dimensions[0].expr
+
+
+@pytest.mark.parametrize(("sql", "expected"), [
+    ("x / y", "x * CAST(1 AS NUMERIC) / y"),
+    ("ROUND(x / y, 0)", "ROUND(CAST(x * CAST(1 AS NUMERIC) / y AS NUMERIC), 0)"),
+    ("x / (y / z)", "x * CAST(1 AS NUMERIC) / (y * CAST(1 AS NUMERIC) / z)"),
+    ("x / y / z", "x * CAST(1 AS NUMERIC) / y * CAST(1 AS NUMERIC) / z"),
+    ("x /* / */ / NULLIF(y, 0)", "x /* / */ * CAST(1 AS NUMERIC) / NULLIF(y, 0)"),
+    ("'a/b'", "'a/b'"),
+    ('"a/b"', '"a/b"'),
+    ("x % y", "x % y"),
+])
+def test_postgres_portable_true_division(sql, expected):
+    assert _postgres_division_field(sql) == expected
+    assert _postgres_division_field(sql, override=sql) == sql
+    assert _postgres_division_field(sql, OssieDialect.SNOWFLAKE) == sql
+
+
+def test_postgres_division_in_ratio_inputs_preserves_ratio():
+    expr = OssieExpression(sql="SUM(orders.amount / 2) / NULLIF(SUM(orders.amount), 0)")
+    result = OssieToMSIConverter(dialect=OssieDialect.POSTGRES).convert(_doc_with_metric_expression(expr))
+    numerator, denominator, ratio = result.output.metrics
+    assert numerator.type_params.expr == "amount * CAST(1 AS NUMERIC) / 2"
+    assert denominator.type_params.expr == "amount"
+    assert ratio.type == MetricType.RATIO
+
+
+def test_postgres_division_in_a_rounded_ratio_input():
+    expr = OssieExpression(sql="SUM(ROUND(orders.amount / 2, 1)) / SUM(orders.amount)")
+    result = OssieToMSIConverter(dialect=OssieDialect.POSTGRES).convert(_doc_with_metric_expression(expr))
+    numerator, denominator, ratio = result.output.metrics
+    assert numerator.type_params.expr == "ROUND(CAST(amount * CAST(1 AS NUMERIC) / 2 AS DECIMAL), 1)"
+    assert denominator.type_params.expr == "amount"
+    assert ratio.type == MetricType.RATIO
+
+
+def test_postgres_division_preserves_nested_ratio_metrics():
+    expr = OssieExpression(sql="(SUM(orders.amount) / COUNT(orders.amount)) / SUM(orders.amount)")
+    result = OssieToMSIConverter(dialect=OssieDialect.POSTGRES).convert(_doc_with_metric_expression(expr))
+    assert [metric.type for metric in result.output.metrics] == [
+        MetricType.SIMPLE, MetricType.SIMPLE, MetricType.RATIO, MetricType.SIMPLE, MetricType.RATIO
+    ]
+
+
+def test_postgres_division_in_expanded_field():
+    field = OssieField(name="rate", expression=OssieExpression(sql="x / y"))
+    doc = _ossie_doc(
+        datasets=[_ossie_dataset("orders", fields=[field])],
+        metrics=[OssieMetric(name="average", expression=OssieExpression(sql="AVG(orders.rate)"))],
+    )
+    result = OssieToMSIConverter(dialect=OssieDialect.POSTGRES).convert(doc)
+    assert result.output.metrics[0].type_params.expr == "(x * CAST(1 AS DECIMAL(38, 0)) / y)"
+
+
 class TestJoinedFilterConditions:
     """Conditions on a related dataset become MetricFlow filters through the relationship's entity."""
 

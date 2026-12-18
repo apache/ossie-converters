@@ -1403,6 +1403,54 @@ class TestSecondReviewFindings:
         assert result.issues == []
 
 
+def _postgres_division_field(sql, dialect=OssieDialect.POSTGRES, override=None):
+    expression = {"sql": sql}
+    if override is not None:
+        expression["nonportable_dialects"] = [{"dialect": "POSTGRES", "expression": override}]
+    document = OssieSemanticModel.model_validate({
+        "version": "0.3.0.dev0",
+        "name": "sample",
+        "datasets": [{"name": "events", "source": "public.events", "fields": [
+            {"name": "result", "datatype": "Decimal", "dimension": {}, "expression": expression},
+        ]}],
+    })
+    model = OssieToLightdashConverter(dialect).convert(document).output["models"][0]
+    return _column(model, "result")["meta"]["dimension"]["sql"]
+
+
+@pytest.mark.parametrize(("sql", "expected"), [
+    ("x / y", "x * CAST(1 AS NUMERIC) / y"),
+    ("ROUND(x / y, 0)", "ROUND(CAST(x * CAST(1 AS NUMERIC) / y AS NUMERIC), 0)"),
+    ("x / (y / z)", "x * CAST(1 AS NUMERIC) / (y * CAST(1 AS NUMERIC) / z)"),
+    ("x / y / z", "x * CAST(1 AS NUMERIC) / y * CAST(1 AS NUMERIC) / z"),
+    ("x /* / */ / NULLIF(y, 0)", "x /* / */ * CAST(1 AS NUMERIC) / NULLIF(y, 0)"),
+    ("'a/b'", "'a/b'"),
+    ('"a/b"', '"a/b"'),
+    ("x % y", "x % y"),
+])
+def test_postgres_portable_true_division(sql, expected):
+    assert _postgres_division_field(sql) == expected
+    assert _postgres_division_field(sql, override=sql) == sql
+    assert _postgres_division_field(sql, OssieDialect.SNOWFLAKE) == sql
+
+
+def _postgres_division_input(operand):
+    document = OssieSemanticModel.model_validate({
+        "version": "0.3.0.dev0",
+        "name": "sample",
+        "datasets": [{"name": "events", "source": "public.events", "fields": [
+            {"name": name, "datatype": "Integer", "expression": {"sql": name}} for name in ("x", "y")
+        ]}],
+        "metrics": [{"name": "total", "expression": {"sql": f"SUM({operand})"}}],
+    })
+    model = OssieToLightdashConverter(OssieDialect.POSTGRES).convert(document).output["models"][0]
+    return model["meta"]["metrics"]["total"]["sql"]
+
+
+def test_postgres_division_in_aggregate():
+    assert _postgres_division_input("events.x / events.y") == "${TABLE}.x * CAST(1 AS NUMERIC) / ${TABLE}.y"
+
+
 class TestDatasetScopedMetrics:
     """`datasets[].metrics` (core-spec 0.3.0.dev0) export like model-scoped
     metrics, always on their own dataset's model."""
