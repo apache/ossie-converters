@@ -264,7 +264,17 @@ def test_source_and_field_edits_preserve_filtered_analysis(predicate: str) -> No
     assert _move_orders_and_remap_amount(native) == original
 
 
-@pytest.mark.parametrize("predicate", ["orders.amount > 0", "amount > 0", 'COALESCE("orders"."amount", 0) > 0'])
+@pytest.mark.parametrize(
+    "predicate",
+    [
+        "orders.amount > 0",
+        "amount > 0",
+        'COALESCE("orders"."amount", 0) > 0',
+        'orders."ORDER_ID" > 0',
+        '"ORDERS".order_id > 0',
+        "orders.AMOUNT > 0",
+    ],
+)
 def test_remapped_filter_column_preserves_analysis_with_unchanged_projection(predicate: str) -> None:
     model = _orders_with_amount_metric("amount")
     model["metrics"][0]["expression"] = {"sql": "SUM(orders.order_id)"}
@@ -275,17 +285,42 @@ def test_remapped_filter_column_preserves_analysis_with_unchanged_projection(pre
     assert _move_orders_and_remap_amount(native) == original
 
 
-def test_unrelated_field_remap_still_moves_filtered_analysis() -> None:
+@pytest.mark.parametrize(
+    "predicate",
+    [
+        "orders.order_id",
+        "orders.ORDER_ID",
+        "ORDERS.order_id",
+        "ORDER_ID",
+        "COALESCE(orders.ORDER_ID, 0)",
+        '"orders"."order_id"',
+    ],
+)
+def test_unrelated_field_remap_still_moves_filtered_analysis(predicate: str) -> None:
     model = _orders_with_amount_metric("amount")
     model["metrics"][0]["expression"] = {"sql": "SUM(orders.order_id)"}
     native = yaml.safe_load(convert_ossie_to_auto_ontology(yaml.safe_dump(model)))
     original = native["semantic_layer"]["custom_analyses"][0]
-    original["sql"] += " WHERE orders.order_id > 0"
+    original["sql"] += f" WHERE {predicate} > 0"
 
     actual = _move_orders_and_remap_amount(native)
     assert actual["sql"] == original["sql"].replace('."orders" AS', '."orders_archive" AS')
     assert actual["id"] == original["id"]
     assert actual["sql_column_is"] and actual["sql_column_is"] != original["sql_column_is"]
+
+
+def test_unquoted_filter_cannot_choose_between_two_column_spellings() -> None:
+    model = _orders_with_amount_metric("amount")
+    native = yaml.safe_load(convert_ossie_to_auto_ontology(yaml.safe_dump(model)))
+    original = native["semantic_layer"]["custom_analyses"][0]
+    original["sql"] += " WHERE orders.order_id > 0"
+    imported = yaml.safe_load(convert_auto_ontology_to_ossie(yaml.safe_dump(native)))
+    orders = next(d for d in imported["datasets"] if d["name"] == "orders")
+    orders["source"] = "analytics.public.orders_archive"
+    orders["fields"].append({"name": "alternate_id", "expression": {"sql": '"ORDER_ID"'}})
+
+    edited = yaml.safe_load(convert_ossie_to_auto_ontology(yaml.safe_dump(imported)))
+    assert edited["semantic_layer"]["custom_analyses"][0] == original
 
 
 @pytest.mark.parametrize("suffix", [" GROUP BY orders.order_id", " WHERE TRUE LIMIT 1"])

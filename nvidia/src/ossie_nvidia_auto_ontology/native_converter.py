@@ -3080,6 +3080,14 @@ def _split_identifier(value: str) -> list[str]:
     ]
 
 
+def _matches_filter_identifier(identifier: exp.Identifier, names: Iterable[str]) -> bool:
+    """Quoted references are exact. Never choose between names that fold together."""
+    if identifier.quoted:
+        return identifier.name in names
+    folded = identifier.name.lower()
+    return sum(name.lower() == folded for name in names) == 1
+
+
 def _retarget_generated_sql(
     extension: dict[str, Any],
     expression: str,
@@ -3131,7 +3139,11 @@ def _retarget_generated_sql(
         # still names physical columns on the new source.
         columns = datasets[owner]["columns"]
         for column in parsed.args["where"].find_all(exp.Column):
-            if column.name not in columns or column.table not in ("", owner):
+            if column.db or column.catalog or not isinstance(column.this, exp.Identifier):
+                return extension
+            if not _matches_filter_identifier(column.this, columns):
+                return extension
+            if column.table and not _matches_filter_identifier(column.args["table"], [owner]):
                 return extension
     updated = f"{projection}{marker}{_qualified_table(current)} AS {alias}"
     # The snapshot can still contain the old table and its column IDs.
