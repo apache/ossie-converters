@@ -41,16 +41,16 @@ from .context import ExportContext
 from .convert_ossie_name import convert_ossie_name
 
 
-def initialize_ossie_namespace(
+def initialize_hex_namespace(
     ossie_semantic_model: OssieSemanticModel,
     *,
     ctx: ExportContext,
 ) -> None:
-    """Initialize identifier mappings for Ossie semantic model members.
+    """Initialize identifier mappings for Ossie semantic model members (Ossie names to Hex IDs).
 
     Dataset IDs are allocated within the project. Member IDs (fields, metrics,
     and relationships) are provisional until placements are known. Call
-    `finalize_ossie_namespace` after assignment and before converting members.
+    `finalize_hex_namespace` after assignment and before converting members.
     Failed names stay in the source so their remaining properties can still be
     examined by later conversion steps.
     """
@@ -94,7 +94,7 @@ def initialize_ossie_namespace(
             ctx.hex_ids.set_for_relationship(name, hex_id)
 
 
-def finalize_ossie_namespace(
+def finalize_hex_namespace(
     ossie_semantic_model: OssieSemanticModel,
     *,
     ctx: ExportContext,

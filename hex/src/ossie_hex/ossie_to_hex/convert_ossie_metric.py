@@ -20,6 +20,8 @@ from typing import Any
 from ossie import OssieMetric
 
 from ..hex import HexDataType, HexEntityId, HexMeasure, HexSql, HexVisibility
+from ..ossie import OssieDialectName
+from ..ossie.namespace import AmbiguousReference
 from ..util.parse_sql import exp
 from .context import ExportContext, MetricAnalysis, MetricAssignment
 from .convert_ossie_datatype import convert_ossie_datatype
@@ -55,8 +57,9 @@ def analyze_ossie_metric(
             if parsed is None:
                 ctx.error("Unable to parse expression")
                 return
-            elif not _references_have_hex_ids(parsed.expr, ctx=ctx):
-                ctx.error("Unable to resolve all references to Hex IDs")
+            if not _resolve_references(
+                parsed.expr, dialect=ossie_dialect_expression.dialect, ctx=ctx
+            ):
                 return
 
             dataset_names = _find_dataset_names(parsed.expr)
@@ -212,19 +215,26 @@ def _find_dataset_names(expr: exp.Expression) -> tuple[str, ...]:
     )
 
 
-def _references_have_hex_ids(
+def _resolve_references(
     expr: exp.Expression,
     *,
+    dialect: OssieDialectName,
     ctx: ExportContext,
 ) -> bool:
-    """Return whether every validated Ossie reference has a Hex ID."""
-
-    return all(
-        column.table
-        and ctx.hex_ids.for_dataset(column.table) is not None
-        and ctx.hex_ids.for_field(column.table, column.name) is not None
-        for column in expr.find_all(exp.Column)
-    )
+    """Use declared names for assignment and subsequent lookup of final Hex IDs."""
+    for column in expr.find_all(exp.Column):
+        try:
+            pair = ctx.hex_ids.resolve_column(column, dialect=dialect)
+        except AmbiguousReference as e:
+            ctx.error(str(e))
+            return False
+        if pair is None:
+            ctx.error(f"Unable to resolve field {column} to a Hex ID")
+            return False
+        dataset, field = pair
+        column.set("table", exp.to_identifier(dataset))
+        column.set("this", exp.to_identifier(field))
+    return True
 
 
 def _get_metric_analysis(

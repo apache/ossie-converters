@@ -19,7 +19,8 @@ from typing import Any
 
 from ossie import OssieDataset
 
-from ..hex import HexModel
+from ..hex import HexEntityId, HexModel
+from ..ossie.namespace import AmbiguousReference
 from ..util.database_table import is_table_name
 from .context import ExportContext
 from .convert_ossie_field import convert_ossie_field
@@ -53,7 +54,7 @@ def convert_ossie_dataset(
         # are physical or logical columns, or both. For now, I'm assuming they are
         # logical columns (i.e. field names). So we'll collect them here to use when
         # assembling a HexDimension to mark it as `unique: true`.
-        unique_field_names = set[str]()
+        unique_dimension_ids = set[HexEntityId]()
 
         with ctx.problem_scope("primary_key"):
             if ossie_dataset.primary_key:
@@ -63,7 +64,12 @@ def convert_ossie_dataset(
                         code="composite-primary-key",
                     )
                 else:
-                    unique_field_names.add(ossie_dataset.primary_key[0])
+                    _add_unique_dimension(
+                        unique_dimension_ids,
+                        ossie_dataset.name,
+                        ossie_dataset.primary_key[0],
+                        ctx=ctx,
+                    )
 
         with ctx.problem_scope("unique_keys"):
             for key in ossie_dataset.unique_keys or []:
@@ -71,7 +77,9 @@ def convert_ossie_dataset(
                     # load phase should drop this case
                     continue
                 elif len(key) == 1:
-                    unique_field_names.add(key[0])
+                    _add_unique_dimension(
+                        unique_dimension_ids, ossie_dataset.name, key[0], ctx=ctx
+                    )
                 else:
                     ctx.warn(
                         f"Composite unique key is not supported: {key}",
@@ -79,7 +87,7 @@ def convert_ossie_dataset(
                     )
 
         with ctx.fields_scope(
-            unique_field_names=unique_field_names,
+            unique_dimension_ids=unique_dimension_ids,
             dataset_name=ossie_dataset.name,
         ):
             if ossie_dataset.fields:
@@ -109,3 +117,19 @@ def convert_ossie_dataset(
         spec["relations"] = []
 
         return HexModel(**spec)
+
+
+def _add_unique_dimension(
+    unique_dimension_ids: set[HexEntityId],
+    dataset_name: str,
+    field_name: str,
+    *,
+    ctx: ExportContext,
+) -> None:
+    try:
+        dimension_id = ctx.hex_ids.resolve_field_ref(dataset_name, field_name)
+    except AmbiguousReference as e:
+        ctx.error(str(e))
+        return
+    if dimension_id is not None:
+        unique_dimension_ids.add(dimension_id)

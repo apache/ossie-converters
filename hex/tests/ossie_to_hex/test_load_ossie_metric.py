@@ -33,25 +33,23 @@ def ctx() -> ExportContext:
 
 
 def test_returns_metric_with_valid_expression(ctx: ExportContext) -> None:
-    field_names = []
     foo = Quick.metric(
         "foo",
         "Integer",
         [("ANSI_SQL", "SUM(1)")],
     )
-    result = load_ossie_metric(foo, field_names=field_names, ctx=ctx)
+    result = load_ossie_metric(foo, ctx=ctx)
     assert result == foo
     assert not ctx.problems
 
 
 def test_preserves_metric_with_invalid_expression(ctx: ExportContext) -> None:
-    field_names = []
     foo = Quick.metric(
         "foo",
         "Integer",
         [("ANSI_SQL", "SELECT FROM")],
     )
-    result = load_ossie_metric(foo, field_names=field_names, ctx=ctx)
+    result = load_ossie_metric(foo, ctx=ctx)
     assert result == foo
     assert problems_snapshot(ctx.problems, include_causes=True) == snapshot("""\
 [ERROR] Unable to parse: Expected table name but got None. Line 1, Col: 11.
@@ -63,7 +61,7 @@ Cause: ['foo', 'expression', 'nonportable_dialects', 'ANSI_SQL', 'expression']\
 def test_preserves_invalid_selected_expression_with_valid_alternative(
     ctx: ExportContext,
 ) -> None:
-    field_names = [("orders", "amount")]
+    ctx.ossie_namespace.add_field("orders", "amount")
     foo = Quick.metric(
         "foo",
         "Integer",
@@ -72,7 +70,7 @@ def test_preserves_invalid_selected_expression_with_valid_alternative(
             ("SNOWFLAKE", "SUM(1)"),
         ],
     )
-    result = load_ossie_metric(foo, field_names=field_names, ctx=ctx)
+    result = load_ossie_metric(foo, ctx=ctx)
     assert result == foo
     assert problems_snapshot(ctx.problems, include_causes=True) == snapshot("""\
 [ERROR] Unable to parse: Expected table name but got None. Line 1, Col: 11.
@@ -82,13 +80,13 @@ Cause: ['foo', 'expression', 'nonportable_dialects', 'ANSI_SQL', 'expression']\
 
 
 def test_returns_metric_with_valid_reference(ctx: ExportContext) -> None:
-    field_names = [("orders", "amount")]
+    ctx.ossie_namespace.add_field("orders", "amount")
     foo = Quick.metric(
         "foo",
         "Integer",
         [("ANSI_SQL", "orders.amount")],
     )
-    result = load_ossie_metric(foo, field_names=field_names, ctx=ctx)
+    result = load_ossie_metric(foo, ctx=ctx)
     assert result == foo
     assert not ctx.problems
 
@@ -96,7 +94,7 @@ def test_returns_metric_with_valid_reference(ctx: ExportContext) -> None:
 def test_preserves_invalid_selected_reference_with_valid_alternative(
     ctx: ExportContext,
 ) -> None:
-    field_names = [("orders", "amount")]
+    ctx.ossie_namespace.add_field("orders", "amount")
     foo = Quick.metric(
         "foo",
         "Integer",
@@ -105,7 +103,7 @@ def test_preserves_invalid_selected_reference_with_valid_alternative(
             ("SNOWFLAKE", "orders.amount"),
         ],
     )
-    result = load_ossie_metric(foo, field_names=field_names, ctx=ctx)
+    result = load_ossie_metric(foo, ctx=ctx)
     assert result == foo
     assert problems_snapshot(ctx.problems, include_causes=True) == snapshot("""\
 [ERROR] Field expression references field not in semantic model: foo.amount
@@ -114,13 +112,13 @@ Cause: ['foo', 'expression', 'nonportable_dialects', 'ANSI_SQL']\
 
 
 def test_preserves_metric_with_invalid_reference(ctx: ExportContext) -> None:
-    field_names = [("orders", "amount")]
+    ctx.ossie_namespace.add_field("orders", "amount")
     foo = Quick.metric(
         "foo",
         "Integer",
         [("ANSI_SQL", "foo.amount")],
     )
-    result = load_ossie_metric(foo, field_names=field_names, ctx=ctx)
+    result = load_ossie_metric(foo, ctx=ctx)
     assert result == foo
     assert problems_snapshot(ctx.problems, include_causes=True) == snapshot("""\
 [ERROR] Field expression references field not in semantic model: foo.amount
@@ -129,13 +127,12 @@ Cause: ['foo', 'expression', 'nonportable_dialects', 'ANSI_SQL']\
 
 
 def test_defaults_to_number_datatype(ctx: ExportContext) -> None:
-    field_names = []
     foo = Quick.metric(
         "foo",
         None,
         [("ANSI_SQL", "SUM(1)")],
     )
-    result = load_ossie_metric(foo, field_names=field_names, ctx=ctx)
+    result = load_ossie_metric(foo, ctx=ctx)
     assert result is not None
     assert result.datatype == OssieDataType.DECIMAL
     assert problems_snapshot(ctx.problems) == snapshot(
