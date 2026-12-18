@@ -146,6 +146,14 @@ semantic model's `primary_entity` is kept in a `DBT` `nonportable_extensions` en
 A RATIO metric becomes `(numerator) / NULLIF(denominator, 0)`: MetricFlow returns NULL for a group whose
 denominator is 0, and the Ossie expression does the same rather than leave division by zero to the engine.
 
+Each column a SIMPLE metric's input reads becomes a reference to a field of its dataset: the field whose
+expression is that column, or a field added for it, so `case when granted then 1 else 0 end` on `consents`
+becomes `SUM(case when consents.granted then 1 else 0 end)` with a `granted` field. The added field takes the
+column's name, or `<column>_input` when a field of that name reads another column. Converting back to dbt, an
+added field becomes a categorical dimension. A compound input stays as written when a column belongs to another
+relation, or when a column that no field reads cannot get one: it is not a plain identifier, or the input is
+neither portable Ossie SQL nor read under a given `dialect`.
+
 **MSI → Ossie** is lossy in the following ways, each recorded as a `ConverterIssue` in the result:
 
 | Issue type | Reason |

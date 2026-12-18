@@ -42,7 +42,13 @@ from ossie import (
     OssieVendor,
 )
 from ossie_dbt.converter_issues import ConverterIssue, ConverterIssueType, ConverterResult
-from ossie_dbt.expression_utils import _is_constant_expr, column_span, is_portable_sql, replace_columns_in_sql
+from ossie_dbt.expression_utils import (
+    PORTABLE_SQL_READER,
+    _is_constant_expr,
+    column_span,
+    is_portable_sql,
+    replace_columns_in_sql,
+)
 from ossie_dbt.filter_utils import _collect_filter_templates, _render_metric_filter
 from ossie_dbt.ratio_helpers import unchanged_ratio_helpers
 
@@ -722,7 +728,11 @@ class MSIToOssieConverter:
         when it is not one expression, holds a query, alias, aggregate, window or star, names a
         column of another relation, or has a column that no field reads and none can be added for.
         """
-        reader = self._sql_reader()
+        dialect_reader = self._sql_reader()
+        portable = is_portable_sql(sql)
+        # Portable Ossie SQL is read as is_portable_sql read it: a dialect's own reader can take the
+        # unit of DATEDIFF(DAY, a, b) for a column.
+        reader = PORTABLE_SQL_READER if portable else dialect_reader
         try:
             statements = sqlglot.parse(sql, read=reader)
         except SqlglotError:
@@ -734,19 +744,24 @@ class MSIToOssieConverter:
             return sql
 
         dataset_sql = exp.to_identifier(dataset.name).sql(dialect=reader)
-        may_add_fields = is_portable_sql(sql) or (
-            self._dialect not in (None, OssieDialect.ANSI_SQL, "OSSIE_SQL_2026") and reader == self._dialect.lower()
+        may_add_fields = portable or (
+            self._dialect not in (None, OssieDialect.ANSI_SQL, "OSSIE_SQL_2026")
+            and dialect_reader == self._dialect.lower()
         )
         # Resolve against a copy, so that an input left as written adds no field.
         resolved = list(fields)
         replacements: dict[tuple[int, int], str] = {}
-        # Depth-first, so that added fields follow the order of the input.
-        for column in tree.find_all(exp.Column, bfs=False):
+        columns: list[tuple[tuple[int, int], exp.Column]] = []
+        for column in tree.find_all(exp.Column):
             if column.db or column.catalog or (column.table and column.table != dataset.name):
                 return sql
             span = column_span(column)
             if span is None:
                 return sql
+            columns.append((span, column))
+        # In the order they are written, so that added fields follow the input: the tree puts the
+        # end of DATEDIFF(day, started_at, ended_at) before its start.
+        for span, column in sorted(columns, key=lambda item: item[0]):
             source_sql = column.this.sql(dialect=reader)
             count = len(resolved)
             name = self._field_for_source(dataset, resolved, source_sql, column.name)
