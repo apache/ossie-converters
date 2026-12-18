@@ -151,6 +151,51 @@ def test_calculated_column_reserved_names_evaluate_as_the_column(
         connection.close()
 
 
+# --- source columns whose names need quotes ----------------------------------------
+
+# The source name is quoted by sql_identifier, as a measure's field is, so the expression
+# reads the physical column under its exact spelling. Each row is a name the quoting must
+# get right: spaces, a case-only difference from the DAX reference, a source that differs
+# from the column name, and a double quote inside the name.
+@pytest.mark.parametrize(
+    ("name", "source", "dax", "sql", "stored", "expected"),
+    [
+        ("Net Amount", "Net Amount", "[Net Amount] * 2", '"Net Amount" * 2', 10, 20),
+        ("Net Amount", "Net Amount", "[NET AMOUNT] * 2", '"Net Amount" * 2', 10, 20),
+        ("Net Amount", "net amt", "[Net Amount] * 2", '"net amt" * 2', 10, 20),
+        ('Net "Amount"', 'Net "Amount"', '[Net "Amount"] * 2', '"Net ""Amount""" * 2', 10, 20),
+        ("order date", "order date", "[order date]", '"order date"', 10, 10),
+    ],
+    ids=["spaces", "case-only", "source-differs", "double-quote", "order-date"],
+)
+def test_a_source_column_whose_name_needs_quotes_is_quoted(
+    name, source, dax, sql, stored, expected
+):
+    columns = {name: RowColumn(source, None, "number")}
+    translated, reason = translate_column(dax, "Sales", columns)
+    assert reason is None, reason
+    assert translated == sql
+    physical = '"' + source.replace('"', '""') + '"'
+    connection = sqlite3.connect(":memory:")
+    try:
+        connection.execute(f'CREATE TABLE "Sales" ({physical} INTEGER)')
+        connection.execute(f'INSERT INTO "Sales" ({physical}) VALUES (?)', (stored,))
+        value = connection.execute(f'SELECT {translated} FROM "Sales"').fetchone()[0]
+        assert value == expected
+    finally:
+        connection.close()
+
+
+# A source name that SQL text cannot carry is refused, each condition on its own: an empty
+# name is no column at all, and a NUL character ends the SQL text in every engine's driver.
+@pytest.mark.parametrize("source", ["", "Net\x00Amount"], ids=["empty", "nul-character"])
+def test_a_source_name_sql_text_cannot_carry_is_refused(source):
+    columns = {"Net Amount": RowColumn(source, None, "number")}
+    sql, reason = translate_column("[Net Amount] * 2", "Sales", columns)
+    assert sql is None
+    assert "SQL text cannot carry" in reason
+
+
 # --- refusals -------------------------------------------------------------------
 
 
@@ -167,7 +212,6 @@ def test_calculated_column_reserved_names_evaluate_as_the_column(
         ("SUM(Customers[Visits])", "SUM in a calculated column ranges over the whole table"),
         ("Orders[Amount]", "column of another table"),
         ("[Joined]", "has a type that is a later tier"),
-        ("[Odd Name]", "needs SQL quoting"),
         ("[Nope]", "[Nope] is not a column of 'Customers'"),
         ("TRIM([First])", "DAX TRIM also collapses inner runs of spaces"),
         ('EXACT([First], "a")', "DAX EXACT is case-sensitive"),
@@ -307,6 +351,7 @@ def _build(bim, translate_dax):
 def _field(document, dataset, name):
     table = next(d for d in document["datasets"] if d["name"] == dataset)
     return next(f for f in table["fields"] if f["name"] == name)
+
 
 
 def _dialects(element):
@@ -484,6 +529,49 @@ def test_round_trip_with_translation_is_unchanged(bim):
         {"name": "CodeStart", "type": "calculated", "dataType": "string",
          "expression": "LEFT([Code], 2)"},
     )
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        plain = convert_ossie_to_semantic_model(dump_yaml(build_ossie_document(model)))
+        translated = convert_ossie_to_semantic_model(
+            dump_yaml(build_ossie_document(model, translate_dax=True))
+        )
+    assert translated == plain
+
+
+def _with_spaced_column(bim):
+    """Sales with a data column whose source name has a space, and a calculated column on it."""
+    return _with_columns(
+        bim,
+        {"name": "Net Amount", "dataType": "double", "sourceColumn": "net amt"},
+        {"name": "Double Net", "type": "calculated", "dataType": "double",
+         "expression": "[Net Amount] * 2"},
+    )
+
+
+def test_a_spaced_source_column_translates_through_the_import(bim):
+    document = _build(_with_spaced_column(bim), translate_dax=True)
+    assert _sql(_field(document, "Sales", "Double Net")) == '"net amt" * 2'
+    assert _sql(_field(document, "Sales", "Net Amount")) == '"net amt"'
+
+
+def test_a_measure_and_a_calculated_column_quote_the_same_spaced_name():
+    # A measure reads the field by its model name, as a calculated column reads its source
+    # column. Where the metric sits (model level or dataset-scoped) is not decided here.
+    fields = {"Net Amount", "Double Net"}
+
+    def resolve(table, column):
+        return ("Sales", column, "double") if table == "Sales" and column in fields else None
+
+    assert translate_measure("SUM('Sales'[Net Amount])", resolve) == (
+        'SUM(Sales."Net Amount")', None)
+    assert translate_measure("SUM('Sales'[Double Net])", resolve) == (
+        'SUM(Sales."Double Net")', None)
+
+
+def test_round_trip_with_a_spaced_source_column_is_unchanged(bim):
+    # Calculated columns only: export may place a measure elsewhere in the table when it
+    # is translated (dataset-scoped metrics), which is not what this test is about.
+    model = _with_spaced_column(bim)
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         plain = convert_ossie_to_semantic_model(dump_yaml(build_ossie_document(model)))
