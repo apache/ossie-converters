@@ -231,6 +231,10 @@ error. On export, normalized time spines are written to
   Parsing and rendering retain that dialect through ratio decomposition.
   The ANSI/portable core uses SQLGlot's Snowflake reader for its unit-first
   `DATEADD`/`DATEDIFF` syntax; this is syntax handling, not Snowflake execution.
+- With `OssieToMSIConverter(dialect=OssieDialect.POSTGRES)`, portable
+  `GREATEST` and `LEAST` return NULL when any input
+  is NULL. Explicit PostgreSQL expressions keep native behavior. Calls with
+  random values or unknown functions are left alone to avoid evaluating them twice.
 - The explicit safe scalar AST set covers the core specification's date
   arithmetic/extraction, string manipulation/search, mathematical, conditional
   and cast categories, including interval and tuple operands. Unknown/custom

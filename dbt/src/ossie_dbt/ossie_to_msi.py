@@ -41,6 +41,7 @@ from ossie_dbt.expression_utils import (
     _extract_agg_info,
     _contains_distinct_row_count,
     _get_dataset_qualifier,
+    postgres_comparison_sql,
     _is_constant_expr,
     postgres_round_sql,
     _strip_qualifier,
@@ -1034,6 +1035,8 @@ class OssieToMSIConverter:
 
         if ossie_sql_expr is not None:
             if self._dialect == OssieDialect.POSTGRES:
+                sql = postgres_comparison_sql(ossie_sql_expr.expression)
+                ossie_sql_expr = ossie_sql_expr.model_copy(update={"expression": sql})
                 sql = postgres_round_sql(ossie_sql_expr.expression)
                 if sql != ossie_sql_expr.expression:
                     # The Snowflake reader gives a bare NUMERIC cast scale zero.

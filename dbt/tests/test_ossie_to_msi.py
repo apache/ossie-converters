@@ -1092,6 +1092,97 @@ def _doc_with_metric_expression(expression: OssieExpression) -> OssieSemanticMod
     )
 
 
+def _postgres_field(sql, dialect=OssieDialect.POSTGRES, override=None, *, datatype="Decimal"):
+    expression = {"sql": sql}
+    if override is not None:
+        expression["nonportable_dialects"] = [{"dialect": "POSTGRES", "expression": override}]
+    document = OssieSemanticModel.model_validate({
+        "version": "0.3.0.dev0",
+        "name": "sample",
+        "datasets": [{"name": "events", "source": "public.events", "fields": [
+            {"name": "result", "datatype": datatype, "dimension": {}, "expression": expression},
+        ]}],
+    })
+    model = OssieToMSIConverter(dialect=dialect).convert(document).output.semantic_models[0]
+    return model.dimensions[0].expr
+
+
+@pytest.mark.parametrize("function", ["GREATEST", "LEAST"])
+def test_postgres_portable_comparison_propagates_null(function):
+    sql = f"{function}(x, y, z)"
+    guard = "x IS NULL OR y IS NULL OR z IS NULL"
+    assert _postgres_field(sql) == f"CASE WHEN {guard} THEN NULL ELSE {sql} END"
+    assert _postgres_field(sql, override=sql) == sql
+    assert _postgres_field(sql, OssieDialect.SNOWFLAKE) == sql
+
+
+@pytest.mark.parametrize(("function", "other"), [("GREATEST", "TRUE"), ("LEAST", "FALSE")])
+@pytest.mark.parametrize("operand", ["NOT CAST(NULL AS BOOLEAN)", "NOT TRUE", "NOT FALSE", "NOT (x OR y)"])
+def test_postgres_comparison_checks_the_whole_negated_argument(function, other, operand):
+    sql = f"{function}({operand}, {other})"
+    assert _postgres_field(sql, datatype="Boolean") == (
+        f"CASE WHEN ({operand}) IS NULL OR {other} IS NULL THEN NULL ELSE {sql} END"
+    )
+    assert _postgres_field(sql, override=sql, datatype="Boolean") == sql
+    assert _postgres_field(sql, OssieDialect.SNOWFLAKE, datatype="Boolean") == sql
+
+
+def test_postgres_nested_comparison_groups_predicates():
+    sql = "GREATEST(x, LEAST(y IS NULL, NOT z))"
+    assert _postgres_field(sql, datatype="Boolean") == (
+        "CASE WHEN x IS NULL OR (y IS NULL) IS NULL OR (NOT z) IS NULL "
+        f"THEN NULL ELSE {sql} END"
+    )
+
+
+def test_postgres_nested_comparison_checks_every_input():
+    sql = _postgres_field("GREATEST(LEAST(x, z), y)")
+    assert sql == "CASE WHEN x IS NULL OR z IS NULL OR y IS NULL THEN NULL ELSE GREATEST(LEAST(x, z), y) END"
+
+
+@pytest.mark.parametrize("sql", [
+    "'GREATEST(x, y)'", "custom.least(x, y)", '"greatest"(x, y)', "GREATEST(RANDOM(), x)",
+])
+def test_postgres_comparison_leaves_other_calls_alone(sql):
+    assert _postgres_field(sql) == sql
+
+
+@pytest.mark.parametrize("function", ["GREATEST", "LEAST"])
+def test_postgres_aggregate_over_portable_comparison_field(function):
+    field = OssieField(name="larger", expression=OssieExpression(sql=f"{function}(x, z)"))
+    doc = _ossie_doc(
+        datasets=[_ossie_dataset("orders", fields=[field])],
+        metrics=[OssieMetric(name="total", expression=OssieExpression(sql="SUM(orders.larger)"))],
+    )
+    result = OssieToMSIConverter(dialect=OssieDialect.POSTGRES).convert(doc)
+    assert result.output.metrics[0].type_params.expr == (
+        f"(CASE WHEN x IS NULL OR z IS NULL THEN NULL ELSE {function}(x, z) END)"
+    )
+
+
+def test_postgres_comparison_in_aggregate():
+    expr = OssieExpression(sql="SUM(GREATEST(orders.amount, 0))")
+    result = OssieToMSIConverter(dialect=OssieDialect.POSTGRES).convert(_doc_with_metric_expression(expr))
+    assert result.output.metrics[0].type_params.expr == (
+        "CASE WHEN amount IS NULL OR 0 IS NULL THEN NULL ELSE GREATEST(amount, 0) END"
+    )
+
+
+@pytest.mark.parametrize("function", ["GREATEST", "LEAST"])
+def test_postgres_round_keeps_the_null_guard_on_a_comparison(function):
+    sql = f"ROUND({function}(x, NULL), 1)"
+    guarded = f"CASE WHEN x IS NULL OR NULL IS NULL THEN NULL ELSE {function}(x, NULL) END"
+    assert _postgres_field(sql) == f"ROUND(CAST({guarded} AS NUMERIC), 1)"
+    assert _postgres_field(sql, override=sql) == sql
+
+
+def test_postgres_comparison_preserves_surrounding_sql():
+    sql = 'GREATEST(x, y) + "greatest"(z, 1) /* untouched */'
+    assert _postgres_field(sql) == (
+        'CASE WHEN x IS NULL OR y IS NULL THEN NULL ELSE GREATEST(x, y) END + "greatest"(z, 1) /* untouched */'
+    )
+
+
 class TestOssieToMSIDialectSelection:
     def test_the_top_level_sql_wins_over_a_vendor_dialect(self) -> None:
         doc = _doc_with_metric_expression(_multi_dialect_expr(_SNOWFLAKE_METRIC, sql=_PORTABLE_SQL_METRIC))

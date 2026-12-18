@@ -194,6 +194,10 @@ With `export --dialect POSTGRES`, portable `ROUND(x, d)` casts the value to
 unbounded `NUMERIC` because PostgreSQL has no two-argument floating-point
 overload. One-argument calls and explicit PostgreSQL expressions are unchanged.
 
+For PostgreSQL, portable `GREATEST` and `LEAST` return NULL when any input
+is NULL. Explicit PostgreSQL expressions keep native behavior. Calls with
+random values or unknown functions are left alone to avoid evaluating them twice.
+
 ## Input shape
 
 `import` reads two shapes, which can be mixed: dbt schema files (`models:` and
