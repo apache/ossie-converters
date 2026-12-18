@@ -310,6 +310,71 @@ def test_expression_given_as_top_level_sql():
     assert [(i.element_name, i.detail) for i in issues] == [("csat", "expression has neither sql nor nonportable_dialects")]
 
 
+def test_registry_export_reports_an_opaque_only_metric():
+    doc = _ossie_yaml("count_rows")
+    doc["metrics"][0]["expression"] = {"nonportable_dialects": [
+        {"dialect": A.OSSIE_DIALECT, "expression": "COUNT(store_sales.*)"},
+    ]}
+    records, issues = convert_ossie_to_records(doc)
+    assert records["artifacts"] == []
+    assert [(issue.element_name, issue.detail) for issue in issues.of_type(IssueType.METRIC_NOT_CONVERTIBLE)] == [
+        ("store_sales_count", "expression has no usable SQL"),
+    ]
+
+
+@pytest.mark.parametrize("dialect", ["ANSI_SQL", "SNOWFLAKE"])
+@pytest.mark.parametrize("opaque_first", [True, False])
+def test_registry_export_ignores_opaque_entries_in_dataset_metrics(dialect, opaque_first):
+    doc = _with_dataset_metric("SUM(ss_quantity)")
+    metric = doc["datasets"][0]["metrics"][0]
+    opaque = {"dialect": A.OSSIE_DIALECT, "expression": "COUNT(*)"}
+    usable = {"dialect": dialect, "expression": "SUM(ss_quantity)"}
+    metric["expression"] = {"nonportable_dialects": [opaque, usable] if opaque_first else [usable, opaque]}
+    assert convert_ossie_to_registry(doc, "total_quantity")["definition"]["formula"] == "SUM(m.SS_QUANTITY)"
+
+
+@pytest.mark.parametrize("entry", [
+    {"dialect": "DAX", "expression": "SUM ( 'store_sales'[ss_quantity] )"},
+    {"dialect": "TABLEAU", "expression": "SUM([ss_quantity])"},
+    {"dialect": "ossie_sql_2026", "expression": "SUM(ss_quantity)"},
+])
+def test_registry_export_refuses_an_entry_that_is_not_sql(entry):
+    """Beside an opaque entry, DAX or Tableau text is not a formula: read as Snowflake it came out
+    as SUM('store_sales'[m.SS_QUANTITY]) or SUM([m.SS_QUANTITY]). A label that differs from
+    OSSIE_SQL_2026 only in case is no SQL dialect either."""
+    doc = _with_dataset_metric("SUM(ss_quantity)")
+    doc["datasets"][0]["metrics"][0]["expression"] = {"nonportable_dialects": [
+        {"dialect": A.OSSIE_DIALECT, "expression": "SUM(ss_quantity)"}, entry]}
+    recs, issues = convert_ossie_to_records(doc)
+    assert [r["name"] for r in recs["artifacts"]] == ["store_sales_count"]
+    assert [(i.element_name, i.detail) for i in issues] == [("total_quantity", "expression has no usable SQL")]
+
+
+def test_registry_export_reads_a_sql_entry_before_another_tools_language():
+    """The Tableau converter lists its own formula before the SQL one."""
+    doc = _with_dataset_metric("SUM(ss_quantity)")
+    doc["datasets"][0]["metrics"][0]["expression"] = {"nonportable_dialects": [
+        {"dialect": "TABLEAU", "expression": "SUM([ss_quantity])"},
+        {"dialect": "SNOWFLAKE", "expression": "SUM(ss_quantity)"}]}
+    assert convert_ossie_to_registry(doc, "total_quantity")["definition"]["formula"] == "SUM(m.SS_QUANTITY)"
+
+
+@pytest.mark.parametrize("dataset, field", [
+    ("store_sales", "ss_channel"),            # in the formula
+    ("customer", "c_current_addr_sk"),        # a join key
+    ("customer_address", "state"),            # a dimension only
+])
+def test_registry_export_names_the_field_with_no_usable_sql(dataset, field):
+    """The metric's own expression is fine, so the issue says which field has no SQL."""
+    doc = _ossie_yaml("ratio_joins_dims_window")
+    f = next(f for d in doc["datasets"] if d["name"] == dataset for f in d["fields"] if f["name"] == field)
+    f["expression"] = {"nonportable_dialects": [{"dialect": A.OSSIE_DIALECT, "expression": "OPAQUE"}]}
+    recs, issues = convert_ossie_to_records(doc)
+    assert recs["artifacts"] == []
+    assert [(i.element_name, i.detail) for i in issues] == \
+        [("sales_per_shopper", f"field {dataset}.{field}: expression has no usable SQL")]
+
+
 def test_agent_context_naming_a_removed_field_is_refused_not_a_crash(tmp_path, capsys):
     """A field renamed in the Ossie file while agent_context still names it has nothing to
     rebuild the dimension or time field from."""

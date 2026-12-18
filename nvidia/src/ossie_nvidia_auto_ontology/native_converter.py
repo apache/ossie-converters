@@ -25,7 +25,7 @@ import os
 import re
 import sys
 from collections import Counter, defaultdict
-from collections.abc import Iterable, Mapping, Set
+from collections.abc import Iterable, Iterator, Mapping, Set
 from copy import deepcopy
 from pathlib import Path
 from typing import Any
@@ -1655,17 +1655,20 @@ def _substitute_columns_with_fields(
     return parsed.sql() if changed else sql
 
 
+def _readable_dialects(entries: Iterable[Any]) -> Iterator[dict[str, Any]]:
+    return (
+        item for item in entries
+        if isinstance(item, dict) and str(item.get("dialect", "")).upper() != "OSSIE_SQL_2026"
+    )
+
+
 def _field_expression_sql(field: Mapping[str, Any]) -> str | None:
     expression = field.get("expression")
     if not isinstance(expression, dict):
         return None
-    dialects = expression.get("nonportable_dialects") or []
-    if (
-        dialects
-        and isinstance(dialects[0], dict)
-        and dialects[0].get("expression") is not None
-    ):
-        return str(dialects[0]["expression"])
+    first = next(_readable_dialects(expression.get("nonportable_dialects") or []), None)
+    if first is not None and first.get("expression") is not None:
+        return str(first["expression"])
     sql = expression.get("sql")
     if sql is not None:
         return str(sql)
@@ -2290,18 +2293,15 @@ def _normalize_expressions(value: Any, name: str) -> list[dict[str, str]]:
             "dialect": str(item["dialect"]),
             "expression": str(item["expression"]),
         }
-        for item in dialects
-        if isinstance(item, dict)
-        and item.get("dialect")
+        for item in _readable_dialects(dialects)
+        if item.get("dialect")
         and item.get("expression") is not None
     ]
     if sql is not None:
         # The top-level `sql` is written in OSSIE_SQL_2026 and wins over an
         # OSSIE_SQL_2026 entry. It goes first, so it is read when there is no
         # ANSI_SQL entry.
-        result = [{"dialect": "OSSIE_SQL_2026", "expression": str(sql)}] + [
-            item for item in result if item["dialect"].upper() != "OSSIE_SQL_2026"
-        ]
+        result.insert(0, {"dialect": "OSSIE_SQL_2026", "expression": str(sql)})
     if not result:
         raise AutoOntologyConversionError(f"{name!r} has no usable expression dialect")
     return result
@@ -2335,8 +2335,8 @@ def _reads_double_quotes_as_names(field: Mapping[str, Any], expression: str) -> 
         return True
     dialects = [
         str(item.get("dialect") or "").upper()
-        for item in value.get("nonportable_dialects") or []
-        if isinstance(item, dict) and item.get("expression") == expression
+        for item in _readable_dialects(value.get("nonportable_dialects") or [])
+        if item.get("expression") == expression
     ]
     if value.get("sql") == expression:
         dialects.append("OSSIE_SQL_2026")

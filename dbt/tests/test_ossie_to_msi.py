@@ -60,6 +60,7 @@ from metricflow_semantic_interfaces.type_enums import (
 )
 from metricflow_semantic_interfaces.validations.semantic_manifest_validator import SemanticManifestValidator
 from tests.helpers import (
+    _dimension,
     _manifest,
     _measure,
     _ossie_dataset,
@@ -69,6 +70,86 @@ from tests.helpers import (
     _ossie_relationship,
     _simple_metric,
 )
+
+
+def _round_document(expression):
+    return OssieSemanticModel.model_validate({
+        "version": "0.3.0.dev0",
+        "name": "finance",
+        "datasets": [{"name": "events", "source": "public.events", "fields": [
+            {"name": "x", "datatype": "Float", "dimension": {}, "expression": {"sql": "x"}},
+            {"name": "rounded", "datatype": "Float", "dimension": {}, "expression": expression},
+        ]}],
+    })
+
+
+def _export_round(expression, dialect=OssieDialect.POSTGRES):
+    doc = _round_document(expression)
+    result = OssieToMSIConverter(dialect=dialect).convert(doc).output
+    return result.semantic_models[0].dimensions[1].expr
+
+
+@pytest.mark.parametrize(("sql", "expected"), [
+    ("ROUND(x, 1)", "ROUND(CAST(x AS NUMERIC), 1)"),
+    ("round(COALESCE(x, 0), -1)", "round(CAST(COALESCE(x, 0) AS NUMERIC), -1)"),
+    ("ROUND(ROUND(x, 2), 1)", "ROUND(CAST(ROUND(CAST(x AS NUMERIC), 2) AS NUMERIC), 1)"),
+    ("ROUND(x, 1) + ROUND(y, 2)", "ROUND(CAST(x AS NUMERIC), 1) + ROUND(CAST(y AS NUMERIC), 2)"),
+    ("ROUND(/* , */ x, 0)", "ROUND(/* , */ CAST(x AS NUMERIC), 0)"),
+    ("ROUND(x, digits)", "ROUND(CAST(x AS NUMERIC), CAST(digits AS INTEGER))"),
+    ("ROUND(x, CAST(1 AS BIGINT))", "ROUND(CAST(x AS NUMERIC), CAST(CAST(1 AS BIGINT) AS INTEGER))"),
+    ("ROUND(x, NULL)", "ROUND(CAST(x AS NUMERIC), CAST(NULL AS INTEGER))"),
+    (
+        "ROUND(x, /* scale */ COALESCE(digits, -1))",
+        "ROUND(CAST(x AS NUMERIC), /* scale */ CAST(COALESCE(digits, -1) AS INTEGER))",
+    ),
+    ("ROUND(x, +2)", "ROUND(CAST(x AS NUMERIC), +2)"),
+    ("ROUND(x, 2147483648)", "ROUND(CAST(x AS NUMERIC), CAST(2147483648 AS INTEGER))"),
+    ("custom.round(x, digits)", "custom.round(x, digits)"),
+    ("ROUND(x)", "ROUND(x)"),
+    ("'ROUND(x, 1)'", "'ROUND(x, 1)'"),
+    ('"round"(x, 1)', '"round"(x, 1)'),
+    ("custom.round(x, 1)", "custom.round(x, 1)"),
+])
+def test_postgres_two_argument_round(sql, expected):
+    assert _export_round({"sql": sql}) == expected
+
+
+@pytest.mark.parametrize("sql", ["ROUND(x, 1)", "ROUND(x, digits)"])
+def test_postgres_round_respects_dialect_selection(sql):
+    assert _export_round({"sql": sql}, OssieDialect.SNOWFLAKE) == sql
+    assert _export_round({"sql": sql, "nonportable_dialects": [
+        {"dialect": "POSTGRES", "expression": "ROUND(y, digits)"},
+    ]}) == "ROUND(y, digits)"
+    assert _export_round({"nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": sql}]}) == sql
+
+
+@pytest.mark.parametrize("operand", ["ROUND(events.x, 1)", "events.rounded"])
+def test_postgres_round_preserves_fractional_scale_in_metrics(operand):
+    doc = _round_document({"sql": "ROUND(x, 1)"})
+    metric = OssieMetric(name="total", expression=OssieExpression(sql=f"SUM({operand})"))
+    result = OssieToMSIConverter(dialect=OssieDialect.POSTGRES).convert(doc.model_copy(update={"metrics": [metric]}))
+    expected = "ROUND(CAST(x AS DECIMAL), 1)"
+    assert result.output.metrics[0].type_params.expr == (f"({expected})" if operand == "events.rounded" else expected)
+
+
+def test_postgres_round_expands_a_bigint_scale_in_metrics():
+    doc = _round_document({"sql": "ROUND(x, digits)"})
+    metric = OssieMetric(name="total", expression=OssieExpression(sql="SUM(events.rounded)"))
+    result = OssieToMSIConverter(dialect=OssieDialect.POSTGRES).convert(doc.model_copy(update={"metrics": [metric]}))
+    assert result.output.metrics[0].type_params.expr == "(ROUND(CAST(x AS DECIMAL), CAST(digits AS INT)))"
+
+
+@pytest.mark.parametrize("function", ["GREATEST", "LEAST"])
+def test_postgres_rounded_comparison_expands_like_an_inline_metric(function):
+    doc = _round_document({"sql": f"ROUND({function}(x, 0), 1)"})
+    metrics = [
+        OssieMetric(name="via_field", expression=OssieExpression(sql="SUM(events.rounded)")),
+        OssieMetric(name="direct", expression=OssieExpression(sql=f"SUM(ROUND({function}(events.x, 0), 1))")),
+    ]
+    result = OssieToMSIConverter(dialect=OssieDialect.POSTGRES).convert(doc.model_copy(update={"metrics": metrics}))
+    expanded, direct = result.output.metrics
+    assert f"{function}(x, 0)" in direct.type_params.expr
+    assert expanded.type_params.expr == f"({direct.type_params.expr})"
 
 
 class TestOssieToMSIBasicConversion:
@@ -210,6 +291,31 @@ class TestOssieToMSIFieldClassification:
         assert orders_sm.entities[0].name == "user_id"
         assert orders_sm.entities[0].type.value == "foreign"
 
+    @pytest.mark.parametrize("target", ["buyer_id", "id"])
+    @pytest.mark.parametrize("reverse", [False, True])
+    def test_missing_relationship_entity_warns_without_inferring_a_key(self, target: str, reverse: bool) -> None:
+        if reverse:
+            rel = _ossie_relationship("buyer", "customers", "orders", [target], ["buyer_id"])
+            rel = rel.model_copy(update={"cardinality": OssieCardinality.ONE_TO_MANY})
+        else:
+            rel = _ossie_relationship("buyer", "orders", "customers", ["buyer_id"], [target])
+        doc = _ossie_doc(
+            datasets=[
+                _ossie_dataset("orders", fields=[_ossie_field("buyer_id")]),
+                _ossie_dataset("customers", fields=[_ossie_field(target)]),
+            ],
+            relationships=[rel],
+        )
+
+        result = OssieToMSIConverter().convert(doc)
+
+        orders, customers = result.output.semantic_models
+        assert [(e.name, e.type.value) for e in orders.entities] == [("buyer_id", "foreign")]
+        assert customers.entities == []
+        assert [dimension.name for dimension in customers.dimensions] == [target]
+        assert not MSIToOssieConverter().convert(result.output).output.relationships
+        assert result.issues == [ConverterIssue(ConverterIssueType.MISSING_RELATIONSHIP_ENTITY, "buyer")]
+
     @pytest.mark.parametrize(
         "cardinality", [None, OssieCardinality.MANY_TO_ONE, OssieCardinality.ONE_TO_MANY]
     )
@@ -247,6 +353,44 @@ class TestOssieToMSIFieldClassification:
         assert (relation.from_dataset, relation.to) == ("orders", "customers")
         assert relation.from_columns == relation.to_columns == ["customer"]
         assert relation.cardinality in (None, OssieCardinality.MANY_TO_ONE)
+
+    @pytest.mark.parametrize("reverse", [False, True])
+    @pytest.mark.parametrize("unique", [False, True])
+    def test_declared_link_between_shared_foreign_entities(self, reverse: bool, unique: bool) -> None:
+        links = [
+            _ossie_relationship("order_person", "orders", "people", ["buyer_id"], ["buyer_id"]),
+            _ossie_relationship("buyer_person", "buyers", "people", ["buyer_id"], ["buyer_id"]),
+        ]
+        if reverse:
+            direct = _ossie_relationship("buyer", "buyers", "orders", ["BUYER_ID"], ["buyer_id"])
+            direct = direct.model_copy(update={"cardinality": OssieCardinality.ONE_TO_MANY})
+        else:
+            direct = _ossie_relationship("buyer", "orders", "buyers", ["buyer_id"], ["buyer_id"])
+        doc = _ossie_doc(
+            datasets=[
+                _ossie_dataset("orders", fields=[_ossie_field("buyer_id")]),
+                _ossie_dataset(
+                    "buyers", fields=[_ossie_field("buyer_id")], unique_keys=[["buyer_id"]] if unique else None
+                ),
+                _ossie_dataset("people", fields=[_ossie_field("buyer_id")], primary_key=["buyer_id"]),
+            ],
+            relationships=[*links, direct],
+        )
+
+        converter = OssieToMSIConverter()
+        result = converter.convert(doc)
+        returned = MSIToOssieConverter().convert(result.output).output
+        pairs = {(r.from_dataset, r.to) for r in returned.relationships or []}
+        expected = {("orders", "people"), ("buyers", "people")}
+        if unique:
+            assert pairs == expected | {("orders", "buyers")}
+            assert result.issues == []
+        else:
+            assert pairs == expected
+            control = converter.convert(doc.model_copy(update={"relationships": links}))
+            assert control.issues == []
+            assert control.output == result.output
+            assert result.issues == [ConverterIssue(ConverterIssueType.FOREIGN_ENTITY_RELATIONSHIP_LOSS, "buyer")]
 
     @pytest.mark.parametrize(
         "field_name, is_time, expected_type",
@@ -882,10 +1026,29 @@ class TestOssieToMSIMetricConversion:
         assert m.type_params.metric_aggregation_params.semantic_model == "orders"
         assert m.type_params.expr == expected_expr
 
-    def test_percentile_cont_0_5_produces_median(self) -> None:
+    @pytest.mark.parametrize("function, fraction, order", [
+        ("PERCENTILE_CONT", "0.25", "amount DESC"),
+        ("PERCENTILE_CONT", "0.50000000000000001", "amount DESC"),
+        ("PERCENTILE_DISC", "0.25", "amount DESC"),
+        ("PERCENTILE_DISC", "0.5", "amount DESC"),
+        ("PERCENTILE_CONT", "0.5", "amount, tax"),
+    ])
+    def test_unrepresentable_percentile_order_is_reported(self, function: str, fraction: str, order: str) -> None:
+        sql = f"{function}({fraction}) WITHIN GROUP (ORDER BY {order})"
+        metric = OssieMetric(name="p", expression=OssieExpression(sql=sql))
+        doc = _ossie_doc(
+            datasets=[_ossie_dataset("orders", fields=[_ossie_field("amount"), _ossie_field("tax")])],
+            metrics=[metric, _ossie_metric("total", "SUM(amount)")],
+        )
+        result = OssieToMSIConverter().convert(doc)
+        assert [m.name for m in result.output.metrics] == ["total"]
+        assert result.issues == [ConverterIssue(ConverterIssueType.UNSUPPORTED_METRIC_EXPRESSION, "p")]
+
+    @pytest.mark.parametrize("order", ["amount", "amount ASC", "amount DESC"])
+    def test_percentile_cont_0_5_produces_median(self, order: str) -> None:
         doc = _ossie_doc(
             datasets=[_ossie_dataset("orders", fields=[_ossie_field("amount")])],
-            metrics=[_ossie_metric("median_amount", "PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY amount)")],
+            metrics=[_ossie_metric("median_amount", f"PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY {order})")],
         )
         result = OssieToMSIConverter().convert(doc).output
 
@@ -910,15 +1073,16 @@ class TestOssieToMSIMetricConversion:
         assert m.type_params.expr == "amount"
 
 
-def _multi_dialect_expr(*pairs: tuple[OssieDialect, str]) -> OssieExpression:
+def _multi_dialect_expr(*pairs: tuple[str, str], sql: str | None = None) -> OssieExpression:
     """Build an expression carrying more than one dialect, in the given order."""
     return OssieExpression(
-        nonportable_dialects=[OssieDialectExpression(dialect=dialect, expression=expr) for dialect, expr in pairs]
+        sql=sql,
+        nonportable_dialects=[OssieDialectExpression(dialect=dialect, expression=expr) for dialect, expr in pairs],
     )
 
 
 _SNOWFLAKE_METRIC = (OssieDialect.SNOWFLAKE, "SUM(orders.amt_snowflake_only)")
-_OSSIE_SQL_METRIC = (OssieDialect.OSSIE_SQL_2026, "SUM(orders.amount)")
+_PORTABLE_SQL_METRIC = "SUM(orders.amount)"
 _ANSI_METRIC = (OssieDialect.ANSI_SQL, "SUM(orders.amount_ansi)")
 
 
@@ -929,42 +1093,113 @@ def _doc_with_metric_expression(expression: OssieExpression) -> OssieSemanticMod
     )
 
 
-class TestOssieToMSIDialectSelection:
-    @pytest.mark.parametrize(
-        "order",
-        [
-            (_OSSIE_SQL_METRIC, _SNOWFLAKE_METRIC),
-            (_SNOWFLAKE_METRIC, _OSSIE_SQL_METRIC),
-        ],
-        ids=["ossie_sql_first", "vendor_first"],
+def _postgres_field(sql, dialect=OssieDialect.POSTGRES, override=None, *, datatype="Decimal"):
+    expression = {"sql": sql}
+    if override is not None:
+        expression["nonportable_dialects"] = [{"dialect": "POSTGRES", "expression": override}]
+    document = OssieSemanticModel.model_validate({
+        "version": "0.3.0.dev0",
+        "name": "sample",
+        "datasets": [{"name": "events", "source": "public.events", "fields": [
+            {"name": "result", "datatype": datatype, "dimension": {}, "expression": expression},
+        ]}],
+    })
+    model = OssieToMSIConverter(dialect=dialect).convert(document).output.semantic_models[0]
+    return model.dimensions[0].expr
+
+
+@pytest.mark.parametrize("function", ["GREATEST", "LEAST"])
+def test_postgres_portable_comparison_propagates_null(function):
+    sql = f"{function}(x, y, z)"
+    guard = "x IS NULL OR y IS NULL OR z IS NULL"
+    assert _postgres_field(sql) == f"CASE WHEN {guard} THEN NULL ELSE {sql} END"
+    assert _postgres_field(sql, override=sql) == sql
+    assert _postgres_field(sql, OssieDialect.SNOWFLAKE) == sql
+
+
+@pytest.mark.parametrize(("function", "other"), [("GREATEST", "TRUE"), ("LEAST", "FALSE")])
+@pytest.mark.parametrize("operand", ["NOT CAST(NULL AS BOOLEAN)", "NOT TRUE", "NOT FALSE", "NOT (x OR y)"])
+def test_postgres_comparison_checks_the_whole_negated_argument(function, other, operand):
+    sql = f"{function}({operand}, {other})"
+    assert _postgres_field(sql, datatype="Boolean") == (
+        f"CASE WHEN ({operand}) IS NULL OR {other} IS NULL THEN NULL ELSE {sql} END"
     )
-    def test_ossie_sql_2026_wins_over_a_vendor_dialect_in_either_order(
-        self, order: tuple[tuple[OssieDialect, str], ...]
-    ) -> None:
-        doc = _doc_with_metric_expression(_multi_dialect_expr(*order))
+    assert _postgres_field(sql, override=sql, datatype="Boolean") == sql
+    assert _postgres_field(sql, OssieDialect.SNOWFLAKE, datatype="Boolean") == sql
+
+
+def test_postgres_nested_comparison_groups_predicates():
+    sql = "GREATEST(x, LEAST(y IS NULL, NOT z))"
+    assert _postgres_field(sql, datatype="Boolean") == (
+        "CASE WHEN x IS NULL OR (y IS NULL) IS NULL OR (NOT z) IS NULL "
+        f"THEN NULL ELSE {sql} END"
+    )
+
+
+def test_postgres_nested_comparison_checks_every_input():
+    sql = _postgres_field("GREATEST(LEAST(x, z), y)")
+    assert sql == "CASE WHEN x IS NULL OR z IS NULL OR y IS NULL THEN NULL ELSE GREATEST(LEAST(x, z), y) END"
+
+
+@pytest.mark.parametrize("sql", [
+    "'GREATEST(x, y)'", "custom.least(x, y)", '"greatest"(x, y)', "GREATEST(RANDOM(), x)",
+])
+def test_postgres_comparison_leaves_other_calls_alone(sql):
+    assert _postgres_field(sql) == sql
+
+
+@pytest.mark.parametrize("function", ["GREATEST", "LEAST"])
+def test_postgres_aggregate_over_portable_comparison_field(function):
+    field = OssieField(name="larger", expression=OssieExpression(sql=f"{function}(x, z)"))
+    doc = _ossie_doc(
+        datasets=[_ossie_dataset("orders", fields=[field])],
+        metrics=[OssieMetric(name="total", expression=OssieExpression(sql="SUM(orders.larger)"))],
+    )
+    result = OssieToMSIConverter(dialect=OssieDialect.POSTGRES).convert(doc)
+    assert result.output.metrics[0].type_params.expr == (
+        f"(CASE WHEN x IS NULL OR z IS NULL THEN NULL ELSE {function}(x, z) END)"
+    )
+
+
+def test_postgres_comparison_in_aggregate():
+    expr = OssieExpression(sql="SUM(GREATEST(orders.amount, 0))")
+    result = OssieToMSIConverter(dialect=OssieDialect.POSTGRES).convert(_doc_with_metric_expression(expr))
+    assert result.output.metrics[0].type_params.expr == (
+        "CASE WHEN amount IS NULL OR 0 IS NULL THEN NULL ELSE GREATEST(amount, 0) END"
+    )
+
+
+@pytest.mark.parametrize("function", ["GREATEST", "LEAST"])
+def test_postgres_round_keeps_the_null_guard_on_a_comparison(function):
+    sql = f"ROUND({function}(x, NULL), 1)"
+    guarded = f"CASE WHEN x IS NULL OR NULL IS NULL THEN NULL ELSE {function}(x, NULL) END"
+    assert _postgres_field(sql) == f"ROUND(CAST({guarded} AS NUMERIC), 1)"
+    assert _postgres_field(sql, override=sql) == sql
+
+
+def test_postgres_comparison_preserves_surrounding_sql():
+    sql = 'GREATEST(x, y) + "greatest"(z, 1) /* untouched */'
+    assert _postgres_field(sql) == (
+        'CASE WHEN x IS NULL OR y IS NULL THEN NULL ELSE GREATEST(x, y) END + "greatest"(z, 1) /* untouched */'
+    )
+
+
+class TestOssieToMSIDialectSelection:
+    def test_the_top_level_sql_wins_over_a_vendor_dialect(self) -> None:
+        doc = _doc_with_metric_expression(_multi_dialect_expr(_SNOWFLAKE_METRIC, sql=_PORTABLE_SQL_METRIC))
 
         result = OssieToMSIConverter().convert(doc).output
 
         assert result.metrics[0].type_params.expr == "amount"
 
-    @pytest.mark.parametrize(
-        "order",
-        [
-            (_ANSI_METRIC, _OSSIE_SQL_METRIC),
-            (_OSSIE_SQL_METRIC, _ANSI_METRIC),
-        ],
-        ids=["ansi_first", "ossie_sql_first"],
-    )
-    def test_ansi_sql_still_takes_precedence_over_ossie_sql_2026(
-        self, order: tuple[tuple[OssieDialect, str], ...]
-    ) -> None:
-        doc = _doc_with_metric_expression(_multi_dialect_expr(*order))
+    def test_ansi_sql_still_takes_precedence_over_the_top_level_sql(self) -> None:
+        doc = _doc_with_metric_expression(_multi_dialect_expr(_ANSI_METRIC, sql=_PORTABLE_SQL_METRIC))
 
         result = OssieToMSIConverter().convert(doc).output
 
         assert result.metrics[0].type_params.expr == "amount_ansi"
 
-    def test_field_expression_prefers_ossie_sql_2026_over_a_vendor_dialect(self) -> None:
+    def test_field_expression_prefers_the_top_level_sql_over_a_vendor_dialect(self) -> None:
         doc = _ossie_doc(
             datasets=[
                 _ossie_dataset(
@@ -973,8 +1208,7 @@ class TestOssieToMSIDialectSelection:
                         OssieField(
                             name="region",
                             expression=_multi_dialect_expr(
-                                (OssieDialect.SNOWFLAKE, "region_snowflake_only"),
-                                (OssieDialect.OSSIE_SQL_2026, "region_portable"),
+                                (OssieDialect.SNOWFLAKE, "region_snowflake_only"), sql="region_portable"
                             ),
                         )
                     ],
@@ -1033,28 +1267,73 @@ class TestOssieToMSIDialectSelection:
         assert result.output.semantic_models[0].dimensions[0].expr == "amount * 1.1"
         assert result.issues == []
 
-    def test_the_top_level_sql_wins_over_an_ossie_sql_2026_entry(self) -> None:
+    def test_an_ossie_sql_2026_entry_is_opaque(self) -> None:
+        # apache/ossie#868: only the top-level `sql` is portable.
+        doc = _doc_with_metric_expression(_multi_dialect_expr(("OSSIE_SQL_2026", "SUM(orders.amount)")))
+
+        result = OssieToMSIConverter().convert(doc)
+
+        assert result.output.metrics == []
+        assert ConverterIssue(ConverterIssueType.UNSUPPORTED_METRIC_EXPRESSION, "revenue") in result.issues
+
+    @pytest.mark.parametrize("opaque_first", [False, True])
+    def test_opaque_entry_does_not_displace_a_vendor_expression(self, opaque_first: bool) -> None:
+        entries = [("OSSIE_SQL_2026", "SUM(orders.wrong_amount)"), _SNOWFLAKE_METRIC]
+        if not opaque_first:
+            entries.reverse()
+        doc = _doc_with_metric_expression(_multi_dialect_expr(*entries))
+
+        result = OssieToMSIConverter().convert(doc)
+
+        assert result.output.metrics[0].type_params.expr == "amt_snowflake_only"
+        assert result.issues == []
+
+    def test_the_top_level_sql_wins_over_an_opaque_entry(self) -> None:
         doc = _doc_with_metric_expression(
-            OssieExpression(
-                sql="SUM(orders.amount)",
-                nonportable_dialects=[
-                    OssieDialectExpression(
-                        dialect=OssieDialect.OSSIE_SQL_2026, expression="SUM(orders.amount_other)"
-                    )
-                ],
-            )
+            _multi_dialect_expr(("OSSIE_SQL_2026", "SUM(orders.wrong_amount)"), sql=_PORTABLE_SQL_METRIC)
         )
 
         result = OssieToMSIConverter().convert(doc)
 
         assert result.output.metrics[0].type_params.expr == "amount"
+        assert result.issues == []
 
-    def test_the_first_ossie_sql_2026_entry_wins_when_the_dialect_is_repeated(self) -> None:
+    @pytest.mark.parametrize("tag", ["OSSIE_SQL_2026", "ossie_sql_2026"])
+    def test_opaque_only_field_is_omitted(self, tag: str) -> None:
+        field = OssieField(name="region", expression=_multi_dialect_expr((tag, "UPPER(region)")))
+        doc = _ossie_doc(datasets=[_ossie_dataset("orders", fields=[field])])
+
+        result = OssieToMSIConverter().convert(doc)
+
+        assert result.output.semantic_models[0].dimensions == []
+        assert result.issues == [ConverterIssue(ConverterIssueType.UNSUPPORTED_FIELD_EXPRESSION, "region")]
+
+    @pytest.mark.parametrize("preferred", [OssieDialect.ANSI_SQL, OssieDialect.DAX])
+    def test_non_sql_entries_cannot_supply_a_dimension(self, preferred: OssieDialect) -> None:
+        expression = _multi_dialect_expr(
+            ("OSSIE_SQL_2026", "UPPER(region)"),
+            (OssieDialect.DAX, "UPPER(Orders[Region])"),
+        )
+        field = OssieField(name="region", expression=expression)
+        doc = _ossie_doc(datasets=[_ossie_dataset("orders", fields=[field])])
+
+        result = OssieToMSIConverter(dialect=preferred).convert(doc)
+
+        assert result.output.semantic_models[0].dimensions == []
+        assert result.issues == [ConverterIssue(ConverterIssueType.UNSUPPORTED_FIELD_EXPRESSION, "region")]
+
+        with_sql = expression.model_copy(update={"sql": "UPPER(region)"})
+        doc.datasets[0].fields[0] = field.model_copy(update={"expression": with_sql})
+        result = OssieToMSIConverter(dialect=preferred).convert(doc)
+        assert result.output.semantic_models[0].dimensions[0].expr == "UPPER(region)"
+        assert result.issues == []
+
+    def test_the_first_entry_of_the_converter_dialect_wins_when_the_dialect_is_repeated(self) -> None:
         # `nonportable_dialects` has no `uniqueItems` constraint, so the same dialect may be listed twice.
         doc = _doc_with_metric_expression(
             _multi_dialect_expr(
-                (OssieDialect.OSSIE_SQL_2026, "SUM(orders.amount)"),
-                (OssieDialect.OSSIE_SQL_2026, "SUM(orders.amount_duplicate)"),
+                (OssieDialect.ANSI_SQL, "SUM(orders.amount)"),
+                (OssieDialect.ANSI_SQL, "SUM(orders.amount_duplicate)"),
             )
         )
 
@@ -1074,8 +1353,7 @@ class TestOssieToMSIDialectSelection:
                         OssieField(
                             name="amount",
                             expression=_multi_dialect_expr(
-                                (OssieDialect.SNOWFLAKE, "amt_snowflake_only"),
-                                (OssieDialect.OSSIE_SQL_2026, "amount_portable"),
+                                (OssieDialect.SNOWFLAKE, "amt_snowflake_only"), sql="amount_portable"
                             ),
                         )
                     ],
@@ -1084,9 +1362,7 @@ class TestOssieToMSIDialectSelection:
             metrics=[
                 OssieMetric(
                     name="revenue",
-                    expression=_multi_dialect_expr(
-                        (OssieDialect.OSSIE_SQL_2026, "SUM(amount_portable)"),
-                    ),
+                    expression=OssieExpression(sql="SUM(amount_portable)"),
                 )
             ],
         )
@@ -1295,7 +1571,7 @@ class TestOssieToMSIReviewRegressions:
                     ],
                 ),
             ],
-            metrics=[_ossie_metric("m", f"MAX({scalar})", dialect=OssieDialect.OSSIE_SQL_2026)],
+            metrics=[OssieMetric(name="m", expression=OssieExpression(sql=f"MAX({scalar})"))],
         )
         result = OssieToMSIConverter().convert(doc)
 
@@ -1328,9 +1604,7 @@ class TestOssieToMSIReviewRegressions:
     def test_review_non_sql_preference_falls_back_to_portable_metric(self, preferred: OssieDialect) -> None:
         doc = _doc_with_metric_expression(
             _multi_dialect_expr(
-                (OssieDialect.DAX, "SUM(Sales[Amount])"),
-                _SNOWFLAKE_METRIC,
-                _OSSIE_SQL_METRIC,
+                (OssieDialect.DAX, "SUM(Sales[Amount])"), _SNOWFLAKE_METRIC, sql=_PORTABLE_SQL_METRIC
             )
         )
         result = OssieToMSIConverter(dialect=preferred).convert(doc)
@@ -1348,7 +1622,7 @@ class TestOssieToMSIReviewRegressions:
         assert result.output.metrics[0].type_params.expr == "amt_snowflake_only"
 
     def test_review_configured_sql_dialect_still_wins_over_portable_alternative(self) -> None:
-        doc = _doc_with_metric_expression(_multi_dialect_expr(_OSSIE_SQL_METRIC, _SNOWFLAKE_METRIC))
+        doc = _doc_with_metric_expression(_multi_dialect_expr(_SNOWFLAKE_METRIC, sql=_PORTABLE_SQL_METRIC))
         result = OssieToMSIConverter(dialect=OssieDialect.SNOWFLAKE).convert(doc)
 
         assert result.issues == []
@@ -1970,6 +2244,65 @@ class TestOssieToMSIRoundTrip:
             "tax_or_zero": "SUM(COALESCE(orders.tax, 0))",
         }
 
+    @staticmethod
+    def _sum_metric(name: str, expr: str, semantic_model: str) -> PydanticMetric:
+        return PydanticMetric(
+            name=name,
+            description=None,
+            type=MetricType.SIMPLE,
+            type_params=PydanticMetricTypeParams(
+                expr=expr,
+                metric_aggregation_params=PydanticMetricAggregationParams(
+                    semantic_model=semantic_model,
+                    agg=AggregationType.SUM,
+                    agg_params=None,
+                    agg_time_dimension=None,
+                    non_additive_dimension=None,
+                ),
+            ),
+            filter=None,
+            metadata=default_meta(),
+            config=None,
+        )
+
+    def test_compound_input_over_an_undeclared_column_survives_round_trip(self) -> None:
+        """MSI → Ossie → MSI keeps a metric whose compound input reads a column no dimension declares.
+
+        With a second semantic model in the manifest, an unqualified column leaves the metric
+        without an owner on the way back, and it is dropped.
+        """
+        consents = semantic_model_with_guaranteed_meta(name="consents", dimensions=[_dimension("channel")])
+        customers = semantic_model_with_guaranteed_meta(name="customers", dimensions=[_dimension("country")])
+        metric = self._sum_metric("consents_granted", "case when granted then 1 else 0 end", "consents")
+
+        ossie_doc = MSIToOssieConverter().convert(
+            _manifest(semantic_models=[consents, customers], metrics=[metric])
+        ).output
+        assert ossie_doc.metrics[0].expression.sql == "SUM(case when consents.granted then 1 else 0 end)"
+
+        back = OssieToMSIConverter().convert(ossie_doc)
+        assert ConverterIssueType.UNSUPPORTED_METRIC_EXPRESSION not in {i.issue_type for i in back.issues}
+        [returned] = back.output.metrics
+        assert returned.name == "consents_granted"
+        assert returned.type_params.metric_aggregation_params.semantic_model == "consents"
+
+    def test_compound_input_keeps_its_column_when_a_same_named_dimension_reads_another(self) -> None:
+        """MSI → Ossie → MSI keeps reading column amount when the dimension named amount reads net_amount.
+
+        Left unqualified, `amount` in the Ossie metric names the `amount` field, and the round trip
+        returned COALESCE(net_amount, 0).
+        """
+        orders = semantic_model_with_guaranteed_meta(
+            name="orders", dimensions=[_dimension("amount", expr="net_amount")]
+        )
+        metric = self._sum_metric("total", "COALESCE(amount, 0)", "orders")
+
+        ossie_doc = MSIToOssieConverter().convert(_manifest(semantic_models=[orders], metrics=[metric])).output
+        assert ossie_doc.metrics[0].expression.sql == "SUM(COALESCE(orders.amount_input, 0))"
+
+        [returned] = OssieToMSIConverter().convert(ossie_doc).output.metrics
+        assert returned.type_params.expr == "COALESCE(amount, 0)"
+
 
 @pytest.mark.parametrize("upper", [False, True])
 @pytest.mark.parametrize("reverse", [False, True])
@@ -1990,7 +2323,9 @@ def test_key_roles_keep_field_names_and_source_expressions(upper: bool, reverse:
     if reverse:
         rel = rel.model_copy(update={"cardinality": OssieCardinality.ONE_TO_MANY})
     doc = _ossie_doc(datasets=[orders, customers], relationships=[rel])
-    manifest = OssieToMSIConverter().convert(doc).output
+    result = OssieToMSIConverter().convert(doc)
+    assert result.issues == []
+    manifest = result.output
     entities = {
         sm.name: [(e.name, e.type.value, e.expr) for e in sm.entities]
         for sm in manifest.semantic_models
@@ -2002,3 +2337,448 @@ def test_key_roles_keep_field_names_and_source_expressions(upper: bool, reverse:
     [back] = MSIToOssieConverter().convert(manifest).output.relationships
     assert (back.from_dataset, back.to) == ("orders", "customers")
     assert back.from_columns == back.to_columns == ["customer_id"]
+
+
+def _postgres_division_field(sql, dialect=OssieDialect.POSTGRES, override=None):
+    expression = {"sql": sql}
+    if override is not None:
+        expression["nonportable_dialects"] = [{"dialect": "POSTGRES", "expression": override}]
+    document = OssieSemanticModel.model_validate({
+        "version": "0.3.0.dev0",
+        "name": "sample",
+        "datasets": [{"name": "events", "source": "public.events", "fields": [
+            {"name": "result", "datatype": "Decimal", "dimension": {}, "expression": expression},
+        ]}],
+    })
+    model = OssieToMSIConverter(dialect=dialect).convert(document).output.semantic_models[0]
+    return model.dimensions[0].expr
+
+
+@pytest.mark.parametrize(("sql", "expected"), [
+    ("x / y", "x * CAST(1 AS NUMERIC) / y"),
+    ("ROUND(x / y, 0)", "ROUND(CAST(x * CAST(1 AS NUMERIC) / y AS NUMERIC), 0)"),
+    ("x / (y / z)", "x * CAST(1 AS NUMERIC) / (y * CAST(1 AS NUMERIC) / z)"),
+    ("x / y / z", "x * CAST(1 AS NUMERIC) / y * CAST(1 AS NUMERIC) / z"),
+    ("x /* / */ / NULLIF(y, 0)", "x /* / */ * CAST(1 AS NUMERIC) / NULLIF(y, 0)"),
+    ("'a/b'", "'a/b'"),
+    ('"a/b"', '"a/b"'),
+    ("x % y", "x % y"),
+])
+def test_postgres_portable_true_division(sql, expected):
+    assert _postgres_division_field(sql) == expected
+    assert _postgres_division_field(sql, override=sql) == sql
+    assert _postgres_division_field(sql, OssieDialect.SNOWFLAKE) == sql
+
+
+def test_postgres_division_in_ratio_inputs_preserves_ratio():
+    expr = OssieExpression(sql="SUM(orders.amount / 2) / NULLIF(SUM(orders.amount), 0)")
+    result = OssieToMSIConverter(dialect=OssieDialect.POSTGRES).convert(_doc_with_metric_expression(expr))
+    numerator, denominator, ratio = result.output.metrics
+    assert numerator.type_params.expr == "amount * CAST(1 AS NUMERIC) / 2"
+    assert denominator.type_params.expr == "amount"
+    assert ratio.type == MetricType.RATIO
+
+
+def test_postgres_division_in_a_rounded_ratio_input():
+    expr = OssieExpression(sql="SUM(ROUND(orders.amount / 2, 1)) / SUM(orders.amount)")
+    result = OssieToMSIConverter(dialect=OssieDialect.POSTGRES).convert(_doc_with_metric_expression(expr))
+    numerator, denominator, ratio = result.output.metrics
+    assert numerator.type_params.expr == "ROUND(CAST(amount * CAST(1 AS NUMERIC) / 2 AS DECIMAL), 1)"
+    assert denominator.type_params.expr == "amount"
+    assert ratio.type == MetricType.RATIO
+
+
+def test_postgres_division_preserves_nested_ratio_metrics():
+    expr = OssieExpression(sql="(SUM(orders.amount) / COUNT(orders.amount)) / SUM(orders.amount)")
+    result = OssieToMSIConverter(dialect=OssieDialect.POSTGRES).convert(_doc_with_metric_expression(expr))
+    assert [metric.type for metric in result.output.metrics] == [
+        MetricType.SIMPLE, MetricType.SIMPLE, MetricType.RATIO, MetricType.SIMPLE, MetricType.RATIO
+    ]
+
+
+def test_postgres_division_in_expanded_field():
+    field = OssieField(name="rate", expression=OssieExpression(sql="x / y"))
+    doc = _ossie_doc(
+        datasets=[_ossie_dataset("orders", fields=[field])],
+        metrics=[OssieMetric(name="average", expression=OssieExpression(sql="AVG(orders.rate)"))],
+    )
+    result = OssieToMSIConverter(dialect=OssieDialect.POSTGRES).convert(doc)
+    assert result.output.metrics[0].type_params.expr == "(x * CAST(1 AS DECIMAL(38, 0)) / y)"
+
+
+class TestJoinedFilterConditions:
+    """Conditions on a related dataset become MetricFlow filters through the relationship's entity."""
+
+    @staticmethod
+    def _doc(
+        expression: str,
+        *,
+        with_relationship: bool = True,
+        primary_entity: Optional[str] = "order",
+        second_relationship: bool = False,
+    ):
+        dbt_data: dict = {"defaults": {"agg_time_dimension": "ordered_at"}}
+        if primary_entity:
+            dbt_data["primary_entity"] = primary_entity
+        orders = _ossie_dataset(
+            "orders",
+            fields=[
+                _ossie_field("customer_id"),
+                _ossie_field("ordered_at", is_time=True),
+                _ossie_field("channel"),
+                _ossie_field("amount"),
+            ],
+            nonportable_extensions=[OssieNonportableExtension(vendor_name="DBT", data=dbt_data)],
+        )
+        customers = _ossie_dataset(
+            "customers",
+            fields=[
+                _ossie_field("customer_id"),
+                _ossie_field("region", "region_code"),
+                _ossie_field("first_order_on", is_time=True),
+            ],
+            primary_key=["customer_id"],
+            nonportable_extensions=[],
+        )
+        relationships = (
+            [_ossie_relationship("orders_customers", "orders", "customers", ["customer_id"], ["customer_id"])]
+            if with_relationship
+            else []
+        )
+        if second_relationship:
+            relationships.append(
+                _ossie_relationship("orders_sellers", "orders", "customers", ["channel"], ["customer_id"])
+            )
+        relationships = relationships or None
+        return _ossie_doc(
+            datasets=[orders, customers],
+            metrics=[_ossie_metric("filtered_revenue", expression)],
+            relationships=relationships,
+        )
+
+    @staticmethod
+    def _converted(doc: OssieSemanticModel):
+        result = OssieToMSIConverter().convert(doc)
+        metric = next((m for m in result.output.metrics if m.name == "filtered_revenue"), None)
+        return result, metric
+
+    def test_condition_on_a_related_dataset_becomes_a_filter(self) -> None:
+        _, metric = self._converted(
+            self._doc(
+                "SUM(CASE WHEN (customers.region = 'EMEA') AND (orders.channel = 'web') THEN orders.amount END)"
+            )
+        )
+
+        assert metric is not None
+        assert metric.type_params.metric_aggregation_params.semantic_model == "orders"
+        assert metric.type_params.expr == "CASE WHEN channel = 'web' THEN amount END"
+        assert [f.where_sql_template for f in metric.filter.where_filters] == [
+            "{{ Dimension('customer_id__region') }} = 'EMEA'"
+        ]
+
+    def test_condition_on_a_related_dataset_reports_the_group_loss(self) -> None:
+        # A grouped COUNT keeps groups with no EMEA order (0) in the source; the MetricFlow filter leaves them out.
+        result, metric = self._converted(
+            self._doc("COUNT(CASE WHEN customers.region = 'EMEA' THEN orders.amount END)")
+        )
+
+        assert metric is not None
+        assert metric.filter is not None
+        assert [i for i in result.issues if i.element_name == "filtered_revenue"] == [
+            ConverterIssue(ConverterIssueType.FILTER_GROUP_SEMANTICS_LOSS, "filtered_revenue")
+        ]
+
+    def test_ratio_with_a_related_condition_reports_the_group_loss_once(self) -> None:
+        result, metric = self._converted(
+            self._doc(
+                "(SUM(CASE WHEN customers.region = 'EMEA' THEN orders.amount END))"
+                " / NULLIF(COUNT(CASE WHEN customers.region = 'EMEA' THEN orders.customer_id END), 0)"
+            )
+        )
+
+        assert metric is not None
+        assert [i.issue_type for i in result.issues] == [ConverterIssueType.FILTER_GROUP_SEMANTICS_LOSS]
+        assert result.issues[0].element_name == "filtered_revenue"
+
+    def test_condition_on_the_own_dataset_reports_nothing(self) -> None:
+        # It stays in the CASE, which keeps every group as the source does.
+        result, metric = self._converted(self._doc("SUM(CASE WHEN orders.channel = 'web' THEN orders.amount END)"))
+
+        assert metric is not None
+        assert metric.filter is None
+        assert not [i for i in result.issues if i.issue_type is ConverterIssueType.FILTER_GROUP_SEMANTICS_LOSS]
+
+    def test_bare_condition_and_related_time_dimension(self) -> None:
+        _, metric = self._converted(
+            self._doc(
+                "SUM(CASE WHEN (customers.region) AND (orders.ordered_at >= customers.first_order_on)"
+                " THEN orders.amount END)"
+            )
+        )
+
+        assert metric is not None
+        assert metric.type_params.expr == "amount"
+        assert [f.where_sql_template for f in metric.filter.where_filters] == [
+            "{{ Dimension('customer_id__region') }}",
+            "{{ TimeDimension('metric_time', 'day') }} >= {{ TimeDimension('customer_id__first_order_on', 'day') }}",
+        ]
+
+    def test_own_column_compared_with_a_related_one_uses_the_primary_entity(self) -> None:
+        result, metric = self._converted(
+            self._doc("SUM(CASE WHEN orders.channel = customers.region THEN orders.amount END)")
+        )
+
+        assert metric is not None
+        assert [f.where_sql_template for f in metric.filter.where_filters] == [
+            "{{ Dimension('order__channel') }} = {{ Dimension('customer_id__region') }}"
+        ]
+        orders = next(sm for sm in result.output.semantic_models if sm.name == "orders")
+        assert orders.primary_entity == "order"
+
+    def test_related_dataset_without_a_relationship_is_still_dropped(self) -> None:
+        result, metric = self._converted(
+            self._doc("SUM(CASE WHEN customers.region = 'EMEA' THEN orders.amount END)", with_relationship=False)
+        )
+
+        assert metric is None
+        assert ConverterIssue(ConverterIssueType.UNSUPPORTED_METRIC_EXPRESSION, "filtered_revenue") in result.issues
+
+    def test_own_column_in_a_joined_condition_without_a_primary_entity_is_still_dropped(self) -> None:
+        result, metric = self._converted(
+            self._doc(
+                "SUM(CASE WHEN orders.channel = customers.region THEN orders.amount END)", primary_entity=None
+            )
+        )
+
+        assert metric is None
+        assert ConverterIssue(ConverterIssueType.UNSUPPORTED_METRIC_EXPRESSION, "filtered_revenue") in result.issues
+
+    @pytest.mark.parametrize(
+        "relationship",
+        [
+            # customers gets the entity id, not customer_id, so MetricFlow cannot resolve customer_id__region.
+            _ossie_relationship("orders_customers", "orders", "customers", ["customer_id"], ["id"]),
+            # From the value's dataset to many related rows: no join MetricFlow allows through the entity.
+            _ossie_relationship("orders_customers", "orders", "customers", ["customer_id"], ["customer_id"]).model_copy(
+                update={"cardinality": OssieCardinality.ONE_TO_MANY}
+            ),
+        ],
+    )
+    def test_relationship_metricflow_cannot_join_through_is_still_dropped(self, relationship) -> None:
+        doc = self._doc("SUM(CASE WHEN customers.region = 'EMEA' THEN orders.amount END)")
+        customers = next(d for d in doc.datasets if d.name == "customers")
+        customers = customers.model_copy(
+            update={"fields": [*customers.fields, _ossie_field("id")], "primary_key": relationship.to_columns}
+        )
+        doc = doc.model_copy(
+            update={
+                "datasets": [customers if d.name == "customers" else d for d in doc.datasets],
+                "relationships": [relationship],
+            }
+        )
+
+        result, metric = self._converted(doc)
+
+        assert metric is None
+        assert ConverterIssue(ConverterIssueType.UNSUPPORTED_METRIC_EXPRESSION, "filtered_revenue") in result.issues
+
+    def test_key_columns_match_field_names_case_insensitively(self) -> None:
+        # As in entity classification (#476): the entity is the field's name, whatever the key's case.
+        doc = self._doc("SUM(CASE WHEN customers.region = 'EMEA' THEN orders.amount END)")
+        doc = doc.model_copy(
+            update={
+                "datasets": [
+                    d.model_copy(update={"primary_key": ["CUSTOMER_ID"]}) if d.name == "customers" else d
+                    for d in doc.datasets
+                ],
+                "relationships": [
+                    _ossie_relationship("orders_customers", "orders", "customers", ["Customer_Id"], ["CUSTOMER_ID"])
+                ],
+            }
+        )
+
+        _, metric = self._converted(doc)
+
+        assert metric is not None
+        assert [f.where_sql_template for f in metric.filter.where_filters] == [
+            "{{ Dimension('customer_id__region') }} = 'EMEA'"
+        ]
+
+    @pytest.mark.parametrize(
+        ("on_customers", "column", "expected"),
+        [
+            # customers has no CUSTOMER_ID, so the CUSTOMER_ID relationship has no entity of that name.
+            (False, "CUSTOMER_ID", None),
+            # Two fields of orders match Customer_Id case-insensitively and neither exactly.
+            (False, "Customer_Id", None),
+            (True, "CUSTOMER_ID", "{{ Dimension('CUSTOMER_ID__region') }} = 'EMEA'"),
+            (True, "customer_id", "{{ Dimension('customer_id__region') }} = 'EMEA'"),
+        ],
+    )
+    def test_fields_differing_only_in_case_join_through_the_declared_one(
+        self, on_customers: bool, column: str, expected: Optional[str]
+    ) -> None:
+        doc = self._doc("SUM(CASE WHEN customers.region = 'EMEA' THEN orders.amount END)")
+        datasets = []
+        for dataset in doc.datasets:
+            if dataset.name == "orders" or on_customers:
+                dataset = dataset.model_copy(update={"fields": [*dataset.fields, _ossie_field("CUSTOMER_ID")]})
+            if dataset.name == "customers":
+                dataset = dataset.model_copy(update={"primary_key": [column]})
+            datasets.append(dataset)
+        doc = doc.model_copy(
+            update={
+                "datasets": datasets,
+                "relationships": [_ossie_relationship("orders_customers", "orders", "customers", [column], [column])],
+            }
+        )
+
+        result, metric = self._converted(doc)
+
+        if expected is None:
+            assert metric is None
+            assert ConverterIssue(ConverterIssueType.UNSUPPORTED_METRIC_EXPRESSION, "filtered_revenue") in result.issues
+        else:
+            assert metric is not None
+            assert [f.where_sql_template for f in metric.filter.where_filters] == [expected]
+
+    @pytest.mark.parametrize(
+        ("key", "expected"),
+        [
+            # customers_snapshot also keys on customer_id: import could not tell which dataset customer_id__region is.
+            ({"primary_key": ["customer_id"]}, None),
+            ({"unique_keys": [["customer_id"]]}, None),
+            ({"primary_key": ["CUSTOMER_ID"]}, None),
+            # customer_id is only a column of customers_snapshot, not a key: the reference stays unambiguous.
+            ({"primary_key": ["snapshot_id"]}, "{{ Dimension('customer_id__region') }} = 'EMEA'"),
+        ],
+    )
+    def test_entity_that_another_dataset_also_keys_on_is_dropped(self, key: dict, expected: Optional[str]) -> None:
+        doc = self._doc("SUM(CASE WHEN customers.region = 'EMEA' THEN orders.amount END)")
+        snapshot = _ossie_dataset(
+            "customers_snapshot",
+            fields=[_ossie_field("snapshot_id"), _ossie_field("customer_id"), _ossie_field("region")],
+            nonportable_extensions=[],
+        ).model_copy(update=key)
+        doc = doc.model_copy(update={"datasets": [*doc.datasets, snapshot]})
+
+        result, metric = self._converted(doc)
+
+        if expected is None:
+            assert metric is None
+            assert ConverterIssue(ConverterIssueType.UNSUPPORTED_METRIC_EXPRESSION, "filtered_revenue") in result.issues
+        else:
+            assert metric is not None
+            assert [f.where_sql_template for f in metric.filter.where_filters] == [expected]
+            again = OssieToMSIConverter().convert(MSIToOssieConverter().convert(result.output).output)
+            assert [
+                f.where_sql_template
+                for m in again.output.metrics
+                if m.name == "filtered_revenue"
+                for f in m.filter.where_filters
+            ] == [expected]
+
+    def test_own_column_resolves_through_the_primary_key_field_name(self) -> None:
+        # As for related datasets: the primary entity is named after the field, whatever the key's case.
+        doc = self._doc(
+            "SUM(CASE WHEN orders.channel = customers.region THEN orders.amount END)", primary_entity=None
+        )
+        doc = doc.model_copy(
+            update={
+                "datasets": [
+                    d.model_copy(update={"fields": [_ossie_field("order_id"), *d.fields], "primary_key": ["ORDER_ID"]})
+                    if d.name == "orders"
+                    else d
+                    for d in doc.datasets
+                ]
+            }
+        )
+        expected = ["{{ Dimension('order_id__channel') }} = {{ Dimension('customer_id__region') }}"]
+
+        result, metric = self._converted(doc)
+
+        assert metric is not None
+        assert [f.where_sql_template for f in metric.filter.where_filters] == expected
+        again = OssieToMSIConverter().convert(MSIToOssieConverter().convert(result.output).output)
+        metric = next(m for m in again.output.metrics if m.name == "filtered_revenue")
+        assert [f.where_sql_template for f in metric.filter.where_filters] == expected
+        assert not SemanticManifestValidator().validate_semantic_manifest(again.output).errors
+
+    def test_related_column_that_is_not_a_key_of_the_related_dataset_is_still_dropped(self) -> None:
+        doc = self._doc("SUM(CASE WHEN customers.region = 'EMEA' THEN orders.amount END)")
+        doc = doc.model_copy(
+            update={
+                "datasets": [
+                    d.model_copy(update={"primary_key": None}) if d.name == "customers" else d for d in doc.datasets
+                ]
+            }
+        )
+
+        result, metric = self._converted(doc)
+
+        assert metric is None
+        assert ConverterIssue(ConverterIssueType.UNSUPPORTED_METRIC_EXPRESSION, "filtered_revenue") in result.issues
+
+    def test_round_trip_refuses_a_constant_filtered_through_an_entity(self) -> None:
+        # dbt -> Ossie leaves the reference unresolved, so the count is refused rather than read as one of customers.
+        manifest = OssieToMSIConverter().convert(
+            self._doc("SUM(CASE WHEN customers.region = 'EMEA' THEN orders.amount END)")
+        ).output
+        orders_metric = next(m for m in manifest.metrics if m.name == "filtered_revenue")
+        constant = orders_metric.copy(
+            update={
+                "name": "emea_orders",
+                "type_params": orders_metric.type_params.copy(update={"expr": "1"}),
+            }
+        )
+        manifest = manifest.copy(update={"metrics": [*manifest.metrics, constant]})
+
+        again = OssieToMSIConverter().convert(MSIToOssieConverter().convert(manifest).output)
+
+        assert not any(m.name == "emea_orders" for m in again.output.metrics)
+        assert ConverterIssue(ConverterIssueType.UNSUPPORTED_METRIC_EXPRESSION, "emea_orders") in again.issues
+
+    def test_round_trip_keeps_a_metric_filtered_through_an_entity(self) -> None:
+        doc = self._doc("SUM(CASE WHEN customers.region = 'EMEA' THEN orders.amount END)")
+        manifest = OssieToMSIConverter().convert(doc).output
+        again = OssieToMSIConverter().convert(MSIToOssieConverter().convert(manifest).output)
+
+        metric = next(m for m in again.output.metrics if m.name == "filtered_revenue")
+        assert [f.where_sql_template for f in metric.filter.where_filters] == [
+            "{{ Dimension('customer_id__region') }} = 'EMEA'"
+        ]
+        assert not SemanticManifestValidator().validate_semantic_manifest(again.output).errors
+
+    @pytest.mark.parametrize(
+        "condition",
+        [
+            "customers.region = 'EMEA'",
+            "public.customers.region = 'EMEA'",  # the dataset name with its schema
+        ],
+    )
+    def test_related_column_named_by_dataset_and_field_becomes_a_filter(self, condition: str) -> None:
+        _, metric = self._converted(self._doc(f"SUM(CASE WHEN {condition} THEN orders.amount END)"))
+
+        assert metric is not None
+        assert [f.where_sql_template for f in metric.filter.where_filters] == [
+            "{{ Dimension('customer_id__region') }} = 'EMEA'"
+        ]
+
+    @pytest.mark.parametrize(
+        ("condition", "second_relationship"),
+        [
+            ("c.region = 'EMEA'", False),  # an alias no dataset is named: an Ossie metric has no FROM
+            ("customers.region = 'EMEA'", True),  # the dataset joined twice: which join is not said
+            ("customers.region_code = 'EMEA'", False),  # the source column, not the declared field name
+            ("CUSTOMERS.REGION = 'EMEA'", False),  # not the declared names as written
+        ],
+    )
+    def test_unresolvable_related_column_is_still_dropped(self, condition: str, second_relationship: bool) -> None:
+        result, metric = self._converted(
+            self._doc(
+                f"SUM(CASE WHEN {condition} THEN orders.amount END)", second_relationship=second_relationship
+            )
+        )
+
+        assert metric is None
+        assert ConverterIssue(ConverterIssueType.UNSUPPORTED_METRIC_EXPRESSION, "filtered_revenue") in result.issues

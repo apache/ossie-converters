@@ -276,7 +276,7 @@ def _fields_to_honeydew(
 def _dataset_to_files(
     ds: dict[str, Any],
     relations: list[dict[str, Any]],
-    metrics: list[tuple[dict[str, Any], str]],
+    metrics: list[tuple[dict[str, Any], str, bool]],
 ) -> dict[str, str]:
     entity_name = ds["name"]
     base = f"schema/{entity_name}"
@@ -294,6 +294,9 @@ def _dataset_to_files(
     ai_context = ds.get("ai_context")
     fields = ds.get("fields") or []
     ds_ext = [e for e in (ds.get("nonportable_extensions") or []) if e.get("vendor_name") != HONEYDEW_VENDOR]
+    field_names = {
+        f["name"] for f in fields if isinstance(f, dict) and isinstance(f.get("name"), str) and f["name"]
+    }
 
     # ── entity YAML ────────────────────────────────────────────────────────────
     entity_dict: dict[str, Any] = {"type": "entity", "name": entity_name}
@@ -352,14 +355,24 @@ def _dataset_to_files(
         files[f"{base}/attributes/{calc['name']}.yml"] = _dump(calc)
 
     # ── metric YAMLs ────────────────────────────────────────────────────────────
-    for metric, sql in metrics:
+    for metric, sql, dataset_scoped in metrics:
         mname = metric["name"]
+        if mname in field_names:
+            warnings.warn(
+                f"Metric '{mname}' and field '{mname}' share a name on dataset "
+                f"'{entity_name}'; fields and metrics share one namespace"
+            )
+        export_sql = (
+            _qualify_dataset_metric_sql(sql, entity_name, field_names)
+            if dataset_scoped
+            else sql
+        )
         metric_dict: dict[str, Any] = {
             "type": "metric",
             "entity": entity_name,
             "name": mname,
             "datatype": "number",
-            "sql": sql,
+            "sql": export_sql,
         }
         if metric.get("description"):
             metric_dict["description"] = metric["description"]
@@ -373,6 +386,7 @@ def _dataset_to_files(
         metric_meta = _build_ossie_metadata(
             ai_context=metric_ai_ctx,
             custom_extensions=metric_ext or None,
+            dataset_scoped=dataset_scoped,
         )
         if metric_meta:
             metric_dict["metadata"] = [metric_meta]
@@ -439,7 +453,7 @@ def _ossie_relation_to_honeydew(rel: dict[str, Any]) -> dict[str, Any] | None:
 
 
 def _pick_expression(expression: Any, element_name: str) -> str | None:
-    """Pick primary SQL, ANSI_SQL, or tagged portable SQL, in that order.
+    """Prefer top-level SQL, then ANSI_SQL. Tagged OSSIE_SQL_2026 entries are opaque.
 
     Warn when falling back to the first usable expression from another dialect.
     """
@@ -453,7 +467,7 @@ def _pick_expression(expression: Any, element_name: str) -> str | None:
     if isinstance(sql, str) and sql.strip():
         return sql
 
-    portable_expr = None
+    saw_opaque = False
     first_expr = None
     for entry in expression.get("nonportable_dialects") or []:
         if not isinstance(entry, dict):
@@ -465,19 +479,16 @@ def _pick_expression(expression: Any, element_name: str) -> str | None:
         dialect = dialect.upper() if isinstance(dialect, str) else ""
         if dialect == "ANSI_SQL":
             return expr
-        if dialect == "OSSIE_SQL_2026" and portable_expr is None:
-            portable_expr = expr
+        if dialect == "OSSIE_SQL_2026":
+            saw_opaque = True
+            continue
         if first_expr is None:
             first_expr = expr
 
-    if portable_expr is not None:
-        return portable_expr
-
     if first_expr is not None:
-        warnings.warn(
-            f"'{element_name}': no usable ANSI_SQL or OSSIE_SQL_2026 expression; "
-            "using first available"
-        )
+        warnings.warn(f"'{element_name}': no usable sql or ANSI_SQL expression; using first available")
+    elif saw_opaque:
+        warnings.warn(f"'{element_name}': no usable SQL expression; skipping opaque OSSIE_SQL_2026 entry")
     return first_expr
 
 
@@ -520,8 +531,10 @@ def _parse_ossie_source(source: str) -> tuple[str, str]:
 def _assign_metrics_to_entities(
     metrics: list[dict[str, Any]],
     entity_names: list[str],
-) -> dict[str, list[tuple[dict[str, Any], str]]]:
+) -> dict[str, list[tuple[dict[str, Any], str, bool]]]:
     """Group exportable model-root metrics with the SQL used to assign and write them.
+
+    Each value is ``(metric, sql, dataset_scoped=False)``.
 
     Priority:
     1. HONEYDEW ``custom_extension`` entity hint (preserves round-trip placement)
@@ -529,7 +542,7 @@ def _assign_metrics_to_entities(
     3. First entity in the model (with a warning)
     """
     entity_set = set(entity_names)
-    result: dict[str, list[tuple[dict[str, Any], str]]] = {}
+    result: dict[str, list[tuple[dict[str, Any], str, bool]]] = {}
 
     for metric in metrics:
         mname = metric.get("name")
@@ -556,16 +569,21 @@ def _assign_metrics_to_entities(
                 warnings.warn(f"Metric '{mname}': no entities to assign to, skipping")
                 continue
 
-        result.setdefault(assigned, []).append((metric, sql))
+        result.setdefault(assigned, []).append((metric, sql, False))
 
     return result
 
 
 def _dataset_scoped_metrics(
     dataset: dict[str, Any],
-) -> list[tuple[dict[str, Any], str]]:
+) -> list[tuple[dict[str, Any], str, bool]]:
     """Exportable ``datasets[].metrics`` with the SQL used to write them."""
-    result: list[tuple[dict[str, Any], str]] = []
+    field_names = {
+        f["name"]
+        for f in (dataset.get("fields") or [])
+        if isinstance(f, dict) and isinstance(f.get("name"), str) and f["name"]
+    }
+    result: list[tuple[dict[str, Any], str, bool]] = []
     for metric in dataset.get("metrics") or []:
         if not isinstance(metric, dict):
             continue
@@ -575,7 +593,8 @@ def _dataset_scoped_metrics(
         sql = _pick_expression(metric.get("expression"), mname)
         if not sql or not sql.strip():
             continue
-        result.append((metric, sql))
+        _warn_undeclared_bare_names(sql, mname, field_names, dataset.get("name") or "")
+        result.append((metric, sql, True))
     return result
 
 
@@ -584,6 +603,114 @@ def _find_entity_in_expression(expr: str, entity_names: set[str]) -> str | None:
         if match.group(1) in entity_names:
             return match.group(1)
     return None
+
+
+_SQL_BARE_KEYWORDS = frozenset(
+    {
+        "SUM",
+        "COUNT",
+        "AVG",
+        "MIN",
+        "MAX",
+        "MEDIAN",
+        "STDDEV",
+        "STDDEV_POP",
+        "STDDEV_SAMP",
+        "VAR_POP",
+        "VAR_SAMP",
+        "VARIANCE",
+        "COALESCE",
+        "NULLIF",
+        "CAST",
+        "CASE",
+        "WHEN",
+        "THEN",
+        "ELSE",
+        "END",
+        "AND",
+        "OR",
+        "NOT",
+        "IN",
+        "IS",
+        "LIKE",
+        "ILIKE",
+        "BETWEEN",
+        "EXISTS",
+        "DISTINCT",
+        "FILTER",
+        "WHERE",
+        "AS",
+        "TRUE",
+        "FALSE",
+        "NULL",
+        "OVER",
+        "PARTITION",
+        "BY",
+        "ORDER",
+        "ASC",
+        "DESC",
+        "ROWS",
+        "RANGE",
+        "PRECEDING",
+        "FOLLOWING",
+        "CURRENT",
+        "ROW",
+        "UNBOUNDED",
+        "GROUP",
+        "DEFAULT",
+        "DIV0",
+        "LISTAGG",
+        "ARRAY_AGG",
+        "BOOL_OR",
+        "BOOL_AND",
+        "ANY_VALUE",
+        "MAX_BY",
+        "MIN_BY",
+        "TIME_METRIC",
+        "AGG",
+        "GET_FIELD_SELECTION",
+    }
+)
+
+_BARE_IDENT = re.compile(r"(?<![.\w])([A-Za-z_][A-Za-z0-9_]*)\b(?!\s*\()(?!\s*\.)")
+_SOURCE_COL = re.compile(r"(?<![.\w])source\.([A-Za-z_][A-Za-z0-9_]*)\b")
+
+
+def _warn_undeclared_bare_names(
+    sql: str,
+    metric_name: str,
+    field_names: set[str],
+    dataset_name: str,
+) -> None:
+    for match in _BARE_IDENT.finditer(sql):
+        name = match.group(1)
+        if name.upper() in _SQL_BARE_KEYWORDS:
+            continue
+        if name == "source":
+            continue
+        if name in field_names:
+            continue
+        scope = f"dataset '{dataset_name}' " if dataset_name else ""
+        warnings.warn(
+            f"Metric '{metric_name}' on {scope}uses unqualified name '{name}' "
+            "which is not a declared field of the dataset"
+        )
+
+
+def _qualify_dataset_metric_sql(
+    sql: str,
+    entity_name: str,
+    field_names: set[str],
+) -> str:
+    """Rewrite dataset-metric SQL to Honeydew ``entity.attribute`` form."""
+    result = _SOURCE_COL.sub(rf"{entity_name}.\1", sql)
+    # Longest first so a short field name does not eat a longer one.
+    for name in sorted(field_names, key=len, reverse=True):
+        pattern = re.compile(
+            rf"(?<![.\w]){re.escape(name)}\b(?!\s*\()(?!\s*\.)"
+        )
+        result = pattern.sub(f"{entity_name}.{name}", result)
+    return result
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -630,6 +757,7 @@ def convert_honeydew_to_ossie(workspace_dir: str) -> str:
     ossie_datasets: list[dict[str, Any]] = []
     ossie_relationships: list[dict[str, Any]] = []
     ossie_metrics: list[dict[str, Any]] = []
+    dataset_metrics_by_entity: dict[str, list[dict[str, Any]]] = {}
     seen_relationships: set[tuple] = set()
 
     for entity_name in entity_dirs:
@@ -646,9 +774,18 @@ def convert_honeydew_to_ossie(workspace_dir: str) -> str:
                 ossie_relationships.append(ossie_rel)
 
         for metric in entity_data["metrics"]:
-            ossie_m = _honeydew_metric_to_ossie(metric, entity_name)
-            if ossie_m is not None:
+            ossie_m, dataset_scoped = _honeydew_metric_to_ossie(metric, entity_name)
+            if ossie_m is None:
+                continue
+            if dataset_scoped:
+                dataset_metrics_by_entity.setdefault(entity_name, []).append(ossie_m)
+            else:
                 ossie_metrics.append(ossie_m)
+
+    for ds in ossie_datasets:
+        scoped = dataset_metrics_by_entity.get(ds["name"])
+        if scoped:
+            ds["metrics"] = scoped
 
     sm: dict[str, Any] = {"name": model_name, "datasets": ossie_datasets}
     if model_description:
@@ -945,38 +1082,48 @@ def _honeydew_relation_to_ossie(
     return ossie_rel
 
 
-def _honeydew_metric_to_ossie(metric: dict[str, Any], entity_name: str) -> dict[str, Any] | None:
+def _honeydew_metric_to_ossie(
+    metric: dict[str, Any], entity_name: str
+) -> tuple[dict[str, Any] | None, bool]:
+    """Convert a Honeydew metric to Ossie.
+
+    Returns ``(ossie_metric, dataset_scoped)``.
+    """
     mname = metric.get("name") or ""
     if not mname:
-        return None
+        return None, False
 
     sql = (metric.get("sql") or "").strip()
     if not sql:
         warnings.warn(f"Metric '{mname}' in entity '{entity_name}' has no SQL, skipping")
-        return None
+        return None, False
+
+    metric_ossie_meta = _read_ossie_metadata(metric)
+    dataset_scoped = bool(metric_ossie_meta.get("dataset_scoped"))
 
     ossie_m: dict[str, Any] = {
         "name": mname,
         "expression": {"nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": sql}]},
-        "nonportable_extensions": [
-            {"vendor_name": HONEYDEW_VENDOR, "data": {"entity": entity_name}}
-        ],
     }
+    if not dataset_scoped:
+        ossie_m["nonportable_extensions"] = [
+            {"vendor_name": HONEYDEW_VENDOR, "data": {"entity": entity_name}}
+        ]
 
     if metric.get("description"):
         cleaned = str(metric["description"]).strip()
         if cleaned:
             ossie_m["description"] = cleaned
 
-    metric_ossie_meta = _read_ossie_metadata(metric)
     if metric_ossie_meta.get("ai_context"):
         ossie_m["ai_context"] = metric_ossie_meta["ai_context"]
 
     restored_ext = metric_ossie_meta.get("custom_extensions") or []
     if restored_ext:
-        ossie_m["nonportable_extensions"] = ossie_m["nonportable_extensions"] + list(restored_ext)
+        existing = list(ossie_m.get("nonportable_extensions") or [])
+        ossie_m["nonportable_extensions"] = existing + list(restored_ext)
 
-    return ossie_m
+    return ossie_m, dataset_scoped
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -990,6 +1137,7 @@ def _build_ossie_metadata(
     label: str | None = None,
     unique_keys: Any = None,
     custom_extensions: list | None = None,
+    dataset_scoped: bool = False,
 ) -> dict[str, Any] | None:
     """Build a Honeydew metadata entry that stores Ossie-only fields for round-tripping."""
     items: list[dict[str, Any]] = []
@@ -1003,6 +1151,8 @@ def _build_ossie_metadata(
         items.append({"name": "unique_keys", "value": json.dumps(unique_keys)})
     if custom_extensions:
         items.append({"name": "custom_extensions", "value": json.dumps(custom_extensions)})
+    if dataset_scoped:
+        items.append({"name": "dataset_scoped", "value": "true"})
 
     if not items:
         return None
@@ -1028,6 +1178,8 @@ def _read_ossie_metadata(obj: dict[str, Any]) -> dict[str, Any]:
                     result[key] = raw
             elif key == "label":
                 result[key] = raw
+            elif key == "dataset_scoped":
+                result[key] = str(raw).strip().lower() in ("true", "1", "yes")
             elif key in ("unique_keys", "custom_extensions"):
                 try:
                     result[key] = json.loads(raw)

@@ -47,7 +47,12 @@ from ossie_dbt.filter_utils import _collect_filter_templates, _render_metric_fil
 from ossie_dbt.ratio_helpers import unchanged_ratio_helpers
 
 from metricflow_semantic_interfaces.enum_extension import assert_values_exhausted
+from metricflow_semantic_interfaces.implementations.node_relation import PydanticNodeRelation
 from metricflow_semantic_interfaces.implementations.semantic_manifest import PydanticSemanticManifest
+from metricflow_semantic_interfaces.implementations.time_spine import (
+    PydanticTimeSpine,
+    PydanticTimeSpinePrimaryColumn,
+)
 from metricflow_semantic_interfaces.protocols.dimension import Dimension
 from metricflow_semantic_interfaces.protocols.entity import Entity
 from metricflow_semantic_interfaces.protocols.measure import (
@@ -69,6 +74,9 @@ from metricflow_semantic_interfaces.type_enums import (
     MetricType,
 )
 
+
+# A source column that can name a new field: an unquoted SQL identifier without vendor characters such as $.
+_PLAIN_IDENTIFIER_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
 _MSI_TO_OSSIE_DATATYPE = {
     DataType.STRING: OssieDataType.STRING,
@@ -349,9 +357,15 @@ class MSIToOssieConverter:
             fields=fields if fields else None,
             nonportable_extensions=self._with_dbt_extension(
                 self._custom_extensions_from_meta(sm.config),
-                {"defaults": {"agg_time_dimension": sm.defaults.agg_time_dimension}}
-                if sm.defaults is not None and sm.defaults.agg_time_dimension
-                else None,
+                {
+                    **(
+                        {"defaults": {"agg_time_dimension": sm.defaults.agg_time_dimension}}
+                        if sm.defaults is not None and sm.defaults.agg_time_dimension
+                        else {}
+                    ),
+                    **({"primary_entity": sm.primary_entity} if sm.primary_entity else {}),
+                }
+                or None,
             ),
         )
 
@@ -454,8 +468,32 @@ class MSIToOssieConverter:
 
     @staticmethod
     def _time_spine_extension(project_configuration: Any) -> Optional[Dict[str, Any]]:
-        """The project's time spines as JSON, or None when there are none (#302)."""
+        """Preserve modern and legacy time spines in the modern format (#302, #433)."""
         spines = list(getattr(project_configuration, "time_spines", None) or [])
+        configured_grains = {spine.primary_column.time_granularity for spine in spines}
+
+        # Match MetricFlow's backward compatibility behavior: modern spines
+        # take precedence, and the first legacy spine wins for each remaining
+        # granularity.
+        legacy_spines = getattr(
+            project_configuration, "time_spine_table_configurations", None
+        ) or []
+
+        for legacy in legacy_spines:
+            if legacy.grain in configured_grains:
+                continue
+
+            spines.append(
+                PydanticTimeSpine(
+                    node_relation=PydanticNodeRelation.from_string(legacy.location),
+                    primary_column=PydanticTimeSpinePrimaryColumn(
+                        name=legacy.column_name,
+                        time_granularity=legacy.grain,
+                    ),
+                )
+            )
+            configured_grains.add(legacy.grain)
+
         if not spines:
             return None
         return {"time_spines": [json.loads(spine.json(exclude_none=True)) for spine in spines]}
@@ -576,14 +614,23 @@ class MSIToOssieConverter:
             raise ValueError(
                 f"SIMPLE metric has no metric_aggregation_params after transformation: metric_name={metric.name!r}"
             )
-        # Resolve inherited filters where the input metric's semantic model is known.
-        filter_sql = _render_metric_filter(filter_templates, semantic_model_index.get(agg_params_obj.semantic_model))
         col = metric.type_params.expr if metric.type_params.expr is not None else metric.name
+        # Resolve inherited filters where the input metric's semantic model is known. References through an
+        # entity resolve to the related dataset only when the aggregated value reads the metric's own dataset:
+        # in SUM(CASE WHEN customers.region = 'EMEA' THEN 1 END) the related dataset is the only one named, so
+        # the expression would count its rows instead.
+        filter_sql = _render_metric_filter(
+            filter_templates,
+            semantic_model_index.get(agg_params_obj.semantic_model),
+            None if _is_constant_expr(col) else semantic_model_index,
+            agg_params_obj.agg_time_dimension,
+        )
         dataset = dataset_index[agg_params_obj.semantic_model]
         measure = metric.type_params.measure
-        qualified = self._qualify_col(col, dataset, fields_by_dataset[dataset.name], measure.name if measure else None)
+        fields = fields_by_dataset[dataset.name]
+        qualified = self._qualify_col(col, dataset, fields, measure.name if measure else None)
         if qualified == col:
-            qualified = self._qualify_compound_input(col, dataset)
+            qualified = self._qualify_compound_input(col, dataset, fields)
         return self._build_agg_expression(agg_params_obj.agg, qualified, agg_params_obj.agg_params, filter_sql)
 
     @staticmethod
@@ -605,7 +652,8 @@ class MSIToOssieConverter:
         for field in dataset.fields or []:
             expression = field.expression
             field_sql = expression.sql if expression.sql is not None else expression.nonportable_dialects[0].expression
-            if field_sql == source_sql:
+            # A dimension expr written as a YAML block scalar ends in a newline.
+            if field_sql.strip() == source_sql:
                 matches.append(field.name)
         if preferred_name in matches:
             return preferred_name
@@ -642,7 +690,7 @@ class MSIToOssieConverter:
         """Qualify col with semantic_model if it is an unqualified identifier or a COUNT-converted expr."""
         # Quoted identifiers (e.g. "my col", `my col`) are not handled — qualifying
         # them correctly requires dialect-aware parsing and is deferred as a follow-up.
-        if re.match(r"^[A-Za-z_][A-Za-z0-9_]*$", col):
+        if _PLAIN_IDENTIFIER_RE.match(col):
             field = self._field_for_source(dataset, fields, col, preferred_name)
             return f"{dataset.name}.{field}"
         m = ConvertCountMetricToSumRule.COUNT_CONVERSION_RE.match(col)
@@ -654,7 +702,7 @@ class MSIToOssieConverter:
 
     def _sql_reader(self) -> str:
         # SQLGlot's Snowflake reader handles Ossie's unit-first DATEADD and DATEDIFF.
-        if self._dialect in (None, OssieDialect.ANSI_SQL, OssieDialect.OSSIE_SQL_2026):
+        if self._dialect in (None, OssieDialect.ANSI_SQL, "OSSIE_SQL_2026"):
             return "snowflake"
         reader = self._dialect.lower()
         try:
@@ -663,8 +711,17 @@ class MSIToOssieConverter:
             return "snowflake"
         return reader
 
-    def _qualify_compound_input(self, sql: str, dataset: OssieDataset) -> str:
-        """Qualify a compound input when every column has a matching declared field."""
+    def _qualify_compound_input(self, sql: str, dataset: OssieDataset, fields: List[OssieField]) -> str:
+        """Qualify each column of a compound input with the field that reads it.
+
+        A column resolves as a bare input does in ``_qualify_col``: to a field whose expression is
+        that column, or to a field added for it. A field is added only for a plain identifier, and
+        only when the input is portable Ossie SQL or the converter was given a dialect: without
+        one, a vendor function can parse with its arguments in other places, so the unit in
+        BigQuery's ``DATE_TRUNC(ts, MONTH)`` would read as a column. The input stays as written
+        when it is not one expression, holds a query, alias, aggregate, window or star, names a
+        column of another relation, or has a column that no field reads and none can be added for.
+        """
         reader = self._sql_reader()
         try:
             statements = sqlglot.parse(sql, read=reader)
@@ -676,26 +733,36 @@ class MSIToOssieConverter:
         if isinstance(tree, exp.Column) or tree.find(exp.Query, exp.Alias, exp.AggFunc, exp.Window, exp.Star):
             return sql
 
-        fields = {field.name: field.expression for field in dataset.fields or []}
         dataset_sql = exp.to_identifier(dataset.name).sql(dialect=reader)
+        may_add_fields = is_portable_sql(sql) or (
+            self._dialect not in (None, OssieDialect.ANSI_SQL, "OSSIE_SQL_2026") and reader == self._dialect.lower()
+        )
+        # Resolve against a copy, so that an input left as written adds no field.
+        resolved = list(fields)
         replacements: dict[tuple[int, int], str] = {}
-        for column in tree.find_all(exp.Column):
-            field = fields.get(column.name)
-            if field is None or column.db or column.catalog or (column.table and column.table != dataset.name):
+        # Depth-first, so that added fields follow the order of the input.
+        for column in tree.find_all(exp.Column, bfs=False):
+            if column.db or column.catalog or (column.table and column.table != dataset.name):
                 return sql
-            field_sql = field.sql if field.sql is not None else field.nonportable_dialects[0].expression
-            if field_sql.strip() != column.this.sql(dialect=reader):
+            span = column_span(column)
+            if span is None:
                 return sql
-            if not column.table:
-                span = column_span(column)
-                if span is None:
-                    return sql
+            source_sql = column.this.sql(dialect=reader)
+            count = len(resolved)
+            name = self._field_for_source(dataset, resolved, source_sql, column.name)
+            if len(resolved) > count and not (may_add_fields and _PLAIN_IDENTIFIER_RE.match(source_sql)):
+                return sql
+            if name != column.name:
+                replacements[span] = f"{dataset_sql}.{exp.to_identifier(name).sql(dialect=reader)}"
+            elif not column.table:
                 start, end = span
                 replacements[span] = f"{dataset_sql}.{sql[start:end]}"
         try:
-            return replace_columns_in_sql(sql, replacements)
+            qualified = replace_columns_in_sql(sql, replacements)
         except ValueError:
             return sql
+        fields.extend(resolved[len(fields):])
+        return qualified
 
     def _resolve_cumulative(
         self,

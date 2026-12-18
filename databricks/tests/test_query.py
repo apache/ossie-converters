@@ -20,7 +20,8 @@
 Each case compiles from its portable model, and from the same model with each field and dataset
 metric in Databricks SQL only. Both give the same statements. A case that raises an error
 raises its code. The statements of a case that returns rows are in
-`fixtures/expected/query/<case>.yaml`.
+`fixtures/expected/query/<case>.yaml`. A case that returns rows in the JSON result binding
+(`executeJson`) is skipped with its reason; see `needs_json_names`.
 """
 
 import json
@@ -32,10 +33,13 @@ import pytest
 import sqlglot
 import yaml
 from conftest import (
+    JSON_BINDING_SKIP,
     WIDE_TABLE,
     WIDE_TABLE_CASES,
+    WideTableCase,
     assert_golden,
     databricks_only,
+    needs_json_names,
     warnings_of,
     wide_table_case,
 )
@@ -63,7 +67,40 @@ def _case(path: Path) -> tuple[dict[str, Any], dict[str, Any], str | None]:
     return case.model, case.query, case.error
 
 
-@pytest.mark.parametrize("path", CASES, ids=lambda path: path.stem)
+def _case_param(path: Path):
+    """A case of the suite, which is skipped with its reason if `needs_json_names`."""
+    if needs_json_names(wide_table_case(path)):
+        return pytest.param(path, id=path.stem, marks=pytest.mark.skip(reason=JSON_BINDING_SKIP))
+    return pytest.param(path, id=path.stem)
+
+
+@pytest.mark.parametrize(
+    ("binding", "error", "skipped"),
+    [
+        ("executeLower", None, False),
+        ("executeLower", "E_NAME_NOT_FOUND", False),
+        ("executeJson", None, True),
+        ("executeJson", "E_NAME_COLLISION", False),
+    ],
+)
+def test_json_names_rule(binding, error, skipped):
+    """Only a JSON-binding case that returns rows is skipped; the error cases of the binding run."""
+    case = WideTableCase(
+        name="synthetic",
+        comment=[],
+        data="retail",
+        model_path="",
+        model={},
+        query={},
+        binding=binding,
+        error=error,
+        columns=[],
+        rows=[],
+    )
+    assert needs_json_names(case) is skipped
+
+
+@pytest.mark.parametrize("path", [_case_param(path) for path in CASES])
 def test_case(path):
     model, query, code = _case(path)
     models = (model, databricks_only(model, model_metrics=False))
@@ -217,7 +254,7 @@ def test_missing_branch_rows():
         header,
         [("EAST", 350, 1, 4, 2), ("NORTH", None, 1, 1, 2), ("WEST", 300, 0, 1, 0)],
     )
-    west = {"metrics": metrics, "filter": "customers.region = 'WEST'"}
+    west = {"metrics": metrics, "filters": ["customers.region = 'WEST'"]}
     assert _rows(model, west) == (header[1:], [(300, 0, 1, 0)])
 
 
@@ -352,7 +389,7 @@ def test_expression_without_a_verified_translation():
         compile_ossie_wide_table_query(model, {"metrics": ["large"]})
     with pytest.raises(ConversionError, match="MY_UDF"):
         compile_ossie_wide_table_query(
-            model, {**REVENUE_BY_REGION, "filter": "MY_UDF(orders.amount) > 0"}
+            model, {**REVENUE_BY_REGION, "filters": ["MY_UDF(orders.amount) > 0"]}
         )
 
 
@@ -540,7 +577,7 @@ def test_approx_percentile_is_an_aggregate():
 
     assert "- name: c1\n  expr: APPROX_PERCENTILE(amount, 0.95)\n" in views[1]
     assert "MEASURE(orders.c1) AS p95" in _flat(final)
-    query = {**REVENUE_BY_REGION, "filter": "APPROX_PERCENTILE(orders.amount, 0.5) > 0"}
+    query = {**REVENUE_BY_REGION, "filters": ["APPROX_PERCENTILE(orders.amount, 0.5) > 0"]}
     with pytest.raises(QueryError) as error:
         compile_ossie_wide_table_query(model, query)
     assert error.value.code == "E_AGGREGATE_IN_WHERE"
@@ -562,7 +599,10 @@ def test_expressions_keep_their_translation_in_the_query():
             },
         }
     )
-    query = {"metrics": ["median_share"], "filter": "CAST(orders.order_id AS DATE) < CURRENT_DATE"}
+    query = {
+        "metrics": ["median_share"],
+        "filters": ["CAST(orders.order_id AS DATE) < CURRENT_DATE"],
+    }
     *views, final = compile_ossie_wide_table_query(model, query).value
 
     assert "expr: PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY amount)\n" in views[0]

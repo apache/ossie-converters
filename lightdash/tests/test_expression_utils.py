@@ -21,8 +21,18 @@ from ossie_lightdash.expression_utils import (
     ParsedAggregation,
     ossie_sql_to_lightdash,
     parse_aggregation,
+    postgres_date_part_sql,
     referenced_datasets,
 )
+
+
+@pytest.mark.parametrize("sql", [
+    "YEAR(d, 2)", "YEAR()", "YEAR(d) || 'unterminated",
+    "YEAR(d) + EXTRACT(DAYOFWEEK FROM d) || 'unterminated",
+    "custom . YEAR(d)", "d /* MONTH(d) */", "MY_YEAR(d)",
+])
+def test_postgres_extraction_leaves_other_sql_alone(sql):
+    assert postgres_date_part_sql(sql) == sql
 
 
 @pytest.mark.parametrize(

@@ -1233,9 +1233,7 @@ class TestInterop:
         jsonschema.validate(rich_ossie, schema)
 
     def test_no_expression_is_labelled_snowflake_only(self, rich_ossie):
-        # Every exporter reads its own dialect, then ANSI_SQL, then OSSIE_SQL_2026,
-        # and drops anything labelled with none of them. A SNOWFLAKE-only label on
-        # portable SQL would therefore delete the field from every other spoke.
+        # A SNOWFLAKE-only label would lose the field in ANSI_SQL-only consumers.
         labels = set()
         for dataset in rich_ossie["datasets"]:
             for field in dataset.get("fields") or []:

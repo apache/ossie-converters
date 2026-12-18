@@ -21,8 +21,8 @@ description: Ontology of flights into and out of airports.
 requires:
 - COUNT[Airport] > 0
 - COUNT[Carrier] > 0
-ontology:
-- concept: Route
+concepts:
+- name: Route
   type: EntityType
   identify_by:
   - id
@@ -83,14 +83,14 @@ ontology:
     - NOT Route.destination(Airport)
     verbalizes:
     - '{Route} connects to departure- {Airport}'
-- concept: RouteId
+- name: RouteId
   type: ValueType
   description: A unique identifier for a route between two airports. Constructed by
     concatenating the IATA codes of the departure and destination airports (e.g.,
     'ATL -> DCA')
   extends:
   - String
-- concept: Carrier
+- name: Carrier
   type: EntityType
   identify_by:
   - code
@@ -107,16 +107,16 @@ ontology:
     multiplicity: ManyToOne
     verbalizes:
     - '{Carrier} has {CarrierName}'
-- concept: CarrierName
+- name: CarrierName
   type: ValueType
   extends:
   - String
-- concept: CarrierCode
+- name: CarrierCode
   type: ValueType
   description: The two-letter IATA code for the airline carrier.
   extends:
   - String
-- concept: Flight
+- name: Flight
   type: EntityType
   identify_by:
   - id
@@ -231,18 +231,18 @@ ontology:
     multiplicity: ManyToOne
     verbalizes:
     - '{Flight} is operated by {Carrier}'
-- concept: FlightId
+- name: FlightId
   type: ValueType
   description: A unique identifier for an instance of a flight
   extends:
   - String
-- concept: FlightNr
+- name: FlightNr
   type: ValueType
   description: The IATA flight number, which is typically a combination of the airline's
     IATA code and a numeric code (e.g., 'AA1234').
   extends:
   - String
-- concept: Market
+- name: Market
   type: EntityType
   identify_by:
   - name
@@ -253,11 +253,11 @@ ontology:
     multiplicity: OneToOne
     verbalizes:
     - '{Market} is identified by {MarketName}'
-- concept: MarketName
+- name: MarketName
   type: ValueType
   extends:
   - String
-- concept: Airport
+- name: Airport
   type: EntityType
   identify_by:
   - code
@@ -319,21 +319,21 @@ ontology:
     multiplicity: ManyToOne
     verbalizes:
     - '{Airport} centers at {DegreesLatitude}'
-- concept: AirportId
+- name: AirportId
   type: ValueType
   description: Five digit number used as an alternate identifier for airports.
   extends:
   - String
-- concept: AirportCode
+- name: AirportCode
   type: ValueType
   description: The three-letter IATA code for the airport.
   extends:
   - String
-- concept: AirportName
+- name: AirportName
   type: ValueType
   extends:
   - String
-- concept: Aircraft
+- name: Aircraft
   type: EntityType
   identify_by:
   - tailnum
@@ -386,7 +386,7 @@ ontology:
     multiplicity: ManyToOne
     verbalizes:
     - '{Aircraft} is operated by {Carrier}'
-- concept: Model
+- name: Model
   type: EntityType
   identify_by:
   - name
@@ -404,11 +404,11 @@ ontology:
     multiplicity: ManyToOne
     verbalizes:
     - '{Model} is manufactured by {Manufacturer}'
-- concept: ModelName
+- name: ModelName
   type: ValueType
   extends:
   - String
-- concept: Manufacturer
+- name: Manufacturer
   type: EntityType
   identify_by:
   - name
@@ -419,11 +419,11 @@ ontology:
     multiplicity: OneToOne
     verbalizes:
     - '{Manufacturer} is identified by {ManufacturerName}'
-- concept: ManufacturerName
+- name: ManufacturerName
   type: ValueType
   extends:
   - String
-- concept: Runway
+- name: Runway
   type: EntityType
   identify_by:
   - designator
@@ -453,7 +453,7 @@ ontology:
     multiplicity: ManyToOne
     verbalizes:
     - '{Runway} has {RunwayGeometry}'
-- concept: City
+- name: City
   type: EntityType
   identify_by:
   - name
@@ -471,7 +471,7 @@ ontology:
     multiplicity: ManyToOne
     verbalizes:
     - '{City} is located in {State}'
-- concept: State
+- name: State
   type: EntityType
   identify_by:
   - code
@@ -488,7 +488,7 @@ ontology:
     multiplicity: ManyToOne
     verbalizes:
     - '{State} has {StateName}'
-- concept: CancelationReason
+- name: CancelationReason
   type: EntityType
   description: A curated set of reasons that explain why a flight is canceled
   identify_by:
@@ -506,32 +506,32 @@ ontology:
     multiplicity: ManyToOne
     verbalizes:
     - '{CancelationReason} has description- {String}'
-- concept: Year
+- name: Year
   type: ValueType
   extends:
   - String
-- concept: TailNr
+- name: TailNr
   type: ValueType
   extends:
   - String
-- concept: StateName
+- name: StateName
   type: ValueType
   extends:
   - String
-- concept: StateCode
+- name: StateCode
   type: ValueType
   extends:
   - String
-- concept: SerialNr
+- name: SerialNr
   type: ValueType
   extends:
   - String
-- concept: RunwayDesignator
+- name: RunwayDesignator
   type: ValueType
   description: Used to distinguish runways within a given airport.
   extends:
   - String
-- concept: DistanceGroup
+- name: DistanceGroup
   type: ValueType
   description: A number used to group distances of different lengths, where 1 groups
     the shortest and 10 the longest.
@@ -540,36 +540,36 @@ ontology:
   requires:
   - 1 <= DistanceGroup
   - DistanceGroup <= 10
-- concept: CityName
+- name: CityName
   type: ValueType
   extends:
   - String
-- concept: Polygon
+- name: Polygon
   type: ValueType
   description: A polygon represented as a list of vertices, where each vertex is a
     pair of latitude and longitude coordinates.
   extends:
   - String
-- concept: RunwayGeometry
+- name: RunwayGeometry
   type: ValueType
   description: A polygon that models the shape of a runway.
   extends:
   - Polygon
-- concept: DegreesLongitude
+- name: DegreesLongitude
   type: ValueType
   extends:
   - Decimal
   requires:
   - DegreesLongitude <= 180
   - DegreesLongitude >= -180
-- concept: DegreesLatitude
+- name: DegreesLatitude
   type: ValueType
   extends:
   - Decimal
   requires:
   - DegreesLatitude <= 90
   - DegreesLatitude >= -90
-- concept: CancelationCode
+- name: CancelationCode
   type: ValueType
   description: The single character code that identifies the reason a flight is canceled
   extends:
@@ -577,40 +577,40 @@ ontology:
   requires:
   - CancelationCode == 'A' OR CancelationCode == 'B' OR CancelationCode == 'C' OR
     CancelationCode == 'D'
-- concept: NrMinutes
+- name: NrMinutes
   type: ValueType
   description: Unit of measure for time in minutes
   extends:
   - Decimal
-- concept: Delay
+- name: Delay
   type: ValueType
   extends:
   - NrMinutes
-- concept: NrMiles
+- name: NrMiles
   type: ValueType
   description: Unit of measure for distance in miles
   extends:
   - Decimal
-- concept: Distance
+- name: Distance
   type: ValueType
   extends:
   - NrMiles
-- concept: NrPounds
+- name: NrPounds
   type: ValueType
   description: Unit of measure for weight in pounds
   extends:
   - Integer
-- concept: Capacity
+- name: Capacity
   type: ValueType
   description: The capacity of an aircraft, measured in pounds.
   extends:
   - NrPounds
-- concept: NrFeet
+- name: NrFeet
   type: ValueType
   description: Unit of measure for distance in feet
   extends:
   - Decimal
-- concept: RunwayLength
+- name: RunwayLength
   type: ValueType
   description: The unit for measuring the lengths of runways in American airports.
   extends:

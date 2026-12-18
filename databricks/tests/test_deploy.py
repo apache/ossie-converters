@@ -21,7 +21,11 @@ import pytest
 import yaml
 from conftest import assert_golden, fixture, warnings_of
 
-from ossie_databricks import ConversionError, deploy_ossie_model_to_databricks
+from ossie_databricks import (
+    ConversionError,
+    convert_ossie_model_from_databricks,
+    deploy_ossie_model_to_databricks,
+)
 
 
 def _deploy(model, catalog="main"):
@@ -160,9 +164,9 @@ def test_model_metrics_and_relationships_are_semantic_objects_not_omissions():
     [
         (missing, dialect)
         for missing in ("source_column", "unexported_field")
-        for dialect in (None, "DATABRICKS", "ANSI_SQL", "OSSIE_SQL_2026")
+        for dialect in (None, "DATABRICKS", "ANSI_SQL")
     ]
-    + [("unexported_metric", dialect) for dialect in (None, "DATABRICKS", "OSSIE_SQL_2026")],
+    + [("unexported_metric", dialect) for dialect in (None, "DATABRICKS")],
 )
 def test_model_metric_cannot_read_an_unexposed_view_member(dialect, missing):
     model = yaml.safe_load(fixture("retail.ossie.yaml"))
@@ -387,6 +391,107 @@ def test_deploy_preserves_verifiable_dialect_alternatives_and_warns_on_the_rest(
     assert any("SNOWFLAKE" in warning for warning in warnings)
     assert any("POSTGRES" in warning for warning in warnings)
     assert any("DAX" in warning for warning in warnings)
+
+
+def test_deploy_drops_sql_when_the_view_measure_comes_from_the_databricks_entry():
+    # The view implements the DATABRICKS entry, so keeping a different `sql` would give the
+    # deployed metric two meanings (#508).
+    model = yaml.safe_load(fixture("retail.ossie.yaml"))
+    metric = model["datasets"][0]["metrics"][0]
+    metric["expression"] = {
+        "sql": "SUM(amount)",
+        "nonportable_dialects": [{"dialect": "DATABRICKS", "expression": "SUM(amount) * 1.2"}],
+    }
+    result = _deploy(model)
+    view = yaml.safe_load(result.value["metric_views/orders.yaml"].split("\n", 1)[1])
+    assert view["measures"][0]["expr"] == "SUM(amount) * 1.2"
+    deployed = yaml.safe_load(result.value["retail.ossie.yaml"])
+    expression = deployed["datasets"][0]["metrics"][0]["expression"]
+    assert "sql" not in expression
+    assert expression["nonportable_dialects"] == [
+        {"dialect": "DATABRICKS", "expression": "MEASURE(source.revenue)"}
+    ]
+    assert any(
+        "DATABRICKS expression" in str(warning) and "metrics[revenue]" in warning.path
+        for warning in result.warnings
+    )
+
+
+def test_deploy_keeps_sql_when_the_view_measure_is_built_from_it():
+    model = yaml.safe_load(fixture("retail.ossie.yaml"))
+    metric = model["datasets"][0]["metrics"][0]
+    metric["expression"] = {"sql": "SUM(amount)"}
+    deployed = yaml.safe_load(_deploy(model).value["retail.ossie.yaml"])
+    assert deployed["datasets"][0]["metrics"][0]["expression"]["sql"] == "SUM(amount)"
+
+
+def _deploy_revenue(expression):
+    model = yaml.safe_load(fixture("retail.ossie.yaml"))
+    model["datasets"][0]["metrics"][0]["expression"] = expression
+    result = _deploy(model)
+    deployed = yaml.safe_load(result.value["retail.ossie.yaml"])
+    return deployed["datasets"][0]["metrics"][0]["expression"], result
+
+
+def test_deploy_keeps_sql_with_the_same_meaning_as_the_databricks_entry():
+    # from-databricks fills `sql` by translating the DATABRICKS entry and keeps the entry.
+    expression, result = _deploy_revenue(
+        {
+            "sql": "SUM(amount)",
+            "nonportable_dialects": [{"dialect": "DATABRICKS", "expression": "SUM(amount)"}],
+        }
+    )
+    assert expression["sql"] == "SUM(amount)"
+    assert expression["nonportable_dialects"] == [
+        {"dialect": "DATABRICKS", "expression": "MEASURE(source.revenue)"}
+    ]
+    assert not any(warning.path.endswith("metrics[revenue]") for warning in result.warnings)
+
+
+def test_deploy_keeps_sql_that_from_databricks_filled_from_the_entry():
+    model = yaml.safe_load(fixture("retail.ossie.yaml"))
+    model["datasets"][0]["metrics"][0]["expression"] = {
+        "nonportable_dialects": [
+            {"dialect": "DATABRICKS", "expression": "SUM(amount) FILTER (WHERE region <> 'X')"}
+        ]
+    }
+    filled = yaml.safe_load(convert_ossie_model_from_databricks(model).value)
+    filled_expression = filled["datasets"][0]["metrics"][0]["expression"]
+    assert filled_expression["sql"] == "SUM(amount) FILTER(WHERE region <> 'X')"
+    expression, _ = _deploy_revenue(filled_expression)
+    assert expression["sql"] == "SUM(amount) FILTER(WHERE region <> 'X')"
+
+
+@pytest.mark.parametrize(
+    "sql, entry",
+    [
+        ("sum( amount )", "SUM(amount)"),
+        ("Sum(amount)", "SUM(amount)"),
+        ("SUM(amount) FILTER(WHERE region <> 'X')", "SUM(amount)   FILTER (WHERE  region <> 'X')"),
+    ],
+)
+def test_deploy_keeps_sql_that_differs_from_the_entry_only_in_layout_and_case(sql, entry):
+    expression, _ = _deploy_revenue(
+        {"sql": sql, "nonportable_dialects": [{"dialect": "DATABRICKS", "expression": entry}]}
+    )
+    assert expression["sql"] == sql
+
+
+def test_deploy_drops_sql_whose_string_literal_differs_from_the_entry():
+    # Case in a string literal is a difference of meaning, unlike case in a name.
+    expression, result = _deploy_revenue(
+        {
+            "sql": "SUM(amount) FILTER(WHERE region <> 'x')",
+            "nonportable_dialects": [
+                {"dialect": "DATABRICKS", "expression": "SUM(amount) FILTER (WHERE region <> 'X')"}
+            ],
+        }
+    )
+    assert "sql" not in expression
+    assert any(
+        "DATABRICKS expression" in str(warning) and warning.path.endswith("metrics[revenue]")
+        for warning in result.warnings
+    )
 
 
 def test_deploy_omits_opaque_ossie_sql_alternative_with_a_warning():

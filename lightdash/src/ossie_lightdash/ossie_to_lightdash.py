@@ -49,12 +49,17 @@ from ossie_lightdash.converter_issues import (
 )
 from ossie_lightdash.datatype_utils import datatype_to_lightdash_type, is_temporal
 from ossie_lightdash.expression_utils import (
+    has_source_column,
     is_column_reference,
     ossie_sql_to_lightdash,
     parse_aggregation,
+    postgres_date_part_sql,
     qualifier_of,
     qualify_bare_columns,
+    postgres_division_sql,
     referenced_datasets,
+    postgres_comparison_sql,
+    postgres_round_sql,
     strip_qualifier,
 )
 
@@ -231,7 +236,7 @@ class OssieToLightdashConverter:
     """Converts an ``OssieSemanticModel`` into Lightdash definitions.
 
     ``dialect`` is the expression dialect to prefer, the project's warehouse.
-    ``OSSIE_SQL_2026`` and ``ANSI_SQL`` are the fallbacks. For an expression
+    The top-level ``sql`` and ``ANSI_SQL`` are the fallbacks. For an expression
     that offers none of these, the converter takes the first dialect offered
     and records a ``DIALECT_UNAVAILABLE`` issue.
     """
@@ -276,12 +281,25 @@ class OssieToLightdashConverter:
         by_dialect = {
             dialect_expression.dialect: dialect_expression.expression
             for dialect_expression in expression.nonportable_dialects or []
+            # An OSSIE_SQL_2026 entry is opaque (apache/ossie#868).
+            if dialect_expression.dialect != "OSSIE_SQL_2026"
         }
-        for dialect in (self._dialect, OssieDialect.OSSIE_SQL_2026, OssieDialect.ANSI_SQL):
-            if dialect in by_dialect:
-                return by_dialect[dialect]
+        if self._dialect in by_dialect:
+            return by_dialect[self._dialect]
+        if self._dialect == OssieDialect.POSTGRES and expression.sql is not None:
+            sql = postgres_comparison_sql(expression.sql)
+            if sql != expression.sql:
+                # Keep the guarded call in the portable path for other PostgreSQL rewrites.
+                expression = expression.model_copy(update={"sql": sql})
+
         if expression.sql is not None:
+            if self._dialect == OssieDialect.POSTGRES and "/" in expression.sql:
+                expression = expression.model_copy(update={"sql": postgres_division_sql(expression.sql)})
+            if self._dialect == OssieDialect.POSTGRES:
+                return postgres_round_sql(postgres_date_part_sql(expression.sql))
             return expression.sql
+        if OssieDialect.ANSI_SQL in by_dialect:
+            return by_dialect[OssieDialect.ANSI_SQL]
         if not expression.nonportable_dialects:
             return ""
         issues.append(
@@ -660,6 +678,16 @@ class OssieToLightdashConverter:
         # with raw SQL.
         target_column: Optional[str] = None
         parsed = parse_aggregation(expression)
+        # Lightdash's keyed aggregates require distinct_keys. SQL DISTINCT
+        # over source values has no such key, so keep the complete formula.
+        if (
+            scope_dataset is not None
+            and parsed is not None
+            and parsed.lightdash_type in ("sum_distinct", "average_distinct")
+            and not extension_data.get("distinct_keys")
+            and has_source_column(parsed.inner)
+        ):
+            parsed = None
         if parsed is not None:
             definition["type"] = parsed.lightdash_type
             inner = parsed.inner
