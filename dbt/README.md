@@ -211,8 +211,10 @@ error. On export, normalized time spines are written to
   are refused, with one exception: in `AGG(CASE WHEN condition THEN value END)`,
   a condition on a dataset the value's dataset has exactly one relationship to,
   naming its declared dataset and field names, becomes a metric filter through that
-  entity when MetricFlow can join through it: a `ManyToOne` or `OneToOne` relationship
-  on one column with the same name on both sides, the related dataset's primary or
+  entity when MetricFlow can join through it. The path must be many-to-one from the
+  value's dataset (including a reversed `OneToMany`) or `OneToOne` in either direction.
+  Two such paths are ambiguous even if declared in opposite directions.
+  The join must use one column with the same name on both sides, the related dataset's primary or
   unique key (key columns match field names case-insensitively, as for entities), and
   no other dataset keys on that entity, e.g.
   `customers.region = 'EMEA'` becomes `{{ Dimension('customer_id__region') }} = 'EMEA'`.

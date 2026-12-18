@@ -304,46 +304,64 @@ class OssieToMSIConverter:
             keys = set(folded(dataset.primary_key))
             for unique_key in dataset.unique_keys or []:
                 keys.update(folded(unique_key))
-            names = {f.name for f in dataset.fields or [] if f.name.casefold() in keys}
+            names = {f.name.lower() for f in dataset.fields or [] if f.name.casefold() in keys}
             stored = self._primary_entity_from_extensions(dataset.nonportable_extensions)
-            return names | ({stored} if stored else set())
+            return names | ({stored.lower()} if stored else set())
 
         primary_entity = self._primary_entity_from_extensions(main_dataset.nonportable_extensions) or (
             field_named(main_dataset, main_dataset.primary_key[0])
             if main_dataset.primary_key and len(main_dataset.primary_key) == 1
             else None
         )
-        # The entity each related dataset is reached through. MetricFlow joins on entities of the same name,
-        # from this dataset's foreign entity to a key of the related one, so a relationship only counts when
-        # it is many-to-one or one-to-one on one column with the same name on both sides, and that column is
-        # the related dataset's primary or unique key. A dataset reached by two relationships has none, and
-        # so has an entity that another dataset also declares as a key: the reference would be ambiguous.
 
+        def is_key(dataset: OssieDataset, columns: List[str]) -> bool:
+            return folded(columns) == folded(dataset.primary_key) or any(
+                folded(columns) == folded(key) for key in dataset.unique_keys or []
+            )
+
+        # Count paths from the value's dataset before picking an entity. A second
+        # path can be written in the opposite direction.
         relationships_to: Dict[str, List[OssieRelationship]] = {}
         for relationship in getattr(self, "_relationships", []):
-            if relationship.from_dataset == main:
+            if relationship.from_dataset == main and relationship.cardinality is not OssieCardinality.ONE_TO_MANY:
                 relationships_to.setdefault(relationship.to, []).append(relationship)
+            elif relationship.to == main and relationship.cardinality in (
+                OssieCardinality.ONE_TO_MANY, OssieCardinality.ONE_TO_ONE,
+            ):
+                relationships_to.setdefault(relationship.from_dataset, []).append(relationship)
         entity_to = {}
         for related, found in relationships_to.items():
-            relationship = found[0]
             target = by_name.get(related)
+            if len(found) != 1 or target is None:
+                continue
+            relationship = found[0]
+            if relationship.to == main:
+                # Only the declared 'from' side gets a foreign entity for OneToOne.
+                if relationship.cardinality is OssieCardinality.ONE_TO_ONE and not is_key(
+                    main_dataset, relationship.to_columns
+                ):
+                    continue
+                relationship = relationship.model_copy(update={
+                    "from_dataset": main, "to": related,
+                    "from_columns": relationship.to_columns, "to_columns": relationship.from_columns,
+                    "cardinality": (
+                        OssieCardinality.MANY_TO_ONE
+                        if relationship.cardinality is OssieCardinality.ONE_TO_MANY
+                        else OssieCardinality.ONE_TO_ONE
+                    ),
+                })
             if (
-                len(found) != 1
-                or target is None
-                or relationship.cardinality is OssieCardinality.ONE_TO_MANY
-                or len(relationship.from_columns) != 1
+                len(relationship.from_columns) != 1
                 or folded(relationship.to_columns) != folded(relationship.from_columns)
-                or not (
-                    folded(target.primary_key) == folded(relationship.to_columns)
-                    or folded(relationship.to_columns) in [folded(keys) for keys in target.unique_keys or []]
-                )
+                or not is_key(target, relationship.to_columns)
             ):
                 continue
+            target_entity = field_named(target, relationship.to_columns[0])
             entity = field_named(main_dataset, relationship.from_columns[0])
             if (
                 entity is not None
-                and entity == field_named(target, relationship.to_columns[0])
-                and [dataset.name for dataset in datasets if dataset.name != main and entity in key_entities(dataset)]
+                and entity == target_entity
+                and [ds.name for ds in datasets if ds.name != main and entity.lower() in key_entities(ds)]
                 == [related]
             ):
                 entity_to[related] = entity
