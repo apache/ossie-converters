@@ -49,6 +49,7 @@ from ossie_lightdash.converter_issues import (
 )
 from ossie_lightdash.datatype_utils import datatype_to_lightdash_type, is_temporal
 from ossie_lightdash.expression_utils import (
+    has_source_column,
     is_column_reference,
     ossie_sql_to_lightdash,
     parse_aggregation,
@@ -677,6 +678,16 @@ class OssieToLightdashConverter:
         # with raw SQL.
         target_column: Optional[str] = None
         parsed = parse_aggregation(expression)
+        # Lightdash's keyed aggregates require distinct_keys. SQL DISTINCT
+        # over source values has no such key, so keep the complete formula.
+        if (
+            scope_dataset is not None
+            and parsed is not None
+            and parsed.lightdash_type in ("sum_distinct", "average_distinct")
+            and not extension_data.get("distinct_keys")
+            and has_source_column(parsed.inner)
+        ):
+            parsed = None
         if parsed is not None:
             definition["type"] = parsed.lightdash_type
             inner = parsed.inner

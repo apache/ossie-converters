@@ -51,8 +51,9 @@ _COLUMN_REFERENCE_RE = re.compile(r"^[A-Za-z_]\w*(?:\.\w+)?$")
 # a semantic-model dataset reference.  `source` inside a longer path is a
 # schema/table component.  A column identifier can be quoted, and whitespace
 # around the dot is valid SQL.
+_COLUMN_TOKEN = r'\w+|"(?:[^"]|"")*"|`(?:[^`]|``)*`'
 _SOURCE_COLUMN_REFERENCE_RE = re.compile(
-    r'(?<![\w.])(?i:source)\s*\.\s*(?P<source_column>\w+|"(?:[^"]|"")*")'
+    rf'(?<![\w.])(?i:source)\s*\.\s*(?P<source_column>{_COLUMN_TOKEN})'
 )
 
 # Lightdash metric types that the Ossie expression encodes as an aggregation.
@@ -340,10 +341,65 @@ _QUOTED_RE = re.compile(
     r"|\$(?P<dollar_tag>[A-Za-z_][A-Za-z0-9_]*)\$.*?\$(?P=dollar_tag)\$",
     re.DOTALL,
 )
+_LITERAL_OR_COMMENT = rf"(?P<literal>{_QUOTED_RE.pattern}|`(?:[^`]|``)*`|--[^\n]*|/\*.*?\*/)"
 _SOURCE_COLUMN_OR_LITERAL_RE = re.compile(
-    rf"(?P<literal>{_QUOTED_RE.pattern})|{_SOURCE_COLUMN_REFERENCE_RE.pattern}",
+    rf"{_LITERAL_OR_COMMENT}|{_SOURCE_COLUMN_REFERENCE_RE.pattern}",
     re.DOTALL,
 )
+_TABLE_COLUMN_OR_LITERAL_RE = re.compile(
+    _LITERAL_OR_COMMENT + rf'|\$\{{(?i:TABLE)\}}\s*\.\s*(?P<column>{_COLUMN_TOKEN})',
+    re.DOTALL,
+)
+
+
+def has_source_column(sql: str) -> bool:
+    """Check for an explicit raw column outside literals and comments."""
+    return any(m.group("source_column") for m in _SOURCE_COLUMN_OR_LITERAL_RE.finditer(sql))
+
+
+def source_metric_sql(sql: str, calculated: set[str], dialect: str) -> Optional[str]:
+    """Return dataset SQL only when a raw column shadows a calculated field.
+
+    All column references must belong to the same source. Preserve the original
+    operations and spelling instead of re-rendering the warehouse expression.
+    """
+    if not calculated or "${TABLE}" not in sql.upper():
+        return None
+    columns = []
+
+    def replace(match: "re.Match[str]") -> str:
+        token = match.group("column")
+        if token is None:
+            return match.group(0)
+        name = token
+        if token[0] in ('"', "`"):
+            name = token[1:-1].replace(token[0] * 2, token[0])
+        columns.append(name.casefold())
+        return f"source.{token}"
+
+    expression = _TABLE_COLUMN_OR_LITERAL_RE.sub(replace, sql)
+    if calculated.isdisjoint(columns):
+        return None
+    statements = sqlglot.parse(expression, read=_SQLGLOT_DIALECTS.get(dialect))
+    if len(statements) != 1 or statements[0] is None:
+        raise ValueError("Expected one source expression")
+    tree = statements[0]
+    refs = list(tree.find_all(exp.Column))
+    if (
+        tree.find(exp.Query, exp.Window) is not None
+        or len(refs) != len(columns)
+        or any(ref.table != "source" or ref.db for ref in refs)
+        or _REFERENCE_RE.search(_TABLE_COLUMN_OR_LITERAL_RE.sub("", sql))
+    ):
+        raise ValueError("Cannot bind the expression to a single source")
+    aggregation = parse_aggregation(expression)
+    if (
+        aggregation is not None
+        and aggregation.lightdash_type == "sum"
+        and _SOURCE_COLUMN_REFERENCE_RE.fullmatch(aggregation.inner)
+    ):
+        return f"SUM({aggregation.inner})"
+    return expression
 
 
 def _reference_pattern(dataset_names) -> "re.Pattern[str]":
