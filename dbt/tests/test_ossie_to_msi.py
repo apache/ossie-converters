@@ -2343,6 +2343,34 @@ class TestJoinedFilterConditions:
         assert doc.relationships[0].from_dataset == "customers"
         assert doc.relationships[0].cardinality is cardinality
 
+    def test_forward_one_to_many_is_not_a_filter_path_even_with_two_key_entities(self) -> None:
+        doc = self._doc("SUM(CASE WHEN customers.region = 'EMEA' THEN orders.amount END)")
+        orders, customers = doc.datasets
+        orders = orders.model_copy(update={"unique_keys": [["customer_id"]]})
+        rel = doc.relationships[0].model_copy(update={"cardinality": OssieCardinality.ONE_TO_MANY})
+        doc = doc.model_copy(update={"datasets": [orders, customers], "relationships": [rel]})
+
+        result, metric = self._converted(doc)
+
+        assert metric is None
+        assert ConverterIssue(ConverterIssueType.UNSUPPORTED_METRIC_EXPRESSION, "filtered_revenue") in result.issues
+
+    def test_reverse_one_to_one_requires_a_key_even_when_another_join_exports_the_entity(self) -> None:
+        doc = self._doc("SUM(CASE WHEN customers.region = 'EMEA' THEN orders.amount END)")
+        reverse = _ossie_relationship("buyer", "customers", "orders", ["customer_id"], ["customer_id"])
+        # The archive join exports orders.customer_id as a foreign entity, not a key.
+        archive = _ossie_dataset("archive", fields=[_ossie_field("id")], primary_key=["id"])
+        other = _ossie_relationship("archived", "orders", "archive", ["customer_id"], ["id"])
+        doc = doc.model_copy(update={
+            "datasets": [*doc.datasets, archive],
+            "relationships": [reverse.model_copy(update={"cardinality": OssieCardinality.ONE_TO_ONE}), other],
+        })
+
+        result, metric = self._converted(doc)
+
+        assert metric is None
+        assert ConverterIssue(ConverterIssueType.UNSUPPORTED_METRIC_EXPRESSION, "filtered_revenue") in result.issues
+
     def test_reverse_filter_rejects_a_second_owner_of_the_same_entity(self) -> None:
         doc = self._doc("SUM(CASE WHEN customers.region = 'EMEA' THEN orders.amount END)")
         reverse = _ossie_relationship("buyer", "customers", "orders", ["customer_id"], ["customer_id"])
