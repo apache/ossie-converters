@@ -431,7 +431,7 @@ def _ossie_relation_to_honeydew(rel: dict[str, Any]) -> dict[str, Any] | None:
 
 
 def _pick_expression(expression: Any, element_name: str) -> str | None:
-    """Pick primary SQL, ANSI_SQL, or tagged portable SQL, in that order.
+    """Prefer top-level SQL, then ANSI_SQL. Tagged OSSIE_SQL_2026 entries are opaque.
 
     Warn when falling back to the first usable expression from another dialect.
     """
@@ -445,7 +445,7 @@ def _pick_expression(expression: Any, element_name: str) -> str | None:
     if isinstance(sql, str) and sql.strip():
         return sql
 
-    portable_expr = None
+    saw_opaque = False
     first_expr = None
     for entry in expression.get("nonportable_dialects") or []:
         if not isinstance(entry, dict):
@@ -457,19 +457,16 @@ def _pick_expression(expression: Any, element_name: str) -> str | None:
         dialect = dialect.upper() if isinstance(dialect, str) else ""
         if dialect == "ANSI_SQL":
             return expr
-        if dialect == "OSSIE_SQL_2026" and portable_expr is None:
-            portable_expr = expr
+        if dialect == "OSSIE_SQL_2026":
+            saw_opaque = True
+            continue
         if first_expr is None:
             first_expr = expr
 
-    if portable_expr is not None:
-        return portable_expr
-
     if first_expr is not None:
-        warnings.warn(
-            f"'{element_name}': no usable ANSI_SQL or OSSIE_SQL_2026 expression; "
-            "using first available"
-        )
+        warnings.warn(f"'{element_name}': no usable sql or ANSI_SQL expression; using first available")
+    elif saw_opaque:
+        warnings.warn(f"'{element_name}': no usable SQL expression; skipping opaque OSSIE_SQL_2026 entry")
     return first_expr
 
 

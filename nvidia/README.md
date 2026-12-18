@@ -63,6 +63,10 @@ The same conversions are available from Python as
 
 ## Mapping
 
+Field and metric export skips opaque `OSSIE_SQL_2026` entries in
+`nonportable_dialects`. When one is the only entry and there is no top-level
+`sql`, export reports an error naming the field or metric.
+
 | Ossie | Auto Ontology |
 |---|---|
 | Dataset | Term representing one catalog table |
@@ -105,8 +109,9 @@ The instance needs a connection for every database in the document.
   Auto Ontology equivalent and are dropped on export.
 - Changing a dataset's table or schema within one database updates generated
   single-table analyses and SQL attributes, including their column IDs.
-  If the projection also changes, analyses with a native filter are left
-  unchanged. Review custom SQL and joins manually.
+  A filtered analysis stays unchanged if the projection changes or the
+  filter names a column missing from the new source. Review custom SQL
+  and joins manually.
 - Import embeds the full native document in an `NVIDIA_AUTO_ONTOLOGY`
   extension to keep the round trip intact, so Ossie files from large catalogs
   are large.

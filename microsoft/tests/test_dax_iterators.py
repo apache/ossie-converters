@@ -51,6 +51,7 @@ def _parses_everywhere(sql):
     [
         ("SUMX('Sales', 'Sales'[Qty] * 'Sales'[Price])", "SUM(Sales.Qty * Sales.Price)"),
         ("SUMX(Sales, Sales[Qty])", "SUM(Sales.Qty)"),
+        ("SUMX('Order Lines', 'Order Lines'[Qty])", 'SUM("Order Lines".Qty)'),
         ("AVERAGEX('Sales', 'Sales'[Qty] * 'Sales'[Price])", "AVG(Sales.Qty * Sales.Price)"),
         ("MINX('Sales', 'Sales'[Price])", "MIN(Sales.Price)"),
         ("MAXX('Sales', 'Sales'[Shipped])", "MAX(Sales.Shipped)"),
@@ -94,6 +95,35 @@ def test_sumx_follows_dax_blank_rules_on_sqlite():
 
 
 @pytest.mark.parametrize(
+    ("dax", "sql"),
+    [
+        # The folded test drops its column, but the other column still reads the dataset.
+        ("SUMX('Sales', IF(ISNUMBER('Sales'[Customer]), 1, 'Sales'[Qty]))",
+         "SUM(CASE WHEN FALSE THEN 1 ELSE Sales.Qty END)"),
+        ("SUMX('Sales', 'Sales'[Qty] * IF(ISNUMBER('Sales'[Customer]), 1, 0))",
+         "SUM(Sales.Qty * CASE WHEN FALSE THEN 1 ELSE 0 END)"),
+        # A type test that does not fold keeps its column in the SQL, so it still reads.
+        ("SUMX('Sales', IF(ISTEXT('Sales'[Customer]), 1, 0))",
+         "SUM(CASE WHEN Sales.Customer IS NOT NULL THEN 1 ELSE 0 END)"),
+    ],
+)
+def test_a_row_expression_that_still_reads_a_column_translates(dax, sql):
+    assert translate_measure(dax, resolve) == (sql, None)
+    _parses_everywhere(sql)
+
+
+def test_a_mixed_row_expression_sums_the_column_that_remains_on_sqlite():
+    # DAX: ISNUMBER of text is FALSE, so each row contributes its Qty.
+    sql, _ = translate_measure(
+        "SUMX('Sales', IF(ISNUMBER('Sales'[Customer]), 1, 'Sales'[Qty]))", resolve
+    )
+    connection = sqlite3.connect(":memory:")
+    connection.execute("CREATE TABLE Sales (Qty INTEGER, Customer TEXT)")
+    connection.executemany("INSERT INTO Sales VALUES (?, ?)", [(3, "a"), (4, None)])
+    assert connection.execute(f"SELECT {sql} FROM Sales").fetchone()[0] == 7
+
+
+@pytest.mark.parametrize(
     ("dax", "reason"),
     [
         ("SUMX('Sales', 'Product'[Cost])", "needs RELATED"),
@@ -102,12 +132,22 @@ def test_sumx_follows_dax_blank_rules_on_sqlite():
         ("SUMX('Sales', SUMX('Sales', 'Sales'[Qty]))", "nested aggregation"),
         ("SUMX('Sales', 1)", "reads no column"),
         ("SUMX(VALUES('Sales'[Qty]), 'Sales'[Qty])", "table named directly"),
+        # A type test that folds to a constant drops its column out of the SQL, so the
+        # aggregate reads no dataset, as with SUMX('Sales', 1).
+        ("COUNTAX('Sales', ISNUMBER('Sales'[Customer]))", "reads no column"),
+        ("SUMX('Sales', IF(ISNUMBER('Sales'[Customer]), 1, 0))", "reads no column"),
+        ("SUMX('Sales', IF(ISTEXT('Sales'[Qty]), 1, 0))", "reads no column"),
+        ("SUMX('Sales', IF(ISNONTEXT('Sales'[Qty]), 1, 0))", "reads no column"),
+        ("SUMX('Sales', IF(ISLOGICAL('Sales'[Qty]), 1, 0))", "reads no column"),
+        ("SUMX('Sales', IF(ISBOOLEAN('Sales'[Qty]), 1, 0))", "reads no column"),
+        ("SUMX('Sales', IF(ISNUMERIC('Sales'[Paid]), 1, 0))", "reads no column"),
+        ("SUMX('Sales', IF(ISSTRING('Sales'[Qty]), 1, 0))", "reads no column"),
+        ("SUMX('Sales', IF(ISNUMBER(ISTEXT('Sales'[Customer])), 1, 0))", "reads no column"),
         ("SUMX('Sales', 'Sales'[Customer])", "SUMX of a text row expression"),
         ("COUNTX('Sales', 'Sales'[Paid])", "COUNTX of a boolean row expression"),
         ("SUMX('Sales')", "takes 2 arguments"),
         ("PERCENTILEX.INC('Sales', 'Sales'[Price], 2)", "between 0 and 1"),
         ("SUMX('Sales', 'Sales'[Missing])", "does not resolve"),
-        ("SUMX('Order Lines', 'Order Lines'[Qty])", "needing SQL quoting"),
         ("PERCENTILEX.EXC('Sales', 'Sales'[Price], 0.5)", "PERCENTILEX.EXC"),
         # DAX errors below two non-blank values; SQL's population forms give 0 for one row.
         ("STDEVX.P('Sales', 'Sales'[Price])", "STDEVX.P raises an error below two non-blank rows"),

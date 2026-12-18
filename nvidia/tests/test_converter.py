@@ -264,6 +264,30 @@ def test_source_and_field_edits_preserve_filtered_analysis(predicate: str) -> No
     assert _move_orders_and_remap_amount(native) == original
 
 
+@pytest.mark.parametrize("predicate", ["orders.amount > 0", "amount > 0", 'COALESCE("orders"."amount", 0) > 0'])
+def test_remapped_filter_column_preserves_analysis_with_unchanged_projection(predicate: str) -> None:
+    model = _orders_with_amount_metric("amount")
+    model["metrics"][0]["expression"] = {"sql": "SUM(orders.order_id)"}
+    native = yaml.safe_load(convert_ossie_to_auto_ontology(yaml.safe_dump(model)))
+    original = native["semantic_layer"]["custom_analyses"][0]
+    original["sql"] += f" WHERE {predicate}"
+
+    assert _move_orders_and_remap_amount(native) == original
+
+
+def test_unrelated_field_remap_still_moves_filtered_analysis() -> None:
+    model = _orders_with_amount_metric("amount")
+    model["metrics"][0]["expression"] = {"sql": "SUM(orders.order_id)"}
+    native = yaml.safe_load(convert_ossie_to_auto_ontology(yaml.safe_dump(model)))
+    original = native["semantic_layer"]["custom_analyses"][0]
+    original["sql"] += " WHERE orders.order_id > 0"
+
+    actual = _move_orders_and_remap_amount(native)
+    assert actual["sql"] == original["sql"].replace('."orders" AS', '."orders_archive" AS')
+    assert actual["id"] == original["id"]
+    assert actual["sql_column_is"] and actual["sql_column_is"] != original["sql_column_is"]
+
+
 @pytest.mark.parametrize("suffix", [" GROUP BY orders.order_id", " WHERE TRUE LIMIT 1"])
 def test_source_edit_leaves_custom_analysis_alone(suffix: str) -> None:
     native = yaml.safe_load(
@@ -732,8 +756,9 @@ def test_a_metric_exported_over_a_sql_attribute_keeps_its_stored_query() -> None
         ("DATABRICKS", False),
     ],
 )
+@pytest.mark.parametrize("with_opaque_entry", [False, True])
 def test_a_double_quoted_field_is_a_column_only_where_quotes_name_one(
-    dialect: str, is_column: bool
+    dialect: str, is_column: bool, with_opaque_entry: bool
 ) -> None:
     ossie = yaml.safe_load(_ossie_yaml())
     orders = next(d for d in ossie["datasets"] if d["name"] == "orders")
@@ -745,6 +770,11 @@ def test_a_double_quoted_field_is_a_column_only_where_quotes_name_one(
             },
         }
     )
+
+    if with_opaque_entry:
+        orders["fields"][-1]["expression"]["nonportable_dialects"].append(
+            {"dialect": "OSSIE_SQL_2026", "expression": '"web"'}
+        )
 
     native = yaml.safe_load(convert_ossie_to_auto_ontology(yaml.safe_dump(ossie)))
 
@@ -2326,6 +2356,33 @@ def test_sql_only_field_and_metric_are_read_from_their_sql() -> None:
     assert "orders.net_total * 1.1" in converted
     assert "SUM((orders.net_total * 1.1))" in converted
 
+
+@pytest.mark.parametrize("target", ["field", "metric"])
+def test_export_rejects_an_opaque_only_expression(target: str) -> None:
+    model = yaml.safe_load(_ossie_yaml())
+    item = model["metrics"][0] if target == "metric" else model["datasets"][0]["fields"][-1]
+    item["expression"] = {
+        "nonportable_dialects": [{"dialect": "OSSIE_SQL_2026", "expression": "subtotal + 111"}]
+    }
+    with pytest.raises(AutoOntologyConversionError, match=f"{item['name']!r} has no usable expression"):
+        convert_ossie_to_auto_ontology(yaml.safe_dump(model))
+
+
+@pytest.mark.parametrize("vendor_first", [False, True])
+def test_export_ignores_opaque_entries_in_fields_and_metrics(vendor_first: bool) -> None:
+    model = yaml.safe_load(_ossie_yaml())
+    field = model["datasets"][0]["fields"][-1]
+    opaque = {"dialect": "OSSIE_SQL_2026", "expression": "subtotal + 111"}
+    vendor = {"dialect": "SNOWFLAKE", "expression": "subtotal + 333"}
+    field["expression"] = {"nonportable_dialects": [vendor, opaque] if vendor_first else [opaque, vendor]}
+    model["metrics"][0]["expression"] = {
+        "sql": "SUM(orders.net_total)",
+        "nonportable_dialects": [{"dialect": "OSSIE_SQL_2026", "expression": "COUNT(*)"}],
+    }
+
+    native = yaml.safe_load(convert_ossie_to_auto_ontology(yaml.safe_dump(model)))
+    assert "subtotal + 333" in _manual_sql(native, "net_total")
+    assert "SUM((orders.subtotal + 333))" in native["semantic_layer"]["custom_analyses"][0]["sql"]
 
 def test_catalog_only_auto_ontology_has_no_representable_terms() -> None:
     native = yaml.safe_load(_auto_ontology_yaml())
