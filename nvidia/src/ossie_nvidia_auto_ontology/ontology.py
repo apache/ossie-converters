@@ -37,6 +37,7 @@ from .native_converter import (
     OSSIE_VERSION,
     _dump_yaml,
     _field_columns,
+    _field_expression_sql,
     _is_plain_name,
     _keys_as_columns,
     _relationship_as_columns,
@@ -465,12 +466,10 @@ def _field(concept: _Concept, field_name: str) -> dict[str, Any]:
 
 def _field_column(dataset: dict[str, Any], item: dict[str, Any]) -> str | None:
     """Return the source column a field passes through, if it is one."""
-    dialects = (item.get("expression") or {}).get("nonportable_dialects") or []
-    if not dialects:
+    sql = _field_expression_sql(item)
+    if sql is None:
         return None
-    return _simple_source_column(
-        str(dialects[0].get("expression") or ""), str(dataset["name"]), ""
-    )
+    return _simple_source_column(sql, str(dataset["name"]), "")
 
 
 def _field_expression(dataset: dict[str, Any], item: dict[str, Any]) -> str:

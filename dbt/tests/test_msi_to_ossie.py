@@ -47,6 +47,7 @@ from metricflow_semantic_interfaces.implementations.metric import (
 from metricflow_semantic_interfaces.implementations.semantic_model import (
     PydanticNodeRelation,
     PydanticSemanticModel,
+    PydanticSemanticModelDefaults,
 )
 from metricflow_semantic_interfaces.implementations.semantic_manifest import PydanticSemanticManifest
 from metricflow_semantic_interfaces.test_utils import default_meta, semantic_model_with_guaranteed_meta
@@ -2524,3 +2525,132 @@ class TestDatatypeMetadata:
 
         assert _fields(result)[0].datatype is OssieDataType.INTEGER
         assert _ossie_metrics(result)[0].datatype is OssieDataType.INTEGER
+
+
+class TestJoinedFilterReferences:
+    """Filter references that reach another semantic model through an entity, and metric_time."""
+
+    @staticmethod
+    def _models(*, second_customer_model: bool = False) -> list:
+        orders = semantic_model_with_guaranteed_meta(
+            name="orders",
+            entities=[_entity("customer_id", EntityType.FOREIGN)],
+            dimensions=[
+                _dimension("ordered_at", DimensionType.TIME, granularity=TimeGranularity.DAY),
+                _dimension("channel"),
+                _dimension("amount"),
+            ],
+        )
+        orders = orders.copy(
+            update={
+                "primary_entity": "order",
+                "defaults": PydanticSemanticModelDefaults(agg_time_dimension="ordered_at"),
+            }
+        )
+        customers = semantic_model_with_guaranteed_meta(
+            name="customers",
+            entities=[_entity("customer_id")],
+            dimensions=[
+                _dimension("region", expr="region_code"),
+                _dimension("first_order_on", DimensionType.TIME, granularity=TimeGranularity.DAY),
+            ],
+        )
+        models = [orders, customers]
+        if second_customer_model:
+            models.append(customers.copy(update={"name": "customers_snapshot"}))
+        return models
+
+    @pytest.mark.parametrize(
+        ("reference", "field"),
+        [
+            ("Dimension('customer_id__region')", "customers.region"),
+            ("TimeDimension('customer_id__first_order_on', 'day')", "customers.first_order_on"),
+            ("TimeDimension('metric_time', 'day')", "orders.ordered_at"),
+            ("Dimension('order__channel')", "orders.channel"),
+            # A coarser grain has no field to stand for it: the reference stays as MetricFlow wrote it.
+            ("TimeDimension('customer_id__first_order_on', 'month')", "customer_id__first_order_on__month"),
+            ("TimeDimension('metric_time', 'week')", "metric_time__week"),
+            # A date part is not a granularity: day of month stays unresolved, as MetricFlow wrote it.
+            ("TimeDimension('order__ordered_at').date_part('day')", "order__ordered_at__day"),
+            ("TimeDimension('customer_id__first_order_on').date_part('day')", "customer_id__first_order_on__day"),
+        ],
+    )
+    def test_reference_through_an_entity_resolves_to_the_related_dataset(self, reference: str, field: str) -> None:
+        metric = _metric_with_agg(
+            "filtered_revenue", AggregationType.SUM, "amount", "orders", filter_sql=f"{{{{ {reference} }}}} IS NOT NULL"
+        )
+        result = MSIToOssieConverter().convert(_manifest(semantic_models=self._models(), metrics=[metric])).output
+
+        assert (
+            _expression_text(_ossie_metrics(result)[0].expression)
+            == f"SUM(CASE WHEN {field} IS NOT NULL THEN orders.amount END)"
+        )
+
+    def test_reference_stays_unresolved_when_two_models_have_the_entity_as_key(self) -> None:
+        metric = _metric_with_agg(
+            "filtered_revenue",
+            AggregationType.SUM,
+            "amount",
+            "orders",
+            filter_sql="{{ Dimension('customer_id__region') }} = 'EMEA'",
+        )
+        manifest = _manifest(semantic_models=self._models(second_customer_model=True), metrics=[metric])
+        result = MSIToOssieConverter().convert(manifest).output
+
+        assert _expression_text(_ossie_metrics(result)[0].expression) == (
+            "SUM(CASE WHEN customer_id__region = 'EMEA' THEN orders.amount END)"
+        )
+
+    @pytest.mark.parametrize("entity", ["page", "previous_page"])
+    def test_reference_stays_unresolved_when_two_entities_reach_the_same_model(self, entity: str) -> None:
+        # pages.is_homepage would not say which of the two joins a filter on page or previous_page went through.
+        page_views = semantic_model_with_guaranteed_meta(
+            name="page_views",
+            entities=[
+                _entity("page_view", expr="event_key"),
+                _entity("page", EntityType.FOREIGN, expr="page_location"),
+                _entity("previous_page", EntityType.FOREIGN, expr="previous_page_location"),
+            ],
+            dimensions=[_dimension("viewed_at", DimensionType.TIME, granularity=TimeGranularity.DAY)],
+        )
+        page_views = page_views.copy(update={"defaults": PydanticSemanticModelDefaults(agg_time_dimension="viewed_at")})
+        pages = semantic_model_with_guaranteed_meta(
+            name="pages",
+            entities=[_entity("page", expr="location"), _entity("previous_page", EntityType.UNIQUE, expr="location")],
+            dimensions=[_dimension("is_homepage")],
+        )
+        metric = _metric_with_agg(
+            "views",
+            AggregationType.SUM,
+            "event_key",
+            "page_views",
+            filter_sql=f"{{{{ Dimension('{entity}__is_homepage') }}}} IS TRUE",
+        )
+        result = MSIToOssieConverter().convert(_manifest(semantic_models=[page_views, pages], metrics=[metric])).output
+
+        assert f"{entity}__is_homepage IS TRUE" in _expression_text(_ossie_metrics(result)[0].expression)
+        assert "pages.is_homepage" not in _expression_text(_ossie_metrics(result)[0].expression)
+
+    def test_reference_stays_unresolved_when_the_aggregated_value_is_a_constant(self) -> None:
+        # SUM(CASE WHEN customers.region = 'EMEA' THEN 1 END) names only customers, so it would count customers.
+        metric = _metric_with_agg(
+            "emea_orders",
+            AggregationType.SUM,
+            "1",
+            "orders",
+            filter_sql="{{ Dimension('customer_id__region') }} = 'EMEA'",
+        )
+        result = MSIToOssieConverter().convert(_manifest(semantic_models=self._models(), metrics=[metric])).output
+
+        assert _expression_text(_ossie_metrics(result)[0].expression) == (
+            "SUM(CASE WHEN customer_id__region = 'EMEA' THEN 1 END)"
+        )
+
+    def test_primary_entity_without_a_key_column_travels_as_a_dbt_extension(self) -> None:
+        result = MSIToOssieConverter().convert(_manifest(semantic_models=self._models())).output
+        orders = next(dataset for dataset in result.datasets if dataset.name == "orders")
+
+        assert any(
+            extension.vendor_name == "DBT" and extension.data.get("primary_entity") == "order"
+            for extension in orders.nonportable_extensions or []
+        )

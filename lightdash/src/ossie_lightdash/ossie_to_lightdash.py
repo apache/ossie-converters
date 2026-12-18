@@ -55,7 +55,10 @@ from ossie_lightdash.expression_utils import (
     postgres_weekday_sql,
     qualifier_of,
     qualify_bare_columns,
+    postgres_division_sql,
     referenced_datasets,
+    postgres_comparison_sql,
+    postgres_round_sql,
     strip_qualifier,
 )
 
@@ -282,9 +285,17 @@ class OssieToLightdashConverter:
         }
         if self._dialect in by_dialect:
             return by_dialect[self._dialect]
+        if self._dialect == OssieDialect.POSTGRES and expression.sql is not None:
+            sql = postgres_comparison_sql(expression.sql)
+            if sql != expression.sql:
+                # Keep the guarded call in the portable path for other PostgreSQL rewrites.
+                expression = expression.model_copy(update={"sql": sql})
+
         if expression.sql is not None:
+            if self._dialect == OssieDialect.POSTGRES and "/" in expression.sql:
+                expression = expression.model_copy(update={"sql": postgres_division_sql(expression.sql)})
             if self._dialect == OssieDialect.POSTGRES:
-                return postgres_weekday_sql(expression.sql)
+                return postgres_round_sql(postgres_weekday_sql(expression.sql))
             return expression.sql
         if OssieDialect.ANSI_SQL in by_dialect:
             return by_dialect[OssieDialect.ANSI_SQL]

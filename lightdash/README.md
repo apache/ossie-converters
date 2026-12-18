@@ -178,6 +178,10 @@ the top-level `sql`, then `ANSI_SQL`. A `nonportable_dialects` entry labelled
 so the export does not read it. When none of these is present, the export
 takes the first dialect offered and reports `DIALECT_UNAVAILABLE`.
 
+With `export --dialect POSTGRES`, division in top-level `sql` uses a numeric
+factor to keep the fractional part of integer quotients. For example, `5 / 2`
+gives `2.5`. Explicit PostgreSQL expressions keep their original arithmetic.
+
 The import qualifies bare column references with SQLGlot's parser for the
 selected warehouse dialect, without reformatting the SQL. Cast types, date
 parts, function names, literals, comments, and already-qualified references
@@ -189,6 +193,14 @@ For `export --dialect POSTGRES`, the converter rewrites top-level
 `EXTRACT(DAYOFWEEK FROM d)` and `DATE_PART('dayofweek', d)` to use
 PostgreSQL's `isodow` part (Monday = 1, Sunday = 7). An explicit PostgreSQL
 expression still wins. Warehouse expressions keep their original text.
+
+With `export --dialect POSTGRES`, portable `ROUND(x, d)` casts the value to
+unbounded `NUMERIC` because PostgreSQL has no two-argument floating-point
+overload. One-argument calls and explicit PostgreSQL expressions are unchanged.
+
+For PostgreSQL, portable `GREATEST` and `LEAST` return NULL when any input
+is NULL. Explicit PostgreSQL expressions keep native behavior. Calls with
+random values or unknown functions are left alone to avoid evaluating them twice.
 
 ## Input shape
 

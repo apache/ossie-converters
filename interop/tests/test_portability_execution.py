@@ -262,6 +262,22 @@ def test_portable_datediff_counts_boundaries_in_both_directions(part, column_nam
 
 
 @requires_engine
+@pytest.mark.parametrize("datatype", ["Date", "DateTime"])
+@pytest.mark.parametrize("part, divisor", [("week", 7), ("year", 365)])
+def test_generated_dates_distinguish_boundaries_from_whole_elapsed_units(datatype, part, divisor):
+    src = _sales([("order_date", datatype), ("ship_date", datatype)], "")
+    dates = "sales.order_date, sales.ship_date"
+    authored = _sql_form(src, f"MAX(DATEDIFF({part}, {dates}))")
+    returned = _sql_form(src, f"MAX(TRUNC(DATEDIFF(day, {dates}) / {divisor}))")
+
+    (finding,) = execute.check(authored, returned).findings
+    assert finding.outcome == execute.DIFFERENT, finding.detail
+    assert len(finding.rows) == 1
+    assert abs(finding.authored_result) == 1
+    assert finding.returned_result == 0
+
+
+@requires_engine
 def test_portable_datediff_in_a_calculated_field_counts_monday_boundaries():
     src = _sales([("n", "Integer")], "MAX(sales.weeks)")
     src["datasets"][0]["fields"].append({
@@ -341,6 +357,86 @@ def test_the_sql_form_is_ossie_sql_2026_and_shadows_that_entry():
     assert execute._portable_text({"sql": "  "}) == (None, None)
 
 
+def _comparison_model():
+    src = _sales([("n", "Integer")], "")
+    src["datasets"][0]["fields"][0]["expression"] = {"sql": "n"}
+    return src
+
+
+@requires_engine
+@pytest.mark.parametrize("function", ["GREATEST", "LEAST"])
+def test_portable_comparison_propagates_null(function):
+    src = _comparison_model()
+    authored = _sql_form(src, f"MAX({function}(1, NULL))")
+    returned = _sql_form(src, "MAX(1)")
+    (finding,) = execute.check(authored, returned).findings
+    assert finding.outcome == execute.DIFFERENT, finding.detail
+    assert (finding.authored_result, finding.returned_result) == (None, 1)
+
+
+@requires_engine
+@pytest.mark.parametrize("function", ["GREATEST", "LEAST"])
+def test_portable_comparison_in_a_calculated_field(function):
+    src = _sql_form(_comparison_model(), "COUNT(sales.clamped)")
+    src["datasets"][0]["fields"].append(
+        {
+            "name": "clamped",
+            "datatype": "Integer",
+            "expression": {"sql": f"{function}(0, n, 1)"},
+        }
+    )
+    returned = _sql_form(src, "COUNT(*)")
+    (finding,) = execute.check(src, returned).findings
+    assert finding.outcome == execute.DIFFERENT, finding.detail
+    assert finding.rows == [(None,)]
+    assert (finding.authored_result, finding.returned_result) == (0, 1)
+
+
+@requires_engine
+@pytest.mark.parametrize("function, expected", [("GREATEST", 3), ("LEAST", 1)])
+def test_portable_comparison_without_nulls(function, expected):
+    src = _comparison_model()
+    authored = _sql_form(src, f"MAX({function}(2, 1, 3))")
+    returned = _sql_form(src, f"MAX({expected})")
+    finding = execute._check_metric("m", authored, returned)
+    assert finding.outcome == execute.SAME_ON_TEST_DATA, finding.detail
+
+
+@requires_engine
+@pytest.mark.parametrize("tag", ["ANSI_SQL", "OSSIE_SQL_2026", "DATABRICKS"])
+def test_tagged_comparisons_keep_existing_dialect_behavior(tag):
+    src = _comparison_model()
+    authored = _with_metric(src, "m", "MAX(GREATEST(NULL, 1) + LEAST(2, NULL))", tag)
+    returned = _with_metric(src, "m", "MAX(3)", tag)
+    finding = execute._check_metric("m", authored, returned)
+    if tag == "DATABRICKS":
+        expected = execute.NOT_RUN
+    elif tag == "ANSI_SQL":
+        expected = execute.SAME_ON_TEST_DATA if tag in grade.PORTABLE_DIALECTS else execute.NOT_RUN
+    else:
+        # A tagged OSSIE_SQL_2026 entry can be opaque. Use a plain aggregate
+        # to check whether this executor runs it at all.
+        control = execute._check_metric("m", returned, returned)
+        assert control.outcome in (execute.SAME_ON_TEST_DATA, execute.NOT_RUN), control.detail
+        expected = control.outcome
+        if expected == execute.NOT_RUN:
+            assert finding.detail == control.detail
+    assert finding.outcome == expected, finding.detail
+    if expected == execute.NOT_RUN:
+        assert finding.detail.startswith("vendor dialect:"), finding.detail
+
+
+@requires_engine
+def test_portable_comparison_with_a_conflicting_tagged_entry():
+    src = _comparison_model()
+    authored = _with_metric(src, "m", "MAX(3)", "OSSIE_SQL_2026")
+    authored["metrics"][0]["expression"]["sql"] = "MAX(GREATEST(NULL, 1) + LEAST(2, NULL))"
+    returned = _sql_form(src, "MAX(3)")
+    finding = execute._check_metric("m", authored, returned)
+    assert finding.outcome == execute.DIFFERENT, finding.detail
+    assert (finding.authored_result, finding.returned_result) == (None, 3)
+
+
 @requires_engine
 def test_nullif_on_a_zero_count_agrees_because_division_by_zero_is_null():
     # The check runs with ieee_floating_point_ops = false, so 1 / 0 is NULL and
@@ -386,6 +482,60 @@ def test_count_star_differs_from_count_column_with_nulls():
     finding = _run([("order_id", "Integer")], "COUNT(*)", "COUNT(sales.order_id)")
     assert finding.outcome == execute.DIFFERENT
     assert finding.rows == [(None,)]
+    assert (finding.authored_result, finding.returned_result) == (1, 0)
+
+
+def _date_metric(sql, datatype="Date"):
+    document = _sales([("d", datatype)], sql)
+    document["datasets"][0]["fields"][0]["expression"] = {"sql": "d"}
+    document["metrics"][0]["expression"] = {"sql": sql}
+    return document
+
+
+@requires_engine
+@pytest.mark.parametrize(
+    "part", ["EXTRACT(DAYOFWEEK FROM sales.d)", "DATE_PART('dayofweek', sales.d)"]
+)
+@pytest.mark.parametrize("day, weekday", [("2026-01-04", 7), ("2026-01-05", 1)])
+def test_portable_iso_weekday(part, day, weekday):
+    # Dropping a redundant weekday check must not change the count.
+    condition = f"sales.d = DATE '{day}'"
+    src = _date_metric(f"COUNT(CASE WHEN {condition} AND {part} = {weekday} THEN 1 END)")
+    returned = _date_metric(f"COUNT(CASE WHEN {condition} THEN 1 END)")
+    (finding,) = execute.check(src, returned).findings
+    assert finding.outcome == execute.SAME_ON_TEST_DATA
+
+
+@requires_engine
+def test_ansi_weekday_keeps_the_default_reader():
+    src = _date_metric("")
+    sunday = "sales.d = DATE '2026-01-04'"
+    sql = f"COUNT(CASE WHEN {sunday} AND EXTRACT(DAYOFWEEK FROM sales.d) = 0 THEN 1 END)"
+    authored = _with_metric(src, "m", sql, "ANSI_SQL")
+    returned = _date_metric(f"COUNT(CASE WHEN {sunday} THEN 1 END)")
+    finding = execute._check_metric("m", authored, returned)
+    if "ANSI_SQL" not in grade.PORTABLE_DIALECTS:
+        assert finding.outcome == execute.NOT_RUN
+        return
+    assert finding.outcome == execute.SAME_ON_TEST_DATA, finding.detail
+
+
+@requires_engine
+@pytest.mark.parametrize("datatype", ["Date", "DateTime"])
+@pytest.mark.parametrize("part", ["EXTRACT(DAYOFWEEK FROM d)", "DATE_PART('dayofweek', d)"])
+def test_portable_sunday_is_exercised_in_calculated_fields(datatype, part):
+    src = _date_metric("COUNT(CASE WHEN sales.weekday = 7 THEN 1 END)", datatype)
+    src["datasets"][0]["fields"].append(
+        {
+            "name": "weekday",
+            "expression": {"sql": part},
+            "datatype": "Integer",
+        }
+    )
+    returned = copy.deepcopy(src)
+    returned["metrics"][0]["expression"]["sql"] = "COUNT(CASE WHEN sales.weekday > 7 THEN 1 END)"
+    (finding,) = execute.check(src, returned).findings
+    assert finding.outcome == execute.DIFFERENT
     assert (finding.authored_result, finding.returned_result) == (1, 0)
 
 

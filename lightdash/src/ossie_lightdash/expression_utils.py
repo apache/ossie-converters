@@ -132,6 +132,63 @@ def postgres_weekday_sql(sql: str) -> str:
     return sql
 
 
+def postgres_comparison_sql(sql: str) -> str:
+    """Portable GREATEST and LEAST propagate NULL, unlike PostgreSQL."""
+    if "greatest" not in sql.lower() and "least" not in sql.lower():
+        return sql
+    try:
+        tree = sqlglot.parse_one(sql, read="postgres")
+    except sqlglot.errors.SqlglotError:
+        return sql
+    # Only replace the calls we lower. Rendering the whole tree can change
+    # quoted function names, date parts or comments elsewhere in the SQL.
+    ends = {}
+    stack = []
+    tokens = sqlglot.tokenize(sql, read="postgres")
+    for i, token in enumerate(tokens):
+        if token.token_type == TokenType.L_PAREN:
+            stack.append(tokens[i - 1].start if i else None)
+        elif token.token_type == TokenType.R_PAREN and stack:
+            ends[stack.pop()] = token.end + 1
+    replacements = {}
+    # Visit inner calls first so their NULLs reach the outer comparison.
+    for call in reversed(list(tree.find_all(exp.Greatest, exp.Least))):
+        start, end = call.meta.get("start"), call.meta.get("end")
+        if start is None or start not in ends or end is None or sql[start:end + 1].upper() != call.key.upper():
+            continue
+        # A guard would evaluate volatile or unknown functions twice.
+        if call.find(exp.Rand, exp.Anonymous, exp.Uuid) is not None:
+            continue
+        # Nested comparisons propagate the same NULLs. Check their inputs
+        # once at the outer call instead of duplicating each inner CASE.
+        if isinstance(call.parent, (exp.Greatest, exp.Least)):
+            continue
+        pending = [call]
+        checks = []
+        while pending:
+            arg = pending.pop()
+            if isinstance(arg, (exp.Greatest, exp.Least)):
+                pending.extend(reversed([arg.this, *arg.expressions]))
+            else:
+                # IS NULL binds more tightly than NOT in PostgreSQL.
+                if not isinstance(arg, (exp.Column, exp.Literal, exp.Boolean, exp.Null, exp.Paren)):
+                    arg = exp.paren(arg)
+                checks.append(arg.is_(exp.null()))
+        guard = exp.or_(*checks)
+        guarded = exp.case().when(guard, exp.null()).else_(call)
+        replacements[start] = (ends[start], guarded)
+        if call is not tree:
+            call.replace(guarded)
+    parts = []
+    cursor = 0
+    for start, (end, guarded) in sorted(replacements.items()):
+        if start < cursor:
+            continue  # An outer guard already includes this call.
+        parts.extend((sql[cursor:start], guarded.sql(dialect="postgres")))
+        cursor = end
+    return "".join([*parts, sql[cursor:]])
+
+
 def _is_single_call_body(body: str) -> bool:
     """Checks whether the parentheses in ``body`` are balanced, that is,
     whether the parentheses around it belong to one function call."""
@@ -144,6 +201,53 @@ def _is_single_call_body(body: str) -> bool:
             if depth < 0:
                 return False
     return depth == 0
+
+
+def postgres_round_sql(sql: str) -> str:
+    """Target PostgreSQL ROUND(numeric, integer) for portable two-argument calls."""
+    if "round" not in sql.lower():
+        return sql
+    try:
+        tokens = sqlglot.tokenize(sql)
+    except sqlglot.errors.TokenError:
+        return sql
+
+    # Track commas at each level so a nested function can have its own arguments.
+    stack: list[list[int]] = []
+    edits = []
+    for i, token in enumerate(tokens):
+        if token.token_type == TokenType.L_PAREN:
+            stack.append([i])
+        elif token.token_type == TokenType.COMMA and stack:
+            stack[-1].append(i)
+        elif token.token_type == TokenType.R_PAREN and stack:
+            args = stack.pop()
+            if len(args) != 2:
+                continue
+            left, comma = args
+            if not left or comma == left + 1 or comma + 1 == i:
+                continue
+            name = tokens[left - 1]
+            if sql[name.start:name.end + 1].upper() != "ROUND":
+                continue
+            if left >= 2 and tokens[left - 2].token_type == TokenType.DOT:
+                continue
+            edits.append((tokens[left + 1].start, "CAST("))
+            edits.append((tokens[comma - 1].end + 1, " AS NUMERIC)"))
+
+            # PostgreSQL infers integer for in-range literals. A column or
+            # expression may be bigint, which has no matching ROUND overload.
+            start, end = tokens[comma + 1].start, tokens[i - 1].end + 1
+            scale = sql[start:end]
+            if re.fullmatch(r"[+-]?[0-9]{1,10}", scale) and -(2**31) <= int(scale) < 2**31:
+                continue
+            edits.append((start, "CAST("))
+            edits.append((end, " AS INTEGER)"))
+
+    # Insert around the original operands, preserving spelling, comments and nesting.
+    for offset, text in sorted(edits, reverse=True):
+        sql = sql[:offset] + text + sql[offset:]
+    return sql
 
 
 def parse_aggregation(expression: str) -> Optional[ParsedAggregation]:
@@ -435,3 +539,23 @@ def referenced_datasets(expression: str, dataset_names: set) -> set:
 
     _sub_outside_literals(_reference_pattern(dataset_names), record, expression)
     return found
+
+
+def postgres_division_sql(sql: str) -> str:
+    """Promote the left operand of / to exact numeric arithmetic on PostgreSQL."""
+    if "/" not in sql:
+        return sql
+    try:
+        tokens = sqlglot.tokenize(sql)
+    except sqlglot.errors.TokenError:
+        return sql
+    # Multiplication and division associate left to right. The numeric identity
+    # preserves the scale of decimals and avoids a lossy cast to double.
+    parts = []
+    cursor = 0
+    for token in tokens:
+        if token.token_type == TokenType.SLASH:
+            space = "" if sql[token.start - 1:token.start].isspace() else " "
+            parts.extend((sql[cursor:token.start], space, "* CAST(1 AS NUMERIC) /"))
+            cursor = token.end + 1
+    return "".join([*parts, sql[cursor:]])

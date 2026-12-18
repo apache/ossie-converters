@@ -885,7 +885,7 @@ def _source_column(expressions, name, stash):
         # A preserved source column the source query exposes under a name that is not a
         # bare SQL identifier, still unedited. Restrict stash matching to double-quoted
         # SQL dialects so string literals in other dialects cannot replay an old stash,
-        # while accepting both current quoted and legacy unquoted imports.
+        # while accepting both quoted and unquoted imports from older versions.
         return stashed
 
     return sql_identifier_name(expression, dialect)
@@ -1251,9 +1251,21 @@ def _convert_relationships(relationships, table_columns):
                         "OneToOne": "OneToOne",
                     }[portable]
                 from_cardinality, to_cardinality = _PORTABLE_CARDINALITY[mapped]
-                tmsl["fromCardinality"] = from_cardinality
-                tmsl["toCardinality"] = to_cardinality
-                portable_cardinality_applied = True
+                stashed_cardinality = (
+                    str(stash.get("fromCardinality", "many")).lower(),
+                    str(stash.get("toCardinality", "one")).lower(),
+                )
+                # A current stash that already means the same pair is replayed as
+                # written (spelling, omitted defaults), so an unedited round trip
+                # reproduces the source TMSL exactly.
+                if not (
+                    metadata_is_current
+                    and any(key in stash for key in RELATIONSHIP_CARDINALITY_METADATA)
+                    and stashed_cardinality == (from_cardinality, to_cardinality)
+                ):
+                    tmsl["fromCardinality"] = from_cardinality
+                    tmsl["toCardinality"] = to_cardinality
+                    portable_cardinality_applied = True
         guarded_metadata = (
             RELATIONSHIP_ENDPOINT_METADATA
             if "normalizedEndpoints" in stash
@@ -1266,6 +1278,13 @@ def _convert_relationships(relationships, table_columns):
                 metadata_is_current or key not in guarded_metadata
             ):
                 tmsl.setdefault(key, value)
+        if (
+            portable_cardinality_applied
+            and tmsl["fromCardinality"] == tmsl["toCardinality"] == "one"
+        ):
+            # Power BI documents one-to-one relationships as always filtering in both
+            # directions, while TMSL's default crossFilteringBehavior is oneDirection.
+            tmsl.setdefault("crossFilteringBehavior", "bothDirections")
         _apply_ai_context(tmsl, relationship.get("ai_context"))
         converted.append(prune(tmsl))
         record(

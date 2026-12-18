@@ -426,6 +426,7 @@ loaded.
 **Test data.** Columns come from the dataset's fields and their datatypes; a
 field without a datatype is treated as decimal. Values cover NULLs, an all-NULL
 group, a filter that matches nothing, zeros, duplicates, negatives, fractions,
+a Sunday four days before New Year's Day to cross both week and year boundaries,
 two timestamps one second apart across midnight, values next to every literal in
 either expression, and an empty table. Each side
 is evaluated on its own: exactly one side failing, or not returning a single row,
@@ -436,6 +437,11 @@ counterexample is shrunk greedily until no single row can be dropped.
 counts year, quarter, month, week, day, hour, minute or second boundaries from
 `start_date` to `end_date`. Weeks start on Monday, so Sunday to Monday crosses
 one week boundary. A qualified name such as `sales.month` remains a column.
+
+**Comparison functions.** In top-level `sql`, `GREATEST` and `LEAST` return NULL
+if any argument is NULL. This applies to metrics and calculated fields.
+For tagged expressions that the grader accepts for execution, DuckDB still
+ignores NULL arguments.
 
 **Engine settings.** DuckDB runs in memory with external access and extension
 loading off and its configuration locked. Division by zero is NULL

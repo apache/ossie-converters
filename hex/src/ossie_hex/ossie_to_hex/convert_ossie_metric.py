@@ -19,7 +19,7 @@ from typing import Any
 
 from ossie import OssieMetric
 
-from ..hex import HexDataType, HexEntityId, HexMeasure, HexSql
+from ..hex import HexDataType, HexEntityId, HexMeasure, HexSql, HexVisibility
 from ..util.parse_sql import exp
 from .context import ExportContext, MetricAnalysis, MetricAssignment
 from .convert_ossie_datatype import convert_ossie_datatype
@@ -114,6 +114,10 @@ def convert_ossie_metric(
                 ctx=ctx,
             )
 
+        with ctx.problem_scope("extended_metadata"):
+            if ossie_metric.extended_metadata and ossie_metric.extended_metadata.hidden:
+                spec["visibility"] = HexVisibility.INTERNAL
+
         with ctx.problem_scope("ai_context"):
             if ossie_metric.ai_context is not None:
                 ctx.warn("Not supported", code="ai-context")
@@ -127,7 +131,6 @@ def convert_ossie_metric(
 
         # not set:
         # - name: Ossie does not support display names
-        # - visibility: Ossie does not support visibility
         # - func_calc: Ossie does not express Hex calculation language
 
         return HexMeasure(**spec), source_model_id
