@@ -171,6 +171,29 @@ class TestExtendedMetadataRoundTrip:
         assert field.display_name == "Order Status"
         assert field.label == "status_cat"
 
+    def test_equal_display_name_and_label_both_preserved(self) -> None:
+        doc = _ossie_doc(
+            datasets=[
+                _ossie_dataset(
+                    "orders",
+                    fields=[_ossie_field("status", display_name="finance", label="finance")],
+                )
+            ]
+        )
+        result = OssieToMSIConverter().convert(doc)
+        dim = result.output.semantic_models[0].dimensions[0]
+
+        assert dim.label == "finance"
+        assert dim.config is not None
+        assert dim.config.meta == {"ossie": {"label": "finance"}}
+
+        back = MSIToOssieConverter().convert(
+            _manifest(semantic_models=[result.output.semantic_models[0]])
+        ).output
+        field = _fields(back)[0]
+        assert field.display_name == "finance"
+        assert field.label == "finance"
+
     def test_dataset_and_metric_ossie_label_are_not_stripped(self) -> None:
         from metricflow_semantic_interfaces.implementations.semantic_model import (
             PydanticNodeRelation,

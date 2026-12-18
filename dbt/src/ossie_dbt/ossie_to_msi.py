@@ -399,14 +399,14 @@ class OssieToMSIConverter:
         display_name: Optional[str],
         label: Optional[str],
     ) -> Optional[PydanticSemanticLayerElementConfig]:
-        """Keep Ossie categorization `label` when `display_name` takes the MSI label slot.
+        """Keep Ossie categorization `label` when MSI takes the display-name slot.
 
         MetricFlow has a single `label`. Ossie `display_name` is the dbt display label;
-        Ossie `label` is categorization (apache/ossie#287). When both are set and differ,
-        MSI gets `display_name` and the categorization value is stored under
-        `config.meta.ossie.label` so it is not dropped.
+        Ossie `label` is categorization (apache/ossie#287). Whenever Ossie `label` is set,
+        store it under `config.meta.ossie.label` so equal display_name/label pairs still
+        round-trip (MSI alone cannot tell the two apart).
         """
-        if not (display_name and label and display_name != label):
+        if not label:
             return config
         meta: Dict[str, Any] = dict(config.meta) if config is not None and config.meta else {}
         ossie_meta = meta.get("ossie")

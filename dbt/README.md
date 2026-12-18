@@ -168,9 +168,10 @@ are mapped first-class rather than left only in that stash:
   shape; multiple entries stay as `group_labels`)
 - When both `group_label` and `group_labels` are set, the singular value is
   appended if it is not already in the list
-- When an Ossie field has both `display_name` and a different categorization
-  `label`, MSI gets `display_name` as its label and the categorization value is
-  kept under `config.meta.ossie.label` (stripped from the stash only on fields
+- When an Ossie field has a categorization `label`, MSI gets `display_name` (or
+  legacy `label`) as its label and the categorization value is kept under
+  `config.meta.ossie.label`, including when the two strings are equal, so
+  Ossie → MSI → Ossie does not drop it (stripped from the stash only on fields
   that actually lifted it; semantic-model and metric `ossie.label` is left alone)
 - A non-string `group_label` alongside a valid `group_labels` list stays in the
   stash rather than being dropped
