@@ -768,8 +768,15 @@ the engine's collation, which the spec does not fix.
 More numeric functions: `EVEN` rounds away from zero to the nearest even integer, as DAX
 documents, as `2 * SIGN(x) * CEIL(CAST(ABS(x) AS DOUBLE) / 2)`; the division is forced to be
 true division, as for `MOD`, so an engine that truncates integer division does not give
-`EVEN(3)` = 2. `ISO.CEILING(x)` with the default significance, or a significance of 1, is
-`CEIL(x)`, which rounds toward positive infinity for negative values too, as the reference
+`EVEN(3)` = 2. `ODD(x)` rounds away from zero to the nearest odd integer, as DAX documents:
+`(CASE WHEN MOD(c, 2) = 1 THEN c ELSE c + 1 END) * CASE WHEN x < 0 THEN -1 ELSE 1 END` with
+`c = CEIL(ABS(x))`, so `ODD(0)` is 1 and `ODD(-0.4)` is -1. Power BI gives `ODD(BLANK())` = 1,
+since BLANK counts as 0, so a nullable argument is wrapped in `COALESCE(x, 0)` and translated. The
+arithmetic is exact for every double below 2^53 in magnitude (CEIL, MOD and the `+ 1` are exact
+there), and the Power BI values are tested on SQLite and DuckDB. Above 2^53 a double cannot hold
+the odd integer, and integers and decimals are not tested beyond the Power BI values, so the
+translation makes no claim there. `ISO.CEILING(x)` with the default significance, or a
+significance of 1, is `CEIL(x)`, which rounds toward positive infinity for negative values too, as the reference
 gives for ISO.CEILING; with another significance it is refused, because rounding to a
 multiple divides and multiplies and is not exact in floating point. `SQRTPI(x)` is `SQRT(x * PI())`,
 with the same domain check as `SQRT`. `COUNTAX(table, expression)` over a
@@ -782,8 +789,7 @@ matching row SQL counts 0 where DAX returns BLANK.
 raises an error for a zero divisor, where SQL engines return NULL, so `MOD(x, 3)`
 translates and `MOD(x, [Col])` or `MOD(5, 0)` is refused with that reason.
 
-Refused, each with its reason: `ODD` (the reference does not say what `ODD(0)` returns),
-`ATAN2` (it has no page in the DAX function reference), the hyperbolic functions (the spec
+Refused, each with its reason: `ATAN2` (it has no page in the DAX function reference), the hyperbolic functions (the spec
 has none, and the exponential form overflows and cancels), `COT`, `COTH`, `ACOT`, `ACOTH`
 (a division by a function that is zero), `GCD`, `LCM` and `FACT` (they need a loop or a
 product, which the spec does not have), `MROUND` (rounds to a multiple, where the spec's
