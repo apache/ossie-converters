@@ -195,6 +195,10 @@ With the same option, portable calls to `YEAR`, `QUARTER`, `MONTH`, `DAY`, `DAYO
 `DAYOFYEAR(d)` becomes `EXTRACT(DOY FROM d)`. `SECOND(d)` uses
 `FLOOR(EXTRACT(SECOND FROM d))` to discard fractional seconds.
 
+With `export --dialect POSTGRES`, portable `ROUND(x, d)` casts the value to
+unbounded `NUMERIC` because PostgreSQL has no two-argument floating-point
+overload. One-argument calls and explicit PostgreSQL expressions are unchanged.
+
 ## Input shape
 
 `import` reads two shapes, which can be mixed: dbt schema files (`models:` and

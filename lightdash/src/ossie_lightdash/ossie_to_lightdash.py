@@ -56,6 +56,7 @@ from ossie_lightdash.expression_utils import (
     qualifier_of,
     qualify_bare_columns,
     referenced_datasets,
+    postgres_round_sql,
     strip_qualifier,
 )
 
@@ -284,7 +285,7 @@ class OssieToLightdashConverter:
             return by_dialect[self._dialect]
         if expression.sql is not None:
             if self._dialect == OssieDialect.POSTGRES:
-                return postgres_date_part_sql(expression.sql)
+                return postgres_round_sql(postgres_date_part_sql(expression.sql))
             return expression.sql
         if OssieDialect.ANSI_SQL in by_dialect:
             return by_dialect[OssieDialect.ANSI_SQL]

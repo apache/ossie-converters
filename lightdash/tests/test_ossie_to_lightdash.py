@@ -276,6 +276,66 @@ def test_postgres_weekday_in_aggregate_input():
     assert model["meta"]["metrics"]["last_weekday"]["sql"] == "EXTRACT(ISODOW FROM ${TABLE}.d)"
 
 
+def _export_extraction(expression, dialect):
+    document = OssieSemanticModel.model_validate({
+        "version": "0.3.0.dev0",
+        "name": "calendar",
+        "datasets": [{"name": "events", "source": "public.events", "fields": [
+            {"name": "d", "datatype": "DateTime", "dimension": {}, "expression": {"sql": "d"}},
+            {"name": "part", "datatype": "Integer", "dimension": {}, "expression": expression},
+        ]}],
+    })
+    model = OssieToLightdashConverter(dialect).convert(document).output["models"][0]
+    return _column(model, "part")["meta"]["dimension"]["sql"]
+
+
+@pytest.mark.parametrize(
+    ("sql", "expected"),
+    [
+        ("YEAR(d)", "EXTRACT(YEAR FROM d)"),
+        ("quarter(d)", "EXTRACT(QUARTER FROM d)"),
+        ("Month(d)", "EXTRACT(MONTH FROM d)"),
+        ("DAY(d)", "EXTRACT(DAY FROM d)"),
+        ("DAYOFYEAR(d)", "EXTRACT(DOY FROM d)"),
+        ("HOUR(d)", "EXTRACT(HOUR FROM d)"),
+        ("MINUTE(d)", "EXTRACT(MINUTE FROM d)"),
+        ("SECOND(d)", "FLOOR(EXTRACT(SECOND FROM d))"),
+        ("YEAR(COALESCE(d, d)) + MONTH(d)", "EXTRACT(YEAR FROM COALESCE(d, d)) + EXTRACT(MONTH FROM d)"),
+        ("YEAR(d) + EXTRACT(DAYOFWEEK FROM d)", "EXTRACT(YEAR FROM d) + EXTRACT(ISODOW FROM d)"),
+        ("DATE_PART('dayofweek', d) + SECOND(d) + YEAR(d)",
+         "DATE_PART('isodow', d) + FLOOR(EXTRACT(SECOND FROM d)) + EXTRACT(YEAR FROM d)"),
+        ("YEAR(/* keep */ d)", "EXTRACT(YEAR FROM /* keep */ d)"),
+        ("vendor.year(d)", "vendor.year(d)"),
+        ('"YEAR"(d)', '"YEAR"(d)'),
+        ("'YEAR(d)'", "'YEAR(d)'"),
+    ],
+)
+def test_postgres_portable_extraction_calls(sql, expected):
+    assert _export_extraction({"sql": sql}, OssieDialect.POSTGRES) == expected
+    assert _export_extraction({"sql": sql}, OssieDialect.ANSI_SQL) == sql
+
+
+@pytest.mark.parametrize("dialect", ["POSTGRES", "ANSI_SQL"])
+def test_postgres_preserves_vendor_extraction_calls(dialect):
+    expr = {"nonportable_dialects": [{"dialect": dialect, "expression": "YEAR(d)"}]}
+    if dialect == "POSTGRES":
+        expr["sql"] = "MONTH(d)"
+    assert _export_extraction(expr, OssieDialect.POSTGRES) == "YEAR(d)"
+
+
+def test_postgres_second_in_metric_input():
+    document = OssieSemanticModel.model_validate({
+        "version": "0.3.0.dev0",
+        "name": "calendar",
+        "datasets": [{"name": "events", "source": "public.events", "fields": [
+            {"name": "d", "datatype": "DateTime", "dimension": {}, "expression": {"sql": "d"}},
+        ]}],
+        "metrics": [{"name": "latest", "expression": {"sql": "MAX(SECOND(events.d))"}}],
+    })
+    model = OssieToLightdashConverter(OssieDialect.POSTGRES).convert(document).output["models"][0]
+    assert model["meta"]["metrics"]["latest"]["sql"] == "FLOOR(EXTRACT(SECOND FROM ${TABLE}.d))"
+
+
 class TestOssieToLightdash:
     def test_time_dimension_exports_date_type(self):
         result = OssieToLightdashConverter().convert(_document())
@@ -994,6 +1054,71 @@ class TestReviewFindings:
         assert result.issues == []
 
 
+def _round_document(expression):
+    return OssieSemanticModel.model_validate({
+        "version": "0.3.0.dev0",
+        "name": "finance",
+        "datasets": [{"name": "events", "source": "public.events", "fields": [
+            {"name": "x", "datatype": "Float", "dimension": {}, "expression": {"sql": "x"}},
+            {"name": "rounded", "datatype": "Float", "dimension": {}, "expression": expression},
+        ]}],
+    })
+
+
+def _export_round(expression, dialect=OssieDialect.POSTGRES):
+    doc = _round_document(expression)
+    model = OssieToLightdashConverter(dialect).convert(doc).output["models"][0]
+    return _column(model, "rounded")["meta"]["dimension"]["sql"]
+
+
+@pytest.mark.parametrize(("sql", "expected"), [
+    ("ROUND(x, 1)", "ROUND(CAST(x AS NUMERIC), 1)"),
+    ("round(COALESCE(x, 0), -1)", "round(CAST(COALESCE(x, 0) AS NUMERIC), -1)"),
+    ("ROUND(ROUND(x, 2), 1)", "ROUND(CAST(ROUND(CAST(x AS NUMERIC), 2) AS NUMERIC), 1)"),
+    ("ROUND(x, 1) + ROUND(y, 2)", "ROUND(CAST(x AS NUMERIC), 1) + ROUND(CAST(y AS NUMERIC), 2)"),
+    ("ROUND(/* , */ x, 0)", "ROUND(/* , */ CAST(x AS NUMERIC), 0)"),
+    ("ROUND(x, digits)", "ROUND(CAST(x AS NUMERIC), CAST(digits AS INTEGER))"),
+    ("ROUND(x, CAST(1 AS BIGINT))", "ROUND(CAST(x AS NUMERIC), CAST(CAST(1 AS BIGINT) AS INTEGER))"),
+    ("ROUND(x, NULL)", "ROUND(CAST(x AS NUMERIC), CAST(NULL AS INTEGER))"),
+    (
+        "ROUND(x, /* scale */ COALESCE(digits, -1))",
+        "ROUND(CAST(x AS NUMERIC), /* scale */ CAST(COALESCE(digits, -1) AS INTEGER))",
+    ),
+    ("ROUND(x, +2)", "ROUND(CAST(x AS NUMERIC), +2)"),
+    ("ROUND(x, 2147483648)", "ROUND(CAST(x AS NUMERIC), CAST(2147483648 AS INTEGER))"),
+    ("custom.round(x, digits)", "custom.round(x, digits)"),
+    ("ROUND(x)", "ROUND(x)"),
+    ("'ROUND(x, 1)'", "'ROUND(x, 1)'"),
+    ('"round"(x, 1)', '"round"(x, 1)'),
+    ("custom.round(x, 1)", "custom.round(x, 1)"),
+])
+def test_postgres_two_argument_round(sql, expected):
+    assert _export_round({"sql": sql}) == expected
+
+
+@pytest.mark.parametrize("sql", ["ROUND(x, 1)", "ROUND(x, digits)"])
+def test_postgres_round_respects_dialect_selection(sql):
+    assert _export_round({"sql": sql}, OssieDialect.SNOWFLAKE) == sql
+    assert _export_round({"sql": sql, "nonportable_dialects": [
+        {"dialect": "POSTGRES", "expression": "ROUND(y, digits)"},
+    ]}) == "ROUND(y, digits)"
+    assert _export_round({"nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": sql}]}) == sql
+
+
+@pytest.mark.parametrize(("scale", "expected"), [
+    ("1", "1"),
+    ("events.digits", "CAST(${TABLE}.digits AS INTEGER)"),
+])
+def test_postgres_round_in_lightdash_aggregate(scale, expected):
+    doc = _round_document({"sql": "ROUND(x, 1)"}).model_dump(exclude_none=True, by_alias=True)
+    doc["datasets"][0]["fields"].append({"name": "digits", "datatype": "Integer", "expression": {"sql": "digits"}})
+    doc["metrics"] = [{"name": "total", "expression": {"sql": f"SUM(ROUND(events.x, {scale}))"}}]
+    model = OssieToLightdashConverter(OssieDialect.POSTGRES).convert(OssieSemanticModel.model_validate(doc))
+    assert model.output["models"][0]["meta"]["metrics"]["total"]["sql"] == (
+        f"ROUND(CAST(${{TABLE}}.x AS NUMERIC), {expected})"
+    )
+
+
 class TestSecondReviewFindings:
     """Regressions from the second round of the apache/ossie-converters#7 review."""
 
@@ -1603,63 +1728,3 @@ def test_simple_metric_uses_declared_column_spelling(scoped, field):
     assert _column(model, "amount")["meta"]["metrics"] == {"total": {"type": "sum"}}
     assert model["meta"]["metrics"] == {"physical": {"type": "sum", "sql": "${TABLE}.AMOUNT"}}
     assert not result.issues
-
-
-def _export_extraction(expression, dialect):
-    document = OssieSemanticModel.model_validate({
-        "version": "0.3.0.dev0",
-        "name": "calendar",
-        "datasets": [{"name": "events", "source": "public.events", "fields": [
-            {"name": "d", "datatype": "DateTime", "dimension": {}, "expression": {"sql": "d"}},
-            {"name": "part", "datatype": "Integer", "dimension": {}, "expression": expression},
-        ]}],
-    })
-    model = OssieToLightdashConverter(dialect).convert(document).output["models"][0]
-    return _column(model, "part")["meta"]["dimension"]["sql"]
-
-
-@pytest.mark.parametrize(
-    ("sql", "expected"),
-    [
-        ("YEAR(d)", "EXTRACT(YEAR FROM d)"),
-        ("quarter(d)", "EXTRACT(QUARTER FROM d)"),
-        ("Month(d)", "EXTRACT(MONTH FROM d)"),
-        ("DAY(d)", "EXTRACT(DAY FROM d)"),
-        ("DAYOFYEAR(d)", "EXTRACT(DOY FROM d)"),
-        ("HOUR(d)", "EXTRACT(HOUR FROM d)"),
-        ("MINUTE(d)", "EXTRACT(MINUTE FROM d)"),
-        ("SECOND(d)", "FLOOR(EXTRACT(SECOND FROM d))"),
-        ("YEAR(COALESCE(d, d)) + MONTH(d)", "EXTRACT(YEAR FROM COALESCE(d, d)) + EXTRACT(MONTH FROM d)"),
-        ("YEAR(d) + EXTRACT(DAYOFWEEK FROM d)", "EXTRACT(YEAR FROM d) + EXTRACT(ISODOW FROM d)"),
-        ("DATE_PART('dayofweek', d) + SECOND(d) + YEAR(d)",
-         "DATE_PART('isodow', d) + FLOOR(EXTRACT(SECOND FROM d)) + EXTRACT(YEAR FROM d)"),
-        ("YEAR(/* keep */ d)", "EXTRACT(YEAR FROM /* keep */ d)"),
-        ("vendor.year(d)", "vendor.year(d)"),
-        ('"YEAR"(d)', '"YEAR"(d)'),
-        ("'YEAR(d)'", "'YEAR(d)'"),
-    ],
-)
-def test_postgres_portable_extraction_calls(sql, expected):
-    assert _export_extraction({"sql": sql}, OssieDialect.POSTGRES) == expected
-    assert _export_extraction({"sql": sql}, OssieDialect.ANSI_SQL) == sql
-
-
-@pytest.mark.parametrize("dialect", ["POSTGRES", "ANSI_SQL"])
-def test_postgres_preserves_vendor_extraction_calls(dialect):
-    expr = {"nonportable_dialects": [{"dialect": dialect, "expression": "YEAR(d)"}]}
-    if dialect == "POSTGRES":
-        expr["sql"] = "MONTH(d)"
-    assert _export_extraction(expr, OssieDialect.POSTGRES) == "YEAR(d)"
-
-
-def test_postgres_second_in_metric_input():
-    document = OssieSemanticModel.model_validate({
-        "version": "0.3.0.dev0",
-        "name": "calendar",
-        "datasets": [{"name": "events", "source": "public.events", "fields": [
-            {"name": "d", "datatype": "DateTime", "dimension": {}, "expression": {"sql": "d"}},
-        ]}],
-        "metrics": [{"name": "latest", "expression": {"sql": "MAX(SECOND(events.d))"}}],
-    })
-    model = OssieToLightdashConverter(OssieDialect.POSTGRES).convert(document).output["models"][0]
-    assert model["meta"]["metrics"]["latest"]["sql"] == "FLOOR(EXTRACT(SECOND FROM ${TABLE}.d))"

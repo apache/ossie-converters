@@ -70,8 +70,8 @@ _parser: SqlExpressionParser | None = None
 def field_expression(field: DatasetField, dialects: Sequence[str] = ()) -> str | None:
     """The SQL text of *field*, in the first of *dialects* it is written in.
 
-    Falls back to the field's first dialect when it has none of them, and to
-    None when it has no dialect at all.
+    Falls back to top-level SQL, then the first usable dialect entry.
+    Returns None when there is no readable expression.
     """
     for dialect in dialects:
         chosen = field.expression.by_dialect(dialect)
@@ -94,6 +94,8 @@ def parse_field_expression(field: DatasetField, dialects: Sequence[str] = ()) ->
     global _parser
     text = field_expression(field, dialects)
     if text is None:
+        if field.expression.nonportable_dialects:
+            raise SqlSyntaxError(f"Field '{_qualified(field)}': no usable SQL expression")
         return Column(field.name)
     if _parser is None:
         _parser = SqlExpressionParser()
