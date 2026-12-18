@@ -70,7 +70,7 @@ def test_unknown_root_is_an_error():
         _flatten(fixture("retail.ossie.yaml"), root="missing")
 
 
-def test_one_to_many_relationship_is_omitted_with_warning():
+def test_one_to_many_from_root_is_omitted_with_warning():
     model = yaml.safe_load(fixture("retail.ossie.yaml"))
     model["relationships"] = [
         {
@@ -86,9 +86,33 @@ def test_one_to_many_relationship_is_omitted_with_warning():
     view = yaml.safe_load(result.value)
     assert "joins" not in view
     assert any(
-        w.code == WarningCode.RELATIONSHIP_OMITTED and "OneToMany" in w.message
+        w.code == WarningCode.RELATIONSHIP_OMITTED and "fan out" in w.message
         for w in result.warnings
     )
+
+
+def test_one_to_many_reverse_is_joined_from_many_side():
+    model = yaml.safe_load(fixture("retail.ossie.yaml"))
+    model["relationships"] = [
+        {
+            "name": "customers_to_orders",
+            "from": "customers",
+            "to": "orders",
+            "from_columns": ["customer_id"],
+            "to_columns": ["customer_id"],
+            "cardinality": "OneToMany",
+        }
+    ]
+    result = _flatten(model, root="orders")
+    view = yaml.safe_load(result.value)
+    assert view["joins"] == [
+        {
+            "name": "customers",
+            "source": "main.raw.customers",
+            "on": "source.o_custkey = customers.c_custkey",
+        }
+    ]
+    assert not any(w.code == WarningCode.RELATIONSHIP_OMITTED for w in result.warnings)
 
 
 def test_fan_out_without_unique_key_is_omitted():
@@ -218,3 +242,148 @@ def test_deploy_is_unchanged_without_joins():
     result = deploy_ossie_model_to_databricks(model, catalog="main", schema="sales")
     view = yaml.safe_load(result.value["metric_views/orders.yaml"])
     assert "joins" not in view
+
+
+def test_unreachable_dataset_metrics_are_omitted_with_warning():
+    model = yaml.safe_load(fixture("retail.ossie.yaml"))
+    result = _flatten(model, root="customers")
+    view = yaml.safe_load(result.value)
+    assert "joins" not in view
+    assert any(
+        w.code == WarningCode.METRIC_OMITTED
+        and w.path == "datasets[orders].metrics[revenue]"
+        and "outside the flattened view" in w.message
+        for w in result.warnings
+    )
+    measures = {m["name"] for m in view.get("measures") or []}
+    assert "revenue" not in measures
+
+
+def test_joined_dataset_metrics_are_omitted_with_warning():
+    model = yaml.safe_load(fixture("retail.ossie.yaml"))
+    model["datasets"][1]["metrics"] = [
+        {"name": "customer_count", "expression": {"sql": "COUNT(*)"}}
+    ]
+    result = _flatten(model, root="orders")
+    assert any(
+        w.code == WarningCode.METRIC_OMITTED
+        and w.path == "datasets[customers].metrics[customer_count]"
+        and "joined datasets" in w.message
+        for w in result.warnings
+    )
+
+
+def test_dataset_name_with_spaces_is_backtick_quoted_in_on():
+    model = yaml.safe_load(fixture("retail.ossie.yaml"))
+    model["datasets"][1]["name"] = "Customer Accounts"
+    model["relationships"][0]["to"] = "Customer Accounts"
+    result = _flatten(model, root="orders")
+    view = yaml.safe_load(result.value)
+    assert view["joins"] == [
+        {
+            "name": "Customer Accounts",
+            "source": "main.raw.customers",
+            "on": "source.o_custkey = `Customer Accounts`.c_custkey",
+        }
+    ]
+    dimensions = {d["name"]: d["expr"] for d in view["dimensions"]}
+    assert dimensions["segment"] == "`Customer Accounts`.c_mktsegment"
+
+
+def test_composite_key_order_does_not_matter():
+    model = {
+        "version": "0.3.0.dev0",
+        "name": "sales",
+        "datasets": [
+            {
+                "name": "orders",
+                "source": "main.raw.orders",
+                "primary_key": ["order_id"],
+                "fields": [
+                    {"name": "order_id", "expression": {"sql": "o_orderkey"}},
+                    {"name": "customer_id", "expression": {"sql": "o_custkey"}},
+                    {"name": "segment", "expression": {"sql": "o_segment"}},
+                ],
+                "metrics": [{"name": "n", "expression": {"sql": "COUNT(*)"}}],
+            },
+            {
+                "name": "customers",
+                "source": "main.raw.customers",
+                "primary_key": ["customer_id", "segment"],
+                "fields": [
+                    {"name": "customer_id", "expression": {"sql": "c_custkey"}},
+                    {"name": "segment", "expression": {"sql": "c_mktsegment"}},
+                    {"name": "name", "expression": {"sql": "c_name"}},
+                ],
+            },
+        ],
+        "relationships": [
+            {
+                "name": "orders_to_customers",
+                "from": "orders",
+                "to": "customers",
+                "from_columns": ["segment", "customer_id"],
+                "to_columns": ["segment", "customer_id"],
+            }
+        ],
+    }
+    result = _flatten(model)
+    view = yaml.safe_load(result.value)
+    assert view["joins"][0]["name"] == "customers"
+    assert "source.o_segment = customers.c_mktsegment" in view["joins"][0]["on"]
+    assert "source.o_custkey = customers.c_custkey" in view["joins"][0]["on"]
+    assert any(d["name"] == "name" and d["expr"] == "customers.c_name" for d in view["dimensions"])
+    assert not any(w.code == WarningCode.RELATIONSHIP_OMITTED for w in result.warnings)
+
+
+def test_second_path_reports_already_joined():
+    model = {
+        "version": "0.3.0.dev0",
+        "name": "sales",
+        "datasets": [
+            {
+                "name": "orders",
+                "source": "main.raw.orders",
+                "primary_key": ["order_id"],
+                "fields": [
+                    {"name": "order_id", "expression": {"sql": "o_orderkey"}},
+                    {"name": "bill_to", "expression": {"sql": "o_bill_to"}},
+                    {"name": "ship_to", "expression": {"sql": "o_ship_to"}},
+                ],
+                "metrics": [{"name": "n", "expression": {"sql": "COUNT(*)"}}],
+            },
+            {
+                "name": "customers",
+                "source": "main.raw.customers",
+                "primary_key": ["customer_id"],
+                "fields": [
+                    {"name": "customer_id", "expression": {"sql": "c_custkey"}},
+                    {"name": "name", "expression": {"sql": "c_name"}},
+                ],
+            },
+        ],
+        "relationships": [
+            {
+                "name": "orders_bill_to",
+                "from": "orders",
+                "to": "customers",
+                "from_columns": ["bill_to"],
+                "to_columns": ["customer_id"],
+            },
+            {
+                "name": "orders_ship_to",
+                "from": "orders",
+                "to": "customers",
+                "from_columns": ["ship_to"],
+                "to_columns": ["customer_id"],
+            },
+        ],
+    }
+    result = _flatten(model)
+    view = yaml.safe_load(result.value)
+    assert len(view["joins"]) == 1
+    assert any(
+        w.code == WarningCode.RELATIONSHIP_OMITTED
+        and "already joined through another relationship" in w.message
+        for w in result.warnings
+    )

@@ -124,62 +124,105 @@ def _by_name(items: list[dict[str, Any]], what: str) -> dict[str, dict[str, Any]
     return named
 
 
+_Edge = tuple[str, str, Mapping[str, Any], bool]
+
+
 def _many_to_one_edges(
     model: Mapping[str, Any],
     datasets: Mapping[str, dict[str, Any]],
     root_key: str,
-) -> tuple[list[tuple[str, str, Mapping[str, Any]]], list[tuple[str, str]]]:
-    """Many-to-one steps as `(from_key, to_key, relationship)`, plus omit warnings."""
-    edges: list[tuple[str, str, Mapping[str, Any]]] = []
+) -> tuple[list[_Edge], list[tuple[str, str]]]:
+    """Many-to-one steps as `(from_key, to_key, relationship, reverse)`, plus omit warnings."""
+    edges: list[_Edge] = []
     omitted: list[tuple[str, str]] = []
     for relationship in model.get("relationships") or []:
         path = f"relationships[{relationship['name']}]"
-        source = name_key(relationship["from"])
-        target = name_key(relationship["to"])
-        if source not in datasets or target not in datasets:
+        from_key = name_key(relationship["from"])
+        to_key = name_key(relationship["to"])
+        if from_key not in datasets or to_key not in datasets:
             omitted.append((path, "a side of the relationship is not a dataset of the model"))
             continue
-        if source == target:
+        if from_key == to_key:
             omitted.append((path, "self-relationships are not flattened"))
             continue
         cardinality = relationship.get("cardinality") or "ManyToOne"
-        if cardinality == "OneToMany":
-            omitted.append(
-                (
-                    path,
-                    "OneToMany would fan out from the root side; omitted from the flattened view",
-                )
-            )
-            continue
-        if cardinality not in ("ManyToOne", "OneToOne"):
+        directed: list[tuple[str, str, bool, list[str]]] = []
+        if cardinality in ("ManyToOne", "OneToOne"):
+            directed.append((from_key, to_key, False, relationship["to_columns"]))
+        if cardinality in ("OneToMany", "OneToOne"):
+            directed.append((to_key, from_key, True, relationship["from_columns"]))
+        if not directed:
             omitted.append((path, f"cardinality {cardinality!r} is not flattened"))
             continue
-        if not _to_side_is_unique(datasets[target], relationship["to_columns"]):
-            omitted.append(
-                (
-                    path,
-                    "to_columns are not the primary key or a unique key of the to dataset; "
-                    "joining would fan out",
+        kept_any = False
+        failed_unique: list[str] = []
+        for source, target, reverse, unique_cols in directed:
+            if not _columns_are_unique_key(datasets[target], unique_cols):
+                side = "from" if reverse else "to"
+                failed_unique.append(side)
+                continue
+            edges.append((source, target, relationship, reverse))
+            kept_any = True
+        if not kept_any:
+            if failed_unique == ["to"]:
+                omitted.append(
+                    (
+                        path,
+                        "to_columns are not the primary key or a unique key of the to dataset; "
+                        "joining would fan out",
+                    )
                 )
-            )
-            continue
-        edges.append((source, target, relationship))
+            elif failed_unique == ["from"]:
+                omitted.append(
+                    (
+                        path,
+                        "from_columns are not the primary key or a unique key of the from "
+                        "dataset; joining would fan out",
+                    )
+                )
+            else:
+                omitted.append(
+                    (
+                        path,
+                        "join columns are not a primary key or unique key on the step's end "
+                        "dataset; joining would fan out",
+                    )
+                )
 
-    reachable_edges, touched = [], {root_key}
+    reachable_edges: list[_Edge] = []
+    touched = {root_key}
     changed = True
     while changed:
         changed = False
-        for source, target, relationship in edges:
+        for source, target, relationship, reverse in edges:
             if source in touched and target not in touched:
-                reachable_edges.append((source, target, relationship))
+                reachable_edges.append((source, target, relationship, reverse))
                 touched.add(target)
                 changed = True
-    kept_names = {name_key(r["name"]) for _, _, r in reachable_edges}
-    for source, target, relationship in edges:
-        if name_key(relationship["name"]) in kept_names:
+    kept_names = {name_key(r["name"]) for _, _, r, _ in reachable_edges}
+    reported: set[str] = set()
+    for source, target, relationship, _reverse in edges:
+        rel_key = name_key(relationship["name"])
+        if rel_key in kept_names or rel_key in reported:
             continue
+        reported.add(rel_key)
         path = f"relationships[{relationship['name']}]"
-        if target == root_key or source in touched or target in touched:
+        if target == root_key:
+            omitted.append(
+                (
+                    path,
+                    "would fan out from the root; omitted from the flattened view",
+                )
+            )
+        elif target in touched:
+            omitted.append(
+                (
+                    path,
+                    "dataset is already joined through another relationship; "
+                    "omitted from the flattened view",
+                )
+            )
+        elif source in touched:
             omitted.append(
                 (
                     path,
@@ -198,28 +241,28 @@ def _many_to_one_edges(
     return reachable_edges, omitted
 
 
-def _to_side_is_unique(dataset: Mapping[str, Any], to_columns: list[str]) -> bool:
+def _columns_are_unique_key(dataset: Mapping[str, Any], columns: list[str]) -> bool:
     keys = []
     if dataset.get("primary_key"):
         keys.append(list(dataset["primary_key"]))
     keys.extend(list(key) for key in dataset.get("unique_keys") or [])
-    wanted = [name_key(c) for c in to_columns]
-    return any([name_key(c) for c in key] == wanted for key in keys)
+    wanted = {name_key(c) for c in columns}
+    return any({name_key(c) for c in key} == wanted for key in keys)
 
 
 def _join_tree(
-    root_key: str, edges: list[tuple[str, str, Mapping[str, Any]]]
-) -> dict[str, list[tuple[str, Mapping[str, Any]]]]:
-    """`parent_key -> [(child_key, relationship), ...]` in discovery order."""
-    children: dict[str, list[tuple[str, Mapping[str, Any]]]] = {}
+    root_key: str, edges: list[_Edge]
+) -> dict[str, list[tuple[str, Mapping[str, Any], bool]]]:
+    """`parent_key -> [(child_key, relationship, reverse), ...]` in discovery order."""
+    children: dict[str, list[tuple[str, Mapping[str, Any], bool]]] = {}
     seen = {root_key}
     frontier = [root_key]
     while frontier:
         parent = frontier.pop(0)
-        for source, target, relationship in edges:
+        for source, target, relationship, reverse in edges:
             if source != parent or target in seen:
                 continue
-            children.setdefault(parent, []).append((target, relationship))
+            children.setdefault(parent, []).append((target, relationship, reverse))
             seen.add(target)
             frontier.append(target)
     return children
@@ -227,14 +270,14 @@ def _join_tree(
 
 def _join_aliases(
     root_key: str,
-    tree: Mapping[str, list[tuple[str, Mapping[str, Any]]]],
+    tree: Mapping[str, list[tuple[str, Mapping[str, Any], bool]]],
     datasets: Mapping[str, dict[str, Any]],
 ) -> dict[str, str]:
     """Dataset key → join name (dataset name), unique on Databricks."""
     aliases = {root_key: _SOURCE}
     names = [_SOURCE]
     for _parent, kids in tree.items():
-        for child_key, _ in kids:
+        for child_key, _relationship, _reverse in kids:
             alias = datasets[child_key]["name"]
             aliases[child_key] = alias
             names.append(alias)
@@ -246,13 +289,13 @@ def _join_aliases(
 
 def _joins_yaml(
     root_key: str,
-    tree: Mapping[str, list[tuple[str, Mapping[str, Any]]]],
+    tree: Mapping[str, list[tuple[str, Mapping[str, Any], bool]]],
     datasets: Mapping[str, dict[str, Any]],
     join_names: Mapping[str, str],
 ) -> list[dict[str, Any]]:
     def build(parent_key: str) -> list[dict[str, Any]]:
         items = []
-        for child_key, relationship in tree.get(parent_key, []):
+        for child_key, relationship, reverse in tree.get(parent_key, []):
             child = datasets[child_key]
             parent_alias = join_names[parent_key]
             child_alias = join_names[child_key]
@@ -262,6 +305,7 @@ def _joins_yaml(
                 child_dataset=child,
                 parent_alias=parent_alias,
                 child_alias=child_alias,
+                reverse=reverse,
             )
             node: dict[str, Any] = {
                 "name": child_alias,
@@ -277,6 +321,11 @@ def _joins_yaml(
     return build(root_key)
 
 
+def _qualified_column(alias: str, column: str) -> str:
+    """`alias.column` with Databricks backticks when the alias or column needs them."""
+    return translate(exp.column(column, alias), DATABRICKS)
+
+
 def _join_on(
     relationship: Mapping[str, Any],
     *,
@@ -284,15 +333,22 @@ def _join_on(
     child_dataset: Mapping[str, Any],
     parent_alias: str,
     child_alias: str,
+    reverse: bool = False,
 ) -> str:
     """Equi-join over source columns. Key fields must be plain columns."""
-    pairs = zip(relationship["from_columns"], relationship["to_columns"], strict=True)
+    if reverse:
+        pairs = zip(relationship["to_columns"], relationship["from_columns"], strict=True)
+        parent_side, child_side = "to", "from"
+    else:
+        pairs = zip(relationship["from_columns"], relationship["to_columns"], strict=True)
+        parent_side, child_side = "from", "to"
     parts = []
-    for from_field, to_field in pairs:
-        left = _plain_source_column(parent_dataset, from_field, side="from")
-        right = _plain_source_column(child_dataset, to_field, side="to")
-        left_sql = f"{_SOURCE}.{left}" if parent_alias == _SOURCE else f"{parent_alias}.{left}"
-        parts.append(f"{left_sql} = {child_alias}.{right}")
+    for parent_field, child_field in pairs:
+        left = _plain_source_column(parent_dataset, parent_field, side=parent_side)
+        right = _plain_source_column(child_dataset, child_field, side=child_side)
+        parts.append(
+            f"{_qualified_column(parent_alias, left)} = {_qualified_column(child_alias, right)}"
+        )
     return " AND ".join(parts)
 
 
@@ -350,7 +406,7 @@ _MAX_TEXT = 255
 
 def _dimensions(
     root_key: str,
-    tree: Mapping[str, list[tuple[str, Mapping[str, Any]]]],
+    tree: Mapping[str, list[tuple[str, Mapping[str, Any], bool]]],
     datasets: Mapping[str, dict[str, Any]],
     join_names: Mapping[str, str],
 ) -> tuple[list[dict[str, Any]], dict[tuple[str, str], str]]:
@@ -378,13 +434,13 @@ def _dimensions(
 
 
 def _visit_order(
-    root_key: str, tree: Mapping[str, list[tuple[str, Mapping[str, Any]]]]
+    root_key: str, tree: Mapping[str, list[tuple[str, Mapping[str, Any], bool]]]
 ) -> list[str]:
     order = [root_key]
     frontier = [root_key]
     while frontier:
         parent = frontier.pop(0)
-        for child_key, _ in tree.get(parent, []):
+        for child_key, _relationship, _reverse in tree.get(parent, []):
             order.append(child_key)
             frontier.append(child_key)
     return order
@@ -488,15 +544,21 @@ def _measures(
     for dataset_key, dataset in datasets.items():
         if dataset_key == root_key:
             continue
-        if dataset_key not in reachable:
-            continue
         for metric in dataset.get("metrics") or []:
-            result.warn(
-                WarningCode.METRIC_OMITTED,
-                f"datasets[{dataset['name']}].metrics[{metric['name']}]",
-                "dataset-scoped metrics of joined datasets are not measures of the "
-                "flattened root view",
-            )
+            path = f"datasets[{dataset['name']}].metrics[{metric['name']}]"
+            if dataset_key in reachable:
+                result.warn(
+                    WarningCode.METRIC_OMITTED,
+                    path,
+                    "dataset-scoped metrics of joined datasets are not measures of the "
+                    "flattened root view",
+                )
+            else:
+                result.warn(
+                    WarningCode.METRIC_OMITTED,
+                    path,
+                    "dataset-scoped metric is outside the flattened view",
+                )
     return measures
 
 

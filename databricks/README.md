@@ -219,13 +219,15 @@ of warnings. The CLI writes each warning to stderr as `[CODE] at <path>: <messag
   so alternatives that read them are also omitted with a warning.
   This reference check does not establish that every dialect can evaluate the Databricks view.
 - `flatten` builds one metric view for a chosen root dataset. It folds each many-to-one (or
-  one-to-one) relationship reachable from that root into nested `joins`, exposes fields of the
-  joined datasets as dimensions, and turns root dataset-scoped metrics plus reachable
-  model-scoped metrics into measures. Flattening is semantically lossy: it fixes the grain at
-  the root. Relationships that would fan out, and metrics that do not read the root or that
-  read a dataset outside the star, are omitted with `RELATIONSHIP_OMITTED` or `METRIC_OMITTED`.
-  Join keys must be plain source columns. Prefer `deploy` with `compile-wide-table-query` when
-  the full model grain must be preserved.
+  one-to-one) step reachable from that root into nested `joins` — including the reverse of a
+  `OneToMany` relationship when walking from the many side — exposes fields of the joined
+  datasets as dimensions, and turns root dataset-scoped metrics plus reachable model-scoped
+  metrics into measures. Flattening is semantically lossy: it fixes the grain at the root.
+  Relationships that would fan out, dataset-scoped metrics outside the root view, and
+  model-scoped metrics that do not read the root or that read a dataset outside the star, are
+  omitted with `RELATIONSHIP_OMITTED` or `METRIC_OMITTED`. Join keys must be plain source
+  columns. Prefer `deploy` with `compile-wide-table-query` when the full model grain must be
+  preserved.
 - `wrap` makes an existing metric view one dataset, also when the view joins several tables: its
   dimensions and measures are defined over the joined rows. It keeps every measure as
   `MEASURE(source.<measure>)`. It also writes `sql` for a measure when each input of the measure
