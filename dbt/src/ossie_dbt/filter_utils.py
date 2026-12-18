@@ -249,8 +249,7 @@ def _render_filter_template(
         counts = Counter(ref.lower() for ref in references)
         for ref, field in references.items():
             if "__" in ref and counts[ref.lower()] == 1:
-                entity, name = ref.rsplit("__", 1)
-                result[f"{entity}__{name.lower()}"] = field
+                result[ref.lower()] = field
         return result
 
     return (

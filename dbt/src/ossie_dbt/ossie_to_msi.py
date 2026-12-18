@@ -292,11 +292,9 @@ class OssieToMSIConverter:
             return [name.casefold() for name in columns or []]
 
         def field_named(dataset: OssieDataset, column: str) -> Optional[str]:
-            # The field of that exact name, else the only one that matches case-insensitively.
-            names = [f.name for f in dataset.fields or []]
-            if column in names:
-                return column
-            matches = [name for name in names if name.casefold() == column.casefold()]
+            # Even an exact spelling cannot distinguish two entities after
+            # MetricFlow normalizes their names.
+            matches = [f.name for f in dataset.fields or [] if f.name.casefold() == column.casefold()]
             return matches[0] if len(matches) == 1 else None
 
         def key_entities(dataset: OssieDataset) -> Set[str]:
@@ -342,11 +340,7 @@ class OssieToMSIConverter:
             target_entity = field_named(target, relationship.to_columns[0])
             entity = field_named(main_dataset, relationship.from_columns[0])
             if entity is not None and target_entity is not None and entity != target_entity:
-                # Fall back to MetricFlow's lowercase spelling only for unambiguous fields.
-                if entity.lower() != target_entity.lower() or any(
-                    sum(f.name.lower() == entity.lower() for f in ds.fields or []) != 1
-                    for ds in (main_dataset, target)
-                ):
+                if entity.lower() != target_entity.lower():
                     continue
                 # A case-only match cannot disambiguate two relationships, including
                 # a second one declared from the other end.
@@ -393,11 +387,11 @@ class OssieToMSIConverter:
                     if agg_time and column.name == agg_time:
                         reference = "{{ TimeDimension('metric_time', 'day') }}"
                     elif primary_entity:
-                        reference = "{{ Dimension('%s__%s') }}" % (primary_entity, dimension)
+                        reference = "{{ Dimension('%s__%s') }}" % (primary_entity.lower(), dimension)
                     else:
                         return None
                 elif column.table in entity_to:
-                    entity = entity_to[column.table]
+                    entity = entity_to[column.table].lower()
                     reference = (
                         "{{ TimeDimension('%s__%s', 'day') }}" % (entity, dimension)
                         if matches[0].is_time_dimension()

@@ -2386,19 +2386,10 @@ class TestJoinedFilterConditions:
             "{{ Dimension('customer_id__region') }} = 'EMEA'"
         ]
 
-    @pytest.mark.parametrize(
-        ("on_customers", "column", "expected"),
-        [
-            # customers has no CUSTOMER_ID, so the CUSTOMER_ID relationship has no entity of that name.
-            (False, "CUSTOMER_ID", None),
-            # Two fields of orders match Customer_Id case-insensitively and neither exactly.
-            (False, "Customer_Id", None),
-            (True, "CUSTOMER_ID", "{{ Dimension('CUSTOMER_ID__region') }} = 'EMEA'"),
-            (True, "customer_id", "{{ Dimension('customer_id__region') }} = 'EMEA'"),
-        ],
-    )
-    def test_fields_differing_only_in_case_join_through_the_declared_one(
-        self, on_customers: bool, column: str, expected: Optional[str]
+    @pytest.mark.parametrize("on_customers", [False, True])
+    @pytest.mark.parametrize("column", ["CUSTOMER_ID", "Customer_Id", "customer_id"])
+    def test_joined_filter_rejects_colliding_entity_names_even_for_an_exact_match(
+        self, on_customers: bool, column: str
     ) -> None:
         doc = self._doc("SUM(CASE WHEN customers.region = 'EMEA' THEN orders.amount END)")
         datasets = []
@@ -2417,12 +2408,8 @@ class TestJoinedFilterConditions:
 
         result, metric = self._converted(doc)
 
-        if expected is None:
-            assert metric is None
-            assert ConverterIssue(ConverterIssueType.UNSUPPORTED_METRIC_EXPRESSION, "filtered_revenue") in result.issues
-        else:
-            assert metric is not None
-            assert [f.where_sql_template for f in metric.filter.where_filters] == [expected]
+        assert metric is None
+        assert ConverterIssue(ConverterIssueType.UNSUPPORTED_METRIC_EXPRESSION, "filtered_revenue") in result.issues
 
     @pytest.mark.parametrize(
         ("key", "expected"),
@@ -2459,6 +2446,51 @@ class TestJoinedFilterConditions:
                 if m.name == "filtered_revenue"
                 for f in m.filter.where_filters
             ] == [expected]
+
+    @pytest.mark.parametrize("condition", ["customers.REGION = 'EMEA'", "orders.CHANNEL = customers.region"])
+    def test_joined_condition_requires_the_declared_field_spelling(self, condition: str) -> None:
+        doc = self._doc(f"SUM(CASE WHEN {condition} THEN orders.amount END)")
+
+        result, metric = self._converted(doc)
+
+        assert metric is None
+        assert ConverterIssue(ConverterIssueType.UNSUPPORTED_METRIC_EXPRESSION, "filtered_revenue") in result.issues
+
+    def test_joined_condition_normalizes_the_main_dimension_in_the_filter_only(self) -> None:
+        doc = self._doc("SUM(CASE WHEN orders.CHANNEL = customers.region THEN orders.amount END)", primary_entity="ORDER")
+        orders, customers = doc.datasets
+        fields = [_ossie_field("CHANNEL", "sales_channel") if f.name == "channel" else f for f in orders.fields]
+        orders = orders.model_copy(update={"fields": fields})
+
+        result, metric = self._converted(doc.model_copy(update={"datasets": [orders, customers]}))
+
+        assert metric is not None
+        assert metric.filter.where_filters[0].where_sql_template == (
+            "{{ Dimension('order__channel') }} = {{ Dimension('customer_id__region') }}"
+        )
+        dimension = next(d for d in result.output.semantic_models[0].dimensions if d.name == "CHANNEL")
+        assert dimension.expr == "sales_channel"
+
+    def test_uppercase_entity_uses_lowercase_filter_and_preserves_both_keys(self) -> None:
+        doc = self._doc("SUM(CASE WHEN customers.region = 'EMEA' THEN orders.amount END)")
+        orders, customers = doc.datasets
+        orders = orders.model_copy(update={"fields": [_ossie_field("CUSTOMER_ID"), *orders.fields[1:]]})
+        customers = customers.model_copy(update={
+            "fields": [_ossie_field("CUSTOMER_ID"), *customers.fields[1:]],
+            "primary_key": ["CUSTOMER_ID"],
+        })
+        rel = _ossie_relationship("buyer", "orders", "customers", ["CUSTOMER_ID"], ["CUSTOMER_ID"])
+        doc = doc.model_copy(update={"datasets": [orders, customers], "relationships": [rel]})
+
+        result, metric = self._converted(doc)
+
+        assert metric is not None
+        assert metric.filter.where_filters[0].where_sql_template == "{{ Dimension('customer_id__region') }} = 'EMEA'"
+        assert [sm.entities[0].name for sm in result.output.semantic_models] == ["CUSTOMER_ID", "CUSTOMER_ID"]
+        returned = MSIToOssieConverter().convert(result.output).output
+        _, again = self._converted(returned)
+        assert again is not None
+        assert again.filter == metric.filter
 
     @pytest.mark.parametrize("upper_dataset", ["orders", "customers"])
     def test_joined_filter_matches_unique_entity_names_across_case(self, upper_dataset: str) -> None:
