@@ -102,15 +102,72 @@ class TestSchoolGraph:
         assert any("avg_budget_inline" in message and "unmatched rows" in message for message in messages)
         assert not any("avg_budget_property" in message for message in messages)
 
-    def test_reports_bigquery_extensions_that_have_no_ossie_vendor(self):
+    def test_preserves_bigquery_extensions_on_fields_and_measures(self):
         ddl = """CREATE PROPERTY GRAPH graph_db.G
         NODE TABLES (
           graph_db.Account KEY(id)
-          PROPERTIES (id, balance, MEASURE(SUM(balance)) AS total OPTIONS(extensions=[('unit', 'USD')]))
+          PROPERTIES (
+            id,
+            balance OPTIONS(extensions=[('unit', 'USD'), ('currency', 'USD')]),
+            MEASURE(SUM(balance)) AS total OPTIONS(extensions=[('aggregation', 'gross')])
+          )
         )"""
-        with pytest.warns(UserWarning, match="BIGQUERY extension vendor"):
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
             model = _convert(ddl)
-        assert model["datasets"][0]["metrics"][0]["name"] == "total"
+
+        dataset = model["datasets"][0]
+        balance = next(field for field in dataset["fields"] if field["name"] == "balance")
+        total = dataset["metrics"][0]
+        assert balance["nonportable_extensions"] == [
+            {
+                "vendor_name": "BIGQUERY",
+                "data": {
+                    "extensions": [
+                        {"key": "unit", "value": "USD"},
+                        {"key": "currency", "value": "USD"},
+                    ]
+                },
+            }
+        ]
+        assert total["nonportable_extensions"] == [
+            {
+                "vendor_name": "BIGQUERY",
+                "data": {
+                    "extensions": [{"key": "aggregation", "value": "gross"}]
+                },
+            }
+        ]
+        assert not any("extension" in str(item.message).lower() for item in caught)
+
+    def test_maps_self_referential_edge_to_its_foreign_key(self):
+        ddl = """CREATE PROPERTY GRAPH graph_db.Organization
+        NODE TABLES (
+          graph_db.Employee KEY(emp_id) PROPERTIES(emp_id)
+        )
+        EDGE TABLES (
+          graph_db.Employee AS Manages
+            SOURCE KEY(manager_id) REFERENCES Employee(emp_id)
+            DESTINATION KEY(emp_id) REFERENCES Employee(emp_id)
+            NO PROPERTIES
+        )"""
+
+        model = _convert(ddl)
+
+        assert model["relationships"] == [
+            {
+                "name": "Manages_to_Employee_source",
+                "from": "Employee",
+                "to": "Employee",
+                "from_columns": ["manager_id"],
+                "to_columns": ["emp_id"],
+                "cardinality": "ManyToOne",
+            }
+        ]
+        assert {field["name"] for field in model["datasets"][0]["fields"]} == {
+            "emp_id",
+            "manager_id",
+        }
 
     def test_inlines_derived_measures_and_reports_loss_of_names(self):
         ddl = """CREATE PROPERTY GRAPH graph_db.G

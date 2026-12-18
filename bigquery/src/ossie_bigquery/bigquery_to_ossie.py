@@ -51,7 +51,8 @@ class _Property:
     is_measure: bool = False
     description: str | None = None
     synonyms: tuple[str, ...] = ()
-    has_extensions: bool = False
+    extensions: tuple[tuple[str, str], ...] = ()
+    has_unknown_options: bool = False
 
 
 @dataclass
@@ -358,7 +359,7 @@ class _DdlParser:
                 UserWarning,
                 stacklevel=3,
             )
-        if options.get("has_extensions") or options.get("unknown"):
+        if options.get("extensions") or options.get("unknown"):
             warnings.warn(
                 f"Some label OPTIONS on '{element_name}' are not represented in Ossie v1",
                 UserWarning,
@@ -538,7 +539,8 @@ def _parse_property(tokens, source):
         is_measure=is_measure,
         description=options.get("description"),
         synonyms=tuple(options.get("synonyms", ())),
-        has_extensions=options.get("has_extensions", False) or options.get("unknown", False),
+        extensions=tuple(options.get("extensions", ())),
+        has_unknown_options=options.get("unknown", False),
     )
 
 
@@ -584,10 +586,37 @@ def _parse_options(tokens):
                 token.text for token in value if token.token_type.name == "STRING"
             )
         elif key == "extensions":
-            result["has_extensions"] = True
+            result["extensions"] = _parse_extensions(value)
         else:
             result["unknown"] = True
     return result
+
+
+def _parse_extensions(tokens):
+    if (
+        len(tokens) < 2
+        or tokens[0].token_type.name not in {"L_BRACKET", "ARRAY_START"}
+        or tokens[-1].token_type.name not in {"R_BRACKET", "ARRAY_END"}
+    ):
+        raise BigQueryConversionError(
+            "OPTIONS extensions must be an array of string pairs"
+        )
+
+    pairs = []
+    for entry in _split_tokens(tokens[1:-1]):
+        if (
+            len(entry) != 5
+            or entry[0].token_type.name != "L_PAREN"
+            or entry[1].token_type.name != "STRING"
+            or entry[2].token_type.name != "COMMA"
+            or entry[3].token_type.name != "STRING"
+            or entry[4].token_type.name != "R_PAREN"
+        ):
+            raise BigQueryConversionError(
+                "OPTIONS extensions must contain pairs of string values"
+            )
+        pairs.append((entry[1].text, entry[3].text))
+    return tuple(pairs)
 
 
 def _parse_sql(sql, context):
@@ -746,6 +775,19 @@ def _context(synonyms):
     return {"synonyms": list(synonyms)} if synonyms else None
 
 
+def _extension_document(prop):
+    if not prop.extensions:
+        return None
+    return {
+        "vendor_name": "BIGQUERY",
+        "data": {
+            "extensions": [
+                {"key": key, "value": value} for key, value in prop.extensions
+            ]
+        },
+    }
+
+
 def _field_document(prop):
     result = {
         "name": prop.name,
@@ -760,10 +802,12 @@ def _field_document(prop):
     ai_context = _context(prop.synonyms)
     if ai_context:
         result["ai_context"] = ai_context
-    if prop.has_extensions:
+    extension = _extension_document(prop)
+    if extension:
+        result["nonportable_extensions"] = [extension]
+    if prop.has_unknown_options:
         warnings.warn(
-            f"BigQuery extensions on property '{prop.name}' are not represented; "
-            "the Ossie BIGQUERY extension vendor is not defined",
+            f"Unknown BigQuery OPTIONS on property '{prop.name}' are not represented",
             UserWarning,
             stacklevel=3,
         )
@@ -833,6 +877,9 @@ def _dataset_document(element, name=None, required_columns=()):
             ai_context = _context(prop.synonyms)
             if ai_context:
                 output["ai_context"] = ai_context
+            extension = _extension_document(prop)
+            if extension:
+                output["nonportable_extensions"] = [extension]
             if any(isinstance(node, exp.Agg) for node in parsed.walk()):
                 warnings.warn(
                     f"Derived measure '{prop.name}' was inlined into its Ossie metric; "
@@ -847,10 +894,9 @@ def _dataset_document(element, name=None, required_columns=()):
                     UserWarning,
                     stacklevel=3,
                 )
-            if prop.has_extensions:
+            if prop.has_unknown_options:
                 warnings.warn(
-                    f"BigQuery extensions on measure '{prop.name}' are not represented; "
-                    "the Ossie BIGQUERY extension vendor is not defined",
+                    f"Unknown BigQuery OPTIONS on measure '{prop.name}' are not represented",
                     UserWarning,
                     stacklevel=3,
                 )
@@ -925,7 +971,13 @@ def _edge_relationships(edge, nodes, datasets, relationships, used_relationship_
     if simple_edge:
         # When the edge is declared on one endpoint's table, the other key is
         # the foreign key that defines the Ossie relationship.
-        if _canonical_table(edge.table) == _canonical_table(source_node.table):
+        if source_node is destination_node:
+            source = source_node
+            target = destination_node
+            from_columns = edge.source_columns
+            to_columns = source_node_columns
+            suffix = "source"
+        elif _canonical_table(edge.table) == _canonical_table(source_node.table):
             source = source_node
             target = destination_node
             from_columns = edge.destination_columns

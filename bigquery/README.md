@@ -66,8 +66,10 @@ CI without credentials.
 | `MEASURE(...)` | Dataset-scoped metric on the element's dataset |
 | Derived measure using `AGG(other_measure)` | Metric with same-element measures inlined into its expression |
 | Edge table on an endpoint with `NO PROPERTIES` | `ManyToOne` relationship from the table row to the referenced node |
+| Self-referential edge on a node table | Self-relationship from the foreign key to the node key |
 | Edge table with its own properties, measures, or source table | Edge dataset and `ManyToOne` relationships to its endpoints |
 | Property `description` and `synonyms` options | Field or metric description and `ai_context.synonyms` |
+| Property `extensions` options | `nonportable_extensions` data under vendor `BIGQUERY` |
 
 Dataset-scoped metrics retain the measure grain through the dataset's
 `primary_key`. Derived measures are inlined because Ossie dataset metrics cannot
@@ -82,8 +84,9 @@ default `PROPERTIES ARE ALL COLUMNS` also cannot be enumerated from DDL, so only
 named properties and key or relationship columns are emitted, with a warning.
 
 Custom graph labels are not represented in v1; their properties are combined on
-the dataset and a warning is emitted. BigQuery property `extensions` are omitted
-with a warning because Ossie has no `BIGQUERY` extension vendor yet. Measures
+the dataset and a warning is emitted. BigQuery property extensions are preserved
+under `nonportable_extensions` with `vendor_name: BIGQUERY`; their ordered
+key-value pairs are kept in `data.extensions`. Measures
 that use `COALESCE`, `IFNULL`, `IF`, or `CASE` inside the aggregate are warned:
 BigQuery can count the null rows introduced by `GRAPH_EXPAND`, while Ossie
 measures exclude them. When a measure references a declared property containing
