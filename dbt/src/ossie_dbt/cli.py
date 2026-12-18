@@ -40,6 +40,10 @@ from metricflow_semantics.model.dbt_manifest_parser import parse_manifest_from_d
 _ISSUE_REASON: dict[ConverterIssueType, str] = {
     ConverterIssueType.CONVERSION_METRIC_DROPPED: "Ossie has no conversion-funnel metric type",
     ConverterIssueType.PRIVATE_METRIC_DROPPED: "Ossie has no visibility modifiers",
+    ConverterIssueType.MISSING_RELATIONSHIP_ENTITY: (
+        "at least one join field was not exported as a MetricFlow entity, "
+        "so the relationship cannot be reconstructed on import"
+    ),
     ConverterIssueType.NATURAL_ENTITY_DROPPED: "Ossie has no natural-key entity type",
     ConverterIssueType.CUMULATIVE_SEMANTICS_LOSS: "Ossie expressions cannot represent window or grain semantics; the base aggregation was preserved",
     ConverterIssueType.TIMESPINE_SEMANTICS_LOSS: (
@@ -87,6 +91,11 @@ _ISSUE_REASON: dict[ConverterIssueType, str] = {
     ConverterIssueType.AGG_TIME_DIMENSION_LOSS: (
         "no single aggregation time dimension could be carried across, and the converter does not guess one, "
         "so MetricFlow cannot tell which time dimension the metric aggregates on"
+    ),
+    ConverterIssueType.FILTER_GROUP_SEMANTICS_LOSS: (
+        "a CASE condition on a related dataset became a MetricFlow filter, which is applied before aggregation: "
+        "a group with no matching rows is left out instead of returned with 0 (COUNT) or NULL; the other groups "
+        "and the total are unchanged"
     ),
 }
 
