@@ -49,7 +49,6 @@ from ossie_lightdash.converter_issues import (
 )
 from ossie_lightdash.datatype_utils import datatype_to_lightdash_type, is_temporal
 from ossie_lightdash.expression_utils import (
-    postgres_comparison_sql,
     is_column_reference,
     ossie_sql_to_lightdash,
     parse_aggregation,
@@ -57,6 +56,7 @@ from ossie_lightdash.expression_utils import (
     qualifier_of,
     qualify_bare_columns,
     referenced_datasets,
+    postgres_comparison_sql,
     postgres_round_sql,
     strip_qualifier,
 )
