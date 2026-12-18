@@ -18,8 +18,8 @@
 version: 0.3.0.dev0
 name: tpch_ontology
 description: Business concepts of the tpch semantic model
-ontology:
-- concept: Customer
+concepts:
+- name: Customer
   type: EntityType
   description: A customer entity including identity, contact information, account
     balance, and market segment classification.
@@ -86,7 +86,7 @@ ontology:
     multiplicity: ManyToOne
     verbalizes:
     - '{Customer} has {Nation}'
-- concept: Nation
+- name: Nation
   type: EntityType
   description: A country or nation entity with its identifier, name, and descriptive
     comment.
@@ -120,7 +120,7 @@ ontology:
     multiplicity: ManyToOne
     verbalizes:
     - '{Nation} has {Region}'
-- concept: OrderLineItem
+- name: OrderLineItem
   type: EntityType
   description: An individual line within an order representing a specific product
     quantity, pricing, shipping, and fulfillment details.
@@ -284,7 +284,7 @@ ontology:
     multiplicity: ManyToOne
     verbalizes:
     - '{OrderLineItem} has {Supplier}'
-- concept: Order
+- name: Order
   type: EntityType
   description: A customer order capturing its status, total value, priority, and processing
     details.
@@ -355,7 +355,7 @@ ontology:
     multiplicity: ManyToOne
     verbalizes:
     - '{Order} has {Customer}'
-- concept: Part
+- name: Part
   type: EntityType
   description: A part in the product catalog, including its identification, classification,
     packaging, and pricing details.
@@ -429,7 +429,7 @@ ontology:
     multiplicity: OneToOne
     verbalizes:
     - '{Part} is identified by part key {Integer}'
-- concept: PartSupplier
+- name: PartSupplier
   type: EntityType
   description: Represents the supply relationship between a part and a supplier, including
     availability, cost, and notes.
@@ -472,7 +472,7 @@ ontology:
     multiplicity: ManyToOne
     verbalizes:
     - '{PartSupplier} has {Supplier}'
-- concept: Region
+- name: Region
   type: EntityType
   description: A geographic region used to group nations.
   identify_by:
@@ -499,7 +499,7 @@ ontology:
     multiplicity: ManyToOne
     verbalizes:
     - '{Region} has region name {String}'
-- concept: Supplier
+- name: Supplier
   type: EntityType
   description: A business entity that provides goods or services, including its contact
     information and account standing.

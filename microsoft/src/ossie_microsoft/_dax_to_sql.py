@@ -2127,7 +2127,7 @@ def _known_sign(node, variables):
     Only expressions whose sign follows from their syntax are known: a number literal, a
     unary + or - of one, ABS(...) (never negative), and a variable bound to one of these.
     ``variables`` maps a variable name to ``(expression, scope, filters)``, as in
-    ``variable``. Filters do not affect the sign of a syntactic expression.
+    ``variable``. A sign known from the syntax does not depend on the filters.
     """
     if isinstance(node, Number):
         value = float(node.text)
