@@ -798,8 +798,8 @@ the spec's `CONTAINS` leaves the case of its match to the engine's collation); `
 `TIMEVALUE` (parsed under the model's locale); `TIME` (rolls its parts over and returns a DAX
 datetime); `TODAY`, `NOW`, `UTCTODAY` and `UTCNOW` (a time zone the spec does not define);
 `SELECTEDVALUE`, `FIRSTDATE` and `LASTDATE` (they read the filter context, or are
-time-intelligence functions); `RELATED` (it follows a relationship to another table, a later
-tier, as a column of another table is); and
+time-intelligence functions); `RELATED` (it reaches a field through a relationship, which the
+spec does not define yet, as a column of another table needs it); and
 `PATHCONTAINS`, `PATHITEM`, `PATHITEMREVERSE` and `PATHLENGTH` (they read a parent-child path
 encoding the spec does not define).
 

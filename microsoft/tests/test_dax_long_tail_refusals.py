@@ -49,8 +49,8 @@ def resolve(table, column):
         ("UTCTODAY()", "current date in UTC"),
         ("UTCNOW()", "current datetime in UTC"),
         ("SELECTEDVALUE('Sales'[Customer])", "depends on the filter context"),
-        ("RELATED('Sales'[Customer])", "follows a relationship"),
-        ("RELATED('Sales'[Customer])", "a later tier"),
+        ("RELATED('Sales'[Customer])", "a field reached through a relationship"),
+        ("RELATED('Sales'[Customer])", "which the Apache Ossie specification does not define yet"),
         ("FIRSTDATE('Sales'[Customer])", "time-intelligence function"),
         ("LASTDATE('Sales'[Customer])", "time-intelligence function"),
         ("PATHITEM('Sales'[Customer], 1)", "defines no path encoding"),
@@ -97,10 +97,13 @@ def test_no_long_tail_refusal_falls_back_to_the_generic_reason(dax):
 
 
 def test_related_and_a_column_of_another_table_give_the_same_reason():
-    # A column of another table in an iterator is refused because it needs RELATED, a
-    # later tier; RELATED itself must not say it can never be expressed.
+    # RELATED is a SPEC-GAP in the catalogue, so a column of another table, which needs it,
+    # is refused for the same gap: neither reason is a later tier, and neither says the
+    # reference can never be expressed.
+    spec_gap = "which the Apache Ossie specification does not define yet"
     _, column = translate_measure("SUMX('Sales', 'Product'[Price])", resolve)
     _, related = translate_measure("SUMX('Sales', RELATED('Product'[Price]))", resolve)
-    assert "needs RELATED, a later tier" in column
-    assert "a later tier" in related
+    assert f"needs RELATED, {spec_gap}" in column
+    assert spec_gap in related
+    assert "later tier" not in column + related
     assert "cannot express" not in related
