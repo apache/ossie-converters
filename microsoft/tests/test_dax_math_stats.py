@@ -116,12 +116,120 @@ def test_atan2_is_refused_because_its_reference_page_does_not_exist():
     assert "no page in the DAX function reference" in reason
 
 
-@pytest.mark.parametrize("name", ["SINH", "COSH", "TANH", "ASINH", "ACOSH", "ATANH"])
-def test_hyperbolic_functions_are_refused_with_the_overflow_reason(name):
-    _, reason = translate_measure(f"{name}(1)", resolve)
+@pytest.mark.parametrize("name", ["ASINH", "ACOSH", "ATANH"])
+def test_inverse_hyperbolic_functions_are_refused_with_the_spec_reason(name):
+    sql, reason = translate_measure(f"{name}(1)", resolve)
+    assert sql is None
     assert reason.startswith(name + " ")
-    assert "hyperbolic" in reason
+    assert "inverse hyperbolic" in reason
+    assert "T622" in reason
     assert "overflows" in reason
+
+
+@pytest.mark.parametrize(
+    ("dax", "sql"),
+    [
+        ("SINH(2)", "SINH(2)"),
+        ("COSH(-1.5)", "COSH(-1.5)"),
+        ("TANH(0.5)", "TANH(0.5)"),
+        # Overflow is not refused: DAX documents no overflow result (as for EXP), and the
+        # spec leaves it unspecified, so the translation is the same function.
+        ("COSH(1000)", "COSH(1000)"),
+        ("SINH(COALESCE(SUM('Sales'[Qty]), 0))", "SINH(COALESCE(SUM(Sales.Qty), 0))"),
+        ("TANH(COALESCE(SUM('Sales'[Qty]), 0)) * 2", "TANH(COALESCE(SUM(Sales.Qty), 0)) * 2"),
+    ],
+)
+def test_hyperbolic_functions_translate_to_the_spec_function_in_measures(dax, sql):
+    translated, reason = translate_measure(dax, resolve)
+    assert reason is None
+    assert translated == sql
+    _parses_everywhere(translated)
+
+
+@pytest.mark.parametrize(
+    ("dax", "sql"),
+    [
+        ("SINH([Qty])", "SINH(qty)"),
+        ("COSH([Qty] / 100)", "COSH(qty / 100)"),
+        ("TANH([Qty] * -1)", "TANH(qty * -1)"),
+    ],
+)
+def test_hyperbolic_functions_translate_in_calculated_columns(dax, sql):
+    translated, reason = translate_column(dax, "Orders", COLUMNS)
+    assert reason is None
+    assert translated == sql
+    _parses_everywhere(translated)
+
+
+@pytest.mark.parametrize("name", ["SINH", "COSH", "TANH"])
+def test_hyperbolic_function_of_a_nullable_column_is_refused(name):
+    # A nullable column may be BLANK, and Microsoft does not document what the function
+    # returns for BLANK, so the translation would be a guess.
+    sql, reason = translate_column(f"{name}([Amount])", "Orders", COLUMNS)
+    assert sql is None
+    assert "may be BLANK" in reason
+
+
+@pytest.mark.parametrize("name", ["SINH", "COSH", "TANH"])
+def test_hyperbolic_function_of_an_aggregate_that_may_be_blank_is_refused(name):
+    sql, reason = translate_measure(f"{name}(SUM('Sales'[Qty]))", resolve)
+    assert sql is None
+    assert "may be BLANK" in reason
+
+
+@pytest.mark.parametrize("name", ["SINH", "COSH", "TANH"])
+def test_hyperbolic_function_of_a_bare_measure_column_is_refused(name):
+    sql, reason = translate_measure(f"{name}('Sales'[Qty])", resolve)
+    assert sql is None
+    assert reason
+
+
+@pytest.mark.parametrize("name", ["SINH", "COSH", "TANH"])
+def test_hyperbolic_function_of_blank_is_refused(name):
+    sql, reason = translate_measure(f"{name}(BLANK())", resolve)
+    assert sql is None
+    assert "may be BLANK" in reason
+
+
+@pytest.mark.parametrize("name", ["SINH", "COSH", "TANH"])
+def test_hyperbolic_function_of_text_is_refused(name):
+    sql, reason = translate_measure(f'{name}("1")', resolve)
+    assert sql is None
+    assert reason
+
+
+@pytest.mark.parametrize("name", ["SINH", "COSH", "TANH"])
+def test_hyperbolic_function_takes_exactly_one_argument(name):
+    sql, reason = translate_measure(f"{name}(1, 2)", resolve)
+    assert sql is None
+    assert reason == f"{name} takes 1 argument(s)"
+
+
+def _sqlite_has_math_functions():
+    try:
+        sqlite3.connect(":memory:").execute("SELECT sinh(0)")
+    except sqlite3.OperationalError:
+        return False
+    return True
+
+
+HYPERBOLIC_INPUTS = [-20.0, -2.5, -1.0, -1e-10, -1e-300, 0.0, 1e-300, 1e-10, 0.5, 1.0, 2.5, 20.0]
+
+
+@pytest.mark.skipif(not _sqlite_has_math_functions(), reason="SQLite built without math functions")
+@pytest.mark.parametrize("name", ["SINH", "COSH", "TANH"])
+def test_hyperbolic_functions_execute_to_python_math(name):
+    # Native functions, so the value matches math.* to floating-point precision on every
+    # input, including the small ones where the exponential form loses digits.
+    sql, reason = translate_column(f"{name}([Qty])", "Orders", COLUMNS)
+    assert reason is None
+    connection = sqlite3.connect(":memory:")
+    connection.execute("CREATE TABLE Orders (qty REAL)")
+    connection.executemany("INSERT INTO Orders VALUES (?)", [(v,) for v in HYPERBOLIC_INPUTS])
+    got = [r[0] for r in connection.execute(f"SELECT {sql} FROM Orders")]
+    expected = [getattr(math, name.lower())(v) for v in HYPERBOLIC_INPUTS]
+    assert got == pytest.approx(expected, rel=1e-12, abs=1e-300)
+
 
 
 @pytest.mark.parametrize("name", ["COT", "COTH", "ACOT", "ACOTH"])
