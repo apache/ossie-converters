@@ -672,6 +672,8 @@ def dialect_expressions(expression):
 
     The portable ``sql`` form is returned under ``PORTABLE_SQL``, apart from the
     ``nonportable_dialects`` entries, so the caller can rank it as the primary form.
+    An ``OSSIE_SQL_2026`` entry is opaque (apache/ossie#868), so it is never returned:
+    only the top-level ``sql`` is the portable OSSIE_SQL_2026 form (apache/ossie#872).
     """
     result = {}
     for entry in (expression or {}).get("nonportable_dialects") or []:
@@ -681,7 +683,7 @@ def dialect_expressions(expression):
         if expr is not None and not isinstance(expr, str):
             raise ConversionError(
                 f"expression must be a string, got {type(expr).__name__}")
-        if dialect and expr:
+        if dialect and expr and dialect != DIALECT_OSSIE_SQL:
             result[dialect] = expr
     sql = (expression or {}).get("sql")
     if sql is not None and not isinstance(sql, str):
@@ -689,6 +691,21 @@ def dialect_expressions(expression):
     if sql:
         result[PORTABLE_SQL] = sql
     return result
+
+
+def opaque_expression(expression):
+    """Return the text of an expression's ``OSSIE_SQL_2026`` entry, or None.
+
+    Such an entry is opaque (apache/ossie#868) and is never read as SQL. The text is
+    returned only so a caller with no readable form can keep it as metadata.
+    """
+    for entry in (expression or {}).get("nonportable_dialects") or []:
+        if not isinstance(entry, dict) or entry.get("dialect") != DIALECT_OSSIE_SQL:
+            continue
+        text = entry.get("expression")
+        if isinstance(text, str) and text:
+            return text
+    return None
 
 
 def make_expression(expression, dialect):
