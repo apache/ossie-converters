@@ -121,16 +121,6 @@ def native_content(path, native_format, output_shape):
     model_files = []
     for item in paths:
         try:
-            if native_format == "holistics":
-                # Source-content check only; AML compilation is a separate prerequisite.
-                text = item.read_text(encoding="utf-8")
-                count = len(
-                    re.findall(r"(?m)^\s*(?:dimension|measure)\s+\w+\s*\{", text)
-                )
-                if item.suffix == ".aml" and count:
-                    model_files.append(str(item))
-                    members += count
-                continue
             if native_format == "prestodb-sql":
                 statements = sqlglot.parse(item.read_text(encoding="utf-8"), read="presto")
                 for view in statements:
@@ -145,6 +135,16 @@ def native_content(path, native_format, output_shape):
                         raise ContentError(f"{item}: expected named view columns")
                     members += len(query.expressions)
                 model_files.append(str(item))
+                continue
+            if native_format == "holistics":
+                # Source-content check only; AML compilation is a separate prerequisite.
+                text = item.read_text(encoding="utf-8")
+                count = len(
+                    re.findall(r"(?m)^\s*(?:dimension|measure)\s+\w+\s*\{", text)
+                )
+                if item.suffix == ".aml" and count:
+                    model_files.append(str(item))
+                    members += count
                 continue
             if native_format == "lookml":
                 # Source-content check only; LookML validation needs Looker.
