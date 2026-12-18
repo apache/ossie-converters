@@ -883,16 +883,11 @@ def test_fixed_decimal_measure_keeps_dax_and_emits_no_rounding_warning(bim):
 
 
 @pytest.mark.parametrize(
-    ("nullable", "translated"),
-    [
-        # Only a column the model declares non-nullable translates AVERAGEA; the other two may
-        # hold blanks, and the documentation does not settle how a blank counts.
-        (False, "AVG(Sales.Amount)"),
-        (True, None),
-        ("undeclared", None),
-    ],
+    "nullable",
+    # Power BI ignores a blank in a number, so the declared nullability does not matter.
+    [False, True, "undeclared"],
 )
-def test_averagea_follows_the_nullability_the_model_declares(bim, nullable, translated):
+def test_averagea_over_a_number_translates_whatever_the_model_declares(bim, nullable):
     import copy
 
     model = _bim_with_measures(bim, {"Average Amount": "AVERAGEA('Sales'[Amount])"})
@@ -908,6 +903,4 @@ def test_averagea_follows_the_nullability_the_model_declares(bim, nullable, tran
                 column["isNullable"] = nullable
     document = build_ossie_document(model, translate_dax=True)
     metric = _metric(document, "Average Amount")
-    assert _sql(metric) == translated
-    if translated is None:
-        assert _dialects(metric) == {"DAX": "AVERAGEA('Sales'[Amount])"}
+    assert _sql(metric) == "AVG(Sales.Amount)"

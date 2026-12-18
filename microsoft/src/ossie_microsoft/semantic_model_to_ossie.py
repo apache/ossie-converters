@@ -635,7 +635,7 @@ def _build_field_resolver(datasets, nullability=None):
     column, a measure table, a column that was not exported) does not resolve, and the
     translator keeps the measure as DAX. The field's ``datatype`` (None when the model
     gives none) tells the translator whether an aggregate over it is a number. The fourth
-    item is the column's TMSL ``isNullable`` (None when undeclared), which AVERAGEA needs.
+    item is the column's TMSL ``isNullable`` (None when undeclared), which a boolean AVERAGEA needs.
     """
     flags = nullability or {}
     known = {}

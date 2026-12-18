@@ -62,13 +62,13 @@ and, each by a rule that makes it exact:
   number. ``STDEV.P`` and ``VAR.P`` are refused, because SQL's population forms return 0
   for one value where DAX fails (see ``_SEMANTIC_MISMATCH``).
 * ``AVERAGEA``, ``MINA`` and ``MAXA`` over a numeric or TRUE/FALSE column, which DAX counts as
-  1 and 0. ``AVERAGEA`` is translated only over a column the model declares non-nullable: the
-  DAX documentation is ambiguous on whether a blank counts as 0 (its example averages 22/5 over
-  five rows, one of them blank, while its prose says "non-blank cells"), and a column with no
-  blanks gives the same answer under either reading. So ``AVERAGEA(col)`` is ``AVG(col)``, and a
-  boolean column is ``AVG(CASE WHEN col THEN 1 ELSE 0 END)``. ``MINA`` and ``MAXA`` skip blanks
-  and return 0 where no value is usable, so they are ``COALESCE(MIN(col), 0)`` and
-  ``COALESCE(MAX(col), 0)``.
+  1 and 0. ``AVERAGEA(col)`` on a number is ``AVG(col)``: Power BI ignores a blank there (a
+  check on 2026-12-18 gave 2 for [1, blank, 3], the same as AVERAGE). A boolean column is
+  translated only when the model declares it non-nullable, because the DAX documentation is
+  ambiguous on whether a blank counts as 0 for a boolean; it is then
+  ``AVG(CASE WHEN col THEN 1 WHEN NOT col THEN 0 END)``, which gives NULL, not 0, for a blank.
+  ``MINA`` and ``MAXA`` skip blanks and return 0 where no value is usable, so they are
+  ``COALESCE(MIN(col), 0)`` and ``COALESCE(MAX(col), 0)``.
 
 and the X-iterators over a table named directly: ``SUMX(T, e)`` -> ``SUM(e)``, likewise
 ``AVERAGEX`` (``AVG``), ``MINX`` / ``MAXX``, ``COUNTX`` (``COUNT``, not over TRUE/FALSE),
@@ -252,9 +252,9 @@ What is refused (and why, so the refusal is defensible)
   model-scoped metric whose aggregate reads no dataset has no defined grain in the spec.
   ``PERCENTILE.EXC`` (it interpolates at ``k * (n + 1)``; the spec has no exclusive
   form), and ``AVERAGEA`` / ``MINA`` / ``MAXA`` over a text or date column: DAX counts other
-  text as 0, a rule that depends on how the text parses, and a date as a number. ``AVERAGEA``
-  over a column that may hold blanks (nullable, or not declared) is refused, as the
-  documentation is ambiguous on whether a blank counts as 0.
+  text as 0, a rule that depends on how the text parses, and a date as a number. A boolean
+  ``AVERAGEA`` over a column that may hold blanks (nullable, or not declared) is refused, as
+  the documentation is ambiguous on whether a blank counts as 0.
 * The ``/`` operator over anything but a non-zero literal: DAX returns Infinity or
   NaN when dividing by zero or BLANK, which has no portable form (``DIVIDE`` does).
 * ``MOD`` and ``QUOTIENT`` over a divisor that is not a nonzero literal: DAX raises an
@@ -451,14 +451,14 @@ _KIND_OF_DATATYPE = {
 }
 
 #: DAX AVERAGEA, MINA and MAXA by the kind of column they accept: the SQL template per kind.
-#: DAX counts TRUE as 1 and FALSE as 0. A blank in AVERAGEA is ambiguous in the documentation,
-#: so AVERAGEA takes only a column declared non-nullable (see coerced_aggregate): no blank
-#: reaches it. MINA and MAXA skip blanks. The callers add the COALESCE that gives MINA and
-#: MAXA their 0 where no value is usable.
+#: DAX counts TRUE as 1 and FALSE as 0. A blank in a number is ignored by AVERAGEA (checked in
+#: Power BI). A boolean AVERAGEA takes only a column declared non-nullable (see coerced_aggregate),
+#: and its template yields NULL, not 0, for a blank. MINA and MAXA skip blanks. The callers add
+#: the COALESCE that gives MINA and MAXA their 0 where no value is usable.
 _COERCED_AGGREGATES = {
     "AVERAGEA": {
         _NUM: "AVG({c})",
-        _BOOL: "AVG(CASE WHEN {c} THEN 1 ELSE 0 END)",
+        _BOOL: "AVG(CASE WHEN {c} THEN 1 WHEN NOT {c} THEN 0 END)",
     },
     "MINA": {
         _NUM: "MIN({c})",
@@ -509,7 +509,8 @@ def translate_measure(expression, resolve, measures=None):
     datatype)``, or returns None when the column does not resolve to exactly one field.
     ``datatype`` is the field's Ossie datatype, or None when the model gives none. An optional
     fourth item is the column's ``isNullable``: False when the model declares it non-nullable,
-    True when it declares it nullable, None when it declares nothing. Only AVERAGEA reads it.
+    True when it declares it nullable, None when it declares nothing. Only a boolean
+    AVERAGEA reads it.
     ``measures`` maps measure names to their DAX, for expanding measure references;
     without it a measure reference is refused.
 
@@ -777,7 +778,8 @@ class _Translator:
         field, kind = self.column_field(node, node.name)
         if kind not in templates:
             raise _RefusedError(_coerced_refusal(node.name, kind))
-        if node.name == "AVERAGEA" and not self._declared_not_null(node.args[0]):
+        if (node.name == "AVERAGEA" and kind == _BOOL
+                and not self._declared_not_null(node.args[0])):
             raise _RefusedError(_AVERAGEA_MAY_BE_BLANK)
         text = self.filtered(templates[kind].format(c=field), node.args[0].table, node.name)
         if node.name == "AVERAGEA":
@@ -2110,7 +2112,7 @@ def _aggregate_kind_reason(function, kind):
     return f"{function} over a {kind} column is not translated"
 
 
-#: AVERAGEA over a column that may hold a blank: the documentation does not settle the blank.
+#: A boolean AVERAGEA over a column that may hold a blank: the documentation does not settle it.
 _AVERAGEA_MAY_BE_BLANK = (
     "DAX documentation is ambiguous on whether AVERAGEA counts blank rows as 0; refused for a "
     "column that may hold blanks"
