@@ -723,11 +723,10 @@ separately, for example `SUM('Fact Sales'[Gross Sales])` becomes
 Translated: `SUM`, `AVERAGE`, `MIN`, `MAX`, `COUNTA` and `DISTINCTCOUNTNOBLANK` over one
 `Table[Column]`; `COUNT` over a typed, non-boolean column; `DISTINCTCOUNT` (BLANK counts as
 one more distinct value, so 1 is added when the column holds a NULL); `MEDIAN`,
-`PERCENTILE.INC` with a literal k, `STDEV.S` / `VAR.S` over a numeric column; `AVERAGEA` over a
-numeric column, which is `AVG` (Power BI ignores a blank: 2 for [1, blank, 3]) and over a TRUE/FALSE
-column only when the model declares it non-nullable (the DAX documentation is ambiguous on whether
-a blank counts as 0 for a boolean, so a boolean column that may hold blanks is refused); and
-`MINA` and `MAXA` over a numeric or TRUE/FALSE column (DAX counts TRUE as 1 and
+`PERCENTILE.INC` with a literal k, `STDEV.S` / `VAR.S` over a numeric column, and `AVERAGEA`
+over a numeric or TRUE/FALSE column (Power BI ignores a blank in both: 2 for a number column
+[1, blank, 3], and 1/3 for a Logical column [TRUE, blank, FALSE, FALSE], checked 2026-12-18; the
+boolean form has no ELSE branch, so a blank is skipped); `MINA` and `MAXA` over a numeric or TRUE/FALSE column (DAX counts TRUE as 1 and
 FALSE as 0; `MINA` and `MAXA` skip blanks and return 0 where no value is usable, as DAX documents;
 a text or date column is refused for all three, since DAX counts other text as 0 and reads text by
 its value; `STDEV.P`

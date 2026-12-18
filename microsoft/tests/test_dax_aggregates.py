@@ -339,29 +339,20 @@ def test_averagea_mina_and_maxa_are_refused_in_calculated_columns_and_iterators(
         assert "nested aggregation" in why
 
 
-def resolve_not_null(table, column):
-    """Every column declared isNullable: false (the optional fourth item of a resolved field)."""
-    found = resolve(table, column)
-    return None if found is None else (*found, False)
-
-
-def resolve_nullable(table, column):
-    """Every column declared nullable (isNullable: true)."""
-    found = resolve(table, column)
-    return None if found is None else (*found, True)
+# AVERAGEA: Power BI ignores a blank in a number and in a Logical column (checked in the Power BI
+# service, DAX query view, 2026-12-18), so one form serves nullable and non-nullable columns.
 
 
 @pytest.mark.parametrize(
     ("dax", "sql"),
     [
         ("AVERAGEA('Sales'[Amount])", "AVG(Sales.Amount)"),
-        # A boolean AVERAGEA never turns a NULL into 0: the form has no ELSE branch.
         (
             "AVERAGEA('Sales'[Paid])",
             "AVG(CASE WHEN Sales.Paid THEN 1 WHEN NOT Sales.Paid THEN 0 END)",
         ),
         ("AVERAGEA('Order Lines'[Qty])", 'AVG("Order Lines".Qty)'),
-        # A declared non-nullable AVERAGEA is still a BLANK when there are no rows.
+        # An empty AVERAGEA is BLANK, so + and > guard it as they guard any BLANK number.
         ("AVERAGEA('Sales'[Amount]) + 1", "COALESCE(AVG(Sales.Amount), 0) + 1"),
         ("AVERAGEA('Sales'[Amount]) > 1", "COALESCE(AVG(Sales.Amount), 0) > 1"),
         (
@@ -370,45 +361,24 @@ def resolve_nullable(table, column):
         ),
     ],
 )
-def test_averagea_over_a_declared_non_nullable_column_is_translated(dax, sql):
-    assert translate_measure(dax, resolve_not_null) == (sql, None)
+def test_averagea_is_translated_by_rule(dax, sql):
+    assert translate_measure(dax, resolve) == (sql, None)
     _parses_everywhere(sql)
 
 
 @pytest.mark.parametrize(
     ("dax", "rows", "expected"),
     [
-        ("AVERAGEA('Sales'[Amount])", [(1,), (20,)], 10.5),
-        ("AVERAGEA('Sales'[Amount])", [], None),
-        ("AVERAGEA('Sales'[Amount]) + 1", [], 1),
-        ("AVERAGEA('Sales'[Amount]) + 1", [(4,)], 5.0),
-    ],
-)
-def test_averagea_over_a_declared_non_nullable_number_matches_dax(dax, rows, expected):
-    sql, reason = translate_measure(dax, resolve_not_null)
-    assert reason is None, reason
-    assert _scalar(sql, "Amount NUMERIC", rows) == expected
-
-
-@pytest.mark.parametrize("resolver", [resolve, resolve_nullable, resolve_not_null])
-def test_averagea_over_a_number_is_avg_whatever_the_model_declares(resolver):
-    # Power BI ignores a blank in a number (2 for [1, blank, 3]), so no nullability gate.
-    sql, reason = translate_measure("AVERAGEA('Sales'[Amount])", resolver)
-    assert (sql, reason) == ("AVG(Sales.Amount)", None)
-
-
-@pytest.mark.parametrize(
-    ("dax", "rows", "expected"),
-    [
-        # Power BI check (2026-12-18): [1, blank, 3] averages 2, as AVERAGE does.
+        # Power BI check, 2026-12-18: [1, blank, 3] averages 2, as AVERAGE does.
         ("AVERAGEA('Sales'[Amount])", [(1,), (None,), (3,)], 2.0),
         ("AVERAGEA('Sales'[Amount])", [(None,), (None,)], None),
         ("AVERAGEA('Sales'[Amount])", [], None),
         ("AVERAGEA('Sales'[Amount]) + 1", [(None,)], 1),
+        ("AVERAGEA('Sales'[Amount]) + 1", [(4,)], 5.0),
     ],
 )
-def test_averagea_over_a_nullable_number_ignores_blanks(dax, rows, expected):
-    sql, reason = translate_measure(dax, resolve_nullable)
+def test_averagea_over_numbers_ignores_blanks_as_power_bi_does(dax, rows, expected):
+    sql, reason = translate_measure(dax, resolve)
     assert reason is None, reason
     assert _scalar(sql, "Amount NUMERIC", rows) == expected
 
@@ -416,13 +386,21 @@ def test_averagea_over_a_nullable_number_ignores_blanks(dax, rows, expected):
 @pytest.mark.parametrize(
     ("dax", "rows", "expected"),
     [
-        # TRUE is 1 and FALSE is 0: three of four are TRUE.
+        # Power BI check, 2026-12-18: [TRUE, blank, FALSE, FALSE] averages 1/3, MINA 0, MAXA 1.
+        ("AVERAGEA('Sales'[Paid])", [(1,), (None,), (0,), (0,)], pytest.approx(1 / 3)),
         ("AVERAGEA('Sales'[Paid])", [(1,), (0,), (1,), (1,)], 0.75),
+        ("AVERAGEA('Sales'[Paid])", [(None,)], None),
         ("AVERAGEA('Sales'[Paid])", [], None),
+        ("MINA('Sales'[Paid])", [(1,), (None,), (0,), (0,)], 0),
+        ("MAXA('Sales'[Paid])", [(1,), (None,), (0,), (0,)], 1),
+        ("MINA('Sales'[Paid])", [(1,), (None,)], 1),
+        ("MAXA('Sales'[Paid])", [(0,), (None,)], 0),
+        ("MINA('Sales'[Paid])", [(None,)], 0),
+        ("MAXA('Sales'[Paid])", [], 0),
     ],
 )
-def test_averagea_over_a_declared_non_nullable_boolean_matches_dax(dax, rows, expected):
-    sql, reason = translate_measure(dax, resolve_not_null)
+def test_averagea_mina_and_maxa_over_logicals_ignore_blanks(dax, rows, expected):
+    sql, reason = translate_measure(dax, resolve)
     assert reason is None, reason
     assert _scalar(sql, "Paid INTEGER", rows) == expected
 
@@ -437,28 +415,7 @@ def test_averagea_over_a_declared_non_nullable_boolean_matches_dax(dax, rows, ex
          [(5,), (7,), (2,)], 6.0),
     ],
 )
-def test_averagea_over_a_declared_non_nullable_column_under_a_filter(dax, rows, expected):
-    sql, reason = translate_measure(dax, resolve_not_null)
-    assert reason is None, reason
-    assert _scalar(sql, "Amount NUMERIC", rows) == expected
-
-
-@pytest.mark.parametrize("resolver", [resolve, resolve_nullable])
-@pytest.mark.parametrize("dax", ["AVERAGEA('Sales'[Paid])"])
-def test_boolean_averagea_over_a_column_that_may_hold_blanks_is_refused(dax, resolver):
-    # Undeclared (resolve) and declared nullable (resolve_nullable) both may hold blanks.
-    sql, reason = translate_measure(dax, resolver)
-    assert sql is None
-    assert reason == (
-        "DAX documentation is ambiguous on whether AVERAGEA counts blank rows as 0; refused for "
-        "a column that may hold blanks"
-    )
-
-
-@pytest.mark.parametrize(
-    "dax", ["MINA('Sales'[Amount])", "MAXA('Sales'[Amount])", "MINA('Sales'[Paid])"]
-)
-def test_mina_and_maxa_do_not_need_a_declared_non_nullable_column(dax):
-    # DAX states that blanks are ignored by MINA and MAXA, so they translate over any column.
+def test_averagea_under_a_filter(dax, rows, expected):
     sql, reason = translate_measure(dax, resolve)
     assert reason is None, reason
+    assert _scalar(sql, "Amount NUMERIC", rows) == expected
