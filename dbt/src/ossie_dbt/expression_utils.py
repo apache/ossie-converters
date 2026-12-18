@@ -15,6 +15,8 @@
 # specific language governing permissions and limitations
 # under the License.
 
+import re
+from decimal import Decimal, InvalidOperation
 from typing import Optional, Set, Tuple
 
 import sqlglot
@@ -48,6 +50,53 @@ def replace_columns_in_sql(sql: str, replacements: dict[tuple[int, int], str]) -
         cursor = end
     segments.append(sql[cursor:])
     return "".join(segments)
+
+
+def postgres_round_sql(sql: str) -> str:
+    """Target PostgreSQL ROUND(numeric, integer) for portable two-argument calls."""
+    if "round" not in sql.lower():
+        return sql
+    try:
+        tokens = sqlglot.tokenize(sql)
+    except sqlglot.errors.TokenError:
+        return sql
+
+    # Track commas at each level so a nested function can have its own arguments.
+    stack: list[list[int]] = []
+    edits = []
+    for i, token in enumerate(tokens):
+        if token.token_type == TokenType.L_PAREN:
+            stack.append([i])
+        elif token.token_type == TokenType.COMMA and stack:
+            stack[-1].append(i)
+        elif token.token_type == TokenType.R_PAREN and stack:
+            args = stack.pop()
+            if len(args) != 2:
+                continue
+            left, comma = args
+            if not left or comma == left + 1 or comma + 1 == i:
+                continue
+            name = tokens[left - 1]
+            if sql[name.start:name.end + 1].upper() != "ROUND":
+                continue
+            if left >= 2 and tokens[left - 2].token_type == TokenType.DOT:
+                continue
+            edits.append((tokens[left + 1].start, "CAST("))
+            edits.append((tokens[comma - 1].end + 1, " AS NUMERIC)"))
+
+            # PostgreSQL infers integer for in-range literals. A column or
+            # expression may be bigint, which has no matching ROUND overload.
+            start, end = tokens[comma + 1].start, tokens[i - 1].end + 1
+            scale = sql[start:end]
+            if re.fullmatch(r"[+-]?[0-9]{1,10}", scale) and -(2**31) <= int(scale) < 2**31:
+                continue
+            edits.append((start, "CAST("))
+            edits.append((end, " AS INTEGER)"))
+
+    # Insert around the original operands, preserving spelling, comments and nesting.
+    for offset, text in sorted(edits, reverse=True):
+        sql = sql[:offset] + text + sql[offset:]
+    return sql
 
 
 def _strip_qualifier(col: str) -> str:
@@ -386,7 +435,7 @@ def _extract_agg_info(
         if (
             isinstance(inner, (exp.PercentileCont, exp.PercentileDisc))
             and isinstance(order, exp.Order)
-            and order.expressions
+            and len(order.expressions) == 1
         ):
             ordered = order.expressions[0]
             col_node = ordered.this if isinstance(ordered, exp.Ordered) else ordered
@@ -394,12 +443,18 @@ def _extract_agg_info(
                 return None
             col = _col_name(col_node, dialect)
             try:
-                p = float(inner.this.name)
-            except (AttributeError, ValueError):
+                p = Decimal(inner.this.name)
+            except (AttributeError, InvalidOperation):
                 return None
-            if p == 0.5 and isinstance(inner, exp.PercentileCont):
+            if not p.is_finite():
+                return None
+            if p == Decimal("0.5") and isinstance(inner, exp.PercentileCont):
                 return AggregationType.MEDIAN, col, None, False
-            return AggregationType.PERCENTILE, col, p, isinstance(inner, exp.PercentileDisc)
+            # MetricFlow orders percentiles ascending. Only a continuous median
+            # is unchanged by reversing the order.
+            if isinstance(ordered, exp.Ordered) and ordered.args.get("desc"):
+                return None
+            return AggregationType.PERCENTILE, col, float(p), isinstance(inner, exp.PercentileDisc)
 
     return None
 

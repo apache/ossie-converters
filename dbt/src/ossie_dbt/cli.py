@@ -40,6 +40,10 @@ from metricflow_semantics.model.dbt_manifest_parser import parse_manifest_from_d
 _ISSUE_REASON: dict[ConverterIssueType, str] = {
     ConverterIssueType.CONVERSION_METRIC_DROPPED: "Ossie has no conversion-funnel metric type",
     ConverterIssueType.PRIVATE_METRIC_DROPPED: "Ossie has no visibility modifiers",
+    ConverterIssueType.MISSING_RELATIONSHIP_ENTITY: (
+        "at least one join field was not exported as a MetricFlow entity, "
+        "so the relationship cannot be reconstructed on import"
+    ),
     ConverterIssueType.NATURAL_ENTITY_DROPPED: "Ossie has no natural-key entity type",
     ConverterIssueType.RELATIONSHIP_ENTITY_MISMATCH: (
         "the two fields export under different entity names, so MetricFlow cannot join them by name"
@@ -48,6 +52,10 @@ _ISSUE_REASON: dict[ConverterIssueType, str] = {
     ConverterIssueType.TIMESPINE_SEMANTICS_LOSS: (
         "Ossie expressions cannot represent time-spine null filling "
         "(join_to_timespine / fill_nulls_with); the aggregation was preserved"
+    ),
+    ConverterIssueType.FOREIGN_ENTITY_RELATIONSHIP_LOSS: (
+        "both join fields export as FOREIGN entities. Even when their names differ only in case, "
+        "reimport requires a PRIMARY or UNIQUE entity on one side to reconstruct the direct relationship"
     ),
     ConverterIssueType.NON_PORTABLE_METRIC_SEMANTICS: (
         "the metric uses window, grain, offset, time-spine, non-additive dimension, or conversion semantics "
@@ -86,6 +94,11 @@ _ISSUE_REASON: dict[ConverterIssueType, str] = {
     ConverterIssueType.AGG_TIME_DIMENSION_LOSS: (
         "no single aggregation time dimension could be carried across, and the converter does not guess one, "
         "so MetricFlow cannot tell which time dimension the metric aggregates on"
+    ),
+    ConverterIssueType.FILTER_GROUP_SEMANTICS_LOSS: (
+        "a CASE condition on a related dataset became a MetricFlow filter, which is applied before aggregation: "
+        "a group with no matching rows is left out instead of returned with 0 (COUNT) or NULL; the other groups "
+        "and the total are unchanged"
     ),
 }
 
