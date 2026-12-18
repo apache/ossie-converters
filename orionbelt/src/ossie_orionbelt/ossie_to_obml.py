@@ -563,19 +563,25 @@ class OssietoOBML:
         """
         name = field["name"]
 
-        # Get expression (prefer ANSI_SQL dialect)
+        # Get expression: the portable top-level `sql` first (the only portable
+        # form, and it outranks a stale ANSI_SQL copy beside it), else the
+        # ANSI_SQL entry, else the first dialect entry.
         expr_obj = field.get("expression", {})
         code = name  # fallback
         if isinstance(expr_obj, dict):
-            dialects = expr_obj.get("nonportable_dialects", [])
-            for d in dialects:
-                if d.get("dialect") == "ANSI_SQL":
-                    code = d.get("expression", name)
-                    break
-            if not dialects:
-                code = name
-            elif code == name and dialects:
-                code = dialects[0].get("expression", name)
+            portable = expr_obj.get("sql")
+            if isinstance(portable, str) and portable:
+                code = portable
+            else:
+                dialects = expr_obj.get("nonportable_dialects", [])
+                for d in dialects:
+                    if d.get("dialect") == "ANSI_SQL":
+                        code = d.get("expression", name)
+                        break
+                if not dialects:
+                    code = name
+                elif code == name and dialects:
+                    code = dialects[0].get("expression", name)
 
         # An OBML-origin field additionally restores its exact `abstractType`
         # from the stashed extension below, keeping OBML -> Ossie -> OBML
@@ -976,8 +982,8 @@ class OssietoOBML:
                 measures[name] = delegated
                 continue
 
-            # Prefer ANSI_SQL, but also read OSSIE_SQL_2026 and SNOWFLAKE /
-            # DATABRICKS expressions - their aggregations are syntactically
+            # Prefer the top-level sql, then ANSI_SQL, but also read OSSIE_SQL_2026
+            # and SNOWFLAKE / DATABRICKS expressions - their aggregations are syntactically
             # ANSI-compatible. Non-SQL dialects (MDX/TABLEAU/MAQL/...) are not
             # parsed as SQL.
             expr_text, _expr_dialect = self._select_sql_expression(m.get("expression", {}))
@@ -1268,16 +1274,21 @@ class OssietoOBML:
     def _select_sql_expression(self, expr_obj: dict) -> tuple[str, str]:
         """Pick a SQL-parseable expression from an Ossie ``expression`` object.
 
-        Returns ``(expression, dialect)`` for the most preferred SQL dialect
-        present (ANSI_SQL > OSSIE_SQL_2026 > SNOWFLAKE > DATABRICKS), or
-        ``("", "")`` when the metric only carries non-SQL dialects or no usable
-        expression. Catching SNOWFLAKE / DATABRICKS lets third-party models
-        whose authors omitted ANSI_SQL still convert, since their aggregation
-        syntax is ANSI-compatible.
+        Returns ``(expression, dialect)``: the top-level ``sql``, as
+        OSSIE_SQL_2026, when the metric has one, since it is the portable form
+        and outranks any ANSI_SQL copy beside it. Otherwise the most preferred
+        SQL dialect present (ANSI_SQL > OSSIE_SQL_2026 > SNOWFLAKE > DATABRICKS),
+        or ``("", "")`` when the metric only carries non-SQL dialects or no
+        usable expression. Catching SNOWFLAKE / DATABRICKS lets third-party
+        models whose authors omitted ANSI_SQL still convert, since their
+        aggregation syntax is ANSI-compatible.
         """
         if not isinstance(expr_obj, dict):
             return "", ""
-        dialects = expr_obj.get("nonportable_dialects", [])
+        portable = expr_obj.get("sql")
+        if isinstance(portable, str) and portable:
+            return portable, "OSSIE_SQL_2026"
+        dialects = expr_obj.get("nonportable_dialects") or []
         by_name = {
             d.get("dialect"): d.get("expression", "")
             for d in dialects
@@ -1319,13 +1330,22 @@ class OssietoOBML:
         expr = field.get("expression")
         if not isinstance(expr, dict):
             return None
-        for dialect in expr.get("nonportable_dialects", []) or []:
-            if isinstance(dialect, dict):
-                text = dialect.get("expression")
-                if isinstance(text, str):
-                    candidate = OssietoOBML._unquote_identifier(text)
-                    if re.fullmatch(r"[A-Za-z_]\w*", candidate):
-                        return candidate
+        # The portable top-level `sql` decides on its own when present, so a
+        # computed `sql` never falls through to an older dialect copy.
+        portable = expr.get("sql")
+        if isinstance(portable, str) and portable:
+            texts: list[object] = [portable]
+        else:
+            texts = [
+                d.get("expression")
+                for d in expr.get("nonportable_dialects", []) or []
+                if isinstance(d, dict)
+            ]
+        for text in texts:
+            if isinstance(text, str):
+                candidate = OssietoOBML._unquote_identifier(text)
+                if re.fullmatch(r"[A-Za-z_]\w*", candidate):
+                    return candidate
         return None
 
     @classmethod

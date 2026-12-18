@@ -122,6 +122,13 @@ def rename_metric(
     expression = metric.get("expression")
     if not isinstance(expression, dict):
         return
+    # The portable top-level `sql` is OSSIE_SQL_2026 by definition.
+    portable = expression.get("sql")
+    if isinstance(portable, str):
+        where = f"Preserved metric '{metric.get('name')}' (sql)"
+        expression["sql"] = rename_sql(
+            portable, "OSSIE_SQL_2026", renames, ambiguous, collisions, warn, where
+        )
     for entry in expression.get("nonportable_dialects") or []:
         if not isinstance(entry, dict):
             continue
