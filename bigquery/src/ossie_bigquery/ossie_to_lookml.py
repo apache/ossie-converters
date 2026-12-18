@@ -470,12 +470,13 @@ def _plan_dataset(dataset):
 
     # Pick each field's expression first: a field with no usable dialect is
     # skipped and must not reserve names in the view.
+    field_names = {name.upper() for name in names}
     extracted = {}
     for field in fields:
         context = f"Field '{plan.name}.{field['name']}'"
         _warn_ai_context(field, context, used=("synonyms", "instructions"))
         extracted[field["name"]] = _extract_expression(
-            field.get("expression"), context, lambda column: column in names
+            field.get("expression"), context, lambda column: column.upper() in field_names
         )
     emitted = {name for name, (expr, _) in extracted.items() if expr is not None}
 
