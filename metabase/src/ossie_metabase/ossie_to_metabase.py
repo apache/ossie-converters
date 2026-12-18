@@ -35,13 +35,14 @@ from ._common import (
     clean_text,
     dump_yaml,
     load_yaml_text,
+    portable_sql,
 )
 from .issues import IssueLog, IssueType
 
 _AGG_RE = re.compile(
     r"^\s*(COUNT)\s*\(\s*\*\s*\)\s*$"
-    r"|^\s*COUNT\s*\(\s*DISTINCT\s+([A-Za-z_][\w]*)\s*\)\s*$"
-    r"|^\s*(SUM|AVG|MIN|MAX|STDDEV|VARIANCE)\s*\(\s*([A-Za-z_][\w]*)\s*\)\s*$",
+    r"|^\s*COUNT\s*\(\s*DISTINCT\s+(?:[A-Za-z_][\w]*\.)?([A-Za-z_][\w]*)\s*\)\s*$"
+    r"|^\s*(SUM|AVG|MIN|MAX|STDDEV|VARIANCE)\s*\(\s*(?:[A-Za-z_][\w]*\.)?([A-Za-z_][\w]*)\s*\)\s*$",
     re.IGNORECASE,
 )
 
@@ -453,13 +454,7 @@ def _dataset_query_for_sql(
 
 
 def _first_sql(metric: dict[str, Any]) -> str | None:
-    expr = metric.get("expression")
-    if not isinstance(expr, dict):
-        return None
-    for entry in as_list(expr.get("nonportable_dialects")):
-        if isinstance(entry, dict) and isinstance(entry.get("expression"), str):
-            return entry["expression"].strip()
-    return None
+    return portable_sql(metric.get("expression"))
 
 
 def _sql_to_aggregation(

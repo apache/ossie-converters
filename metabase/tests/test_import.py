@@ -46,16 +46,15 @@ def test_import_rf_tree_validates(shop_rf, assert_valid_ossie):
     rels = doc.get("relationships") or []
     assert any(r["from"] == "orders" and r["to"] == "customers" for r in rels)
 
-    # Measures landed as dataset-scoped metrics
     metrics = _by_name(orders.get("metrics") or [])
     assert "order_count" in metrics
-    assert "COUNT(*)" in metrics["order_count"]["expression"]["nonportable_dialects"][0]["expression"]
+    assert metrics["order_count"]["expression"]["sql"] == "COUNT(*)"
     assert "total_revenue" in metrics
-    assert "SUM(TOTAL)" in metrics["total_revenue"]["expression"]["nonportable_dialects"][0]["expression"]
+    assert metrics["total_revenue"]["expression"]["sql"] == "SUM(TOTAL)"
 
-    # Root metric card
     root_metrics = _by_name(doc.get("metrics") or [])
     assert "gross_revenue" in root_metrics
+    assert root_metrics["gross_revenue"]["expression"]["sql"] == "SUM(orders.TOTAL)"
 
     # Question card skipped
     skipped = [i for i in issues if i.issue_type is IssueType.ENTITY_SKIPPED]

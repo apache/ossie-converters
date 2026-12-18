@@ -137,9 +137,51 @@ def metabase_extension(data: dict[str, Any]) -> dict[str, Any]:
     return {"vendor_name": VENDOR, "data": data}
 
 
-def expression_block(sql: str, *, dialect: str = "ANSI_SQL") -> dict[str, Any]:
-    return {
-        "nonportable_dialects": [
-            {"dialect": dialect, "expression": sql},
-        ]
-    }
+def expression_block(sql: str) -> dict[str, Any]:
+    return {"sql": sql}
+
+
+def portable_sql(expression: Any) -> str | None:
+    """Prefer top-level ``sql``, then ``OSSIE_SQL_2026``, then ``ANSI_SQL``."""
+    if not isinstance(expression, dict):
+        return None
+    primary = expression.get("sql")
+    if isinstance(primary, str) and primary.strip():
+        return primary.strip()
+
+    by_dialect: dict[str, str] = {}
+    for entry in as_list(expression.get("nonportable_dialects")):
+        if not isinstance(entry, dict):
+            continue
+        text = entry.get("expression")
+        dialect = entry.get("dialect")
+        if not isinstance(text, str) or not text.strip():
+            continue
+        if not isinstance(dialect, str) or not dialect.strip():
+            continue
+        by_dialect[dialect.strip().upper()] = text.strip()
+
+    for dialect in ("OSSIE_SQL_2026", "ANSI_SQL"):
+        if dialect in by_dialect:
+            return by_dialect[dialect]
+    return None
+
+
+def qualify_aggregate_sql(sql: str, dataset: str) -> str:
+    """Qualify bare field refs for a model-scoped metric (``dataset.field``)."""
+    text = sql.strip()
+    if re.match(r"(?is)^COUNT\s*\(\s*\*\s*\)$", text):
+        return text
+
+    match = re.match(
+        r"(?is)^(COUNT\s*\(\s*DISTINCT\s+|SUM\s*\(\s*|AVG\s*\(\s*|MIN\s*\(\s*|"
+        r"MAX\s*\(\s*|STDDEV\s*\(\s*|VARIANCE\s*\(\s*|COUNT\s*\(\s*)"
+        r"([A-Za-z_][\w]*)\s*\)$",
+        text,
+    )
+    if not match:
+        return text
+    field = match.group(2)
+    if "." in field:
+        return text
+    return f"{match.group(1)}{dataset}.{field})"

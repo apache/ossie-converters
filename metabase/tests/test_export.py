@@ -120,9 +120,7 @@ datasets:
       - name: id
         datatype: Integer
         expression:
-          nonportable_dialects:
-            - dialect: ANSI_SQL
-              expression: id
+          sql: id
     primary_key: [id]
 """
     assert_valid_ossie(ossie)
@@ -131,6 +129,121 @@ datasets:
     assert "/schemas/" not in table_path
     table = yaml.safe_load(files[table_path])
     assert "schema" not in table
+
+
+def test_export_reads_top_level_sql(assert_valid_ossie):
+    ossie = """
+version: 0.3.0.dev0
+name: shop
+datasets:
+  - name: orders
+    source: Shop_DB.PUBLIC.ORDERS
+    fields:
+      - name: TOTAL
+        datatype: Float
+        expression:
+          sql: TOTAL
+    metrics:
+      - name: total_revenue
+        expression:
+          sql: SUM(TOTAL)
+"""
+    assert_valid_ossie(ossie)
+    files, issues = ossie_to_metabase(ossie, database="Shop_DB")
+    measure_path = next(p for p in files if "/measures/" in p)
+    measure = yaml.safe_load(files[measure_path])
+    assert measure["definition"]["stages"][0]["aggregation"][0][0] == "sum"
+    assert not any(i.issue_type.name == "METRIC_NOT_CONVERTIBLE" for i in issues)
+
+
+def test_export_ignores_opaque_dialects(assert_valid_ossie):
+    ossie = """
+version: 0.3.0.dev0
+name: shop
+datasets:
+  - name: orders
+    source: Shop_DB.PUBLIC.ORDERS
+    fields:
+      - name: TOTAL
+        datatype: Float
+        expression:
+          sql: TOTAL
+    metrics:
+      - name: total_revenue
+        expression:
+          nonportable_dialects:
+            - dialect: BIGQUERY
+              expression: SUM(TOTAL)
+"""
+    assert_valid_ossie(ossie)
+    files, issues = ossie_to_metabase(ossie, database="Shop_DB")
+    assert not any("/measures/" in p for p in files)
+    assert any(
+        i.issue_type.name == "METRIC_NOT_CONVERTIBLE"
+        and "no SQL expression" in i.detail
+        for i in issues
+    )
+
+
+def test_export_accepts_ansi_sql_interop(assert_valid_ossie):
+    ossie = """
+version: 0.3.0.dev0
+name: shop
+datasets:
+  - name: orders
+    source: Shop_DB.PUBLIC.ORDERS
+    fields:
+      - name: TOTAL
+        datatype: Float
+        expression:
+          nonportable_dialects:
+            - dialect: ANSI_SQL
+              expression: TOTAL
+    metrics:
+      - name: total_revenue
+        expression:
+          nonportable_dialects:
+            - dialect: ANSI_SQL
+              expression: SUM(TOTAL)
+"""
+    assert_valid_ossie(ossie)
+    files, issues = ossie_to_metabase(ossie, database="Shop_DB")
+    assert any("/measures/" in p for p in files)
+    assert not any(i.issue_type.name == "METRIC_NOT_CONVERTIBLE" for i in issues)
+
+
+def test_export_root_metric_with_qualified_sql(assert_valid_ossie):
+    ossie = """
+version: 0.3.0.dev0
+name: shop
+datasets:
+  - name: orders
+    source: Shop_DB.PUBLIC.ORDERS
+    fields:
+      - name: TOTAL
+        datatype: Float
+        expression:
+          sql: TOTAL
+metrics:
+  - name: gross_revenue
+    expression:
+      sql: SUM(orders.TOTAL)
+    nonportable_extensions:
+      - vendor_name: METABASE
+        data:
+          entity: metric
+          table_id: [Shop_DB, PUBLIC, ORDERS]
+"""
+    assert_valid_ossie(ossie)
+    files, issues = ossie_to_metabase(ossie, database="Shop_DB")
+    card_path = next(p for p in files if p.startswith("collections/"))
+    card = yaml.safe_load(files[card_path])
+    assert card["type"] == "metric"
+    agg = card["dataset_query"]["stages"][0]["aggregation"][0]
+    assert agg[0] == "sum"
+    assert agg[2][2][3] == "TOTAL"
+    assert not any(i.issue_type.name == "METRIC_NOT_CONVERTIBLE" for i in issues)
+
 
 
 @pytest.mark.skipif(shutil.which("npx") is None, reason="npx not available")

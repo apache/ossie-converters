@@ -47,8 +47,10 @@ they were present on import, but does not emit Collection definition files.
   emit a `MEASURE_NOT_CONVERTIBLE` / `METRIC_NOT_CONVERTIBLE` issue and are
   omitted from the Ossie document.
 - Native SQL with `{{template tags}}` is refused.
-- MBQL is never rewritten into `OSSIE_SQL_2026`. Plain SQL is labeled with the
-  dialect already implied (`ANSI_SQL` in v1).
+- Mapped aggregates are emitted as top-level portable `sql`. Export reads
+  `sql`, then `OSSIE_SQL_2026`, then `ANSI_SQL`; other dialects are skipped.
+- Model-root metric Cards use `dataset.field` qualification; dataset-scoped
+  measures keep unqualified field names.
 - No claim of query-result equivalence with Metabase’s engine.
 - No claim of lossless round-trip for arbitrary Metabase content.
 

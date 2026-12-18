@@ -29,6 +29,8 @@ from ._common import (
     dump_yaml,
     expression_block,
     metabase_extension,
+    portable_sql,
+    qualify_aggregate_sql,
     slug_dataset_name,
     source_for,
     table_ref_parts,
@@ -170,7 +172,14 @@ def bundle_to_ossie(
     for card in bundle.metrics:
         metric = _convert_metric_card(card, dataset_name_by_key, issues)
         if metric:
-            metric.pop("_dataset", None)
+            ds_name = metric.pop("_dataset", None)
+            if ds_name:
+                expr = metric.get("expression")
+                sql = portable_sql(expr)
+                if sql:
+                    metric["expression"] = expression_block(
+                        qualify_aggregate_sql(sql, ds_name)
+                    )
             metrics.append(metric)
 
     for model_card in bundle.models:

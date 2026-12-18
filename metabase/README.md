@@ -79,7 +79,7 @@ files, issues = ossie_to_metabase(ossie_yaml, database="Shop DB")  # path -> yam
 | `semantic_type: type/PK` (Entity key) | `dataset.primary_key` |
 | `semantic_type: type/FK` (Foreign key) + `fk_target_field_id` | `relationships` (`cardinality: ManyToOne`) |
 | Measure with a simple Count/Sum/Average/Min/Max/Distinct/StandardDeviation/Variance | dataset-scoped `metric` with SQL aggregate |
-| Card `type: metric` with simple MBQL aggregate or plain native SQL | root `metric` |
+| Card `type: metric` with simple MBQL aggregate or plain native SQL | root `metric` (`dataset.field` in the expression) |
 | Metabase-only attributes | `nonportable_extensions` with `vendor_name: METABASE` |
 
 ## Out of scope (v1)
