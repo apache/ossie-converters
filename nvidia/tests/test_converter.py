@@ -285,6 +285,8 @@ def test_relationship_edits_replace_preserved_native_records() -> None:
         (";", False),
         ("\nWHERE orders.subtotal >= 200", False),
         ("\nWHERE orders.subtotal >= 200;\n", False),
+        (" WHERE EXISTS (SELECT 1 UNION ALL SELECT 2)", False),
+        (" WHERE orders.subtotal IN (SELECT MAX(x) FROM t GROUP BY k)", False),
         ("", True),
     ],
 )
@@ -325,6 +327,12 @@ def test_edited_relationship_updates_the_generated_metric_join(
         ("", " AND orders.subtotal > 0"),
         ("/* custom */ ", ""),
         ("", " GROUP BY orders.customer_id"),
+        ("", " UNION ALL SELECT 123"),
+        ("", " WHERE TRUE UNION ALL SELECT 123"),
+        ("", " WHERE 1=1 GROUP BY customers.customer_id"),
+        ("", " WHERE orders.subtotal >= 200 HAVING COUNT(DISTINCT customers.customer_id) > 1"),
+        ("", " WHERE TRUE ORDER BY 1 LIMIT 1"),
+        ("", " WHERE TRUE; SELECT 123"),
     ],
 )
 def test_edit_preserves_custom_native_sql(prefix: str, suffix: str) -> None:

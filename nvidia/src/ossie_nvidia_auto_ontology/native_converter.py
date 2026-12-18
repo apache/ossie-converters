@@ -2811,10 +2811,18 @@ def _update_generated_join(sql: str, original: str, updated: str) -> str:
     if not sql.startswith(original):
         return sql
     suffix = sql[len(original) :]
-    if suffix.strip() not in ("", ";") and not re.match(
-        r"\s+WHERE\b", suffix, re.IGNORECASE
-    ):
-        return sql
+    if suffix.strip() not in ("", ";"):
+        if not re.match(r"\s+WHERE\b", suffix, re.IGNORECASE):
+            return sql
+        # A WHERE can precede a GROUP BY or a set operation. Check the
+        # outer query only so a subquery in the predicate can still use either.
+        parsed = _parse_sql(sql)
+        if (
+            not isinstance(parsed, exp.Select)
+            or not parsed.args.get("where")
+            or not _has_only_args(parsed, _FILTER_SELECT_ARGS | {"joins"})
+        ):
+            return sql
     return updated + suffix
 
 

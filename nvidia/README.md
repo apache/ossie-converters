@@ -75,7 +75,10 @@ The same conversions are available from Python as
 When you change the single join key between two datasets on a round trip,
 the converter updates the metric join if the stored SQL matches the query
 it generated for the original key. It preserves a trailing native `WHERE`
-filter. Review custom SQL and ambiguous join paths manually after edits.
+filter when that is the only added outer clause. For example, a filter
+containing a nested `UNION` is preserved on the new join, while a top-level
+`UNION`, `GROUP BY` or `HAVING` keeps the entire original SQL unchanged.
+Review custom SQL and ambiguous join paths manually after edits.
 
 ## Loading into Auto Ontology
 
