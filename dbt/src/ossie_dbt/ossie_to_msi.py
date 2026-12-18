@@ -304,9 +304,9 @@ class OssieToMSIConverter:
             keys = set(folded(dataset.primary_key))
             for unique_key in dataset.unique_keys or []:
                 keys.update(folded(unique_key))
-            names = {f.name for f in dataset.fields or [] if f.name.casefold() in keys}
+            names = {f.name.lower() for f in dataset.fields or [] if f.name.casefold() in keys}
             stored = self._primary_entity_from_extensions(dataset.nonportable_extensions)
-            return names | ({stored} if stored else set())
+            return names | ({stored.lower()} if stored else set())
 
         primary_entity = self._primary_entity_from_extensions(main_dataset.nonportable_extensions) or (
             field_named(main_dataset, main_dataset.primary_key[0])
@@ -339,11 +339,26 @@ class OssieToMSIConverter:
                 )
             ):
                 continue
+            target_entity = field_named(target, relationship.to_columns[0])
             entity = field_named(main_dataset, relationship.from_columns[0])
+            if entity is not None and target_entity is not None and entity != target_entity:
+                # Fall back to MetricFlow's lowercase spelling only for unambiguous fields.
+                if entity.lower() != target_entity.lower() or any(
+                    sum(f.name.lower() == entity.lower() for f in ds.fields or []) != 1
+                    for ds in (main_dataset, target)
+                ):
+                    continue
+                # A case-only match cannot disambiguate two relationships, including
+                # a second one declared from the other end.
+                if sum(
+                    {rel.from_dataset, rel.to} == {main, related} for rel in self._relationships
+                ) != 1:
+                    continue
+                entity = target_entity = entity.lower()
             if (
                 entity is not None
-                and entity == field_named(target, relationship.to_columns[0])
-                and [dataset.name for dataset in datasets if dataset.name != main and entity in key_entities(dataset)]
+                and entity == target_entity
+                and [ds.name for ds in datasets if ds.name != main and entity.lower() in key_entities(ds)]
                 == [related]
             ):
                 entity_to[related] = entity
