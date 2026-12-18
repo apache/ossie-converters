@@ -685,19 +685,17 @@ def test_an_ossie_sql_concatenation_becomes_a_calculated_column():
         {
             "name": "FirstName",
             "datatype": "String",
-            "expression": make_expression("customer_name", "OSSIE_SQL_2026"),
+            "expression": {"sql": "customer_name"},
         },
         {
             "name": "LastName",
             "datatype": "String",
-            "expression": make_expression("customer_last_name", "OSSIE_SQL_2026"),
+            "expression": {"sql": "customer_last_name"},
         },
         {
             "name": "FullName",
             "datatype": "String",
-            "expression": make_expression(
-                "customer_name || ' ' || customer_last_name", "OSSIE_SQL_2026"
-            ),
+            "expression": {"sql": "customer_name || ' ' || customer_last_name"},
         },
     ]
 
@@ -706,7 +704,10 @@ def test_an_ossie_sql_concatenation_becomes_a_calculated_column():
     assert _annotation(column, "OssieExpressionDialect") == "OSSIE_SQL_2026"
 
 
-def test_an_ossie_sql_calculated_column_wins_over_a_vendor_expression():
+def test_an_ossie_sql_entry_beside_a_vendor_expression_is_opaque():
+    # apache/ossie#868: the OSSIE_SQL_2026 entry is not read, so the vendor entry is the
+    # only readable form. It is exported as a placeholder, with both entries kept as
+    # annotations, instead of the opaque text being translated.
     semantic_model = _minimal()
     field = {"name": "Label", "datatype": "String"}
     field["expression"] = {
@@ -717,9 +718,37 @@ def test_an_ossie_sql_calculated_column_wins_over_a_vendor_expression():
     }
     semantic_model["datasets"][0]["fields"].append(field)
 
-    column = _column(_table(_convert(semantic_model), "T"), "Label")
-    assert column["expression"] == "'T'[C] & \" suffix\""
-    assert _annotation(column, "OssieExpressionDialect") == "OSSIE_SQL_2026"
+    with pytest.warns(UserWarning, match="a 'BIGQUERY' expression could not be translated"):
+        bim = _convert(semantic_model)
+    column = _column(_table(bim, "T"), "Label")
+    assert column["expression"] == "BLANK()"
+    assert _annotation(column, "OssieExpressionDialect") == "BIGQUERY"
+    assert _annotation(column, "OssieExpression") == "UNSUPPORTED(c)"
+
+
+@pytest.mark.parametrize(
+    "expression",
+    [
+        {"nonportable_dialects": [{"dialect": "OSSIE_SQL_2026", "expression": "amount * 2"}]},
+        {"nonportable_dialects": [{"dialect": "OSSIE_SQL_2026", "expression": "amount"}]},
+    ],
+)
+def test_a_field_whose_only_expression_is_opaque_is_not_a_plain_column(expression):
+    # Without a readable form the field must not fall through to a sourceColumn named
+    # after the field: "amount" here would silently drop the "* 2".
+    semantic_model = _minimal()
+    semantic_model["datasets"][0]["fields"] = [
+        {"name": "amount", "datatype": "Decimal", "expression": expression}
+    ]
+
+    with pytest.warns(UserWarning, match="a 'OSSIE_SQL_2026' expression could not be translated"):
+        bim = _convert(semantic_model)
+    column = _column(_table(bim, "T"), "amount")
+    assert "sourceColumn" not in column
+    assert column["expression"] == "BLANK()"
+    assert _annotation(column, "OssieExpression") == expression["nonportable_dialects"][0][
+        "expression"
+    ]
 
 
 def _customer_name_model(expression):
@@ -1429,8 +1458,9 @@ def test_a_supported_sql_aggregate_is_translated_to_dax(sql, dax):
     assert _metric_dax(sql) == dax
 
 
-def test_an_ossie_sql_metric_is_translated_to_dax():
-    assert _metric_dax("SUM(c)", "OSSIE_SQL_2026") == "SUM('T'[C])"
+def test_an_ossie_sql_metric_entry_is_opaque_and_not_translated():
+    # apache/ossie#868: the entry is kept as a placeholder, not read as SQL.
+    assert _metric_dax("SUM(c)", "OSSIE_SQL_2026") == "BLANK()"
 
 
 def _metric_dax_for(expression):
@@ -1528,11 +1558,11 @@ def test_a_non_string_portable_sql_form_is_rejected():
     [
         (
             [
-                {"dialect": "BIGQUERY", "expression": "SUM(c + c)"},
-                {"dialect": "OSSIE_SQL_2026", "expression": "SUM(c)"},
+                {"dialect": "BIGQUERY", "expression": "SUM(c)"},
+                {"dialect": "OSSIE_SQL_2026", "expression": "MIN(c)"},
             ],
             "SUM('T'[C])",
-            "OSSIE_SQL_2026",
+            "BIGQUERY",
         ),
         (
             [
@@ -1652,7 +1682,9 @@ def _sql_form(expression):
     return {"sql": text}
 
 
-@pytest.mark.parametrize("form", ["ANSI_SQL", "OSSIE_SQL_2026", "sql"])
+# An OSSIE_SQL_2026 dialect entry is opaque (apache/ossie#868) and is not a form this
+# converter reads; the portable form is the top-level `sql`, covered by "sql" below.
+@pytest.mark.parametrize("form", ["ANSI_SQL", "sql"])
 def test_all_tpcds_example_metrics_translate_to_dax(form, tpcds_osi):
     ossie = tpcds_osi
     elements = [field for dataset in ossie["datasets"] for field in dataset["fields"]]
@@ -2301,6 +2333,101 @@ def test_portable_cardinality_is_inverted_when_export_unflips():
     assert relationship["toCardinality"] == "many"
 
 
+def _flipped_sales_calendar(cardinality, from_table="Sales", to_table="Calendar"):
+    columns = {"Sales": "OrderDate", "Calendar": "Date"}
+    osi = {
+        "name": "flip",
+        "datasets": [
+            {
+                "name": name,
+                "source": name.lower(),
+                "fields": [{"name": column, "expression": make_expression("c", "ANSI_SQL")}],
+            }
+            for name, column in columns.items()
+        ],
+        "relationships": [
+            {
+                "name": "Sales_OrderDate_to_Calendar_Date",
+                "from": from_table,
+                "to": to_table,
+                "from_columns": [columns[from_table]],
+                "to_columns": [columns[to_table]],
+                "cardinality": cardinality,
+            }
+        ],
+    }
+    write_stash(
+        osi["relationships"][0],
+        {
+            "name": "flipme",
+            "fromCardinality": "one",
+            "toCardinality": "many",
+            "flipped": True,
+            "normalizedEndpoints": ["Sales", "OrderDate", "Calendar", "Date"],
+        },
+    )
+    return osi
+
+
+def test_portable_cardinality_that_differs_from_the_stash_is_inverted_on_unflip():
+    # Sales is now the one side; on the restored Calendar -> Sales orientation that is
+    # many/one, which the stashed one/many cannot supply.
+    relationship = _convert(_flipped_sales_calendar("OneToMany"))["model"]["relationships"][0]
+    assert (relationship["fromTable"], relationship["toTable"]) == ("Calendar", "Sales")
+    assert (relationship["fromCardinality"], relationship["toCardinality"]) == ("many", "one")
+
+
+def test_portable_cardinality_on_edited_endpoints_ignores_the_stale_flip():
+    # Endpoints reversed after import: the stash is stale, nothing is unflipped, and the
+    # declared ManyToOne applies to the live endpoints as written.
+    osi = _flipped_sales_calendar("ManyToOne", from_table="Calendar", to_table="Sales")
+    relationship = _convert(osi)["model"]["relationships"][0]
+    assert (relationship["fromTable"], relationship["toTable"]) == ("Calendar", "Sales")
+    assert (relationship["fromCardinality"], relationship["toCardinality"]) == ("many", "one")
+
+
+def test_a_portable_one_to_one_filters_in_both_directions():
+    relationship = _convert(_two_table_relationship_model(cardinality="OneToOne"))["model"][
+        "relationships"
+    ][0]
+    assert relationship["crossFilteringBehavior"] == "bothDirections"
+
+
+@pytest.mark.parametrize(
+    "cardinalities",
+    [
+        {"fromCardinality": "One", "toCardinality": "One"},
+        {"fromCardinality": "one"},
+    ],
+)
+def test_an_unedited_one_to_one_round_trip_keeps_the_source_spelling(cardinalities):
+    bim = {
+        "name": "m",
+        "model": {
+            "tables": [
+                {"name": "A", "columns": [{"name": "K", "dataType": "int64", "sourceColumn": "k"}]},
+                {"name": "B", "columns": [{"name": "K", "dataType": "int64", "sourceColumn": "k"}]},
+            ],
+            "relationships": [
+                {
+                    "name": "r",
+                    "fromTable": "A",
+                    "fromColumn": "K",
+                    "toTable": "B",
+                    "toColumn": "K",
+                    **cardinalities,
+                }
+            ],
+        },
+    }
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        osi = yaml.safe_load(convert_semantic_model_to_ossie(bim))
+        result = convert_ossie_to_semantic_model(osi)
+    assert osi["relationships"][0]["cardinality"] == "OneToOne"
+    assert result["model"]["relationships"] == bim["model"]["relationships"]
+
+
 @pytest.mark.parametrize("tmsl_type", ["binary", "variant", "automatic", "unknown"])
 def test_a_data_type_with_no_portable_equivalent_is_restored(tmsl_type):
     bim = {
@@ -2446,8 +2573,8 @@ def test_a_source_column_that_is_not_a_sql_identifier_survives(source_column):
 
 @pytest.mark.parametrize("expression", ['"Order Date"', "Order Date"])
 def test_unedited_quoted_and_legacy_unquoted_source_column_stashes_replay(expression):
-    # Both current quoted imports ('"Order Date"') and earlier unquoted imports
-    # ('Order Date') match the preserved stash and replay the unquoted column name.
+    # Older imports with either quoting style match the preserved stash and
+    # replay the unquoted column name.
     semantic_model = _minimal()
     field = semantic_model["datasets"][0]["fields"][0]
     field["expression"] = make_expression(expression, "ANSI_SQL")

@@ -98,7 +98,7 @@ def _build_parser() -> argparse.ArgumentParser:
         choices=sorted(sqlrefs.SQLGLOT_DIALECT),
         help="the warehouse the Holistics connection reads. Every `@sql` body is "
         "written in this dialect. An expression already in it is written as it stands, "
-        "and an ANSI_SQL or OSSIE_SQL_2026 one is rendered into it",
+        "and ANSI_SQL or top-level sql is rendered into it",
     )
     to_aml.add_argument(
         "--data-source-name",

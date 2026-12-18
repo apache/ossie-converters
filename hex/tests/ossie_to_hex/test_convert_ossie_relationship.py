@@ -17,7 +17,7 @@
 
 import pytest
 from inline_snapshot import snapshot
-from ossie import OssieAIContextObject, OssieNonportableExtension
+from ossie import OssieAIContextObject, OssieCardinality, OssieNonportableExtension
 
 from ossie_hex.hex import HexRelationType
 from ossie_hex.ossie_to_hex.build_assignments import build_assignments
@@ -159,6 +159,43 @@ def test_direction_to_from(ctx: ExportContext) -> None:
     assert hex_relation.target == "bar"
     assert hex_relation.type == HexRelationType.ONE_TO_MANY
     assert hex_relation.join_sql == snapshot("qoz = ${foo}.qux")
+
+
+@pytest.mark.parametrize(
+    ("cardinality", "direction", "expected_type"),
+    [
+        (None, "from_to", HexRelationType.MANY_TO_ONE),
+        (None, "to_from", HexRelationType.ONE_TO_MANY),
+        (OssieCardinality.MANY_TO_ONE, "from_to", HexRelationType.MANY_TO_ONE),
+        (OssieCardinality.MANY_TO_ONE, "to_from", HexRelationType.ONE_TO_MANY),
+        (OssieCardinality.ONE_TO_MANY, "from_to", HexRelationType.ONE_TO_MANY),
+        (OssieCardinality.ONE_TO_MANY, "to_from", HexRelationType.MANY_TO_ONE),
+        (OssieCardinality.ONE_TO_ONE, "from_to", HexRelationType.ONE_TO_ONE),
+        (OssieCardinality.ONE_TO_ONE, "to_from", HexRelationType.ONE_TO_ONE),
+    ],
+)
+def test_maps_cardinality_to_relation_type(
+    ctx: ExportContext,
+    cardinality: OssieCardinality | None,
+    direction: str,
+    expected_type: HexRelationType,
+) -> None:
+    foo = Quick.relationship(
+        "foo", "bar", "baz", ["qux"], ["qoz"], cardinality=cardinality
+    )
+    if direction == "from_to":
+        assignment = RelationshipAssignment("foo", "from_to", "bar", "baz")
+    else:
+        assignment = RelationshipAssignment("foo", "to_from", "baz", "bar")
+    ctx.assignment.set_for_relationship(assignment)
+
+    result = convert_ossie_relationship(foo, ctx=ctx)
+
+    assert result is not None
+    assert len(result) == 1
+    hex_relation, _ = result[0]
+    assert hex_relation.type == expected_type
+    assert not ctx.problems
 
 
 def test_reports_missing_source_model() -> None:
