@@ -18,7 +18,7 @@
 """Deterministic YAML output.
 
 Keys are emitted in construction order rather than sorted, so the emitted
-document reads in the order the spec documents it (``concept``, ``type``,
+document reads in the order the spec documents it (``name``, ``type``,
 ``description``, ...). Nothing time- or environment-dependent enters the output:
 converting the same CSN and overlay twice produces byte-identical YAML.
 """

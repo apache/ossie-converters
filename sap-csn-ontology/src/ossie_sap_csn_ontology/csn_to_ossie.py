@@ -649,7 +649,7 @@ def convert(model: CsnModel, curation: Curation | None = None) -> Conversion:
 
 def _render_value_type(conversion: Conversion, spec: ValueTypeSpec) -> dict[str, Any]:
     rendered: dict[str, Any] = {
-        "concept": conversion.curation.value_type_name(spec.derived_name),
+        "name": conversion.curation.value_type_name(spec.derived_name),
         "type": "ValueType",
     }
     if spec.description:
@@ -673,7 +673,7 @@ def _render_relationship(plan: RelationshipPlan) -> dict[str, Any]:
 
 
 def _render_concept(plan: ConceptPlan) -> dict[str, Any]:
-    rendered: dict[str, Any] = {"concept": plan.name, "type": "EntityType"}
+    rendered: dict[str, Any] = {"name": plan.name, "type": "EntityType"}
     if plan.description:
         rendered["description"] = plan.description
     if plan.extends:
@@ -709,7 +709,7 @@ def render(conversion: Conversion, *, name: str | None = None, description: str 
     if model_description:
         document["description"] = model_description
 
-    document["ontology"] = [
+    document["concepts"] = [
         _render_value_type(conversion, spec) for spec in conversion.value_types.values()
     ] + [_render_concept(plan) for plan in conversion.concepts]
 

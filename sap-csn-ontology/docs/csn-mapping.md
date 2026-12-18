@@ -30,6 +30,8 @@ Conformance to SAP's CSN Interop Effective specification is not checked, and the
 fixtures are not CSN Interop Effective documents.
 **Target format.** The ontology layer of the Apache Ossie specification
 (`ontology/ontology.json`, v0.3.0.dev0, as pinned by the `ossie` submodule of this repository).
+The `concepts` list declares each entity or value type by `name`. Relationship
+roles and concept mappings refer to those names with `concept`.
 
 ## 0 · Two inputs, one output
 
@@ -66,7 +68,7 @@ built-in.
 ```
 
 ```yaml
-- concept: BusinessPartnerCategory
+- name: BusinessPartnerCategory
   type: ValueType
   extends: [ String ]
   requires:
@@ -110,7 +112,7 @@ part of a check-table domain that is schema — its shape constraint — and lea
 the population to arrive through an ontology mapping.
 
 ```yaml
-- concept: CountryCode
+- name: CountryCode
   type: ValueType
   description: "Country key. DDIC domain LAND1 (CHAR 3), check table T005. CSN length 3."
   extends: [ String ]
@@ -137,7 +139,7 @@ reference scheme.
   (`"Entity.part"`) stating that each part must exist.
 
 ```yaml
-- concept: CustomerSalesArea
+- name: CustomerSalesArea
   type: EntityType
   identify_by: [ customer, sales_org, channel, division ]
   requires:
@@ -225,7 +227,7 @@ up as a to-one association from the parent whose `ON` condition equates the
 is the tell — a plain foreign key points at the target's key.
 
 ```yaml
-- concept: Customer
+- name: Customer
   type: EntityType
   extends: [ BusinessPartner ]
   derived_by:

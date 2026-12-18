@@ -44,16 +44,16 @@ def test_generated_matches_the_expected_ontology(generated, expected):
 
 
 def test_every_expected_concept_is_generated(generated, expected):
-    assert {c["concept"] for c in generated["ontology"]} == {
-        c["concept"] for c in expected["ontology"]
+    assert {c["name"] for c in generated["concepts"]} == {
+        c["name"] for c in expected["concepts"]
     }
 
 
 def test_relationships_match_concept_by_concept(generated, expected):
     def relationships(document):
         return {
-            component["concept"]: {r["name"] for r in component.get("relationships", [])}
-            for component in document["ontology"]
+            component["name"]: {r["name"] for r in component.get("relationships", [])}
+            for component in document["concepts"]
         }
 
     assert relationships(generated) == relationships(expected)

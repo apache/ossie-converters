@@ -35,10 +35,10 @@ def build(definitions: dict, curation: dict | None = None) -> dict:
 
 
 def concept(document: dict, name: str) -> dict:
-    for component in document["ontology"]:
-        if component["concept"] == name:
+    for component in document["concepts"]:
+        if component["name"] == name:
             return component
-    raise AssertionError(f"no concept {name!r} in {[c['concept'] for c in document['ontology']]}")
+    raise AssertionError(f"no concept {name!r} in {[c['name'] for c in document['concepts']]}")
 
 
 def relationship(document: dict, concept_name: str, name: str) -> dict:
@@ -170,7 +170,7 @@ class TestDomainsBecomeValueTypes:
                 "s.B": entity({"Other": string_element(10, key=True, label="Customer Number")}),
             }
         )
-        assert [c["concept"] for c in document["ontology"]].count("CustomerNumber") == 1
+        assert [c["name"] for c in document["concepts"]].count("CustomerNumber") == 1
 
     def test_disagreeing_domains_of_the_same_name_are_reported(self):
         from ossie_sap_csn_ontology import convert, parse_csn
@@ -1129,8 +1129,8 @@ TEMPORAL_AND_BINARY = {
 def test_value_types_extend_only_ontology_builtins():
     document = build(TEMPORAL_AND_BINARY)
     assert concept(document, "ChangedAt")["extends"] == ["DateTime"]
-    declared = {c["concept"] for c in document["ontology"]}
-    for component in document["ontology"]:
+    declared = {c["name"] for c in document["concepts"]}
+    for component in document["concepts"]:
         assert set(component.get("extends", [])) <= ONTOLOGY_BUILTINS | declared, component
 
 
@@ -1195,12 +1195,12 @@ def test_named_scalar_types_are_the_role_of_their_elements_and_of_identifying_re
         },
         {"value_types": {"Code": {"rename": "PartnerCode"}}},
     )
-    declared = {c["concept"] for c in document["ontology"]}
+    declared = {c["name"] for c in document["concepts"]}
     assert "PartnerCode" in declared
     assert relationship(document, "Parent", "id")["roles"] == [{"concept": "PartnerCode"}]
     assert relationship(document, "Child", "parent_id")["roles"] == [{"concept": "PartnerCode"}]
     assert relationship(document, "Child", "parent")["roles"] == [{"concept": "PartnerCode"}]
-    for component in document["ontology"]:
+    for component in document["concepts"]:
         for rel in component.get("relationships", []):
             assert {r["concept"] for r in rel.get("roles", [])} <= declared, rel
 
