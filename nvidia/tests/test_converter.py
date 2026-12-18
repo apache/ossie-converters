@@ -22,6 +22,7 @@ from __future__ import annotations
 import json
 import subprocess
 import sys
+import warnings
 from copy import deepcopy
 from pathlib import Path
 from typing import Any
@@ -290,6 +291,7 @@ def test_relationship_edits_replace_preserved_native_records() -> None:
         ("", True),
     ],
 )
+@pytest.mark.filterwarnings("error::UserWarning")
 def test_edited_relationship_updates_the_generated_metric_join(
     suffix: str, use_ids: bool
 ) -> None:
@@ -331,6 +333,9 @@ def test_edited_relationship_updates_the_generated_metric_join(
         ("", " WHERE TRUE UNION ALL SELECT 123"),
         ("", " WHERE 1=1 GROUP BY customers.customer_id"),
         ("", " WHERE orders.subtotal >= 200 HAVING COUNT(DISTINCT customers.customer_id) > 1"),
+        ("", " ORDER BY 1"),
+        ("", " LIMIT 1"),
+        ("", " JOIN regions r ON r.id = customers.region_id"),
         ("", " WHERE TRUE ORDER BY 1 LIMIT 1"),
         ("", " WHERE TRUE; SELECT 123"),
     ],
@@ -341,11 +346,28 @@ def test_edit_preserves_custom_native_sql(prefix: str, suffix: str) -> None:
     analysis["sql"] = prefix + analysis["sql"] + suffix
     exported = yaml.safe_load(convert_auto_ontology_to_ossie(yaml.safe_dump(native)))
     _add_field(exported, "orders", "bill_to_id")
-    exported["relationships"][0]["from_columns"] = ["bill_to_id"]
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", UserWarning)
+        unchanged = yaml.safe_load(
+            convert_ossie_to_auto_ontology(yaml.safe_dump(exported))
+        )
+    assert unchanged["semantic_layer"]["custom_analyses"][0]["sql"] == analysis["sql"]
 
-    edited = yaml.safe_load(convert_ossie_to_auto_ontology(yaml.safe_dump(exported)))
+    exported["relationships"][0]["from_columns"] = ["bill_to_id"]
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always", UserWarning)
+        edited = yaml.safe_load(convert_ossie_to_auto_ontology(yaml.safe_dump(exported)))
 
     assert edited["semantic_layer"]["custom_analyses"][0]["sql"] == analysis["sql"]
+    if prefix:  # Cannot identify the old generated join in arbitrary SQL.
+        assert not caught
+    else:
+        assert len(caught) == 1
+        assert caught[0].category is UserWarning
+        message = str(caught[0].message)
+        assert "revenue_per_customer" in message
+        assert "previous join key" in message
+        assert "SELECT" not in message
 
 
 def test_relationship_deletion_removes_preserved_native_records() -> None:
@@ -1204,6 +1226,7 @@ def test_the_join_a_table_pair_keeps_is_its_widest_relationship() -> None:
     }
 
 
+@pytest.mark.filterwarnings("error::UserWarning")
 def test_a_relationship_added_beside_a_native_join_keeps_that_join() -> None:
     native = yaml.safe_load(_auto_ontology_yaml())
     ossie = yaml.safe_load(convert_auto_ontology_to_ossie(yaml.safe_dump(native)))

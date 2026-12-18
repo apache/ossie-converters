@@ -24,6 +24,7 @@ import json
 import os
 import re
 import sys
+import warnings
 from collections import Counter, defaultdict
 from collections.abc import Iterable, Mapping, Set
 from copy import deepcopy
@@ -606,7 +607,7 @@ def convert_ossie_to_auto_ontology(
                 updated = _wrap_expression(
                     physical, name, refs, datasets, relationships
                 )
-                full_sql = _update_generated_join(full_sql, original, updated)
+                full_sql = _update_generated_join(full_sql, original, updated, name)
         referenced_column_ids = _sql_column_ids(
             physical, None, refs, datasets, column_ids
         )
@@ -2806,24 +2807,31 @@ def _wrap_expression(
     return f"SELECT {stripped} AS {_quote_identifier(name)} FROM {from_sql}{suffix}"
 
 
-def _update_generated_join(sql: str, original: str, updated: str) -> str:
-    """Only replace SQL matching the old generated query, keeping native filters."""
-    if not sql.startswith(original):
+def _update_generated_join(
+    sql: str, original: str, updated: str, metric_name: str
+) -> str:
+    """Replace a known generated join, or flag a retained key for review."""
+    if original == updated or not sql.startswith(original):
         return sql
     suffix = sql[len(original) :]
-    if suffix.strip() not in ("", ";"):
-        if not re.match(r"\s+WHERE\b", suffix, re.IGNORECASE):
-            return sql
-        # A WHERE can precede a GROUP BY or a set operation. Check the
-        # outer query only so a subquery in the predicate can still use either.
+    if suffix.strip() in ("", ";"):
+        return updated + suffix
+    if re.match(r"\s+WHERE\b", suffix, re.IGNORECASE):
+        # Only inspect the outer query. A nested predicate can use other clauses.
         parsed = _parse_sql(sql)
         if (
-            not isinstance(parsed, exp.Select)
-            or not parsed.args.get("where")
-            or not _has_only_args(parsed, _FILTER_SELECT_ARGS | {"joins"})
+            isinstance(parsed, exp.Select)
+            and parsed.args.get("where")
+            and _has_only_args(parsed, _FILTER_SELECT_ARGS | {"joins"})
         ):
-            return sql
-    return updated + suffix
+            return updated + suffix
+    warnings.warn(
+        f"Metric {metric_name!r} still uses the previous join key after a "
+        "relationship change. Review the preserved custom SQL before importing.",
+        UserWarning,
+        stacklevel=3,
+    )
+    return sql
 
 
 def _expression_from_sql(sql: str) -> str:
