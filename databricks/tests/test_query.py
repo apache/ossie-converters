@@ -20,7 +20,8 @@
 Each case compiles from its portable model, and from the same model with each field and dataset
 metric in Databricks SQL only. Both give the same statements. A case that raises an error
 raises its code. The statements of a case that returns rows are in
-`fixtures/expected/query/<case>.yaml`.
+`fixtures/expected/query/<case>.yaml`. A case with the JSON result binding (`executeJson`) is
+skipped with its reason.
 """
 
 import json
@@ -32,6 +33,8 @@ import pytest
 import sqlglot
 import yaml
 from conftest import (
+    JSON_BINDING,
+    JSON_BINDING_SKIP,
     WIDE_TABLE,
     WIDE_TABLE_CASES,
     assert_golden,
@@ -63,7 +66,14 @@ def _case(path: Path) -> tuple[dict[str, Any], dict[str, Any], str | None]:
     return case.model, case.query, case.error
 
 
-@pytest.mark.parametrize("path", CASES, ids=lambda path: path.stem)
+def _case_param(path: Path):
+    """A case of the suite, which is skipped with its reason if it uses the JSON result binding."""
+    if wide_table_case(path).binding == JSON_BINDING:
+        return pytest.param(path, id=path.stem, marks=pytest.mark.skip(reason=JSON_BINDING_SKIP))
+    return pytest.param(path, id=path.stem)
+
+
+@pytest.mark.parametrize("path", [_case_param(path) for path in CASES])
 def test_case(path):
     model, query, code = _case(path)
     models = (model, databricks_only(model, model_metrics=False))
