@@ -61,6 +61,14 @@ and, each by a rule that makes it exact:
   ``STDEV.S`` and ``VAR.S``), SQL's sample forms return NULL: neither side produces a
   number. ``STDEV.P`` and ``VAR.P`` are refused, because SQL's population forms return 0
   for one value where DAX fails (see ``_SEMANTIC_MISMATCH``).
+* ``AVERAGEA``, ``MINA`` and ``MAXA`` over a numeric or TRUE/FALSE column, which DAX counts as
+  1 and 0. ``AVERAGEA`` is translated only over a column the model declares non-nullable: the
+  DAX documentation is ambiguous on whether a blank counts as 0 (its example averages 22/5 over
+  five rows, one of them blank, while its prose says "non-blank cells"), and a column with no
+  blanks gives the same answer under either reading. So ``AVERAGEA(col)`` is ``AVG(col)``, and a
+  boolean column is ``AVG(CASE WHEN col THEN 1 ELSE 0 END)``. ``MINA`` and ``MAXA`` skip blanks
+  and return 0 where no value is usable, so they are ``COALESCE(MIN(col), 0)`` and
+  ``COALESCE(MAX(col), 0)``.
 
 and the X-iterators over a table named directly: ``SUMX(T, e)`` -> ``SUM(e)``, likewise
 ``AVERAGEX`` (``AVG``), ``MINX`` / ``MAXX``, ``COUNTX`` (``COUNT``, not over TRUE/FALSE),
@@ -140,6 +148,18 @@ number known not to be negative, ``LN``, ``LOG10`` and ``LOG`` a number known to
 (and a base that is a positive literal other than 1), and ``POWER`` a positive base or a
 positive whole-number literal exponent. "Known" means the sign follows from the expression:
 a literal, ``ABS(...)``, or a variable bound to one. Anything else is refused.
+
+``ROUNDUP(x, d)`` rounds away from zero to ``d`` decimal places. It is translated only for a
+fixed decimal ``x`` (a ``decimal`` column, or an expression typed as one) and an integer
+literal ``d`` from 0 to 4, since a fixed decimal has four places. The result is ``CEIL`` of the
+scaled value, mirrored for a negative ``x``; a ``CASE`` picks the branch, since the spec does
+not fix the type ``SIGN`` returns. ``ROUNDUP(x, 2)`` is ``(CASE WHEN x < 0 THEN -CEIL((0 - x) *
+100) ELSE CEIL(x * 100) END) / 100``. The scaled value is exact in DECIMAL arithmetic, and the
+final division gives the nearest double, which is the type DAX documents for the result (a
+decimal number). A double or whole-number operand is refused: the reference does not settle
+how DAX rounds a double (``x * 100`` in binary floating point gives 110.00000000000001 for
+1.1), and a whole number is kept to one type. A negative ``d`` (rounding left of the decimal
+point) is refused, as ``ROUND`` refuses it.
 
 and text functions, again only for arguments that can never be BLANK (a text literal,
 ``COALESCE(x, "")``, a column that is not nullable), for the same reason: ``LEFT`` /
@@ -231,7 +251,10 @@ What is refused (and why, so the refusal is defensible)
 * ``COUNTROWS`` and ``COUNTBLANK``: both need ``COUNT(*)``, which reads no dataset, and a
   model-scoped metric whose aggregate reads no dataset has no defined grain in the spec.
   ``PERCENTILE.EXC`` (it interpolates at ``k * (n + 1)``; the spec has no exclusive
-  form), and ``AVERAGEA`` / ``MINA`` / ``MAXA`` (text counts as 0, ``TRUE`` as 1).
+  form), and ``AVERAGEA`` / ``MINA`` / ``MAXA`` over a text or date column: DAX counts other
+  text as 0, a rule that depends on how the text parses, and a date as a number. ``AVERAGEA``
+  over a column that may hold blanks (nullable, or not declared) is refused, as the
+  documentation is ambiguous on whether a blank counts as 0.
 * The ``/`` operator over anything but a non-zero literal: DAX returns Infinity or
   NaN when dividing by zero or BLANK, which has no portable form (``DIVIDE`` does).
 * ``MOD`` and ``QUOTIENT`` over a divisor that is not a nonzero literal: DAX raises an
@@ -261,9 +284,9 @@ What is refused (and why, so the refusal is defensible)
   datetime, and ``HOUR`` / ``MINUTE`` / ``SECOND`` between date-only values.
   Date arithmetic and comparisons (``[Date] + 1``), ``EDATE`` of a datetime, a time of day
   or a timestamp with a time zone, and a date that may be BLANK.
-* ``ROUND``: DAX breaks ties half away from zero, and the spec's ``ROUND`` does not say how
-  ties are broken. ``CEILING`` / ``FLOOR`` (rounding to a multiple of a significance) and
-  ``ROUNDUP``: later tiers. A math function over a value that may be BLANK.
+* ``CEILING`` / ``FLOOR`` (rounding to a multiple of a significance), and ``ROUNDUP`` over a
+  value that is not a fixed decimal, or with a ``d`` that is not an integer literal from 0 to
+  4: later tiers. A math function over a value that may be BLANK.
 * Every other function, with the reason ``_dax_catalog`` records for it (a later
   tier of this converter, a feature the specification does not define yet, or no
   portable form at all), unless a refusal table here gives it a more specific one:
@@ -354,9 +377,6 @@ _SEMANTIC_MISMATCH = {
     "so the metric has no defined grain in the spec",
     "PERCENTILE.EXC": "DAX PERCENTILE.EXC interpolates at position k * (n + 1); the spec's "
     "PERCENTILE_CONT interpolates at k * (n - 1) + 1, and has no exclusive form",
-    "AVERAGEA": "DAX AVERAGEA counts text as 0 and TRUE as 1, which SQL AVG does not",
-    "MINA": "DAX MINA counts text as 0 and TRUE as 1, which SQL MIN does not",
-    "MAXA": "DAX MAXA counts text as 0 and TRUE as 1, which SQL MAX does not",
     # DAX STDEV.P and VAR.P return an error when the column has fewer than two non-blank
     # rows (https://learn.microsoft.com/en-us/dax/stdev-p-function-dax and
     # https://learn.microsoft.com/en-us/dax/var-p-function-dax), while SQL's population
@@ -377,7 +397,8 @@ _SEMANTIC_MISMATCH = {
 #: Every DAX function this module emits a translation for.
 TRANSLATED_FUNCTIONS = frozenset(_AGGREGATES) | frozenset(
     ("ABS", "SIGN", "SQRT", "POWER", "EXP", "LN", "LOG", "LOG10", "INT", "TRUNC",
-     "ROUND", "ROUNDDOWN", "QUOTIENT", "MOD", "PI", "SIN", "COS", "TAN", "ASIN", "ACOS", "ATAN",
+     "ROUND", "ROUNDDOWN", "ROUNDUP", "QUOTIENT", "MOD", "PI", "SIN", "COS", "TAN", "ASIN", "ACOS",
+     "ATAN",
      "DEGREES", "RADIANS")
 ) | {
     "DIVIDE", "IF", "IF.EAGER", "SWITCH", "COALESCE", "BLANK", "ISBLANK",
@@ -385,7 +406,8 @@ TRANSLATED_FUNCTIONS = frozenset(_AGGREGATES) | frozenset(
     "LEFT", "RIGHT", "MID", "LEN", "UPPER", "LOWER", "CONCATENATE",
     "YEAR", "QUARTER", "MONTH", "DAY", "HOUR", "MINUTE", "SECOND", "DATE", "EDATE",
     "EOMONTH", "DATEDIFF", "WEEKDAY",
-} | frozenset(("COUNT", "DISTINCTCOUNT", "MEDIAN", "PERCENTILE.INC", "STDEV.S", "VAR.S")) | (
+} | frozenset(("COUNT", "DISTINCTCOUNT", "MEDIAN", "PERCENTILE.INC", "STDEV.S", "VAR.S",
+                                   "AVERAGEA", "MINA", "MAXA")) | (
     frozenset(("SUMX", "AVERAGEX", "MINX", "MAXX", "COUNTX", "MEDIANX", "PERCENTILEX.INC",
                "STDEVX.S", "VARX.S"))) | frozenset(("EVEN", "ISO.CEILING", "SQRTPI", "COUNTAX")) | (
     frozenset(("ISEVEN", "ISODD", "ISNUMBER", "ISNUMERIC", "ISTEXT", "ISSTRING", "ISNONTEXT",
@@ -428,6 +450,26 @@ _KIND_OF_DATATYPE = {
     "DateTimeTz": _DATETIME_TZ,
 }
 
+#: DAX AVERAGEA, MINA and MAXA by the kind of column they accept: the SQL template per kind.
+#: DAX counts TRUE as 1 and FALSE as 0. A blank in AVERAGEA is ambiguous in the documentation,
+#: so AVERAGEA takes only a column declared non-nullable (see coerced_aggregate): no blank
+#: reaches it. MINA and MAXA skip blanks. The callers add the COALESCE that gives MINA and
+#: MAXA their 0 where no value is usable.
+_COERCED_AGGREGATES = {
+    "AVERAGEA": {
+        _NUM: "AVG({c})",
+        _BOOL: "AVG(CASE WHEN {c} THEN 1 ELSE 0 END)",
+    },
+    "MINA": {
+        _NUM: "MIN({c})",
+        _BOOL: "MIN(CASE WHEN {c} IS NULL THEN NULL WHEN {c} THEN 1 ELSE 0 END)",
+    },
+    "MAXA": {
+        _NUM: "MAX({c})",
+        _BOOL: "MAX(CASE WHEN {c} IS NULL THEN NULL WHEN {c} THEN 1 ELSE 0 END)",
+    },
+}
+
 _COMPARISONS = {"=": "=", "<>": "<>", "<": "<", ">": ">", "<=": "<=", ">=": ">="}
 
 
@@ -465,7 +507,9 @@ def translate_measure(expression, resolve, measures=None):
 
     ``resolve`` maps a DAX ``(table, column)`` to the Ossie ``(dataset, field,
     datatype)``, or returns None when the column does not resolve to exactly one field.
-    ``datatype`` is the field's Ossie datatype, or None when the model gives none.
+    ``datatype`` is the field's Ossie datatype, or None when the model gives none. An optional
+    fourth item is the column's ``isNullable``: False when the model declares it non-nullable,
+    True when it declares it nullable, None when it declares nothing. Only AVERAGEA reads it.
     ``measures`` maps measure names to their DAX, for expanding measure references;
     without it a measure reference is refused.
 
@@ -610,6 +654,7 @@ class _Translator:
     def call(self, node, variables):
         if self.iter_table is not None and (
             node.name in _AGGREGATES or node.name in _COLUMN_AGGREGATES
+            or node.name in _COERCED_AGGREGATES
             or node.name in _ITERATORS or node.name == "PERCENTILE.INC"
         ):
             raise _RefusedError(
@@ -630,7 +675,8 @@ class _Translator:
                     "which a field expression cannot express"
                 )
             return self.aggregate(node)
-        if node.name in _COLUMN_AGGREGATES or node.name == "PERCENTILE.INC":
+        if (node.name in _COLUMN_AGGREGATES or node.name in _COERCED_AGGREGATES
+                or node.name == "PERCENTILE.INC"):
             if self.row_table is not None:
                 raise _RefusedError(
                     f"{node.name} in a calculated column ranges over the whole table, "
@@ -638,6 +684,8 @@ class _Translator:
                 )
             if node.name == "PERCENTILE.INC":
                 return self.percentile(node, variables)
+            if node.name in _COERCED_AGGREGATES:
+                return self.coerced_aggregate(node)
             return self.column_aggregate(node)
         if node.name == "CALCULATE":
             return self.calculate(node, variables)
@@ -699,7 +747,7 @@ class _Translator:
                 f"column '{column.table}'[{column.column}] does not resolve to exactly one "
                 "dataset field"
             )
-        dataset, field, datatype = resolved
+        dataset, field, datatype = resolved[:3]
         return f"{sql_identifier(dataset)}.{sql_identifier(field)}", _column_kind(datatype)
 
     def column_aggregate(self, node):
@@ -713,6 +761,34 @@ class _Translator:
             raise _RefusedError(_aggregate_kind_reason(node.name, kind))
         text = self.filtered(template.format(c=field), node.args[0].table, node.name)
         return _Sql(text, _ATOM, nullable=True, kind=result)
+
+    def coerced_aggregate(self, node):
+        """AVERAGEA, MINA or MAXA over one column of numbers or of TRUE / FALSE.
+
+        See ``_COERCED_AGGREGATES``. MINA and MAXA return 0 where no value is usable, so
+        their result is never BLANK: the COALESCE wraps the whole aggregate, and any FILTER
+        clause stays inside it (``COALESCE((MIN(x) FILTER (WHERE ...)), 0)``).
+        """
+        if len(node.args) != 1:
+            raise _RefusedError(
+                f"{node.name} is translated only over one fully qualified column (Table[Column])"
+            )
+        templates = _COERCED_AGGREGATES[node.name]
+        field, kind = self.column_field(node, node.name)
+        if kind not in templates:
+            raise _RefusedError(_coerced_refusal(node.name, kind))
+        if node.name == "AVERAGEA" and not self._declared_not_null(node.args[0]):
+            raise _RefusedError(_AVERAGEA_MAY_BE_BLANK)
+        text = self.filtered(templates[kind].format(c=field), node.args[0].table, node.name)
+        if node.name == "AVERAGEA":
+            return _Sql(text, _ATOM, nullable=True, kind=_NUM)
+        return _Sql(f"COALESCE({text}, 0)", _ATOM, nullable=False, kind=_NUM)
+
+    def _declared_not_null(self, column):
+        """True when the model declares the column ``isNullable: false`` (the optional fourth
+        item of its resolved field; an undeclared column is not declared non-nullable)."""
+        resolved = self.resolve(column.table, column.column)
+        return resolved is not None and len(resolved) > 3 and resolved[3] is False
 
     def percentile(self, node, variables):
         """PERCENTILE.INC(column, k) -> PERCENTILE_CONT(k) WITHIN GROUP (ORDER BY column).
@@ -1161,6 +1237,17 @@ class _Translator:
                     "floating point (with no significance, or 1, it rounds up to a whole "
                     "number, which is)"
                 )
+        if node.name == "ROUNDUP":
+            # The places must be a literal from 0 to _ROUNDUP_MAX_DIGITS: a negative d rounds
+            # left of the decimal point (refused, as for ROUND), and a fixed decimal has four
+            # places, so no larger scale is needed (see _roundup).
+            digits = node.args[1]
+            if not (isinstance(digits, Number) and _INTEGER.fullmatch(digits.text)
+                    and int(digits.text) <= _ROUNDUP_MAX_DIGITS):
+                raise _RefusedError(
+                    "ROUNDUP is translated only with an integer literal number of decimal "
+                    f"places from 0 to {_ROUNDUP_MAX_DIGITS} (a fixed decimal has four)"
+                )
         if node.name in ("MOD", "QUOTIENT") and not _is_nonzero_literal(node.args[1]):
             # DAX raises an error for a zero divisor; SQL engines return NULL (or raise), so
             # the divisor must be a nonzero literal, signed or not (_is_nonzero_literal).
@@ -1174,6 +1261,12 @@ class _Translator:
             raise _RefusedError(
                 f"{node.name} of a value that may be BLANK: its BLANK behaviour is not "
                 "documented (wrap the argument in COALESCE(x, 0) to translate it)"
+            )
+        if node.name == "ROUNDUP" and args[0].number != _FIXED:
+            raise _RefusedError(
+                "ROUNDUP is translated only for a fixed decimal (a decimal column, or an "
+                "expression typed as one): the reference does not settle how a double is "
+                "rounded (x * 100 in binary floating point gives 110.00000000000001 for 1.1)"
             )
         domain = _domain_refusal(node, variables)
         if domain is not None:
@@ -1641,6 +1734,33 @@ def _round(texts, args):
     return f"ROUND({texts[0]}, {texts[1]})", _ATOM
 
 
+#: The most decimal places ROUNDUP translates: a fixed decimal has four.
+_ROUNDUP_MAX_DIGITS = 4
+
+
+def _roundup(texts, args):
+    # DAX ROUNDUP rounds away from zero. For a fixed decimal x the scaled value x * 10 ** d is
+    # exact, so CEIL of it is exact: a positive x rounds up by CEIL, and a negative one by the
+    # mirror image, -CEIL(0 - x * 10 ** d). The sign is a CASE, not SIGN, whose result type
+    # the spec does not fix. The division by 10 ** d is the one step that may leave DECIMAL,
+    # and it gives the nearest double, the type DAX documents for the result. An operand is
+    # parenthesised only where its precedence needs it: a sum or difference after `0 -`, and
+    # a sum before `* 10 ** d`.
+    digits = int(texts[1])
+    condition = _wrap(args[0], _CMP)
+    negated = _wrap(args[0], _ADD, strict=True)
+    if digits == 0:
+        return (f"CASE WHEN {condition} < 0 THEN -CEIL(0 - {negated}) "
+                f"ELSE CEIL({texts[0]}) END", _ATOM)
+    scale = 10**digits
+    value = _wrap(args[0], _MUL)
+    return (
+        f"(CASE WHEN {condition} < 0 THEN -CEIL((0 - {negated}) * {scale}) "
+        f"ELSE CEIL({value} * {scale}) END) / {scale}",
+        _ATOM,
+    )
+
+
 def _quotient(texts, args):
     # QUOTIENT returns the integer portion of the division, truncated toward zero; the
     # division is forced to be true division, as for MOD.
@@ -1693,6 +1813,7 @@ _MATH_FUNCTIONS = {
     "INT": ({1}, _call("FLOOR")),  # INT rounds down to the nearest integer
     "TRUNC": ({1, 2}, _trunc),
     "ROUND": ({2}, _round),
+    "ROUNDUP": ({2}, _roundup),  # away from zero, for a fixed decimal (see math())
     "ROUNDDOWN": ({2}, _trunc),  # toward zero, like TRUNC
     "QUOTIENT": ({2}, _quotient),
     "MOD": ({2}, _mod),
@@ -1709,7 +1830,6 @@ _MATH_FUNCTIONS = {
 
 #: Math functions refused for a semantic reason more specific than "not yet".
 _MATH_REFUSED = {
-    "ROUNDUP": "ROUNDUP (away from zero) is a later tier",
     "CEILING": "DAX CEILING rounds to a multiple of a significance, unlike SQL CEIL",
     "FLOOR": "DAX FLOOR rounds to a multiple of a significance, unlike SQL FLOOR",
 }
@@ -1988,6 +2108,25 @@ def _aggregate_kind_reason(function, kind):
         return ("DAX COUNT does not support TRUE/FALSE values, so it is not SQL COUNT over "
                 "a boolean column (COUNTA is)")
     return f"{function} over a {kind} column is not translated"
+
+
+#: AVERAGEA over a column that may hold a blank: the documentation does not settle the blank.
+_AVERAGEA_MAY_BE_BLANK = (
+    "DAX documentation is ambiguous on whether AVERAGEA counts blank rows as 0; refused for a "
+    "column that may hold blanks"
+)
+
+
+def _coerced_refusal(function, kind):
+    if kind == _UNTYPED:
+        return _aggregate_kind_reason(function, kind)
+    if kind == _TEXT:
+        return (f"{function} over a text column is not translated: DAX counts a text "
+                "representation of a number by its value and other text as 0, a rule that "
+                "depends on how the text parses, and SQL's CAST parses it differently (to "
+                "NULL, or an error)")
+    return (f"{function} is translated only over a numeric or TRUE/FALSE column, not over a "
+            f"{kind} column")
 
 
 def _integer_literal(node, function):

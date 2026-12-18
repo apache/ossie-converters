@@ -155,9 +155,16 @@ def test_the_distinctcount_rule_counts_blank_once(values, distinct):
         ("PERCENTILE.EXC('Sales'[Amount], 0.5)", "k * (n + 1)"),
         ("COUNTROWS('Sales')", "reads no dataset"),
         ("COUNTBLANK('Sales'[Amount])", "reads no dataset"),
-        ("AVERAGEA('Sales'[Amount])", "text as 0"),
-        ("MINA('Sales'[Amount])", "text as 0"),
-        ("MAXA('Sales'[Amount])", "text as 0"),
+        # AVERAGEA, MINA and MAXA over a text, date or untyped column, or a column that is not
+        # one fully qualified argument: each reason names what the translator needs.
+        ("AVERAGEA('Sales'[Customer])", "AVERAGEA over a text column is not translated"),
+        ("MINA('Sales'[Customer])", "MINA over a text column is not translated"),
+        ("MAXA('Sales'[OrderDate])", "translated only over a numeric or TRUE/FALSE column"),
+        ("AVERAGEA('Sales'[Clock])", "not over a time column"),
+        ("AVERAGEA('Sales'[Note])", "type the model does not give"),
+        ("MINA('Sales'[Amount], 1)", "one fully qualified column"),
+        ("MAXA(SUM('Sales'[Amount]))", "one fully qualified column"),
+        ("AVERAGEA('Sales'[Missing])", "does not resolve"),
         # DAX errors below two non-blank rows; SQL's population forms give 0 for one row.
         ("STDEV.P('Sales'[Amount])", "STDEV.P raises an error below two non-blank rows"),
         ("VAR.P('Sales'[Amount])", "VAR.P raises an error below two non-blank rows"),
@@ -174,3 +181,259 @@ def test_aggregates_are_refused_in_calculated_columns():
     sql, why = translate_column("MEDIAN('Orders'[Amount])", "Orders", columns)
     assert sql is None
     assert "ranges over the whole table" in why
+
+
+_LOGICAL_PAIR = "CASE WHEN {c} IS NULL THEN NULL WHEN {c} THEN 1 ELSE 0 END"
+
+
+@pytest.mark.parametrize(
+    ("dax", "sql"),
+    [
+        ("MINA('Sales'[Amount])", "COALESCE(MIN(Sales.Amount), 0)"),
+        ("MAXA('Sales'[Amount])", "COALESCE(MAX(Sales.Amount), 0)"),
+        (
+            "MINA('Sales'[Paid])",
+            "COALESCE(MIN(" + _LOGICAL_PAIR.format(c="Sales.Paid") + "), 0)",
+        ),
+        (
+            "MAXA('Sales'[Paid])",
+            "COALESCE(MAX(" + _LOGICAL_PAIR.format(c="Sales.Paid") + "), 0)",
+        ),
+        # MINA and MAXA are never BLANK, so they compose without a guard.
+        ("MAXA('Sales'[Amount]) * 2", "COALESCE(MAX(Sales.Amount), 0) * 2"),
+        (
+            "IF(MINA('Sales'[Amount]) > 10, 1, 0)",
+            "CASE WHEN COALESCE(MIN(Sales.Amount), 0) > 10 THEN 1 ELSE 0 END",
+        ),
+        (
+            "CALCULATE(MINA('Sales'[Amount]), KEEPFILTERS('Sales'[Customer] = \"a\"))",
+            "COALESCE((MIN(Sales.Amount) FILTER (WHERE COALESCE(Sales.Customer, '') "
+            "ILIKE 'a')), 0)",
+        ),
+    ],
+)
+def test_averagea_mina_and_maxa_are_translated_by_rule(dax, sql):
+    assert translate_measure(dax, resolve) == (sql, None)
+    _parses_everywhere(sql)
+
+
+def _scalar(sql, ddl, rows):
+    """Run ``SELECT sql FROM Sales`` on SQLite over ``rows``, after ``CREATE TABLE``."""
+    connection = sqlite3.connect(":memory:")
+    connection.execute(f"CREATE TABLE Sales ({ddl})")
+    marks = ", ".join("?" for _ in ddl.split(","))
+    connection.executemany(f"INSERT INTO Sales VALUES ({marks})", rows)
+    return connection.execute(f"SELECT {sql} FROM Sales").fetchone()[0]
+
+
+@pytest.mark.parametrize(
+    ("dax", "rows", "expected"),
+    [
+        # MINA and MAXA skip blanks, and return 0 where no value is usable.
+        ("MINA('Sales'[Amount])", [(5,), (None,), (3,)], 3),
+        ("MINA('Sales'[Amount])", [(-2,), (4,)], -2),
+        ("MINA('Sales'[Amount])", [(None,), (None,)], 0),
+        ("MINA('Sales'[Amount])", [], 0),
+        ("MAXA('Sales'[Amount])", [(-3,), (-1,)], -1),
+        ("MAXA('Sales'[Amount])", [(None,)], 0),
+        ("MAXA('Sales'[Amount])", [], 0),
+    ],
+)
+def test_averagea_mina_and_maxa_over_numbers_match_dax(dax, rows, expected):
+    sql, reason = translate_measure(dax, resolve)
+    assert reason is None, reason
+    assert _scalar(sql, "Amount NUMERIC", rows) == expected
+
+
+@pytest.mark.parametrize(
+    ("dax", "rows", "expected"),
+    [
+        # The only value is TRUE: the blank is skipped, so MINA is 1, not the 0 of a blank.
+        ("MINA('Sales'[Paid])", [(1,), (None,)], 1),
+        ("MINA('Sales'[Paid])", [(0,), (1,), (None,)], 0),
+        ("MINA('Sales'[Paid])", [(None,)], 0),
+        ("MAXA('Sales'[Paid])", [(0,), (None,)], 0),
+        ("MAXA('Sales'[Paid])", [(1,), (None,)], 1),
+        ("MAXA('Sales'[Paid])", [], 0),
+    ],
+)
+def test_averagea_mina_and_maxa_over_booleans_match_dax(dax, rows, expected):
+    sql, reason = translate_measure(dax, resolve)
+    assert reason is None, reason
+    assert _scalar(sql, "Paid INTEGER", rows) == expected
+
+
+@pytest.mark.parametrize(
+    ("dax", "rows", "expected"),
+    [
+        ("CALCULATE(MINA('Sales'[Amount]), KEEPFILTERS('Sales'[Amount] > 3))", [(1,), (2,)], 0),
+        # The blank row fails the filter (0 > 3 is false); 5 and 7 remain.
+        ("CALCULATE(MINA('Sales'[Amount]), KEEPFILTERS('Sales'[Amount] > 3))",
+         [(5,), (None,), (7,), (2,)], 5),
+        ("CALCULATE(MAXA('Sales'[Amount]), KEEPFILTERS('Sales'[Amount] > 3))",
+         [(5,), (None,), (7,), (2,)], 7),
+    ],
+)
+def test_averagea_mina_and_maxa_under_a_filter_match_dax(dax, rows, expected):
+    sql, reason = translate_measure(dax, resolve)
+    assert reason is None, reason
+    assert _scalar(sql, "Amount NUMERIC", rows) == expected
+
+
+_TEXT_REASON = "{name} " + (
+    "over a text column is not translated: DAX counts a text representation of a number by "
+    "its value and other text as 0, a rule that depends on how the text parses, and SQL's "
+    "CAST parses it differently (to NULL, or an error)"
+)
+_DATE_REASON = (
+    "{name} is translated only over a numeric or TRUE/FALSE column, not over a date column"
+)
+
+
+@pytest.mark.parametrize(
+    ("dax", "reason"),
+    [
+        ("AVERAGEA('Sales'[Customer])", _TEXT_REASON.format(name="AVERAGEA")),
+        ("MINA('Sales'[Customer])", _TEXT_REASON.format(name="MINA")),
+        ("MAXA('Sales'[Customer])", _TEXT_REASON.format(name="MAXA")),
+        ("MAXA('Sales'[OrderDate])", _DATE_REASON.format(name="MAXA")),
+        ("MINA('Sales'[OrderDate])", _DATE_REASON.format(name="MINA")),
+        (
+            "AVERAGEA('Sales'[Clock])",
+            "AVERAGEA is translated only over a numeric or TRUE/FALSE column, not over a time "
+            "column",
+        ),
+        (
+            "AVERAGEA('Sales'[Note])",
+            "AVERAGEA over a column whose type the model does not give is not translated "
+            "(whether DAX accepts its values cannot be checked)",
+        ),
+        (
+            "MINA('Sales'[Amount], 1)",
+            "MINA is translated only over one fully qualified column (Table[Column])",
+        ),
+        (
+            "MAXA(SUM('Sales'[Amount]))",
+            "MAXA is translated only over one fully qualified column (Table[Column])",
+        ),
+        (
+            "AVERAGEA('Sales'[Missing])",
+            "column 'Sales'[Missing] does not resolve to exactly one dataset field",
+        ),
+    ],
+)
+def test_averagea_mina_and_maxa_refusals_name_the_argument(dax, reason):
+    sql, why = translate_measure(dax, resolve)
+    assert sql is None
+    assert why == reason
+
+
+def test_averagea_mina_and_maxa_are_refused_in_calculated_columns_and_iterators():
+    columns = {"Amount": RowColumn("amount", None, "number")}
+    for name in ("AVERAGEA", "MINA", "MAXA"):
+        sql, why = translate_column(f"{name}('Orders'[Amount])", "Orders", columns)
+        assert sql is None
+        assert "ranges over the whole table" in why
+        sql, why = translate_measure(f"SUMX('Sales', {name}('Sales'[Amount]))", resolve)
+        assert sql is None
+        assert "nested aggregation" in why
+
+
+def resolve_not_null(table, column):
+    """Every column declared isNullable: false (the optional fourth item of a resolved field)."""
+    found = resolve(table, column)
+    return None if found is None else (*found, False)
+
+
+def resolve_nullable(table, column):
+    """Every column declared nullable (isNullable: true)."""
+    found = resolve(table, column)
+    return None if found is None else (*found, True)
+
+
+@pytest.mark.parametrize(
+    ("dax", "sql"),
+    [
+        ("AVERAGEA('Sales'[Amount])", "AVG(Sales.Amount)"),
+        ("AVERAGEA('Sales'[Paid])", "AVG(CASE WHEN Sales.Paid THEN 1 ELSE 0 END)"),
+        ("AVERAGEA('Order Lines'[Qty])", 'AVG("Order Lines".Qty)'),
+        # A declared non-nullable AVERAGEA is still a BLANK when there are no rows.
+        ("AVERAGEA('Sales'[Amount]) + 1", "COALESCE(AVG(Sales.Amount), 0) + 1"),
+        ("AVERAGEA('Sales'[Amount]) > 1", "COALESCE(AVG(Sales.Amount), 0) > 1"),
+        (
+            "CALCULATE(AVERAGEA('Sales'[Amount]), KEEPFILTERS('Sales'[Customer] = \"a\"))",
+            "(AVG(Sales.Amount) FILTER (WHERE COALESCE(Sales.Customer, '') ILIKE 'a'))",
+        ),
+    ],
+)
+def test_averagea_over_a_declared_non_nullable_column_is_translated(dax, sql):
+    assert translate_measure(dax, resolve_not_null) == (sql, None)
+    _parses_everywhere(sql)
+
+
+@pytest.mark.parametrize(
+    ("dax", "rows", "expected"),
+    [
+        ("AVERAGEA('Sales'[Amount])", [(1,), (20,)], 10.5),
+        ("AVERAGEA('Sales'[Amount])", [], None),
+        ("AVERAGEA('Sales'[Amount]) + 1", [], 1),
+        ("AVERAGEA('Sales'[Amount]) + 1", [(4,)], 5.0),
+    ],
+)
+def test_averagea_over_a_declared_non_nullable_number_matches_dax(dax, rows, expected):
+    sql, reason = translate_measure(dax, resolve_not_null)
+    assert reason is None, reason
+    assert _scalar(sql, "Amount NUMERIC", rows) == expected
+
+
+@pytest.mark.parametrize(
+    ("dax", "rows", "expected"),
+    [
+        # TRUE is 1 and FALSE is 0: three of four are TRUE.
+        ("AVERAGEA('Sales'[Paid])", [(1,), (0,), (1,), (1,)], 0.75),
+        ("AVERAGEA('Sales'[Paid])", [], None),
+    ],
+)
+def test_averagea_over_a_declared_non_nullable_boolean_matches_dax(dax, rows, expected):
+    sql, reason = translate_measure(dax, resolve_not_null)
+    assert reason is None, reason
+    assert _scalar(sql, "Paid INTEGER", rows) == expected
+
+
+@pytest.mark.parametrize(
+    ("dax", "rows", "expected"),
+    [
+        # With no matching row AVERAGEA is BLANK; the matching rows 5 and 7 average to 6.
+        ("CALCULATE(AVERAGEA('Sales'[Amount]), KEEPFILTERS('Sales'[Amount] > 3))", [(1,), (2,)],
+         None),
+        ("CALCULATE(AVERAGEA('Sales'[Amount]), KEEPFILTERS('Sales'[Amount] > 3))",
+         [(5,), (7,), (2,)], 6.0),
+    ],
+)
+def test_averagea_over_a_declared_non_nullable_column_under_a_filter(dax, rows, expected):
+    sql, reason = translate_measure(dax, resolve_not_null)
+    assert reason is None, reason
+    assert _scalar(sql, "Amount NUMERIC", rows) == expected
+
+
+@pytest.mark.parametrize("resolver", [resolve, resolve_nullable])
+@pytest.mark.parametrize(
+    "dax", ["AVERAGEA('Sales'[Amount])", "AVERAGEA('Sales'[Paid])"]
+)
+def test_averagea_over_a_column_that_may_hold_blanks_is_refused(dax, resolver):
+    # Undeclared (resolve) and declared nullable (resolve_nullable) both may hold blanks.
+    sql, reason = translate_measure(dax, resolver)
+    assert sql is None
+    assert reason == (
+        "DAX documentation is ambiguous on whether AVERAGEA counts blank rows as 0; refused for "
+        "a column that may hold blanks"
+    )
+
+
+@pytest.mark.parametrize(
+    "dax", ["MINA('Sales'[Amount])", "MAXA('Sales'[Amount])", "MINA('Sales'[Paid])"]
+)
+def test_mina_and_maxa_do_not_need_a_declared_non_nullable_column(dax):
+    # DAX states that blanks are ignored by MINA and MAXA, so they translate over any column.
+    sql, reason = translate_measure(dax, resolve)
+    assert reason is None, reason

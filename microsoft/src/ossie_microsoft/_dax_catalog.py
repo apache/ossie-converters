@@ -52,8 +52,8 @@ emits it yet; the functions emitted today are listed in ``_dax_to_sql``. Verdict
 design classification checked against ``core-spec/expression_language.md``; a function
 is only translated once it has golden tests, and where a function's DAX semantics
 differ from SQL, or the reference does not settle them, the translator refuses it
-whatever its verdict here, with a reason of its own (``AVERAGEA``, ``COUNTROWS``,
-``STDEV.P``, ``ODD``, ``REPLACE`` and ``TODAY`` are examples). The keys of the refusal
+whatever its verdict here, with a reason of its own (``COUNTROWS``, ``STDEV.P``, ``ODD``,
+``REPLACE`` and ``TODAY`` are examples). The keys of the refusal
 tables in ``_dax_to_sql`` are the full list: ``_SEMANTIC_MISMATCH``, ``_MATH_REFUSED``,
 ``_LONG_TAIL_REFUSED``, ``_TEXT_REFUSED``, ``_DATE_REFUSED`` and ``_CONTEXT_REFUSED``.
 """

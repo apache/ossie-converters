@@ -723,7 +723,13 @@ separately, for example `SUM('Fact Sales'[Gross Sales])` becomes
 Translated: `SUM`, `AVERAGE`, `MIN`, `MAX`, `COUNTA` and `DISTINCTCOUNTNOBLANK` over one
 `Table[Column]`; `COUNT` over a typed, non-boolean column; `DISTINCTCOUNT` (BLANK counts as
 one more distinct value, so 1 is added when the column holds a NULL); `MEDIAN`,
-`PERCENTILE.INC` with a literal k, and `STDEV.S` / `VAR.S` over a numeric column (`STDEV.P`
+`PERCENTILE.INC` with a literal k, `STDEV.S` / `VAR.S` over a numeric column; `AVERAGEA` over a
+numeric or TRUE/FALSE column that the model declares non-nullable (`AVERAGEA` is `AVG`; the DAX
+documentation is ambiguous on whether a blank counts as 0, so a column that may hold blanks is
+refused); and `MINA` and `MAXA` over a numeric or TRUE/FALSE column (DAX counts TRUE as 1 and
+FALSE as 0; `MINA` and `MAXA` skip blanks and return 0 where no value is usable, as DAX documents;
+a text or date column is refused for all three, since DAX counts other text as 0 and reads text by
+its value; `STDEV.P`
 and `VAR.P` are refused: DAX raises an error below two non-blank rows, where SQL's population
 forms return 0 for one row; see [STDEV.P](https://learn.microsoft.com/en-us/dax/stdev-p-function-dax)
 and [VAR.P](https://learn.microsoft.com/en-us/dax/var-p-function-dax)); the X-iterators `SUMX`,
@@ -761,7 +767,11 @@ DAX compares text. `<`, `>` and comparisons of two text values stay DAX. `SUM`, 
 `MAX('Sales'[ShipDate]) > MAX('Sales'[OrderDate])` (dates) or a column without a datatype
 stays DAX. `ROUND(x, d)` is translated as is, since DAX and the spec both round ties half
 away from zero, for a literal `d` of at least 0 (the spec defines `d` as decimal places;
-DAX also accepts a negative `d`). `SUBSTITUTE` and `EXACT` are not translated:
+DAX also accepts a negative `d`). `ROUNDUP(x, d)` is translated for a fixed decimal `x` (a
+`decimal` column) and a literal `d` from 0 to 4, as `CEIL` of the scaled value with a `CASE` for
+the sign: `ROUNDUP([Price], 2)` -> `(CASE WHEN price < 0 THEN -CEIL((0 - price) * 100) ELSE
+CEIL(price * 100) END) / 100`. A whole number or a double is refused, since the reference does
+not settle how DAX rounds a double. `SUBSTITUTE` and `EXACT` are not translated:
 both are case-sensitive in DAX, and whether `REPLACE` or a text comparison is depends on
 the engine's collation, which the spec does not fix.
 

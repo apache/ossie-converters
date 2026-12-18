@@ -222,7 +222,10 @@ def build_ossie_document(bim_file, translate_dax=False):
     if relationships:
         semantic_model["relationships"] = relationships
 
-    resolve_field = _build_field_resolver(semantic_model["datasets"]) if translate_dax else None
+    resolve_field = (
+        _build_field_resolver(semantic_model["datasets"], _column_nullability(tables))
+        if translate_dax else None
+    )
     metrics, excluded_measures = _convert_metrics(
         metric_tables, translate_dax=translate_dax, resolve_field=resolve_field
     )
@@ -613,7 +616,17 @@ def _map_datatype(tmsl_type, format_string, scope):
 # ---------------------------------------------------------------------------
 
 
-def _build_field_resolver(datasets):
+def _column_nullability(tables):
+    """Map each TMSL (table, column) to its ``isNullable`` flag, None when it declares none."""
+    flags = {}
+    for _index, table in tables:
+        for column in table.get("columns") or []:
+            if column.get("name"):
+                flags[(table.get("name"), column["name"])] = column.get("isNullable")
+    return flags
+
+
+def _build_field_resolver(datasets, nullability=None):
     """Return a resolver mapping a DAX (table, column) to an Ossie (dataset, field, datatype).
 
     A Power BI measure addresses a column as ``'Table'[Column]`` by the model names,
@@ -621,8 +634,10 @@ def _build_field_resolver(datasets):
     resolves exactly when that dataset carries that field; anything else (an unknown
     column, a measure table, a column that was not exported) does not resolve, and the
     translator keeps the measure as DAX. The field's ``datatype`` (None when the model
-    gives none) tells the translator whether an aggregate over it is a number.
+    gives none) tells the translator whether an aggregate over it is a number. The fourth
+    item is the column's TMSL ``isNullable`` (None when undeclared), which AVERAGEA needs.
     """
+    flags = nullability or {}
     known = {}
     for dataset in datasets or []:
         dataset_name = dataset.get("name")
@@ -636,7 +651,7 @@ def _build_field_resolver(datasets):
     def resolve(table, column):
         if (table, column) not in known:
             return None
-        return table, column, known[(table, column)]
+        return table, column, known[(table, column)], flags.get((table, column))
 
     return resolve
 

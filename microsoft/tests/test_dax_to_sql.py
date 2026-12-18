@@ -880,3 +880,34 @@ def test_fixed_decimal_measure_keeps_dax_and_emits_no_rounding_warning(bim):
     assert _sql(metric) == "SUM(Sales.Amount) * 1.2"
     assert _dialects(metric) == {"DAX": "SUM('Sales'[Amount]) * 1.2"}
     assert not [w for w in caught if "Scaled Amount" in str(w.message)]
+
+
+@pytest.mark.parametrize(
+    ("nullable", "translated"),
+    [
+        # Only a column the model declares non-nullable translates AVERAGEA; the other two may
+        # hold blanks, and the documentation does not settle how a blank counts.
+        (False, "AVG(Sales.Amount)"),
+        (True, None),
+        ("undeclared", None),
+    ],
+)
+def test_averagea_follows_the_nullability_the_model_declares(bim, nullable, translated):
+    import copy
+
+    model = _bim_with_measures(bim, {"Average Amount": "AVERAGEA('Sales'[Amount])"})
+    sales = copy.deepcopy(next(t for t in model["model"]["tables"] if t["name"] == "Sales"))
+    model["model"]["tables"] = [
+        sales if t["name"] == "Sales" else t for t in model["model"]["tables"]
+    ]
+    for column in sales["columns"]:
+        if column["name"] == "Amount":
+            if nullable == "undeclared":
+                column.pop("isNullable", None)
+            else:
+                column["isNullable"] = nullable
+    document = build_ossie_document(model, translate_dax=True)
+    metric = _metric(document, "Average Amount")
+    assert _sql(metric) == translated
+    if translated is None:
+        assert _dialects(metric) == {"DAX": "AVERAGEA('Sales'[Amount])"}
