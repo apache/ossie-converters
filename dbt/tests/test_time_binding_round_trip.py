@@ -15,14 +15,16 @@
 # specific language governing permissions and limitations
 # under the License.
 
-"""Round trip of the time spine and the aggregation time dimension (apache/ossie-converters#302)."""
+"""Round trip of time spines and aggregation time dimensions (apache/ossie-converters#302, #433)."""
 
 import copy
 import json
 from typing import Any, Dict, List, Optional
 
+import pytest
 import yaml
 from metricflow_semantics.model.dbt_manifest_parser import parse_manifest_from_dbt_generated_manifest
+from metricflow_semantics.time.time_spine_source import TimeSpineSource
 from ossie import OssieNonportableExtension, OssieSemanticModel, OssieVendor
 from ossie_dbt.converter_issues import ConverterIssueType
 from ossie_dbt.msi_to_ossie import MSIToOssieConverter
@@ -133,6 +135,306 @@ class TestTimeSpineRoundTrip:
 
     def test_spine_present_is_not_reported(self):
         to_ossie, to_msi = _round_trip(_manifest([_simple_metric("units_sold", "ordered_on")]))
+        assert ConverterIssueType.TIME_SPINE_LOSS not in _issue_types(to_ossie)
+        assert ConverterIssueType.TIME_SPINE_LOSS not in _issue_types(to_msi)
+
+
+class TestLegacyTimeSpineRoundTrip:
+    """Preserve deprecated MetricFlow time spine configurations (#433)."""
+
+    @staticmethod
+    def _legacy_spine(
+        location: str = "scott.calendar",
+        column: str = "ds",
+        grain: str = "day",
+    ) -> Dict[str, Any]:
+        return {
+            "location": location,
+            "column_name": column,
+            "grain": grain,
+        }
+
+    def _manifest_with_legacy(
+        self,
+        legacy: List[Dict[str, Any]],
+        modern: Optional[List[Dict[str, Any]]] = None,
+    ) -> Dict[str, Any]:
+        manifest = _manifest(
+            [_simple_metric("units_sold", "ordered_on")],
+            spines=modern if modern is not None else [],
+        )
+        manifest["project_configuration"]["time_spine_table_configurations"] = legacy
+        return manifest
+
+    def test_legacy_time_spine_survives(self):
+        manifest = self._manifest_with_legacy([self._legacy_spine()])
+        to_ossie, to_msi = _round_trip(manifest)
+
+        spines = to_msi.output.project_configuration.time_spines
+
+        assert len(spines) == 1
+        assert spines[0].node_relation.schema_name == "scott"
+        assert spines[0].node_relation.alias == "calendar"
+        assert spines[0].node_relation.relation_name == "scott.calendar"
+        assert spines[0].primary_column.name == "ds"
+        assert spines[0].primary_column.time_granularity.value == "day"
+
+        assert ConverterIssueType.TIME_SPINE_LOSS not in _issue_types(to_ossie)
+        assert ConverterIssueType.TIME_SPINE_LOSS not in _issue_types(to_msi)
+
+    def test_returned_legacy_manifest_loads_in_metricflow(self):
+        manifest = self._manifest_with_legacy([self._legacy_spine()])
+
+        original = parse_manifest_from_dbt_generated_manifest(json.dumps(manifest))
+        _, to_msi = _round_trip(manifest)
+        returned = parse_manifest_from_dbt_generated_manifest(to_msi.output.json())
+
+        original_sources = TimeSpineSource.build_standard_time_spine_sources(original)
+        returned_sources = TimeSpineSource.build_standard_time_spine_sources(returned)
+
+        assert original_sources == returned_sources
+
+    def test_modern_spine_wins_for_same_granularity(self):
+        manifest = self._manifest_with_legacy(
+            [self._legacy_spine()],
+            modern=[SPINE],
+        )
+
+        _, to_msi = _round_trip(manifest)
+        spines = to_msi.output.project_configuration.time_spines
+
+        assert len(spines) == 1
+        assert spines[0].node_relation.relation_name == "public.calendar"
+        assert spines[0].primary_column.name == "date_day"
+
+    def test_mixed_spines_preserve_distinct_granularities(self):
+        manifest = self._manifest_with_legacy(
+            [self._legacy_spine("scott.hourly_calendar", "ts", "hour")],
+            modern=[SPINE],
+        )
+
+        _, to_msi = _round_trip(manifest)
+
+        spines = {
+            spine.primary_column.time_granularity.value: spine
+            for spine in to_msi.output.project_configuration.time_spines
+        }
+
+        assert set(spines) == {"day", "hour"}
+        assert spines["day"].node_relation.relation_name == "public.calendar"
+        assert spines["hour"].node_relation.relation_name == "scott.hourly_calendar"
+        assert spines["hour"].primary_column.name == "ts"
+
+    def test_multiple_legacy_granularities_survive(self):
+        manifest = self._manifest_with_legacy(
+            [
+                self._legacy_spine(),
+                self._legacy_spine("scott.hourly_calendar", "ts", "hour"),
+            ]
+        )
+
+        _, to_msi = _round_trip(manifest)
+
+        spines = {
+            spine.primary_column.time_granularity.value: spine
+            for spine in to_msi.output.project_configuration.time_spines
+        }
+
+        assert set(spines) == {"day", "hour"}
+        assert spines["day"].node_relation.relation_name == "scott.calendar"
+        assert spines["hour"].node_relation.relation_name == "scott.hourly_calendar"
+
+
+    def test_first_legacy_spine_wins(self):
+        manifest = self._manifest_with_legacy(
+            [
+                self._legacy_spine("scott.first_calendar"),
+                self._legacy_spine("scott.second_calendar"),
+            ]
+        )
+
+        _, to_msi = _round_trip(manifest)
+        spines = to_msi.output.project_configuration.time_spines
+
+        assert len(spines) == 1
+        assert spines[0].node_relation.relation_name == "scott.first_calendar"
+
+    @pytest.mark.parametrize(
+        "location,database,schema,alias",
+        [
+            ("analytics.scott.calendar", "analytics", "scott", "calendar"),
+            (
+                '"Analytics"."Scott"."Calendar"',
+                '"Analytics"',
+                '"Scott"',
+                '"Calendar"',
+            ),
+            ("SCOTT.CALENDAR", None, "SCOTT", "CALENDAR"),
+        ],
+        ids=["three-part", "quoted", "uppercase"],
+    )
+    def test_relation_is_preserved(self, location, database, schema, alias):
+        manifest = self._manifest_with_legacy([self._legacy_spine(location)])
+        _, to_msi = _round_trip(manifest)
+        relation = to_msi.output.project_configuration.time_spines[0].node_relation
+
+        assert relation.database == database
+        assert relation.schema_name == schema
+        assert relation.alias == alias
+        assert relation.relation_name == location
+
+    def test_modern_custom_granularities_are_preserved(self):
+        modern = copy.deepcopy(SPINE)
+        modern["custom_granularities"] = [
+            {"name": "fiscal_week", "column_name": "fiscal_week_id"}
+        ]
+
+        manifest = self._manifest_with_legacy(
+            [self._legacy_spine()],
+            modern=[modern],
+        )
+
+        _, to_msi = _round_trip(manifest)
+        spines = to_msi.output.project_configuration.time_spines
+
+        assert len(spines) == 1
+        assert spines[0].node_relation.relation_name == "public.calendar"
+
+        custom = spines[0].custom_granularities
+
+        assert len(custom) == 1
+        assert custom[0].name == "fiscal_week"
+        assert custom[0].column_name == "fiscal_week_id"
+
+    def test_normalization_does_not_mutate_input(self):
+        manifest = self._manifest_with_legacy(
+            [self._legacy_spine("scott.hourly_calendar", "ts", "hour")],
+            modern=[SPINE],
+        )
+
+        parsed = parse_manifest_from_dbt_generated_manifest(json.dumps(manifest))
+        before = parsed.project_configuration.json()
+
+        MSIToOssieConverter().convert(parsed)
+
+        assert parsed.project_configuration.json() == before
+
+    def test_shadowed_malformed_legacy_relation_is_ignored(self):
+        manifest = self._manifest_with_legacy(
+            [self._legacy_spine("unqualified_calendar")],
+            modern=[SPINE],
+        )
+
+        to_ossie, to_msi = _round_trip(manifest)
+        spines = to_msi.output.project_configuration.time_spines
+
+        assert len(spines) == 1
+        assert spines[0].node_relation.relation_name == "public.calendar"
+        assert ConverterIssueType.TIME_SPINE_LOSS not in _issue_types(to_ossie)
+        assert ConverterIssueType.TIME_SPINE_LOSS not in _issue_types(to_msi)
+
+
+    @pytest.mark.parametrize(
+        "location",
+        [
+            "calendar",
+            "",
+            "a.b.c.d",
+            '"my.schema"."my.calendar"',
+        ],
+    )
+    def test_native_relation_error_parity(self, location):
+        manifest = self._manifest_with_legacy(
+            [self._legacy_spine(location)]
+        )
+
+        original = parse_manifest_from_dbt_generated_manifest(
+            json.dumps(manifest)
+        )
+
+        with pytest.raises(RuntimeError) as native_error:
+            TimeSpineSource.build_standard_time_spine_sources(original)
+
+        with pytest.raises(RuntimeError) as converter_error:
+            MSIToOssieConverter().convert(original)
+
+        assert str(native_error.value) == str(converter_error.value)
+
+    def test_repeated_round_trip_is_stable(self):
+        manifest = self._manifest_with_legacy(
+            [
+                self._legacy_spine(),
+                self._legacy_spine(
+                    "scott.hourly_calendar", "ts", "hour"
+                ),
+            ]
+        )
+
+        # Exercise a legacy-only manifest with no modern field.
+        manifest["project_configuration"].pop("time_spines")
+
+        first_ossie, first_msi = _round_trip(manifest)
+
+        second_ossie, second_msi = _round_trip(
+            json.loads(first_msi.output.json())
+        )
+
+        first_config = first_msi.output.project_configuration
+        second_config = second_msi.output.project_configuration
+
+        assert len(first_config.time_spines) == 2
+        assert first_config.time_spine_table_configurations == []
+        assert second_config.time_spine_table_configurations == []
+
+        assert first_config.time_spines == second_config.time_spines
+
+        for result in (
+            first_ossie,
+            first_msi,
+            second_ossie,
+            second_msi,
+        ):
+            assert ConverterIssueType.TIME_SPINE_LOSS not in _issue_types(result)
+
+    def test_mixed_configuration_preserves_effective_sources(self):
+        modern = copy.deepcopy(SPINE)
+        modern["custom_granularities"] = [
+            {"name": "fiscal_week", "column_name": "fiscal_week_id"}
+        ]
+
+        manifest = self._manifest_with_legacy(
+            [
+                self._legacy_spine(),
+                self._legacy_spine(
+                    "scott.hourly_calendar", "ts", "hour"
+                ),
+                self._legacy_spine(
+                    "scott.other_hourly_calendar", "other_ts", "hour"
+                ),
+            ],
+            modern=[modern],
+        )
+
+        original = parse_manifest_from_dbt_generated_manifest(
+            json.dumps(manifest)
+        )
+
+        to_ossie, to_msi = _round_trip(manifest)
+
+        returned = parse_manifest_from_dbt_generated_manifest(
+            to_msi.output.json()
+        )
+
+        original_sources = TimeSpineSource.build_standard_time_spine_sources(
+            original
+        )
+        returned_sources = TimeSpineSource.build_standard_time_spine_sources(
+            returned
+        )
+
+        assert len(original_sources) == 2
+        assert original_sources == returned_sources
+
         assert ConverterIssueType.TIME_SPINE_LOSS not in _issue_types(to_ossie)
         assert ConverterIssueType.TIME_SPINE_LOSS not in _issue_types(to_msi)
 

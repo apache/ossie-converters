@@ -115,12 +115,20 @@ A metric is placed in the view of the first dataset it qualifies a column with (
 ## Dialect selection
 
 For each field and metric the converter prefers the `BIGQUERY` dialect expression,
-then `ANSI_SQL`, then `OSSIE_SQL_2026`. A nonblank primary `expression.sql`
-supplies the `OSSIE_SQL_2026` expression and takes precedence over a conflicting
-tagged entry of that dialect. It also supports expressions with only `sql`.
+then `ANSI_SQL`, then top-level `expression.sql` (portable `OSSIE_SQL_2026`).
+Only that last form gets the portable weekday rewrite. An `OSSIE_SQL_2026`
+entry in `nonportable_dialects` is opaque. The converter warns and skips
+a field or metric whose only expression is such an entry.
+
 `BIGQUERY` expressions are read as BigQuery. `ANSI_SQL` and `OSSIE_SQL_2026`
 use ANSI-style SQL. The portable reader takes the unit first in `DATEDIFF`,
 including when the end column is named `day` or `month`.
+In `ANSI_SQL`, a call such as `DATEDIFF(week, start_date, day)` could put
+the unit first or last. The converter warns and uses top-level `sql` if
+available. Otherwise it skips the field or metric. An explicit `BIGQUERY`
+expression still takes precedence. Quoting a column resolves the ambiguity:
+`DATEDIFF(week, start_date, "day")` reads the column `day` and counts weeks,
+while `DATEDIFF("week", start_date, DAY)` reads the column `week` and counts days.
 For example, `"Customer ID"` is an identifier in ANSI and a string literal in
 BigQuery, `DATE_TRUNC('month', d)` becomes `DATE_TRUNC(d, MONTH)`,
 `DATEADD(day, 7, d)` becomes `DATE_ADD(d, INTERVAL 7 DAY)`, and
@@ -138,6 +146,8 @@ from a field that just selects that column, not from a computed field of the
 same name. A `DATEDIFF` between a Date and a DateTime becomes `DATETIME_DIFF`
 with the Date cast to `DATETIME`; mixing either with a DateTimeTz is left
 as-is with a warning.
+Portable `EXTRACT(DAYOFWEEK FROM d)` and `DATE_PART('dayofweek', d)` map
+BigQuery's Sunday-first weekday to Monday = 1 through Sunday = 7.
 A portable function with no BigQuery spelling is emitted as-is with a warning.
 Blank expressions are ignored, so a blank tagged entry falls back to the next
 supported expression. If only unsupported or blank dialect entries remain, the

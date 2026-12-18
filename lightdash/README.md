@@ -163,7 +163,7 @@ format stores in the extension (`sql_filter`, `group_details`,
 Lightdash SQL is written for the project's warehouse, so `import --dialect`
 labels the emitted expressions with that warehouse's Ossie dialect
 (`BIGQUERY`, `SNOWFLAKE`, `DATABRICKS`). For a warehouse without an Ossie
-dialect, such as Postgres or Redshift, keep the default `ANSI_SQL`. Lightdash
+dialect, keep the default `ANSI_SQL`. Lightdash
 records which warehouse a project runs on, not which SQL subset an expression
 uses, so the converter doesn't write the portable top-level `sql` on its own.
 For a project whose SQL is written in the portable language, pass
@@ -184,6 +184,15 @@ parts, function names, literals, comments, and already-qualified references
 are unchanged. A reference inside a nested query keeps its own scope. If
 parsing fails, the SQL keeps its bare names and a `COLUMN_QUALIFICATION_SKIPPED`
 issue identifies the field or metric. Review that expression manually.
+
+For `export --dialect POSTGRES`, the converter rewrites top-level
+`EXTRACT(DAYOFWEEK FROM d)` and `DATE_PART('dayofweek', d)` to use
+PostgreSQL's `isodow` part (Monday = 1, Sunday = 7). An explicit PostgreSQL
+expression still wins. Warehouse expressions keep their original text.
+
+With `export --dialect POSTGRES`, portable `ROUND(x, d)` casts the value to
+unbounded `NUMERIC` because PostgreSQL has no two-argument floating-point
+overload. One-argument calls and explicit PostgreSQL expressions are unchanged.
 
 ## Input shape
 

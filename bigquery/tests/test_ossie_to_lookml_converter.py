@@ -47,7 +47,8 @@ def _ansi(expr, dialect="ANSI_SQL"):
 
 
 def _field(name, expr=None, is_time=None, datatype=None, label=None, description=None, dialect="ANSI_SQL"):
-    field = {"name": name, "expression": _ansi(expr or name, dialect)}
+    expression = {"sql": expr or name} if dialect is None else _ansi(expr or name, dialect)
+    field = {"name": name, "expression": expression}
     if is_time is not None:
         field["dimension"] = {"is_time": is_time}
     if datatype is not None:
@@ -231,12 +232,13 @@ class TestExtractExpression:
         assert _extract_expression(expression, "f") == ("preferred_column", dialect)
 
     @pytest.mark.parametrize("primary", [None, "", "   "])
-    def test_unusable_primary_sql_falls_back_to_tagged_portable_sql(self, primary):
+    def test_unusable_primary_sql_cannot_be_replaced_by_an_opaque_entry(self, primary):
         expression = {
             "sql": primary,
             "nonportable_dialects": [{"dialect": "OSSIE_SQL_2026", "expression": "legacy_column"}],
         }
-        assert _extract_expression(expression, "f") == ("legacy_column", "OSSIE_SQL_2026")
+        with pytest.warns(UserWarning, match="no usable BigQuery-compatible expression"):
+            assert _extract_expression(expression, "f") == (None, None)
 
     @pytest.mark.parametrize("blank", ["", "   "])
     @pytest.mark.parametrize("dialect", ["BIGQUERY", "ANSI_SQL"])
@@ -276,14 +278,15 @@ class TestExtractExpression:
         expression = {"nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": "x"}]}
         assert _extract_expression(expression, "f") == ("x", "ANSI_SQL")
 
-    def test_falls_back_to_ossie_sql_after_ansi(self):
+    def test_opaque_and_unsupported_entries_warn_and_skip(self):
         expression = {
             "nonportable_dialects": [
                 {"dialect": "OSSIE_SQL_2026", "expression": "ossie_expr"},
                 {"dialect": "SNOWFLAKE", "expression": "snow_expr"},
             ]
         }
-        assert _extract_expression(expression, "f") == ("ossie_expr", "OSSIE_SQL_2026")
+        with pytest.warns(UserWarning, match="no usable BigQuery-compatible expression"):
+            assert _extract_expression(expression, "f") == (None, None)
 
     def test_unsupported_only_warns_and_skips(self):
         expression = {"nonportable_dialects": [{"dialect": "SNOWFLAKE", "expression": "x"}]}
@@ -1191,18 +1194,98 @@ class TestSourceDialects:
         portable = {"name": "value", "expression": {"sql": function}}
         assert self._view(portable) == self._view(_field("value", expr=function))
 
+    @pytest.mark.parametrize("end", ["day", "d", "MONTH", "hour"])
+    def test_ambiguous_ansi_datediff_skips_field(self, end):
+        span = _field("span", expr=f"datediff(week, start_date, {end})")
+        with pytest.warns(UserWarning, match="Skipping .*span.*ANSI_SQL.*DATEDIFF"):
+            view = convert_ossie_to_lookml(_model([_dataset("t", [_field("start_date"), span])]))
+        assert "dimension: span" not in view
+        assert "dimension: start_date" in view
+
+    @pytest.mark.parametrize("column", ["day", "Month", "year", "hour"])
+    def test_ansi_datediff_quoted_end_is_a_column(self, column):
+        span = _field("span", expr=f'DATEDIFF(week, start_date, "{column}")')
+        span["expression"]["sql"] = "42"
+        fields = [_field("start_date", datatype="Date"), _field(column, datatype="Date"), span]
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            view = convert_ossie_to_lookml(_model([_dataset("t", fields)]))
+        assert f"sql: DATE_DIFF(${{TABLE}}.`{column}`, ${{TABLE}}.start_date, WEEK(MONDAY)) ;;" in view
+
+    def test_ansi_datediff_quoted_first_column_keeps_unit_last(self):
+        span = _field("span", expr='DATEDIFF("week", start_date, DAY)')
+        fields = [_field("start_date", datatype="Date"), _field("week", datatype="Date"), span]
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            view = convert_ossie_to_lookml(_model([_dataset("t", fields)]))
+        assert "sql: DATE_DIFF(${TABLE}.`week`, ${TABLE}.start_date, DAY) ;;" in view
+
+    def test_ansi_datediff_both_unit_names_quoted_still_skips(self):
+        span = _field("span", expr='DATEDIFF("week", start_date, "day")')
+        with pytest.warns(UserWarning, match="Skipping .*span.*ANSI_SQL.*DATEDIFF"):
+            view = convert_ossie_to_lookml(_model([_dataset("t", [_field("start_date"), span])]))
+        assert "dimension: span" not in view
+
+    def test_ambiguous_ansi_datediff_cannot_fall_back_to_an_opaque_entry(self):
+        span = _field("span", expr="DATEDIFF(week, start_date, day)")
+        span["expression"]["sql"] = "  "
+        span["expression"]["nonportable_dialects"].append(
+            {"dialect": "OSSIE_SQL_2026", "expression": "42"}
+        )
+        with pytest.warns(UserWarning, match="Skipping .*span.*ANSI_SQL.*DATEDIFF"):
+            view = convert_ossie_to_lookml(_model([_dataset("t", [_field("start_date"), span])]))
+        assert "dimension: span" not in view
+
+    def test_ambiguous_ansi_datediff_in_a_metric(self):
+        ds = _dataset("t", [_field("start_date"), _field("day"), _field("week")])
+        metric = _metric("span", "SUM(DATEDIFF(week, t.start_date, day))")
+        with pytest.warns(UserWarning, match="Skipping .*span.*ANSI_SQL.*DATEDIFF"):
+            out = convert_ossie_to_lookml(_model([ds], metrics=[metric]))
+        assert "measure: span" not in out
+
+    def test_ambiguous_ansi_datediff_uses_portable_sql(self):
+        expr = "DATEDIFF(week, start_date, day)"
+        span = _field("span", expr=expr)
+        span["expression"]["sql"] = expr
+        with pytest.warns(UserWarning, match="ANSI_SQL.*DATEDIFF.*top-level sql"):
+            fields = [_field("start_date"), _field("day"), span]
+            view = convert_ossie_to_lookml(_model([_dataset("t", fields)]))
+        assert "sql: DATE_DIFF(${TABLE}.day, ${TABLE}.start_date, WEEK(MONDAY)) ;;" in view
+
+    def test_native_sql_takes_precedence_over_ambiguous_ansi_datediff(self):
+        span = _field("span", expr="DATEDIFF(week, start_date, day)")
+        span["expression"]["nonportable_dialects"].append(
+            {"dialect": "BIGQUERY", "expression": "42"}
+        )
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            assert "sql: 42 ;;" in convert_ossie_to_lookml(_model([_dataset("t", [span])]))
+
+    @pytest.mark.parametrize("expr", [
+        "DATEDIFF(end_date, start_date, DAY)",
+        "DATEDIFF(end_date, start_date)",
+        "'DATEDIFF(week, start_date, day)'",
+    ])
+    def test_unambiguous_ansi_datediff_keeps_dialect_preference(self, expr):
+        span = _field("span", expr=expr)
+        span["expression"]["sql"] = "42"
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            view = convert_ossie_to_lookml(_model([_dataset("t", [span])]))
+        assert "dimension: span" in view
+        assert "sql: 42 ;;" not in view
+
     def test_ansi_double_quotes_are_an_identifier(self):
         assert "sql: ${TABLE}.`Customer ID` ;;" in self._view(_field("cid", expr='"Customer ID"'))
 
-    def test_ansi_date_trunc_is_transpiled(self):
-        view = self._view(_field("m", expr="DATE_TRUNC('month', order_date)", dialect="OSSIE_SQL_2026"))
+    def test_portable_date_trunc_is_transpiled(self):
+        view = self._view(_field("m", expr="DATE_TRUNC('month', order_date)", dialect=None))
         assert "sql: DATE_TRUNC(${TABLE}.order_date, MONTH) ;;" in view
 
-    @pytest.mark.parametrize("dialect", ["ANSI_SQL", "OSSIE_SQL_2026"])
-    def test_ansi_date_trunc_week_uses_monday_start(self, dialect):
+    def test_ansi_date_trunc_week_uses_monday_start(self):
         with warnings.catch_warnings():
             warnings.simplefilter("error")
-            view = self._view(_field("w", expr="DATE_TRUNC('week', order_date)", dialect=dialect))
+            view = self._view(_field("w", expr="DATE_TRUNC('week', order_date)"))
         assert "sql: DATE_TRUNC(${TABLE}.order_date, WEEK(MONDAY)) ;;" in view
 
     def test_primary_sql_date_trunc_week_uses_monday_start(self):
@@ -1237,13 +1320,42 @@ class TestSourceDialects:
             in measure
         )
 
+    @pytest.mark.parametrize("expr", ["EXTRACT(DAYOFWEEK FROM d)", "DATE_PART('dayofweek', d)"])
+    def test_portable_weekday_uses_iso_numbering(self, expr):
+        field = {"name": "weekend", "expression": {"sql": f"{expr} IN (6, 7)"}}
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            view = self._view(_field("d", datatype="Date"), field)
+        assert "(MOD(EXTRACT(DAYOFWEEK FROM ${TABLE}.d) + 5, 7) + 1) IN (6, 7)" in view
+
+    @pytest.mark.parametrize("tag", ["OSSIE_SQL_2026", "ossie_sql_2026"])
+    def test_opaque_weekday_cannot_supply_a_dimension_or_measure(self, tag):
+        ds = _dataset("events", [
+            _field("d", datatype="Date"),
+            _field("weekday", expr="EXTRACT(DAYOFWEEK FROM d)", dialect=tag),
+        ])
+        metric = _metric("weekday_sum", "SUM(EXTRACT(DAYOFWEEK FROM events.d))", dialect=tag)
+        with pytest.warns(UserWarning, match="no usable BigQuery-compatible expression") as caught:
+            output = convert_ossie_to_lookml(_model([ds], metrics=[metric]))
+        assert len(caught) == 2
+        assert "dimension_group: d {" in output
+        assert "dimension: weekday {" not in output
+        assert "measure: weekday_sum {" not in output
+
+    def test_bigquery_weekday_keeps_native_numbering(self):
+        expr = "EXTRACT(DAYOFWEEK FROM d)"
+        field = _field("weekday", expr=expr, dialect="BIGQUERY")
+        field["expression"]["sql"] = expr
+        view = self._view(field)
+        assert "sql: EXTRACT(DAYOFWEEK FROM ${TABLE}.d) ;;" in view
+
     def test_bigquery_date_trunc_week_is_preserved(self):
         with warnings.catch_warnings():
             warnings.simplefilter("error")
             view = self._view(_field("w", expr="DATE_TRUNC(order_date, WEEK)", dialect="BIGQUERY"))
         assert "sql: DATE_TRUNC(${TABLE}.order_date, WEEK) ;;" in view
 
-    @pytest.mark.parametrize("dialect", ["ANSI_SQL", "OSSIE_SQL_2026"])
+    @pytest.mark.parametrize("dialect", ["ANSI_SQL", pytest.param(None, id="portable")])
     @pytest.mark.parametrize(
         "expr, sql",
         [
@@ -1422,7 +1534,7 @@ class TestSourceDialects:
         ("created_ts", "ANSI_SQL"),
         ("`created_ts`", "BIGQUERY"),
         ("`created_ts`", "ANSI_SQL"),
-        ('"created_ts"', "OSSIE_SQL_2026"),
+        ('"created_ts"', None),
     ])
     def test_pass_through_column_types_a_field_declared_before_it(self, column, dialect):
         view = self._view(

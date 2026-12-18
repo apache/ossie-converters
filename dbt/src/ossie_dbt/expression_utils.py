@@ -15,6 +15,8 @@
 # specific language governing permissions and limitations
 # under the License.
 
+import re
+from decimal import Decimal, InvalidOperation
 from typing import Optional, Set, Tuple
 
 import sqlglot
@@ -25,32 +27,6 @@ from metricflow_semantic_interfaces.type_enums import AggregationType
 
 # expr for "count all rows": MetricFlow wraps a count's expr in CASE WHEN, where a bare * is invalid
 ROW_COUNT_EXPR = "1"
-
-
-def postgres_weekday_sql(sql: str) -> str:
-    """Use PostgreSQL's ISO weekday part while preserving the rest of the portable SQL."""
-    if "dayofweek" not in sql.lower():
-        return sql
-    try:
-        tokens = sqlglot.tokenize(sql)
-    except sqlglot.errors.TokenError:
-        return sql
-    # Work backwards so that replacing a later part preserves earlier source positions.
-    for i in reversed(range(len(tokens) - 3)):
-        call, left, part, separator = tokens[i : i + 4]
-        if left.token_type != TokenType.L_PAREN or part.text.upper() != "DAYOFWEEK":
-            continue
-        if i and tokens[i - 1].token_type == TokenType.DOT:
-            continue
-        name = sql[call.start : call.end + 1].upper()
-        if name == "EXTRACT" and part.token_type == TokenType.VAR and separator.token_type == TokenType.FROM:
-            replacement = "ISODOW"
-        elif name == "DATE_PART" and part.token_type == TokenType.STRING and separator.token_type == TokenType.COMMA:
-            replacement = "'isodow'"
-        else:
-            continue
-        sql = sql[:part.start] + replacement + sql[part.end + 1:]
-    return sql
 
 
 def column_span(column: exp.Column) -> tuple[int, int] | None:
@@ -74,6 +50,121 @@ def replace_columns_in_sql(sql: str, replacements: dict[tuple[int, int], str]) -
         cursor = end
     segments.append(sql[cursor:])
     return "".join(segments)
+
+
+def postgres_weekday_sql(sql: str) -> str:
+    """Use PostgreSQL's ISO weekday part, including in portable date arithmetic."""
+    if "dayofweek" not in sql.lower():
+        return sql
+    try:
+        tokens = sqlglot.tokenize(sql)
+    except sqlglot.errors.TokenError:
+        return sql
+    original = sql
+    # Work backwards so that replacing a later part preserves earlier source positions.
+    for i in reversed(range(len(tokens) - 3)):
+        call, left, part, separator = tokens[i : i + 4]
+        if left.token_type != TokenType.L_PAREN or part.text.upper() != "DAYOFWEEK":
+            continue
+        if i and tokens[i - 1].token_type == TokenType.DOT:
+            continue
+        name = sql[call.start : call.end + 1].upper()
+        if name == "EXTRACT" and part.token_type == TokenType.VAR and separator.token_type == TokenType.FROM:
+            replacement = "ISODOW"
+        elif name == "DATE_PART" and part.token_type == TokenType.STRING and separator.token_type == TokenType.COMMA:
+            replacement = "'isodow'"
+        else:
+            continue
+        sql = sql[:part.start] + replacement + sql[part.end + 1:]
+    if sql != original and any(
+        original[sql_token.start:sql_token.end + 1].upper() in ("DATEADD", "DATEDIFF") and next_token.token_type == TokenType.L_PAREN
+        for sql_token, next_token in zip(tokens, tokens[1:])
+    ):
+        # Parse unit-first date arithmetic with the portable reader before
+        # the metric is read as PostgreSQL, where the unit looks like a column.
+        try:
+            tree = sqlglot.parse_one(sql, read="snowflake")
+            for diff in reversed(list(tree.find_all(exp.DateDiff))):
+                replacement = _postgres_calendar_diff(diff)
+                if replacement is not diff:
+                    if tree is diff:
+                        tree = replacement
+                    else:
+                        diff.replace(replacement)
+            return tree.sql(dialect="postgres")
+        except sqlglot.errors.SqlglotError:
+            return original
+    return sql
+
+
+def _postgres_calendar_diff(diff: exp.DateDiff) -> exp.Expression:
+    """Count calendar boundaries without elapsed weeks or PostgreSQL AGE calls."""
+    unit = diff.text("unit").upper()
+    if unit == "WEEK":
+        # The PostgreSQL generator divides elapsed days by seven. Align both
+        # dates to Monday first so that a Sunday to Monday counts as one.
+        for key in ("this", "expression"):
+            diff.set(key, exp.TimestampTrunc(this=diff.args[key], unit=exp.Var(this="WEEK")))
+    if unit not in ("YEAR", "QUARTER", "MONTH"):
+        return diff
+
+    # AGE is not in the converter's scalar allowlist. Subtract the calendar
+    # indices instead, including the year when counting quarters or months.
+    def index(date: exp.Expression) -> exp.Expression:
+        year = exp.Extract(this=exp.Var(this="YEAR"), expression=date.copy())
+        if unit == "YEAR":
+            return year
+        part = exp.Extract(this=exp.Var(this=unit), expression=date.copy())
+        return year * (4 if unit == "QUARTER" else 12) + part
+
+    return exp.cast(index(diff.this) - index(diff.expression), "BIGINT")
+
+
+def postgres_round_sql(sql: str) -> str:
+    """Target PostgreSQL ROUND(numeric, integer) for portable two-argument calls."""
+    if "round" not in sql.lower():
+        return sql
+    try:
+        tokens = sqlglot.tokenize(sql)
+    except sqlglot.errors.TokenError:
+        return sql
+
+    # Track commas at each level so a nested function can have its own arguments.
+    stack: list[list[int]] = []
+    edits = []
+    for i, token in enumerate(tokens):
+        if token.token_type == TokenType.L_PAREN:
+            stack.append([i])
+        elif token.token_type == TokenType.COMMA and stack:
+            stack[-1].append(i)
+        elif token.token_type == TokenType.R_PAREN and stack:
+            args = stack.pop()
+            if len(args) != 2:
+                continue
+            left, comma = args
+            if not left or comma == left + 1 or comma + 1 == i:
+                continue
+            name = tokens[left - 1]
+            if sql[name.start:name.end + 1].upper() != "ROUND":
+                continue
+            if left >= 2 and tokens[left - 2].token_type == TokenType.DOT:
+                continue
+            edits.append((tokens[left + 1].start, "CAST("))
+            edits.append((tokens[comma - 1].end + 1, " AS NUMERIC)"))
+
+            # PostgreSQL infers integer for in-range literals. A column or
+            # expression may be bigint, which has no matching ROUND overload.
+            start, end = tokens[comma + 1].start, tokens[i - 1].end + 1
+            scale = sql[start:end]
+            if re.fullmatch(r"[+-]?[0-9]{1,10}", scale) and -(2**31) <= int(scale) < 2**31:
+                continue
+            edits.append((start, "CAST("))
+            edits.append((end, " AS INTEGER)"))
+
+    # Insert around the original operands, preserving spelling, comments and nesting.
+    for offset, text in sorted(edits, reverse=True):
+        sql = sql[:offset] + text + sql[offset:]
+    return sql
 
 
 def _strip_qualifier(col: str) -> str:
@@ -412,7 +503,7 @@ def _extract_agg_info(
         if (
             isinstance(inner, (exp.PercentileCont, exp.PercentileDisc))
             and isinstance(order, exp.Order)
-            and order.expressions
+            and len(order.expressions) == 1
         ):
             ordered = order.expressions[0]
             col_node = ordered.this if isinstance(ordered, exp.Ordered) else ordered
@@ -420,12 +511,18 @@ def _extract_agg_info(
                 return None
             col = _col_name(col_node, dialect)
             try:
-                p = float(inner.this.name)
-            except (AttributeError, ValueError):
+                p = Decimal(inner.this.name)
+            except (AttributeError, InvalidOperation):
                 return None
-            if p == 0.5 and isinstance(inner, exp.PercentileCont):
+            if not p.is_finite():
+                return None
+            if p == Decimal("0.5") and isinstance(inner, exp.PercentileCont):
                 return AggregationType.MEDIAN, col, None, False
-            return AggregationType.PERCENTILE, col, p, isinstance(inner, exp.PercentileDisc)
+            # MetricFlow orders percentiles ascending. Only a continuous median
+            # is unchanged by reversing the order.
+            if isinstance(ordered, exp.Ordered) and ordered.args.get("desc"):
+                return None
+            return AggregationType.PERCENTILE, col, float(p), isinstance(inner, exp.PercentileDisc)
 
     return None
 

@@ -249,11 +249,36 @@ def test_pick_expression_skips_unusable_sql(value):
         for dialect in ("SNOWFLAKE", "OSSIE_SQL_2026", "ANSI_SQL")
     ]
     assert _pick_expression({"nonportable_dialects": unusable}, "f") is None
-    portable = {"dialect": "OSSIE_SQL_2026", "expression": "portable_col"}
-    assert _pick_expression({"nonportable_dialects": [*unusable, portable]}, "f") == "portable_col"
+    opaque = {"dialect": "OSSIE_SQL_2026", "expression": "opaque_col"}
+    with pytest.warns(UserWarning, match="no usable SQL"):
+        assert _pick_expression({"nonportable_dialects": [*unusable, opaque]}, "f") is None
     warehouse = {"dialect": "SNOWFLAKE", "expression": "warehouse_col"}
     with pytest.warns(UserWarning, match="using first available"):
         assert _pick_expression({"nonportable_dialects": [*unusable, warehouse]}, "f") == "warehouse_col"
+
+
+@pytest.mark.parametrize("opaque_first", [True, False])
+def test_opaque_entry_cannot_place_a_metric_on_the_wrong_entity(opaque_first):
+    entries = [
+        {"dialect": "OSSIE_SQL_2026", "expression": "SUM(refunds.amount)"},
+        {"dialect": "BIGQUERY", "expression": "SUM(orders.amount)"},
+    ]
+    if not opaque_first:
+        entries.reverse()
+    model = {
+        "name": "sales",
+        "datasets": [
+            {"name": name, "source": f"db.sales.{name}",
+             "fields": [_minimal_ossie_field("amount", "amount")]}
+            for name in ("refunds", "orders")
+        ],
+        "metrics": [{"name": "total", "expression": {"nonportable_dialects": entries}}],
+    }
+    with pytest.warns(UserWarning, match="using first available"):
+        files = convert_ossie_to_honeydew(_ossie(model))
+    metric = yaml.safe_load(files["schema/orders/metrics/total.yml"])
+    assert metric["sql"] == "SUM(orders.amount)"
+    assert "schema/refunds/metrics/total.yml" not in files
 
 
 def test_pick_expression_fallback_warns():
@@ -651,19 +676,12 @@ def test_ossie_to_honeydew_file_content(model, path, expected):
 
 
 @pytest.mark.parametrize(
-    "form", ["sql-only", "tagged-portable", "conflicting-dialects"]
+    "form", ["sql-only", "conflicting-dialects"]
 )
 def test_portable_sql_drives_field_export_and_metric_placement(form):
     def expression(portable, alternative):
         if form == "sql-only":
             return {"sql": portable}
-        if form == "tagged-portable":
-            return {
-                "nonportable_dialects": [
-                    {"dialect": "SNOWFLAKE", "expression": alternative},
-                    {"dialect": "OSSIE_SQL_2026", "expression": portable},
-                ]
-            }
         return {
             "sql": portable,
             "nonportable_dialects": [
