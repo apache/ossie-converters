@@ -214,6 +214,8 @@ error. On export, normalized time spines are written to
   entity when MetricFlow can join through it. The path must be many-to-one from the
   value's dataset (including a reversed `OneToMany`) or `OneToOne` in either direction.
   Two such paths are ambiguous even if declared in opposite directions.
+  If either join entity or a dimension used by the filter was skipped on export,
+  the dependent metric is skipped with an `UNSUPPORTED_METRIC_EXPRESSION` warning.
   The join must use one column with the same name on both sides, the related dataset's primary or
   unique key (key columns match field names case-insensitively, as for entities), and
   no other dataset keys on that entity, e.g.
