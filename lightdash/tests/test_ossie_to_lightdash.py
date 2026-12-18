@@ -210,6 +210,72 @@ def test_export_prefers_portable_sql_over_an_unrelated_vendor_dialect():
     assert not any(issue.issue_type is ConverterIssueType.DIALECT_UNAVAILABLE for issue in result.issues)
 
 
+@pytest.mark.parametrize(
+    ("sql", "expected"),
+    [
+        ("EXTRACT(DAYOFWEEK FROM d)", "EXTRACT(ISODOW FROM d)"),
+        ("DATE_PART('DayOfWeek', d)", "DATE_PART('isodow', d)"),
+        ("DATE_PART('dayofweek', d) + EXTRACT(dayofweek FROM d)",
+         "DATE_PART('isodow', d) + EXTRACT(ISODOW FROM d)"),
+        ("EXTRACT(/* fiscal */ DAYOFWEEK FROM d)", "EXTRACT(/* fiscal */ ISODOW FROM d)"),
+        ("vendor.date_part('dayofweek', d)", "vendor.date_part('dayofweek', d)"),
+        ("CASE WHEN d IS NULL THEN 'EXTRACT(DAYOFWEEK FROM d)' ELSE 'dayofweek' END",
+         "CASE WHEN d IS NULL THEN 'EXTRACT(DAYOFWEEK FROM d)' ELSE 'dayofweek' END"),
+    ],
+)
+def test_postgres_portable_weekday_dimension(sql, expected):
+    expr = {"sql": sql}
+    assert _export_weekday_dimension(expr, OssieDialect.POSTGRES) == expected
+    assert _export_weekday_dimension(expr, OssieDialect.ANSI_SQL) == sql
+
+
+def test_postgres_weekday_dialect_selection():
+    sql = "EXTRACT(DAYOFWEEK FROM d)"
+    expr = {
+        "sql": sql,
+        "nonportable_dialects": [{"dialect": "OSSIE_SQL_2026", "expression": "wrong_column"}],
+    }
+    assert _export_weekday_dimension(expr, OssieDialect.POSTGRES) == "EXTRACT(ISODOW FROM d)"
+    expr["nonportable_dialects"].append({"dialect": "POSTGRES", "expression": "EXTRACT(DOW FROM d)"})
+    assert _export_weekday_dimension(expr, OssieDialect.POSTGRES) == "EXTRACT(DOW FROM d)"
+
+
+def test_postgres_preserves_weekday_in_a_warehouse_fallback():
+    sql = "EXTRACT(DAYOFWEEK FROM d)"
+    expression = {"nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": sql}]}
+    assert _export_weekday_dimension(expression, OssieDialect.POSTGRES) == sql
+
+
+def _weekday_document(expression):
+    return OssieSemanticModel.model_validate({
+        "version": "0.3.0.dev0",
+        "name": "calendar",
+        "datasets": [{"name": "events", "source": "public.events", "fields": [
+            {"name": "d", "datatype": "Date", "dimension": {}, "expression": {"sql": "d"}},
+            {"name": "weekday", "datatype": "Integer", "dimension": {}, "expression": expression},
+        ]}],
+    })
+
+
+def _export_weekday_dimension(expression, dialect):
+    document = _weekday_document(expression)
+    model = OssieToLightdashConverter(dialect).convert(document).output["models"][0]
+    return _column(model, "weekday")["meta"]["dimension"]["sql"]
+
+
+def test_postgres_weekday_in_aggregate_input():
+    document = OssieSemanticModel.model_validate({
+        "version": "0.3.0.dev0",
+        "name": "calendar",
+        "datasets": [{"name": "events", "source": "public.events", "fields": [
+            {"name": "d", "datatype": "Date", "dimension": {}, "expression": {"sql": "d"}},
+        ]}],
+        "metrics": [{"name": "last_weekday", "expression": {"sql": "MAX(EXTRACT(DAYOFWEEK FROM events.d))"}}],
+    })
+    model = OssieToLightdashConverter(OssieDialect.POSTGRES).convert(document).output["models"][0]
+    assert model["meta"]["metrics"]["last_weekday"]["sql"] == "EXTRACT(ISODOW FROM ${TABLE}.d)"
+
+
 class TestOssieToLightdash:
     def test_time_dimension_exports_date_type(self):
         result = OssieToLightdashConverter().convert(_document())
@@ -928,6 +994,71 @@ class TestReviewFindings:
         assert result.issues == []
 
 
+def _round_document(expression):
+    return OssieSemanticModel.model_validate({
+        "version": "0.3.0.dev0",
+        "name": "finance",
+        "datasets": [{"name": "events", "source": "public.events", "fields": [
+            {"name": "x", "datatype": "Float", "dimension": {}, "expression": {"sql": "x"}},
+            {"name": "rounded", "datatype": "Float", "dimension": {}, "expression": expression},
+        ]}],
+    })
+
+
+def _export_round(expression, dialect=OssieDialect.POSTGRES):
+    doc = _round_document(expression)
+    model = OssieToLightdashConverter(dialect).convert(doc).output["models"][0]
+    return _column(model, "rounded")["meta"]["dimension"]["sql"]
+
+
+@pytest.mark.parametrize(("sql", "expected"), [
+    ("ROUND(x, 1)", "ROUND(CAST(x AS NUMERIC), 1)"),
+    ("round(COALESCE(x, 0), -1)", "round(CAST(COALESCE(x, 0) AS NUMERIC), -1)"),
+    ("ROUND(ROUND(x, 2), 1)", "ROUND(CAST(ROUND(CAST(x AS NUMERIC), 2) AS NUMERIC), 1)"),
+    ("ROUND(x, 1) + ROUND(y, 2)", "ROUND(CAST(x AS NUMERIC), 1) + ROUND(CAST(y AS NUMERIC), 2)"),
+    ("ROUND(/* , */ x, 0)", "ROUND(/* , */ CAST(x AS NUMERIC), 0)"),
+    ("ROUND(x, digits)", "ROUND(CAST(x AS NUMERIC), CAST(digits AS INTEGER))"),
+    ("ROUND(x, CAST(1 AS BIGINT))", "ROUND(CAST(x AS NUMERIC), CAST(CAST(1 AS BIGINT) AS INTEGER))"),
+    ("ROUND(x, NULL)", "ROUND(CAST(x AS NUMERIC), CAST(NULL AS INTEGER))"),
+    (
+        "ROUND(x, /* scale */ COALESCE(digits, -1))",
+        "ROUND(CAST(x AS NUMERIC), /* scale */ CAST(COALESCE(digits, -1) AS INTEGER))",
+    ),
+    ("ROUND(x, +2)", "ROUND(CAST(x AS NUMERIC), +2)"),
+    ("ROUND(x, 2147483648)", "ROUND(CAST(x AS NUMERIC), CAST(2147483648 AS INTEGER))"),
+    ("custom.round(x, digits)", "custom.round(x, digits)"),
+    ("ROUND(x)", "ROUND(x)"),
+    ("'ROUND(x, 1)'", "'ROUND(x, 1)'"),
+    ('"round"(x, 1)', '"round"(x, 1)'),
+    ("custom.round(x, 1)", "custom.round(x, 1)"),
+])
+def test_postgres_two_argument_round(sql, expected):
+    assert _export_round({"sql": sql}) == expected
+
+
+@pytest.mark.parametrize("sql", ["ROUND(x, 1)", "ROUND(x, digits)"])
+def test_postgres_round_respects_dialect_selection(sql):
+    assert _export_round({"sql": sql}, OssieDialect.SNOWFLAKE) == sql
+    assert _export_round({"sql": sql, "nonportable_dialects": [
+        {"dialect": "POSTGRES", "expression": "ROUND(y, digits)"},
+    ]}) == "ROUND(y, digits)"
+    assert _export_round({"nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": sql}]}) == sql
+
+
+@pytest.mark.parametrize(("scale", "expected"), [
+    ("1", "1"),
+    ("events.digits", "CAST(${TABLE}.digits AS INTEGER)"),
+])
+def test_postgres_round_in_lightdash_aggregate(scale, expected):
+    doc = _round_document({"sql": "ROUND(x, 1)"}).model_dump(exclude_none=True, by_alias=True)
+    doc["datasets"][0]["fields"].append({"name": "digits", "datatype": "Integer", "expression": {"sql": "digits"}})
+    doc["metrics"] = [{"name": "total", "expression": {"sql": f"SUM(ROUND(events.x, {scale}))"}}]
+    model = OssieToLightdashConverter(OssieDialect.POSTGRES).convert(OssieSemanticModel.model_validate(doc))
+    assert model.output["models"][0]["meta"]["metrics"]["total"]["sql"] == (
+        f"ROUND(CAST(${{TABLE}}.x AS NUMERIC), {expected})"
+    )
+
+
 class TestSecondReviewFindings:
     """Regressions from the second round of the apache/ossie-converters#7 review."""
 
@@ -1253,6 +1384,44 @@ class TestDatasetScopedMetrics:
         }
         assert result.issues == []
 
+    def test_source_column_metric_round_trips_past_a_same_named_dimension(self):
+        document = self._document(
+            OssieMetric(name="raw_total", expression=_ansi("SUM(source.amount)")),
+            OssieMetric(name="calculated_total", expression=_ansi("SUM(amount)")),
+        ).model_copy(deep=True)
+        document.datasets[0].fields[2] = document.datasets[0].fields[2].model_copy(
+            update={
+                "expression": _ansi("amount_cents / 100"),
+                "dimension": OssieDimension(),
+            }
+        )
+
+        exported = OssieToLightdashConverter().convert(document)
+        reimported = LightdashToOssieConverter().convert(
+            exported.output,
+            database="analytics_db",
+            schema="marts",
+            semantic_model_name="sales",
+        )
+        assert [
+            metric.expression.nonportable_dialects[0].expression
+            for metric in reimported.output.datasets[0].metrics
+        ] == ["SUM(source.amount)"]
+        assert [
+            metric.expression.nonportable_dialects[0].expression
+            for metric in reimported.output.metrics
+        ] == ["SUM(orders.amount)"]
+        reexported = OssieToLightdashConverter().convert(reimported.output)
+
+        orders = _model(reexported.output, "orders")
+        assert orders["meta"]["metrics"] == {
+            "raw_total": {"type": "sum", "sql": "${TABLE}.amount"}
+        }
+        assert _column(orders, "amount")["meta"]["metrics"] == {
+            "calculated_total": {"type": "sum"}
+        }
+        assert reimported.issues == []
+
     def test_source_columns_rewrite_only_outside_literals(self):
         document = self._document(
             OssieMetric(
@@ -1361,8 +1530,12 @@ class TestDatasetScopedMetrics:
         assert reimported.issues == []
         assert [
             metric.expression.nonportable_dialects[0].expression
-            for metric in reimported.output.metrics
-        ] == ["SUM(raw_source.amount)"]
+            for metric in reimported.output.datasets[0].metrics
+        ] == ["SUM(source.amount)"]
+        reexported = OssieToLightdashConverter().convert(reimported.output)
+        assert _model(reexported.output, "raw_source")["meta"]["metrics"] == {
+            "total_source_amount": {"type": "sum", "sql": "${TABLE}.amount"}
+        }
 
         # Qualifying a bare field adds the same prefix internally. It must
         # still bind to the calculated dimension, not to the raw column.

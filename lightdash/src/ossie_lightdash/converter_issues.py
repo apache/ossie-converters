@@ -45,6 +45,8 @@ class ConverterIssueType(Enum):
     # Import: the model-level metric has no `sql`, so it has no Ossie
     # expression. The metric is skipped.
     METRIC_SQL_MISSING = "METRIC_SQL_MISSING"
+    # Import: a field named source shadows the raw column qualifier.
+    SOURCE_FIELD_COLLISION = "SOURCE_FIELD_COLLISION"
     # Export: the field has a time-axis role (`dimension.is_time`) that its
     # datatype does not imply. Lightdash has no equivalent marker.
     TIME_ROLE_NOT_REPRESENTABLE = "TIME_ROLE_NOT_REPRESENTABLE"
@@ -64,7 +66,9 @@ class ConverterIssueType(Enum):
     # Export: the expression offers neither the requested dialect nor a
     # portable one. The first usable alternative is used.
     DIALECT_UNAVAILABLE = "DIALECT_UNAVAILABLE"
+    # Export: a key, join or metric depends on an omitted field.
     FIELD_OMITTED = "FIELD_OMITTED"
+    # Export: a field or metric has no usable SQL expression.
     NO_USABLE_DIALECT = "NO_USABLE_DIALECT"
     # Export: the field expression references a dataset that the field's
     # dataset does not join, so Lightdash can't resolve the reference.
@@ -109,6 +113,10 @@ ISSUE_EXPLANATIONS = {
     ConverterIssueType.JOIN_STASHED: "chained join, expression join or extra conditions; kept verbatim for Lightdash, relationships derived from the column pairs",
     ConverterIssueType.CROSS_DATASET_METRIC_DROPPED: "no single model joins every dataset the expression references",
     ConverterIssueType.RELATIONSHIP_COLUMNS_MISMATCHED: "from_columns and to_columns differ in length; skipped",
+    ConverterIssueType.SOURCE_FIELD_COLLISION: (
+        "a field named 'source' hides the raw column qualifier, "
+        "so the model metric may read the calculated dimension"
+    ),
     ConverterIssueType.METRIC_SQL_MISSING: "model-level metric without sql; skipped",
     ConverterIssueType.TIME_ROLE_NOT_REPRESENTABLE: "is_time on a non-date type (for example, an integer year); Lightdash has no such marker, so the column is a plain dimension",
     ConverterIssueType.FOREIGN_EXTENSION_IGNORED: "another vendor's extension; left untouched in the Ossie document",

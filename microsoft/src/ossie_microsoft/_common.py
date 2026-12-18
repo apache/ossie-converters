@@ -92,6 +92,34 @@ AUTO_DATE_TABLE_RE = re.compile(r"^(LocalDateTable_|DateTableTemplate_)")
 # or a computed expression (which does not).
 IDENTIFIER_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*\Z")
 
+# Words that cannot stand bare where this converter emits a column or table name.
+# Quoting is not free: OssieExpression.g4 compares a quoted identifier verbatim and
+# a regular one case-insensitively, so the set is only the words that have to be
+# quoted for the expression to mean that name.
+#
+# `_OSSIE_EXPRESSION_RESERVED` is every keyword in `core-spec/grammar/OssieExpression.g4`
+# except the `nonReservedWord` alternatives. Those stay usable as names (`date`,
+# `row`, `filter`). `_SQLITE_BARE_IDENTIFIER_RESERVED` is the SQLite keywords outside
+# that list which still cannot be a bare column or table name in the SQL we emit:
+# `select` and `index` are syntax errors, and `group` is the one grammar
+# non-reserved word SQLite rejects. `tests/test_reserved_identifiers.py` parses the
+# grammar and re-probes SQLite, so neither half can drift.
+_OSSIE_EXPRESSION_RESERVED = frozenset({
+    "and", "as", "between", "by", "case", "cast", "current_date", "current_time",
+    "current_timestamp", "distinct", "else", "end", "extract", "false", "from",
+    "ilike", "in", "is", "like", "not", "null", "or", "order", "then", "true",
+    "try_cast", "when", "where",
+})
+_SQLITE_BARE_IDENTIFIER_RESERVED = frozenset({
+    "add", "all", "alter", "autoincrement", "check", "collate", "commit",
+    "constraint", "create", "default", "deferrable", "delete", "drop", "escape",
+    "except", "exists", "foreign", "group", "having", "index", "insert",
+    "intersect", "into", "isnull", "join", "limit", "nothing", "notnull", "on",
+    "primary", "raise", "references", "returning", "select", "set", "table", "to",
+    "transaction", "union", "unique", "update", "using", "values",
+})
+_RESERVED_SQL_IDENTIFIERS = _OSSIE_EXPRESSION_RESERVED | _SQLITE_BARE_IDENTIFIER_RESERVED
+
 # SQL dialects whose quoted identifiers use ANSI double quotes ("" escapes ").
 # Kept aligned with `_sql_to_dax.READABLE_DIALECTS` so non-SQL dialects (such as
 # TABLEAU, SIGMA, MDX, MAQL) and backtick dialects do not misread double-quoted
@@ -115,8 +143,9 @@ _BIGQUERY_BACKTICK_UNESCAPE_RE = re.compile(r"\\([`\\])")
 # Ossie models this" and "this survived in an opaque vendor blob".
 #
 # These catalogues list constructs with *semantic* meaning -- security, navigation,
-# calculation, localization. `isHidden`, `displayFolder`, and a representable
-# `summarizeBy` are mapped to `extended_metadata` instead of being reported.
+# calculation, localization. `isHidden`, `displayFolder`, a representable
+# `summarizeBy`, and the `default_time_granularity` and `desired_direction`
+# annotations are mapped to `extended_metadata` instead of being reported.
 # `formatString` stays in the stash and is not reported, because a warning on every
 # format string would bury the losses that matter.
 
@@ -136,6 +165,10 @@ DEFAULT_AGGREGATION_TO_SUMMARIZE_BY = {
 }
 # Ossie aggregations the Power BI `summarizeBy` enum cannot express.
 UNREPRESENTABLE_DEFAULT_AGGREGATIONS = frozenset({"median", "stddev", "variance"})
+# Schema enums for the two extended_metadata keys Power BI stores as annotations.
+# The annotation name is the Ossie key.
+DEFAULT_TIME_GRANULARITIES = frozenset({"day", "week", "month", "quarter", "year", "auto"})
+DESIRED_DIRECTIONS = frozenset({"higher_is_better", "lower_is_better", "neutral"})
 TMSL_UNSUPPORTED_MODEL = {
     "roles": "row-level security roles",
     "perspectives": "perspectives",
@@ -363,6 +396,81 @@ def read_stash(obj):
     return {}
 
 
+def set_annotation(target, name, value):
+    """Set a TMSL annotation, replacing an existing one with the same name.
+
+    Annotation values are strings. This is the same write the export uses for
+    ``OssieAIContext`` and expression annotations, so TOM emits
+    ``annotation <name> = <value>`` in TMDL.
+    """
+    annotations = target.setdefault("annotations", [])
+    text_value = str(value)
+    for annotation in annotations:
+        if isinstance(annotation, dict) and annotation.get("name") == name:
+            annotation["value"] = text_value
+            return
+    annotations.append({"name": name, "value": text_value})
+
+
+def _clear_annotation(target, name):
+    """Drop a named annotation so an invalid extended_metadata value is not replayed."""
+    annotations = target.get("annotations")
+    if not isinstance(annotations, list):
+        return
+    remaining = [
+        annotation
+        for annotation in annotations
+        if not (isinstance(annotation, dict) and annotation.get("name") == name)
+    ]
+    if remaining:
+        target["annotations"] = remaining
+    else:
+        target.pop("annotations", None)
+
+
+def _lift_enum_annotation(stash, name, allowed, kind, scope):
+    """Move one annotation into extended_metadata when its value is in ``allowed``.
+
+    A value outside the schema enum stays in the stash and is reported. A lifted
+    annotation is removed so export does not write it twice.
+    """
+    annotations = stash.get("annotations")
+    if not isinstance(annotations, list):
+        return None
+    for index, annotation in enumerate(annotations):
+        if not isinstance(annotation, dict) or annotation.get("name") != name:
+            continue
+        value = annotation.get("value")
+        if isinstance(value, str) and value in allowed:
+            del annotations[index]
+            if annotations:
+                stash["annotations"] = annotations
+            else:
+                stash.pop("annotations", None)
+            return value
+        warn(
+            scope,
+            f"{name} {value!r} is not an Ossie {kind}; kept in nonportable_extensions",
+        )
+        return None
+    return None
+
+
+def _apply_enum_annotation(target, metadata, key, allowed, kind, scope):
+    """Write one extended_metadata enum as an annotation, only when the key is present."""
+    if key not in metadata:
+        return
+    value = metadata[key]
+    if isinstance(value, str) and value in allowed:
+        set_annotation(target, key, value)
+        return
+    _clear_annotation(target, key)
+    warn(
+        scope,
+        f"extended_metadata.{key} {value!r} is not an Ossie {kind}; annotation omitted",
+    )
+
+
 def lift_extended_metadata(stash, *, include_aggregation, scope):
     """Move portable presentation properties from a POWER_BI stash onto extended_metadata.
 
@@ -373,6 +481,10 @@ def lift_extended_metadata(stash, *, include_aggregation, scope):
     becomes one ``group_labels`` entry. A backslash stays inside that entry: Ossie
     group labels are not a hierarchy, so a nested folder is one label, not a path.
     Joining the labels with ``;`` reproduces the original folder string.
+
+    ``default_time_granularity`` (columns) and ``desired_direction`` (measures) are
+    annotations. A value in the schema enum is lifted; any other value stays in the
+    stash and is reported.
     """
     metadata = {}
     if "isHidden" in stash:
@@ -415,6 +527,26 @@ def lift_extended_metadata(stash, *, include_aggregation, scope):
                 f"summarizeBy {raw!r} is not an Ossie default_aggregation; omitted and "
                 "kept in nonportable_extensions",
             )
+    if include_aggregation:
+        granularity = _lift_enum_annotation(
+            stash,
+            "default_time_granularity",
+            DEFAULT_TIME_GRANULARITIES,
+            "time granularity",
+            scope,
+        )
+        if granularity is not None:
+            metadata["default_time_granularity"] = granularity
+    else:
+        direction = _lift_enum_annotation(
+            stash,
+            "desired_direction",
+            DESIRED_DIRECTIONS,
+            "desired direction",
+            scope,
+        )
+        if direction is not None:
+            metadata["desired_direction"] = direction
     return metadata or None
 
 
@@ -425,6 +557,10 @@ def apply_extended_metadata(target, source, *, include_aggregation, scope):
     ``target``. A value Power BI cannot represent is omitted, including a stashed
     ``summarizeBy`` that would contradict it. Absent properties leave the stash
     alone, so a document written before this mapping still round-trips.
+
+    ``default_time_granularity`` and ``desired_direction`` are written as
+    annotations, and only when present. A value outside the schema enum omits
+    the annotation, including a stashed copy of the same name.
     """
     metadata = source.get("extended_metadata")
     if metadata is None:
@@ -483,6 +619,24 @@ def apply_extended_metadata(target, source, *, include_aggregation, scope):
                     f"default_aggregation {value!r} is not an Ossie aggregation; "
                     "summarizeBy omitted",
                 )
+    if include_aggregation:
+        _apply_enum_annotation(
+            target,
+            metadata,
+            "default_time_granularity",
+            DEFAULT_TIME_GRANULARITIES,
+            "time granularity",
+            scope,
+        )
+    else:
+        _apply_enum_annotation(
+            target,
+            metadata,
+            "desired_direction",
+            DESIRED_DIRECTIONS,
+            "desired direction",
+            scope,
+        )
 
 
 def write_stash(obj, data):
@@ -543,8 +697,8 @@ def make_expression(expression, dialect):
 
 
 def sql_identifier(name):
-    """Format a column name as an ANSI SQL identifier, quoting it when needed."""
-    if IDENTIFIER_RE.match(name):
+    """Format a model name as an ANSI SQL identifier, quoting it when needed."""
+    if IDENTIFIER_RE.match(name) and name.lower() not in _RESERVED_SQL_IDENTIFIERS:
         return name
     return '"' + name.replace('"', '""') + '"'
 
@@ -573,6 +727,20 @@ def sql_identifier_name(expression, dialect=DIALECT_ANSI):
     if dialect == "BIGQUERY" and _BIGQUERY_BACKTICK_IDENTIFIER_RE.match(stripped):
         return _BIGQUERY_BACKTICK_UNESCAPE_RE.sub(r"\1", stripped[1:-1])
     return None
+
+
+def make_translated_expression(sql, dax_expression):
+    """Build the expression of a translated DAX body.
+
+    The translation is the portable form, so it goes into the top-level ``sql``, which
+    is the only place where the specification defines expression semantics. The original
+    DAX stays as a ``nonportable_dialects`` entry, so a reader that trusts only DAX still
+    has it and the round trip back to Power BI keeps the source text.
+    """
+    return {
+        "sql": sql,
+        "nonportable_dialects": [{"dialect": DIALECT_DAX, "expression": dax_expression}],
+    }
 
 
 def prune(mapping):

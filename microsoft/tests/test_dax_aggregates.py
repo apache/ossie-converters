@@ -34,7 +34,7 @@ def resolve(table, column):
         ("Sales", "Clock"): ("Sales", "Clock", "Time"),
         ("Sales", "Paid"): ("Sales", "Paid", "Boolean"),
         ("Sales", "Note"): ("Sales", "Note", None),
-        ("Order Lines", "Qty"): ("Order Lines", "Qty", "Integer"),  # needs SQL quoting
+        ("Order Lines", "Qty"): ("Order Lines", "Qty", "Integer"),
     }
     return model.get((table, column))
 
@@ -66,6 +66,7 @@ def _parses_everywhere(sql):
             "+ MAX(CASE WHEN Sales.Clock IS NULL THEN 1 ELSE 0 END))",
         ),
         ("MEDIAN('Sales'[Amount])", "MEDIAN(Sales.Amount)"),
+        ("MEDIAN('Order Lines'[Qty])", 'MEDIAN("Order Lines".Qty)'),
         ("PERCENTILE.INC('Sales'[Amount], 0.9)",
          "PERCENTILE_CONT(0.9) WITHIN GROUP (ORDER BY Sales.Amount)"),
         ("PERCENTILE.INC('Sales'[Amount], 1)",
@@ -147,7 +148,6 @@ def test_the_distinctcount_rule_counts_blank_once(values, distinct):
         ("MEDIAN('Sales'[Amount], 1)", "one fully qualified column"),
         ("MEDIAN(SUM('Sales'[Amount]))", "one fully qualified column"),
         ("COUNT('Sales'[Missing])", "does not resolve"),
-        ("MEDIAN('Order Lines'[Qty])", "needing SQL quoting"),
         ("PERCENTILE.INC('Sales'[Amount], 1.5)", "between 0 and 1"),
         ("PERCENTILE.INC('Sales'[Amount], [Total])", "between 0 and 1"),
         ("PERCENTILE.INC('Sales'[Customer], 0.5)", "over a text column"),

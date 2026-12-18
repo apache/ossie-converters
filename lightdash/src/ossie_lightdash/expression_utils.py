@@ -30,6 +30,7 @@ from typing import Callable, Dict, List, Optional
 
 import sqlglot
 from sqlglot import exp
+from sqlglot.tokens import TokenType
 
 _SQLGLOT_DIALECTS = {
     "BIGQUERY": "bigquery",
@@ -105,6 +106,32 @@ class ParsedAggregation:
     percentile: Optional[float] = None
 
 
+def postgres_weekday_sql(sql: str) -> str:
+    """Use PostgreSQL's ISO weekday part while preserving the rest of the portable SQL."""
+    if "dayofweek" not in sql.lower():
+        return sql
+    try:
+        tokens = sqlglot.tokenize(sql)
+    except sqlglot.errors.TokenError:
+        return sql
+    # Work backwards so that replacing a later part preserves earlier source positions.
+    for i in reversed(range(len(tokens) - 3)):
+        call, left, part, separator = tokens[i : i + 4]
+        if left.token_type != TokenType.L_PAREN or part.text.upper() != "DAYOFWEEK":
+            continue
+        if i and tokens[i - 1].token_type == TokenType.DOT:
+            continue
+        name = sql[call.start : call.end + 1].upper()
+        if name == "EXTRACT" and part.token_type == TokenType.VAR and separator.token_type == TokenType.FROM:
+            replacement = "ISODOW"
+        elif name == "DATE_PART" and part.token_type == TokenType.STRING and separator.token_type == TokenType.COMMA:
+            replacement = "'isodow'"
+        else:
+            continue
+        sql = sql[:part.start] + replacement + sql[part.end + 1:]
+    return sql
+
+
 def _is_single_call_body(body: str) -> bool:
     """Checks whether the parentheses in ``body`` are balanced, that is,
     whether the parentheses around it belong to one function call."""
@@ -117,6 +144,53 @@ def _is_single_call_body(body: str) -> bool:
             if depth < 0:
                 return False
     return depth == 0
+
+
+def postgres_round_sql(sql: str) -> str:
+    """Target PostgreSQL ROUND(numeric, integer) for portable two-argument calls."""
+    if "round" not in sql.lower():
+        return sql
+    try:
+        tokens = sqlglot.tokenize(sql)
+    except sqlglot.errors.TokenError:
+        return sql
+
+    # Track commas at each level so a nested function can have its own arguments.
+    stack: list[list[int]] = []
+    edits = []
+    for i, token in enumerate(tokens):
+        if token.token_type == TokenType.L_PAREN:
+            stack.append([i])
+        elif token.token_type == TokenType.COMMA and stack:
+            stack[-1].append(i)
+        elif token.token_type == TokenType.R_PAREN and stack:
+            args = stack.pop()
+            if len(args) != 2:
+                continue
+            left, comma = args
+            if not left or comma == left + 1 or comma + 1 == i:
+                continue
+            name = tokens[left - 1]
+            if sql[name.start:name.end + 1].upper() != "ROUND":
+                continue
+            if left >= 2 and tokens[left - 2].token_type == TokenType.DOT:
+                continue
+            edits.append((tokens[left + 1].start, "CAST("))
+            edits.append((tokens[comma - 1].end + 1, " AS NUMERIC)"))
+
+            # PostgreSQL infers integer for in-range literals. A column or
+            # expression may be bigint, which has no matching ROUND overload.
+            start, end = tokens[comma + 1].start, tokens[i - 1].end + 1
+            scale = sql[start:end]
+            if re.fullmatch(r"[+-]?[0-9]{1,10}", scale) and -(2**31) <= int(scale) < 2**31:
+                continue
+            edits.append((start, "CAST("))
+            edits.append((end, " AS INTEGER)"))
+
+    # Insert around the original operands, preserving spelling, comments and nesting.
+    for offset, text in sorted(edits, reverse=True):
+        sql = sql[:offset] + text + sql[offset:]
+    return sql
 
 
 def parse_aggregation(expression: str) -> Optional[ParsedAggregation]:
