@@ -110,6 +110,48 @@ def test_ossie_to_msi_warns_only_for_the_relationship_missing_an_entity(
     assert json.loads(output_path.read_text())["semantic_models"][1]["entities"] == []
 
 
+def test_missing_primary_entity_keeps_the_model_and_unrelated_metric(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    source = tmp_path / "orders.yaml"
+    output = tmp_path / "manifest.json"
+    source.write_text(
+        """version: 0.3.0.dev0
+name: shop
+datasets:
+  - name: orders
+    source: sales.orders
+    primary_key: [order_id]
+    fields:
+      - {name: order_id, expression: {sql: order_id}}
+      - {name: customer_id, expression: {sql: customer_id}}
+      - {name: amount, expression: {sql: amount}}
+  - name: customers
+    source: sales.customers
+    primary_key: [customer_id]
+    fields:
+      - name: customer_id
+        expression:
+          nonportable_dialects: [{dialect: OSSIE_SQL_2026, expression: customer_id}]
+      - {name: region, expression: {sql: region}}
+relationships:
+  - {name: buyer, from: orders, to: customers, from_columns: [customer_id], to_columns: [customer_id]}
+metrics:
+  - {name: total, expression: {sql: SUM(orders.amount)}}
+"""
+    )
+
+    _run_cli(["ossie-to-msi", "-i", str(source), "-o", str(output)], monkeypatch)
+
+    stderr = capsys.readouterr().err
+    assert stderr.count("MISSING_PRIMARY_ENTITY: customers") == 1
+    assert "UNSUPPORTED_FIELD_EXPRESSION: customer_id" in stderr
+    assert "MISSING_RELATIONSHIP_ENTITY: buyer" in stderr
+    manifest = json.loads(output.read_text())
+    assert [m["name"] for m in manifest["semantic_models"]] == ["orders", "customers"]
+    assert [m["name"] for m in manifest["metrics"]] == ["total"]
+
+
 def test_ossie_to_msi_reports_unsupported_metric(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

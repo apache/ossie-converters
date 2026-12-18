@@ -221,6 +221,51 @@ class TestOssieToMSIFieldClassification:
         assert sm.entities[0].name == "order_id"
         assert sm.entities[0].type.value == "primary"
 
+    @pytest.mark.parametrize("is_time", [False, True])
+    def test_missing_primary_entity_names_each_affected_dataset_once(self, is_time: bool) -> None:
+        key = OssieField(name="id", expression=_multi_dialect_expr(("OSSIE_SQL_2026", "id")))
+        datasets = [
+            _ossie_dataset(
+                name,
+                fields=[key, _ossie_field("code"), _ossie_field("detail", is_time=is_time)],
+                primary_key=["ID"],
+                unique_keys=[["code"]],
+            )
+            for name in ("customers", "stores")
+        ]
+
+        result = OssieToMSIConverter().convert(_ossie_doc(datasets=datasets))
+
+        # A UNIQUE entity cannot serve as the primary entity for a remaining dimension.
+        assert [i.element_name for i in result.issues if i.issue_type == ConverterIssueType.MISSING_PRIMARY_ENTITY] == [
+            "customers", "stores"
+        ]
+        for model in result.output.semantic_models:
+            assert [(e.name, e.type.value) for e in model.entities] == [("code", "unique")]
+            assert [d.name for d in model.dimensions] == ["detail"]
+            assert model.primary_entity is None
+
+    @pytest.mark.parametrize("case", ["no_dimensions", "stored_primary", "no_declared_key", "usable_key"])
+    def test_missing_primary_entity_warning_is_limited_to_lost_keys_with_dimensions(self, case: str) -> None:
+        key = OssieField(name="id", expression=_multi_dialect_expr(("OSSIE_SQL_2026", "id")))
+        fields = [key, _ossie_field("code")]
+        if case != "no_dimensions":
+            fields.append(_ossie_field("region"))
+        if case == "usable_key":
+            fields[0] = _ossie_field("id")
+        extensions = []
+        if case == "stored_primary":
+            extensions.append(OssieNonportableExtension(vendor_name="DBT", data={"primary_entity": "customer_row"}))
+        dataset = _ossie_dataset(
+            "customers", fields=fields, primary_key=None if case == "no_declared_key" else ["id"],
+            unique_keys=[["code"]], nonportable_extensions=extensions,
+        )
+
+        result = OssieToMSIConverter().convert(_ossie_doc(datasets=[dataset]))
+
+        expected = [] if case == "usable_key" else [ConverterIssue(ConverterIssueType.UNSUPPORTED_FIELD_EXPRESSION, "id")]
+        assert result.issues == expected
+
     def test_unique_key_field_becomes_unique_entity(self) -> None:
         doc = _ossie_doc(
             datasets=[
