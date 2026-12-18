@@ -25,9 +25,15 @@ datasets:
   - name: left_ss_customer_id_15
     expression:
       sql: LEFT(SS_CUSTOMER_ID, 15)
+      nonportable_dialects:
+      - dialect: ANSI_SQL
+        expression: LEFT(SS_CUSTOMER_ID, 15)
   - name: store_sk
     expression:
       sql: SS_STORE_SK
+      nonportable_dialects:
+      - dialect: ANSI_SQL
+        expression: SS_STORE_SK
     dimension:
       is_time: false
     datatype: String
@@ -35,6 +41,9 @@ datasets:
   - name: sale_date
     expression:
       sql: DATE_TRUNC('DAY', SS_SOLD_TIMESTAMP)
+      nonportable_dialects:
+      - dialect: ANSI_SQL
+        expression: DATE_TRUNC('DAY', SS_SOLD_TIMESTAMP)
     dimension:
       is_time: true
     datatype: Date
@@ -42,17 +51,29 @@ datasets:
   - name: ss_sold_timestamp
     expression:
       sql: SS_SOLD_TIMESTAMP
+      nonportable_dialects:
+      - dialect: ANSI_SQL
+        expression: SS_SOLD_TIMESTAMP
     dimension:
       is_time: true
   - name: ss_channel
     expression:
       sql: SS_CHANNEL
+      nonportable_dialects:
+      - dialect: ANSI_SQL
+        expression: SS_CHANNEL
   - name: ss_customer_email
     expression:
       sql: SS_CUSTOMER_EMAIL
+      nonportable_dialects:
+      - dialect: ANSI_SQL
+        expression: SS_CUSTOMER_EMAIL
   - name: ss_customer_sk
     expression:
       sql: SS_CUSTOMER_SK
+      nonportable_dialects:
+      - dialect: ANSI_SQL
+        expression: SS_CUSTOMER_SK
 - name: customer
   source: TPCDS.PUBLIC.CUSTOMER
   primary_key:
@@ -61,12 +82,21 @@ datasets:
   - name: left_c_customer_id_15
     expression:
       sql: LEFT(C_CUSTOMER_ID, 15)
+      nonportable_dialects:
+      - dialect: ANSI_SQL
+        expression: LEFT(C_CUSTOMER_ID, 15)
   - name: c_current_addr_sk
     expression:
       sql: C_CURRENT_ADDR_SK
+      nonportable_dialects:
+      - dialect: ANSI_SQL
+        expression: C_CURRENT_ADDR_SK
   - name: segment
     expression:
       sql: C_SEGMENT
+      nonportable_dialects:
+      - dialect: ANSI_SQL
+        expression: C_SEGMENT
     dimension:
       is_time: false
     datatype: String
@@ -87,6 +117,9 @@ datasets:
   - name: c_is_active
     expression:
       sql: C_IS_ACTIVE
+      nonportable_dialects:
+      - dialect: ANSI_SQL
+        expression: C_IS_ACTIVE
 - name: customer_address
   source: TPCDS.PUBLIC.CUSTOMER_ADDRESS
   primary_key:
@@ -95,9 +128,15 @@ datasets:
   - name: ca_address_sk
     expression:
       sql: CA_ADDRESS_SK
+      nonportable_dialects:
+      - dialect: ANSI_SQL
+        expression: CA_ADDRESS_SK
   - name: state
     expression:
       sql: COALESCE(NULLIF(CA_STATE, ''), '(unknown)')
+      nonportable_dialects:
+      - dialect: ANSI_SQL
+        expression: COALESCE(NULLIF(CA_STATE, ''), '(unknown)')
     dimension:
       is_time: false
     datatype: String
@@ -125,6 +164,13 @@ metrics:
       / NULLIF(COUNT(DISTINCT CASE WHEN (store_sales.ss_channel = 'store') AND (NOT store_sales.ss_customer_email
       ILIKE '%@example.com%') AND (customer.segment = 'Majors') AND (customer.c_is_active = TRUE) THEN
       store_sales.ss_customer_sk END), 0)
+    nonportable_dialects:
+    - dialect: ANSI_SQL
+      expression: COUNT(CASE WHEN (store_sales.ss_channel = 'store') AND (NOT store_sales.ss_customer_email
+        ILIKE '%@example.com%') AND (customer.segment = 'Majors') AND (customer.c_is_active = TRUE) THEN
+        1 END) / NULLIF(COUNT(DISTINCT CASE WHEN (store_sales.ss_channel = 'store') AND (NOT store_sales.ss_customer_email
+        ILIKE '%@example.com%') AND (customer.segment = 'Majors') AND (customer.c_is_active = TRUE) THEN
+        store_sales.ss_customer_sk END), 0)
   datatype: Decimal
   description: Average store sales per active shopper, by store and state, for active Majors customers.
   ai_context:

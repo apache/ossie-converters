@@ -95,7 +95,7 @@ for issue in issues:
 | `source.table`, `joins[].to` | `datasets[].source` (one dataset per table; `primary_key` from a declared join's key) |
 | `joins[]` (`many_to_one`, with a cardinality) | `relationships[]` (`<from>_to_<to>`; a computed key becomes a field, `LEFT(ID, 15)` -> `left_id_15`) |
 | `dimensions[]`, columns in the formula, `source.timeframe_column` | `datasets[].fields[]` (`dimension.is_time` from the dimension kind; dimension values and value map as the field's `ai_context` and `nonportable_extensions[ATLAN]`) |
-| `formula` + `filters` + `mandatory_filters` + `aggregation.zero_denominator` | `metrics[].expression.sql`, the portable form (in the record's dialect; no translation) |
+| `formula` + `filters` + `mandatory_filters` + `aggregation.zero_denominator` | `metrics[].expression`: the text is the top-level `sql` (the portable form) and the same text is its `ANSI_SQL` entry (in the record's dialect; no translation) |
 | `output.datatype` | `metrics[].datatype` |
 | `description` | `metrics[].description` |
 | `grain`, `population`, `exclusions`, `output.unit`, `aggregation.reaggregation`, `aggregation.null_handling` | `metrics[].ai_context.instructions` (generated sentence) **and** `nonportable_extensions[ATLAN].agent_context.<key>` (the value) |
@@ -147,6 +147,13 @@ consumer could run, so the record becomes an issue instead:
   argument would leave the ranking column unfiltered)
 
 ## Conversion issues
+
+On export, fields and metrics use top-level `sql`, then `ANSI_SQL`, then the first
+entry in another SQL dialect (`SNOWFLAKE`, `BIGQUERY`, `DATABRICKS` and the others the
+importer accepts). An `OSSIE_SQL_2026` entry in `nonportable_dialects` is opaque, and an
+entry in another tool's own language (`DAX`, `TABLEAU`, ...) is not SQL. A metric with
+neither is reported as `METRIC_NOT_CONVERTIBLE` (`expression has no usable SQL`), and so
+is a metric that reads a field with neither (`field <dataset>.<field>: ...`).
 
 `convert_registry_to_ossie` returns an `IssueLog`:
 

@@ -25,6 +25,9 @@ datasets:
   - name: store_name
     expression:
       sql: STORE_NAME
+      nonportable_dialects:
+      - dialect: ANSI_SQL
+        expression: STORE_NAME
     dimension:
       is_time: false
     datatype: String
@@ -32,6 +35,9 @@ datasets:
   - name: division
     expression:
       sql: DIVISION
+      nonportable_dialects:
+      - dialect: ANSI_SQL
+        expression: DIVISION
     dimension:
       is_time: false
     datatype: String
@@ -39,6 +45,9 @@ datasets:
   - name: state
     expression:
       sql: STATE
+      nonportable_dialects:
+      - dialect: ANSI_SQL
+        expression: STATE
     dimension:
       is_time: false
     datatype: String
@@ -46,6 +55,9 @@ datasets:
   - name: segment
     expression:
       sql: SEGMENT
+      nonportable_dialects:
+      - dialect: ANSI_SQL
+        expression: SEGMENT
     dimension:
       is_time: false
     datatype: String
@@ -53,6 +65,9 @@ datasets:
   - name: lifecycle_stage
     expression:
       sql: LIFECYCLE_STAGE
+      nonportable_dialects:
+      - dialect: ANSI_SQL
+        expression: LIFECYCLE_STAGE
     dimension:
       is_time: false
     datatype: String
@@ -60,6 +75,9 @@ datasets:
   - name: milestone
     expression:
       sql: MILESTONE
+      nonportable_dialects:
+      - dialect: ANSI_SQL
+        expression: MILESTONE
     dimension:
       is_time: false
     datatype: String
@@ -67,14 +85,24 @@ datasets:
   - name: shoppers_90d
     expression:
       sql: SHOPPERS_90D
+      nonportable_dialects:
+      - dialect: ANSI_SQL
+        expression: SHOPPERS_90D
   - name: active_shoppers
     expression:
       sql: ACTIVE_SHOPPERS
+      nonportable_dialects:
+      - dialect: ANSI_SQL
+        expression: ACTIVE_SHOPPERS
 metrics:
 - name: active_shoppers_change_vs_60_90_days_ago
   expression:
     sql: 100.0 * (SUM(store_monthly_snapshot.active_shoppers) - SUM(store_monthly_snapshot.shoppers_90d))
       / NULLIF(SUM(store_monthly_snapshot.shoppers_90d), 0)
+    nonportable_dialects:
+    - dialect: ANSI_SQL
+      expression: 100.0 * (SUM(store_monthly_snapshot.active_shoppers) - SUM(store_monthly_snapshot.shoppers_90d))
+        / NULLIF(SUM(store_monthly_snapshot.shoppers_90d), 0)
   datatype: Decimal
   description: Percentage change in active shoppers against the value 60 to 90 days ago
   ai_context:

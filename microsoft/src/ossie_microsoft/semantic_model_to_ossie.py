@@ -21,8 +21,10 @@ Concepts that exist in both formats are mapped to the Apache Ossie core: model n
 description, tables -> datasets, columns -> fields, measures -> metrics, relationships ->
 relationships, and ``OssieAIContext`` annotations -> AI context.
 
-``isHidden`` and ``displayFolder`` on columns and measures, and a ``summarizeBy``
-value Ossie can represent, are written to ``extended_metadata``. Other Power BI
+``isHidden`` and ``displayFolder`` on columns and measures, a
+``summarizeBy`` value Ossie can represent, and the ``default_time_granularity``
+and ``desired_direction`` annotations are written to ``extended_metadata``.
+Other Power BI
 constructs with no Apache Ossie counterpart -- format strings, perspectives,
 row-level security, KPIs, hierarchies, partitions, calculation groups, cross-filter
 direction and so on -- are not discarded. They are preserved verbatim in a
@@ -39,10 +41,8 @@ import yaml
 
 from ._common import (
     AUTO_DATE_TABLE_RE,
-    DIALECT_ANSI,
     DIALECT_DAX,
     DIALECT_OSSIE_SQL,
-    IDENTIFIER_RE,
     OSSIE_TO_TMSL_DATATYPE,
     OSSIE_VERSION,
     RELATIONSHIP_ENDPOINT_METADATA,
@@ -523,7 +523,6 @@ def _convert_column(column, table_scope, table_name=None, row_columns=None):
     warn_unsupported(scope, column, TMSL_UNSUPPORTED_COLUMN, "Apache Ossie", _PRESERVED)
 
     reason = detail = None
-    source_column = None
     if column.get("type") == "calculated":
         # A calculated column is DAX. It is carried across as DAX rather than rewritten
         # into SQL, so no expression semantics are invented, unless translation is on
@@ -533,7 +532,7 @@ def _convert_column(column, table_scope, table_name=None, row_columns=None):
         )
     else:
         source_column = column.get("sourceColumn") or name
-        expression = make_expression(sql_identifier(source_column), DIALECT_ANSI)
+        expression = {"sql": sql_identifier(source_column)}
 
     field = {"name": name, "expression": expression}
 
@@ -556,12 +555,6 @@ def _convert_column(column, table_scope, table_name=None, row_columns=None):
     if column.get("type") == "calculated":
         # `type` is implied by the DAX expression on the way back out.
         stash.pop("type", None)
-    elif not IDENTIFIER_RE.match(source_column):
-        # A TMSL `sourceColumn` may hold anything the source query exposes,
-        # including spaces or a leading digit. Preserve the undecorated name in the
-        # stash alongside the quoted SQL expression so export replays it directly
-        # while the expression remains unedited.
-        stash["sourceColumn"] = source_column
     if not _is_reversible_datatype(column.get("dataType"), datatype):
         # The portable type does not map back to this exact TMSL type, so keep the
         # original rather than let the export guess.
@@ -945,7 +938,7 @@ def _convert_relationships(relationships, exported_names):
         from_cardinality = str(relationship.get("fromCardinality", "many")).lower()
         to_cardinality = str(relationship.get("toCardinality", "one")).lower()
         if from_cardinality == "many" and to_cardinality == "many":
-            # Apache Ossie relationships are many-to-one or one-to-one only.
+            # Apache Ossie has no many-to-many cardinality.
             warn(scope, "many-to-many relationships have no Apache Ossie counterpart; skipped")
             excluded.append(relationship)
             record(

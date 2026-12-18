@@ -25,6 +25,9 @@ datasets:
   - name: store
     expression:
       sql: SR_STORE_SK
+      nonportable_dialects:
+      - dialect: ANSI_SQL
+        expression: SR_STORE_SK
     dimension:
       is_time: false
     datatype: String
@@ -32,6 +35,9 @@ datasets:
   - name: return_date
     expression:
       sql: SR_RETURNED_DATE
+      nonportable_dialects:
+      - dialect: ANSI_SQL
+        expression: SR_RETURNED_DATE
     dimension:
       is_time: true
     datatype: Date
@@ -39,9 +45,15 @@ datasets:
   - name: sr_resolved_at
     expression:
       sql: SR_RESOLVED_AT
+      nonportable_dialects:
+      - dialect: ANSI_SQL
+        expression: SR_RESOLVED_AT
   - name: sr_return_status
     expression:
       sql: SR_RETURN_STATUS
+      nonportable_dialects:
+      - dialect: ANSI_SQL
+        expression: SR_RETURN_STATUS
 metrics:
 - name: resolved_returns
   expression:
@@ -49,6 +61,12 @@ metrics:
       IN ('resolved', 'closed'))) AND (COALESCE(store_returns.sr_resolved_at, store_returns.return_date)
       >= DATEADD(DAY, -30, CURRENT_TIMESTAMP())) THEN (NOT store_returns.sr_resolved_at IS NULL OR LOWER(store_returns.sr_return_status)
       IN ('resolved', 'closed')) END)
+    nonportable_dialects:
+    - dialect: ANSI_SQL
+      expression: COUNT_IF(CASE WHEN ((NOT store_returns.sr_resolved_at IS NULL OR LOWER(store_returns.sr_return_status)
+        IN ('resolved', 'closed'))) AND (COALESCE(store_returns.sr_resolved_at, store_returns.return_date)
+        >= DATEADD(DAY, -30, CURRENT_TIMESTAMP())) THEN (NOT store_returns.sr_resolved_at IS NULL OR LOWER(store_returns.sr_return_status)
+        IN ('resolved', 'closed')) END)
   datatype: Integer
   description: Returns resolved for one store in a window
   ai_context:

@@ -361,6 +361,38 @@ class TestTopLevelSqlRead:
         obml = conv.OssietoOBML(doc).convert()
         assert obml["dataObjects"]["sales"]["columns"]["status"]["code"] == "INITCAP(status)"
 
+    def test_fragment_fields_written_only_as_sql_keep_their_codes(self) -> None:
+        # The shape of atlan/tests/fixtures/fragment_join_qualified once the
+        # ANSI_SQL copies are dropped (apache/ossie-converters#360, JB 2026-12-03).
+        doc = _sql_only("SUM(store_sales.ss_ext_sales_price)")
+        doc["datasets"] = [
+            {
+                "name": "store_sales",
+                "source": "TPCDS.PUBLIC.STORE_SALES",
+                "fields": [
+                    {
+                        "name": "sale_date",
+                        "datatype": "Date",
+                        "expression": {"sql": "SS_SOLD_TIMESTAMP"},
+                    },
+                    {"name": "store", "datatype": "String", "expression": {"sql": "SS_STORE_SK"}},
+                    {
+                        "name": "channel",
+                        "datatype": "String",
+                        "expression": {"sql": "INITCAP(SS_CHANNEL)"},
+                    },
+                ],
+            }
+        ]
+        doc["metrics"][0]["expression"] = {"sql": "SUM(store_sales.ss_ext_sales_price)"}
+        obml = conv.OssietoOBML(doc).convert()
+        codes = {k: v["code"] for k, v in obml["dataObjects"]["store_sales"]["columns"].items()}
+        assert codes == {
+            "sale_date": "SS_SOLD_TIMESTAMP",
+            "store": "SS_STORE_SK",
+            "channel": "INITCAP(SS_CHANNEL)",
+        }
+
     def test_sql_wins_over_a_non_sql_first_entry(self) -> None:
         # A field translated from another language keeps that text as the only
         # dialect entry; the column code comes from the portable `sql`.
@@ -372,13 +404,69 @@ class TestTopLevelSqlRead:
         obml = conv.OssietoOBML(doc).convert()
         assert obml["dataObjects"]["sales"]["columns"]["amount"]["code"] == "amount * 1.2"
 
-    def test_ansi_entry_still_wins_for_a_field(self) -> None:
+    def test_sql_wins_over_a_conflicting_ansi_entry_for_a_field(self) -> None:
+        # The ANSI_SQL copy beside the portable form may be stale (ossie#80).
         doc = _sql_only("SUM(sales.amount)")
-        doc["datasets"][0]["fields"][0]["expression"]["nonportable_dialects"] = [
-            {"dialect": "ANSI_SQL", "expression": "AMT"}
-        ]
+        doc["datasets"][0]["fields"][0]["expression"] = {
+            "sql": "amount",
+            "nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": "AMT"}],
+        }
+        obml = conv.OssietoOBML(doc).convert()
+        assert obml["dataObjects"]["sales"]["columns"]["amount"]["code"] == "amount"
+
+    def test_empty_sql_does_not_count_for_a_field(self) -> None:
+        doc = _sql_only("SUM(sales.amount)")
+        doc["datasets"][0]["fields"][0]["expression"] = {
+            "sql": "",
+            "nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": "AMT"}],
+        }
         obml = conv.OssietoOBML(doc).convert()
         assert obml["dataObjects"]["sales"]["columns"]["amount"]["code"] == "AMT"
+
+    def test_ansi_entry_still_wins_for_a_field_without_sql(self) -> None:
+        # Lesson 6: a document without the top-level sql reads as before.
+        doc = _hello_world("SUM(sales.amount)")
+        doc["datasets"][0]["fields"][0]["expression"] = {
+            "nonportable_dialects": [
+                {"dialect": "DAX", "expression": "Sales[Amount]"},
+                {"dialect": "ANSI_SQL", "expression": "AMT"},
+            ]
+        }
+        obml = conv.OssietoOBML(doc).convert()
+        assert obml["dataObjects"]["sales"]["columns"]["amount"]["code"] == "AMT"
+
+    def test_a_dialect_named_sql_is_not_the_portable_form(self) -> None:
+        # Dialect names are free-form (#617): a dialect called "sql" is an
+        # ordinary entry, so the top-level sql still wins over it.
+        doc = _sql_only("SUM(sales.amount)")
+        doc["datasets"][0]["fields"][0]["expression"] = {
+            "sql": "amount * 2",
+            "nonportable_dialects": [{"dialect": "sql", "expression": "WRONG"}],
+        }
+        obml = conv.OssietoOBML(doc).convert()
+        assert obml["dataObjects"]["sales"]["columns"]["amount"]["code"] == "amount * 2"
+
+    def test_empty_sql_does_not_hide_a_dialect_for_a_field_reference(self) -> None:
+        field = {
+            "name": "amount",
+            "expression": {
+                "sql": "",
+                "nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": "amount"}],
+            },
+        }
+        assert conv.OssietoOBML._field_expr_identifier(field) == "amount"
+
+    def test_computed_sql_is_not_resolved_as_a_column_code(self) -> None:
+        # A computed top-level sql must not fall through to an identifier-shaped
+        # dialect copy when metric references are resolved to fields.
+        field = {
+            "name": "amount_with_tax",
+            "expression": {
+                "sql": "amount * 1.2",
+                "nonportable_dialects": [{"dialect": "DAX", "expression": "amount"}],
+            },
+        }
+        assert conv.OssietoOBML._field_expr_identifier(field) is None
 
     @pytest.mark.parametrize(
         "entries",
@@ -403,3 +491,81 @@ class TestTopLevelSqlRead:
         assert obml["measures"]["total_amount"]["columns"] == [
             {"dataObject": "sales", "column": "amount"}
         ]
+
+    def test_sql_wins_over_a_conflicting_ansi_entry_for_a_metric(self) -> None:
+        doc = _sql_only("SUM(sales.amount)")
+        doc["metrics"][0]["expression"]["nonportable_dialects"] = [
+            {"dialect": "ANSI_SQL", "expression": "SUM(sales.status)"}
+        ]
+        obml = conv.OssietoOBML(doc).convert()
+        assert obml["measures"]["total_amount"]["columns"] == [
+            {"dataObject": "sales", "column": "amount"}
+        ]
+
+
+def _translated_model() -> dict[str, Any]:
+    """A model shaped as the microsoft importer writes it with translation on.
+
+    A translated calculated column and a translated measure carry the portable
+    form as the top-level ``sql`` and the original DAX as the only dialect entry
+    (apache/ossie-converters#613). No ``ANSI_SQL`` entry is written.
+    """
+    return {
+        "version": "0.3.0.dev0",
+        "name": "sales_model",
+        "datasets": [
+            {
+                "name": "Sales",
+                "source": "sales_model.public.sales",
+                "fields": [
+                    {"name": "Amount", "datatype": "Decimal", "expression": {"sql": "amount"}},
+                    {
+                        "name": "AmountWithTax",
+                        "datatype": "Float",
+                        "expression": {
+                            "sql": "amount * 1.2",
+                            "nonportable_dialects": [
+                                {"dialect": "DAX", "expression": "Sales[Amount] * 1.2"}
+                            ],
+                        },
+                    },
+                ],
+            }
+        ],
+        "metrics": [
+            {
+                "name": "Total Sales",
+                "datatype": "Decimal",
+                "expression": {
+                    "sql": "SUM(Sales.Amount)",
+                    "nonportable_dialects": [
+                        {"dialect": "DAX", "expression": "SUM ( Sales[Amount] )"}
+                    ],
+                },
+            }
+        ],
+    }
+
+
+class TestTranslatedModelRegression:
+    """Translated DAX written as top-level sql reads back as queryable OBML."""
+
+    def test_translated_calculated_field_keeps_its_sql_as_code(self) -> None:
+        obml = conv.OssietoOBML(_translated_model()).convert()
+        columns = obml["dataObjects"]["Sales"]["columns"]
+        assert columns["AmountWithTax"]["code"] == "amount * 1.2"
+
+    def test_translated_measure_is_queryable(self) -> None:
+        converter = conv.OssietoOBML(_translated_model())
+        obml = converter.convert()
+        assert obml["measures"]["Total Sales"]["columns"] == [
+            {"dataObject": "Sales", "column": "Amount"}
+        ]
+        assert not any("Total Sales" in w and "LOSSY" in w for w in converter.warnings)
+
+    def test_translated_model_round_trips_to_the_same_obml(self) -> None:
+        first = conv.OssietoOBML(_translated_model()).convert()
+        ossie = conv.OBMLtoOssie(copy.deepcopy(first), "sales_model").convert()
+        second = conv.OssietoOBML(ossie).convert()
+        assert second["measures"] == first["measures"]
+        assert second["dataObjects"] == first["dataObjects"]

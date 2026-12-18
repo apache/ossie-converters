@@ -496,7 +496,10 @@ def test_zero_denominator_round_trip_is_idempotent():
     again = json.loads(json.dumps(rec))
     again["metadata"]["definition"]["formula"] = patch["formula"]
     (m2, _, _), = A.convert(again)
-    assert m2["expression"] == m["expression"]                                    # forward again: identical
+    assert m2["expression"]["sql"] == m["expression"]["sql"]                      # forward again: the edited text
+    assert m2["expression"]["nonportable_dialects"] == [                          # its ANSI_SQL copy follows it
+        {"dialect": "ANSI_SQL", "expression": m2["expression"]["sql"]}
+    ]
     m["expression"]["sql"] = m["expression"]["sql"][len("COALESCE("):-len(", 0)")]          # wrapper removed in Ossie
     assert write_back(doc, m["name"], rec)["set"]["aggregation.zero_denominator"] == "null"
 

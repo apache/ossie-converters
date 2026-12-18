@@ -420,14 +420,22 @@ class TestExtractExpression:
         }
         assert _extract_expression(expr, "f") == "ansi_expr"
 
-    def test_ossie_sql_2026_fallback(self):
-        """OSSIE_SQL_2026 is used when it is the only dialect present (#442)."""
+    def test_opaque_entry_is_not_a_fallback(self):
         expr = {
             "nonportable_dialects": [{"dialect": "OSSIE_SQL_2026", "expression": "ossie_expr"}]
         }
-        assert _extract_expression(expr, "f") == "ossie_expr"
+        with pytest.warns(UserWarning, match="no Snowflake-compatible expression"):
+            assert _extract_expression(expr, "f") is None
 
-    def test_snowflake_preferred_over_ossie_sql_2026(self):
+    def test_opaque_entry_does_not_shadow_bigquery_translation(self):
+        expr = {"nonportable_dialects": [
+            {"dialect": "BIGQUERY", "expression": "UPPER(`Region Name`)"},
+            {"dialect": "OSSIE_SQL_2026", "expression": "wrong_column"},
+        ]}
+        with pytest.warns(UserWarning, match="BIGQUERY to SNOWFLAKE"):
+            assert _extract_expression(expr, "region") == 'UPPER("Region Name")'
+
+    def test_opaque_entry_does_not_shadow_snowflake(self):
         expr = {
             "nonportable_dialects": [
                 {"dialect": "OSSIE_SQL_2026", "expression": "ossie_expr"},
@@ -436,7 +444,7 @@ class TestExtractExpression:
         }
         assert _extract_expression(expr, "f") == "snow_expr"
 
-    def test_ansi_preferred_over_ossie_sql_2026(self):
+    def test_opaque_entry_does_not_shadow_ansi(self):
         expr = {
             "nonportable_dialects": [
                 {"dialect": "OSSIE_SQL_2026", "expression": "ossie_expr"},
@@ -445,7 +453,7 @@ class TestExtractExpression:
         }
         assert _extract_expression(expr, "f") == "ansi_expr"
 
-    @pytest.mark.parametrize("dialect", ["SNOWFLAKE", "ANSI_SQL", "OSSIE_SQL_2026"])
+    @pytest.mark.parametrize("dialect", ["SNOWFLAKE", "ANSI_SQL"])
     def test_bigquery_fallback_preserves_existing_preference(self, dialect):
         expression = {"nonportable_dialects": [
             {"dialect": "BIGQUERY", "expression": "CAST(amount AS FLOAT64)"},
@@ -1170,52 +1178,22 @@ class TestConvertOssieToSnowflake:
         assert facts == {"order_id": "order_id", "amount": "amount"}
         assert result["metrics"] == [{"name": "orders__total_amount", "expr": "SUM(amount)"}]
 
-    def test_field_in_ossie_sql_2026_only_is_exported(self):
-        """A dimension expressed only in OSSIE_SQL_2026 is exported, not dropped (#442)."""
-        model = {
-            "name": "m",
-            "datasets": [
-                {
-                    "name": "t",
-                    "source": "db.s.t",
-                    "fields": [
-                        {
-                            "name": "region",
-                            "expression": {
-                                "nonportable_dialects": [
-                                    {"dialect": "OSSIE_SQL_2026", "expression": "o_region"}
-                                ]
-                            },
-                            "dimension": {"is_time": False},
-                        }
-                    ],
-                }
-            ],
-        }
-        result = yaml.safe_load(convert_ossie_to_snowflake(_wrap_ossie(model)))
-        dims = result["tables"][0]["dimensions"]
-        assert len(dims) == 1
-        assert dims[0]["name"] == "region"
-        assert dims[0]["expr"] == "o_region"
+    def test_opaque_fields_and_metrics_are_skipped_with_warnings(self):
+        def opaque(name, sql):
+            return {"name": name, "expression": {"nonportable_dialects": [
+                {"dialect": "OSSIE_SQL_2026", "expression": sql}
+            ]}}
 
-    def test_metric_in_ossie_sql_2026_only_is_exported(self):
-        """A metric expressed only in OSSIE_SQL_2026 is exported, not dropped (#442)."""
-        model = _minimal_model(
-            metrics=[
-                {
-                    "name": "rev",
-                    "expression": {
-                        "nonportable_dialects": [
-                            {"dialect": "OSSIE_SQL_2026", "expression": "SUM(amount)"}
-                        ]
-                    },
-                }
-            ]
+        model = _minimal_model(metrics=[opaque("rev", "SUM(amount)")])
+        model["datasets"][0]["fields"].append(
+            {**opaque("region", "o_region"), "dimension": {"is_time": False}}
         )
-        result = yaml.safe_load(convert_ossie_to_snowflake(_wrap_ossie(model)))
-        assert len(result["metrics"]) == 1
-        assert result["metrics"][0]["name"] == "rev"
-        assert result["metrics"][0]["expr"] == "SUM(amount)"
+        with pytest.warns(UserWarning, match="no Snowflake-compatible expression") as caught:
+            result = yaml.safe_load(convert_ossie_to_snowflake(_wrap_ossie(model)))
+        for name in ("region", "rev"):
+            assert any(f"'{name}'" in str(w.message) for w in caught)
+        assert all(d["name"] != "region" for d in result["tables"][0].get("dimensions", []))
+        assert not result.get("metrics")
 
     @pytest.mark.parametrize("source", [
         "-- revenue source\nSELECT * FROM db.s.t WHERE active = 1",

@@ -115,11 +115,10 @@ OBML to Ossie export writes SQL that computes what OrionBelt computes:
 
 Each expression is written in `ANSI_SQL` and, where it has a form in Apache
 Ossie's own expression language (`OSSIE_SQL_2026`), also as the expression's
-top-level `sql`, the portable form. That form uses the
-language's functions where they differ from ANSI (`CONTAINS`, `STARTSWITH` and
-`ENDSWITH` instead of `LIKE ... ESCAPE`, and a `CAST` for a timestamp literal) and
-is checked against `core-spec/expression_language.md`, both as written and as
-parsed with sqlglot. A measure with no such form (`MODE`, a pattern that needs
+top-level `sql`, the portable form. That form uses the language's functions
+where they differ from ANSI (`CONTAINS`, `STARTSWITH` and `ENDSWITH` instead of
+`LIKE ... ESCAPE`, and a `CAST` for a timestamp literal) and is checked against
+`core-spec/expression_language.md`, both as written and as parsed with sqlglot. A measure with no such form (`MODE`, a pattern that needs
 `ESCAPE`, an authored expression outside the language) keeps `ANSI_SQL` only.
 
 A measure or metric with no faithful single expression (period-over-period,
@@ -185,9 +184,10 @@ OBML, but are not interpreted by other Ossie consumers:
   to Ossie roundtrip stays lossless. A `LOSSY:` warning is raised for each such
   metric because it is **not queryable through OBML**. SQL expressions in the
   `ANSI_SQL`, `OSSIE_SQL_2026`, `SNOWFLAKE`, `DATABRICKS`, `CLICKHOUSE`, `POSTGRES`, `REDSHIFT`, and `TRINO`
-  dialects are all read on import, and so is the portable top-level `sql`, read as
-  `OSSIE_SQL_2026` ahead of an `OSSIE_SQL_2026` entry. A field's column code comes from
-  its `ANSI_SQL` entry, else from `sql`, else from its first dialect entry.
+  dialects are all read on import. The portable top-level `sql` is read first: a metric
+  or field that has one uses it, as `OSSIE_SQL_2026`, even when an `ANSI_SQL` copy sits
+  beside it. A field's column code comes from `sql`, else from its `ANSI_SQL` entry, else
+  from its first dialect entry. A document without a top-level `sql` is read as before.
 
 Ossie v0.1.x inputs are accepted on read via a legacy normalization shim; output
 targets Ossie **v0.3.0.dev0**.

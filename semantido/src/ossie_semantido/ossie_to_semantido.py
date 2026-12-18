@@ -157,7 +157,7 @@ def _parse_source(source: str) -> tuple[str, Optional[str]]:
     return table, schema
 
 
-def _portable_expression(field: OssieField) -> Optional[str]:
+def _portable_expression(field: OssieField) -> str | None:
     """The field's expression in a form this converter can read, or ``None``.
 
     Only the top-level ``sql`` is portable (apache/ossie#872). Without it, the

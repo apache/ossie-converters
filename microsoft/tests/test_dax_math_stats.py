@@ -63,7 +63,7 @@ def _parses_everywhere(sql):
         ("ISO.CEILING(4.42)", "CEIL(4.42)"),
         ("ISO.CEILING(4.42, 1)", "CEIL(4.42)"),
         ("SQRTPI(2)", "SQRT(2 * PI())"),
-        ("SQRTPI(1 + 1)", "SQRT((1 + 1) * PI())"),
+        ("SQRTPI(ABS(1 - 3))", "SQRT(ABS(1 - 3) * PI())"),
         ("COUNTAX('Sales', 'Sales'[Customer])", "COUNT(Sales.Customer)"),
         ("COUNTAX('Sales', 'Sales'[Qty] > 5)", "COUNT(COALESCE(Sales.Qty, 0) > 5)"),
         ("COUNTAX('Sales', 'Sales'[Qty] * 2)", "COUNT(Sales.Qty * 2)"),
@@ -82,7 +82,7 @@ def test_translates_the_new_functions_in_measures(dax, sql):
         ("EVEN([Qty])", "2 * SIGN(qty) * CEIL(CAST(ABS(qty) AS DOUBLE) / 2)"),
         ("ISO.CEILING([Qty])", "CEIL(qty)"),
         ("ISO.CEILING([Qty], 1.0)", "CEIL(qty)"),
-        ("SQRTPI([Qty])", "SQRT(qty * PI())"),
+        ("SQRTPI(ABS([Qty]))", "SQRT(ABS(qty) * PI())"),
         ("EVEN([Qty]) + 1", "2 * SIGN(qty) * CEIL(CAST(ABS(qty) AS DOUBLE) / 2) + 1"),
     ],
 )
@@ -207,9 +207,9 @@ def test_even_of_a_nullable_argument_is_refused():
 
 
 def test_countax_over_a_table_expression_is_refused():
-    sql, reason = translate_measure("COUNTAX(FILTER('Sales', 'Sales'[Qty] > 5), 1)", resolve)
+    sql, reason = translate_measure("COUNTAX(VALUES('Sales'[Qty]), 'Sales'[Qty])", resolve)
     assert sql is None
-    assert "table named directly" in reason
+    assert "another table expression (VALUES, ALL, ...) is a later tier" in reason
 
 
 def test_countax_reading_another_table_is_refused():
@@ -282,3 +282,55 @@ def test_countax_counts_the_non_blank_results_including_false_comparisons():
     over_five, _ = translate_measure("COUNTAX('Sales', 'Sales'[Qty] > 5)", resolve)
     # A BLANK quantity compares as 0, so the comparison is FALSE, and FALSE is counted.
     assert connection.execute(f"SELECT {over_five} FROM Sales").fetchone()[0] == 4
+
+
+@pytest.mark.parametrize("dax", ["SQRTPI(-1)", "SQRTPI(1 - 3)"])
+def test_sqrtpi_of_a_number_that_may_be_negative_is_refused_in_measures(dax):
+    # SQRTPI(x) is SQRT(x * PI()), so it has SQRT's domain: DAX raises an error for a
+    # negative number, where SQL engines return NaN, NULL or an error.
+    sql, reason = translate_measure(dax, resolve)
+    assert sql is None
+    assert reason.startswith("SQRTPI of a number that may be negative")
+
+
+def test_sqrtpi_of_a_column_that_may_be_negative_is_refused():
+    sql, reason = translate_column("SQRTPI([Qty])", "Orders", COLUMNS)
+    assert sql is None
+    assert reason.startswith("SQRTPI of a number that may be negative")
+
+
+@pytest.mark.parametrize("dax", ["MOD(5, 0)", "QUOTIENT(5, 0)", "MOD(5, -0)"])
+def test_mod_and_quotient_by_a_zero_divisor_are_refused_in_measures(dax):
+    # DAX raises an error for a zero divisor; the translation would give NULL in SQL.
+    sql, reason = translate_measure(dax, resolve)
+    assert sql is None
+    assert reason.startswith(f"{dax.split('(')[0]} with a divisor that may be zero")
+
+
+@pytest.mark.parametrize("dax", ["MOD([Qty], [Divisor])", "QUOTIENT([Qty], [Divisor])"])
+def test_mod_and_quotient_by_a_column_are_refused(dax):
+    # A column may hold zero, so the divisor is not a nonzero literal.
+    columns = {**COLUMNS, "Divisor": RowColumn("divisor", None, "number", nullable=False)}
+    sql, reason = translate_column(dax, "Orders", columns)
+    assert sql is None
+    assert reason.startswith(f"{dax.split('(')[0]} with a divisor that may be zero")
+
+
+def test_mod_by_a_nonzero_literal_translates_and_matches_dax():
+    # DAX MOD(n, d) = n - d * INT(n / d): the result takes the sign of the divisor, so
+    # MOD(-7, 3) is 2 and MOD(7, 3) is 1; MOD(0, 3) is 0.
+    values = [-7, -3, 0, 5, 7]
+    expected = [2, 0, 0, 2, 1]
+    sql, reason = translate_column("MOD([Qty], 3)", "Orders", COLUMNS)
+    assert reason is None
+    connection = sqlite3.connect(":memory:")
+    connection.execute("CREATE TABLE Orders (qty INTEGER)")
+    connection.executemany("INSERT INTO Orders VALUES (?)", [(v,) for v in values])
+    assert [r[0] for r in connection.execute(f"SELECT {sql} FROM Orders")] == expected
+    quotient, reason = translate_column("QUOTIENT([Qty], -3)", "Orders", COLUMNS)
+    assert reason is None
+    # SQLite has no two-argument TRUNC; the translation uses TRUNC(x, 0), so register it.
+    connection.create_function("TRUNC", 2, lambda x, d: math.trunc(x * 10**d) / 10**d)
+    assert [r[0] for r in connection.execute(f"SELECT {quotient} FROM Orders")] == [
+        2, 1, 0, -1, -2,
+    ]

@@ -25,6 +25,9 @@ metrics:
 - name: store_sales_count
   expression:
     sql: COUNT(store_sales.*)
+    nonportable_dialects:
+    - dialect: ANSI_SQL
+      expression: COUNT(store_sales.*)
   datatype: Integer
   description: Count all rows in the store sales fact table
   ai_context:

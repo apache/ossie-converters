@@ -33,7 +33,11 @@ from ossie_microsoft.semantic_model_to_ossie import build_ossie_document
 
 
 def _dialects(metric):
-    return {d["dialect"]: d["expression"] for d in metric["expression"]["nonportable_dialects"]}
+    """Dialect entries only. The portable translation is ``expression.sql``, read with ``_sql``."""
+    expression = metric["expression"]
+    return {
+        d["dialect"]: d["expression"] for d in expression.get("nonportable_dialects", [])
+    }
 
 
 def _sql(element):
@@ -59,7 +63,8 @@ def resolve(table, column):
         ("Sales", "Note"): ("Sales", "Note", None),  # the model gives no datatype
         ("Sales", "Paid"): ("Sales", "Paid", "Boolean"),
         ("Customer", "Country"): ("Customer", "Country", "String"),
-        ("Order Lines", "Qty"): ("Order Lines", "Qty", "Integer"),  # table name needs quoting
+        ("Fact Sales", "Qty"): ("Fact Sales", "Qty", "Integer"),
+        ("Fact Sales", 'Gross "Sales"'): ("Fact Sales", 'Gross "Sales"', "Decimal"),
     }
     return model.get((table, column))
 
@@ -68,6 +73,8 @@ def resolve(table, column):
     "dax, expected",
     [
         ("SUM('Sales'[Amount])", "SUM(Sales.Amount)"),
+        ("SUM('Fact Sales'[Qty])", 'SUM("Fact Sales".Qty)'),
+        ('SUM(\'Fact Sales\'[Gross "Sales"])', 'SUM("Fact Sales"."Gross ""Sales""")'),
         ("AVERAGE('Sales'[Amount])", "AVG(Sales.Amount)"),
         ("MIN('Sales'[Amount])", "MIN(Sales.Amount)"),
         ("MAX('Sales'[Amount])", "MAX(Sales.Amount)"),
@@ -133,14 +140,6 @@ def test_unresolved_column_is_refused():
     sql, reason = translate_measure("SUM('Ghost'[Nope])", resolve)
     assert sql is None
     assert "does not resolve" in reason
-
-
-def test_name_needing_quoting_is_refused_in_this_tier():
-    # 'Order Lines' resolves, but the dataset name has a space and would need
-    # SQL quoting, which this first tier declines rather than risk getting wrong.
-    sql, reason = translate_measure("SUM('Order Lines'[Qty])", resolve)
-    assert sql is None
-    assert "quoting" in reason
 
 
 def test_empty_measure_is_refused():
@@ -243,7 +242,8 @@ def test_var_return_is_substituted():
         ("[Nope]", "is not a measure of this model"),
         ("VAR a = 1 RETURN b", "'b' is not a variable"),
         ("SUM('Sales'[Amount]) / 0", "the / operator"),
-        ("CALCULATE(SUM('Sales'[Amount]), 'Sales'[Status] = \"done\")", "filter-context"),
+        ("CALCULATE(SUM('Sales'[Amount]), 'Sales'[Status] = \"done\")",
+         "replaces the outer filter"),
         ("TOTALYTD(SUM('Sales'[Amount]), 'Date'[Date])", "window measures"),
         ("SUMMARIZE('Sales', 'Sales'[Status])", "returns a table"),
         ("FOO('Sales'[Amount])", "not a DAX function known"),
@@ -279,6 +279,31 @@ def test_emitted_sql_parses(dax):
     sql, reason = translate_measure(dax, resolve, MEASURES)
     assert reason is None, reason
     sqlglot.parse_one(sql)
+
+
+@pytest.mark.parametrize(
+    ("table", "column"),
+    [("Fact Sales", "select"), ("Order", "InDeX")],
+)
+def test_translated_sql_quotes_reserved_names(table, column):
+    import sqlite3
+
+    def resolve_keyword_column(table_name, column_name):
+        if (table_name, column_name) == (table, column):
+            return table, column, "Integer"
+        return None
+
+    sql, reason = translate_measure(f"SUM('{table}'[{column}])", resolve_keyword_column)
+    assert reason is None, reason
+    assert sql == f'SUM("{table}"."{column}")'
+
+    connection = sqlite3.connect(":memory:")
+    try:
+        connection.execute(f'CREATE TABLE "{table}" ("{column}" INT)')
+        connection.executemany(f'INSERT INTO "{table}" VALUES (?)', [(10,), (20,)])
+        assert connection.execute(f'SELECT {sql} FROM "{table}"').fetchone() == (30,)
+    finally:
+        connection.close()
 
 
 def _evaluate(sql, rows):
@@ -335,11 +360,27 @@ def test_default_keeps_every_measure_as_dax_only(bim):
 
 def test_flag_translates_a_single_column_aggregate_and_keeps_dax_fallback(bim):
     document = _build(bim, translate_dax=True)
-    metric = _metric(document, "Total Sales")
-    # The translation is the portable `sql` ...
-    assert _sql(metric) == "SUM(Sales.Amount)"
-    # ... and the original DAX is preserved as the only dialect entry, so nothing is lost.
-    assert _dialects(metric) == {"DAX": "SUM ( Sales[Amount] )"}
+    expression = _metric(document, "Total Sales")["expression"]
+    assert expression == {
+        "sql": "SUM(Sales.Amount)",
+        "nonportable_dialects": [
+            {"dialect": "DAX", "expression": "SUM ( Sales[Amount] )"},
+        ],
+    }
+
+
+def test_flag_translates_a_measure_with_spaced_model_names():
+    dax = "SUM('Fact Sales'[Gross Sales])"
+    model = {"model": {"tables": [{
+        "name": "Fact Sales",
+        "columns": [{"name": "Gross Sales", "dataType": "decimal", "sourceColumn": "Gross"}],
+        "measures": [{"name": "Total Gross Sales", "expression": dax}],
+    }]}}
+    document = _build(model, translate_dax=True)
+    assert _metric(document, "Total Gross Sales")["expression"] == {
+        "sql": 'SUM("Fact Sales"."Gross Sales")',
+        "nonportable_dialects": [{"dialect": "DAX", "expression": dax}],
+    }
 
 
 def test_flag_refuses_countrows_and_leaves_it_as_dax(bim):
@@ -456,7 +497,7 @@ def test_translates_logic(dax, expected):
     [
         ('SWITCH([Customers], 1, "one", "many")', "SWITCH matching a value"),
         ('IF([Total Sales] > 0, "High", 0)', "results of different types"),
-        ('"a" = "b"', "comparison on a text value"),
+        ('"a" = "b"', "two text literals"),
         ("ISBLANK([Total Sales]) + 1", "arithmetic or comparison on a boolean"),
         ("IF(ISBLANK([Total Sales]), TRUE(), BLANK()) && TRUE()", "logical operand"),
         ("IF('Sales'[Amount] > 0, 1, 0)", "bare column reference"),
@@ -603,8 +644,16 @@ def test_a_date_comparison_measure_stays_dax_on_import(bim):
         ("MOD(-3, 2)", "-3 - 2 * FLOOR(CAST(-3 AS DOUBLE) / 2)"),
         ("PI()", "PI()"),
         ("DEGREES(PI())", "DEGREES(PI())"),
-        ("VAR s = COALESCE([Total Sales], 0) RETURN SQRT(s)",
-         "SQRT(COALESCE(SUM(Sales.Amount), 0))"),
+        # A domain is known from the expression: ABS is never negative, a literal has a sign.
+        ("VAR s = ABS(COALESCE([Total Sales], 0)) RETURN SQRT(s)",
+         "SQRT(ABS(COALESCE(SUM(Sales.Amount), 0)))"),
+        ("SQRT(0)", "SQRT(0)"),
+        ("SQRT(ABS(-4))", "SQRT(ABS(-4))"),
+        ("LN(2.5)", "LN(2.5)"),
+        # POWER: a positive base, or a positive whole-number exponent for any base.
+        ("POWER(-2, 3)", "POWER(-2, 3)"),
+        ("POWER(0.5, -1)", "POWER(0.5, -1)"),
+        ("POWER(0, 2)", "POWER(0, 2)"),
     ],
 )
 def test_translates_math(dax, expected):
@@ -616,6 +665,26 @@ def test_translates_math(dax, expected):
 @pytest.mark.parametrize(
     "dax, fragment",
     [
+        # SQRT: DAX raises an error for a negative number, so the sign must be known.
+        ("SQRT(-4)", "SQRT of a number that may be negative"),
+        ("SQRT(COALESCE([Total Sales], 0))", "SQRT of a number that may be negative"),
+        ("VAR s = COALESCE([Total Sales], 0) RETURN SQRT(s)",
+         "SQRT of a number that may be negative"),
+        # ABS can return zero, which LN and LOG reject: only a positive literal is known.
+        ("LOG(ABS(-100))", "LOG of a number that may be zero or negative"),
+        # LN, LOG and LOG10 take a positive number; zero is not positive.
+        ("LN(0)", "LN of a number that may be zero or negative"),
+        ("LN(-1)", "LN of a number that may be zero or negative"),
+        ("LOG10(COALESCE([Total Sales], 0))", "LOG10 of a number that may be zero or negative"),
+        ("LOG(0)", "LOG of a number that may be zero or negative"),
+        ("LOG(8, 0)", "LOG with a base that is not a positive literal"),
+        ("LOG(8, -2)", "LOG with a base that is not a positive literal"),
+        ("LOG(8, 1)", "LOG with a base that is not a positive literal"),
+        # POWER: no documented result for a negative base with a fractional exponent, or
+        # zero with a negative exponent.
+        ("POWER(-2, 0.5)", "POWER of a base that may be zero or negative"),
+        ("POWER(0, -1)", "POWER of a base that may be zero or negative"),
+        ("POWER(-2, 0)", "POWER of a base that may be zero or negative"),
         ("ABS([Total Sales])", "may be BLANK"),
         ("ROUND([Total Sales], 2)", "may be BLANK"),
         ("ROUND(1234.5, -2)", "integer literal number of decimal places"),

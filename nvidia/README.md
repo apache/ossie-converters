@@ -63,6 +63,10 @@ The same conversions are available from Python as
 
 ## Mapping
 
+Field and metric export skips opaque `OSSIE_SQL_2026` entries in
+`nonportable_dialects`. When one is the only entry and there is no top-level
+`sql`, export reports an error naming the field or metric.
+
 | Ossie | Auto Ontology |
 |---|---|
 | Dataset | Term representing one catalog table |

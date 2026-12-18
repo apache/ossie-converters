@@ -28,8 +28,8 @@
 # declared once.
 version: 0.3.0.dev0
 name: FieldExpressions
-ontology:
-- concept: Item
+concepts:
+- name: Item
   type: EntityType
   identify_by: [nr]
   relationships:

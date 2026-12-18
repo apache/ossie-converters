@@ -26,9 +26,15 @@ datasets:
   - name: ss_item_sk
     expression:
       sql: SS_ITEM_SK
+      nonportable_dialects:
+      - dialect: ANSI_SQL
+        expression: SS_ITEM_SK
   - name: sale_date
     expression:
       sql: SS_SOLD_TIMESTAMP
+      nonportable_dialects:
+      - dialect: ANSI_SQL
+        expression: SS_SOLD_TIMESTAMP
     dimension:
       is_time: true
     datatype: Date
@@ -36,6 +42,9 @@ datasets:
   - name: store
     expression:
       sql: SS_STORE_SK
+      nonportable_dialects:
+      - dialect: ANSI_SQL
+        expression: SS_STORE_SK
     dimension:
       is_time: false
     datatype: String
@@ -43,6 +52,9 @@ datasets:
   - name: channel
     expression:
       sql: INITCAP(SS_CHANNEL)
+      nonportable_dialects:
+      - dialect: ANSI_SQL
+        expression: INITCAP(SS_CHANNEL)
     dimension:
       is_time: false
     datatype: String
@@ -50,6 +62,9 @@ datasets:
   - name: ss_is_void
     expression:
       sql: SS_IS_VOID
+      nonportable_dialects:
+      - dialect: ANSI_SQL
+        expression: SS_IS_VOID
 - name: item
   source: TPCDS.PUBLIC.ITEM
   primary_key:
@@ -58,9 +73,15 @@ datasets:
   - name: i_item_sk
     expression:
       sql: I_ITEM_SK
+      nonportable_dialects:
+      - dialect: ANSI_SQL
+        expression: I_ITEM_SK
   - name: seasonal
     expression:
       sql: CASE WHEN I_ITEM_TAGS LIKE '%Seasonal%' THEN 'Yes' ELSE 'No' END
+      nonportable_dialects:
+      - dialect: ANSI_SQL
+        expression: CASE WHEN I_ITEM_TAGS LIKE '%Seasonal%' THEN 'Yes' ELSE 'No' END
     dimension:
       is_time: false
     datatype: String
@@ -77,6 +98,9 @@ metrics:
 - name: store_sale_errors
   expression:
     sql: SUM(CASE WHEN store_sales.ss_is_void = TRUE THEN 1 ELSE 0 END)
+    nonportable_dialects:
+    - dialect: ANSI_SQL
+      expression: SUM(CASE WHEN store_sales.ss_is_void = TRUE THEN 1 ELSE 0 END)
   datatype: Integer
   description: 'Store sales that were voided: the reliability signal store managers act on'
   ai_context:

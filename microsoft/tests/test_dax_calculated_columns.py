@@ -116,6 +116,41 @@ def test_emitted_sql_matches_dax_results(dax, value, expected):
         connection.close()
 
 
+# A reserved source column is quoted, then SQLite reads the column. Unquoted, `Null`
+# is the NULL literal (`COALESCE(Null, 0) + 1` is 1, not 11), `Current_Date` is today's
+# date, and `select` is a syntax error. `row` is a grammar non-reserved word SQLite
+# accepts, so it stays bare and still reads the column.
+@pytest.mark.parametrize(
+    ("name", "dax", "sql", "stored", "expected"),
+    [
+        ("Null", "'Fact Sales'[Null] + 1", 'COALESCE("Null", 0) + 1', 10, 11),
+        ("Null", "[Null] + 1", 'COALESCE("Null", 0) + 1', 10, 11),
+        ("Current_Date", "[Current_Date]", '"Current_Date"', 10, 10),
+        ("select", "[select]", '"select"', 10, 10),
+        ("InDeX", "[InDeX] + 1", 'COALESCE("InDeX", 0) + 1', 10, 11),
+        ("group", "[group] + 1", 'COALESCE("group", 0) + 1', 10, 11),
+        ("row", "[row] + 1", "COALESCE(row, 0) + 1", 10, 11),
+        ("filter", "[filter]", "filter", 10, 10),
+    ],
+    ids=["qualified-null", "null", "current-date", "select", "index", "group", "row", "filter"],
+)
+def test_calculated_column_reserved_names_evaluate_as_the_column(
+    name, dax, sql, stored, expected
+):
+    columns = {name: RowColumn(name, None, "number")}
+    translated, reason = translate_column(dax, "Fact Sales", columns)
+    assert reason is None, reason
+    assert translated == sql
+    connection = sqlite3.connect(":memory:")
+    try:
+        connection.execute(f'CREATE TABLE "Fact Sales" ("{name}" INTEGER)')
+        connection.execute('INSERT INTO "Fact Sales" VALUES (?)', (stored,))
+        value = connection.execute(f'SELECT {translated} FROM "Fact Sales"').fetchone()[0]
+        assert value == expected
+    finally:
+        connection.close()
+
+
 # --- refusals -------------------------------------------------------------------
 
 
@@ -275,7 +310,11 @@ def _field(document, dataset, name):
 
 
 def _dialects(element):
-    return {d["dialect"]: d["expression"] for d in element["expression"]["nonportable_dialects"]}
+    """Dialect entries only. The portable translation is ``expression.sql``, read with ``_sql``."""
+    expression = element["expression"]
+    return {
+        d["dialect"]: d["expression"] for d in expression.get("nonportable_dialects", [])
+    }
 
 
 def _sql(element):
@@ -295,8 +334,12 @@ def test_flag_translates_a_calculated_column_and_keeps_the_dax(bim):
          "expression": "Sales[Amount] * 1.2"},
     )
     field = _field(build_ossie_document(model, translate_dax=True), "Sales", "AmountGross")
-    assert _sql(field) == "amount * 1.2"  # Amount reads the source column `amount`
-    assert _dialects(field) == {"DAX": "Sales[Amount] * 1.2"}
+    assert field["expression"] == {
+        "sql": "amount * 1.2",  # Amount reads the source column `amount`
+        "nonportable_dialects": [
+            {"dialect": "DAX", "expression": "Sales[Amount] * 1.2"},
+        ],
+    }
 
 
 def test_flag_keeps_the_fixture_decimal_calculated_column_as_dax(bim):

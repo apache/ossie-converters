@@ -72,9 +72,11 @@ TIME_KINDS = {"time", "date", "timestamp"}
 
 def _expr(text: str) -> dict:
     # The text is the portable form (OSSIE_SQL_2026), so it goes into the top-level sql, the only
-    # place where the specification defines expression semantics. Every converter that reads Ossie
-    # reads it there, so no dialect copy is needed.
-    return {"sql": text}
+    # place where the specification defines expression semantics. The ANSI_SQL copy stays until
+    # the GoodData and OrionBelt readers of the top-level sql are on main (apache/ossie-converters
+    # #360 and #655): on main, GoodData reads only the ANSI_SQL entry and OrionBelt only the
+    # nonportable_dialects. No OSSIE_SQL_2026 entry is written.
+    return {"sql": text, "nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": text}]}
 
 
 # Labels for ai_context.instructions, in order. Generated from agent_context (the structured
@@ -1055,21 +1057,26 @@ def agent_context(m: dict) -> dict:
                  if x["vendor_name"] == "ATLAN"), {})
 
 
-def expression_text(holder: dict) -> str:
-    """The SQL of a field or metric: the top-level sql (authoritative over an OSSIE_SQL_2026
-    dialect entry), else OSSIE_SQL_2026, else ANSI_SQL, else the first dialect (files from other
-    converters may list a vendor dialect first)."""
-    expr = holder["expression"]
+def _select_expression(expr: dict) -> tuple[str, str | None]:
+    """Return SQL and its dialect, or None for the top-level portable form."""
     if expr.get("sql") is not None:
-        return expr["sql"]
-    dl = expr.get("nonportable_dialects") or []
-    if not dl:
+        return expr["sql"], None
+    entries = expr.get("nonportable_dialects") or []
+    if not entries:
         raise NotConvertible("expression has neither sql nor nonportable_dialects")
-    for want in (OSSIE_DIALECT, "ANSI_SQL"):
-        for x in dl:
-            if x.get("dialect") == want:
-                return x["expression"]
-    return dl[0]["expression"]
+    # An OSSIE_SQL_2026 entry is opaque, and DAX, TABLEAU or another tool's own language is not
+    # SQL: read as SQL, its text can become a formula the warehouse rejects.
+    usable = [entry for entry in entries if entry["dialect"].lower() in SQL_DIALECTS]
+    if not usable:
+        raise NotConvertible("expression has no usable SQL")
+    selected = next((entry for entry in usable if entry["dialect"] == "ANSI_SQL"), usable[0])
+    return selected["expression"], selected["dialect"]
+
+
+def expression_text(holder: dict) -> str:
+    """Read top-level SQL, then ANSI_SQL, then the first entry in another SQL dialect."""
+    text, _ = _select_expression(holder["expression"])
+    return text
 
 
 def _metric(doc: dict, name: str) -> dict:
@@ -1085,7 +1092,7 @@ def _metric(doc: dict, name: str) -> dict:
     ds, m = found[0]
     if ds is None:
         return m
-    text = expression_text(m)
+    text, dialect = _select_expression(m["expression"])
     try:
         tree = sqlglot.parse_one(text)
     except (sqlglot.errors.ParseError, sqlglot.errors.TokenError) as e:
@@ -1096,8 +1103,8 @@ def _metric(doc: dict, name: str) -> dict:
         # the dataset's own field wins; another bare metric name stays bare and is refused later
         if not c.table and (c.name in own or c.name not in others):
             c.set("table", exp.to_identifier(ds["name"]))
-    dialect = next((x["dialect"] for x in m["expression"].get("nonportable_dialects") or [] if x["expression"] == text),
-                   OSSIE_DIALECT)
+    if dialect is None:
+        return {**m, "expression": {"sql": tree.sql()}}
     return {**m, "expression": {"nonportable_dialects": [{"dialect": dialect, "expression": tree.sql()}]}}
 
 
@@ -1194,7 +1201,11 @@ def _reverse_parts(doc: dict, m: dict, aliases: dict[str, str] | None = None,
         f = next((f for f in ds[dname].get("fields", []) if f["name"] == fname), None)
         # a column no field declares (files from dbt's converter write SUM(orders.amount) over
         # physical columns) is read as that column of the dataset's source table, as written
-        node = sqlglot.parse_one(expression_text(f), read=DIALECT) if f else exp.column(fname)
+        try:
+            text = expression_text(f) if f else None
+        except NotConvertible as e:              # the metric is refused; say which field has no SQL
+            raise NotConvertible(f"field {dname}.{fname}: {e}") from None
+        node = sqlglot.parse_one(text, read=DIALECT) if f else exp.column(fname)
         for c in ([node] if isinstance(node, exp.Column) else list(node.find_all(exp.Column))):
             c.set("table", exp.to_identifier(alias[dname]))
         return node

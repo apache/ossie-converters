@@ -258,7 +258,11 @@ def _with_columns(bim, *columns):
 
 
 def _dialects(element):
-    return {d["dialect"]: d["expression"] for d in element["expression"]["nonportable_dialects"]}
+    """Dialect entries only. The portable translation is ``expression.sql``, read with ``_sql``."""
+    expression = element["expression"]
+    return {
+        d["dialect"]: d["expression"] for d in expression.get("nonportable_dialects", [])
+    }
 
 
 def _sql(element):
@@ -309,7 +313,8 @@ def test_import_reads_date_and_datetime_columns_from_the_format_string(bim):
     assert _sql(_field(document, "LoggedHour")) == "HOUR(logged_at)"
     assert list(_dialects(_field(document, "BookedHour"))) == ["DAX"]
     assert _sql(_field(document, "BookedYearWhole")) == "YEAR(booked_on)"
-    assert _sql(_field(document, "BookedDaysWhole")) == "DATEDIFF(day, booked_on, DATE '2026-01-01')"
+    assert _sql(_field(document, "BookedDaysWhole")) == (
+        "DATEDIFF(day, booked_on, DATE '2026-01-01')")
     # WEEKDAY in an int64 column, for each return type, and in a decimal column.
     assert _sql(_field(document, "BookedWeekdayWhole")) == (
         "EXTRACT(DAYOFWEEK FROM booked_on)")

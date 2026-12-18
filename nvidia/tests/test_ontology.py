@@ -66,7 +66,7 @@ def _documents(native: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
 
 
 def _concept(ontology: dict[str, Any], name: str) -> dict[str, Any]:
-    return next(item for item in ontology["ontology"] if item["concept"] == name)
+    return next(item for item in ontology["concepts"] if item["name"] == name)
 
 
 def _relationships(concept: dict[str, Any]) -> dict[str, dict[str, Any]]:
@@ -271,6 +271,54 @@ def test_mapping_expressions_quote_only_names_sql_cannot_read_bare() -> None:
     assert mapping["concept_mappings"][0]["object_mappings"] == [
         {"expression": '"order lines"."select"'}
     ]
+
+
+@pytest.mark.parametrize(
+    ("expression", "has_identity"),
+    [
+        pytest.param({"nonportable_dialects": [
+            {"dialect": "OSSIE_SQL_2026", "expression": "customer_id"},
+        ]}, False, id="opaque-only"),
+        pytest.param({"sql": "other_id", "nonportable_dialects": [
+            {"dialect": "OSSIE_SQL_2026", "expression": "customer_id"},
+        ]}, False, id="opaque-cannot-override-portable"),
+        pytest.param({"sql": "customer_id", "nonportable_dialects": [
+            {"dialect": "OSSIE_SQL_2026", "expression": "other_id"},
+        ]}, True, id="portable-column"),
+        pytest.param({"nonportable_dialects": [
+            {"dialect": "ANSI_SQL", "expression": "customer_id"},
+        ]}, True, id="native-column"),
+        pytest.param({"nonportable_dialects": [
+            {"dialect": "ossie_sql_2026", "expression": "other_id"},
+            {"dialect": "ANSI_SQL", "expression": "customer_id"},
+        ]}, True, id="native-after-opaque"),
+        pytest.param({"nonportable_dialects": [
+            {"dialect": "ANSI_SQL", "expression": "customer_id"},
+            {"dialect": "OSSIE_SQL_2026", "expression": "other_id"},
+        ]}, True, id="native-before-opaque"),
+    ],
+)
+def test_only_a_readable_key_column_identifies_the_concept(
+    expression: dict[str, Any], has_identity: bool
+) -> None:
+    model = {
+        "name": "shop",
+        "datasets": [{
+            "name": "orders",
+            "source": "shop.public.orders",
+            "primary_key": ["customer_id"],
+            "fields": [{"name": "order_id", "datatype": "Integer", "expression": expression}],
+        }],
+    }
+    ontology, mapping = build_ontology_documents(model)
+    orders = _concept(ontology, "Orders")
+    mapped = _concept_mapping(mapping, "Orders")
+    if has_identity:
+        assert orders["identify_by"] == ["order_id"]
+        assert mapped["object_mappings"] == [{"expression": "orders.order_id"}]
+    else:
+        assert "identify_by" not in orders
+        assert mapped is None
 
 
 def test_keys_naming_fields_or_columns_read_as_the_same_ontology() -> None:
