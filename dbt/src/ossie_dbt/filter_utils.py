@@ -242,12 +242,27 @@ def _render_filter_template(
             time_dimensions = {**time_dimensions, "metric_time": time_dimensions[agg_time]}
             granularities = {**granularities, "metric_time": granularities.get(agg_time, "day")}
 
+    # An exported filter uses MetricFlow's lowercase spelling even when
+    # the manifest still carries the original dimension name.
+    def with_lowercase_dimensions(references: Mapping[str, str]) -> Mapping[str, str]:
+        result = dict(references)
+        counts = Counter(ref.lower() for ref in references)
+        for ref, field in references.items():
+            if "__" in ref and counts[ref.lower()] == 1:
+                entity, name = ref.rsplit("__", 1)
+                result[f"{entity}__{name.lower()}"] = field
+        return result
+
     return (
         SandboxedEnvironment(undefined=jinja2.StrictUndefined)
         .from_string(template)
         .render(
-            Dimension=partial(_DimensionStub, local_fields=dimensions),
-            TimeDimension=partial(_TimeDimensionStub, local_fields=time_dimensions, granularities=granularities),
+            Dimension=partial(_DimensionStub, local_fields=with_lowercase_dimensions(dimensions)),
+            TimeDimension=partial(
+                _TimeDimensionStub,
+                local_fields=with_lowercase_dimensions(time_dimensions),
+                granularities=with_lowercase_dimensions(granularities),
+            ),
             Entity=partial(_EntityStub, local_fields=entities),
             Metric=_MetricStub,
         )

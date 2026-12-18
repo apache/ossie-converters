@@ -380,22 +380,28 @@ class OssieToMSIConverter:
             holder = exp.Paren(this=conjunct.copy())
             references: Dict[str, str] = {}
             for column in list(holder.find_all(exp.Column)):
+                # MetricFlow lowercases dimension names when loading the manifest.
+                # Keep the actual field and its SQL unchanged.
+                dataset = by_name.get(column.table)
+                if dataset is None:
+                    return None
+                dimension = column.name.lower()
+                matches = [f for f in dataset.fields or [] if f.name.lower() == dimension]
+                if len(matches) != 1 or matches[0].name != column.name:
+                    return None
                 if column.table == main:
                     if agg_time and column.name == agg_time:
                         reference = "{{ TimeDimension('metric_time', 'day') }}"
                     elif primary_entity:
-                        reference = "{{ Dimension('%s__%s') }}" % (primary_entity, column.name)
+                        reference = "{{ Dimension('%s__%s') }}" % (primary_entity, dimension)
                     else:
                         return None
                 elif column.table in entity_to:
                     entity = entity_to[column.table]
-                    field = next((f for f in by_name[column.table].fields or [] if f.name == column.name), None)
-                    if field is None:
-                        return None
                     reference = (
-                        "{{ TimeDimension('%s__%s', 'day') }}" % (entity, column.name)
-                        if field.is_time_dimension()
-                        else "{{ Dimension('%s__%s') }}" % (entity, column.name)
+                        "{{ TimeDimension('%s__%s', 'day') }}" % (entity, dimension)
+                        if matches[0].is_time_dimension()
+                        else "{{ Dimension('%s__%s') }}" % (entity, dimension)
                     )
                 else:
                     return None

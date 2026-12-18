@@ -225,7 +225,9 @@ error. On export, normalized time spines are written to
   metric is reported with `FILTER_GROUP_SEMANTICS_LOSS`. MetricFlow lowercases entity
   names when loading a manifest. Join fields that differ only in case must each
   resolve to one field. A third dataset keyed on `CUSTOMER_ID` makes a filter
-  through `customer_id` ambiguous.
+  through `customer_id` ambiguous. Dimension names in these filters use
+  MetricFlow's lowercase spelling. Two fields that differ only in case
+  cannot identify a unique filter dimension.
   A sole unknown qualifier is accepted as an alias only in a single-dataset
   document. Multiple unknown qualifiers are never collapsed.
 - Field and metric selection prefers the configured dialect, then top-level

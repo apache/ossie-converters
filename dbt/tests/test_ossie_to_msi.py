@@ -2506,6 +2506,47 @@ class TestJoinedFilterConditions:
         assert metric is None
         assert ConverterIssue(ConverterIssueType.UNSUPPORTED_METRIC_EXPRESSION, "filtered_revenue") in result.issues
 
+    @pytest.mark.parametrize("name", ["REGION", "Region"])
+    def test_filter_uses_metricflow_dimension_spelling(self, name: str) -> None:
+        doc = self._doc(f"SUM(CASE WHEN customers.{name} = 'EMEA' THEN orders.amount END)")
+        orders, customers = doc.datasets
+        customers = customers.model_copy(update={
+            "fields": [customers.fields[0], _ossie_field(name, "region_code")],
+        })
+        result, metric = self._converted(doc.model_copy(update={"datasets": [orders, customers]}))
+
+        assert metric is not None
+        assert metric.filter.where_filters[0].where_sql_template == "{{ Dimension('customer_id__region') }} = 'EMEA'"
+        dimension = result.output.semantic_models[1].dimensions[0]
+        assert (dimension.name, dimension.expr) == (name, "region_code")
+        returned = MSIToOssieConverter().convert(result.output).output
+        _, again = self._converted(returned)
+        assert again is not None
+        assert again.filter == metric.filter
+
+    def test_joined_time_dimension_uses_metricflow_spelling(self) -> None:
+        doc = self._doc("SUM(CASE WHEN customers.Started IS NOT NULL THEN orders.amount END)")
+        orders, customers = doc.datasets
+        customers = customers.model_copy(update={
+            "fields": [customers.fields[0], _ossie_field("Started", is_time=True)],
+        })
+        _, metric = self._converted(doc.model_copy(update={"datasets": [orders, customers]}))
+
+        assert metric is not None
+        assert "TimeDimension('customer_id__started', 'day')" in metric.filter.where_filters[0].where_sql_template
+
+    @pytest.mark.parametrize("names", [("region", "REGION"), ("REGION", "region")])
+    def test_joined_dimension_must_be_unique_after_lowercasing(self, names) -> None:
+        doc = self._doc("SUM(CASE WHEN customers.region = 'EMEA' THEN orders.amount END)")
+        orders, customers = doc.datasets
+        customers = customers.model_copy(update={
+            "fields": [customers.fields[0], *[_ossie_field(name) for name in names]],
+        })
+        result, metric = self._converted(doc.model_copy(update={"datasets": [orders, customers]}))
+
+        assert metric is None
+        assert ConverterIssue(ConverterIssueType.UNSUPPORTED_METRIC_EXPRESSION, "filtered_revenue") in result.issues
+
     def test_case_only_match_must_not_choose_between_two_paths(self) -> None:
         doc = self._doc("SUM(CASE WHEN customers.region = 'EMEA' THEN orders.amount END)")
         orders, customers = doc.datasets
