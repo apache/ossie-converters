@@ -262,13 +262,102 @@ def test_round_trip_puts_the_measure_back_on_its_table_unchanged():
         warnings.simplefilter("ignore")
         back = convert_ossie_to_semantic_model(dump_yaml(_build(model)))
     tables = {t["name"]: t for t in back["model"]["tables"]}
-    # Dataset-scoped metrics are exported before model-level ones, so within a table the
-    # scoped measures come first; the expressions are unchanged.
     assert [(m["name"], m["expression"]) for m in tables["Sales"]["measures"]] == [
         ("Revenue", "SUM(Sales[Amount])"),
         ("Mixed", "SUM(Sales[Amount]) - SUM(Customer[Discount])"),
     ]
     assert not tables["Customer"].get("measures")
+
+
+def _measure_names(back):
+    return {
+        table["name"]: [m["name"] for m in table.get("measures") or []]
+        for table in back["model"]["tables"]
+    }
+
+
+def _round_trip(model, translate_dax=True):
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        return convert_ossie_to_semantic_model(dump_yaml(_build(model, translate_dax)))
+
+
+def _interleaved_model():
+    """Scoped and model-level measures interleaved on two tables, plus an excluded one."""
+    sales = [
+        _measure("Revenue", "SUM(Sales[Amount])"),
+        _measure("Mixed", "SUM(Sales[Amount]) - SUM(Customer[Discount])"),
+        {"name": "Hidden Units", "expression": "SUM(Sales[Quantity])", "isHidden": True,
+         "displayFolder": "Volume"},
+        _measure("Constant", "1"),
+        {"name": "No Expression", "expression": ""},
+        _measure("Per Unit", "DIVIDE([Revenue], SUM(Sales[Quantity]))"),
+        _measure("Last Price", "MAX(Sales[Price])"),
+    ]
+    customer = [
+        _measure("Avg Discount", "AVERAGE(Customer[Discount])"),
+        _measure("Sales Less Discount", "SUM(Sales[Amount]) - SUM(Customer[Discount])"),
+        _measure("Max Discount", "MAX(Customer[Discount])"),
+    ]
+    model = _model(sales)
+    model["model"]["tables"][1]["measures"] = customer
+    return model
+
+
+def test_round_trip_keeps_the_measure_order_of_every_table():
+    model = _interleaved_model()
+    back = _round_trip(model)
+    assert _measure_names(back) == {
+        "Sales": [
+            "Revenue", "Mixed", "Hidden Units", "Constant", "No Expression", "Per Unit",
+            "Last Price",
+        ],
+        "Customer": ["Avg Discount", "Sales Less Discount", "Max Discount"],
+    }
+    # The translation is what moved the scoped measures, so the order is checked where
+    # it can differ: the document really has both kinds on Sales.
+    document = _build(model)
+    assert [m["name"] for m in _dataset(document, "Sales")["metrics"]] == [
+        "Revenue", "Hidden Units", "Per Unit", "Last Price",
+    ]
+    assert _model_metric_names(document) == ["Mixed", "Constant", "Sales Less Discount"]
+
+
+def test_measure_order_holds_with_a_measure_table_and_without_translation():
+    model = _interleaved_model()
+    model["model"]["tables"].append({
+        "name": "_Measures",
+        "measures": [
+            _measure("Grand Total", "1 + 1"),
+            _measure("Revenue Copy", "SUM(Sales[Amount])"),
+        ],
+    })
+    plain = _round_trip(model, translate_dax=False)
+    translated = _round_trip(model)
+    assert _measure_names(translated) == _measure_names(plain)
+    assert _measure_names(translated)["_Measures"] == ["Grand Total", "Revenue Copy"]
+
+
+def test_round_trip_does_not_write_the_measure_position_into_the_measure():
+    back = _round_trip(_interleaved_model())
+    for table in back["model"]["tables"]:
+        for measure in table.get("measures") or []:
+            assert "tableIndex" not in measure, measure
+
+
+@pytest.mark.parametrize("table_index", ["x", -1])
+def test_a_measure_position_that_is_not_a_table_index_is_ignored(table_index):
+    document = _build(_interleaved_model())
+    last_price = _dataset_metric(document, "Sales", "Last Price")
+    for ext in last_price["nonportable_extensions"]:
+        if ext.get("vendor_name") == "POWER_BI":
+            ext["data"]["tableIndex"] = table_index
+    back = convert_ossie_to_semantic_model(dump_yaml(document))
+    # Last Price has no position, so it keeps the slot it was attached to (after the
+    # measures that have one), and the measures that have a position stay in source order.
+    assert _measure_names(back)["Sales"] == [
+        "Revenue", "Mixed", "Hidden Units", "Last Price", "No Expression", "Constant", "Per Unit",
+    ]
 
 
 def _load_validator():

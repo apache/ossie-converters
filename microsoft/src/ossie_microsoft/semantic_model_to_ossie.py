@@ -833,9 +833,13 @@ def _convert_metrics(tables, translate_dax=False, resolve_field=None):
             if extended:
                 metric["extended_metadata"] = extended
             # Power BI measures belong to a table. The home table is recorded so an
-            # export can put the measure back. This import writes model-level metrics;
-            # dataset-scoped metrics are accepted on export.
+            # export can put the measure back. Metrics are model-level here; with
+            # --translate-dax, _scope_metrics_to_their_table moves the dataset-scoped ones.
             stash["table"] = table["name"]
+            if translate_dax:
+                # Dataset-scoped metrics are exported apart from model-level ones, so the
+                # measure's place among its table's measures is kept to put it back.
+                stash["tableIndex"] = index
             if name != measure["name"]:
                 stash["name"] = measure["name"]
             write_stash(metric, stash)
