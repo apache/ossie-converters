@@ -37,7 +37,13 @@ from typing import Any
 
 import sqlglot
 import yaml
-from conftest import JSON_BINDING, WIDE_TABLE, WIDE_TABLE_CASES, WideTableCase, wide_table_case
+from conftest import (
+    WIDE_TABLE,
+    WIDE_TABLE_CASES,
+    WideTableCase,
+    needs_json_names,
+    wide_table_case,
+)
 from sqlglot import exp
 
 from ossie_databricks import compile_ossie_wide_table_query, deploy_ossie_model_to_databricks
@@ -52,8 +58,8 @@ This notebook runs the cases of the Apache Ossie wide table compliance suite
 It holds everything that it needs: the data of the suite, the Databricks SQL that
 `compile_ossie_wide_table_query` writes for each case, and the expected rows of the suite.
 
-The cases that use the JSON result binding (`executeJson`) are not in it: this converter skips
-them, because the spec does not require engines to support that binding.
+The cases that return rows in the JSON result binding (`executeJson`) are not in it: this
+converter skips them, because the spec does not require engines to support that binding.
 
 **Do not edit this notebook.** `databricks/tests/wide_table_notebook.py` of
 [apache/ossie-converters](https://github.com/apache/ossie-converters) writes it.
@@ -143,7 +149,7 @@ def notebook() -> str:
     cases = [
         case
         for case in map(wide_table_case, WIDE_TABLE_CASES)
-        if case.error is None and case.binding != JSON_BINDING
+        if case.error is None and not needs_json_names(case)
     ]
     data = sorted({case.data for case in cases})
     models = {case.model_path: case.model for case in cases}

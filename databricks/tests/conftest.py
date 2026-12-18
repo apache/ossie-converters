@@ -73,12 +73,22 @@ NAME_COLLISION_CASES = frozenset(
 
 # apache/ossie#778 added the cases with `executeJson`: the JSON result binding (spec 3.8.2),
 # where a column is named by its reference. The spec does not require engines to support both
-# name bindings (Chris, ossie-converters#481), so this converter skips these cases.
+# name bindings (Chris, ossie-converters#481), so this converter skips the cases whose rows
+# depend on JSON names.
 JSON_BINDING = "executeJson"
 JSON_BINDING_SKIP = (
-    "executeJson case: the JSON result binding (apache/ossie#778, spec 3.8.2) is not required "
-    "of engines, so this converter skips it (ossie-converters#481)"
+    "returns rows in the JSON result binding (apache/ossie#778, spec 3.8.2): the spec does not "
+    "require engines to support it, so this converter skips it (ossie-converters#481)"
 )
+
+
+def needs_json_names(case: WideTableCase) -> bool:
+    """Whether a case returns rows whose columns are named in the JSON result binding.
+
+    Those are the `executeJson` cases that return rows (a27, a28), and only them. The
+    `executeJson` cases that raise an error (e29 to e31) do not depend on JSON names, so they run.
+    """
+    return case.binding == JSON_BINDING and case.error is None
 
 
 def wide_table_case(path: Path) -> WideTableCase:
