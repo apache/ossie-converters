@@ -727,7 +727,8 @@ one more distinct value, so 1 is added when the column holds a NULL); `MEDIAN`,
 over a numeric or TRUE/FALSE column (Power BI ignores a blank in both: 2 for a number column
 [1, blank, 3], and 1/3 for a Logical column [TRUE, blank, FALSE, FALSE], checked 2026-12-18; the
 boolean form has no ELSE branch, so a blank is skipped); `MINA` and `MAXA` over a numeric or TRUE/FALSE column (DAX counts TRUE as 1 and
-FALSE as 0; `MINA` and `MAXA` skip blanks and return 0 where no value is usable, as DAX documents;
+FALSE as 0; `MINA` and `MAXA` skip blanks and are BLANK where no value is usable, as Power BI showed on
+2026-12-18 (the reference's "returns 0" remark for an empty column did not match);
 a text or date column is refused for all three, since DAX counts other text as 0 and reads text by
 its value; `STDEV.P`
 and `VAR.P` are refused: DAX raises an error below two non-blank rows, where SQL's population

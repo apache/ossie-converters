@@ -66,8 +66,9 @@ and, each by a rule that makes it exact:
   view, 2026-12-18: AVERAGEA gave 2 for a number column [1, blank, 3], and 1/3 for a Logical
   column [TRUE, blank, FALSE, FALSE]). So ``AVERAGEA(col)`` is ``AVG(col)`` for a number and
   ``AVG(CASE WHEN col THEN 1 WHEN NOT col THEN 0 END)`` for a boolean, whose form yields NULL
-  for a blank and so is skipped. ``MINA`` and ``MAXA`` are ``COALESCE(MIN(col), 0)`` and
-  ``COALESCE(MAX(col), 0)``: they skip blanks and return 0 where no value is usable.
+  for a blank and so is skipped. ``MINA`` and ``MAXA`` are ``MIN(col)`` and ``MAX(col)``:
+  they skip blanks, and with no usable value (an empty table, an all-blank group, or a filter
+  that matches no row) they return BLANK, checked in Power BI on 2026-12-18 with ISBLANK.
 
 and the X-iterators over a table named directly: ``SUMX(T, e)`` -> ``SUM(e)``, likewise
 ``AVERAGEX`` (``AVG``), ``MINX`` / ``MAXX``, ``COUNTX`` (``COUNT``, not over TRUE/FALSE),
@@ -450,7 +451,7 @@ _KIND_OF_DATATYPE = {
 #: DAX AVERAGEA, MINA and MAXA by the kind of column they accept: the SQL template per kind.
 #: DAX counts TRUE as 1 and FALSE as 0, and Power BI ignores a blank in all three (checked
 #: 2026-12-18). The boolean AVERAGEA form has no ELSE branch, so a blank yields NULL, which AVG
-#: skips. The callers add the COALESCE that gives MINA and MAXA their 0 where no value is usable.
+#: skips. MINA and MAXA are plain MIN and MAX: they give NULL, which is BLANK, with no usable value.
 _COERCED_AGGREGATES = {
     "AVERAGEA": {
         _NUM: "AVG({c})",
@@ -759,9 +760,9 @@ class _Translator:
     def coerced_aggregate(self, node):
         """AVERAGEA, MINA or MAXA over one column of numbers or of TRUE / FALSE.
 
-        See ``_COERCED_AGGREGATES``. MINA and MAXA return 0 where no value is usable, so
-        their result is never BLANK: the COALESCE wraps the whole aggregate, and any FILTER
-        clause stays inside it (``COALESCE((MIN(x) FILTER (WHERE ...)), 0)``).
+        See ``_COERCED_AGGREGATES``. MINA and MAXA are the plain aggregate, so with no usable
+        value they are BLANK (NULL), and the result is nullable, as for ``MIN`` and ``MAX``.
+        A FILTER clause stays inside the aggregate (``MIN(x) FILTER (WHERE ...)``).
         """
         if len(node.args) != 1:
             raise _RefusedError(
@@ -772,9 +773,7 @@ class _Translator:
         if kind not in templates:
             raise _RefusedError(_coerced_refusal(node.name, kind))
         text = self.filtered(templates[kind].format(c=field), node.args[0].table, node.name)
-        if node.name == "AVERAGEA":
-            return _Sql(text, _ATOM, nullable=True, kind=_NUM)
-        return _Sql(f"COALESCE({text}, 0)", _ATOM, nullable=False, kind=_NUM)
+        return _Sql(text, _ATOM, nullable=True, kind=_NUM)
 
     def percentile(self, node, variables):
         """PERCENTILE.INC(column, k) -> PERCENTILE_CONT(k) WITHIN GROUP (ORDER BY column).

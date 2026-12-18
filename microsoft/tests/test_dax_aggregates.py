@@ -189,26 +189,21 @@ _LOGICAL_PAIR = "CASE WHEN {c} IS NULL THEN NULL WHEN {c} THEN 1 ELSE 0 END"
 @pytest.mark.parametrize(
     ("dax", "sql"),
     [
-        ("MINA('Sales'[Amount])", "COALESCE(MIN(Sales.Amount), 0)"),
-        ("MAXA('Sales'[Amount])", "COALESCE(MAX(Sales.Amount), 0)"),
-        (
-            "MINA('Sales'[Paid])",
-            "COALESCE(MIN(" + _LOGICAL_PAIR.format(c="Sales.Paid") + "), 0)",
-        ),
-        (
-            "MAXA('Sales'[Paid])",
-            "COALESCE(MAX(" + _LOGICAL_PAIR.format(c="Sales.Paid") + "), 0)",
-        ),
-        # MINA and MAXA are never BLANK, so they compose without a guard.
-        ("MAXA('Sales'[Amount]) * 2", "COALESCE(MAX(Sales.Amount), 0) * 2"),
+        ("MINA('Sales'[Amount])", "MIN(Sales.Amount)"),
+        ("MAXA('Sales'[Amount])", "MAX(Sales.Amount)"),
+        ("MINA('Sales'[Paid])", "MIN(" + _LOGICAL_PAIR.format(c="Sales.Paid") + ")"),
+        ("MAXA('Sales'[Paid])", "MAX(" + _LOGICAL_PAIR.format(c="Sales.Paid") + ")"),
+        # With no usable value MINA and MAXA are BLANK, so * and > guard them as any BLANK.
+        ("MAXA('Sales'[Amount]) * 2", "MAX(Sales.Amount) * 2"),
+        # MINA is BLANK with no usable value, so + guards it like any BLANK number.
+        ("MINA('Sales'[Amount]) + 1", "COALESCE(MIN(Sales.Amount), 0) + 1"),
         (
             "IF(MINA('Sales'[Amount]) > 10, 1, 0)",
             "CASE WHEN COALESCE(MIN(Sales.Amount), 0) > 10 THEN 1 ELSE 0 END",
         ),
         (
             "CALCULATE(MINA('Sales'[Amount]), KEEPFILTERS('Sales'[Customer] = \"a\"))",
-            "COALESCE((MIN(Sales.Amount) FILTER (WHERE COALESCE(Sales.Customer, '') "
-            "ILIKE 'a')), 0)",
+            "(MIN(Sales.Amount) FILTER (WHERE COALESCE(Sales.Customer, '') ILIKE 'a'))",
         ),
     ],
 )
@@ -229,14 +224,20 @@ def _scalar(sql, ddl, rows):
 @pytest.mark.parametrize(
     ("dax", "rows", "expected"),
     [
-        # MINA and MAXA skip blanks, and return 0 where no value is usable.
+        # MINA and MAXA skip blanks; with no usable value they are BLANK (Power BI, 2026-12-18).
         ("MINA('Sales'[Amount])", [(5,), (None,), (3,)], 3),
         ("MINA('Sales'[Amount])", [(-2,), (4,)], -2),
-        ("MINA('Sales'[Amount])", [(None,), (None,)], 0),
-        ("MINA('Sales'[Amount])", [], 0),
+        ("MINA('Sales'[Amount])", [(None,), (None,)], None),
+        ("MINA('Sales'[Amount])", [], None),
+        ("MINA('Sales'[Amount]) + 1", [], 1),
         ("MAXA('Sales'[Amount])", [(-3,), (-1,)], -1),
-        ("MAXA('Sales'[Amount])", [(None,)], 0),
-        ("MAXA('Sales'[Amount])", [], 0),
+        ("MAXA('Sales'[Amount])", [(None,)], None),
+        ("MAXA('Sales'[Amount])", [], None),
+        # Filtered to the blank rows, no usable value is left: BLANK, as the check showed.
+        ("CALCULATE(MINA('Sales'[Amount]), KEEPFILTERS(ISBLANK('Sales'[Amount])))",
+         [(1,), (None,), (3,)], None),
+        ("CALCULATE(MAXA('Sales'[Amount]), KEEPFILTERS(ISBLANK('Sales'[Amount])))",
+         [(1,), (None,), (3,)], None),
     ],
 )
 def test_averagea_mina_and_maxa_over_numbers_match_dax(dax, rows, expected):
@@ -251,10 +252,11 @@ def test_averagea_mina_and_maxa_over_numbers_match_dax(dax, rows, expected):
         # The only value is TRUE: the blank is skipped, so MINA is 1, not the 0 of a blank.
         ("MINA('Sales'[Paid])", [(1,), (None,)], 1),
         ("MINA('Sales'[Paid])", [(0,), (1,), (None,)], 0),
-        ("MINA('Sales'[Paid])", [(None,)], 0),
+        ("MINA('Sales'[Paid])", [(None,)], None),
+        ("MINA('Sales'[Paid])", [], None),
         ("MAXA('Sales'[Paid])", [(0,), (None,)], 0),
         ("MAXA('Sales'[Paid])", [(1,), (None,)], 1),
-        ("MAXA('Sales'[Paid])", [], 0),
+        ("MAXA('Sales'[Paid])", [], None),
     ],
 )
 def test_averagea_mina_and_maxa_over_booleans_match_dax(dax, rows, expected):
@@ -266,7 +268,9 @@ def test_averagea_mina_and_maxa_over_booleans_match_dax(dax, rows, expected):
 @pytest.mark.parametrize(
     ("dax", "rows", "expected"),
     [
-        ("CALCULATE(MINA('Sales'[Amount]), KEEPFILTERS('Sales'[Amount] > 3))", [(1,), (2,)], 0),
+        # No row matches the filter: BLANK, as the Power BI check showed for MINA and MAXA.
+        ("CALCULATE(MINA('Sales'[Amount]), KEEPFILTERS('Sales'[Amount] > 3))", [(1,), (2,)], None),
+        ("CALCULATE(MAXA('Sales'[Amount]), KEEPFILTERS('Sales'[Amount] > 3))", [(1,), (2,)], None),
         # The blank row fails the filter (0 > 3 is false); 5 and 7 remain.
         ("CALCULATE(MINA('Sales'[Amount]), KEEPFILTERS('Sales'[Amount] > 3))",
          [(5,), (None,), (7,), (2,)], 5),
@@ -395,8 +399,8 @@ def test_averagea_over_numbers_ignores_blanks_as_power_bi_does(dax, rows, expect
         ("MAXA('Sales'[Paid])", [(1,), (None,), (0,), (0,)], 1),
         ("MINA('Sales'[Paid])", [(1,), (None,)], 1),
         ("MAXA('Sales'[Paid])", [(0,), (None,)], 0),
-        ("MINA('Sales'[Paid])", [(None,)], 0),
-        ("MAXA('Sales'[Paid])", [], 0),
+        ("MINA('Sales'[Paid])", [(None,)], None),
+        ("MAXA('Sales'[Paid])", [], None),
     ],
 )
 def test_averagea_mina_and_maxa_over_logicals_ignore_blanks(dax, rows, expected):
@@ -419,3 +423,26 @@ def test_averagea_under_a_filter(dax, rows, expected):
     sql, reason = translate_measure(dax, resolve)
     assert reason is None, reason
     assert _scalar(sql, "Amount NUMERIC", rows) == expected
+
+
+@pytest.mark.parametrize(
+    ("dax", "rows", "expected"),
+    [
+        # Filtered to the row whose Amount is 5, a blank Logical: no usable value, so BLANK.
+        ("CALCULATE(MINA('Sales'[Paid]), KEEPFILTERS('Sales'[Amount] > 3))",
+         [(1, 1), (None, 5), (0, 2)], None),
+        ("CALCULATE(MAXA('Sales'[Paid]), KEEPFILTERS('Sales'[Amount] > 3))",
+         [(1, 1), (None, 5), (0, 2)], None),
+        ("CALCULATE(AVERAGEA('Sales'[Paid]), KEEPFILTERS('Sales'[Amount] > 3))",
+         [(1, 1), (None, 5), (0, 2)], None),
+        # Rows that match keep their Logical values: TRUE and FALSE give MINA 0, MAXA 1.
+        ("CALCULATE(MINA('Sales'[Paid]), KEEPFILTERS('Sales'[Amount] > 3))",
+         [(1, 1), (None, 5), (0, 6)], 0),
+        ("CALCULATE(MAXA('Sales'[Paid]), KEEPFILTERS('Sales'[Amount] > 3))",
+         [(1, 1), (None, 5), (1, 6)], 1),
+    ],
+)
+def test_mina_maxa_and_averagea_over_logicals_under_a_filter(dax, rows, expected):
+    sql, reason = translate_measure(dax, resolve)
+    assert reason is None, reason
+    assert _scalar(sql, "Paid INTEGER, Amount NUMERIC", rows) == expected
