@@ -60,6 +60,7 @@ from metricflow_semantic_interfaces.type_enums import (
 )
 from metricflow_semantic_interfaces.validations.semantic_manifest_validator import SemanticManifestValidator
 from tests.helpers import (
+    _dimension,
     _manifest,
     _measure,
     _ossie_dataset,
@@ -2242,6 +2243,65 @@ class TestOssieToMSIRoundTrip:
             "net_sales": "SUM(orders.gross - orders.tax)",
             "tax_or_zero": "SUM(COALESCE(orders.tax, 0))",
         }
+
+    @staticmethod
+    def _sum_metric(name: str, expr: str, semantic_model: str) -> PydanticMetric:
+        return PydanticMetric(
+            name=name,
+            description=None,
+            type=MetricType.SIMPLE,
+            type_params=PydanticMetricTypeParams(
+                expr=expr,
+                metric_aggregation_params=PydanticMetricAggregationParams(
+                    semantic_model=semantic_model,
+                    agg=AggregationType.SUM,
+                    agg_params=None,
+                    agg_time_dimension=None,
+                    non_additive_dimension=None,
+                ),
+            ),
+            filter=None,
+            metadata=default_meta(),
+            config=None,
+        )
+
+    def test_compound_input_over_an_undeclared_column_survives_round_trip(self) -> None:
+        """MSI → Ossie → MSI keeps a metric whose compound input reads a column no dimension declares.
+
+        With a second semantic model in the manifest, an unqualified column leaves the metric
+        without an owner on the way back, and it is dropped.
+        """
+        consents = semantic_model_with_guaranteed_meta(name="consents", dimensions=[_dimension("channel")])
+        customers = semantic_model_with_guaranteed_meta(name="customers", dimensions=[_dimension("country")])
+        metric = self._sum_metric("consents_granted", "case when granted then 1 else 0 end", "consents")
+
+        ossie_doc = MSIToOssieConverter().convert(
+            _manifest(semantic_models=[consents, customers], metrics=[metric])
+        ).output
+        assert ossie_doc.metrics[0].expression.sql == "SUM(case when consents.granted then 1 else 0 end)"
+
+        back = OssieToMSIConverter().convert(ossie_doc)
+        assert ConverterIssueType.UNSUPPORTED_METRIC_EXPRESSION not in {i.issue_type for i in back.issues}
+        [returned] = back.output.metrics
+        assert returned.name == "consents_granted"
+        assert returned.type_params.metric_aggregation_params.semantic_model == "consents"
+
+    def test_compound_input_keeps_its_column_when_a_same_named_dimension_reads_another(self) -> None:
+        """MSI → Ossie → MSI keeps reading column amount when the dimension named amount reads net_amount.
+
+        Left unqualified, `amount` in the Ossie metric names the `amount` field, and the round trip
+        returned COALESCE(net_amount, 0).
+        """
+        orders = semantic_model_with_guaranteed_meta(
+            name="orders", dimensions=[_dimension("amount", expr="net_amount")]
+        )
+        metric = self._sum_metric("total", "COALESCE(amount, 0)", "orders")
+
+        ossie_doc = MSIToOssieConverter().convert(_manifest(semantic_models=[orders], metrics=[metric])).output
+        assert ossie_doc.metrics[0].expression.sql == "SUM(COALESCE(orders.amount_input, 0))"
+
+        [returned] = OssieToMSIConverter().convert(ossie_doc).output.metrics
+        assert returned.type_params.expr == "COALESCE(amount, 0)"
 
 
 @pytest.mark.parametrize("upper", [False, True])

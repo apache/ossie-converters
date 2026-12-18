@@ -75,6 +75,9 @@ from metricflow_semantic_interfaces.type_enums import (
 )
 
 
+# A source column that can name a new field: an unquoted SQL identifier without vendor characters such as $.
+_PLAIN_IDENTIFIER_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+
 _MSI_TO_OSSIE_DATATYPE = {
     DataType.STRING: OssieDataType.STRING,
     DataType.INTEGER: OssieDataType.INTEGER,
@@ -624,9 +627,10 @@ class MSIToOssieConverter:
         )
         dataset = dataset_index[agg_params_obj.semantic_model]
         measure = metric.type_params.measure
-        qualified = self._qualify_col(col, dataset, fields_by_dataset[dataset.name], measure.name if measure else None)
+        fields = fields_by_dataset[dataset.name]
+        qualified = self._qualify_col(col, dataset, fields, measure.name if measure else None)
         if qualified == col:
-            qualified = self._qualify_compound_input(col, dataset)
+            qualified = self._qualify_compound_input(col, dataset, fields)
         return self._build_agg_expression(agg_params_obj.agg, qualified, agg_params_obj.agg_params, filter_sql)
 
     @staticmethod
@@ -648,7 +652,8 @@ class MSIToOssieConverter:
         for field in dataset.fields or []:
             expression = field.expression
             field_sql = expression.sql if expression.sql is not None else expression.nonportable_dialects[0].expression
-            if field_sql == source_sql:
+            # A dimension expr written as a YAML block scalar ends in a newline.
+            if field_sql.strip() == source_sql:
                 matches.append(field.name)
         if preferred_name in matches:
             return preferred_name
@@ -685,7 +690,7 @@ class MSIToOssieConverter:
         """Qualify col with semantic_model if it is an unqualified identifier or a COUNT-converted expr."""
         # Quoted identifiers (e.g. "my col", `my col`) are not handled — qualifying
         # them correctly requires dialect-aware parsing and is deferred as a follow-up.
-        if re.match(r"^[A-Za-z_][A-Za-z0-9_]*$", col):
+        if _PLAIN_IDENTIFIER_RE.match(col):
             field = self._field_for_source(dataset, fields, col, preferred_name)
             return f"{dataset.name}.{field}"
         m = ConvertCountMetricToSumRule.COUNT_CONVERSION_RE.match(col)
@@ -706,8 +711,17 @@ class MSIToOssieConverter:
             return "snowflake"
         return reader
 
-    def _qualify_compound_input(self, sql: str, dataset: OssieDataset) -> str:
-        """Qualify a compound input when every column has a matching declared field."""
+    def _qualify_compound_input(self, sql: str, dataset: OssieDataset, fields: List[OssieField]) -> str:
+        """Qualify each column of a compound input with the field that reads it.
+
+        A column resolves as a bare input does in ``_qualify_col``: to a field whose expression is
+        that column, or to a field added for it. A field is added only for a plain identifier, and
+        only when the input is portable Ossie SQL or the converter was given a dialect: without
+        one, a vendor function can parse with its arguments in other places, so the unit in
+        BigQuery's ``DATE_TRUNC(ts, MONTH)`` would read as a column. The input stays as written
+        when it is not one expression, holds a query, alias, aggregate, window or star, names a
+        column of another relation, or has a column that no field reads and none can be added for.
+        """
         reader = self._sql_reader()
         try:
             statements = sqlglot.parse(sql, read=reader)
@@ -719,26 +733,36 @@ class MSIToOssieConverter:
         if isinstance(tree, exp.Column) or tree.find(exp.Query, exp.Alias, exp.AggFunc, exp.Window, exp.Star):
             return sql
 
-        fields = {field.name: field.expression for field in dataset.fields or []}
         dataset_sql = exp.to_identifier(dataset.name).sql(dialect=reader)
+        may_add_fields = is_portable_sql(sql) or (
+            self._dialect not in (None, OssieDialect.ANSI_SQL, "OSSIE_SQL_2026") and reader == self._dialect.lower()
+        )
+        # Resolve against a copy, so that an input left as written adds no field.
+        resolved = list(fields)
         replacements: dict[tuple[int, int], str] = {}
-        for column in tree.find_all(exp.Column):
-            field = fields.get(column.name)
-            if field is None or column.db or column.catalog or (column.table and column.table != dataset.name):
+        # Depth-first, so that added fields follow the order of the input.
+        for column in tree.find_all(exp.Column, bfs=False):
+            if column.db or column.catalog or (column.table and column.table != dataset.name):
                 return sql
-            field_sql = field.sql if field.sql is not None else field.nonportable_dialects[0].expression
-            if field_sql.strip() != column.this.sql(dialect=reader):
+            span = column_span(column)
+            if span is None:
                 return sql
-            if not column.table:
-                span = column_span(column)
-                if span is None:
-                    return sql
+            source_sql = column.this.sql(dialect=reader)
+            count = len(resolved)
+            name = self._field_for_source(dataset, resolved, source_sql, column.name)
+            if len(resolved) > count and not (may_add_fields and _PLAIN_IDENTIFIER_RE.match(source_sql)):
+                return sql
+            if name != column.name:
+                replacements[span] = f"{dataset_sql}.{exp.to_identifier(name).sql(dialect=reader)}"
+            elif not column.table:
                 start, end = span
                 replacements[span] = f"{dataset_sql}.{sql[start:end]}"
         try:
-            return replace_columns_in_sql(sql, replacements)
+            qualified = replace_columns_in_sql(sql, replacements)
         except ValueError:
             return sql
+        fields.extend(resolved[len(fields):])
+        return qualified
 
     def _resolve_cumulative(
         self,
