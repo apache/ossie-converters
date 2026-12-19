@@ -17,6 +17,7 @@
 
 """Compile a grouped AGG query over two exported dataset views to PrestoDB."""
 
+import re
 from dataclasses import dataclass
 
 import sqlglot
@@ -139,13 +140,18 @@ def _condition(node, relations):
     return f"{lhs.column(left.name)} = {rhs.column(right.name)}"
 
 
+def _portable_field_key(name: str) -> str:
+    # Regular identifiers fold to uppercase. Names requiring quotes keep their spelling.
+    return name.upper() if re.fullmatch(r"[^\W\d][\w$]*", name) else model_name(name)
+
+
 def _metric(ref, owner):
     matches = [m for m in owner.dataset.metrics or () if model_name(m.name).lower() == ref.name.lower()]
     if len(matches) != 1:
         raise QueryError(f"unknown or ambiguous dataset metric {ref.sql()}")
     metric = matches[0]
     try:
-        sql, _ = select_sql(metric.expression)
+        sql, dialect = select_sql(metric.expression)
     except ValueError as error:
         raise QueryError(f"{ref.sql()}: {error}") from error
     expressions = sqlglot.parse(sql, read="presto")
@@ -159,7 +165,16 @@ def _metric(ref, owner):
         return metric, "COUNT", None
     if not isinstance(arg, exp.Column) or len(arg.parts) != 1 or not isinstance(arg.this, exp.Identifier):
         raise QueryError(f"{ref.sql()}: expected an unqualified declared field in the aggregate")
-    return metric, formula.sql_name(), owner.column(arg.name)
+    name = arg.name
+    if dialect == "OSSIE_SQL_2026":
+        key = name if arg.this.quoted else name.upper()
+        fields = [f for f in owner.dataset.fields or () if _portable_field_key(f.name) == key]
+        if not fields:
+            raise QueryError(f"{ref.sql()}: unknown field {arg.sql()}")
+        if len(fields) > 1:
+            raise QueryError(f"{ref.sql()}: ambiguous field {arg.sql()}")
+        name = model_name(fields[0].name)
+    return metric, formula.sql_name(), owner.column(name)
 
 
 def compile_query(model: OssieSemanticModel, sql: str, catalog: str, schema: str) -> str:

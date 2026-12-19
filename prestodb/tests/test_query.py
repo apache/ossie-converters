@@ -79,6 +79,41 @@ def test_metric_ignores_opaque_ossie_dialect():
     assert "COUNT(*) FILTER" in sql
 
 
+def _compile_salary_metric(expression, field_name):
+    doc = yaml.safe_load(SCOTT.read_text(encoding="utf-8"))
+    emp = next(ds for ds in doc["datasets"] if ds["name"] == "emp")
+    salary = next(f for f in emp["fields"] if f["name"] == "sal")
+    salary["name"] = field_name
+    metric = next(m for m in emp["metrics"] if m["name"] == "sum_sal")
+    metric["expression"] = expression
+    query = f"SELECT AGG(e.sum_sal) AS total {JOIN}"
+    return compile_query(OssieSemanticModel.model_validate(doc), query, "memory", "analytics")
+
+
+@pytest.mark.parametrize(
+    ("formula", "field_name"),
+    [('SUM("sal")', "sal"), ('COUNT("SaL")', "sal"), ('SUM("NET PAY")', "Net Pay")],
+)
+def test_portable_metric_rejects_mismatched_quoted_field(formula, field_name):
+    with pytest.raises(ValueError, match=r'e\.sum_sal: unknown field "'):
+        _compile_salary_metric({"sql": formula}, field_name)
+
+
+@pytest.mark.parametrize(
+    ("expression", "field_name", "expected"),
+    [
+        ({"sql": "SUM(SaL)"}, "sal", '"sal"'),
+        ({"sql": 'SUM("SAL")'}, "Sal", '"Sal"'),
+        ({"sql": 'COUNT("Net Pay")'}, "Net Pay", '"Net Pay"'),
+        ({"sql": 'SUM("Net ""Pay""")'}, 'Net "Pay"', '"Net ""Pay"""'),
+        ({"nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": 'SUM("SaL")'}]}, "sal", '"sal"'),
+    ],
+)
+def test_metric_binds_the_declared_view_column(expression, field_name, expected):
+    sql = _compile_salary_metric(expression, field_name)
+    assert f'"e".{expected} AS v0' in sql
+
+
 @pytest.mark.parametrize(
     ("order", "expected"),
     [
