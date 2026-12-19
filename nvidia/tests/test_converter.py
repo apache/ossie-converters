@@ -2955,3 +2955,38 @@ def test_rejects_removed_root_metadata(property_name: str) -> None:
         AutoOntologyConversionError, match="Unsupported Ossie root properties"
     ):
         convert_ossie_to_auto_ontology(yaml.safe_dump(document))
+
+
+@pytest.mark.parametrize("reverse", [True, False])
+def test_generated_analysis_uses_catalog_join(reverse: bool) -> None:
+    doc = yaml.safe_load(_ossie_yaml())
+    _add_field(doc, "orders", "payer")
+    for table in ("orders", "customers"):
+        _add_field(doc, table, "region")
+    doc["relationships"] = [
+        _relationship("payer", [("payer", "customer_id")]),
+        _relationship("buyer", [("customer_id", "customer_id"), ("region", "region")]),
+    ]
+    if reverse:
+        doc["relationships"].reverse()
+    result = yaml.safe_load(convert_ossie_to_auto_ontology(yaml.safe_dump(doc)))
+    join = result["data_layer"]["joins"][0]
+    assert len(join["join_columns"]) == 2
+    sql = result["semantic_layer"]["custom_analyses"][0]["sql"]
+    assert sql.split(" ON ")[1] == (
+        '"orders"."customer_id" = "customers"."customer_id" AND '
+        '"orders"."region" = "customers"."region"'
+    )
+    assert len(result["data_layer"]["foreign_keys"]) == 3
+
+
+def test_generated_analysis_uses_first_join_on_a_tie() -> None:
+    doc = yaml.safe_load(_ossie_yaml())
+    _add_field(doc, "orders", "payer")
+    doc["relationships"].insert(0, _relationship("payer", [("payer", "customer_id")]))
+    result = yaml.safe_load(convert_ossie_to_auto_ontology(yaml.safe_dump(doc)))
+    join = result["data_layer"]["joins"][0]
+    assert join["join_columns"] == [{"source": "payer", "target": "customer_id"}]
+    sql = result["semantic_layer"]["custom_analyses"][0]["sql"]
+    assert sql.split(" ON ")[1] == '"orders"."payer" = "customers"."customer_id"'
+    assert len(result["data_layer"]["foreign_keys"]) == 2

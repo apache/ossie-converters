@@ -522,6 +522,13 @@ def convert_ossie_to_auto_ontology(
                     }
                 )
 
+    selected_joins = _join_indices(joins)
+    joins = [joins[i] for i in selected_joins]
+    if not native:
+        # On a fresh export each relationship produced one join, in order.
+        # Generate SQL from the same choices as the catalog, keeping all FKs.
+        relationships = [relationships[i] for i in selected_joins]
+
     sql_groups: dict[str, list[dict[str, Any]]] = {key: [] for key in _SQL_GROUPS}
     for name, context in datasets.items():
         for field, _, selected, refs in context["computed_fields"]:
@@ -647,7 +654,6 @@ def convert_ossie_to_auto_ontology(
             }
         )
 
-    joins = _one_join_per_table_pair(joins)
     if native:
         foreign_keys, joins, semantic_fks = _reconcile_native_relationships(
             native,
@@ -3359,8 +3365,8 @@ def _join_table_pair(join: Mapping[str, Any]) -> tuple[str, str]:
     )
 
 
-def _one_join_per_table_pair(joins: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Keep one generated join per source and target table.
+def _join_indices(joins: list[dict[str, Any]]) -> list[int]:
+    """Select one generated join per source and target table, in input order.
 
     Auto Ontology stores one join per pair of tables. Merging the columns of
     two relationships between the same tables would make one join that needs
@@ -3378,8 +3384,7 @@ def _one_join_per_table_pair(joins: list[dict[str, Any]]) -> list[dict[str, Any]
             joins[best[pair]]["join_columns"]
         ):
             best[pair] = index
-    kept = set(best.values())
-    return [join for index, join in enumerate(joins) if index in kept]
+    return sorted(best.values())
 
 
 def _reconcile_native_relationships(
