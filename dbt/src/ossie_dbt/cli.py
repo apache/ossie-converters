@@ -45,6 +45,9 @@ _ISSUE_REASON: dict[ConverterIssueType, str] = {
         "so the relationship cannot be reconstructed on import"
     ),
     ConverterIssueType.NATURAL_ENTITY_DROPPED: "Ossie has no natural-key entity type",
+    ConverterIssueType.RELATIONSHIP_CARDINALITY_CHANGED: (
+        "the exported entity types imply a different join cardinality on reimport, which can change query paths"
+    ),
     ConverterIssueType.RELATIONSHIP_ENTITY_MISMATCH: (
         "the two fields export under different entity names, so MetricFlow cannot join them by name"
     ),
