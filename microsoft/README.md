@@ -802,8 +802,9 @@ matching row SQL counts 0 where DAX returns BLANK.
 raises an error for a zero divisor, where SQL engines return NULL, so `MOD(x, 3)`
 translates and `MOD(x, [Col])` or `MOD(5, 0)` is refused with that reason.
 
-Refused, each with its reason: `ATAN2` (it has no page in the DAX function reference), the hyperbolic functions (the spec
-has none, and the exponential form overflows and cancels), `COT`, `COTH`, `ACOT`, `ACOTH`
+Refused, each with its reason: `ATAN2` (it has no page in the DAX function reference), the inverse hyperbolic functions
+`ASINH`, `ACOSH` and `ATANH` (SQL:2016 T622 defines only the direct ones, and their logarithmic
+forms overflow and cancel), `COT`, `COTH`, `ACOT`, `ACOTH`
 (a division by a function that is zero), `GCD`, `LCM` and `FACT` (they need a loop or a
 product, which the spec does not have), `MROUND` (rounds to a multiple, where the spec's
 `ROUND` is to decimal places), `CURRENCY` (rounds to the four decimal places of the
