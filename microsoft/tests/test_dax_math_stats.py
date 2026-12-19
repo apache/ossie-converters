@@ -433,3 +433,143 @@ def test_mod_by_a_nonzero_literal_translates_and_matches_dax():
     assert [r[0] for r in connection.execute(f"SELECT {quotient} FROM Orders")] == [
         2, 1, 0, -1, -2,
     ]
+
+
+# --- ROUNDUP of a fixed decimal -------------------------------------------------------
+
+# DAX ROUNDUP rounds away from zero. It is translated only for a fixed decimal (a decimal
+# column, whose value is exact in DECIMAL arithmetic), with a literal number of places from 0
+# to 4. Every other operand is refused, and the reason names the argument.
+ROUNDUP_COLUMNS = {
+    "Price": RowColumn("price", None, "number", nullable=False, number="fixed decimal"),
+    "Cost": RowColumn("cost", None, "number", nullable=False, number="fixed decimal"),
+    "Fee": RowColumn("fee", None, "number", number="fixed decimal"),
+    "Qty": RowColumn("qty", None, "number", nullable=False, number="whole number"),
+    "Weight": RowColumn("weight", None, "number", nullable=False),
+    "Code": RowColumn("code", None, "text", nullable=False),
+}
+
+
+@pytest.mark.parametrize(
+    ("dax", "sql"),
+    [
+        ("ROUNDUP([Price], 0)", "CASE WHEN price < 0 THEN -CEIL(0 - price) ELSE CEIL(price) END"),
+        (
+            "ROUNDUP([Price], 2)",
+            "(CASE WHEN price < 0 THEN -CEIL((0 - price) * 100) ELSE CEIL(price * 100) END) / 100",
+        ),
+        # A difference is parenthesised where the operator needs it: 0 - (a - b), (a - b) * 10.
+        (
+            "ROUNDUP([Price] - [Cost], 1)",
+            "(CASE WHEN price - cost < 0 THEN -CEIL((0 - (price - cost)) * 10) "
+            "ELSE CEIL((price - cost) * 10) END) / 10",
+        ),
+        # A product binds tighter than the operators around it, so it is not parenthesised.
+        ("ROUNDUP([Price] * 2, 0)", "CASE WHEN price * 2 < 0 THEN -CEIL(0 - price * 2) "
+                                    "ELSE CEIL(price * 2) END"),
+        (
+            "ROUNDUP([Price] * 2, 2)",
+            "(CASE WHEN price * 2 < 0 THEN -CEIL((0 - price * 2) * 100) "
+            "ELSE CEIL(price * 2 * 100) END) / 100",
+        ),
+    ],
+)
+def test_roundup_of_a_fixed_decimal_is_translated(dax, sql):
+    translated, reason = translate_column(dax, "Orders", ROUNDUP_COLUMNS)
+    assert reason is None, reason
+    assert translated == sql
+    _parses_everywhere(translated)
+
+
+@pytest.mark.parametrize(
+    ("dax", "rows", "expected"),
+    [
+        # Away from zero: 2.5 -> 3, -1.5 -> -2, 0.25 -> 1, -0.25 -> -1, and 0 stays 0.
+        ("ROUNDUP([Price], 0)", [(2.5, 0), (-1.5, 0), (0.25, 0), (-0.25, 0), (0.0, 0)],
+         [3, -2, 1, -1, 0]),
+        # 0.125 -> 0.13 and -0.125 -> -0.13: the rounding is away from zero, not toward +inf.
+        ("ROUNDUP([Price], 2)", [(1.25, 0), (-1.25, 0), (0.125, 0), (-0.125, 0)],
+         [1.25, -1.25, 0.13, -0.13]),
+        # The sign of the difference decides the branch: 1.0 - 2.25 = -1.25 -> -1.3, and the
+        # other way round 1.25 -> 1.3. A missing pair of brackets gives 0 - 1.0 - 2.25 instead.
+        ("ROUNDUP([Price] - [Cost], 1)", [(1.0, 2.25), (2.25, 1.0)], [-1.3, 1.3]),
+        ("ROUNDUP([Price] * 2, 0)", [(-1.5, 0), (1.5, 0)], [-3, 3]),
+        ("ROUNDUP([Price] * 2, 1)", [(-0.75, 0), (0.25, 0)], [-1.5, 0.5]),
+    ],
+)
+def test_roundup_of_a_fixed_decimal_matches_dax_on_exact_values(dax, rows, expected):
+    # The values are exact in binary, so SQLite's double arithmetic is exact here too; the
+    # DECIMAL arithmetic the translation relies on is not run, as SQLite has no DECIMAL type.
+    sql, reason = translate_column(dax, "Orders", ROUNDUP_COLUMNS)
+    assert reason is None, reason
+    connection = sqlite3.connect(":memory:")
+    connection.execute("CREATE TABLE Orders (price REAL, cost REAL)")
+    connection.executemany("INSERT INTO Orders VALUES (?, ?)", rows)
+    assert [r[0] for r in connection.execute(f"SELECT {sql} FROM Orders")] == expected
+
+
+_ROUNDUP_FIXED = (
+    "ROUNDUP is translated only for a fixed decimal (a decimal column, or an expression typed as "
+    "one): the reference does not settle how a double is rounded (x * 100 in binary floating point "
+    "gives 110.00000000000001 for 1.1)"
+)
+_ROUNDUP_DIGITS = (
+    "ROUNDUP is translated only with an integer literal number of decimal places from 0 to 4 "
+    "(a fixed decimal has four)"
+)
+
+
+@pytest.mark.parametrize(
+    ("dax", "reason"),
+    [
+        # Whole numbers and doubles are refused: the operand must be a fixed decimal.
+        ("ROUNDUP([Qty], 0)", _ROUNDUP_FIXED),
+        ("ROUNDUP([Weight], 0)", _ROUNDUP_FIXED),
+        ("ROUNDUP([Price] / 3, 2)", _ROUNDUP_FIXED),
+        ("ROUNDUP(1.1, 0)", _ROUNDUP_FIXED),
+        # A text operand is refused by the arithmetic rule the other functions share.
+        ("ROUNDUP([Code], 0)", "arithmetic or comparison on a text value is a later tier"),
+        # A value that may be BLANK is refused by the rule every math function has.
+        (
+            "ROUNDUP([Fee], 0)",
+            "ROUNDUP of a value that may be BLANK: its BLANK behaviour is not documented (wrap the "
+            "argument in COALESCE(x, 0) to translate it)",
+        ),
+        # The places must be a literal from 0 to 4: a negative, fractional, larger or computed
+        # count is refused with the reason that names it.
+        ("ROUNDUP([Price], -1)", _ROUNDUP_DIGITS),
+        ("ROUNDUP([Price], 0.5)", _ROUNDUP_DIGITS),
+        ("ROUNDUP([Price], 5)", _ROUNDUP_DIGITS),
+        ("ROUNDUP([Price], [Qty])", _ROUNDUP_DIGITS),
+        ("ROUNDUP([Price])", "ROUNDUP takes 2 argument(s)"),
+    ],
+)
+def test_roundup_refusals_carry_a_reason(dax, reason):
+    sql, why = translate_column(dax, "Orders", ROUNDUP_COLUMNS)
+    assert sql is None
+    assert why == reason
+
+
+def test_roundup_of_an_aggregate_is_refused_in_a_measure():
+    # A measure's aggregate carries no declared type here, so it is not a fixed decimal.
+    sql, reason = translate_measure("ROUNDUP(COALESCE(SUM('Sales'[Amount]), 0), 0)", resolve)
+    assert sql is None
+    assert reason == _ROUNDUP_FIXED
+
+
+def test_roundup_result_is_not_a_fixed_decimal_so_a_decimal_column_refuses_it():
+    # ROUNDUP returns a decimal number (a double in DAX), so a column declared decimal would
+    # convert it on storing: that conversion is not translated. Undeclared, it is translated.
+    declared, reason = translate_column(
+        "ROUNDUP([Price], 2)", "Orders", ROUNDUP_COLUMNS, "number", "fixed decimal"
+    )
+    assert declared is None
+    assert reason == (
+        "the column is declared as a fixed decimal and its expression is not known to be one: DAX "
+        "converts the value to the declared type, which is not translated"
+    )
+    undeclared, reason = translate_column(
+        "ROUNDUP([Price], 2)", "Orders", ROUNDUP_COLUMNS, "number", None
+    )
+    assert reason is None, reason
+    assert undeclared.startswith("(CASE WHEN price < 0")

@@ -937,3 +937,27 @@ def test_fixed_decimal_measure_keeps_dax_and_emits_no_rounding_warning(bim):
     assert _sql(metric) == "SUM(Sales.Amount) * 1.2"
     assert _dialects(metric) == {"DAX": "SUM('Sales'[Amount]) * 1.2"}
     assert not [w for w in caught if "Scaled Amount" in str(w.message)]
+
+
+@pytest.mark.parametrize(
+    "nullable",
+    # Power BI ignores a blank in a number, so the declared nullability does not matter.
+    [False, True, "undeclared"],
+)
+def test_averagea_over_a_number_translates_whatever_the_model_declares(bim, nullable):
+    import copy
+
+    model = _bim_with_measures(bim, {"Average Amount": "AVERAGEA('Sales'[Amount])"})
+    sales = copy.deepcopy(next(t for t in model["model"]["tables"] if t["name"] == "Sales"))
+    model["model"]["tables"] = [
+        sales if t["name"] == "Sales" else t for t in model["model"]["tables"]
+    ]
+    for column in sales["columns"]:
+        if column["name"] == "Amount":
+            if nullable == "undeclared":
+                column.pop("isNullable", None)
+            else:
+                column["isNullable"] = nullable
+    document = build_ossie_document(model, translate_dax=True)
+    metric = _metric(document, "Average Amount")
+    assert _sql(metric) == "AVG(Sales.Amount)"
