@@ -385,8 +385,7 @@ def _resolve_dialect(explicit, stash, ossie):
 
     An explicit choice wins, then the dialect the SOLID stash recorded at import time,
     then the single non-portable dialect the model's expressions use. A model written
-    purely in ANSI_SQL or OSSIE_SQL_2026 resolves to ANSI_SQL, which also reads
-    OSSIE_SQL_2026 (see pick_expression).
+    purely in ANSI_SQL or top-level sql resolves to ANSI_SQL (see pick_expression).
     """
     if explicit:
         return datatypes.normalize_dialect(explicit)
@@ -412,7 +411,7 @@ def _resolve_dialect(explicit, stash, ossie):
     if unreadable:
         warn("model", f"the model carries {', '.join(sorted(unreadable))} expressions, "
                       f"which are not SQL this converter can read; only the "
-                      f"{' or '.join(PORTABLE_DIALECTS)} form of each expression will "
+                      f"ANSI_SQL or top-level sql form of each expression will "
                       f"be used")
     if len(found) == 1:
         return found.pop()
@@ -707,8 +706,8 @@ def _convert_field(field, dialect, recorded_dialect, dataset_name, marks_dimensi
         raise _Unreadable(f"'{dataset_name}.{name}' has no {readable_dialects(dialect)} "
                           f"expression, which is SQL Solid can run, so it was dropped")
     if fallback and dialect != DIALECT_ANSI:
-        warn("field", f"'{dataset_name}.{name}' has no {dialect} expression; the "
-                      f"{fallback} one was used")
+        warn("field", f"'{dataset_name}.{name}' has no {dialect} expression. "
+                      f"Using {fallback}")
 
     # A field over another column (`cust` reading `customer_id`, or `amount` reading the
     # case-sensitive `"Amount"`) is an alias Solid has no slot for: a Solid column is a
@@ -1114,8 +1113,7 @@ def _convert_metrics(metrics, by_name, dialect, scope=None, taken=None,
             taken.discard(solid_name.lower())
             continue
         if fallback and dialect != DIALECT_ANSI:
-            warn("metric", f"'{label}' has no {dialect} expression; the {fallback} "
-                           f"one was used")
+            warn("metric", f"'{label}' has no {dialect} expression. Using {fallback}")
 
         renamed_expression, status = rename_fields(expression, dialect, renames, scope)
         if status in (UNPARSED, AMBIGUOUS, SCOPED):
