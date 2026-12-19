@@ -35,11 +35,66 @@ uv sync
 uv run ossie-bigquery -i input.yaml -o output.lkml
 ```
 
+Import a BigQuery Property Graph definition from a local DDL file:
+
+```bash
+uv run ossie-bigquery bigquery-to-ossie -i graph.sql -o model.yaml
+```
+
+The existing Ossie-to-LookML command is also available explicitly:
+
+```bash
+uv run ossie-bigquery ossie-to-lookml -i model.yaml -o output.lkml
+```
+
 ## Tests
 
 ```bash
 uv run pytest
 ```
+
+## BigQuery Property Graph to Ossie
+
+`bigquery-to-ossie` reads one `CREATE PROPERTY GRAPH` statement from a file. It
+does not connect to BigQuery, so the same fixtures and tests run locally and in
+CI without credentials.
+
+| BigQuery graph definition | Ossie output |
+|---------------------------|--------------|
+| Node table and its `KEY` | Dataset, physical table source, and `primary_key` |
+| Named node properties | Fields with `BIGQUERY` expressions |
+| `MEASURE(...)` | Dataset-scoped metric on the element's dataset |
+| Derived measure using `AGG(other_measure)` | Metric with same-element measures inlined into its expression |
+| Edge table on an endpoint with `NO PROPERTIES` | `ManyToOne` relationship from the table row to the referenced node |
+| Self-referential edge on a node table | Self-relationship from the foreign key to the node key |
+| Edge table with its own properties, measures, or source table | Edge dataset and `ManyToOne` relationships to its endpoints |
+| Property `description` and `synonyms` options | Field or metric description and `ai_context.synonyms` |
+| Property `extensions` options | `nonportable_extensions` data under vendor `BIGQUERY` |
+
+Dataset-scoped metrics retain the measure grain through the dataset's
+`primary_key`. Derived measures are inlined because Ossie dataset metrics cannot
+refer to sibling metrics; the importer warns that the named dependency is lost.
+Every imported SQL expression is tagged as `BIGQUERY`. The importer does not
+claim that those expressions are portable SQL.
+
+The DDL does not contain the source table's column types. The importer leaves
+`datatype` unset. If an element has no explicit `KEY`, it warns that the source
+table's primary key is unavailable in DDL and omits `primary_key`. BigQuery's
+default `PROPERTIES ARE ALL COLUMNS` also cannot be enumerated from DDL, so only
+named properties and key or relationship columns are emitted, with a warning.
+
+Custom graph labels are not represented in v1; their properties are combined on
+the dataset and a warning is emitted. BigQuery property extensions are preserved
+under `nonportable_extensions` with `vendor_name: BIGQUERY`; their ordered
+key-value pairs are kept in `data.extensions`. Measures
+that use `COALESCE`, `IFNULL`, `IF`, or `CASE` inside the aggregate are warned:
+BigQuery can count the null rows introduced by `GRAPH_EXPAND`, while Ossie
+measures exclude them. When a measure references a declared property containing
+one of these expressions, no warning is needed: BigQuery evaluates that property
+on the element table's rows, so unmatched rows do not contribute.
+
+Ontology and mapping documents, query translation, BigQuery export, and lossless
+round-tripping are outside this importer.
 
 ## Mapping
 
