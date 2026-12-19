@@ -206,19 +206,35 @@ class OssieToMSIConverter:
     def _relationship_issues(
         document: OssieSemanticModel, semantic_models: List[PydanticSemanticModel]
     ) -> List[ConverterIssue]:
-        """A single-column join needs a shared entity name in the exported manifest."""
+        """Compare each surviving single-column join with what the importer will infer."""
         entities = {
-            (model.name, entity.name.casefold()) for model in semantic_models for entity in model.entities
+            (model.name, entity.name.casefold()): entity.type
+            for model in semantic_models for entity in model.entities
         }
         issues = []
         for rel in document.relationships or []:
             if len(rel.from_columns) != 1 or len(rel.to_columns) != 1:
                 continue
             left, right = rel.from_columns[0].casefold(), rel.to_columns[0].casefold()
-            if left == right:
+            source = entities.get((rel.from_dataset, left))
+            target = entities.get((rel.to, right))
+            if source is None or target is None:
                 continue
-            if (rel.from_dataset, left) in entities and (rel.to, right) in entities:
+            if left != right:
                 issues.append(ConverterIssue(ConverterIssueType.RELATIONSHIP_ENTITY_MISMATCH, rel.name))
+                continue
+            if rel.from_dataset == rel.to or source == target == EntityType.FOREIGN:
+                continue
+
+            # Compare in the declared direction. The importer puts the foreign side first.
+            if source == EntityType.FOREIGN:
+                inferred = OssieCardinality.MANY_TO_ONE
+            elif target == EntityType.FOREIGN:
+                inferred = OssieCardinality.ONE_TO_MANY
+            else:
+                inferred = OssieCardinality.ONE_TO_ONE
+            if inferred != (rel.cardinality or OssieCardinality.MANY_TO_ONE):
+                issues.append(ConverterIssue(ConverterIssueType.RELATIONSHIP_CARDINALITY_CHANGED, rel.name))
         return issues
 
     # ------------------------------------------------------------------
