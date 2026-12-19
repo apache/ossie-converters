@@ -73,22 +73,29 @@ NAME_COLLISION_CASES = frozenset(
 
 # apache/ossie#778 added the cases with `executeJson`: the JSON result binding (spec 3.8.2),
 # where a column is named by its reference. The spec does not require engines to support both
-# name bindings (Chris, ossie-converters#481), so this converter skips the cases whose rows
-# depend on JSON names.
+# name bindings (Chris, ossie-converters#481), so this converter skips the cases that depend on
+# JSON names.
 JSON_BINDING = "executeJson"
 JSON_BINDING_SKIP = (
-    "returns rows in the JSON result binding (apache/ossie#778, spec 3.8.2): the spec does not "
-    "require engines to support it, so this converter skips it (ossie-converters#481)"
+    "depends on the column names of the JSON result binding (apache/ossie#778, spec 3.8.2): the "
+    "spec does not require engines to support it, so this converter skips it "
+    "(ossie-converters#481)"
 )
+# The error that the JSON result binding raises for equal names (spec 3.8.2). It is not an error
+# of Section 8.
+JSON_NAME_COLLISION = "E_NAME_COLLISION"
 
 
 def needs_json_names(case: WideTableCase) -> bool:
-    """Whether a case returns rows whose columns are named in the JSON result binding.
+    """Whether a case depends on the column names of the JSON result binding.
 
-    Those are the `executeJson` cases that return rows (a27, a28), and only them. The
-    `executeJson` cases that raise an error (e29 to e31) do not depend on JSON names, so they run.
+    Those are the `executeJson` cases that return rows (a27, a28) or raise the binding's
+    `E_NAME_COLLISION` (e29, e30). The compiler raises that code for e29 and e30 only because it
+    still rejects equal SQL output names (see `NAME_COLLISION_CASES`), so they would pass for the
+    wrong reason. The other `executeJson` cases raise an error of Section 8, which does not depend
+    on the binding (e31), so they run.
     """
-    return case.binding == JSON_BINDING and case.error is None
+    return case.binding == JSON_BINDING and case.error in (None, JSON_NAME_COLLISION)
 
 
 def wide_table_case(path: Path) -> WideTableCase:

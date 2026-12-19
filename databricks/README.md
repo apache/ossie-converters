@@ -281,9 +281,11 @@ validate metric views beyond their version.
 - `tests/test_query.py` runs each case of the wide table suite (`compliance/wide_table`). A case
   that raises an error raises the code of the case. The statements of a case that returns rows
   are in `tests/fixtures/expected/query/<case>.yaml`. These tests compare SQL text; they do not
-  run it. A case that returns rows in the JSON result binding (`executeJson`, apache/ossie#778,
-  a27 and a28) is skipped with its reason: the spec does not require engines to support that
-  binding (ossie-converters#481). The `executeJson` cases that raise an error run.
+  run it. A case that depends on the column names of the JSON result binding (`executeJson`,
+  apache/ossie#778) is skipped with its reason: a27 and a28, which return rows, and e29 and e30,
+  which raise that binding's `E_NAME_COLLISION`. The spec does not require engines to support
+  that binding (ossie-converters#481). The other `executeJson` cases raise an error of Section 8
+  (e31), and run.
 - `tests/wide_table_notebook.py` writes a notebook that runs the suite on Databricks:
 
   ```sh
