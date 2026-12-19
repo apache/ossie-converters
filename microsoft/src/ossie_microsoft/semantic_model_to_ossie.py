@@ -34,6 +34,7 @@ guidance in the repository ``README.md``. Anything that genuinely cannot be repr
 reported through :func:`ossie_microsoft._common.warn`.
 """
 
+import copy
 import json
 import re
 
@@ -227,6 +228,11 @@ def build_ossie_document(bim_file, translate_dax=False):
         metric_tables, translate_dax=translate_dax, resolve_field=resolve_field
     )
     excluded_tables = _strip_converted_measures(excluded_tables, metrics)
+    if translate_dax:
+        metrics = _scope_metrics_to_their_table(
+            metrics, semantic_model["datasets"], resolve_field,
+            _measure_bodies(table for _, table in metric_tables),
+        )
     if metrics:
         semantic_model["metrics"] = metrics
 
@@ -827,9 +833,13 @@ def _convert_metrics(tables, translate_dax=False, resolve_field=None):
             if extended:
                 metric["extended_metadata"] = extended
             # Power BI measures belong to a table. The home table is recorded so an
-            # export can put the measure back. This import writes model-level metrics;
-            # dataset-scoped metrics are accepted on export.
+            # export can put the measure back. Metrics are model-level here; with
+            # --translate-dax, _scope_metrics_to_their_table moves the dataset-scoped ones.
             stash["table"] = table["name"]
+            if translate_dax:
+                # Dataset-scoped metrics are exported apart from model-level ones, so the
+                # measure's place among its table's measures is kept to put it back.
+                stash["tableIndex"] = index
             if name != measure["name"]:
                 stash["name"] = measure["name"]
             write_stash(metric, stash)
@@ -842,6 +852,64 @@ def _convert_metrics(tables, translate_dax=False, resolve_field=None):
                 vendor="POWER_BI", metadata_properties=sorted(stash),
             )
     return metrics, excluded
+
+
+def _scope_metrics_to_their_table(metrics, datasets, resolve_field, measures):
+    """Move a translated measure that reads only its own table into that dataset.
+
+    A Power BI measure belongs to a table, and one that aggregates only that table's
+    columns (``SUM(Sales[Amount])`` on ``Sales``) aggregates the rows of that table,
+    which is what a dataset-scoped metric means. Written there, it reaches every target
+    that carries a dataset's metrics with the dataset, such as a metric view. The SQL
+    names the fields by single-part name, as the spec requires of a dataset-scoped
+    metric, and a metric's expression is an aggregate over the dataset, so a measure that
+    aggregates no field of its table (a constant, with or without a filter on the table)
+    stays too. A measure that reads another table, sits on a table that is not a dataset
+    (a measure table), was not translated, reads a field whose name needs quotes (a reserved
+    word, or spaces), or whose name is also a field name of the table, stays a model-level
+    metric, with its OSSIE_SQL_2026 translation beside the DAX. Return the model-level
+    metrics left. This holds for the aggregate and for a filter condition alike: a
+    dataset-scoped metric writes its fields bare.
+    """
+    by_name = {dataset["name"]: dataset for dataset in datasets}
+    remaining = []
+    for metric in metrics:
+        dataset = by_name.get(read_stash(metric).get("table"))
+        scoped = _dataset_scoped_expression(metric, dataset, resolve_field, measures)
+        if scoped is None:
+            remaining.append(metric)
+            continue
+        # The stash keeps the home table, which is now also the declaring dataset.
+        moved = {key: scoped if key == "expression" else value for key, value in metric.items()}
+        dataset.setdefault("metrics", []).append(moved)
+    return remaining
+
+
+def _dataset_scoped_expression(metric, dataset, resolve_field, measures):
+    """The metric's expression as a metric of ``dataset``, or None if it is not one."""
+    if dataset is None:
+        return None
+    fields = {field["name"] for field in dataset.get("fields") or []}
+    if metric["name"] in fields:
+        return None  # fields and dataset-scoped metrics share one namespace
+    entries = metric["expression"].get("nonportable_dialects") or []
+    by_dialect = {entry.get("dialect"): entry.get("expression") for entry in entries}
+    portable = metric["expression"].get("sql") or by_dialect.get(DIALECT_OSSIE_SQL)
+    dax = by_dialect.get(DIALECT_DAX)
+    if portable is None or dax is None:
+        return None  # not translated: the DAX alone says nothing about what it reads
+    # Refused when it reads another table or a field whose name needs quotes; the
+    # translator decides this from the DAX column references it resolves.
+    sql, _ = translate_measure(dax, resolve_field, measures, dataset=dataset["name"])
+    if sql is None:
+        return None
+    expression = copy.deepcopy(metric["expression"])
+    if "sql" in expression:
+        expression["sql"] = sql
+    for entry in expression.get("nonportable_dialects") or []:
+        if entry.get("dialect") == DIALECT_OSSIE_SQL:
+            entry["expression"] = sql
+    return expression
 
 
 def _strip_converted_measures(excluded_tables, metrics):

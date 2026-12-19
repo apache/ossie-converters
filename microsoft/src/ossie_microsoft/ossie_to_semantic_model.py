@@ -94,7 +94,7 @@ _STASH_CONTROL_KEYS = frozenset(
 )
 _TABLE_CONTROL_KEYS = frozenset({"excludedColumns"})
 _RELATIONSHIP_CONTROL_KEYS = frozenset({"flipped", "name", "normalizedEndpoints"})
-_MEASURE_CONTROL_KEYS = frozenset({"table", "name"})
+_MEASURE_CONTROL_KEYS = frozenset({"table", "name", "tableIndex"})
 _COLUMN_CONTROL_KEYS = frozenset({"dataType", "sourceColumn"})
 
 # Portable Ossie cardinality → TMSL (fromCardinality, toCardinality) relative to
@@ -317,8 +317,13 @@ def convert_ossie_to_semantic_model(
     # calculated table retains its original table placement.
     tables.extend(stash.get("excludedTables") or [])
     seen_measures = {}
-    _apply_dataset_metrics(tables, datasets, seen_measures)
-    _apply_measures(tables, semantic_model.get("metrics") or [], seen_measures=seen_measures)
+    positions = {}
+    _apply_dataset_metrics(tables, datasets, seen_measures, positions)
+    _apply_measures(
+        tables, semantic_model.get("metrics") or [], seen_measures=seen_measures,
+        positions=positions,
+    )
+    _restore_measure_order(tables, positions)
     _restore_excluded_measures(tables, stash.get("excludedMeasures") or [])
 
     relationships = _convert_relationships(
@@ -1003,7 +1008,7 @@ def _translate_metric_expression(expression, dialect, tables, scope, home_table=
     return dax
 
 
-def _apply_dataset_metrics(tables, datasets, seen_measures):
+def _apply_dataset_metrics(tables, datasets, seen_measures, positions):
     """Export ``datasets[].metrics`` as measures on each declaring dataset's table."""
     for index, dataset in enumerate(datasets):
         if not isinstance(dataset, dict) or not dataset.get("name"):
@@ -1017,7 +1022,25 @@ def _apply_dataset_metrics(tables, datasets, seen_measures):
             seen_measures=seen_measures,
             home_table=dataset["name"],
             source_path_prefix=f"/datasets/{index}/metrics",
+            positions=positions,
         )
+
+
+def _restore_measure_order(tables, positions):
+    """Put each table's measures back in the order they had in Power BI.
+
+    Dataset-scoped metrics are attached before model-level ones, so a table's measures
+    come out grouped by that pass. ``positions`` maps each exported measure to its index
+    in the source table. Measures with a position take the slots they already occupy, in
+    source order; the others (verbatim measures of excluded tables, restored later) keep
+    theirs.
+    """
+    for table in tables:
+        measures = table.get("measures") or []
+        slots = [slot for slot, measure in enumerate(measures) if id(measure) in positions]
+        ordered = sorted((measures[slot] for slot in slots), key=lambda m: positions[id(m)])
+        for slot, measure in zip(slots, ordered, strict=True):
+            measures[slot] = measure
 
 
 def _unique_measure_name(base, seen_measures):
@@ -1031,13 +1054,15 @@ def _unique_measure_name(base, seen_measures):
 
 
 def _apply_measures(
-    tables, metrics, *, seen_measures=None, home_table=None, source_path_prefix="/metrics"
+    tables, metrics, *, positions, seen_measures=None, home_table=None,
+    source_path_prefix="/metrics",
 ):
     """Attach Apache Ossie metrics to their home Power BI table as measures.
 
     ``home_table`` places dataset-scoped metrics on that table and scopes SQL names
     to it. ``seen_measures`` tracks measure names already emitted model-wide; collisions
-    are renamed ``_2``, ``_3``, ...
+    are renamed ``_2``, ``_3``, ... ``positions`` records the source index of each
+    measure that has one (see ``_restore_measure_order``).
     """
     if seen_measures is None:
         seen_measures = {}
@@ -1136,6 +1161,9 @@ def _apply_measures(
             metadata_properties = [EXPRESSION_DIALECT_ANNOTATION, EXPRESSION_ANNOTATION]
         _apply_ai_context(measure, metric.get("ai_context"))
         table.setdefault("measures", []).append(measure)
+        table_index = stash.get("tableIndex")
+        if isinstance(table_index, int) and table_index >= 0:
+            positions[id(measure)] = table_index
         if home_table is not None:
             origin = f"dataset-scoped metric '{home_table}.{measure_name}'"
         else:

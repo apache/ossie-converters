@@ -283,7 +283,8 @@ What is refused (and why, so the refusal is defensible)
 * A column that is not fully qualified as ``Table[Column]``, a column that does not
   resolve to exactly one dataset field, and a calculated column reading a source
   column whose name SQL text cannot carry (empty, or with a NUL character). A name
-  that needs quotes, with spaces or a reserved word, is quoted, as a measure's is.
+  that needs quotes, with spaces or a reserved word, is quoted, as a model-level
+  measure's field is.
 
 One reading is shared with ``_sql_to_dax`` rather than settled by the specification:
 ``OSSIE_SQL_2026`` division is taken to be true division, as DAX division is.
@@ -471,14 +472,20 @@ class _Sql:
             )
 
 
-def translate_measure(expression, resolve, measures=None):
+def translate_measure(expression, resolve, measures=None, dataset=None):
     """Translate a DAX measure to an OSSIE_SQL expression.
 
     ``resolve`` maps a DAX ``(table, column)`` to the Ossie ``(dataset, field,
     datatype)``, or returns None when the column does not resolve to exactly one field.
     ``datatype`` is the field's Ossie datatype, or None when the model gives none.
     ``measures`` maps measure names to their DAX, for expanding measure references;
-    without it a measure reference is refused.
+    without it a measure reference is refused. With ``dataset``, the measure is
+    translated as a metric of that dataset: its fields are written by single-part name,
+    as a dataset-scoped metric writes them. A column of any other dataset, or a field
+    whose name needs quotes (a reserved word, or spaces), is refused: such a measure stays
+    model-level. A measure that aggregates no field of the dataset is refused too: a
+    constant is not an aggregate over it, with or without a filter. The columns of a filter
+    condition do not count, since a filter only restricts an aggregate.
 
     Returns ``(sql, None)`` on success or ``(None, reason)`` on refusal. The
     caller keeps the original DAX and attaches ``reason`` as a diagnostic when a
@@ -494,13 +501,24 @@ def translate_measure(expression, resolve, measures=None):
         return None, f"the DAX could not be parsed ({error})"
     except RecursionError:
         return None, too_deep
-    translator = _Translator(resolve, measures)
+    translator = _Translator(resolve, measures, home_dataset=dataset)
     try:
-        return translator.translate(tree, {}).text, None
+        text = translator.translate(tree, {}).text
     except _RefusedError as refusal:
         return None, str(refusal)
     except RecursionError:
         return None, too_deep
+    if dataset is not None and not translator.home_fields:
+        # Every field a translation reads sits inside an aggregate (a bare column is refused),
+        # so a measure that reads one field of the dataset is an aggregate expression over it
+        # (relational_semantics.md 5.1 and 5.2). One that reads none is a constant or a
+        # row-level expression, and stays a model-level metric. ``home_fields`` leaves out the
+        # columns of filter conditions, so a constant under a filter reads none either.
+        return None, (
+            "the measure aggregates no field of its table, so it is not an aggregate over the "
+            "dataset (a constant or a row-level expression stays a model-level metric)"
+        )
+    return text, None
 
 
 @dataclass(frozen=True)
@@ -554,8 +572,16 @@ def translate_column(expression, table, columns, kind=None, number=None):
 
 
 class _Translator:
-    def __init__(self, resolve, measures, row_table=None, row_columns=None, iter_table=None):
+    def __init__(
+        self, resolve, measures, row_table=None, row_columns=None, iter_table=None,
+        home_dataset=None,
+    ):
         self.resolve = resolve
+        # The dataset a dataset-scoped metric belongs to: its fields are single-part.
+        self.home_dataset = home_dataset
+        # The fields of ``home_dataset`` the translation reads, as written in the metric, not
+        # counting the columns of filter conditions (see ``filter_condition``).
+        self.home_fields = set()
         # Iterator row context: set while translating the row expression of SUMX and the
         # other X-iterators over ``iter_table``; ``reads`` counts the columns it reads.
         self.iter_table = iter_table
@@ -568,6 +594,31 @@ class _Translator:
         # Row context: set when translating a calculated column of ``row_table``.
         self.row_table = row_table
         self.row_columns = {name.upper(): (name, c) for name, c in (row_columns or {}).items()}
+
+    def field_ref(self, dataset, field):
+        """A field as the metric's SQL names it: ``dataset.field``, or ``field`` alone in a
+        metric of ``home_dataset``, which may not read another dataset. A name that needs
+        quotes (spaces, reserved words) is quoted in the qualified form; in a metric of
+        ``home_dataset`` it is refused, so that measure stays model-level. Every field the
+        translation reads goes through here, so the DAX column references decide, not a
+        re-parse of the SQL."""
+        if self.home_dataset is None:
+            return f"{sql_identifier(dataset)}.{sql_identifier(field)}"
+        if dataset != self.home_dataset:
+            raise _RefusedError(
+                f"the measure reads '{dataset}', not only its own table "
+                f"'{self.home_dataset}'"
+            )
+        # A dataset-scoped metric writes its fields bare. A quoted single-part name does not
+        # validate (the spec's scope check reads it as undeclared), so the measure stays at
+        # model level, where the qualified, quoted reference does.
+        if sql_identifier(field) != field:
+            raise _RefusedError(
+                f"the measure reads '{field}', a field whose name needs quotes (a reserved "
+                "word or spaces), and a dataset-scoped metric cannot write it bare"
+            )
+        self.home_fields.add(field)
+        return field
 
     def translate(self, node, variables):
         if isinstance(node, Number):
@@ -711,7 +762,7 @@ class _Translator:
                 "dataset field"
             )
         dataset, field, datatype = resolved
-        return f"{sql_identifier(dataset)}.{sql_identifier(field)}", _column_kind(datatype)
+        return self.field_ref(dataset, field), _column_kind(datatype)
 
     def column_aggregate(self, node):
         template, accepted, result = _COLUMN_AGGREGATES[node.name]
@@ -777,8 +828,11 @@ class _Translator:
                 "FILTER(table, condition); another table expression (VALUES, ALL, ...) is "
                 "a later tier"
             )
-        inner = _Translator(self.resolve, None, iter_table=table_name)
+        inner = _Translator(
+            self.resolve, None, iter_table=table_name, home_dataset=self.home_dataset
+        )
         value = inner.translate(node.args[1], {})
+        self.home_fields |= inner.home_fields
         if inner.reads == 0:
             raise _RefusedError(
                 f"the row expression of {node.name} reads no column of '{table_name}', so "
@@ -1600,7 +1654,13 @@ class _Translator:
 
     def filter_condition(self, table, node, function):
         """A row condition on ``table``'s own columns, translated in its row context."""
-        inner = _Translator(self.resolve, None, iter_table=table)
+        # The condition is translated in the same dataset as the measure, so in a
+        # dataset-scoped metric its columns are written by single-part name too. Its
+        # columns are not fields the measure reads: a filter only restricts an aggregate,
+        # which reads its own columns, so they stay out of ``home_fields``.
+        inner = _Translator(
+            self.resolve, None, iter_table=table, home_dataset=self.home_dataset
+        )
         condition = inner.condition(node, {})
         if inner.reads == 0:
             raise _RefusedError(f"the {function} condition reads no column of '{table}'")
