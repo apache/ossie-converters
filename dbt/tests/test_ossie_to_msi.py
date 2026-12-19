@@ -2704,6 +2704,36 @@ class TestJoinedFilterConditions:
             "{{ Dimension('customer_id__region') }} = 'EMEA'"
         ]
 
+    @pytest.mark.parametrize(
+        ("expression", "expr"),
+        [
+            # The form the dbt -> Ossie side writes for a filter on a related dataset.
+            ("SUM(orders.amount) FILTER (WHERE customers.region = 'EMEA')", "amount"),
+            (
+                "SUM(orders.amount) FILTER (WHERE (customers.region = 'EMEA') AND (orders.channel = 'web'))",
+                "CASE WHEN channel = 'web' THEN amount END",
+            ),
+        ],
+    )
+    def test_filter_clause_on_a_related_dataset_becomes_a_filter(self, expression: str, expr: str) -> None:
+        _, metric = self._converted(self._doc(expression))
+
+        assert metric is not None
+        assert metric.type_params.metric_aggregation_params.semantic_model == "orders"
+        assert metric.type_params.expr == expr
+        assert [f.where_sql_template for f in metric.filter.where_filters] == [
+            "{{ Dimension('customer_id__region') }} = 'EMEA'"
+        ]
+
+    def test_filter_clause_on_a_distinct_count_is_still_unsupported(self) -> None:
+        # As COUNT(DISTINCT CASE WHEN ... END) is: the CASE form only splits an aggregate of one argument.
+        result, metric = self._converted(
+            self._doc("COUNT(DISTINCT orders.customer_id) FILTER (WHERE customers.region = 'EMEA')")
+        )
+
+        assert metric is None
+        assert ConverterIssue(ConverterIssueType.UNSUPPORTED_METRIC_EXPRESSION, "filtered_revenue") in result.issues
+
     def test_condition_on_a_related_dataset_reports_the_group_loss(self) -> None:
         # A grouped COUNT keeps groups with no EMEA order (0) in the source; the MetricFlow filter leaves them out.
         result, metric = self._converted(

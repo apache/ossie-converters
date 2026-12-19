@@ -144,6 +144,14 @@ entity (`pages.is_homepage` would not say whether `page__is_homepage` or
 `previous_page__is_homepage` was meant), and the metric aggregates a column rather than a
 constant (`SUM(1)` names no column of its own dataset, so it would count the related
 one's rows); otherwise it is left as written.
+A filter that reads such a field is written as a `FILTER (WHERE ...)` clause on the aggregate,
+`SUM(orders.amount) FILTER (WHERE customers.region = 'EMEA')`, so that the aggregate's
+arguments read the metric's own dataset only, the form in which Ossie lets a filter read a
+dataset that the metric's dataset reaches through `ManyToOne` or `OneToOne` relationships
+([apache/ossie#1113](https://github.com/apache/ossie/issues/1113)); any other filter stays a `CASE` in the arguments.
+A `SUM_BOOLEAN` metric with such a filter gives NULL, not 0, for a group that has rows but none that
+pass the filter, and for a total over no matching rows: the `FILTER` clause keeps no row, as MetricFlow's
+total over no matching rows gives NULL. The `CASE` form this export wrote before gave 0.
 `{{ TimeDimension('metric_time', 'day') }}` resolves to the metric's aggregation time
 dimension, and a time dimension referenced at its own granularity to its field; a date
 part (`.date_part('day')`) is left as written. A
@@ -252,7 +260,8 @@ error. On export, normalized time spines are written to
   PostgreSQL expressions are unchanged.
 - Compound expressions resolve each referenced column independently. All columns
   must identify one dataset; ambiguous unqualified or cross-dataset references
-  are refused, with one exception: in `AGG(CASE WHEN condition THEN value END)`,
+  are refused, with one exception: in `AGG(CASE WHEN condition THEN value END)`, or
+  `AGG(value) FILTER (WHERE condition)` for an aggregate of one argument,
   a condition on a dataset the value's dataset has exactly one relationship to,
   naming its declared dataset and field names, becomes a metric filter through that
   entity when MetricFlow can join through it. The path must be many-to-one from the

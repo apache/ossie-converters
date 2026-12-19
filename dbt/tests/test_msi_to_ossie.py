@@ -16,6 +16,7 @@
 # under the License.
 
 import json
+import sqlite3
 from datetime import date
 from typing import List, Optional
 
@@ -28,6 +29,7 @@ from ossie_dbt.expression_utils import is_portable_sql
 from ossie_dbt.filter_utils import _render_filter_template
 from ossie import OssieCardinality, OssieDataType, OssieDialect, OssieExpression, OssieSemanticModel
 from ossie_dbt.msi_to_ossie import MSIToOssieConverter
+from ossie_dbt.ossie_to_msi import OssieToMSIConverter
 from metricflow_semantics.model.dbt_manifest_parser import parse_manifest_from_dbt_generated_manifest
 from metricflow_semantic_interfaces.implementations.element_config import PydanticSemanticLayerElementConfig
 from metricflow_semantic_interfaces.implementations.elements.measure import (
@@ -603,6 +605,13 @@ class TestDialectConfiguration:
             OssieExpression(sql="customer_id || '-' || channel"),
             OssieExpression(sql="UPPER(channel)"),
         ]
+
+    def test_portable_aggregate_filter_clause(self) -> None:
+        # Snowflake's writer would turn FILTER into IFF; the portable form keeps it.
+        assert is_portable_sql("SUM(orders.amount) FILTER (WHERE customers.region = 'EMEA')")
+        assert is_portable_sql("COUNT(DISTINCT orders.id) FILTER (WHERE orders.status = 'done' AND customers.vip)")
+        # A vendor function in the predicate is not portable, as anywhere else.
+        assert not is_portable_sql("SUM(orders.amount) FILTER (WHERE NVL(customers.region, 'x') = 'EMEA')")
 
     @pytest.mark.parametrize("sql", ["orders.id IS NOT NULL", "orders.status != 'cancelled'"])
     def test_portable_predicate_keeps_original_spelling(self, sql: str) -> None:
@@ -2799,6 +2808,7 @@ class TestJoinedFilterReferences:
     @pytest.mark.parametrize(
         ("reference", "field"),
         [
+            # A field of the related dataset: in a FILTER clause (see test_filter_on_a_related_dataset_*).
             ("Dimension('customer_id__region')", "customers.region"),
             ("TimeDimension('customer_id__first_order_on', 'day')", "customers.first_order_on"),
             ("TimeDimension('metric_time', 'day')", "orders.ordered_at"),
@@ -2817,10 +2827,12 @@ class TestJoinedFilterReferences:
         )
         result = MSIToOssieConverter().convert(_manifest(semantic_models=self._models(), metrics=[metric])).output
 
-        assert (
-            _expression_text(_ossie_metrics(result)[0].expression)
-            == f"SUM(CASE WHEN {field} IS NOT NULL THEN orders.amount END)"
+        expected = (
+            f"SUM(orders.amount) FILTER (WHERE {field} IS NOT NULL)"
+            if field.startswith("customers.")
+            else f"SUM(CASE WHEN {field} IS NOT NULL THEN orders.amount END)"
         )
+        assert _expression_text(_ossie_metrics(result)[0].expression) == expected
 
     @pytest.mark.parametrize(
         ("names", "expected"),
@@ -2899,6 +2911,94 @@ class TestJoinedFilterReferences:
         assert _expression_text(_ossie_metrics(result)[0].expression) == (
             "SUM(CASE WHEN customer_id__region = 'EMEA' THEN 1 END)"
         )
+
+    @pytest.mark.parametrize(
+        ("agg", "expr", "expected"),
+        [
+            (AggregationType.SUM, "amount", "SUM(orders.amount)"),
+            (AggregationType.SUM_BOOLEAN, "amount > 0", "SUM(CASE WHEN orders.amount > 0 THEN 1 ELSE 0 END)"),
+            (AggregationType.COUNT_DISTINCT, "customer_id", "COUNT(DISTINCT orders.customer_id)"),
+            (AggregationType.MEDIAN, "amount", "PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY orders.amount)"),
+        ],
+    )
+    def test_filter_on_a_related_dataset_is_a_filter_clause(
+        self, agg: AggregationType, expr: str, expected: str
+    ) -> None:
+        # The aggregate's arguments read orders only, and the FILTER reads customers, which orders reaches
+        # through customer_id: the form Ossie allows (apache/ossie#1113). A CASE in the arguments would read both.
+        metric = _metric_with_agg(
+            "emea_orders", agg, expr, "orders", filter_sql="{{ Dimension('customer_id__region') }} = 'EMEA'"
+        )
+        result = MSIToOssieConverter().convert(_manifest(semantic_models=self._models(), metrics=[metric])).output
+
+        expression = _ossie_metrics(result)[0].expression
+        assert expression.sql == f"{expected} FILTER (WHERE customers.region = 'EMEA')"
+
+    def test_sum_boolean_with_a_related_filter_is_null_where_no_row_passes(self) -> None:
+        # Intended: a FILTER that keeps no row gives NULL, as MetricFlow's total over no matching rows does.
+        # The CASE form this export wrote before gave 0. Run in SQLite, which implements FILTER (3.30+).
+        metric = _metric_with_agg(
+            "emea_positive_orders",
+            AggregationType.SUM_BOOLEAN,
+            "amount > 0",
+            "orders",
+            filter_sql="{{ Dimension('customer_id__region') }} = 'EMEA'",
+        )
+        result = MSIToOssieConverter().convert(_manifest(semantic_models=self._models(), metrics=[metric])).output
+        exported = _ossie_metrics(result)[0].expression.sql
+        before = "SUM(CASE WHEN (customers.region = 'EMEA') AND (orders.amount > 0) THEN 1 ELSE 0 END)"
+
+        db = sqlite3.connect(":memory:")
+        db.executescript(
+            "CREATE TABLE orders (customer_id TEXT, channel TEXT, amount INTEGER);"
+            "CREATE TABLE customers (customer_id TEXT, region TEXT);"
+            "INSERT INTO orders VALUES ('C1', 'web', 10), ('C1', 'web', 0), ('C2', 'store', 5);"
+            "INSERT INTO customers VALUES ('C1', 'EMEA'), ('C2', 'WEST');"
+        )
+        joined = "FROM orders LEFT JOIN customers ON orders.customer_id = customers.customer_id"
+
+        def by_channel(expression: str) -> dict:
+            return dict(db.execute(f"SELECT orders.channel, {expression} {joined} GROUP BY orders.channel"))
+
+        def total_without_matches(expression: str) -> object:
+            return db.execute(f"SELECT {expression.replace('EMEA', 'APAC')} {joined}").fetchone()[0]
+
+        # The store group has a row, and no row passes the filter.
+        assert by_channel(exported) == {"web": 1, "store": None}
+        assert by_channel(before) == {"web": 1, "store": 0}
+        assert total_without_matches(exported) is None
+        assert total_without_matches(before) == 0
+
+    def test_filter_on_a_related_and_the_own_dataset_is_one_filter_clause(self) -> None:
+        metric = _metric_with_agg(
+            "emea_web_revenue",
+            AggregationType.SUM,
+            "amount",
+            "orders",
+            filter_sql="{{ Dimension('customer_id__region') }} = 'EMEA' AND {{ Dimension('order__channel') }} = 'web'",
+        )
+        result = MSIToOssieConverter().convert(_manifest(semantic_models=self._models(), metrics=[metric])).output
+
+        assert _ossie_metrics(result)[0].expression.sql == (
+            "SUM(orders.amount) FILTER (WHERE customers.region = 'EMEA' AND orders.channel = 'web')"
+        )
+
+    def test_filter_clause_round_trips_to_a_metric_filter(self) -> None:
+        metric = _metric_with_agg(
+            "emea_web_revenue",
+            AggregationType.SUM,
+            "amount",
+            "orders",
+            filter_sql="{{ Dimension('customer_id__region') }} = 'EMEA' AND {{ Dimension('order__channel') }} = 'web'",
+        )
+        exported = MSIToOssieConverter().convert(_manifest(semantic_models=self._models(), metrics=[metric])).output
+        back = next(m for m in OssieToMSIConverter().convert(exported).output.metrics if m.name == "emea_web_revenue")
+
+        assert back.type_params.metric_aggregation_params.semantic_model == "orders"
+        assert back.type_params.expr == "CASE WHEN channel = 'web' THEN amount END"
+        assert [f.where_sql_template for f in back.filter.where_filters] == [
+            "{{ Dimension('customer_id__region') }} = 'EMEA'"
+        ]
 
     def test_primary_entity_without_a_key_column_travels_as_a_dbt_extension(self) -> None:
         result = MSIToOssieConverter().convert(_manifest(semantic_models=self._models())).output
