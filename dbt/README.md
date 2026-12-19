@@ -119,6 +119,12 @@ manifest_json = result.output.model_dump_json(by_alias=True, exclude_none=True, 
 On export, primary, unique and foreign keys match declared field names
 case-insensitively. The entity keeps the field's spelling and source expression.
 
+If a declared primary key does not export as a PRIMARY entity and dimensions
+remain, the converter reports `MISSING_PRIMARY_ENTITY` with the dataset name
+unless a DBT extension supplies `primary_entity`. A UNIQUE entity alone does
+not satisfy this requirement. The exporter keeps the model, but MetricFlow
+may fail to load the manifest even for queries on other datasets.
+
 If either field of a single-column relationship is missing from its dataset's
 exported entities, the converter reports `MISSING_RELATIONSHIP_ENTITY` with
 the relationship name. It does not infer a key.

@@ -74,6 +74,10 @@ _ISSUE_REASON: dict[ConverterIssueType, str] = {
         "an input metric is listed more than once under one reference with differing filters, "
         "so the expression reference is ambiguous; give each occurrence a distinct alias"
     ),
+    ConverterIssueType.MISSING_PRIMARY_ENTITY: (
+        "the declared primary key was not exported and the remaining dimensions need a primary entity. "
+        "MetricFlow may fail to load the manifest even for queries on other datasets"
+    ),
     ConverterIssueType.UNSUPPORTED_FIELD_EXPRESSION: "the field has no usable expression",
     ConverterIssueType.UNSUPPORTED_METRIC_EXPRESSION: (
         "MetricFlow SIMPLE metrics require one supported aggregation over a safe scalar expression "
