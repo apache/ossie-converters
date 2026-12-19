@@ -32,9 +32,19 @@ import org.apache.ossie.exception.ConversionException;
 
 /** Compiles the documented metric subset: parse, bind/check, then emit bounded Tua text. */
 final class MetricExpressionTranslator {
-    /** Preference order. OSSIE_SQL_2026 is the spec's portable ANSI-SQL-based dialect, so it parses as SQL. */
-    private static final List<String> DIALECTS = List.of("TABLEAU", "SNOWFLAKE", "ANSI_SQL", "OSSIE_SQL_2026");
-    private static final String SUPPORTED = String.join(", ", DIALECTS);
+    /**
+     * The internal key of the top-level {@code sql}, the spec's only portable form. It is not a dialect
+     * name, so no entry can select it: a key a user can write must not stand for the portable form.
+     */
+    private static final String TOP_LEVEL_SQL = "top-level sql";
+    /**
+     * Preference order. The top-level sql outranks the vendor entries, as it does for fields, and TABLEAU
+     * still comes first. The top-level sql is parsed as OSSIE_SQL_2026, which is ANSI SQL by specification.
+     */
+    private static final List<String> PREFERENCE = List.of("TABLEAU", TOP_LEVEL_SQL, "SNOWFLAKE", "ANSI_SQL");
+    /** The entry dialects read here. An OSSIE_SQL_2026 entry is opaque and never read as SQL (apache/ossie#868). */
+    private static final List<String> ENTRY_DIALECTS = List.of("TABLEAU", "SNOWFLAKE", "ANSI_SQL");
+    private static final String SUPPORTED = "top-level sql, TABLEAU, SNOWFLAKE, ANSI_SQL";
     private static final Set<String> AGGREGATES = Set.of("SUM", "AVG", "MIN", "MAX", "COUNT", "COUNTD");
     record Result(String expression, String dataType) {}
     private MetricExpressionTranslator() {}
@@ -49,42 +59,37 @@ final class MetricExpressionTranslator {
         try {
             Map<String, Object> expression = getMap(metric, "expression");
             List<Object> dialects = expression == null ? null : getList(expression, "nonportable_dialects");
-            // The top-level sql is the portable form, OSSIE_SQL_2026 by definition (apache/ossie#617).
-            String sql = expression == null ? null : getString(expression, "sql");
-            if (dialects == null && sql == null) {
+            String portable = expression == null ? null : getString(expression, "sql");
+            if (dialects == null && portable == null) {
                 throw new IllegalArgumentException(
-                        "missing expression: provide sql or expression.nonportable_dialects with one of " + SUPPORTED);
+                        "missing expression.sql and expression.nonportable_dialects; provide one of " + SUPPORTED);
             }
             Map<String, String> candidates = new java.util.LinkedHashMap<>();
-            for (Object entry : dialects == null ? List.<Object>of() : dialects) {
+            if (portable != null) {
+                candidates.put(TOP_LEVEL_SQL, portable);
+            }
+            for (Object entry : dialects == null ? List.of() : dialects) {
                 Map<String, Object> value = asMap(entry);
                 String dialect = getString(value, "dialect");
-                if (DIALECTS.contains(dialect)) {
+                if (ENTRY_DIALECTS.contains(dialect)) {
                     if (candidates.containsKey(dialect)) {
                         throw new IllegalArgumentException("ambiguous expression: multiple " + dialect + " entries");
                     }
                     candidates.put(dialect, getString(value, "expression"));
                 }
             }
-            // As for fields, the top-level sql wins over every entry but TABLEAU, and over an
-            // OSSIE_SQL_2026 entry in particular.
-            String dialect;
-            String text;
-            if (sql != null && !candidates.containsKey("TABLEAU")) {
-                dialect = "OSSIE_SQL_2026";
-                text = sql;
-            } else {
-                dialect = DIALECTS.stream().filter(candidates::containsKey).findFirst()
-                        .orElseThrow(() -> new IllegalArgumentException(
-                                "no supported dialect; provide sql or one of " + SUPPORTED));
-                text = candidates.get(dialect);
-            }
+            String selected = PREFERENCE.stream().filter(candidates::containsKey).findFirst()
+                    .orElseThrow(() -> new IllegalArgumentException(
+                            "no supported dialect; provide one of " + SUPPORTED));
+            boolean topLevel = selected.equals(TOP_LEVEL_SQL);
+            String authored = topLevel ? "OSSIE_SQL_2026" : selected;
+            String text = candidates.get(selected);
             if (text == null || text.isBlank()) {
-                throw new IllegalArgumentException(dialect + " expression is empty");
+                throw new IllegalArgumentException((topLevel ? "sql" : selected) + " expression is empty");
             }
-            Node parsed = dialect.equals("TABLEAU")
-                    ? new TuaMetricExpressionParser(TuaMetricExpressionParser.tokenize(text, dialect)).parse() : SqlMetricExpressionParser.parse(text, dialect);
-            Typed result = new Analyzer(dialect, resolver).analyze(parsed);
+            Node parsed = authored.equals("TABLEAU")
+                    ? new TuaMetricExpressionParser(TuaMetricExpressionParser.tokenize(text, authored)).parse() : SqlMetricExpressionParser.parse(text, authored);
+            Typed result = new Analyzer(authored, resolver).analyze(parsed);
             resolver.validateDatasets(result.datasets());
             Type declared = Type.of(getString(metric, "datatype"));
             if (metric.containsKey("datatype") && declared == Type.UNKNOWN) {

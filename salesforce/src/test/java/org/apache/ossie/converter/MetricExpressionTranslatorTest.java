@@ -35,8 +35,10 @@ import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 class MetricExpressionTranslatorTest {
-    /** The dialects that share the SQL frontend; OSSIE_SQL_2026 is ANSI SQL by specification. */
-    private static final List<String> SQL_DIALECTS = List.of("SNOWFLAKE", "ANSI_SQL", "OSSIE_SQL_2026");
+    /** Stands for the top-level sql, the portable form. An OSSIE_SQL_2026 entry is opaque and is not read. */
+    private static final String TOP_LEVEL = "top-level sql";
+    /** The forms that share the SQL frontend; the top-level sql is ANSI SQL by specification. */
+    private static final List<String> SQL_DIALECTS = List.of("SNOWFLAKE", "ANSI_SQL", TOP_LEVEL);
     private static final Map<String, String> TYPES = Map.of(
             "amount", "Decimal", "profit", "Decimal", "revenue", "Decimal", "discount", "Decimal",
             "quantity", "Integer", "status", "String", "active", "Boolean", "ordered", "Date");
@@ -53,8 +55,14 @@ class MetricExpressionTranslatorTest {
     }
 
     private static Map<String, Object> metric(String dialect, String expression) {
-        return new LinkedHashMap<>(Map.of("name", "net_value", "expression", Map.of("nonportable_dialects",
-                List.of(Map.of("dialect", dialect, "expression", expression)))));
+        if (TOP_LEVEL.equals(dialect)) {
+            return new LinkedHashMap<>(Map.of("name", "net_value", "expression", Map.of("sql", expression)));
+        }
+        return metric(List.of(Map.of("dialect", dialect, "expression", expression)));
+    }
+
+    private static Map<String, Object> metric(List<Map<String, String>> entries) {
+        return new LinkedHashMap<>(Map.of("name", "net_value", "expression", Map.of("nonportable_dialects", entries)));
     }
 
     private static String translate(String dialect, String expression) {
@@ -224,28 +232,105 @@ class MetricExpressionTranslatorTest {
     }
 
     @Test
-    void portableOssieSqlCompilesWhenItIsTheOnlyDialect() {
-        assertEquals("SUM([orders].[amount])", translate("OSSIE_SQL_2026", "SUM(orders.amount)"));
+    void topLevelSqlCompilesWhenItIsTheOnlyForm() {
+        assertEquals("SUM([orders].[amount])", translate(TOP_LEVEL, "SUM(orders.amount)"));
     }
 
     @Test
-    void vendorDialectsArePreferredOverPortableOssieSql() {
-        Map<String, Object> metric = metric("OSSIE_SQL_2026", "SUM(orders.amount)");
-        for (String preferred : List.of("TABLEAU", "SNOWFLAKE", "ANSI_SQL")) {
-            metric.put("expression", Map.of("nonportable_dialects", List.of(
-                    Map.of("dialect", "OSSIE_SQL_2026", "expression", "SUM(orders.amount)"),
-                    Map.of("dialect", preferred, "expression", preferred.equals("TABLEAU")
-                            ? "SUM([orders].[profit])" : "SUM(orders.profit)"))));
-            assertEquals("SUM([orders].[profit])",
+    void topLevelSqlOutranksSqlEntriesButNotTableau() {
+        for (String preferred : List.of("SNOWFLAKE", "ANSI_SQL")) {
+            Map<String, Object> metric = new LinkedHashMap<>();
+            metric.put("name", "net_value");
+            metric.put("expression", Map.of("sql", "SUM(orders.amount)", "nonportable_dialects",
+                    List.of(Map.of("dialect", preferred, "expression", "SUM(orders.profit)"))));
+            assertEquals("SUM([orders].[amount])",
                     MetricExpressionTranslator.translate(metric, source(), target()).expression(), preferred);
+        }
+        Map<String, Object> tableau = new LinkedHashMap<>();
+        tableau.put("name", "net_value");
+        tableau.put("expression", Map.of("sql", "SUM(orders.amount)", "nonportable_dialects",
+                List.of(Map.of("dialect", "TABLEAU", "expression", "SUM([orders].[profit])"))));
+        assertEquals("SUM([orders].[profit])",
+                MetricExpressionTranslator.translate(tableau, source(), target()).expression());
+    }
+
+    @Test
+    void opaqueOssieEntryIsNeverReadAsSql() {
+        ConversionException error = assertThrows(ConversionException.class,
+                () -> translate("OSSIE_SQL_2026", "SUM(orders.amount)"));
+        assertEquals("Metric 'net_value': no supported dialect; provide one of "
+                + "top-level sql, TABLEAU, SNOWFLAKE, ANSI_SQL", error.getMessage());
+    }
+
+    @Test
+    void opaqueOssieEntryDoesNotChangeTheChoiceBesideAnsiSqlInEitherOrder() {
+        Map<String, Object> opaqueFirst = metric(List.of(
+                Map.of("dialect", "OSSIE_SQL_2026", "expression", "SUM(orders.amount)"),
+                Map.of("dialect", "ANSI_SQL", "expression", "SUM(orders.profit)")));
+        Map<String, Object> opaqueLast = metric(List.of(
+                Map.of("dialect", "ANSI_SQL", "expression", "SUM(orders.profit)"),
+                Map.of("dialect", "OSSIE_SQL_2026", "expression", "SUM(orders.amount)")));
+        for (Map<String, Object> metric : List.of(opaqueFirst, opaqueLast)) {
+            assertEquals("SUM([orders].[profit])",
+                    MetricExpressionTranslator.translate(metric, source(), target()).expression());
         }
     }
 
     @Test
-    void portableOssieSqlQuotesIdentifiersTheAnsiWay() {
-        assertEquals("SUM([orders].[amount])", translate("OSSIE_SQL_2026", "SUM(\"ORDERS\".\"AMOUNT\")"));
+    void opaqueOssieEntriesAreIgnoredTogetherWithoutAmbiguityError() {
+        Map<String, Object> metric = metric(List.of(
+                Map.of("dialect", "OSSIE_SQL_2026", "expression", "SUM(orders.amount)"),
+                Map.of("dialect", "OSSIE_SQL_2026", "expression", "SUM(orders.revenue)"),
+                Map.of("dialect", "SNOWFLAKE", "expression", "SUM(orders.profit)")));
+        assertEquals("SUM([orders].[profit])",
+                MetricExpressionTranslator.translate(metric, source(), target()).expression());
+    }
+
+    @Test
+    void opaqueOssieEntryCannotOverrideTopLevelSql() {
+        Map<String, Object> metric = new LinkedHashMap<>();
+        metric.put("name", "net_value");
+        metric.put("expression", Map.of("sql", "SUM(orders.revenue)", "nonportable_dialects", List.of(
+                Map.of("dialect", "OSSIE_SQL_2026", "expression", "SUM(orders.amount)"),
+                Map.of("dialect", "ANSI_SQL", "expression", "SUM(orders.profit)"))));
+        assertEquals("SUM([orders].[revenue])",
+                MetricExpressionTranslator.translate(metric, source(), target()).expression());
+    }
+
+    @Test
+    void dialectNamesAreMatchedExactlySoACaseVariantIsNotRead() {
+        for (String variant : List.of("ossie_sql_2026", "Ossie_Sql_2026")) {
+            assertThrows(ConversionException.class, () -> translate(variant, "SUM(orders.amount)"), variant);
+        }
+    }
+
+    @Test
+    void blankTopLevelSqlIsRefusedInsteadOfFallingBack() {
+        Map<String, Object> metric = new LinkedHashMap<>();
+        metric.put("name", "net_value");
+        metric.put("expression", Map.of("sql", "   ", "nonportable_dialects", List.of(
+                Map.of("dialect", "ANSI_SQL", "expression", "SUM(orders.profit)"))));
+        ConversionException error = assertThrows(ConversionException.class,
+                () -> MetricExpressionTranslator.translate(metric, source(), target()));
+        assertEquals("Metric 'net_value': sql expression is empty", error.getMessage());
+    }
+
+    @Test
+    void expressionWithNeitherSqlNorEntriesNamesBothForms() {
+        Map<String, Object> metric = new LinkedHashMap<>();
+        metric.put("name", "net_value");
+        metric.put("expression", Map.of());
+        ConversionException error = assertThrows(ConversionException.class,
+                () -> MetricExpressionTranslator.translate(metric, source(), target()));
+        assertEquals("Metric 'net_value': missing expression.sql and expression.nonportable_dialects; "
+                + "provide one of top-level sql, TABLEAU, SNOWFLAKE, ANSI_SQL", error.getMessage());
+    }
+
+    @Test
+    void topLevelSqlQuotesIdentifiersTheAnsiWay() {
+        assertEquals("SUM([orders].[amount])", translate(TOP_LEVEL, "SUM(\"ORDERS\".\"AMOUNT\")"));
         assertTrue(assertThrows(ConversionException.class,
-                        () -> translate("OSSIE_SQL_2026", "SUM([orders].[amount])"))
+                        () -> translate(TOP_LEVEL, "SUM([orders].[amount])"))
                 .getMessage().contains("use double-quoted SQL identifiers"));
     }
 

@@ -236,19 +236,19 @@ resources:
   - id: store_sales_to_date
     target: date_dim
     type: many_to_one
-    join_sql: ss_sold_date_sk = ${store_sales_to_date}.d_date_sk
+    join_sql: ${ss_sold_date_sk} = ${store_sales_to_date.d_date_sk}
   - id: store_sales_to_customer
     target: customer
     type: many_to_one
-    join_sql: ss_customer_sk = ${store_sales_to_customer}.c_customer_sk
+    join_sql: ${ss_customer_sk} = ${store_sales_to_customer.c_customer_sk}
   - id: store_sales_to_item
     target: item
     type: many_to_one
-    join_sql: ss_item_sk = ${store_sales_to_item}.i_item_sk
+    join_sql: ${ss_item_sk} = ${store_sales_to_item.i_item_sk}
   - id: store_sales_to_store
     target: store
     type: many_to_one
-    join_sql: ss_store_sk = ${store_sales_to_store}.s_store_sk
+    join_sql: ${ss_store_sk} = ${store_sales_to_store.s_store_sk}
 - id: date_dim
   description: Date dimension with calendar attributes
   base_sql_table: tpcds.public.date_dim
