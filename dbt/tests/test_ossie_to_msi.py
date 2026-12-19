@@ -2431,6 +2431,12 @@ class TestOssieToMSIRoundTrip:
     ("sql", "expected"),
     [
         ("EXTRACT(DAYOFWEEK FROM d)", "EXTRACT(ISODOW FROM d)"),
+        ("EXTRACT(DAYOFYEAR FROM d)", "EXTRACT(DOY FROM d)"),
+        ("DATE_PART('DayOfYear', d)", "DATE_PART('doy', d)"),
+        ("EXTRACT(/* fiscal */ dayofyear FROM d) + DATE_PART('dayofweek', d)",
+         "EXTRACT(/* fiscal */ DOY FROM d) + DATE_PART('isodow', d)"),
+        ("vendor.date_part('dayofyear', d)", "vendor.date_part('dayofyear', d)"),
+        ("'EXTRACT(DAYOFYEAR FROM d)'", "'EXTRACT(DAYOFYEAR FROM d)'"),
         ("DATE_PART('DayOfWeek', d)", "DATE_PART('isodow', d)"),
         ("DATE_PART('dayofweek', d) + EXTRACT(dayofweek FROM d)",
          "DATE_PART('isodow', d) + EXTRACT(ISODOW FROM d)"),
@@ -2440,10 +2446,25 @@ class TestOssieToMSIRoundTrip:
          "CASE WHEN d IS NULL THEN 'EXTRACT(DAYOFWEEK FROM d)' ELSE 'dayofweek' END"),
     ],
 )
-def test_postgres_portable_weekday_dimension(sql, expected):
+def test_postgres_portable_date_part_dimension(sql, expected):
     expr = {"sql": sql}
     assert _export_weekday_dimension(expr, OssieDialect.POSTGRES) == expected
     assert _export_weekday_dimension(expr, OssieDialect.ANSI_SQL) == sql
+
+
+@pytest.mark.parametrize("native", ["DATE_PART('doy', d) + 1", "DATE_PART('dayofyear', d)"])
+def test_postgres_explicit_expression_wins_over_portable_day_of_year(native):
+    expression = {
+        "sql": "EXTRACT(DAYOFYEAR FROM d)",
+        "nonportable_dialects": [{"dialect": "POSTGRES", "expression": native}],
+    }
+    assert _export_weekday_dimension(expression, OssieDialect.POSTGRES) == native
+
+
+def test_postgres_preserves_day_of_year_in_a_warehouse_fallback():
+    sql = "EXTRACT(DAYOFYEAR FROM d)"
+    expression = {"nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": sql}]}
+    assert _export_weekday_dimension(expression, OssieDialect.POSTGRES) == sql
 
 
 def test_postgres_weekday_dialect_selection():
@@ -2458,8 +2479,9 @@ def test_postgres_weekday_dialect_selection():
 
 
 @pytest.mark.parametrize("tag", ["OSSIE_SQL_2026", "ossie_sql_2026"])
-def test_postgres_omits_opaque_weekday_dimension(tag):
-    expr = _multi_dialect_expr((tag, "EXTRACT(DAYOFWEEK FROM d)"))
+@pytest.mark.parametrize("part", ["DAYOFWEEK", "DAYOFYEAR"])
+def test_postgres_omits_opaque_date_part_dimension(tag, part):
+    expr = _multi_dialect_expr((tag, f"EXTRACT({part} FROM d)"))
     result = OssieToMSIConverter(dialect=OssieDialect.POSTGRES).convert(_weekday_document(expr))
     assert [d.name for d in result.output.semantic_models[0].dimensions] == ["d"]
     assert ConverterIssue(ConverterIssueType.UNSUPPORTED_FIELD_EXPRESSION, "weekday") in result.issues
@@ -2502,9 +2524,10 @@ def test_postgres_weekday_with_unit_first_date_arithmetic(condition, expected):
 
 
 @pytest.mark.parametrize("unit", ["year", "quarter", "month", "week", "hour", "minute", "second"])
-def test_weekday_with_calendar_difference_keeps_the_metric(unit):
+@pytest.mark.parametrize(("part", "expected"), [("DAYOFWEEK", "ISODOW"), ("DAYOFYEAR", "DOY")])
+def test_date_part_with_calendar_difference_keeps_the_metric(unit, part, expected):
     sql = (
-        "SUM(CASE WHEN EXTRACT(DAYOFWEEK FROM d) = 7 "
+        f"SUM(CASE WHEN EXTRACT({part} FROM d) = 7 "
         f"AND DATEDIFF({unit}, d, DATEADD(day, 1, d)) > 0 THEN 1 ELSE 0 END)"
     )
     metric = OssieMetric(name="boundary", expression=OssieExpression(sql=sql))
@@ -2512,24 +2535,25 @@ def test_weekday_with_calendar_difference_keeps_the_metric(unit):
     result = OssieToMSIConverter(dialect=OssieDialect.POSTGRES).convert(doc)
     assert [m.name for m in result.output.metrics] == ["boundary"]
     condition = result.output.metrics[0].type_params.expr
-    assert "EXTRACT(ISODOW FROM d)" in condition
+    assert f"EXTRACT({expected} FROM d)" in condition
     if unit == "week":
         assert condition.count("DATE_TRUNC('WEEK',") == 2
     if unit in ("year", "quarter", "month"):
         assert condition.count(f"EXTRACT({unit.upper()} FROM") == 2
 
 
-def test_postgres_weekday_in_aggregate_input():
+@pytest.mark.parametrize(("part", "expected"), [("DAYOFWEEK", "ISODOW"), ("DAYOFYEAR", "DOY")])
+def test_postgres_date_part_in_aggregate_input(part, expected):
     document = OssieSemanticModel.model_validate({
         "version": "0.3.0.dev0",
         "name": "calendar",
         "datasets": [{"name": "events", "source": "public.events", "fields": [
             {"name": "d", "datatype": "Date", "dimension": {}, "expression": {"sql": "d"}},
         ]}],
-        "metrics": [{"name": "last_weekday", "expression": {"sql": "MAX(EXTRACT(DAYOFWEEK FROM events.d))"}}],
+        "metrics": [{"name": "max_part", "expression": {"sql": f"MAX(EXTRACT({part} FROM events.d))"}}],
     })
     manifest = OssieToMSIConverter(dialect=OssieDialect.POSTGRES).convert(document).output
-    assert manifest.metrics[0].type_params.expr == "EXTRACT(ISODOW FROM d)"
+    assert manifest.metrics[0].type_params.expr == f"EXTRACT({expected} FROM d)"
 
 
 @pytest.mark.parametrize("upper", [False, True])
