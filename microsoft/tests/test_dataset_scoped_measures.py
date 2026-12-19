@@ -194,23 +194,35 @@ def test_a_measure_named_like_a_field_of_its_table_stays_at_model_level():
     assert _model_metric_names(document) == ["Amount Total"]
 
 
-@pytest.mark.parametrize(("column", "expected"), [("Order", 'MAX("Order")'), ("Date", "MAX(Date)")])
-def test_a_field_named_like_a_reserved_word_is_quoted_in_a_dataset_metric(column, expected):
-    # ORDER is reserved in the OSSIE_SQL_2026 grammar, so it is quoted; DATE is a
-    # non-reserved word and stays bare. Quoting keeps the measure dataset-scoped.
+@pytest.mark.parametrize("column", ["Order", "ORDER", "Select", "Null"])
+def test_a_field_named_like_a_reserved_word_keeps_the_measure_at_model_level(column):
+    # A reserved word cannot be written bare, and a quoted single-part name does not validate
+    # in a dataset-scoped metric. The measure stays model-level, where the qualified, quoted
+    # reference is the form that validates.
     model = _model([_measure("Top", f"MAX(Sales[{column}])")], sales_columns=[
         {"name": column, "dataType": "int64", "sourceColumn": column},
     ])
     document = _build(model)
+    assert not _dataset(document, "Sales").get("metrics")
+    assert _model_metric_names(document) == ["Top"]
+    assert _sql(document["metrics"][0]) == f'MAX(Sales."{column}")'
+
+
+def test_a_non_reserved_word_field_stays_bare_in_a_dataset_metric():
+    # DATE is a non-reserved word, written bare, so the measure stays dataset-scoped.
+    model = _model([_measure("Last", "MAX(Sales[Date])")], sales_columns=[
+        {"name": "Date", "dataType": "dateTime", "sourceColumn": "Date"},
+    ])
+    document = _build(model)
     assert _model_metric_names(document) == []
-    assert _sql(_dataset_metric(document, "Sales", "Top")) == expected
+    assert _sql(_dataset_metric(document, "Sales", "Last")) == "MAX(Date)"
 
 
 @pytest.mark.parametrize(
-    ("column", "quoted"),
+    ("column", "reserved"),
     [
-        # The SQL parser reads these as a function or a literal, not a column, so the
-        # grammar's reserved words are quoted: CURRENT_DATE, NULL, TRUE, case-insensitively.
+        # The SQL parser reads these as a function or a literal, not a column: the grammar's
+        # reserved words, case-insensitively. They keep the measure at model level.
         ("Current_Date", True),
         ("Null", True),
         ("True", True),
@@ -219,9 +231,7 @@ def test_a_field_named_like_a_reserved_word_is_quoted_in_a_dataset_metric(column
         ("Current_Date_Key", False),
     ],
 )
-def test_a_field_named_like_a_grammar_keyword_is_quoted_in_a_dataset_metric(column, quoted):
-    # DISTINCTCOUNT of a keyword-named column beside another column: a bare name would read
-    # the keyword, so the name is quoted and the measure stays dataset-scoped.
+def test_a_field_named_like_a_grammar_keyword_decides_the_level_of_the_measure(column, reserved):
     model = _model([
         _measure("Per Day", f"DIVIDE(SUM(Sales[Amount]), DISTINCTCOUNT(Sales[{column}]))"),
     ], sales_columns=[
@@ -229,9 +239,61 @@ def test_a_field_named_like_a_grammar_keyword_is_quoted_in_a_dataset_metric(colu
         {"name": column, "dataType": "int64", "sourceColumn": column},
     ])
     document = _build(model)
-    name = f'"{column}"' if quoted else column
-    assert f"COUNT(DISTINCT {name})" in _sql(_dataset_metric(document, "Sales", "Per Day"))
+    if reserved:
+        assert _model_metric_names(document) == ["Per Day"]
+        assert f'COUNT(DISTINCT Sales."{column}")' in _sql(document["metrics"][0])
+    else:
+        assert _model_metric_names(document) == []
+        assert f"COUNT(DISTINCT {column})" in _sql(_dataset_metric(document, "Sales", "Per Day"))
+
+
+_RESERVED_AND_SPACED_COLUMNS = [
+    {"name": "Amount", "dataType": "decimal", "sourceColumn": "Amount"},
+    {"name": "Order", "dataType": "decimal", "sourceColumn": "Order"},
+    {"name": "Region", "dataType": "string", "sourceColumn": "Region"},
+    {"name": "Gross Sales", "dataType": "decimal", "sourceColumn": "Gross Sales"},
+]
+
+
+@pytest.mark.parametrize(
+    "dax",
+    [
+        # The aggregate reads a field that needs quotes.
+        "SUM(Sales[Order])",
+        "SUM(Sales[Gross Sales])",
+        # The filter reads one, the aggregate an ordinary field.
+        "CALCULATE(SUM(Sales[Amount]), KEEPFILTERS(Sales[Order] = 5))",
+        "CALCULATE(SUM(Sales[Amount]), KEEPFILTERS(Sales[Gross Sales] = 5))",
+        # The aggregate and the filter both read one.
+        "CALCULATE(SUM(Sales[Order]), KEEPFILTERS(Sales[Order] = 5))",
+        # The aggregate and the filter read different fields that need quotes.
+        "CALCULATE(SUM(Sales[Gross Sales]), KEEPFILTERS(Sales[Order] = 5))",
+    ],
+)
+def test_a_measure_reading_a_field_that_needs_quotes_stays_at_model_level(dax):
+    validator = _load_validator()
+    columns = copy.deepcopy(_RESERVED_AND_SPACED_COLUMNS)
+    model = _model([_measure("Measure", dax)], sales_columns=columns)
+    document = _build(model)
+    assert _model_metric_names(document) == ["Measure"]
+    assert not _dataset(document, "Sales").get("metrics")
+    sql = _sql(document["metrics"][0])
+    assert 'Sales."Order"' in sql or 'Sales."Gross Sales"' in sql
+    assert _scope_errors(validator, document) == []
+    assert _hard_errors(validator, document) == []
+
+
+def test_ordinary_fields_beside_a_quoted_one_keep_the_measure_dataset_scoped():
+    # The control for the test above: the same table, with a filter on an ordinary field.
+    validator = _load_validator()
+    dax = 'CALCULATE(SUM(Sales[Amount]), KEEPFILTERS(Sales[Region] = "EU"))'
+    columns = copy.deepcopy(_RESERVED_AND_SPACED_COLUMNS)
+    model = _model([_measure("EU Sales", dax)], sales_columns=columns)
+    document = _build(model)
     assert _model_metric_names(document) == []
+    assert _sql(_dataset_metric(document, "Sales", "EU Sales")).startswith("(SUM(Amount) FILTER")
+    assert _scope_errors(validator, document) == []
+    assert _hard_errors(validator, document) == []
 
 
 def test_a_datediff_that_reads_only_its_table_is_a_metric_of_that_dataset():

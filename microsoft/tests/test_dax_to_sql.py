@@ -431,7 +431,9 @@ def test_flag_translates_a_single_column_aggregate_and_keeps_dax_fallback(bim):
     }
 
 
-def test_flag_translates_a_measure_with_spaced_model_names():
+def test_flag_keeps_a_measure_with_spaced_field_names_at_model_level():
+    # A field name with spaces needs quotes, which a dataset-scoped metric cannot carry, so
+    # the measure stays model-level with the qualified, quoted reference.
     dax = "SUM('Fact Sales'[Gross Sales])"
     model = {"model": {"tables": [{
         "name": "Fact Sales",
@@ -439,8 +441,9 @@ def test_flag_translates_a_measure_with_spaced_model_names():
         "measures": [{"name": "Total Gross Sales", "expression": dax}],
     }]}}
     document = _build(model, translate_dax=True)
+    assert not document["datasets"][0].get("metrics")
     assert _metric(document, "Total Gross Sales")["expression"] == {
-        "sql": 'SUM("Gross Sales")',
+        "sql": 'SUM("Fact Sales"."Gross Sales")',
         "nonportable_dialects": [{"dialect": "DAX", "expression": dax}],
     }
 

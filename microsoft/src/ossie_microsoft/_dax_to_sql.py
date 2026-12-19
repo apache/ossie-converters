@@ -283,7 +283,8 @@ What is refused (and why, so the refusal is defensible)
 * A column that is not fully qualified as ``Table[Column]``, a column that does not
   resolve to exactly one dataset field, and a calculated column reading a source
   column whose name SQL text cannot carry (empty, or with a NUL character). A name
-  that needs quotes, with spaces or a reserved word, is quoted, as a measure's is.
+  that needs quotes, with spaces or a reserved word, is quoted, as a model-level
+  measure's field is.
 
 One reading is shared with ``_sql_to_dax`` rather than settled by the specification:
 ``OSSIE_SQL_2026`` division is taken to be true division, as DAX division is.
@@ -407,16 +408,6 @@ TRANSLATED_FUNCTIONS = frozenset(_AGGREGATES) | frozenset(
 _EXPONENT = re.compile(r"([^eE]*)(.*)")
 _INTEGER = re.compile(r"\d+")
 
-# Keyword tokens of the OSSIE_SQL_2026 grammar (core-spec/grammar/OssieExpression.g4) that
-# are not ``nonReservedWord``: a field named like one cannot be written bare. Compared
-# case-insensitively, as the grammar's keywords are.
-_RESERVED_WORDS = frozenset({
-    "AND", "AS", "BETWEEN", "BY", "CASE", "CAST", "CURRENT_DATE", "CURRENT_TIME",
-    "CURRENT_TIMESTAMP", "DISTINCT", "ELSE", "END", "EXTRACT", "FALSE", "FROM", "ILIKE",
-    "IN", "IS", "LIKE", "NOT", "NULL", "OR", "ORDER", "THEN", "TRUE", "TRY_CAST", "WHEN",
-    "WHERE",
-})
-
 # Precedence of an emitted SQL fragment, for parenthesising only where needed.
 _OR, _AND, _NOT, _CMP, _ADD, _MUL, _ATOM = 0, 1, 2, 3, 4, 5, 6
 
@@ -491,10 +482,10 @@ def translate_measure(expression, resolve, measures=None, dataset=None):
     without it a measure reference is refused. With ``dataset``, the measure is
     translated as a metric of that dataset: its fields are written by single-part name,
     as a dataset-scoped metric writes them. A column of any other dataset, or a field
-    named like a reserved word, which cannot be written bare, is refused. A measure that
-    aggregates no field of the dataset is refused too: a constant is not an aggregate over
-    it, with or without a filter. The columns of a filter condition do not count, since a
-    filter only restricts an aggregate.
+    whose name needs quotes (a reserved word, or spaces), is refused: such a measure stays
+    model-level. A measure that aggregates no field of the dataset is refused too: a
+    constant is not an aggregate over it, with or without a filter. The columns of a filter
+    condition do not count, since a filter only restricts an aggregate.
 
     Returns ``(sql, None)`` on success or ``(None, reason)`` on refusal. The
     caller keeps the original DAX and attaches ``reason`` as a diagnostic when a
@@ -606,8 +597,9 @@ class _Translator:
 
     def field_ref(self, dataset, field):
         """A field as the metric's SQL names it: ``dataset.field``, or ``field`` alone in a
-        metric of ``home_dataset``, which may not read another dataset. Names that need
-        quoting (spaces, reserved words) are quoted in both forms. Every field the
+        metric of ``home_dataset``, which may not read another dataset. A name that needs
+        quotes (spaces, reserved words) is quoted in the qualified form; in a metric of
+        ``home_dataset`` it is refused, so that measure stays model-level. Every field the
         translation reads goes through here, so the DAX column references decide, not a
         re-parse of the SQL."""
         if self.home_dataset is None:
@@ -617,8 +609,16 @@ class _Translator:
                 f"the measure reads '{dataset}', not only its own table "
                 f"'{self.home_dataset}'"
             )
+        # A dataset-scoped metric writes its fields bare. A quoted single-part name does not
+        # validate (the spec's scope check reads it as undeclared), so the measure stays at
+        # model level, where the qualified, quoted reference does.
+        if sql_identifier(field) != field:
+            raise _RefusedError(
+                f"the measure reads '{field}', a field whose name needs quotes (a reserved "
+                "word or spaces), and a dataset-scoped metric cannot write it bare"
+            )
         self.home_fields.add(field)
-        return sql_identifier(field)
+        return field
 
     def translate(self, node, variables):
         if isinstance(node, Number):

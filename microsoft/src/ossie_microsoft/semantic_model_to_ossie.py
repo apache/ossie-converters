@@ -865,9 +865,11 @@ def _scope_metrics_to_their_table(metrics, datasets, resolve_field, measures):
     metric, and a metric's expression is an aggregate over the dataset, so a measure that
     aggregates no field of its table (a constant, with or without a filter on the table)
     stays too. A measure that reads another table, sits on a table that is not a dataset
-    (a measure table), was not translated, reads a field named like a reserved word, or
-    whose name is also a field name of the table, stays a model-level metric, with its
-    OSSIE_SQL_2026 translation beside the DAX. Return the model-level metrics left.
+    (a measure table), was not translated, reads a field whose name needs quotes (a reserved
+    word, or spaces), or whose name is also a field name of the table, stays a model-level
+    metric, with its OSSIE_SQL_2026 translation beside the DAX. Return the model-level
+    metrics left. This holds for the aggregate and for a filter condition alike: a
+    dataset-scoped metric writes its fields bare.
     """
     by_name = {dataset["name"]: dataset for dataset in datasets}
     remaining = []
@@ -896,7 +898,7 @@ def _dataset_scoped_expression(metric, dataset, resolve_field, measures):
     dax = by_dialect.get(DIALECT_DAX)
     if portable is None or dax is None:
         return None  # not translated: the DAX alone says nothing about what it reads
-    # Refused when it reads another table or a field named like a reserved word; the
+    # Refused when it reads another table or a field whose name needs quotes; the
     # translator decides this from the DAX column references it resolves.
     sql, _ = translate_measure(dax, resolve_field, measures, dataset=dataset["name"])
     if sql is None:

@@ -256,9 +256,10 @@ def test_a_filter_on_another_table_is_refused_in_a_dataset_metric(dax, reason):
     assert reason in why, why
 
 
-def test_a_filter_on_a_field_that_needs_quoting_is_quoted_in_a_dataset_metric():
-    # A name with a space or a reserved word is quoted in the dataset-scoped metric, not
-    # refused, as the portable form has no bare spelling for it.
+def test_a_filter_on_a_field_that_needs_quoting_keeps_the_measure_at_model_level():
+    # A name with a space or a reserved word cannot be written bare in a dataset-scoped
+    # metric, and a quoted single-part name does not validate there, so the dataset form is
+    # refused. The model-level form keeps the qualified, quoted reference.
     def names(table, column):
         model = {
             ("Sales", "Amount"): ("Sales", "Amount", "Decimal"),
@@ -267,13 +268,15 @@ def test_a_filter_on_a_field_that_needs_quoting_is_quoted_in_a_dataset_metric():
         }
         return model.get((table, column))
 
+    for column in ("Sub Region", "Order"):
+        dax = f"CALCULATE(SUM('Sales'[Amount]), KEEPFILTERS('Sales'[{column}] = \"EU\"))"
+        result, why = translate_measure(dax, names, None, dataset="Sales")
+        assert result is None
+        assert "needs quotes" in why, why
     result, why = translate_measure(
         "CALCULATE(SUM('Sales'[Amount]), KEEPFILTERS('Sales'[Sub Region] = \"EU\"))",
-        names, None, dataset="Sales",
+        names, None,
     )
-    assert result == "(SUM(Amount) FILTER (WHERE COALESCE(\"Sub Region\", '') ILIKE 'EU'))", why
-    result, why = translate_measure(
-        "CALCULATE(SUM('Sales'[Amount]), KEEPFILTERS('Sales'[Order] = \"EU\"))",
-        names, None, dataset="Sales",
-    )
-    assert result == "(SUM(Amount) FILTER (WHERE COALESCE(\"Order\", '') ILIKE 'EU'))", why
+    assert result == (
+        "(SUM(Sales.Amount) FILTER (WHERE COALESCE(Sales.\"Sub Region\", '') ILIKE 'EU'))"
+    ), why
