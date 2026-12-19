@@ -181,6 +181,19 @@ def _has_timespine_semantics(
     return False
 
 
+def _reads_another_dataset(filter_sql: str, dataset_name: str) -> bool:
+    """Return whether a rendered metric filter reads a column of a dataset other than ``dataset_name``.
+
+    Such a column is a dimension that the filter reaches through an entity, resolved to the related
+    dataset (filter_utils). A filter that does not parse is treated as reading none, and keeps the CASE.
+    """
+    try:
+        tree = sqlglot.parse_one(filter_sql)
+    except SqlglotError:
+        return False
+    return any(column.table and column.table != dataset_name for column in tree.find_all(exp.Column))
+
+
 class AmbiguousDerivedReferenceError(Exception):
     """A DERIVED metric's expression reference does not resolve to a single expression.
 
@@ -792,6 +805,13 @@ class MSIToOssieConverter:
         qualified = self._qualify_col(col, dataset, fields, measure.name if measure else None)
         if qualified == col:
             qualified = self._qualify_compound_input(col, dataset, fields)
+        if filter_sql and _reads_another_dataset(filter_sql, dataset.name):
+            # A filter on a related dataset goes in a FILTER clause, so that the aggregate's arguments read
+            # the metric's own dataset only: Ossie lets a FILTER read a dataset that dataset reaches through
+            # many-to-one relationships (apache/ossie#1113), which is how MetricFlow joins a filter's
+            # dimension, but not an argument that reads two datasets.
+            aggregate = self._build_agg_expression(agg_params_obj.agg, qualified, agg_params_obj.agg_params)
+            return f"{aggregate} FILTER (WHERE {filter_sql})"
         return self._build_agg_expression(agg_params_obj.agg, qualified, agg_params_obj.agg_params, filter_sql)
 
     @staticmethod
