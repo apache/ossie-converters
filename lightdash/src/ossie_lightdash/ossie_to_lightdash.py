@@ -24,7 +24,7 @@ which ``lightdash deploy`` reads directly. Lightdash presentation attributes
 that have no Ossie vocabulary round-trip through ``nonportable_extensions``
 entries with ``vendor_name: LIGHTDASH``. Their keys are merged into the
 generated definitions and win for presentation attributes. Structural keys
-(``sql`` and ``label`` on dimensions, ``sql`` and ``description`` on metrics,
+(``sql`` on dimensions, ``sql`` and ``description`` on metrics,
 ``join`` and ``sql_on`` on joins) are protected, so they can't override the
 definition derived from Ossie.
 """
@@ -573,8 +573,10 @@ class OssieToLightdashConverter:
                 # Every Lightdash column is a dimension. A measure-only Ossie
                 # field becomes a hidden one.
                 dimension["hidden"] = True
-            if field.label:
-                dimension["label"] = field.label
+            elif field.extended_metadata and field.extended_metadata.hidden is not None:
+                dimension["hidden"] = field.extended_metadata.hidden
+            if field.display_name or field.label:
+                dimension["label"] = field.display_name or field.label
             ai_hint = _ai_hint(field.ai_context)
             if ai_hint is not None:
                 dimension["ai_hint"] = ai_hint
@@ -623,6 +625,11 @@ class OssieToLightdashConverter:
                     expression, dataset.name, references
                 )
             field_data = _lightdash_extension_data(field, issues)
+            native_label = field_data.get("label")
+            if field.display_name and isinstance(native_label, str) and native_label:
+                dimension["label"] = native_label
+            if field.dimension is not None and isinstance(field_data.get("hidden"), bool):
+                dimension["hidden"] = field_data["hidden"]
             dimension.update(
                 {
                     key: value
@@ -720,6 +727,10 @@ class OssieToLightdashConverter:
         references = references_by_dataset.get(target_dataset, {})
 
         definition: Dict[str, Any] = {}
+        if metric.display_name:
+            definition["label"] = metric.display_name
+        if metric.extended_metadata and metric.extended_metadata.hidden is not None:
+            definition["hidden"] = metric.extended_metadata.hidden
         if metric.description:
             definition["description"] = metric.description
         ai_hint = _ai_hint(metric.ai_context)
