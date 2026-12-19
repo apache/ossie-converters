@@ -751,8 +751,9 @@ other measures; `VAR` / `RETURN`; and logic: `IF`, `SWITCH(TRUE, ...)`, `COALESC
 compares a BLANK number as 0, so `BLANK = 0` is TRUE; strict `==` does not); and math
 functions (`ABS`, `SQRT`, `POWER`, `LOG`, `INT`, `TRUNC`, `ROUND`, `MOD`, `QUOTIENT`,
 trigonometry, ...) when their argument can never be BLANK, for example `ABS(COALESCE([Sales], 0))`,
-since what they return for BLANK is not documented. Their domains are checked as well:
-`SQRT` and `SQRTPI` need an argument known not to be negative (DAX returns an error for a negative number),
+since what they return for BLANK is not documented (`EVEN` and `ODD` are the exceptions, below).
+Their domains are checked as well: `SQRT` and `SQRTPI` need an argument known not to be negative
+(DAX returns an error for a negative number),
 `LN`, `LOG` and `LOG10` a positive one, and `POWER` a positive base or a positive whole-number
 exponent, because DAX documents no result for a negative base with a fractional exponent.
 "Known" means the sign follows from the expression: a literal, `ABS(...)`, or a variable bound
@@ -781,7 +782,9 @@ the engine's collation, which the spec does not fix.
 More numeric functions: `EVEN` rounds away from zero to the nearest even integer, as DAX
 documents, as `2 * SIGN(x) * CEIL(CAST(ABS(x) AS DOUBLE) / 2)`; the division is forced to be
 true division, as for `MOD`, so an engine that truncates integer division does not give
-`EVEN(3)` = 2. `ODD(x)` rounds away from zero to the nearest odd integer, as DAX documents:
+`EVEN(3)` = 2. Power BI gives `EVEN(BLANK())` = BLANK, so a nullable argument is translated as
+it is: the formula maps NULL to NULL, and the result is nullable. `ODD(x)` rounds away from zero
+to the nearest odd integer, as DAX documents:
 `(CASE WHEN MOD(c, 2) = 1 THEN c ELSE c + 1 END) * CASE WHEN x < 0 THEN -1 ELSE 1 END` with
 `c = CEIL(ABS(x))`, so `ODD(0)` is 1 and `ODD(-0.4)` is -1. Power BI gives `ODD(BLANK())` = 1,
 since BLANK counts as 0, so a nullable argument is wrapped in `COALESCE(x, 0)` and translated. The
