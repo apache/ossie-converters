@@ -282,7 +282,9 @@ first dialect entry that is not `OSSIE_SQL_2026`. An `OSSIE_SQL_2026` entry is o
 is omitted with a warning. A calculated
 Tableau expression follows the converter's existing calculated-dimension path.
 A calculation in any other dialect is not translated, so the field is omitted and
-a warning names the field, its dataset and the dialect it was written in.
+a warning names the field, its dataset and the dialect it was written in. A field
+with no `expression`, or with an expression entry that has no value, is not valid
+Ossie: export stops with an error that names the field and its dataset.
 
 On import, Salesforce `Date` and `DateTime` dimensions set `dimension.is_time` to
 `true`; other dimension types set it to `false`. On export, `dimension.is_time`

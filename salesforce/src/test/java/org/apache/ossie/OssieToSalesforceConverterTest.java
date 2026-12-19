@@ -30,7 +30,9 @@ import org.apache.ossie.converter.ConverterFactory;
 import org.apache.ossie.converter.ConversionDirection;
 import org.apache.ossie.converter.CustomExtensionHandler;
 import org.apache.ossie.converter.FieldMappingHandler;
+import org.apache.ossie.converter.MetricMappingHandler;
 import org.apache.ossie.converter.RelationshipMappingHandler;
+import org.apache.ossie.exception.ConversionException;
 import org.apache.ossie.exception.ValidationException;
 import org.apache.ossie.validator.SchemaValidator;
 import org.junit.jupiter.api.BeforeAll;
@@ -362,6 +364,133 @@ class OssieToSalesforceConverterTest {
         assertTrue(reported.get(0).contains("order_year") && reported.get(0).contains("Orders"),
                 "the warning should name the field and its dataset: " + reported);
         assertNull(sfDataObject.get("semanticDimensions"), "the field should be omitted");
+    }
+
+    @Test
+    void testFieldWithoutExpressionIsRefusedByNameInsteadOfDereferencingIt() {
+        // The Ossie schema requires `expression` on every field, and convert() validates input first,
+        // so this is reached only by calling the step directly. Both an absent key and an explicit
+        // null must be refused with a message that names the field, not a NullPointerException.
+        Map<String, Object> absent = Map.of("name", "order_year", "dimension", Map.of());
+        Map<String, Object> explicitNull = new LinkedHashMap<>();
+        explicitNull.put("name", "order_year");
+        explicitNull.put("dimension", Map.of());
+        explicitNull.put("expression", null);
+
+        for (Map<String, Object> ossieField : List.of(absent, explicitNull)) {
+            ConversionException exception = assertThrows(ConversionException.class,
+                    () -> exportSingleField(ossieField));
+            assertEquals("Field 'order_year' in dataset 'Orders' has no expression; the Ossie schema requires one",
+                    exception.getMessage());
+        }
+    }
+
+    @Test
+    void testExpressionEntryWithoutValueIsRefusedInsteadOfExportingANullField() {
+        assertExpressionEntryWithoutValueIsRefused("TABLEAU");
+    }
+
+    @Test
+    void testSnowflakeExpressionEntryWithoutValueIsRefusedInsteadOfExportingANullField() {
+        assertExpressionEntryWithoutValueIsRefused("SNOWFLAKE");
+    }
+
+    private void assertExpressionEntryWithoutValueIsRefused(String dialect) {
+        // Before the fix, the field was written with dataObjectFieldName null and no warning.
+        Map<String, Object> ossieField = Map.of("name", "order_year", "dimension", Map.of(),
+                "expression", Map.of("nonportable_dialects", List.of(Map.of("dialect", dialect))));
+
+        ConversionException exception = assertThrows(ConversionException.class,
+                () -> exportSingleField(ossieField));
+        assertEquals("Field 'order_year' in dataset 'Orders' has an expression entry for dialect '"
+                + dialect + "' with no expression value; the Ossie schema requires one", exception.getMessage());
+    }
+
+    @Test
+    void testExpressionEntryWithoutDialectOrValueIsRefusedWithoutANullDialectName() {
+        // The message names the dialect only when the entry declares one; it must not print 'null'.
+        Map<String, Object> ossieField = Map.of("name", "order_year", "dimension", Map.of(),
+                "expression", Map.of("nonportable_dialects", List.of(Map.of())));
+
+        ConversionException exception = assertThrows(ConversionException.class,
+                () -> exportSingleField(ossieField));
+        assertEquals("Field 'order_year' in dataset 'Orders' has an expression entry with no expression value; "
+                + "the Ossie schema requires one", exception.getMessage());
+    }
+
+    @Test
+    void testEmptyExpressionKeepsItsNeitherWarningAndIsOmitted() {
+        // Guard: `expression: {}` was already warned and omitted. The schema forbids it as well, but
+        // that behaviour is kept unchanged here.
+        Map<String, Object> ossieField = Map.of("name", "order_year", "dimension", Map.of(),
+                "expression", Map.of());
+        Map<String, Object> sfDataObject = new LinkedHashMap<>(Map.of("apiName", "Orders"));
+        Map<String, Object> outputData = new LinkedHashMap<>(
+                Map.of("semanticDataObjects", new ArrayList<>(List.of(sfDataObject))));
+
+        Logger fieldLogger = (Logger) LoggerFactory.getLogger(FieldMappingHandler.class);
+        ListAppender<ILoggingEvent> warnings = new ListAppender<>();
+        warnings.start();
+        fieldLogger.addAppender(warnings);
+        try {
+            exportSingleField(ossieField, outputData);
+        } finally {
+            fieldLogger.detachAppender(warnings);
+        }
+
+        List<String> reported = warnings.list.stream()
+                .filter(event -> event.getLevel() == Level.WARN)
+                .map(ILoggingEvent::getFormattedMessage)
+                .toList();
+        assertEquals(List.of("Field 'order_year' in dataset 'Orders' has neither sql nor a dialect expression, "
+                + "so export cannot translate it; omitting the field"), reported);
+        assertNull(sfDataObject.get("semanticDimensions"), "the field should be omitted");
+    }
+
+    @Test
+    void testFieldWithoutExpressionIsRejectedBySchemaBeforeAnyHandlerRuns() {
+        // Guard for the layer above the handler: convert() validates the input against the schema,
+        // so a field without `expression` never reaches the step through the public entry point.
+        String model = "version: 0.3.0.dev0\nname: Model\ndatasets:\n- name: Orders\n  source: db.orders\n"
+                + "  fields:\n"
+                + "  - name: id\n    datatype: String\n    dimension:\n      is_time: false\n"
+                + "    expression:\n      nonportable_dialects:\n      - dialect: ANSI_SQL\n        expression: id\n"
+                + "  - name: order_year\n    datatype: String\n    dimension:\n      is_time: false\n";
+
+        ValidationException exception = assertThrows(ValidationException.class, () -> converter.convert(model));
+        assertTrue(exception.getMessage().contains("required property 'expression' not found"),
+                exception.getMessage());
+    }
+
+    /** Runs the field step on one field of dataset Orders and returns the output it wrote. */
+    private void exportSingleField(Map<String, Object> ossieField) {
+        Map<String, Object> sfDataObject = new LinkedHashMap<>(Map.of("apiName", "Orders"));
+        exportSingleField(ossieField, new LinkedHashMap<>(
+                Map.of("semanticDataObjects", new ArrayList<>(List.of(sfDataObject)))));
+    }
+
+    private void exportSingleField(Map<String, Object> ossieField, Map<String, Object> outputData) {
+        Map<String, Object> sourceData = Map.of(
+                "datasets", List.of(Map.of("name", "Orders", "fields", List.of(ossieField))));
+        new FieldMappingHandler(ConversionDirection.OSSIE_TO_SALESFORCE, new CustomExtensionHandler(jsonMapper))
+                .execute(sourceData, outputData, Map.of());
+    }
+
+    @Test
+    void testMetricWithoutExpressionIsRefusedWithItsDialectChoices() {
+        // Sibling check for the metric step: it already fails clearly. The exact message is pinned so a
+        // refactor cannot turn it into a null dereference.
+        Map<String, Object> ossieMetric = Map.of("name", "total_revenue", "datatype", "Float");
+        Map<String, Object> sourceData = new LinkedHashMap<>(Map.of("datasets",
+                List.of(Map.of("name", "Orders", "fields", List.of())), "metrics", List.of(ossieMetric)));
+        Map<String, Object> outputData = new LinkedHashMap<>(Map.of("semanticCalculatedMeasurements",
+                new ArrayList<>(List.of(new LinkedHashMap<>(Map.of("apiName", "total_revenue"))))));
+
+        ConversionException exception = assertThrows(ConversionException.class,
+                () -> new MetricMappingHandler(ConversionDirection.OSSIE_TO_SALESFORCE,
+                        new CustomExtensionHandler(jsonMapper)).execute(sourceData, outputData, Map.of()));
+        assertEquals("Metric 'total_revenue': missing expression.sql and expression.nonportable_dialects; "
+                + "provide one of top-level sql, TABLEAU, SNOWFLAKE, ANSI_SQL", exception.getMessage());
     }
 
     /**
