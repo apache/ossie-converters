@@ -159,6 +159,92 @@ def test_export_rejects_duplicate_ossie_yaml_keys(tmp_path, capsys):
     assert "duplicate key 'sql'" in captured.err
     assert not output.exists()
 
+
+@pytest.mark.parametrize(
+    "second_key",
+    [
+        '"expression"',
+        '"expr\\u0065ssion"',
+    ],
+)
+def test_export_rejects_duplicate_ossie_json_keys(tmp_path, capsys, second_key):
+    source = tmp_path / "duplicate-expression.json"
+    source.write_text(
+        '{"version":"0.3.0.dev0","name":"sales_model",'
+        '"datasets":[{"name":"sales","source":"orders",'
+        '"fields":[{"name":"amount","expression":{"sql":"amount"}}]}],'
+        '"metrics":[{"name":"total","expression":{"sql":"SUM(sales.amount)"},'
+        + second_key
+        + ':{"sql":"MAX(sales.amount)"}}]}',
+        encoding="utf-8",
+    )
+    output = tmp_path / "project"
+
+    with pytest.raises(SystemExit) as error:
+        main(["export", "-i", str(source), "-o", str(output)])
+
+    captured = capsys.readouterr()
+    assert error.value.code == 2
+    assert "document contains duplicate key 'expression'" in captured.err
+    assert not output.exists()
+
+
+def test_export_reports_invalid_ossie_json(tmp_path, capsys):
+    source = tmp_path / "model.json"
+    source.write_text('{"version": ', encoding="utf-8")
+
+    with pytest.raises(SystemExit) as error:
+        main(["export", "-i", str(source), "-o", str(tmp_path / "project")])
+
+    captured = capsys.readouterr()
+    assert error.value.code == 2
+    assert f"{source}: not valid JSON" in captured.err
+
+
+def test_export_rejects_deeply_nested_json(tmp_path, capsys):
+    source = tmp_path / "model.json"
+    depth = 2048
+    metadata = "[" * depth + "0" + "]" * depth
+    source.write_text(
+        '{"version":"0.3.0.dev0","name":"sales","datasets":[{"name":"orders","source":"orders"}],'
+        '"ai_context":{"metadata":' + metadata + "}}",
+        encoding="utf-8",
+    )
+    output = tmp_path / "project"
+
+    with pytest.raises(SystemExit) as error:
+        main(["export", "-i", str(source), "-o", str(output)])
+
+    assert error.value.code == 2
+    # The decoder's nesting limit varies by Python version. If it accepts
+    # this input, the model validator enforces its own limit instead.
+    try:
+        json.loads(source.read_text(encoding="utf-8"))
+    except RecursionError:
+        expected = f"{source}: not valid JSON: nesting is too deep"
+    else:
+        expected = f"{source} is not a valid Ossie document: document: Invalid JSON: recursion limit"
+    assert expected in capsys.readouterr().err
+    assert not output.exists()
+
+
+def test_export_reports_json_decoder_recursion_limit(tmp_path, capsys, monkeypatch):
+    source = tmp_path / "model.json"
+    source.write_text("{}", encoding="utf-8")
+    output = tmp_path / "project"
+
+    def nesting_limit(*args, **kwargs):
+        raise RecursionError
+
+    monkeypatch.setattr("ossie_lightdash.cli.json.loads", nesting_limit)
+    with pytest.raises(SystemExit) as error:
+        main(["export", "-i", str(source), "-o", str(output)])
+
+    assert error.value.code == 2
+    assert f"{source}: not valid JSON: nesting is too deep" in capsys.readouterr().err
+    assert not output.exists()
+
+
 def test_issues_are_grouped_by_type_unless_verbose(tmp_path, capsys):
     schema_yml = tmp_path / "schema.yml"
     columns = "".join(
