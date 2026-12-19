@@ -2718,6 +2718,160 @@ class TestJoinedFilterConditions:
         orders = next(sm for sm in result.output.semantic_models if sm.name == "orders")
         assert orders.primary_entity == "order"
 
+    @pytest.mark.parametrize("one_to_one,unique", [(False, False), (False, True), (True, False)])
+    def test_joined_filter_accepts_the_reverse_declaration(self, one_to_one: bool, unique: bool) -> None:
+        doc = self._doc("SUM(CASE WHEN customers.region = 'EMEA' AND orders.amount > 20 THEN orders.amount END)")
+        orders, customers = doc.datasets
+        if one_to_one:
+            orders = orders.model_copy(update={"unique_keys": [["customer_id"]]})
+        if unique:
+            customers = customers.model_copy(update={"primary_key": None, "unique_keys": [["customer_id"]]})
+        reverse = _ossie_relationship("buyer", "customers", "orders", ["CUSTOMER_ID"], ["customer_id"])
+        cardinality = OssieCardinality.ONE_TO_ONE if one_to_one else OssieCardinality.ONE_TO_MANY
+        doc = doc.model_copy(update={
+            "datasets": [orders, customers],
+            "relationships": [reverse.model_copy(update={"cardinality": cardinality})],
+        })
+
+        result, metric = self._converted(doc)
+
+        assert metric is not None
+        assert metric.type_params.expr == "CASE WHEN amount > 20 THEN amount END"
+        assert [f.where_sql_template for f in metric.filter.where_filters] == [
+            "{{ Dimension('customer_id__region') }} = 'EMEA'"
+        ]
+        assert ConverterIssue(ConverterIssueType.FILTER_GROUP_SEMANTICS_LOSS, "filtered_revenue") in result.issues
+        assert doc.relationships[0].from_dataset == "customers"
+        assert doc.relationships[0].cardinality is cardinality
+
+    def test_forward_one_to_many_is_not_a_filter_path_even_with_two_key_entities(self) -> None:
+        doc = self._doc("SUM(CASE WHEN customers.region = 'EMEA' THEN orders.amount END)")
+        orders, customers = doc.datasets
+        orders = orders.model_copy(update={"unique_keys": [["customer_id"]]})
+        rel = doc.relationships[0].model_copy(update={"cardinality": OssieCardinality.ONE_TO_MANY})
+        doc = doc.model_copy(update={"datasets": [orders, customers], "relationships": [rel]})
+
+        result, metric = self._converted(doc)
+
+        assert metric is None
+        assert ConverterIssue(ConverterIssueType.UNSUPPORTED_METRIC_EXPRESSION, "filtered_revenue") in result.issues
+
+    def test_reverse_one_to_one_requires_a_key_even_when_another_join_exports_the_entity(self) -> None:
+        doc = self._doc("SUM(CASE WHEN customers.region = 'EMEA' THEN orders.amount END)")
+        reverse = _ossie_relationship("buyer", "customers", "orders", ["customer_id"], ["customer_id"])
+        # The archive join exports orders.customer_id as a foreign entity, not a key.
+        archive = _ossie_dataset("archive", fields=[_ossie_field("id")], primary_key=["id"])
+        other = _ossie_relationship("archived", "orders", "archive", ["customer_id"], ["id"])
+        doc = doc.model_copy(update={
+            "datasets": [*doc.datasets, archive],
+            "relationships": [reverse.model_copy(update={"cardinality": OssieCardinality.ONE_TO_ONE}), other],
+        })
+
+        result, metric = self._converted(doc)
+
+        assert metric is None
+        assert ConverterIssue(ConverterIssueType.UNSUPPORTED_METRIC_EXPRESSION, "filtered_revenue") in result.issues
+
+    def test_reverse_filter_rejects_a_second_owner_of_the_same_entity(self) -> None:
+        doc = self._doc("SUM(CASE WHEN customers.region = 'EMEA' THEN orders.amount END)")
+        reverse = _ossie_relationship("buyer", "customers", "orders", ["customer_id"], ["customer_id"])
+        archive = _ossie_dataset(
+            "archive", fields=[_ossie_field("CUSTOMER_ID"), _ossie_field("region")], primary_key=["CUSTOMER_ID"],
+        )
+        doc = doc.model_copy(update={
+            "datasets": [*doc.datasets, archive],
+            "relationships": [reverse.model_copy(update={"cardinality": OssieCardinality.ONE_TO_MANY})],
+        })
+
+        result, metric = self._converted(doc)
+
+        assert metric is None
+        assert ConverterIssue(ConverterIssueType.UNSUPPORTED_METRIC_EXPRESSION, "filtered_revenue") in result.issues
+
+    @pytest.mark.parametrize("reverse_first", [False, True])
+    def test_two_join_paths_in_opposite_directions_are_ambiguous(self, reverse_first: bool) -> None:
+        doc = self._doc("SUM(CASE WHEN customers.region = 'EMEA' THEN orders.amount END)")
+        orders, customers = doc.datasets
+        orders = orders.model_copy(update={"fields": [*orders.fields, _ossie_field("seller_id")]})
+        customers = customers.model_copy(update={
+            "fields": [*customers.fields, _ossie_field("seller_id")], "unique_keys": [["seller_id"]],
+        })
+        seller = _ossie_relationship("seller", "customers", "orders", ["seller_id"], ["seller_id"])
+        seller = seller.model_copy(update={"cardinality": OssieCardinality.ONE_TO_MANY})
+        buyer = doc.relationships[0]
+        doc = doc.model_copy(update={
+            "datasets": [orders, customers],
+            "relationships": [seller, buyer] if reverse_first else [buyer, seller],
+        })
+
+        result, metric = self._converted(doc)
+
+        assert metric is None
+        assert ConverterIssue(ConverterIssueType.UNSUPPORTED_METRIC_EXPRESSION, "filtered_revenue") in result.issues
+
+    @pytest.mark.parametrize("cardinality", [None, OssieCardinality.MANY_TO_ONE, OssieCardinality.ONE_TO_ONE])
+    def test_reverse_join_requires_a_traversable_path_and_an_exported_entity(self, cardinality) -> None:
+        doc = self._doc("SUM(CASE WHEN customers.region = 'EMEA' THEN orders.amount END)")
+        # orders.customer_id is neither a key nor a foreign entity for these declarations.
+        rel = _ossie_relationship("buyer", "customers", "orders", ["customer_id"], ["customer_id"])
+        doc = doc.model_copy(update={"relationships": [rel.model_copy(update={"cardinality": cardinality})]})
+
+        result, metric = self._converted(doc)
+
+        assert metric is None
+        assert ConverterIssue(ConverterIssueType.UNSUPPORTED_METRIC_EXPRESSION, "filtered_revenue") in result.issues
+
+    @pytest.mark.parametrize("reverse", [False, True])
+    @pytest.mark.parametrize(
+        "dataset, field",
+        [("orders", "customer_id"), ("customers", "customer_id"), ("customers", "region"), ("orders", "channel")],
+    )
+    def test_joined_filter_needs_exported_fields(self, reverse: bool, dataset: str, field: str) -> None:
+        doc = self._doc("SUM(CASE WHEN customers.region = orders.channel THEN orders.amount END)")
+        datasets = []
+        for ds in doc.datasets:
+            if ds.name == dataset:
+                fields = [
+                    f.model_copy(update={"expression": _multi_dialect_expr(("OSSIE_SQL_2026", f.name))})
+                    if f.name == field else f for f in ds.fields
+                ]
+                ds = ds.model_copy(update={"fields": fields})
+            datasets.append(ds)
+        relationship = doc.relationships[0]
+        if reverse:
+            relationship = relationship.model_copy(update={
+                "from_dataset": "customers", "to": "orders", "cardinality": OssieCardinality.ONE_TO_MANY,
+            })
+        doc = doc.model_copy(update={
+            "datasets": datasets,
+            "relationships": [relationship],
+            "metrics": [*doc.metrics, _ossie_metric("total", "SUM(orders.amount)")],
+        })
+
+        result, metric = self._converted(doc)
+
+        assert metric is None
+        assert [m.name for m in result.output.metrics] == ["total"]
+        assert ConverterIssue(ConverterIssueType.UNSUPPORTED_FIELD_EXPRESSION, field) in result.issues
+        assert ConverterIssue(ConverterIssueType.UNSUPPORTED_METRIC_EXPRESSION, "filtered_revenue") in result.issues
+        if field == "customer_id":
+            assert ConverterIssue(ConverterIssueType.MISSING_RELATIONSHIP_ENTITY, relationship.name) in result.issues
+
+    def test_skipped_time_dimension_drops_the_ratio_without_leaving_helpers(self) -> None:
+        doc = self._doc(
+            "SUM(CASE WHEN customers.first_order_on IS NOT NULL THEN orders.amount END) / SUM(orders.amount)"
+        )
+        orders, customers = doc.datasets
+        time = customers.fields[2].model_copy(update={
+            "expression": _multi_dialect_expr(("OSSIE_SQL_2026", "first_order_on")),
+        })
+        customers = customers.model_copy(update={"fields": [*customers.fields[:2], time]})
+        result, metric = self._converted(doc.model_copy(update={"datasets": [orders, customers]}))
+
+        assert metric is None
+        assert not result.output.metrics
+        assert ConverterIssue(ConverterIssueType.UNSUPPORTED_METRIC_EXPRESSION, "filtered_revenue") in result.issues
+
     def test_related_dataset_without_a_relationship_is_still_dropped(self) -> None:
         result, metric = self._converted(
             self._doc("SUM(CASE WHEN customers.region = 'EMEA' THEN orders.amount END)", with_relationship=False)

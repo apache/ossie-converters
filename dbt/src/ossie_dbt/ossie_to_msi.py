@@ -105,6 +105,12 @@ class _KeySets:
     foreign: Set[str]
 
 
+@dataclass(frozen=True)
+class _ExportedFields:
+    entities: Set[Tuple[str, str]]
+    dimensions: Set[Tuple[str, str]]
+
+
 def _unique_metric_name(base: str, taken_names: Set[str]) -> str:
     """Return `base`, or `base_2`, `base_3`, … if taken, and record the result in `taken_names`."""
     name, suffix = base, 2
@@ -173,9 +179,13 @@ class OssieToMSIConverter:
             model, dataset_issues = self._convert_dataset(dataset, document)
             semantic_models.append(model)
             issues.extend(dataset_issues)
-        metrics, metric_issues, sub_metric_owners = self._convert_metrics(document)
+        exported = _ExportedFields(
+            entities={(m.name, e.name.casefold()) for m in semantic_models for e in m.entities},
+            dimensions={(m.name, d.name) for m in semantic_models for d in m.dimensions},
+        )
+        metrics, metric_issues, sub_metric_owners = self._convert_metrics(document, exported)
         issues.extend(metric_issues)
-        issues.extend(self._missing_relationship_entity_issues(document, semantic_models))
+        issues.extend(self._missing_relationship_entity_issues(document, exported.entities))
 
         time_spines, spine_issues = self._time_spines_from_extensions(document.nonportable_extensions, document.name)
         issues.extend(spine_issues)
@@ -278,6 +288,7 @@ class OssieToMSIConverter:
         datasets: List[OssieDataset],
         dialect: str,
         agg_time_dimension: Optional[str],
+        exported: _ExportedFields,
     ) -> Optional[Tuple[str, List[str]]]:
         """Move conditions on related datasets out of `AGG(CASE WHEN cond THEN value END)` into metric filters.
 
@@ -336,30 +347,47 @@ class OssieToMSIConverter:
             if main_dataset.primary_key and len(main_dataset.primary_key) == 1
             else None
         )
-        # The entity each related dataset is reached through. MetricFlow joins on entities of the same name,
-        # from this dataset's foreign entity to a key of the related one, so a relationship only counts when
-        # it is many-to-one or one-to-one on one column with the same name on both sides, and that column is
-        # the related dataset's primary or unique key. A dataset reached by two relationships has none, and
-        # so has an entity that another dataset also declares as a key: the reference would be ambiguous.
 
+        def is_key(dataset: OssieDataset, columns: List[str]) -> bool:
+            return folded(columns) == folded(dataset.primary_key) or any(
+                folded(columns) == folded(key) for key in dataset.unique_keys or []
+            )
+
+        # Count paths from the value's dataset before picking an entity. A second
+        # path can be written in the opposite direction.
         relationships_to: Dict[str, List[OssieRelationship]] = {}
         for relationship in getattr(self, "_relationships", []):
-            if relationship.from_dataset == main:
+            if relationship.from_dataset == main and relationship.cardinality is not OssieCardinality.ONE_TO_MANY:
                 relationships_to.setdefault(relationship.to, []).append(relationship)
+            elif relationship.to == main and relationship.cardinality in (
+                OssieCardinality.ONE_TO_MANY, OssieCardinality.ONE_TO_ONE,
+            ):
+                relationships_to.setdefault(relationship.from_dataset, []).append(relationship)
         entity_to = {}
         for related, found in relationships_to.items():
-            relationship = found[0]
             target = by_name.get(related)
+            if len(found) != 1 or target is None:
+                continue
+            relationship = found[0]
+            if relationship.to == main:
+                # Only the declared 'from' side gets a foreign entity for OneToOne.
+                if relationship.cardinality is OssieCardinality.ONE_TO_ONE and not is_key(
+                    main_dataset, relationship.to_columns
+                ):
+                    continue
+                relationship = relationship.model_copy(update={
+                    "from_dataset": main, "to": related,
+                    "from_columns": relationship.to_columns, "to_columns": relationship.from_columns,
+                    "cardinality": (
+                        OssieCardinality.MANY_TO_ONE
+                        if relationship.cardinality is OssieCardinality.ONE_TO_MANY
+                        else OssieCardinality.ONE_TO_ONE
+                    ),
+                })
             if (
-                len(found) != 1
-                or target is None
-                or relationship.cardinality is OssieCardinality.ONE_TO_MANY
-                or len(relationship.from_columns) != 1
+                len(relationship.from_columns) != 1
                 or folded(relationship.to_columns) != folded(relationship.from_columns)
-                or not (
-                    folded(target.primary_key) == folded(relationship.to_columns)
-                    or folded(relationship.to_columns) in [folded(keys) for keys in target.unique_keys or []]
-                )
+                or not is_key(target, relationship.to_columns)
             ):
                 continue
             target_entity = field_named(target, relationship.to_columns[0])
@@ -380,7 +408,9 @@ class OssieToMSIConverter:
                 and [ds.name for ds in datasets if ds.name != main and entity.lower() in key_entities(ds)]
                 == [related]
             ):
-                entity_to[related] = entity
+                # A declared key may have been skipped during field conversion.
+                if (main, entity.casefold()) in exported.entities and (related, entity.casefold()) in exported.entities:
+                    entity_to[related] = entity
 
         def conjuncts(node: exp.Expression) -> List[exp.Expression]:
             node = node.unnest()
@@ -391,10 +421,13 @@ class OssieToMSIConverter:
         local: List[exp.Expression] = []
         templates: List[str] = []
         for conjunct in conjuncts(condition):
-            owners = {column.table for column in conjunct.find_all(exp.Column)}
+            fields = {(column.table, column.name) for column in conjunct.find_all(exp.Column)}
+            owners = {owner for owner, _ in fields}
             if owners <= {main, ""}:
                 local.append(conjunct)
                 continue
+            if not fields <= exported.dimensions:
+                return None
             # Held in a parenthesis so a condition that is a bare column can be replaced too.
             holder = exp.Paren(this=conjunct.copy())
             references: Dict[str, str] = {}
@@ -477,14 +510,11 @@ class OssieToMSIConverter:
 
     @staticmethod
     def _missing_relationship_entity_issues(
-        document: OssieSemanticModel, semantic_models: List[PydanticSemanticModel]
+        document: OssieSemanticModel, entities: Set[Tuple[str, str]]
     ) -> List[ConverterIssue]:
         """Check both ends of each single-column join against the entities actually exported."""
         if not document.relationships:
             return []
-        entities = {
-            (model.name, entity.name.casefold()) for model in semantic_models for entity in model.entities
-        }
         issues = []
         for rel in document.relationships:
             if len(rel.from_columns) != 1 or len(rel.to_columns) != 1:
@@ -798,7 +828,7 @@ class OssieToMSIConverter:
     # ------------------------------------------------------------------
 
     def _convert_metrics(
-        self, ossie_sm: OssieSemanticModel
+        self, ossie_sm: OssieSemanticModel, exported: _ExportedFields
     ) -> Tuple[List[PydanticMetric], List[ConverterIssue], Dict[str, str]]:
         """The manifest metrics, the issues, and every generated sub-metric with the metric that owns it."""
         metrics: List[PydanticMetric] = []
@@ -823,6 +853,7 @@ class OssieToMSIConverter:
             reserved_names = set(taken_names)
             try:
                 converted = self._convert_metric(
+                    exported,
                     metric.name,
                     dialect_expr.expression,
                     metric.description,
@@ -857,6 +888,7 @@ class OssieToMSIConverter:
 
     def _convert_metric(
         self,
+        exported: _ExportedFields,
         name: str,
         expr_str: str,
         description: Optional[str],
@@ -883,7 +915,7 @@ class OssieToMSIConverter:
             taken_names = {name}
         # --- SIMPLE: single aggregation ---
         filter_templates: List[str] = []
-        split = self._split_joined_filter(expr_str, datasets, dialect, agg_time_dimension)
+        split = self._split_joined_filter(expr_str, datasets, dialect, agg_time_dimension, exported)
         if split is not None:
             expr_str, filter_templates = split
         agg_result = _extract_agg_info(expr_str, dialect)
@@ -945,10 +977,12 @@ class OssieToMSIConverter:
             # Helpers are converter-generated. Copying the author's meta onto them
             # would duplicate it on the next dbt -> Ossie pass.
             num_metrics = self._convert_metric(
+                exported,
                 num_name, num_expr, None, datasets, dialect,
                 portable_postgres=portable_postgres, taken_names=taken_names, agg_time_dimension=agg_time_dimension,
             )
             den_metrics = self._convert_metric(
+                exported,
                 den_name, den_expr, None, datasets, dialect,
                 portable_postgres=portable_postgres, taken_names=taken_names, agg_time_dimension=agg_time_dimension,
             )
