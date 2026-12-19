@@ -119,6 +119,12 @@ manifest_json = result.output.model_dump_json(by_alias=True, exclude_none=True, 
 On export, primary, unique and foreign keys match declared field names
 case-insensitively. The entity keeps the field's spelling and source expression.
 
+If a declared primary key does not export as a PRIMARY entity and dimensions
+remain, the converter reports `MISSING_PRIMARY_ENTITY` with the dataset name
+unless a DBT extension supplies `primary_entity`. A UNIQUE entity alone does
+not satisfy this requirement. The exporter keeps the model, but MetricFlow
+may fail to load the manifest even for queries on other datasets.
+
 If either field of a single-column relationship is missing from its dataset's
 exported entities, the converter reports `MISSING_RELATIONSHIP_ENTITY` with
 the relationship name. It does not infer a key.
@@ -146,6 +152,14 @@ semantic model's `primary_entity` is kept in a `DBT` `nonportable_extensions` en
 A RATIO metric becomes `(numerator) / NULLIF(denominator, 0)`: MetricFlow returns NULL for a group whose
 denominator is 0, and the Ossie expression does the same rather than leave division by zero to the engine.
 
+Each column a SIMPLE metric's input reads becomes a reference to a field of its dataset: the field whose
+expression is that column, or a field added for it, so `case when granted then 1 else 0 end` on `consents`
+becomes `SUM(case when consents.granted then 1 else 0 end)` with a `granted` field. The added field takes the
+column's name, or `<column>_input` when a field of that name reads another column. Converting back to dbt, an
+added field becomes a categorical dimension. A compound input stays as written when a column belongs to another
+relation, or when a column that no field reads cannot get one: it is not a plain identifier, or the input is
+neither portable Ossie SQL nor read under a given `dialect`.
+
 **MSI → Ossie** is lossy in the following ways, each recorded as a `ConverterIssue` in the result:
 
 | Issue type | Reason |
@@ -161,6 +175,8 @@ denominator is 0, and the Ossie expression does the same rather than leave divis
 
 By default, the exporter writes supported Ossie SQL to `expression.sql` and uses `expression.dialects` for other expressions. Pass `dialect=...` to `MSIToOssieConverter` to write all expressions under that dialect.
 
+Supported Ossie SQL covers the operators, `CASE`, `COALESCE`, `NULLIF`, `DATEADD`, `DATEDIFF`, the aggregations, and the expression language's string, date-part, math and conditional functions where the source warehouse's own function gives the same result, written in the spelling and with the arguments the language defines. `LEFT`, `RIGHT`, `SUBSTRING` and `SPLIT_PART` count as portable only with positive integer literals for their count, position and length, and `SPLIT_PART` only with a non-empty delimiter, because warehouses disagree on the other values. `CONCAT`, `GREATEST`, `LEAST`, `ROUND` and `LOG` stay in a dialect entry because PostgreSQL or BigQuery evaluates them differently: PostgreSQL's `CONCAT`, `GREATEST` and `LEAST` ignore `NULL` arguments, its `ROUND` on doubles breaks ties in a platform-dependent way, usually to even, and BigQuery's `LOG` takes the base as its second argument.
+
 Ossie `datatype` attributes use native MetricFlow datatype annotations when present,
 falling back to `config.meta.ossie.datatype` annotations on dimensions, entities,
 measures, and metrics in source dbt models, carried into `semantic_manifest.json`
@@ -170,6 +186,30 @@ A non-empty `config.meta` on a semantic model, dimension, entity, measure, or me
 is carried as one `DBT` `nonportable_extensions` entry on the matching Ossie dataset, field,
 or metric, with `data` set to `{"meta": {...}}`. Values JSON cannot represent, such as
 dates, are written as strings.
+
+Presentation properties from [apache/ossie#287](https://github.com/apache/ossie/pull/287)
+are mapped first-class rather than left only in that stash:
+
+- MSI `label` on dimensions, entities, measures, and metrics → Ossie `display_name`
+  (Ossie `label` is categorization, not a display name)
+- Portable `config.meta` keys on fields and metrics → `extended_metadata`
+  (`hidden`, `group_label` / `group_labels`, and when valid
+  `desired_direction`, `default_aggregation`, `default_time_granularity`)
+- Keys lifted into `extended_metadata` are omitted from the `DBT` meta stash so
+  they are not duplicated; the reverse converter restores them to `config.meta`
+  (a single `group_labels` entry becomes `group_label`, which is the usual dbt
+  shape; multiple entries stay as `group_labels`)
+- When both `group_label` and `group_labels` are set, the singular value is
+  appended if it is not already in the list
+- When an Ossie field has a categorization `label`, MSI gets `display_name` (or
+  legacy `label`) as its label and the categorization value is kept under
+  `config.meta.ossie.label`, including when the two strings are equal, so
+  Ossie → MSI → Ossie does not drop it (stripped from the stash only on fields
+  that actually lifted it; semantic-model and metric `ossie.label` is left alone)
+- A non-string `group_label` alongside a valid `group_labels` list stays in the
+  stash rather than being dropped
+- Vendor-specific keys such as `looker_group_label` and `value_format` stay in
+  the meta stash until a later Ossie part covers them
 
 The time spines and the aggregation time dimension have no portable Ossie equivalent, so they
 travel as further `DBT` `nonportable_extensions` entries, separate from the `meta` entry:
@@ -188,6 +228,7 @@ error. On export, normalized time spines are written to
 
 **Ossie → MSI** reconstructs a best-effort MSI manifest from Ossie's simpler schema. Nothing is dropped for supported inputs apart from the `nonportable_extensions` noted below, but Ossie carries less structural information than MSI, so the converter makes the following choices:
 
+- A single-column relationship whose fields export under different entity names reports `RELATIONSHIP_ENTITY_MISMATCH`. The fields keep their names and expressions, so the importer cannot reconstruct that join by name.
 - Composite primary and unique keys are rejected because MSI entities cannot preserve grouped key semantics
 - A declared single-column relationship between two FOREIGN entities with matching
   names, including names that differ only in case, reports `FOREIGN_ENTITY_RELATIONSHIP_LOSS`.
@@ -214,8 +255,12 @@ error. On export, normalized time spines are written to
   are refused, with one exception: in `AGG(CASE WHEN condition THEN value END)`,
   a condition on a dataset the value's dataset has exactly one relationship to,
   naming its declared dataset and field names, becomes a metric filter through that
-  entity when MetricFlow can join through it: a `ManyToOne` or `OneToOne` relationship
-  on one column with the same name on both sides, the related dataset's primary or
+  entity when MetricFlow can join through it. The path must be many-to-one from the
+  value's dataset (including a reversed `OneToMany`) or `OneToOne` in either direction.
+  Two such paths are ambiguous even if declared in opposite directions.
+  If either join entity or a dimension used by the filter was skipped on export,
+  the dependent metric is skipped with an `UNSUPPORTED_METRIC_EXPRESSION` warning.
+  The join must use one column with the same name on both sides, the related dataset's primary or
   unique key (key columns match field names case-insensitively, as for entities), and
   no other dataset keys on that entity, e.g.
   `customers.region = 'EMEA'` becomes `{{ Dimension('customer_id__region') }} = 'EMEA'`.
@@ -225,12 +270,23 @@ error. On export, normalized time spines are written to
   on the value's own dataset alone stay in the `CASE`. MetricFlow applies a filter before
   aggregating, so a group with no matching rows is left out of a grouped result instead of
   returned with 0 (`COUNT`) or NULL; every other group and the total are unchanged. Each such
-  metric is reported with `FILTER_GROUP_SEMANTICS_LOSS`. A sole unknown qualifier is accepted as an alias only in a
-  single-dataset document; multiple unknown qualifiers are never collapsed.
+  metric is reported with `FILTER_GROUP_SEMANTICS_LOSS`. MetricFlow lowercases entity
+  names when loading a manifest. Join fields that differ only in case must each
+  resolve to one field. A third dataset keyed on `CUSTOMER_ID` makes a filter
+  through `customer_id` ambiguous. Entity and dimension names in these filters use
+  MetricFlow's lowercase spelling. A filter is skipped with its metric if two
+  fields would give it the same entity or dimension name, even on an exact match.
+  A sole unknown qualifier is accepted as an alias only in a single-dataset
+  document. Multiple unknown qualifiers are never collapsed.
 - Field and metric selection prefers the configured dialect, then top-level
   `sql`, then the first eligible entry. Both require SQLGlot-readable SQL.
   An `OSSIE_SQL_2026` entry in `nonportable_dialects` is opaque. A field or
   metric with only opaque or non-SQL entries is omitted with a warning.
+  With `ossie-to-msi --dialect POSTGRES`, weekday extraction in top-level
+  `sql` uses `ISODOW` for both `EXTRACT` and `DATE_PART`. When the same
+  expression contains unit-first `DATEADD` or `DATEDIFF`, the converter reads
+  those calls in the portable dialect before rendering PostgreSQL. An explicit
+  PostgreSQL expression still takes precedence.
   Parsing and rendering retain that dialect through ratio decomposition.
   The ANSI/portable core uses SQLGlot's Snowflake reader for its unit-first
   `DATEADD`/`DATEDIFF` syntax; this is syntax handling, not Snowflake execution.

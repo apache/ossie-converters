@@ -41,13 +41,13 @@ def validate_ossie_field_dialect_expression(
     return parsed is not None
 
 
-def validate_ossie_metric_dialect_expression(
+def validate_ossie_model_metric_dialect_expression(
     ossie_dialect_expression: OssieDialectExpression,
     *,
     field_names: list[tuple[str, str]],
     ctx: ExportContext,
 ) -> bool:
-    """Validate an Ossie dialect expression of an Ossie metric.
+    """Validate a dialect expression for a model-scoped metric.
 
     An expression is valid if
         - it can be parsed according to its dialect.

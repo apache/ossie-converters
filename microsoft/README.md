@@ -33,9 +33,13 @@ into an object. Flat inputs with legacy `custom_extensions` or string-valued Pow
 extension data are rejected on export.
 
 Microsoft tests use a [snapshot of the 0.3 schema](tests/fixtures/ossie-schema-0.3.0.dev0.json)
-from [apache/ossie at `0d83b6d`](https://github.com/apache/ossie/blob/0d83b6dcdb5e958756524e91cdc99176821d365f/core-spec/ossie-schema.json),
-the same revision as the Ossie submodule. That schema defines `extended_metadata`.
-Microsoft CI checks the snapshot and validates output with that revision's validator.
+from [apache/ossie at `0d83b6d`](https://github.com/apache/ossie/blob/0d83b6dcdb5e958756524e91cdc99176821d365f/core-spec/ossie-schema.json).
+That schema defines `extended_metadata`. The revision is the `ref` of the apache/ossie
+checkout in [`converter-microsoft-ci.yml`](../.github/workflows/converter-microsoft-ci.yml).
+Microsoft CI compares the snapshot with that revision's schema and validates output with
+its validator. The root `ossie` submodule is pinned separately and does not set the schema
+revision. The Microsoft tests read its shared examples and its `validation/validate.py`, so a
+submodule bump can change test results even when the schema snapshot does not change.
 
 Power BI imports write one flat Ossie model with `name`, `datasets`, `relationships`,
 and `metrics` at the root alongside `version`. Power BI exports also accept an Ossie
@@ -634,9 +638,12 @@ invisible to any other consumer of the document — and each one is reported on 
 | Column | date table variations, sort-by-column |
 | Measure | KPIs, detail rows definitions |
 
-Purely presentational properties (`isHidden`, `displayFolder`, `formatString`) are
-preserved just as faithfully but are not reported: a warning on every cosmetic property
-would bury the ones that matter.
+`isHidden`, `displayFolder`, a `summarizeBy` that Ossie can represent, and the
+`default_time_granularity` and `desired_direction` annotations are mapped to
+`extended_metadata` (see [Mapping](#mapping)) and are not reported when they map. A value
+Ossie cannot represent stays in the stash and is reported. Other purely presentational
+properties, such as `formatString`, are preserved in the stash and not reported: a warning
+on every cosmetic property would bury the ones that matter.
 
 In the other direction, Apache Ossie's `ai_context` is stored in an `OssieAIContext`
 annotation. On import, a JSON object in this annotation becomes structured `ai_context`
@@ -718,7 +725,8 @@ reason.
 
 Dataset and field names that contain spaces or otherwise need quoting are quoted
 separately, for example `SUM('Fact Sales'[Gross Sales])` becomes
-`SUM("Fact Sales"."Gross Sales")`.
+`SUM("Fact Sales"."Gross Sales")`. A calculated column's source column is quoted the same way:
+`[Net Amount] * 2` over a column whose source name is `Net Amount` becomes `"Net Amount" * 2`.
 
 Translated: `SUM`, `AVERAGE`, `MIN`, `MAX`, `COUNTA` and `DISTINCTCOUNTNOBLANK` over one
 `Table[Column]`; `COUNT` over a typed, non-boolean column; `DISTINCTCOUNT` (BLANK counts as
@@ -750,9 +758,14 @@ exponent, because DAX documents no result for a negative base with a fractional 
 "Known" means the sign follows from the expression: a literal, `ABS(...)`, or a variable bound
 to one. So `SQRT(-4)`, `SQRT(SUM('Sales'[Amount]))` and `LN(0)` stay DAX, while `SQRT(ABS(...))`
 and `LN(2)` translate. The text functions `LEFT`, `RIGHT`,
-`MID`, `LEN`, `UPPER`, `LOWER` and `CONCATENATE` / `&`, again only for values that can
-never be BLANK: a literal, `COALESCE(x, "")`, or, in a calculated column, a column the
-model declares `isNullable: false` (`UPPER(COALESCE(MAX('Customer'[Country]), ""))`).
+`MID`, `LEN`, `UPPER` and `LOWER`, again only for values that can never be BLANK: a
+literal, `COALESCE(x, "")`, or, in a calculated column, a column the model declares
+`isNullable: false` (`UPPER(COALESCE(MAX('Customer'[Country]), ""))`). `&` and
+`CONCATENATE` translate over text that may be BLANK: DAX reads a BLANK operand as `""`
+(`BLANK() & "x"` is `"x"`), and the result is BLANK only when every operand is
+(`BLANK() & BLANK()` is BLANK, not `""`), so a nullable operand is wrapped in
+`COALESCE(x, '')` and the result is guarded only when every operand may be BLANK. Numbers
+and dates stay refused, because DAX converts them to text by locale.
 Arithmetic and conditions take only numbers. A comparison takes numbers, or, for `=` and `<>`
 only, text against a text literal: `IF(MAX('Customer'[Country]) = "DE", 1, 0)` is translated
 outside filters too, as `COALESCE(MAX(Customer.Country), '') ILIKE 'DE'`, case-insensitively as
@@ -768,8 +781,15 @@ the engine's collation, which the spec does not fix.
 More numeric functions: `EVEN` rounds away from zero to the nearest even integer, as DAX
 documents, as `2 * SIGN(x) * CEIL(CAST(ABS(x) AS DOUBLE) / 2)`; the division is forced to be
 true division, as for `MOD`, so an engine that truncates integer division does not give
-`EVEN(3)` = 2. `ISO.CEILING(x)` with the default significance, or a significance of 1, is
-`CEIL(x)`, which rounds toward positive infinity for negative values too, as the reference
+`EVEN(3)` = 2. `ODD(x)` rounds away from zero to the nearest odd integer, as DAX documents:
+`(CASE WHEN MOD(c, 2) = 1 THEN c ELSE c + 1 END) * CASE WHEN x < 0 THEN -1 ELSE 1 END` with
+`c = CEIL(ABS(x))`, so `ODD(0)` is 1 and `ODD(-0.4)` is -1. Power BI gives `ODD(BLANK())` = 1,
+since BLANK counts as 0, so a nullable argument is wrapped in `COALESCE(x, 0)` and translated. The
+arithmetic is exact for every double below 2^53 in magnitude (CEIL, MOD and the `+ 1` are exact
+there), and the Power BI values are tested on SQLite and DuckDB. Above 2^53 a double cannot hold
+the odd integer, and integers and decimals are not tested beyond the Power BI values, so the
+translation makes no claim there. `ISO.CEILING(x)` with the default significance, or a
+significance of 1, is `CEIL(x)`, which rounds toward positive infinity for negative values too, as the reference
 gives for ISO.CEILING; with another significance it is refused, because rounding to a
 multiple divides and multiplies and is not exact in floating point. `SQRTPI(x)` is `SQRT(x * PI())`,
 with the same domain check as `SQRT`. `COUNTAX(table, expression)` over a
@@ -782,8 +802,7 @@ matching row SQL counts 0 where DAX returns BLANK.
 raises an error for a zero divisor, where SQL engines return NULL, so `MOD(x, 3)`
 translates and `MOD(x, [Col])` or `MOD(5, 0)` is refused with that reason.
 
-Refused, each with its reason: `ODD` (the reference does not say what `ODD(0)` returns),
-`ATAN2` (it has no page in the DAX function reference), the inverse hyperbolic functions
+Refused, each with its reason: `ATAN2` (it has no page in the DAX function reference), the inverse hyperbolic functions
 `ASINH`, `ACOSH` and `ATANH` (SQL:2016 T622 defines only the direct ones, and their logarithmic
 forms overflow and cancel), `COT`, `COTH`, `ACOT`, `ACOTH`
 (a division by a function that is zero), `GCD`, `LCM` and `FACT` (they need a loop or a
@@ -850,8 +869,11 @@ specification does not define yet)
 The same rules apply to a calculated column, which DAX evaluates once per row of its own
 table. A column reference becomes the referenced column's *source column*, because the
 spec's field expressions refer to source columns, not to other fields; a referenced
-calculated column is expanded inline. A calculated column stores its value converted to
-its declared `dataType`, so a column whose expression is of another kind than that type
+calculated column is expanded inline. A source column name that needs quotes is quoted as a
+measure's field is (`"Net Amount"`, `"Net ""Amount"""`); only an empty name, or one with a NUL
+character that SQL text cannot carry, is refused. A calculated column stores its value
+converted to its declared `dataType`, so a column whose expression is of another kind than that
+type
 (a number in a column declared as text) stays DAX. A calculated column declared `int64`
 holds a whole number and one declared `decimal` a fixed decimal, so it is translated
 only when its expression is one already by DAX's own typing, and no conversion is
@@ -900,7 +922,8 @@ are translated in a column declared `int64` as well as in one declared `double`.
 
 ```
 LEFT([Code], 2)             ->  LEFT(code, 2)          (Code: isNullable false)
-[First] & " " & [Last]      ->  refused: & of a value that may be BLANK
+[First] & " " & [Last]      ->  CONCAT(CONCAT(COALESCE(first, ''), ' '), COALESCE(last, ''))
+                                (First and Last nullable; the literal keeps it from being BLANK)
 [SalesKey]                  ->  refused in a column declared as text: the column is
                                 declared as text and its expression is a number value
 [Amount] / 3                ->  refused in a column declared as int64: DAX stores a

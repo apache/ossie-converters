@@ -57,6 +57,7 @@ class FormulaValidator:
         # bound within the formula itself — by an aggregate or by EXISTS.
         if formula.parent is None:
             FormulaValidator._validate_no_unbound_refs(formula)
+        FormulaValidator._validate_argument_counts(formula)
         head_vars = formula.head_vars()
         body_vars = formula.expr_info().var_handles
 
@@ -81,6 +82,22 @@ class FormulaValidator:
             body_var_handles,
             formula.raw_expr,
         )
+
+    @staticmethod
+    def _validate_argument_counts(formula: Formula) -> None:
+        # Check the arguments as written, before an extra variable can be
+        # reported as unresolved. A dotted call may omit its first role.
+        for fact in formula.expr_info().fact_refs:
+            handle = fact._handle
+            if isinstance(handle, DotJoinHandle):
+                handle = handle._handle2
+            if isinstance(handle, RelationshipRefHandle):
+                rel = handle._relationship
+                if len(fact._args) > rel.arity:
+                    raise ValueError(
+                        f"Too many arguments for '{rel.full_name}' in the formula '{formula.raw_expr}': "
+                        f"expected at most {rel.arity}, got {len(fact._args)}"
+                    )
 
     @staticmethod
     def _validate_no_unbound_refs(formula: Formula) -> None:
@@ -200,7 +217,7 @@ class FormulaValidator:
                 rel = f._handle._relationship
             elif isinstance(f._handle, DotJoinHandle) and isinstance(f._handle._handle2, RelationshipRefHandle):
                 rel = f._handle._handle2._relationship
-                if len(f._args) != rel.arity:
+                if len(f._args) < rel.arity:
                     h1 = f._handle._handle1
                     if isinstance(h1, ConceptRefHandle):
                         args_type.append(h1._concept)

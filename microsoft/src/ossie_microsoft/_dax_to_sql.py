@@ -131,6 +131,10 @@ number)`` (base 10 when omitted, ``LOG10``); ``INT`` -> ``FLOOR``; ``TRUNC`` and
 result takes the sign of the divisor, -> ``n - d * FLOOR(CAST(n AS DOUBLE) / d)`` (the
 documented identity; SQL ``MOD`` takes the sign of the dividend); ``EVEN``, which rounds
 away from zero to an even integer, -> ``2 * SIGN(x) * CEIL(CAST(ABS(x) AS DOUBLE) / 2)``;
+``ODD``, which rounds away from zero to an odd integer, -> the odd integer above
+``CEIL(ABS(x))`` times a sign factor ``CASE WHEN x < 0 THEN -1 ELSE 1 END``; a BLANK argument
+reads as 0 (``COALESCE(x, 0)``; Power BI gives ``ODD(BLANK())`` = 1), so a nullable argument
+is translated too;
 ``ISO.CEILING(x)``, and ``ISO.CEILING(x, 1)``, -> ``CEIL(x)``; and ``SQRTPI(x)`` ->
 ``SQRT(x * PI())``. ``MOD``, ``QUOTIENT`` and ``EVEN`` force true division so an engine
 that truncates integer division gives the same result. ``MOD`` and ``QUOTIENT`` are
@@ -145,9 +149,15 @@ a literal, ``ABS(...)``, or a variable bound to one. Anything else is refused.
 and text functions, again only for arguments that can never be BLANK (a text literal,
 ``COALESCE(x, "")``, a column that is not nullable), for the same reason: ``LEFT`` /
 ``RIGHT`` (count omitted is 1), ``MID`` -> ``SUBSTRING``, ``LEN`` -> ``LENGTH``, ``UPPER``,
-``LOWER``, and ``CONCATENATE`` and ``&`` -> ``CONCAT``. Counts and positions must be
-non-negative integer literals (positions from 1), because DAX raises an error on a
-negative one where SQL engines differ.
+``LOWER``. Counts and positions must be non-negative integer literals (positions from 1),
+because DAX raises an error on a negative one where SQL engines differ.
+
+and ``&`` and CONCATENATE -> ``CONCAT``, over text that may be BLANK, because DAX reads a
+BLANK operand as "" (``BLANK() & "x"`` is "x", verified in Power BI). The result is BLANK
+only when every operand is (``BLANK() & BLANK()`` is BLANK, not ""): an operand that may
+be BLANK is wrapped in ``COALESCE(x, '')``, and when every operand may be BLANK the result
+is guarded by ``CASE WHEN a IS NULL AND b IS NULL THEN NULL ... END``. A number or a date
+operand is refused, because DAX converts it to text by locale and format.
 
 and date functions, only for a date that can never be BLANK (DAX reads a BLANK date as 30
 December 1899, so ``YEAR(BLANK())`` is 1899, where SQL gives NULL): ``YEAR``, ``QUARTER``,
@@ -176,8 +186,9 @@ of its own table (row context). The same rules apply, plus:
   column's *source column*: the spec's field expressions refer to source columns, not to
   other fields. A referenced calculated column is expanded inline (it is evaluated on
   the same row, so inlining is exact), like a measure reference.
-* A column's TMSL ``isNullable: false`` is the never-BLANK precondition the text and
-  math functions need; a column without it may be BLANK.
+* A column's TMSL ``isNullable: false`` is the never-BLANK precondition the text functions
+  (other than ``&`` and CONCATENATE, which handle BLANK) and math functions need; a column
+  without it may be BLANK.
 * A calculated column stores its expression's value converted to the column's declared
   ``dataType``. The conversion is not translated, so a column whose expression is of
   another kind than its declared type (a number in a column declared as text) is
@@ -256,7 +267,7 @@ What is refused (and why, so the refusal is defensible)
   (DAX raises an error on text that is not a number and parses by locale), ``FIND`` /
   ``SEARCH`` (an error when not found), ``CONTAINSSTRING`` (case-insensitive, with
   wildcards), and a text function over a number (DAX formats the number as text). A text
-  function over a value that may be BLANK.
+  function other than ``&`` and CONCATENATE over a value that may be BLANK.
 * ``DATEDIFF`` with ``WEEK``: the spec's weeks start on Monday (``DATE_TRUNC('week')``),
   and DAX does not document the week start of ``DATEDIFF``. ``DATEDIFF`` of a date and a
   datetime, and ``HOUR`` / ``MINUTE`` / ``SECOND`` between date-only values.
@@ -272,7 +283,8 @@ What is refused (and why, so the refusal is defensible)
   ``_DATE_REFUSED`` and ``_CONTEXT_REFUSED``. These win over a ``PORTABLE`` verdict.
 * A column that is not fully qualified as ``Table[Column]``, a column that does not
   resolve to exactly one dataset field, and a calculated column reading a source
-  column that is not a simple identifier. A reserved word is quoted, not refused.
+  column whose name SQL text cannot carry (empty, or with a NUL character). A name
+  that needs quotes, with spaces or a reserved word, is quoted, as a measure's is.
 
 One reading is shared with ``_sql_to_dax`` rather than settled by the specification:
 ``OSSIE_SQL_2026`` division is taken to be true division, as DAX division is.
@@ -388,12 +400,11 @@ TRANSLATED_FUNCTIONS = frozenset(_AGGREGATES) | frozenset(
     "EOMONTH", "DATEDIFF", "WEEKDAY",
 } | frozenset(("COUNT", "DISTINCTCOUNT", "MEDIAN", "PERCENTILE.INC", "STDEV.S", "VAR.S")) | (
     frozenset(("SUMX", "AVERAGEX", "MINX", "MAXX", "COUNTX", "MEDIANX", "PERCENTILEX.INC",
-               "STDEVX.S", "VARX.S"))) | frozenset(("EVEN", "ISO.CEILING", "SQRTPI", "COUNTAX")) | (
+               "STDEVX.S", "VARX.S"))) | frozenset(
+        ("EVEN", "ODD", "ISO.CEILING", "SQRTPI", "COUNTAX")) | (
     frozenset(("ISEVEN", "ISODD", "ISNUMBER", "ISNUMERIC", "ISTEXT", "ISSTRING", "ISNONTEXT",
                "ISLOGICAL", "ISBOOLEAN")))
 
-# A simple identifier: a letter or underscore, then letters, digits, underscores.
-_IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 _EXPONENT = re.compile(r"([^eE]*)(.*)")
 _INTEGER = re.compile(r"\d+")
 
@@ -1138,7 +1149,8 @@ class _Translator:
         Microsoft does not document what the math functions return for a BLANK argument,
         so a translation for a possibly-BLANK argument would be a guess. With a never-BLANK
         argument (a literal, COALESCE(..., 0), a variable holding one) the result is plain
-        math and the translation is exact.
+        math and the translation is exact. The exception is _BLANK_AS_ZERO, where Power BI
+        reads BLANK as 0: the argument is wrapped in COALESCE(x, 0) instead.
         """
         arities, render = _MATH_FUNCTIONS[node.name]
         if len(node.args) not in arities:
@@ -1171,15 +1183,20 @@ class _Translator:
                 "nonzero literal divisor, signed or not)"
             )
         args = [self.number(arg, variables) for arg in node.args]
+        texts = [arg.text for arg in args]
         if any(arg.nullable for arg in args):
-            raise _RefusedError(
-                f"{node.name} of a value that may be BLANK: its BLANK behaviour is not "
-                "documented (wrap the argument in COALESCE(x, 0) to translate it)"
-            )
+            if node.name not in _BLANK_AS_ZERO:
+                raise _RefusedError(
+                    f"{node.name} of a value that may be BLANK: its BLANK behaviour is not "
+                    "documented (wrap the argument in COALESCE(x, 0) to translate it)"
+                )
+            texts = [
+                f"COALESCE({arg.text}, 0)" if arg.nullable else arg.text for arg in args
+            ]
         domain = _domain_refusal(node, variables)
         if domain is not None:
             raise _RefusedError(domain)
-        text, precedence = render([arg.text for arg in args], args)
+        text, precedence = render(texts, args)
         return _Sql(text, precedence, False)
 
     # --- text -------------------------------------------------------------------
@@ -1232,8 +1249,18 @@ class _Translator:
         return self.concat("CONCATENATE", node.args, variables)
 
     def concat(self, function, nodes, variables):
-        left, right = (self.text(arg, variables, function) for arg in nodes)
-        return _Sql(f"CONCAT({left.text}, {right.text})", _ATOM, False, _TEXT)
+        """``&`` and CONCATENATE take text operands, BLANK ones included; numbers and dates
+        are refused (see _concatenation)."""
+        operands = []
+        for arg in nodes:
+            fragment = self.translate(arg, variables)
+            if fragment.kind not in (_TEXT, _BLANK):
+                raise _RefusedError(
+                    f"{function} of a {fragment.kind} value is a later tier (DAX converts it "
+                    "to text first)"
+                )
+            operands.append(fragment)
+        return _concatenation(operands)
 
     # --- dates ------------------------------------------------------------------
 
@@ -1406,13 +1433,14 @@ class _Translator:
                 f"column [{column_name}] has a type that is a later tier for calculated "
                 "columns"
             )
-        if not _is_simple_identifier(column.source):
+        if not column.source or "\x00" in column.source:
             raise _RefusedError(
-                f"column [{column_name}] reads a source column whose name needs SQL quoting, "
-                "a later tier"
+                f"column [{column_name}] reads a source column whose name SQL text cannot "
+                "carry (an empty name or a NUL character)"
             )
-        # Reserved words are simple identifiers and still cannot stand bare: `Null` is
-        # the NULL literal, `Current_Date` is today's date, and `select` is a syntax error.
+        # The name is quoted by sql_identifier where it needs quotes, as a measure's field
+        # is. Reserved words are quoted too: `Null` is the NULL literal, `Current_Date` is
+        # today's date, and `select` is a syntax error.
         return _Sql(
             sql_identifier(column.source), _ATOM, column.nullable, column.kind, column.number
         )
@@ -1678,10 +1706,25 @@ def _sqrtpi(texts, args):
     return f"SQRT({_wrap(args[0], _MUL)} * PI())", _ATOM
 
 
+def _odd(texts, args):
+    # DAX ODD rounds a value away from zero to the nearest odd integer; a BLANK argument
+    # reads as 0 and gives 1 (Power BI, see the caller). With c = CEIL(ABS(x)), the magnitude
+    # is c when c is odd and c + 1 when it is even. MOD is applied to c >= 0 only, so MOD's
+    # sign convention does not matter, and c + 1 sits in the ELSE branch, so an integer at
+    # the top of its range is not incremented past it. The sign is a factor taken from x
+    # itself, so ODD(0) = 1 and ODD(-0.4) = -1. Checked for doubles below 2^53; above that a
+    # double cannot hold the odd integer, so the result is not claimed exact.
+    x = texts[0]
+    c = f"CEIL(ABS({x}))"
+    odd = f"CASE WHEN MOD({c}, 2) = 1 THEN {c} ELSE {c} + 1 END"
+    return f"({odd}) * CASE WHEN {x} < 0 THEN -1 ELSE 1 END", _MUL
+
+
 #: Math functions translated for never-BLANK arguments: name -> (arities, renderer).
 _MATH_FUNCTIONS = {
     "ABS": ({1}, _call("ABS")),
     "EVEN": ({1}, _even),
+    "ODD": ({1}, _odd),
     "ISO.CEILING": ({1, 2}, _iso_ceiling),
     "SQRTPI": ({1}, _sqrtpi),
     "SIGN": ({1}, _call("SIGN")),
@@ -1711,6 +1754,11 @@ _MATH_FUNCTIONS = {
     "TANH": ({1}, _call("TANH")),
 }
 
+#: Math functions that read a BLANK argument as 0, so a nullable argument is wrapped in
+#: COALESCE(x, 0) rather than refused: Power BI gives ODD(BLANK()) = 1, checked in its DAX
+#: query view.
+_BLANK_AS_ZERO = frozenset(("ODD",))
+
 #: Math functions refused for a semantic reason more specific than "not yet".
 _MATH_REFUSED = {
     "ROUNDUP": "ROUNDUP (away from zero) is a later tier",
@@ -1732,8 +1780,6 @@ _FINANCIAL_REASON = (
     "timing, cash-flow sign or 360-day conventions; the translator reproduces none of these"
 )
 _LONG_TAIL_REFUSED = {
-    "ODD": "ODD is refused: DAX rounds a value away from zero to the nearest odd integer, "
-    "but the reference does not say what ODD(0) returns, and the translation would guess it",
     "ATAN2": "ATAN2 has no page in the DAX function reference, so its argument order and "
     "result cannot be checked against DAX",
     "ASINH": f"ASINH {_INVERSE_HYPERBOLIC_REASON}",
@@ -2105,10 +2151,6 @@ def _column_kind(datatype):
     return _KIND_OF_DATATYPE.get(datatype, _UNTYPED)
 
 
-def _is_simple_identifier(name):
-    return bool(name) and _IDENTIFIER.fullmatch(name) is not None
-
-
 def _sql_number(text):
     mantissa, exponent = _EXPONENT.match(text).groups()
     if mantissa.startswith("."):
@@ -2218,3 +2260,31 @@ def _blank_as_zero(fragment, strict=False):
     if fragment.nullable:
         return f"COALESCE({fragment.text}, 0)"
     return _wrap(fragment, _ADD, strict=strict)
+
+
+def _concatenation(operands):
+    """CONCAT of text operands under DAX's BLANK rules for ``&`` and CONCATENATE.
+
+    DAX reads a BLANK operand as the empty string, so ``BLANK() & "x"`` is "x", but the
+    result is BLANK when every operand is (``BLANK() & BLANK()`` is BLANK, not ""). An
+    operand that can never be BLANK makes the result never BLANK, and then no guard is
+    needed. Otherwise each nullable operand is wrapped in COALESCE(x, ''), and the CONCAT
+    is guarded so that it is NULL exactly when every operand is NULL.
+    """
+    if all(op.kind == _BLANK for op in operands):
+        return _Sql("NULL", _ATOM, nullable=True, kind=_BLANK)
+    parts = []
+    for op in operands:
+        if op.kind == _BLANK:
+            parts.append("''")
+        elif op.nullable:
+            parts.append(f"COALESCE({op.text}, '')")
+        else:
+            parts.append(op.text)
+    text = f"CONCAT({', '.join(parts)})"
+    if not all(op.nullable for op in operands):
+        return _Sql(text, _ATOM, nullable=False, kind=_TEXT)
+    # A BLANK literal is always NULL, so it adds no test: only the other operands decide.
+    tests = [f"{op.text} IS NULL" for op in operands if op.kind != _BLANK]
+    guarded = f"CASE WHEN {' AND '.join(tests)} THEN NULL ELSE {text} END"
+    return _Sql(guarded, _ATOM, nullable=True, kind=_TEXT)

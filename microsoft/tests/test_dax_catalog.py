@@ -130,7 +130,7 @@ RECLASSIFIED = {
     "SPEC-GAP(rounding-to-significance)": ["CEILING", "FLOOR", "MROUND"],
     "SPEC-GAP(row-count-grain)": ["COUNTROWS", "COUNTBLANK"],
     "REFUSE": [
-        "COT", "COTH", "ACOT", "ACOTH", "ODD",
+        "COT", "COTH", "ACOT", "ACOTH",
         "FV", "PV", "PMT", "PPMT", "IPMT", "ISPMT", "NPER", "RRI", "SLN", "SYD", "PDURATION",
         "EFFECT", "NOMINAL", "CUMIPMT", "CUMPRINC", "DOLLARDE", "DOLLARFR", "TBILLEQ",
         "TBILLPRICE", "TBILLYIELD",
