@@ -71,8 +71,9 @@ try {
 const { prepareCompiler } = require(path.join(compilerDist, 'compiler/PrepareCompiler'));
 
 const files = process.argv.slice(2);
+const [, queries, output] = files[0] === '--databricks-queries' ? files.splice(0, 3) : [];
 if (!files.length) {
-  console.log('usage: cube_compile.js <model file> [...]');
+  console.log('usage: cube_compile.js [--databricks-queries <requests.json> <output.json>] <model file> [...]');
   process.exit(2);
 }
 
@@ -112,12 +113,27 @@ for (const f of dataSchemaFiles) {
   seen.set(f.fileName, true);
 }
 
-const { compiler } = prepareCompiler(
+const compilers = prepareCompiler(
   { localPath: () => root, dataSchemaFiles: () => Promise.resolve(dataSchemaFiles) },
   { adapter: 'postgres' });
 
-compiler.compile()
-  .then(() => console.log('COMPILED OK'))
+compilers.compiler.compile()
+  .then(() => {
+    if (!queries) {
+      console.log('COMPILED OK');
+      return;
+    }
+    const { DatabricksQuery } = require(path.join(
+      repo, 'packages/cubejs-databricks-jdbc-driver/dist/src/DatabricksQuery'));
+    const requests = JSON.parse(fs.readFileSync(queries, 'utf8'));
+    const result = Object.fromEntries(Object.entries(requests).map(([name, query]) => [
+      name, new DatabricksQuery(compilers, {
+        ...query, timezone: 'UTC', useNativeSqlPlanner: false,
+      }).buildSqlAndParams(),
+    ]));
+    // Keep compiler diagnostics on stdout separate from the machine-readable result.
+    fs.writeFileSync(output, JSON.stringify(result), { flag: 'wx' });
+  })
   .catch((e) => {
     // Cube's compile errors are the useful part; the stack is noise here.
     console.log(`COMPILE FAILED\n${String((e && e.message) || e)}`);
