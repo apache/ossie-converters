@@ -109,6 +109,74 @@ def replace_columns_in_sql(sql: str, replacements: dict[tuple[int, int], str]) -
     return "".join(segments)
 
 
+def postgres_weekday_sql(sql: str) -> str:
+    """Use PostgreSQL's ISO weekday part, including in portable date arithmetic."""
+    if "dayofweek" not in sql.lower():
+        return sql
+    try:
+        tokens = sqlglot.tokenize(sql)
+    except sqlglot.errors.TokenError:
+        return sql
+    original = sql
+    # Work backwards so that replacing a later part preserves earlier source positions.
+    for i in reversed(range(len(tokens) - 3)):
+        call, left, part, separator = tokens[i : i + 4]
+        if left.token_type != TokenType.L_PAREN or part.text.upper() != "DAYOFWEEK":
+            continue
+        if i and tokens[i - 1].token_type == TokenType.DOT:
+            continue
+        name = sql[call.start : call.end + 1].upper()
+        if name == "EXTRACT" and part.token_type == TokenType.VAR and separator.token_type == TokenType.FROM:
+            replacement = "ISODOW"
+        elif name == "DATE_PART" and part.token_type == TokenType.STRING and separator.token_type == TokenType.COMMA:
+            replacement = "'isodow'"
+        else:
+            continue
+        sql = sql[:part.start] + replacement + sql[part.end + 1:]
+    if sql != original and any(
+        original[sql_token.start:sql_token.end + 1].upper() in ("DATEADD", "DATEDIFF") and next_token.token_type == TokenType.L_PAREN
+        for sql_token, next_token in zip(tokens, tokens[1:])
+    ):
+        # Parse unit-first date arithmetic with the portable reader before
+        # the metric is read as PostgreSQL, where the unit looks like a column.
+        try:
+            tree = sqlglot.parse_one(sql, read="snowflake")
+            for diff in reversed(list(tree.find_all(exp.DateDiff))):
+                replacement = _postgres_calendar_diff(diff)
+                if replacement is not diff:
+                    if tree is diff:
+                        tree = replacement
+                    else:
+                        diff.replace(replacement)
+            return tree.sql(dialect="postgres")
+        except sqlglot.errors.SqlglotError:
+            return original
+    return sql
+
+
+def _postgres_calendar_diff(diff: exp.DateDiff) -> exp.Expression:
+    """Count calendar boundaries without elapsed weeks or PostgreSQL AGE calls."""
+    unit = diff.text("unit").upper()
+    if unit == "WEEK":
+        # The PostgreSQL generator divides elapsed days by seven. Align both
+        # dates to Monday first so that a Sunday to Monday counts as one.
+        for key in ("this", "expression"):
+            diff.set(key, exp.TimestampTrunc(this=diff.args[key], unit=exp.Var(this="WEEK")))
+    if unit not in ("YEAR", "QUARTER", "MONTH"):
+        return diff
+
+    # AGE is not in the converter's scalar allowlist. Subtract the calendar
+    # indices instead, including the year when counting quarters or months.
+    def index(date: exp.Expression) -> exp.Expression:
+        year = exp.Extract(this=exp.Var(this="YEAR"), expression=date.copy())
+        if unit == "YEAR":
+            return year
+        part = exp.Extract(this=exp.Var(this=unit), expression=date.copy())
+        return year * (4 if unit == "QUARTER" else 12) + part
+
+    return exp.cast(index(diff.this) - index(diff.expression), "BIGINT")
+
+
 def postgres_round_sql(sql: str) -> str:
     """Target PostgreSQL ROUND(numeric, integer) for portable two-argument calls."""
     if "round" not in sql.lower():

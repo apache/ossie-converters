@@ -187,6 +187,19 @@ def test_ossie_to_msi_rejects_duplicate_ossie_yaml_keys(
     assert not output_path.exists()
 
 
+def test_postgres_weekday_in_exported_manifest(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    source = tmp_path / "model.yml"
+    target = tmp_path / "manifest.json"
+    source.write_text(
+        "version: 0.3.0.dev0\nname: calendar\ndatasets:\n"
+        "- name: events\n  source: public.events\n  fields:\n"
+        "  - name: weekday\n    datatype: Integer\n    dimension: {}\n"
+        "    expression: {sql: 'EXTRACT(DAYOFWEEK FROM event_date)'}\n"
+    )
+    _run_cli(["ossie-to-msi", "-i", str(source), "-o", str(target), "--dialect", "POSTGRES"], monkeypatch)
+    assert json.loads(target.read_text())["semantic_models"][0]["dimensions"][0]["expr"] == "EXTRACT(ISODOW FROM event_date)"
+
+
 def test_export_rejects_python_relationship_key(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     source = Path(__file__).resolve().parents[2] / "ossie/examples/renamed_fields.yaml"
     document = yaml.safe_load(source.read_text(encoding="utf-8"))

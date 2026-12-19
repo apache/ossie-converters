@@ -2304,6 +2304,111 @@ class TestOssieToMSIRoundTrip:
         assert returned.type_params.expr == "COALESCE(amount, 0)"
 
 
+@pytest.mark.parametrize(
+    ("sql", "expected"),
+    [
+        ("EXTRACT(DAYOFWEEK FROM d)", "EXTRACT(ISODOW FROM d)"),
+        ("DATE_PART('DayOfWeek', d)", "DATE_PART('isodow', d)"),
+        ("DATE_PART('dayofweek', d) + EXTRACT(dayofweek FROM d)",
+         "DATE_PART('isodow', d) + EXTRACT(ISODOW FROM d)"),
+        ("EXTRACT(/* fiscal */ DAYOFWEEK FROM d)", "EXTRACT(/* fiscal */ ISODOW FROM d)"),
+        ("vendor.date_part('dayofweek', d)", "vendor.date_part('dayofweek', d)"),
+        ("CASE WHEN d IS NULL THEN 'EXTRACT(DAYOFWEEK FROM d)' ELSE 'dayofweek' END",
+         "CASE WHEN d IS NULL THEN 'EXTRACT(DAYOFWEEK FROM d)' ELSE 'dayofweek' END"),
+    ],
+)
+def test_postgres_portable_weekday_dimension(sql, expected):
+    expr = {"sql": sql}
+    assert _export_weekday_dimension(expr, OssieDialect.POSTGRES) == expected
+    assert _export_weekday_dimension(expr, OssieDialect.ANSI_SQL) == sql
+
+
+def test_postgres_weekday_dialect_selection():
+    sql = "EXTRACT(DAYOFWEEK FROM d)"
+    expr = {
+        "sql": sql,
+        "nonportable_dialects": [{"dialect": "OSSIE_SQL_2026", "expression": "wrong_column"}],
+    }
+    assert _export_weekday_dimension(expr, OssieDialect.POSTGRES) == "EXTRACT(ISODOW FROM d)"
+    expr["nonportable_dialects"].append({"dialect": "POSTGRES", "expression": "EXTRACT(DOW FROM d)"})
+    assert _export_weekday_dimension(expr, OssieDialect.POSTGRES) == "EXTRACT(DOW FROM d)"
+
+
+@pytest.mark.parametrize("tag", ["OSSIE_SQL_2026", "ossie_sql_2026"])
+def test_postgres_omits_opaque_weekday_dimension(tag):
+    expr = _multi_dialect_expr((tag, "EXTRACT(DAYOFWEEK FROM d)"))
+    result = OssieToMSIConverter(dialect=OssieDialect.POSTGRES).convert(_weekday_document(expr))
+    assert [d.name for d in result.output.semantic_models[0].dimensions] == ["d"]
+    assert ConverterIssue(ConverterIssueType.UNSUPPORTED_FIELD_EXPRESSION, "weekday") in result.issues
+
+
+def _weekday_document(expression):
+    return OssieSemanticModel.model_validate({
+        "version": "0.3.0.dev0",
+        "name": "calendar",
+        "datasets": [{"name": "events", "source": "public.events", "fields": [
+            {"name": "d", "datatype": "Date", "dimension": {}, "expression": {"sql": "d"}},
+            {"name": "weekday", "datatype": "Integer", "dimension": {}, "expression": expression},
+        ]}],
+    })
+
+
+def _export_weekday_dimension(expression, dialect):
+    document = _weekday_document(expression)
+    model = OssieToMSIConverter(dialect=dialect).convert(document).output.semantic_models[0]
+    return next(d.expr for d in model.dimensions if d.name == "weekday")
+
+
+@pytest.mark.parametrize(("condition", "expected"), [
+    ("d >= DATEADD(day, -30, d)", "d >= (d + INTERVAL '-30 DAY')"),
+    ("DATEDIFF(day, d, d) >= 0", "(CAST(d AS DATE) - CAST(d AS DATE)) >= 0"),
+    ("ROUND(DATEDIFF(day, d, d), 1) >= 0", "ROUND(CAST((CAST(d AS DATE) - CAST(d AS DATE)) AS DECIMAL), 1) >= 0"),
+])
+def test_postgres_weekday_with_unit_first_date_arithmetic(condition, expected):
+    predicate = f"EXTRACT(DAYOFWEEK FROM d) IN (6, 7) AND {condition}"
+    doc = _weekday_document({"sql": "d"})
+    metric = OssieMetric(
+        name="weekend_recent",
+        expression=OssieExpression(sql=f"SUM(CASE WHEN {predicate} THEN 1 ELSE 0 END)"),
+    )
+    doc = doc.model_copy(update={"metrics": [metric]})
+    result = OssieToMSIConverter(dialect=OssieDialect.POSTGRES).convert(doc)
+    assert [metric.name for metric in result.output.metrics] == ["weekend_recent"]
+    assert result.output.metrics[0].type_params.expr == f"EXTRACT(ISODOW FROM d) IN (6, 7) AND {expected}"
+    assert not any(issue.issue_type == ConverterIssueType.UNSUPPORTED_METRIC_EXPRESSION for issue in result.issues)
+
+
+@pytest.mark.parametrize("unit", ["year", "quarter", "month", "week", "hour", "minute", "second"])
+def test_weekday_with_calendar_difference_keeps_the_metric(unit):
+    sql = (
+        "SUM(CASE WHEN EXTRACT(DAYOFWEEK FROM d) = 7 "
+        f"AND DATEDIFF({unit}, d, DATEADD(day, 1, d)) > 0 THEN 1 ELSE 0 END)"
+    )
+    metric = OssieMetric(name="boundary", expression=OssieExpression(sql=sql))
+    doc = _weekday_document({"sql": "d"}).model_copy(update={"metrics": [metric]})
+    result = OssieToMSIConverter(dialect=OssieDialect.POSTGRES).convert(doc)
+    assert [m.name for m in result.output.metrics] == ["boundary"]
+    condition = result.output.metrics[0].type_params.expr
+    assert "EXTRACT(ISODOW FROM d)" in condition
+    if unit == "week":
+        assert condition.count("DATE_TRUNC('WEEK',") == 2
+    if unit in ("year", "quarter", "month"):
+        assert condition.count(f"EXTRACT({unit.upper()} FROM") == 2
+
+
+def test_postgres_weekday_in_aggregate_input():
+    document = OssieSemanticModel.model_validate({
+        "version": "0.3.0.dev0",
+        "name": "calendar",
+        "datasets": [{"name": "events", "source": "public.events", "fields": [
+            {"name": "d", "datatype": "Date", "dimension": {}, "expression": {"sql": "d"}},
+        ]}],
+        "metrics": [{"name": "last_weekday", "expression": {"sql": "MAX(EXTRACT(DAYOFWEEK FROM events.d))"}}],
+    })
+    manifest = OssieToMSIConverter(dialect=OssieDialect.POSTGRES).convert(document).output
+    assert manifest.metrics[0].type_params.expr == "EXTRACT(ISODOW FROM d)"
+
+
 @pytest.mark.parametrize("upper", [False, True])
 @pytest.mark.parametrize("reverse", [False, True])
 def test_key_roles_keep_field_names_and_source_expressions(upper: bool, reverse: bool) -> None:

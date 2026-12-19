@@ -38,6 +38,7 @@ from ossie_dbt.converter_issues import ConverterIssue, ConverterIssueType, Conve
 from ossie_dbt.ratio_helpers import mark_ratio_helpers
 from ossie_dbt.expression_utils import (
     ROW_COUNT_EXPR,
+    postgres_weekday_sql,
     _extract_agg_info,
     _contains_distinct_row_count,
     _get_dataset_qualifier,
@@ -1053,6 +1054,11 @@ class OssieToMSIConverter:
                 first_expr = dialect_expr
             if dialect_expr.dialect == self._dialect:
                 return dialect_expr
+
+        if ossie_sql_expr is not None and self._dialect == OssieDialect.POSTGRES:
+            sql = postgres_weekday_sql(ossie_sql_expr.expression)
+            if sql != ossie_sql_expr.expression:
+                ossie_sql_expr = OssieDialectExpression(dialect=OssieDialect.POSTGRES, expression=sql)
 
         if ossie_sql_expr is not None:
             if self._dialect == OssieDialect.POSTGRES:
