@@ -72,6 +72,71 @@ from tests.helpers import (
 )
 
 
+@pytest.mark.parametrize(
+    "cardinality", [None, OssieCardinality.MANY_TO_ONE, OssieCardinality.ONE_TO_MANY, OssieCardinality.ONE_TO_ONE]
+)
+def test_warn_when_relationship_endpoints_export_as_different_entities(cardinality: OssieCardinality | None) -> None:
+    buyer = _ossie_relationship("buyer", "orders", "customers", ["buyer_id"], ["id"])
+    if cardinality is OssieCardinality.ONE_TO_MANY:
+        buyer = _ossie_relationship("buyer", "customers", "orders", ["id"], ["buyer_id"])
+    buyer = buyer.model_copy(update={"cardinality": cardinality})
+    doc = _ossie_doc(
+        datasets=[
+            _ossie_dataset(
+                "orders",
+                fields=[_ossie_field("buyer_id")],
+                primary_key=["buyer_id"] if cardinality is OssieCardinality.ONE_TO_ONE else None,
+            ),
+            _ossie_dataset("customers", fields=[_ossie_field("id")], primary_key=["id"]),
+        ],
+        relationships=[buyer],
+    )
+
+    result = OssieToMSIConverter().convert(doc)
+
+    assert [issue.issue_type.value for issue in result.issues] == ["RELATIONSHIP_ENTITY_MISMATCH"]
+    assert result.issues[0].element_name == "buyer"
+    assert [[e.name for e in sm.entities] for sm in result.output.semantic_models] == [["buyer_id"], ["id"]]
+
+
+@pytest.mark.parametrize("target", ["customer_id", "CUSTOMER_ID"])
+def test_relationship_warning_ignores_case_and_physical_names(target: str) -> None:
+    doc = _ossie_doc(
+        datasets=[
+            _ossie_dataset("orders", fields=[_ossie_field("customer_id", expression="buyer_id")]),
+            _ossie_dataset("customers", fields=[_ossie_field(target, expression="id")], primary_key=[target]),
+        ],
+        relationships=[_ossie_relationship("buyer", "orders", "customers", ["CUSTOMER_ID"], ["customer_id"])],
+    )
+
+    result = OssieToMSIConverter().convert(doc)
+    returned = MSIToOssieConverter().convert(result.output).output
+
+    assert result.issues == []
+    assert returned.relationships and len(returned.relationships) == 1
+
+
+def test_warn_once_for_each_mismatched_relationship() -> None:
+    doc = _ossie_doc(
+        datasets=[
+            _ossie_dataset("orders", fields=[_ossie_field("buyer_id"), _ossie_field("seller_id")]),
+            _ossie_dataset("customers", fields=[_ossie_field("id")], primary_key=["id"]),
+            _ossie_dataset("vendors", fields=[_ossie_field("vendor_id")], primary_key=["vendor_id"]),
+        ],
+        relationships=[
+            _ossie_relationship("buyer", "orders", "customers", ["buyer_id"], ["id"]),
+            _ossie_relationship("seller", "orders", "vendors", ["seller_id"], ["vendor_id"]),
+        ],
+    )
+
+    result = OssieToMSIConverter().convert(doc)
+
+    assert [(issue.issue_type.value, issue.element_name) for issue in result.issues] == [
+        ("RELATIONSHIP_ENTITY_MISMATCH", "buyer"),
+        ("RELATIONSHIP_ENTITY_MISMATCH", "seller"),
+    ]
+
+
 def _round_document(expression):
     return OssieSemanticModel.model_validate({
         "version": "0.3.0.dev0",

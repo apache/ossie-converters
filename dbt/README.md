@@ -188,6 +188,7 @@ error. On export, normalized time spines are written to
 
 **Ossie → MSI** reconstructs a best-effort MSI manifest from Ossie's simpler schema. Nothing is dropped for supported inputs apart from the `nonportable_extensions` noted below, but Ossie carries less structural information than MSI, so the converter makes the following choices:
 
+- A single-column relationship whose fields export under different entity names reports `RELATIONSHIP_ENTITY_MISMATCH`. The fields keep their names and expressions, so the importer cannot reconstruct that join by name.
 - Composite primary and unique keys are rejected because MSI entities cannot preserve grouped key semantics
 - A declared single-column relationship between two FOREIGN entities with matching
   names, including names that differ only in case, reports `FOREIGN_ENTITY_RELATIONSHIP_LOSS`.

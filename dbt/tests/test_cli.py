@@ -63,6 +63,26 @@ def test_ossie_to_msi_writes_valid_manifest_json(tmp_path: Path, monkeypatch: py
     assert "metrics" in manifest
 
 
+def test_ossie_to_msi_names_the_unmatched_relationship(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    document = _ossie_doc(
+        datasets=[
+            _ossie_dataset("orders", fields=[_ossie_field("buyer_id")]),
+            _ossie_dataset("customers", fields=[_ossie_field("id")], primary_key=["id"]),
+        ],
+        relationships=[_ossie_relationship("buyer", "orders", "customers", ["buyer_id"], ["id"])],
+    )
+    source = tmp_path / "model.yaml"
+    output = tmp_path / "manifest.json"
+    source.write_text(document.to_ossie_yaml())
+
+    _run_cli(["ossie-to-msi", "-i", str(source), "-o", str(output)], monkeypatch)
+
+    assert "[WARNING] RELATIONSHIP_ENTITY_MISMATCH: buyer " in capsys.readouterr().err
+    assert len(json.loads(output.read_text())["semantic_models"]) == 2
+
+
 def test_ossie_to_msi_warns_about_a_dropped_metric(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:

@@ -45,6 +45,9 @@ _ISSUE_REASON: dict[ConverterIssueType, str] = {
         "so the relationship cannot be reconstructed on import"
     ),
     ConverterIssueType.NATURAL_ENTITY_DROPPED: "Ossie has no natural-key entity type",
+    ConverterIssueType.RELATIONSHIP_ENTITY_MISMATCH: (
+        "the two fields export under different entity names, so MetricFlow cannot join them by name"
+    ),
     ConverterIssueType.CUMULATIVE_SEMANTICS_LOSS: "Ossie expressions cannot represent window or grain semantics; the base aggregation was preserved",
     ConverterIssueType.TIMESPINE_SEMANTICS_LOSS: (
         "Ossie expressions cannot represent time-spine null filling "

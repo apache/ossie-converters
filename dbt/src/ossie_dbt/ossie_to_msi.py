@@ -177,6 +177,7 @@ class OssieToMSIConverter:
 
         time_spines, spine_issues = self._time_spines_from_extensions(document.nonportable_extensions, document.name)
         issues.extend(spine_issues)
+        issues.extend(self._relationship_issues(document, semantic_models))
         issues.extend(self._time_binding_issues(document, semantic_models, metrics, time_spines, sub_metric_owners))
         issues.extend(self._foreign_pair_issues(document, semantic_models))
 
@@ -188,6 +189,25 @@ class OssieToMSIConverter:
             ),
             issues=issues,
         )
+
+    @staticmethod
+    def _relationship_issues(
+        document: OssieSemanticModel, semantic_models: List[PydanticSemanticModel]
+    ) -> List[ConverterIssue]:
+        """A single-column join needs a shared entity name in the exported manifest."""
+        entities = {
+            (model.name, entity.name.casefold()) for model in semantic_models for entity in model.entities
+        }
+        issues = []
+        for rel in document.relationships or []:
+            if len(rel.from_columns) != 1 or len(rel.to_columns) != 1:
+                continue
+            left, right = rel.from_columns[0].casefold(), rel.to_columns[0].casefold()
+            if left == right:
+                continue
+            if (rel.from_dataset, left) in entities and (rel.to, right) in entities:
+                issues.append(ConverterIssue(ConverterIssueType.RELATIONSHIP_ENTITY_MISMATCH, rel.name))
+        return issues
 
     # ------------------------------------------------------------------
     # Time spine and aggregation time dimension (#302)
