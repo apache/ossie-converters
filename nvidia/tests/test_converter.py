@@ -2115,6 +2115,66 @@ def test_export_regenerates_analysis_sql_when_the_inlined_field_changes() -> Non
     assert "/ 100.0" not in analysis["sql"]
 
 
+@pytest.mark.parametrize("portable", [True, False])
+@pytest.mark.parametrize(
+    ("replacement", "column"),
+    [("discount", "discount"), ("amount * 2", "amount")],
+)
+def test_editing_a_field_that_passed_its_own_name_through(
+    portable: bool, replacement: str, column: str
+) -> None:
+    model = _orders_with_amount_metric("amount")
+    native = yaml.safe_load(convert_ossie_to_auto_ontology(yaml.safe_dump(model)))
+    original = native["semantic_layer"]["custom_analyses"][0]
+    suffix = "\nWHERE orders.order_id > 0;"
+    original["sql"] += suffix
+    imported = yaml.safe_load(convert_auto_ontology_to_ossie(yaml.safe_dump(native)))
+
+    for doc in (model, imported):
+        orders = next(d for d in doc["datasets"] if d["name"] == "orders")
+        amount = next(f for f in orders["fields"] if f["name"] == "amount")
+        if portable:
+            amount["expression"] = {"sql": replacement}
+        else:
+            amount["expression"]["nonportable_dialects"][0]["expression"] = replacement
+
+    fresh = yaml.safe_load(convert_ossie_to_auto_ontology(yaml.safe_dump(model)))
+    edited = yaml.safe_load(convert_ossie_to_auto_ontology(yaml.safe_dump(imported)))
+    actual = edited["semantic_layer"]["custom_analyses"][0]
+    assert actual["sql"] == fresh["semantic_layer"]["custom_analyses"][0]["sql"] + suffix
+    assert actual["id"] == original["id"]
+    columns = {c["name"]: c["id"] for c in _orders_table(edited)["columns"]}
+    assert actual["sql_column_is"] == [columns[column]]
+
+
+def test_remap_keeps_other_field_substitutions() -> None:
+    model = _orders_with_amount_metric("amount")
+    _add_field(model, "orders", "net")
+    orders = next(d for d in model["datasets"] if d["name"] == "orders")
+    orders["fields"][-1]["expression"] = {"sql": "discount"}
+    model["metrics"][0]["expression"] = {"sql": "sum(orders.amount) + SUM(orders.net)"}
+    native = convert_ossie_to_auto_ontology(yaml.safe_dump(model))
+    imported = yaml.safe_load(convert_auto_ontology_to_ossie(native))
+    orders = next(d for d in imported["datasets"] if d["name"] == "orders")
+    amount = next(f for f in orders["fields"] if f["name"] == "amount")
+    amount["expression"] = {"sql": "subtotal"}
+
+    edited = yaml.safe_load(convert_ossie_to_auto_ontology(yaml.safe_dump(imported)))
+    sql = edited["semantic_layer"]["custom_analyses"][0]["sql"]
+    assert "SUM(orders.subtotal) + SUM(orders.discount)" in sql
+
+
+def test_unchanged_same_name_field_keeps_custom_analysis() -> None:
+    model = _orders_with_amount_metric("amount")
+    native = yaml.safe_load(convert_ossie_to_auto_ontology(yaml.safe_dump(model)))
+    original = native["semantic_layer"]["custom_analyses"][0]
+    original["sql"] += " WHERE orders.order_id > 0"
+    imported = yaml.safe_load(convert_auto_ontology_to_ossie(yaml.safe_dump(native)))
+    _add_field(imported, "orders", "other")
+    restored = yaml.safe_load(convert_ossie_to_auto_ontology(yaml.safe_dump(imported)))
+    assert restored["semantic_layer"]["custom_analyses"][0] == original
+
+
 def test_keys_and_relationships_may_name_columns_or_fields() -> None:
     """Earlier exports and other tools name physical columns; both import alike."""
     by_field = yaml.safe_load(

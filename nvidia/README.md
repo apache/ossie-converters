@@ -122,6 +122,9 @@ The instance needs a connection for every database in the document.
   relationships into different target columns come back as one relationship
   that needs all their column pairs to match, and a relationship whose column
   pairs all belong to a wider one between the same tables does not come back.
+- If a field originally read a column of the same name, changing that field
+  updates the generated metric projection and its column references. A
+  trailing native filter still refers to the columns it originally named.
 - Auto Ontology display names become `snake_case` identifiers; the original
   names are kept as synonyms.
 - `ai_context`, dimensions, synonyms and custom extensions have no

@@ -586,6 +586,14 @@ def convert_ossie_to_auto_ontology(
         physical_unchanged = _stored_sql_matches_metric(
             selected, stored_sql, datasets, preserved
         )
+        if expression_unchanged and physical_unchanged and physical != selected:
+            updated = _remapped_projection(
+                stored_sql, name, physical, refs, datasets, field_sql, preserved
+            )
+            if updated != stored_sql:
+                stored_sql = updated
+                # IDs still present in the snapshot can refer to the old field.
+                extension = {**extension, "sql_column_is": []}
         if not _selected_names_current_fields(
             selected, None, refs, datasets, field_sql
         ):
@@ -2953,6 +2961,47 @@ def _stored_sql_matches_metric(
         )
         for sql_attributes in (False, True)
     )
+
+
+def _remapped_projection(
+    sql: str,
+    name: str,
+    physical: str,
+    refs: list[str],
+    datasets: Mapping[str, Any],
+    field_sql: Mapping[str, Mapping[str, str]],
+    preserved: Mapping[str, Any],
+) -> str:
+    """Refresh a generated projection when a field stops reading its own name.
+
+    Reverse substitution can leave a column untouched and still produce the
+    expected field name. Check the old binding before trusting that match.
+    """
+    projection, marker, tail = sql.partition(f" AS {_quote_identifier(name)} FROM ")
+    if not marker or not projection.startswith("SELECT "):
+        return sql
+    parsed = _parse_sql(sql)
+    if not (
+        isinstance(parsed, exp.Select)
+        and len(parsed.expressions) == 1
+        and parsed.expressions[0].alias == name
+        and _has_only_args(parsed, _FILTER_SELECT_ARGS | {"joins"})
+        and _expression_matches(projection.removeprefix("SELECT "), _expression_from_sql(sql))
+    ):
+        return sql
+    for column in parsed.expressions[0].find_all(exp.Column):
+        if _is_date_part_unit(column):
+            continue
+        owner = _column_dataset(column, None, refs, datasets)
+        if not owner:
+            continue
+        source = datasets[owner]["source"]
+        key = (owner, column.name, _source_key(source), column.name)
+        expression = field_sql[owner].get(column.name)
+        if expression and key in preserved["column_attributes"]:
+            if _simple_source_column(expression, owner, source["table"]) != column.name:
+                return f"SELECT {physical}{marker}{tail}"
+    return sql
 
 
 def _selected_names_current_fields(
