@@ -47,6 +47,9 @@ microsoft/tests/fixtures/mini-pbip/**
 # apache/ossie git submodule (checked by its own repository)
 ossie/**
 
+# Vendored Unity Catalog OpenAPI and vocabulary used by unity-catalog tests
+unity-catalog/tests/vendor/**
+
 # Git and IDE
 .git/**
 .idea/**

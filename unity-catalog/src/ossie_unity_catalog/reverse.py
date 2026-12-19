@@ -1,0 +1,328 @@
+# Licensed to the Apache Software Foundation (ASF) under one
+# or more contributor license agreements.  See the NOTICE file
+# distributed with this work for additional information
+# regarding copyright ownership.  The ASF licenses this file
+# to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance
+# with the License.  You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+
+"""Rebuild an Ossie semantic model or ontology from a Unity Catalog bundle."""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from typing import Any
+
+from ossie_unity_catalog.errors import ConversionError, Result
+from ossie_unity_catalog.names import CARDINALITY_FROM_UC
+
+OSSIE_VERSION = "0.3.0.dev0"
+
+COLUMN_TO_OSSIE = {
+    "STRING": "String",
+    "LONG": "Integer",
+    "INT": "Integer",
+    "DECIMAL": "Decimal",
+    "DOUBLE": "Float",
+    "FLOAT": "Float",
+    "BOOLEAN": "Boolean",
+    "DATE": "Date",
+    "TIMESTAMP": "DateTimeTz",
+    "TIMESTAMP_NTZ": "DateTime",
+}
+
+PROPERTY_TO_OSSIE = {
+    "STRING": "String",
+    "INT": "Integer",
+    "DECIMAL": "Decimal",
+    "FLOAT": "Float",
+    "BOOLEAN": "Boolean",
+    "DATE": "Date",
+    "DATETIME": "DateTime",
+    "URI": "String",
+}
+
+
+def bundle_to_ossie(bundle: Mapping[str, Any]) -> Result[dict[str, Any]]:
+    """Rebuild the Ossie document recorded by the bundle's source_kind."""
+    result: Result[dict[str, Any]] = Result({})
+    kind = bundle.get("source_kind") or _infer_kind(bundle)
+    if kind == "ontology":
+        result.value = _ontology_from_bundle(bundle, result)
+        if bundle.get("semantic_model") or _dataset_tables(bundle):
+            result.value["semantic_model"] = _semantic_from_bundle(bundle, result)
+    elif kind == "mapping":
+        result.value = _semantic_from_bundle(bundle, result)
+        result.warn(
+            "MAPPING_REVERSE",
+            "mapping documents reverse to the semantic model; "
+            "concept mappings stay in UNITY_CATALOG extensions",
+        )
+    else:
+        result.value = _semantic_from_bundle(bundle, result)
+    return result
+
+
+def _infer_kind(bundle: Mapping[str, Any]) -> str:
+    pages = bundle.get("pages") or []
+    has_tables = bool(_dataset_tables(bundle))
+    class_pages = [page for page in pages if page.get("page_type") == "CLASS"]
+    if class_pages and not has_tables:
+        return "ontology"
+    return "semantic_model"
+
+
+def _dataset_tables(bundle: Mapping[str, Any]) -> list[dict[str, Any]]:
+    tables = []
+    for table in bundle.get("tables") or []:
+        properties = table.get("properties") or {}
+        if properties.get("ossie.dataset") and table.get("table_type") != "METRIC_VIEW":
+            tables.append(table)
+    return tables
+
+
+def _semantic_from_bundle(bundle: Mapping[str, Any], result: Result[Any]) -> dict[str, Any]:
+    catalog = bundle.get("catalog") or {}
+    model_name = (
+        (catalog.get("properties") or {}).get("ossie.model")
+        or ((bundle.get("domain") or {}).get("create") or {}).get("subtitle")
+        or "unity_catalog_model"
+    )
+    datasets = []
+    dataset_by_class = {}
+    pages = {page["name"]: page for page in bundle.get("pages") or []}
+    for table in _dataset_tables(bundle):
+        dataset_name = table["properties"]["ossie.dataset"]
+        fields = []
+        for column in table.get("columns") or []:
+            field: dict[str, Any] = {
+                "name": column["name"],
+                "expression": {"sql": column["name"]},
+            }
+            datatype = COLUMN_TO_OSSIE.get(column.get("type_name") or "")
+            if datatype:
+                field["datatype"] = datatype
+            comment = column.get("comment")
+            if comment and comment != column["name"]:
+                field["description"] = comment.split(" Expression: ")[0]
+            fields.append(field)
+        dataset: dict[str, Any] = {
+            "name": dataset_name,
+            "source": table["properties"].get("ossie.source")
+            or f"{table['catalog_name']}.{table['schema_name']}.{table['name']}",
+            "fields": fields,
+        }
+        if table.get("comment") and table["comment"] != dataset_name:
+            dataset["description"] = table["comment"]
+        primary = table["properties"].get("ossie.primary_key")
+        if primary:
+            dataset["primary_key"] = primary.split(",")
+        metrics = _dataset_metrics(bundle, dataset_name)
+        if metrics:
+            dataset["metrics"] = metrics
+        datasets.append(dataset)
+
+    if not datasets:
+        # Ontology-only reverse still needs a semantic model only when requested.
+        result.warn("NO_TABLES", "bundle has no Ossie dataset tables")
+
+    relationships = []
+    class_by_page = {
+        page["name"]: page["display_name"]
+        for page in bundle.get("pages") or []
+        if page.get("page_type") == "CLASS"
+    }
+    dataset_names = {dataset["name"] for dataset in datasets}
+    for page in bundle.get("pages") or []:
+        if page.get("page_type") != "RELATIONSHIP":
+            continue
+        origin = class_by_page.get(page.get("origin") or "")
+        destination = class_by_page.get(page.get("destination") or "")
+        if origin not in dataset_names or destination not in dataset_names:
+            continue
+        rel: dict[str, Any] = {
+            "name": page["display_name"],
+            "from": origin,
+            "to": destination,
+            "from_columns": _join_columns(page, side="from"),
+            "to_columns": _join_columns(page, side="to"),
+        }
+        cardinality = CARDINALITY_FROM_UC.get(page.get("cardinality") or "")
+        if cardinality and cardinality != "ManyToMany":
+            rel["cardinality"] = cardinality
+        relationships.append(rel)
+
+    model_metrics = _model_metrics(bundle)
+    document: dict[str, Any] = {
+        "version": OSSIE_VERSION,
+        "name": model_name,
+        "datasets": datasets
+        or [
+            {
+                "name": "placeholder",
+                "source": "placeholder",
+                "fields": [{"name": "id", "expression": {"sql": "id"}}],
+            }
+        ],
+    }
+    description = catalog.get("comment")
+    if description:
+        document["description"] = description
+    if relationships:
+        document["relationships"] = relationships
+    if model_metrics:
+        document["metrics"] = model_metrics
+    document["nonportable_extensions"] = [
+        {
+            "vendor_name": "UNITY_CATALOG",
+            "data": {
+                "domain_id": (bundle.get("domain") or {}).get("domain_id"),
+                "catalog": catalog.get("name"),
+            },
+        }
+    ]
+    del dataset_by_class, pages
+    return document
+
+
+def _dataset_metrics(bundle: Mapping[str, Any], dataset_name: str) -> list[dict[str, Any]]:
+    metrics = []
+    for view in bundle.get("metric_views") or []:
+        table = view.get("table") or {}
+        properties = table.get("properties") or {}
+        if properties.get("ossie.dataset") != dataset_name:
+            continue
+        for measure in (view.get("yaml") or {}).get("measures") or []:
+            metric: dict[str, Any] = {
+                "name": measure["name"],
+                "expression": {"sql": measure["expr"]},
+            }
+            if measure.get("comment"):
+                metric["description"] = measure["comment"]
+            metrics.append(metric)
+    return metrics
+
+
+def _model_metrics(bundle: Mapping[str, Any]) -> list[dict[str, Any]]:
+    metrics = []
+    for view in bundle.get("metric_views") or []:
+        table = view.get("table") or {}
+        if (table.get("properties") or {}).get("ossie.metric_view") != "model":
+            continue
+        for measure in (view.get("yaml") or {}).get("measures") or []:
+            metric: dict[str, Any] = {
+                "name": measure["name"],
+                "expression": {"sql": measure["expr"]},
+            }
+            if measure.get("comment"):
+                metric["description"] = measure["comment"]
+            metrics.append(metric)
+    return metrics
+
+
+def _join_columns(page: Mapping[str, Any], side: str) -> list[str]:
+    body = page.get("body") or ""
+    for line in body.splitlines():
+        if line.startswith("Join: "):
+            pairs = [part.strip() for part in line[6:].split(",")]
+            columns = []
+            for pair in pairs:
+                if "=" not in pair:
+                    continue
+                left, right = [item.strip() for item in pair.split("=", 1)]
+                columns.append(left if side == "from" else right)
+            if columns:
+                return columns
+    return ["id"]
+
+
+def _ontology_from_bundle(bundle: Mapping[str, Any], result: Result[Any]) -> dict[str, Any]:
+    pages = list(bundle.get("pages") or [])
+    classes = [page for page in pages if page.get("page_type") == "CLASS"]
+    if not classes:
+        raise ConversionError("bundle has no CLASS pages to rebuild an ontology")
+    by_name = {page["name"]: page for page in pages}
+    children: dict[str, list[str]] = {}
+    for link in bundle.get("page_links") or []:
+        if link.get("category") == "CHILD_OF":
+            children.setdefault(link["page"], []).append(link["asset_id"])
+
+    concepts = []
+    for page in classes:
+        concept: dict[str, Any] = {
+            "name": page["display_name"],
+            "type": "EntityType",
+        }
+        if (
+            page.get("description")
+            and page["description"] != f"Ossie entity type {page['display_name']}"
+        ):
+            concept["description"] = page["description"]
+        parents = []
+        for parent_id in children.get(page["name"], []):
+            parent = by_name.get(parent_id)
+            if parent:
+                parents.append(parent["display_name"])
+        if parents:
+            concept["extends"] = parents
+        relationships = []
+        for prop in pages:
+            if prop.get("page_type") == "PROPERTY" and prop.get("applies_to") == page["name"]:
+                value_name = PROPERTY_TO_OSSIE.get(prop.get("datatype") or "STRING", "String")
+                relationships.append(
+                    {
+                        "name": prop["display_name"],
+                        "roles": [{"concept": value_name}],
+                        "multiplicity": "ManyToOne",
+                    }
+                )
+        for rel in pages:
+            if rel.get("page_type") == "RELATIONSHIP" and rel.get("origin") == page["name"]:
+                destination = by_name.get(rel.get("destination") or "")
+                if not destination:
+                    result.warn(
+                        "MISSING_DESTINATION",
+                        "relationship page has no destination class",
+                        rel["name"],
+                    )
+                    continue
+                item: dict[str, Any] = {
+                    "name": rel["display_name"],
+                    "roles": [{"concept": destination["display_name"]}],
+                }
+                cardinality = CARDINALITY_FROM_UC.get(rel.get("cardinality") or "")
+                if cardinality in {"ManyToOne", "OneToOne"}:
+                    item["multiplicity"] = cardinality
+                relationships.append(item)
+        if relationships:
+            concept["relationships"] = relationships
+        concepts.append(concept)
+
+    domain = bundle.get("domain") or {}
+    name = (domain.get("create") or {}).get("subtitle") or domain.get("domain_id") or "ontology"
+    document: dict[str, Any] = {
+        "version": OSSIE_VERSION,
+        "name": name,
+        "concepts": concepts,
+    }
+    description = (domain.get("create") or {}).get("description")
+    if description:
+        document["description"] = description
+    rules = [
+        page.get("body") or page.get("description")
+        for page in pages
+        if page.get("page_type") == "DEFAULT" and (page.get("body") or page.get("description"))
+    ]
+    if rules:
+        document["requires"] = [str(rule) for rule in rules]
+    document["annotations"] = {"unity_catalog": {"domain_id": domain.get("domain_id")}}
+    return document

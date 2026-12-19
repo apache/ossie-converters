@@ -144,6 +144,10 @@ converter/tableau:
   - changed-files:
       - any-glob-to-any-file: 'tableau/**'
 
+converter/unity-catalog:
+  - changed-files:
+      - any-glob-to-any-file: 'unity-catalog/**'
+
 converter/thoughtspot:
   - changed-files:
       - any-glob-to-any-file: 'thoughtspot/**'
