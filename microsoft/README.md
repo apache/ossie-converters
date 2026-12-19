@@ -750,7 +750,7 @@ other measures; `VAR` / `RETURN`; and logic: `IF`, `SWITCH(TRUE, ...)`, `COALESC
 `BLANK()`, `ISBLANK`, `TRUE` / `FALSE`, `AND` / `OR` / `NOT`, and comparisons (DAX
 compares a BLANK number as 0, so `BLANK = 0` is TRUE; strict `==` does not). A boolean that
 may be BLANK reads as FALSE in comparisons, `NOT`, `AND` / `OR` and conditions, as checked in
-Power BI: `B[Flag] = TRUE()` is `COALESCE(Sales.Flag, FALSE) = TRUE`, and a bare `B[Flag]` in
+Power BI: `Sales[Flag] = TRUE()` is `COALESCE(Sales.Flag, FALSE) = TRUE`, and a bare `Sales[Flag]` in
 `FILTER` is `COALESCE(Sales.Flag, FALSE)`. A boolean is compared with `=` and `<>` only, and
 only with TRUE, FALSE, `BLANK()` or another boolean; `<`, `>` and a comparison with a number
 stay DAX; and math
