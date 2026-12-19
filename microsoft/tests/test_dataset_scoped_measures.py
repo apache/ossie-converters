@@ -31,6 +31,7 @@ from pathlib import Path
 
 import pytest
 
+from ossie_microsoft._report import collect_entries
 from ossie_microsoft.ossie_to_semantic_model import convert_ossie_to_semantic_model
 from ossie_microsoft.semantic_model_to_ossie import build_ossie_document, dump_yaml
 
@@ -173,14 +174,14 @@ def test_an_aggregate_with_literals_around_it_is_scoped(dax, sql):
 
 @pytest.mark.parametrize("translate_dax", [False, True])
 def test_an_untranslated_measure_stays_at_model_level(translate_dax):
-    # COUNTROWS is not translated; without --translate-dax nothing is. DAX alone says
+    # COUNTBLANK is not translated; without --translate-dax nothing is. DAX alone says
     # nothing that a non-DAX reader can use, so the measure is not moved.
     model = _model([
-        _measure("Rows", "COUNTROWS(Sales)"),
+        _measure("Blanks", "COUNTBLANK(Sales[Amount])"),
         _measure("Revenue", "SUM(Sales[Amount])"),
     ])
     document = _build(model, translate_dax=translate_dax)
-    expected = ["Rows"] if translate_dax else ["Rows", "Revenue"]
+    expected = ["Blanks"] if translate_dax else ["Blanks", "Revenue"]
     assert _model_metric_names(document) == expected
 
 
@@ -601,3 +602,111 @@ def test_a_filtered_measure_passes_the_ossie_validator():
     assert _model_metric_names(document) == ["Cross"]
     assert _hard_errors(validator, document) == []
     assert _scope_errors(validator, document) == []
+
+
+# A row count (COUNTROWS) of the measure's own table has no model-level form: COUNT(*) reads
+# no dataset, so it is translated only as its dataset's metric.
+
+
+def _all_diagnostics(validator, document):
+    """Every diagnostic the Ossie validator gives, warnings included."""
+    schema = json.loads(SCHEMA_PATH.read_text(encoding="utf-8"))
+    return [str(message) for message in validator.validate_document(document, schema)]
+
+
+def test_a_row_count_of_its_table_is_a_metric_of_that_dataset():
+    document = _build(_model([
+        _measure("Rows", "COUNTROWS(Sales)"),
+        _measure("Big Rows", "COUNTROWS(FILTER(Sales, Sales[Quantity] > 1))"),
+        _measure("Twice Rows", "[Rows] * 2"),
+    ]))
+    assert _model_metric_names(document) == []
+    assert _sql(_dataset_metric(document, "Sales", "Rows")) == "NULLIF(COUNT(*), 0)"
+    assert _sql(_dataset_metric(document, "Sales", "Big Rows")) == (
+        "NULLIF((COUNT(*) FILTER (WHERE COALESCE(Quantity, 0) > 1)), 0)"
+    )
+    assert _sql(_dataset_metric(document, "Sales", "Twice Rows")) == "NULLIF(COUNT(*), 0) * 2"
+    # The DAX stays next to the translation, as for every scoped measure.
+    assert _dialects(_dataset_metric(document, "Sales", "Rows")) == {"DAX": "COUNTROWS(Sales)"}
+
+
+def test_a_scoped_row_count_is_not_reported_as_kept_as_dax(caplog):
+    with caplog.at_level("WARNING"):
+        _build(_model([_measure("Rows", "COUNTROWS(Sales)")]))
+    assert "kept as-is" not in caplog.text
+
+
+def test_a_scoped_row_count_passes_the_ossie_validator_with_no_scope_diagnostic():
+    validator = _load_validator()
+    document = _build(_model([
+        _measure("Rows", "COUNTROWS(Sales)"),
+        _measure("Big Rows", "COUNTROWS(FILTER(Sales, Sales[Quantity] > 1))"),
+        _measure("West Rows", 'CALCULATE(COUNTROWS(Sales), KEEPFILTERS(Sales[Region] = "West"))'),
+    ], sales_columns=_SALES_WITH_REGION))
+    diagnostics = _all_diagnostics(validator, document)
+    assert [d for d in diagnostics if "[Scope]" in d] == []
+    assert diagnostics == []
+    assert _scope_errors(validator, document) == []
+
+
+@pytest.mark.parametrize(
+    "dax",
+    [
+        # Another table: the row count reads its rows, not the measure's.
+        "COUNTROWS(Customer)",
+        "COUNTROWS(FILTER(Customer, Customer[Discount] > 0))",
+        "CALCULATE(COUNTROWS(Sales), KEEPFILTERS(Customer[Discount] > 0))",
+        # A table expression, which is not the table itself.
+        "COUNTROWS(ALL(Sales))",
+    ],
+)
+def test_a_row_count_of_another_table_stays_at_model_level(dax):
+    validator = _load_validator()
+    document = _build(_model([_measure("Other Rows", dax)], sales_columns=_SALES_WITH_REGION))
+    assert _model_metric_names(document) == ["Other Rows"]
+    assert not _dataset(document, "Sales").get("metrics")
+    assert _dialects(document["metrics"][0]) == {"DAX": dax}
+    assert _hard_errors(validator, document) == []
+
+
+def test_a_row_count_named_like_a_field_of_its_table_stays_at_model_level():
+    # The name is taken by a field of the dataset, so the metric cannot be dataset-scoped. It
+    # must not become a model-level metric with bare `COUNT(*)` either: a model-level metric
+    # has no grain for it, so it stays DAX.
+    validator = _load_validator()
+    document = _build(_model([_measure("Amount", "COUNTROWS(Sales)")]))
+    assert _model_metric_names(document) == ["Amount"]
+    assert _dialects(document["metrics"][0]) == {"DAX": "COUNTROWS(Sales)"}
+    assert _hard_errors(validator, document) == []
+
+
+def test_a_row_count_in_a_measure_table_stays_at_model_level():
+    validator = _load_validator()
+    model = _model(measure_table_measures=[_measure("Rows", "COUNTROWS(Sales)")])
+    document = _build(model)
+    assert _model_metric_names(document) == ["Rows"]
+    assert _dialects(document["metrics"][0]) == {"DAX": "COUNTROWS(Sales)"}
+    assert _hard_errors(validator, document) == []
+
+
+def test_round_trip_puts_a_row_count_back_on_its_table_unchanged():
+    back = _round_trip(_model([_measure("Rows", "COUNTROWS(Sales)")]))
+    tables = {t["name"]: t for t in back["model"]["tables"]}
+    assert [(m["name"], m["expression"]) for m in tables["Sales"]["measures"]] == [
+        ("Rows", "COUNTROWS(Sales)"),
+    ]
+
+
+def test_a_scoped_row_count_after_a_refused_measure_is_reported_as_translated():
+    # The refused measure sets a reason; the row count, converted on its own, must not
+    # inherit it in the conversion report.
+    entries = []
+    model = _model([
+        _measure("Mixed Rows", "SUM(Sales[Amount]) + COUNTROWS(Customer)"),
+        _measure("Rows", "COUNTROWS(Sales)"),
+    ])
+    with collect_entries(entries):
+        _build(model)
+    statuses = {e["name"]: e["status"] for e in entries if e.get("kind") == "metric"}
+    assert statuses["Rows"] == "translated"
+    assert statuses["Mixed Rows"] == "source_dialect"

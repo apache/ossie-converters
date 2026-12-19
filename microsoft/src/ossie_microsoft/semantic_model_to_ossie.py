@@ -225,7 +225,8 @@ def build_ossie_document(bim_file, translate_dax=False):
 
     resolve_field = _build_field_resolver(semantic_model["datasets"]) if translate_dax else None
     metrics, excluded_measures = _convert_metrics(
-        metric_tables, translate_dax=translate_dax, resolve_field=resolve_field
+        metric_tables, translate_dax=translate_dax, resolve_field=resolve_field,
+        datasets=semantic_model["datasets"],
     )
     excluded_tables = _strip_converted_measures(excluded_tables, metrics)
     if translate_dax:
@@ -766,11 +767,12 @@ def _measure_bodies(tables):
     return bodies
 
 
-def _convert_metrics(tables, translate_dax=False, resolve_field=None):
+def _convert_metrics(tables, translate_dax=False, resolve_field=None, datasets=()):
     metrics = []
     excluded = []
     seen = set()
     measures = _measure_bodies(table for _, table in tables) if translate_dax else None
+    datasets_by_name = {dataset["name"]: dataset for dataset in datasets}
     for table_index, table in tables:
         for index, measure in enumerate(table.get("measures") or []):
             source_path = f"/model/tables/{table_index}/measures/{index}"
@@ -809,9 +811,21 @@ def _convert_metrics(tables, translate_dax=False, resolve_field=None):
                 warn(scope, f"duplicate measure name; renamed to '{name}'")
             seen.add(name)
 
-            converted_expression, reason, detail = _measure_expression(
-                expression, scope, translate_dax, resolve_field, measures
-            )
+            # A measure its own dataset can translate (a row count has no model-level form)
+            # is converted as that dataset's metric, which _scope_metrics_to_their_table then
+            # places there. Only a measure that is not dataset-scoped is kept at model level.
+            converted_expression = None
+            if translate_dax and table["name"] in datasets_by_name:
+                converted_expression = _dataset_scoped_expression(
+                    {"name": name, "expression": make_expression(expression, DIALECT_DAX)},
+                    datasets_by_name[table["name"]], resolve_field, measures,
+                )
+            if converted_expression is not None:
+                reason = detail = None
+            else:
+                converted_expression, reason, detail = _measure_expression(
+                    expression, scope, translate_dax, resolve_field, measures
+                )
             metric = {"name": name, "expression": converted_expression}
             if measure.get("description"):
                 metric["description"] = text(measure["description"])
@@ -855,7 +869,7 @@ def _convert_metrics(tables, translate_dax=False, resolve_field=None):
 
 
 def _scope_metrics_to_their_table(metrics, datasets, resolve_field, measures):
-    """Move a translated measure that reads only its own table into that dataset.
+    """Move a measure that reads only its own table into that dataset.
 
     A Power BI measure belongs to a table, and one that aggregates only that table's
     columns (``SUM(Sales[Amount])`` on ``Sales``) aggregates the rows of that table,
@@ -863,13 +877,13 @@ def _scope_metrics_to_their_table(metrics, datasets, resolve_field, measures):
     that carries a dataset's metrics with the dataset, such as a metric view. The SQL
     names the fields by single-part name, as the spec requires of a dataset-scoped
     metric, and a metric's expression is an aggregate over the dataset, so a measure that
-    aggregates no field of its table (a constant, with or without a filter on the table)
-    stays too. A measure that reads another table, sits on a table that is not a dataset
-    (a measure table), was not translated, reads a field whose name needs quotes (a reserved
-    word, or spaces), or whose name is also a field name of the table, stays a model-level
-    metric, with its OSSIE_SQL_2026 translation beside the DAX. Return the model-level
-    metrics left. This holds for the aggregate and for a filter condition alike: a
-    dataset-scoped metric writes its fields bare.
+    aggregates neither a field nor the rows of its table (a constant, with or without a
+    filter on the table) stays too. A measure that reads another table, sits on a table
+    that is not a dataset (a measure table), reads a field whose name needs quotes (a
+    reserved word, or spaces), or whose name is also a field name of the table, stays a
+    model-level metric, with its OSSIE_SQL_2026 translation beside the DAX. Return the
+    model-level metrics left. This holds for the aggregate and for a filter condition alike:
+    a dataset-scoped metric writes its fields bare.
     """
     by_name = {dataset["name"]: dataset for dataset in datasets}
     remaining = []
@@ -894,18 +908,18 @@ def _dataset_scoped_expression(metric, dataset, resolve_field, measures):
         return None  # fields and dataset-scoped metrics share one namespace
     entries = metric["expression"].get("nonportable_dialects") or []
     by_dialect = {entry.get("dialect"): entry.get("expression") for entry in entries}
-    portable = metric["expression"].get("sql") or by_dialect.get(DIALECT_OSSIE_SQL)
     dax = by_dialect.get(DIALECT_DAX)
-    if portable is None or dax is None:
-        return None  # not translated: the DAX alone says nothing about what it reads
+    if dax is None:
+        return None
     # Refused when it reads another table or a field whose name needs quotes; the
-    # translator decides this from the DAX column references it resolves.
+    # translator decides this from the DAX column references it resolves. A model-level
+    # translation is not needed first: a row count (COUNTROWS) has none, and is translated
+    # only here.
     sql, _ = translate_measure(dax, resolve_field, measures, dataset=dataset["name"])
     if sql is None:
         return None
     expression = copy.deepcopy(metric["expression"])
-    if "sql" in expression:
-        expression["sql"] = sql
+    expression["sql"] = sql
     for entry in expression.get("nonportable_dialects") or []:
         if entry.get("dialect") == DIALECT_OSSIE_SQL:
             entry["expression"] = sql
