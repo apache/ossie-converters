@@ -529,7 +529,9 @@ public class FieldMappingHandler implements PipelineStep {
 
     /**
      * Extracts the expression value and dialect from Ossie field's expression: a TABLEAU entry,
-     * then the top-level sql, then expression.nonportable_dialects[0].expression.
+     * then the top-level sql, then the first expression.nonportable_dialects entry that is not
+     * OSSIE_SQL_2026. An OSSIE_SQL_2026 entry is opaque (apache/ossie#868) and is never read as SQL,
+     * so a field whose only expression is one has no usable expression.
      * This unwraps the nested structure to get the simple column reference and its dialect.
      *
      * @param ossieField The Ossie field containing expression structure
@@ -561,10 +563,13 @@ public class FieldMappingHandler implements PipelineStep {
         }
 
         if (selectedDialectObj == null) {
-            if (dialects.isEmpty()) {
+            selectedDialectObj = dialects.stream()
+                    .filter(dialectObj -> !DIALECT_OSSIE_SQL_2026.equals(getString(asMap(dialectObj), DIALECT)))
+                    .findFirst()
+                    .orElse(null);
+            if (selectedDialectObj == null) {
                 return null;
             }
-            selectedDialectObj = dialects.get(0);
         }
 
         Map<String, Object> selectedDialect = asMap(selectedDialectObj);

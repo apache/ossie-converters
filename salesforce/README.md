@@ -277,7 +277,9 @@ and a measurement as `Number`.
 For direct fields, the presence of the `dimension` object determines whether the
 field is exported to `semanticDimensions` or `semanticMeasurements`. A field reads
 its `TABLEAU` entry, then the top-level `sql` (portable `OSSIE_SQL_2026`), then its
-first dialect entry. A calculated
+first dialect entry that is not `OSSIE_SQL_2026`. An `OSSIE_SQL_2026` entry is opaque
+(apache/ossie#868): a field whose only expression is one has no usable expression and
+is omitted with a warning. A calculated
 Tableau expression follows the converter's existing calculated-dimension path.
 A calculation in any other dialect is not translated, so the field is omitted and
 a warning names the field, its dataset and the dialect it was written in.
@@ -307,11 +309,13 @@ nothing, so the conversion fails instead of producing that model.
 
 ### Metric expressions
 
-Metrics select `TABLEAU`, then `SNOWFLAKE`, then `ANSI_SQL`, then
-`OSSIE_SQL_2026`, independent of entry order. The selected expression is parsed
-and validated; an invalid preferred expression fails rather than falling back to
-another dialect. Duplicate selected dialect entries are errors. Successful
-conversion exports every declared metric.
+Metrics select `TABLEAU`, then the top-level `sql` (the portable form, parsed as
+`OSSIE_SQL_2026`), then `SNOWFLAKE`, then `ANSI_SQL`, independent of entry order. An
+`OSSIE_SQL_2026` entry in `nonportable_dialects` is opaque and is never read, so a
+metric whose only expression is one fails with "no supported dialect". The selected
+expression is parsed and validated; an invalid preferred expression fails rather than
+falling back to another dialect. Duplicate selected dialect entries are errors.
+Successful conversion exports every declared metric.
 
 The target is the Salesforce/Tableau Next semantic model's
 [Tua calculation language](https://developer.salesforce.com/docs/data/semantic-layer/guide/query-api-in-depth-functions.html).
@@ -384,10 +388,10 @@ Bracket notation is not accepted as Snowflake or `OSSIE_SQL_2026` SQL.
 
 `OSSIE_SQL_2026` is the spec's own
 [portable expression language](https://github.com/apache/ossie/blob/main/core-spec/expression_language.md), based on
-ANSI SQL:2003 Core, so it is parsed and validated exactly like `ANSI_SQL` and
-quotes identifiers with double quotes. It is selected last because a dialect
-authored for a specific engine states that engine's intent more precisely. The
-supported function subset is unchanged: spec aliases such as `IFNULL`, `NVL` and
+ANSI SQL:2003 Core, so the top-level `sql` is parsed and validated exactly like `ANSI_SQL` and
+quotes identifiers with double quotes. It is read only from the top-level `sql`, never from a
+`nonportable_dialects` entry. Metrics rank it above `SNOWFLAKE` and `ANSI_SQL`, as the spec's
+portable form. The supported function subset is unchanged: spec aliases such as `IFNULL`, `NVL` and
 `CEILING` remain outside it, as they already are for `ANSI_SQL`.
 
 Fields need a known compatible datatype, either declared in OSI or restored from

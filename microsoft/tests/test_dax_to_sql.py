@@ -348,6 +348,63 @@ def test_emitted_sql_matches_dax_blank_semantics(dax, rows, dax_result):
     assert _evaluate(sql, rows) == dax_result
 
 
+# --- & and CONCATENATE over a text aggregate that may be BLANK ---------------
+
+
+def _evaluate_text(sql, rows):
+    """Run an emitted text expression over a Sales table holding (Customer, Status) rows."""
+    import sqlite3
+
+    connection = sqlite3.connect(":memory:")
+    try:
+        connection.execute("CREATE TABLE Sales (Customer TEXT, Status TEXT)")
+        connection.executemany("INSERT INTO Sales VALUES (?, ?)", rows)
+        return connection.execute(f"SELECT {sql} FROM Sales").fetchone()[0]
+    finally:
+        connection.close()
+
+
+@pytest.mark.parametrize(
+    "dax, expected",
+    [
+        ("MAX('Sales'[Customer]) & \"x\"",
+         "CONCAT(COALESCE(MAX(Sales.Customer), ''), 'x')"),
+        ("CONCATENATE(MIN('Sales'[Status]), MAX('Sales'[Customer]))",
+         "CASE WHEN MIN(Sales.Status) IS NULL AND MAX(Sales.Customer) IS NULL THEN NULL "
+         "ELSE CONCAT(COALESCE(MIN(Sales.Status), ''), COALESCE(MAX(Sales.Customer), '')) END"),
+    ],
+)
+def test_a_text_aggregate_concatenation_is_translated(dax, expected):
+    sql, reason = translate_measure(dax, resolve)
+    assert reason is None, reason
+    assert sql == expected
+
+
+@pytest.mark.parametrize(
+    "dax, rows, dax_result",
+    [
+        # DAX: MAX over no rows is BLANK, and BLANK & "x" is "x".
+        ("MAX('Sales'[Customer]) & \"x\"", [], "x"),
+        ("MAX('Sales'[Customer]) & \"x\"", [(None, None)], "x"),
+        ("MAX('Sales'[Customer]) & \"x\"", [("b", None)], "bx"),
+        # Both aggregates BLANK: BLANK; one BLANK: the other side.
+        ("CONCATENATE(MIN('Sales'[Status]), MAX('Sales'[Customer]))", [], None),
+        ("CONCATENATE(MIN('Sales'[Status]), MAX('Sales'[Customer]))",
+         [(None, "s"), (None, None)], "s"),
+    ],
+)
+def test_a_text_aggregate_concatenation_matches_dax_blank_semantics(dax, rows, dax_result):
+    sql, reason = translate_measure(dax, resolve)
+    assert reason is None, reason
+    assert _evaluate_text(sql, rows) == dax_result
+
+
+def test_a_number_aggregate_in_concatenation_stays_refused():
+    sql, reason = translate_measure("SUM('Sales'[Amount]) & \"x\"", resolve)
+    assert sql is None
+    assert "& of a number value is a later tier" in reason
+
+
 # --- Integration: the opt-in flag wired through build_ossie_document ---------
 
 

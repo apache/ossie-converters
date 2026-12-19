@@ -23,7 +23,7 @@ from ossie_hex.ossie_to_hex.context import ExportContext
 from ossie_hex.ossie_to_hex.load_ossie_dialect_expression import (
     parse_ossie_dialect_expression,
     validate_ossie_field_dialect_expression,
-    validate_ossie_metric_dialect_expression,
+    validate_ossie_model_metric_dialect_expression,
 )
 from ossie_hex.util.parse_sql import SQLGlotDialect
 from tests.ossie_to_hex.utils import Quick
@@ -61,10 +61,10 @@ def test_parses_valid_expression(ctx: ExportContext) -> None:
     assert not ctx.problems
 
 
-def test_valid_metric_expression(ctx: ExportContext) -> None:
+def test_valid_model_metric_expression(ctx: ExportContext) -> None:
     field_names = [("foo", "bar")]
     expression = Quick.dialect_expression("OSSIE_SQL_2026", "SUM(foo.bar)")
-    result = validate_ossie_metric_dialect_expression(
+    result = validate_ossie_model_metric_dialect_expression(
         expression, field_names=field_names, ctx=ctx
     )
     assert result is True
@@ -74,7 +74,7 @@ def test_valid_metric_expression(ctx: ExportContext) -> None:
 def test_warns_about_unknown_field_reference(ctx: ExportContext) -> None:
     field_names = [("other", "bar")]
     expression = Quick.dialect_expression("OSSIE_SQL_2026", "foo.bar")
-    result = validate_ossie_metric_dialect_expression(
+    result = validate_ossie_model_metric_dialect_expression(
         expression, field_names=field_names, ctx=ctx
     )
     assert result is False
@@ -83,9 +83,9 @@ def test_warns_about_unknown_field_reference(ctx: ExportContext) -> None:
     )
 
 
-def test_invalid_metric_expression(ctx: ExportContext) -> None:
+def test_invalid_model_metric_expression(ctx: ExportContext) -> None:
     expression = Quick.dialect_expression("OSSIE_SQL_2026", "SELECT FROM")
-    result = validate_ossie_metric_dialect_expression(
+    result = validate_ossie_model_metric_dialect_expression(
         expression, field_names=[], ctx=ctx
     )
     assert result is False

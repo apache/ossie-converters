@@ -20,8 +20,8 @@
 Each case compiles from its portable model, and from the same model with each field and dataset
 metric in Databricks SQL only. Both give the same statements. A case that raises an error
 raises its code. The statements of a case that returns rows are in
-`fixtures/expected/query/<case>.yaml`. A case that returns rows in the JSON result binding
-(`executeJson`) is skipped with its reason; see `needs_json_names`.
+`fixtures/expected/query/<case>.yaml`. A case that depends on the column names of the JSON
+result binding (`executeJson`) is skipped with its reason; see `needs_json_names`.
 """
 
 import json
@@ -79,12 +79,17 @@ def _case_param(path: Path):
     [
         ("executeLower", None, False),
         ("executeLower", "E_NAME_NOT_FOUND", False),
+        ("executeLower", "E_NAME_COLLISION", False),
         ("executeJson", None, True),
-        ("executeJson", "E_NAME_COLLISION", False),
+        ("executeJson", "E_NAME_COLLISION", True),
+        ("executeJson", "E_CROSS_DATASET_FILTER", False),
     ],
 )
 def test_json_names_rule(binding, error, skipped):
-    """Only a JSON-binding case that returns rows is skipped; the error cases of the binding run."""
+    """A JSON-binding case that returns rows or raises the binding's name collision is skipped.
+
+    A JSON-binding case that raises an error of Section 8 runs, and so does every SQL-binding case.
+    """
     case = WideTableCase(
         name="synthetic",
         comment=[],

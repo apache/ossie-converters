@@ -183,6 +183,76 @@ def test_export_rejects_an_unsafe_fallback_name():
         OssieToLightdashConverter().convert_models(document)
 
 
+@pytest.mark.parametrize("native", [True, False])
+@pytest.mark.parametrize("hidden", [True, False])
+def test_presentation_metadata(native, hidden):
+    doc = _document().model_dump(by_alias=True, exclude_none=True)
+    field = doc["datasets"][0]["fields"][0]
+    metric = doc["metrics"][0]
+    for item in [field, metric]:
+        item["display_name"] = "Portable"
+        item["extended_metadata"] = {"hidden": hidden}
+        item["nonportable_extensions"] = []
+        if native:
+            item["nonportable_extensions"].append({
+                "vendor_name": "LIGHTDASH",
+                "data": {"label": "Specific", "hidden": not hidden},
+            })
+    result = OssieToLightdashConverter().convert(OssieSemanticModel.model_validate(doc))
+    orders = _model(result.output, "orders")
+    dimension = _column(orders, "order_date")["meta"]["dimension"]
+    total = _column(orders, "amount")["meta"]["metrics"]["total_amount"]
+    for item in (dimension, total):
+        assert item["label"] == ("Specific" if native else "Portable")
+        assert item["hidden"] is (not hidden if native else hidden)
+    assert total["type"] == "sum"
+
+
+def test_measure_only_field_stays_hidden_with_explicit_false():
+    doc = _document().model_dump(by_alias=True, exclude_none=True)
+    field = doc["datasets"][0]["fields"][2]
+    field["extended_metadata"] = {"hidden": False}
+    field["nonportable_extensions"] = [{"vendor_name": "LIGHTDASH", "data": {"hidden": False}}]
+    result = OssieToLightdashConverter().convert(OssieSemanticModel.model_validate(doc))
+    orders = _model(result.output, "orders")
+    assert _column(orders, "amount")["meta"]["dimension"]["hidden"] is True
+
+
+@pytest.mark.parametrize("scoped", [True, False])
+def test_metric_presentation_preserves_name_and_formula(scoped):
+    doc = _document().model_dump(by_alias=True, exclude_none=True)
+    metric = {
+        "name": "adjusted",
+        "display_name": "Adjusted amount",
+        "extended_metadata": {"hidden": True},
+        "expression": {"sql": "SUM(amount) + 1" if scoped else "SUM(orders.amount) + 1"},
+    }
+    doc["metrics"] = [] if scoped else [metric]
+    if scoped:
+        doc["datasets"][0]["metrics"] = [metric]
+    result = OssieToLightdashConverter().convert(OssieSemanticModel.model_validate(doc))
+    model = _model(result.output, "orders")
+    exported = model["meta"]["metrics"]["adjusted"]
+    assert exported["label"] == "Adjusted amount"
+    assert exported["hidden"] is True
+    assert exported["sql"] == "SUM(${TABLE}.amount) + 1"
+
+
+@pytest.mark.parametrize("hidden", [True, False])
+def test_native_visibility_without_portable_metadata_keeps_legacy_field_label(hidden):
+    doc = _document().model_dump(by_alias=True, exclude_none=True)
+    for item in (doc["datasets"][0]["fields"][0], doc["metrics"][0]):
+        item["nonportable_extensions"] = [
+            {"vendor_name": "LIGHTDASH", "data": {"label": "Native", "hidden": hidden}}
+        ]
+    result = OssieToLightdashConverter().convert(OssieSemanticModel.model_validate(doc))
+    orders = _model(result.output, "orders")
+    assert _column(orders, "order_date")["meta"]["dimension"] == {
+        "label": "Order date", "type": "date", "hidden": hidden,
+    }
+    assert _column(orders, "amount")["meta"]["metrics"]["total_amount"]["hidden"] is hidden
+
+
 def test_model_extension_cannot_override_validated_identity():
     document = _document()
     document.datasets[0] = document.datasets[0].model_copy(update={
@@ -215,6 +285,12 @@ def test_export_prefers_portable_sql_over_an_unrelated_vendor_dialect():
     [
         ("EXTRACT(DAYOFWEEK FROM d)", "EXTRACT(ISODOW FROM d)"),
         ("DATE_PART('DayOfWeek', d)", "DATE_PART('isodow', d)"),
+        ("EXTRACT(DAYOFYEAR FROM d)", "EXTRACT(DOY FROM d)"),
+        ("DATE_PART('DayOfYear', d)", "DATE_PART('doy', d)"),
+        ("EXTRACT(/* fiscal */ dayofyear FROM d) + DATE_PART('dayofweek', d)",
+         "EXTRACT(/* fiscal */ DOY FROM d) + DATE_PART('isodow', d)"),
+        ("vendor.date_part('dayofyear', d)", "vendor.date_part('dayofyear', d)"),
+        ("'EXTRACT(DAYOFYEAR FROM d)'", "'EXTRACT(DAYOFYEAR FROM d)'"),
         ("DATE_PART('dayofweek', d) + EXTRACT(dayofweek FROM d)",
          "DATE_PART('isodow', d) + EXTRACT(ISODOW FROM d)"),
         ("EXTRACT(/* fiscal */ DAYOFWEEK FROM d)", "EXTRACT(/* fiscal */ ISODOW FROM d)"),
@@ -223,10 +299,19 @@ def test_export_prefers_portable_sql_over_an_unrelated_vendor_dialect():
          "CASE WHEN d IS NULL THEN 'EXTRACT(DAYOFWEEK FROM d)' ELSE 'dayofweek' END"),
     ],
 )
-def test_postgres_portable_weekday_dimension(sql, expected):
+def test_postgres_portable_date_part_dimension(sql, expected):
     expr = {"sql": sql}
-    assert _export_weekday_dimension(expr, OssieDialect.POSTGRES) == expected
-    assert _export_weekday_dimension(expr, OssieDialect.ANSI_SQL) == sql
+    assert _export_date_part_dimension(expr, OssieDialect.POSTGRES) == expected
+    assert _export_date_part_dimension(expr, OssieDialect.ANSI_SQL) == sql
+
+
+@pytest.mark.parametrize("native", ["DATE_PART('doy', d) + 1", "DATE_PART('dayofyear', d)"])
+def test_postgres_explicit_expression_wins_over_portable_day_of_year(native):
+    expression = {
+        "sql": "EXTRACT(DAYOFYEAR FROM d)",
+        "nonportable_dialects": [{"dialect": "POSTGRES", "expression": native}],
+    }
+    assert _export_date_part_dimension(expression, OssieDialect.POSTGRES) == native
 
 
 def test_postgres_weekday_dialect_selection():
@@ -235,45 +320,56 @@ def test_postgres_weekday_dialect_selection():
         "sql": sql,
         "nonportable_dialects": [{"dialect": "OSSIE_SQL_2026", "expression": "wrong_column"}],
     }
-    assert _export_weekday_dimension(expr, OssieDialect.POSTGRES) == "EXTRACT(ISODOW FROM d)"
+    assert _export_date_part_dimension(expr, OssieDialect.POSTGRES) == "EXTRACT(ISODOW FROM d)"
     expr["nonportable_dialects"].append({"dialect": "POSTGRES", "expression": "EXTRACT(DOW FROM d)"})
-    assert _export_weekday_dimension(expr, OssieDialect.POSTGRES) == "EXTRACT(DOW FROM d)"
+    assert _export_date_part_dimension(expr, OssieDialect.POSTGRES) == "EXTRACT(DOW FROM d)"
 
 
-def test_postgres_preserves_weekday_in_a_warehouse_fallback():
-    sql = "EXTRACT(DAYOFWEEK FROM d)"
+@pytest.mark.parametrize("sql", ["EXTRACT(DAYOFWEEK FROM d)", "EXTRACT(DAYOFYEAR FROM d)"])
+def test_postgres_preserves_date_parts_in_a_warehouse_fallback(sql):
     expression = {"nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": sql}]}
-    assert _export_weekday_dimension(expression, OssieDialect.POSTGRES) == sql
+    assert _export_date_part_dimension(expression, OssieDialect.POSTGRES) == sql
 
 
-def _weekday_document(expression):
+def test_postgres_ignores_opaque_day_of_year_when_ansi_is_available():
+    expression = {
+        "nonportable_dialects": [
+            {"dialect": "OSSIE_SQL_2026", "expression": "EXTRACT(DAYOFYEAR FROM d)"},
+            {"dialect": "ANSI_SQL", "expression": "EXTRACT(YEAR FROM d)"},
+        ]
+    }
+    assert _export_date_part_dimension(expression, OssieDialect.POSTGRES) == "EXTRACT(YEAR FROM d)"
+
+
+def _date_part_document(expression):
     return OssieSemanticModel.model_validate({
         "version": "0.3.0.dev0",
         "name": "calendar",
         "datasets": [{"name": "events", "source": "public.events", "fields": [
             {"name": "d", "datatype": "Date", "dimension": {}, "expression": {"sql": "d"}},
-            {"name": "weekday", "datatype": "Integer", "dimension": {}, "expression": expression},
+            {"name": "date_part_value", "datatype": "Integer", "dimension": {}, "expression": expression},
         ]}],
     })
 
 
-def _export_weekday_dimension(expression, dialect):
-    document = _weekday_document(expression)
+def _export_date_part_dimension(expression, dialect):
+    document = _date_part_document(expression)
     model = OssieToLightdashConverter(dialect).convert(document).output["models"][0]
-    return _column(model, "weekday")["meta"]["dimension"]["sql"]
+    return _column(model, "date_part_value")["meta"]["dimension"]["sql"]
 
 
-def test_postgres_weekday_in_aggregate_input():
+@pytest.mark.parametrize(("part", "expected"), [("DAYOFWEEK", "ISODOW"), ("DAYOFYEAR", "DOY")])
+def test_postgres_date_part_in_aggregate_input(part, expected):
     document = OssieSemanticModel.model_validate({
         "version": "0.3.0.dev0",
         "name": "calendar",
         "datasets": [{"name": "events", "source": "public.events", "fields": [
             {"name": "d", "datatype": "Date", "dimension": {}, "expression": {"sql": "d"}},
         ]}],
-        "metrics": [{"name": "last_weekday", "expression": {"sql": "MAX(EXTRACT(DAYOFWEEK FROM events.d))"}}],
+        "metrics": [{"name": "max_part", "expression": {"sql": f"MAX(EXTRACT({part} FROM events.d))"}}],
     })
     model = OssieToLightdashConverter(OssieDialect.POSTGRES).convert(document).output["models"][0]
-    assert model["meta"]["metrics"]["last_weekday"]["sql"] == "EXTRACT(ISODOW FROM ${TABLE}.d)"
+    assert model["meta"]["metrics"]["max_part"]["sql"] == f"EXTRACT({expected} FROM ${{TABLE}}.d)"
 
 
 def _export_extraction(expression, dialect):
@@ -1865,3 +1961,121 @@ def test_simple_metric_uses_declared_column_spelling(scoped, field):
     assert _column(model, "amount")["meta"]["metrics"] == {"total": {"type": "sum"}}
     assert model["meta"]["metrics"] == {"physical": {"type": "sum", "sql": "${TABLE}.AMOUNT"}}
     assert not result.issues
+
+
+def _opaque_expression(*alternatives):
+    # On older SDKs the exact uppercase spelling is a supported legacy entry.
+    label = "ossie_sql_2026" if hasattr(OssieDialect, "OSSIE_SQL_2026") else "OSSIE_SQL_2026"
+    return OssieExpression(
+        nonportable_dialects=[
+            OssieDialectExpression(dialect=label, expression="wrong"),
+            *alternatives,
+        ]
+    )
+
+
+@pytest.mark.parametrize("native", [False, True])
+def test_opaque_only_field_and_metrics_are_omitted(native):
+    document = _document()
+    orders = document.datasets[0]
+    orders.fields.append(OssieField(name="unavailable", expression=_opaque_expression()))
+    document.datasets[0] = orders.model_copy(update={"metrics": [OssieMetric(name="local_metric", expression=_opaque_expression())]})
+    document = document.model_copy(update={"metrics": [OssieMetric(name="global_metric", expression=_opaque_expression())]})
+    converter = OssieToLightdashConverter()
+    result = converter.convert_models(document) if native else converter.convert(document)
+    model = result.output[0] if native else result.output["models"][0]
+    assert all(item["name"] != "unavailable" for item in model["dimensions" if native else "columns"])
+    assert "metrics" not in (model if native else model.get("meta", {}))
+    assert {
+        issue.element_name for issue in result.issues
+        if issue.issue_type is ConverterIssueType.NO_USABLE_DIALECT
+    } == {"unavailable", "local_metric", "global_metric"}
+
+
+@pytest.mark.parametrize(
+    "alternative,warning", [("ANSI_SQL", False), ("BIGQUERY", False), ("SNOWFLAKE", True)]
+)
+def test_opaque_entry_cannot_supply_a_fallback(alternative, warning):
+    document = _document()
+    document.datasets[0].fields[1] = OssieField(
+        name="status",
+        expression=_opaque_expression(
+            OssieDialectExpression(dialect=alternative, expression="LOWER(status)")
+        ),
+    )
+    result = OssieToLightdashConverter(OssieDialect.BIGQUERY).convert(document)
+    column = _column(_model(result.output, "orders"), "status")
+    assert column["meta"]["dimension"]["sql"] == "LOWER(status)"
+    assert any(
+        issue.issue_type is ConverterIssueType.DIALECT_UNAVAILABLE and issue.element_name == "status"
+        for issue in result.issues
+    ) is warning
+
+
+def test_omitted_field_does_not_leave_a_partial_key_join_or_dependent_metric():
+    document = _document()
+    orders = document.datasets[0]
+    orders.fields[-1] = OssieField(name="customer_id", expression=_opaque_expression())
+    document.datasets[0] = orders.model_copy(update={
+        "primary_key": ["order_date", "customer_id"],
+        "metrics": [OssieMetric(name="local_count", expression=_ansi("COUNT(customer_id)"))],
+    })
+    document.metrics.append(
+        OssieMetric(name="global_count", expression=_ansi("COUNT(orders.customer_id)"))
+    )
+    result = OssieToLightdashConverter().convert(document)
+    meta = _model(result.output, "orders")["meta"]
+    assert "primary_key" not in meta and "joins" not in meta
+    assert "global_count" not in meta["metrics"] and "local_count" not in meta["metrics"]
+    assert {
+        issue.element_name for issue in result.issues
+        if issue.issue_type is ConverterIssueType.FIELD_OMITTED
+    } == {"orders", "orders_to_customers", "local_count", "global_count"}
+
+
+@pytest.mark.parametrize("scoped", [True, False])
+def test_omitted_field_does_not_rebind_a_bare_metric_to_a_raw_column(scoped):
+    metric = OssieMetric(name="total", expression=_ansi("SUM(amount)"))
+    dataset = OssieDataset(
+        name="orders", source="public.orders",
+        fields=[OssieField(name="amount", expression=_opaque_expression())],
+        metrics=[metric] if scoped else [],
+    )
+    doc = OssieSemanticModel(name="billing", datasets=[dataset], metrics=[] if scoped else [metric])
+    result = OssieToLightdashConverter().convert(doc)
+    assert "metrics" not in _model(result.output, "orders").get("meta", {})
+    assert any(i.issue_type is ConverterIssueType.FIELD_OMITTED and i.element_name == "total" for i in result.issues)
+
+
+def test_omitted_field_keeps_an_exact_match_and_an_explicit_source_reference():
+    dataset = OssieDataset(
+        name="source", source="public.orders",
+        fields=[
+            OssieField(name="AMOUNT", expression=_ansi("net_amount")),
+            OssieField(name="amount", expression=_opaque_expression()),
+        ],
+        primary_key=["AMOUNT"],
+        metrics=[
+            OssieMetric(name="modeled", expression=_ansi("SUM(AMOUNT)")),
+            OssieMetric(name="physical", expression=_ansi("SUM(source.amount)")),
+        ],
+    )
+    result = OssieToLightdashConverter().convert(OssieSemanticModel(name="billing", datasets=[dataset]))
+    model = result.output["models"][0]
+    assert model["meta"]["primary_key"] == "AMOUNT"
+    assert _column(model, "AMOUNT")["meta"]["metrics"] == {"modeled": {"type": "sum"}}
+    assert model["meta"]["metrics"]["physical"]["sql"] == "${TABLE}.amount"
+
+
+def test_legacy_portable_entry_follows_the_sdk():
+    document = _document()
+    document.datasets[0].fields[1] = OssieField(
+        name="status",
+        expression=OssieExpression(nonportable_dialects=[
+            OssieDialectExpression(dialect="OSSIE_SQL_2026", expression="LOWER(status)"),
+            OssieDialectExpression(dialect="ANSI_SQL", expression="UPPER(status)"),
+        ]),
+    )
+    result = OssieToLightdashConverter(OssieDialect.BIGQUERY).convert(document)
+    expected = "LOWER(status)" if hasattr(OssieDialect, "OSSIE_SQL_2026") else "UPPER(status)"
+    assert _column(_model(result.output, "orders"), "status")["meta"]["dimension"]["sql"] == expected
