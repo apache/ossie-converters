@@ -71,10 +71,12 @@ TIME_KINDS = {"time", "date", "timestamp"}
 
 
 def _expr(text: str) -> dict:
-    # The same text under both labels: OSSIE_SQL_2026 is the spec's portable dialect; Sigma, Omni
-    # and ThoughtSpot read only ANSI_SQL and drop or fail on a metric without it.
-    return {"nonportable_dialects": [{"dialect": OSSIE_DIALECT, "expression": text},
-                         {"dialect": "ANSI_SQL", "expression": text}]}
+    # The text is the portable form (OSSIE_SQL_2026), so it goes into the top-level sql, the only
+    # place where the specification defines expression semantics. The ANSI_SQL copy stays until
+    # the GoodData and OrionBelt readers of the top-level sql are on main (apache/ossie-converters
+    # #360 and #655): on main, GoodData reads only the ANSI_SQL entry and OrionBelt only the
+    # nonportable_dialects. No OSSIE_SQL_2026 entry is written.
+    return {"sql": text, "nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": text}]}
 
 
 # Labels for ai_context.instructions, in order. Generated from agent_context (the structured

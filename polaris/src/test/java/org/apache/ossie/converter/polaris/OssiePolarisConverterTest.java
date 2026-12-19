@@ -144,6 +144,33 @@ class OssiePolarisConverterTest {
     }
 
     @Test
+    void testParseTopLevelSqlAsOssieSql2026() {
+        String yaml =
+                "version: \"0.3.0.dev0\"\n"
+                + "name: m\n"
+                + "datasets:\n"
+                + "  - name: orders\n"
+                + "    source: catalog.ns.orders\n"
+                + "    fields:\n"
+                + "      - name: total_amount\n"
+                + "        expression:\n"
+                + "          sql: quantity * unit_price\n"
+                + "      - name: order_id\n"
+                + "        expression:\n"
+                + "          sql: order_id\n";
+        OssieModel model = new OssieModelParser().parse(
+                new ByteArrayInputStream(yaml.getBytes(StandardCharsets.UTF_8)));
+
+        List<Field> fields = model.getSemanticModel().getDatasets().get(0).getFields();
+        DialectExpression computed = fields.get(0).getExpressions().get(0);
+        assertEquals("OSSIE_SQL_2026", computed.getDialect());
+        assertEquals("quantity * unit_price", computed.getExpression());
+        // A computed field written only as the portable sql is still reported as computed.
+        assertTrue(PolarisExporter.hasNonColumnExpression(fields.get(0)));
+        assertFalse(PolarisExporter.hasNonColumnExpression(fields.get(1)));
+    }
+
+    @Test
     void testParseTimeDimension() {
         OssieModelParser parser = new OssieModelParser();
         OssieModel model = parser.parse(

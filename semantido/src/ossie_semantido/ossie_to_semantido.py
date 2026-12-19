@@ -157,22 +157,29 @@ def _parse_source(source: str) -> tuple[str, Optional[str]]:
     return table, schema
 
 
+def _portable_expression(field: OssieField) -> str | None:
+    """The field's expression in a form this converter can read, or ``None``.
+
+    Only the top-level ``sql`` is portable (apache/ossie#872). Without it, the
+    ANSI_SQL entry is the fallback. An ``OSSIE_SQL_2026`` entry in
+    ``nonportable_dialects`` is opaque (apache/ossie#868) and is never read.
+    """
+    if field.expression.sql is not None:
+        return field.expression.sql
+    dialects = field.expression.nonportable_dialects or []
+    return next((d.expression for d in dialects if d.dialect == OssieDialect.ANSI_SQL), None)
+
+
 def _is_plain_column_ref(field: OssieField) -> bool:
     """True when the field's expression is just a reference to its column.
 
     semantido models a field as a bare SQLAlchemy ``Column``; it cannot carry a
     computed expression. A field whose expression is anything other than its own
     (optionally qualified) column name loses that logic, and a field with no
-    portable ``sql`` and no ANSI_SQL dialect at all cannot be represented either.
+    readable form (top-level ``sql`` or an ANSI_SQL entry) at all
+    cannot be represented either.
     """
-    expression = field.expression.sql or next(
-        (
-            d.expression
-            for d in field.expression.nonportable_dialects or []
-            if d.dialect == OssieDialect.ANSI_SQL
-        ),
-        None,
-    )
+    expression = _portable_expression(field)
     if expression is None:
         return False
     token = expression.strip().split(".")[-1].strip().strip('"').strip("`")

@@ -219,6 +219,79 @@ def test_portable_sql_only_expression_is_handled():
     }
 
 
+def _dialects(*entries):
+    return {
+        "nonportable_dialects": [
+            {"dialect": dialect, "expression": expression}
+            for dialect, expression in entries
+        ]
+    }
+
+
+def test_ossie_sql_2026_entry_alone_is_opaque():
+    # An OSSIE_SQL_2026 entry in nonportable_dialects is opaque (apache/ossie#868):
+    # with no top-level sql and no ANSI_SQL entry the field has no readable form.
+    document = _doc(
+        "t",
+        "t",
+        [
+            _field("id", expression={"sql": "id"}),
+            _field(
+                "amount",
+                expression=_dialects(("OSSIE_SQL_2026", "amount")),
+            ),
+        ],
+    )
+    result = ossie_to_semantido_source(document)
+    assert _issues_of(result, ConverterIssueType.NON_ANSI_EXPRESSION_DROPPED) == {
+        "t.amount"
+    }
+
+
+def test_ossie_sql_2026_entry_does_not_override_the_ansi_entry():
+    # The opaque OSSIE_SQL_2026 entry is not read, so a plain ANSI_SQL entry
+    # decides and nothing is dropped.
+    document = _doc(
+        "t",
+        "t",
+        [
+            _field("id", expression={"sql": "id"}),
+            _field(
+                "email_lower",
+                datatype="String",
+                expression=_dialects(
+                    ("ANSI_SQL", "email_lower"), ("OSSIE_SQL_2026", "LOWER(email)")
+                ),
+            ),
+        ],
+    )
+    result = ossie_to_semantido_source(document)
+    assert _issues_of(result, ConverterIssueType.NON_ANSI_EXPRESSION_DROPPED) == set()
+
+
+def test_top_level_sql_is_authoritative_over_dialect_entries():
+    # Guard: a plain top-level sql decides, whatever the dialect entries say.
+    document = _doc(
+        "t",
+        "t",
+        [
+            _field("id", expression={"sql": "id"}),
+            _field(
+                "amount",
+                expression={
+                    "sql": "amount",
+                    "nonportable_dialects": [
+                        {"dialect": "OSSIE_SQL_2026", "expression": "LOWER(amount)"},
+                        {"dialect": "ANSI_SQL", "expression": "LOWER(amount)"},
+                    ],
+                },
+            ),
+        ],
+    )
+    result = ossie_to_semantido_source(document)
+    assert _issues_of(result, ConverterIssueType.NON_ANSI_EXPRESSION_DROPPED) == set()
+
+
 # --- registry hardening ----------------------------------------------------
 
 
