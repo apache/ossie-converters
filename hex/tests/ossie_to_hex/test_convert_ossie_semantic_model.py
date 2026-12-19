@@ -457,3 +457,23 @@ def test_key_and_metric_use_final_dimension_id(ctx: ExportContext) -> None:
     assert model.dimensions[0].unique is True
     assert model.measures[0].func_sql == "SUM(${amount_2})"
     assert [p.code for p in ctx.problems] == ["identifier-collision"]
+
+
+def test_relationship_columns_with_different_case(
+    ctx: ExportContext, orders: OssieDataset, customers: OssieDataset
+) -> None:
+    relationship = Quick.relationship(
+        "order_customer", "orders", "customers", ["CUSTOMER_ID"], ["ID"]
+    )
+    sales = Quick.semantic_model("sales", [orders, customers], [], [relationship])
+
+    load_ossie_namespace(sales, ctx=ctx)
+    project = convert_ossie_semantic_model(sales, ctx=ctx)
+
+    model = _model_by_id(project.resources, "orders")
+    assert model is not None
+    # These references should resolve to orders.customer_id and customers.id.
+    assert model.relations == []
+    assert problems_snapshot(ctx.problems) == snapshot(
+        "[ERROR] Unable to resolve field orders.CUSTOMER_ID to a Hex ID"
+    )
