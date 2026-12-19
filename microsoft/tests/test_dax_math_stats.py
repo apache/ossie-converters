@@ -15,7 +15,7 @@
 # specific language governing permissions and limitations
 # under the License.
 
-"""Tests for the DAX math and counting functions added with EVEN, ISO.CEILING, SQRTPI and
+"""Tests for the DAX math and counting functions added with EVEN, ODD, ISO.CEILING, SQRTPI and
 COUNTAX, and the refusals that keep the rest of the numeric long tail exact.
 
 Each translation is checked against the value the DAX reference gives for it, and where
@@ -60,6 +60,22 @@ def _parses_everywhere(sql):
     [
         ("EVEN(3)", "2 * SIGN(3) * CEIL(CAST(ABS(3) AS DOUBLE) / 2)"),
         ("EVEN(-1.5)", "2 * SIGN(-1.5) * CEIL(CAST(ABS(-1.5) AS DOUBLE) / 2)"),
+        (
+            "ODD(3)",
+            "(CASE WHEN MOD(CEIL(ABS(3)), 2) = 1 THEN CEIL(ABS(3)) ELSE CEIL(ABS(3)) + 1 END)"
+            " * CASE WHEN 3 < 0 THEN -1 ELSE 1 END",
+        ),
+        (
+            "ODD(-1.5)",
+            "(CASE WHEN MOD(CEIL(ABS(-1.5)), 2) = 1 THEN CEIL(ABS(-1.5)) ELSE CEIL(ABS(-1.5)) + 1"
+            " END) * CASE WHEN -1.5 < 0 THEN -1 ELSE 1 END",
+        ),
+        (
+            "ODD(SUM('Sales'[Amount]))",
+            "(CASE WHEN MOD(CEIL(ABS(COALESCE(SUM(Sales.Amount), 0))), 2) = 1 THEN"
+            " CEIL(ABS(COALESCE(SUM(Sales.Amount), 0))) ELSE CEIL(ABS(COALESCE(SUM(Sales.Amount),"
+            " 0))) + 1 END) * CASE WHEN COALESCE(SUM(Sales.Amount), 0) < 0 THEN -1 ELSE 1 END",
+        ),
         ("ISO.CEILING(4.42)", "CEIL(4.42)"),
         ("ISO.CEILING(4.42, 1)", "CEIL(4.42)"),
         ("SQRTPI(2)", "SQRT(2 * PI())"),
@@ -80,6 +96,17 @@ def test_translates_the_new_functions_in_measures(dax, sql):
     ("dax", "sql"),
     [
         ("EVEN([Qty])", "2 * SIGN(qty) * CEIL(CAST(ABS(qty) AS DOUBLE) / 2)"),
+        (
+            "ODD([Qty])",
+            "(CASE WHEN MOD(CEIL(ABS(qty)), 2) = 1 THEN CEIL(ABS(qty)) ELSE CEIL(ABS(qty)) + 1 END)"
+            " * CASE WHEN qty < 0 THEN -1 ELSE 1 END",
+        ),
+        (
+            "ODD([Amount])",
+            "(CASE WHEN MOD(CEIL(ABS(COALESCE(amount, 0))), 2) = 1"
+            " THEN CEIL(ABS(COALESCE(amount, 0))) ELSE CEIL(ABS(COALESCE(amount, 0))) + 1 END)"
+            " * CASE WHEN COALESCE(amount, 0) < 0 THEN -1 ELSE 1 END",
+        ),
         ("ISO.CEILING([Qty])", "CEIL(qty)"),
         ("ISO.CEILING([Qty], 1.0)", "CEIL(qty)"),
         ("SQRTPI(ABS([Qty]))", "SQRT(ABS(qty) * PI())"),
@@ -106,9 +133,36 @@ def test_even_composes_under_multiplication_with_parentheses():
 # --- refusals -------------------------------------------------------------------
 
 
-def test_odd_is_refused_because_its_value_at_zero_is_not_in_the_reference():
-    _, reason = translate_measure("ODD(3)", resolve)
-    assert "ODD(0)" in reason
+@pytest.mark.parametrize(
+    ("dax", "kind_text"),
+    [('ODD("a")', "text"), ("ODD(DATE(2026, 12, 18))", "date")],
+)
+def test_odd_of_a_text_or_date_value_is_refused(dax, kind_text):
+    sql, reason = translate_measure(dax, resolve)
+    assert sql is None
+    assert reason == f"arithmetic or comparison on a {kind_text} value is a later tier"
+
+
+def test_odd_of_a_text_or_date_column_is_refused():
+    columns = {
+        "Name": RowColumn("name", None, "text"),
+        "Joined": RowColumn("joined", None, "date"),
+    }
+    for dax, kind_text in (("ODD([Name])", "text"), ("ODD([Joined])", "date")):
+        sql, reason = translate_column(dax, "Orders", columns)
+        assert sql is None
+        assert reason == f"arithmetic or comparison on a {kind_text} value is a later tier"
+
+
+def test_nested_odd_past_the_size_limit_is_refused_not_fatal():
+    # Each ODD repeats its argument about four times, so a chain of a few levels is over the
+    # fragment limit and is refused with that reason; a 2000-level chain is refused for depth.
+    sql, reason = translate_measure("ODD(" * 6 + "3" + ")" * 6, resolve)
+    assert sql is None
+    assert "too large to translate exactly" in reason
+    sql, reason = translate_measure("ODD(" * 2000 + "3" + ")" * 2000, resolve)
+    assert sql is None
+    assert reason == "the expression is too deeply nested to translate"
 
 
 def test_atan2_is_refused_because_its_reference_page_does_not_exist():
@@ -247,6 +301,51 @@ def test_even_executes_to_the_documented_values_on_integers():
     measure, reason = translate_measure("EVEN(3)", resolve)
     assert reason is None
     assert connection.execute(f"SELECT {measure}").fetchone()[0] == 4
+
+
+#: ODD of each value as Power BI returns it (DAX query view, 2026-12-18; log in
+#: msft/catalog/verified_in_power_bi.md). BLANK counts as 0, so ODD(BLANK()) is 1, not BLANK.
+ODD_POWER_BI = [
+    (0, 1), (0.4, 1), (1, 1), (-1, -1), (2, 3), (-2, -3), (3, 3), (1.0000001, 3),
+    (2.5, 3), (-0.4, -1), (-1.5, -3), (None, 1),
+]
+
+
+def test_odd_executes_to_the_power_bi_values_on_sqlite():
+    sql, reason = translate_column("ODD([Amount])", "Orders", COLUMNS)
+    assert reason is None
+    connection = sqlite3.connect(":memory:")
+    connection.execute("CREATE TABLE Orders (id INTEGER, amount REAL)")
+    connection.executemany(
+        "INSERT INTO Orders VALUES (?, ?)", [(i, v) for i, (v, _) in enumerate(ODD_POWER_BI)]
+    )
+    rows = connection.execute(f"SELECT {sql} FROM Orders ORDER BY id").fetchall()
+    assert [r[0] for r in rows] == [expected for _, expected in ODD_POWER_BI]
+
+
+def test_odd_executes_to_the_power_bi_values_on_duckdb():
+    duckdb = pytest.importorskip(
+        "duckdb", reason="duckdb is not a converter dependency; runs where it is installed"
+    )
+    sql, reason = translate_column("ODD([Amount])", "Orders", COLUMNS)
+    assert reason is None
+    connection = duckdb.connect()
+    connection.execute("CREATE TABLE Orders (id INTEGER, amount DOUBLE)")
+    connection.executemany(
+        "INSERT INTO Orders VALUES (?, ?)", [(i, v) for i, (v, _) in enumerate(ODD_POWER_BI)]
+    )
+    rows = connection.execute(f"SELECT {sql} FROM Orders ORDER BY id").fetchall()
+    assert [r[0] for r in rows] == [expected for _, expected in ODD_POWER_BI]
+
+
+def test_sumx_of_odd_counts_a_blank_row_as_one():
+    # Power BI: SUMX over the rows 1, BLANK, 3 of ODD gives 5 (the BLANK row contributes 1).
+    sql, reason = translate_measure("SUMX('Sales', ODD('Sales'[Qty]))", resolve)
+    assert reason is None
+    connection = sqlite3.connect(":memory:")
+    connection.execute("CREATE TABLE Sales (Qty INTEGER)")
+    connection.executemany("INSERT INTO Sales VALUES (?)", [(1,), (None,), (3,)])
+    assert connection.execute(f"SELECT {sql} FROM Sales").fetchone()[0] == 5
 
 
 def test_iso_ceiling_rounds_toward_positive_infinity():

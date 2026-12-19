@@ -184,7 +184,10 @@ OBML, but are not interpreted by other Ossie consumers:
   to Ossie roundtrip stays lossless. A `LOSSY:` warning is raised for each such
   metric because it is **not queryable through OBML**. SQL expressions in the
   `ANSI_SQL`, `OSSIE_SQL_2026`, `SNOWFLAKE`, `DATABRICKS`, `CLICKHOUSE`, `POSTGRES`, `REDSHIFT`, and `TRINO`
-  dialects are all read on import.
+  dialects are all read on import. The portable top-level `sql` is read first: a metric
+  or field that has one uses it, as `OSSIE_SQL_2026`, even when an `ANSI_SQL` copy sits
+  beside it. A field's column code comes from `sql`, else from its `ANSI_SQL` entry, else
+  from its first dialect entry. A document without a top-level `sql` is read as before.
 
 Ossie v0.1.x inputs are accepted on read via a legacy normalization shim; output
 targets Ossie **v0.3.0.dev0**.

@@ -28,6 +28,10 @@ from sqlglot.errors import SqlglotError
 
 from ossie import (
     OssieCardinality,
+    OssieDefaultAggregation,
+    OssieDesiredDirection,
+    OssieFieldExtendedMetadata,
+    OssieMetricExtendedMetadata,
     OssieNonportableExtension,
     OssieDataType,
     OssieDataset,
@@ -39,10 +43,17 @@ from ossie import (
     OssieMetric,
     OssieRelationship,
     OssieSemanticModel,
+    OssieTimeGranularity,
     OssieVendor,
 )
 from ossie_dbt.converter_issues import ConverterIssue, ConverterIssueType, ConverterResult
-from ossie_dbt.expression_utils import _is_constant_expr, column_span, is_portable_sql, replace_columns_in_sql
+from ossie_dbt.expression_utils import (
+    PORTABLE_SQL_READER,
+    _is_constant_expr,
+    column_span,
+    is_portable_sql,
+    replace_columns_in_sql,
+)
 from ossie_dbt.filter_utils import _collect_filter_templates, _render_metric_filter
 from ossie_dbt.ratio_helpers import unchanged_ratio_helpers
 
@@ -280,14 +291,17 @@ class MSIToOssieConverter:
                     agg_time_extension = {"agg_time_dimension": binding}
             # Measure annotations declare aggregate result types, including on generated metrics.
             # Preserve recognized annotations without validating SQL/type compatibility.
+            metric_extended, metric_meta_keys = self._metric_extended_metadata_from_meta(metric.config)
             ossie_metrics.append(
                 OssieMetric(
                     name=metric.name,
                     expression=self._make_expression(expr, generated_ratio=metric.type is MetricType.RATIO),
+                    display_name=metric.label,
                     description=metric.description,
                     datatype=self._resolve_datatype(metric.datatype, metric.config),
+                    extended_metadata=metric_extended,
                     nonportable_extensions=self._with_dbt_extension(
-                        self._custom_extensions_from_meta(metric.config),
+                        self._custom_extensions_from_meta(metric.config, strip_keys=metric_meta_keys),
                         agg_time_extension,
                     ),
                 )
@@ -372,15 +386,24 @@ class MSIToOssieConverter:
     def _convert_dimension(self, dim: Dimension) -> OssieField:
         expr = dim.expr if dim.expr is not None else dim.name
         is_time = dim.type is DimensionType.TIME
+        extended, meta_keys = self._field_extended_metadata_from_meta(dim.config)
+        categorization_label = self._categorization_label_from_meta(dim.config)
 
         return OssieField(
             name=dim.name,
             expression=self._make_expression(expr),
             dimension=OssieDimension(is_time=is_time),
-            label=dim.label,
+            # dbt `label` is a display name; Ossie `label` is categorization (apache/ossie#287).
+            display_name=dim.label,
+            label=categorization_label,
             description=dim.description,
             datatype=self._resolve_datatype(dim.datatype, dim.config),
-            nonportable_extensions=self._custom_extensions_from_meta(dim.config),
+            extended_metadata=extended,
+            nonportable_extensions=self._custom_extensions_from_meta(
+                dim.config,
+                strip_keys=meta_keys,
+                strip_ossie_label=categorization_label is not None,
+            ),
         )
 
     @staticmethod
@@ -406,46 +429,184 @@ class MSIToOssieConverter:
 
     def _convert_entity(self, entity: Entity) -> OssieField:
         expr = entity.expr if entity.expr is not None else entity.name
+        extended, meta_keys = self._field_extended_metadata_from_meta(entity.config)
+        categorization_label = self._categorization_label_from_meta(entity.config)
 
         return OssieField(
             name=entity.name,
             expression=self._make_expression(expr),
-            label=entity.label,
+            display_name=entity.label,
+            label=categorization_label,
             description=entity.description,
             datatype=self._resolve_datatype(None, entity.config),
-            nonportable_extensions=self._custom_extensions_from_meta(entity.config),
+            extended_metadata=extended,
+            nonportable_extensions=self._custom_extensions_from_meta(
+                entity.config,
+                strip_keys=meta_keys,
+                strip_ossie_label=categorization_label is not None,
+            ),
         )
 
     def _convert_measure(self, measure: Measure) -> OssieField:
         expr = measure.expr if measure.expr is not None else measure.name
+        extended, meta_keys = self._field_extended_metadata_from_meta(measure.config)
+        categorization_label = self._categorization_label_from_meta(measure.config)
 
         return OssieField(
             name=measure.name,
             expression=self._make_expression(expr),
-            label=measure.label,
+            display_name=measure.label,
+            label=categorization_label,
             description=measure.description,
             datatype=self._resolve_datatype(None, measure.config),
-            nonportable_extensions=self._custom_extensions_from_meta(measure.config),
+            extended_metadata=extended,
+            nonportable_extensions=self._custom_extensions_from_meta(
+                measure.config,
+                strip_keys=meta_keys,
+                strip_ossie_label=categorization_label is not None,
+            ),
         )
+
+    @staticmethod
+    def _categorization_label_from_meta(config: Optional[SemanticLayerElementConfig]) -> Optional[str]:
+        """Ossie categorization `label` stashed under `config.meta.ossie.label` on import."""
+        if config is None or not config.meta:
+            return None
+        ossie_meta = config.meta.get("ossie")
+        if not isinstance(ossie_meta, dict):
+            return None
+        label = ossie_meta.get("label")
+        return label if isinstance(label, str) and label else None
+
+    @staticmethod
+    def _enum_or_none(enum_cls: Any, value: Any) -> Any:
+        if not isinstance(value, str):
+            return None
+        try:
+            return enum_cls(value)
+        except ValueError:
+            return None
+
+    @classmethod
+    def _group_labels_from_meta(cls, meta: Dict[str, Any]) -> Tuple[Optional[List[str]], frozenset[str]]:
+        """Merge `group_labels` and `group_label` without dropping either.
+
+        A list under `group_labels` is the base. A string `group_label` is appended
+        when it is not already in that list. Only keys that were actually consumed are
+        returned for stripping; a non-string `group_label` stays in the stash.
+        """
+        labels: List[str] = []
+        consumed: set[str] = set()
+        raw_labels = meta.get("group_labels")
+        if isinstance(raw_labels, list) and all(isinstance(item, str) and item for item in raw_labels):
+            labels.extend(raw_labels)
+            consumed.add("group_labels")
+        elif raw_labels is not None:
+            # Malformed list: do not treat group_label as a substitute; leave both in the stash.
+            return None, frozenset()
+        group_label = meta.get("group_label")
+        if isinstance(group_label, str) and group_label:
+            if group_label not in labels:
+                labels.append(group_label)
+            consumed.add("group_label")
+        if not labels:
+            return None, frozenset()
+        return labels, frozenset(consumed)
+
+    @classmethod
+    def _field_extended_metadata_from_meta(
+        cls, config: Optional[SemanticLayerElementConfig]
+    ) -> Tuple[Optional[OssieFieldExtendedMetadata], frozenset[str]]:
+        """Lift portable presentation keys from `config.meta` into `extended_metadata` (ossie#287)."""
+        if config is None or not config.meta:
+            return None, frozenset()
+        meta = config.meta
+        lifted: Dict[str, Any] = {}
+        keys: set[str] = set()
+        if "hidden" in meta:
+            if isinstance(meta["hidden"], bool):
+                lifted["hidden"] = meta["hidden"]
+                keys.add("hidden")
+        group_labels, group_keys = cls._group_labels_from_meta(meta)
+        if group_labels is not None:
+            lifted["group_labels"] = group_labels
+            keys |= set(group_keys)
+        default_aggregation = cls._enum_or_none(OssieDefaultAggregation, meta.get("default_aggregation"))
+        if default_aggregation is not None:
+            lifted["default_aggregation"] = default_aggregation
+            keys.add("default_aggregation")
+        default_time_granularity = cls._enum_or_none(
+            OssieTimeGranularity, meta.get("default_time_granularity")
+        )
+        if default_time_granularity is not None:
+            lifted["default_time_granularity"] = default_time_granularity
+            keys.add("default_time_granularity")
+        if not lifted:
+            return None, frozenset()
+        return OssieFieldExtendedMetadata(**lifted), frozenset(keys)
+
+    @classmethod
+    def _metric_extended_metadata_from_meta(
+        cls, config: Optional[SemanticLayerElementConfig]
+    ) -> Tuple[Optional[OssieMetricExtendedMetadata], frozenset[str]]:
+        """Lift portable presentation keys from metric `config.meta` into `extended_metadata`."""
+        if config is None or not config.meta:
+            return None, frozenset()
+        meta = config.meta
+        lifted: Dict[str, Any] = {}
+        keys: set[str] = set()
+        if "hidden" in meta:
+            if isinstance(meta["hidden"], bool):
+                lifted["hidden"] = meta["hidden"]
+                keys.add("hidden")
+        group_labels, group_keys = cls._group_labels_from_meta(meta)
+        if group_labels is not None:
+            lifted["group_labels"] = group_labels
+            keys |= set(group_keys)
+        desired_direction = cls._enum_or_none(OssieDesiredDirection, meta.get("desired_direction"))
+        if desired_direction is not None:
+            lifted["desired_direction"] = desired_direction
+            keys.add("desired_direction")
+        if not lifted:
+            return None, frozenset()
+        return OssieMetricExtendedMetadata(**lifted), frozenset(keys)
 
     @staticmethod
     def _custom_extensions_from_meta(
         config: Optional[SemanticLayerElementConfig],
+        *,
+        strip_keys: frozenset[str] = frozenset(),
+        strip_ossie_label: bool = False,
     ) -> Optional[List[OssieNonportableExtension]]:
         """Carry a non-empty MSI `config.meta` dict across as one Ossie `nonportable_extensions` entry.
 
         `config.meta` is otherwise silently dropped at this boundary (#42). It goes under a
         `meta` key, mirroring dbt's own `config`, so Ossie -> dbt can tell it apart from
         `DBT` entries that hold other dbt config, such as `materialized` or `tags`.
+
+        Keys lifted into first-class `extended_metadata` / `display_name` are omitted here so
+        portable presentation is not duplicated in the DBT stash (same approach as microsoft#492).
+        `config.meta.ossie.label` is stripped only when it was lifted onto a field's Ossie `label`.
         """
         if config is None or not config.meta:
+            return None
+        meta = {key: value for key, value in config.meta.items() if key not in strip_keys}
+        if strip_ossie_label:
+            ossie_meta = meta.get("ossie")
+            if isinstance(ossie_meta, dict) and "label" in ossie_meta:
+                ossie_meta = {key: value for key, value in ossie_meta.items() if key != "label"}
+                if ossie_meta:
+                    meta["ossie"] = ossie_meta
+                else:
+                    meta.pop("ossie", None)
+        if not meta:
             return None
         # YAML-parsed meta can hold datetime.date, which extension data rejects.
         # The JSON round trip with default=str keeps those values as strings.
         return [
             OssieNonportableExtension(
                 vendor_name=OssieVendor.DBT.value,
-                data=json.loads(json.dumps({"meta": config.meta}, default=str)),
+                data=json.loads(json.dumps({"meta": meta}, default=str)),
             )
         ]
 
@@ -722,7 +883,11 @@ class MSIToOssieConverter:
         when it is not one expression, holds a query, alias, aggregate, window or star, names a
         column of another relation, or has a column that no field reads and none can be added for.
         """
-        reader = self._sql_reader()
+        dialect_reader = self._sql_reader()
+        portable = is_portable_sql(sql)
+        # Portable Ossie SQL is read as is_portable_sql read it: a dialect's own reader can take the
+        # unit of DATEDIFF(DAY, a, b) for a column.
+        reader = PORTABLE_SQL_READER if portable else dialect_reader
         try:
             statements = sqlglot.parse(sql, read=reader)
         except SqlglotError:
@@ -734,19 +899,24 @@ class MSIToOssieConverter:
             return sql
 
         dataset_sql = exp.to_identifier(dataset.name).sql(dialect=reader)
-        may_add_fields = is_portable_sql(sql) or (
-            self._dialect not in (None, OssieDialect.ANSI_SQL, "OSSIE_SQL_2026") and reader == self._dialect.lower()
+        may_add_fields = portable or (
+            self._dialect not in (None, OssieDialect.ANSI_SQL, "OSSIE_SQL_2026")
+            and dialect_reader == self._dialect.lower()
         )
         # Resolve against a copy, so that an input left as written adds no field.
         resolved = list(fields)
         replacements: dict[tuple[int, int], str] = {}
-        # Depth-first, so that added fields follow the order of the input.
-        for column in tree.find_all(exp.Column, bfs=False):
+        columns: list[tuple[tuple[int, int], exp.Column]] = []
+        for column in tree.find_all(exp.Column):
             if column.db or column.catalog or (column.table and column.table != dataset.name):
                 return sql
             span = column_span(column)
             if span is None:
                 return sql
+            columns.append((span, column))
+        # In the order they are written, so that added fields follow the input: the tree puts the
+        # end of DATEDIFF(day, started_at, ended_at) before its start.
+        for span, column in sorted(columns, key=lambda item: item[0]):
             source_sql = column.this.sql(dialect=reader)
             count = len(resolved)
             name = self._field_for_source(dataset, resolved, source_sql, column.name)
