@@ -322,6 +322,11 @@ def _additional_members(data, native_format):
     raise ContentError(f"no native inspector for {native_format}")
 
 
+def _join_column(name):
+    """Escape literal backslashes and the separator in a left=right inventory entry."""
+    return name.replace("\\", "\\\\").replace("=", "\\=")
+
+
 def compare_inventory(before, after):
     """Named structural evidence, not an assertion of general SQL equivalence.
 
@@ -363,7 +368,7 @@ def compare_inventory(before, after):
                     "relationship",
                     rel["from"],
                     rel["to"],
-                    *[f"{a}={b}" for a, b in pairs],
+                    *[f"{_join_column(a)}={_join_column(b)}" for a, b in pairs],
                     rel.get("cardinality", "ManyToOne"),
                 )
             ] += 1
