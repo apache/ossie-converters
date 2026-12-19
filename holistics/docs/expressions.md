@@ -39,7 +39,8 @@ A `@sql` body interpolates through `{{ ... }}`.
 | Form | Names | Becomes |
 |---|---|---|
 | `{{ #SOURCE.column }}` | a column of this model's relation | the column name |
-| `{{ field }}` | another dimension of the same model | `<dataset>.<field>` |
+| `{{ field }}` in a dimension body | another dimension of the same model | that dimension's own expression, inlined |
+| `{{ field }}` in a measure body | a dimension of the same model | `<dataset>.<field>` |
 | `{{ field }}` where `field` is a measure | a measure of the same model | the metric's own name |
 
 A measure is the one reference that is not dataset-qualified, because a measure becomes a root-level Ossie
@@ -76,30 +77,34 @@ An omitted `definition` is a default rather than a missing value. AML fills it w
   columns its query returns rather than against a table.
 - Omitting it is common. Most dimensions in the Holistics AMQL test corpus do.
 
-### Why a sibling reference is qualified
+### A sibling dimension is inlined
 
-A `{{ field }}` names another AML field in the same model, and that field becomes an Ossie field in the same
-dataset, so the reference travels as `dataset.field` in a dimension body and a measure body alike.
+A `{{ field }}` names another AML field in the same model. What it becomes depends on the body it sits in.
 
-- `ecommerce_users.age` is `extract(year from age({{ birth_date }}))` and becomes
-  `extract(year from age(ecommerce_users.birth_date))`.
-- `ecommerce_orders.last_created_at` is `{{ created_at }}` under `aggregation_type: max` and becomes
-  `MAX(ecommerce_orders.created_at)`.
+**In a dimension body**, it becomes that dimension's own expression. An Ossie field expression refers to the
+columns of its dataset's source, and the specification does not support one that refers to another field
+(spec.md, Name Resolution). Holistics compiles `{{ field }}` by pasting in the referenced dimension's body,
+so the converter does the same, in parentheses when the body is more than a name:
 
-A bare name would be right only by accident. An AML field usually shares its name with the column it reads,
-which makes `birth_date` look like it would resolve on its own, and AML does not require the two to match.
-`dimension created_at { definition: @sql {{ #SOURCE.sign_up_at }} }` is a field named `created_at` over a
-column named `sign_up_at`, so a bare `created_at` would name a column that does not exist.
+- `ecommerce_users.age` is `extract(year from age({{ birth_date }}))`. `birth_date` is
+  `{{ #SOURCE.birth_date }}`, so `age` becomes `extract(year from age(birth_date))`.
+- `ecommerce_users.age_bucket` is `FLOOR({{ age }} / 10)` and becomes
+  `FLOOR((extract(year from age(birth_date))) / 10)`.
 
-The shipped examples read the same way. `customer.customer_full_name` in
-`examples/tpcds_semantic_model.yaml` is `c_first_name || ' ' || c_last_name`, where the field `c_first_name`
-has the expression `c_first_name`, so the bare name could be either. The metric expressions settle it, and
-they qualify: `SUM(store_sales.ss_ext_sales_price) / COUNT(DISTINCT customer.c_customer_sk)`.
+A bare `{{ field }}` name would be right only by accident. An AML field usually shares its name with the
+column it reads, which makes `birth_date` look like it would resolve on its own, and AML does not require the
+two to match. `dimension created_at { definition: @sql {{ #SOURCE.sign_up_at }} }` is a field named
+`created_at` over a column named `sign_up_at`, so a bare `created_at` would name a column that does not exist.
+Inlining reads the referenced body, so it resolves to `sign_up_at`.
 
-Referencing also beats inlining. Inlining would copy the referenced field's body into every dependent
-expression, so one warehouse-specific body spreads across many and an edit to the referenced field stops
-reaching them. The specification points the same way: its "Not Supported in Expressions" table answers both
-subqueries and CTEs with "use field references instead".
+Inlining copies the body into each dependent field, so the converter stashes the AML body, raises
+`HOLISTICS_SIBLING_INLINED`, and the reverse path writes `{{ field }}` back while the expression is unchanged.
+A `{{ field }}` naming a dimension whose body is AQL, or one that closes a reference cycle, has no SQL to inline
+and stays `<dataset>.<field>`.
+
+**In a measure body**, it stays a reference. A measure becomes an Ossie metric, and a metric expression
+refers to fields, so `ecommerce_orders.last_created_at`, `{{ created_at }}` under `aggregation_type: max`,
+becomes `MAX(ecommerce_orders.created_at)`.
 
 ## Where the dialect comes from
 

@@ -27,6 +27,7 @@ structured issue at conversion time, listed under [Issue codes](#issue-codes).
 | A query body using Holistics template syntax | Detected and carried unresolved, never resolved. **ERROR severity** | The dataset's `source` is not runnable SQL. A consumer must resolve it through Holistics or drop the dataset |
 | `RangeRelationship` and `ManyToManyRelationship` | Neither has an Ossie form. **WARNING severity**, one issue per relationship | Both carry an AQL `match` rather than column pairs, which is why no column mapping exists. The payload is stashed on the document and the reverse path rebuilds it, so a consumer reading Ossie sees the two datasets as unrelated while the round trip keeps the join |
 | A relationship `where` filter | A `RelationshipFilter` restricts the join condition. No Ossie equivalent | The join widens to every matching row, so a consumer counts rows Holistics excludes. **WARNING severity** |
+| A dimension body referencing another dimension (`{{ field }}`) | An Ossie field expression cannot refer to another field. **INFO severity** | The referenced dimension's body is inlined, as Holistics compiles it, so a consumer reading Ossie sees the computation repeated in each dependent field. The AML body is stashed and the reverse path writes `{{ field }}` back while the expression is unchanged. See [expressions](expressions.md#a-sibling-dimension-is-inlined) |
 | A `QueryModel` becoming a query in `source` | `source` is one string, so a consumer reads the text to tell a query from a table reference. **WARNING severity** | Whether a given target reads it as a query depends on that target. See below |
 
 These are the reverse path's, writing AML from Ossie.
@@ -61,6 +62,7 @@ reasoning behind the ones that need it.
 | `HOLISTICS_PARAM_DROPPED` | WARNING | A model declares params, stashed rather than carried |
 | `HOLISTICS_QUERY_SOURCE` | WARNING | A `QueryModel` becomes a query in `source` |
 | `HOLISTICS_RELATIONSHIP_FILTER` | WARNING | A relationship carries a `where` filter |
+| `HOLISTICS_SIBLING_INLINED` | INFO | A dimension body references another dimension, whose body is inlined because an Ossie field cannot refer to a field |
 | `HOLISTICS_UNSUPPORTED_RELATIONSHIP` | WARNING | A range or many-to-many relationship, stashed on the document |
 | `HOLISTICS_UNKNOWN_DATATYPE` | WARNING | An AML type outside the data type table |
 | `HOLISTICS_UNRESOLVED_QUERY_TEMPLATE` | ERROR | A query body uses Holistics template syntax |

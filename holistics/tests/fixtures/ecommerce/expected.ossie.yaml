@@ -177,25 +177,29 @@ datasets:
     expression:
       nonportable_dialects:
       - dialect: BIGQUERY
-        expression: extract(year from age(ecommerce_users.birth_date))
+        expression: extract(year from age(birth_date))
     datatype: Decimal
     nonportable_extensions:
     - vendor_name: HOLISTICS
       data:
         _v: 1
+        definition: extract(year from age({{ birth_date }}))
+        inlined_as: extract(year from age(birth_date))
         label: Age
         type: number
   - name: age_bucket
     expression:
       nonportable_dialects:
       - dialect: BIGQUERY
-        expression: FLOOR(ecommerce_users.age / 10)
+        expression: FLOOR((extract(year from age(birth_date))) / 10)
     datatype: Decimal
     nonportable_extensions:
     - vendor_name: HOLISTICS
       data:
         _v: 1
+        definition: FLOOR({{ age }} / 10)
         hidden: true
+        inlined_as: FLOOR((extract(year from age(birth_date))) / 10)
         label: Age Bucket
         type: number
   - name: signup_month
