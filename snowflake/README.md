@@ -47,13 +47,10 @@ The original bare `-i` / `-o` form remains an alias for `ossie-to-snowflake`.
 
 ## Expression dialects
 
-The exporter prefers a `SNOWFLAKE` entry, the portable `sql`, an `ANSI_SQL`
-entry, and a tagged `OSSIE_SQL_2026` entry, in that order. The portable `sql`
-is the `OSSIE_SQL_2026` expression: it may stand alone, with no dialect
-entries, and it wins over the legacy `ANSI_SQL` and `OSSIE_SQL_2026` entries.
-The exporter then translates supported `BIGQUERY` field and metric expressions
-to Snowflake SQL using SQLGlot. Untranslatable expressions are skipped with a
-warning.
+The exporter prefers a `SNOWFLAKE` entry, top-level `sql`, then `ANSI_SQL`.
+It ignores opaque `OSSIE_SQL_2026` entries in `nonportable_dialects`. If none
+of the preferred forms is available, it translates supported `BIGQUERY` SQL
+with SQLGlot. Fields and metrics without usable SQL are skipped with a warning.
 
 ## Data Type Mapping
 
@@ -125,7 +122,7 @@ declare a column as `PRIMARY KEY` or `UNIQUE`, not both.
 Successful BigQuery-to-Snowflake expression translations emit a warning for each
 field or metric. A translation that parses successfully can still change results,
 including failed-cast behavior and NULL handling; review the generated SQL before use.
-Existing Snowflake, ANSI_SQL and OSSIE_SQL_2026 alternatives retain their precedence
+Snowflake, top-level `sql` and ANSI_SQL expressions retain their precedence
 and do not produce this translation warning.
 
 On import, table-scoped metrics are lifted to model scope and their column

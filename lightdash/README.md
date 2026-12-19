@@ -143,7 +143,9 @@ format stores in the extension (`sql_filter`, `group_details`,
 | `field` without `dimension` (measure-only) | `columns[].meta.dimension.hidden: true`. A hidden column is the closest Lightdash equivalent of a field that is not for grouping. It keeps its `type`, `label`, and `ai_hint`. |
 | `field.datatype` | `meta.dimension.type`: `String` to `string`; `Integer`, `Decimal`, and `Float` to `number`; `Date` to `date`; `DateTime` and `DateTimeTz` to `timestamp`; `Boolean` to `boolean`; `Time` and `Opaque` to `string`. On import, `number` becomes `Decimal`. |
 | `field.dimension.is_time` | `time_intervals: OFF` corresponds to an explicit `is_time: false` on a temporal column. Otherwise the marker is not carried. A non-temporal time axis, such as a year stored as `Integer`, has no Lightdash equivalent. |
-| `field.label` / `.description` | `meta.dimension.label` / column `description`. |
+| `field.display_name` / `.description` | `meta.dimension.label` / column `description`. The label falls back to `field.label`. |
+| `metric.display_name` | Metric `label`. Field and metric references still use their declared names. |
+| Field or metric `extended_metadata.hidden` | Dimension or metric `hidden`. Measure-only fields always stay hidden as dimensions. For other fields and metrics, an explicit Lightdash `hidden` setting wins, even when `extended_metadata.hidden` is absent. Otherwise the exporter uses the portable value if set and leaves visibility to Lightdash by default. |
 | `field.expression` (when it differs from the column name) | `meta.dimension.sql`. `dataset.col` corresponds to `${TABLE}.col`. |
 | `metric.name` | Lightdash scopes metric names per model and Ossie per semantic model, so the Ossie name is Lightdash's field ID, `<model>_<metric>` (`orders_total_amount`). The bare name is stored in the extension and restored on export. An Ossie metric with no extension exports under its name with any `<model>_` prefix removed. |
 | `metric.datatype` | Derived on import: `Integer` for counts, `Decimal` for numeric aggregates over a `number` column, the column's type for `min` and `max`, and the declared type for `boolean`, `string`, `date`, and `timestamp` metrics. |
@@ -156,7 +158,7 @@ format stores in the extension (`sql_filter`, `group_details`,
 | Model meta without Ossie vocabulary (`label`, `hidden`, `sql_filter`, `group_details`, `default_time_dimension`, `required_filters`, `order_fields_by`) and column meta outside `dimension` and `metrics` (`additional_dimensions`) | Stored in the dataset's or field's `LIGHTDASH` extension (column meta under `column_meta`) and restored on export. Other consumers don't read them. |
 | Bare column names in Lightdash SQL (`SUM(budget_use)`) | Qualified with the dataset when they name one of the model's columns, outside string literals and function names. The extension also records the model under `model`, so an expression that names no dataset can be placed on export. |
 | `${TABLE}.col`, `${col}`, and `${other_model.col}` in Lightdash SQL | `dataset.col` and `other_model.col`. `${alias.col}` is rewritten to the aliased model. `${metric}` is replaced by that metric's expression. |
-| Lightdash presentation attributes (`label`, `format`, `round`, `compact`, `group_label`, `hidden`) | `nonportable_extensions` with `vendor_name: LIGHTDASH`. The lowercase name from earlier documents is still read. On export, the extension data is merged into the generated definition. Structural keys are protected and can't be overridden: `sql` and `label` on dimensions, `sql` and `description` on metrics, `type` and `percentile` on metrics whose expression is a recognized aggregation, and `join` and `sql_on` on joins. |
+| Lightdash presentation attributes (`label`, `format`, `round`, `compact`, `group_label`, `hidden`) | `nonportable_extensions` with `vendor_name: LIGHTDASH`. The lowercase name from earlier documents is still read. On export, the extension data is merged into the generated definition. Structural keys are protected and can't be overridden: `sql` on dimensions, the legacy `field.label` when `display_name` is absent, `sql` and `description` on metrics, `type` and `percentile` on metrics whose expression is a recognized aggregation, and `join` and `sql_on` on joins. |
 
 ## Dialects
 
@@ -172,11 +174,18 @@ top-level `sql`, and the export reads it back.
 `tests/test_portability.py` checks this for the M0-M3 measurements of
 [apache/ossie#576](https://github.com/apache/ossie/issues/576).
 
-`export --dialect` selects that dialect when an expression offers it, then
-the top-level `sql`, then `ANSI_SQL`. A `nonportable_dialects` entry labelled
-`OSSIE_SQL_2026` is opaque ([apache/ossie#868](https://github.com/apache/ossie/pull/868)),
-so the export does not read it. When none of these is present, the export
-takes the first dialect offered and reports `DIALECT_UNAVAILABLE`.
+`export --dialect` selects that dialect when offered, followed by top-level
+`sql`. SDKs that still define `OssieDialect.OSSIE_SQL_2026` also accept that
+legacy entry before falling back to `ANSI_SQL`. Newer SDKs treat the entry
+as opaque and skip it. If none of the preferred forms is present, export uses
+the first remaining dialect and reports `DIALECT_UNAVAILABLE`. With no usable
+expression it omits the field or metric and reports `NO_USABLE_DIALECT`.
+It reports `FIELD_OMITTED` when skipping a primary key, generated join or
+metric that references an omitted field.
+
+With `export --dialect POSTGRES`, division in top-level `sql` uses a numeric
+factor to keep the fractional part of integer quotients. For example, `5 / 2`
+gives `2.5`. Explicit PostgreSQL expressions keep their original arithmetic.
 
 The import qualifies bare column references with SQLGlot's parser for the
 selected warehouse dialect, without reformatting the SQL. Cast types, date
@@ -185,10 +194,23 @@ are unchanged. A reference inside a nested query keeps its own scope. If
 parsing fails, the SQL keeps its bare names and a `COLUMN_QUALIFICATION_SKIPPED`
 issue identifies the field or metric. Review that expression manually.
 
-For `export --dialect POSTGRES`, the converter rewrites top-level
-`EXTRACT(DAYOFWEEK FROM d)` and `DATE_PART('dayofweek', d)` to use
-PostgreSQL's `isodow` part (Monday = 1, Sunday = 7). An explicit PostgreSQL
-expression still wins. Warehouse expressions keep their original text.
+For `export --dialect POSTGRES`, `EXTRACT` and `DATE_PART` in top-level
+`sql` use `ISODOW` for `DAYOFWEEK` (Monday = 1, Sunday = 7) and `DOY` for
+`DAYOFYEAR` (1–366). An explicit PostgreSQL expression still wins.
+Warehouse expressions keep their original text.
+
+With the same option, portable calls to `YEAR`, `QUARTER`, `MONTH`, `DAY`, `DAYOFYEAR`,
+`HOUR`, `MINUTE` and `SECOND` in top-level `sql` use `EXTRACT`. For example,
+`DAYOFYEAR(d)` becomes `EXTRACT(DOY FROM d)`. `SECOND(d)` uses
+`FLOOR(EXTRACT(SECOND FROM d))` to discard fractional seconds.
+
+With `export --dialect POSTGRES`, portable `ROUND(x, d)` casts the value to
+unbounded `NUMERIC` because PostgreSQL has no two-argument floating-point
+overload. One-argument calls and explicit PostgreSQL expressions are unchanged.
+
+For PostgreSQL, portable `GREATEST` and `LEAST` return NULL when any input
+is NULL. Explicit PostgreSQL expressions keep native behavior. Calls with
+random values or unknown functions are left alone to avoid evaluating them twice.
 
 ## Input shape
 
@@ -232,9 +254,17 @@ document won't see.
 or the dataset-scoped `SUM(AMOUNT)` can bind to a field declared as `amount`.
 The exporter tries the exact name first, then a unique case-insensitive match.
 An explicit `SUM(source.AMOUNT)` still reads the underlying column.
-On import, a field named `source` hides that qualifier. If a raw column
-would require it, the importer keeps the metric at model scope and reports
-`SOURCE_FIELD_COLLISION` because the metric may read the calculated dimension.
+On import, when a calculated dimension is also named `amount`, a model metric
+over `${TABLE}.amount` uses `source.amount` at dataset scope. For example,
+`SUM(${TABLE}.amount) + 1` becomes `SUM(source.amount) + 1`. A reference to
+`${amount}` alone still uses the dimension. On export, `SUM(DISTINCT ...)` and
+`AVG(DISTINCT ...)` over source columns keep their SQL as `number` metrics
+when there are no Lightdash `distinct_keys`.
+
+When a field named `source` hides the qualifier, the importer skips the metric
+and reports `SOURCE_FIELD_COLLISION`. It reports `SOURCE_METRIC_UNSUPPORTED`
+and skips expressions that cannot safely use dataset scope, including mixed
+references, windows, subqueries and model metrics that inline a source metric.
 
 **Scope of metric names.** Lightdash scopes metric names per model and Ossie
 per semantic model, and most Lightdash projects have a `count` on several
@@ -354,7 +384,7 @@ only), `JOIN_TARGET_UNKNOWN`, `METRIC_FILTER_NOT_PORTABLE`,
 
 On export: `CROSS_DATASET_METRIC_DROPPED`, `FIELD_REFERENCE_UNJOINED`,
 `TIME_ROLE_NOT_REPRESENTABLE`, `DIMENSION_TYPE_DEFAULTED`,
-`COLUMN_META_NOT_REPRESENTABLE`, `CATALOG_MODEL_MISSING`, `DIALECT_UNAVAILABLE`,
+`COLUMN_META_NOT_REPRESENTABLE`, `CATALOG_MODEL_MISSING`, `DIALECT_UNAVAILABLE`, `NO_USABLE_DIALECT`, `FIELD_OMITTED`,
 `RELATIONSHIP_COLUMNS_MISMATCHED`, `FOREIGN_EXTENSION_IGNORED`,
 `METRIC_NAME_COLLISION`.
 

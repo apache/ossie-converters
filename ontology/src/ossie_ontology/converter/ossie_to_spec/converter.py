@@ -89,7 +89,7 @@ class OssieToSpecConverter:
             description=model.description,
             ai_context=model.ai_context,
             requires=[f.raw_expr for f in ont.requires] or None,
-            ontology=_convert_ontology_concepts(ont),
+            concepts=_convert_ontology_concepts(ont),
             ontology_mappings=ontology_mappings or None,
             annotations=model.annotations,
             prefixes=model.prefixes or None,
@@ -148,7 +148,7 @@ def _convert_concept(
     extends = [p.name for p in concept.extends] if concept.extends else None
 
     return OssieConceptComponent(
-        concept=concept.name,
+        name=concept.name,
         type=OssieConceptType(concept.type.value),
         description=concept.description,
         extends=extends,

@@ -63,6 +63,10 @@ The same conversions are available from Python as
 
 ## Mapping
 
+Field and metric export skips opaque `OSSIE_SQL_2026` entries in
+`nonportable_dialects`. When one is the only entry and there is no top-level
+`sql`, export reports an error naming the field or metric.
+
 | Ossie | Auto Ontology |
 |---|---|
 | Dataset | Term representing one catalog table |
@@ -71,6 +75,21 @@ The same conversions are available from Python as
 | Computed field | SQL attribute |
 | Metric | Custom analysis |
 | Relationship | Join and foreign keys, from the many side; one join per pair of tables |
+
+When you change the single join key between two datasets on a round trip,
+the converter updates the metric join if the stored SQL matches the query
+it generated for the original key. It preserves a native `WHERE` filter when
+that is the only added outer clause, even if the filter contains a nested
+`UNION`. Check any references to the old key in the filter itself.
+
+If the stored SQL starts with the original generated query but adds an
+extra `JOIN`, an `ON` condition, or an outer clause such as `GROUP BY`,
+`HAVING`, `ORDER BY`, `LIMIT` or `UNION`, the converter preserves the entire
+SQL and issues a `UserWarning` naming the metric. For example, changing
+the relationship from buyer to payer can leave a grouped metric counting
+buyers. Review its join before importing. Reformatted SQL and ambiguous
+join paths can prevent detection, so review those manually even if there
+is no warning.
 
 ## Loading into Auto Ontology
 
@@ -91,6 +110,10 @@ The instance needs a connection for every database in the document.
 ## Limitations
 
 - Each Auto Ontology term must represent exactly one table.
+- Unquoted field names in primary keys, unique keys and relationship columns
+  match without regard to case. For example, if field `buyer` reads
+  `customer_id`, a join on `BUYER` uses `customer_id`. Ambiguous matches
+  raise an error. Unmatched physical column names still pass through.
 - Auto Ontology keeps one join per pair of tables and records foreign keys one
   column pair at a time. When several Ossie relationships link the same two
   tables, one keeps the join (the one in the embedded native document, else
@@ -99,6 +122,9 @@ The instance needs a connection for every database in the document.
   relationships into different target columns come back as one relationship
   that needs all their column pairs to match, and a relationship whose column
   pairs all belong to a wider one between the same tables does not come back.
+- If a field originally read a column of the same name, changing that field
+  updates the generated metric projection and its column references. A
+  trailing native filter still refers to the columns it originally named.
 - Auto Ontology display names become `snake_case` identifiers; the original
   names are kept as synonyms.
 - `ai_context`, dimensions, synonyms and custom extensions have no

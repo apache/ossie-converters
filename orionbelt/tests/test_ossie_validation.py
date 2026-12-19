@@ -225,7 +225,7 @@ def test_a_non_string_name_does_not_hide_a_dataset_reference(schema_path):
 
 
 def test_a_non_string_concept_name_is_reported_not_raised():
-    ontology = {"ontology": [{"concept": {"name": ["Party"]}} for _ in range(2)]}
+    ontology = {"concepts": [{"name": ["Party"]} for _ in range(2)]}
 
     result = validate_ossie_ontology(ontology)
 
@@ -283,7 +283,7 @@ def test_a_name_repeated_three_times_is_reported_once(schema_path, kind, code):
 
 
 def test_a_concept_repeated_three_times_is_reported_once():
-    ontology = {"ontology": [{"concept": {"name": "Party"}} for _ in range(3)]}
+    ontology = {"concepts": [{"name": "Party"} for _ in range(3)]}
 
     result = validate_ossie_ontology(ontology)
 
@@ -294,11 +294,11 @@ def test_a_concept_repeated_three_times_is_reported_once():
 def test_duplicate_concepts_still_resolve_as_defined_references():
     """Collecting concept names up front must not change reference integrity."""
     ontology = {
-        "ontology": [
-            {"concept": {"name": "Party"}},
-            {"concept": {"name": "Party"}},
+        "concepts": [
+            {"name": "Party"},
+            {"name": "Party"},
             {
-                "concept": {"name": "Order"},
+                "name": "Order",
                 "relationships": [
                     {"name": "placed_by", "roles": [{"concept": "Party"}]}
                 ],

@@ -236,19 +236,19 @@ resources:
   - id: store_sales_to_date
     target: date_dim
     type: many_to_one
-    join_sql: ss_sold_date_sk = ${store_sales_to_date}.d_date_sk
+    join_sql: ${ss_sold_date_sk} = ${store_sales_to_date.d_date_sk}
   - id: store_sales_to_customer
     target: customer
     type: many_to_one
-    join_sql: ss_customer_sk = ${store_sales_to_customer}.c_customer_sk
+    join_sql: ${ss_customer_sk} = ${store_sales_to_customer.c_customer_sk}
   - id: store_sales_to_item
     target: item
     type: many_to_one
-    join_sql: ss_item_sk = ${store_sales_to_item}.i_item_sk
+    join_sql: ${ss_item_sk} = ${store_sales_to_item.i_item_sk}
   - id: store_sales_to_store
     target: store
     type: many_to_one
-    join_sql: ss_store_sk = ${store_sales_to_store}.s_store_sk
+    join_sql: ${ss_store_sk} = ${store_sales_to_store.s_store_sk}
 - id: date_dim
   description: Date dimension with calendar attributes
   base_sql_table: tpcds.public.date_dim
@@ -711,4 +711,71 @@ def test_sql_only_expressions_are_converted(tmp_path: Path) -> None:
         "foo * 2",
     ]
     assert [measure.name for measure in resource.measures] == ["Total"]
+    assert problems_snapshot(problems, include_causes=True) == snapshot("")
+
+
+def test_hidden_fields_and_metrics_are_internal(tmp_path: Path) -> None:
+    model = {
+        "version": "0.3.0.dev0",
+        "name": "hidden",
+        "datasets": [
+            {
+                "name": "orders",
+                "source": "public.orders",
+                "fields": [
+                    {
+                        "name": "amount",
+                        "datatype": "Decimal",
+                        "expression": {"sql": "amount"},
+                    },
+                    {
+                        "name": "refund_amount",
+                        "datatype": "Decimal",
+                        "expression": {"sql": "refund_amount"},
+                        "extended_metadata": {"hidden": True},
+                    },
+                ],
+            }
+        ],
+        "metrics": [
+            {
+                "name": "total_amount",
+                "datatype": "Decimal",
+                "expression": {"sql": "SUM(orders.amount)"},
+            },
+            {
+                "name": "total_refunds",
+                "datatype": "Decimal",
+                "expression": {"sql": "SUM(orders.refund_amount)"},
+                "extended_metadata": {"hidden": True},
+            },
+        ],
+    }
+    source = tmp_path / "model.yml"
+    source.write_text(dump_yaml(model), encoding="utf-8")
+
+    project, problems = convert_ossie_to_hex(source)
+
+    assert project is not None
+    assert hex_project_snapshot(project) == snapshot("""\
+name: hidden
+dialect: snowflake
+resources:
+- id: orders
+  base_sql_table: public.orders
+  dimensions:
+  - id: amount
+    type: number
+    expr_sql: amount
+  - id: refund_amount
+    type: number
+    expr_sql: refund_amount
+    visibility: internal
+  measures:
+  - id: total_amount
+    func_sql: SUM(${amount})
+  - id: total_refunds
+    func_sql: SUM(${refund_amount})
+    visibility: internal
+""")
     assert problems_snapshot(problems, include_causes=True) == snapshot("")

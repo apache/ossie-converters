@@ -17,14 +17,14 @@
 
 version: 0.3.0.dev0
 name: Sample model with concept ref in mapping formula
-ontology:
-  - concept: PaymentId
+concepts:
+  - name: PaymentId
     type: ValueType
     extends: [Integer]
-  - concept: Amount
+  - name: Amount
     type: ValueType
     extends: [Decimal]
-  - concept: CashPayment
+  - name: CashPayment
     type: EntityType
     identify_by: [paymentId]
     relationships:

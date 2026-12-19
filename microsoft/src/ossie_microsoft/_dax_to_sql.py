@@ -130,14 +130,20 @@ number)`` (base 10 when omitted, ``LOG10``); ``INT`` -> ``FLOOR``; ``TRUNC`` and
 result takes the sign of the divisor, -> ``n - d * FLOOR(CAST(n AS DOUBLE) / d)`` (the
 documented identity; SQL ``MOD`` takes the sign of the dividend); ``EVEN``, which rounds
 away from zero to an even integer, -> ``2 * SIGN(x) * CEIL(CAST(ABS(x) AS DOUBLE) / 2)``;
+``ODD``, which rounds away from zero to an odd integer, -> the odd integer above
+``CEIL(ABS(x))`` times a sign factor ``CASE WHEN x < 0 THEN -1 ELSE 1 END``; a BLANK argument
+reads as 0 (``COALESCE(x, 0)``; Power BI gives ``ODD(BLANK())`` = 1), so a nullable argument
+is translated too;
 ``ISO.CEILING(x)``, and ``ISO.CEILING(x, 1)``, -> ``CEIL(x)``; and ``SQRTPI(x)`` ->
 ``SQRT(x * PI())``. ``MOD``, ``QUOTIENT`` and ``EVEN`` force true division so an engine
-that truncates integer division gives the same result. Their domains are checked too,
-because DAX and SQL disagree outside them: ``SQRT`` and ``SQRTPI`` need a number known not
-to be negative, ``LN``, ``LOG10`` and ``LOG`` a number known to be positive (and a base
-that is a positive literal other than 1), and ``POWER`` a positive base or a positive
-whole-number literal exponent. "Known" means the sign follows from the expression: a
-literal, ``ABS(...)``, or a variable bound to one. Anything else is refused.
+that truncates integer division gives the same result. ``MOD`` and ``QUOTIENT`` are
+translated only for a nonzero literal divisor, signed or not, because DAX raises an error for
+a zero divisor where SQL engines return NULL. The domains of the other functions
+are checked too, because DAX and SQL disagree outside them: ``SQRT`` and ``SQRTPI`` need a
+number known not to be negative, ``LN``, ``LOG10`` and ``LOG`` a number known to be positive
+(and a base that is a positive literal other than 1), and ``POWER`` a positive base or a
+positive whole-number literal exponent. "Known" means the sign follows from the expression:
+a literal, ``ABS(...)``, or a variable bound to one. Anything else is refused.
 
 and text functions, again only for arguments that can never be BLANK (a text literal,
 ``COALESCE(x, "")``, a column that is not nullable), for the same reason: ``LEFT`` /
@@ -193,8 +199,9 @@ of its own table (row context). The same rules apply, plus:
   would round or truncate it. Overflow of the 64-bit range is not modelled.
 * Refused: an aggregate (in a calculated column it ranges over the whole table, which a
   field expression cannot express), a measure reference (evaluated with context
-  transition), a column of another table (needs ``RELATED``, a later tier), and a column
-  that is not text, number, boolean, date or datetime (a later tier). A ``dateTime``
+  transition), a column of another table (needs ``RELATED``, which the specification does
+  not define yet), and a column that is not text, number, boolean, date or datetime (a later
+  tier). A ``dateTime``
   column with a date-only format string is a date, as on import.
 
 Fixed-decimal rounding (not reproduced)
@@ -231,6 +238,8 @@ What is refused (and why, so the refusal is defensible)
   form), and ``AVERAGEA`` / ``MINA`` / ``MAXA`` (text counts as 0, ``TRUE`` as 1).
 * The ``/`` operator over anything but a non-zero literal: DAX returns Infinity or
   NaN when dividing by zero or BLANK, which has no portable form (``DIVIDE`` does).
+* ``MOD`` and ``QUOTIENT`` over a divisor that is not a nonzero literal: DAX raises an
+  error for a zero divisor, and SQL engines return NULL for it.
 * ``DIVIDE`` with an alternate result, ``^``, and ``-`` applied to an expression: later
   tiers.
 * ``SWITCH`` matching a value (``SWITCH(x, 1, "a", ...)``): how BLANK matches a value is
@@ -265,8 +274,8 @@ What is refused (and why, so the refusal is defensible)
   ``_SEMANTIC_MISMATCH``, ``_MATH_REFUSED``, ``_LONG_TAIL_REFUSED``, ``_TEXT_REFUSED``,
   ``_DATE_REFUSED`` and ``_CONTEXT_REFUSED``. These win over a ``PORTABLE`` verdict.
 * A column that is not fully qualified as ``Table[Column]``, a column that does not
-  resolve to exactly one dataset field, and a table or column name that would need
-  SQL quoting.
+  resolve to exactly one dataset field, and a calculated column reading a source
+  column that is not a simple identifier. A reserved word is quoted, not refused.
 
 One reading is shared with ``_sql_to_dax`` rather than settled by the specification:
 ``OSSIE_SQL_2026`` division is taken to be true division, as DAX division is.
@@ -282,6 +291,7 @@ import datetime
 import re
 from dataclasses import dataclass, replace
 
+from ._common import sql_identifier
 from ._dax_catalog import refusal_reason
 from ._dax_parser import (
     Binary,
@@ -381,7 +391,10 @@ TRANSLATED_FUNCTIONS = frozenset(_AGGREGATES) | frozenset(
     "EOMONTH", "DATEDIFF", "WEEKDAY",
 } | frozenset(("COUNT", "DISTINCTCOUNT", "MEDIAN", "PERCENTILE.INC", "STDEV.S", "VAR.S")) | (
     frozenset(("SUMX", "AVERAGEX", "MINX", "MAXX", "COUNTX", "MEDIANX", "PERCENTILEX.INC",
-               "STDEVX.S", "VARX.S"))) | frozenset(("EVEN", "ISO.CEILING", "SQRTPI", "COUNTAX"))
+               "STDEVX.S", "VARX.S"))) | frozenset(
+        ("EVEN", "ODD", "ISO.CEILING", "SQRTPI", "COUNTAX")) | (
+    frozenset(("ISEVEN", "ISODD", "ISNUMBER", "ISNUMERIC", "ISTEXT", "ISSTRING", "ISNONTEXT",
+               "ISLOGICAL", "ISBOOLEAN")))
 
 # A simple identifier: a letter or underscore, then letters, digits, underscores.
 _IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
@@ -582,7 +595,8 @@ class _Translator:
             if node.table.upper() != self.row_table.upper():
                 raise _RefusedError(
                     f"'{node.table}'[{node.column}] is a column of another table; reading "
-                    "it from a calculated column needs RELATED, a later tier"
+                    "it from a calculated column needs RELATED, which the Apache Ossie "
+                    "specification does not define yet"
                 )
             return self.row_column(node.column)
         if isinstance(node, Column):
@@ -646,6 +660,10 @@ class _Translator:
             raise _RefusedError(_TEXT_REFUSED[node.name])
         if node.name in _DATE_FUNCTIONS:
             return getattr(self, _DATE_FUNCTIONS[node.name])(node, variables)
+        if node.name in _INFO_FUNCTIONS:
+            return getattr(self, _INFO_FUNCTIONS[node.name])(node, variables)
+        if node.name in _INFO_REFUSED:
+            raise _RefusedError(_INFO_REFUSED[node.name])
         if node.name in _LONG_TAIL_REFUSED:
             raise _RefusedError(_LONG_TAIL_REFUSED[node.name])
         if node.name in _DATE_REFUSED:
@@ -662,18 +680,10 @@ class _Translator:
                 "only an aggregate over one fully qualified column (Table[Column]) is translated"
             )
         column = node.args[0]
-        resolved = self.resolve(column.table, column.column)
-        if resolved is None:
-            raise _RefusedError(
-                f"column '{column.table}'[{column.column}] does not resolve to exactly one "
-                "dataset field"
-            )
-        dataset, field, datatype = resolved
-        if not _is_simple_identifier(dataset) or not _is_simple_identifier(field):
-            raise _RefusedError("a dataset or field name needing SQL quoting is a later tier")
+        field, kind = self.resolve_column(column)
         # A count is a number; the other aggregates take the type of their column.
-        kind = _NUM if node.name in _COUNTS else _column_kind(datatype)
-        text = self.filtered(_AGGREGATES[node.name].format(f"{dataset}.{field}"), column.table,
+        kind = _NUM if node.name in _COUNTS else kind
+        text = self.filtered(_AGGREGATES[node.name].format(field), column.table,
                              node.name)
         return _Sql(text, _ATOM, nullable=True, kind=kind)
 
@@ -684,6 +694,10 @@ class _Translator:
             raise _RefusedError(
                 f"{function} is translated only over one fully qualified column (Table[Column])"
             )
+        return self.resolve_column(column)
+
+    def resolve_column(self, column):
+        """Resolve a DAX column to a qualified SQL field reference and its kind."""
         resolved = self.resolve(column.table, column.column)
         if resolved is None:
             raise _RefusedError(
@@ -691,9 +705,7 @@ class _Translator:
                 "dataset field"
             )
         dataset, field, datatype = resolved
-        if not _is_simple_identifier(dataset) or not _is_simple_identifier(field):
-            raise _RefusedError("a dataset or field name needing SQL quoting is a later tier")
-        return f"{dataset}.{field}", _column_kind(datatype)
+        return f"{sql_identifier(dataset)}.{sql_identifier(field)}", _column_kind(datatype)
 
     def column_aggregate(self, node):
         template, accepted, result = _COLUMN_AGGREGATES[node.name]
@@ -789,19 +801,12 @@ class _Translator:
         if node.table.upper() != self.iter_table.upper():
             raise _RefusedError(
                 f"'{node.table}'[{node.column}] is a column of another table than the "
-                f"iterated '{self.iter_table}'; reading it needs RELATED, a later tier"
+                f"iterated '{self.iter_table}'; reading it needs RELATED, which the Apache "
+                "Ossie specification does not define yet"
             )
-        resolved = self.resolve(node.table, node.column)
-        if resolved is None:
-            raise _RefusedError(
-                f"column '{node.table}'[{node.column}] does not resolve to exactly one "
-                "dataset field"
-            )
-        dataset, field, datatype = resolved
-        if not _is_simple_identifier(dataset) or not _is_simple_identifier(field):
-            raise _RefusedError("a dataset or field name needing SQL quoting is a later tier")
+        field, kind = self.resolve_column(node)
         self.reads += 1
-        return _Sql(f"{dataset}.{field}", _ATOM, nullable=True, kind=_column_kind(datatype))
+        return _Sql(field, _ATOM, nullable=True, kind=kind)
 
     def divide(self, node, variables):
         if len(node.args) == 3:
@@ -990,6 +995,101 @@ class _Translator:
             raise _RefusedError("ISBLANK of a boolean is a later tier")
         return _Sql(f"{_wrap(value, _ADD)} IS NULL", _CMP, False, _BOOL)
 
+    # --- information functions ----------------------------------------------------
+
+    def _info_argument(self, node, variables):
+        if len(node.args) != 1:
+            raise _RefusedError(f"{node.name} takes exactly one argument")
+        return self.translate(node.args[0], variables)
+
+    def _info_refusal(self, node, kind):
+        if kind == _UNTYPED:
+            return _RefusedError(
+                f"{node.name} over a column whose type the model does not give is not "
+                "translated (its answer for that value cannot be checked)"
+            )
+        return _RefusedError(
+            f"{node.name} of a {kind} value is not translated (DAX's answer for it is not "
+            "documented)"
+        )
+
+    def parity(self, node, variables):
+        """ISEVEN and ISODD: the parity of TRUNC(x, 0), as DAX truncates a non-integer first.
+
+        The result is TRUE or FALSE for every number, so no BLANK is produced; the argument
+        is refused if it may be BLANK, because DAX's answer for BLANK is not documented.
+        Whether MOD is negative for a negative dividend does not matter: only zero is tested.
+        """
+        if len(node.args) != 1:
+            raise _RefusedError(f"{node.name} takes exactly one argument")
+        value = self.number(node.args[0], variables)
+        if value.nullable:
+            raise _RefusedError(
+                f"{node.name} of a value that may be BLANK: its BLANK behaviour is not "
+                "documented (wrap the argument in COALESCE(x, 0) to translate it)"
+            )
+        test = "= 0" if node.name == "ISEVEN" else "<> 0"
+        return _Sql(f"MOD(TRUNC({value.text}, 0), 2) {test}", _CMP, False, _BOOL)
+
+    def _folded(self, before, text):
+        """The constant a type test folds to. Its argument's column drops out of the SQL,
+        so the reads the argument made are undone: an iterator whose row expression then
+        reads no column is refused, as SUMX('Sales', 1) is."""
+        self.reads = before
+        return _Sql(text, _ATOM, False, _BOOL)
+
+    def is_number(self, node, variables):
+        """ISNUMBER / ISNUMERIC: TRUE for a number, FALSE otherwise (the DAX reference's
+        wording, which covers BLANK), so a nullable number is TRUE when it is not BLANK."""
+        before = self.reads
+        value = self._info_argument(node, variables)
+        if value.kind == _NUM:
+            if value.nullable:
+                return _Sql(f"{_wrap(value, _ADD)} IS NOT NULL", _CMP, False, _BOOL)
+            return self._folded(before, "TRUE")
+        if value.kind in (_TEXT, _BOOL, _BLANK):
+            return self._folded(before, "FALSE")
+        raise self._info_refusal(node, value.kind)
+
+    def is_text(self, node, variables):
+        """ISTEXT / ISSTRING: TRUE for text, including the empty string, and FALSE for BLANK
+        (the DAX reference's example says so explicitly)."""
+        before = self.reads
+        value = self._info_argument(node, variables)
+        if value.kind == _TEXT:
+            if value.nullable:
+                return _Sql(f"{_wrap(value, _ADD)} IS NOT NULL", _CMP, False, _BOOL)
+            return self._folded(before, "TRUE")
+        if value.kind in (_NUM, _BOOL, _DATE, _DATETIME, _TIME, _DATETIME_TZ, _BLANK):
+            return self._folded(before, "FALSE")
+        raise self._info_refusal(node, value.kind)
+
+    def is_nontext(self, node, variables):
+        """ISNONTEXT: TRUE for anything that is not text, BLANK included, and FALSE for text
+        (the DAX reference: "blank cells are not text"; an empty string is text)."""
+        before = self.reads
+        value = self._info_argument(node, variables)
+        if value.kind == _TEXT:
+            if value.nullable:
+                return _Sql(f"{_wrap(value, _ADD)} IS NULL", _CMP, False, _BOOL)
+            return self._folded(before, "FALSE")
+        if value.kind in (_NUM, _BOOL, _DATE, _DATETIME, _TIME, _DATETIME_TZ, _BLANK):
+            return self._folded(before, "TRUE")
+        raise self._info_refusal(node, value.kind)
+
+    def is_logical(self, node, variables):
+        """ISLOGICAL / ISBOOLEAN: TRUE for TRUE or FALSE, and FALSE for any other value,
+        BLANK included (the DAX reference's wording)."""
+        before = self.reads
+        value = self._info_argument(node, variables)
+        if value.kind == _BOOL:
+            if value.nullable:
+                return _Sql(f"{_wrap(value, _ADD)} IS NOT NULL", _CMP, False, _BOOL)
+            return self._folded(before, "TRUE")
+        if value.kind in (_NUM, _TEXT, _DATE, _DATETIME, _TIME, _DATETIME_TZ, _BLANK):
+            return self._folded(before, "FALSE")
+        raise self._info_refusal(node, value.kind)
+
     def coalesce(self, node, variables):
         if len(node.args) < 2:
             raise _RefusedError("COALESCE takes at least two arguments")
@@ -1042,7 +1142,8 @@ class _Translator:
         Microsoft does not document what the math functions return for a BLANK argument,
         so a translation for a possibly-BLANK argument would be a guess. With a never-BLANK
         argument (a literal, COALESCE(..., 0), a variable holding one) the result is plain
-        math and the translation is exact.
+        math and the translation is exact. The exception is _BLANK_AS_ZERO, where Power BI
+        reads BLANK as 0: the argument is wrapped in COALESCE(x, 0) instead.
         """
         arities, render = _MATH_FUNCTIONS[node.name]
         if len(node.args) not in arities:
@@ -1066,16 +1167,29 @@ class _Translator:
                     "floating point (with no significance, or 1, it rounds up to a whole "
                     "number, which is)"
                 )
-        args = [self.number(arg, variables) for arg in node.args]
-        if any(arg.nullable for arg in args):
+        if node.name in ("MOD", "QUOTIENT") and not _is_nonzero_literal(node.args[1]):
+            # DAX raises an error for a zero divisor; SQL engines return NULL (or raise), so
+            # the divisor must be a nonzero literal, signed or not (_is_nonzero_literal).
             raise _RefusedError(
-                f"{node.name} of a value that may be BLANK: its BLANK behaviour is not "
-                "documented (wrap the argument in COALESCE(x, 0) to translate it)"
+                f"{node.name} with a divisor that may be zero: DAX raises an error for a zero "
+                "divisor, where SQL engines return NULL or raise an error (translated for a "
+                "nonzero literal divisor, signed or not)"
             )
+        args = [self.number(arg, variables) for arg in node.args]
+        texts = [arg.text for arg in args]
+        if any(arg.nullable for arg in args):
+            if node.name not in _BLANK_AS_ZERO:
+                raise _RefusedError(
+                    f"{node.name} of a value that may be BLANK: its BLANK behaviour is not "
+                    "documented (wrap the argument in COALESCE(x, 0) to translate it)"
+                )
+            texts = [
+                f"COALESCE({arg.text}, 0)" if arg.nullable else arg.text for arg in args
+            ]
         domain = _domain_refusal(node, variables)
         if domain is not None:
             raise _RefusedError(domain)
-        text, precedence = render([arg.text for arg in args], args)
+        text, precedence = render(texts, args)
         return _Sql(text, precedence, False)
 
     # --- text -------------------------------------------------------------------
@@ -1307,7 +1421,11 @@ class _Translator:
                 f"column [{column_name}] reads a source column whose name needs SQL quoting, "
                 "a later tier"
             )
-        return _Sql(column.source, _ATOM, column.nullable, column.kind, column.number)
+        # Reserved words are simple identifiers and still cannot stand bare: `Null` is
+        # the NULL literal, `Current_Date` is today's date, and `select` is a syntax error.
+        return _Sql(
+            sql_identifier(column.source), _ATOM, column.nullable, column.kind, column.number
+        )
 
     def calculated_column(self, name, column):
         key = ("column", name.upper())
@@ -1446,7 +1564,10 @@ class _Translator:
                 "per-row condition cannot express; KEEPFILTERS(...) keeps the outer filter "
                 "and is translated"
             )
-        raise _RefusedError("this CALCULATE filter argument is a later tier")
+        raise _RefusedError(
+            "this CALCULATE filter argument reads no column; only a condition on one table's "
+            "columns, given as FILTER(table, condition) or KEEPFILTERS(condition), is translated"
+        )
 
     def filter_table(self, call):
         """FILTER(table, condition) over a table named directly, as (table, condition)."""
@@ -1567,10 +1688,25 @@ def _sqrtpi(texts, args):
     return f"SQRT({_wrap(args[0], _MUL)} * PI())", _ATOM
 
 
+def _odd(texts, args):
+    # DAX ODD rounds a value away from zero to the nearest odd integer; a BLANK argument
+    # reads as 0 and gives 1 (Power BI, see the caller). With c = CEIL(ABS(x)), the magnitude
+    # is c when c is odd and c + 1 when it is even. MOD is applied to c >= 0 only, so MOD's
+    # sign convention does not matter, and c + 1 sits in the ELSE branch, so an integer at
+    # the top of its range is not incremented past it. The sign is a factor taken from x
+    # itself, so ODD(0) = 1 and ODD(-0.4) = -1. Checked for doubles below 2^53; above that a
+    # double cannot hold the odd integer, so the result is not claimed exact.
+    x = texts[0]
+    c = f"CEIL(ABS({x}))"
+    odd = f"CASE WHEN MOD({c}, 2) = 1 THEN {c} ELSE {c} + 1 END"
+    return f"({odd}) * CASE WHEN {x} < 0 THEN -1 ELSE 1 END", _MUL
+
+
 #: Math functions translated for never-BLANK arguments: name -> (arities, renderer).
 _MATH_FUNCTIONS = {
     "ABS": ({1}, _call("ABS")),
     "EVEN": ({1}, _even),
+    "ODD": ({1}, _odd),
     "ISO.CEILING": ({1, 2}, _iso_ceiling),
     "SQRTPI": ({1}, _sqrtpi),
     "SIGN": ({1}, _call("SIGN")),
@@ -1597,6 +1733,11 @@ _MATH_FUNCTIONS = {
     "RADIANS": ({1}, _call("RADIANS")),
 }
 
+#: Math functions that read a BLANK argument as 0, so a nullable argument is wrapped in
+#: COALESCE(x, 0) rather than refused: Power BI gives ODD(BLANK()) = 1, checked in its DAX
+#: query view.
+_BLANK_AS_ZERO = frozenset(("ODD",))
+
 #: Math functions refused for a semantic reason more specific than "not yet".
 _MATH_REFUSED = {
     "ROUNDUP": "ROUNDUP (away from zero) is a later tier",
@@ -1617,8 +1758,6 @@ _FINANCIAL_REASON = (
     "timing, cash-flow sign or 360-day conventions; the translator reproduces none of these"
 )
 _LONG_TAIL_REFUSED = {
-    "ODD": "ODD is refused: DAX rounds a value away from zero to the nearest odd integer, "
-    "but the reference does not say what ODD(0) returns, and the translation would guess it",
     "ATAN2": "ATAN2 has no page in the DAX function reference, so its argument order and "
     "result cannot be checked against DAX",
     "SINH": f"SINH {_HYPERBOLIC_REASON}",
@@ -1754,14 +1893,13 @@ _DATE_REFUSED = {
     "say which zone it uses, so the UTC form has no exact equivalent",
 }
 
-#: Functions that read the filter or row context, or a relationship, or a hierarchy path,
-#: refused for the reason each one needs. The translator has no filter context to read.
+#: Functions that read the filter or row context, or a hierarchy path, refused for the
+#: reason each one needs. The translator has no filter context to read. RELATED is not here:
+#: its refusal is the catalogue's SPEC-GAP reason, as the catalogue gives it.
 _CONTEXT_REFUSED = {
     "SELECTEDVALUE": "SELECTEDVALUE returns the one value of a column in the filter context, "
     "or an alternate result, so it depends on the filter context, which a metric expression "
     "does not have",
-    "RELATED": "RELATED follows a relationship to a column of another table, which is a "
-    "later tier (a column of another table is refused for the same reason)",
     "FIRSTDATE": "FIRSTDATE returns the first date of a dates column in the filter context, "
     "which a metric expression does not have (it is a time-intelligence function)",
     "LASTDATE": "LASTDATE returns the last date of a dates column in the filter context, which "
@@ -1819,6 +1957,40 @@ def _single_table(node, function):
         )
     return next(iter(tables.values()))
 
+
+#: DAX information functions and the translator method for each. Each one answers from the
+#: kind of its argument (and whether that argument can be BLANK), so an argument whose kind
+#: is not known is refused.
+_INFO_FUNCTIONS = {
+    "ISEVEN": "parity",
+    "ISODD": "parity",
+    "ISNUMBER": "is_number",
+    "ISNUMERIC": "is_number",
+    "ISTEXT": "is_text",
+    "ISSTRING": "is_text",
+    "ISNONTEXT": "is_nontext",
+    "ISLOGICAL": "is_logical",
+    "ISBOOLEAN": "is_logical",
+}
+
+#: Information functions refused for a reason of their own: each tests a DAX type or error
+#: that the translator does not model.
+_INFO_REFUSED = {
+    "ISERROR": "ISERROR tests for a DAX error value, and OSSIE_SQL_2026 has no error value "
+    "to test: a failed expression is not a NULL, so the test has no portable form",
+    "ISCURRENCY": "ISCURRENCY tests the Currency number subtype, which the translator does not "
+    "distinguish from other numbers (it types only whole numbers and fixed decimals)",
+    "ISDECIMAL": "ISDECIMAL tests the Decimal number subtype, which the translator does not "
+    "distinguish from other numbers (it types only whole numbers and fixed decimals)",
+    "ISDOUBLE": "ISDOUBLE tests the Double number subtype, which the translator does not "
+    "distinguish from other numbers (it types only whole numbers and fixed decimals)",
+    "ISINT64": "ISINT64 tests the 64-bit integer subtype; the translator types whole numbers "
+    "but not which integer subtype they are",
+    "ISINTEGER": "ISINTEGER tests the Integer number subtype; the translator types whole numbers "
+    "but not which integer subtype they are",
+    "ISDATETIME": "ISDATETIME tests the DAX DateTime type, which the translator's date and "
+    "datetime kinds do not map onto, so it is refused rather than guessed",
+}
 
 #: X-iterators: name -> (SQL aggregate template, kinds of row expression it accepts).
 _ITERATORS = {
@@ -1983,7 +2155,8 @@ def _known_sign(node, variables):
 
     Only expressions whose sign follows from their syntax are known: a number literal, a
     unary + or - of one, ABS(...) (never negative), and a variable bound to one of these.
-    ``variables`` maps a variable name to ``(expression, scope)``, as in ``variable``.
+    ``variables`` maps a variable name to ``(expression, scope, filters)``, as in
+    ``variable``. A sign known from the syntax does not depend on the filters.
     """
     if isinstance(node, Number):
         value = float(node.text)
@@ -1995,7 +2168,7 @@ def _known_sign(node, variables):
     if isinstance(node, Call) and node.name == "ABS" and len(node.args) == 1:
         return "nonnegative"
     if isinstance(node, Name) and node.name.upper() in variables:
-        value, scope = variables[node.name.upper()]
+        value, scope, _filters = variables[node.name.upper()]
         return _known_sign(value, scope)
     return None
 
@@ -2048,6 +2221,13 @@ def _domain_refusal(node, variables):
                 "base, or a positive whole-number literal exponent)"
             )
     return None
+
+
+def _is_nonzero_literal(node):
+    """A nonzero numeric literal, optionally signed: the divisor MOD and QUOTIENT need."""
+    if isinstance(node, Unary) and node.op in ("+", "-"):
+        node = node.operand
+    return _is_nonzero_number(node)
 
 
 def _wrap(fragment, precedence, strict=False):

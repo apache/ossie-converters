@@ -21,7 +21,7 @@ from ossie import OssieDataset, OssieMetric, OssieRelationship, OssieSemanticMod
 
 from .context import ExportContext
 from .load_ossie_dataset import load_ossie_dataset
-from .load_ossie_metric import load_ossie_metric
+from .load_ossie_model_metric import load_ossie_model_metric
 from .load_ossie_relationship import validate_ossie_relationship
 
 
@@ -32,7 +32,7 @@ def load_ossie_semantic_model(
 ) -> OssieSemanticModel:
     """Load an Ossie semantic model
 
-    Validates dataset fields and metrics while preserving their expressions.
+    Validates dataset fields and model-scoped metrics while preserving their expressions.
     Removes invalid relationships.
     """
     datasets = _load_ossie_datasets(semantic_model.datasets, ctx=ctx)
@@ -44,12 +44,12 @@ def load_ossie_semantic_model(
             semantic_model.relationships, dataset_names=dataset_names, ctx=ctx
         )
 
-    metrics: list[OssieMetric] | None = None
+    model_metrics: list[OssieMetric] | None = None
     if semantic_model.metrics:
         field_names = list[tuple[str, str]](
             (d.name, f.name) for d in datasets for f in (d.fields or [])
         )
-        metrics = _load_ossie_metrics(
+        model_metrics = _load_ossie_model_metrics(
             semantic_model.metrics, field_names=field_names, ctx=ctx
         )
 
@@ -57,7 +57,7 @@ def load_ossie_semantic_model(
         update={
             "datasets": datasets,
             "relationships": relationships,
-            "metrics": metrics,
+            "metrics": model_metrics,
         }
     )
     return semantic_model
@@ -94,15 +94,17 @@ def _load_ossie_relationships(
     return result
 
 
-def _load_ossie_metrics(
-    metrics: list[OssieMetric],
+def _load_ossie_model_metrics(
+    model_metrics: list[OssieMetric],
     *,
     field_names: list[tuple[str, str]],
     ctx: ExportContext,
 ) -> list[OssieMetric]:
     result = list[OssieMetric]()
     with ctx.problem_scope("metrics"):
-        for metric in metrics:
-            if metric := load_ossie_metric(metric, field_names=field_names, ctx=ctx):
-                result.append(metric)
+        for model_metric in model_metrics:
+            if model_metric := load_ossie_model_metric(
+                model_metric, field_names=field_names, ctx=ctx
+            ):
+                result.append(model_metric)
     return result

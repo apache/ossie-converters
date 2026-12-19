@@ -586,7 +586,7 @@ class DialectExpressionSet:
     def primary(self) -> DialectExpression | None:
         if self.sql is not None:
             return DialectExpression(dialect=PORTABLE_SQL, expression=self.sql)
-        return self.nonportable_dialects[0] if self.nonportable_dialects else None
+        return next((entry for entry in self.nonportable_dialects if entry.dialect != PORTABLE_SQL), None)
 
 
 @dataclass

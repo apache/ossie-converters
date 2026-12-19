@@ -189,6 +189,23 @@ def test_a_field_with_no_dialect_reads_the_column_it_is_named_after():
     assert parse_field_expression(_field("cashReceived")) == Column("cashReceived")
 
 
+def test_an_opaque_only_field_cannot_be_read_as_sql_or_as_a_column():
+    field = _field("amount", ("OSSIE_SQL_2026", "wrong_column"))
+    assert field.expression.primary is None
+    with pytest.raises(SqlSyntaxError, match="LINEITEM.amount.*no usable SQL"):
+        parse_field_expression(field)
+
+
+@pytest.mark.parametrize("opaque_first", [True, False])
+def test_field_fallback_skips_opaque_entries(opaque_first):
+    opaque = ("OSSIE_SQL_2026", "wrong_column")
+    vendor = ("BIGQUERY", "vendor_column")
+    entries = [opaque, vendor] if opaque_first else [vendor, opaque]
+    field = _field("amount", *entries)
+    assert parse_field_expression(field, ("SNOWFLAKE",)) == Column("vendor_column")
+    field.expression.sql = "portable_column"
+    assert parse_field_expression(field, ("SNOWFLAKE",)) == Column("portable_column")
+
 def test_a_syntax_error_names_the_field():
     with pytest.raises(SqlSyntaxError, match=r"^Field 'LINEITEM.status': 'CASE' is not supported"):
         parse_field_expression(_field("status", ("ANSI_SQL", "CASE WHEN a THEN b END")))

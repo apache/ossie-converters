@@ -281,7 +281,11 @@ validate metric views beyond their version.
 - `tests/test_query.py` runs each case of the wide table suite (`compliance/wide_table`). A case
   that raises an error raises the code of the case. The statements of a case that returns rows
   are in `tests/fixtures/expected/query/<case>.yaml`. These tests compare SQL text; they do not
-  run it.
+  run it. A case that depends on the column names of the JSON result binding (`executeJson`,
+  apache/ossie#778) is skipped with its reason: a27 and a28, which return rows, and e29 and e30,
+  which raise that binding's `E_NAME_COLLISION`. The spec does not require engines to support
+  that binding (ossie-converters#481). The other `executeJson` cases raise an error of Section 8
+  (e31), and run.
 - `tests/wide_table_notebook.py` writes a notebook that runs the suite on Databricks:
 
   ```sh
@@ -289,8 +293,9 @@ validate metric views beyond their version.
   ```
 
   The notebook holds the data of the suite, the statements of each case that returns rows, and
-  the expected rows. Import it into a workspace and run all cells. It creates temporary views
-  only. Each case runs over the data of the suite and over metric views that `deploy` wrote.
+  the expected rows. The skipped JSON-binding cases are not in it. Import it into a workspace and
+  run all cells. It creates temporary views only. Each case runs over the data of the suite and
+  over metric views that `deploy` wrote.
 - `tests/test_compliance.py` runs each fixture of the portability ladder
   (`compliance/portability`) through `to-databricks` and `from-databricks`, and scores the
   result with the grader of the ladder.
