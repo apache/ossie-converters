@@ -2183,6 +2183,17 @@ def _field_columns(
     return columns
 
 
+def _key_column(columns: Mapping[str, str], reference: str) -> str:
+    """Resolve metadata against declared fields before considering a legacy column name."""
+    if not _PLAIN_NAME.fullmatch(reference):
+        return columns.get(reference, reference)
+    folded = reference.casefold()
+    matches = [column for name, column in columns.items() if name.casefold() == folded]
+    if len(matches) > 1:
+        raise AutoOntologyConversionError(f"Ambiguous key field {reference!r}")
+    return matches[0] if matches else reference
+
+
 def _keys_as_columns(
     dataset: dict[str, Any],
     field_columns: Mapping[str, str],
@@ -2196,11 +2207,11 @@ def _keys_as_columns(
     result = dict(dataset)
     if isinstance(dataset.get("primary_key"), list):
         result["primary_key"] = [
-            field_columns.get(str(column), column) for column in dataset["primary_key"]
+            _key_column(field_columns, str(column)) for column in dataset["primary_key"]
         ]
     if isinstance(dataset.get("unique_keys"), list):
         result["unique_keys"] = [
-            [field_columns.get(str(column), column) for column in key]
+            [_key_column(field_columns, str(column)) for column in key]
             if isinstance(key, list)
             else key
             for key in dataset["unique_keys"]
@@ -2219,7 +2230,7 @@ def _relationship_as_columns(
     result = dict(relationship)
     for side, key in (("from", "from_columns"), ("to", "to_columns")):
         columns = field_columns.get(str(relationship[side]), {})
-        result[key] = [columns.get(str(column), column) for column in relationship[key]]
+        result[key] = [_key_column(columns, str(column)) for column in relationship[key]]
     return result
 
 

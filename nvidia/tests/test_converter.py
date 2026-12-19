@@ -2074,6 +2074,54 @@ def test_a_plain_ossie_model_resolves_field_named_keys_to_columns() -> None:
     ]
 
 
+@pytest.mark.parametrize("left,right", [("BUYER", "id"), ("buyer", "ID"), ("Buyer", "Id")])
+def test_key_aliases_use_the_declared_column(left: str, right: str) -> None:
+    doc = yaml.safe_load(_ossie_yaml())
+    orders, customers = doc["datasets"]
+    for dataset, alias in ((orders, "buyer"), (customers, "id")):
+        field = next(f for f in dataset["fields"] if f["name"] == "customer_id")
+        field["name"] = alias
+    customers["primary_key"] = [right]
+    orders["unique_keys"] = [[left]]
+    doc["relationships"] = [_relationship("buyer_ref", [(left, right)])]
+    doc["metrics"] = [
+        {
+            "name": "buyers",
+            "expression": {"sql": "COUNT(orders.buyer) + COUNT(customers.id)"},
+        }
+    ]
+    result = yaml.safe_load(convert_ossie_to_auto_ontology(yaml.safe_dump(doc)))
+    tables = {
+        table["name"]: table
+        for table in result["data_layer"]["databases"][0]["schemas"][0]["tables"]
+    }
+    assert tables["customers"]["pk"] == ["customer_id"]
+    columns = {c["name"]: c for c in tables["orders"]["columns"]}
+    assert columns["customer_id"]["is_unique"]
+    assert left not in columns
+    assert result["data_layer"]["joins"][0]["join_columns"] == [
+        {"source": "customer_id", "target": "customer_id"}
+    ]
+    sql = result["semantic_layer"]["custom_analyses"][0]["sql"]
+    assert '"orders"."customer_id" = "customers"."customer_id"' in sql
+
+
+def test_ambiguous_key_binding_does_not_guess() -> None:
+    doc = yaml.safe_load(_ossie_yaml())
+    _add_field(doc, "orders", "CUSTOMER_ID")
+    with pytest.raises(AutoOntologyConversionError, match="Ambiguous key field"):
+        convert_ossie_to_auto_ontology(yaml.safe_dump(doc))
+
+
+def test_key_column_preserves_quoted_names_and_physical_fallback() -> None:
+    from ossie_nvidia_auto_ontology.native_converter import _key_column
+
+    fields = {'"Buyer"': "customer_id", "buyer": "other_id"}
+    assert _key_column(fields, '"Buyer"') == "customer_id"
+    assert _key_column(fields, '"BUYER"') == '"BUYER"'
+    assert _key_column(fields, "physical_id") == "physical_id"
+
+
 def test_a_key_field_with_only_sql_resolves_to_the_column_it_reads() -> None:
     """Skipped, the field left the key and the join naming `customer_number`,
     a column the table does not have."""
