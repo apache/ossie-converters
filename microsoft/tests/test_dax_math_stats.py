@@ -303,8 +303,8 @@ def test_even_executes_to_the_documented_values_on_integers():
     assert connection.execute(f"SELECT {measure}").fetchone()[0] == 4
 
 
-#: ODD of each value as Power BI returns it (DAX query view, 2026-12-18; log in
-#: msft/catalog/verified_in_power_bi.md). BLANK counts as 0, so ODD(BLANK()) is 1, not BLANK.
+#: ODD of each value as Power BI returns it (verified in the Power BI service, DAX query view,
+#: 2026-12-18). BLANK counts as 0, so ODD(BLANK()) is 1, not BLANK.
 ODD_POWER_BI = [
     (0, 1), (0.4, 1), (1, 1), (-1, -1), (2, 3), (-2, -3), (3, 3), (1.0000001, 3),
     (2.5, 3), (-0.4, -1), (-1.5, -3), (None, 1),
