@@ -266,7 +266,7 @@ converters:
     cwd: tableau
     skip: Pending interop adapter and native .tds inspector registration; tested in converter-tableau-ci.
   unity-catalog:
-    cwd: unity-catalog
+    cwd: unity-catalog/python
     toolchain: uv
     prepare: [uv, sync, --locked, --no-dev]
     import: [uv, run, --no-sync, ossie-unity-catalog, from-unity-catalog, -i, '{input}', -o, '{output}']

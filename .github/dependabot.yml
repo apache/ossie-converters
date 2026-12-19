@@ -68,12 +68,22 @@ updates:
       - "/starburst"
       - "/tableau"
       - "/thoughtspot"
-      - "/unity-catalog"
+      - "/unity-catalog/python"
       - "/wisdom"
     schedule:
       interval: "weekly"
     groups:
       python-dependencies:
+        patterns:
+          - "*"
+
+  # Rust workspace for the Unity Catalog converter
+  - package-ecosystem: "cargo"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    groups:
+      rust-dependencies:
         patterns:
           - "*"
 

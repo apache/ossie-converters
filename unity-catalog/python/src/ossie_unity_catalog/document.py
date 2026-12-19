@@ -175,7 +175,9 @@ def _load_ref(ref: Any, base: Path | None) -> dict[str, Any] | None:
 
 
 def dump_yaml(data: Mapping[str, Any]) -> str:
-    return yaml.safe_dump(dict(data), sort_keys=False, allow_unicode=True)
+    from ossie_unity_catalog.yaml_emit import dump_yaml as emit
+
+    return emit(dict(data))
 
 
 def dump_json(data: Any) -> str:

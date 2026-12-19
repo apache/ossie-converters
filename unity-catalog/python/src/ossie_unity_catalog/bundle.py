@@ -24,9 +24,8 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
-import yaml
-
 from ossie_unity_catalog.document import dump_json
+from ossie_unity_catalog.yaml_emit import dump_yaml
 
 
 def write_bundle(bundle: Mapping[str, Any], output: Path) -> None:
@@ -45,7 +44,7 @@ def write_bundle(bundle: Mapping[str, Any], output: Path) -> None:
     views_dir.mkdir(exist_ok=True)
     for view in bundle.get("metric_views") or []:
         (views_dir / f"{view['name']}.yaml").write_text(
-            yaml.safe_dump(view["yaml"], sort_keys=False, allow_unicode=True),
+            dump_yaml(view["yaml"]),
             encoding="utf-8",
         )
     (output / "domain.json").write_text(dump_json(bundle["domain"]), encoding="utf-8")

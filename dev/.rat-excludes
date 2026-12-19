@@ -48,7 +48,7 @@ microsoft/tests/fixtures/mini-pbip/**
 ossie/**
 
 # Vendored Unity Catalog OpenAPI and vocabulary used by unity-catalog tests
-unity-catalog/tests/vendor/**
+unity-catalog/fixtures/vendor/**
 
 # Git and IDE
 .git/**

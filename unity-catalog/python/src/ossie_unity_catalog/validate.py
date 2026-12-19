@@ -29,7 +29,7 @@ from jsonschema import Draft202012Validator
 from ossie_unity_catalog.errors import ConversionError
 
 _SPEC_CANDIDATES = (
-    Path(__file__).resolve().parents[2] / "tests" / "vendor" / "unitycatalog" / "all.yaml",
+    Path(__file__).resolve().parents[3] / "fixtures" / "vendor" / "unitycatalog" / "all.yaml",
 )
 
 
