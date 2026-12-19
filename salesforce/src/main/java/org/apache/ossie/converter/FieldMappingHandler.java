@@ -350,6 +350,15 @@ public class FieldMappingHandler implements PipelineStep {
             // Determine field type based on Ossie structure
             boolean hasDimension = ossieField.containsKey(DIMENSION);
             ExpressionInfo expressionInfo = unwrapExpression(ossieField);
+            if (expressionInfo == null && hasOpaqueEntry(ossieField)) {
+                logger.warn(
+                        "Field '{}' in dataset '{}' has only an OSSIE_SQL_2026 entry, which is opaque per the "
+                                + "spec (apache/ossie#868) and is not used as SQL, so export cannot translate it; "
+                                + "omitting the field",
+                        getString(ossieField, NAME),
+                        getString(ossieDataset, NAME));
+                continue;
+            }
             if (expressionInfo == null) {
                 logger.warn(
                         "Field '{}' in dataset '{}' has neither sql nor a dialect expression, so "
@@ -526,6 +535,19 @@ public class FieldMappingHandler implements PipelineStep {
      * Helper record to return expression value along with its dialect type.
      */
     private record ExpressionInfo(String expression, String dialect) {}
+
+    /**
+     * Whether a field lists an OSSIE_SQL_2026 entry among its {@code nonportable_dialects}. Such an entry is
+     * opaque (apache/ossie#868), so when it is the field's only expression the omission warning names it.
+     *
+     * @param ossieField The Ossie field containing expression structure
+     * @return true if one of the field's dialect entries is written in OSSIE_SQL_2026
+     */
+    private static boolean hasOpaqueEntry(Map<String, Object> ossieField) {
+        Object dialectsObj = asMap(ossieField.get(EXPRESSION)).get(NONPORTABLE_DIALECTS);
+        return dialectsObj != null && asList(dialectsObj).stream()
+                .anyMatch(dialectObj -> DIALECT_OSSIE_SQL_2026.equals(getString(asMap(dialectObj), DIALECT)));
+    }
 
     /**
      * Extracts the expression value and dialect from Ossie field's expression: a TABLEAU entry,
