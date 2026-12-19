@@ -20,7 +20,7 @@ another boolean, a boolean as a condition, and NOT / AND / OR over booleans.
 
 A BLANK boolean reads as FALSE in all of them. The expected results are the ones checked
 in the Power BI service (DAX query view, 18 December 2026) over a table whose Paid column
-holds TRUE, BLANK, FALSE, FALSE, as in ``msft/catalog/verified_in_power_bi.md``. The
+holds TRUE, BLANK, FALSE, FALSE. The
 executed tests count rows with Qty = 1 on each row, so a SUMX over Qty is the row count.
 """
 
