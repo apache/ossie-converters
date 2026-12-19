@@ -33,7 +33,7 @@ DuckDB on the same small edge-case data and compares the results:
 * NOT_RUN            the check could not run, with the reason
 
 Scope: metrics in the top-level ``metrics`` list over a single dataset, written
-in the portable ``sql`` form or tagged ANSI_SQL or OSSIE_SQL_2026. See interop/README.md for how the test data is built.
+in the portable forms recognized by the pinned grader. See interop/README.md for how the test data is built.
 
 DuckDB runs with ``ieee_floating_point_ops = false``, so ``x / 0`` is NULL rather
 than ``inf``; ``/`` stays floating-point division. The runner's portability step
@@ -202,24 +202,36 @@ def _first_line(exc):
     return str(exc).splitlines()[0] if str(exc) else type(exc).__name__
 
 
-def _portable_text(expression_obj, prefer=None):
-    """Return (tag, raw expression) under a portable tag, preferring ``prefer``.
+def _execution_text(expression, prefer=None):
+    """Let the grader choose an eligible key, then read its unnormalized SQL."""
+    core = grader()
+    dialects = core._dialect_map(expression)
+    if prefer not in dialects or prefer not in core.PORTABLE_DIALECTS:
+        prefer = core._authored_tag(dialects)
+    if prefer not in core.PORTABLE_DIALECTS:
+        return None, None
+    return _portable_text(expression, prefer)
 
-    Read the way the grader reads it (apache/ossie#642): the portable ``sql`` form
-    is OSSIE_SQL_2026 and shadows an OSSIE_SQL_2026 entry in ``nonportable_dialects``, and the
-    OSSIE_SQL_2026 form comes ahead of an ANSI_SQL entry listed before it."""
+
+def _portable_text(expression_obj, prefer=None):
+    """Look up raw text by label. Only _execution_text checks eligibility.
+
+    The grader normalizes whitespace even inside literals, so its comparison
+    text cannot be used to execute the selected expression.
+    """
     if not isinstance(expression_obj, dict):
         return None, None
+    core = grader()
     portable = {}
+    for entry in expression_obj.get("nonportable_dialects") or []:
+        if not isinstance(entry, dict):
+            continue
+        key = entry.get("dialect")
+        if key in core.PORTABLE_DIALECTS:
+            portable[key] = entry.get("expression")
     sql = expression_obj.get("sql")
     if isinstance(sql, str) and sql.strip():
         portable["OSSIE_SQL_2026"] = sql
-    for entry in expression_obj.get("nonportable_dialects") or []:
-        if (
-            isinstance(entry, dict)
-            and entry.get("dialect") in grader().PORTABLE_DIALECTS
-        ):
-            portable.setdefault(entry["dialect"], entry.get("expression"))
     if prefer in portable:
         return prefer, portable[prefer]
     if "OSSIE_SQL_2026" in portable:
@@ -246,10 +258,10 @@ def _parse(expression, what, prefer=None):
     import sqlglot
     from sqlglot import exp
 
-    tag, text = _portable_text(expression, prefer)
+    tag, text = _execution_text(expression, prefer)
     if text is None:
         return None
-    top_level_sql = tag == "OSSIE_SQL_2026" and text == expression.get("sql")
+    top_level_sql = tag == "OSSIE_SQL_2026"
     try:
         trees = sqlglot.parse(str(text), read=_execution_dialect(top_level_sql))
     except Exception as exc:
@@ -410,7 +422,7 @@ def _prepare(document, metric_name, expression, home, prefer):
 
     tree = _parse(expression, f"metric {metric_name!r}", prefer)
     if tree is None:
-        raise NotRunnable("vendor dialect: no ANSI_SQL or OSSIE_SQL_2026 expression")
+        raise NotRunnable("vendor dialect: no portable expression")
     dataset_name, fields = _resolve_dataset(tree, _datasets(document), home)
     view, columns = _build_view(fields)
     known = {name.lower() for name in view}
