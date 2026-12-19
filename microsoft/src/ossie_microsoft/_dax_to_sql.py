@@ -148,9 +148,15 @@ a literal, ``ABS(...)``, or a variable bound to one. Anything else is refused.
 and text functions, again only for arguments that can never be BLANK (a text literal,
 ``COALESCE(x, "")``, a column that is not nullable), for the same reason: ``LEFT`` /
 ``RIGHT`` (count omitted is 1), ``MID`` -> ``SUBSTRING``, ``LEN`` -> ``LENGTH``, ``UPPER``,
-``LOWER``, and ``CONCATENATE`` and ``&`` -> ``CONCAT``. Counts and positions must be
-non-negative integer literals (positions from 1), because DAX raises an error on a
-negative one where SQL engines differ.
+``LOWER``. Counts and positions must be non-negative integer literals (positions from 1),
+because DAX raises an error on a negative one where SQL engines differ.
+
+and ``&`` and CONCATENATE -> ``CONCAT``, over text that may be BLANK, because DAX reads a
+BLANK operand as "" (``BLANK() & "x"`` is "x", verified in Power BI). The result is BLANK
+only when every operand is (``BLANK() & BLANK()`` is BLANK, not ""): an operand that may
+be BLANK is wrapped in ``COALESCE(x, '')``, and when every operand may be BLANK the result
+is guarded by ``CASE WHEN a IS NULL AND b IS NULL THEN NULL ... END``. A number or a date
+operand is refused, because DAX converts it to text by locale and format.
 
 and date functions, only for a date that can never be BLANK (DAX reads a BLANK date as 30
 December 1899, so ``YEAR(BLANK())`` is 1899, where SQL gives NULL): ``YEAR``, ``QUARTER``,
@@ -179,8 +185,9 @@ of its own table (row context). The same rules apply, plus:
   column's *source column*: the spec's field expressions refer to source columns, not to
   other fields. A referenced calculated column is expanded inline (it is evaluated on
   the same row, so inlining is exact), like a measure reference.
-* A column's TMSL ``isNullable: false`` is the never-BLANK precondition the text and
-  math functions need; a column without it may be BLANK.
+* A column's TMSL ``isNullable: false`` is the never-BLANK precondition the text functions
+  (other than ``&`` and CONCATENATE, which handle BLANK) and math functions need; a column
+  without it may be BLANK.
 * A calculated column stores its expression's value converted to the column's declared
   ``dataType``. The conversion is not translated, so a column whose expression is of
   another kind than its declared type (a number in a column declared as text) is
@@ -259,7 +266,7 @@ What is refused (and why, so the refusal is defensible)
   (DAX raises an error on text that is not a number and parses by locale), ``FIND`` /
   ``SEARCH`` (an error when not found), ``CONTAINSSTRING`` (case-insensitive, with
   wildcards), and a text function over a number (DAX formats the number as text). A text
-  function over a value that may be BLANK.
+  function other than ``&`` and CONCATENATE over a value that may be BLANK.
 * ``DATEDIFF`` with ``WEEK``: the spec's weeks start on Monday (``DATE_TRUNC('week')``),
   and DAX does not document the week start of ``DATEDIFF``. ``DATEDIFF`` of a date and a
   datetime, and ``HOUR`` / ``MINUTE`` / ``SECOND`` between date-only values.
@@ -1241,8 +1248,18 @@ class _Translator:
         return self.concat("CONCATENATE", node.args, variables)
 
     def concat(self, function, nodes, variables):
-        left, right = (self.text(arg, variables, function) for arg in nodes)
-        return _Sql(f"CONCAT({left.text}, {right.text})", _ATOM, False, _TEXT)
+        """``&`` and CONCATENATE take text operands, BLANK ones included; numbers and dates
+        are refused (see _concatenation)."""
+        operands = []
+        for arg in nodes:
+            fragment = self.translate(arg, variables)
+            if fragment.kind not in (_TEXT, _BLANK):
+                raise _RefusedError(
+                    f"{function} of a {fragment.kind} value is a later tier (DAX converts it "
+                    "to text first)"
+                )
+            operands.append(fragment)
+        return _concatenation(operands)
 
     # --- dates ------------------------------------------------------------------
 
@@ -2241,3 +2258,31 @@ def _blank_as_zero(fragment, strict=False):
     if fragment.nullable:
         return f"COALESCE({fragment.text}, 0)"
     return _wrap(fragment, _ADD, strict=strict)
+
+
+def _concatenation(operands):
+    """CONCAT of text operands under DAX's BLANK rules for ``&`` and CONCATENATE.
+
+    DAX reads a BLANK operand as the empty string, so ``BLANK() & "x"`` is "x", but the
+    result is BLANK when every operand is (``BLANK() & BLANK()`` is BLANK, not ""). An
+    operand that can never be BLANK makes the result never BLANK, and then no guard is
+    needed. Otherwise each nullable operand is wrapped in COALESCE(x, ''), and the CONCAT
+    is guarded so that it is NULL exactly when every operand is NULL.
+    """
+    if all(op.kind == _BLANK for op in operands):
+        return _Sql("NULL", _ATOM, nullable=True, kind=_BLANK)
+    parts = []
+    for op in operands:
+        if op.kind == _BLANK:
+            parts.append("''")
+        elif op.nullable:
+            parts.append(f"COALESCE({op.text}, '')")
+        else:
+            parts.append(op.text)
+    text = f"CONCAT({', '.join(parts)})"
+    if not all(op.nullable for op in operands):
+        return _Sql(text, _ATOM, nullable=False, kind=_TEXT)
+    # A BLANK literal is always NULL, so it adds no test: only the other operands decide.
+    tests = [f"{op.text} IS NULL" for op in operands if op.kind != _BLANK]
+    guarded = f"CASE WHEN {' AND '.join(tests)} THEN NULL ELSE {text} END"
+    return _Sql(guarded, _ATOM, nullable=True, kind=_TEXT)

@@ -116,6 +116,132 @@ def test_emitted_sql_matches_dax_results(dax, value, expected):
         connection.close()
 
 
+# --- & and CONCATENATE over text that may be BLANK ----------------------------
+#
+# DAX reads a BLANK operand as "", and the result is BLANK only when every operand is:
+# Power BI (2026-12-18) gives BLANK() & "x" = "x", CONCATENATE(BLANK(), "x") = "x" and
+# BLANK() & BLANK() = BLANK (ISBLANK True, not ""). The expected values below are DAX's
+# results for the rows of the two nullable columns; None is BLANK.
+
+NULLABLE_PAIR = {
+    "Left": RowColumn("l", None, "text"),
+    "Right": RowColumn("r", None, "text"),
+    "Day": RowColumn("d", None, "date", nullable=False),
+}
+PAIR_ROWS = [("a", None), (None, "b"), (None, None), ("", None), ("a", "b")]
+
+
+def _pair_values(sql):
+    """Run a translated expression over the PAIR_ROWS table in SQLite, in row order."""
+    connection = sqlite3.connect(":memory:")
+    try:
+        connection.execute("CREATE TABLE Pairs (l TEXT, r TEXT)")
+        connection.executemany("INSERT INTO Pairs VALUES (?, ?)", PAIR_ROWS)
+        result = connection.execute(f"SELECT {sql} FROM Pairs ORDER BY rowid")
+        return [row[0] for row in result]
+    finally:
+        connection.close()
+
+
+@pytest.mark.parametrize(
+    ("dax", "sql"),
+    [
+        ('[Left] & " x"', "CONCAT(COALESCE(l, ''), ' x')"),
+        ('CONCATENATE([Left], "!")', "CONCAT(COALESCE(l, ''), '!')"),
+        ("[First] & [Last]", "CONCAT(first_name, COALESCE(last_name, ''))"),
+        ("[Left] & [Right]",
+         "CASE WHEN l IS NULL AND r IS NULL THEN NULL "
+         "ELSE CONCAT(COALESCE(l, ''), COALESCE(r, '')) END"),
+        ("[Left] & BLANK()", "CASE WHEN l IS NULL THEN NULL ELSE CONCAT(COALESCE(l, ''), '') END"),
+        ('BLANK() & "x"', "CONCAT('', 'x')"),
+        ("BLANK() & BLANK()", "NULL"),
+        # A chain: the inner CONCAT is never BLANK, so the outer one needs no guard.
+        ('[Left] & "-" & [Right]',
+         "CONCAT(CONCAT(COALESCE(l, ''), '-'), COALESCE(r, ''))"),
+        ("[Left] & [Right] & [Left]",
+         "CASE WHEN CASE WHEN l IS NULL AND r IS NULL THEN NULL "
+         "ELSE CONCAT(COALESCE(l, ''), COALESCE(r, '')) END IS NULL AND l IS NULL "
+         "THEN NULL ELSE CONCAT(COALESCE(CASE WHEN l IS NULL AND r IS NULL THEN NULL "
+         "ELSE CONCAT(COALESCE(l, ''), COALESCE(r, '')) END, ''), COALESCE(l, '')) END"),
+    ],
+)
+def test_nullable_concatenation_translations(dax, sql):
+    columns = {**COLUMNS, **NULLABLE_PAIR}
+    assert column(dax, columns) == (sql, None)
+    for dialect in (None, "databricks", "snowflake", "bigquery", "postgres", "duckdb"):
+        sqlglot.parse_one(sql, read=dialect)
+
+
+@pytest.mark.parametrize(
+    ("dax", "expected"),
+    [
+        ("[Left] & [Right]", ["a", "b", None, "", "ab"]),
+        ("CONCATENATE([Left], [Right])", ["a", "b", None, "", "ab"]),
+        ("[Left] & BLANK()", ["a", None, None, "", "a"]),
+        ("BLANK() & [Right]", [None, "b", None, None, "b"]),
+        ('[Left] & "-" & [Right]', ["a-", "-b", "-", "-", "a-b"]),
+        # Left to right: ((Left & Right) & Left).
+        ("[Left] & [Right] & [Left]", ["aa", "b", None, "", "aba"]),
+        ("[Left] & BLANK() & BLANK()", ["a", None, None, "", "a"]),
+        # DAX: (BLANK & BLANK) & "x" is BLANK & "x", which is "x".
+        ("BLANK() & BLANK() & [Right]", [None, "b", None, None, "b"]),
+    ],
+)
+def test_nullable_concatenation_matches_dax_in_sqlite(dax, expected):
+    sql, reason = translate_column(dax, "Pairs", NULLABLE_PAIR)
+    assert reason is None, reason
+    assert _pair_values(sql) == expected
+
+
+def test_a_blank_and_a_text_literal_concatenate_to_the_literal():
+    sql, reason = translate_column('(BLANK() & BLANK()) & "x"', "Pairs", NULLABLE_PAIR)
+    assert reason is None, reason
+    assert _pair_values(sql) == ["x"] * len(PAIR_ROWS)
+
+
+def test_nullable_concatenation_matches_dax_in_duckdb():
+    # DuckDB is not a dependency of the converter: the check runs where it is installed.
+    duckdb = pytest.importorskip("duckdb")
+    sql, reason = translate_column("[Left] & [Right] & [Left]", "Pairs", NULLABLE_PAIR)
+    assert reason is None, reason
+    connection = duckdb.connect()
+    try:
+        connection.execute("CREATE TABLE Pairs (l VARCHAR, r VARCHAR)")
+        connection.executemany("INSERT INTO Pairs VALUES (?, ?)", PAIR_ROWS)
+        result = connection.execute(f"SELECT {sql} FROM Pairs ORDER BY rowid").fetchall()
+    finally:
+        connection.close()
+    assert [row[0] for row in result] == ["aa", "b", None, "", "aba"]
+
+
+@pytest.mark.parametrize(
+    ("dax", "reason"),
+    [
+        ('[Visits] & "x"', "& of a number value is a later tier"),
+        ('CONCATENATE([Visits], "x")', "CONCATENATE of a number value is a later tier"),
+        ('[Day] & "x"', "& of a date value is a later tier"),
+    ],
+)
+def test_concatenation_of_numbers_and_dates_stays_refused(dax, reason):
+    sql, why = column(dax, {**COLUMNS, **NULLABLE_PAIR})
+    assert sql is None
+    assert reason in why, why
+
+
+def test_a_long_nullable_concatenation_is_refused_by_size_not_by_crashing():
+    # Each guard repeats its nullable operands, so the SQL doubles with every operand;
+    # past the size limit the expression is refused, and the whole import is not lost.
+    sql, reason = translate_column(" & ".join(["[Left]"] * 30), "Pairs", NULLABLE_PAIR)
+    assert sql is None
+    assert "too large" in reason
+
+
+def test_a_long_non_nullable_concatenation_translates():
+    sql, reason = column(" & ".join(["[First]"] * 30))
+    assert reason is None, reason
+    assert sql.count("first_name") == 30
+
+
 # A reserved source column is quoted, then SQLite reads the column. Unquoted, `Null`
 # is the NULL literal (`COALESCE(Null, 0) + 1` is 1, not 11), `Current_Date` is today's
 # date, and `select` is a syntax error. `row` is a grammar non-reserved word SQLite
@@ -203,7 +329,6 @@ def test_a_source_name_sql_text_cannot_carry_is_refused(source):
     ("dax", "reason"),
     [
         ("LEFT([Last], 2)", "LEFT of a value that may be BLANK"),
-        ('[First] & [Last]', "& of a value that may be BLANK"),
         ("LEFT([Visits], 2)", "LEFT of a number value is a later tier"),
         ("LEFT([First], -1)", "integer literal counts and positions (at least 0)"),
         ("LEFT([First], [Visits])", "integer literal counts and positions"),
