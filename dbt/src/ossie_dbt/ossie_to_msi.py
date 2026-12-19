@@ -317,11 +317,9 @@ class OssieToMSIConverter:
             return [name.casefold() for name in columns or []]
 
         def field_named(dataset: OssieDataset, column: str) -> Optional[str]:
-            # The field of that exact name, else the only one that matches case-insensitively.
-            names = [f.name for f in dataset.fields or []]
-            if column in names:
-                return column
-            matches = [name for name in names if name.casefold() == column.casefold()]
+            # Even an exact spelling cannot distinguish two entities after
+            # MetricFlow normalizes their names.
+            matches = [f.name for f in dataset.fields or [] if f.name.casefold() == column.casefold()]
             return matches[0] if len(matches) == 1 else None
 
         def key_entities(dataset: OssieDataset) -> Set[str]:
@@ -329,9 +327,9 @@ class OssieToMSIConverter:
             keys = set(folded(dataset.primary_key))
             for unique_key in dataset.unique_keys or []:
                 keys.update(folded(unique_key))
-            names = {f.name for f in dataset.fields or [] if f.name.casefold() in keys}
+            names = {f.name.lower() for f in dataset.fields or [] if f.name.casefold() in keys}
             stored = self._primary_entity_from_extensions(dataset.nonportable_extensions)
-            return names | ({stored} if stored else set())
+            return names | ({stored.lower()} if stored else set())
 
         primary_entity = self._primary_entity_from_extensions(main_dataset.nonportable_extensions) or (
             field_named(main_dataset, main_dataset.primary_key[0])
@@ -364,11 +362,22 @@ class OssieToMSIConverter:
                 )
             ):
                 continue
+            target_entity = field_named(target, relationship.to_columns[0])
             entity = field_named(main_dataset, relationship.from_columns[0])
+            if entity is not None and target_entity is not None and entity != target_entity:
+                if entity.lower() != target_entity.lower():
+                    continue
+                # A case-only match cannot disambiguate two relationships, including
+                # a second one declared from the other end.
+                if sum(
+                    {rel.from_dataset, rel.to} == {main, related} for rel in self._relationships
+                ) != 1:
+                    continue
+                entity = target_entity = entity.lower()
             if (
                 entity is not None
-                and entity == field_named(target, relationship.to_columns[0])
-                and [dataset.name for dataset in datasets if dataset.name != main and entity in key_entities(dataset)]
+                and entity == target_entity
+                and [ds.name for ds in datasets if ds.name != main and entity.lower() in key_entities(ds)]
                 == [related]
             ):
                 entity_to[related] = entity
@@ -390,22 +399,28 @@ class OssieToMSIConverter:
             holder = exp.Paren(this=conjunct.copy())
             references: Dict[str, str] = {}
             for column in list(holder.find_all(exp.Column)):
+                # MetricFlow lowercases dimension names when loading the manifest.
+                # Keep the actual field and its SQL unchanged.
+                dataset = by_name.get(column.table)
+                if dataset is None:
+                    return None
+                dimension = column.name.lower()
+                matches = [f for f in dataset.fields or [] if f.name.lower() == dimension]
+                if len(matches) != 1 or matches[0].name != column.name:
+                    return None
                 if column.table == main:
                     if agg_time and column.name == agg_time:
                         reference = "{{ TimeDimension('metric_time', 'day') }}"
                     elif primary_entity:
-                        reference = "{{ Dimension('%s__%s') }}" % (primary_entity, column.name)
+                        reference = "{{ Dimension('%s__%s') }}" % (primary_entity.lower(), dimension)
                     else:
                         return None
                 elif column.table in entity_to:
-                    entity = entity_to[column.table]
-                    field = next((f for f in by_name[column.table].fields or [] if f.name == column.name), None)
-                    if field is None:
-                        return None
+                    entity = entity_to[column.table].lower()
                     reference = (
-                        "{{ TimeDimension('%s__%s', 'day') }}" % (entity, column.name)
-                        if field.is_time_dimension()
-                        else "{{ Dimension('%s__%s') }}" % (entity, column.name)
+                        "{{ TimeDimension('%s__%s', 'day') }}" % (entity, dimension)
+                        if matches[0].is_time_dimension()
+                        else "{{ Dimension('%s__%s') }}" % (entity, dimension)
                     )
                 else:
                     return None

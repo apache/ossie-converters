@@ -258,8 +258,14 @@ error. On export, normalized time spines are written to
   on the value's own dataset alone stay in the `CASE`. MetricFlow applies a filter before
   aggregating, so a group with no matching rows is left out of a grouped result instead of
   returned with 0 (`COUNT`) or NULL; every other group and the total are unchanged. Each such
-  metric is reported with `FILTER_GROUP_SEMANTICS_LOSS`. A sole unknown qualifier is accepted as an alias only in a
-  single-dataset document; multiple unknown qualifiers are never collapsed.
+  metric is reported with `FILTER_GROUP_SEMANTICS_LOSS`. MetricFlow lowercases entity
+  names when loading a manifest. Join fields that differ only in case must each
+  resolve to one field. A third dataset keyed on `CUSTOMER_ID` makes a filter
+  through `customer_id` ambiguous. Entity and dimension names in these filters use
+  MetricFlow's lowercase spelling. A filter is skipped with its metric if two
+  fields would give it the same entity or dimension name, even on an exact match.
+  A sole unknown qualifier is accepted as an alias only in a single-dataset
+  document. Multiple unknown qualifiers are never collapsed.
 - Field and metric selection prefers the configured dialect, then top-level
   `sql`, then the first eligible entry. Both require SQLGlot-readable SQL.
   An `OSSIE_SQL_2026` entry in `nonportable_dialects` is opaque. A field or

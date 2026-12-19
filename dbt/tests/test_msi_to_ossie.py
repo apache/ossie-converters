@@ -2726,6 +2726,24 @@ class TestJoinedFilterReferences:
             == f"SUM(CASE WHEN {field} IS NOT NULL THEN orders.amount END)"
         )
 
+    @pytest.mark.parametrize(
+        ("names", "expected"),
+        [
+            (["Region"], "customers.Region"),
+            (["Region", "REGION"], "customer_id__region"),
+            (["REGION", "Region"], "customer_id__region"),
+            (["region", "Region"], "customers.region"),
+        ],
+    )
+    def test_lowercase_alias_requires_a_unique_dimension(self, names: list[str], expected: str) -> None:
+        orders, customers = self._models()
+        customers = customers.copy(update={"dimensions": [_dimension(name) for name in names]})
+        models = {model.name: model for model in (orders, customers)}
+
+        rendered = _render_filter_template("{{ Dimension('customer_id__region') }}", orders, models)
+
+        assert rendered == expected
+
     def test_reference_stays_unresolved_when_two_models_have_the_entity_as_key(self) -> None:
         metric = _metric_with_agg(
             "filtered_revenue",
