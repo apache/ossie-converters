@@ -725,7 +725,8 @@ reason.
 
 Dataset and field names that contain spaces or otherwise need quoting are quoted
 separately, for example `SUM('Fact Sales'[Gross Sales])` becomes
-`SUM("Fact Sales"."Gross Sales")`.
+`SUM("Fact Sales"."Gross Sales")`. A calculated column's source column is quoted the same way:
+`[Net Amount] * 2` over a column whose source name is `Net Amount` becomes `"Net Amount" * 2`.
 
 Translated: `SUM`, `AVERAGE`, `MIN`, `MAX`, `COUNTA` and `DISTINCTCOUNTNOBLANK` over one
 `Table[Column]`; `COUNT` over a typed, non-boolean column; `DISTINCTCOUNT` (BLANK counts as
@@ -862,8 +863,11 @@ specification does not define yet)
 The same rules apply to a calculated column, which DAX evaluates once per row of its own
 table. A column reference becomes the referenced column's *source column*, because the
 spec's field expressions refer to source columns, not to other fields; a referenced
-calculated column is expanded inline. A calculated column stores its value converted to
-its declared `dataType`, so a column whose expression is of another kind than that type
+calculated column is expanded inline. A source column name that needs quotes is quoted as a
+measure's field is (`"Net Amount"`, `"Net ""Amount"""`); only an empty name, or one with a NUL
+character that SQL text cannot carry, is refused. A calculated column stores its value
+converted to its declared `dataType`, so a column whose expression is of another kind than that
+type
 (a number in a column declared as text) stays DAX. A calculated column declared `int64`
 holds a whole number and one declared `decimal` a fixed decimal, so it is translated
 only when its expression is one already by DAX's own typing, and no conversion is

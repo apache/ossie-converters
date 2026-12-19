@@ -275,7 +275,8 @@ What is refused (and why, so the refusal is defensible)
   ``_DATE_REFUSED`` and ``_CONTEXT_REFUSED``. These win over a ``PORTABLE`` verdict.
 * A column that is not fully qualified as ``Table[Column]``, a column that does not
   resolve to exactly one dataset field, and a calculated column reading a source
-  column that is not a simple identifier. A reserved word is quoted, not refused.
+  column whose name SQL text cannot carry (empty, or with a NUL character). A name
+  that needs quotes, with spaces or a reserved word, is quoted, as a measure's is.
 
 One reading is shared with ``_sql_to_dax`` rather than settled by the specification:
 ``OSSIE_SQL_2026`` division is taken to be true division, as DAX division is.
@@ -396,8 +397,6 @@ TRANSLATED_FUNCTIONS = frozenset(_AGGREGATES) | frozenset(
     frozenset(("ISEVEN", "ISODD", "ISNUMBER", "ISNUMERIC", "ISTEXT", "ISSTRING", "ISNONTEXT",
                "ISLOGICAL", "ISBOOLEAN")))
 
-# A simple identifier: a letter or underscore, then letters, digits, underscores.
-_IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 _EXPONENT = re.compile(r"([^eE]*)(.*)")
 _INTEGER = re.compile(r"\d+")
 
@@ -1416,13 +1415,14 @@ class _Translator:
                 f"column [{column_name}] has a type that is a later tier for calculated "
                 "columns"
             )
-        if not _is_simple_identifier(column.source):
+        if not column.source or "\x00" in column.source:
             raise _RefusedError(
-                f"column [{column_name}] reads a source column whose name needs SQL quoting, "
-                "a later tier"
+                f"column [{column_name}] reads a source column whose name SQL text cannot "
+                "carry (an empty name or a NUL character)"
             )
-        # Reserved words are simple identifiers and still cannot stand bare: `Null` is
-        # the NULL literal, `Current_Date` is today's date, and `select` is a syntax error.
+        # The name is quoted by sql_identifier where it needs quotes, as a measure's field
+        # is. Reserved words are quoted too: `Null` is the NULL literal, `Current_Date` is
+        # today's date, and `select` is a syntax error.
         return _Sql(
             sql_identifier(column.source), _ATOM, column.nullable, column.kind, column.number
         )
@@ -2130,10 +2130,6 @@ def _common_kind(fragments):
 def _column_kind(datatype):
     """The kind of SUM / AVERAGE / MIN / MAX over a column of the given Ossie datatype."""
     return _KIND_OF_DATATYPE.get(datatype, _UNTYPED)
-
-
-def _is_simple_identifier(name):
-    return bool(name) and _IDENTIFIER.fullmatch(name) is not None
 
 
 def _sql_number(text):
