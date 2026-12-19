@@ -16,6 +16,7 @@
 # under the License.
 
 import json
+import sqlite3
 from datetime import date
 from typing import List, Optional
 
@@ -2932,6 +2933,41 @@ class TestJoinedFilterReferences:
 
         expression = _ossie_metrics(result)[0].expression
         assert expression.sql == f"{expected} FILTER (WHERE customers.region = 'EMEA')"
+
+    def test_sum_boolean_with_a_related_filter_is_null_where_no_row_passes(self) -> None:
+        # Intended: a FILTER that keeps no row gives NULL, as MetricFlow's total over no matching rows does.
+        # The CASE form this export wrote before gave 0. Run in SQLite, which implements FILTER (3.30+).
+        metric = _metric_with_agg(
+            "emea_positive_orders",
+            AggregationType.SUM_BOOLEAN,
+            "amount > 0",
+            "orders",
+            filter_sql="{{ Dimension('customer_id__region') }} = 'EMEA'",
+        )
+        result = MSIToOssieConverter().convert(_manifest(semantic_models=self._models(), metrics=[metric])).output
+        exported = _ossie_metrics(result)[0].expression.sql
+        before = "SUM(CASE WHEN (customers.region = 'EMEA') AND (orders.amount > 0) THEN 1 ELSE 0 END)"
+
+        db = sqlite3.connect(":memory:")
+        db.executescript(
+            "CREATE TABLE orders (customer_id TEXT, channel TEXT, amount INTEGER);"
+            "CREATE TABLE customers (customer_id TEXT, region TEXT);"
+            "INSERT INTO orders VALUES ('C1', 'web', 10), ('C1', 'web', 0), ('C2', 'store', 5);"
+            "INSERT INTO customers VALUES ('C1', 'EMEA'), ('C2', 'WEST');"
+        )
+        joined = "FROM orders LEFT JOIN customers ON orders.customer_id = customers.customer_id"
+
+        def by_channel(expression: str) -> dict:
+            return dict(db.execute(f"SELECT orders.channel, {expression} {joined} GROUP BY orders.channel"))
+
+        def total_without_matches(expression: str) -> object:
+            return db.execute(f"SELECT {expression.replace('EMEA', 'APAC')} {joined}").fetchone()[0]
+
+        # The store group has a row, and no row passes the filter.
+        assert by_channel(exported) == {"web": 1, "store": None}
+        assert by_channel(before) == {"web": 1, "store": 0}
+        assert total_without_matches(exported) is None
+        assert total_without_matches(before) == 0
 
     def test_filter_on_a_related_and_the_own_dataset_is_one_filter_clause(self) -> None:
         metric = _metric_with_agg(

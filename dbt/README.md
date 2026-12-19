@@ -149,6 +149,9 @@ A filter that reads such a field is written as a `FILTER (WHERE ...)` clause on 
 arguments read the metric's own dataset only, the form in which Ossie lets a filter read a
 dataset that the metric's dataset reaches through `ManyToOne` or `OneToOne` relationships
 ([apache/ossie#1113](https://github.com/apache/ossie/issues/1113)); any other filter stays a `CASE` in the arguments.
+A `SUM_BOOLEAN` metric with such a filter gives NULL, not 0, for a group that has rows but none that
+pass the filter, and for a total over no matching rows: the `FILTER` clause keeps no row, as MetricFlow's
+total over no matching rows gives NULL. The `CASE` form this export wrote before gave 0.
 `{{ TimeDimension('metric_time', 'day') }}` resolves to the metric's aggregation time
 dimension, and a time dimension referenced at its own granularity to its field; a date
 part (`.date_part('day')`) is left as written. A
