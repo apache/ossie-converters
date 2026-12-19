@@ -508,6 +508,102 @@ class TestDialectConfiguration:
         assert is_portable_sql("COUNT(DISTINCT orders.amount)")
         assert not is_portable_sql("COUNT(DISTINCT orders.amount, orders.quantity)")
 
+    @pytest.mark.parametrize(
+        "sql",
+        [
+            "customer_id || '-' || channel",
+            "UPPER(email)",
+            "LOWER(email)",
+            "LENGTH(email)",
+            "TRIM(email)",
+            "LTRIM(email)",
+            "RTRIM(email)",
+            "LEFT(email, 3)",
+            "RIGHT(email, 3)",
+            "SUBSTRING(email, 1, 3)",
+            "REPLACE(email, '@', ' at ')",
+            "SPLIT_PART(email, '@', 2)",
+            "CHARINDEX('@', email)",
+            "CONTAINS(email, '@')",
+            "STARTSWITH(email, 'info')",
+            "ENDSWITH(email, '.de')",
+            "CURRENT_DATE",
+            "YEAR(ordered_on)",
+            "QUARTER(ordered_on)",
+            "MONTH(ordered_on)",
+            "DAY(ordered_on)",
+            "DAYOFYEAR(ordered_on)",
+            "HOUR(ordered_at)",
+            "MINUTE(ordered_at)",
+            "SECOND(ordered_at)",
+            "ABS(amount)",
+            "CEIL(amount)",
+            "FLOOR(amount)",
+            "SIGN(amount)",
+            "POWER(amount, 2)",
+            "SQRT(amount)",
+            "EXP(amount)",
+            "LN(amount)",
+            "NVL2(email, 1, 0)",
+        ],
+    )
+    def test_required_scalar_functions_are_portable(self, sql: str) -> None:
+        assert is_portable_sql(sql)
+
+    @pytest.mark.parametrize(
+        "sql",
+        [
+            # A warehouse's own function gives a different result.
+            "CONCAT(customer_id, '-', channel)",  # PostgreSQL ignores NULL arguments
+            "GREATEST(amount, tax)",  # PostgreSQL ignores NULLs
+            "LEAST(amount, tax)",
+            "ROUND(amount, 2)",  # PostgreSQL usually breaks ties to even on doubles
+            "LOG(10, amount)",  # BigQuery takes the base second
+            # Forms the language does not define.
+            "TRIM(email, 'x')",
+            "LTRIM(email, 'x')",
+            "CHARINDEX('@', email, 3)",
+            "SUBSTRING(email, 2)",
+            "CEIL(amount, 2)",
+            "FLOOR(amount, 2)",
+            "NVL2(email, 1)",
+            # Arguments on which warehouses disagree: a count or position that is not a positive
+            # integer, or an empty delimiter.
+            "LEFT(email, -1)",
+            "RIGHT(email, 0)",
+            "LEFT(email, n)",
+            "SUBSTRING(email, 0, 3)",
+            "SUBSTRING(email, 1, -1)",
+            "SPLIT_PART(email, '@', 0)",
+            "SPLIT_PART(email, '@', -1)",
+            "SPLIT_PART(email, '', 1)",
+            # Node types the list does not admit.
+            "EXTRACT(YEAR FROM ordered_on)",
+            "DATE_TRUNC('MONTH', ordered_on)",
+            # Spellings the reader rewrites.
+            "CEILING(amount)",
+            "MOD(amount, 2)",
+            "POSITION('@' IN email)",
+        ],
+    )
+    def test_scalar_functions_left_in_a_dialect_entry(self, sql: str) -> None:
+        assert not is_portable_sql(sql)
+
+    def test_required_string_functions_export_as_portable_fields(self) -> None:
+        consents = semantic_model_with_guaranteed_meta(
+            name="consents",
+            dimensions=[
+                _dimension("consent_choice", expr="customer_id || '-' || channel"),
+                _dimension("channel_label", expr="UPPER(channel)"),
+            ],
+        )
+        output = MSIToOssieConverter().convert(_manifest(semantic_models=[consents])).output
+
+        assert [field.expression for field in _fields(output)] == [
+            OssieExpression(sql="customer_id || '-' || channel"),
+            OssieExpression(sql="UPPER(channel)"),
+        ]
+
     @pytest.mark.parametrize("sql", ["orders.id IS NOT NULL", "orders.status != 'cancelled'"])
     def test_portable_predicate_keeps_original_spelling(self, sql: str) -> None:
         orders = semantic_model_with_guaranteed_meta(name="orders", dimensions=[_dimension("amount")])

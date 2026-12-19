@@ -340,7 +340,53 @@ _SAFE_SCALAR_NODE_TYPES = _SHARED_SCALAR_NODE_TYPES | {
     exp.Year,
 }
 
-_PORTABLE_NODE_TYPES = _SHARED_SCALAR_NODE_TYPES | {
+# Scalar functions the expression language requires, admitted where the source warehouse's own
+# function means the same; _has_unportable_arguments limits some of them to the forms where it
+# does. Left out because a warehouse gives a different result: CONCAT (PostgreSQL ignores NULL
+# arguments), GREATEST and LEAST (PostgreSQL ignores NULLs), ROUND (PostgreSQL usually breaks
+# ties to even on doubles) and LOG (BigQuery puts the base second). EXTRACT, CAST and DATE_TRUNC
+# parse to node types not listed here; spellings the reader rewrites, such as CEILING or MOD,
+# fail the token comparison in is_portable_sql.
+_PORTABLE_SCALAR_FUNCTION_TYPES = {
+    # String manipulation and search
+    exp.DPipe,
+    exp.Lower,
+    exp.Upper,
+    exp.Length,
+    exp.Trim,
+    exp.Left,
+    exp.Right,
+    exp.Substring,
+    exp.Replace,
+    exp.SplitPart,
+    exp.StrPosition,
+    exp.Contains,
+    exp.StartsWith,
+    exp.EndsWith,
+    # Current date and date parts
+    exp.CurrentDate,
+    exp.Year,
+    exp.Quarter,
+    exp.Month,
+    exp.Day,
+    exp.DayOfYear,
+    exp.Hour,
+    exp.Minute,
+    exp.Second,
+    # Math
+    exp.Abs,
+    exp.Ceil,
+    exp.Floor,
+    exp.Sign,
+    exp.Pow,
+    exp.Sqrt,
+    exp.Exp,
+    exp.Ln,
+    # Conditional
+    exp.Nvl2,
+}
+
+_PORTABLE_NODE_TYPES = _SHARED_SCALAR_NODE_TYPES | _PORTABLE_SCALAR_FUNCTION_TYPES | {
     exp.Avg,
     exp.Count,
     exp.Distinct,
@@ -391,6 +437,35 @@ def _portable_tokens(sql: str) -> list[tuple[TokenType, str]]:
     return parts
 
 
+def _is_positive_integer(node: Optional[exp.Expression]) -> bool:
+    return isinstance(node, exp.Literal) and not node.is_string and node.this.isdigit() and int(node.this) > 0
+
+
+def _has_unportable_arguments(node: exp.Expression) -> bool:
+    """Return whether an admitted function call takes a form the language does not define, or an
+    argument on which warehouses disagree: a negative LEFT count, for example, returns the string
+    minus its last characters on PostgreSQL, an empty string on Snowflake and an error on BigQuery.
+    """
+    if isinstance(node, exp.Trim):
+        # TRIM(str); LTRIM and RTRIM parse to Trim with a position.
+        return node.args.get("expression") is not None
+    if isinstance(node, exp.StrPosition):
+        return node.args.get("position") is not None or node.args.get("occurrence") is not None
+    if isinstance(node, exp.Substring):
+        return not (_is_positive_integer(node.args.get("start")) and _is_positive_integer(node.args.get("length")))
+    if isinstance(node, (exp.Ceil, exp.Floor)):
+        return node.args.get("decimals") is not None
+    if isinstance(node, exp.Nvl2):
+        return node.args.get("false") is None
+    if isinstance(node, (exp.Left, exp.Right)):
+        return not _is_positive_integer(node.expression)
+    if isinstance(node, exp.SplitPart):
+        delimiter = node.args.get("delimiter")
+        has_delimiter = isinstance(delimiter, exp.Literal) and delimiter.is_string and delimiter.this != ""
+        return not (has_delimiter and _is_positive_integer(node.args.get("part_index")))
+    return False
+
+
 def is_portable_sql(sql: str, *, generated_ratio: bool = False) -> bool:
     """Recognize supported forms without promoting vendor syntax normalized by the parser."""
     try:
@@ -402,6 +477,8 @@ def is_portable_sql(sql: str, *, generated_ratio: bool = False) -> bool:
         # may instead be integer division in the source warehouse.
         ratio_division = tree if generated_ratio and isinstance(tree, exp.Div) else None
         if any(type(node) not in _PORTABLE_NODE_TYPES for node in tree.walk() if node is not ratio_division):
+            return False
+        if any(_has_unportable_arguments(node) for node in tree.walk()):
             return False
         # Ossie supports COUNT(DISTINCT expr) with a single expression.
         if any(
