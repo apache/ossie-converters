@@ -398,6 +398,7 @@ def test_join_on_aliased_field(ctx: ExportContext, customers: OssieDataset) -> N
         name="sales", datasets=[orders, customers], relationships=[order_customer]
     )
 
+    load_ossie_namespace(semantic_model, ctx=ctx)
     result = convert_ossie_semantic_model(semantic_model, ctx=ctx)
 
     orders_model = _model_by_id(result.resources, "orders")
@@ -472,8 +473,6 @@ def test_relationship_columns_with_different_case(
 
     model = _model_by_id(project.resources, "orders")
     assert model is not None
-    # These references should resolve to orders.customer_id and customers.id.
-    assert model.relations == []
-    assert problems_snapshot(ctx.problems) == snapshot(
-        "[ERROR] Unable to resolve field orders.CUSTOMER_ID to a Hex ID"
-    )
+    relation = model.relations[0]
+    assert relation.join_sql == snapshot("${customer_id} = ${order_customer.id}")
+    assert not ctx.problems
