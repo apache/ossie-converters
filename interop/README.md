@@ -20,7 +20,7 @@
 # Cross-converter interoperability
 
 Repository-owned acceptance and pairwise checks for [issue #41](https://github.com/apache/ossie-converters/issues/41).
-The registry includes **all 35 converter projects**, with explicit capability skips.
+The registry includes **all 36 converter projects**, with explicit capability skips.
 The agreed design and remaining milestones are in [the implementation plan](../docs/plans/issue-41-interop-matrix.md).
 
 ## Run
@@ -81,6 +81,7 @@ Timed-out process groups are killed on POSIX systems. Logs go directly to files.
 | SLayer | Ossie-native: `slayer ossie-roundtrip` (from the pinned `motley-slayer` package) imports an Ossie model into a temporary SLayer store and exports it; it serves as both import and export (`native_format: ossie`) |
 | Atlan, Honeydew, Lightdash, Microsoft, NVIDIA, Omni, OrionBelt, Sigma, Wisdom | File/directory CLI import and export |
 | ThoughtSpot | CLI export; adapter expands a directory into the complete sorted TML input set |
+| Unity Catalog | Directory bundle of catalog payloads, metric views, pages, and Turtle; import rebuilds an Ossie document |
 | Salesforce | Java CLI in a temporary staging directory; collects exactly one generated output without modifying source fixtures. Import requires its separately obtained Salesforce JSON schema |
 | Wisdom Semantic View | API adapter for its native Snowflake semantic-view boundary and the intermediate core Ossie model |
 | BigQuery, Hex | Export only; native-to-Ossie import is not implemented |

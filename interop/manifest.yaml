@@ -265,6 +265,16 @@ converters:
   tableau:
     cwd: tableau
     skip: Pending interop adapter and native .tds inspector registration; tested in converter-tableau-ci.
+  unity-catalog:
+    cwd: unity-catalog
+    toolchain: uv
+    prepare: [uv, sync, --locked, --no-dev]
+    import: [uv, run, --no-sync, ossie-unity-catalog, from-unity-catalog, -i, '{input}', -o, '{output}']
+    export: [uv, run, --no-sync, ossie-unity-catalog, to-unity-catalog, -i, '{input}', -o, '{output}']
+    native_format: unity-catalog
+    output: directory
+    fixtures:
+      tpcds: interop/fixtures/unity-catalog/tpcds
   thoughtspot:
     cwd: thoughtspot
     toolchain: uv
