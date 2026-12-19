@@ -526,6 +526,9 @@ def convert_ossie_to_auto_ontology(
         for field, _, selected, refs in context["computed_fields"]:
             field_name = str(field["name"])
             extension = _auto_ontology_extension_data(field)
+            extension = _retarget_generated_sql(
+                extension, selected, field_name, refs, datasets, preserved
+            )
             preserved_attr = preserved["sql_attributes"].get((name, field_name), {})
             expression_unchanged = _expression_matches(
                 selected, extension.get("ossie_expression")
@@ -577,6 +580,9 @@ def convert_ossie_to_auto_ontology(
     for metric, _, selected, physical, refs in metrics:
         name = str(metric["name"])
         extension = _auto_ontology_extension_data(metric)
+        extension = _retarget_generated_sql(
+            extension, physical, name, refs, datasets, preserved
+        )
         preserved_analysis = preserved["custom_analyses"].get(name, {})
         stored_sql = extension.get("sql")
         expression_unchanged = _expression_matches(
@@ -3072,6 +3078,76 @@ def _split_identifier(value: str) -> list[str]:
         else part
         for part in parts
     ]
+
+
+def _matches_filter_identifier(identifier: exp.Identifier, names: Iterable[str]) -> bool:
+    """Quoted references are exact. Never choose between names that fold together."""
+    if identifier.quoted:
+        return identifier.name in names
+    folded = identifier.name.lower()
+    return sum(name.lower() == folded for name in names) == 1
+
+
+def _retarget_generated_sql(
+    extension: dict[str, Any],
+    expression: str,
+    name: str,
+    refs: list[str],
+    datasets: Mapping[str, Any],
+    preserved: Mapping[str, Any],
+) -> dict[str, Any]:
+    """Move a generated single-table query with its dataset, keeping a filter."""
+    sql = extension.get("sql")
+    if len(refs) != 1 or not isinstance(sql, str):
+        return extension
+    owner = refs[0]
+    current = datasets[owner]["source"]
+    terms = preserved["terms"]
+    if (owner, _source_key(current)) in terms:
+        return extension
+    previous = [source for dataset, source in terms if dataset == owner]
+    if len(previous) != 1:
+        return extension
+    database, schema, table = previous[0]
+    old = {"database": database, "schema": schema, "table": table}
+    alias = _quote_identifier(owner)
+    marker = f" AS {_quote_identifier(name)} FROM "
+    projection, separator, tail = sql.partition(marker)
+    original = f"{_qualified_table(old)} AS {alias}"
+    if not separator or not projection.startswith("SELECT ") or not tail.startswith(original):
+        return extension
+    suffix = tail[len(original) :]
+    has_suffix = suffix.strip() not in ("", ";")
+    old_expression = projection.removeprefix("SELECT ")
+    if not _expression_matches(old_expression, expression):
+        # A native filter may still reference the old physical column.
+        if has_suffix:
+            return extension
+        if not _expression_matches(old_expression, extension.get("ossie_expression")):
+            return extension
+        projection = f"SELECT {expression}"
+    elif has_suffix:
+        parsed = _parse_sql(sql)
+        if not (
+            re.match(r"\s+WHERE\b", suffix, re.IGNORECASE)
+            and isinstance(parsed, exp.Select)
+            and parsed.args.get("where")
+            and _has_only_args(parsed, _FILTER_SELECT_ARGS)
+        ):
+            return extension
+        # The projection alone cannot tell us whether a native predicate
+        # still names physical columns on the new source.
+        columns = datasets[owner]["columns"]
+        for column in parsed.args["where"].find_all(exp.Column):
+            if column.db or column.catalog or not isinstance(column.this, exp.Identifier):
+                return extension
+            if not _matches_filter_identifier(column.this, columns):
+                return extension
+            if column.table and not _matches_filter_identifier(column.args["table"], [owner]):
+                return extension
+    updated = f"{projection}{marker}{_qualified_table(current)} AS {alias}"
+    # The snapshot can still contain the old table and its column IDs.
+    return {**extension, "sql": updated + suffix, "sql_column_is": []}
 
 
 def _qualified_table(source: Mapping[str, Any]) -> str:
