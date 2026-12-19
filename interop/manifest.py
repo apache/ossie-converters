@@ -127,6 +127,7 @@ NATIVE_SHAPES = {
             "ossie",
             "gooddata",
             "lookml",
+            "prestodb-sql",
             "microsoft",
             "nvidia",
             "orionbelt",

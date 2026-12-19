@@ -194,6 +194,16 @@ converters:
   shacl:
     cwd: shacl
     skip: Converts Ossie ontology documents into SHACL shapes rather than the core semantic-model schema; requires a separate ontology matrix.
+  prestodb:
+    cwd: prestodb
+    toolchain: uv
+    prepare: [uv, sync, --locked, --no-dev]
+    import: null
+    export: [uv, run, --no-sync, ossie-prestodb, -i, '{input}', -o, '{output}', --catalog, memory, --schema, analytics]
+    native_format: prestodb-sql
+    output: file
+    fixtures: {}
+    import_skip: Ordinary PrestoDB views do not encode the original metrics, relationships, or constraints.
   polaris:
     cwd: polaris
     skip: Requires a provisioned Polaris REST catalog; the file matrix does not create or modify live catalogs.
