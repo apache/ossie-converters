@@ -138,6 +138,7 @@ The Ossie specification currently defines extensions for the following vendors:
 | `LIGHTDASH` | Lightdash semantic layer (model files, or dbt `meta`) |
 | `ATACCAMA` | Ataccama ONE catalog metadata |
 | `SOLID` | Solid semantic model |
+| `DENODO`    | Denodo Metric Views |
 
 [`wisdom-semantic-view`](wisdom-semantic-view/README.md) is a separate, fixture-scoped bridge. It reads Snowflake semantic-view YAML, writes one Ossie document and a Wisdom domain-export JSON (format `1.0`), and reverses that path. It keeps metric synonyms and `module_custom_instructions.sql_generation`. The general-purpose [`snowflake`](snowflake/README.md) converter handles Cortex Analyst YAML ↔ Ossie; the Wisdom bridge adds its fixture-specific mapping and enrichment workflow. The [`wisdom`](wisdom/README.md) spoke converts domain-export JSON but drops synonyms and field or metric `ai_context`.
 
