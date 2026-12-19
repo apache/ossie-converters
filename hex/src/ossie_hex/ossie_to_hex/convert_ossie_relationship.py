@@ -28,13 +28,6 @@ from .context import (
     RelationshipAssignment,
 )
 
-# ASSUMPTION: it's kind of ambiguous whether the spec is defining "columns" as
-# physical or logical columns (i.e. a column on the underlying table/view/query
-# or a field on the respective dataset). For now, we assume a physical column.
-# In the case that it can be a logical column, we would need to resolve each
-# value to the corresponding HexDimension id and wrap in Hex semantic reference
-# syntax (${}) like the relation_id
-
 
 def analyze_ossie_relationship(
     ossie_relationship: OssieRelationship,
@@ -48,6 +41,7 @@ def analyze_ossie_relationship(
             ctx.hex_ids.for_relationship(ossie_relationship.name) is None
             or ctx.hex_ids.for_dataset(ossie_relationship.from_dataset) is None
             or ctx.hex_ids.for_dataset(ossie_relationship.to) is None
+            or _resolve_join_fields(ossie_relationship, ctx=ctx) is None
         ):
             return None
 
@@ -97,7 +91,13 @@ def convert_ossie_relationship(
 
         assignments = ctx.assignment.for_relationship(ossie_relationship.name)
         if not assignments:
-            ctx.error("No assignments found")
+            if ctx.analysis.for_relationship(ossie_relationship.name) is not None:
+                ctx.error("No assignments found")
+            return None
+
+        # Field IDs can change during namespace finalization after assignment.
+        join_fields = _resolve_join_fields(ossie_relationship, ctx=ctx)
+        if join_fields is None:
             return None
         for assignment in assignments:
             source_model_id = ctx.hex_ids.for_dataset(assignment.source)
@@ -109,10 +109,8 @@ def convert_ossie_relationship(
                 ctx.error(f"Target model not available: {assignment.target}")
                 continue
             relation_type = _hex_relation_type(ossie_relationship, assignment)
-            local_columns, remote_columns = _ordered_columns(
-                ossie_relationship, assignment
-            )
-            join_sql = _hex_join_sql(hex_relation_id, local_columns, remote_columns)
+            local_ids, remote_ids = _ordered_dimension_ids(join_fields, assignment)
+            join_sql = _hex_join_sql(hex_relation_id, local_ids, remote_ids)
 
             spec: dict[str, Any] = {
                 "id": hex_relation_id,
@@ -149,6 +147,24 @@ def assign_ossie_relationship(
             hex_model.relations.append(hex_relation)
 
 
+def _resolve_join_fields(
+    relationship: OssieRelationship, *, ctx: ExportContext
+) -> tuple[list[HexEntityId], list[HexEntityId]] | None:
+    from_ids: list[HexEntityId] = []
+    to_ids: list[HexEntityId] = []
+    for dataset, fields, ids in (
+        (relationship.from_dataset, relationship.from_columns, from_ids),
+        (relationship.to, relationship.to_columns, to_ids),
+    ):
+        for field in fields:
+            dimension_id = ctx.hex_ids.for_field(dataset, field)
+            if dimension_id is None:
+                ctx.error(f"Unable to resolve field {dataset}.{field} to a Hex ID")
+                return None
+            ids.append(dimension_id)
+    return from_ids, to_ids
+
+
 def _hex_relation_type(
     ossie_relationship: OssieRelationship, assignment: RelationshipAssignment
 ) -> HexRelationType:
@@ -165,25 +181,24 @@ def _hex_relation_type(
     return HexRelationType.ONE_TO_MANY
 
 
-def _ordered_columns(
-    ossie_relationship: OssieRelationship, assignment: RelationshipAssignment
-) -> tuple[list[str], list[str]]:
+def _ordered_dimension_ids(
+    join_fields: tuple[list[HexEntityId], list[HexEntityId]],
+    assignment: RelationshipAssignment,
+) -> tuple[list[HexEntityId], list[HexEntityId]]:
+    from_ids, to_ids = join_fields
     if assignment.direction == "from_to":
-        local_columns = ossie_relationship.from_columns
-        remote_columns = ossie_relationship.to_columns
+        local_ids, remote_ids = from_ids, to_ids
     else:
-        local_columns = ossie_relationship.to_columns
-        remote_columns = ossie_relationship.from_columns
-    return local_columns, remote_columns
+        local_ids, remote_ids = to_ids, from_ids
+    return local_ids, remote_ids
 
 
 def _hex_join_sql(
     hex_relation_id: HexEntityId,
-    local_columns: list[str],
-    remote_columns: list[str],
+    local_ids: list[HexEntityId],
+    remote_ids: list[HexEntityId],
 ) -> str:
-    join_sql = " AND ".join(
-        f"{local} = ${{{hex_relation_id}}}.{remote}"
-        for local, remote in zip(local_columns, remote_columns, strict=True)
+    return " AND ".join(
+        f"${{{local}}} = ${{{hex_relation_id}.{remote}}}"
+        for local, remote in zip(local_ids, remote_ids, strict=True)
     )
-    return join_sql

@@ -63,6 +63,26 @@ def test_ossie_to_msi_writes_valid_manifest_json(tmp_path: Path, monkeypatch: py
     assert "metrics" in manifest
 
 
+def test_ossie_to_msi_names_the_unmatched_relationship(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    document = _ossie_doc(
+        datasets=[
+            _ossie_dataset("orders", fields=[_ossie_field("buyer_id")]),
+            _ossie_dataset("customers", fields=[_ossie_field("id")], primary_key=["id"]),
+        ],
+        relationships=[_ossie_relationship("buyer", "orders", "customers", ["buyer_id"], ["id"])],
+    )
+    source = tmp_path / "model.yaml"
+    output = tmp_path / "manifest.json"
+    source.write_text(document.to_ossie_yaml())
+
+    _run_cli(["ossie-to-msi", "-i", str(source), "-o", str(output)], monkeypatch)
+
+    assert "[WARNING] RELATIONSHIP_ENTITY_MISMATCH: buyer " in capsys.readouterr().err
+    assert len(json.loads(output.read_text())["semantic_models"]) == 2
+
+
 def test_ossie_to_msi_warns_about_a_dropped_metric(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -108,6 +128,48 @@ def test_ossie_to_msi_warns_only_for_the_relationship_missing_an_entity(
     assert stderr.count("[WARNING]") == 1
     assert "MISSING_RELATIONSHIP_ENTITY: buyer" in stderr
     assert json.loads(output_path.read_text())["semantic_models"][1]["entities"] == []
+
+
+def test_missing_primary_entity_keeps_the_model_and_unrelated_metric(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    source = tmp_path / "orders.yaml"
+    output = tmp_path / "manifest.json"
+    source.write_text(
+        """version: 0.3.0.dev0
+name: shop
+datasets:
+  - name: orders
+    source: sales.orders
+    primary_key: [order_id]
+    fields:
+      - {name: order_id, expression: {sql: order_id}}
+      - {name: customer_id, expression: {sql: customer_id}}
+      - {name: amount, expression: {sql: amount}}
+  - name: customers
+    source: sales.customers
+    primary_key: [customer_id]
+    fields:
+      - name: customer_id
+        expression:
+          nonportable_dialects: [{dialect: OSSIE_SQL_2026, expression: customer_id}]
+      - {name: region, expression: {sql: region}}
+relationships:
+  - {name: buyer, from: orders, to: customers, from_columns: [customer_id], to_columns: [customer_id]}
+metrics:
+  - {name: total, expression: {sql: SUM(orders.amount)}}
+"""
+    )
+
+    _run_cli(["ossie-to-msi", "-i", str(source), "-o", str(output)], monkeypatch)
+
+    stderr = capsys.readouterr().err
+    assert stderr.count("MISSING_PRIMARY_ENTITY: customers") == 1
+    assert "UNSUPPORTED_FIELD_EXPRESSION: customer_id" in stderr
+    assert "MISSING_RELATIONSHIP_ENTITY: buyer" in stderr
+    manifest = json.loads(output.read_text())
+    assert [m["name"] for m in manifest["semantic_models"]] == ["orders", "customers"]
+    assert [m["name"] for m in manifest["metrics"]] == ["total"]
 
 
 def test_ossie_to_msi_reports_unsupported_metric(
@@ -185,6 +247,19 @@ def test_ossie_to_msi_rejects_duplicate_ossie_yaml_keys(
     assert "not valid Ossie YAML" in captured.err
     assert "duplicate key 'sql'" in captured.err
     assert not output_path.exists()
+
+
+def test_postgres_weekday_in_exported_manifest(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    source = tmp_path / "model.yml"
+    target = tmp_path / "manifest.json"
+    source.write_text(
+        "version: 0.3.0.dev0\nname: calendar\ndatasets:\n"
+        "- name: events\n  source: public.events\n  fields:\n"
+        "  - name: weekday\n    datatype: Integer\n    dimension: {}\n"
+        "    expression: {sql: 'EXTRACT(DAYOFWEEK FROM event_date)'}\n"
+    )
+    _run_cli(["ossie-to-msi", "-i", str(source), "-o", str(target), "--dialect", "POSTGRES"], monkeypatch)
+    assert json.loads(target.read_text())["semantic_models"][0]["dimensions"][0]["expr"] == "EXTRACT(ISODOW FROM event_date)"
 
 
 def test_export_rejects_python_relationship_key(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
