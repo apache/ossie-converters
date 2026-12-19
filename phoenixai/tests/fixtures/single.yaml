@@ -1,0 +1,57 @@
+# Licensed to the Apache Software Foundation (ASF) under one
+# or more contributor license agreements.  See the NOTICE file
+# distributed with this work for additional information
+# regarding copyright ownership.  The ASF licenses this file
+# to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance
+# with the License.  You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+
+# One dataset: its base view is the entry and carries every metric, windows included. 0.3
+# changes from the 0.1.1 case: the key column view_id is a field; the metrics on one dataset's
+# rows are dataset-scoped (visitor_id read as source.visitor_id); views_per_visitor reads them
+# with AGG(dataset.metric). view_day has a STARROCKS expression, kept as written.
+version: "0.3.0.dev0"
+name: web
+description: Page views
+datasets:
+  - name: page_views
+    source: default_catalog.osi_raw.page_views
+    primary_key: [view_id]
+    fields:
+      - name: view_id
+        expression:
+          sql: view_id
+      - name: view_day
+        dimension:
+          is_time: true
+        expression:
+          sql: CAST(viewed_at AS DATE)
+          nonportable_dialects:
+            - dialect: STARROCKS
+              expression: CAST(viewed_at AS DATE)
+      - name: page
+        expression:
+          sql: page
+    metrics:
+      - name: views
+        expression:
+          sql: COUNT(*)
+      - name: visitors
+        expression:
+          sql: COUNT(DISTINCT source.visitor_id)
+      - name: running_views
+        expression:
+          sql: SUM(COUNT(*)) OVER (ORDER BY view_day ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)
+metrics:
+  - name: views_per_visitor
+    expression:
+      sql: AGG(page_views.views) / AGG(page_views.visitors)
