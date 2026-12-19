@@ -179,6 +179,30 @@ is carried as one `DBT` `nonportable_extensions` entry on the matching Ossie dat
 or metric, with `data` set to `{"meta": {...}}`. Values JSON cannot represent, such as
 dates, are written as strings.
 
+Presentation properties from [apache/ossie#287](https://github.com/apache/ossie/pull/287)
+are mapped first-class rather than left only in that stash:
+
+- MSI `label` on dimensions, entities, measures, and metrics → Ossie `display_name`
+  (Ossie `label` is categorization, not a display name)
+- Portable `config.meta` keys on fields and metrics → `extended_metadata`
+  (`hidden`, `group_label` / `group_labels`, and when valid
+  `desired_direction`, `default_aggregation`, `default_time_granularity`)
+- Keys lifted into `extended_metadata` are omitted from the `DBT` meta stash so
+  they are not duplicated; the reverse converter restores them to `config.meta`
+  (a single `group_labels` entry becomes `group_label`, which is the usual dbt
+  shape; multiple entries stay as `group_labels`)
+- When both `group_label` and `group_labels` are set, the singular value is
+  appended if it is not already in the list
+- When an Ossie field has a categorization `label`, MSI gets `display_name` (or
+  legacy `label`) as its label and the categorization value is kept under
+  `config.meta.ossie.label`, including when the two strings are equal, so
+  Ossie → MSI → Ossie does not drop it (stripped from the stash only on fields
+  that actually lifted it; semantic-model and metric `ossie.label` is left alone)
+- A non-string `group_label` alongside a valid `group_labels` list stays in the
+  stash rather than being dropped
+- Vendor-specific keys such as `looker_group_label` and `value_format` stay in
+  the meta stash until a later Ossie part covers them
+
 The time spines and the aggregation time dimension have no portable Ossie equivalent, so they
 travel as further `DBT` `nonportable_extensions` entries, separate from the `meta` entry:
 `project_configuration.time_spines` as `{"time_spines": [...]}` on the Ossie model, a semantic

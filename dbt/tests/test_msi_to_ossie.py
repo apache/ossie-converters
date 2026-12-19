@@ -221,7 +221,8 @@ class TestDimensionConversion:
 
         field = _fields(result)[0]
         assert field.description == "Order status"
-        assert field.label == "Status"
+        assert field.display_name == "Status"
+        assert field.label is None
 
 
 class TestMeasureConversion:
@@ -255,7 +256,8 @@ class TestMeasureConversion:
 
         field = _fields(result)[0]
         assert field.description == "Total revenue"
-        assert field.label == "Revenue"
+        assert field.display_name == "Revenue"
+        assert field.label is None
 
 
 class TestEntityConversion:
@@ -320,15 +322,18 @@ class TestConfigMetaCustomExtensions:
                 _entity(
                     "order_id",
                     entity_type=EntityType.PRIMARY,
-                    config=PydanticSemanticLayerElementConfig(meta={"hidden": True}),
+                    config=PydanticSemanticLayerElementConfig(meta={"owner": "finance", "hidden": True}),
                 )
             ],
         )
         result = MSIToOssieConverter().convert(_manifest(semantic_models=[sm])).output
 
-        extensions = _fields(result)[0].nonportable_extensions
+        field = _fields(result)[0]
+        assert field.extended_metadata is not None
+        assert field.extended_metadata.hidden is True
+        extensions = field.nonportable_extensions
         assert extensions is not None
-        assert extensions[0].data == {"meta": {"hidden": True}}
+        assert extensions[0].data == {"meta": {"owner": "finance"}}
 
     def test_measure_config_meta_becomes_custom_extension(self) -> None:
         sm = semantic_model_with_guaranteed_meta(
@@ -354,13 +359,16 @@ class TestConfigMetaCustomExtensions:
         revenue = _simple_metric(
             "revenue",
             "revenue",
-            config=PydanticSemanticLayerElementConfig(meta={"group_label": "Revenue"}),
+            config=PydanticSemanticLayerElementConfig(meta={"group_label": "Revenue", "team": "finance"}),
         )
         result = MSIToOssieConverter().convert(_manifest(semantic_models=[sm], metrics=[revenue])).output
 
-        extensions = _ossie_metrics(result)[0].nonportable_extensions
+        metric_out = _ossie_metrics(result)[0]
+        assert metric_out.extended_metadata is not None
+        assert metric_out.extended_metadata.group_labels == ["Revenue"]
+        extensions = metric_out.nonportable_extensions
         assert extensions is not None
-        assert extensions[0].data == {"meta": {"group_label": "Revenue"}}
+        assert extensions[0].data == {"meta": {"team": "finance"}}
 
     def test_semantic_model_config_meta_becomes_dataset_custom_extension(self) -> None:
         sm = PydanticSemanticModel(

@@ -23,6 +23,8 @@ from sqlglot import exp
 
 from ossie import (
     OssieCardinality,
+    OssieFieldExtendedMetadata,
+    OssieMetricExtendedMetadata,
     OssieNonportableExtension,
     OssieDataset,
     OssieDataType,
@@ -569,6 +571,66 @@ class OssieToMSIConverter:
         return PydanticSemanticLayerElementConfig(meta=_with_ossie_datatype(restored, datatype)), issues
 
     @staticmethod
+    def _msi_label(display_name: Optional[str], label: Optional[str] = None) -> Optional[str]:
+        """Prefer Ossie `display_name` (dbt label); fall back to legacy `label`."""
+        return display_name or label
+
+    @classmethod
+    def _with_meta(cls, config: Optional[PydanticSemanticLayerElementConfig], meta: Dict[str, Any]) -> (
+        PydanticSemanticLayerElementConfig
+    ):
+        return PydanticSemanticLayerElementConfig(meta=meta)
+
+    @classmethod
+    def _merge_extended_metadata_into_config(
+        cls,
+        config: Optional[PydanticSemanticLayerElementConfig],
+        extended_metadata: Optional[OssieFieldExtendedMetadata | OssieMetricExtendedMetadata],
+    ) -> Optional[PydanticSemanticLayerElementConfig]:
+        """Restore portable presentation lifted to `extended_metadata` back into `config.meta`."""
+        if extended_metadata is None:
+            return config
+        meta: Dict[str, Any] = dict(config.meta) if config is not None and config.meta else {}
+        payload = extended_metadata.model_dump(exclude_none=True)
+        if "hidden" in payload:
+            meta["hidden"] = payload["hidden"]
+        group_labels = payload.get("group_labels")
+        if isinstance(group_labels, list) and group_labels:
+            if len(group_labels) == 1:
+                meta["group_label"] = group_labels[0]
+            else:
+                meta["group_labels"] = group_labels
+        for key in ("desired_direction", "default_aggregation", "default_time_granularity"):
+            if key in payload:
+                meta[key] = payload[key]
+        if not meta:
+            return config
+        return cls._with_meta(config, meta)
+
+    @classmethod
+    def _config_preserving_categorization_label(
+        cls,
+        config: Optional[PydanticSemanticLayerElementConfig],
+        display_name: Optional[str],
+        label: Optional[str],
+    ) -> Optional[PydanticSemanticLayerElementConfig]:
+        """Keep Ossie categorization `label` when MSI takes the display-name slot.
+
+        MetricFlow has a single `label`. Ossie `display_name` is the dbt display label;
+        Ossie `label` is categorization (apache/ossie#287). Whenever Ossie `label` is set,
+        store it under `config.meta.ossie.label` so equal display_name/label pairs still
+        round-trip (MSI alone cannot tell the two apart).
+        """
+        if not label:
+            return config
+        meta: Dict[str, Any] = dict(config.meta) if config is not None and config.meta else {}
+        ossie_meta = meta.get("ossie")
+        ossie_meta = dict(ossie_meta) if isinstance(ossie_meta, dict) else {}
+        ossie_meta["label"] = label
+        meta["ossie"] = ossie_meta
+        return cls._with_meta(config, meta)
+
+    @staticmethod
     def _build_key_sets(dataset: OssieDataset, ossie_sm: OssieSemanticModel) -> _KeySets:
         """Return a _KeySets with primary, unique, and foreign key column sets for a dataset."""
         for key_type, keys in (
@@ -646,6 +708,9 @@ class OssieToMSIConverter:
         semantic model measures, so there is no measure classification step.
         """
         config, issues = self._config_from_custom_extensions(field.nonportable_extensions, field.name, field.datatype)
+        config = self._merge_extended_metadata_into_config(config, field.extended_metadata)
+        config = self._config_preserving_categorization_label(config, field.display_name, field.label)
+        label = self._msi_label(field.display_name, field.label)
         key_name = field.name.casefold()
         if key_name in primary_key_cols:
             entities.append(
@@ -654,7 +719,7 @@ class OssieToMSIConverter:
                     type=EntityType.PRIMARY,
                     expr=expr_or_none,
                     description=field.description,
-                    label=field.label,
+                    label=label,
                     role=None,
                     config=config,
                 )
@@ -667,7 +732,7 @@ class OssieToMSIConverter:
                     type=EntityType.UNIQUE,
                     expr=expr_or_none,
                     description=field.description,
-                    label=field.label,
+                    label=label,
                     role=None,
                     config=config,
                 )
@@ -680,7 +745,7 @@ class OssieToMSIConverter:
                     type=EntityType.FOREIGN,
                     expr=expr_or_none,
                     description=field.description,
-                    label=field.label,
+                    label=label,
                     role=None,
                     config=config,
                 )
@@ -695,7 +760,7 @@ class OssieToMSIConverter:
                     type_params=PydanticDimensionTypeParams(time_granularity=TimeGranularity.DAY),
                     expr=expr_or_none,
                     description=field.description,
-                    label=field.label,
+                    label=label,
                     config=config,
                 )
             )
@@ -707,7 +772,7 @@ class OssieToMSIConverter:
                 type_params=None,
                 expr=expr_or_none,
                 description=field.description,
-                label=field.label,
+                label=label,
                 config=config,
             )
         )
@@ -737,6 +802,8 @@ class OssieToMSIConverter:
             config, config_issues = self._config_from_custom_extensions(
                 metric.nonportable_extensions, metric.name, metric.datatype
             )
+            config = self._merge_extended_metadata_into_config(config, metric.extended_metadata)
+            label = self._msi_label(metric.display_name)
             # Reserve sub-metric names on a copy, so a dropped metric leaves no gap in the numbering.
             reserved_names = set(taken_names)
             try:
@@ -749,6 +816,7 @@ class OssieToMSIConverter:
                     portable_postgres=self._uses_portable_postgres(metric.expression),
                     taken_names=reserved_names,
                     config=config,
+                    label=label,
                     agg_time_dimension=self._agg_time_dimension_from_extensions(metric.nonportable_extensions),
                 )
                 # Sign after restoring user metadata; never replace that metadata.
@@ -783,6 +851,7 @@ class OssieToMSIConverter:
         portable_postgres: bool = False,
         taken_names: Optional[Set[str]] = None,
         config: Optional[PydanticSemanticLayerElementConfig] = None,
+        label: Optional[str] = None,
         agg_time_dimension: Optional[str] = None,
     ) -> List[PydanticMetric]:
         """Return one or more PydanticMetric objects for the given Ossie expression.
@@ -829,6 +898,7 @@ class OssieToMSIConverter:
                 PydanticMetric(
                     name=name,
                     description=description,
+                    label=label,
                     type=MetricType.SIMPLE,
                     type_params=PydanticMetricTypeParams(
                         expr=col,
@@ -870,6 +940,7 @@ class OssieToMSIConverter:
             ratio_metric = PydanticMetric(
                 name=name,
                 description=description,
+                label=label,
                 type=MetricType.RATIO,
                 type_params=PydanticMetricTypeParams(
                     numerator=PydanticMetricInput(name=num_name, filter=None, alias=None),
