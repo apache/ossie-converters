@@ -165,7 +165,11 @@ class OssieToMSIConverter:
     def convert(self, document: OssieSemanticModel) -> ConverterResult[PydanticSemanticManifest]:
         self._relationships = list(document.relationships or [])
         semantic_models: List[PydanticSemanticModel] = []
-        issues: List[ConverterIssue] = []
+        issues = [
+            ConverterIssue(ConverterIssueType.COMPOSITE_RELATIONSHIP_LOSS, relationship.name)
+            for relationship in document.relationships or []
+            if len(relationship.from_columns) > 1
+        ]
 
         for dataset in document.datasets:
             model, dataset_issues = self._convert_dataset(dataset, document)
