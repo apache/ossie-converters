@@ -30,7 +30,7 @@ definition derived from Ossie.
 """
 
 import re
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
 from sqlglot.errors import SqlglotError
 
@@ -60,6 +60,7 @@ from ossie_lightdash.expression_utils import (
     referenced_datasets,
     postgres_comparison_sql,
     postgres_round_sql,
+    references_omitted_field,
     strip_qualifier,
 )
 
@@ -236,9 +237,8 @@ class OssieToLightdashConverter:
     """Converts an ``OssieSemanticModel`` into Lightdash definitions.
 
     ``dialect`` is the expression dialect to prefer, the project's warehouse.
-    The top-level ``sql`` and ``ANSI_SQL`` are the fallbacks. For an expression
-    that offers none of these, the converter takes the first dialect offered
-    and records a ``DIALECT_UNAVAILABLE`` issue.
+    Prefer top-level ``sql`` over the legacy portable fallback. Only SDKs
+    that still declare ``OSSIE_SQL_2026`` can read that entry as SQL.
     """
 
     def __init__(
@@ -277,13 +277,14 @@ class OssieToLightdashConverter:
 
     def _pick_expression(
         self, expression: OssieExpression, element_name: str, issues: List[ConverterIssue]
-    ) -> str:
-        by_dialect = {
-            dialect_expression.dialect: dialect_expression.expression
-            for dialect_expression in expression.nonportable_dialects or []
-            # An OSSIE_SQL_2026 entry is opaque (apache/ossie#868).
-            if dialect_expression.dialect != "OSSIE_SQL_2026"
-        }
+    ) -> str | None:
+        # SDKs before apache/ossie#868 still define this entry as portable.
+        legacy = getattr(OssieDialect, "OSSIE_SQL_2026", None)
+        alternatives = [
+            entry for entry in expression.nonportable_dialects or []
+            if entry.dialect == legacy or entry.dialect.upper() != "OSSIE_SQL_2026"
+        ]
+        by_dialect = {entry.dialect: entry.expression for entry in alternatives}
         if self._dialect in by_dialect:
             return by_dialect[self._dialect]
         if self._dialect == OssieDialect.POSTGRES and expression.sql is not None:
@@ -298,17 +299,15 @@ class OssieToLightdashConverter:
             if self._dialect == OssieDialect.POSTGRES:
                 return postgres_round_sql(postgres_date_part_sql(expression.sql))
             return expression.sql
+        if legacy is not None and legacy in by_dialect:
+            return by_dialect[legacy]
         if OssieDialect.ANSI_SQL in by_dialect:
             return by_dialect[OssieDialect.ANSI_SQL]
-        if not expression.nonportable_dialects:
-            return ""
-        issues.append(
-            ConverterIssue(
-                issue_type=ConverterIssueType.DIALECT_UNAVAILABLE,
-                element_name=element_name,
-            )
-        )
-        return expression.nonportable_dialects[0].expression
+        if not alternatives:
+            issues.append(ConverterIssue(ConverterIssueType.NO_USABLE_DIALECT, element_name))
+            return None
+        issues.append(ConverterIssue(ConverterIssueType.DIALECT_UNAVAILABLE, element_name))
+        return alternatives[0].expression
 
     def _convert_semantic_model(
         self, semantic_model: OssieSemanticModel, issues: List[ConverterIssue]
@@ -332,11 +331,33 @@ class OssieToLightdashConverter:
             dataset_by_model_name[name.casefold()] = dataset.name
             model_name_by_dataset[dataset.name] = name
 
-        # Joins are planned first, because field and metric expressions can
+        # An omitted dimension cannot be referenced by a generated join or key.
+        field_sql = {
+            dataset.name: {
+                field.name: self._pick_expression(field.expression, field.name, issues)
+                for field in dataset.fields or []
+            }
+            for dataset in datasets
+        }
+        omitted = {
+            dataset: {name.casefold() for name, sql in fields.items() if sql is None}
+            for dataset, fields in field_sql.items()
+        }
+
+        def is_omitted(dataset: str, name: str) -> bool:
+            # An exact match can still be usable when a case variant was omitted.
+            fields = field_sql.get(dataset, {})
+            if name in fields:
+                return fields[name] is None
+            return name.casefold() in omitted.get(dataset, set())
+
+        check_metric = is_omitted if any(omitted.values()) else None
+
+        # Plan joins before rendering expressions, because fields and metrics can
         # reference other datasets only through the joins their own dataset
         # declares.
         joins_by_dataset, references_by_dataset, explicit_cardinalities = self._plan_joins(
-            semantic_model, model_name_by_dataset, issues
+            semantic_model, model_name_by_dataset, is_omitted, issues
         )
 
         models_by_dataset: Dict[str, Dict[str, Any]] = {}
@@ -384,6 +405,8 @@ class OssieToLightdashConverter:
             model, columns = self._convert_dataset(
                 dataset,
                 model_name_by_dataset[dataset.name],
+                field_sql[dataset.name],
+                is_omitted,
                 dataset_names,
                 references_by_dataset.get(dataset.name, {}),
                 issues,
@@ -408,6 +431,7 @@ class OssieToLightdashConverter:
                 models_by_dataset,
                 columns_by_dataset,
                 references_by_dataset,
+                check_metric,
                 issues,
             )
         # A dataset-scoped metric (`datasets[].metrics`) belongs to its
@@ -420,6 +444,7 @@ class OssieToLightdashConverter:
                     models_by_dataset,
                     columns_by_dataset,
                     references_by_dataset,
+                    check_metric,
                     issues,
                     scope_dataset=dataset.name,
                 )
@@ -433,6 +458,7 @@ class OssieToLightdashConverter:
         self,
         semantic_model: OssieSemanticModel,
         model_name_by_dataset: Dict[str, str],
+        is_omitted: Callable[[str, str], bool],
         issues: List[ConverterIssue],
     ) -> Tuple[
         Dict[str, List[Dict[str, Any]]], Dict[str, JoinReferences],
@@ -443,7 +469,10 @@ class OssieToLightdashConverter:
         references_by_dataset: Dict[str, JoinReferences] = {}
         joined_pairs: Set[Tuple[str, str]] = set()
         field_names = {
-            ds.name: {field.name.casefold(): field.name for field in ds.fields or []}
+            ds.name: {
+                field.name.casefold(): field.name
+                for field in ds.fields or [] if not is_omitted(ds.name, field.name)
+            }
             for ds in semantic_model.datasets or []
         }
 
@@ -463,6 +492,16 @@ class OssieToLightdashConverter:
                         element_name=relationship.name,
                     )
                 )
+                continue
+            if any(
+                is_omitted(dataset, column)
+                for dataset, columns in (
+                    (relationship.from_dataset, relationship.from_columns),
+                    (relationship.to, relationship.to_columns),
+                )
+                for column in columns
+            ):
+                issues.append(ConverterIssue(ConverterIssueType.FIELD_OMITTED, relationship.name))
                 continue
             extension_data = _lightdash_extension_data(relationship, issues)
             # Lightdash rejects a second join to the same table without an
@@ -514,12 +553,17 @@ class OssieToLightdashConverter:
         self,
         dataset: OssieDataset,
         model_name: str,
+        field_sql: dict[str, str | None],
+        is_omitted: Callable[[str, str], bool],
         dataset_names: Set[str],
         references: JoinReferences,
         issues: List[ConverterIssue],
     ) -> tuple:
         columns_by_name: Dict[str, Dict[str, Any]] = {}
         for field in dataset.fields or []:
+            expression = field_sql[field.name]
+            if expression is None:
+                continue
             column: Dict[str, Any] = {"name": field.name}
             if field.description:
                 column["description"] = field.description
@@ -563,7 +607,6 @@ class OssieToLightdashConverter:
                 # The field is explicitly removed from the time axis.
                 # Lightdash's marker for that is `time_intervals: OFF`.
                 dimension["time_intervals"] = "OFF"
-            expression = self._pick_expression(field.expression, field.name, issues)
             if expression and expression != field.name:
                 unjoined = referenced_datasets(expression, dataset_names) - {
                     dataset.name,
@@ -607,7 +650,10 @@ class OssieToLightdashConverter:
         meta: Dict[str, Any] = {}
         if dataset.primary_key:
             keys = list(dataset.primary_key)
-            meta["primary_key"] = keys[0] if len(keys) == 1 else keys
+            if any(is_omitted(dataset.name, key) for key in keys):
+                issues.append(ConverterIssue(ConverterIssueType.FIELD_OMITTED, dataset.name))
+            else:
+                meta["primary_key"] = keys[0] if len(keys) == 1 else keys
         ai_hint = _ai_hint(dataset.ai_context)
         if ai_hint is not None:
             meta["ai_hint"] = ai_hint
@@ -623,6 +669,7 @@ class OssieToLightdashConverter:
         models_by_dataset: Dict[str, Dict[str, Any]],
         columns_by_dataset: Dict[str, Dict[str, Dict[str, Any]]],
         references_by_dataset: Dict[str, JoinReferences],
+        is_omitted: Callable[[str, str], bool] | None,
         issues: List[ConverterIssue],
         scope_dataset: Optional[str] = None,
     ) -> None:
@@ -635,6 +682,8 @@ class OssieToLightdashConverter:
         the model ``_resolve_target_dataset`` selects.
         """
         expression = self._pick_expression(metric.expression, metric.name, issues)
+        if expression is None:
+            return
         extension_data = _lightdash_extension_data(metric, issues)
 
         authored_expression = expression
@@ -662,6 +711,11 @@ class OssieToLightdashConverter:
                     element_name=metric.name,
                 )
             )
+            return
+        if is_omitted and references_omitted_field(
+            authored_expression, target_dataset, is_omitted, self._dialect.name, source_columns=scope_dataset is not None
+        ):
+            issues.append(ConverterIssue(ConverterIssueType.FIELD_OMITTED, metric.name))
             return
         references = references_by_dataset.get(target_dataset, {})
 

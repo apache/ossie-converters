@@ -65,8 +65,12 @@ class ConverterIssueType(Enum):
     # the joined dataset. Ossie has no join aliases, so the join path is lost.
     ALIAS_REFERENCE_FLATTENED = "ALIAS_REFERENCE_FLATTENED"
     # Export: the expression offers neither the requested dialect nor a
-    # portable one. The first dialect offered is used.
+    # portable one. The first usable alternative is used.
     DIALECT_UNAVAILABLE = "DIALECT_UNAVAILABLE"
+    # Export: a key, join or metric depends on an omitted field.
+    FIELD_OMITTED = "FIELD_OMITTED"
+    # Export: a field or metric has no usable SQL expression.
+    NO_USABLE_DIALECT = "NO_USABLE_DIALECT"
     # Export: the field expression references a dataset that the field's
     # dataset does not join, so Lightdash can't resolve the reference.
     FIELD_REFERENCE_UNJOINED = "FIELD_REFERENCE_UNJOINED"
@@ -122,7 +126,9 @@ ISSUE_EXPLANATIONS = {
     ConverterIssueType.EXPRESSION_NOT_PORTABLE: "SQL uses parameters, user attributes or Liquid, which only Lightdash can evaluate; skipped",
     ConverterIssueType.METRIC_REFERENCE_INLINED: "${metric} reference replaced by that metric's expression",
     ConverterIssueType.ALIAS_REFERENCE_FLATTENED: "${alias.column} now points at the joined model; which join was meant is lost",
-    ConverterIssueType.DIALECT_UNAVAILABLE: "neither --dialect, the top-level sql nor ANSI_SQL offered; first available dialect used",
+    ConverterIssueType.DIALECT_UNAVAILABLE: "no preferred dialect, portable SQL or ANSI_SQL, using the first remaining dialect",
+    ConverterIssueType.FIELD_OMITTED: "key, join or metric skipped because it references an omitted field",
+    ConverterIssueType.NO_USABLE_DIALECT: "no usable expression, field or metric omitted",
     ConverterIssueType.FIELD_REFERENCE_UNJOINED: "expression names a dataset this model does not join; emitted as is",
     ConverterIssueType.METRIC_NAME_COLLISION: "two metrics map to one name on the same model; the later one is renamed",
     ConverterIssueType.METRIC_FILTER_NOT_PORTABLE: "filters kept for Lightdash only; other tools see the unfiltered aggregate",
