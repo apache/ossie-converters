@@ -457,6 +457,7 @@ name = "ossie-unity-catalog"
 version = "0.1.0"
 dependencies = [
  "clap",
+ "oxrdf",
  "oxttl",
  "percent-encoding",
  "serde",

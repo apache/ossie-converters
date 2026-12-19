@@ -252,72 +252,40 @@ pub fn deploy_bundle<T: Transport>(
         )
     });
     let mut id_map = std::collections::BTreeMap::new();
-    for page in pages {
-        let mut payload = page.clone();
-        for field in ["applies_to", "origin", "destination"] {
-            if let Some(current) = payload.get(field).and_then(Value::as_str) {
-                if let Some(mapped) = id_map.get(current) {
-                    payload[field] = json!(mapped);
-                }
-            }
-        }
-        if let Some(object) = payload.as_object_mut() {
-            object.remove("name");
-        }
-        let response = client.request(
-            "POST",
-            "/knowledge/pages",
-            &[],
-            Some(&payload),
-            "application/json",
-        )?;
-        let server_name = response
-            .get("name")
-            .and_then(Value::as_str)
-            .unwrap_or_else(|| page["name"].as_str().unwrap_or(""))
-            .to_string();
-        id_map.insert(
-            page["name"].as_str().unwrap_or("").to_string(),
-            server_name.clone(),
-        );
-        if publish && page.get("state").and_then(Value::as_str) != Some("PUBLISHED") {
-            let page_id = server_name.rsplit('/').next().unwrap_or("");
-            client.request(
-                "PATCH",
-                &format!("/knowledge/pages/{page_id}"),
-                &[("update_mask", "state")],
-                Some(&json!({"state": "PUBLISHED"})),
-                "application/json",
-            )?;
-        }
-    }
-    for link in bundle
+    let class_pages: std::collections::BTreeSet<String> = pages
+        .iter()
+        .filter(|page| page.get("page_type").and_then(Value::as_str) == Some("CLASS"))
+        .map(|page| page["name"].as_str().unwrap_or("").to_string())
+        .collect();
+    let links = bundle
         .get("page_links")
         .and_then(Value::as_array)
         .cloned()
-        .unwrap_or_default()
+        .unwrap_or_default();
+    // A PROPERTY page's data_mapping must be one of the DATA_MAPPING links of its
+    // class, so CLASS pages and their table mappings are created first.
+    let is_early = |link: &Value| {
+        link.get("category").and_then(Value::as_str) == Some("DATA_MAPPING")
+            && class_pages.contains(link["page"].as_str().unwrap_or(""))
+    };
+
+    for page in pages
+        .iter()
+        .filter(|page| page.get("page_type").and_then(Value::as_str) == Some("CLASS"))
     {
-        let page_name = id_map
-            .get(link["page"].as_str().unwrap_or(""))
-            .cloned()
-            .unwrap_or_else(|| link["page"].as_str().unwrap_or("").to_string());
-        let page_id = page_name.rsplit('/').next().unwrap_or("");
-        let mut asset_id = link["asset_id"].as_str().unwrap_or("").to_string();
-        if link["asset_type"].as_str() == Some("ASSET_TYPE_ACCOUNT_PAGE") {
-            if let Some(mapped) = id_map.get(&asset_id) {
-                asset_id = mapped.clone();
-            }
-        }
-        let body = json!({
-            "asset_type": link["asset_type"],
-            "asset_scope_id": metastore_id,
-            "asset_id": asset_id,
-        });
-        let path = format!(
-            "/knowledge/pages/{page_id}/asset-link-categories/{}/asset-links",
-            link["category"].as_str().unwrap_or("")
-        );
-        client.request("POST", &path, &[], Some(&body), "application/json")?;
+        create_page(client, page, publish, &mut id_map)?;
+    }
+    for link in links.iter().filter(|link| is_early(link)) {
+        create_link(client, link, &id_map, &metastore_id)?;
+    }
+    for page in pages
+        .iter()
+        .filter(|page| page.get("page_type").and_then(Value::as_str) != Some("CLASS"))
+    {
+        create_page(client, page, publish, &mut id_map)?;
+    }
+    for link in links.iter().filter(|link| !is_early(link)) {
+        create_link(client, link, &id_map, &metastore_id)?;
     }
     let source = client.request(
         "POST",
@@ -326,6 +294,7 @@ pub fn deploy_bundle<T: Transport>(
         bundle.get("source"),
         "application/json",
     )?;
+    let limit = merge_limit(&source);
     let source_id = source["name"]
         .as_str()
         .unwrap_or("")
@@ -343,20 +312,12 @@ pub fn deploy_bundle<T: Transport>(
         .as_str()
         .map(str::to_string)
         .unwrap_or_else(|| run["run_id"].to_string());
-    let items = bundle.get("snippets").cloned().unwrap_or(json!([]));
-    if items
-        .as_array()
-        .map(|items| !items.is_empty())
-        .unwrap_or(false)
-    {
-        client.request(
-            "POST",
-            &format!("/knowledge/sources/{source_id}/merge"),
-            &[],
-            Some(&json!({"run_id": run_id, "items": items})),
-            "application/json",
-        )?;
-    }
+    let items = bundle
+        .get("snippets")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    merge_snippets(client, source_id, &run_id, items, limit)?;
     client.request(
         "POST",
         &format!("/knowledge/sources/{source_id}/runs/{run_id}/finish"),
@@ -395,10 +356,308 @@ pub fn pull_turtle<T: Transport>(
     domain: Option<&str>,
 ) -> Result<String, ConversionError> {
     let filter = domain.map(|id| format!("domain = \"domains/{id}\""));
-    let mut params = vec![("format", "TURTLE")];
-    if let Some(filter) = filter.as_deref() {
-        params.push(("filter", filter));
+    let mut pages: Vec<String> = Vec::new();
+    let mut token: Option<String> = None;
+    let mut seen = std::collections::BTreeSet::new();
+    loop {
+        let mut params = vec![("format", "TURTLE")];
+        if let Some(filter) = filter.as_deref() {
+            params.push(("filter", filter));
+        }
+        if let Some(token) = token.as_deref() {
+            params.push(("page_token", token));
+        }
+        let value = client.request("GET", "/knowledge/export", &params, None, "text/turtle")?;
+        let page = value.as_str().unwrap_or("").to_string();
+        token = next_page_token(&page)?;
+        pages.push(page);
+        let Some(next) = token.as_deref() else {
+            break;
+        };
+        if !seen.insert(next.to_string()) {
+            return Err(ConversionError(
+                "export repeated a next page token".to_string(),
+            ));
+        }
     }
-    let value = client.request("GET", "/knowledge/export", &params, None, "text/turtle")?;
-    Ok(value.as_str().unwrap_or("").to_string())
+    if pages.len() == 1 {
+        return Ok(pages.remove(0));
+    }
+    merge_turtle_pages(&pages)
+}
+
+fn create_page<T: Transport>(
+    client: &UnityCatalogClient<T>,
+    page: &Value,
+    publish: bool,
+    id_map: &mut std::collections::BTreeMap<String, String>,
+) -> Result<(), ConversionError> {
+    let mut payload = page.clone();
+    for field in ["applies_to", "origin", "destination"] {
+        if let Some(current) = payload.get(field).and_then(Value::as_str) {
+            if let Some(mapped) = id_map.get(current) {
+                payload[field] = json!(mapped);
+            }
+        }
+    }
+    if let Some(object) = payload.as_object_mut() {
+        object.remove("name");
+    }
+    let response = client.request(
+        "POST",
+        "/knowledge/pages",
+        &[],
+        Some(&payload),
+        "application/json",
+    )?;
+    let server_name = response
+        .get("name")
+        .and_then(Value::as_str)
+        .unwrap_or_else(|| page["name"].as_str().unwrap_or(""))
+        .to_string();
+    id_map.insert(
+        page["name"].as_str().unwrap_or("").to_string(),
+        server_name.clone(),
+    );
+    if publish && page.get("state").and_then(Value::as_str) != Some("PUBLISHED") {
+        let page_id = server_name.rsplit('/').next().unwrap_or("");
+        client.request(
+            "PATCH",
+            &format!("/knowledge/pages/{page_id}"),
+            &[("update_mask", "state")],
+            Some(&json!({"state": "PUBLISHED"})),
+            "application/json",
+        )?;
+    }
+    Ok(())
+}
+
+fn create_link<T: Transport>(
+    client: &UnityCatalogClient<T>,
+    link: &Value,
+    id_map: &std::collections::BTreeMap<String, String>,
+    metastore_id: &str,
+) -> Result<(), ConversionError> {
+    let page_name = id_map
+        .get(link["page"].as_str().unwrap_or(""))
+        .cloned()
+        .unwrap_or_else(|| link["page"].as_str().unwrap_or("").to_string());
+    let page_id = page_name.rsplit('/').next().unwrap_or("");
+    let mut asset_id = link["asset_id"].as_str().unwrap_or("").to_string();
+    if link["asset_type"].as_str() == Some("ASSET_TYPE_ACCOUNT_PAGE") {
+        if let Some(mapped) = id_map.get(&asset_id) {
+            asset_id = mapped.clone();
+        }
+    }
+    let body = json!({
+        "asset_type": link["asset_type"],
+        "asset_scope_id": metastore_id,
+        "asset_id": asset_id,
+    });
+    let path = format!(
+        "/knowledge/pages/{page_id}/asset-link-categories/{}/asset-links",
+        link["category"].as_str().unwrap_or("")
+    );
+    client.request("POST", &path, &[], Some(&body), "application/json")?;
+    Ok(())
+}
+
+const MAX_MERGE_ITEMS: usize = 1000;
+const MAX_MERGE_ATTEMPTS: usize = 5;
+
+fn merge_limit(source: &Value) -> usize {
+    match source.get("max_merge_items").and_then(Value::as_u64) {
+        Some(limit) if limit >= 1 => (limit as usize).min(MAX_MERGE_ITEMS),
+        _ => MAX_MERGE_ITEMS,
+    }
+}
+
+/// Merge snippets in batches within max_merge_items and check item outcomes.
+fn merge_snippets<T: Transport>(
+    client: &UnityCatalogClient<T>,
+    source_id: &str,
+    run_id: &str,
+    items: Vec<Value>,
+    limit: usize,
+) -> Result<(), ConversionError> {
+    let mut pending = items;
+    let mut attempts = 0;
+    while !pending.is_empty() {
+        attempts += 1;
+        let mut retry = Vec::new();
+        for batch in pending.chunks(limit) {
+            let response = client.request(
+                "POST",
+                &format!("/knowledge/sources/{source_id}/merge"),
+                &[],
+                Some(&json!({"run_id": run_id, "items": batch})),
+                "application/json",
+            )?;
+            retry.extend(failed_items(batch, &response)?);
+        }
+        if retry.is_empty() {
+            return Ok(());
+        }
+        if attempts >= MAX_MERGE_ATTEMPTS {
+            return Err(ConversionError(format!(
+                "{} snippet(s) were not merged after {attempts} attempts",
+                retry.len()
+            )));
+        }
+        pending = retry;
+    }
+    Ok(())
+}
+
+fn failed_items(batch: &[Value], response: &Value) -> Result<Vec<Value>, ConversionError> {
+    let Some(results) = response.get("results").and_then(Value::as_array) else {
+        // Servers that do not report per-item results are trusted on HTTP success.
+        return Ok(Vec::new());
+    };
+    if results.len() != batch.len() {
+        return Err(ConversionError(format!(
+            "merge returned {} result(s) for {} snippet(s)",
+            results.len(),
+            batch.len()
+        )));
+    }
+    let mut retry = Vec::new();
+    let mut failures = Vec::new();
+    for (item, result) in batch.iter().zip(results) {
+        let Some(outcome) = result.get("outcome").and_then(Value::as_str) else {
+            continue;
+        };
+        if matches!(outcome, "CREATED" | "REPLACED" | "UNCHANGED" | "STALE") {
+            continue;
+        }
+        if outcome == "NOT_ATTEMPTED" {
+            retry.push(item.clone());
+            continue;
+        }
+        failures.push(
+            format!(
+                "{}: {} {} {}",
+                item["external_id"].as_str().unwrap_or(""),
+                outcome,
+                result
+                    .get("error_code")
+                    .and_then(Value::as_str)
+                    .unwrap_or(""),
+                result.get("message").and_then(Value::as_str).unwrap_or("")
+            )
+            .trim()
+            .to_string(),
+        );
+    }
+    if !failures.is_empty() {
+        return Err(ConversionError(format!(
+            "snippet merge failed: {}",
+            failures.join("; ")
+        )));
+    }
+    Ok(retry)
+}
+
+const NEXT_PAGE_TOKEN: &str = "https://unitycatalog.io/ns/knowledge#nextPageToken";
+
+fn next_page_token(turtle: &str) -> Result<Option<String>, ConversionError> {
+    for triple in oxttl::TurtleParser::new().for_slice(turtle.as_bytes()) {
+        let triple = triple.map_err(|error| ConversionError(format!("invalid Turtle: {error}")))?;
+        if triple.predicate.as_str() == NEXT_PAGE_TOKEN {
+            if let oxrdf::Term::Literal(literal) = &triple.object {
+                return Ok(Some(literal.value().to_string()));
+            }
+        }
+    }
+    Ok(None)
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Node {
+    Named(String),
+    Blank(String),
+    Literal {
+        value: String,
+        datatype: String,
+        language: Option<String>,
+    },
+}
+
+fn node_of(term: &oxrdf::Term, page: usize) -> Node {
+    match term {
+        oxrdf::Term::NamedNode(node) => Node::Named(node.as_str().to_string()),
+        oxrdf::Term::BlankNode(node) => Node::Blank(format!("p{page}_{}", node.as_str())),
+        oxrdf::Term::Literal(literal) => Node::Literal {
+            value: literal.value().to_string(),
+            datatype: literal.datatype().as_str().to_string(),
+            language: literal.language().map(str::to_string),
+        },
+    }
+}
+
+fn subject_of(subject: &oxrdf::NamedOrBlankNode, page: usize) -> Node {
+    match subject {
+        oxrdf::NamedOrBlankNode::NamedNode(node) => Node::Named(node.as_str().to_string()),
+        oxrdf::NamedOrBlankNode::BlankNode(node) => {
+            Node::Blank(format!("p{page}_{}", node.as_str()))
+        }
+        #[allow(unreachable_patterns)]
+        _ => Node::Blank(format!("p{page}_unknown")),
+    }
+}
+
+fn write_node(node: &Node) -> String {
+    match node {
+        Node::Named(iri) => format!("<{iri}>"),
+        Node::Blank(label) => format!("_:{label}"),
+        Node::Literal {
+            value,
+            datatype,
+            language,
+        } => {
+            let mut escaped = String::new();
+            for ch in value.chars() {
+                match ch {
+                    '\\' => escaped.push_str("\\\\"),
+                    '"' => escaped.push_str("\\\""),
+                    '\n' => escaped.push_str("\\n"),
+                    '\r' => escaped.push_str("\\r"),
+                    ch => escaped.push(ch),
+                }
+            }
+            match language {
+                Some(language) => format!("\"{escaped}\"@{language}"),
+                None if datatype == "http://www.w3.org/2001/XMLSchema#string" => {
+                    format!("\"{escaped}\"")
+                }
+                None => format!("\"{escaped}\"^^<{datatype}>"),
+            }
+        }
+    }
+}
+
+/// Combine export pages, renaming blank nodes so pages do not share them.
+fn merge_turtle_pages(pages: &[String]) -> Result<String, ConversionError> {
+    let mut triples = std::collections::BTreeSet::new();
+    for (index, page) in pages.iter().enumerate() {
+        for triple in oxttl::TurtleParser::new().for_slice(page.as_bytes()) {
+            let triple =
+                triple.map_err(|error| ConversionError(format!("invalid Turtle: {error}")))?;
+            triples.insert((
+                subject_of(&triple.subject, index),
+                triple.predicate.as_str().to_string(),
+                node_of(&triple.object, index),
+            ));
+        }
+    }
+    let mut out = String::new();
+    for (subject, predicate, object) in &triples {
+        out.push_str(&format!(
+            "{} <{}> {} .\n",
+            write_node(subject),
+            predicate,
+            write_node(object)
+        ));
+    }
+    Ok(out)
 }

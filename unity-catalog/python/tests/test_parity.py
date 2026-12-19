@@ -236,5 +236,9 @@ class _MockServer:
         if path.endswith("/finish"):
             return 200, {"run_id": "1", "state": "FINISHED"}, "application/json"
         if path.endswith("/merge"):
-            return 200, {"results": []}, "application/json"
+            return (
+                200,
+                {"results": [{"outcome": "CREATED"} for _ in (body or {}).get("items") or []]},
+                "application/json",
+            )
         return 200, body or {"ok": True}, "application/json"

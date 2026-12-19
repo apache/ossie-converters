@@ -101,6 +101,11 @@ jobs:
           bundle = convert_ossie_to_unity_catalog(model).value
           assert bundle['tables']
           "
+          cp "$GITHUB_WORKSPACE/unity-catalog/fixtures/inputs/retail_model.ossie.yaml" "$RUNNER_TEMP/retail.yaml"
+          unity-catalog-wheel/bin/ossie-unity-catalog to-unity-catalog -i retail.yaml -o wheel-out --storage-location file:///tmp/ossie
+          test -s wheel-out/bundle.json
+          unity-catalog-wheel/bin/ossie-unity-catalog from-unity-catalog -i wheel-out -o wheel-round-trip.yaml
+          test -s wheel-round-trip.yaml
 
   rust:
     runs-on: ubuntu-latest
@@ -120,10 +125,12 @@ jobs:
         with:
           version: "0.12.19"
 
+      # GitHub-hosted runners ship rustup; install the stable toolchain with it
+      # instead of a third-party action that the repository action policy rejects.
       - name: Install Rust
-        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
-        with:
-          components: rustfmt, clippy
+        run: |
+          rustup toolchain install stable --profile minimal --component rustfmt --component clippy
+          rustup default stable
 
       - name: Sync Python converter
         working-directory: unity-catalog/python
@@ -159,7 +166,9 @@ jobs:
           version: "0.12.19"
 
       - name: Install Rust
-        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
 
       - name: Build Rust converter
         run: cargo build --workspace --locked

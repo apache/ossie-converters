@@ -102,17 +102,21 @@ def _semantic_from_bundle(bundle: Mapping[str, Any], result: Result[Any]) -> dic
     pages = {page["name"]: page for page in bundle.get("pages") or []}
     for table in _dataset_tables(bundle):
         dataset_name = table["properties"]["ossie.dataset"]
+        dimensions = _dataset_dimensions(bundle, dataset_name)
         fields = []
         for column in table.get("columns") or []:
+            dimension = dimensions.get(column["name"])
+            field_name = dimension["name"] if dimension else column["name"]
+            expression = dimension["expr"] if dimension else column["name"]
             field: dict[str, Any] = {
-                "name": column["name"],
-                "expression": {"sql": column["name"]},
+                "name": field_name,
+                "expression": {"sql": expression},
             }
             datatype = COLUMN_TO_OSSIE.get(column.get("type_name") or "")
             if datatype:
                 field["datatype"] = datatype
             comment = column.get("comment")
-            if comment and comment != column["name"]:
+            if comment and comment != column["name"] and comment != field_name:
                 field["description"] = comment.split(" Expression: ")[0]
             fields.append(field)
         dataset: dict[str, Any] = {
@@ -192,6 +196,44 @@ def _semantic_from_bundle(bundle: Mapping[str, Any], result: Result[Any]) -> dic
     ]
     del dataset_by_class, pages
     return document
+
+
+def _dataset_dimensions(bundle: Mapping[str, Any], dataset_name: str) -> dict[str, dict[str, str]]:
+    """Field name and expression per metric-view dimension, keyed by column name.
+
+    Calculated fields keep their SQL in the dataset metric view; the table column
+    only carries the field name.
+    """
+    from ossie_unity_catalog.names import uc_ident
+
+    dimensions: dict[str, dict[str, str]] = {}
+    for view in bundle.get("metric_views") or []:
+        properties = (view.get("table") or {}).get("properties") or {}
+        if properties.get("ossie.dataset") != dataset_name:
+            continue
+        if properties.get("ossie.metric_view") != "dataset":
+            continue
+        yaml_body = view.get("yaml")
+        if isinstance(yaml_body, str):
+            import yaml
+
+            yaml_body = yaml.safe_load(yaml_body)
+        if not isinstance(yaml_body, Mapping):
+            continue
+        for dimension in yaml_body.get("dimensions") or []:
+            if not isinstance(dimension, Mapping) or "name" not in dimension:
+                continue
+            name = str(dimension["name"])
+            expr = dimension.get("expr")
+            try:
+                column = uc_ident(name)
+            except ConversionError:
+                column = name
+            dimensions[column] = {
+                "name": name,
+                "expr": str(expr) if isinstance(expr, str) and expr else name,
+            }
+    return dimensions
 
 
 def _dataset_metrics(bundle: Mapping[str, Any], dataset_name: str) -> list[dict[str, Any]]:

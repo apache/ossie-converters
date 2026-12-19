@@ -17,6 +17,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use oxrdf::{Literal, Term};
 use serde_json::{json, Value};
 
 use crate::error::ConversionError;
@@ -372,13 +373,18 @@ pub fn import_turtle(text: &str) -> Result<Value, ConversionError> {
     let mut pages = Vec::new();
     let mut links = Vec::new();
     let mut tables = BTreeMap::new();
-    let mut page_props: BTreeMap<String, Vec<(String, String)>> = BTreeMap::new();
+    let mut page_props: BTreeMap<String, Vec<(String, Object)>> = BTreeMap::new();
     let parser = oxttl::TurtleParser::new().for_slice(text.as_bytes());
     for triple in parser {
         let triple = triple.map_err(|error| ConversionError(format!("invalid Turtle: {error}")))?;
         let subject = triple.subject.to_string();
         let predicate = triple.predicate.to_string();
-        let object = triple.object.to_string();
+        // Keep the parser's decoded literal value instead of its escaped
+        // serialization, so backslashes and control characters survive.
+        let object = match &triple.object {
+            Term::Literal(literal) => Object::Literal(literal_value(literal)),
+            other => Object::Term(other.to_string()),
+        };
         page_props
             .entry(subject)
             .or_default()
@@ -449,7 +455,7 @@ pub fn import_turtle(text: &str) -> Result<Value, ConversionError> {
             "domain": domain,
             "display_name": display,
             "page_type": page_type,
-            "state": if iri_of(props, "https://unitycatalog.io/ns/knowledge#state").unwrap_or_default().ends_with("Published") { "PUBLISHED" } else { "DRAFT" },
+            "state": if iri_of(props, "https://unitycatalog.io/ns/knowledge#state").unwrap_or_default().ends_with("Published>") { "PUBLISHED" } else { "DRAFT" },
         });
         if let Some(description) =
             literal_of(props, "http://www.w3.org/2004/02/skos/core#definition")
@@ -529,7 +535,7 @@ pub fn import_turtle(text: &str) -> Result<Value, ConversionError> {
         }
         pages.push(page.clone());
         for (_, object) in props.iter().filter(|(pred, _)| pred.contains("assetLink")) {
-            if let Some(link_props) = page_props.get(object) {
+            if let Some(link_props) = page_props.get(&object.serialized()) {
                 let asset = iri_of(link_props, "https://unitycatalog.io/ns/knowledge#asset")
                     .unwrap_or_default();
                 let category = iri_of(link_props, "https://unitycatalog.io/ns/knowledge#category")
@@ -578,37 +584,67 @@ pub fn import_turtle(text: &str) -> Result<Value, ConversionError> {
     }))
 }
 
-fn has_type(props: &[(String, String)], iri: &str) -> bool {
-    props
-        .iter()
-        .any(|(pred, obj)| pred.contains("22-rdf-syntax-ns#type") && obj.contains(iri))
+/// An RDF object: a decoded literal, or the serialized form of any other term.
+#[derive(Clone, Debug)]
+enum Object {
+    Literal(String),
+    Term(String),
 }
 
-fn literal_of(props: &[(String, String)], iri: &str) -> Option<String> {
+impl Object {
+    /// Serialized term text, as the term's Display implementation produces it.
+    fn serialized(&self) -> String {
+        match self {
+            Object::Literal(value) => format!("\"{}\"", value),
+            Object::Term(value) => value.clone(),
+        }
+    }
+
+    fn contains(&self, needle: &str) -> bool {
+        match self {
+            Object::Literal(value) => value.contains(needle),
+            Object::Term(value) => value.contains(needle),
+        }
+    }
+}
+
+type Props = [(String, Object)];
+
+/// Decoded literal text.
+fn literal_value(literal: &Literal) -> String {
+    literal.value().to_string()
+}
+
+fn has_type(props: &Props, iri: &str) -> bool {
+    props.iter().any(|(pred, obj)| {
+        pred.contains("22-rdf-syntax-ns#type")
+            && matches!(obj, Object::Term(_))
+            && obj.contains(iri)
+    })
+}
+
+fn literal_of(props: &Props, iri: &str) -> Option<String> {
     props
         .iter()
         .find(|(pred, _)| pred.contains(iri))
         .map(|(_, obj)| strip_literal(obj))
 }
 
-fn iri_of(props: &[(String, String)], iri: &str) -> Option<String> {
+fn iri_of(props: &Props, iri: &str) -> Option<String> {
     props
         .iter()
         .find(|(pred, _)| pred.contains(iri))
-        .map(|(_, obj)| obj.clone())
+        .map(|(_, obj)| obj.serialized())
 }
 
-fn strip_literal(value: &str) -> String {
-    let value = value.trim();
-    if let Some(rest) = value.strip_prefix('"') {
-        let end = rest.rfind('"').unwrap_or(rest.len());
-        rest[..end].replace("\\\"", "\"").replace("\\n", "\n")
-    } else {
-        value.trim_matches(|ch| ch == '<' || ch == '>').to_string()
+fn strip_literal(value: &Object) -> String {
+    match value {
+        Object::Literal(value) => value.clone(),
+        Object::Term(value) => value.trim_matches(|ch| ch == '<' || ch == '>').to_string(),
     }
 }
 
-fn page_type_of(props: &[(String, String)]) -> &'static str {
+fn page_type_of(props: &Props) -> &'static str {
     if let Some(term) = iri_of(props, "https://unitycatalog.io/ns/knowledge#pageType") {
         if term.contains("ClassPage") {
             return "CLASS";
@@ -632,7 +668,7 @@ fn page_type_of(props: &[(String, String)]) -> &'static str {
     }
 }
 
-fn datatype_of(props: &[(String, String)]) -> &'static str {
+fn datatype_of(props: &Props) -> &'static str {
     let range = iri_of(props, "http://www.w3.org/2000/01/rdf-schema#range").unwrap_or_default();
     if range.contains("integer") {
         "INT"
