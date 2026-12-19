@@ -290,6 +290,10 @@ error. On export, normalized time spines are written to
   Parsing and rendering retain that dialect through ratio decomposition.
   The ANSI/portable core uses SQLGlot's Snowflake reader for its unit-first
   `DATEADD`/`DATEDIFF` syntax; this is syntax handling, not Snowflake execution.
+- With `ossie-to-msi --dialect POSTGRES`, portable `YEAR`, `QUARTER`, `MONTH`,
+  `DAY`, `DAYOFYEAR`, `HOUR`, `MINUTE` and `SECOND` calls use `EXTRACT` in
+  dimensions and metric inputs. `DAYOFYEAR` uses `DOY`. `SECOND` uses
+  `FLOOR(EXTRACT(SECOND FROM ...))` to discard fractional seconds without rounding.
 - With `OssieToMSIConverter(dialect=OssieDialect.POSTGRES)`, portable
   `GREATEST` and `LEAST` return NULL when any input
   is NULL. Explicit PostgreSQL expressions keep native behavior. Calls with
