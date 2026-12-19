@@ -952,6 +952,13 @@ class TestMetricConversion:
                 ["channel", "ts", "d", "amount"],
                 "CASE WHEN orders.ts > orders.d THEN orders.amount ELSE 0 END",
             ),
+            # Also where the parsed tree holds them in another order.
+            (
+                "DATEDIFF(day, started_at, ended_at)",
+                [("channel", "channel")],
+                ["channel", "started_at", "ended_at"],
+                "DATEDIFF(day, orders.started_at, orders.ended_at)",
+            ),
             # A field under another name that reads the column.
             ("COALESCE(amount, 0)", [("sale_amount", "amount")], ["sale_amount"], "COALESCE(orders.sale_amount, 0)"),
             (
@@ -994,6 +1001,9 @@ class TestMetricConversion:
         ("sql", "fields"),
         [
             ("COALESCE(other.amount, 0)", [("amount", "amount")]),
+            # A column of another relation is neither renamed after a field nor given one.
+            ("COALESCE(other.amount, 0)", [("sale_amount", "amount")]),
+            ("COALESCE(other.tax, 0)", [("amount", "amount")]),
             # Columns no field reads that are not plain identifiers: a new field needs a plain name,
             # as for a bare input.
             ('COALESCE("amount paid", amount)', [("amount", "amount")]),
@@ -1013,6 +1023,28 @@ class TestMetricConversion:
 
         assert [field.name for field in _fields(output)] == [name for name, _ in fields]
         assert _expression_text(_ossie_metrics(output)[0].expression) == f"SUM({sql})"
+
+    @pytest.mark.parametrize(
+        "dialect", [OssieDialect.POSTGRES, OssieDialect.BIGQUERY, OssieDialect.TRINO, OssieDialect.DUCKDB]
+    )
+    @pytest.mark.parametrize(
+        ("sql", "field_names", "qualified"),
+        [
+            ("DATEDIFF(DAY, a, b)", ["status", "a", "b"], "DATEDIFF(DAY, orders.a, orders.b)"),
+            ("DATEADD(MONTH, 1, a)", ["status", "a"], "DATEADD(MONTH, 1, orders.a)"),
+        ],
+    )
+    def test_portable_compound_input_is_read_as_portable_sql_under_a_given_dialect(
+        self, dialect: OssieDialect, sql: str, field_names: list[str], qualified: str
+    ) -> None:
+        # OssieToMSIConverter writes portable DATEDIFF/DATEADD unit-first under any dialect. Read with
+        # that dialect's parser, the unit would become a field.
+        orders = semantic_model_with_guaranteed_meta(name="orders", dimensions=[_dimension("status")])
+        metric = _metric_with_agg("total", AggregationType.SUM, sql, "orders")
+        output = MSIToOssieConverter(dialect=dialect).convert(_manifest([orders], [metric])).output
+
+        assert [field.name for field in _fields(output)] == field_names
+        assert _expression_text(_ossie_metrics(output)[0].expression) == f"SUM({qualified})"
 
     def test_compound_metric_input_adds_fields_under_a_given_dialect(self) -> None:
         orders = semantic_model_with_guaranteed_meta(name="orders", dimensions=[_dimension("status")])
