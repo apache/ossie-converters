@@ -614,3 +614,25 @@ def test_expressions_keep_their_translation_in_the_query():
     assert "PERCENTILE_APPROX" not in "".join(views) + final
     assert "CASE WHEN MEASURE(orders.c2) < 0 THEN CEIL(MEASURE(orders.c2), 2)" in _flat(final)
     assert "WHERE CAST(orders.order_id AS DATE) < CURRENT_DATE()" in _flat(final)
+
+
+def test_source_qualifier_stays_a_source_column_when_dataset_is_named_source():
+    # The same view as `deploy`: `gross` reads the source column, not the field `amount`.
+    model = {
+        "version": "0.3.0.dev0",
+        "name": "shop",
+        "datasets": [
+            {
+                "name": "source",
+                "source": "main.raw.orders",
+                "fields": [{"name": "amount", "expression": {"sql": "net_amount"}}],
+                "metrics": [
+                    {"name": "net", "expression": {"sql": "SUM(amount)"}},
+                    {"name": "gross", "expression": {"sql": "SUM(source.amount)"}},
+                ],
+            }
+        ],
+    }
+    query = {"metrics": ["source.net", "source.gross"]}
+    view = compile_ossie_wide_table_query(model, json.dumps(query)).value[0]
+    assert "- name: net\n  expr: SUM(amount)\n- name: gross\n  expr: SUM(source.amount)\n" in view

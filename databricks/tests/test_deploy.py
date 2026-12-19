@@ -549,3 +549,29 @@ def test_deploy_does_not_keep_source_column_when_dataset_is_named_source():
     entries = expression["nonportable_dialects"]
     assert [entry["dialect"] for entry in entries] == ["DATABRICKS"]
     assert any("ANSI_SQL" in str(warning) for warning in result.warnings)
+
+
+@pytest.mark.parametrize("dataset_name", ["source", "SOURCE"])
+def test_source_qualifier_stays_a_source_column_when_dataset_is_named_source(dataset_name):
+    # Spec rule 2: `source.amount` is the source column even when the dataset declares a field
+    # `amount`. Dropping the qualifier made `gross` read the field, so two metrics with
+    # different meanings deployed to the same measure.
+    model = {
+        "version": "0.3.0.dev0",
+        "name": "shop",
+        "datasets": [
+            {
+                "name": dataset_name,
+                "source": "main.raw.orders",
+                "fields": [{"name": "amount", "expression": {"sql": "net_amount"}}],
+                "metrics": [
+                    {"name": "net", "expression": {"sql": "SUM(amount)"}},
+                    {"name": "gross", "expression": {"sql": f"SUM({dataset_name}.amount)"}},
+                ],
+            }
+        ],
+    }
+    result = _deploy(model)
+    view = yaml.safe_load(result.value[f"metric_views/{dataset_name}.yaml"])
+    measures = {measure["name"]: measure["expr"] for measure in view["measures"]}
+    assert measures == {"net": "SUM(amount)", "gross": f"SUM({dataset_name}.amount)"}
