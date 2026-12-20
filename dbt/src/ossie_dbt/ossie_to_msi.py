@@ -464,8 +464,9 @@ class OssieToMSIConverter:
                 else:
                     return None
                 # Only replace column nodes. Placeholder text can also appear
-                # in literals or as the prefix of another placeholder.
-                column.replace(exp.Var(this=reference))
+                # in literals or as the prefix of another placeholder. Keep a column
+                # node: SQLGlot quotes a Var used as a date unit.
+                column.replace(exp.Column(this=exp.Identifier(this=reference, quoted=False)))
             templates.append(holder.this.sql(dialect=dialect))
         if not templates:
             return None

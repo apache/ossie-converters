@@ -2700,6 +2700,28 @@ class TestJoinedFilterConditions:
         assert [f.where_sql_template for f in metric.filter.where_filters] == [expected]
         assert [i.issue_type for i in result.issues] == [ConverterIssueType.FILTER_GROUP_SEMANTICS_LOSS]
 
+    @pytest.mark.parametrize(
+        ("dialect", "function"),
+        [
+            (OssieDialect.ANSI_SQL, "DATE_TRUNC"),
+            (OssieDialect.POSTGRES, "DATE_TRUNC"),
+            (OssieDialect.TRINO, "DATE_TRUNC"),
+            (OssieDialect.DUCKDB, "DATE_DIFF"),
+        ],
+    )
+    def test_related_column_used_as_a_date_unit_stays_a_reference(self, dialect, function):
+        # SQLGlot quotes a keyword in this position, which would break the Jinja reference.
+        end = ", CURRENT_DATE" if function == "DATE_DIFF" else ""
+        sql = f"{function}(customers.region, customers.first_order_on{end}) IS NULL"
+        doc = self._doc("SUM(orders.amount)")
+        expression = _multi_dialect_expr((dialect, f"SUM(CASE WHEN {sql} THEN orders.amount END)"))
+        doc = doc.model_copy(update={"metrics": [doc.metrics[0].model_copy(update={"expression": expression})]})
+        result = OssieToMSIConverter(dialect=dialect).convert(doc)
+        assert [f.where_sql_template for f in result.output.metrics[0].filter.where_filters] == [
+            f"{function}({{{{ Dimension('customer_id__region') }}}}, "
+            f"{{{{ TimeDimension('customer_id__first_order_on', 'day') }}}}{end}) IS NULL"
+        ]
+
     def test_condition_on_a_related_dataset_becomes_a_filter(self) -> None:
         _, metric = self._converted(
             self._doc(
