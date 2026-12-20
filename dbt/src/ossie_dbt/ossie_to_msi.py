@@ -428,11 +428,20 @@ class OssieToMSIConverter:
                 continue
             if not fields <= exported.dimensions:
                 return None
-            # MetricFlow applies this condition in WHERE. Aggregates and windows
-            # inside a subquery belong to that query's own scope.
+            # MetricFlow applies this condition in WHERE. A subquery can have its own
+            # aggregate or window, but below every column becomes a reference to the
+            # outer query, so aggregating one would aggregate in WHERE too.
             if any(
                 isinstance(node, (exp.AggFunc, exp.Window))
                 for node in conjunct.walk(prune=lambda node: isinstance(node, exp.Query))
+            ) or any(aggregate.find(exp.Column) for aggregate in conjunct.find_all(exp.AggFunc)):
+                return None
+            # For the same reason, a subquery cannot read a column from its own FROM.
+            if any(
+                column.table.casefold() == source.alias_or_name.casefold()
+                for query in conjunct.find_all(exp.Query)
+                for column in query.find_all(exp.Column)
+                for source in query.find_all(exp.Table, exp.Subquery)
             ):
                 return None
             # Held in a parenthesis so a condition that is a bare column can be replaced too.
