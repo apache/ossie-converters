@@ -17,7 +17,7 @@
 
 import pytest
 from inline_snapshot import snapshot
-from ossie import OssieAIContextObject, OssieNonportableExtension
+from ossie import OssieAIContextObject, OssieNonportableExtension, OssieTableSource
 
 from ossie_hex.ossie_to_hex.context import ExportContext
 from ossie_hex.ossie_to_hex.convert_ossie_dataset import convert_ossie_dataset
@@ -87,6 +87,20 @@ def test_detects_query_source(ctx: ExportContext) -> None:
     assert result.base_sql_table is None
     assert result.base_sql_query == source
     assert not ctx.problems
+
+
+def test_rejects_structured_source(ctx: ExportContext) -> None:
+    foo = Quick.dataset(
+        "foo",
+        OssieTableSource(kind="table", identifier=["public", "foo"]),
+        [("id", "String", "id")],
+    )
+    result = convert_ossie_dataset(foo, ctx=ctx)
+    assert result is None
+    assert problems_snapshot(ctx.problems) == snapshot(
+        "[ERROR] A structured dataset source is not supported; "
+        "write the source as a string"
+    )
 
 
 def test_warns_about_empty_source(ctx: ExportContext) -> None:
