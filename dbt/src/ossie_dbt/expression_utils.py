@@ -21,6 +21,7 @@ from typing import Optional, Set, Tuple
 
 import sqlglot
 import sqlglot.expressions as exp
+from sqlglot.dialects.snowflake import Snowflake
 from sqlglot.tokens import TokenType
 
 from metricflow_semantic_interfaces.type_enums import AggregationType
@@ -390,6 +391,9 @@ _PORTABLE_NODE_TYPES = _SHARED_SCALAR_NODE_TYPES | _PORTABLE_SCALAR_FUNCTION_TYP
     exp.Avg,
     exp.Count,
     exp.Distinct,
+    # An aggregate's FILTER (WHERE ...) clause: the expression language requires SQL:2003 feature T612.
+    exp.Filter,
+    exp.Where,
     exp.Max,
     exp.Min,
     exp.Order,
@@ -415,6 +419,18 @@ def _is_scalar_expression(node: exp.Expression) -> bool:
 
 # SQLGlot's Snowflake reader understands Ossie's unit-first DATEADD and DATEDIFF.
 PORTABLE_SQL_READER = "snowflake"
+
+
+class _PortableSqlWriter(Snowflake):
+    """Snowflake's spelling, except that an aggregate keeps its FILTER (WHERE ...) clause.
+
+    Snowflake has no FILTER, so its generator writes IFF in the aggregate instead; Ossie's expression
+    language requires FILTER, so the portable form keeps it.
+    """
+
+    class Generator(Snowflake.Generator):
+        TRANSFORMS = {k: v for k, v in Snowflake.Generator.TRANSFORMS.items() if k is not exp.Filter}
+
 
 def _portable_tokens(sql: str) -> list[tuple[TokenType, str]]:
     tokens = sqlglot.tokenize(sql, read=PORTABLE_SQL_READER)
@@ -496,7 +512,7 @@ def is_portable_sql(sql: str, *, generated_ratio: bool = False) -> bool:
             else node,
             copy=True,
         )
-        return _portable_tokens(sql) == _portable_tokens(normalized.sql(dialect=PORTABLE_SQL_READER))
+        return _portable_tokens(sql) == _portable_tokens(normalized.sql(dialect=_PortableSqlWriter))
     except sqlglot.errors.SqlglotError:
         return False
 
