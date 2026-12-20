@@ -2925,6 +2925,32 @@ class TestJoinedFilterConditions:
         assert metric is None
         assert ConverterIssue(ConverterIssueType.UNSUPPORTED_METRIC_EXPRESSION, "filtered_revenue") in result.issues
 
+    @pytest.mark.parametrize("condition", [
+        "MAX(customers.region) = 'EMEA'",
+        "COUNT(customers.region) OVER () > 0",
+        "orders.channel = 'web' AND MAX(customers.region) = 'EMEA'",
+        "customers.region = 'EMEA' OR COUNT(customers.region) OVER () > 0",
+    ])
+    def test_related_filter_rejects_unsafe_conditions(self, condition: str) -> None:
+        sql = f"SUM(CASE WHEN {condition} THEN orders.amount END)"
+        result, metric = self._converted(self._doc(sql))
+        assert metric is None
+        assert result.issues == [ConverterIssue(ConverterIssueType.UNSUPPORTED_METRIC_EXPRESSION, "filtered_revenue")]
+
+    @pytest.mark.parametrize("condition", [
+        "LOWER(customers.region) IN ('emea', 'apac')",
+        "REGION_CODE(customers.region) = 'EMEA'",
+        "customers.region IN (SELECT MAX('EMEA'))",
+        "customers.region = (SELECT MAX('EMEA') OVER ())",
+    ])
+    def test_related_filter_preserves_valid_conditions(self, condition: str) -> None:
+        sql = f"SUM(CASE WHEN {condition} THEN orders.amount END)"
+        result, metric = self._converted(self._doc(sql))
+        assert metric is not None
+        expected = condition.replace("customers.region", "{{ Dimension('customer_id__region') }}")
+        assert metric.filter.where_filters[0].where_sql_template == expected
+        assert [i.issue_type for i in result.issues] == [ConverterIssueType.FILTER_GROUP_SEMANTICS_LOSS]
+
     def test_own_column_in_a_joined_condition_without_a_primary_entity_is_still_dropped(self) -> None:
         result, metric = self._converted(
             self._doc(

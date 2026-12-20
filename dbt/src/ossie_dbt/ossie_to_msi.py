@@ -428,6 +428,13 @@ class OssieToMSIConverter:
                 continue
             if not fields <= exported.dimensions:
                 return None
+            # MetricFlow applies this condition in WHERE. Aggregates and windows
+            # inside a subquery belong to that query's own scope.
+            if any(
+                isinstance(node, (exp.AggFunc, exp.Window))
+                for node in conjunct.walk(prune=lambda node: isinstance(node, exp.Query))
+            ):
+                return None
             # Held in a parenthesis so a condition that is a bare column can be replaced too.
             holder = exp.Paren(this=conjunct.copy())
             references: Dict[str, str] = {}

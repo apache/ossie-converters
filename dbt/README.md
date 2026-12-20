@@ -269,6 +269,9 @@ error. On export, normalized time spines are written to
   unique key (key columns match field names case-insensitively, as for entities), and
   no other dataset keys on that entity, e.g.
   `customers.region = 'EMEA'` becomes `{{ Dimension('customer_id__region') }} = 'EMEA'`.
+  MetricFlow applies the filter in `WHERE`. If the condition contains an aggregate
+  or window function at that query level, the converter skips the metric with
+  `UNSUPPORTED_METRIC_EXPRESSION`.
   The value's own aggregation time dimension in such a condition becomes
   `{{ TimeDimension('metric_time', 'day') }}`, and its other fields need the dataset's
   primary entity (from the dataset key's field or a `DBT` `primary_entity` entry); conditions
