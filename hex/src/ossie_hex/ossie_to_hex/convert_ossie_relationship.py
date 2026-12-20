@@ -20,6 +20,7 @@ from typing import Any
 from ossie import OssieCardinality, OssieRelationship
 
 from ..hex import HexEntityId, HexRelation, HexRelationType
+from ..ossie.namespace import AmbiguousReference
 from .context import (
     RELATIONSHIP_DIRECTIONS,
     ExportContext,
@@ -157,7 +158,11 @@ def _resolve_join_fields(
         (relationship.to, relationship.to_columns, to_ids),
     ):
         for field in fields:
-            dimension_id = ctx.hex_ids.for_field(dataset, field)
+            try:
+                dimension_id = ctx.hex_ids.resolve_field_ref(dataset, field)
+            except AmbiguousReference as e:
+                ctx.error(str(e))
+                return None
             if dimension_id is None:
                 ctx.error(f"Unable to resolve field {dataset}.{field} to a Hex ID")
                 return None
