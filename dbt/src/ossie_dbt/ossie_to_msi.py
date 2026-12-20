@@ -315,6 +315,10 @@ class OssieToMSIConverter:
         ifs = case.args.get("ifs") or []
         if len(ifs) != 1 or case.args.get("default") is not None:
             return None
+        # `CASE x WHEN y` compares x with y, so y alone is not the condition. `CASE TRUE WHEN cond` is.
+        operand = case.this.unnest() if case.this is not None else None
+        if operand is not None and not (isinstance(operand, exp.Boolean) and operand.this):
+            return None
         condition, value = ifs[0].this, ifs[0].args.get("true")
         value_owners = {column.table for column in value.find_all(exp.Column)}
         if len(value_owners) != 1 or "" in value_owners:
