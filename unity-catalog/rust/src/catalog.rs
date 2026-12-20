@@ -261,6 +261,16 @@ fn field_records(dataset: &Value) -> Vec<Value> {
                 record.insert("expression".into(), expression.clone());
             }
         }
+        if let Some(display_name) = field.get("display_name") {
+            if !display_name.is_null() {
+                record.insert("display_name".into(), display_name.clone());
+            }
+        }
+        if let Some(extended_metadata) = field.get("extended_metadata") {
+            if extended_metadata.is_object() {
+                record.insert("extended_metadata".into(), extended_metadata.clone());
+            }
+        }
         records.push(Value::Object(record));
     }
     records
