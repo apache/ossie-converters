@@ -257,6 +257,11 @@ error. On export, normalized time spines are written to
   naming its declared dataset and field names, becomes a metric filter through that
   entity when MetricFlow can join through it. The path must be many-to-one from the
   value's dataset (including a reversed `OneToMany`) or `OneToOne` in either direction.
+  For a reversed `OneToOne`, the value's dataset must also declare the join column
+  as a primary or unique key. For example, if a metric on `orders` filters on
+  `customers.region` through `customers` → `orders`, a key on `customers.customer_id`
+  alone is insufficient. Without a key on `orders.customer_id`, the converter skips
+  the metric.
   Two such paths are ambiguous even if declared in opposite directions.
   If either join entity or a dimension used by the filter was skipped on export,
   the dependent metric is skipped with an `UNSUPPORTED_METRIC_EXPRESSION` warning.
