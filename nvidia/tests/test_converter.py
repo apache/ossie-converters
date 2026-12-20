@@ -2955,3 +2955,83 @@ def test_rejects_removed_root_metadata(property_name: str) -> None:
         AutoOntologyConversionError, match="Unsupported Ossie root properties"
     ):
         convert_ossie_to_auto_ontology(yaml.safe_dump(document))
+
+
+@pytest.mark.parametrize("reverse", [True, False])
+def test_generated_analysis_uses_catalog_join(reverse: bool) -> None:
+    doc = yaml.safe_load(_ossie_yaml())
+    _add_field(doc, "orders", "payer")
+    for table in ("orders", "customers"):
+        _add_field(doc, table, "region")
+    doc["relationships"] = [
+        _relationship("payer", [("payer", "customer_id")]),
+        _relationship("buyer", [("customer_id", "customer_id"), ("region", "region")]),
+    ]
+    if reverse:
+        doc["relationships"].reverse()
+    result = yaml.safe_load(convert_ossie_to_auto_ontology(yaml.safe_dump(doc)))
+    join = result["data_layer"]["joins"][0]
+    assert len(join["join_columns"]) == 2
+    sql = result["semantic_layer"]["custom_analyses"][0]["sql"]
+    assert sql.split(" ON ")[1] == (
+        '"orders"."customer_id" = "customers"."customer_id" AND '
+        '"orders"."region" = "customers"."region"'
+    )
+    assert len(result["data_layer"]["foreign_keys"]) == 3
+
+
+def test_generated_analysis_uses_first_join_on_a_tie() -> None:
+    doc = yaml.safe_load(_ossie_yaml())
+    _add_field(doc, "orders", "payer")
+    doc["relationships"].insert(0, _relationship("payer", [("payer", "customer_id")]))
+    result = yaml.safe_load(convert_ossie_to_auto_ontology(yaml.safe_dump(doc)))
+    join = result["data_layer"]["joins"][0]
+    assert join["join_columns"] == [{"source": "payer", "target": "customer_id"}]
+    sql = result["semantic_layer"]["custom_analyses"][0]["sql"]
+    assert sql.split(" ON ")[1] == '"orders"."payer" = "customers"."customer_id"'
+    assert len(result["data_layer"]["foreign_keys"]) == 2
+
+
+def test_datasets_on_one_table_each_keep_their_join() -> None:
+    doc = yaml.safe_load(_ossie_yaml())
+    _add_field(doc, "orders", "payer")
+    customers = next(d for d in doc["datasets"] if d["name"] == "customers")
+    doc["datasets"].append({**customers, "name": "payers"})
+    doc["relationships"].append(
+        {**_relationship("payer", [("payer", "customer_id")]), "to": "payers"}
+    )
+    doc["metrics"].append(
+        {
+            "name": "payer_count",
+            "expression": {"sql": "SUM(orders.amount) / COUNT(payers.customer_id)"},
+        }
+    )
+    result = yaml.safe_load(convert_ossie_to_auto_ontology(yaml.safe_dump(doc)))
+    assert len(result["data_layer"]["joins"]) == 1
+    sql = result["semantic_layer"]["custom_analyses"][-1]["sql"]
+    assert sql.split(" ON ")[1] == '"orders"."payer" = "payers"."customer_id"'
+
+
+def test_wider_join_keeps_the_place_of_its_table_pair() -> None:
+    doc = yaml.safe_load(_ossie_yaml())
+    for table in ("orders", "customers"):
+        _add_field(doc, table, "region")
+        _add_field(doc, table, "store_id")
+    customers = next(d for d in doc["datasets"] if d["name"] == "customers")
+    stores = {"name": "stores", "source": "analytics.public.stores"}
+    stores["primary_key"] = ["store_id"]
+    stores["fields"] = [f for f in customers["fields"] if f["name"] == "store_id"]
+    doc["datasets"].append(stores)
+    store = _relationship("store", [("store_id", "store_id")])
+    doc["relationships"] = [
+        _relationship("buyer", [("customer_id", "customer_id")]),
+        {**store, "to": "stores"},
+        {**store, "name": "home", "from": "customers", "to": "stores"},
+        _relationship("wide", [("customer_id", "customer_id"), ("region", "region")]),
+    ]
+    expression = "SUM(orders.amount) / COUNT(customers.region) / COUNT(stores.store_id)"
+    doc["metrics"] = [{"name": "ratio", "expression": {"sql": expression}}]
+    result = yaml.safe_load(convert_ossie_to_auto_ontology(yaml.safe_dump(doc)))
+    sql = result["semantic_layer"]["custom_analyses"][0]["sql"]
+    assert '"orders"."customer_id" = "customers"."customer_id"' in sql
+    assert '"customers"."store_id"' not in sql
