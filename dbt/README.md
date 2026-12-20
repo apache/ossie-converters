@@ -261,7 +261,9 @@ error. On export, normalized time spines are written to
 - Compound expressions resolve each referenced column independently. All columns
   must identify one dataset; ambiguous unqualified or cross-dataset references
   are refused, with one exception: in `AGG(CASE WHEN condition THEN value END)`, or
-  `AGG(value) FILTER (WHERE condition)` for an aggregate of one argument,
+  `AGG(value) FILTER (WHERE condition)` for an aggregate of one argument (read as
+  `AGG(CASE WHEN condition THEN value END)`, and `AGG(DISTINCT value) FILTER (...)` as
+  `AGG(DISTINCT CASE WHEN condition THEN value END)`),
   a condition on a dataset the value's dataset has exactly one relationship to,
   naming its declared dataset and field names, becomes a metric filter through that
   entity when MetricFlow can join through it. The path must be many-to-one from the

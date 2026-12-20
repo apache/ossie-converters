@@ -286,17 +286,25 @@ class OssieToMSIConverter:
     def _filter_as_case(node: exp.Filter) -> Optional[exp.Expression]:
         """Return `AGG(CASE WHEN cond THEN value END)` for `AGG(value) FILTER (WHERE cond)`, or None.
 
-        Only an aggregate with a single argument, which the CASE then wraps; anything else (DISTINCT, an
-        ordered-set aggregate, a FILTER on something that is not an aggregate) returns None.
+        Only an aggregate with a single argument, which the CASE then wraps. A DISTINCT over one expression
+        keeps the DISTINCT outside the CASE, `AGG(DISTINCT CASE WHEN cond THEN value END)`, which has the
+        same rows because a DISTINCT aggregate skips NULLs. Anything else (a DISTINCT over several
+        expressions, an ordered-set aggregate, a FILTER on something that is not an aggregate) returns None.
         """
         aggregate, where = node.this, node.expression
         if not isinstance(aggregate, exp.AggFunc) or not isinstance(where, exp.Where):
             return None
         value = aggregate.this
-        if not isinstance(value, exp.Expression) or isinstance(value, exp.Distinct) or aggregate.expressions:
+        if not isinstance(value, exp.Expression) or aggregate.expressions:
             return None
+        distinct = None
+        if isinstance(value, exp.Distinct):
+            if len(value.expressions) != 1:
+                return None
+            distinct, value = value, value.expressions[0]
+        case = exp.Case(ifs=[exp.If(this=where.this.copy(), true=value.copy())])
         aggregate = aggregate.copy()
-        aggregate.set("this", exp.Case(ifs=[exp.If(this=where.this.copy(), true=value.copy())]))
+        aggregate.set("this", exp.Distinct(expressions=[case]) if distinct is not None else case)
         return aggregate
 
     def _split_joined_filter(
