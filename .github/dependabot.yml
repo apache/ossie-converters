@@ -77,9 +77,9 @@ updates:
         patterns:
           - "*"
 
-  # Rust workspace for the Unity Catalog converter
+  # Rust crate for the Unity Catalog converter
   - package-ecosystem: "cargo"
-    directory: "/"
+    directory: "/unity-catalog/rust"
     schedule:
       interval: "weekly"
     groups:

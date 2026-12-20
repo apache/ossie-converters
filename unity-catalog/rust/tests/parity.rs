@@ -278,7 +278,8 @@ fn rust_binary() -> PathBuf {
             return path;
         }
     }
-    let debug = repo().join("target/debug/ossie-unity-catalog-rs");
+    let debug =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/debug/ossie-unity-catalog-rs");
     if debug.is_file() {
         return debug;
     }

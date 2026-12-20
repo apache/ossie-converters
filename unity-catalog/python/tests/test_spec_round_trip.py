@@ -119,8 +119,8 @@ def _rust_binary() -> Path:
     configured = os.environ.get("OSSIE_UNITY_CATALOG_RS")
     candidates = [
         Path(configured) if configured else None,
-        REPO / "target" / "debug" / "ossie-unity-catalog-rs",
-        REPO / "target" / "release" / "ossie-unity-catalog-rs",
+        REPO / "unity-catalog" / "rust" / "target" / "debug" / "ossie-unity-catalog-rs",
+        REPO / "unity-catalog" / "rust" / "target" / "release" / "ossie-unity-catalog-rs",
     ]
     for candidate in candidates:
         if candidate and candidate.is_file():
