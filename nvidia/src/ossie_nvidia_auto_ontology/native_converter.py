@@ -522,12 +522,18 @@ def convert_ossie_to_auto_ontology(
                     }
                 )
 
-    selected_joins = _join_indices(joins)
-    joins = [joins[i] for i in selected_joins]
     if not native:
         # On a fresh export each relationship produced one join, in order.
         # Generate SQL from the same choices as the catalog, keeping all FKs.
-        relationships = [relationships[i] for i in selected_joins]
+        # SQL joins datasets, so two that read one table each keep their own.
+        # A pair keeps the place it was first declared in: SQL generation uses
+        # the first relationship that links a dataset.
+        dataset_pairs = [(str(r["from"]), str(r["to"])) for r in relationships]
+        relationships = [
+            relationships[i] for i in _join_indices(joins, dataset_pairs)
+        ]
+    catalog_joins = _join_indices(joins, map(_join_table_pair, joins))
+    joins = [joins[i] for i in sorted(catalog_joins)]
 
     sql_groups: dict[str, list[dict[str, Any]]] = {key: [] for key in _SQL_GROUPS}
     for name, context in datasets.items():
@@ -3365,8 +3371,13 @@ def _join_table_pair(join: Mapping[str, Any]) -> tuple[str, str]:
     )
 
 
-def _join_indices(joins: list[dict[str, Any]]) -> list[int]:
-    """Select one generated join per source and target table, in input order.
+def _join_indices(
+    joins: list[dict[str, Any]], pairs: Iterable[tuple[str, str]]
+) -> list[int]:
+    """Select one generated join per pair of source and target.
+
+    *pairs* names the source and target of each join, and the result lists the
+    pairs in order of first appearance.
 
     Auto Ontology stores one join per pair of tables. Merging the columns of
     two relationships between the same tables would make one join that needs
@@ -3378,13 +3389,12 @@ def _join_indices(joins: list[dict[str, Any]]) -> list[int]:
     ``_reconcile_native_relationships``.
     """
     best: dict[tuple[str, str], int] = {}
-    for index, join in enumerate(joins):
-        pair = _join_table_pair(join)
+    for index, (join, pair) in enumerate(zip(joins, pairs, strict=True)):
         if pair not in best or len(join["join_columns"]) > len(
             joins[best[pair]]["join_columns"]
         ):
             best[pair] = index
-    return sorted(best.values())
+    return list(best.values())
 
 
 def _reconcile_native_relationships(

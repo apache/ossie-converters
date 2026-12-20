@@ -118,7 +118,8 @@ The instance needs a connection for every database in the document.
   column pair at a time. When several Ossie relationships link the same two
   tables, one keeps the join (the one in the embedded native document, else
   the one with the most columns, first on a tie) and the others get foreign keys only.
-  On a fresh export, generated SQL uses the same join as the catalog.
+  On a fresh export, generated SQL uses the same join as the catalog, but
+  datasets that read the same table each keep their own.
   Converting that output back to Ossie cannot always regroup them: leftover
   relationships into different target columns come back as one relationship
   that needs all their column pairs to match, and a relationship whose column
