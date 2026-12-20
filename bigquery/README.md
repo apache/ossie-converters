@@ -66,7 +66,7 @@ CI without credentials.
 | `MEASURE(...)` | Dataset-scoped metric on the element's dataset |
 | Derived measure using `AGG(other_measure)` | Metric with same-element measures inlined into its expression |
 | Edge table on an endpoint with `NO PROPERTIES` | `ManyToOne` relationship from the table row to the referenced node |
-| Self-referential edge on a node table | Self-relationship from the foreign key to the node key |
+| Self-referential edge on a node table | FK-to-node-key relationship, independent of endpoint order |
 | Edge table with its own properties, measures, or source table | Edge dataset and `ManyToOne` relationships to its endpoints |
 | Property `description` and `synonyms` options | Field or metric description and `ai_context.synonyms` |
 | Property `extensions` options | `nonportable_extensions` data under vendor `BIGQUERY` |
@@ -74,6 +74,8 @@ CI without credentials.
 Dataset-scoped metrics retain the measure grain through the dataset's
 `primary_key`. Derived measures are inlined because Ossie dataset metrics cannot
 refer to sibling metrics; the importer warns that the named dependency is lost.
+Self-referential edges with two foreign-key endpoint columns are rejected because
+one Ossie relationship cannot represent both endpoint mappings.
 Every imported SQL expression is tagged as `BIGQUERY`. The importer does not
 claim that those expressions are portable SQL.
 

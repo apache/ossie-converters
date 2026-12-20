@@ -637,6 +637,12 @@ def _canonical_table(identifier):
     return identifier.strip("`").casefold()
 
 
+def _same_columns(left, right):
+    return bool(left) and bool(right) and [column.casefold() for column in left] == [
+        column.casefold() for column in right
+    ]
+
+
 def _property_fields(properties):
     fields = {}
     metrics = {}
@@ -974,9 +980,29 @@ def _edge_relationships(edge, nodes, datasets, relationships, used_relationship_
         if source_node is destination_node:
             source = source_node
             target = destination_node
-            from_columns = edge.source_columns
-            to_columns = source_node_columns
-            suffix = "source"
+            source_matches_node_key = _same_columns(
+                edge.source_columns, source_node_columns
+            )
+            destination_matches_node_key = _same_columns(
+                edge.destination_columns, destination_node_columns
+            )
+            if source_matches_node_key and not destination_matches_node_key:
+                from_columns = edge.destination_columns
+                to_columns = destination_node_columns
+                suffix = "destination"
+            elif destination_matches_node_key and not source_matches_node_key:
+                from_columns = edge.source_columns
+                to_columns = source_node_columns
+                suffix = "source"
+            elif source_matches_node_key and destination_matches_node_key:
+                from_columns = edge.source_columns
+                to_columns = source_node_columns
+                suffix = "source"
+            else:
+                raise BigQueryConversionError(
+                    f"Self-referential edge '{edge.name}' must identify one endpoint "
+                    "KEY as the node KEY to determine its foreign-key direction"
+                )
         elif _canonical_table(edge.table) == _canonical_table(source_node.table):
             source = source_node
             target = destination_node

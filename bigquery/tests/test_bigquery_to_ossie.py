@@ -169,6 +169,78 @@ class TestSchoolGraph:
             "manager_id",
         }
 
+    def test_maps_self_referential_edge_when_foreign_key_is_on_destination(self):
+        ddl = """CREATE PROPERTY GRAPH graph_db.Organization
+        NODE TABLES (
+          graph_db.Employee KEY(emp_id) PROPERTIES(emp_id)
+        )
+        EDGE TABLES (
+          graph_db.Employee AS ReportsTo
+            SOURCE KEY(emp_id) REFERENCES Employee(emp_id)
+            DESTINATION KEY(manager_id) REFERENCES Employee(emp_id)
+            NO PROPERTIES
+        )"""
+
+        model = _convert(ddl)
+
+        assert model["relationships"] == [
+            {
+                "name": "ReportsTo_to_Employee_destination",
+                "from": "Employee",
+                "to": "Employee",
+                "from_columns": ["manager_id"],
+                "to_columns": ["emp_id"],
+                "cardinality": "ManyToOne",
+            }
+        ]
+        assert {field["name"] for field in model["datasets"][0]["fields"]} == {
+            "emp_id",
+            "manager_id",
+        }
+
+    def test_maps_self_referential_edge_when_both_endpoints_use_node_key(self):
+        ddl = """CREATE PROPERTY GRAPH graph_db.Organization
+        NODE TABLES (
+          graph_db.Employee KEY(emp_id) PROPERTIES(emp_id)
+        )
+        EDGE TABLES (
+          graph_db.Employee AS Self
+            SOURCE KEY(emp_id) REFERENCES Employee(emp_id)
+            DESTINATION KEY(emp_id) REFERENCES Employee(emp_id)
+            NO PROPERTIES
+        )"""
+
+        model = _convert(ddl)
+
+        assert model["relationships"] == [
+            {
+                "name": "Self_to_Employee_source",
+                "from": "Employee",
+                "to": "Employee",
+                "from_columns": ["emp_id"],
+                "to_columns": ["emp_id"],
+                "cardinality": "ManyToOne",
+            }
+        ]
+
+    def test_rejects_self_referential_edge_with_two_foreign_key_sides(self):
+        ddl = """CREATE PROPERTY GRAPH graph_db.Organization
+        NODE TABLES (
+          graph_db.Employee KEY(emp_id) PROPERTIES(emp_id)
+        )
+        EDGE TABLES (
+          graph_db.Employee AS Colleagues
+            SOURCE KEY(employee_id) REFERENCES Employee(emp_id)
+            DESTINATION KEY(colleague_id) REFERENCES Employee(emp_id)
+            NO PROPERTIES
+        )"""
+
+        with pytest.raises(
+            BigQueryConversionError,
+            match="must identify one endpoint KEY as the node KEY",
+        ):
+            _convert(ddl)
+
     def test_inlines_derived_measures_and_reports_loss_of_names(self):
         ddl = """CREATE PROPERTY GRAPH graph_db.G
         NODE TABLES (
