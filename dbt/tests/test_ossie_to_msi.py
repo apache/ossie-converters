@@ -1150,8 +1150,6 @@ class TestOssieToMSIMetricConversion:
         assert m.type_params.expr == expected_expr
 
     @pytest.mark.parametrize("function, fraction, order", [
-        ("PERCENTILE_CONT", "0.25", "amount DESC"),
-        ("PERCENTILE_CONT", "0.50000000000000001", "amount DESC"),
         ("PERCENTILE_DISC", "0.25", "amount DESC"),
         ("PERCENTILE_DISC", "0.5", "amount DESC"),
         ("PERCENTILE_CONT", "0.5", "amount, tax"),
@@ -1193,6 +1191,25 @@ class TestOssieToMSIMetricConversion:
         assert m.type_params.metric_aggregation_params.agg == AggregationType.PERCENTILE
         assert m.type_params.metric_aggregation_params.agg_params is not None
         assert m.type_params.metric_aggregation_params.agg_params.percentile == 0.95
+        assert m.type_params.expr == "amount"
+
+    @pytest.mark.parametrize("fraction, expected", [("0.25", 0.75), ("0.7", 0.3), ("0.95", 0.05)])
+    def test_descending_percentile_cont_uses_the_complementary_fraction(self, fraction: str, expected: float) -> None:
+        sql = f"PERCENTILE_CONT({fraction}) WITHIN GROUP (ORDER BY amount DESC)"
+        doc = _ossie_doc(
+            datasets=[_ossie_dataset("orders", fields=[_ossie_field("amount")])],
+            metrics=[_ossie_metric("p", sql)],
+        )
+        result = OssieToMSIConverter().convert(doc)
+
+        assert result.issues == []
+        m = result.output.metrics[0]
+        params = m.type_params.metric_aggregation_params
+        assert params is not None
+        assert params.agg == AggregationType.PERCENTILE
+        assert params.agg_params is not None
+        assert params.agg_params.percentile == expected
+        assert params.agg_params.use_discrete_percentile is False
         assert m.type_params.expr == "amount"
 
 
