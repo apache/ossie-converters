@@ -437,7 +437,6 @@ class OssieToMSIConverter:
                 return None
             # Held in a parenthesis so a condition that is a bare column can be replaced too.
             holder = exp.Paren(this=conjunct.copy())
-            references: Dict[str, str] = {}
             for column in list(holder.find_all(exp.Column)):
                 # MetricFlow lowercases dimension names when loading the manifest.
                 # Keep the actual field and its SQL unchanged.
@@ -464,13 +463,10 @@ class OssieToMSIConverter:
                     )
                 else:
                     return None
-                token = f"ossie_ref_{len(references)}"
-                references[token] = reference
-                column.replace(exp.column(token))
-            sql = holder.this.sql(dialect=dialect)
-            for token, reference in references.items():
-                sql = sql.replace(token, reference)
-            templates.append(sql)
+                # Only replace column nodes. Placeholder text can also appear
+                # in literals or as the prefix of another placeholder.
+                column.replace(exp.Var(this=reference))
+            templates.append(holder.this.sql(dialect=dialect))
         if not templates:
             return None
         if local:

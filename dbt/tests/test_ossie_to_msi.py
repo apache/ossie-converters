@@ -2690,6 +2690,16 @@ class TestJoinedFilterConditions:
         metric = next((m for m in result.output.metrics if m.name == "filtered_revenue"), None)
         return result, metric
 
+    @pytest.mark.parametrize("count", [1, 10, 11, 12])
+    def test_related_filter_preserves_literal_and_column_boundaries(self, count):
+        values = ["ossie_ref_0"] if count == 1 else [f"region_{i}" for i in range(count)]
+        condition = " OR ".join(f"customers.region = '{v}'" for v in values)
+        result, metric = self._converted(self._doc(f"SUM(CASE WHEN {condition} THEN orders.amount END)"))
+        assert metric is not None
+        expected = " OR ".join("{{ Dimension('customer_id__region') }} = '%s'" % v for v in values)
+        assert [f.where_sql_template for f in metric.filter.where_filters] == [expected]
+        assert [i.issue_type for i in result.issues] == [ConverterIssueType.FILTER_GROUP_SEMANTICS_LOSS]
+
     def test_condition_on_a_related_dataset_becomes_a_filter(self) -> None:
         _, metric = self._converted(
             self._doc(
