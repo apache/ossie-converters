@@ -28,5 +28,8 @@ The shared cases convert with the default settings: metric views read each
 dataset `source`, and `EXTERNAL` dataset tables are omitted unless a case
 passes `--include-dataset-tables`. `inputs/field_metadata.ossie.yaml` checks
 that field `display_name` and `extended_metadata` survive the round trip in
-both ports. Spec validation of restored Ossie documents uses the pinned
-`ossie` submodule, not a second copy of those schemas.
+both ports. `inputs/filtered_metric_view/bundle.json` is a Unity Catalog
+bundle whose `orders_metrics` view sets `filter: amount > 100`, so both ports
+restore that predicate on the dataset source. Spec validation of restored
+Ossie documents uses the pinned `ossie` submodule, not a second copy of those
+schemas.

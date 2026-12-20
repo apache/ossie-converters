@@ -92,6 +92,10 @@ cases:
     command: from-unity-catalog
     input_from: field-metadata-convert
     output_kind: file
+  - id: filtered-metric-view-reverse
+    command: from-unity-catalog
+    input: inputs/filtered_metric_view
+    output_kind: file
   - id: missing-input
     command: to-unity-catalog
     input: inputs/does-not-exist.yaml

@@ -127,7 +127,7 @@ fn split_source_parts(source: &str) -> Vec<String> {
     parts
 }
 
-fn looks_like_sql(source: &str) -> bool {
+pub fn looks_like_sql(source: &str) -> bool {
     let trimmed = source.trim();
     let head = trimmed
         .split_whitespace()
