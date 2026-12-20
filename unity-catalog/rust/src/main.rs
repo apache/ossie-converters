@@ -57,6 +57,8 @@ enum Command {
         publish: bool,
         #[arg(long = "storage-location")]
         storage_location: Option<String>,
+        #[arg(long = "include-dataset-tables")]
+        include_dataset_tables: bool,
     },
     FromUnityCatalog {
         #[arg(short = 'i', long = "input")]
@@ -85,6 +87,8 @@ enum Command {
         publish: bool,
         #[arg(long = "storage-location")]
         storage_location: Option<String>,
+        #[arg(long = "include-dataset-tables")]
+        include_dataset_tables: bool,
     },
     Deploy {
         #[arg(short = 'i', long = "input")]
@@ -132,6 +136,7 @@ fn run(cli: Cli) -> Result<(), String> {
             domain_id,
             publish,
             storage_location,
+            include_dataset_tables,
         } => {
             let options = ConvertOptions {
                 catalog,
@@ -139,6 +144,7 @@ fn run(cli: Cli) -> Result<(), String> {
                 domain_id,
                 publish,
                 storage_location,
+                include_dataset_tables,
                 ..ConvertOptions::default()
             };
             let (bundle, warnings) = convert_ossie_to_unity_catalog(
@@ -178,6 +184,7 @@ fn run(cli: Cli) -> Result<(), String> {
             domain_id,
             publish,
             storage_location,
+            include_dataset_tables,
         } => {
             let options = ConvertOptions {
                 catalog,
@@ -185,6 +192,7 @@ fn run(cli: Cli) -> Result<(), String> {
                 domain_id,
                 publish,
                 storage_location,
+                include_dataset_tables,
                 ..ConvertOptions::default()
             };
             let (bundle, warnings) = convert_ossie_to_unity_catalog(

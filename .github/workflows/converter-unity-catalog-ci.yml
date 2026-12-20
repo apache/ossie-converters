@@ -78,7 +78,12 @@ jobs:
       - name: Unit Tests
         working-directory: unity-catalog/python
         run: |
-          uv run pytest --ignore=tests/test_parity.py
+          uv run pytest --ignore=tests/test_parity.py --ignore=tests/test_spec_round_trip.py
+
+      - name: Validate Python round trips against the Ossie spec
+        working-directory: unity-catalog/python
+        run: |
+          uv run --with jsonschema --with pyyaml --with sqlglot pytest tests/test_spec_round_trip.py -k python
 
       - name: Smoke-test installed wheel
         working-directory: unity-catalog/python
@@ -147,6 +152,17 @@ jobs:
           OSSIE_UNITY_CATALOG_PY: ${{ github.workspace }}/unity-catalog/python/.venv/bin/ossie-unity-catalog
         run: cargo test --workspace
 
+      - name: Build Rust converter
+        run: cargo build --workspace --locked
+
+      - name: Validate Rust round trips against the Ossie spec
+        working-directory: unity-catalog/python
+        env:
+          REQUIRE_SPEC_ROUND_TRIP: "1"
+          OSSIE_UNITY_CATALOG_RS: ${{ github.workspace }}/target/debug/ossie-unity-catalog-rs
+        run: |
+          uv run --with jsonschema --with pyyaml --with sqlglot pytest tests/test_spec_round_trip.py -k rust
+
   parity:
     runs-on: ubuntu-latest
     steps:
@@ -182,4 +198,6 @@ jobs:
         env:
           REQUIRE_PARITY: "1"
           OSSIE_UNITY_CATALOG_RS: ${{ github.workspace }}/target/debug/ossie-unity-catalog-rs
-        run: uv run pytest tests/test_parity.py
+        run: |
+          uv run pytest tests/test_parity.py
+          uv run --with jsonschema --with pyyaml --with sqlglot pytest tests/test_spec_round_trip.py

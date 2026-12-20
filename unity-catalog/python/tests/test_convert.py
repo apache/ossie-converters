@@ -34,6 +34,17 @@ def test_retail_model_emits_catalog_tables_and_metric_views(retail_model):
         if (table.get("properties") or {}).get("ossie.dataset")
         and table["table_type"] != "METRIC_VIEW"
     ]
+    assert dataset_tables == []
+    stubbed = convert_ossie_to_unity_catalog(
+        retail_model,
+        options=ConvertOptions(storage_location="file:///tmp/ossie", include_dataset_tables=True),
+    ).value
+    dataset_tables = [
+        table
+        for table in stubbed["tables"]
+        if (table.get("properties") or {}).get("ossie.dataset")
+        and table["table_type"] != "METRIC_VIEW"
+    ]
     names = {table["properties"]["ossie.dataset"] for table in dataset_tables}
     assert {"customers", "orders", "returns"} <= names
     orders = next(table for table in dataset_tables if table["name"] == "orders")

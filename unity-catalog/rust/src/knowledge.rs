@@ -917,6 +917,10 @@ fn relationship_body(relationship: &Value) -> String {
     )];
     if !cols.is_empty() {
         parts.push(format!("Join: {cols}"));
+        parts.push(format!(
+            "Join-Keys: {}",
+            serde_json::json!({"from": from, "to": to})
+        ));
     }
     if let Some(cardinality) = relationship.get("cardinality").and_then(Value::as_str) {
         parts.push(format!("Cardinality: {cardinality}"));
@@ -983,6 +987,14 @@ fn ontology_rel_body(owner: &str, relationship: &Value) -> String {
     }
     if let Some(multiplicity) = relationship.get("multiplicity").and_then(Value::as_str) {
         parts.push(format!("Multiplicity: {multiplicity}"));
+    }
+    if let Some(derived) = relationship
+        .get("derived_by")
+        .and_then(Value::as_array)
+        .and_then(|items| items.first())
+        .and_then(Value::as_str)
+    {
+        parts.push(format!("Derived by: {derived}"));
     }
     parts.join("\n\n")
 }

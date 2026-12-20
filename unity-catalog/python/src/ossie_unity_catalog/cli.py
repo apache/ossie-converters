@@ -136,6 +136,14 @@ def _add_convert_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--domain-id", default=None)
     parser.add_argument("--publish", action="store_true")
     parser.add_argument("--storage-location", default=None)
+    parser.add_argument(
+        "--include-dataset-tables",
+        action="store_true",
+        help=(
+            "Stub EXTERNAL Parquet tables for dataset sources. Off by default: "
+            "metric views read the dataset source tables already in Unity Catalog."
+        ),
+    )
 
 
 def _options(args: argparse.Namespace) -> ConvertOptions:
@@ -145,6 +153,7 @@ def _options(args: argparse.Namespace) -> ConvertOptions:
         domain_id=args.domain_id,
         publish=args.publish,
         storage_location=args.storage_location,
+        include_dataset_tables=args.include_dataset_tables,
     )
 
 

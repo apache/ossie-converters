@@ -23,3 +23,9 @@
 `cases.yaml` lists the CLI commands the parity suites run.
 `vendor/unitycatalog/` holds the ontology-branch OpenAPI document and
 knowledge vocabulary used to check emitted payloads.
+
+The shared cases convert with the default settings: metric views read each
+dataset `source`, and `EXTERNAL` dataset tables are omitted unless a case
+passes `--include-dataset-tables`. Spec validation of restored Ossie
+documents uses the pinned `ossie` submodule, not a second copy of those
+schemas.

@@ -180,19 +180,30 @@ pub fn deploy_bundle<T: Transport>(
     publish: bool,
 ) -> Result<(), ConversionError> {
     let metastore_id = client.metastore_id()?;
-    if let Some(catalog) = bundle.get("catalog") {
-        client.request("POST", "/catalogs", &[], Some(catalog), "application/json")?;
-    }
-    if let Some(schema) = bundle.get("schema") {
-        client.request("POST", "/schemas", &[], Some(schema), "application/json")?;
-    }
-    for table in bundle
-        .get("tables")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default()
-    {
-        client.request("POST", "/tables", &[], Some(&table), "application/json")?;
+    let mut catalog_created = false;
+    let mut schema_created = false;
+    let created = (|| {
+        if let Some(catalog) = bundle.get("catalog") {
+            client.request("POST", "/catalogs", &[], Some(catalog), "application/json")?;
+            catalog_created = true;
+        }
+        if let Some(schema) = bundle.get("schema") {
+            client.request("POST", "/schemas", &[], Some(schema), "application/json")?;
+            schema_created = true;
+        }
+        for table in bundle
+            .get("tables")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default()
+        {
+            client.request("POST", "/tables", &[], Some(&table), "application/json")?;
+        }
+        Ok::<(), ConversionError>(())
+    })();
+    if let Err(error) = created {
+        rollback_catalog(client, bundle, catalog_created, schema_created)?;
+        return Err(error);
     }
     for tag in bundle
         .get("tags")
@@ -349,6 +360,49 @@ fn quote_plus(value: &str) -> String {
     utf8_percent_encode(value, PATH_SEGMENT)
         .to_string()
         .replace("%20", "+")
+}
+
+fn rollback_catalog<T: Transport>(
+    client: &UnityCatalogClient<T>,
+    bundle: &Value,
+    catalog_created: bool,
+    schema_created: bool,
+) -> Result<(), ConversionError> {
+    if schema_created {
+        let catalog = bundle
+            .pointer("/schema/catalog_name")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        let schema = bundle
+            .pointer("/schema/name")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        if !catalog.is_empty() && !schema.is_empty() {
+            client.request(
+                "DELETE",
+                &format!("/schemas/{catalog}.{schema}"),
+                &[],
+                None,
+                "application/json",
+            )?;
+        }
+    }
+    if catalog_created {
+        let catalog = bundle
+            .pointer("/catalog/name")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        if !catalog.is_empty() {
+            client.request(
+                "DELETE",
+                &format!("/catalogs/{catalog}"),
+                &[],
+                None,
+                "application/json",
+            )?;
+        }
+    }
+    Ok(())
 }
 
 pub fn pull_turtle<T: Transport>(

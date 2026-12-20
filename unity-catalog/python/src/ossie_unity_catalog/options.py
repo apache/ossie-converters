@@ -34,3 +34,4 @@ class ConvertOptions:
     metastore_id: str = DEFAULT_METASTORE_ID
     publish: bool = False
     storage_location: str | None = None
+    include_dataset_tables: bool = False

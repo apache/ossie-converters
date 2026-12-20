@@ -54,11 +54,11 @@ Ossie semantic model / ontology / mapping
 | Ossie | Unity Catalog OSS | Notes |
 |---|---|---|
 | Semantic model | Catalog + schema + domain | Domain ID is a slug of the model name. Domain membership is a tag whose key matches the domain `tag_key`. |
-| Dataset | Table or view + CLASS page | Three-part `source` names are preserved in table properties. A SQL `source` becomes a `VIEW`. |
-| Field | Column + PROPERTY page | Column types follow Ossie `datatype`. The PROPERTY page maps to the table and column. |
+| Dataset | Metric view source + CLASS page | The metric view reads the dataset `source` directly. An `EXTERNAL` table is created only with `--include-dataset-tables`. A SQL `source` becomes a `VIEW`. |
+| Field | Metric-view dimension + PROPERTY page | Spark `version: "0.1"` members contain only `name` and `expr`. Descriptions stay on the metric-view columns. |
 | Dataset metric | Metric view measure + PROPERTY page | Metric-view YAML uses Unity Catalog OSS / Spark `version: "0.1"`. |
-| Model metric | Model metric view + PROPERTY page on the model class | Cross-dataset SQL is kept as the measure expression and reported. |
-| Semantic relationship | RELATIONSHIP page | Cardinality maps `ManyToOne` → `MANY_TO_ONE`, and the same for the other Ossie values. Join columns are stored in the page body. |
+| Model metric | Model metric view + PROPERTY page on the model class | The view source and `view_dependencies` come from the datasets named in the metric expressions. |
+| Semantic relationship | RELATIONSHIP page | Cardinality maps `ManyToOne` → `MANY_TO_ONE`, and the same for the other Ossie values. The page body keeps a readable `Join:` line and a structured `Join-Keys:` record. |
 | Ontology entity type | CLASS page | `extends` becomes a `CHILD_OF` link. |
 | Ontology relationship to a value type | PROPERTY page | Datatype follows the built-in value type the concept extends. |
 | Ontology relationship to an entity type | RELATIONSHIP page | Ossie `ManyToOne` / `OneToOne` map to Unity Ontology cardinalities. |
@@ -139,6 +139,85 @@ uv run ossie-unity-catalog to-unity-catalog \
 
 The output directory contains `bundle.json`, OpenAPI payloads, metric-view
 YAML, and `ontology.ttl`.
+
+## Metric views and dataset sources
+
+Each dataset metric view sets `source` to the Ossie dataset `source`, the same
+choice the Databricks converter makes. Field expressions name columns of that
+source, including renamed columns such as `sql: o_id` for a field named
+`order_id`. The view therefore reads the table that already holds those
+columns. Model-scoped metrics use the source of each dataset named in the
+expression, and `view_dependencies` lists those same sources.
+
+Spark 4.2.0 reads metric-view `version: "0.1"` members with only `name` and
+`expr`. The converter writes that shape. Descriptions are stored on the
+metric-view columns and restored from there. Synonyms stay on pages and
+snippets.
+
+Every table column, including metric-view columns, carries a Spark
+`StructField` in `type_json`: `name`, `type`, `nullable`, and `metadata`.
+Metric-view payloads include at least one `view_dependencies` entry. If a
+table create fails, deploy deletes the catalog and schema that this deploy
+created, so the next run does not stop on a leftover catalog.
+
+## Dataset tables
+
+By default the converter does not create `EXTERNAL` Parquet tables for dataset
+sources. The source tables are assumed to already exist in Unity Catalog under
+the names the Ossie model uses, and the metric views read those tables.
+
+Pass `--include-dataset-tables` when those tables do not exist yet, for example
+in a sandbox, a demo, or an offline round trip. The flag is a fallback: it
+stubs an `EXTERNAL` table per dataset so deploy has a table payload to create.
+`--storage-location` applies only to those stub tables. Reverse conversion
+does not need the stubs, because dataset fields, sources, and keys are also
+stored on the metric-view properties.
+
+## Dialects, names, and keys
+
+At export, a metric-view expression uses portable `sql`, or a Spark-runnable
+dialect (`DATABRICKS` or `ANSI_SQL`). Any other dialect, such as `DAX`,
+`TABLEAU`, or `HOLISTICS_SQL`, is left out of the metric view with a warning.
+The converter does not copy that vendor text into `expr` and does not invent
+an expression from the member name. The original expression and dialect stay
+on the bundle. At import, a non-portable entry is restored under
+`nonportable_dialects` with its original dialect, never as portable `sql`.
+
+Two fields on the same dataset that normalize to the same Unity Catalog column
+name, such as `item id` and `item_id`, stop conversion. The error names both
+original field names.
+
+Primary keys and relationship join columns are stored as ordered structured
+data. The readable `Join:` line stays in the page body for display. Keys that
+contain `=` or `,`, such as `buyer=key` or `acct,id`, round-trip unchanged.
+
+## Ontology import
+
+Reverse conversion restores `verbalizes` on every relationship, reading the
+first verbalization from the page body and using a fallback such as
+`{Airport} has {City}` when the body has none. A unary relationship exported
+as a DEFAULT page, such as `Flight.canceled`, comes back as a relationship
+without roles rather than as an ontology-level `requires` entry.
+
+Import warns when a construct cannot be restored: value types, and
+concept-level constraints that come back on the ontology. `identify_by` and
+`derived_by` are restored when the exporter recorded them on the page body.
+
+## Spec validation
+
+`tests/test_spec_round_trip.py` converts every semantic model and ontology in
+this repository that currently passes the pinned `ossie/validation/validate.py`
+check, reverses the bundle with both the Python and Rust converters, and runs
+`validate.py` again on each restored document. CI fails if either port emits
+an Ossie document the pinned spec rejects.
+
+```bash
+uv run ossie-unity-catalog to-unity-catalog \
+  -i ../../ossie/compliance/wide_table/retail/retail_model.ossie.yaml \
+  -o /tmp/retail-uc \
+  --include-dataset-tables \
+  --storage-location file:///tmp/ossie
+```
 
 ## Deploy to a local Unity Catalog server
 

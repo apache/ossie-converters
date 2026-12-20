@@ -1,0 +1,49 @@
+<!--
+  Licensed to the Apache Software Foundation (ASF) under one
+  or more contributor license agreements.  See the NOTICE file
+  distributed with this work for additional information
+  regarding copyright ownership.  The ASF licenses this file
+  to you under the Apache License, Version 2.0 (the
+  "License"); you may not use this file except in compliance
+  with the License.  You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+  Unless required by applicable law or agreed to in writing,
+  software distributed under the License is distributed on an
+  "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+  KIND, either express or implied.  See the License for the
+  specific language governing permissions and limitations
+  under the License.
+-->
+
+# Apache Ossie Unity Catalog converter (Rust)
+
+Rust port of the Unity Catalog Open Source converter. The binary is
+`ossie-unity-catalog-rs`. Setup, conversion commands, and the dual-language
+layout are documented in [`../README.md`](../README.md).
+
+## Behavior shared with the Python port
+
+Metric views read each dataset `source` directly. The source tables are
+assumed to already exist in Unity Catalog. `--include-dataset-tables` is off
+by default and stubs `EXTERNAL` tables only when those sources do not exist
+yet, such as in a sandbox, a demo, or an offline round trip.
+
+Metric-view `version: "0.1"` members contain only `name` and `expr`. Export
+uses portable SQL or a Spark-runnable dialect (`DATABRICKS`, `ANSI_SQL`) and
+warns when it omits any other dialect. Import restores those dialects under
+`nonportable_dialects`. Field names that normalize to the same Unity Catalog
+column are rejected. Composite keys are stored as structured data so names
+containing `=` or `,` round-trip. Ontology import restores `verbalizes` and
+unary relationships, and warns for constructs it cannot restore.
+
+`tests/server_rules.rs` covers the server create rules, dataset sources, the
+`0.1` member shape, dialect handling, verbalizations, column collisions, and
+delimited keys. The Python suite `tests/test_spec_round_trip.py` reverses the
+same documents with this binary and revalidates them with the pinned
+`ossie/validation/validate.py`.
+
+```bash
+cargo test --workspace
+```

@@ -22,3 +22,28 @@
 Python reference implementation of the Unity Catalog Open Source converter.
 Setup, conversion commands, and the dual-language layout are documented in
 [`../README.md`](../README.md).
+
+## Behavior shared with the Rust port
+
+Metric views read each dataset `source` directly. The source tables are
+assumed to already exist in Unity Catalog. `--include-dataset-tables` is off
+by default and stubs `EXTERNAL` tables only when those sources do not exist
+yet, such as in a sandbox, a demo, or an offline round trip.
+
+Metric-view `version: "0.1"` members contain only `name` and `expr`. Export
+uses portable SQL or a Spark-runnable dialect (`DATABRICKS`, `ANSI_SQL`) and
+warns when it omits any other dialect. Import restores those dialects under
+`nonportable_dialects`. Field names that normalize to the same Unity Catalog
+column are rejected. Composite keys are stored as structured data so names
+containing `=` or `,` round-trip. Ontology import restores `verbalizes` and
+unary relationships, and warns for constructs it cannot restore.
+
+`tests/test_server_rules.py` covers the server create rules, dataset sources,
+the `0.1` member shape, dialect handling, verbalizations, column collisions,
+and delimited keys. `tests/test_spec_round_trip.py` revalidates every restored
+semantic model and ontology with the pinned `ossie/validation/validate.py`.
+
+```bash
+uv run pytest
+uv run --with jsonschema --with pyyaml --with sqlglot pytest tests/test_spec_round_trip.py
+```

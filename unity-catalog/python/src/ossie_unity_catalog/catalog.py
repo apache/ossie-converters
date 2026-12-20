@@ -19,16 +19,19 @@
 
 from __future__ import annotations
 
+import json
+import re
 from collections.abc import Mapping
 from typing import Any
 
-from ossie_unity_catalog.errors import Result
+from ossie_unity_catalog.errors import ConversionError, Result
 from ossie_unity_catalog.names import (
     column_type,
-    expression_sql,
     full_name,
     qualify_source,
+    spark_expression,
     synonyms_of,
+    type_json,
     uc_ident,
 )
 from ossie_unity_catalog.options import ConvertOptions
@@ -51,9 +54,11 @@ def build_catalog(
     dataset_tables: dict[str, str] = {}
 
     for dataset in model["datasets"]:
-        table, view = _dataset_objects(dataset, catalog_name, schema_name, options, result)
-        tables.append(table)
-        dataset_tables[str(dataset["name"])] = full_name(catalog_name, schema_name, table["name"])
+        _reject_column_collisions(dataset)
+        table, view, mapped = _dataset_objects(dataset, catalog_name, schema_name, options, result)
+        if table is not None:
+            tables.append(table)
+        dataset_tables[str(dataset["name"])] = mapped
         if view is not None:
             metric_views.append(view)
             tables.append(view["table"])
@@ -61,9 +66,7 @@ def build_catalog(
     model_metrics = list(model.get("metrics") or [])
     if model_metrics:
         metric_views.append(
-            _model_metric_view(
-                model, model_metrics, catalog_name, schema_name, dataset_tables, result
-            )
+            _model_metric_view(model, model_metrics, catalog_name, schema_name, result)
         )
         tables.append(metric_views[-1]["table"])
 
@@ -94,7 +97,7 @@ def _dataset_objects(
     schema_name: str,
     options: ConvertOptions,
     result: Result[Any],
-) -> tuple[dict[str, Any], dict[str, Any] | None]:
+) -> tuple[dict[str, Any] | None, dict[str, Any] | None, str]:
     dataset_name = str(dataset["name"])
     source = str(dataset["source"])
     src_catalog, src_schema, src_table, is_sql = qualify_source(source, catalog_name, schema_name)
@@ -103,16 +106,9 @@ def _dataset_objects(
         _column(field, index, dataset_name, result)
         for index, field in enumerate(dataset.get("fields") or [])
     ]
-    properties = {
-        "ossie.dataset": dataset_name,
-        "ossie.source": source,
-    }
-    if dataset.get("primary_key"):
-        properties["ossie.primary_key"] = ",".join(dataset["primary_key"])
-    if synonyms_of(dataset):
-        properties["ossie.synonyms"] = ",".join(synonyms_of(dataset))
+    properties = _dataset_properties(dataset)
 
-    table: dict[str, Any] = {
+    table: dict[str, Any] | None = {
         "name": table_name,
         "catalog_name": catalog_name,
         "schema_name": schema_name,
@@ -120,17 +116,20 @@ def _dataset_objects(
         "comment": dataset.get("description") or dataset_name,
         "properties": properties,
     }
+    mapped = source
     if is_sql:
         table["table_type"] = "VIEW"
         table["view_definition"] = source
+        mapped = full_name(catalog_name, schema_name, table_name)
         result.warn(
             "VIEW_SOURCE",
             "dataset source is a SQL query; emitted as a VIEW payload",
             f"datasets[{dataset_name}]",
         )
-    else:
+    elif options.include_dataset_tables:
         table["table_type"] = "EXTERNAL"
         table["data_source_format"] = "PARQUET"
+        mapped = full_name(catalog_name, schema_name, table_name)
         if options.storage_location:
             table["storage_location"] = options.storage_location.rstrip("/") + f"/{table_name}"
         else:
@@ -139,16 +138,63 @@ def _dataset_objects(
                 "EXTERNAL table payload has no storage_location; set one before creating the table",
                 f"datasets[{dataset_name}]",
             )
-        # Keep the original three-part source when the Ossie name already named a table.
         if (src_catalog, src_schema, src_table) != (catalog_name, schema_name, table_name):
             properties["ossie.source_table"] = full_name(src_catalog, src_schema, src_table)
+    else:
+        table = None
 
     view = None
     metrics = list(dataset.get("metrics") or [])
     fields = list(dataset.get("fields") or [])
     if fields or metrics:
-        view = _dataset_metric_view(dataset, table, catalog_name, schema_name, result)
-    return table, view
+        view = _dataset_metric_view(dataset, table_name, catalog_name, schema_name, result)
+    return table, view, mapped
+
+
+def _reject_column_collisions(dataset: Mapping[str, Any]) -> None:
+    seen: dict[str, str] = {}
+    dataset_name = str(dataset["name"])
+    for field in dataset.get("fields") or []:
+        original = str(field["name"])
+        column = uc_ident(original)
+        previous = seen.get(column)
+        if previous is not None and previous != original:
+            raise ConversionError(
+                f"dataset {dataset_name!r} fields {previous!r} and {original!r} "
+                f"normalize to the same Unity Catalog column {column!r}"
+            )
+        seen[column] = original
+
+
+def _dataset_properties(dataset: Mapping[str, Any]) -> dict[str, str]:
+    properties = {
+        "ossie.dataset": str(dataset["name"]),
+        "ossie.source": str(dataset["source"]),
+        "ossie.fields": json.dumps(_field_records(dataset), separators=(",", ":"), sort_keys=True),
+    }
+    if dataset.get("description"):
+        properties["ossie.description"] = str(dataset["description"])
+    if dataset.get("primary_key"):
+        properties["ossie.primary_key"] = json.dumps(
+            list(dataset["primary_key"]), separators=(",", ":")
+        )
+    if synonyms_of(dataset):
+        properties["ossie.synonyms"] = ",".join(synonyms_of(dataset))
+    return properties
+
+
+def _field_records(dataset: Mapping[str, Any]) -> list[dict[str, Any]]:
+    records = []
+    for field in dataset.get("fields") or []:
+        record: dict[str, Any] = {"name": str(field["name"])}
+        if field.get("datatype"):
+            record["datatype"] = field["datatype"]
+        if field.get("description"):
+            record["description"] = field["description"]
+        if isinstance(field.get("expression"), Mapping):
+            record["expression"] = field["expression"]
+        records.append(record)
+    return records
 
 
 def _column(
@@ -173,7 +219,7 @@ def _column(
         "name": name,
         "type_name": type_name,
         "type_text": type_text,
-        "type_json": f'{{"name":"{type_name.lower()}","type":"{type_text}"}}',
+        "type_json": type_json(name, type_name, type_text),
         "position": index,
         "nullable": True,
         "comment": field.get("description") or str(field["name"]),
@@ -181,7 +227,8 @@ def _column(
     if precision is not None:
         column["type_precision"] = precision
         column["type_scale"] = scale
-    sql = expression_sql(field)
+    chosen = spark_expression(field)
+    sql = chosen[0] if chosen else None
     if sql and sql != field["name"] and sql != name:
         column["comment"] = (
             f"{column['comment']} Expression: {sql}"
@@ -193,59 +240,58 @@ def _column(
 
 def _dataset_metric_view(
     dataset: Mapping[str, Any],
-    table: Mapping[str, Any],
+    table_name: str,
     catalog_name: str,
     schema_name: str,
     result: Result[Any],
 ) -> dict[str, Any]:
     dataset_name = str(dataset["name"])
-    source = full_name(catalog_name, schema_name, table["name"])
+    source = str(dataset["source"])
     dimensions = []
+    comments: dict[str, str] = {}
     for field in dataset.get("fields") or []:
-        expr = expression_sql(field) or str(field["name"])
-        item: dict[str, Any] = {"name": str(field["name"]), "expr": expr}
-        if field.get("description"):
-            item["comment"] = field["description"]
-        synonyms = synonyms_of(field)
-        if synonyms:
-            item["synonyms"] = synonyms
+        chosen = spark_expression(field)
+        if chosen is None:
+            result.warn(
+                "NONPORTABLE_EXPRESSION",
+                "field has no SQL or Spark-runnable dialect; omitted from the metric view",
+                f"datasets[{dataset_name}].fields[{field.get('name')}]",
+            )
+            continue
+        item = {"name": str(field["name"]), "expr": chosen[0]}
         dimensions.append(item)
+        if field.get("description"):
+            comments[str(field["name"])] = str(field["description"])
     measures = []
     for metric in dataset.get("metrics") or []:
-        expr = expression_sql(metric)
-        if not expr:
+        chosen = spark_expression(metric)
+        if chosen is None:
             result.warn(
                 "METRIC_EXPRESSION",
-                "metric has no expression; omitted from the metric view",
+                "metric has no SQL or Spark-runnable dialect; omitted from the metric view",
                 f"datasets[{dataset_name}].metrics[{metric.get('name')}]",
             )
             continue
-        item = {"name": str(metric["name"]), "expr": expr}
+        measures.append({"name": str(metric["name"]), "expr": chosen[0]})
         if metric.get("description"):
-            item["comment"] = metric["description"]
-        synonyms = synonyms_of(metric)
-        if synonyms:
-            item["synonyms"] = synonyms
-        measures.append(item)
+            comments[str(metric["name"])] = str(metric["description"])
     yaml_body = {
         "version": METRIC_VIEW_VERSION,
         "source": source,
         "dimensions": dimensions,
         "measures": measures,
     }
-    view_name = f"{table['name']}_metrics"
+    view_name = f"{table_name}_metrics"
     definition = dump_yaml(yaml_body)
     columns = [
-        {
-            "name": uc_ident(item["name"]),
-            "type_name": "STRING",
-            "type_text": "string",
-            "position": index,
-            "nullable": True,
-            "comment": item.get("comment") or item["name"],
-        }
+        _view_column(item["name"], index, comments.get(item["name"]))
         for index, item in enumerate(dimensions + measures)
     ]
+    properties = _dataset_properties(dataset)
+    properties["ossie.metric_view"] = "dataset"
+    properties["ossie.metrics"] = json.dumps(
+        _metric_records(dataset.get("metrics") or []), separators=(",", ":"), sort_keys=True
+    )
     table_payload = {
         "name": view_name,
         "catalog_name": catalog_name,
@@ -254,10 +300,10 @@ def _dataset_metric_view(
         "columns": columns,
         "comment": f"Metric view for Ossie dataset {dataset_name}",
         "view_definition": definition,
-        "properties": {
-            "ossie.dataset": dataset_name,
-            "ossie.metric_view": "dataset",
+        "view_dependencies": {
+            "dependencies": [{"table": {"table_full_name": yaml_body["source"]}}]
         },
+        "properties": properties,
     }
     return {
         "name": view_name,
@@ -272,45 +318,47 @@ def _model_metric_view(
     metrics: list[Mapping[str, Any]],
     catalog_name: str,
     schema_name: str,
-    dataset_tables: Mapping[str, str],
     result: Result[Any],
 ) -> dict[str, Any]:
-    first_table = next(iter(dataset_tables.values()))
-    result.warn(
-        "MODEL_METRIC_SOURCE",
-        "model-scoped metrics use a metric view sourced from the first dataset table; "
-        "cross-dataset expressions stay as Ossie SQL in the measure comment",
-        "metrics",
-    )
+    datasets = list(model.get("datasets") or [])
+    sources = {str(dataset["name"]): str(dataset["source"]) for dataset in datasets}
+    referenced: list[str] = []
     measures = []
+    comments: dict[str, str] = {}
     for metric in metrics:
-        expr = expression_sql(metric) or str(metric["name"])
-        item: dict[str, Any] = {
-            "name": str(metric["name"]),
-            "expr": expr,
-            "comment": metric.get("description") or f"Ossie model metric {metric['name']}: {expr}",
-        }
-        synonyms = synonyms_of(metric)
-        if synonyms:
-            item["synonyms"] = synonyms
-        measures.append(item)
+        chosen = spark_expression(metric)
+        if chosen is None:
+            result.warn(
+                "METRIC_EXPRESSION",
+                "metric has no SQL or Spark-runnable dialect; omitted from the metric view",
+                f"metrics[{metric.get('name')}]",
+            )
+            continue
+        measures.append({"name": str(metric["name"]), "expr": chosen[0]})
+        if metric.get("description"):
+            comments[str(metric["name"])] = str(metric["description"])
+        for name in sources:
+            if name not in referenced and re.search(rf"\b{re.escape(name)}\.", chosen[0]):
+                referenced.append(name)
+    if not referenced and datasets:
+        referenced = [str(datasets[0]["name"])]
+        result.warn(
+            "MODEL_METRIC_SOURCE",
+            "model metrics name no dataset; the view reads the first dataset source",
+            "metrics",
+        )
+    dependency_sources = [sources[name] for name in referenced if name in sources]
+    source = dependency_sources[0] if dependency_sources else ""
     yaml_body = {
         "version": METRIC_VIEW_VERSION,
-        "source": first_table,
+        "source": source,
         "dimensions": [],
         "measures": measures,
     }
     view_name = f"{uc_ident(str(model['name']))}_metrics"
     definition = dump_yaml(yaml_body)
     columns = [
-        {
-            "name": uc_ident(item["name"]),
-            "type_name": "STRING",
-            "type_text": "string",
-            "position": index,
-            "nullable": True,
-            "comment": item.get("comment") or item["name"],
-        }
+        _view_column(item["name"], index, comments.get(item["name"]))
         for index, item in enumerate(measures)
     ]
     table_payload = {
@@ -321,7 +369,17 @@ def _model_metric_view(
         "columns": columns,
         "comment": f"Model-scoped metrics for Ossie model {model['name']}",
         "view_definition": definition,
-        "properties": {"ossie.metric_view": "model"},
+        "view_dependencies": {
+            "dependencies": [
+                {"table": {"table_full_name": item}} for item in dependency_sources or [source]
+            ]
+        },
+        "properties": {
+            "ossie.metric_view": "model",
+            "ossie.metrics": json.dumps(
+                _metric_records(metrics), separators=(",", ":"), sort_keys=True
+            ),
+        },
     }
     return {
         "name": view_name,
@@ -329,6 +387,31 @@ def _model_metric_view(
         "yaml": yaml_body,
         "table": table_payload,
     }
+
+
+def _view_column(name: str, index: int, comment: str | None) -> dict[str, Any]:
+    column_name = uc_ident(name)
+    return {
+        "name": column_name,
+        "type_name": "STRING",
+        "type_text": "string",
+        "type_json": type_json(column_name, "STRING", "string"),
+        "position": index,
+        "nullable": True,
+        "comment": comment or name,
+    }
+
+
+def _metric_records(metrics: list[Any]) -> list[dict[str, Any]]:
+    records = []
+    for metric in metrics:
+        record: dict[str, Any] = {"name": str(metric["name"])}
+        if metric.get("description"):
+            record["description"] = metric["description"]
+        if isinstance(metric.get("expression"), Mapping):
+            record["expression"] = metric["expression"]
+        records.append(record)
+    return records
 
 
 def domain_tags(
