@@ -292,6 +292,8 @@ class OssieToMSIConverter:
     ) -> Optional[Tuple[str, List[str]]]:
         """Move conditions on related datasets out of `AGG(CASE WHEN cond THEN value END)` into metric filters.
 
+        `COUNT(DISTINCT CASE WHEN cond THEN value END)` is read the same way.
+
         A MetricFlow SIMPLE metric reads one semantic model, but the dbt -> Ossie side writes a filter through
         an entity (`{{ Dimension('customer__region') }}`) as a column of the related dataset
         (`customers.region`). Each such condition becomes a MetricFlow filter again, through the
@@ -303,9 +305,13 @@ class OssieToMSIConverter:
             tree = sqlglot.parse_one(expr_str, read=dialect)
         except sqlglot.errors.SqlglotError:
             return None
-        if not isinstance(tree, exp.AggFunc) or not isinstance(tree.this, exp.Case):
+        if not isinstance(tree, exp.AggFunc):
             return None
-        case = tree.this
+        # sqlglot parses COUNT(DISTINCT x) as Count(this=Distinct(expressions=[x])), so the CASE is one level down.
+        distinct = tree.this if isinstance(tree.this, exp.Distinct) and len(tree.this.expressions) == 1 else None
+        case = distinct.expressions[0] if distinct is not None else tree.this
+        if not isinstance(case, exp.Case):
+            return None
         ifs = case.args.get("ifs") or []
         if len(ifs) != 1 or case.args.get("default") is not None:
             return None
@@ -469,10 +475,11 @@ class OssieToMSIConverter:
             templates.append(holder.this.sql(dialect=dialect))
         if not templates:
             return None
-        if local:
-            tree.set("this", exp.Case(ifs=[exp.If(this=exp.and_(*local), true=value)]))
+        inner = exp.Case(ifs=[exp.If(this=exp.and_(*local), true=value)]) if local else value
+        if distinct is not None:
+            distinct.set("expressions", [inner])
         else:
-            tree.set("this", value)
+            tree.set("this", inner)
         return tree.sql(dialect=dialect), templates
 
     @staticmethod

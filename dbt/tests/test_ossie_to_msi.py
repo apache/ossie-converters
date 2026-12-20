@@ -2726,6 +2726,51 @@ class TestJoinedFilterConditions:
             ConverterIssue(ConverterIssueType.FILTER_GROUP_SEMANTICS_LOSS, "filtered_revenue")
         ]
 
+    @pytest.mark.parametrize(
+        ("condition", "expr"),
+        [
+            ("customers.region = 'EMEA'", "customer_id"),
+            (
+                "(customers.region = 'EMEA') AND (orders.channel = 'web')",
+                "CASE WHEN channel = 'web' THEN customer_id END",
+            ),
+        ],
+    )
+    def test_count_distinct_with_a_related_condition_becomes_a_filter(self, condition: str, expr: str) -> None:
+        # sqlglot holds the CASE of COUNT(DISTINCT CASE ...) inside a Distinct node.
+        result, metric = self._converted(
+            self._doc(f"COUNT(DISTINCT CASE WHEN {condition} THEN orders.customer_id END)")
+        )
+
+        assert metric is not None
+        assert metric.type_params.metric_aggregation_params.agg == AggregationType.COUNT_DISTINCT
+        assert metric.type_params.expr == expr
+        assert [f.where_sql_template for f in metric.filter.where_filters] == [
+            "{{ Dimension('customer_id__region') }} = 'EMEA'"
+        ]
+        assert [i for i in result.issues if i.element_name == "filtered_revenue"] == [
+            ConverterIssue(ConverterIssueType.FILTER_GROUP_SEMANTICS_LOSS, "filtered_revenue")
+        ]
+
+    def test_count_distinct_over_two_arguments_with_a_related_condition_is_still_dropped(self) -> None:
+        # MetricFlow's COUNT_DISTINCT takes one expression.
+        result, metric = self._converted(
+            self._doc("COUNT(DISTINCT CASE WHEN customers.region = 'EMEA' THEN orders.customer_id END, orders.channel)")
+        )
+
+        assert metric is None
+        assert ConverterIssue(ConverterIssueType.UNSUPPORTED_METRIC_EXPRESSION, "filtered_revenue") in result.issues
+
+    @pytest.mark.parametrize("agg", ["SUM", "AVG", "MAX"])
+    def test_other_distinct_aggregates_with_a_related_condition_are_still_dropped(self, agg: str) -> None:
+        # The split reads any one-expression DISTINCT, but MetricFlow has no distinct form of these aggregations.
+        result, metric = self._converted(
+            self._doc(f"{agg}(DISTINCT CASE WHEN customers.region = 'EMEA' THEN orders.amount END)")
+        )
+
+        assert metric is None
+        assert ConverterIssue(ConverterIssueType.UNSUPPORTED_METRIC_EXPRESSION, "filtered_revenue") in result.issues
+
     def test_ratio_with_a_related_condition_reports_the_group_loss_once(self) -> None:
         result, metric = self._converted(
             self._doc(
@@ -3299,6 +3344,18 @@ class TestJoinedFilterConditions:
         again = OssieToMSIConverter().convert(MSIToOssieConverter().convert(manifest).output)
 
         metric = next(m for m in again.output.metrics if m.name == "filtered_revenue")
+        assert [f.where_sql_template for f in metric.filter.where_filters] == [
+            "{{ Dimension('customer_id__region') }} = 'EMEA'"
+        ]
+        assert not SemanticManifestValidator().validate_semantic_manifest(again.output).errors
+
+    def test_round_trip_keeps_a_count_distinct_filtered_through_an_entity(self) -> None:
+        doc = self._doc("COUNT(DISTINCT CASE WHEN customers.region = 'EMEA' THEN orders.customer_id END)")
+        manifest = OssieToMSIConverter().convert(doc).output
+        again = OssieToMSIConverter().convert(MSIToOssieConverter().convert(manifest).output)
+
+        metric = next(m for m in again.output.metrics if m.name == "filtered_revenue")
+        assert metric.type_params.metric_aggregation_params.agg == AggregationType.COUNT_DISTINCT
         assert [f.where_sql_template for f in metric.filter.where_filters] == [
             "{{ Dimension('customer_id__region') }} = 'EMEA'"
         ]
