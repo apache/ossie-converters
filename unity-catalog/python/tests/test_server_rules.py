@@ -94,18 +94,6 @@ def test_vendor_expression_is_not_made_portable():
         assert item["expression"]["nonportable_dialects"] == [dax]
 
 
-def test_reversed_relationships_keep_verbalizes(flights_ontology):
-    bundle = convert_ossie_to_unity_catalog(flights_ontology).value
-    restored = convert_unity_catalog_to_ossie(bundle).value
-    relationships = [r for c in restored["concepts"] for r in c.get("relationships", [])]
-    assert all(r.get("verbalizes") for r in relationships)
-    assert "{Flight} was canceled" not in restored.get("requires", [])
-    flight = next(concept for concept in restored["concepts"] if concept["name"] == "Flight")
-    canceled = next(rel for rel in flight["relationships"] if rel["name"] == "canceled")
-    assert canceled["verbalizes"] == ["{Flight} was canceled"]
-    assert "roles" not in canceled
-
-
 def test_colliding_field_names_are_rejected():
     dataset = {
         "name": "items",

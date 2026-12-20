@@ -28,7 +28,7 @@ dev = [
 [project]
 name = "apache-ossie-unity-catalog"
 version = "0.1.0"
-description = "Apache Ossie converter for Unity Catalog Open Source and Unity Ontology"
+description = "Apache Ossie converter for Unity Catalog Open Source"
 authors = [{ name = "Apache Software Foundation", email = "dev@ossie.apache.org" }]
 requires-python = ">=3.11"
 readme = "README.md"
@@ -37,12 +37,10 @@ keywords = [
     "Apache Ossie",
     "Ossie",
     "Unity Catalog",
-    "Ontology",
 ]
 dependencies = [
     "jsonschema>=4.26.0",
     "PyYAML>=6.0.3",
-    "rdflib>=7.6.0,<8",
 ]
 
 [project.scripts]

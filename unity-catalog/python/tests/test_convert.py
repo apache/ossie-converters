@@ -15,10 +15,9 @@
 # specific language governing permissions and limitations
 # under the License.
 
-"""Catalog, metric-view, and knowledge mapping for a semantic model."""
+"""Catalog and metric-view mapping for a semantic model."""
 
 from ossie_unity_catalog import ConvertOptions, convert_ossie_to_unity_catalog
-from ossie_unity_catalog.names import slug_domain_id
 
 
 def test_retail_model_emits_catalog_tables_and_metric_views(retail_model):
@@ -55,23 +54,12 @@ def test_retail_model_emits_catalog_tables_and_metric_views(retail_model):
     orders_view = next(view for view in bundle["metric_views"] if view["name"] == "orders_metrics")
     assert orders_view["yaml"]["version"] == "0.1"
     assert any(measure["name"] == "total_revenue" for measure in orders_view["yaml"]["measures"])
-    assert bundle["domain"]["domain_id"] == slug_domain_id("retail_model")
-    class_pages = [page for page in bundle["pages"] if page["page_type"] == "CLASS"]
-    assert {page["display_name"] for page in class_pages} >= {"orders", "customers"}
-    property_pages = [page for page in bundle["pages"] if page["page_type"] == "PROPERTY"]
-    assert any(page["display_name"] == "amount" for page in property_pages)
-    relationship_pages = [page for page in bundle["pages"] if page["page_type"] == "RELATIONSHIP"]
-    assert relationship_pages
-    assert bundle["snippets"]
-    assert bundle["tags"]
-    assert "uc:Domain" in bundle["turtle"]
-    assert "[] a uc:ExportPage ." in bundle["turtle"]
+    assert bundle["catalog"]["properties"]["ossie.relationships"]
 
 
 def test_conversion_is_deterministic(retail_model):
     options = ConvertOptions(storage_location="file:///tmp/ossie")
     first = convert_ossie_to_unity_catalog(retail_model, options=options).value
     second = convert_ossie_to_unity_catalog(retail_model, options=options).value
-    assert first["pages"] == second["pages"]
-    assert first["turtle"] == second["turtle"]
     assert first["tables"] == second["tables"]
+    assert first["metric_views"] == second["metric_views"]

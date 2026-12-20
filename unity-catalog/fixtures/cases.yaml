@@ -38,52 +38,9 @@ cases:
     command: from-unity-catalog
     input_from: flights-model-convert
     output_kind: file
-  - id: flights-ontology-convert
-    command: to-unity-catalog
-    input: inputs/flights.ontology.yaml
-    output_kind: directory
-  - id: flights-ontology-reverse
-    command: from-unity-catalog
-    input_from: flights-ontology-convert
-    output_kind: file
-  - id: flights-mapping-convert
-    command: to-unity-catalog
-    input: inputs/flights.mapping.yaml
-    model: inputs/flights.semantic_model.yaml
-    ontology: inputs/flights.ontology.yaml
-    output_kind: directory
-    storage_location: file:///tmp/ossie
-  - id: flights-mapping-reverse
-    command: from-unity-catalog
-    input_from: flights-mapping-convert
-    output_kind: file
-  - id: flights-ontology-turtle
-    command: export-turtle
-    input: inputs/flights.ontology.yaml
-    output_kind: file
-  - id: flights-turtle-reverse
-    command: from-unity-catalog
-    input_from: flights-ontology-turtle
-    output_kind: file
-  - id: retail-turtle
-    command: export-turtle
-    input: inputs/retail_model.ossie.yaml
-    output_kind: file
-    storage_location: file:///tmp/ossie
   - id: retail-deploy
     command: deploy
     input_from: retail-convert
-  - id: retail-deploy-publish
-    command: deploy
-    input_from: retail-convert
-    publish: true
-  - id: pull-turtle
-    command: pull
-    output_kind: file
-  - id: pull-domain-turtle
-    command: pull
-    output_kind: file
-    domain: retail_model
   - id: field-metadata-convert
     command: to-unity-catalog
     input: inputs/field_metadata.ossie.yaml

@@ -47,15 +47,6 @@ def write_bundle(bundle: Mapping[str, Any], output: Path) -> None:
             dump_yaml(view["yaml"]),
             encoding="utf-8",
         )
-    (output / "domain.json").write_text(dump_json(bundle["domain"]), encoding="utf-8")
-    (output / "pages.json").write_text(dump_json(bundle.get("pages") or []), encoding="utf-8")
-    (output / "page_links.json").write_text(
-        dump_json(bundle.get("page_links") or []), encoding="utf-8"
-    )
-    (output / "tags.json").write_text(dump_json(bundle.get("tags") or []), encoding="utf-8")
-    (output / "source.json").write_text(dump_json(bundle.get("source") or {}), encoding="utf-8")
-    (output / "snippets.json").write_text(dump_json(bundle.get("snippets") or []), encoding="utf-8")
-    (output / "ontology.ttl").write_text(bundle.get("turtle") or "", encoding="utf-8")
     (output / "warnings.json").write_text(dump_json(bundle.get("warnings") or []), encoding="utf-8")
 
 

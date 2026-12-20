@@ -38,14 +38,14 @@ column are rejected. Composite keys are stored as structured data so names
 containing `=` or `,` round-trip. Field `display_name` and `extended_metadata`
 round-trip through the `ossie.fields` records. A dataset metric-view `filter`
 is restored as a `SELECT * ... WHERE` dataset source, with a warning that the
-SQL was rewritten. Ontology import restores
-`verbalizes` and unary relationships, and warns for constructs it cannot
-restore.
+SQL was rewritten. Conversion targets Unity Catalog OSS `v0.8.0` catalogs,
+schemas, tables, and metric views. `/knowledge` conversion will follow once
+Unity Catalog releases those APIs.
 
 `tests/test_server_rules.py` covers the server create rules, dataset sources,
-the `0.1` member shape, dialect handling, verbalizations, column collisions,
-and delimited keys. `tests/test_spec_round_trip.py` revalidates every restored
-semantic model and ontology with the pinned `ossie/validation/validate.py`.
+the `0.1` member shape, dialect handling, column collisions, and delimited
+keys. `tests/test_spec_round_trip.py` revalidates every restored semantic
+model with the pinned `ossie/validation/validate.py`.
 
 ```bash
 uv run pytest

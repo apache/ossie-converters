@@ -57,31 +57,6 @@ pub fn write_bundle(bundle: &Value, output: &Path) -> Result<(), ConversionError
             dump_yaml(&view["yaml"]),
         )?;
     }
-    std::fs::write(output.join("domain.json"), dump_json(&bundle["domain"]))?;
-    std::fs::write(
-        output.join("pages.json"),
-        dump_json(bundle.get("pages").unwrap_or(&json_empty_array())),
-    )?;
-    std::fs::write(
-        output.join("page_links.json"),
-        dump_json(bundle.get("page_links").unwrap_or(&json_empty_array())),
-    )?;
-    std::fs::write(
-        output.join("tags.json"),
-        dump_json(bundle.get("tags").unwrap_or(&json_empty_array())),
-    )?;
-    std::fs::write(
-        output.join("source.json"),
-        dump_json(bundle.get("source").unwrap_or(&json_empty_object())),
-    )?;
-    std::fs::write(
-        output.join("snippets.json"),
-        dump_json(bundle.get("snippets").unwrap_or(&json_empty_array())),
-    )?;
-    std::fs::write(
-        output.join("ontology.ttl"),
-        bundle.get("turtle").and_then(Value::as_str).unwrap_or(""),
-    )?;
     std::fs::write(
         output.join("warnings.json"),
         dump_json(bundle.get("warnings").unwrap_or(&json_empty_array())),
@@ -91,10 +66,6 @@ pub fn write_bundle(bundle: &Value, output: &Path) -> Result<(), ConversionError
 
 fn json_empty_array() -> Value {
     Value::Array(Vec::new())
-}
-
-fn json_empty_object() -> Value {
-    Value::Object(serde_json::Map::new())
 }
 
 pub fn read_bundle(path: &Path) -> Result<Value, ConversionError> {

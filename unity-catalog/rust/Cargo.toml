@@ -20,7 +20,7 @@ name = "ossie-unity-catalog"
 version = "0.1.0"
 edition = "2021"
 license = "Apache-2.0"
-description = "Apache Ossie converter for Unity Catalog Open Source and Unity Ontology"
+description = "Apache Ossie converter for Unity Catalog Open Source"
 repository = "https://github.com/apache/ossie-converters/"
 
 [[bin]]
@@ -29,8 +29,6 @@ path = "src/main.rs"
 
 [dependencies]
 clap = { version = "4.5.23", features = ["derive"] }
-oxttl = "0.2.6"
-oxrdf = "0.3.6"
 serde = { version = "1.0.217", features = ["derive"] }
 serde_json = { version = "1.0.135", features = ["preserve_order"] }
 serde_yaml_ng = "0.10.0"
@@ -38,4 +36,3 @@ ureq = { version = "2.12.1", features = ["json"] }
 percent-encoding = "2.3.2"
 # rand 0.8 keeps getrandom on the 0.2 line, which does not pull r-efi.
 rand = "=0.8.5"
-uuid = { version = "1.11.0", features = ["v5"] }

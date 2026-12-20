@@ -41,25 +41,10 @@ def retail_model() -> Path:
 
 
 @pytest.fixture(scope="session")
-def flights_ontology() -> Path:
-    return INPUTS / "flights.ontology.yaml"
-
-
-@pytest.fixture(scope="session")
 def flights_model() -> Path:
     return INPUTS / "flights.semantic_model.yaml"
 
 
 @pytest.fixture(scope="session")
-def flights_mapping() -> Path:
-    return INPUTS / "flights.mapping.yaml"
-
-
-@pytest.fixture(scope="session")
 def openapi_path() -> Path:
     return VENDOR / "all.yaml"
-
-
-@pytest.fixture(scope="session")
-def vocabulary_path() -> Path:
-    return VENDOR / "knowledge-vocabulary.ttl"

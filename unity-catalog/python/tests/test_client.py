@@ -27,7 +27,6 @@ from ossie_unity_catalog.client import UnityCatalogClient, deploy_bundle
 class FakeTransport:
     def __init__(self) -> None:
         self.calls: list[tuple[str, str]] = []
-        self.pages = 0
 
     def __call__(self, method, url, headers, body):
         parsed = urlparse(url)
@@ -36,43 +35,11 @@ class FakeTransport:
         payload = json.loads(body.decode("utf-8")) if body else {}
         if path.endswith("/metastore_summary"):
             return 200, {}, json.dumps({"metastore_id": "meta-1"}).encode()
-        if path.endswith("/mcp/ontology"):
-            return (
-                200,
-                {},
-                json.dumps(
-                    {"jsonrpc": "2.0", "id": payload.get("id"), "result": {"tools": []}}
-                ).encode(),
-            )
-        if path.endswith("/knowledge/pages") and method == "POST":
-            self.pages += 1
-            name = f"pages/server-{self.pages}"
-            response = dict(payload)
-            response["name"] = name
-            return 200, {}, json.dumps(response).encode()
-        if "/runs/" in path and path.endswith("/finish"):
-            return 200, {}, json.dumps({"run_id": "1", "state": "FINISHED"}).encode()
-        if path.endswith("/runs") and method == "POST":
-            return 200, {}, json.dumps({"run_id": "1"}).encode()
-        if path.endswith("/knowledge/sources") and method == "POST":
-            return 200, {}, json.dumps({"name": "sources/src-1"}).encode()
         if path.endswith("/tables") and method == "POST":
             _validate_table(payload)
             return 200, {}, json.dumps(payload).encode()
         if method == "DELETE" and ("/schemas/" in path or "/catalogs/" in path):
             return 200, {}, b"{}"
-        if path.endswith("/merge"):
-            return (
-                200,
-                {},
-                json.dumps(
-                    {
-                        "results": [
-                            {"outcome": "CREATED"} for _ in (payload or {}).get("items") or []
-                        ]
-                    }
-                ).encode(),
-            )
         return 200, {}, json.dumps(payload or {"ok": True}).encode()
 
 
@@ -92,7 +59,7 @@ def _validate_table(payload: dict) -> None:
             raise AssertionError("metric view is missing view_dependencies")
 
 
-def test_deploy_bundle_posts_catalog_domain_pages_and_snippets(retail_model):
+def test_deploy_bundle_posts_catalog_schema_and_tables(retail_model):
     bundle = convert_ossie_to_unity_catalog(
         retail_model, options=ConvertOptions(storage_location="file:///tmp/ossie")
     ).value
@@ -103,9 +70,4 @@ def test_deploy_bundle_posts_catalog_domain_pages_and_snippets(retail_model):
     assert any(path.endswith("/catalogs") for path in paths)
     assert any(path.endswith("/schemas") for path in paths)
     assert any(path.endswith("/tables") for path in paths)
-    assert any(path.endswith("/domains") for path in paths)
-    assert any(path.endswith("/knowledge/pages") for path in paths)
-    assert any(path.endswith("/knowledge/sources") for path in paths)
-    assert created["pages"]
-    listed = client.mcp("tools/list")
-    assert listed["result"]["tools"] == []
+    assert created["tables"]

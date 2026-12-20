@@ -20,16 +20,11 @@
 from __future__ import annotations
 
 import re
-import uuid
 from collections.abc import Mapping
 from typing import Any
 
 from ossie_unity_catalog.errors import ConversionError
 
-# Stable namespace for offline page and table UUIDs.
-_UUID_NS = uuid.UUID("6ba7b811-9dad-11d1-80b4-00c04fd430c8")
-
-DOMAIN_ID = re.compile(r"^[a-z]([a-z0-9-]{0,61}[a-z0-9])?$")
 UC_IDENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
 # Ossie DataType -> Unity Catalog ColumnTypeName / type_text.
@@ -45,60 +40,6 @@ COLUMN_TYPES: dict[str, tuple[str, str]] = {
     "DateTimeTz": ("TIMESTAMP", "timestamp"),
     "Opaque": ("STRING", "string"),
 }
-
-# Ossie DataType -> Unity Ontology PropertyDatatype.
-PROPERTY_TYPES: dict[str, str] = {
-    "String": "STRING",
-    "Integer": "INT",
-    "Decimal": "DECIMAL",
-    "Float": "FLOAT",
-    "Boolean": "BOOLEAN",
-    "Date": "DATE",
-    "Time": "STRING",
-    "DateTime": "DATETIME",
-    "DateTimeTz": "DATETIME",
-    "Opaque": "STRING",
-}
-
-# Built-in Ossie ontology value types -> PropertyDatatype.
-BUILTIN_VALUE_TYPES: dict[str, str] = {
-    "String": "STRING",
-    "Integer": "INT",
-    "Decimal": "DECIMAL",
-    "Float": "FLOAT",
-    "Boolean": "BOOLEAN",
-    "Date": "DATE",
-    "DateTime": "DATETIME",
-}
-
-CARDINALITY_TO_UC = {
-    "ManyToOne": "MANY_TO_ONE",
-    "OneToMany": "ONE_TO_MANY",
-    "OneToOne": "ONE_TO_ONE",
-    "ManyToMany": "MANY_TO_MANY",
-}
-
-CARDINALITY_FROM_UC = {value: key for key, value in CARDINALITY_TO_UC.items()}
-
-DEFAULT_METASTORE_ID = "00000000-0000-4000-8000-000000000001"
-
-
-def stable_uuid(*parts: str) -> str:
-    """A deterministic UUID derived from the given name parts."""
-    return str(uuid.uuid5(_UUID_NS, "/".join(parts)))
-
-
-def slug_domain_id(name: str) -> str:
-    """Turn an Ossie name into a Unity Catalog domain ID."""
-    slug = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")
-    if not slug:
-        raise ConversionError(f"cannot derive a domain ID from {name!r}")
-    if not slug[0].isalpha():
-        slug = f"d-{slug}"
-    slug = slug[:63].rstrip("-")
-    if not DOMAIN_ID.fullmatch(slug):
-        raise ConversionError(f"domain ID {slug!r} derived from {name!r} is invalid")
-    return slug
 
 
 def uc_ident(name: str) -> str:
@@ -128,7 +69,7 @@ def split_source(source: str) -> list[str]:
             else:
                 current.append(char)
             continue
-        if char in {'`', '"'}:
+        if char in {"`", '"'}:
             quote = char
             continue
         if char == ".":
@@ -185,22 +126,6 @@ def synonyms_of(owner: Mapping[str, Any] | None) -> list[str]:
 SPARK_DIALECTS = ("DATABRICKS", "ANSI_SQL")
 
 
-def expression_sql(owner: Mapping[str, Any]) -> str | None:
-    """Any expression text, used for display in pages and snippets."""
-    expression = owner.get("expression")
-    if not isinstance(expression, Mapping):
-        return None
-    sql = expression.get("sql")
-    if isinstance(sql, str) and sql.strip():
-        return sql.strip()
-    for entry in expression.get("nonportable_dialects") or []:
-        if isinstance(entry, Mapping):
-            text = entry.get("expression")
-            if isinstance(text, str) and text.strip():
-                return text.strip()
-    return None
-
-
 def spark_expression(owner: Mapping[str, Any]) -> tuple[str, str | None] | None:
     """Portable SQL, or a Spark-runnable dialect. Other dialects are omitted.
 
@@ -241,23 +166,3 @@ def column_type(datatype: str | None) -> tuple[str, str, int | None, int | None]
     if name == "DECIMAL":
         return name, text, 38, 18
     return name, text, None, None
-
-
-def property_datatype(datatype: str | None) -> str:
-    return PROPERTY_TYPES.get(datatype or "", "STRING")
-
-
-def clip(text: str | None, limit: int) -> str | None:
-    if text is None:
-        return None
-    value = text.strip()
-    if not value:
-        return None
-    return value[:limit]
-
-
-def page_display_name(name: str) -> str:
-    text = name.strip()
-    if not text:
-        raise ConversionError("page display name is empty")
-    return text[:200]

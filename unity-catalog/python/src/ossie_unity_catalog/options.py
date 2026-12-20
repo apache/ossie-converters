@@ -21,17 +21,12 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from ossie_unity_catalog.names import DEFAULT_METASTORE_ID
-
 
 @dataclass(frozen=True)
 class ConvertOptions:
-    """Where converted objects land, and how pages are published."""
+    """Where converted objects land."""
 
     catalog: str = "ossie"
     schema: str | None = None
-    domain_id: str | None = None
-    metastore_id: str = DEFAULT_METASTORE_ID
-    publish: bool = False
     storage_location: str | None = None
     include_dataset_tables: bool = False

@@ -72,45 +72,6 @@ def validate_bundle(bundle: Mapping[str, Any], spec: Mapping[str, Any] | None = 
         validate_instance(bundle["schema"], schema_for(openapi, "CreateSchema"), "schema")
     for table in bundle.get("tables") or []:
         validate_instance(table, schema_for(openapi, "CreateTable"), f"tables[{table.get('name')}]")
-    if bundle.get("domain"):
-        validate_instance(bundle["domain"]["create"], schema_for(openapi, "CreateDomain"), "domain")
-    page_schema = schema_for(openapi, "Page")
-    for page in bundle.get("pages") or []:
-        payload = {key: value for key, value in page.items() if value not in (None, [], "")}
-        validate_instance(payload, page_schema, f"pages[{page.get('display_name')}]")
-        _check_page_rules(page)
-    link_schema = schema_for(openapi, "PageAssetLink")
-    for link in bundle.get("page_links") or []:
-        payload = {
-            "asset_type": link["asset_type"],
-            "asset_scope_id": bundle.get("metastore_id") or "metastore",
-            "asset_id": link["asset_id"],
-        }
-        validate_instance(payload, link_schema, f"page_links[{link.get('page')}]")
-    snippet_schema = schema_for(openapi, "SnippetContent")
-    for item in bundle.get("snippets") or []:
-        validate_instance(item["snippet"], snippet_schema, f"snippets[{item.get('external_id')}]")
-    if bundle.get("source"):
-        validate_instance(bundle["source"], schema_for(openapi, "KnowledgeSource"), "source")
-    tag_schema = schema_for(openapi, "CreateTag")
-    for tag in bundle.get("tags") or []:
-        validate_instance(
-            {"tag_value": tag.get("tag_value")}, tag_schema, f"tags[{tag.get('full_name')}]"
-        )
-
-
-def _check_page_rules(page: Mapping[str, Any]) -> None:
-    page_type = page.get("page_type") or "DEFAULT"
-    if page_type == "CLASS" and not (page.get("description") or "").strip():
-        raise ConversionError(f"CLASS page {page.get('display_name')!r} needs a description")
-    if page_type == "PROPERTY" and (not page.get("datatype") or not page.get("applies_to")):
-        raise ConversionError(
-            f"PROPERTY page {page.get('display_name')!r} needs datatype and applies_to"
-        )
-    if page_type == "RELATIONSHIP" and (not page.get("origin") or not page.get("destination")):
-        raise ConversionError(
-            f"RELATIONSHIP page {page.get('display_name')!r} needs origin and destination"
-        )
 
 
 def _resolve(node: Any, schemas: Mapping[str, Any]) -> Any:
@@ -140,13 +101,3 @@ def _resolve(node: Any, schemas: Mapping[str, Any]) -> Any:
         merged.update(rest)
         return merged
     return resolved
-
-
-def vocabulary_terms(path: Path) -> set[str]:
-    """Local names declared in knowledge-vocabulary.ttl."""
-    terms: set[str] = set()
-    for line in path.read_text(encoding="utf-8").splitlines():
-        stripped = line.strip()
-        if stripped.startswith("uc:"):
-            terms.add(stripped.split()[0][3:])
-    return terms

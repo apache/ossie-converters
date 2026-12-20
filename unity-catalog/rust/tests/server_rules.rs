@@ -29,7 +29,7 @@ fn fixtures() -> PathBuf {
 }
 
 fn convert(path: &Path) -> Value {
-    convert_ossie_to_unity_catalog(path, &ConvertOptions::default(), None, None, None)
+    convert_ossie_to_unity_catalog(path, &ConvertOptions::default())
         .unwrap()
         .0
 }
@@ -79,9 +79,6 @@ fn metric_view_reads_the_dataset_source() {
             include_dataset_tables: true,
             ..ConvertOptions::default()
         },
-        None,
-        None,
-        None,
     )
     .unwrap()
     .0;
@@ -143,32 +140,6 @@ fn vendor_expression_is_not_made_portable() {
 }
 
 #[test]
-fn reversed_relationships_keep_verbalizes() {
-    let bundle = convert(&fixtures().join("flights.ontology.yaml"));
-    let dir = std::env::temp_dir().join("ossie-uc-verbalizes");
-    let _ = std::fs::remove_dir_all(&dir);
-    ossie_unity_catalog::bundle::write_bundle(&bundle, &dir).unwrap();
-    let restored = convert_unity_catalog_to_ossie(&dir).unwrap().0;
-    for concept in restored["concepts"].as_array().unwrap() {
-        for relationship in concept
-            .get("relationships")
-            .and_then(Value::as_array)
-            .cloned()
-            .unwrap_or_default()
-        {
-            assert!(relationship["verbalizes"].as_array().unwrap().len() == 1);
-        }
-    }
-    let requires = restored
-        .get("requires")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
-    assert!(!requires.iter().any(|item| item == "{Flight} was canceled"));
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
-#[test]
 fn delimited_keys_round_trip() {
     let dir = std::env::temp_dir().join("ossie-uc-delimited-keys");
     std::fs::create_dir_all(&dir).unwrap();
@@ -210,8 +181,7 @@ fn colliding_field_names_are_rejected() {
         "version: 0.3.0.dev0\nname: shop\ndatasets:\n  - name: items\n    source: sales.public.items\n    fields:\n      - name: item id\n        expression:\n          sql: a1\n      - name: item_id\n        expression:\n          sql: a2\n",
     )
     .unwrap();
-    let error = convert_ossie_to_unity_catalog(&path, &ConvertOptions::default(), None, None, None)
-        .unwrap_err();
+    let error = convert_ossie_to_unity_catalog(&path, &ConvertOptions::default()).unwrap_err();
     let message = error.to_string();
     assert!(message.contains("item id"));
     assert!(message.contains("item_id"));

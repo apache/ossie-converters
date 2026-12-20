@@ -15,15 +15,10 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use crate::names::DEFAULT_METASTORE_ID;
-
 #[derive(Debug, Clone)]
 pub struct ConvertOptions {
     pub catalog: String,
     pub schema: Option<String>,
-    pub domain_id: Option<String>,
-    pub metastore_id: String,
-    pub publish: bool,
     pub storage_location: Option<String>,
     pub include_dataset_tables: bool,
 }
@@ -33,9 +28,6 @@ impl Default for ConvertOptions {
         Self {
             catalog: "ossie".into(),
             schema: None,
-            domain_id: None,
-            metastore_id: DEFAULT_METASTORE_ID.into(),
-            publish: false,
             storage_location: None,
             include_dataset_tables: false,
         }
