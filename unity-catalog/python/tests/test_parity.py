@@ -83,6 +83,8 @@ def _run_case(
         command.extend(["-o", str(output)])
     if case.get("storage_location"):
         command.extend(["--storage-location", case["storage_location"]])
+    if case.get("source_mode"):
+        command.extend(["--source-mode", case["source_mode"]])
     if case["command"] == "deploy":
         command.extend(["--uri", server.uri])
     server.current = "python" if "ossie-unity-catalog-rs" not in binary[0] else "rust"

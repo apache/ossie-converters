@@ -83,6 +83,7 @@ struct Case {
     input_file: Option<String>,
     output_kind: Option<String>,
     storage_location: Option<String>,
+    source_mode: Option<String>,
     exit_code: Option<i32>,
 }
 
@@ -116,6 +117,10 @@ fn load_cases() -> Vec<Case> {
                 .get("storage_location")
                 .and_then(Value::as_str)
                 .map(str::to_string),
+            source_mode: item
+                .get("source_mode")
+                .and_then(Value::as_str)
+                .map(str::to_string),
             exit_code: item
                 .get("exit_code")
                 .and_then(Value::as_i64)
@@ -146,6 +151,9 @@ fn run_case(
     }
     if let Some(location) = &case.storage_location {
         command.arg("--storage-location").arg(location);
+    }
+    if let Some(source_mode) = &case.source_mode {
+        command.arg("--source-mode").arg(source_mode);
     }
     if case.command == "deploy" {
         command.arg("--uri").arg(server.uri());

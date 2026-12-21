@@ -1,0 +1,156 @@
+{
+  "catalog": {
+    "comment": "Ossie model governed_orders",
+    "name": "ossie",
+    "properties": {
+      "ossie.model": "governed_orders",
+      "ossie.version": "0.3.0.dev0"
+    }
+  },
+  "format": "ossie-unity-catalog",
+  "format_version": "1",
+  "metric_views": [
+    {
+      "full_name": "ossie.governed_orders.orders_metrics",
+      "name": "orders_metrics",
+      "table": {
+        "catalog_name": "ossie",
+        "columns": [
+          {
+            "comment": "region",
+            "name": "region",
+            "nullable": true,
+            "position": 0,
+            "type_json": "{\"metadata\":{},\"name\":\"region\",\"nullable\":true,\"type\":\"string\"}",
+            "type_name": "STRING",
+            "type_text": "string"
+          },
+          {
+            "comment": "Number of orders",
+            "name": "order_count",
+            "nullable": true,
+            "position": 1,
+            "type_json": "{\"metadata\":{},\"name\":\"order_count\",\"nullable\":true,\"type\":\"string\"}",
+            "type_name": "STRING",
+            "type_text": "string"
+          },
+          {
+            "comment": "Secret total",
+            "name": "secret_total",
+            "nullable": true,
+            "position": 2,
+            "type_json": "{\"metadata\":{},\"name\":\"secret_total\",\"nullable\":true,\"type\":\"string\"}",
+            "type_name": "STRING",
+            "type_text": "string"
+          }
+        ],
+        "comment": "Metric view for Ossie dataset orders",
+        "name": "orders_metrics",
+        "properties": {
+          "ossie.dataset": "orders",
+          "ossie.fields": "[{\"datatype\":\"String\",\"expression\":{\"sql\":\"region\"},\"name\":\"region\"}]",
+          "ossie.metric_view": "dataset",
+          "ossie.metrics": "[{\"description\":\"Number of orders\",\"expression\":{\"sql\":\"COUNT(*)\"},\"name\":\"order_count\"},{\"description\":\"Secret total\",\"expression\":{\"sql\":\"SUM(secret_amount)\"},\"name\":\"secret_total\"}]",
+          "ossie.source": "retail.orders"
+        },
+        "schema_name": "governed_orders",
+        "table_type": "METRIC_VIEW",
+        "view_definition": "dimensions:\n  - expr: region\n    name: region\nmeasures:\n  - expr: COUNT(*)\n    name: order_count\n  - expr: SUM(secret_amount)\n    name: secret_total\nsource: retail.orders\nversion: \"0.1\"\n",
+        "view_dependencies": {
+          "dependencies": [
+            {
+              "table": {
+                "table_full_name": "retail.orders"
+              }
+            }
+          ]
+        }
+      },
+      "yaml": {
+        "dimensions": [
+          {
+            "expr": "region",
+            "name": "region"
+          }
+        ],
+        "measures": [
+          {
+            "expr": "COUNT(*)",
+            "name": "order_count"
+          },
+          {
+            "expr": "SUM(secret_amount)",
+            "name": "secret_total"
+          }
+        ],
+        "source": "retail.orders",
+        "version": "0.1"
+      }
+    }
+  ],
+  "schema": {
+    "catalog_name": "ossie",
+    "comment": "Ossie model governed_orders",
+    "name": "governed_orders",
+    "properties": {
+      "ossie.model": "governed_orders"
+    }
+  },
+  "source_kind": "semantic_model",
+  "tables": [
+    {
+      "catalog_name": "ossie",
+      "columns": [
+        {
+          "comment": "region",
+          "name": "region",
+          "nullable": true,
+          "position": 0,
+          "type_json": "{\"metadata\":{},\"name\":\"region\",\"nullable\":true,\"type\":\"string\"}",
+          "type_name": "STRING",
+          "type_text": "string"
+        },
+        {
+          "comment": "Number of orders",
+          "name": "order_count",
+          "nullable": true,
+          "position": 1,
+          "type_json": "{\"metadata\":{},\"name\":\"order_count\",\"nullable\":true,\"type\":\"string\"}",
+          "type_name": "STRING",
+          "type_text": "string"
+        },
+        {
+          "comment": "Secret total",
+          "name": "secret_total",
+          "nullable": true,
+          "position": 2,
+          "type_json": "{\"metadata\":{},\"name\":\"secret_total\",\"nullable\":true,\"type\":\"string\"}",
+          "type_name": "STRING",
+          "type_text": "string"
+        }
+      ],
+      "comment": "Metric view for Ossie dataset orders",
+      "name": "orders_metrics",
+      "properties": {
+        "ossie.dataset": "orders",
+        "ossie.fields": "[{\"datatype\":\"String\",\"expression\":{\"sql\":\"region\"},\"name\":\"region\"}]",
+        "ossie.metric_view": "dataset",
+        "ossie.metrics": "[{\"description\":\"Number of orders\",\"expression\":{\"sql\":\"COUNT(*)\"},\"name\":\"order_count\"},{\"description\":\"Secret total\",\"expression\":{\"sql\":\"SUM(secret_amount)\"},\"name\":\"secret_total\"}]",
+        "ossie.source": "retail.orders"
+      },
+      "schema_name": "governed_orders",
+      "table_type": "METRIC_VIEW",
+      "view_definition": "dimensions:\n  - expr: region\n    name: region\nmeasures:\n  - expr: COUNT(*)\n    name: order_count\n  - expr: SUM(secret_amount)\n    name: secret_total\nsource: retail.orders\nversion: \"0.1\"\n",
+      "view_dependencies": {
+        "dependencies": [
+          {
+            "table": {
+              "table_full_name": "retail.orders"
+            }
+          }
+        ]
+      }
+    }
+  ],
+  "warnings": []
+}

@@ -59,7 +59,7 @@ fn retail_bundle_round_trips_dataset_names() {
     let dir = std::env::temp_dir().join("ossie-uc-rust-round-trip");
     let _ = std::fs::remove_dir_all(&dir);
     ossie_unity_catalog::bundle::write_bundle(&bundle, &dir).unwrap();
-    let (restored, _) = convert_unity_catalog_to_ossie(&dir).unwrap();
+    let (restored, _) = convert_unity_catalog_to_ossie(&dir, "governed").unwrap();
     assert_eq!(restored["name"], "retail_model");
     assert!(restored["datasets"].as_array().unwrap().len() >= 3);
     let _ = std::fs::remove_dir_all(&dir);

@@ -92,7 +92,7 @@ SYNONYM = "a" * 199 + "\u00e9"
 def test_calculated_field_sql_survives_reverse(tmp_path: Path):
     model = _write(tmp_path / "calc.yaml", CALC_MODEL)
     bundle = convert_ossie_to_unity_catalog(model, options=STORAGE).value
-    restored = bundle_to_ossie(bundle).value
+    restored = bundle_to_ossie(bundle, source_mode="unpacked").value
     fields = {field["name"]: field for field in restored["datasets"][0]["fields"]}
     assert fields["gross"]["expression"]["sql"] == "amount * 1.2"
     assert fields["amount"]["expression"]["sql"] == "amount"

@@ -26,6 +26,7 @@ import sys
 from pathlib import Path
 
 import pytest
+import yaml
 
 from ossie_unity_catalog import convert_ossie_to_unity_catalog, convert_unity_catalog_to_ossie
 from ossie_unity_catalog.yaml_emit import dump_yaml
@@ -41,12 +42,18 @@ def test_python_round_trips_validate_against_the_pinned_ossie_spec(tmp_path: Pat
     assert documents, "no valid Ossie semantic models were found"
     failures = []
     for path in documents:
-        restored = convert_unity_catalog_to_ossie(convert_ossie_to_unity_catalog(path).value).value
-        output = tmp_path / f"python-{path.name}"
-        output.write_text(dump_yaml(restored), encoding="utf-8")
-        problem = _validate(output)
-        if problem:
-            failures.append(f"{path.relative_to(REPO)}: {problem}")
+        bundle = convert_ossie_to_unity_catalog(path).value
+        for mode in ("governed", "unpacked"):
+            restored = convert_unity_catalog_to_ossie(bundle, source_mode=mode).value
+            output = tmp_path / f"python-{mode}-{path.name}"
+            output.write_text(dump_yaml(restored), encoding="utf-8")
+            problem = _validate(output)
+            if problem:
+                failures.append(f"{path.relative_to(REPO)} [{mode}]: {problem}")
+            if mode == "unpacked":
+                lossless = _unpacked_lossless(path, restored)
+                if lossless:
+                    failures.append(f"{path.relative_to(REPO)} [unpacked]: {lossless}")
     assert not failures, "\n".join(failures)
 
 
@@ -66,20 +73,68 @@ def test_rust_round_trips_validate_against_the_pinned_ossie_spec(tmp_path: Path)
         if converted.returncode != 0:
             failures.append(f"{path.relative_to(REPO)}: rust convert failed: {converted.stderr}")
             continue
-        output = tmp_path / f"rust-{path.name}"
-        reversed_run = subprocess.run(
-            [str(rust), "from-unity-catalog", "-i", str(bundle), "-o", str(output)],
-            check=False,
-            capture_output=True,
-            text=True,
-        )
-        if reversed_run.returncode != 0:
-            failures.append(f"{path.relative_to(REPO)}: rust reverse failed: {reversed_run.stderr}")
-            continue
-        problem = _validate(output)
-        if problem:
-            failures.append(f"{path.relative_to(REPO)}: {problem}")
+        for mode in ("governed", "unpacked"):
+            output = tmp_path / f"rust-{mode}-{path.name}"
+            reversed_run = subprocess.run(
+                [
+                    str(rust),
+                    "from-unity-catalog",
+                    "-i",
+                    str(bundle),
+                    "-o",
+                    str(output),
+                    "--source-mode",
+                    mode,
+                ],
+                check=False,
+                capture_output=True,
+                text=True,
+            )
+            if reversed_run.returncode != 0:
+                failures.append(
+                    f"{path.relative_to(REPO)}: rust reverse {mode} failed: {reversed_run.stderr}"
+                )
+                continue
+            problem = _validate(output)
+            if problem:
+                failures.append(f"{path.relative_to(REPO)} [{mode}]: {problem}")
     assert not failures, "\n".join(failures)
+
+
+def _unpacked_lossless(path: Path, restored: dict) -> str | None:
+    fixtures = REPO / "unity-catalog" / "fixtures" / "inputs"
+    if path.parent != fixtures:
+        return None
+    original = yaml.safe_load(path.read_text(encoding="utf-8"))
+    original_datasets = {dataset["name"]: dataset for dataset in original.get("datasets") or []}
+    restored_datasets = {dataset["name"]: dataset for dataset in restored.get("datasets") or []}
+    if set(original_datasets) != set(restored_datasets):
+        return "unpacked reverse changed dataset names"
+    for name, dataset in original_datasets.items():
+        restored_dataset = restored_datasets[name]
+        if restored_dataset.get("source") != dataset.get("source"):
+            return f"unpacked reverse changed source of {name}"
+        original_fields = {
+            field["name"]: (field.get("expression") or {}).get("sql")
+            for field in dataset.get("fields") or []
+        }
+        restored_fields = {
+            field["name"]: (field.get("expression") or {}).get("sql")
+            for field in restored_dataset.get("fields") or []
+        }
+        if original_fields != restored_fields:
+            return f"unpacked reverse changed field expressions of {name}"
+        original_metrics = {
+            metric["name"]: (metric.get("expression") or {}).get("sql")
+            for metric in dataset.get("metrics") or []
+        }
+        restored_metrics = {
+            metric["name"]: (metric.get("expression") or {}).get("sql")
+            for metric in restored_dataset.get("metrics") or []
+        }
+        if original_metrics != restored_metrics:
+            return f"unpacked reverse changed metric expressions of {name}"
+    return None
 
 
 def _valid_documents() -> list[Path]:

@@ -28,3 +28,4 @@ pub mod yaml_emit;
 
 pub use convert::{convert_ossie_to_unity_catalog, convert_unity_catalog_to_ossie};
 pub use options::ConvertOptions;
+pub use reverse::{parse_source_mode, DEFAULT_SOURCE_MODE};

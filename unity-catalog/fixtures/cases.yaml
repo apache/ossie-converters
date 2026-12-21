@@ -53,6 +53,33 @@ cases:
     command: from-unity-catalog
     input: inputs/filtered_metric_view
     output_kind: file
+  - id: filtered-metric-view-unpacked
+    command: from-unity-catalog
+    input: inputs/filtered_metric_view
+    output_kind: file
+    source_mode: unpacked
+  - id: composite-keys-convert
+    command: to-unity-catalog
+    input: inputs/composite_keys.ossie.yaml
+    output_kind: directory
+  - id: composite-keys-reverse
+    command: from-unity-catalog
+    input_from: composite-keys-convert
+    output_kind: file
+  - id: composite-keys-unpacked
+    command: from-unity-catalog
+    input_from: composite-keys-convert
+    output_kind: file
+    source_mode: unpacked
+  - id: unexposed-metric-view-reverse
+    command: from-unity-catalog
+    input: inputs/unexposed_metric_view
+    output_kind: file
+  - id: retail-unpacked
+    command: from-unity-catalog
+    input_from: retail-convert
+    output_kind: file
+    source_mode: unpacked
   - id: missing-input
     command: to-unity-catalog
     input: inputs/does-not-exist.yaml

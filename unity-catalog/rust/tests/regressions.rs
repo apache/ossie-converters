@@ -79,7 +79,7 @@ fn calculated_field_sql_survives_reverse() {
     let (bundle, _) = convert_ossie_to_unity_catalog(&input, &storage()).unwrap();
     let out = dir.join("bundle");
     ossie_unity_catalog::bundle::write_bundle(&bundle, &out).unwrap();
-    let (restored, _) = convert_unity_catalog_to_ossie(&out).unwrap();
+    let (restored, _) = convert_unity_catalog_to_ossie(&out, "unpacked").unwrap();
     let fields: BTreeMap<String, String> = restored["datasets"][0]["fields"]
         .as_array()
         .unwrap()

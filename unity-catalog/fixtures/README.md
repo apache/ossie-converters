@@ -29,8 +29,14 @@ The shared cases convert with the default settings: metric views read each
 dataset `source`, and `EXTERNAL` dataset tables are omitted unless a case
 passes `--include-dataset-tables`. `inputs/field_metadata.ossie.yaml` checks
 that field `display_name` and `extended_metadata` survive the round trip in
-both ports. `inputs/filtered_metric_view/bundle.json` is a Unity Catalog
-bundle whose `orders_metrics` view sets `filter: amount > 100`, so both ports
-restore that predicate on the dataset source. Spec validation of restored
+both ports. `inputs/composite_keys.ossie.yaml` checks that fields with no
+description, including `buyer=key` and `acct,id`, stay without a description.
+`inputs/filtered_metric_view/bundle.json` is a Unity Catalog bundle whose
+`orders_metrics` view sets `filter: amount > 100`. Default reverse
+(`--source-mode governed`) reads that metric view; `--source-mode unpacked`
+restores the predicate on the dataset source.
+`inputs/unexposed_metric_view/bundle.json` exposes `region` and keeps
+`secret_total` over the unexposed `secret_amount` column, so governed reverse
+emits `MEASURE()` without leaking that column. Spec validation of restored
 Ossie documents uses the pinned `ossie` submodule, not a second copy of those
-schemas.
+schemas. Reverse cases in `cases.yaml` cover both source modes.
