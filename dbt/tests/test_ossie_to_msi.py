@@ -2738,15 +2738,6 @@ class TestJoinedFilterConditions:
         assert [f.where_sql_template for f in metric.filter.where_filters] == [expected]
         assert [i.issue_type for i in result.issues] == [ConverterIssueType.FILTER_GROUP_SEMANTICS_LOSS]
 
-    def test_filtered_count_keeps_zero_for_an_empty_total(self) -> None:
-        result, metric = self._converted(
-            self._doc("COUNT(CASE WHEN customers.region = 'missing' THEN orders.amount END)")
-        )
-
-        assert metric.type_params.fill_nulls_with == 0
-        assert metric.filter is not None
-        assert [i.issue_type for i in result.issues] == [ConverterIssueType.FILTER_GROUP_SEMANTICS_LOSS]
-
     def test_condition_on_a_related_dataset_becomes_a_filter(self) -> None:
         _, metric = self._converted(
             self._doc(
@@ -2760,6 +2751,15 @@ class TestJoinedFilterConditions:
         assert [f.where_sql_template for f in metric.filter.where_filters] == [
             "{{ Dimension('customer_id__region') }} = 'EMEA'"
         ]
+
+    def test_filtered_count_keeps_zero_for_an_empty_total(self) -> None:
+        result, metric = self._converted(
+            self._doc("COUNT(CASE WHEN customers.region = 'missing' THEN orders.amount END)")
+        )
+
+        assert metric.type_params.fill_nulls_with == 0
+        assert metric.filter is not None
+        assert [i.issue_type for i in result.issues] == [ConverterIssueType.FILTER_GROUP_SEMANTICS_LOSS]
 
     def test_condition_on_a_related_dataset_reports_the_group_loss(self) -> None:
         # A grouped COUNT keeps groups with no EMEA order (0) in the source; the MetricFlow filter leaves them out.
