@@ -1924,6 +1924,91 @@ def _orders_table(native: dict[str, Any]) -> dict[str, Any]:
     )
 
 
+def _m5_model(variant: str = "agg") -> dict[str, Any]:
+    path = SCHEMA.parents[1] / "compliance" / "portability" / "m5" / f"m5_{variant}_ref.ossie.yaml"
+    return yaml.safe_load(path.read_text(encoding="utf-8"))
+
+
+def _m5_export(model: dict[str, Any]) -> tuple[str, set[str], set[str]]:
+    native = yaml.safe_load(convert_ossie_to_auto_ontology(yaml.safe_dump(model)))
+    table = native["data_layer"]["databases"][0]["schemas"][0]["tables"][0]
+    columns = {c["id"]: c["name"] for c in table["columns"]}
+    analysis = next(
+        a for a in native["semantic_layer"]["custom_analyses"] if a["name"] == "avg_order_value"
+    )
+    return analysis["sql"], set(columns.values()), {columns[i] for i in analysis["sql_column_is"]}
+
+
+def test_m5_agg_and_inline_metrics_use_the_same_sql_and_columns() -> None:
+    sql, catalog, linked = _m5_export(_m5_model())
+    assert (sql, catalog, linked) == _m5_export(_m5_model("metric"))
+    assert catalog == linked == {"amount", "order_id"}
+    assert "SUM(sales.amount) / NULLIF(COUNT(sales.order_id), 0)" in sql
+
+
+def test_agg_resolves_renamed_fields_and_preserves_grouping() -> None:
+    model = _m5_model()
+    sales = model["datasets"][0]
+    sales["fields"][0]["expression"]["sql"] = "net_amount"
+    sales["metrics"][0]["expression"]["sql"] = "SUM(amount) - MIN(amount)"
+    model["metrics"][0]["expression"]["sql"] = "2 * agg(sales.total_amount)"
+    sql, catalog, linked = _m5_export(model)
+    assert "2 * (SUM(sales.net_amount) - MIN(sales.net_amount))" in sql
+    assert catalog == {"net_amount", "order_id"}
+    assert linked == {"net_amount"}
+
+
+@pytest.mark.parametrize("ref", ["sales.amount", "sales.missing", "total_amount", "other.total_amount"])
+def test_unresolved_agg_names_the_model_metric(ref: str) -> None:
+    model = _m5_model()
+    model["metrics"][0]["expression"]["sql"] = f"AGG({ref})"
+    with pytest.raises(AutoOntologyConversionError, match="avg_order_value.*AGG"):
+        _m5_export(model)
+
+
+def test_agg_does_not_inline_a_source_measure() -> None:
+    model = _m5_model()
+    model["datasets"][0]["metrics"][0]["expression"]["sql"] = "AGG(source.revenue)"
+    with pytest.raises(AutoOntologyConversionError, match="avg_order_value.*AGG"):
+        _m5_export(model)
+
+
+def test_agg_as_the_entire_metric_expands_a_calculated_field() -> None:
+    model = _m5_model()
+    model["datasets"][0]["fields"][0]["expression"]["sql"] = "price * units"
+    model["metrics"][0]["expression"]["sql"] = "AGG(sales.total_amount)"
+    sql, _, linked = _m5_export(model)
+    assert "SUM((sales.price * sales.units))" in sql
+    assert linked == {"price", "units"}
+
+
+def test_agg_does_not_override_a_preferred_ansi_expression() -> None:
+    model = _m5_model()
+    model["metrics"][0]["expression"]["nonportable_dialects"] = [
+        {"dialect": "ANSI_SQL", "expression": "MAX(sales.amount)"}
+    ]
+    sql, _, linked = _m5_export(model)
+    assert "MAX(sales.amount)" in sql
+    assert linked == {"amount"}
+
+
+def test_agg_does_not_flatten_metrics_across_datasets() -> None:
+    model = _m5_model()
+    other = deepcopy(model["datasets"][0])
+    other.update(name="returns", source="samples.sales.returns")
+    model["datasets"].append(other)
+    model["metrics"][0]["expression"]["sql"] = "AGG(sales.total_amount) - AGG(returns.total_amount)"
+    with pytest.raises(AutoOntologyConversionError, match="avg_order_value.*AGG"):
+        _m5_export(model)
+
+
+def test_quoted_agg_text_is_not_a_metric_reference() -> None:
+    model = _m5_model()
+    model["metrics"][0]["expression"]["sql"] = "MAX('AGG(sales.amount)')"
+    sql, _, _ = _m5_export(model)
+    assert "MAX('AGG(sales.amount)')" in sql
+
+
 def test_metric_field_refs_become_source_columns_on_export() -> None:
     native = yaml.safe_load(
         convert_ossie_to_auto_ontology(
