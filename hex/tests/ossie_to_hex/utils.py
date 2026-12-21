@@ -100,6 +100,7 @@ class Quick:
         source: str,
         fields: list[tuple[str, str, list[tuple[str, str]] | str]],
         *,
+        metrics: list[OssieMetric] | None = None,
         description: str | None = None,
         primary_key: list[str] | None = None,
         unique_keys: list[list[str]] | None = None,
@@ -109,6 +110,7 @@ class Quick:
         return OssieDataset(
             name=name,
             source=source,
+            metrics=metrics,
             fields=[
                 Quick.field(name, datatype, expression)
                 for name, datatype, expression in fields

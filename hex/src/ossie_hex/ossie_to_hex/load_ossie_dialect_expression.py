@@ -128,3 +128,51 @@ _SQLGLOT_DIALECT_MAP: Mapping[OssieDialectName, SQLGlotDialect] = {
     "TSQL": SQLGlotDialect.TSQL,
 }
 """Reader mappings for recognized identifiers; other identifiers use the base parser."""
+
+
+def validate_ossie_dataset_metric_dialect_expression(
+    ossie_dialect_expression: OssieDialectExpression,
+    *,
+    dataset_name: str,
+    ctx: ExportContext,
+) -> bool:
+    """Validate a dialect expression for a dataset-scoped metric.
+
+    The expression must parse and its references must resolve within the
+    dataset that declares the metric.
+    """
+    parsed = parse_ossie_dialect_expression(ossie_dialect_expression, ctx=ctx)
+    if parsed is None:
+        return False
+
+    valid = True
+    for column in parsed.expr.find_all(exp.Column):
+        name = resolve_dataset_metric_column(
+            column,
+            dataset_name=dataset_name,
+            dialect=ossie_dialect_expression.dialect,
+            ctx=ctx,
+        )
+        if name is None:
+            valid = False
+    return valid
+
+
+def resolve_dataset_metric_column(
+    column: exp.Column,
+    *,
+    dataset_name: str,
+    dialect: OssieDialectName,
+    ctx: ExportContext,
+) -> str | None:
+    """Resolve a field reference in a dataset-scoped metric."""
+    try:
+        field_name = ctx.ossie_namespace.resolve_local_field(
+            dataset_name, column, dialect=dialect
+        )
+    except AmbiguousReference as e:
+        ctx.error(str(e))
+        return None
+    if field_name is None:
+        ctx.error(f"Field '{column}' not declared in dataset '{dataset_name}'")
+    return field_name

@@ -21,6 +21,7 @@ from ossie_hex.ossie import OssieDialectName
 
 from .context import ExportContext
 from .load_ossie_dialect_expression import (
+    validate_ossie_dataset_metric_dialect_expression,
     validate_ossie_field_dialect_expression,
     validate_ossie_model_metric_dialect_expression,
 )
@@ -99,3 +100,23 @@ def _scope_of(choice: OssieDialectExpression) -> tuple[str, ...]:
         else choice.dialect
     )
     return ("nonportable_dialects", dialect_name)
+
+
+def load_ossie_dataset_metric_expression(
+    expression: OssieExpression, *, dataset_name: str, ctx: ExportContext
+) -> OssieExpression | None:
+    """Load the expression of a dataset-scoped metric.
+
+    Select and validate the preferred dialect expression. Return the original
+    expression if it is valid, or None so the metric is omitted before Hex IDs
+    are allocated.
+    """
+    choice = _pick(expression, ctx=ctx)
+    if choice is None:
+        return None
+    with ctx.problem_scope(*_scope_of(choice)):
+        if not validate_ossie_dataset_metric_dialect_expression(
+            choice, dataset_name=dataset_name, ctx=ctx
+        ):
+            return None
+    return expression
