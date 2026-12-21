@@ -39,6 +39,7 @@ from ._common import (
     REL_ONE_TO_ONE,
     RELATIONSHIPS_FILE,
     ConversionError,
+    _SQL_TEXT,
     dump_yaml,
     foreign_vendor_extensions,
     instructions_of,
@@ -96,7 +97,7 @@ def _non_measure_window_arg(head, views, metric_names):
     """Why a window function's arguments are not all metrics, or None when they are.
     Omni reads a window measure's sql as a function over other measures, so only
     view-qualified metric names (or no argument, as in `RANK()`) map to `window:`."""
-    head = re.sub(r"'(?:''|[^'])*'", "''", head)  # string literals are not names
+    head = _SQL_TEXT.sub(" ", head)
     if re.search(r"\(\s*\*\s*\)", head):
         return "'*' counts rows, not a measure"
     for m in _DOTTED_REF_RE.finditer(head):
@@ -690,7 +691,7 @@ def _convert_metric(metric, resolve_base, view_names, dims_by_view, dialect,
 
     referenced = {
         m.group(1)
-        for m in _DOTTED_REF_RE.finditer(expr)
+        for m in _DOTTED_REF_RE.finditer(_SQL_TEXT.sub(" ", expr))
         if m.group(1) in sanitized_views
     }
 
@@ -762,7 +763,7 @@ def _apply_metric_metadata(metric, measure):
 
 def _balanced(s):
     depth = 0
-    for ch in s:
+    for ch in _SQL_TEXT.sub(" ", s):
         if ch == "(":
             depth += 1
         elif ch == ")":

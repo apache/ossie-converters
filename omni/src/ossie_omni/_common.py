@@ -517,6 +517,10 @@ def has_timeframe_ref(sql):
     return bool(re.search(r"\$\{[^}]*\[[^\]]*\][^}]*\}", sql or ""))
 
 
+# The same spans must be ignored when placing and when rewriting a measure.
+_SQL_TEXT = re.compile(r"""'(?:''|[^'])*'|"(?:""|[^"])*"|--[^\r\n]*|/\*.*?\*/""", re.DOTALL)
+
+
 def ossie_expr_refs_to_omni(expr, view_names):
     """Rewrite `view.column` references in an Ossie expression to Omni `${view.column}`
     form, for the known `view_names` only -- so a genuine schema-qualified table or
@@ -525,9 +529,9 @@ def ossie_expr_refs_to_omni(expr, view_names):
     if not view_names:
         return expr
 
+    views = "|".join(re.escape(v) for v in sorted(view_names, key=len, reverse=True))
     pattern = re.compile(
-        r"(?<![\w.$])(" + "|".join(re.escape(v) for v in sorted(view_names, key=len,
-                                                                reverse=True))
-        + r")\.([A-Za-z_][A-Za-z0-9_]*)(?![\w.])"
+        rf"({_SQL_TEXT.pattern})|(?<![\w.$])(?:{views})\.[A-Za-z_][A-Za-z0-9_]*(?![\w.])",
+        re.DOTALL,
     )
-    return pattern.sub(lambda m: "${" + m.group(1) + "." + m.group(2) + "}", expr)
+    return pattern.sub(lambda m: m[0] if m[1] else "${" + m[0] + "}", expr)

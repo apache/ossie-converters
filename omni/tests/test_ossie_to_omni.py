@@ -342,6 +342,23 @@ def test_multiple_roots_require_base_view():
         export(ossie)
 
 
+@pytest.mark.parametrize("literal", [
+    "orders.amount", "orders.unknown", "Joe''s orders.amount", "orders.amount)",
+    "users.id", "example.com",
+])
+def test_dotted_literal_does_not_choose_a_view_or_become_a_reference(literal):
+    sql = f"SUM(CASE WHEN users.code = '{literal}' THEN users.id ELSE 0 END)"
+    files = export(minimal(datasets=[
+        {"name": "orders", "source": "sch.orders", "fields": [_field("amount")]},
+        {"name": "users", "source": "sch.users", "fields": [_field("id"), _field("code")]},
+    ], metrics=[{"name": "total", "expression": {"sql": sql}}]), base_view="orders")
+    assert "measures" not in parse(files["views/orders.view.yaml"])
+    assert parse(files["views/users.view.yaml"])["measures"]["total"] == {
+        "sql": "CASE WHEN ${users.code} = '" + literal + "' THEN ${users.id} ELSE 0 END",
+        "aggregate_type": "sum",
+    }
+
+
 def test_metric_aggregate_becomes_structured_measure():
     files = export(minimal(metrics=[
         {"name": "total", "expression": {"nonportable_dialects": [
