@@ -149,7 +149,7 @@ def _can_compete_for_local_field(model: SemanticModel, entity: Entity, target: S
         return False
     # A natural key needs a validity window to select a single target row.
     keys = {EntityType.PRIMARY, EntityType.UNIQUE}
-    if entity.type is not EntityType.NATURAL and target.has_validity_dimensions:
+    if target.has_validity_dimensions:
         keys.add(EntityType.NATURAL)
     return any(e.name == entity.name and e.type in keys for e in target.entities)
 
