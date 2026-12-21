@@ -245,3 +245,18 @@ def test_an_aggregation_that_does_not_wrap_the_whole_expression_is_kept_whole():
     text = next(t for name, t in result.files if name.endswith("orders.model.aml"))
     assert "aggregation_type: 'custom'" in text
     assert "SUM({{ a }}) + SUM({{ b }})" in text
+
+
+@pytest.mark.parametrize("aml_type", [None, "TableModel", "QueryModel"])
+def test_structured_source_cannot_fall_back_to_the_saved_table_name(aml_type):
+    payload = document()
+    dataset = payload["datasets"][0]
+    dataset["name"] = "orders"
+    dataset["source"] = {"kind": "table", "identifier": ["shop", "new.orders"]}
+    if aml_type:
+        dataset["nonportable_extensions"] = [{
+            "vendor_name": "HOLISTICS",
+            "data": {"_v": 1, "aml_type": aml_type, "table_name": "old_orders"},
+        }]
+    with pytest.raises(ConversionError, match="orders.*source.*string"):
+        ossie_to_aml.convert(payload, "ANSI_SQL", data_source_name="probe")
