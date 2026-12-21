@@ -724,3 +724,13 @@ def test_unusable_dialect_still_reports_missing_expression():
     assert [issue.element_name for issue in _issues_of(result, ConverterIssueType.MISSING_DIALECT_EXPRESSION)] == [
         "row_count"
     ]
+
+
+@pytest.mark.parametrize("parts", [["shop", "public", "orders"], ["public.orders"]])
+def test_export_rejects_structured_source(ossie_document, parts):
+    raw = ossie_document.model_dump(mode="json", by_alias=True, exclude_none=True)
+    raw["datasets"][-1]["source"] = {"kind": "table", "identifier": parts}
+    document = OssieSemanticModel.model_validate(raw)
+    with pytest.raises(ValueError, match="source.*string") as error:
+        OssieToWisdomConverter().convert(document)
+    assert document.datasets[-1].name in str(error.value)

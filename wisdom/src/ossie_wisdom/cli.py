@@ -82,7 +82,11 @@ def _cmd_ossie_to_wisdom(args: argparse.Namespace) -> None:
     output_path = Path(args.output)
 
     document = OssieSemanticModel.model_validate(yaml.safe_load(input_path.read_text()))
-    result = OssieToWisdomConverter().convert(document)
+    try:
+        result = OssieToWisdomConverter().convert(document)
+    except ValueError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        raise SystemExit(1) from exc
 
     _print_issues(result)
     output_path.write_text(json.dumps(result.output, indent=2) + "\n")

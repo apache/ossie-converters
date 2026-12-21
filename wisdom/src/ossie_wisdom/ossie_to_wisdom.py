@@ -208,6 +208,8 @@ class OssieToWisdomConverter:
     ) -> dict:
         ref = zsheet_refs[dataset.name]
         ref_lite = {"uuid": ref["uuid"], "name": ref["name"]}
+        if not isinstance(dataset.source, str):
+            raise ValueError(f"Dataset {dataset.name!r} requires a source string for Wisdom export")
         database, schema, table = self._split_source(dataset.source)
 
         columns: List[dict] = []
