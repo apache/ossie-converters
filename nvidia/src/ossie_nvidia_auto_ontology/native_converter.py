@@ -2524,6 +2524,17 @@ def _field_table_refs(
     return result
 
 
+# AGG takes no FILTER, OVER, WITHIN GROUP or NULLS clause (core spec, Measure
+# Evaluation: AGG). sqlglot makes each clause the parent of the call.
+_AGG_CLAUSES = (
+    exp.Filter,
+    exp.Window,
+    exp.WithinGroup,
+    exp.IgnoreNulls,
+    exp.RespectNulls,
+)
+
+
 def _agg_calls(tree: exp.Expression) -> Iterator[exp.Func]:
     # Older SQLGlot versions parse AGG as an anonymous function.
     for node in tree.find_all(exp.Func):
@@ -2553,40 +2564,93 @@ def _expand_metric_agg(
     owner = refs[0]
     dataset = datasets[owner]["original"]
     fields = {field["name"] for field in dataset.get("fields") or []}
+    metrics = [
+        metric for metric in dataset.get("metrics") or [] if isinstance(metric, dict)
+    ]
     for call in calls:
-        error = f"Metric {name!r} cannot expand {call.sql()}"
         args = call.expressions if isinstance(call, exp.Anonymous) else [call.this]
+        if isinstance(call.parent, _AGG_CLAUSES):
+            raise _agg_refusal(
+                name, call, "AGG takes no FILTER, OVER, WITHIN GROUP or NULLS clause"
+            )
         if (
             len(args) != 1
             or not isinstance(args[0], exp.Column)
-            or args[0].table != owner
+            or not args[0].table
             or args[0].db
-            or isinstance(call.parent, exp.Filter)
         ):
-            raise AutoOntologyConversionError(error)
+            raise _agg_refusal(
+                name, call, "the argument must be a single dataset.metric reference"
+            )
+        qualifier = args[0].table
+        if qualifier != owner:
+            raise _agg_refusal(
+                name,
+                call,
+                f"{qualifier!r} is not the dataset {owner!r}"
+                + _case_hint(qualifier, [owner]),
+            )
         ref = args[0].name
-        matches = [
-            metric for metric in dataset.get("metrics") or []
-            if isinstance(metric, dict) and metric.get("name") == ref
-        ]
-        if len(matches) != 1 or ref in fields:
-            raise AutoOntologyConversionError(error)
+        matches = [metric for metric in metrics if metric.get("name") == ref]
+        if not matches:
+            names = [str(metric.get("name")) for metric in metrics]
+            raise _agg_refusal(
+                name,
+                call,
+                f"dataset {owner!r} has no metric {ref!r}" + _case_hint(ref, names),
+            )
+        if len(matches) > 1:
+            raise _agg_refusal(
+                name, call, f"dataset {owner!r} declares metric {ref!r} more than once"
+            )
+        if ref in fields:
+            raise _agg_refusal(
+                name, call, f"{ref!r} names both a field and a metric of {owner!r}"
+            )
         expression = matches[0].get("expression")
         body = expression.get("sql") if isinstance(expression, dict) else None
-        parsed = _parse_sql(body) if isinstance(body, str) else None
-        if parsed is None or parsed.find(exp.Query) or any(_agg_calls(parsed)):
-            raise AutoOntologyConversionError(error)
+        if not isinstance(body, str):
+            raise _agg_refusal(name, call, f"{owner}.{ref} has no top-level sql")
+        parsed = _parse_sql(body)
+        if parsed is None:
+            raise _agg_refusal(name, call, f"the sql of {owner}.{ref} cannot be parsed")
+        if parsed.find(exp.Query):
+            raise _agg_refusal(name, call, f"the sql of {owner}.{ref} has a subquery")
+        if any(_agg_calls(parsed)):
+            raise _agg_refusal(name, call, f"the sql of {owner}.{ref} calls AGG")
         for column in parsed.find_all(exp.Column):
             if _is_date_part_unit(column):
                 continue
             if column.table or column.name not in fields:
-                raise AutoOntologyConversionError(error)
-            column.set("table", exp.to_identifier(owner))
+                hint = "" if column.table else _case_hint(column.name, fields)
+                raise _agg_refusal(
+                    name,
+                    call,
+                    f"{owner}.{ref} reads {column.sql()}, which is not a field of "
+                    f"{owner!r}{hint}",
+                )
+            # Keep the argument's own quoting, as the inline form does.
+            column.set("table", args[0].args["table"].copy())
         if call is tree:
             return parsed.sql()
         # A metric may itself be an arithmetic expression.
         call.replace(parsed if isinstance(parsed, exp.Func) else exp.Paren(this=parsed))
     return tree.sql()
+
+
+def _agg_refusal(
+    name: str, call: exp.Expression, reason: str
+) -> AutoOntologyConversionError:
+    return AutoOntologyConversionError(
+        f"Metric {name!r} cannot expand {call.sql()}: {reason}"
+    )
+
+
+def _case_hint(name: str, candidates: Iterable[str]) -> str:
+    """Point out a candidate that differs from *name* only in case."""
+    folded = name.casefold()
+    match = next((item for item in candidates if item.casefold() == folded), None)
+    return f" (names are matched exactly; did you mean {match!r}?)" if match else ""
 
 
 def _metric_table_refs(

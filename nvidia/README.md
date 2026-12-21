@@ -70,8 +70,11 @@ Field and metric export skips opaque `OSSIE_SQL_2026` entries in
 For a model metric over one dataset, the exporter expands `AGG(dataset.metric)`
 in top-level `sql` before resolving fields. The analysis SQL and column links
 then refer to the underlying columns. The dataset metric needs top-level `sql`
-over declared fields. Unresolved references, source measures and compositions
-across datasets raise an error naming the model metric.
+over declared fields. Unresolved references, source measures, compositions
+across datasets and `AGG` with a `FILTER`, `OVER`, `WITHIN GROUP` or `NULLS`
+clause raise an error that names the model metric and the reason. Dataset,
+metric and field names are matched exactly; the error points out a name that
+differs only in case.
 
 | Ossie | Auto Ontology |
 |---|---|

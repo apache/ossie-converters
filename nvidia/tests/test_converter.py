@@ -2009,6 +2009,127 @@ def test_quoted_agg_text_is_not_a_metric_reference() -> None:
     assert "MAX('AGG(sales.amount)')" in sql
 
 
+def test_agg_mixed_with_another_datasets_aggregate_is_refused() -> None:
+    model = _m5_model()
+    other = deepcopy(model["datasets"][0])
+    other.update(name="returns", source="samples.sales.returns")
+    model["datasets"].append(other)
+    model["relationships"] = [
+        {
+            "name": "returned_order",
+            "from": "returns",
+            "to": "sales",
+            "from_columns": ["order_id"],
+            "to_columns": ["order_id"],
+        }
+    ]
+    # Expanding would sum sales.amount once for each matching return.
+    model["metrics"][0]["expression"]["sql"] = (
+        "AGG(sales.total_amount) / COUNT(returns.order_id)"
+    )
+    with pytest.raises(AutoOntologyConversionError, match="across multiple datasets"):
+        _m5_export(model)
+
+
+def test_agg_keeps_a_date_part_unit_unqualified() -> None:
+    model = _m5_model()
+    sales = model["datasets"][0]
+    sales["fields"] += [
+        {"name": "order_date", "expression": {"sql": "order_date"}, "datatype": "Date"},
+        {"name": "ship_date", "expression": {"sql": "ship_date"}, "datatype": "Date"},
+    ]
+    sales["metrics"][0]["expression"]["sql"] = "MAX(DATEDIFF(day, order_date, ship_date))"
+    model["metrics"][0]["expression"]["sql"] = "AGG(sales.total_amount)"
+    sql, _, _ = _m5_export(model)
+    assert "DATEDIFF(day, sales.order_date" in sql
+
+
+def test_agg_keeps_a_quoted_dataset_qualifier() -> None:
+    model = _m5_model()
+    model["datasets"][0]["name"] = "order"
+    model["metrics"][0]["expression"]["sql"] = 'AGG("order".total_amount)'
+    sql, _, linked = _m5_export(model)
+    assert 'SUM("order".amount) AS "avg_order_value"' in sql
+    assert linked == {"amount"}
+
+
+@pytest.mark.parametrize(
+    "clause",
+    [
+        "FILTER (WHERE sales.amount > 0)",
+        "OVER ()",
+        "OVER (PARTITION BY sales.order_id)",
+        "WITHIN GROUP (ORDER BY sales.amount)",
+        "IGNORE NULLS OVER ()",
+        "RESPECT NULLS",
+    ],
+)
+def test_agg_with_a_clause_is_refused(clause: str) -> None:
+    model = _m5_model()
+    model["metrics"][0]["expression"]["sql"] = f"AGG(sales.total_amount) {clause}"
+    with pytest.raises(AutoOntologyConversionError, match="AGG takes no FILTER, OVER"):
+        _m5_export(model)
+
+
+@pytest.mark.parametrize(
+    ("metric_sql", "body", "reason"),
+    [
+        ("AGG(total_amount)", None, "a single dataset.metric reference"),
+        (
+            "AGG(SALES.total_amount)",
+            None,
+            "'SALES' is not the dataset 'sales'.*did you mean 'sales'",
+        ),
+        (
+            "AGG(sales.Total_Amount)",
+            None,
+            "has no metric 'Total_Amount'.*did you mean 'total_amount'",
+        ),
+        ("AGG(sales.amount)", None, "has no metric 'amount'"),
+        ("AGG(sales.total_amount)", "SUM(undeclared)", "reads undeclared, which is not"),
+        ("AGG(sales.total_amount)", "SUM(Amount)", "did you mean 'amount'"),
+        ("AGG(sales.total_amount)", "SUM(source.amount)", "reads source.amount"),
+        ("AGG(sales.total_amount)", "SUM(sales.amount)", "reads sales.amount"),
+        ("AGG(sales.total_amount)", "SUM(amount) + (SELECT 1)", "has a subquery"),
+        ("AGG(sales.total_amount)", "AGG(source.revenue)", "calls AGG"),
+    ],
+)
+def test_unexpandable_agg_says_why(metric_sql: str, body: str | None, reason: str) -> None:
+    model = _m5_model()
+    if body is not None:
+        model["datasets"][0]["metrics"][0]["expression"]["sql"] = body
+    model["metrics"][0]["expression"]["sql"] = metric_sql
+    with pytest.raises(
+        AutoOntologyConversionError, match=f"'avg_order_value' cannot expand AGG.*{reason}"
+    ):
+        _m5_export(model)
+
+
+def test_agg_to_a_metric_without_top_level_sql_says_why() -> None:
+    model = _m5_model()
+    model["datasets"][0]["metrics"][0]["expression"] = {
+        "nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": "SUM(amount)"}]
+    }
+    with pytest.raises(AutoOntologyConversionError, match="total_amount has no top-level sql"):
+        _m5_export(model)
+
+
+def test_agg_to_a_metric_declared_twice_says_why() -> None:
+    model = _m5_model()
+    metrics = model["datasets"][0]["metrics"]
+    metrics.append({**deepcopy(metrics[0]), "expression": {"sql": "MAX(amount)"}})
+    with pytest.raises(AutoOntologyConversionError, match="declares metric 'total_amount' more"):
+        _m5_export(model)
+
+
+def test_agg_to_a_metric_that_shares_a_field_name_says_why() -> None:
+    model = _m5_model()
+    model["datasets"][0]["metrics"][0]["name"] = "amount"
+    model["metrics"][0]["expression"]["sql"] = "AGG(sales.amount)"
+    with pytest.raises(AutoOntologyConversionError, match="'amount' names both a field"):
+        _m5_export(model)
+
+
 def test_metric_field_refs_become_source_columns_on_export() -> None:
     native = yaml.safe_load(
         convert_ossie_to_auto_ontology(
