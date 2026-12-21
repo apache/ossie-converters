@@ -29,6 +29,7 @@ from ossie_unity_catalog.names import (
     column_type,
     full_name,
     qualify_source,
+    source_text,
     spark_expression,
     synonyms_of,
     type_json,
@@ -105,7 +106,7 @@ def _dataset_objects(
     result: Result[Any],
 ) -> tuple[dict[str, Any] | None, dict[str, Any] | None, str]:
     dataset_name = str(dataset["name"])
-    source = str(dataset["source"])
+    source = source_text(dataset["source"])
     src_catalog, src_schema, src_table, is_sql = qualify_source(source, catalog_name, schema_name)
     table_name = uc_ident(dataset_name)
     columns = [
@@ -175,7 +176,7 @@ def _reject_column_collisions(dataset: Mapping[str, Any]) -> None:
 def _dataset_properties(dataset: Mapping[str, Any]) -> dict[str, str]:
     properties = {
         "ossie.dataset": str(dataset["name"]),
-        "ossie.source": str(dataset["source"]),
+        "ossie.source": source_text(dataset["source"]),
         "ossie.fields": json.dumps(_field_records(dataset), separators=(",", ":"), sort_keys=True),
     }
     if dataset.get("description"):
@@ -256,7 +257,7 @@ def _dataset_metric_view(
     result: Result[Any],
 ) -> dict[str, Any]:
     dataset_name = str(dataset["name"])
-    source = str(dataset["source"])
+    source = source_text(dataset["source"])
     dimensions = []
     comments: dict[str, str] = {}
     for field in dataset.get("fields") or []:
@@ -331,7 +332,7 @@ def _model_metric_view(
     result: Result[Any],
 ) -> dict[str, Any]:
     datasets = list(model.get("datasets") or [])
-    sources = {str(dataset["name"]): str(dataset["source"]) for dataset in datasets}
+    sources = {str(dataset["name"]): source_text(dataset["source"]) for dataset in datasets}
     referenced: list[str] = []
     measures = []
     comments: dict[str, str] = {}

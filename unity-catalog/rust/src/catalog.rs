@@ -21,7 +21,7 @@ use serde_json::{json, Map, Value};
 
 use crate::error::{ConversionError, Warnings};
 use crate::names::{
-    column_type, qualify_source, spark_expression, synonyms_of, type_json, uc_ident,
+    column_type, qualify_source, source_text, spark_expression, synonyms_of, type_json, uc_ident,
 };
 use crate::options::ConvertOptions;
 use crate::yaml_emit::dump_yaml;
@@ -107,9 +107,9 @@ fn dataset_objects(
     warnings: &mut Warnings,
 ) -> Result<(Option<Value>, Option<Value>, String), ConversionError> {
     let dataset_name = dataset["name"].as_str().unwrap_or("");
-    let source = dataset["source"].as_str().unwrap_or("");
+    let source = source_text(&dataset["source"])?;
     let (src_catalog, src_schema, src_table, is_sql) =
-        qualify_source(source, catalog_name, schema_name)?;
+        qualify_source(&source, catalog_name, schema_name)?;
     let table_name = uc_ident(dataset_name)?;
     let mut columns = Vec::new();
     for (index, field) in dataset
@@ -122,7 +122,7 @@ fn dataset_objects(
     {
         columns.push(column(field, index, dataset_name, warnings)?);
     }
-    let mut properties = dataset_properties(dataset);
+    let mut properties = dataset_properties(dataset, &source);
     let mut table = json!({
         "name": table_name,
         "catalog_name": catalog_name,
@@ -131,10 +131,10 @@ fn dataset_objects(
         "comment": dataset.get("description").and_then(Value::as_str).unwrap_or(dataset_name),
         "properties": properties,
     });
-    let mut mapped = source.to_string();
+    let mut mapped = source.clone();
     let emit_table = if is_sql {
         table["table_type"] = json!("VIEW");
-        table["view_definition"] = json!(source);
+        table["view_definition"] = json!(source.clone());
         mapped = format!("{catalog_name}.{schema_name}.{table_name}");
         warnings.warn(
             "VIEW_SOURCE",
@@ -219,16 +219,13 @@ fn reject_column_collisions(dataset: &Value) -> Result<(), ConversionError> {
     Ok(())
 }
 
-fn dataset_properties(dataset: &Value) -> Map<String, Value> {
+fn dataset_properties(dataset: &Value, source: &str) -> Map<String, Value> {
     let mut properties = Map::new();
     properties.insert(
         "ossie.dataset".into(),
         json!(dataset["name"].as_str().unwrap_or("")),
     );
-    properties.insert(
-        "ossie.source".into(),
-        json!(dataset["source"].as_str().unwrap_or("")),
-    );
+    properties.insert("ossie.source".into(), json!(source));
     properties.insert(
         "ossie.fields".into(),
         json!(compact_sorted(&Value::Array(field_records(dataset)))),
@@ -386,7 +383,7 @@ fn dataset_metric_view(
     warnings: &mut Warnings,
 ) -> Result<Value, ConversionError> {
     let dataset_name = dataset["name"].as_str().unwrap_or("");
-    let source = dataset["source"].as_str().unwrap_or("");
+    let source = source_text(&dataset["source"])?;
     let mut dimensions = Vec::new();
     let mut comments = BTreeMap::new();
     for field in dataset
@@ -438,11 +435,11 @@ fn dataset_metric_view(
     }
     let yaml_body = json!({
         "version": "0.1",
-        "source": source,
+        "source": source.clone(),
         "dimensions": dimensions,
         "measures": measures,
     });
-    let mut properties = dataset_properties(dataset);
+    let mut properties = dataset_properties(dataset, &source);
     properties.insert("ossie.metric_view".into(), json!("dataset"));
     properties.insert(
         "ossie.metrics".into(),
@@ -462,7 +459,7 @@ fn dataset_metric_view(
         yaml_body,
         Value::Object(properties),
         &comments,
-        &[source.to_string()],
+        std::slice::from_ref(&source),
     )
 }
 
@@ -482,7 +479,7 @@ fn model_metric_view(
     for dataset in &datasets {
         sources.insert(
             dataset["name"].as_str().unwrap_or("").to_string(),
-            dataset["source"].as_str().unwrap_or("").to_string(),
+            source_text(&dataset["source"])?,
         );
     }
     let mut referenced = Vec::new();

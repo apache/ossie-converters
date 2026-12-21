@@ -28,6 +28,7 @@ from typing import Any, Literal
 import yaml
 
 from ossie_unity_catalog.errors import ConversionError
+from ossie_unity_catalog.names import source_text
 
 DocumentKind = Literal["semantic_model", "bundle"]
 
@@ -92,6 +93,7 @@ def _require_semantic_model(data: Mapping[str, Any]) -> None:
             raise ConversionError("each dataset needs a name")
         if not dataset.get("source"):
             raise ConversionError(f"dataset {dataset.get('name')!r} is missing source")
+        source_text(dataset.get("source"))
 
 
 def dump_yaml(data: Mapping[str, Any]) -> str:

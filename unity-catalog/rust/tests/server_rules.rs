@@ -54,6 +54,68 @@ fn table_payloads_meet_the_server_create_rules() {
 }
 
 #[test]
+fn table_source_object_becomes_a_dotted_name() {
+    let dir = std::env::temp_dir().join("ossie-uc-table-source");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("sources.yaml");
+    std::fs::write(
+        &path,
+        "version: 0.3.0.dev0\nname: Dataset sources\ndatasets:\n  - name: customers\n    source: crm.public.customers\n    fields:\n      - name: customer_id\n        expression:\n          sql: customer_id\n  - name: eu_customers\n    source:\n      kind: table\n      identifier: [prod, sales, eu.customers]\n    fields:\n      - name: customer_id\n        expression:\n          sql: customer_id\n  - name: refunds\n    source:\n      kind: table\n      identifier: [refunds]\n    fields:\n      - name: customer_id\n        expression:\n          sql: customer_id\n",
+    )
+    .unwrap();
+    let bundle = convert(&path);
+    let views = bundle["metric_views"].as_array().unwrap();
+    let source_of = |name: &str| {
+        views.iter().find(|view| view["name"] == name).unwrap()["yaml"]["source"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    assert_eq!(source_of("customers_metrics"), "crm.public.customers");
+    assert_eq!(
+        source_of("eu_customers_metrics"),
+        "prod.sales.\"eu.customers\""
+    );
+    assert_eq!(source_of("refunds_metrics"), "refunds");
+    let restored = restore_bundle_mode(&bundle, &dir, "unpacked");
+    let datasets = restored["datasets"].as_array().unwrap();
+    let restored_source = |name: &str| {
+        datasets
+            .iter()
+            .find(|dataset| dataset["name"] == name)
+            .unwrap()["source"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    assert_eq!(
+        restored_source("eu_customers"),
+        "prod.sales.\"eu.customers\""
+    );
+    assert_eq!(restored_source("refunds"), "refunds");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn unknown_source_kind_is_rejected() {
+    let dir = std::env::temp_dir().join("ossie-uc-unknown-source");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("shop.yaml");
+    std::fs::write(
+        &path,
+        "version: 0.3.0.dev0\nname: shop\ndatasets:\n  - name: orders\n    source:\n      kind: query\n      sql: SELECT 1\n    fields:\n      - name: order_id\n        expression:\n          sql: order_id\n",
+    )
+    .unwrap();
+    let error = convert_ossie_to_unity_catalog(&path, &ConvertOptions::default()).unwrap_err();
+    assert!(
+        error.0.contains("kind \"query\" is not supported"),
+        "{}",
+        error.0
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn metric_view_reads_the_dataset_source() {
     let dir = std::env::temp_dir().join("ossie-uc-metric-source");
     std::fs::create_dir_all(&dir).unwrap();

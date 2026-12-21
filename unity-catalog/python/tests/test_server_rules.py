@@ -53,6 +53,52 @@ def test_table_payloads_meet_the_server_create_rules(retail_model):
             assert table["view_dependencies"]["dependencies"]
 
 
+def test_table_source_object_becomes_a_dotted_name():
+    field = {"name": "customer_id", "expression": {"sql": "customer_id"}}
+    model = {
+        "version": "0.3.0.dev0",
+        "name": "Dataset sources",
+        "datasets": [
+            {"name": "customers", "source": "crm.public.customers", "fields": [field]},
+            {
+                "name": "eu_customers",
+                "source": {"kind": "table", "identifier": ["prod", "sales", "eu.customers"]},
+                "fields": [field],
+            },
+            {
+                "name": "refunds",
+                "source": {"kind": "table", "identifier": ["refunds"]},
+                "fields": [field],
+            },
+        ],
+    }
+    bundle = convert_ossie_to_unity_catalog(model).value
+    sources = {view["name"]: view["yaml"]["source"] for view in bundle["metric_views"]}
+    assert sources["customers_metrics"] == "crm.public.customers"
+    assert sources["eu_customers_metrics"] == 'prod.sales."eu.customers"'
+    assert sources["refunds_metrics"] == "refunds"
+    restored = convert_unity_catalog_to_ossie(bundle, source_mode="unpacked").value
+    restored_sources = {dataset["name"]: dataset["source"] for dataset in restored["datasets"]}
+    assert restored_sources["eu_customers"] == 'prod.sales."eu.customers"'
+    assert restored_sources["refunds"] == "refunds"
+
+
+def test_unknown_source_kind_is_rejected():
+    model = {
+        "version": "0.3.0.dev0",
+        "name": "shop",
+        "datasets": [
+            {
+                "name": "orders",
+                "source": {"kind": "query", "sql": "SELECT 1"},
+                "fields": [{"name": "order_id", "expression": {"sql": "order_id"}}],
+            }
+        ],
+    }
+    with pytest.raises(ConversionError, match="kind 'query' is not supported"):
+        convert_ossie_to_unity_catalog(model)
+
+
 def test_metric_view_reads_the_dataset_source():
     field = {"name": "order_id", "expression": {"sql": "o_id"}, "datatype": "Integer"}
     dataset = {"name": "orders", "source": "sales.public.orders", "fields": [field]}
