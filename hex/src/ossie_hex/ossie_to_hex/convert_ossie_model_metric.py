@@ -35,7 +35,11 @@ from .convert_ossie_datatype import convert_ossie_datatype
 from .convert_ossie_dialect_expression import (
     convert_parsed_ossie_dialect_expression,
 )
-from .load_ossie_dialect_expression import parse_ossie_dialect_expression
+from .load_ossie_dialect_expression import (
+    is_agg_call,
+    parse_ossie_dialect_expression,
+    validate_model_metric_agg_calls,
+)
 from .pick_ossie_dialect_expression import (
     dialect_expressions_of,
     pick_ossie_dialect_expression,
@@ -177,8 +181,8 @@ def _convert_model_metric_expression(
     if analysis is None or assignment is None:
         return None
 
-    # A model-scoped metric can reference local dimensions and dimensions
-    # reached through the relationship chosen during assignment.
+    # A model-scoped metric can reference dimensions and measures locally
+    # or through the relationship chosen during assignment.
     def resolve(column: exp.Column) -> exp.Expression:
         if not column.table:
             return column
@@ -188,19 +192,17 @@ def _convert_model_metric_expression(
             raise ResolveError(
                 f"Unable to resolve field {dataset_name}.{field_name} to a Hex ID"
             )
-        if dataset_name == assignment.source:
-            ref = hex_ref(dimension_id)
-            return exp.Var(this=ref)
-        if assignment.relationship is None:
-            raise ResolveError(
-                f"Metric assignment has no relationship to {dataset_name!r}"
-            )
-        relation_id = ctx.hex_ids.for_relationship(assignment.relationship.name)
-        if relation_id is None:
-            raise ResolveError(
-                f"Relationship {assignment.relationship.name!r} has no Hex ID"
-            )
+        relation_id = _relation_id(dataset_name, assignment, ctx=ctx)
         ref = hex_ref(dimension_id, relation_id=relation_id)
+        return exp.Var(this=ref)
+
+    def resolve_agg(column: exp.Column) -> exp.Expression:
+        dataset_name, metric_name = column.table, column.name
+        measure_id = ctx.hex_ids.for_dataset_metric(dataset_name, metric_name)
+        if measure_id is None:
+            raise ResolveError(f"Unable to resolve dataset metric {column} to a Hex ID")
+        relation_id = _relation_id(dataset_name, assignment, ctx=ctx)
+        ref = hex_ref(measure_id, relation_id=relation_id)
         return exp.Var(this=ref)
 
     try:
@@ -208,6 +210,7 @@ def _convert_model_metric_expression(
             analysis.expr,
             analysis.dialect,
             resolve=resolve,
+            resolve_agg=resolve_agg,
         )
     except ResolveError as e:
         ctx.error(f"Unable to convert expression: {e}")
@@ -215,7 +218,7 @@ def _convert_model_metric_expression(
 
 
 class ResolveError(ValueError):
-    """Internal logic error. Unable to resolve field to a Hex ID."""
+    """Unable to resolve a model metric reference to a Hex ID."""
 
 
 def _find_dataset_names(expr: exp.Expression) -> tuple[str, ...]:
@@ -237,18 +240,25 @@ def _resolve_references(
     ctx: ExportContext,
 ) -> bool:
     """Use declared names for assignment and subsequent lookup of final Hex IDs."""
+    if not validate_model_metric_agg_calls(expr, ctx=ctx):
+        return False
     for column in expr.find_all(exp.Column):
+        metric_ref = is_agg_call(column.parent)
         try:
-            pair = ctx.hex_ids.resolve_column(column, dialect=dialect)
+            if metric_ref:
+                pair = ctx.hex_ids.resolve_dataset_metric_ref(column, dialect=dialect)
+            else:
+                pair = ctx.hex_ids.resolve_column(column, dialect=dialect)
         except AmbiguousReference as e:
             ctx.error(str(e))
             return False
         if pair is None:
-            ctx.error(f"Unable to resolve field {column} to a Hex ID")
+            kind = "dataset metric" if metric_ref else "field"
+            ctx.error(f"Unable to resolve {kind} {column} to a Hex ID")
             return False
-        dataset, field = pair
+        dataset, member = pair
         column.set("table", exp.to_identifier(dataset))
-        column.set("this", exp.to_identifier(field))
+        column.set("this", exp.to_identifier(member))
     return True
 
 
@@ -271,3 +281,19 @@ def _get_model_metric_analysis(
         # indicates a programming error by us; nothing the user can do about it
         ctx.fatal("Unexpected error.", internal_message="Should have been analyzed")
         return None
+
+
+def _relation_id(
+    dataset_name: str, assignment: ModelMetricAssignment, *, ctx: ExportContext
+) -> HexEntityId | None:
+    """Return the assigned relation's final Hex ID, or None for a local reference."""
+    if dataset_name == assignment.source:
+        return None
+    if assignment.relationship is None:
+        raise ResolveError(f"Metric assignment has no relationship to {dataset_name!r}")
+    relation_id = ctx.hex_ids.for_relationship(assignment.relationship.name)
+    if relation_id is None:
+        raise ResolveError(
+            f"Relationship {assignment.relationship.name!r} has no Hex ID"
+        )
+    return relation_id

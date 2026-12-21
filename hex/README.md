@@ -186,7 +186,7 @@ export.
 | Categorization            | Field `label`                                  | _Not supported._                                                         |
 | AI context                | `ai_context`                                   | _Not supported._                                                         |
 | Custom extension          | `nonportable_extensions`                            | _Not supported._                                                         |
-| Cross-dataset reference   | `dataset.field` qualifier                      | `${relation.dimension}` qualifier                                        |
+| Cross-dataset reference   | `dataset.field` or `AGG(dataset.metric)`       | `${relation.dimension}` or `${relation.measure}`                         |
 | Time role                 | Dimension `is_time`, temporal `datatype`       | Temporal `type`; _Additional time metadata not supported._               |
 | Curated view              | _Not supported._                               | View                                                                     |
 | Visibility                | Field / Metric `extended_metadata.hidden`      | Model / Dimension / Measure / Relation `visibility`                      |

@@ -540,3 +540,93 @@ def test_converts_dataset_metric_alongside_model_metric(
         ]
     )
     assert not ctx.problems
+
+
+def test_agg_uses_final_measure_id(ctx: ExportContext) -> None:
+    total = Quick.metric("Order Count", "Integer", "COUNT(*)")
+    orders = Quick.dataset(
+        "orders",
+        "public.orders",
+        [("order_count", "Integer", "quantity")],
+        metrics=[total],
+    )
+    doubled = Quick.metric("doubled", "Integer", 'AGG(orders."Order Count") * 2')
+    sales = Quick.semantic_model("sales", [orders], [doubled], [])
+
+    load_ossie_namespace(sales, ctx=ctx)
+    project = convert_ossie_semantic_model(sales, ctx=ctx)
+
+    model = _model_by_id(project.resources, "orders")
+    assert model is not None
+    assert [(m.id, m.func_sql) for m in model.measures] == [
+        ("order_count_2", "COUNT(*)"),
+        ("doubled", "${order_count_2} * 2"),
+    ]
+
+
+def test_agg_uses_the_assigned_relation_for_a_remote_measure(
+    ctx: ExportContext, order_customer: OssieRelationship
+) -> None:
+    order_count = Quick.metric("total", "Integer", "COUNT(*)")
+    orders = Quick.dataset(
+        "orders",
+        "public.orders",
+        [("customer_id", "String", "customer_id")],
+        metrics=[order_count],
+    )
+    customer_count = Quick.metric("total", "Integer", "COUNT(*)")
+    customers = Quick.dataset(
+        "customers",
+        "public.customers",
+        [("id", "String", "id")],
+        metrics=[customer_count],
+    )
+    ratio = Quick.metric("ratio", "Decimal", "AGG(orders.total) / AGG(customers.total)")
+    sales = Quick.semantic_model(
+        "sales", [orders, customers], [ratio], [order_customer]
+    )
+
+    load_ossie_namespace(sales, ctx=ctx)
+    project = convert_ossie_semantic_model(sales, ctx=ctx)
+
+    model = _model_by_id(project.resources, "orders")
+    assert model is not None
+    assert [(m.id, m.func_sql) for m in model.measures] == [
+        ("total", "COUNT(*)"),
+        ("ratio", "${total} / ${order_customer.total}"),
+    ]
+    assert not ctx.problems
+
+
+def test_agg_and_field_references_use_final_relation_id(
+    ctx: ExportContext, order_customer: OssieRelationship
+) -> None:
+    orders = Quick.dataset(
+        "orders",
+        "public.orders",
+        [
+            ("customer_id", "String", "customer_id"),
+            ("order_customer", "Integer", "amount"),
+        ],
+    )
+    total = Quick.metric("total", "Integer", "COUNT(*)")
+    customers = Quick.dataset(
+        "customers", "public.customers", [("id", "String", "id")], metrics=[total]
+    )
+    ratio = Quick.metric(
+        "ratio", "Decimal", "SUM(orders.order_customer) / AGG(customers.total)"
+    )
+    sales = Quick.semantic_model(
+        "sales", [orders, customers], [ratio], [order_customer]
+    )
+
+    load_ossie_namespace(sales, ctx=ctx)
+    project = convert_ossie_semantic_model(sales, ctx=ctx)
+
+    model = _model_by_id(project.resources, "orders")
+    assert model is not None
+    assert model.relations[0].id == "order_customer_2"
+    assert model.measures[0].func_sql == snapshot(
+        "SUM(${order_customer}) / ${order_customer_2.total}"
+    )
+    assert [p.code for p in ctx.problems] == ["identifier-collision"]

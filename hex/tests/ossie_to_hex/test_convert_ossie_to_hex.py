@@ -863,3 +863,26 @@ def test_dataset_metric_resolves_local_fields_and_source_columns(
     assert measure.name == "Net sales"
     assert measure.visibility == HexVisibility.INTERNAL
     assert problems_snapshot(problems, include_causes=True) == snapshot("")
+
+
+def test_model_metric_can_evaluate_a_dataset_metric(tmp_path: Path) -> None:
+    total = Quick.metric("total", "Integer", "SUM(amount)")
+    orders = Quick.dataset(
+        "orders", "public.orders", [("amount", "Integer", "amount")], metrics=[total]
+    )
+    doubled = Quick.metric("doubled", "Integer", '2 * agg(ORDERS."TOTAL")')
+    sales = Quick.semantic_model("sales", [orders], [doubled], [])
+    source = tmp_path / "model.yml"
+    data = sales.model_dump(mode="json", exclude_none=True)
+    source.write_text(dump_yaml(data), encoding="utf-8")
+
+    project, problems = convert_ossie_to_hex(source)
+
+    assert project is not None
+    model = project.resources[0]
+    assert isinstance(model, HexModel)
+    assert [(m.id, m.func_sql) for m in model.measures] == [
+        ("total", "SUM(${amount})"),
+        ("doubled", "2 * ${total}"),
+    ]
+    assert problems_snapshot(problems, include_causes=True) == snapshot("")
