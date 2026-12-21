@@ -95,6 +95,19 @@ class OssieNamespace:
             return None
         return dataset_name, field_name
 
+    def resolve_local_field(
+        self, dataset_name: str, column: exp.Column, *, dialect: OssieDialectName
+    ) -> str | None:
+        """Resolve an unqualified SQL field within its declaring dataset."""
+        fields = self._fields_by_dataset_name.get(dataset_name)
+        if (
+            fields is None
+            or column.table
+            or not isinstance(column.this, exp.Identifier)
+        ):
+            return None
+        return fields.resolve(column.this, dialect=dialect, reference=column)
+
 
 class _NameIndex:
     """Index declared names within one namespace."""

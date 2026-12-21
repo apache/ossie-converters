@@ -110,3 +110,57 @@ def test_ambiguous_dataset_qualifier() -> None:
         namespace.resolve_column(
             _column("orders.amount"), dialect=PORTABLE_OSSIE_DIALECT
         )
+
+
+def test_local_field_uses_the_declaring_dataset() -> None:
+    namespace = OssieNamespace()
+    namespace.add_field("orders", "Amount")
+    namespace.add_field("customers", "amount")
+    namespace.add_field("customers", "id")
+    dialect = PORTABLE_OSSIE_DIALECT
+
+    result1 = namespace.resolve_local_field(
+        "orders", _column("amount"), dialect=dialect
+    )
+    result2 = namespace.resolve_local_field("orders", _column("id"), dialect=dialect)
+    result3 = namespace.resolve_local_field(
+        "orders", _column("orders.Amount"), dialect=dialect
+    )
+    result4 = namespace.resolve_local_field(
+        "orders", _column("source.amount"), dialect=dialect
+    )
+
+    assert result1 == "Amount"
+    assert result2 is None
+    assert result3 is None
+    assert result4 is None
+
+
+def test_local_field_respects_sql_quoting() -> None:
+    namespace = OssieNamespace()
+    namespace.add_field("orders", "amount")
+    upper = _column('"AMOUNT"')
+    lower = _column('"amount"')
+
+    result1 = namespace.resolve_local_field(
+        "orders", upper, dialect=PORTABLE_OSSIE_DIALECT
+    )
+    result2 = namespace.resolve_local_field(
+        "orders", lower, dialect=PORTABLE_OSSIE_DIALECT
+    )
+    result3 = namespace.resolve_local_field("orders", lower, dialect="SNOWFLAKE")
+
+    assert result1 == "amount"
+    assert result2 is None
+    assert result3 == "amount"
+
+
+def test_ambiguous_local_field() -> None:
+    namespace = OssieNamespace()
+    namespace.add_field("orders", "amount")
+    namespace.add_field("orders", "Amount")
+
+    with pytest.raises(AmbiguousReference, match="Ambiguous field reference: AMOUNT"):
+        namespace.resolve_local_field(
+            "orders", _column("AMOUNT"), dialect=PORTABLE_OSSIE_DIALECT
+        )
