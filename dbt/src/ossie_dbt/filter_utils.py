@@ -144,7 +144,7 @@ class _MetricStub:
 
 
 def _can_compete_for_local_field(model: SemanticModel, entity: Entity, target: SemanticModel) -> bool:
-    """A primary_entity name alone supplies no join column for MetricFlow."""
+    """Whether MetricFlow can join model to target through entity, making a shared dimension ambiguous."""
     if model.has_validity_dimensions and target.has_validity_dimensions:
         return False
     # A natural key needs a validity window to select a single target row.
