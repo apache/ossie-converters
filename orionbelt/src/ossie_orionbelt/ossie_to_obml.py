@@ -29,6 +29,9 @@ from collections.abc import Callable
 from typing import Any
 
 from sqlglot import expressions as exp
+from sqlglot import tokenize
+from sqlglot.errors import TokenError
+from sqlglot.tokens import TokenType
 
 from ossie_orionbelt._common import (
     _COLUMN_REF_RE,
@@ -70,6 +73,21 @@ _SQL_TEXT = re.compile(
     r"|'(?:''|[^'])*'|--[^\r\n]*|/\*.*?\*/",
     re.DOTALL,
 )
+
+
+def _normalize_escaped_quotes(expr: str, dialect: str) -> str:
+    """Express backslash-escaped apostrophes using OBML's doubled quotes."""
+    if dialect not in ("DATABRICKS", "SNOWFLAKE") or "\\'" not in expr:
+        return expr
+    pieces = []
+    start = 0
+    for token in tokenize(expr, read=_OSSIE_DIALECT_TO_SQLGLOT[dialect]):
+        if token.token_type != TokenType.STRING or "\\'" not in expr[token.start : token.end]:
+            continue
+        pieces.extend((expr[start : token.start], "'" + token.text.replace("'", "''") + "'"))
+        start = token.end + 1
+    pieces.append(expr[start:])
+    return "".join(pieces)
 
 
 def _sql_code(expr: str) -> str:
@@ -1022,6 +1040,12 @@ class OssietoOBML:
                 continue
             if _contains_query(expr_text, _expr_dialect):
                 self._preserve_unconverted_metric(m, "expression contains a query")
+                continue
+
+            try:
+                expr_text = _normalize_escaped_quotes(expr_text, _expr_dialect)
+            except TokenError:
+                self._preserve_unconverted_metric(m, "cannot tokenize escaped string literals")
                 continue
 
             # Resolve `dataset.column` references to canonical Ossie names
