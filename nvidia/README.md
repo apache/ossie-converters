@@ -67,6 +67,12 @@ Field and metric export skips opaque `OSSIE_SQL_2026` entries in
 `nonportable_dialects`. When one is the only entry and there is no top-level
 `sql`, export reports an error naming the field or metric.
 
+For a model metric over one dataset, the exporter expands `AGG(dataset.metric)`
+in top-level `sql` before resolving fields. The analysis SQL and column links
+then refer to the underlying columns. The dataset metric needs top-level `sql`
+over declared fields. Unresolved references, source measures and compositions
+across datasets raise an error naming the model metric.
+
 | Ossie | Auto Ontology |
 |---|---|
 | Dataset | Term representing one catalog table |

@@ -379,7 +379,7 @@ def convert_ossie_to_auto_ontology(
                 )
             field_names.add(field_name)
             expressions = _normalize_expressions(field.get("expression"), field_name)
-            selected = _pick_expression(expressions, field_name)
+            selected = _pick_expression(expressions, field_name)["expression"]
             field_sql[name][field_name] = selected
             source_column = _passthrough_source_column(
                 field, selected, name, str(context["source"]["table"])
@@ -409,8 +409,11 @@ def convert_ossie_to_auto_ontology(
             raise AutoOntologyConversionError(f"Duplicate metric name {name!r}")
         metric_names.add(name)
         expressions = _normalize_expressions(metric.get("expression"), name)
-        selected = _pick_expression(expressions, name)
+        preferred = _pick_expression(expressions, name)
+        selected = preferred["expression"]
         refs = _metric_table_refs(metric, selected, datasets)
+        if preferred["dialect"] == "OSSIE_SQL_2026":
+            selected = _expand_metric_agg(selected, name, refs, datasets)
         physical = _substitute_field_refs(
             selected, None, refs, datasets, field_sql
         )
@@ -2200,7 +2203,7 @@ def _field_columns(
         try:
             expression = _pick_expression(
                 _normalize_expressions(field.get("expression"), name), name
-            )
+            )["expression"]
         except AutoOntologyConversionError:
             continue
         # Keys and relationships name a column, so an SQL attribute that
@@ -2346,12 +2349,12 @@ def _normalize_expressions(value: Any, name: str) -> list[dict[str, str]]:
     return result
 
 
-def _pick_expression(expressions: list[dict[str, str]], name: str) -> str:
+def _pick_expression(expressions: list[dict[str, str]], name: str) -> dict[str, str]:
     for expression in expressions:
         if expression["dialect"].upper() == "ANSI_SQL":
-            return expression["expression"]
+            return expression
     if expressions:
-        return expressions[0]["expression"]
+        return expressions[0]
     raise AutoOntologyConversionError(f"{name!r} has no usable expression")
 
 
@@ -2519,6 +2522,71 @@ def _field_table_refs(
         sql=reference_sql,
     )
     return result
+
+
+def _agg_calls(tree: exp.Expression) -> Iterator[exp.Func]:
+    # Older SQLGlot versions parse AGG as an anonymous function.
+    for node in tree.find_all(exp.Func):
+        if isinstance(node, exp.Anonymous):
+            if node.name.upper() == "AGG" and not isinstance(node.parent, exp.Dot):
+                yield node
+        elif node.sql_name() == "AGG":
+            yield node
+
+
+def _expand_metric_agg(
+    sql: str, name: str, refs: list[str], datasets: Mapping[str, Any]
+) -> str:
+    """Resolve portable AGG calls before looking up fields and catalog columns."""
+    if "AGG" not in sql.upper():
+        return sql
+    tree = _parse_sql(sql)
+    if tree is None:
+        return sql
+    calls = list(_agg_calls(tree))
+    if not calls:
+        return sql
+    if len(refs) != 1:
+        raise AutoOntologyConversionError(
+            f"Metric {name!r} cannot expand AGG across multiple datasets"
+        )
+    owner = refs[0]
+    dataset = datasets[owner]["original"]
+    fields = {field["name"] for field in dataset.get("fields") or []}
+    for call in calls:
+        error = f"Metric {name!r} cannot expand {call.sql()}"
+        args = call.expressions if isinstance(call, exp.Anonymous) else [call.this]
+        if (
+            len(args) != 1
+            or not isinstance(args[0], exp.Column)
+            or args[0].table != owner
+            or args[0].db
+            or isinstance(call.parent, exp.Filter)
+        ):
+            raise AutoOntologyConversionError(error)
+        ref = args[0].name
+        matches = [
+            metric for metric in dataset.get("metrics") or []
+            if isinstance(metric, dict) and metric.get("name") == ref
+        ]
+        if len(matches) != 1 or ref in fields:
+            raise AutoOntologyConversionError(error)
+        expression = matches[0].get("expression")
+        body = expression.get("sql") if isinstance(expression, dict) else None
+        parsed = _parse_sql(body) if isinstance(body, str) else None
+        if parsed is None or parsed.find(exp.Query) or any(_agg_calls(parsed)):
+            raise AutoOntologyConversionError(error)
+        for column in parsed.find_all(exp.Column):
+            if _is_date_part_unit(column):
+                continue
+            if column.table or column.name not in fields:
+                raise AutoOntologyConversionError(error)
+            column.set("table", exp.to_identifier(owner))
+        if call is tree:
+            return parsed.sql()
+        # A metric may itself be an arithmetic expression.
+        call.replace(parsed if isinstance(parsed, exp.Func) else exp.Paren(this=parsed))
+    return tree.sql()
 
 
 def _metric_table_refs(
