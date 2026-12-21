@@ -152,11 +152,9 @@ def test_ossie_to_msi_warns_only_for_the_relationship_missing_an_entity(
     assert json.loads(output_path.read_text())["semantic_models"][1]["entities"] == []
 
 
-def test_missing_primary_entity_keeps_the_model_and_unrelated_metric(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
+@pytest.fixture
+def missing_primary_entity_source(tmp_path: Path) -> Path:
     source = tmp_path / "orders.yaml"
-    output = tmp_path / "manifest.json"
     source.write_text(
         """version: 0.3.0.dev0
 name: shop
@@ -183,6 +181,39 @@ metrics:
 """
     )
 
+    return source
+
+
+@pytest.mark.parametrize("existing", [False, True])
+def test_strict_primary_entity_fails_before_writing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+    missing_primary_entity_source: Path, existing: bool,
+) -> None:
+    output = tmp_path / "manifest.json"
+    if existing:
+        output.write_bytes(b"previous manifest")
+    with pytest.raises(SystemExit) as exc:
+        _run_cli(
+            ["ossie-to-msi", "--strict-primary-entity", "-i", str(missing_primary_entity_source), "-o", str(output)],
+            monkeypatch,
+        )
+    assert exc.value.code == 1
+    stderr = capsys.readouterr().err
+    assert stderr.count("MISSING_PRIMARY_ENTITY: customers") == 1
+    assert "UNSUPPORTED_FIELD_EXPRESSION: customer_id" in stderr
+    assert "Written to" not in stderr
+    if existing:
+        assert output.read_bytes() == b"previous manifest"
+    else:
+        assert not output.exists()
+
+
+def test_missing_primary_entity_keeps_the_model_and_unrelated_metric(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+    missing_primary_entity_source: Path,
+) -> None:
+    source = missing_primary_entity_source
+    output = tmp_path / "manifest.json"
     _run_cli(["ossie-to-msi", "-i", str(source), "-o", str(output)], monkeypatch)
 
     stderr = capsys.readouterr().err
@@ -194,7 +225,9 @@ metrics:
     assert [m["name"] for m in manifest["metrics"]] == ["total"]
 
 
+@pytest.mark.parametrize("options", [[], ["--strict-primary-entity"]])
 def test_ossie_to_msi_reports_unsupported_metric(
+    options: list[str],
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
@@ -207,7 +240,7 @@ def test_ossie_to_msi_reports_unsupported_metric(
     output_path = tmp_path / "semantic_manifest.json"
     input_path.write_text(document.to_ossie_yaml())
 
-    _run_cli(["ossie-to-msi", "-i", str(input_path), "-o", str(output_path)], monkeypatch)
+    _run_cli(["ossie-to-msi", *options, "-i", str(input_path), "-o", str(output_path)], monkeypatch)
 
     assert json.loads(output_path.read_text())["metrics"] == []
     assert (
