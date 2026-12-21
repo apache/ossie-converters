@@ -2865,6 +2865,7 @@ class TestJoinedFilterConditions:
         [
             (OssieDialect.ANSI_SQL, "DATE_TRUNC"),
             (OssieDialect.POSTGRES, "DATE_TRUNC"),
+            (OssieDialect.POSTGRES, "DATE_PART"),
             (OssieDialect.TRINO, "DATE_TRUNC"),
             (OssieDialect.DUCKDB, "DATE_DIFF"),
         ],
@@ -2880,6 +2881,23 @@ class TestJoinedFilterConditions:
         assert [f.where_sql_template for f in result.output.metrics[0].filter.where_filters] == [
             f"{function}({{{{ Dimension('customer_id__region') }}}}, "
             f"{{{{ TimeDimension('customer_id__first_order_on', 'day') }}}}{end}) IS NULL"
+        ]
+
+    def test_postgres_date_part_distinguishes_a_unit_column_from_a_literal(self) -> None:
+        # The column may contain e.g. 'month' even though its name is also a valid date part.
+        doc = self._doc("SUM(orders.amount)")
+        doc.datasets[1].fields.append(_ossie_field("doy", datatype=OssieDataType.STRING))
+        sql = (
+            "SUM(CASE WHEN DATE_PART(customers.doy, customers.first_order_on) = 78 "
+            "AND DATE_PART('doy', customers.first_order_on) = 78 THEN orders.amount END)"
+        )
+        expression = _multi_dialect_expr((OssieDialect.POSTGRES, sql))
+        doc = doc.model_copy(update={"metrics": [doc.metrics[0].model_copy(update={"expression": expression})]})
+        result = OssieToMSIConverter(dialect=OssieDialect.POSTGRES).convert(doc)
+        date = "{{ TimeDimension('customer_id__first_order_on', 'day') }}"
+        assert [f.where_sql_template for f in result.output.metrics[0].filter.where_filters] == [
+            "DATE_PART({{ Dimension('customer_id__doy') }}, " + date + ") = 78",
+            f"DATE_PART('doy', {date}) = 78",
         ]
 
     def test_condition_on_a_related_dataset_becomes_a_filter(self) -> None:
