@@ -311,7 +311,21 @@ def comparison_sql(cube_sql, candidate_sql, field, measures=MEASURES, prefix=CUB
     )
 
 
-def execute(api, warehouse, sql, timeout):
+def _wait_for_create(api, statement_id):
+    # cancel_execution only acknowledges the request. A late CREATE can
+    # otherwise succeed after DROP IF EXISTS has already returned.
+    deadline = time.monotonic() + 30
+    while True:
+        state = api.get_statement(statement_id).status.state.value
+        if state not in {"PENDING", "RUNNING"}:
+            return state
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return None
+        time.sleep(min(2, remaining))
+
+
+def execute(api, warehouse, sql, timeout, *, creating_view=False):
     deadline = time.monotonic() + timeout
     response = api.execute_statement(
         warehouse_id=warehouse, statement=sql, wait_timeout="0s"
@@ -320,6 +334,14 @@ def execute(api, warehouse, sql, timeout):
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             api.cancel_execution(response.statement_id)
+            if creating_view:
+                state = _wait_for_create(api, response.statement_id)
+                if state is None:
+                    raise LiveCheckError(
+                        "CREATE timed out and may still be running. Verify scratch view cleanup."
+                    )
+                if state == "FAILED":
+                    raise _StatementFailed("CREATE timed out and failed")
             raise LiveCheckError("Databricks statement timed out")
         time.sleep(min(2, remaining))
         response = api.get_statement(response.statement_id)
@@ -355,6 +377,7 @@ def compare(api, warehouse, assets, queries, timeout, result):
                     warehouse,
                     f"CREATE VIEW {asset['target']} WITH METRICS LANGUAGE YAML AS $$\n{asset['definition']}$$",
                     timeout,
+                    creating_view=True,
                 )
             except _StatementFailed:
                 cleanup_targets.pop()

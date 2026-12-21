@@ -359,7 +359,10 @@ model-scoped metrics and relationships are preserved, and binds each dataset to
 a uniquely named scratch view. Cleanup runs in reverse order and includes a
 view if its CREATE timed out or the response was lost. It skips a name when
 the warehouse explicitly reports that CREATE failed. A cleanup failure fails
-the check. `--timeout` also applies to each warehouse statement.
+the check. `--timeout` also applies to each warehouse statement. After a CREATE
+times out, the check requests cancellation and polls for up to 30 more seconds
+before cleanup. If the statement is still running, the check attempts cleanup
+and reports that the scratch view may need manual verification.
 
 Two checks run on the same warehouse:
 

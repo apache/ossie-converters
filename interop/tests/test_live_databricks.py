@@ -470,7 +470,9 @@ def test_cleanup_includes_create_with_unknown_outcome(assets, failure):
         return response()
 
     api = SimpleNamespace(
-        execute_statement=execute_statement, cancel_execution=cancelled.append
+        execute_statement=execute_statement,
+        cancel_execution=cancelled.append,
+        get_statement=lambda statement_id: response(state="CANCELED"),
     )
     result = result_record()
     if failure == "transport":
@@ -483,6 +485,61 @@ def test_cleanup_includes_create_with_unknown_outcome(assets, failure):
     assert calls[2:] == [
         f"DROP VIEW IF EXISTS {asset['target']}" for asset in reversed(assets[:2])
     ]
+
+
+@pytest.mark.parametrize("terminal", ["SUCCEEDED", "CANCELED", "FAILED"])
+def test_timed_out_create_settles_before_cleanup(assets, monkeypatch, terminal):
+    events = []
+    states = iter(["RUNNING", terminal])
+    monkeypatch.setattr("interop.live_databricks.time.sleep", lambda seconds: None)
+
+    def execute_statement(*, statement, **kwargs):
+        if statement.startswith("CREATE"):
+            return response(state="PENDING")
+        events.append("drop")
+        return response()
+
+    def get_statement(statement_id):
+        state = next(states)
+        events.append(state)
+        return response(state=state)
+
+    api = SimpleNamespace(
+        execute_statement=execute_statement,
+        cancel_execution=lambda statement_id: events.append("cancel"),
+        get_statement=get_statement,
+    )
+    result = result_record()
+    compare(api, "warehouse", assets, {}, 0, result)
+    assert result["grade"] == "FAIL"
+    assert "timed out" in result["reason"]
+    expected = ["cancel", "RUNNING", terminal]
+    if terminal != "FAILED":
+        expected.append("drop")
+    assert events == expected
+
+
+def test_unconfirmed_create_cancellation_reports_cleanup_risk(assets, monkeypatch):
+    calls = []
+    clock = iter(range(0, 1000, 60))
+    monkeypatch.setattr("interop.live_databricks.time.monotonic", lambda: next(clock))
+
+    def execute_statement(*, statement, **kwargs):
+        calls.append(statement)
+        return response(
+            state="RUNNING" if statement.startswith("CREATE") else "SUCCEEDED"
+        )
+
+    api = SimpleNamespace(
+        execute_statement=execute_statement,
+        cancel_execution=lambda statement_id: None,
+        get_statement=lambda statement_id: response(state="RUNNING"),
+    )
+    result = result_record()
+    compare(api, "warehouse", assets, {}, 0, result)
+    assert result["grade"] == "FAIL"
+    assert "cleanup" in result["reason"]
+    assert calls[1:] == [f"DROP VIEW IF EXISTS {assets[0]['target']}"]
 
 
 def test_statement_timeout_cancels_without_exposing_sdk_details(monkeypatch):
