@@ -45,6 +45,7 @@ from ossie_dbt.expression_utils import (
     _contains_distinct_row_count,
     _get_dataset_qualifier,
     postgres_comparison_sql,
+    postgres_extraction_sql,
     _is_constant_expr,
     postgres_round_sql,
     _strip_qualifier,
@@ -1238,6 +1239,9 @@ class OssieToMSIConverter:
 
         if ossie_sql_expr is not None:
             if self._dialect == OssieDialect.POSTGRES:
+                sql = postgres_extraction_sql(ossie_sql_expr.expression, ossie_expr.sql)
+                if sql != ossie_sql_expr.expression:
+                    ossie_sql_expr = OssieDialectExpression(dialect=OssieDialect.POSTGRES, expression=sql)
                 sql = postgres_comparison_sql(ossie_sql_expr.expression)
                 ossie_sql_expr = ossie_sql_expr.model_copy(update={"expression": sql})
                 sql = postgres_round_sql(ossie_sql_expr.expression)

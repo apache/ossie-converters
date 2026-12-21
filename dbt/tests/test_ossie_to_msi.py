@@ -2592,6 +2592,54 @@ def _export_weekday_dimension(expression, dialect):
     return next(d.expr for d in model.dimensions if d.name == "weekday")
 
 
+@pytest.mark.parametrize(
+    ("sql", "expected"),
+    [
+        ("YEAR(d)", "EXTRACT(YEAR FROM d)"),
+        ("quarter(d)", "EXTRACT(QUARTER FROM d)"),
+        ("Month(d)", "EXTRACT(MONTH FROM d)"),
+        ("DAY(d)", "EXTRACT(DAY FROM d)"),
+        ("DAYOFYEAR(d)", "EXTRACT(DOY FROM d)"),
+        ("HOUR(d)", "EXTRACT(HOUR FROM d)"),
+        ("MINUTE(d)", "EXTRACT(MINUTE FROM d)"),
+        ("SECOND(d)", "FLOOR(EXTRACT(SECOND FROM d))"),
+        ("YEAR(COALESCE(d, d)) + MONTH(d)", "EXTRACT(YEAR FROM COALESCE(d, d)) + EXTRACT(MONTH FROM d)"),
+        ("SECOND(d) + EXTRACT(DAYOFWEEK FROM d)", "FLOOR(EXTRACT(SECOND FROM d)) + EXTRACT(ISODOW FROM d)"),
+        ("EXTRACT(DAYOFWEEK FROM d) + DAYOFYEAR(DATEADD(day, 1, d))",
+         "EXTRACT(ISODOW FROM d) + EXTRACT(DOY FROM d + INTERVAL '1 DAY')"),
+        ("YEAR(/* keep */ d)", "EXTRACT(YEAR FROM /* keep */ d)"),
+        ("vendor.year(d)", "vendor.year(d)"),
+        ('"YEAR"(d)', '"YEAR"(d)'),
+        ("'YEAR(d)'", "'YEAR(d)'"),
+        ("YEAR(d, d)", "YEAR(d, d)"),
+        ("YEAR()", "YEAR()"),
+    ],
+)
+def test_postgres_direct_extraction(sql, expected):
+    assert _export_weekday_dimension({"sql": sql}, OssieDialect.POSTGRES) == expected
+    assert _export_weekday_dimension({"sql": sql}, OssieDialect.ANSI_SQL) == sql
+
+
+@pytest.mark.parametrize("dialect", ["POSTGRES", "ANSI_SQL"])
+def test_postgres_direct_extraction_preserves_warehouse_sql(dialect):
+    expr = {"nonportable_dialects": [{"dialect": dialect, "expression": "YEAR(d)"}]}
+    if dialect == "POSTGRES":
+        expr["sql"] = "MONTH(d)"
+    assert _export_weekday_dimension(expr, OssieDialect.POSTGRES) == "YEAR(d)"
+
+
+@pytest.mark.parametrize(("sql", "expected"), [
+    ("MAX(SECOND(events.d))", "FLOOR(EXTRACT(SECOND FROM d))"),
+    ("MIN(DAYOFYEAR(events.d))", "EXTRACT(DOY FROM d)"),
+    ("MAX(YEAR(DATEADD(day, 1, events.d)))", "EXTRACT(YEAR FROM d + INTERVAL '1 DAY')"),
+])
+def test_postgres_direct_extraction_in_metric(sql, expected):
+    metric = OssieMetric(name="date_part", expression=OssieExpression(sql=sql))
+    doc = _weekday_document({"sql": "d"}).model_copy(update={"metrics": [metric]})
+    result = OssieToMSIConverter(dialect=OssieDialect.POSTGRES).convert(doc)
+    assert [m.type_params.expr for m in result.output.metrics] == [expected]
+
+
 @pytest.mark.parametrize(("condition", "expected"), [
     ("d >= DATEADD(day, -30, d)", "d >= (d + INTERVAL '-30 DAY')"),
     ("DATEDIFF(day, d, d) >= 0", "(CAST(d AS DATE) - CAST(d AS DATE)) >= 0"),
