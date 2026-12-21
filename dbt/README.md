@@ -131,6 +131,9 @@ unless a DBT extension supplies `primary_entity`. A UNIQUE entity alone does
 not satisfy this requirement. The exporter keeps the model, but MetricFlow
 may fail to load the manifest even for queries on other datasets.
 
+A model that only names `primary_entity` can qualify its local dimensions,
+but it supplies no key column for another model to join through.
+
 If either field of a single-column relationship is missing from its dataset's
 exported entities, the converter reports `MISSING_RELATIONSHIP_ENTITY` with
 the relationship name. It does not infer a key.
@@ -141,9 +144,6 @@ cardinality use the `from` side. PRIMARY and UNIQUE entities follow the declared
 dataset keys. On conversion back to Ossie, a shared entity that is PRIMARY or
 UNIQUE in both datasets produces `OneToOne`. A FOREIGN-to-PRIMARY/UNIQUE pair
 uses the default `ManyToOne` direction.
-
-A model that only names `primary_entity` can qualify its local dimensions,
-but it supplies no key column for another model to join through.
 
 A metric filter that reaches another semantic model through an entity, such as
 `{{ Dimension('customer_id__region') }}`, resolves to that model's dataset
