@@ -16,6 +16,7 @@
 # under the License.
 
 from functools import lru_cache
+from typing import Literal
 
 from ..util.parse_sql import exp, parse_one
 from .ossie_dialect_name import PORTABLE_OSSIE_DIALECT, OssieDialectName
@@ -80,23 +81,7 @@ class OssieNamespace:
             ``(dataset_name, field_name)`` as declared in the Ossie model,
             or ``None`` if either identifier is unknown or the field is unqualified.
         """
-        table = column.args.get("table")
-        field = column.this
-        if not isinstance(table, exp.Identifier) or not isinstance(
-            field, exp.Identifier
-        ):
-            return None
-        dataset_name = self._dataset_names.resolve(
-            table, dialect=dialect, reference=column
-        )
-        if dataset_name is None:
-            return None
-        field_name = self._fields_by_dataset_name[dataset_name].resolve(
-            field, dialect=dialect, reference=column
-        )
-        if field_name is None:
-            return None
-        return dataset_name, field_name
+        return self._resolve_qualified_name(column, dialect=dialect, kind="field")
 
     def resolve_local_field(
         self, dataset_name: str, column: exp.Column, *, dialect: OssieDialectName
@@ -125,6 +110,50 @@ class OssieNamespace:
         """Check whether a metric and a field declare the same Ossie identifier."""
         fields = self._fields_by_dataset_name.get(dataset_name)
         return fields is not None and fields.conflicts_with(metric_name)
+
+    def resolve_dataset_metric_ref(
+        self, column: exp.Column, *, dialect: OssieDialectName
+    ) -> tuple[str, str] | None:
+        """Resolve a SQL reference to a metric declared on a dataset.
+
+        Returns:
+            ``(dataset_name, metric_name)`` as declared in the Ossie model,
+            or ``None`` if the reference does not name a dataset-scoped metric.
+        """
+        if column.db or column.catalog:
+            return None
+        return self._resolve_qualified_name(
+            column, dialect=dialect, kind="dataset metric"
+        )
+
+    def _resolve_qualified_name(
+        self,
+        column: exp.Column,
+        *,
+        dialect: OssieDialectName,
+        kind: Literal["field", "dataset metric"],
+    ) -> tuple[str, str] | None:
+        table = column.args.get("table")
+        member = column.this
+        if not isinstance(table, exp.Identifier) or not isinstance(
+            member, exp.Identifier
+        ):
+            return None
+        dataset_name = self._dataset_names.resolve(
+            table, dialect=dialect, reference=column, kind=kind
+        )
+        if dataset_name is None:
+            return None
+        if kind == "field":
+            names = self._fields_by_dataset_name[dataset_name]
+        else:
+            names = self._metrics_by_dataset_name[dataset_name]
+        member_name = names.resolve(
+            member, dialect=dialect, reference=column, kind=kind
+        )
+        if member_name is None:
+            return None
+        return dataset_name, member_name
 
 
 class _NameIndex:
@@ -158,6 +187,7 @@ class _NameIndex:
         *,
         reference: str | exp.Column,
         dialect: OssieDialectName | None = None,
+        kind: str = "field",
     ) -> str | None:
         """Return the declared spelling or None if the name is unknown.
 
@@ -171,7 +201,7 @@ class _NameIndex:
             text = name if isinstance(name, str) else name.name
             key = text.casefold()
         if key in index and index[key] is None:
-            raise AmbiguousReference(f"Ambiguous field reference: {reference}")
+            raise AmbiguousReference(f"Ambiguous {kind} reference: {reference}")
         return index.get(key)
 
     def conflicts_with(self, name: str) -> bool:

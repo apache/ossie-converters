@@ -178,3 +178,65 @@ def test_dataset_metric_cannot_satisfy_a_field_reference() -> None:
     assert result1 is None
     assert result2 is None
     assert result3 is None
+
+
+def test_dataset_metric_ref_uses_declared_names() -> None:
+    namespace = OssieNamespace()
+    namespace.add_dataset_metric("orders", "Total")
+    namespace.add_dataset_metric("customers", "total")
+    namespace.add_dataset_metric("orders", "Order Count")
+    dialect = PORTABLE_OSSIE_DIALECT
+
+    result1 = namespace.resolve_dataset_metric_ref(
+        _column("ORDERS.total"), dialect=dialect
+    )
+    result2 = namespace.resolve_dataset_metric_ref(
+        _column('customers."TOTAL"'), dialect=dialect
+    )
+    result3 = namespace.resolve_dataset_metric_ref(
+        _column('orders."total"'), dialect=dialect
+    )
+    result4 = namespace.resolve_dataset_metric_ref(
+        _column('"ORDERS"."Order Count"'), dialect=dialect
+    )
+
+    assert result1 == ("orders", "Total")
+    assert result2 == ("customers", "total")
+    assert result3 is None
+    assert result4 == ("orders", "Order Count")
+
+
+def test_dataset_metric_ref_requires_a_metric_in_the_named_dataset() -> None:
+    namespace = OssieNamespace()
+    namespace.add_field("orders", "total")
+    namespace.add_dataset_metric("customers", "total")
+    dialect = PORTABLE_OSSIE_DIALECT
+
+    result1 = namespace.resolve_dataset_metric_ref(
+        _column("orders.total"), dialect=dialect
+    )
+    result2 = namespace.resolve_dataset_metric_ref(_column("total"), dialect=dialect)
+    result3 = namespace.resolve_dataset_metric_ref(
+        _column("db.customers.total"), dialect=dialect
+    )
+    result4 = namespace.resolve_dataset_metric_ref(
+        _column("missing.total"), dialect=dialect
+    )
+
+    assert result1 is None
+    assert result2 is None
+    assert result3 is None
+    assert result4 is None
+
+
+def test_ambiguous_dataset_metric_ref() -> None:
+    namespace = OssieNamespace()
+    namespace.add_dataset_metric("orders", "total")
+    namespace.add_dataset_metric("orders", "Total")
+
+    with pytest.raises(
+        AmbiguousReference, match="Ambiguous dataset metric reference: orders.TOTAL"
+    ):
+        namespace.resolve_dataset_metric_ref(
+            _column("orders.TOTAL"), dialect=PORTABLE_OSSIE_DIALECT
+        )
