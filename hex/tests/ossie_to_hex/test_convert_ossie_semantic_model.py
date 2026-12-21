@@ -476,3 +476,31 @@ def test_relationship_columns_with_different_case(
     relation = model.relations[0]
     assert relation.join_sql == snapshot("${customer_id} = ${order_customer.id}")
     assert not ctx.problems
+
+
+def test_dataset_and_assigned_metrics_use_final_dimension_id(
+    ctx: ExportContext,
+) -> None:
+    local_total = Quick.metric("total", "Integer", "SUM(AMOUNT)")
+    orders = Quick.dataset(
+        "orders",
+        "public.orders",
+        [("Amount", "Integer", "order_amount")],
+        metrics=[local_total],
+    )
+    amount = Quick.metric("amount", "Integer", "MAX(orders.Amount)")
+    sales = Quick.semantic_model("sales", [orders], [amount], [])
+
+    load_ossie_namespace(sales, ctx=ctx)
+    project = convert_ossie_semantic_model(sales, ctx=ctx)
+
+    model = _model_by_id(project.resources, "orders")
+    assert model is not None
+    assert model.dimensions[0].id == "amount_2"
+    assert [(m.id, m.func_sql) for m in model.measures] == [
+        ("total", "SUM(${amount_2})"),
+        ("amount", "MAX(${amount_2})"),
+    ]
+    assert [(p.code, p.cause_path) for p in ctx.problems] == [
+        ("identifier-collision", ["datasets", "orders", "fields", "Amount"]),
+    ]

@@ -23,6 +23,7 @@ from ..hex import HexEntityId, HexModel
 from ..ossie.namespace import AmbiguousReference
 from ..util.database_table import is_table_name
 from .context import ExportContext
+from .convert_ossie_dataset_metric import convert_ossie_dataset_metric
 from .convert_ossie_field import convert_ossie_field
 
 
@@ -98,6 +99,15 @@ def convert_ossie_dataset(
             else:
                 ctx.warn("Dataset fields are empty")
 
+        with ctx.problem_scope("metrics"):
+            spec["measures"] = []
+            for metric in ossie_dataset.metrics or []:
+                measure = convert_ossie_dataset_metric(
+                    metric, dataset_name=ossie_dataset.name, ctx=ctx
+                )
+                if measure is not None:
+                    spec["measures"].append(measure)
+
         with ctx.problem_scope("ai_context"):
             if ossie_dataset.ai_context is not None:
                 ctx.warn("Not supported", code="ai-context")
@@ -113,7 +123,6 @@ def convert_ossie_dataset(
         if spec["id"] is None:
             return None
 
-        spec["measures"] = []
         spec["relations"] = []
 
         return HexModel(**spec)
