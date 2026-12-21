@@ -83,11 +83,13 @@ def _simple_metric(
     name: str,
     measure_name: str,
     description: str | None = None,
+    label: str | None = None,
     config: PydanticSemanticLayerElementConfig | None = None,
 ) -> PydanticMetric:
     return PydanticMetric(
         name=name,
         description=description,
+        label=label,
         type=MetricType.SIMPLE,
         type_params=PydanticMetricTypeParams(
             measure=PydanticMetricInputMeasure(name=measure_name),
@@ -176,6 +178,8 @@ def _ossie_field(
     is_time: bool | None = None,
     description: str | None = None,
     label: str | None = None,
+    display_name: str | None = None,
+    extended_metadata: object | None = None,
     nonportable_extensions: list[OssieNonportableExtension] | None = None,
     datatype: OssieDataType | None = None,
 ) -> OssieField:
@@ -185,6 +189,8 @@ def _ossie_field(
         dimension=OssieDimension(is_time=is_time) if is_time is not None else None,
         description=description,
         label=label,
+        display_name=display_name,
+        extended_metadata=extended_metadata,
         nonportable_extensions=nonportable_extensions,
         datatype=datatype,
     )

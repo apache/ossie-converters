@@ -35,7 +35,8 @@ import re
 _OSSIE_VERSION = "0.3.0.dev0"
 
 # SQL dialects (of the Ossie enum) whose aggregation expressions our regex-based
-# metric parser can read, in preference order. ANSI_SQL first, then
+# metric parser can read, in preference order, after the top-level `sql` (which
+# outranks all of them). ANSI_SQL first, then
 # OSSIE_SQL_2026 (the spec's portable, ANSI-compatible expression language);
 # SNOWFLAKE and DATABRICKS are SQL engines OrionBelt also targets, and their
 # simple/expression aggregations (``SUM(t.c)``, ``SUM(t.a * t.b)``) are

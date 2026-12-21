@@ -135,7 +135,7 @@ def test_filtered_aggregates_translate(dax, sql):
         ("CALCULATE(CALCULATE(SUM('Sales'[Qty]), ALL('Sales')))", "removes filters"),
         ("CALCULATE(SUM('Sales'[Qty]), KEEPFILTERS('Sales'[Qty] > 1, 'Sales'[Qty] < 9))",
          "KEEPFILTERS takes one filter"),
-        ("CALCULATE(SUM('Sales'[Qty]), TRUE())", "filter argument is a later tier"),
+        ("CALCULATE(SUM('Sales'[Qty]), TRUE())", "filter argument reads no column"),
         ("CALCULATE(SUM('Sales'[Qty]), FILTER('Sales'))", "FILTER takes a table and a condition"),
         ("CALCULATE(SUM('Sales'[Qty]), FILTER('Sales', 1 > 0))", "reads no column of 'Sales'"),
         ("CALCULATE(SUM('Sales'[Qty]), KEEPFILTERS(-'Sales'[Qty] > 1))", "unary"),

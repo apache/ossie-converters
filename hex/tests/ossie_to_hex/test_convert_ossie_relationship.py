@@ -17,7 +17,7 @@
 
 import pytest
 from inline_snapshot import snapshot
-from ossie import OssieAIContextObject, OssieNonportableExtension
+from ossie import OssieAIContextObject, OssieCardinality, OssieNonportableExtension
 
 from ossie_hex.hex import HexRelationType
 from ossie_hex.ossie_to_hex.build_assignments import build_assignments
@@ -37,8 +37,12 @@ from tests.utils import problems_snapshot
 def ctx() -> ExportContext:
     ctx = ExportContext()
     ctx._set_dialects(None, "duckdb")
+    ctx.ossie_namespace.add_field("bar", "qux")
+    ctx.ossie_namespace.add_field("baz", "qoz")
     ctx.hex_ids.set_for_dataset("bar", "bar")
     ctx.hex_ids.set_for_dataset("baz", "baz")
+    ctx.hex_ids.set_for_field("bar", "qux", "qux_id")
+    ctx.hex_ids.set_for_field("baz", "qoz", "qoz_id")
     ctx.hex_ids.set_for_relationship("foo", "foo")
     assignment = RelationshipAssignment("foo", "from_to", "bar", "baz")
     ctx.assignment.set_for_relationship(assignment)
@@ -103,8 +107,12 @@ def test_analysis(ctx: ExportContext) -> None:
 def test_converts_unused_relationship_once() -> None:
     ctx = ExportContext()
     ctx._set_dialects(None, "duckdb")
+    ctx.ossie_namespace.add_field("bar", "qux")
+    ctx.ossie_namespace.add_field("baz", "qoz")
     ctx.hex_ids.set_for_dataset("bar", "bar")
     ctx.hex_ids.set_for_dataset("baz", "baz")
+    ctx.hex_ids.set_for_field("bar", "qux", "qux")
+    ctx.hex_ids.set_for_field("baz", "qoz", "qoz")
     ctx.hex_ids.set_for_relationship("foo", "foo")
     foo = Quick.relationship("foo", "bar", "baz", ["qux"], ["qoz"])
     analysis = analyze_ossie_relationship(foo, ctx=ctx)
@@ -141,7 +149,7 @@ def test_direction_from_to(ctx: ExportContext) -> None:
     assert hex_model_id == "bar"
     assert hex_relation.target == "baz"
     assert hex_relation.type == HexRelationType.MANY_TO_ONE
-    assert hex_relation.join_sql == snapshot("qux = ${foo}.qoz")
+    assert hex_relation.join_sql == snapshot("${qux_id} = ${foo.qoz_id}")
 
 
 def test_direction_to_from(ctx: ExportContext) -> None:
@@ -158,16 +166,50 @@ def test_direction_to_from(ctx: ExportContext) -> None:
     assert hex_model_id == "baz"
     assert hex_relation.target == "bar"
     assert hex_relation.type == HexRelationType.ONE_TO_MANY
-    assert hex_relation.join_sql == snapshot("qoz = ${foo}.qux")
+    assert hex_relation.join_sql == snapshot("${qoz_id} = ${foo.qux_id}")
 
 
-def test_reports_missing_source_model() -> None:
+@pytest.mark.parametrize(
+    ("cardinality", "direction", "expected_type"),
+    [
+        (None, "from_to", HexRelationType.MANY_TO_ONE),
+        (None, "to_from", HexRelationType.ONE_TO_MANY),
+        (OssieCardinality.MANY_TO_ONE, "from_to", HexRelationType.MANY_TO_ONE),
+        (OssieCardinality.MANY_TO_ONE, "to_from", HexRelationType.ONE_TO_MANY),
+        (OssieCardinality.ONE_TO_MANY, "from_to", HexRelationType.ONE_TO_MANY),
+        (OssieCardinality.ONE_TO_MANY, "to_from", HexRelationType.MANY_TO_ONE),
+        (OssieCardinality.ONE_TO_ONE, "from_to", HexRelationType.ONE_TO_ONE),
+        (OssieCardinality.ONE_TO_ONE, "to_from", HexRelationType.ONE_TO_ONE),
+    ],
+)
+def test_maps_cardinality_to_relation_type(
+    ctx: ExportContext,
+    cardinality: OssieCardinality | None,
+    direction: str,
+    expected_type: HexRelationType,
+) -> None:
+    foo = Quick.relationship(
+        "foo", "bar", "baz", ["qux"], ["qoz"], cardinality=cardinality
+    )
+    if direction == "from_to":
+        assignment = RelationshipAssignment("foo", "from_to", "bar", "baz")
+    else:
+        assignment = RelationshipAssignment("foo", "to_from", "baz", "bar")
+    ctx.assignment.set_for_relationship(assignment)
+
+    result = convert_ossie_relationship(foo, ctx=ctx)
+
+    assert result is not None
+    assert len(result) == 1
+    hex_relation, _ = result[0]
+    assert hex_relation.type == expected_type
+    assert not ctx.problems
+
+
+def test_reports_missing_source_model(ctx: ExportContext) -> None:
     foo = Quick.relationship("foo", "bar", "baz", ["qux"], ["qoz"])
 
-    ctx = ExportContext()
-    ctx._set_dialects(None, "duckdb")
-    ctx.hex_ids.set_for_dataset("bar", "bar")
-    ctx.hex_ids.set_for_relationship("foo", "foo")
+    del ctx.hex_ids.datasets["baz"]
     assignment = RelationshipAssignment("foo", "to_from", "baz", "bar")
     ctx.assignment.set_for_relationship(assignment)
 
@@ -179,19 +221,41 @@ def test_reports_missing_source_model() -> None:
     )
 
 
-def test_reports_missing_target_model() -> None:
+def test_reports_missing_target_model(ctx: ExportContext) -> None:
     foo = Quick.relationship("foo", "bar", "baz", ["qux"], ["qoz"])
 
-    ctx = ExportContext()
-    ctx._set_dialects(None, "duckdb")
-    ctx.hex_ids.set_for_dataset("bar", "bar")
-    ctx.hex_ids.set_for_relationship("foo", "foo")
-    assignment = RelationshipAssignment("foo", "from_to", "bar", "baz")
-    ctx.assignment.set_for_relationship(assignment)
+    del ctx.hex_ids.datasets["baz"]
 
     result = convert_ossie_relationship(foo, ctx=ctx)
 
     assert result is not None
     assert problems_snapshot(ctx.problems) == snapshot(
         "[ERROR] Target model not available: baz"
+    )
+
+
+def test_composite_join(ctx: ExportContext) -> None:
+    ctx.ossie_namespace.add_field("bar", "tenant")
+    ctx.ossie_namespace.add_field("baz", "tenant")
+    ctx.hex_ids.set_for_field("bar", "tenant", "tenant_id")
+    ctx.hex_ids.set_for_field("baz", "tenant", "account_id")
+    foo = Quick.relationship("foo", "bar", "baz", ["qux", "tenant"], ["qoz", "tenant"])
+
+    result = convert_ossie_relationship(foo, ctx=ctx)
+
+    assert result is not None
+    assert result[0][0].join_sql == snapshot(
+        "${qux_id} = ${foo.qoz_id} AND ${tenant_id} = ${foo.account_id}"
+    )
+
+
+def test_ambiguous_join_field(ctx: ExportContext) -> None:
+    ctx.ossie_namespace.add_field("baz", "Qoz")
+    foo = Quick.relationship("foo", "bar", "baz", ["qux"], ["QOZ"])
+
+    analysis = analyze_ossie_relationship(foo, ctx=ctx)
+
+    assert analysis is None
+    assert problems_snapshot(ctx.problems) == snapshot(
+        "[ERROR] Ambiguous field reference: baz.QOZ"
     )

@@ -15,6 +15,7 @@
 # specific language governing permissions and limitations
 # under the License.
 
+from collections import Counter
 from functools import partial
 from typing import Mapping, Optional, Sequence, Tuple
 
@@ -72,13 +73,18 @@ class _TimeDimensionStub:
         entity_path: Sequence[str] = (),
         *,
         local_fields: Optional[Mapping[str, str]] = None,
+        granularities: Optional[Mapping[str, str]] = None,
         **kwargs: object,
     ) -> None:
         self._col = "__".join(list(entity_path) + [name])
         self._field = self._col
-        if local_fields and not kwargs.get("date_part_name"):
-            self._field = local_fields.get(self._col, self._col)
+        self._resolved = False
+        if local_fields and not kwargs.get("date_part_name") and self._col in local_fields:
+            self._field = local_fields[self._col]
+            self._resolved = True
+        self._granularity = (granularities or {}).get(self._col)
         self._grain = time_granularity_name
+        self._is_date_part = False
 
     def grain(self, time_granularity: str) -> "_TimeDimensionStub":
         self._grain = time_granularity
@@ -86,6 +92,7 @@ class _TimeDimensionStub:
 
     def date_part(self, date_part_name: str) -> "_TimeDimensionStub":
         self._grain = date_part_name
+        self._is_date_part = True
         return self
 
     def descending(self, _is_descending: bool) -> "_TimeDimensionStub":
@@ -93,6 +100,15 @@ class _TimeDimensionStub:
 
     def __str__(self) -> str:
         if self._grain:
+            # At the dimension's own granularity the reference is the field itself. A date part (day of
+            # month, ...) is not a granularity: it stays as MetricFlow wrote it.
+            if (
+                self._resolved
+                and not self._is_date_part
+                and self._granularity is not None
+                and self._grain.lower() == self._granularity
+            ):
+                return self._field
             return f"{self._col}__{self._grain.lower()}"
         return self._field
 
@@ -126,7 +142,54 @@ class _MetricStub:
         return self._name
 
 
-def _render_filter_template(template: str, model: Optional[SemanticModel] = None) -> str:
+def _joined_references(
+    model: SemanticModel, models: Mapping[str, SemanticModel]
+) -> Tuple[Mapping[str, str], Mapping[str, str], Mapping[str, str]]:
+    """References that reach another semantic model through one of this model's entities.
+
+    `<entity>__<dimension>` resolves to `<model>.<dimension>` when exactly one other semantic model has that
+    entity as its primary, unique or natural key: the dataset the Ossie relationship for that entity points to.
+    A model this one reaches through two or more entities has none: `<model>.<dimension>` would not say which
+    relationship the filter joins through.
+    Returns (dimensions, time dimensions, time dimension granularities).
+    """
+    key_types = (EntityType.PRIMARY, EntityType.UNIQUE, EntityType.NATURAL)
+    dimensions: dict = {}
+    time_dimensions: dict = {}
+    granularities: dict = {}
+    target_of = {}
+    for entity in model.entities:
+        targets = [
+            other
+            for other in models.values()
+            if other.name != model.name
+            and (
+                other.primary_entity == entity.name
+                or any(e.name == entity.name and e.type in key_types for e in other.entities)
+            )
+        ]
+        if len(targets) == 1:
+            target_of[entity.name] = targets[0]
+    reached = Counter(target.name for target in target_of.values())
+    for entity_name, target in target_of.items():
+        if reached[target.name] != 1:
+            continue
+        for dim in target.dimensions:
+            reference = f"{entity_name}__{dim.name}"
+            dimensions[reference] = f"{target.name}.{dim.name}"
+            if dim.type is DimensionType.TIME:
+                time_dimensions[reference] = f"{target.name}.{dim.name}"
+                if dim.type_params is not None:
+                    granularities[reference] = str(dim.type_params.time_granularity.value).lower()
+    return dimensions, time_dimensions, granularities
+
+
+def _render_filter_template(
+    template: str,
+    model: Optional[SemanticModel] = None,
+    models: Optional[Mapping[str, SemanticModel]] = None,
+    agg_time_dimension: Optional[str] = None,
+) -> str:
     """Render an MSI where-filter Jinja template to a plain SQL fragment.
 
     Jinja references such as `{{ Dimension('order__status') }}`,
@@ -142,6 +205,7 @@ def _render_filter_template(template: str, model: Optional[SemanticModel] = None
     """
     dimensions: Mapping[str, str] = {}
     time_dimensions: Mapping[str, str] = {}
+    granularities: Mapping[str, str] = {}
     entities: Mapping[str, str] = {}
 
     if model is not None:
@@ -159,13 +223,45 @@ def _render_filter_template(template: str, model: Optional[SemanticModel] = None
         dimensions = local_references([d.name for d in model.dimensions])
         time_dimensions = local_references([d.name for d in model.dimensions if d.type is DimensionType.TIME])
         entities = local_references([e.name for e in model.entities])
+        granularities = {
+            reference: str(d.type_params.time_granularity.value).lower()
+            for d in model.dimensions
+            if d.type is DimensionType.TIME and d.type_params is not None
+            for reference, field in time_dimensions.items()
+            if field == f"{model.name}.{d.name}"
+        }
+        if models:
+            # Dimensions of the models this one joins to through its entities (e.g. customer__region).
+            joined_dimensions, joined_time_dimensions, joined_granularities = _joined_references(model, models)
+            dimensions = {**joined_dimensions, **dimensions}
+            time_dimensions = {**joined_time_dimensions, **time_dimensions}
+            granularities = {**joined_granularities, **granularities}
+        # metric_time is the metric's aggregation time dimension.
+        agg_time = agg_time_dimension or (model.defaults.agg_time_dimension if model.defaults else None)
+        if agg_time and agg_time in time_dimensions:
+            time_dimensions = {**time_dimensions, "metric_time": time_dimensions[agg_time]}
+            granularities = {**granularities, "metric_time": granularities.get(agg_time, "day")}
+
+    # An exported filter uses MetricFlow's lowercase spelling even when
+    # the manifest still carries the original dimension name.
+    def with_lowercase_dimensions(references: Mapping[str, str]) -> Mapping[str, str]:
+        result = dict(references)
+        counts = Counter(ref.lower() for ref in references)
+        for ref, field in references.items():
+            if "__" in ref and counts[ref.lower()] == 1:
+                result[ref.lower()] = field
+        return result
 
     return (
         SandboxedEnvironment(undefined=jinja2.StrictUndefined)
         .from_string(template)
         .render(
-            Dimension=partial(_DimensionStub, local_fields=dimensions),
-            TimeDimension=partial(_TimeDimensionStub, local_fields=time_dimensions),
+            Dimension=partial(_DimensionStub, local_fields=with_lowercase_dimensions(dimensions)),
+            TimeDimension=partial(
+                _TimeDimensionStub,
+                local_fields=with_lowercase_dimensions(time_dimensions),
+                granularities=with_lowercase_dimensions(granularities),
+            ),
             Entity=partial(_EntityStub, local_fields=entities),
             Metric=_MetricStub,
         )
@@ -179,9 +275,17 @@ def _collect_filter_templates(filter_: Optional[WhereFilterIntersection]) -> Tup
     return tuple(part.where_sql_template for part in filter_.where_filters)
 
 
-def _render_metric_filter(templates: Sequence[str], model: Optional[SemanticModel]) -> Optional[str]:
+def _render_metric_filter(
+    templates: Sequence[str],
+    model: Optional[SemanticModel],
+    models: Optional[Mapping[str, SemanticModel]] = None,
+    agg_time_dimension: Optional[str] = None,
+) -> Optional[str]:
     """Render and merge MSI where-filter templates into a single SQL fragment."""
-    rendered = (_render_filter_template(template, model).strip() for template in dict.fromkeys(templates))
+    rendered = (
+        _render_filter_template(template, model, models, agg_time_dimension).strip()
+        for template in dict.fromkeys(templates)
+    )
     return _merge_filter_sqls(*rendered)
 
 

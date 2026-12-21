@@ -156,9 +156,10 @@ content, including nulls and unsupported entities. Keeping the CELONIS extension
 is required for this fidelity. The JSON whitespace may change.
 
 Changed core fields are applied on export rather than silently ignored. New or
-changed row expressions use the authoritative `sql` field when present, otherwise
-an ANSI_SQL or OSSIE_SQL_2026 dialect expression; a
-read-only STARROCKS binding is generated using a SELECT projection over the
+changed row expressions use top-level `sql` first, then an `ANSI_SQL` entry.
+An `OSSIE_SQL_2026` entry in `nonportable_dialects` is opaque. Export fails
+if neither supported form is available. The converter generates a
+read-only STARROCKS binding using a SELECT projection over the
 dataset source. Existing source SQL is not transpiled. An unchanged source and
 fields retain the original bindings. Extra Ossie dataset semantics are carried
 as a JSON string in the native entity's `attributes.apache_ossie` property.

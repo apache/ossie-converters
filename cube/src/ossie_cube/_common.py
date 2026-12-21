@@ -1123,7 +1123,7 @@ def join_roots(names, relationships, cube_names):
     return [name for name in names if name not in targeted]
 
 
-def generated_view_cubes(cube_names, relationships, base, emitted_members, view_name,
+def generated_view_cubes(cube_names, adjacency, base, emitted_members, view_name,
                 issues):
     """Build a generated view's `cubes:` list: the base cube plus every cube
     reachable from it, each addressed by its full `join_path`.
@@ -1139,14 +1139,12 @@ def generated_view_cubes(cube_names, relationships, base, emitted_members, view_
     whose members would collide gets `prefix: true` -- Cube's own remedy, which renames
     its members to `<cube>_<member>` within the view only.
     """
-    adjacency = {}
     linked = {}
-    for rel in relationships:
-        own, other = declared_join_ends(rel, cube_names)
-        a, b = cube_names[own], cube_names[other]
-        adjacency.setdefault(a, []).append(b)
-        linked.setdefault(a, set()).add(b)
-        linked.setdefault(b, set()).add(a)
+    for own, neighbors in adjacency.items():
+        for other in neighbors:
+            if other in cube_names.values():
+                linked.setdefault(own, set()).add(other)
+                linked.setdefault(other, set()).add(own)
 
     def members(cname):
         return emitted_members.get(cname) or []
@@ -1158,7 +1156,7 @@ def generated_view_cubes(cube_names, relationships, base, emitted_members, view_
     while queue:
         current = queue.popleft()
         for neighbor in adjacency.get(current, []):
-            if neighbor in paths:
+            if neighbor not in cube_names.values() or neighbor in paths:
                 continue
             paths[neighbor] = f"{paths[current]}.{neighbor}"
             own = members(neighbor)

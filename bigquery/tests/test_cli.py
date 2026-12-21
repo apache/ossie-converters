@@ -19,10 +19,14 @@
 output, and report a conversion failure on stderr with a non-zero exit status
 rather than a traceback."""
 
+from pathlib import Path
+
 import pytest
 import yaml
 
 from ossie_bigquery import cli
+
+FIXTURES = Path(__file__).resolve().parent / "fixtures"
 
 OSSIE_MODEL = {
     "version": "0.3.0.dev0",
@@ -71,6 +75,20 @@ class TestConversion:
         cli.main(["--input", str(ossie_file), "--output", str(out)])
         assert out.exists()
 
+    def test_export_subcommand_keeps_ossie_to_lookml_working(self, ossie_file, tmp_path):
+        out = tmp_path / "out.lkml"
+        cli.main(["ossie-to-lookml", "-i", str(ossie_file), "-o", str(out)])
+        assert "view: orders {" in out.read_text(encoding="utf-8")
+
+    def test_import_subcommand_writes_ossie_yaml(self, tmp_path, capsys):
+        ddl = FIXTURES / "school_graph.sql"
+        out = tmp_path / "model.yaml"
+        cli.main(["bigquery-to-ossie", "-i", str(ddl), "-o", str(out)])
+        model = yaml.safe_load(out.read_text(encoding="utf-8"))
+        assert model["name"] == "SchoolGraph"
+        assert model["datasets"][2]["metrics"][-1]["name"] == "computed_avg_credits"
+        assert f"Converted {ddl} -> {out}" in capsys.readouterr().out
+
 
 class TestErrors:
     def _bad_relationship_file(self, tmp_path):
@@ -113,3 +131,13 @@ class TestErrors:
             cli.main(["-i", str(bad), "-o", str(tmp_path / "out.lkml")])
         assert excinfo.value.code == 1
         assert "Error: Invalid Ossie YAML" in capsys.readouterr().err
+
+    def test_invalid_bigquery_ddl_is_reported_without_writing_output(self, tmp_path, capsys):
+        ddl = tmp_path / "bad.sql"
+        ddl.write_text("DROP PROPERTY GRAPH graph_db.G", encoding="utf-8")
+        output = tmp_path / "model.yaml"
+        with pytest.raises(SystemExit) as excinfo:
+            cli.main(["bigquery-to-ossie", "-i", str(ddl), "-o", str(output)])
+        assert excinfo.value.code == 1
+        assert capsys.readouterr().err.startswith("Error: ")
+        assert not output.exists()

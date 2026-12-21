@@ -17,8 +17,8 @@
 
 version: 0.3.0.dev0
 name: Sample model
-ontology:
-  - concept: Person
+concepts:
+  - name: Person
     type: EntityType
     identify_by: [ssn]
     requires:
@@ -75,7 +75,7 @@ ontology:
         roles: [{concept: Company}, {concept: Position}]
         verbalizes: ['{Person} has {Company} has {Position}']
         multiplicity: ManyToOne
-  - concept: Company
+  - name: Company
     type: EntityType
     identify_by: [taxId]
     relationships:
@@ -91,7 +91,7 @@ ontology:
         roles: [{concept: Subsidiary}]
         verbalizes: ['{Company} has {Subsidiary}']
         multiplicity: ManyToOne
-  - concept: Subsidiary
+  - name: Subsidiary
     type: EntityType
     identify_by: [subId]
     relationships:
@@ -103,7 +103,7 @@ ontology:
         roles: [{concept: Headcount}]
         verbalizes: ['{Subsidiary} has {Headcount}']
         multiplicity: ManyToOne
-  - concept: Position
+  - name: Position
     type: EntityType
     identify_by: [title]
     relationships:
@@ -115,7 +115,7 @@ ontology:
         roles: [{concept: Headcount}]
         verbalizes: ['{Position} has {Headcount}']
         multiplicity: ManyToOne
-  - concept: Product
+  - name: Product
     type: EntityType
     identify_by: [sku]
     relationships:
@@ -123,7 +123,7 @@ ontology:
         roles: [{concept: Sku}]
         verbalizes: ['{Product} has {Sku}']
         multiplicity: OneToOne
-  - concept: Payment
+  - name: Payment
     type: EntityType
     identify_by: [paymentId]
     relationships:
@@ -135,40 +135,40 @@ ontology:
         roles: [{concept: PaymentType}]
         verbalizes: ['{Payment} has {PaymentType}']
         multiplicity: ManyToOne
-  - concept: Card
+  - name: Card
     type: EntityType
     extends: [Payment]
     # `Card` is defined by carving from its supertype `Payment`; `Payment` is
     # in scope even though it is not the parent concept.
     derived_by:
       - "Payment.type == 'card'"
-  - concept: Money
+  - name: Money
     type: ValueType
     extends: [Decimal]
-  - concept: PersonName
+  - name: PersonName
     type: ValueType
     extends: [String]
-  - concept: PositionTitle
+  - name: PositionTitle
     type: ValueType
     extends: [String]
-  - concept: Headcount
+  - name: Headcount
     type: ValueType
     extends: [Integer]
-  - concept: Sku
+  - name: Sku
     type: ValueType
     extends: [Integer]
-  - concept: SocialSecurityNr
+  - name: SocialSecurityNr
     type: ValueType
     extends: [Integer]
-  - concept: TaxId
+  - name: TaxId
     type: ValueType
     extends: [Integer]
-  - concept: Revenue
+  - name: Revenue
     type: ValueType
     extends: [Decimal]
-  - concept: PaymentId
+  - name: PaymentId
     type: ValueType
     extends: [Integer]
-  - concept: PaymentType
+  - name: PaymentType
     type: ValueType
     extends: [String]

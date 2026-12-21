@@ -51,11 +51,11 @@ XSD_MAX_INCLUSIVE = URIRef(XSD + "maxInclusive")
 PEOPLE_OSSIE = """\
 version: 0.3.0.dev0
 name: People
-ontology:
-- concept: Name
+concepts:
+- name: Name
   type: ValueType
   extends: [String]
-- concept: Person
+- name: Person
   type: EntityType
   identify_by: [name]
   relationships:
@@ -66,7 +66,7 @@ ontology:
   - name: knows
     roles: [{concept: Person}]
     verbalizes: ['{Person} knows {Person}']
-- concept: Employee
+- name: Employee
   type: EntityType
   extends: [Person]
 """
@@ -183,13 +183,19 @@ def library_spec() -> OssieOntologyModel:
 def test_ontology_and_classes(flights_model: OssieOntology, flights_owl: Graph):
     assert (URIRef("https://example.org/flights"), RDF.type, OWL.Ontology) in flights_owl
     entity_types = {
-        c.concept for c in OssieToSpecConverter.convert(flights_model).ontology
+        c.name for c in OssieToSpecConverter.convert(flights_model).concepts
         if c.type == "EntityType"
     }
     # Named classes only: the enumeration's `owl:oneOf` class has no IRI.
     classes = {c for c in flights_owl.subjects(RDF.type, OWL.Class) if isinstance(c, URIRef)}
     # CancelationCode is a value type that lists its values: an enumeration.
-    assert classes == {FLIGHTS[name] for name in entity_types} | {FLIGHTS.CancelationCode}
+    # A relationship with several roles becomes a class of its own, named
+    # after its concept and itself.
+    assert classes == {FLIGHTS[name] for name in entity_types} | {
+        FLIGHTS.CancelationCode,
+        FLIGHTS.FlightRegistersLatitudeSeries,
+        FLIGHTS.FlightRegistersLongitudeSeries,
+    }
 
 
 def test_relationship_to_an_entity_type(flights_owl: Graph):
@@ -210,9 +216,11 @@ def test_relationship_to_a_value_type_with_a_range(flights_owl: Graph):
     assert (latitude, RDF.type, OWL.FunctionalProperty) in flights_owl
     # `requires: [Airport.latitude]` and ManyToOne: exactly one.
     assert _restrictions(flights_owl, FLIGHTS.Airport, latitude)[OWL.cardinality] == 1
-    # DegreesLatitude is not in the output by name; its bounds restrict the
-    # datatype it is built on.
-    datatype = flights_owl.value(latitude, RDFS.range)
+    # DegreesLatitude keeps its name as a datatype of its own, defined as the
+    # one it is built on, restricted by its bounds.
+    assert flights_owl.value(latitude, RDFS.range) == FLIGHTS.DegreesLatitude
+    assert (FLIGHTS.DegreesLatitude, RDF.type, RDFS.Datatype) in flights_owl
+    datatype = flights_owl.value(FLIGHTS.DegreesLatitude, OWL.equivalentClass)
     assert flights_owl.value(datatype, OWL.onDatatype) == XSD_DECIMAL
     facets = {
         kind: value.toPython()
@@ -295,7 +303,7 @@ def test_convert_and_convert_spec_agree(flights_model: OssieOntology):
 
 
 def _concept(spec: OssieOntologyModel, name: str):
-    return next(c for c in spec.ontology if c.concept == name)
+    return next(c for c in spec.concepts if c.name == name)
 
 
 def _relationships(spec: OssieOntologyModel, concept: str) -> dict:
@@ -325,16 +333,26 @@ def test_properties_become_relationships_of_their_domain(library_spec: OssieOnto
 
 def test_cardinalities_and_keys(library_spec: OssieOntologyModel):
     book = _relationships(library_spec, "Book")
-    # A functional property and `owl:maxCardinality 1` both mean one value.
+    # A functional property and `owl:maxCardinality 1` both mean one value. A
+    # functional property that is the key, as `isbn` is, is `OneToOne`.
     assert {name: rel.multiplicity for name, rel in book.items()} == {
-        "isbn": "ManyToOne",
+        "isbn": "OneToOne",
         "author": "ManyToOne",
         "pages": "ManyToOne",
         "format": "ManyToOne",
     }
-    # `owl:minCardinality 1` makes the relationship required.
-    assert _concept(library_spec, "Book").requires == ["Book.isbn"]
     assert _concept(library_spec, "Book").identify_by == ["isbn"]
+    # `owl:minCardinality 1` makes a relationship required, but a key is
+    # required already, so `isbn` gets no `requires` of its own.
+    assert _concept(library_spec, "Book").requires is None
+
+
+def test_min_cardinality_makes_a_relationship_required():
+    without_key = LIBRARY_OWL.replace("] ;\n  owl:hasKey ( lib:isbn ) .", "] .")
+    assert without_key != LIBRARY_OWL
+    spec = _no_warnings(OwlToOssieConverter().convert_to_spec, without_key)
+    assert _concept(spec, "Book").requires == ["Book.isbn"]
+    assert _relationships(spec, "Book")["isbn"].multiplicity == "ManyToOne"
 
 
 def test_value_restrictions(library_spec: OssieOntologyModel):
@@ -346,12 +364,25 @@ def test_value_restrictions(library_spec: OssieOntologyModel):
     assert format_.requires == ["Format IN ('Hardcover', 'Paperback')"]
 
 
-def test_property_without_a_domain_is_dropped(library_spec: OssieOntologyModel):
-    # An Ossie relationship belongs to a concept, so `lib:related` has nowhere
-    # to go, and this is not reported. A concept with no relationships has
-    # `relationships: None`, not an empty list.
-    names = {r.name for c in library_spec.ontology for r in c.relationships or ()}
-    assert "related" not in names
+def test_property_without_a_domain_goes_to_thing(library_spec: OssieOntologyModel):
+    # An Ossie relationship belongs to a concept, so `lib:related`, which can be
+    # used on anything, goes to an extra entity type for `owl:Thing`. Every
+    # class without a superclass of its own then extends it.
+    thing = _concept(library_spec, "Thing")
+    assert (thing.type, thing.iri) == ("EntityType", "http://www.w3.org/2002/07/owl#Thing")
+    related = _relationships(library_spec, "Thing")["related"]
+    assert [r.concept for r in related.roles] == ["Any"]
+    assert _concept(library_spec, "Agent").extends == ["Thing"]
+    assert _concept(library_spec, "Book").extends == ["Thing"]
+    assert _concept(library_spec, "Person").extends == ["Agent"]
+
+
+def test_no_thing_without_a_property_that_needs_it():
+    without_related = LIBRARY_OWL.replace("lib:related a owl:ObjectProperty .\n", "")
+    assert without_related != LIBRARY_OWL
+    spec = _no_warnings(OwlToOssieConverter().convert_to_spec, without_related)
+    assert "Thing" not in {c.name for c in spec.concepts}
+    assert _concept(spec, "Agent").extends is None
 
 
 def test_what_ossie_cannot_hold_is_warned_about():
@@ -375,7 +406,7 @@ def test_spec_then_model(library_spec: OssieOntologyModel):
     # The same model as `convert`, built in two steps.
     model = OwlToOssieConverter().to_model(library_spec)
     assert {c.name for c in model.ontology.concepts() if not c.is_builtin} == {
-        "Agent", "Person", "Book", "Format",
+        "Thing", "Agent", "Person", "Book", "Format",
     }
 
 
@@ -422,7 +453,7 @@ def test_pattern_is_parsed():
 def test_n_triples_input(library_spec: OssieOntologyModel):
     n_triples = Graph().parse(data=LIBRARY_OWL, format="turtle").serialize(format="nt")
     from_nt = _no_warnings(OwlToOssieConverter().convert_to_spec, n_triples)
-    assert {c.concept for c in from_nt.ontology} == {c.concept for c in library_spec.ontology}
+    assert {c.name for c in from_nt.concepts} == {c.name for c in library_spec.concepts}
 
 
 def test_ontology_name():
@@ -440,18 +471,16 @@ def test_round_trip_keeps_classes_subtypes_and_counts():
         schema_id="https://example.org/people",
     )
     back = _no_warnings(OwlToOssieConverter().convert_to_spec, owl)
-    assert {c.concept for c in back.ontology} == {"Person", "Employee"}
+    # The value type comes back by name, as a datatype of its own.
+    assert {c.name for c in back.concepts} == {"Person", "Employee", "Name"}
     assert _concept(back, "Employee").extends == ["Person"]
+    assert _concept(back, "Name").extends == ["String"]
     person = _relationships(back, "Person")
-    # Value types come back as the built-in they were built on, and the
-    # names are made from the property IRIs, which carry the concept.
     assert {name: [r.concept for r in rel.roles] for name, rel in person.items()} == {
-        "person_name": ["String"],
-        "person_knows": ["Person"],
+        "name": ["Name"],
+        "knows": ["Person"],
     }
-    # `name` was OneToOne and the key; it comes back required, ManyToOne, and
-    # no longer a key.
-    assert person["person_name"].multiplicity == "ManyToOne"
-    assert _concept(back, "Person").requires == ["Person.person_name"]
-    assert not _concept(back, "Person").identify_by
-    assert person["person_knows"].multiplicity is None
+    # `name` was OneToOne and the key, and comes back as both.
+    assert person["name"].multiplicity == "OneToOne"
+    assert _concept(back, "Person").identify_by == ["name"]
+    assert person["knows"].multiplicity is None

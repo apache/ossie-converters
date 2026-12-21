@@ -38,6 +38,8 @@ _SQLGLOT_DIALECTS = {
     "DATABRICKS": "databricks",
 }
 
+_POSTGRES_DATE_PARTS = {"DAYOFWEEK": "ISODOW", "DAYOFYEAR": "DOY"}
+
 _REFERENCE_RE = re.compile(r"\$\{([^}]+)\}")
 _NON_PORTABLE_REFERENCE_RE = re.compile(r"\$\{(?:lightdash|ld)\.[^}]*\}")
 # Lightdash evaluates Liquid tags, and the bare `ld.parameters.x`,
@@ -51,8 +53,9 @@ _COLUMN_REFERENCE_RE = re.compile(r"^[A-Za-z_]\w*(?:\.\w+)?$")
 # a semantic-model dataset reference.  `source` inside a longer path is a
 # schema/table component.  A column identifier can be quoted, and whitespace
 # around the dot is valid SQL.
+_COLUMN_TOKEN = r'\w+|"(?:[^"]|"")*"|`(?:[^`]|``)*`'
 _SOURCE_COLUMN_REFERENCE_RE = re.compile(
-    r'(?<![\w.])(?i:source)\s*\.\s*(?P<source_column>\w+|"(?:[^"]|"")*")'
+    rf'(?<![\w.])(?i:source)\s*\.\s*(?P<source_column>{_COLUMN_TOKEN})'
 )
 
 # Lightdash metric types that the Ossie expression encodes as an aggregation.
@@ -106,30 +109,134 @@ class ParsedAggregation:
     percentile: Optional[float] = None
 
 
-def postgres_weekday_sql(sql: str) -> str:
-    """Use PostgreSQL's ISO weekday part while preserving the rest of the portable SQL."""
-    if "dayofweek" not in sql.lower():
+def postgres_date_part_sql(sql: str) -> str:
+    """Translate portable date parts without reformatting the surrounding SQL."""
+    if "(" not in sql:
         return sql
     try:
         tokens = sqlglot.tokenize(sql)
     except sqlglot.errors.TokenError:
         return sql
-    # Work backwards so that replacing a later part preserves earlier source positions.
-    for i in reversed(range(len(tokens) - 3)):
+    edits = _extraction_call_edits(sql, tokens)
+    for i in range(len(tokens) - 3):
         call, left, part, separator = tokens[i : i + 4]
-        if left.token_type != TokenType.L_PAREN or part.text.upper() != "DAYOFWEEK":
+        if left.token_type != TokenType.L_PAREN:
+            continue
+        unit = _POSTGRES_DATE_PARTS.get(part.text.upper())
+        if unit is None:
             continue
         if i and tokens[i - 1].token_type == TokenType.DOT:
             continue
         name = sql[call.start : call.end + 1].upper()
         if name == "EXTRACT" and part.token_type == TokenType.VAR and separator.token_type == TokenType.FROM:
-            replacement = "ISODOW"
+            replacement = unit
         elif name == "DATE_PART" and part.token_type == TokenType.STRING and separator.token_type == TokenType.COMMA:
-            replacement = "'isodow'"
+            replacement = f"'{unit.lower()}'"
         else:
             continue
-        sql = sql[:part.start] + replacement + sql[part.end + 1:]
-    return sql
+        edits[i + 2] = replacement
+
+    if not edits:
+        return sql
+    parts = []
+    start = 0
+    for i in sorted(edits):
+        token = tokens[i]
+        parts.extend((sql[start:token.start], edits[i]))
+        start = token.end + 1
+    parts.append(sql[start:])
+    return "".join(parts)
+
+
+_POSTGRES_EXTRACTION_CALLS = {"YEAR", "QUARTER", "MONTH", "DAY", "DAYOFYEAR", "HOUR", "MINUTE", "SECOND"}
+
+
+def _extraction_call_edits(sql, tokens):
+    """Collect replacements by token index, leaving quoted and qualified names alone."""
+    # Match parentheses so a comma inside COALESCE, for example, belongs
+    # to that call rather than the surrounding YEAR.
+    stack = []
+    edits = {}
+    for i, token in enumerate(tokens):
+        if token.token_type == TokenType.L_PAREN:
+            stack.append(i)
+        elif token.token_type == TokenType.COMMA and stack:
+            stack[-1] = None
+        elif token.token_type == TokenType.R_PAREN and stack:
+            left = stack.pop()
+            if left is None or left == 0 or i == left + 1:
+                continue
+            if left >= 2 and tokens[left - 2].token_type == TokenType.DOT:
+                continue
+            call = tokens[left - 1]
+            name = sql[call.start:call.end + 1].upper()
+            if name not in _POSTGRES_EXTRACTION_CALLS:
+                continue
+            part = "DOY" if name == "DAYOFYEAR" else name
+            edits[left - 1] = "EXTRACT"
+            edits[left] = f"({part} FROM "
+            if name == "SECOND":
+                # PostgreSQL includes fractional seconds. An integer cast would round.
+                edits[left - 1] = "FLOOR(EXTRACT"
+                edits[i] = "))"
+    return edits
+
+
+def postgres_comparison_sql(sql: str) -> str:
+    """Portable GREATEST and LEAST propagate NULL, unlike PostgreSQL."""
+    if "greatest" not in sql.lower() and "least" not in sql.lower():
+        return sql
+    try:
+        tree = sqlglot.parse_one(sql, read="postgres")
+    except sqlglot.errors.SqlglotError:
+        return sql
+    # Only replace the calls we lower. Rendering the whole tree can change
+    # quoted function names, date parts or comments elsewhere in the SQL.
+    ends = {}
+    stack = []
+    tokens = sqlglot.tokenize(sql, read="postgres")
+    for i, token in enumerate(tokens):
+        if token.token_type == TokenType.L_PAREN:
+            stack.append(tokens[i - 1].start if i else None)
+        elif token.token_type == TokenType.R_PAREN and stack:
+            ends[stack.pop()] = token.end + 1
+    replacements = {}
+    # Visit inner calls first so their NULLs reach the outer comparison.
+    for call in reversed(list(tree.find_all(exp.Greatest, exp.Least))):
+        start, end = call.meta.get("start"), call.meta.get("end")
+        if start is None or start not in ends or end is None or sql[start:end + 1].upper() != call.key.upper():
+            continue
+        # A guard would evaluate volatile or unknown functions twice.
+        if call.find(exp.Rand, exp.Anonymous, exp.Uuid) is not None:
+            continue
+        # Nested comparisons propagate the same NULLs. Check their inputs
+        # once at the outer call instead of duplicating each inner CASE.
+        if isinstance(call.parent, (exp.Greatest, exp.Least)):
+            continue
+        pending = [call]
+        checks = []
+        while pending:
+            arg = pending.pop()
+            if isinstance(arg, (exp.Greatest, exp.Least)):
+                pending.extend(reversed([arg.this, *arg.expressions]))
+            else:
+                # IS NULL binds more tightly than NOT in PostgreSQL.
+                if not isinstance(arg, (exp.Column, exp.Literal, exp.Boolean, exp.Null, exp.Paren)):
+                    arg = exp.paren(arg)
+                checks.append(arg.is_(exp.null()))
+        guard = exp.or_(*checks)
+        guarded = exp.case().when(guard, exp.null()).else_(call)
+        replacements[start] = (ends[start], guarded)
+        if call is not tree:
+            call.replace(guarded)
+    parts = []
+    cursor = 0
+    for start, (end, guarded) in sorted(replacements.items()):
+        if start < cursor:
+            continue  # An outer guard already includes this call.
+        parts.extend((sql[cursor:start], guarded.sql(dialect="postgres")))
+        cursor = end
+    return "".join([*parts, sql[cursor:]])
 
 
 def _is_single_call_body(body: str) -> bool:
@@ -144,6 +251,53 @@ def _is_single_call_body(body: str) -> bool:
             if depth < 0:
                 return False
     return depth == 0
+
+
+def postgres_round_sql(sql: str) -> str:
+    """Target PostgreSQL ROUND(numeric, integer) for portable two-argument calls."""
+    if "round" not in sql.lower():
+        return sql
+    try:
+        tokens = sqlglot.tokenize(sql)
+    except sqlglot.errors.TokenError:
+        return sql
+
+    # Track commas at each level so a nested function can have its own arguments.
+    stack: list[list[int]] = []
+    edits = []
+    for i, token in enumerate(tokens):
+        if token.token_type == TokenType.L_PAREN:
+            stack.append([i])
+        elif token.token_type == TokenType.COMMA and stack:
+            stack[-1].append(i)
+        elif token.token_type == TokenType.R_PAREN and stack:
+            args = stack.pop()
+            if len(args) != 2:
+                continue
+            left, comma = args
+            if not left or comma == left + 1 or comma + 1 == i:
+                continue
+            name = tokens[left - 1]
+            if sql[name.start:name.end + 1].upper() != "ROUND":
+                continue
+            if left >= 2 and tokens[left - 2].token_type == TokenType.DOT:
+                continue
+            edits.append((tokens[left + 1].start, "CAST("))
+            edits.append((tokens[comma - 1].end + 1, " AS NUMERIC)"))
+
+            # PostgreSQL infers integer for in-range literals. A column or
+            # expression may be bigint, which has no matching ROUND overload.
+            start, end = tokens[comma + 1].start, tokens[i - 1].end + 1
+            scale = sql[start:end]
+            if re.fullmatch(r"[+-]?[0-9]{1,10}", scale) and -(2**31) <= int(scale) < 2**31:
+                continue
+            edits.append((start, "CAST("))
+            edits.append((end, " AS INTEGER)"))
+
+    # Insert around the original operands, preserving spelling, comments and nesting.
+    for offset, text in sorted(edits, reverse=True):
+        sql = sql[:offset] + text + sql[offset:]
+    return sql
 
 
 def parse_aggregation(expression: str) -> Optional[ParsedAggregation]:
@@ -236,10 +390,65 @@ _QUOTED_RE = re.compile(
     r"|\$(?P<dollar_tag>[A-Za-z_][A-Za-z0-9_]*)\$.*?\$(?P=dollar_tag)\$",
     re.DOTALL,
 )
+_LITERAL_OR_COMMENT = rf"(?P<literal>{_QUOTED_RE.pattern}|`(?:[^`]|``)*`|--[^\n]*|/\*.*?\*/)"
 _SOURCE_COLUMN_OR_LITERAL_RE = re.compile(
-    rf"(?P<literal>{_QUOTED_RE.pattern})|{_SOURCE_COLUMN_REFERENCE_RE.pattern}",
+    rf"{_LITERAL_OR_COMMENT}|{_SOURCE_COLUMN_REFERENCE_RE.pattern}",
     re.DOTALL,
 )
+_TABLE_COLUMN_OR_LITERAL_RE = re.compile(
+    _LITERAL_OR_COMMENT + rf'|\$\{{(?i:TABLE)\}}\s*\.\s*(?P<column>{_COLUMN_TOKEN})',
+    re.DOTALL,
+)
+
+
+def has_source_column(sql: str) -> bool:
+    """Check for an explicit raw column outside literals and comments."""
+    return any(m.group("source_column") for m in _SOURCE_COLUMN_OR_LITERAL_RE.finditer(sql))
+
+
+def source_metric_sql(sql: str, calculated: set[str], dialect: str) -> Optional[str]:
+    """Return dataset SQL only when a raw column shadows a calculated field.
+
+    All column references must belong to the same source. Preserve the original
+    operations and spelling instead of re-rendering the warehouse expression.
+    """
+    if not calculated or "${TABLE}" not in sql.upper():
+        return None
+    columns = []
+
+    def replace(match: "re.Match[str]") -> str:
+        token = match.group("column")
+        if token is None:
+            return match.group(0)
+        name = token
+        if token[0] in ('"', "`"):
+            name = token[1:-1].replace(token[0] * 2, token[0])
+        columns.append(name.casefold())
+        return f"source.{token}"
+
+    expression = _TABLE_COLUMN_OR_LITERAL_RE.sub(replace, sql)
+    if calculated.isdisjoint(columns):
+        return None
+    statements = sqlglot.parse(expression, read=_SQLGLOT_DIALECTS.get(dialect))
+    if len(statements) != 1 or statements[0] is None:
+        raise ValueError("Expected one source expression")
+    tree = statements[0]
+    refs = list(tree.find_all(exp.Column))
+    if (
+        tree.find(exp.Query, exp.Window) is not None
+        or len(refs) != len(columns)
+        or any(ref.table != "source" or ref.db for ref in refs)
+        or _REFERENCE_RE.search(_TABLE_COLUMN_OR_LITERAL_RE.sub("", sql))
+    ):
+        raise ValueError("Cannot bind the expression to a single source")
+    aggregation = parse_aggregation(expression)
+    if (
+        aggregation is not None
+        and aggregation.lightdash_type == "sum"
+        and _SOURCE_COLUMN_REFERENCE_RE.fullmatch(aggregation.inner)
+    ):
+        return f"SUM({aggregation.inner})"
+    return expression
 
 
 def _reference_pattern(dataset_names) -> "re.Pattern[str]":
@@ -381,6 +590,25 @@ def lightdash_sql_to_ossie(
     return result
 
 
+def references_omitted_field(
+    sql: str, dataset: str, is_omitted: Callable[[str, str], bool], dialect: str, *, source_columns: bool
+) -> bool:
+    """Avoid silently rebinding a missing dimension to a physical column."""
+    try:
+        tree = sqlglot.parse_one(sql, read=_SQLGLOT_DIALECTS.get(dialect))
+    except sqlglot.errors.SqlglotError:
+        # Preserve the existing pass-through for unfamiliar warehouse syntax.
+        return False
+    for column in tree.find_all(exp.Column):
+        if column.db or column.find_ancestor(exp.Query):
+            continue
+        if source_columns and column.table.casefold() == "source":
+            continue
+        if is_omitted(column.table or dataset, column.name):
+            return True
+    return False
+
+
 def qualify_bare_columns(sql: str, dataset: str, columns, *, dialect: str = "ANSI_SQL") -> str:
     """Prefixes bare references to the model's own columns with the dataset name.
 
@@ -435,3 +663,23 @@ def referenced_datasets(expression: str, dataset_names: set) -> set:
 
     _sub_outside_literals(_reference_pattern(dataset_names), record, expression)
     return found
+
+
+def postgres_division_sql(sql: str) -> str:
+    """Promote the left operand of / to exact numeric arithmetic on PostgreSQL."""
+    if "/" not in sql:
+        return sql
+    try:
+        tokens = sqlglot.tokenize(sql)
+    except sqlglot.errors.TokenError:
+        return sql
+    # Multiplication and division associate left to right. The numeric identity
+    # preserves the scale of decimals and avoids a lossy cast to double.
+    parts = []
+    cursor = 0
+    for token in tokens:
+        if token.token_type == TokenType.SLASH:
+            space = "" if sql[token.start - 1:token.start].isspace() else " "
+            parts.extend((sql[cursor:token.start], space, "* CAST(1 AS NUMERIC) /"))
+            cursor = token.end + 1
+    return "".join([*parts, sql[cursor:]])

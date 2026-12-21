@@ -179,16 +179,17 @@ export.
 | Data type                 | Field / Metric `datatype`                      | Dimension / Measure `type`                                               |
 | Connections               | Relationship                                   | Relation                                                                 |
 | Arbitrary join condition  | _Not supported beyond column-pair equality._   | Relation `join_sql`                                                      |
-| Explicit join cardinality | _Not supported beyond many-to-one direction._  | Relation `type`                                                          |
-| Quantitative measures     | Metric                                         | Measure                                                                  |
+| Explicit join cardinality | Relationship `cardinality`                     | Relation `type`                                                          |
+| Quantitative measures     | Metric (model-scoped) (_dataset-scoped not supported_) | Measure                                                          |
 | Unique identifier         | Dataset / Field / Metric / Relationship `name` | Model / Dimension / Measure / Relation `id`                              |
-| Display metadata          | Field / Metric `description`, Field `label`    | Model / Dimension / Measure / Relation `name`, `description`             |
+| Display metadata          | Field / Metric `display_name`, `description`   | Model / Dimension / Measure / Relation `name`, `description`             |
+| Categorization            | Field `label`                                  | _Not supported._                                                         |
 | AI context                | `ai_context`                                   | _Not supported._                                                         |
 | Custom extension          | `nonportable_extensions`                            | _Not supported._                                                         |
 | Cross-dataset reference   | `dataset.field` qualifier                      | `${relation.dimension}` qualifier                                        |
 | Time role                 | Dimension `is_time`, temporal `datatype`       | Temporal `type`; _Additional time metadata not supported._               |
 | Curated view              | _Not supported._                               | View                                                                     |
-| Visibility                | _Not supported._                               | Model / Dimension / Measure / Relation `visibility`                      |
+| Visibility                | Field / Metric `extended_metadata.hidden`      | Model / Dimension / Measure / Relation `visibility`                      |
 | Calculation formula       | _Not supported._                               | Measure `func_calc` / Dimension `expr_calc`                              |
 | Structured filter         | _Not supported._                               | Measure `filters`                                                        |
 | Semi-additive measure     | _Not supported._                               | Measure `semi_additive`                                                  |
