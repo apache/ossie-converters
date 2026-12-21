@@ -168,6 +168,7 @@ def test_export_resolves_aliases_and_calculated_fields():
     [
         ("SUM(orders.amount) + SUM(buyers.amount)", "exactly one identifiable dataset"),
         ("SUM(orders.amount) / 100", "explicit TRINO expression"),
+        ("SUM(orders.amount[1])", "subscripts need an explicit TRINO expression"),
         ("AGG(orders.revenue)", "no Context Studio equivalent"),
     ],
 )
@@ -312,12 +313,18 @@ def test_import_metric_resolves_declared_columns_when_source_is_shadowed():
 
 
 @pytest.mark.parametrize(
-    ("target", "portable"), [("JSON", False), ("VARCHAR(10)", True)]
+    ("sql", "portable"),
+    [
+        ("CAST(payload AS JSON)", False),
+        ("CAST(payload AS VARCHAR(10))", True),
+        ("tags[1]", False),
+        ("UPPER(tags[1])", False),
+        ("UPPER('tags[1]')", True),
+    ],
 )
-def test_import_marks_only_supported_cast_targets_portable(target, portable):
+def test_import_marks_only_portable_dimension_expressions_as_sql(sql, portable):
     native = yaml.safe_load(FIXTURE.read_text())
-    dimension = native["semantics"]["dimensions"][0]
-    dimension["sql"] = f"CAST(payload AS {target})"
+    native["semantics"]["dimensions"][0]["sql"] = sql
     ossie = convert_starburst_to_ossie(yaml.safe_dump(native))
     fields = yaml.safe_load(ossie)["datasets"][0]["fields"]
     expression = next(
@@ -325,10 +332,10 @@ def test_import_marks_only_supported_cast_targets_portable(target, portable):
     )
     assert ("sql" in expression) == portable
     assert expression["nonportable_dialects"] == [
-        {"dialect": "TRINO", "expression": dimension["sql"]}
+        {"dialect": "TRINO", "expression": sql}
     ]
     restored = yaml.safe_load(convert_ossie_to_starburst(ossie))
-    assert restored["semantics"]["dimensions"][0]["sql"] == dimension["sql"]
+    assert restored["semantics"]["dimensions"][0]["sql"] == sql
 
 
 @pytest.mark.parametrize(
