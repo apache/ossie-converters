@@ -135,12 +135,14 @@ they return for BLANK: ``ABS``, ``SIGN``, ``SQRT``, ``POWER``, ``EXP``, ``LN``, 
 number)`` (base 10 when omitted, ``LOG10``); ``INT`` -> ``FLOOR``; ``TRUNC`` and ``ROUNDDOWN``
 -> ``TRUNC(x, d)``; ``QUOTIENT`` -> ``TRUNC(CAST(n AS DOUBLE) / d, 0)``; and ``MOD``, whose
 result takes the sign of the divisor, -> ``n - d * FLOOR(CAST(n AS DOUBLE) / d)`` (the
-documented identity; SQL ``MOD`` takes the sign of the dividend); ``EVEN``, which rounds
-away from zero to an even integer, -> ``2 * SIGN(x) * CEIL(CAST(ABS(x) AS DOUBLE) / 2)``;
-``ODD``, which rounds away from zero to an odd integer, -> the odd integer above
-``CEIL(ABS(x))`` times a sign factor ``CASE WHEN x < 0 THEN -1 ELSE 1 END``; a BLANK argument
-reads as 0 (``COALESCE(x, 0)``; Power BI gives ``ODD(BLANK())`` = 1), so a nullable argument
-is translated too;
+documented identity; SQL ``MOD`` takes the sign of the dividend); ``ODD``, which rounds
+away from zero to an odd integer, -> the odd integer above ``CEIL(ABS(x))`` times a sign
+factor ``CASE WHEN x < 0 THEN -1 ELSE 1 END``; a BLANK argument reads as 0
+(``COALESCE(x, 0)``; Power BI gives ``ODD(BLANK())`` = 1), so a nullable argument is
+translated too; ``EVEN``, which rounds away from zero to an even integer, ->
+``2 * SIGN(x) * CEIL(CAST(ABS(x) AS DOUBLE) / 2)``, is translated for a nullable argument as
+well, because Power BI gives ``EVEN(BLANK())`` = BLANK: the formula maps NULL to NULL and the
+result is nullable;
 ``ISO.CEILING(x)``, and ``ISO.CEILING(x, 1)``, -> ``CEIL(x)``; and ``SQRTPI(x)`` ->
 ``SQRT(x * PI())``. ``MOD``, ``QUOTIENT`` and ``EVEN`` force true division so an engine
 that truncates integer division gives the same result. ``MOD`` and ``QUOTIENT`` are
@@ -279,7 +281,8 @@ What is refused (and why, so the refusal is defensible)
   or a timestamp with a time zone, and a date that may be BLANK.
 * ``ROUND``: DAX breaks ties half away from zero, and the spec's ``ROUND`` does not say how
   ties are broken. ``CEILING`` / ``FLOOR`` (rounding to a multiple of a significance) and
-  ``ROUNDUP``: later tiers. A math function over a value that may be BLANK.
+  ``ROUNDUP``: later tiers. A math function over a value that may be BLANK, except
+  ``EVEN`` and ``ODD``, which are translated for one (see above).
 * Every other function, with the reason ``_dax_catalog`` records for it (a later
   tier of this converter, a feature the specification does not define yet, or no
   portable form at all), unless a refusal table here gives it a more specific one:
@@ -1166,13 +1169,16 @@ class _Translator:
     # --- math ------------------------------------------------------------------
 
     def math(self, node, variables):
-        """Translate a math function whose arguments can never be BLANK.
+        """Translate a math function whose arguments can never be BLANK, or whose BLANK case
+        is known.
 
         Microsoft does not document what the math functions return for a BLANK argument,
         so a translation for a possibly-BLANK argument would be a guess. With a never-BLANK
         argument (a literal, COALESCE(..., 0), a variable holding one) the result is plain
-        math and the translation is exact. The exception is _BLANK_AS_ZERO, where Power BI
-        reads BLANK as 0: the argument is wrapped in COALESCE(x, 0) instead.
+        math and the translation is exact. Two functions are checked in Power BI for a BLANK
+        argument: _BLANK_AS_ZERO reads BLANK as 0, so the argument is wrapped in
+        COALESCE(x, 0); _BLANK_IN_BLANK_OUT gives BLANK, which the formula does by itself, so
+        the argument is kept and the result is nullable.
         """
         arities, render = _MATH_FUNCTIONS[node.name]
         if len(node.args) not in arities:
@@ -1206,20 +1212,20 @@ class _Translator:
             )
         args = [self.number(arg, variables) for arg in node.args]
         texts = [arg.text for arg in args]
-        if any(arg.nullable for arg in args):
-            if node.name not in _BLANK_AS_ZERO:
-                raise _RefusedError(
-                    f"{node.name} of a value that may be BLANK: its BLANK behaviour is not "
-                    "documented (wrap the argument in COALESCE(x, 0) to translate it)"
-                )
-            texts = [
-                f"COALESCE({arg.text}, 0)" if arg.nullable else arg.text for arg in args
-            ]
+        nullable = any(arg.nullable for arg in args)
+        if nullable and node.name in _BLANK_AS_ZERO:
+            texts = [f"COALESCE({arg.text}, 0)" if arg.nullable else arg.text for arg in args]
+            nullable = False
+        elif nullable and node.name not in _BLANK_IN_BLANK_OUT:
+            raise _RefusedError(
+                f"{node.name} of a value that may be BLANK: its BLANK behaviour is not "
+                "documented (wrap the argument in COALESCE(x, 0) to translate it)"
+            )
         domain = _domain_refusal(node, variables)
         if domain is not None:
             raise _RefusedError(domain)
         text, precedence = render(texts, args)
-        return _Sql(text, precedence, False)
+        return _Sql(text, precedence, nullable)
 
     # --- text -------------------------------------------------------------------
 
@@ -1777,6 +1783,11 @@ _MATH_FUNCTIONS = {
 #: COALESCE(x, 0) rather than refused: Power BI gives ODD(BLANK()) = 1, checked in its DAX
 #: query view.
 _BLANK_AS_ZERO = frozenset(("ODD",))
+
+#: Math functions whose BLANK argument gives BLANK, as Power BI gives EVEN(BLANK()) = BLANK
+#: (ISBLANK True). The formula maps NULL to NULL, so a nullable argument is not wrapped, and
+#: the result is nullable. Not in _BLANK_AS_ZERO: EVEN(BLANK()) is not 0.
+_BLANK_IN_BLANK_OUT = frozenset(("EVEN",))
 
 #: Math functions refused for a semantic reason more specific than "not yet".
 _MATH_REFUSED = {
