@@ -164,3 +164,17 @@ def test_ambiguous_local_field() -> None:
         namespace.resolve_local_field(
             "orders", _column("AMOUNT"), dialect=PORTABLE_OSSIE_DIALECT
         )
+
+
+def test_dataset_metric_cannot_satisfy_a_field_reference() -> None:
+    namespace = OssieNamespace()
+    namespace.add_dataset_metric("orders", "total")
+    dialect = PORTABLE_OSSIE_DIALECT
+
+    result1 = namespace.resolve_field_ref("orders", "total")
+    result2 = namespace.resolve_local_field("orders", _column("total"), dialect=dialect)
+    result3 = namespace.resolve_column(_column("orders.total"), dialect=dialect)
+
+    assert result1 is None
+    assert result2 is None
+    assert result3 is None
