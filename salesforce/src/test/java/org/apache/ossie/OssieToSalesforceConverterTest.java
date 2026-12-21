@@ -475,7 +475,7 @@ class OssieToSalesforceConverterTest {
                 + "  - name: order_year\n    datatype: String\n    dimension:\n      is_time: false\n";
 
         ValidationException exception = assertThrows(ValidationException.class, () -> converter.convert(model));
-        assertTrue(exception.getMessage().contains("required property 'expression' not found"),
+        assertEquals("Schema validation failed:\n  - $.datasets[0].fields[1]: required property 'expression' not found",
                 exception.getMessage());
     }
 
