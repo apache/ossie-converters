@@ -29,6 +29,7 @@ ExportProblemCode = Literal[
     "is-time",
     "missing-datatype",
     "project-description",
+    "structured-source",
 ]
 """Codes for problems reported while converting Ossie to Hex."""
 
@@ -55,5 +56,8 @@ EXPORT_PROBLEM_SUMMARIES: dict[ExportProblemCode, str] = {
     "missing-datatype": "A datatype is required in Hex; a default was used.",
     "project-description": (
         "Project descriptions are not supported in Hex and were dropped."
+    ),
+    "structured-source": (
+        "Structured dataset sources are not supported in Hex; the dataset was omitted."
     ),
 }

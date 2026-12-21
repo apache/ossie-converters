@@ -372,7 +372,8 @@ class MetricExportIntegrationTest {
 
         ConversionException error = assertThrows(ConversionException.class, () -> converter.convert(input));
 
-        assertEquals("Metric 'opaque': no supported dialect; provide one of "
+        assertEquals("Metric 'opaque': no supported dialect; its OSSIE_SQL_2026 entry is opaque per the spec "
+                + "(apache/ossie#868) and is not used as SQL; provide one of "
                 + "top-level sql, TABLEAU, SNOWFLAKE, ANSI_SQL", error.getMessage());
     }
 

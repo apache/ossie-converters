@@ -279,7 +279,9 @@ field is exported to `semanticDimensions` or `semanticMeasurements`. A field rea
 its `TABLEAU` entry, then the top-level `sql` (portable `OSSIE_SQL_2026`), then its
 first dialect entry that is not `OSSIE_SQL_2026`. An `OSSIE_SQL_2026` entry is opaque
 (apache/ossie#868): a field whose only expression is one has no usable expression and
-is omitted with a warning. A calculated
+is omitted with a warning that says it has only an `OSSIE_SQL_2026` entry, which is not
+used as SQL. A field whose expression has neither `sql` nor a dialect entry is omitted with a warning
+that says it has neither `sql` nor a dialect expression. A calculated
 Tableau expression follows the converter's existing calculated-dimension path.
 A calculation in any other dialect is not translated, so the field is omitted and
 a warning names the field, its dataset and the dialect it was written in.
@@ -312,7 +314,8 @@ nothing, so the conversion fails instead of producing that model.
 Metrics select `TABLEAU`, then the top-level `sql` (the portable form, parsed as
 `OSSIE_SQL_2026`), then `SNOWFLAKE`, then `ANSI_SQL`, independent of entry order. An
 `OSSIE_SQL_2026` entry in `nonportable_dialects` is opaque and is never read, so a
-metric whose only expression is one fails with "no supported dialect". The selected
+metric whose only expression is one fails with "no supported dialect", and the message
+says that its `OSSIE_SQL_2026` entry is opaque and is not used as SQL. The selected
 expression is parsed and validated; an invalid preferred expression fails rather than
 falling back to another dialect. Duplicate selected dialect entries are errors.
 Successful conversion exports every declared metric.

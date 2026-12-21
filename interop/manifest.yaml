@@ -45,7 +45,7 @@ converters:
     native_format: lookml
     output: file
     fixtures: {}
-    import_skip: No native-to-Ossie importer is implemented in this converter.
+    import_skip: The current interop native format is LookML; BigQuery Property Graph DDL import is exercised separately in converter tests.
   cube:
     cwd: cube
     toolchain: uv

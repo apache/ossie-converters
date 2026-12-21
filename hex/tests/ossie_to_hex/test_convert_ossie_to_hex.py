@@ -828,3 +828,28 @@ def test_top_level_sql_is_read_ahead_of_dialect_entries(tmp_path: Path) -> None:
         "foo * 2",
         "foo + 1",
     ]
+
+
+def test_metric_reference_with_different_case(tmp_path: Path) -> None:
+    orders = Quick.dataset("orders", "public.orders", [("amount", "Integer", "amount")])
+    metrics = [
+        Quick.metric("uppercase_dataset", "Integer", "SUM(ORDERS.amount)"),
+        Quick.metric("uppercase_field", "Integer", "SUM(orders.AMOUNT)"),
+        Quick.metric("quoted", "Integer", 'SUM("ORDERS"."AMOUNT")'),
+    ]
+    sales = Quick.semantic_model("sales", [orders], metrics, [])
+    source = tmp_path / "model.yml"
+    data = sales.model_dump(mode="json", exclude_none=True)
+    source.write_text(dump_yaml(data), encoding="utf-8")
+
+    project, problems = convert_ossie_to_hex(source)
+
+    assert project is not None
+    model = project.resources[0]
+    assert isinstance(model, HexModel)
+    assert {measure.id: measure.func_sql for measure in model.measures} == {
+        "uppercase_dataset": "SUM(${amount})",
+        "uppercase_field": "SUM(${amount})",
+        "quoted": "SUM(${amount})",
+    }
+    assert problems_snapshot(problems, include_causes=True) == snapshot("")
