@@ -157,6 +157,12 @@ def _cmd_ossie_to_msi(args: argparse.Namespace) -> None:
     result = OssieToMSIConverter(dialect=OssieDialect(args.dialect)).convert(document)
     _print_issues(result.issues)
 
+    if args.strict_primary_entity and any(
+        issue.issue_type == ConverterIssueType.MISSING_PRIMARY_ENTITY for issue in result.issues
+    ):
+        print("Error: --strict-primary-entity prevented writing the manifest.", file=sys.stderr)
+        raise SystemExit(1)
+
     # PydanticSemanticManifest subclasses pydantic.v1.BaseModel, whose JSON
     # serializer is .json(), not the pydantic v2 .model_dump_json().
     output_path.write_text(
@@ -186,6 +192,11 @@ def main() -> None:
     ossie_to_msi.add_argument(
         "--dialect", choices=[d.value for d in OssieDialect], default=OssieDialect.ANSI_SQL.value,
         help="preferred expression dialect for the target warehouse (default: ANSI_SQL)",
+    )
+
+    ossie_to_msi.add_argument(
+        "--strict-primary-entity", action="store_true",
+        help="exit with status 1 before writing the manifest on MISSING_PRIMARY_ENTITY",
     )
 
     args = parser.parse_args()

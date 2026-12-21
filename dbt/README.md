@@ -80,7 +80,13 @@ Conversion issues (e.g. dropped CONVERSION or PRIVATE metrics) are printed as wa
 ossie-dbt ossie-to-msi -i semantic_model.yaml -o semantic_manifest.json
 ```
 
-Produces a `semantic_manifest.json` that metricflow can load.
+By default, the exporter writes the full manifest even when it warns that a
+model lost its primary entity. MetricFlow may then reject the whole manifest.
+
+Use `ossie-dbt ossie-to-msi --strict-primary-entity -i semantic_model.yaml -o semantic_manifest.json`
+to exit with status 1 on `MISSING_PRIMARY_ENTITY` without creating or overwriting
+the output file. Other warnings still allow export. This check does not validate
+the entire manifest or change the Python API.
 
 ### Help
 
