@@ -25,7 +25,7 @@ from ..hex import (
     HexMeasure,
     HexSql,
     HexVisibility,
-    hex_dimension_ref,
+    hex_ref,
 )
 from ..ossie import OssieDialectName
 from ..ossie.namespace import AmbiguousReference
@@ -189,7 +189,7 @@ def _convert_model_metric_expression(
                 f"Unable to resolve field {dataset_name}.{field_name} to a Hex ID"
             )
         if dataset_name == assignment.source:
-            ref = hex_dimension_ref(dimension_id)
+            ref = hex_ref(dimension_id)
             return exp.Var(this=ref)
         if assignment.relationship is None:
             raise ResolveError(
@@ -200,7 +200,7 @@ def _convert_model_metric_expression(
             raise ResolveError(
                 f"Relationship {assignment.relationship.name!r} has no Hex ID"
             )
-        ref = hex_dimension_ref(dimension_id, relation_id=relation_id)
+        ref = hex_ref(dimension_id, relation_id=relation_id)
         return exp.Var(this=ref)
 
     try:

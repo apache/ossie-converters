@@ -29,7 +29,7 @@ from ._brand import (
     HexResource,
     HexVisibility,
 )
-from .hex_sql import HexSql, hex_dimension_ref
+from .hex_sql import HexSql, hex_ref
 from .utils import is_temporal_hex_datatype
 
 __all__ = [
@@ -46,6 +46,6 @@ __all__ = [
     "HexResource",
     "HexSql",
     "HexVisibility",
-    "hex_dimension_ref",
+    "hex_ref",
     "is_temporal_hex_datatype",
 ]

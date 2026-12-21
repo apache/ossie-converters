@@ -17,7 +17,7 @@
 
 from inline_snapshot import snapshot
 
-from ossie_hex.hex import hex_dimension_ref
+from ossie_hex.hex import hex_ref
 from ossie_hex.ossie_to_hex.context import ExportContext
 from ossie_hex.ossie_to_hex.convert_ossie_dialect_expression import (
     convert_ossie_dialect_expression,
@@ -41,7 +41,8 @@ def test_converts_with_no_references() -> None:
 
     def resolve(column: exp.Column) -> exp.Expression:
         references.append((column.table, column.name))
-        return exp.Var(this=hex_dimension_ref(column.name, relation_id=column.table))
+        ref = hex_ref(column.name, relation_id=column.table)
+        return exp.Var(this=ref)
 
     result = convert_ossie_dialect_expression(
         dialect_expression,
@@ -63,7 +64,8 @@ def test_converts_with_one_qualified_reference() -> None:
 
     def resolve(column: exp.Column) -> exp.Expression:
         references.append((column.table, column.name))
-        return exp.Var(this=hex_dimension_ref(column.name, relation_id=column.table))
+        ref = hex_ref(column.name, relation_id=column.table)
+        return exp.Var(this=ref)
 
     result = convert_ossie_dialect_expression(
         dialect_expression,
@@ -86,7 +88,8 @@ def test_converts_with_many_qualified_references() -> None:
 
     def resolve(column: exp.Column) -> exp.Expression:
         references.append((column.table, column.name))
-        return exp.Var(this=hex_dimension_ref(column.name, relation_id=column.table))
+        ref = hex_ref(column.name, relation_id=column.table)
+        return exp.Var(this=ref)
 
     result = convert_ossie_dialect_expression(
         dialect_expression,
@@ -105,7 +108,8 @@ def test_resolver_receives_quoted_local_identifier() -> None:
 
     def resolve(column: exp.Column) -> exp.Expression:
         assert column.sql() == '"Order Amount"'
-        return exp.Var(this=hex_dimension_ref("amount_2"))
+        ref = hex_ref("amount_2")
+        return exp.Var(this=ref)
 
     result = convert_ossie_dialect_expression(expression, resolve=resolve, ctx=ctx)
 

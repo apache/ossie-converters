@@ -38,10 +38,10 @@ HexSql = Annotated[
 ]
 
 
-def hex_dimension_ref(
-    dimension_id: HexEntityId, *, relation_id: HexEntityId | None = None
+def hex_ref(
+    member_id: HexEntityId, *, relation_id: HexEntityId | None = None
 ) -> HexSql:
-    """Build a Hex SQL reference to a local dimension or a dimension on a relation."""
+    """Build a local or relation-qualified reference to a Hex dimension or measure."""
     if relation_id is None:
-        return f"${{{dimension_id}}}"
-    return f"${{{relation_id}.{dimension_id}}}"
+        return f"${{{member_id}}}"
+    return f"${{{relation_id}.{member_id}}}"

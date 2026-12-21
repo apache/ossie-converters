@@ -17,7 +17,7 @@
 
 from ossie import OssieMetric
 
-from ..hex import HexDataType, HexMeasure, HexSql, HexVisibility, hex_dimension_ref
+from ..hex import HexDataType, HexMeasure, HexSql, HexVisibility, hex_ref
 from ..util.parse_sql import exp
 from .context import ExportContext
 from .convert_ossie_datatype import convert_ossie_datatype
@@ -111,7 +111,7 @@ def _convert_dataset_metric_expression(
         if dimension_id is None:
             ctx.error(f"Unable to resolve field {dataset_name}.{column} to a Hex ID")
             return None
-        ref = hex_dimension_ref(dimension_id)
+        ref = hex_ref(dimension_id)
         return exp.Var(this=ref)
 
     return convert_ossie_dialect_expression(choice, resolve=resolve, ctx=ctx)
