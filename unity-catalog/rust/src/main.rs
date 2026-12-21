@@ -123,7 +123,9 @@ fn run(cli: Cli) -> Result<(), String> {
             let bundle = read_bundle(&input).map_err(|error| error.to_string())?;
             let token = token.or_else(|| std::env::var("UC_TOKEN").ok());
             let client = UnityCatalogClient::new(&uri, token);
-            deploy_bundle(&client, &bundle).map_err(|error| error.to_string())
+            deploy_bundle(&client, &bundle)
+                .map(|_| ())
+                .map_err(|error| error.to_string())
         }
     }
 }

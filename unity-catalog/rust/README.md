@@ -19,11 +19,12 @@
 
 # Apache Ossie Unity Catalog converter (Rust)
 
-Rust port of the Unity Catalog Open Source converter. The binary is
-`ossie-unity-catalog-rs`. Setup, conversion commands, and the dual-language
-layout are documented in [`../README.md`](../README.md).
+Rust is the single converter implementation. The binary is
+`ossie-unity-catalog-rs`. The Python package binds this crate through PyO3.
+Setup, conversion commands, and the converter layout are documented in
+[`../README.md`](../README.md).
 
-## Behavior shared with the Python port
+## Converter behavior
 
 Metric views read each dataset `source` directly. A string source or a
 `kind: table` source is accepted; other source kinds are rejected. The source
@@ -46,12 +47,16 @@ rewritten. Conversion targets Unity Catalog OSS `v0.8.0` catalogs, schemas,
 tables, and metric views. `/knowledge` conversion will follow once Unity
 Catalog releases those APIs.
 
+Export validates `CreateCatalog`, `CreateSchema`, and `CreateTable` payloads
+against the vendored Unity Catalog OSS `v0.8.0` OpenAPI document.
 `tests/server_rules.rs` covers the server create rules, dataset sources, the
 `0.1` member shape, dialect handling, column collisions, and delimited keys.
-The Python suite `tests/test_spec_round_trip.py` reverses the same documents
-with this binary and revalidates them with the pinned
-`ossie/validation/validate.py`.
+`tests/fixtures.rs` runs every shared fixture case. The Python suite
+`tests/test_spec_round_trip.py` reverses the same documents through the
+binding and revalidates them with the pinned `ossie/validation/validate.py`.
 
 ```bash
+cargo fmt --check
+cargo clippy --all-targets --locked -- -D warnings
 cargo test --locked
 ```

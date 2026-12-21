@@ -24,16 +24,16 @@ import os
 import sys
 from pathlib import Path
 
-from ossie_unity_catalog.bundle import read_bundle, write_bundle
-from ossie_unity_catalog.client import UnityCatalogClient, deploy_bundle
-from ossie_unity_catalog.convert import (
+from ossie_unity_catalog import (
     convert_ossie_to_unity_catalog,
     convert_unity_catalog_to_ossie,
+    dump_yaml,
+    read_bundle,
+    write_bundle,
 )
-from ossie_unity_catalog.document import dump_yaml
+from ossie_unity_catalog.client import UnityCatalogClient, deploy_bundle
 from ossie_unity_catalog.errors import ConversionError, UnityCatalogApiError
 from ossie_unity_catalog.options import ConvertOptions
-from ossie_unity_catalog.validate import validate_bundle
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -74,7 +74,6 @@ def main(argv: list[str] | None = None) -> int:
 def _run(args: argparse.Namespace) -> int:
     if args.command == "to-unity-catalog":
         result = convert_ossie_to_unity_catalog(args.input, options=_options(args))
-        validate_bundle(result.value)
         write_bundle(result.value, args.output)
         _print_warnings(result)
         return 0

@@ -21,8 +21,7 @@ from pathlib import Path
 
 import pytest
 
-from ossie_unity_catalog import ConvertOptions, convert_ossie_to_unity_catalog
-from ossie_unity_catalog.validate import validate_bundle
+from ossie_unity_catalog import ConvertOptions, convert_ossie_to_unity_catalog, validate_bundle
 
 
 def test_retail_compliance_fixture(retail_model):

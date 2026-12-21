@@ -19,8 +19,8 @@
 
 # Shared Unity Catalog converter fixtures
 
-`inputs/` holds the Ossie documents both language ports convert.
-`cases.yaml` lists the CLI commands the parity suites run.
+`inputs/` holds the Ossie documents the converter reads.
+`cases.yaml` lists the CLI commands the Rust fixture regression test runs.
 `vendor/unitycatalog/` holds the Unity Catalog OSS `v0.8.0` OpenAPI document
 used to check emitted payloads. `/knowledge` fixtures will follow once Unity
 Catalog releases those APIs.
@@ -28,8 +28,8 @@ Catalog releases those APIs.
 The shared cases convert with the default settings: metric views read each
 dataset `source`, and `EXTERNAL` dataset tables are omitted unless a case
 passes `--include-dataset-tables`. `inputs/field_metadata.ossie.yaml` checks
-that field `display_name` and `extended_metadata` survive the round trip in
-both ports. `inputs/composite_keys.ossie.yaml` checks that fields with no
+that field `display_name` and `extended_metadata` survive the round trip.
+`inputs/composite_keys.ossie.yaml` checks that fields with no
 description, including `buyer=key` and `acct,id`, stay without a description.
 `inputs/filtered_metric_view/bundle.json` is a Unity Catalog bundle whose
 `orders_metrics` view sets `filter: amount > 100`. Default reverse

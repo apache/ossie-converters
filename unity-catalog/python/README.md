@@ -19,12 +19,14 @@
 
 # Apache Ossie Unity Catalog converter (Python)
 
-Python reference implementation of the Unity Catalog Open Source converter.
-Setup, conversion commands, and the dual-language layout are documented in
+Thin PyO3/maturin binding over the Rust Unity Catalog converter. Setup,
+conversion commands, and the converter layout are documented in
 [`../README.md`](../README.md).
 
-## Behavior shared with the Rust port
+## Binding behavior
 
+Python translates arguments, results, warnings, and errors. Parsing,
+conversion, OpenAPI validation, serialization, and deployment run in Rust.
 Metric views read each dataset `source` directly. A string source or a
 `kind: table` source is accepted; other source kinds are rejected. The source
 tables are assumed to already exist in Unity Catalog. `--include-dataset-tables` is off
@@ -46,9 +48,9 @@ rewritten. Conversion targets Unity Catalog OSS `v0.8.0` catalogs, schemas,
 tables, and metric views. `/knowledge` conversion will follow once Unity
 Catalog releases those APIs.
 
-`tests/test_server_rules.py` covers the server create rules, dataset sources,
-the `0.1` member shape, dialect handling, column collisions, and delimited
-keys. `tests/test_spec_round_trip.py` revalidates every restored semantic
+`tests/test_cli.py`, `tests/test_client.py`, and `tests/test_packaging.py`
+exercise the Python CLI, the transport callback, and installed wheel and sdist
+builds. `tests/test_spec_round_trip.py` revalidates every restored semantic
 model with the pinned `ossie/validation/validate.py`.
 
 ```bash
