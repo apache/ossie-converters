@@ -209,6 +209,10 @@ another element renames the existing metric on the next import. When two clashin
 metrics belong to the same element, their order in the spec decides which one gets the
 higher suffix.
 
+Relationships follow the same rules, with the source dataset as the prefix and a
+`RELATIONSHIP_RENAMED` issue. A relationship that is dropped on import does not cause
+another one to be renamed.
+
 ## Column formats carry only a coarse datatype
 
 The spec has no column datatype — only a display `format`, and Sigma accepts two kinds,
