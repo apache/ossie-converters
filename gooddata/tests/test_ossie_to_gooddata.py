@@ -192,6 +192,21 @@ def test_omitted_datatype_keeps_role_default_without_warning(converter):
         converter({"name": "value"}, "orders")
 
 
+@pytest.mark.parametrize("date_kind", [None, "explicit", "legacy"])
+def test_export_rejects_structured_source_before_date_conversion(date_kind):
+    dataset = {
+        "name": "events",
+        "source": {"kind": "table", "identifier": ["shop", "public.events"]},
+        "fields": [_direct_field("day_value", datatype="Date", dimension={"is_time": bool(date_kind)})],
+    }
+    if date_kind == "explicit":
+        dataset["nonportable_extensions"] = [
+            {"vendor_name": "GOODDATA", "data": {"date_dimension": True}}
+        ]
+    with pytest.raises(ValueError, match="events.*source.*string"):
+        ossie_to_gooddata({"name": "model", "datasets": [dataset]})
+
+
 def test_temporal_datatype_does_not_turn_regular_dataset_into_date_instance():
     """Verify a temporal role does not imply GoodData's special date dataset kind."""
     model = {

@@ -178,6 +178,8 @@ def _convert_ossie_dataset(
     """Convert an Ossie dataset to a GoodData dataset or date instance."""
     ds_name = ds["name"]
     source = ds.get("source", ds_name)
+    if not isinstance(source, str):
+        raise ValueError(f"Dataset {ds_name!r} requires a source string for GoodData export")
 
     # Check if this is a date dimension via nonportable_extensions
     gd_ext = _get_gooddata_extension(ds)
