@@ -387,6 +387,28 @@ class TestOssieToMSIFieldClassification:
 
         assert str(exc_info.value) == expected_error
 
+    @pytest.mark.parametrize("target_keys", [[], ["buyer_id"], ["buyer_id", "market"]])
+    def test_composite_relationship_loss_is_reported_once(self, target_keys: list[str]) -> None:
+        columns = ["buyer_id", "market"]
+        doc = _ossie_doc(
+            datasets=[
+                _ossie_dataset("orders", fields=[_ossie_field(col) for col in columns]),
+                _ossie_dataset(
+                    "buyers",
+                    fields=[_ossie_field(col) for col in columns],
+                    unique_keys=[[key] for key in target_keys] or None,
+                ),
+            ],
+            relationships=[_ossie_relationship("buyer", "orders", "buyers", columns, columns)],
+        )
+
+        result = OssieToMSIConverter().convert(doc)
+        returned = MSIToOssieConverter().convert(result.output).output
+        assert sorted(rel.from_columns for rel in returned.relationships or []) == [[key] for key in target_keys]
+        assert [issue for issue in result.issues if issue.element_name == "buyer"] == [
+            ConverterIssue(ConverterIssueType.COMPOSITE_RELATIONSHIP_LOSS, "buyer")
+        ]
+
     def test_relationship_from_column_becomes_foreign_entity(self) -> None:
         doc = _ossie_doc(
             datasets=[
@@ -395,7 +417,9 @@ class TestOssieToMSIFieldClassification:
             ],
             relationships=[_ossie_relationship("r", "orders", "users", ["user_id"], ["user_id"])],
         )
-        orders_sm = OssieToMSIConverter().convert(doc).output.semantic_models[0]
+        result = OssieToMSIConverter().convert(doc)
+        assert not any(issue.issue_type == ConverterIssueType.COMPOSITE_RELATIONSHIP_LOSS for issue in result.issues)
+        orders_sm = result.output.semantic_models[0]
 
         assert len(orders_sm.entities) == 1
         assert orders_sm.entities[0].name == "user_id"
