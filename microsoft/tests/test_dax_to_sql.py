@@ -556,7 +556,7 @@ def test_translates_logic(dax, expected):
         ('IF([Total Sales] > 0, "High", 0)', "results of different types"),
         ('"a" = "b"', "two text literals"),
         ("ISBLANK([Total Sales]) + 1", "arithmetic or comparison on a boolean"),
-        ("IF(ISBLANK([Total Sales]), TRUE(), BLANK()) && TRUE()", "logical operand"),
+        ("[Total Sales] && TRUE()", "logical operand"),
         ("IF('Sales'[Amount] > 0, 1, 0)", "bare column reference"),
         ("COALESCE([Total Sales])", "at least two arguments"),
         ('IF("yes", 1, 0)', "is not a condition"),

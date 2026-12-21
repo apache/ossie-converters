@@ -755,11 +755,17 @@ on the aggregated table's own columns; `DIVIDE(a, b)`; `+`, `-` and `*` between 
 `BLANK + 5` is 5, `BLANK + BLANK` is BLANK); `/` by a non-zero literal; references to
 other measures; `VAR` / `RETURN`; and logic: `IF`, `SWITCH(TRUE, ...)`, `COALESCE`,
 `BLANK()`, `ISBLANK`, `TRUE` / `FALSE`, `AND` / `OR` / `NOT`, and comparisons (DAX
-compares a BLANK number as 0, so `BLANK = 0` is TRUE; strict `==` does not); and math
+compares a BLANK number as 0, so `BLANK = 0` is TRUE; strict `==` does not). A boolean that
+may be BLANK reads as FALSE in comparisons, `NOT`, `AND` / `OR` and conditions, as checked in
+Power BI: `Sales[Flag] = TRUE()` is `COALESCE(Sales.Flag, FALSE) = TRUE`, and a bare `Sales[Flag]` in
+`FILTER` is `COALESCE(Sales.Flag, FALSE)`. A boolean is compared with `=` and `<>` only, and
+only with TRUE, FALSE, `BLANK()` or another boolean; `<`, `>` and a comparison with a number
+stay DAX; and math
 functions (`ABS`, `SQRT`, `POWER`, `LOG`, `INT`, `TRUNC`, `ROUND`, `MOD`, `QUOTIENT`,
 trigonometry, ...) when their argument can never be BLANK, for example `ABS(COALESCE([Sales], 0))`,
-since what they return for BLANK is not documented. Their domains are checked as well:
-`SQRT` and `SQRTPI` need an argument known not to be negative (DAX returns an error for a negative number),
+since what they return for BLANK is not documented (`EVEN` and `ODD` are the exceptions, below).
+Their domains are checked as well: `SQRT` and `SQRTPI` need an argument known not to be negative
+(DAX returns an error for a negative number),
 `LN`, `LOG` and `LOG10` a positive one, and `POWER` a positive base or a positive whole-number
 exponent, because DAX documents no result for a negative base with a fractional exponent.
 "Known" means the sign follows from the expression: a literal, `ABS(...)`, or a variable bound
@@ -773,7 +779,7 @@ literal, `COALESCE(x, "")`, or, in a calculated column, a column the model decla
 (`BLANK() & BLANK()` is BLANK, not `""`), so a nullable operand is wrapped in
 `COALESCE(x, '')` and the result is guarded only when every operand may be BLANK. Numbers
 and dates stay refused, because DAX converts them to text by locale.
-Arithmetic and conditions take only numbers. A comparison takes numbers, or, for `=` and `<>`
+Arithmetic takes only numbers. A comparison takes numbers, booleans (see above), or, for `=` and `<>`
 only, text against a text literal: `IF(MAX('Customer'[Country]) = "DE", 1, 0)` is translated
 outside filters too, as `COALESCE(MAX(Customer.Country), '') ILIKE 'DE'`, case-insensitively as
 DAX compares text. `<`, `>` and comparisons of two text values stay DAX. `SUM`, `AVERAGE`, `MIN` and
@@ -792,7 +798,9 @@ the engine's collation, which the spec does not fix.
 More numeric functions: `EVEN` rounds away from zero to the nearest even integer, as DAX
 documents, as `2 * SIGN(x) * CEIL(CAST(ABS(x) AS DOUBLE) / 2)`; the division is forced to be
 true division, as for `MOD`, so an engine that truncates integer division does not give
-`EVEN(3)` = 2. `ODD(x)` rounds away from zero to the nearest odd integer, as DAX documents:
+`EVEN(3)` = 2. Power BI gives `EVEN(BLANK())` = BLANK, so a nullable argument is translated as
+it is: the formula maps NULL to NULL, and the result is nullable. `ODD(x)` rounds away from zero
+to the nearest odd integer, as DAX documents:
 `(CASE WHEN MOD(c, 2) = 1 THEN c ELSE c + 1 END) * CASE WHEN x < 0 THEN -1 ELSE 1 END` with
 `c = CEIL(ABS(x))`, so `ODD(0)` is 1 and `ODD(-0.4)` is -1. Power BI gives `ODD(BLANK())` = 1,
 since BLANK counts as 0, so a nullable argument is wrapped in `COALESCE(x, 0)` and translated. The

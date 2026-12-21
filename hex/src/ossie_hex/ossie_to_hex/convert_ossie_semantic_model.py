@@ -29,8 +29,8 @@ from .convert_ossie_model_metric import (
     convert_ossie_model_metric,
 )
 from .convert_ossie_namespace import (
-    finalize_ossie_namespace,
-    initialize_ossie_namespace,
+    finalize_hex_namespace,
+    initialize_hex_namespace,
 )
 from .convert_ossie_relationship import (
     analyze_ossie_relationship,
@@ -64,7 +64,7 @@ def convert_ossie_semantic_model(
 
     Returns the converted Hex project.
     """
-    initialize_ossie_namespace(ossie_semantic_model, ctx=ctx)
+    initialize_hex_namespace(ossie_semantic_model, ctx=ctx)
 
     with ctx.problem_scope("relationships"):
         for ossie_relationship in ossie_semantic_model.relationships or []:
@@ -78,7 +78,7 @@ def convert_ossie_semantic_model(
 
     build_assignments(ctx=ctx)
 
-    finalize_ossie_namespace(ossie_semantic_model, ctx=ctx)
+    finalize_hex_namespace(ossie_semantic_model, ctx=ctx)
 
     with ctx.problem_scope("datasets"):
         for ossie_dataset in ossie_semantic_model.datasets:
