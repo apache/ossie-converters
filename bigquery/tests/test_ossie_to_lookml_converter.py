@@ -1235,6 +1235,27 @@ class TestSourceDialects:
             view = convert_ossie_to_lookml(_model([_dataset("t", fields)]))
         assert "sql: 42 ;;" in view
 
+    @pytest.mark.parametrize("source", ["week", "WEEK"])
+    @pytest.mark.parametrize("alias_first", [True, False])
+    def test_quoted_datediff_matches_a_bare_column_in_fields_and_metrics(self, source, alias_first):
+        expr = 'DATEDIFF("week", start_date, DAY)'
+        alias = _field("event_date", expr=source)
+        span = _field("span", expr=expr)
+        fields = [alias, span] if alias_first else [span, alias]
+        fields.append(_field("start_date"))
+        dataset = _dataset("t", fields, metrics=[_metric("local_span", f"MAX({expr})")])
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            view = convert_ossie_to_lookml(_model([dataset], metrics=[_metric("max_span", f"MAX({expr})")]))
+        assert view.count("DATE_DIFF(${TABLE}.`week`, ${TABLE}.start_date, DAY)") == 3
+
+    def test_computed_expression_does_not_expose_a_bare_column_for_datediff(self):
+        fields = [_field("start_date"), _field("event_date", expr="COALESCE(week, start_date)"),
+                  _field("span", expr='DATEDIFF("week", start_date, DAY)')]
+        with pytest.warns(UserWarning, match="Skipping .*span.*ANSI_SQL.*DATEDIFF"):
+            view = convert_ossie_to_lookml(_model([_dataset("t", fields)]))
+        assert "dimension: span" not in view
+
     def test_ansi_datediff_quoted_first_field_in_a_scoped_metric(self):
         metric = _metric("span", 'MAX(DATEDIFF("week", start_date, DAY))')
         fields = [_field("start_date"), _field("week")]
