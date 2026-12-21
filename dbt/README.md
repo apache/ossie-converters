@@ -292,8 +292,8 @@ error. On export, normalized time spines are written to
   `sql`, then the first eligible entry. Both require SQLGlot-readable SQL.
   An `OSSIE_SQL_2026` entry in `nonportable_dialects` is opaque. A field or
   metric with only opaque or non-SQL entries is omitted with a warning.
-  With `ossie-to-msi --dialect POSTGRES`, weekday extraction in top-level
-  `sql` uses `ISODOW` for both `EXTRACT` and `DATE_PART`. When the same
+  With `ossie-to-msi --dialect POSTGRES`, `EXTRACT` and `DATE_PART` in top-level
+  `sql` use `ISODOW` for `DAYOFWEEK` and `DOY` for `DAYOFYEAR`. When the same
   expression contains unit-first `DATEADD` or `DATEDIFF`, the converter reads
   those calls in the portable dialect before rendering PostgreSQL. An explicit
   PostgreSQL expression still takes precedence.
