@@ -570,6 +570,8 @@ class OssieToMSIConverter:
         dataset: OssieDataset,
         ossie_sm: OssieSemanticModel,
     ) -> Tuple[PydanticSemanticModel, List[ConverterIssue]]:
+        if not isinstance(dataset.source, str):
+            raise ValueError(f"Dataset {dataset.name!r} requires a source string for dbt export")
         key_sets = self._build_key_sets(dataset, ossie_sm)
 
         entities: List[PydanticEntity] = []
