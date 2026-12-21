@@ -165,7 +165,10 @@ def main():
 
     if args.direction == "ossie2obml":
         converter = OssietoOBML(data, args.database, args.schema)
-        result = converter.convert()
+        try:
+            result = converter.convert()
+        except ValueError as exc:
+            parser.error(str(exc))
         warnings = converter.warnings
     else:
         converter = OBMLtoOssie(data, args.name, args.description, args.ai_instructions)

@@ -119,7 +119,11 @@ def _cmd_ossie_to_obml(args: argparse.Namespace) -> int:
     data = _load(args.input)
 
     converter = OssietoOBML(data, args.database, args.schema)
-    result = converter.convert()
+    try:
+        result = converter.convert()
+    except ValueError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 1
 
     _emit(result, args.output)
     _print_warnings(converter.warnings)
