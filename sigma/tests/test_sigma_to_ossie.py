@@ -48,7 +48,7 @@ def test_basic_datasets_fields_relationships_metrics():
         'IfNull([Amount], 0) - SumIf([Amount], [Status] = "refunded")'
     )
     assert net_dialects[OssieDialect.ANSI_SQL] == (
-        'COALESCE("AMOUNT", 0) - SUM(CASE WHEN "STATUS" = \'refunded\' THEN "AMOUNT" ELSE 0 END)'
+        'COALESCE("AMOUNT", 0) - SUM(CASE WHEN "STATUS" = \'refunded\' THEN "AMOUNT" END)'
     )
 
     assert model.description == "Orders and the customers who placed them"
