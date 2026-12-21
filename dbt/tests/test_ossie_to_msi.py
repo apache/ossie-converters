@@ -116,6 +116,67 @@ def test_relationship_warning_ignores_case_and_physical_names(target: str) -> No
     assert returned.relationships and len(returned.relationships) == 1
 
 
+@pytest.mark.parametrize("key", [None, "primary", "unique"])
+@pytest.mark.parametrize("cardinality", [None, "ManyToOne", "OneToMany", "OneToOne"])
+def test_warn_only_if_the_round_trip_changes_cardinality(key: str | None, cardinality: str | None) -> None:
+    profile = _ossie_dataset(
+        "profile",
+        fields=[_ossie_field("CUSTOMER_ID", expression="id")],
+        primary_key=["CUSTOMER_ID"] if key == "primary" else None,
+        unique_keys=[["CUSTOMER_ID"]] if key == "unique" else None,
+    )
+    account = _ossie_dataset("account", fields=[_ossie_field("customer_id")], primary_key=["customer_id"])
+    # A reversed OneToMany represents the same join as profile -> account, ManyToOne.
+    left, right = ("account", "profile") if cardinality == "OneToMany" else ("profile", "account")
+    link = _ossie_relationship("owner", left, right, ["customer_id"], ["customer_id"])
+    if cardinality:
+        link = link.model_copy(update={"cardinality": OssieCardinality(cardinality)})
+    doc = _ossie_doc(datasets=[profile, account], relationships=[link])
+
+    result = OssieToMSIConverter().convert(doc)
+    returned = MSIToOssieConverter().convert(result.output).output
+
+    assert returned.relationships and len(returned.relationships) == 1
+    relationship = returned.relationships[0]
+    if key:
+        assert relationship.cardinality is OssieCardinality.ONE_TO_ONE
+    else:
+        assert (relationship.from_dataset, relationship.to) == ("profile", "account")
+        assert relationship.cardinality in (None, OssieCardinality.MANY_TO_ONE)
+    if (cardinality == "OneToOne") != bool(key):
+        assert [(issue.issue_type.value, issue.element_name) for issue in result.issues] == [
+            ("RELATIONSHIP_CARDINALITY_CHANGED", "owner")
+        ]
+    else:
+        assert result.issues == []
+
+
+def test_warn_on_the_join_that_adds_a_second_path_to_country() -> None:
+    doc = _ossie_doc(
+        datasets=[
+            _ossie_dataset(
+                name, fields=[_ossie_field("customer_id"), _ossie_field("country_id")], primary_key=["customer_id"]
+            )
+            for name in ("profile", "account")
+        ] + [_ossie_dataset("country", fields=[_ossie_field("country_id")], primary_key=["country_id"])],
+        relationships=[
+            _ossie_relationship("owner", "profile", "account", ["customer_id"], ["customer_id"]),
+            _ossie_relationship("home", "profile", "country", ["country_id"], ["country_id"]),
+            _ossie_relationship("billing", "account", "country", ["country_id"], ["country_id"]),
+        ],
+    )
+
+    result = OssieToMSIConverter().convert(doc)
+    returned = MSIToOssieConverter().convert(result.output).output
+
+    assert result.issues == [ConverterIssue(ConverterIssueType.RELATIONSHIP_CARDINALITY_CHANGED, "owner")]
+    assert {(r.from_dataset, r.to, r.cardinality) for r in returned.relationships or []} == {
+        ("account", "profile", OssieCardinality.ONE_TO_ONE),
+        ("account", "country", None),
+        ("profile", "country", None),
+    }
+
+
 def test_warn_once_for_each_mismatched_relationship() -> None:
     doc = _ossie_doc(
         datasets=[
@@ -518,7 +579,10 @@ class TestOssieToMSIFieldClassification:
         expected = {("orders", "people"), ("buyers", "people")}
         if unique:
             assert pairs == expected | {("orders", "buyers")}
-            assert result.issues == []
+            # The direct join survives, but the unique buyer key makes buyer_person one-to-one.
+            assert result.issues == [
+                ConverterIssue(ConverterIssueType.RELATIONSHIP_CARDINALITY_CHANGED, "buyer_person")
+            ]
         else:
             assert pairs == expected
             control = converter.convert(doc.model_copy(update={"relationships": links}))

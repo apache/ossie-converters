@@ -63,6 +63,28 @@ def test_ossie_to_msi_writes_valid_manifest_json(tmp_path: Path, monkeypatch: py
     assert "metrics" in manifest
 
 
+def test_ossie_to_msi_warns_when_a_join_becomes_one_to_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    document = _ossie_doc(
+        datasets=[
+            _ossie_dataset(name, fields=[_ossie_field("id")], primary_key=["id"])
+            for name in ("profile", "account")
+        ],
+        relationships=[_ossie_relationship("owner", "profile", "account", ["id"], ["id"])],
+    )
+    source = tmp_path / "model.yaml"
+    output = tmp_path / "manifest.json"
+    source.write_text(document.to_ossie_yaml())
+
+    _run_cli(["ossie-to-msi", "-i", str(source), "-o", str(output)], monkeypatch)
+
+    assert capsys.readouterr().err.count("[WARNING] RELATIONSHIP_CARDINALITY_CHANGED: owner ") == 1
+    assert [m["entities"][0]["type"] for m in json.loads(output.read_text())["semantic_models"]] == [
+        "primary", "primary"
+    ]
+
+
 def test_ossie_to_msi_names_the_unmatched_relationship(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
