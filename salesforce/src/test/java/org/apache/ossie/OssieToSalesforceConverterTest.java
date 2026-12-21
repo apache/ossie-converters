@@ -367,6 +367,52 @@ class OssieToSalesforceConverterTest {
     }
 
     @Test
+    void fieldWithOnlyAnOpaqueOssieEntryIsOmittedWithAWarningThatNamesTheOpaqueCase() {
+        Map<String, Object> ossieField = Map.of(
+                "name", "opaque_plain",
+                "dimension", Map.of(),
+                "expression", Map.of("nonportable_dialects", List.of(
+                        Map.of("dialect", "OSSIE_SQL_2026", "expression", "YEAR(order_date)"))));
+
+        assertEquals("Field 'opaque_plain' in dataset 'Orders' has only an OSSIE_SQL_2026 entry, which is opaque "
+                + "per the spec (apache/ossie#868) and is not used as SQL, so export cannot translate it; "
+                + "omitting the field", omittedFieldWarning(ossieField));
+    }
+
+    @Test
+    void fieldWithNoExpressionKeepsTheNeitherSqlNorDialectWarning() {
+        Map<String, Object> ossieField = Map.of("name", "bare", "dimension", Map.of(), "expression", Map.of());
+
+        assertEquals("Field 'bare' in dataset 'Orders' has neither sql nor a dialect expression, so "
+                + "export cannot translate it; omitting the field", omittedFieldWarning(ossieField));
+    }
+
+    /** Exports one field of dataset Orders, asserts the field is omitted, and returns its single warning. */
+    private String omittedFieldWarning(Map<String, Object> ossieField) {
+        Map<String, Object> sfDataObject = new LinkedHashMap<>(Map.of("apiName", "Orders"));
+        Map<String, Object> outputData = new LinkedHashMap<>(
+                Map.of("semanticDataObjects", new ArrayList<>(List.of(sfDataObject))));
+
+        Logger fieldLogger = (Logger) LoggerFactory.getLogger(FieldMappingHandler.class);
+        ListAppender<ILoggingEvent> warnings = new ListAppender<>();
+        warnings.start();
+        fieldLogger.addAppender(warnings);
+        try {
+            exportSingleField(ossieField, outputData);
+        } finally {
+            fieldLogger.detachAppender(warnings);
+        }
+
+        assertNull(sfDataObject.get("semanticDimensions"), "the field should be omitted");
+        List<String> reported = warnings.list.stream()
+                .filter(event -> event.getLevel() == Level.WARN)
+                .map(ILoggingEvent::getFormattedMessage)
+                .toList();
+        assertEquals(1, reported.size(), "the omitted field should be reported once: " + reported);
+        return reported.get(0);
+    }
+
+    @Test
     void testFieldWithoutExpressionIsRefusedByNameInsteadOfDereferencingIt() {
         // The Ossie schema requires `expression` on every field, and convert() validates input first,
         // so this is reached only by calling the step directly. Both an absent key and an explicit
@@ -419,35 +465,6 @@ class OssieToSalesforceConverterTest {
     }
 
     @Test
-    void testEmptyExpressionKeepsItsNeitherWarningAndIsOmitted() {
-        // Guard: `expression: {}` was already warned and omitted. The schema forbids it as well, but
-        // that behaviour is kept unchanged here.
-        Map<String, Object> ossieField = Map.of("name", "order_year", "dimension", Map.of(),
-                "expression", Map.of());
-        Map<String, Object> sfDataObject = new LinkedHashMap<>(Map.of("apiName", "Orders"));
-        Map<String, Object> outputData = new LinkedHashMap<>(
-                Map.of("semanticDataObjects", new ArrayList<>(List.of(sfDataObject))));
-
-        Logger fieldLogger = (Logger) LoggerFactory.getLogger(FieldMappingHandler.class);
-        ListAppender<ILoggingEvent> warnings = new ListAppender<>();
-        warnings.start();
-        fieldLogger.addAppender(warnings);
-        try {
-            exportSingleField(ossieField, outputData);
-        } finally {
-            fieldLogger.detachAppender(warnings);
-        }
-
-        List<String> reported = warnings.list.stream()
-                .filter(event -> event.getLevel() == Level.WARN)
-                .map(ILoggingEvent::getFormattedMessage)
-                .toList();
-        assertEquals(List.of("Field 'order_year' in dataset 'Orders' has neither sql nor a dialect expression, "
-                + "so export cannot translate it; omitting the field"), reported);
-        assertNull(sfDataObject.get("semanticDimensions"), "the field should be omitted");
-    }
-
-    @Test
     void testFieldWithoutExpressionIsRejectedBySchemaBeforeAnyHandlerRuns() {
         // Guard for the layer above the handler: convert() validates the input against the schema,
         // so a field without `expression` never reaches the step through the public entry point.
@@ -492,6 +509,7 @@ class OssieToSalesforceConverterTest {
         assertEquals("Metric 'total_revenue': missing expression.sql and expression.nonportable_dialects; "
                 + "provide one of top-level sql, TABLEAU, SNOWFLAKE, ANSI_SQL", exception.getMessage());
     }
+
 
     /**
      * Converts {@code ossieModel}, adding every warning {@link FieldMappingHandler} reported

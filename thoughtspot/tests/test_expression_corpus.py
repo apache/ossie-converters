@@ -151,6 +151,22 @@ TRANSLATES_CORRECTLY = {
         "cumulative_sum ( [D::amount] , [D::d] )",
     # Not strpos: strpos lowercases both sides.
     "POSITION('a' IN str)": "sql_int_op ( \"POSITION({0} IN {1})\" , 'a' , [D::str] )",
+    # A parenthesized NOT is a value, so a value slot takes it.
+    "x = (NOT a)": "[D::x] = ( not ( [D::a] ) )",
+    "x IS DISTINCT FROM (NOT a)":
+        "if ( isnull ( [D::x] ) and isnull ( ( not ( [D::a] ) ) ) ) then false else "
+        "if ( isnull ( [D::x] ) or isnull ( ( not ( [D::a] ) ) ) ) then true else "
+        "[D::x] != ( not ( [D::a] ) )",
+    "COALESCE(NOT a, FALSE)": "ifnull ( (not ( [D::a] )) , false )",
+    "MOD(NOT flag, 2)": 'sql_double_op ( "MOD({0}, {1})" , (not ( [D::flag] )) , 2 )',
+    # Identifiers: a doubled quote, and names outside ASCII.
+    '""""': '[D::"]',
+    "café": "[D::café]",
+    "größe": "[D::größe]",
+    '"café"': "[D::café]",
+    # A frame with one bound ends at the current row.
+    "SUM(x) OVER (ORDER BY x ROWS CURRENT ROW)": "moving_sum ( [D::x] , 0 , 0 , [D::x] )",
+    "SUM(x) OVER (ORDER BY x ROWS 2 PRECEDING)": "moving_sum ( [D::x] , 2 , 0 , [D::x] )",
 }
 
 # Run the comparison cases from apache/ossie#1038 and apache/ossie#1055
@@ -255,6 +271,17 @@ def test_chained_predicates_are_reported(expr):
     assert issue.object_ref == "metric:probe"
 
 
+@pytest.mark.parametrize("expr, expected", [
+    ("'+ not'", "'+ not'"),
+    ('"- NOT"', "[D::- NOT]"),
+    ("a - nota", "[D::a] - [D::nota]"),
+    ("1 + (NOT a)", "1 + ( not ( [D::a] ) )"),
+])
+def test_an_operator_before_not_is_refused_only_outside_quotes(expr, expected):
+    """The text rule behind `1 + NOT a` reads neither quotes nor a longer name."""
+    assert _translate(expr) == expected
+
+
 def test_the_corpus_is_present_and_the_expected_size():
     """Guards every test below, which iterate over the corpus and would pass
     vacuously against an empty or missing one."""
@@ -262,9 +289,10 @@ def test_the_corpus_is_present_and_the_expected_size():
     valid, invalid = _load("valid.txt"), _load("invalid.txt")
     comparisons = COMPARISONS.keys() & set(valid)
     assert (len(valid), len(invalid), len(comparisons)) in {
-        (66, 25, 0),   # Current pin
+        (66, 25, 0),   # Before apache/ossie#1038
         (78, 32, 11),  # apache/ossie#1038
         (80, 35, 13),  # IN list cases in apache/ossie#1055
+        (94, 67, 13),  # Current pin, apache/ossie@7a4b084
     }
 
 
