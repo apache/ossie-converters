@@ -39,7 +39,7 @@ Usage:
 import warnings
 
 import yaml
-from sqlglot import exp, parse_one
+from sqlglot import exp, parse_one, tokenize
 from sqlglot.errors import ParseError, TokenError
 
 from ._common import (
@@ -250,15 +250,35 @@ def _split_table_counts(entries, table, fields):
             lifted.append(entry)
             continue
 
-        # Dataset metrics use single-part field names. Preserve the original
-        # SQL text when no table qualifier needs to be removed.
+        # Rendering the tree can turn COUNT(*) FILTER into COUNT_IF and
+        # move the metric out of this dataset on the next import.
         qualified = [col for col in tree.find_all(exp.Column) if col.table]
         if qualified:
-            for column in qualified:
-                column.set("table", None)
-            entry = {**entry, "expr": tree.sql(dialect="snowflake")}
+            expr = _remove_count_qualifiers(entry["expr"], qualified)
+            if expr is None:
+                warnings.warn(f"[metric '{name}' on table '{table}'] cannot locate the table qualifier; keeping model scope")
+                lifted.append(entry)
+                continue
+            entry = {**entry, "expr": expr}
         local.append(_convert_named_expr(entry, "metric"))
     return local, lifted
+
+
+def _remove_count_qualifiers(expr, columns):
+    """Remove only the table and dot tokens, preserving literals, comments and spacing."""
+    starts = {col.this.meta.get("start") for col in columns}
+    tokens = tokenize(expr, read="snowflake")
+    pieces = []
+    offset = 0
+    for table, dot, field in zip(tokens, tokens[1:], tokens[2:]):
+        if field.start in starts and dot.text == ".":
+            pieces.extend((expr[offset:table.start], expr[table.end + 1:dot.start]))
+            offset = dot.end + 1
+            starts.remove(field.start)
+    if starts:
+        return None
+    pieces.append(expr[offset:])
+    return "".join(pieces)
 
 
 def _count_scope_conflict(tree, name, table, field_names, referenced_by):

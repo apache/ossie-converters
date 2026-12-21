@@ -548,6 +548,28 @@ class TestTableCounts:
         assert metric["description"] == "All rows"
         assert metric["expression"]["nonportable_dialects"][0]["expression"] == expr
 
+    @pytest.mark.parametrize("expression, expected", [
+        ("COUNT(*) FILTER (WHERE customers.col1 = 'A')", "COUNT(*) FILTER (WHERE col1 = 'A')"),
+        ('count(1) filter (where "customers"."col1" is null)', 'count(1) filter (where "col1" is null)'),
+        ("COUNT(*) FILTER (WHERE Customers.col1 = 'customers.col1' OR customers.col1 IS NULL)",
+         "COUNT(*) FILTER (WHERE col1 = 'customers.col1' OR col1 IS NULL)"),
+        ("COUNT(*) FILTER (WHERE /* customers.col1 */ customers.col1 = '雪')",
+         "COUNT(*) FILTER (WHERE /* customers.col1 */ col1 = '雪')"),
+        ("COUNT(*) FILTER (WHERE customers /* . */ .col1 = 'A')",
+         "COUNT(*) FILTER (WHERE  /* . */ col1 = 'A')"),
+        ("SUM(customers.col1) / NULLIF(COUNT(*), 0)", "SUM(col1) / NULLIF(COUNT(*), 0)"),
+    ])
+    def test_qualified_count_round_trip_removes_only_the_qualifier(self, expression, expected):
+        model = _minimal_snowflake()
+        model["tables"][0].update(name="customers", metrics=[{"name": "n", "expr": expression}])
+        for _ in range(2):
+            result = _silently(_convert, model)
+            assert "metrics" not in result
+            metric, = result["datasets"][0]["metrics"]
+            assert metric["expression"]["nonportable_dialects"][0]["expression"] == expected
+            model = yaml.safe_load(convert_ossie_to_snowflake(yaml.dump(result)))
+            assert model["tables"][0]["metrics"][0]["expr"] == expected
+
     @pytest.mark.parametrize("expr", ["COUNT(*)", "COUNT(1)"])
     def test_count_round_trips_with_the_same_name_on_each_table_and_the_model(self, expr):
         count = {"name": "n", "expr": expr}
