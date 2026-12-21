@@ -2079,3 +2079,12 @@ def test_legacy_portable_entry_follows_the_sdk():
     result = OssieToLightdashConverter(OssieDialect.BIGQUERY).convert(document)
     expected = "LOWER(status)" if hasattr(OssieDialect, "OSSIE_SQL_2026") else "UPPER(status)"
     assert _column(_model(result.output, "orders"), "status")["meta"]["dimension"]["sql"] == expected
+
+
+@pytest.mark.parametrize("method", ["convert", "convert_models"])
+def test_structured_source_is_rejected_in_both_export_formats(method):
+    raw = _document().model_dump(mode="json", by_alias=True, exclude_none=True)
+    raw["datasets"][0]["source"] = {"kind": "table", "identifier": ["marts", "sales.orders"]}
+    document = OssieSemanticModel.model_validate(raw)
+    with pytest.raises(ValueError, match="orders.*source.*string"):
+        getattr(OssieToLightdashConverter(), method)(document)
