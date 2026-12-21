@@ -2840,7 +2840,8 @@ class TestJoinedFilterReferences:
 
         assert rendered == expected
 
-    def test_reference_stays_unresolved_when_two_models_have_the_entity_as_key(self) -> None:
+    def test_reference_stays_unresolved_when_a_second_model_keyed_on_the_entity_declares_it(self) -> None:
+        # customers_snapshot is a copy of customers, so both declare region.
         metric = _metric_with_agg(
             "filtered_revenue",
             AggregationType.SUM,
@@ -2854,6 +2855,48 @@ class TestJoinedFilterReferences:
         assert _expression_text(_ossie_metrics(result)[0].expression) == (
             "SUM(CASE WHEN customer_id__region = 'EMEA' THEN orders.amount END)"
         )
+
+    @staticmethod
+    def _with_segments(*names: str) -> dict:
+        # A second model keyed on customer_id, as dbt projects often spread a customer's attributes.
+        segments = semantic_model_with_guaranteed_meta(
+            name="customer_segments",
+            entities=[_entity("customer_id")],
+            dimensions=[_dimension(name) for name in names],
+        )
+        return {model.name: model for model in (*TestJoinedFilterReferences._models(), segments)}
+
+    @pytest.mark.parametrize(
+        ("reference", "expected"),
+        [
+            # Each name belongs to one of the models keyed on customer_id, which MetricFlow joins for it.
+            ("customer_id__region", "customers.region"),
+            ("customer_id__segment", "customer_segments.segment"),
+            # No model keyed on customer_id declares it: the reference stays as MetricFlow wrote it.
+            ("customer_id__tier", "customer_id__tier"),
+        ],
+    )
+    def test_reference_resolves_to_the_one_model_keyed_on_the_entity_that_declares_it(
+        self, reference: str, expected: str
+    ) -> None:
+        models = self._with_segments("segment")
+
+        rendered = _render_filter_template(f"{{{{ Dimension('{reference}') }}}} = 'x'", models["orders"], models)
+
+        assert rendered == f"{expected} = 'x'"
+
+    @pytest.mark.parametrize("name", ["region", "Region"])
+    def test_reference_stays_unresolved_when_two_models_keyed_on_the_entity_declare_it(self, name: str) -> None:
+        # MetricFlow cannot plan customer_id__region when two of the joinable models declare it.
+        models = self._with_segments(name, "segment")
+
+        rendered = _render_filter_template(
+            "{{ Dimension('customer_id__region') }} = 'x' AND {{ Dimension('customer_id__segment') }} = 'y'",
+            models["orders"],
+            models,
+        )
+
+        assert rendered == "customer_id__region = 'x' AND customer_segments.segment = 'y'"
 
     @pytest.mark.parametrize("entity", ["page", "previous_page"])
     def test_reference_stays_unresolved_when_two_entities_reach_the_same_model(self, entity: str) -> None:
@@ -2884,6 +2927,33 @@ class TestJoinedFilterReferences:
 
         assert f"{entity}__is_homepage IS TRUE" in _expression_text(_ossie_metrics(result)[0].expression)
         assert "pages.is_homepage" not in _expression_text(_ossie_metrics(result)[0].expression)
+
+    @pytest.mark.parametrize("entity", ["customer", "buyer"])
+    def test_reference_stays_unresolved_when_a_shared_entity_also_reaches_the_model(self, entity: str) -> None:
+        # customers is reached through buyer and through customer, which customer_segments keys on too:
+        # customers.region would not say which of the two joins the filter went through.
+        orders = semantic_model_with_guaranteed_meta(
+            name="orders",
+            entities=[_entity("customer", EntityType.FOREIGN), _entity("buyer", EntityType.FOREIGN)],
+            dimensions=[_dimension("channel")],
+        )
+        customers = semantic_model_with_guaranteed_meta(
+            name="customers",
+            entities=[_entity("customer"), _entity("buyer", EntityType.UNIQUE)],
+            dimensions=[_dimension("region")],
+        )
+        segments = semantic_model_with_guaranteed_meta(
+            name="customer_segments", entities=[_entity("customer")], dimensions=[_dimension("spend_band")]
+        )
+        models = {model.name: model for model in (orders, customers, segments)}
+
+        rendered = _render_filter_template(
+            f"{{{{ Dimension('{entity}__region') }}}} = 'x' AND {{{{ Dimension('customer__spend_band') }}}} = 'y'",
+            orders,
+            models,
+        )
+
+        assert rendered == f"{entity}__region = 'x' AND customer_segments.spend_band = 'y'"
 
     def test_reference_stays_unresolved_when_the_aggregated_value_is_a_constant(self) -> None:
         # SUM(CASE WHEN customers.region = 'EMEA' THEN 1 END) names only customers, so it would count customers.

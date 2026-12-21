@@ -391,6 +391,7 @@ class OssieToMSIConverter:
             ):
                 relationships_to.setdefault(relationship.from_dataset, []).append(relationship)
         entity_to = {}
+        shared_key: Dict[str, List[str]] = {}
         for related, found in relationships_to.items():
             target = by_name.get(related)
             if len(found) != 1 or target is None:
@@ -429,15 +430,15 @@ class OssieToMSIConverter:
                 ) != 1:
                     continue
                 entity = target_entity = entity.lower()
-            if (
-                entity is not None
-                and entity == target_entity
-                and [ds.name for ds in datasets if ds.name != main and entity.lower() in key_entities(ds)]
-                == [related]
-            ):
+            if entity is None or entity != target_entity:
+                continue
+            key_holders = [ds.name for ds in datasets if ds.name != main and entity.lower() in key_entities(ds)]
+            if related in key_holders:
                 # A declared key may have been skipped during field conversion.
                 if (main, entity.casefold()) in exported.entities and (related, entity.casefold()) in exported.entities:
                     entity_to[related] = entity
+                    # Other datasets keyed on the same entity; a filter dimension one of them also has is ambiguous.
+                    shared_key[related] = [name for name in key_holders if name != related]
 
         def conjuncts(node: exp.Expression) -> List[exp.Expression]:
             node = node.unnest()
@@ -482,6 +483,13 @@ class OssieToMSIConverter:
                     else:
                         return None
                 elif column.table in entity_to:
+                    # MetricFlow cannot tell which of several datasets keyed on the entity this dimension belongs to.
+                    if any(
+                        name.lower() == dimension
+                        for table, name in exported.dimensions
+                        if table in shared_key[column.table]
+                    ):
+                        return None
                     entity = entity_to[column.table].lower()
                     reference = (
                         "{{ TimeDimension('%s__%s', 'day') }}" % (entity, dimension)

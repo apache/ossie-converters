@@ -138,12 +138,16 @@ uses the default `ManyToOne` direction.
 
 A metric filter that reaches another semantic model through an entity, such as
 `{{ Dimension('customer_id__region') }}`, resolves to that model's dataset
-(`customers.region`) when exactly one other semantic model has the entity as its
-primary, unique or natural key, the metric's model reaches that model through no other
+(`customers.region`) when that model is the only other semantic model that has the entity
+as its primary, unique or natural key and declares the dimension (in MetricFlow's
+lowercase spelling), the metric's model reaches that model through no other
 entity (`pages.is_homepage` would not say whether `page__is_homepage` or
 `previous_page__is_homepage` was meant), and the metric aggregates a column rather than a
 constant (`SUM(1)` names no column of its own dataset, so it would count the related
-one's rows); otherwise it is left as written.
+one's rows); otherwise it is left as written. Several models can therefore share an
+entity, as `customers` and `customer_segments` share `customer_id`, as long as each
+dimension name belongs to one of them; MetricFlow cannot resolve a name that two of them
+declare, so the export leaves it as written.
 `{{ TimeDimension('metric_time', 'day') }}` resolves to the metric's aggregation time
 dimension, and a time dimension referenced at its own granularity to its field; a date
 part (`.date_part('day')`) is left as written. A
@@ -274,7 +278,7 @@ error. On export, normalized time spines are written to
   the dependent metric is skipped with an `UNSUPPORTED_METRIC_EXPRESSION` warning.
   The join must use one column with the same name on both sides, the related dataset's primary or
   unique key (key columns match field names case-insensitively, as for entities), and
-  no other dataset keys on that entity, e.g.
+  no other dataset keyed on that entity may have a dimension of the same name, e.g.
   `customers.region = 'EMEA'` becomes `{{ Dimension('customer_id__region') }} = 'EMEA'`.
   MetricFlow applies the filter in `WHERE`. If the condition contains an aggregate
   or window function at that query level, the converter skips the metric with
@@ -287,8 +291,8 @@ error. On export, normalized time spines are written to
   returned with 0 (`COUNT`) or NULL; every other group and the total are unchanged. Each such
   metric is reported with `FILTER_GROUP_SEMANTICS_LOSS`. MetricFlow lowercases entity
   names when loading a manifest. Join fields that differ only in case must each
-  resolve to one field. A third dataset keyed on `CUSTOMER_ID` makes a filter
-  through `customer_id` ambiguous. Entity and dimension names in these filters use
+  resolve to one field. A third dataset keyed on `CUSTOMER_ID` with a `region` field makes a
+  filter on `region` through `customer_id` ambiguous. Entity and dimension names in these filters use
   MetricFlow's lowercase spelling. A filter is skipped with its metric if two
   fields would give it the same entity or dimension name, even on an exact match.
   A sole unknown qualifier is accepted as an alias only in a single-dataset

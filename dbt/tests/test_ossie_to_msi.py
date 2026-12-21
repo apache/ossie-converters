@@ -3381,6 +3381,91 @@ class TestJoinedFilterConditions:
         assert again is not None
         assert again.filter == metric.filter
 
+    @staticmethod
+    def _shared_key_doc(*, from_main: bool, consent_fields: tuple = ("email_consent",)):
+        # Three datasets keyed on `customer`, as dbt projects often spread a customer's attributes.
+        customers = _ossie_dataset(
+            "customers",
+            fields=[_ossie_field("customer"), _ossie_field("city"), _ossie_field("signed_up_on", is_time=True)],
+            primary_key=["customer"],
+            nonportable_extensions=[
+                OssieNonportableExtension(vendor_name="DBT", data={"defaults": {"agg_time_dimension": "signed_up_on"}})
+            ],
+        )
+        segments = _ossie_dataset(
+            "customer_segments",
+            fields=[_ossie_field("customer"), _ossie_field("spend_band")],
+            primary_key=["customer"],
+            nonportable_extensions=[],
+        )
+        consent = _ossie_dataset(
+            "customer_consent",
+            fields=[_ossie_field("customer"), *(_ossie_field(name) for name in consent_fields)],
+            primary_key=["customer"],
+            nonportable_extensions=[],
+        )
+        ends = ("customers", "customer_segments") if from_main else ("customer_segments", "customers")
+        relationships = [
+            _ossie_relationship("segments", *ends, ["customer"], ["customer"]),
+            _ossie_relationship("consent", "customer_consent", "customers", ["customer"], ["customer"]),
+        ]
+        return _ossie_doc(
+            datasets=[customers, segments, consent],
+            metrics=[
+                _ossie_metric(
+                    "high_spend_customers",
+                    "COUNT(CASE WHEN customer_segments.spend_band = 'high' THEN customers.customer END)",
+                )
+            ],
+            relationships=[r.model_copy(update={"cardinality": OssieCardinality.ONE_TO_ONE}) for r in relationships],
+        )
+
+    @pytest.mark.parametrize("from_main", [False, True])
+    def test_filter_through_an_entity_several_datasets_key_on(self, from_main: bool) -> None:
+        # Only customer_segments has spend_band, so MetricFlow joins it for customer__spend_band.
+        result = OssieToMSIConverter().convert(self._shared_key_doc(from_main=from_main))
+
+        metric = next(m for m in result.output.metrics if m.name == "high_spend_customers")
+        assert [f.where_sql_template for f in metric.filter.where_filters] == [
+            "{{ Dimension('customer__spend_band') }} = 'high'"
+        ]
+        assert ConverterIssue(ConverterIssueType.FILTER_GROUP_SEMANTICS_LOSS, "high_spend_customers") in result.issues
+        # dbt -> Ossie resolves the reference to customer_segments again, and the filter comes back unchanged.
+        again = OssieToMSIConverter().convert(MSIToOssieConverter().convert(result.output).output)
+        metric = next(m for m in again.output.metrics if m.name == "high_spend_customers")
+        assert [f.where_sql_template for f in metric.filter.where_filters] == [
+            "{{ Dimension('customer__spend_band') }} = 'high'"
+        ]
+        assert not SemanticManifestValidator().validate_semantic_manifest(again.output).errors
+
+    @pytest.mark.parametrize("from_main", [False, True])
+    @pytest.mark.parametrize("name", ["spend_band", "Spend_Band"])
+    def test_dimension_that_two_datasets_keyed_on_the_entity_declare_is_dropped(
+        self, from_main: bool, name: str
+    ) -> None:
+        # MetricFlow cannot plan customer__spend_band when two of the joinable models declare it.
+        doc = self._shared_key_doc(from_main=from_main, consent_fields=("email_consent", name))
+
+        result = OssieToMSIConverter().convert(doc)
+
+        assert not any(m.name == "high_spend_customers" for m in result.output.metrics)
+        assert ConverterIssue(ConverterIssueType.UNSUPPORTED_METRIC_EXPRESSION, "high_spend_customers") in result.issues
+
+    def test_same_name_that_is_no_dimension_of_another_dataset_keeps_the_filter(self) -> None:
+        # customer_consent's spend_band is a unique key, so it becomes an entity there, not a dimension.
+        doc = self._shared_key_doc(from_main=False, consent_fields=("email_consent", "spend_band"))
+        doc = doc.model_copy(update={"datasets": [
+            ds.model_copy(update={"unique_keys": [["spend_band"]]}) if ds.name == "customer_consent" else ds
+            for ds in doc.datasets
+        ]})
+
+        result = OssieToMSIConverter().convert(doc)
+
+        metric = next(m for m in result.output.metrics if m.name == "high_spend_customers")
+        assert [f.where_sql_template for f in metric.filter.where_filters] == [
+            "{{ Dimension('customer__spend_band') }} = 'high'"
+        ]
+
     @pytest.mark.parametrize("key", [
         {"primary_key": ["CUSTOMER_ID"]},
         {"unique_keys": [["CUSTOMER_ID"]]},
