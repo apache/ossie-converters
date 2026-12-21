@@ -624,6 +624,9 @@ guessing one from the portable model.
 On export, a dataset whose Power BI partition was not preserved gets a Direct Lake
 partition for a table source, or an import partition for a query source. Direct Lake
 connection details come from the optional `source` argument.
+Export requires a string dataset `source`. A structured source such as
+`{kind: table, identifier: [...]}` stops the export with an error naming the dataset,
+also when a Snowflake binding or preserved partitions would replace it.
 
 ### Preserved, but not modelled
 
