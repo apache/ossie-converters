@@ -256,6 +256,21 @@ def test_dataset_scoped_metric_exports_with_its_own_dataset():
         "definition"]["formula"] == "SUM(m.SS_QUANTITY)"
 
 
+def test_structured_source_only_blocks_metrics_that_read_it():
+    doc = _ossie_yaml("count_rows")
+    doc["datasets"].append({
+        "name": "other", "source": {"kind": "table", "identifier": ["other.table"]},
+        "fields": [{"name": "qty", "expression": {"sql": "qty"}}],
+        "metrics": [{"name": "units", "expression": {"sql": "SUM(qty)"}}],
+    })
+    records, issues = convert_ossie_to_records(doc)
+    assert [r["name"] for r in records["artifacts"]] == ["store_sales_count"]
+    assert [i.element_name for i in issues.of_type(IssueType.METRIC_NOT_CONVERTIBLE)] == ["units"]
+    restored, problems = convert_registry_to_ossie(records["artifacts"])
+    assert not problems
+    assert restored["metrics"][0]["name"] == "store_sales_count"
+
+
 def test_dataset_scoped_metric_refusals():
     _, issues = convert_ossie_to_records(_with_dataset_metric("SUM(ss_quantity)", name="store_sales_count"))
     assert [(i.element_name, i.detail) for i in issues] == \
