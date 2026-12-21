@@ -99,12 +99,15 @@ def _convert_dataset_metric_expression(
         return None
 
     def resolve(column: exp.Column) -> exp.Expression | None:
-        field_name = resolve_dataset_metric_column(
+        name = resolve_dataset_metric_column(
             column, dataset_name=dataset_name, dialect=choice.dialect, ctx=ctx
         )
-        if field_name is None:
+        if name is None:
             return None
-        dimension_id = ctx.hex_ids.for_field(dataset_name, field_name)
+        if column.table:
+            # Only source columns can be qualified. Preserve the original quoting.
+            return exp.Column(this=column.this.copy())
+        dimension_id = ctx.hex_ids.for_field(dataset_name, name)
         if dimension_id is None:
             ctx.error(f"Unable to resolve field {dataset_name}.{column} to a Hex ID")
             return None

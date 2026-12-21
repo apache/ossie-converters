@@ -129,3 +129,58 @@ def test_reports_each_unresolved_field_and_omits_the_measure() -> None:
 [ERROR] Field '"amount"' not declared in dataset 'orders'
 
 [ERROR] Field 'tax' not declared in dataset 'orders'""")
+
+
+def test_source_column_and_field_can_share_a_name() -> None:
+    ctx = ExportContext()
+    ctx._set_dialects(None, "snowflake")
+    ctx.ossie_namespace.add_field("orders", "amount")
+    ctx.hex_ids.set_for_field("orders", "amount", "amount_2")
+    ctx.hex_ids.set_for_dataset_metric("orders", "total", "total")
+    total = Quick.metric(
+        "total", "Integer", 'SUM(amount) - SUM(SOURCE.amount) + SUM("Source"."Tax")'
+    )
+
+    measure = convert_ossie_dataset_metric(total, dataset_name="orders", ctx=ctx)
+
+    assert measure is not None
+    assert measure.func_sql == snapshot('SUM(${amount_2}) - SUM(amount) + SUM("Tax")')
+    assert not ctx.problems
+
+
+def test_field_named_source_shadows_the_qualifier() -> None:
+    ctx = ExportContext()
+    ctx._set_dialects(None, "snowflake")
+    ctx.ossie_namespace.add_field("orders", "Source")
+    ctx.hex_ids.set_for_field("orders", "Source", "source")
+    ctx.hex_ids.set_for_dataset_metric("orders", "total", "total")
+    total = Quick.metric("total", "Integer", "SUM(source.amount) + COUNT(source)")
+
+    measure = convert_ossie_dataset_metric(total, dataset_name="orders", ctx=ctx)
+
+    assert measure is None
+    assert problems_snapshot(ctx.problems) == snapshot(
+        "[ERROR] Source column 'amount' cannot be referenced because the dataset declares a field named 'source'"
+    )
+
+
+def test_rejects_dataset_qualifiers_and_multipart_references() -> None:
+    ctx = ExportContext()
+    ctx._set_dialects(None, "snowflake")
+    ctx.ossie_namespace.add_field("orders", "amount")
+    ctx.hex_ids.set_for_dataset_metric("orders", "total", "total")
+    total = Quick.metric(
+        "total",
+        "Integer",
+        "SUM(orders.amount) + COUNT(customers.id) + SUM(db.source.tax)",
+    )
+
+    measure = convert_ossie_dataset_metric(total, dataset_name="orders", ctx=ctx)
+
+    assert measure is None
+    assert problems_snapshot(ctx.problems) == snapshot("""\
+[ERROR] Reference 'orders.amount' must be a field name or 'source.column'
+
+[ERROR] Reference 'customers.id' must be a field name or 'source.column'
+
+[ERROR] Reference 'db.source.tax' has too many parts""")
