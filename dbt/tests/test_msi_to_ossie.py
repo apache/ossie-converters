@@ -2898,6 +2898,34 @@ class TestJoinedFilterReferences:
 
         assert rendered == "customer_id__region = 'x' AND customer_segments.segment = 'y'"
 
+    @pytest.mark.parametrize("reverse", [False, True])
+    @pytest.mark.parametrize("with_key", [False, True])
+    def test_primary_entity_name_alone_does_not_make_a_join_target(self, reverse: bool, with_key: bool) -> None:
+        orders, customers = self._models()
+        segments = customers.copy(update={"name": "segments", "entities": [], "primary_entity": "customer_id"})
+        models = [orders, segments]
+        if with_key:
+            models.append(customers)
+        if reverse:
+            models.reverse()
+        metric = _metric_with_agg(
+            "filtered_revenue",
+            AggregationType.SUM,
+            "amount",
+            "orders",
+            filter_sql=(
+                "{{ Dimension('customer_id__region') }} = 'EMEA' AND "
+                "{{ TimeDimension('customer_id__first_order_on', 'day') }} IS NOT NULL"
+            ),
+        )
+        result = MSIToOssieConverter().convert(_manifest(semantic_models=models, metrics=[metric])).output
+
+        region = "customers.region" if with_key else "customer_id__region"
+        first = "customers.first_order_on" if with_key else "customer_id__first_order_on__day"
+        assert _expression_text(_ossie_metrics(result)[0].expression) == (
+            f"SUM(CASE WHEN {region} = 'EMEA' AND {first} IS NOT NULL THEN orders.amount END)"
+        )
+
     @pytest.mark.parametrize("entity", ["page", "previous_page"])
     def test_reference_stays_unresolved_when_two_entities_reach_the_same_model(self, entity: str) -> None:
         # pages.is_homepage would not say which of the two joins a filter on page or previous_page went through.

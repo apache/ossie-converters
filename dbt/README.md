@@ -142,6 +142,9 @@ dataset keys. On conversion back to Ossie, a shared entity that is PRIMARY or
 UNIQUE in both datasets produces `OneToOne`. A FOREIGN-to-PRIMARY/UNIQUE pair
 uses the default `ManyToOne` direction.
 
+A model that only names `primary_entity` can qualify its local dimensions,
+but it supplies no key column for another model to join through.
+
 A metric filter that reaches another semantic model through an entity, such as
 `{{ Dimension('customer_id__region') }}`, resolves to that model's dataset
 (`customers.region`) when that model is the only other semantic model that has the entity

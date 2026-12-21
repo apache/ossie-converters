@@ -3469,9 +3469,6 @@ class TestJoinedFilterConditions:
     @pytest.mark.parametrize("key", [
         {"primary_key": ["CUSTOMER_ID"]},
         {"unique_keys": [["CUSTOMER_ID"]]},
-        {"nonportable_extensions": [
-            OssieNonportableExtension(vendor_name="DBT", data={"primary_entity": "CUSTOMER_ID"})
-        ]},
     ])
     def test_another_key_owner_differing_only_in_case_blocks_the_filter(self, key: dict) -> None:
         doc = self._doc("SUM(CASE WHEN customers.region = 'EMEA' THEN orders.amount END)")
@@ -3485,6 +3482,25 @@ class TestJoinedFilterConditions:
 
         assert metric is None
         assert ConverterIssue(ConverterIssueType.UNSUPPORTED_METRIC_EXPRESSION, "filtered_revenue") in result.issues
+
+    @pytest.mark.parametrize("name", ["customer_id", "CUSTOMER_ID"])
+    def test_stored_primary_entity_without_a_key_does_not_block_the_filter(self, name: str) -> None:
+        doc = self._doc("SUM(CASE WHEN customers.region = 'EMEA' THEN orders.amount END)")
+        snapshot = _ossie_dataset(
+            "snapshot", fields=[_ossie_field(name), _ossie_field("region")],
+            nonportable_extensions=[OssieNonportableExtension(vendor_name="DBT", data={"primary_entity": name})],
+        )
+        doc = doc.model_copy(update={"datasets": [*doc.datasets, snapshot]})
+
+        result, metric = self._converted(doc)
+
+        expected = "{{ Dimension('customer_id__region') }} = 'EMEA'"
+        assert metric is not None
+        assert metric.filter.where_filters[0].where_sql_template == expected
+        returned = MSIToOssieConverter().convert(result.output).output
+        _, again = self._converted(returned)
+        assert again is not None
+        assert again.filter.where_filters[0].where_sql_template == expected
 
     @pytest.mark.parametrize("name", ["REGION", "Region"])
     def test_filter_uses_metricflow_dimension_spelling(self, name: str) -> None:
