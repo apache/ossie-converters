@@ -50,6 +50,7 @@ from ossie_dbt.expression_utils import (
     postgres_round_sql,
     _strip_qualifier,
     _try_parse_ratio,
+    postgres_datediff_sql,
     postgres_division_sql,
 )
 
@@ -1125,6 +1126,7 @@ class OssieToMSIConverter:
         fields = {field.name: field for field in dataset.fields or []}
         tree = sqlglot.parse_one(sql, read=dialect)
         changed = False
+        renderer = dialect
         for column in list(tree.find_all(exp.Column)):
             field = fields.get(column.name)
             if field is None and not column.this.quoted:
@@ -1143,9 +1145,15 @@ class OssieToMSIConverter:
                 source = sqlglot.parse_one(self._field_sql(field.expression, expression), read=reader)
             except sqlglot.errors.SqlglotError as exc:
                 raise _UnsupportedMetricExpression(f"Cannot parse source SQL for {field.name!r}") from exc
+            if reader == "postgres" and any(diff.args.get("unit") is not None for diff in source.find_all(exp.DateDiff)):
+                raise _UnsupportedMetricExpression(f"Ambiguous PostgreSQL DATEDIFF in {field.name!r}")
             if source == column:
                 continue
             if self._dialect == OssieDialect.POSTGRES and reader == "postgres" and dialect == "snowflake":
+                # The Snowflake renderer writes EXTRACT as DATE_PART with an
+                # unquoted unit, which PostgreSQL interprets as a column.
+                if source.find(exp.Extract) is not None:
+                    renderer = "postgres"
                 # A portable metric uses the Snowflake renderer. Keep PostgreSQL
                 # function names instead of emitting GREATEST_IGNORE_NULLS or LEAST_IGNORE_NULLS.
                 for comparison in source.find_all(exp.Greatest, exp.Least):
@@ -1163,7 +1171,7 @@ class OssieToMSIConverter:
             else:
                 column.replace(source)
             changed = True
-        return tree.sql(dialect=dialect) if changed else sql
+        return tree.sql(dialect=renderer) if changed else sql
 
     def _field_matches_column(self, field: OssieField, column: exp.Column) -> bool:
         if field.name == column.name:
@@ -1243,6 +1251,9 @@ class OssieToMSIConverter:
 
         if ossie_sql_expr is not None and self._dialect == OssieDialect.POSTGRES:
             sql = postgres_date_part_sql(ossie_sql_expr.expression)
+            if sql != ossie_sql_expr.expression:
+                ossie_sql_expr = OssieDialectExpression(dialect=OssieDialect.POSTGRES, expression=sql)
+            sql = postgres_datediff_sql(ossie_sql_expr.expression)
             if sql != ossie_sql_expr.expression:
                 ossie_sql_expr = OssieDialectExpression(dialect=OssieDialect.POSTGRES, expression=sql)
 

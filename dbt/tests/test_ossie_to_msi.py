@@ -198,6 +198,106 @@ def test_warn_once_for_each_mismatched_relationship() -> None:
     ]
 
 
+def _datediff_doc(sql, *, day=False):
+    fields = [_ossie_field(name, is_time=True, datatype=OssieDataType.DATE) for name in ("a", "b")]
+    if day:
+        fields.append(_ossie_field("day", is_time=True, datatype=OssieDataType.DATE))
+    return _ossie_doc(
+        datasets=[_ossie_dataset("orders", fields=fields)],
+        metrics=[OssieMetric(name="duration", expression=OssieExpression(sql=f"SUM({sql})"))],
+    )
+
+
+@pytest.mark.parametrize("day", [False, True])
+def test_postgres_datediff_round_trip_keeps_end_date(day):
+    doc = _datediff_doc("DATEDIFF(DAY, orders.a, orders.b)", day=day)
+    export = OssieToMSIConverter(dialect=OssieDialect.POSTGRES)
+    first = export.convert(doc)
+    restored = MSIToOssieConverter(dialect=OssieDialect.POSTGRES).convert(first.output).output
+    second = export.convert(restored)
+    for result in (first, second):
+        assert [m.name for m in result.output.metrics] == ["duration"]
+        assert result.output.metrics[0].type_params.expr == "(CAST(b AS DATE) - CAST(a AS DATE))"
+    assert {f.name for f in restored.datasets[0].fields} == {f.name for f in doc.datasets[0].fields}
+
+
+@pytest.mark.parametrize("unit", ["year", "quarter", "month", "week", "day", "hour", "minute", "second"])
+def test_postgres_datediff_counts_boundaries(unit):
+    doc = _datediff_doc(f"DATEDIFF({unit}, orders.a, orders.b)")
+    result = OssieToMSIConverter(dialect=OssieDialect.POSTGRES).convert(doc)
+    sql = result.output.metrics[0].type_params.expr
+    assert {c.name for c in sqlglot.parse_one(sql, read="postgres").find_all(sqlglot.exp.Column)} == {"a", "b"}
+    assert "DATEDIFF" not in sql.upper()
+    if unit in ("year", "quarter", "month"):
+        assert sql.count(f"EXTRACT({unit.upper()} FROM") == 2
+    elif unit == "day":
+        assert sql == "(CAST(b AS DATE) - CAST(a AS DATE))"
+    else:
+        assert sql.count(f"DATE_TRUNC('{unit.upper()}',") == 2
+
+
+def test_postgres_datediff_preserves_field_mapping_and_real_day_column():
+    doc = _datediff_doc("DATEDIFF(day, orders.a, orders.b) + orders.day")
+    fields = [_ossie_field("a", "started"), _ossie_field("b", "ended"), _ossie_field("day")]
+    doc = doc.model_copy(update={"datasets": [_ossie_dataset("orders", fields=fields)]})
+    result = OssieToMSIConverter(dialect=OssieDialect.POSTGRES).convert(doc)
+    assert result.output.metrics[0].type_params.expr == "(CAST(ended AS DATE) - CAST(started AS DATE)) + day"
+
+
+def test_postgres_datediff_only_rewrites_portable_calls():
+    sql = "DATEDIFF(day, a, b)"
+    assert _export_round({"sql": sql}, OssieDialect.SNOWFLAKE) == sql
+    assert _export_round({"sql": sql, "nonportable_dialects": [
+        {"dialect": "POSTGRES", "expression": "b - a"},
+    ]}) == "b - a"
+    for other in ["'DATEDIFF(day, a, b)'", "custom.datediff(day, a, b)", '"datediff"(day, a, b)', "DATEADD(day, 2, a)"]:
+        assert _export_round({"sql": other}) == other
+
+
+def test_postgres_datediff_dimension_and_multiple_calls():
+    sql = "DATEDIFF(day, a, COALESCE(b, a)) + DATEDIFF(day, b, c)"
+    assert _export_round({"sql": sql}) == (
+        "(CAST(COALESCE(b, a) AS DATE) - CAST(a AS DATE)) + (CAST(c AS DATE) - CAST(b AS DATE))"
+    )
+
+
+@pytest.mark.parametrize("unit", ["year", "week", "hour", "minute"])
+def test_postgres_datediff_keeps_postgres_syntax_in_expanded_fields(unit):
+    doc = _datediff_doc("orders.duration")
+    duration = OssieField(name="duration", expression=OssieExpression(sql=f"DATEDIFF({unit}, a, b)"))
+    fields = [*doc.datasets[0].fields, duration]
+    doc = doc.model_copy(update={"datasets": [_ossie_dataset("orders", fields=fields)]})
+    sql = OssieToMSIConverter(dialect=OssieDialect.POSTGRES).convert(doc).output.metrics[0].type_params.expr
+    assert "EXTRACT(" in sql
+    assert "DATE_PART(" not in sql
+
+
+def test_postgres_datediff_nested_in_dateadd():
+    sql = "DATEDIFF(day, a, DATEADD(day, DATEDIFF(month, a, b), b))"
+    result = _export_round({"sql": sql})
+    assert result.count("EXTRACT(MONTH FROM") == 2
+    assert "DATEDIFF" not in result.upper()
+
+
+def test_postgres_datediff_ambiguous_vendor_metric_is_diagnosed():
+    # Older manifests can round-trip as a PostgreSQL override. Its first argument
+    # might be a physical column. The PostgreSQL parser loses the third operand.
+    doc = _datediff_doc("orders.a", day=True)
+    metric = _ossie_metric("duration", "SUM(DATEDIFF(day, orders.a, orders.b))", dialect=OssieDialect.POSTGRES)
+    result = OssieToMSIConverter(dialect=OssieDialect.POSTGRES).convert(doc.model_copy(update={"metrics": [metric]}))
+    assert not result.output.metrics
+    assert result.issues == [ConverterIssue(ConverterIssueType.UNSUPPORTED_METRIC_EXPRESSION, "duration")]
+
+
+def test_postgres_datediff_ambiguous_vendor_field_cannot_change_a_metric():
+    doc = _datediff_doc("orders.duration")
+    field = OssieField(name="duration", expression=_multi_dialect_expr(("POSTGRES", "DATEDIFF(day, a, b)")))
+    dataset = _ossie_dataset("orders", fields=[*doc.datasets[0].fields, field])
+    result = OssieToMSIConverter(dialect=OssieDialect.POSTGRES).convert(doc.model_copy(update={"datasets": [dataset]}))
+    assert not result.output.metrics
+    assert result.issues == [ConverterIssue(ConverterIssueType.UNSUPPORTED_METRIC_EXPRESSION, "duration")]
+
+
 def _round_document(expression):
     return OssieSemanticModel.model_validate({
         "version": "0.3.0.dev0",

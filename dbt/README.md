@@ -315,6 +315,11 @@ error. On export, normalized time spines are written to
   Parsing and rendering retain that dialect through ratio decomposition.
   The ANSI/portable core uses SQLGlot's Snowflake reader for its unit-first
   `DATEADD`/`DATEDIFF` syntax; this is syntax handling, not Snowflake execution.
+- Standalone portable `DATEDIFF(part, start, end)` calls count calendar
+  boundaries on PostgreSQL. For example, crossing midnight counts as one
+  day even if the timestamps are only a second apart. The date part is
+  never a column. A metric with an ambiguous three-argument `DATEDIFF`
+  in an explicit PostgreSQL expression is reported as unsupported.
 - With `ossie-to-msi --dialect POSTGRES`, portable `YEAR`, `QUARTER`, `MONTH`,
   `DAY`, `DAYOFYEAR`, `HOUR`, `MINUTE` and `SECOND` calls use `EXTRACT` in
   dimensions and metric inputs. `DAYOFYEAR` uses `DOY`. `SECOND` uses
