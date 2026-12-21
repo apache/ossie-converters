@@ -34,7 +34,7 @@ from ossie import (
     OssieVendor,
 )
 
-from ossie_sigma.converter_issues import ConverterIssue, ConverterIssueType, ConverterResult
+from ossie_sigma.converter_issues import ConverterError, ConverterIssue, ConverterIssueType, ConverterResult
 from ossie_sigma.expression_utils import (
     SQL_DIALECT_READERS,
     infer_single_dataset_qualifier,
@@ -393,6 +393,8 @@ class OssieToSigmaConverter:
         # source kind (`sql`, `join`, `union`, `data-model`, ...) is reproduced exactly.
         # Only a document that never came from Sigma has to synthesise one, and the
         # only kind derivable from a `database.schema.table` string is warehouse-table.
+        if not isinstance(dataset.source, str):
+            raise ConverterError(f"Dataset {dataset.name!r} requires a source string for Sigma export")
         source: dict[str, Any] = dict(ext.get("source") or {"kind": "warehouse-table"})
         if source.get("kind") == "warehouse-table":
             # `path` is re-derived rather than replayed, so an edit to the Ossie

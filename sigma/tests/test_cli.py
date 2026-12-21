@@ -174,3 +174,26 @@ def test_export_rejects_python_relationship_key(tmp_path: Path) -> None:
     with pytest.raises(ValidationError, match=r"relationships\.0\.from"):
         main(["ossie-to-sigma", "-i", str(model), "-o", str(output)])
     assert not output.exists()
+
+
+@pytest.mark.parametrize("kind", [None, "warehouse-table", "sql"])
+def test_export_rejects_structured_source_before_restoring_native_source(tmp_path, capsys, kind):
+    model = yaml.safe_load(_SAMPLE_OSSIE_YAML)
+    orders = model["datasets"][0]
+    orders["source"] = {"kind": "table", "identifier": ["db", "public", "new.orders"]}
+    if kind:
+        source = (
+            {"kind": "sql", "sql": "SELECT 1"}
+            if kind == "sql"
+            else {"kind": kind, "path": ["db", "public", "old_orders"]}
+        )
+        orders["nonportable_extensions"] = [{"vendor_name": "SIGMA", "data": {"source": source}}]
+    path = tmp_path / "model.yaml"
+    path.write_text(yaml.safe_dump(model))
+    output = tmp_path / "out.json"
+    with pytest.raises(SystemExit) as error:
+        main(["ossie-to-sigma", "-i", str(path), "-o", str(output)])
+    assert error.value.code == 1
+    message = capsys.readouterr().err
+    assert "orders" in message and "source" in message and "string" in message
+    assert not output.exists()
