@@ -29,7 +29,7 @@ from typing import Sequence
 
 import yaml
 
-from ossie import OssieSemanticModel
+from ossie import OssieDialect, OssieSemanticModel
 from ossie._loading import UniqueKeyLoader
 from ossie_dbt.converter_issues import ConverterIssue, ConverterIssueType
 from ossie_dbt.msi_to_ossie import MSIToOssieConverter
@@ -40,11 +40,25 @@ from metricflow_semantics.model.dbt_manifest_parser import parse_manifest_from_d
 _ISSUE_REASON: dict[ConverterIssueType, str] = {
     ConverterIssueType.CONVERSION_METRIC_DROPPED: "Ossie has no conversion-funnel metric type",
     ConverterIssueType.PRIVATE_METRIC_DROPPED: "Ossie has no visibility modifiers",
+    ConverterIssueType.MISSING_RELATIONSHIP_ENTITY: (
+        "at least one join field was not exported as a MetricFlow entity, "
+        "so the relationship cannot be reconstructed on import"
+    ),
     ConverterIssueType.NATURAL_ENTITY_DROPPED: "Ossie has no natural-key entity type",
+    ConverterIssueType.RELATIONSHIP_CARDINALITY_CHANGED: (
+        "the exported entity types imply a different join cardinality on reimport, which can change query paths"
+    ),
+    ConverterIssueType.RELATIONSHIP_ENTITY_MISMATCH: (
+        "the two fields export under different entity names, so MetricFlow cannot join them by name"
+    ),
     ConverterIssueType.CUMULATIVE_SEMANTICS_LOSS: "Ossie expressions cannot represent window or grain semantics; the base aggregation was preserved",
     ConverterIssueType.TIMESPINE_SEMANTICS_LOSS: (
         "Ossie expressions cannot represent time-spine null filling "
         "(join_to_timespine / fill_nulls_with); the aggregation was preserved"
+    ),
+    ConverterIssueType.FOREIGN_ENTITY_RELATIONSHIP_LOSS: (
+        "both join fields export as FOREIGN entities. Even when their names differ only in case, "
+        "reimport requires a PRIMARY or UNIQUE entity on one side to reconstruct the direct relationship"
     ),
     ConverterIssueType.NON_PORTABLE_METRIC_SEMANTICS: (
         "the metric uses window, grain, offset, time-spine, non-additive dimension, or conversion semantics "
@@ -54,6 +68,9 @@ _ISSUE_REASON: dict[ConverterIssueType, str] = {
         "its expression is a constant such as SUM(1), which has no column to say which semantic model it "
         "counts; with more than one dataset, converting it back to dbt will refuse it"
     ),
+    ConverterIssueType.COMPOSITE_RELATIONSHIP_LOSS: (
+        "exporting columns as separate entities cannot preserve a multi-column join as one relationship"
+    ),
     ConverterIssueType.ROW_COUNT_METRIC_DROPPED: (
         "a row count or constant aggregate (COUNT(*), SUM(1), ...) did not identify exactly one dataset "
         "(qualify a COUNT(*) as COUNT(<dataset>.*)), or has no sensible translation at all, such as "
@@ -62,6 +79,10 @@ _ISSUE_REASON: dict[ConverterIssueType, str] = {
     ConverterIssueType.AMBIGUOUS_REFERENCE_METRIC_DROPPED: (
         "an input metric is listed more than once under one reference with differing filters, "
         "so the expression reference is ambiguous; give each occurrence a distinct alias"
+    ),
+    ConverterIssueType.MISSING_PRIMARY_ENTITY: (
+        "the declared primary key was not exported and the remaining dimensions need a primary entity. "
+        "MetricFlow may fail to load the manifest even for queries on other datasets"
     ),
     ConverterIssueType.UNSUPPORTED_FIELD_EXPRESSION: "the field has no usable expression",
     ConverterIssueType.UNSUPPORTED_METRIC_EXPRESSION: (
@@ -87,6 +108,11 @@ _ISSUE_REASON: dict[ConverterIssueType, str] = {
     ConverterIssueType.AGG_TIME_DIMENSION_LOSS: (
         "no single aggregation time dimension could be carried across, and the converter does not guess one, "
         "so MetricFlow cannot tell which time dimension the metric aggregates on"
+    ),
+    ConverterIssueType.FILTER_GROUP_SEMANTICS_LOSS: (
+        "a CASE condition on a related dataset became a MetricFlow filter, which is applied before aggregation: "
+        "a group with no matching rows is left out instead of returned with 0 (COUNT) or NULL; the other groups "
+        "and the total are unchanged"
     ),
 }
 
@@ -132,8 +158,14 @@ def _cmd_ossie_to_msi(args: argparse.Namespace) -> None:
         print(f"Error: {input_path}: not valid Ossie YAML: {exc}", file=sys.stderr)
         raise SystemExit(1) from exc
     document = OssieSemanticModel.model_validate(raw, by_alias=True, by_name=False)
-    result = OssieToMSIConverter().convert(document)
+    result = OssieToMSIConverter(dialect=OssieDialect(args.dialect)).convert(document)
     _print_issues(result.issues)
+
+    if args.strict_primary_entity and any(
+        issue.issue_type == ConverterIssueType.MISSING_PRIMARY_ENTITY for issue in result.issues
+    ):
+        print("Error: --strict-primary-entity prevented writing the manifest.", file=sys.stderr)
+        raise SystemExit(1)
 
     # PydanticSemanticManifest subclasses pydantic.v1.BaseModel, whose JSON
     # serializer is .json(), not the pydantic v2 .model_dump_json().
@@ -160,6 +192,16 @@ def main() -> None:
     ossie_to_msi = subparsers.add_parser("ossie-to-msi", help="Convert Ossie YAML → semantic_manifest.json")
     ossie_to_msi.add_argument("-i", "--input", required=True, metavar="FILE", help="Path to Ossie YAML")
     ossie_to_msi.add_argument("-o", "--output", required=True, metavar="FILE", help="Path for output semantic_manifest.json")
+
+    ossie_to_msi.add_argument(
+        "--dialect", choices=[d.value for d in OssieDialect], default=OssieDialect.ANSI_SQL.value,
+        help="preferred expression dialect for the target warehouse (default: ANSI_SQL)",
+    )
+
+    ossie_to_msi.add_argument(
+        "--strict-primary-entity", action="store_true",
+        help="exit with status 1 before writing the manifest on MISSING_PRIMARY_ENTITY",
+    )
 
     args = parser.parse_args()
     if args.command == "msi-to-ossie":

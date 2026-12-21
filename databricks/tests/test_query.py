@@ -20,7 +20,8 @@
 Each case compiles from its portable model, and from the same model with each field and dataset
 metric in Databricks SQL only. Both give the same statements. A case that raises an error
 raises its code. The statements of a case that returns rows are in
-`fixtures/expected/query/<case>.yaml`.
+`fixtures/expected/query/<case>.yaml`. A case that depends on the column names of the JSON
+result binding (`executeJson`) is skipped with its reason; see `needs_json_names`.
 """
 
 import json
@@ -32,10 +33,13 @@ import pytest
 import sqlglot
 import yaml
 from conftest import (
+    JSON_BINDING_SKIP,
     WIDE_TABLE,
     WIDE_TABLE_CASES,
+    WideTableCase,
     assert_golden,
     databricks_only,
+    needs_json_names,
     warnings_of,
     wide_table_case,
 )
@@ -63,7 +67,45 @@ def _case(path: Path) -> tuple[dict[str, Any], dict[str, Any], str | None]:
     return case.model, case.query, case.error
 
 
-@pytest.mark.parametrize("path", CASES, ids=lambda path: path.stem)
+def _case_param(path: Path):
+    """A case of the suite, which is skipped with its reason if `needs_json_names`."""
+    if needs_json_names(wide_table_case(path)):
+        return pytest.param(path, id=path.stem, marks=pytest.mark.skip(reason=JSON_BINDING_SKIP))
+    return pytest.param(path, id=path.stem)
+
+
+@pytest.mark.parametrize(
+    ("binding", "error", "skipped"),
+    [
+        ("executeLower", None, False),
+        ("executeLower", "E_NAME_NOT_FOUND", False),
+        ("executeLower", "E_NAME_COLLISION", False),
+        ("executeJson", None, True),
+        ("executeJson", "E_NAME_COLLISION", True),
+        ("executeJson", "E_CROSS_DATASET_FILTER", False),
+    ],
+)
+def test_json_names_rule(binding, error, skipped):
+    """A JSON-binding case that returns rows or raises the binding's name collision is skipped.
+
+    A JSON-binding case that raises an error of Section 8 runs, and so does every SQL-binding case.
+    """
+    case = WideTableCase(
+        name="synthetic",
+        comment=[],
+        data="retail",
+        model_path="",
+        model={},
+        query={},
+        binding=binding,
+        error=error,
+        columns=[],
+        rows=[],
+    )
+    assert needs_json_names(case) is skipped
+
+
+@pytest.mark.parametrize("path", [_case_param(path) for path in CASES])
 def test_case(path):
     model, query, code = _case(path)
     models = (model, databricks_only(model, model_metrics=False))
@@ -572,3 +614,25 @@ def test_expressions_keep_their_translation_in_the_query():
     assert "PERCENTILE_APPROX" not in "".join(views) + final
     assert "CASE WHEN MEASURE(orders.c2) < 0 THEN CEIL(MEASURE(orders.c2), 2)" in _flat(final)
     assert "WHERE CAST(orders.order_id AS DATE) < CURRENT_DATE()" in _flat(final)
+
+
+def test_source_qualifier_stays_a_source_column_when_dataset_is_named_source():
+    # The same view as `deploy`: `gross` reads the source column, not the field `amount`.
+    model = {
+        "version": "0.3.0.dev0",
+        "name": "shop",
+        "datasets": [
+            {
+                "name": "source",
+                "source": "main.raw.orders",
+                "fields": [{"name": "amount", "expression": {"sql": "net_amount"}}],
+                "metrics": [
+                    {"name": "net", "expression": {"sql": "SUM(amount)"}},
+                    {"name": "gross", "expression": {"sql": "SUM(source.amount)"}},
+                ],
+            }
+        ],
+    }
+    query = {"metrics": ["source.net", "source.gross"]}
+    view = compile_ossie_wide_table_query(model, json.dumps(query)).value[0]
+    assert "- name: net\n  expr: SUM(amount)\n- name: gross\n  expr: SUM(source.amount)\n" in view

@@ -510,3 +510,121 @@ def test_removed_root_metadata_is_rejected(ossie_tpcds_dict: dict, property_name
     document = {**ossie_tpcds_dict, property_name: value}
     with pytest.raises(ValueError, match="Root dialects and vendors"):
         ossie_to_gooddata(document)
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_keys_use_field_names_before_source_columns(reverse):
+    def field(name, column):
+        result = _direct_field(column, dimension={})
+        result["name"] = name
+        result["expression"]["sql"] = column
+        return result
+
+    fields = [field("CustID", "customer_key"), field("Other", "CustID")]
+    model = {
+        "name": "store",
+        "datasets": [
+            {"name": "sales", "fields": [field("SaleFK", "customer_fk")]},
+            {"name": "customer", "primary_key": ["CustID"], "fields": fields[::-1] if reverse else fields},
+        ],
+        "relationships": [
+            {"name": "r", "from": "sales", "to": "customer", "from_columns": ["SaleFK"], "to_columns": ["CustID"]}
+        ],
+    }
+    sales, customer = ossie_to_gooddata(model).ldm.datasets
+    reference = sales.references[0].sources[0]
+    assert reference.column == "customer_fk"
+    assert reference.target.id == "attr.customer.CustID"
+    assert [item.id for item in customer.grain] == ["attr.customer.CustID"]
+
+
+def test_composite_target_without_dimensions_keeps_pair_order():
+    model = {
+        "name": "store",
+        "datasets": [
+            {"name": "sales", "fields": [_direct_field("site"), {**_direct_field("cust_id"), "name": "buyer"}]},
+            {"name": "customer", "fields": [_direct_field("id"), _direct_field("region"), _direct_field("amount")]},
+        ],
+        "relationships": [
+            {
+                "name": "r",
+                "from": "sales",
+                "to": "customer",
+                "from_columns": ["site", "buyer"],
+                "to_columns": ["region", "id"],
+            }
+        ],
+    }
+    sales, customer = ossie_to_gooddata(model).ldm.datasets
+    assert [(s.column, s.target.id) for s in sales.references[0].sources] == [
+        ("site", "attr.customer.region"),
+        ("cust_id", "attr.customer.id"),
+    ]
+    assert [fact.source_column for fact in customer.facts] == ["amount"]
+    model["relationships"][0]["to_columns"][1] = "missing"
+    with pytest.raises(ValueError, match="missing"):
+        ossie_to_gooddata(model)
+
+
+def test_key_names_use_unambiguous_case_insensitive_matches():
+    model = {
+        "name": "shop",
+        "datasets": [
+            {"name": "sales", "fields": [{**_direct_field("raw_fk"), "name": "Buyer"}]},
+            {"name": "customer", "fields": [{**_direct_field("raw_pk"), "name": "Id"}], "primary_key": ["ID"]},
+        ],
+        "relationships": [
+            {"name": "r", "from": "sales", "to": "customer", "from_columns": ["buyer"], "to_columns": ["id"]}
+        ],
+    }
+    sales, customer = ossie_to_gooddata(model).ldm.datasets
+    reference = sales.references[0].sources[0]
+    assert reference.column == "raw_fk"
+    assert reference.target.id == "attr.customer.Id"
+    assert [key.id for key in customer.grain] == ["attr.customer.Id"]
+    model["datasets"][1]["fields"].append(_direct_field("iD"))
+    with pytest.raises(ValueError, match="Ambiguous field reference"):
+        ossie_to_gooddata(model)
+
+
+def test_primary_key_without_dimension_becomes_an_attribute():
+    dataset = {
+        "name": "buyers",
+        "fields": [{**_direct_field("raw_id"), "name": "id"}, _direct_field("amount")],
+        "primary_key": ["id"],
+    }
+    result = ossie_to_gooddata({"name": "shop", "datasets": [dataset]}).ldm.datasets[0]
+    assert [a.source_column for a in result.attributes] == ["raw_id"]
+    assert [item.id for item in result.grain] == ["attr.buyers.id"]
+    assert [fact.source_column for fact in result.facts] == ["amount"]
+
+
+def test_legacy_physical_relationship_keys_still_resolve():
+    model = {
+        "name": "shop",
+        "datasets": [
+            {"name": "buyer", "fields": [{**_direct_field("raw_id", dimension={}), "name": "id"}]},
+            {"name": "orders", "fields": [{**_direct_field("raw_fk"), "name": "customer"}]},
+        ],
+        "relationships": [
+            {"name": "buyer_link", "from": "orders", "to": "buyer", "from_columns": ["raw_fk"], "to_columns": ["raw_id"]}
+        ],
+    }
+    source = ossie_to_gooddata(model).ldm.datasets[1].references[0].sources[0]
+    assert (source.column, source.target.id) == ("raw_fk", "attr.buyer.id")
+
+
+def test_reference_to_target_without_dimension_with_only_portable_sql():
+    model = {
+        "name": "shop",
+        "datasets": [
+            {"name": "Sales", "fields": [{"name": "CustomerKey", "expression": {"sql": "customer_key"}}]},
+            {"name": "Customer", "fields": [{"name": "CustomerKey", "expression": {"sql": "customer_key"}}]},
+        ],
+        "relationships": [
+            {"name": "r", "from": "Sales", "to": "Customer", "from_columns": ["CustomerKey"], "to_columns": ["CustomerKey"]}
+        ],
+    }
+    sales, customer = ossie_to_gooddata(model).ldm.datasets
+    assert sales.references[0].sources[0].target.id == "attr.Customer.CustomerKey"
+    assert [attr.id for attr in customer.attributes] == ["attr.Customer.CustomerKey"]

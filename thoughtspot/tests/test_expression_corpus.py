@@ -16,10 +16,8 @@
 # under the License.
 """The specification's own expression corpus, run against this translator.
 
-`ossie/compliance/expressions/` holds 66 expressions that must parse and 25
-that must be rejected. `ossie/validation/validate.py` calls the second file
-"the must-reject list for a parser". No converter read either file before
-this test.
+`ossie/compliance/expressions/` contains examples to translate or refuse,
+and a separate set of invalid inputs that must always be refused.
 
 Both halves matter, and the second is the one nothing else here covers. Every
 other test in this suite asks whether a valid input produces the right output.
@@ -46,7 +44,7 @@ from ossie_thoughtspot.ossie_to_thoughtspot import _translate_ansi_sql
 
 CORPUS = Path(__file__).resolve().parents[2] / "ossie" / "compliance" / "expressions"
 
-#: Of the 66 valid expressions, the ones that translate, each with the formula
+#: Of the original 66 valid expressions, the ones that translate, each with the formula
 #: it must produce. Every output here was read and checked against the catalog
 #: row it comes from; pinning the text, not just "something came out", is what
 #: stops a later change from swapping a right answer for a wrong one. The rest
@@ -153,6 +151,45 @@ TRANSLATES_CORRECTLY = {
         "cumulative_sum ( [D::amount] , [D::d] )",
     # Not strpos: strpos lowercases both sides.
     "POSITION('a' IN str)": "sql_int_op ( \"POSITION({0} IN {1})\" , 'a' , [D::str] )",
+    # A parenthesized NOT is a value, so a value slot takes it.
+    "x = (NOT a)": "[D::x] = ( not ( [D::a] ) )",
+    "x IS DISTINCT FROM (NOT a)":
+        "if ( isnull ( [D::x] ) and isnull ( ( not ( [D::a] ) ) ) ) then false else "
+        "if ( isnull ( [D::x] ) or isnull ( ( not ( [D::a] ) ) ) ) then true else "
+        "[D::x] != ( not ( [D::a] ) )",
+    "COALESCE(NOT a, FALSE)": "ifnull ( (not ( [D::a] )) , false )",
+    "MOD(NOT flag, 2)": 'sql_double_op ( "MOD({0}, {1})" , (not ( [D::flag] )) , 2 )',
+    # Identifiers: a doubled quote, and names outside ASCII.
+    '""""': '[D::"]',
+    "café": "[D::café]",
+    "größe": "[D::größe]",
+    '"café"': "[D::café]",
+    # A frame with one bound ends at the current row.
+    "SUM(x) OVER (ORDER BY x ROWS CURRENT ROW)": "moving_sum ( [D::x] , 0 , 0 , [D::x] )",
+    "SUM(x) OVER (ORDER BY x ROWS 2 PRECEDING)": "moving_sum ( [D::x] , 2 , 0 , [D::x] )",
+}
+
+# Run the comparison cases from apache/ossie#1038 and apache/ossie#1055
+# even when the pinned corpus predates them.
+COMPARISONS = {
+    "(a = b) = c": "( [D::a] = [D::b] ) = [D::c]",
+    "a = (b = c)": "[D::a] = ( [D::b] = [D::c] )",
+    "FALSE = (NULL IS NULL)": "false = ( isnull ( null ) )",
+    "(FALSE = NULL) IS NULL": "isnull ( ( false = null ) )",
+    "(a != b) = TRUE": "( [D::a] != [D::b] ) = true",
+    "FALSE = (NULL IS NULL) AND (NULL IS NULL)":
+        "(false = ( isnull ( null ) )) and ( isnull ( null ) )",
+    "(x IN (1, 2)) = TRUE": "( [D::x] in { 1 , 2 } ) = true",
+    "(x NOT IN (1, 2)) = TRUE": "( not ( [D::x] in { 1 , 2 } ) ) = true",
+    "(x IS NOT NULL) = TRUE": "( not ( isnull ( [D::x] ) ) ) = true",
+    "(NOT a = b) = c": "( not ( [D::a] = [D::b] ) ) = [D::c]",
+    "COALESCE(x > 0, y > 0)": "ifnull ( ([D::x] > 0) , ([D::y] > 0) )",
+    "IF(x IS NULL, y IS NULL, FALSE)":
+        "( if ( (isnull ( [D::x] )) ) then (isnull ( [D::y] )) else false )",
+    "x IN ((a = b), c)": "[D::x] in { ( [D::a] = [D::b] ) , [D::c] }",
+    "x NOT IN ((a IS NULL))": "not ( [D::x] in { ( isnull ( [D::a] ) ) } )",
+    "x IN ((NOT a = b))": "[D::x] in { ( not ( [D::a] = [D::b] ) ) }",
+    "x IN ((a AND b))": "[D::x] in { ( [D::a] and [D::b] ) }",
 }
 
 #: Valid expressions that once translated to the WRONG THING: the bare-identifier
@@ -200,12 +237,63 @@ def _translate(expr: str) -> str | None:
         return None
 
 
+@pytest.mark.parametrize("expr, expected", COMPARISONS.items())
+def test_comparisons_in_separate_expressions(expr, expected):
+    assert _translate(expr) == expected
+
+
+@pytest.mark.parametrize("expr", [
+    "a = b = c",
+    "FALSE = NULL IS NULL",
+    "FALSE = NULL IS NULL AND (NULL IS NULL)",
+    "x IN (1, 2) = TRUE",
+    "x NOT IN (1, 2) = TRUE",
+    "x NOT BETWEEN 1 AND 2 = TRUE",
+    "x IS NOT NULL = TRUE",
+    "x = y NOT IN (1, 2)",
+    "COALESCE(x > 0, a = b = c)",
+    "x = y IS DISTINCT FROM z",
+    "x IN (a = b)",
+    "x IN (c, a = b)",
+    "x NOT IN (a IS NULL)",
+    "x IN (NOT (a = b))",
+    "x IN (a = b AND c = d)",
+])
+def test_chained_predicates_are_reported(expr):
+    log = IssueLog()
+    result = _translate_ansi_sql(
+        expr, lambda key: ("D", key), log, object_ref="metric:probe",
+    )
+    assert result is None
+    (issue,) = log.issues
+    assert issue.code == "TS-EXPR-ANSI-UNMATCHED"
+    assert "parenthesize" in issue.message
+    assert issue.object_ref == "metric:probe"
+
+
+@pytest.mark.parametrize("expr, expected", [
+    ("'+ not'", "'+ not'"),
+    ('"- NOT"', "[D::- NOT]"),
+    ("a - nota", "[D::a] - [D::nota]"),
+    ("1 + (NOT a)", "1 + ( not ( [D::a] ) )"),
+])
+def test_an_operator_before_not_is_refused_only_outside_quotes(expr, expected):
+    """The text rule behind `1 + NOT a` reads neither quotes nor a longer name."""
+    assert _translate(expr) == expected
+
+
 def test_the_corpus_is_present_and_the_expected_size():
     """Guards every test below, which iterate over the corpus and would pass
     vacuously against an empty or missing one."""
     _require_corpus()
-    assert len(_load("valid.txt")) == 66
-    assert len(_load("invalid.txt")) == 25
+    valid, invalid = _load("valid.txt"), _load("invalid.txt")
+    comparisons = COMPARISONS.keys() & set(valid)
+    assert (len(valid), len(invalid), len(comparisons)) in {
+        (66, 25, 0),   # Before apache/ossie#1038
+        (78, 32, 11),  # apache/ossie#1038
+        (80, 35, 13),  # IN list cases in apache/ossie#1055
+        (94, 67, 13),  # Current pin, apache/ossie@7a4b084
+    }
 
 
 @pytest.mark.parametrize("expr", sorted(TRANSLATES_CORRECTLY))
@@ -222,7 +310,7 @@ def test_the_rest_of_the_valid_corpus_is_refused_not_mistranslated():
     the translator cannot do, it says so.
     """
     _require_corpus()
-    known = set(TRANSLATES_CORRECTLY)
+    known = TRANSLATES_CORRECTLY.keys() | COMPARISONS.keys()
     unexpected = [
         expr for expr in _load("valid.txt")
         if expr not in known and _translate(expr) is not None

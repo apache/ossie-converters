@@ -35,11 +35,68 @@ uv sync
 uv run ossie-bigquery -i input.yaml -o output.lkml
 ```
 
+Import a BigQuery Property Graph definition from a local DDL file:
+
+```bash
+uv run ossie-bigquery bigquery-to-ossie -i graph.sql -o model.yaml
+```
+
+The existing Ossie-to-LookML command is also available explicitly:
+
+```bash
+uv run ossie-bigquery ossie-to-lookml -i model.yaml -o output.lkml
+```
+
 ## Tests
 
 ```bash
 uv run pytest
 ```
+
+## BigQuery Property Graph to Ossie
+
+`bigquery-to-ossie` reads one `CREATE PROPERTY GRAPH` statement from a file. It
+does not connect to BigQuery, so the same fixtures and tests run locally and in
+CI without credentials.
+
+| BigQuery graph definition | Ossie output |
+|---------------------------|--------------|
+| Node table and its `KEY` | Dataset, physical table source, and `primary_key` |
+| Named node properties | Fields with `BIGQUERY` expressions |
+| `MEASURE(...)` | Dataset-scoped metric on the element's dataset |
+| Derived measure using `AGG(other_measure)` | Metric with same-element measures inlined into its expression |
+| Edge table on an endpoint with `NO PROPERTIES` | `ManyToOne` relationship from the table row to the referenced node |
+| Self-referential edge on a node table | FK-to-node-key relationship, independent of endpoint order |
+| Edge table with its own properties, measures, or source table | Edge dataset and `ManyToOne` relationships to its endpoints |
+| Property `description` and `synonyms` options | Field or metric description and `ai_context.synonyms` |
+| Property `extensions` options | `nonportable_extensions` data under vendor `BIGQUERY` |
+
+Dataset-scoped metrics retain the measure grain through the dataset's
+`primary_key`. Derived measures are inlined because Ossie dataset metrics cannot
+refer to sibling metrics; the importer warns that the named dependency is lost.
+Self-referential edges with two foreign-key endpoint columns are rejected because
+one Ossie relationship cannot represent both endpoint mappings.
+Every imported SQL expression is tagged as `BIGQUERY`. The importer does not
+claim that those expressions are portable SQL.
+
+The DDL does not contain the source table's column types. The importer leaves
+`datatype` unset. If an element has no explicit `KEY`, it warns that the source
+table's primary key is unavailable in DDL and omits `primary_key`. BigQuery's
+default `PROPERTIES ARE ALL COLUMNS` also cannot be enumerated from DDL, so only
+named properties and key or relationship columns are emitted, with a warning.
+
+Custom graph labels are not represented in v1; their properties are combined on
+the dataset and a warning is emitted. BigQuery property extensions are preserved
+under `nonportable_extensions` with `vendor_name: BIGQUERY`; their ordered
+key-value pairs are kept in `data.extensions`. Measures
+that use `COALESCE`, `IFNULL`, `IF`, or `CASE` inside the aggregate are warned:
+BigQuery can count the null rows introduced by `GRAPH_EXPAND`, while Ossie
+measures exclude them. When a measure references a declared property containing
+one of these expressions, no warning is needed: BigQuery evaluates that property
+on the element table's rows, so unmatched rows do not contribute.
+
+Ontology and mapping documents, query translation, BigQuery export, and lossless
+round-tripping are outside this importer.
 
 ## Mapping
 
@@ -123,6 +180,12 @@ a field or metric whose only expression is such an entry.
 `BIGQUERY` expressions are read as BigQuery. `ANSI_SQL` and `OSSIE_SQL_2026`
 use ANSI-style SQL. The portable reader takes the unit first in `DATEDIFF`,
 including when the end column is named `day` or `month`.
+In `ANSI_SQL`, a call such as `DATEDIFF(week, start_date, day)` could put
+the unit first or last. The converter warns and uses top-level `sql` if
+available. Otherwise it skips the field or metric. An explicit `BIGQUERY`
+expression still takes precedence. Quoting a column resolves the ambiguity:
+`DATEDIFF(week, start_date, "day")` reads the column `day` and counts weeks,
+while `DATEDIFF("week", start_date, DAY)` reads the column `week` and counts days.
 For example, `"Customer ID"` is an identifier in ANSI and a string literal in
 BigQuery, `DATE_TRUNC('month', d)` becomes `DATE_TRUNC(d, MONTH)`,
 `DATEADD(day, 7, d)` becomes `DATE_ADD(d, INTERVAL 7 DAY)`, and

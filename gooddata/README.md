@@ -35,6 +35,11 @@ legacy `semantic_model` wrappers before conversion; see the
 - Preserves GoodData-specific metadata (labels, date granularities, geo types) via Ossie nonportable_extensions
 - Generates dual-dialect expressions (ANSI_SQL + MAQL) for fields
 
+On export, primary keys and relationship endpoints refer to Ossie field names.
+GoodData uses the source column for the referencing side and the attribute ID
+for the target. Key and target fields become attributes even without a
+`dimension` entry. A declared field takes precedence over a legacy physical key.
+
 ## Usage
 
 ```python

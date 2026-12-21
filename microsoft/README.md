@@ -33,9 +33,13 @@ into an object. Flat inputs with legacy `custom_extensions` or string-valued Pow
 extension data are rejected on export.
 
 Microsoft tests use a [snapshot of the 0.3 schema](tests/fixtures/ossie-schema-0.3.0.dev0.json)
-from [apache/ossie at `0d83b6d`](https://github.com/apache/ossie/blob/0d83b6dcdb5e958756524e91cdc99176821d365f/core-spec/ossie-schema.json),
-the same revision as the Ossie submodule. That schema defines `extended_metadata`.
-Microsoft CI checks the snapshot and validates output with that revision's validator.
+from [apache/ossie at `0d83b6d`](https://github.com/apache/ossie/blob/0d83b6dcdb5e958756524e91cdc99176821d365f/core-spec/ossie-schema.json).
+That schema defines `extended_metadata`. The revision is the `ref` of the apache/ossie
+checkout in [`converter-microsoft-ci.yml`](../.github/workflows/converter-microsoft-ci.yml).
+Microsoft CI compares the snapshot with that revision's schema and validates output with
+its validator. The root `ossie` submodule is pinned separately and does not set the schema
+revision. The Microsoft tests read its shared examples and its `validation/validate.py`, so a
+submodule bump can change test results even when the schema snapshot does not change.
 
 Power BI imports write one flat Ossie model with `name`, `datasets`, `relationships`,
 and `metrics` at the root alongside `version`. Power BI exports also accept an Ossie
@@ -426,7 +430,8 @@ including failed output writes, produce an `Error: ...` diagnostic and exit 1.
 | `model.tables[]` | `datasets[]` |
 | table partition source (`entity`, `m`, `query`, `calculated`) | `dataset.source` |
 | `table.columns[]` | `dataset.fields[]` |
-| `column.sourceColumn` | field `expression` (`ANSI_SQL` dialect) |
+| `column.name` (the column declaration in TMDL) | field `name` |
+| `column.sourceColumn` | field `expression.sql` (portable source-column reference) |
 | calculated `column.expression` | field `expression` (`DAX` dialect) |
 | `column.dataType` | field `datatype` |
 | `dateTime` column with `UnderlyingDateTimeDataType: Date` / `Time` annotation | field `datatype: Date` / `Time` |
@@ -439,8 +444,25 @@ including failed output writes, produce an `Error: ...` diagnostic and exit 1.
 | measure annotation `desired_direction` | metric `extended_metadata.desired_direction` (model-level `metrics[]` or dataset-scoped `datasets[].metrics`): `higher_is_better`, `lower_is_better`, `neutral`. Written only when present. A value outside the enum stays in the stash and is reported. |
 | `table.measures[]` | `datasets[].metrics` when the measure aggregates one dataset; otherwise model-root `metrics[]` (`DAX` dialect). Export places each dataset-scoped metric on its declaring table and resolves unqualified SQL names there. Measure names are unique model-wide in Power BI; export renames collisions `_2`, `_3`, … |
 | `model.relationships[]` | `relationships[]` |
-| `fromCardinality` / `toCardinality` | `relationships[].cardinality` |
+| `fromCardinality: one` + `toCardinality: one` | `relationships[].cardinality: OneToOne` (other pairs stay in the stash) |
 | everything else | `nonportable_extensions` (vendor `POWER_BI`, object-valued `data`) |
+
+For example, a TMDL `column CountryAColumnNameAlias` with
+`sourceColumn: Country` maps to:
+
+```yaml
+- name: CountryAColumnNameAlias
+  expression:
+    sql: Country
+```
+
+The field name is the semantic-model column name; `expression.sql` is the
+source-column reference. SQL identifiers with spaces, special characters, or
+reserved words are double-quoted, for example `sql: '"Sale Price"'` or `sql: '"select"'`.
+A reserved word is one `OssieExpression.g4` cannot use as an identifier, or a
+SQLite keyword that cannot stand bare as a column or table name (`select`,
+`index`, `null`, `current_date`). A word the grammar lists as non-reserved and
+that SQLite accepts, such as `row`, stays bare.
 
 ## Design rule: expressions are never rewritten
 
@@ -453,16 +475,18 @@ Concretely:
 
 - A Power BI measure becomes a metric with a `DAX` dialect expression, not a SQL one.
   With the opt-in `--translate-dax`, a measure or calculated column whose translation is
-  exact also gets an `OSSIE_SQL_2026` expression, with the DAX kept beside it (see below).
+  exact also gets the portable `sql` (`OSSIE_SQL_2026`), with the DAX kept beside it as a
+  `nonportable_dialects` entry (see below).
 - On export, a metric becomes a measure from `DAX` or a supported SQL-to-DAX
   translation. Untranslatable SQL gets a warning and an annotated `BLANK()` measure.
 - A field expression becomes a TMSL `sourceColumn` only when it is a single column
   reference — either a bare identifier or a single quoted identifier (double-quoted
   in `ANSI_SQL`, `OSSIE_SQL_2026`, or `SNOWFLAKE`, or backtick-quoted in `DATABRICKS`
-  or `BIGQUERY`), which exports with its exact unquoted spelling. On import, a
-  `sourceColumn` that is not a bare identifier (such as one with spaces, a hyphen, or
-  a leading digit) is written as a double-quoted `ANSI_SQL` identifier while its
-  unquoted name is preserved in the stash. SQL concatenation can become a calculated
+  or `BIGQUERY`), which exports with its exact unquoted spelling. On import,
+  `sourceColumn` is written only to `expression.sql`, with SQL double quotes when needed.
+  The field `name` still comes from the model's column name, even when it differs from
+  `sourceColumn`. Export still supports older imports with a stashed `sourceColumn`.
+  SQL concatenation can become a calculated
   column; other computed SQL is reported and emitted as an annotated `BLANK()` column.
 
 The reason is that a partial rewrite fails silently. An unrecognized function passed
@@ -564,7 +588,7 @@ These are reported rather than approximated, in either direction:
 | Construct | Why |
 |-----------|-----|
 | Inactive relationships | Apache Ossie has no inactive-join concept; keeping one would misrepresent the join graph |
-| Many-to-many relationships | Apache Ossie relationships are many-to-one or one-to-one |
+| Many-to-many relationships | Apache Ossie relationships are many-to-one, one-to-many or one-to-one |
 | Composite relationships | A TMSL relationship joins exactly one column pair |
 | Composite primary/unique keys | TMSL marks a single key column per table |
 | `Opaque` fields | Power BI has no untyped data type |
@@ -578,7 +602,9 @@ stash so export restores them. One-to-many relationships are flipped so the many
 portable `cardinality: OneToOne` for TMSL one-to-one relationships; many-to-one and the
 flipped one-to-many shape omit the field (Ossie's ManyToOne default). Export honors an
 explicit Ossie `cardinality` over stashed `fromCardinality`/`toCardinality`, and reverses
-directional values when it restores a historically flipped orientation.
+directional values when it restores a historically flipped orientation. A current stash
+that already means the same pair is replayed as written, so an unedited round trip keeps
+the source spelling and omitted defaults.
 
 ### Relationship cardinality
 
@@ -586,7 +612,7 @@ directional values when it restores a historically flipped orientation.
 |---------------------|------------------------------------------|
 | `ManyToOne` | `many` / `one` |
 | `OneToMany` | `one` / `many` |
-| `OneToOne` | `one` / `one` |
+| `OneToOne` | `one` / `one`, with `crossFilteringBehavior: bothDirections` unless the stash sets one (Power BI one-to-one relationships always filter both ways) |
 | *(absent)* | restored from stash when current; otherwise TMSL's many-to-one default |
 
 Invalid portable values are reported and the relationship falls back to stash behaviour.
@@ -612,9 +638,12 @@ invisible to any other consumer of the document — and each one is reported on 
 | Column | date table variations, sort-by-column |
 | Measure | KPIs, detail rows definitions |
 
-Purely presentational properties (`isHidden`, `displayFolder`, `formatString`) are
-preserved just as faithfully but are not reported: a warning on every cosmetic property
-would bury the ones that matter.
+`isHidden`, `displayFolder`, a `summarizeBy` that Ossie can represent, and the
+`default_time_granularity` and `desired_direction` annotations are mapped to
+`extended_metadata` (see [Mapping](#mapping)) and are not reported when they map. A value
+Ossie cannot represent stays in the stash and is reported. Other purely presentational
+properties, such as `formatString`, are preserved in the stash and not reported: a warning
+on every cosmetic property would bury the ones that matter.
 
 In the other direction, Apache Ossie's `ai_context` is stored in an `OssieAIContext`
 annotation. On import, a JSON object in this annotation becomes structured `ai_context`
@@ -658,8 +687,10 @@ when fewer than two non-blank rows remain, where SQL yields NULL or 0.
 `ANSI_SQL`, `OSSIE_SQL_2026`, `SNOWFLAKE`, `DATABRICKS` and `BIGQUERY` expressions are
 parsed; `MDX`, `TABLEAU` and `MAQL` are not SQL and are not attempted.
 For multi-dialect expressions, export prefers `DAX`, then the portable `sql` form (read
-as `OSSIE_SQL_2026`), then an `ANSI_SQL` entry, then an `OSSIE_SQL_2026` entry, then
-another readable SQL dialect. The `sql` form ranks above the `nonportable_dialects` entries because
+as `OSSIE_SQL_2026`), then an `ANSI_SQL` entry, then another readable SQL dialect. An
+`OSSIE_SQL_2026` entry in `nonportable_dialects` is opaque (apache/ossie#868) and is never
+read: a field or metric whose only expression is one is exported as a placeholder with the
+text kept in annotations. The `sql` form ranks above the `nonportable_dialects` entries because
 the spec makes it the primary form, so a stale `ANSI_SQL` copy next to an edited `sql`
 is not exported. It does not try another
 dialect after a selected expression fails translation: the failure is reported
@@ -685,10 +716,17 @@ warnings and supply a DAX expression before using the exported model for analysi
 ### DAX measures and calculated columns (opt-in `--translate-dax`)
 
 By default an imported measure keeps only its DAX. With `--translate-dax`, the import
-also translates a measure to `OSSIE_SQL_2026` when the translation is exact, and keeps
-the original DAX as a second dialect, so nothing is lost and Power BI export still uses
-the DAX. A measure that cannot be translated exactly stays DAX only, with a warning that
-names the reason.
+also translates a measure to `OSSIE_SQL_2026` when the translation is exact. The
+translation is written to the expression's top-level `sql`, the only place where the
+specification defines expression semantics, and the original DAX stays as a
+`nonportable_dialects` entry, so nothing is lost and Power BI export still uses the DAX.
+A measure that cannot be translated exactly stays DAX only, with a warning that names the
+reason.
+
+Dataset and field names that contain spaces or otherwise need quoting are quoted
+separately, for example `SUM('Fact Sales'[Gross Sales])` becomes
+`SUM("Fact Sales"."Gross Sales")`. A calculated column's source column is quoted the same way:
+`[Net Amount] * 2` over a column whose source name is `Net Amount` becomes `"Net Amount" * 2`.
 
 Translated: `SUM`, `AVERAGE`, `MIN`, `MAX`, `COUNTA` and `DISTINCTCOUNTNOBLANK` over one
 `Table[Column]`; `COUNT` over a typed, non-boolean column; `DISTINCTCOUNT` (BLANK counts as
@@ -710,20 +748,31 @@ on the aggregated table's own columns; `DIVIDE(a, b)`; `+`, `-` and `*` between 
 `BLANK + 5` is 5, `BLANK + BLANK` is BLANK); `/` by a non-zero literal; references to
 other measures; `VAR` / `RETURN`; and logic: `IF`, `SWITCH(TRUE, ...)`, `COALESCE`,
 `BLANK()`, `ISBLANK`, `TRUE` / `FALSE`, `AND` / `OR` / `NOT`, and comparisons (DAX
-compares a BLANK number as 0, so `BLANK = 0` is TRUE; strict `==` does not); and math
+compares a BLANK number as 0, so `BLANK = 0` is TRUE; strict `==` does not). A boolean that
+may be BLANK reads as FALSE in comparisons, `NOT`, `AND` / `OR` and conditions, as checked in
+Power BI: `Sales[Flag] = TRUE()` is `COALESCE(Sales.Flag, FALSE) = TRUE`, and a bare `Sales[Flag]` in
+`FILTER` is `COALESCE(Sales.Flag, FALSE)`. A boolean is compared with `=` and `<>` only, and
+only with TRUE, FALSE, `BLANK()` or another boolean; `<`, `>` and a comparison with a number
+stay DAX; and math
 functions (`ABS`, `SQRT`, `POWER`, `LOG`, `INT`, `TRUNC`, `ROUND`, `MOD`, `QUOTIENT`,
 trigonometry, ...) when their argument can never be BLANK, for example `ABS(COALESCE([Sales], 0))`,
-since what they return for BLANK is not documented. Their domains are checked as well:
-`SQRT` and `SQRTPI` need an argument known not to be negative (DAX returns an error for a negative number),
+since what they return for BLANK is not documented (`EVEN` and `ODD` are the exceptions, below).
+Their domains are checked as well: `SQRT` and `SQRTPI` need an argument known not to be negative
+(DAX returns an error for a negative number),
 `LN`, `LOG` and `LOG10` a positive one, and `POWER` a positive base or a positive whole-number
 exponent, because DAX documents no result for a negative base with a fractional exponent.
 "Known" means the sign follows from the expression: a literal, `ABS(...)`, or a variable bound
 to one. So `SQRT(-4)`, `SQRT(SUM('Sales'[Amount]))` and `LN(0)` stay DAX, while `SQRT(ABS(...))`
 and `LN(2)` translate. The text functions `LEFT`, `RIGHT`,
-`MID`, `LEN`, `UPPER`, `LOWER` and `CONCATENATE` / `&`, again only for values that can
-never be BLANK: a literal, `COALESCE(x, "")`, or, in a calculated column, a column the
-model declares `isNullable: false` (`UPPER(COALESCE(MAX('Customer'[Country]), ""))`).
-Arithmetic and conditions take only numbers. A comparison takes numbers, or, for `=` and `<>`
+`MID`, `LEN`, `UPPER` and `LOWER`, again only for values that can never be BLANK: a
+literal, `COALESCE(x, "")`, or, in a calculated column, a column the model declares
+`isNullable: false` (`UPPER(COALESCE(MAX('Customer'[Country]), ""))`). `&` and
+`CONCATENATE` translate over text that may be BLANK: DAX reads a BLANK operand as `""`
+(`BLANK() & "x"` is `"x"`), and the result is BLANK only when every operand is
+(`BLANK() & BLANK()` is BLANK, not `""`), so a nullable operand is wrapped in
+`COALESCE(x, '')` and the result is guarded only when every operand may be BLANK. Numbers
+and dates stay refused, because DAX converts them to text by locale.
+Arithmetic takes only numbers. A comparison takes numbers, booleans (see above), or, for `=` and `<>`
 only, text against a text literal: `IF(MAX('Customer'[Country]) = "DE", 1, 0)` is translated
 outside filters too, as `COALESCE(MAX(Customer.Country), '') ILIKE 'DE'`, case-insensitively as
 DAX compares text. `<`, `>` and comparisons of two text values stay DAX. `SUM`, `AVERAGE`, `MIN` and
@@ -738,8 +787,17 @@ the engine's collation, which the spec does not fix.
 More numeric functions: `EVEN` rounds away from zero to the nearest even integer, as DAX
 documents, as `2 * SIGN(x) * CEIL(CAST(ABS(x) AS DOUBLE) / 2)`; the division is forced to be
 true division, as for `MOD`, so an engine that truncates integer division does not give
-`EVEN(3)` = 2. `ISO.CEILING(x)` with the default significance, or a significance of 1, is
-`CEIL(x)`, which rounds toward positive infinity for negative values too, as the reference
+`EVEN(3)` = 2. Power BI gives `EVEN(BLANK())` = BLANK, so a nullable argument is translated as
+it is: the formula maps NULL to NULL, and the result is nullable. `ODD(x)` rounds away from zero
+to the nearest odd integer, as DAX documents:
+`(CASE WHEN MOD(c, 2) = 1 THEN c ELSE c + 1 END) * CASE WHEN x < 0 THEN -1 ELSE 1 END` with
+`c = CEIL(ABS(x))`, so `ODD(0)` is 1 and `ODD(-0.4)` is -1. Power BI gives `ODD(BLANK())` = 1,
+since BLANK counts as 0, so a nullable argument is wrapped in `COALESCE(x, 0)` and translated. The
+arithmetic is exact for every double below 2^53 in magnitude (CEIL, MOD and the `+ 1` are exact
+there), and the Power BI values are tested on SQLite and DuckDB. Above 2^53 a double cannot hold
+the odd integer, and integers and decimals are not tested beyond the Power BI values, so the
+translation makes no claim there. `ISO.CEILING(x)` with the default significance, or a
+significance of 1, is `CEIL(x)`, which rounds toward positive infinity for negative values too, as the reference
 gives for ISO.CEILING; with another significance it is refused, because rounding to a
 multiple divides and multiplies and is not exact in floating point. `SQRTPI(x)` is `SQRT(x * PI())`,
 with the same domain check as `SQRT`. `COUNTAX(table, expression)` over a
@@ -748,8 +806,11 @@ TRUE and FALSE included, as `COUNTA` does. An empty table gives 0 where DAX give
 convention `COUNTX` already follows. Under a filter `COUNTAX` is refused, as `COUNTX` is: over no
 matching row SQL counts 0 where DAX returns BLANK.
 
-Refused, each with its reason: `ODD` (the reference does not say what `ODD(0)` returns),
-`ATAN2` (it has no page in the DAX function reference), the hyperbolic functions (the spec
+`MOD` and `QUOTIENT` are translated only for a nonzero literal divisor, signed or not: DAX
+raises an error for a zero divisor, where SQL engines return NULL, so `MOD(x, 3)`
+translates and `MOD(x, [Col])` or `MOD(5, 0)` is refused with that reason.
+
+Refused, each with its reason: `ATAN2` (it has no page in the DAX function reference), the hyperbolic functions (the spec
 has none, and the exponential form overflows and cancels), `COT`, `COTH`, `ACOT`, `ACOTH`
 (a division by a function that is zero), `GCD`, `LCM` and `FACT` (they need a loop or a
 product, which the spec does not have), `MROUND` (rounds to a multiple, where the spec's
@@ -770,10 +831,21 @@ the spec's `CONTAINS` leaves the case of its match to the engine's collation); `
 `TIMEVALUE` (parsed under the model's locale); `TIME` (rolls its parts over and returns a DAX
 datetime); `TODAY`, `NOW`, `UTCTODAY` and `UTCNOW` (a time zone the spec does not define);
 `SELECTEDVALUE`, `FIRSTDATE` and `LASTDATE` (they read the filter context, or are
-time-intelligence functions); `RELATED` (it follows a relationship to another table, a later
-tier, as a column of another table is); and
+time-intelligence functions); `RELATED` (it reaches a field through a relationship, which the
+spec does not define yet, as a column of another table needs it); and
 `PATHCONTAINS`, `PATHITEM`, `PATHITEMREVERSE` and `PATHLENGTH` (they read a parent-child path
 encoding the spec does not define).
+
+Information functions: `ISEVEN` and `ISODD` test the parity of the number truncated toward
+zero, which is what DAX does with a non-integer (`MOD(TRUNC(x, 0), 2)`), for a value that
+cannot be BLANK. The type tests `ISNUMBER` (`ISNUMERIC`), `ISTEXT` (`ISSTRING`), `ISNONTEXT`
+and `ISLOGICAL` (`ISBOOLEAN`) answer from the argument's type. Their BLANK answers come from the
+DAX reference: `ISTEXT` is FALSE and `ISNONTEXT` is TRUE for BLANK, and `ISNUMBER` and
+`ISLOGICAL` are FALSE for any value that is not of their type, so a nullable column of the
+right type is translated (`ISTEXT([Name])` -> `name IS NOT NULL`). A test whose answer the
+reference does not settle is refused: a date for `ISNUMBER`, a column whose type the model
+does not give, `ISERROR` (OSSIE_SQL_2026 has no error values), and the number subtype tests
+`ISCURRENCY`, `ISDECIMAL`, `ISDOUBLE`, `ISINT64` and `ISINTEGER`, and `ISDATETIME`.
 
 **Fixed-decimal rounding is not reproduced.** A Power BI `decimal` column ("Fixed Decimal
 Number") has four decimal places, and DAX rounds some arithmetic on it to four places: a
@@ -804,8 +876,11 @@ specification does not define yet)
 The same rules apply to a calculated column, which DAX evaluates once per row of its own
 table. A column reference becomes the referenced column's *source column*, because the
 spec's field expressions refer to source columns, not to other fields; a referenced
-calculated column is expanded inline. A calculated column stores its value converted to
-its declared `dataType`, so a column whose expression is of another kind than that type
+calculated column is expanded inline. A source column name that needs quotes is quoted as a
+measure's field is (`"Net Amount"`, `"Net ""Amount"""`); only an empty name, or one with a NUL
+character that SQL text cannot carry, is refused. A calculated column stores its value
+converted to its declared `dataType`, so a column whose expression is of another kind than that
+type
 (a number in a column declared as text) stays DAX. A calculated column declared `int64`
 holds a whole number and one declared `decimal` a fixed decimal, so it is translated
 only when its expression is one already by DAX's own typing, and no conversion is
@@ -854,7 +929,8 @@ are translated in a column declared `int64` as well as in one declared `double`.
 
 ```
 LEFT([Code], 2)             ->  LEFT(code, 2)          (Code: isNullable false)
-[First] & " " & [Last]      ->  refused: & of a value that may be BLANK
+[First] & " " & [Last]      ->  CONCAT(CONCAT(COALESCE(first, ''), ' '), COALESCE(last, ''))
+                                (First and Last nullable; the literal keeps it from being BLANK)
 [SalesKey]                  ->  refused in a column declared as text: the column is
                                 declared as text and its expression is a number value
 [Amount] / 3                ->  refused in a column declared as int64: DAX stores a

@@ -33,7 +33,16 @@ from ossie_microsoft.semantic_model_to_ossie import build_ossie_document
 
 
 def _dialects(metric):
-    return {d["dialect"]: d["expression"] for d in metric["expression"]["nonportable_dialects"]}
+    """Dialect entries only. The portable translation is ``expression.sql``, read with ``_sql``."""
+    expression = metric["expression"]
+    return {
+        d["dialect"]: d["expression"] for d in expression.get("nonportable_dialects", [])
+    }
+
+
+def _sql(element):
+    """The portable form: the translation goes into the top-level `sql`."""
+    return element["expression"].get("sql")
 
 
 def _metric(document, name):
@@ -54,7 +63,8 @@ def resolve(table, column):
         ("Sales", "Note"): ("Sales", "Note", None),  # the model gives no datatype
         ("Sales", "Paid"): ("Sales", "Paid", "Boolean"),
         ("Customer", "Country"): ("Customer", "Country", "String"),
-        ("Order Lines", "Qty"): ("Order Lines", "Qty", "Integer"),  # table name needs quoting
+        ("Fact Sales", "Qty"): ("Fact Sales", "Qty", "Integer"),
+        ("Fact Sales", 'Gross "Sales"'): ("Fact Sales", 'Gross "Sales"', "Decimal"),
     }
     return model.get((table, column))
 
@@ -63,6 +73,8 @@ def resolve(table, column):
     "dax, expected",
     [
         ("SUM('Sales'[Amount])", "SUM(Sales.Amount)"),
+        ("SUM('Fact Sales'[Qty])", 'SUM("Fact Sales".Qty)'),
+        ('SUM(\'Fact Sales\'[Gross "Sales"])', 'SUM("Fact Sales"."Gross ""Sales""")'),
         ("AVERAGE('Sales'[Amount])", "AVG(Sales.Amount)"),
         ("MIN('Sales'[Amount])", "MIN(Sales.Amount)"),
         ("MAX('Sales'[Amount])", "MAX(Sales.Amount)"),
@@ -128,14 +140,6 @@ def test_unresolved_column_is_refused():
     sql, reason = translate_measure("SUM('Ghost'[Nope])", resolve)
     assert sql is None
     assert "does not resolve" in reason
-
-
-def test_name_needing_quoting_is_refused_in_this_tier():
-    # 'Order Lines' resolves, but the dataset name has a space and would need
-    # SQL quoting, which this first tier declines rather than risk getting wrong.
-    sql, reason = translate_measure("SUM('Order Lines'[Qty])", resolve)
-    assert sql is None
-    assert "quoting" in reason
 
 
 def test_empty_measure_is_refused():
@@ -277,6 +281,31 @@ def test_emitted_sql_parses(dax):
     sqlglot.parse_one(sql)
 
 
+@pytest.mark.parametrize(
+    ("table", "column"),
+    [("Fact Sales", "select"), ("Order", "InDeX")],
+)
+def test_translated_sql_quotes_reserved_names(table, column):
+    import sqlite3
+
+    def resolve_keyword_column(table_name, column_name):
+        if (table_name, column_name) == (table, column):
+            return table, column, "Integer"
+        return None
+
+    sql, reason = translate_measure(f"SUM('{table}'[{column}])", resolve_keyword_column)
+    assert reason is None, reason
+    assert sql == f'SUM("{table}"."{column}")'
+
+    connection = sqlite3.connect(":memory:")
+    try:
+        connection.execute(f'CREATE TABLE "{table}" ("{column}" INT)')
+        connection.executemany(f'INSERT INTO "{table}" VALUES (?)', [(10,), (20,)])
+        assert connection.execute(f'SELECT {sql} FROM "{table}"').fetchone() == (30,)
+    finally:
+        connection.close()
+
+
 def _evaluate(sql, rows):
     """Run an emitted aggregate expression over a Sales table holding ``rows``."""
     import sqlite3
@@ -314,6 +343,63 @@ def test_emitted_sql_matches_dax_blank_semantics(dax, rows, dax_result):
     assert _evaluate(sql, rows) == dax_result
 
 
+# --- & and CONCATENATE over a text aggregate that may be BLANK ---------------
+
+
+def _evaluate_text(sql, rows):
+    """Run an emitted text expression over a Sales table holding (Customer, Status) rows."""
+    import sqlite3
+
+    connection = sqlite3.connect(":memory:")
+    try:
+        connection.execute("CREATE TABLE Sales (Customer TEXT, Status TEXT)")
+        connection.executemany("INSERT INTO Sales VALUES (?, ?)", rows)
+        return connection.execute(f"SELECT {sql} FROM Sales").fetchone()[0]
+    finally:
+        connection.close()
+
+
+@pytest.mark.parametrize(
+    "dax, expected",
+    [
+        ("MAX('Sales'[Customer]) & \"x\"",
+         "CONCAT(COALESCE(MAX(Sales.Customer), ''), 'x')"),
+        ("CONCATENATE(MIN('Sales'[Status]), MAX('Sales'[Customer]))",
+         "CASE WHEN MIN(Sales.Status) IS NULL AND MAX(Sales.Customer) IS NULL THEN NULL "
+         "ELSE CONCAT(COALESCE(MIN(Sales.Status), ''), COALESCE(MAX(Sales.Customer), '')) END"),
+    ],
+)
+def test_a_text_aggregate_concatenation_is_translated(dax, expected):
+    sql, reason = translate_measure(dax, resolve)
+    assert reason is None, reason
+    assert sql == expected
+
+
+@pytest.mark.parametrize(
+    "dax, rows, dax_result",
+    [
+        # DAX: MAX over no rows is BLANK, and BLANK & "x" is "x".
+        ("MAX('Sales'[Customer]) & \"x\"", [], "x"),
+        ("MAX('Sales'[Customer]) & \"x\"", [(None, None)], "x"),
+        ("MAX('Sales'[Customer]) & \"x\"", [("b", None)], "bx"),
+        # Both aggregates BLANK: BLANK; one BLANK: the other side.
+        ("CONCATENATE(MIN('Sales'[Status]), MAX('Sales'[Customer]))", [], None),
+        ("CONCATENATE(MIN('Sales'[Status]), MAX('Sales'[Customer]))",
+         [(None, "s"), (None, None)], "s"),
+    ],
+)
+def test_a_text_aggregate_concatenation_matches_dax_blank_semantics(dax, rows, dax_result):
+    sql, reason = translate_measure(dax, resolve)
+    assert reason is None, reason
+    assert _evaluate_text(sql, rows) == dax_result
+
+
+def test_a_number_aggregate_in_concatenation_stays_refused():
+    sql, reason = translate_measure("SUM('Sales'[Amount]) & \"x\"", resolve)
+    assert sql is None
+    assert "& of a number value is a later tier" in reason
+
+
 # --- Integration: the opt-in flag wired through build_ossie_document ---------
 
 
@@ -331,11 +417,27 @@ def test_default_keeps_every_measure_as_dax_only(bim):
 
 def test_flag_translates_a_single_column_aggregate_and_keeps_dax_fallback(bim):
     document = _build(bim, translate_dax=True)
-    dialects = _dialects(_metric(document, "Total Sales"))
-    # OSSIE_SQL_2026 is added as the portable rendering ...
-    assert dialects["OSSIE_SQL_2026"] == "SUM(Sales.Amount)"
-    # ... and the original DAX is preserved as a fallback, so nothing is lost.
-    assert dialects["DAX"] == "SUM ( Sales[Amount] )"
+    expression = _metric(document, "Total Sales")["expression"]
+    assert expression == {
+        "sql": "SUM(Sales.Amount)",
+        "nonportable_dialects": [
+            {"dialect": "DAX", "expression": "SUM ( Sales[Amount] )"},
+        ],
+    }
+
+
+def test_flag_translates_a_measure_with_spaced_model_names():
+    dax = "SUM('Fact Sales'[Gross Sales])"
+    model = {"model": {"tables": [{
+        "name": "Fact Sales",
+        "columns": [{"name": "Gross Sales", "dataType": "decimal", "sourceColumn": "Gross"}],
+        "measures": [{"name": "Total Gross Sales", "expression": dax}],
+    }]}}
+    document = _build(model, translate_dax=True)
+    assert _metric(document, "Total Gross Sales")["expression"] == {
+        "sql": 'SUM("Fact Sales"."Gross Sales")',
+        "nonportable_dialects": [{"dialect": "DAX", "expression": dax}],
+    }
 
 
 def test_flag_refuses_countrows_and_leaves_it_as_dax(bim):
@@ -344,10 +446,13 @@ def test_flag_refuses_countrows_and_leaves_it_as_dax(bim):
     assert list(dialects) == ["DAX"]
 
 
-def test_flag_is_order_preserving_portable_first(bim):
+def test_flag_writes_the_translation_as_sql_not_as_a_dialect_entry(bim):
     document = _build(bim, translate_dax=True)
-    first = _metric(document, "Total Sales")["expression"]["nonportable_dialects"][0]
-    assert first["dialect"] == "OSSIE_SQL_2026"
+    expression = _metric(document, "Total Sales")["expression"]
+    assert expression["sql"] == "SUM(Sales.Amount)"
+    # No OSSIE_SQL_2026 entry in the list: the top-level `sql` is the only place where
+    # the specification defines expression semantics.
+    assert [entry["dialect"] for entry in expression["nonportable_dialects"]] == ["DAX"]
 
 
 def _bim_with_measures(bim, measures):
@@ -375,14 +480,13 @@ def test_flag_expands_measure_references_across_the_model(bim):
     document = _build(model, translate_dax=True)
 
     tax = _dialects(_metric(document, "Tax"))
-    assert tax["OSSIE_SQL_2026"] == (
+    assert _sql(_metric(document, "Tax")) == (
         "CASE WHEN SUM(Sales.AmountWithTax) IS NULL AND SUM(Sales.Amount) IS NULL THEN NULL "
         "ELSE COALESCE(SUM(Sales.AmountWithTax), 0) - COALESCE(SUM(Sales.Amount), 0) END"
     )
     assert tax["DAX"] == "SUM(Sales[AmountWithTax]) - [Total Sales]"
 
-    rate = _dialects(_metric(document, "Tax Rate"))
-    assert rate["OSSIE_SQL_2026"].endswith(" / NULLIF(SUM(Sales.Amount), 0)")
+    assert _sql(_metric(document, "Tax Rate")).endswith(" / NULLIF(SUM(Sales.Amount), 0)")
 
     # Order Count is COUNTROWS, a later tier, so a measure built on it stays DAX only.
     assert list(_dialects(_metric(document, "Per Order"))) == ["DAX"]
@@ -452,7 +556,7 @@ def test_translates_logic(dax, expected):
         ('IF([Total Sales] > 0, "High", 0)', "results of different types"),
         ('"a" = "b"', "two text literals"),
         ("ISBLANK([Total Sales]) + 1", "arithmetic or comparison on a boolean"),
-        ("IF(ISBLANK([Total Sales]), TRUE(), BLANK()) && TRUE()", "logical operand"),
+        ("[Total Sales] && TRUE()", "logical operand"),
         ("IF('Sales'[Amount] > 0, 1, 0)", "bare column reference"),
         ("COALESCE([Total Sales])", "at least two arguments"),
         ('IF("yes", 1, 0)', "is not a condition"),
@@ -566,7 +670,7 @@ def test_a_date_comparison_measure_stays_dax_on_import(bim):
         document = build_ossie_document(model, translate_dax=True)
     assert list(_dialects(_metric(document, "Shipped Late"))) == ["DAX"]
     assert list(_dialects(_metric(document, "Same Country"))) == ["DAX"]
-    assert _dialects(_metric(document, "Big Order"))["OSSIE_SQL_2026"] == (
+    assert _sql(_metric(document, "Big Order")) == (
         "CASE WHEN COALESCE(MAX(Sales.Amount), 0) > 1000 THEN 1 ELSE 0 END"
     )
 
@@ -748,7 +852,7 @@ def test_a_too_deep_measure_does_not_stop_the_import(bim):
     model = _bim_with_measures(bim, {"Deep": "(" * 2000 + "1" + ")" * 2000})
     document = _build(model, translate_dax=True)
     assert list(_dialects(_metric(document, "Deep"))) == ["DAX"]
-    assert _dialects(_metric(document, "Total Sales"))["OSSIE_SQL_2026"] == "SUM(Sales.Amount)"
+    assert _sql(_metric(document, "Total Sales")) == "SUM(Sales.Amount)"
 
 
 def test_a_refusal_deep_in_a_chain_names_only_the_measure_where_it_failed():
@@ -829,7 +933,7 @@ def test_fixed_decimal_measure_keeps_dax_and_emits_no_rounding_warning(bim):
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
         document = build_ossie_document(model, translate_dax=True)
-    dialects = _dialects(_metric(document, "Scaled Amount"))
-    assert dialects["OSSIE_SQL_2026"] == "SUM(Sales.Amount) * 1.2"
-    assert dialects["DAX"] == "SUM('Sales'[Amount]) * 1.2"
+    metric = _metric(document, "Scaled Amount")
+    assert _sql(metric) == "SUM(Sales.Amount) * 1.2"
+    assert _dialects(metric) == {"DAX": "SUM('Sales'[Amount]) * 1.2"}
     assert not [w for w in caught if "Scaled Amount" in str(w.message)]

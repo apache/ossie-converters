@@ -29,6 +29,10 @@ statements:
   - name: customer_count
     expr: COUNT(*)
     comment: Number of customers
+  - name: c2
+    expr: COUNT(DISTINCT customer_id)
+  - name: c4
+    expr: COUNT(DISTINCT customer_id)
   $$
 - |-
   CREATE OR REPLACE TEMPORARY VIEW retail_model__orders WITH METRICS LANGUAGE YAML AS $$
@@ -45,14 +49,73 @@ statements:
   - name: total_revenue
     expr: SUM(amount)
     comment: Total order amount
+  - name: total_amount
+    expr: SUM(amount)
+    comment: Total order amount, named as in returns
+  - name: c1
+    expr: SUM(amount)
+  - name: c3
+    expr: SUM(amount)
   $$
 - |-
+  WITH b_orders AS (
+    SELECT
+      customers.region,
+      customers.region AS area,
+      1 AS present,
+      MEASURE(orders.total_revenue) AS total_revenue,
+      MEASURE(orders.total_revenue) AS revenue,
+      MEASURE(orders.c1) AS c1,
+      MEASURE(orders.c3) AS c3
+    FROM retail_model__orders AS orders
+    LEFT JOIN retail_model__customers AS customers
+      ON orders.customer_id = customers.customer_id
+    GROUP BY
+      customers.region,
+      customers.region
+  ), b_customers AS (
+    SELECT
+      customers.region,
+      customers.region AS area,
+      1 AS present,
+      MEASURE(customers.c2) AS c2,
+      MEASURE(customers.c4) AS c4
+    FROM retail_model__customers AS customers
+    GROUP BY
+      customers.region,
+      customers.region
+  ), e_orders AS (
+    SELECT
+      MEASURE(orders.total_revenue) AS total_revenue,
+      MEASURE(orders.total_revenue) AS revenue,
+      MEASURE(orders.c1) AS c1,
+      MEASURE(orders.c3) AS c3
+    FROM retail_model__orders AS orders
+    WHERE
+      FALSE
+  ), e_customers AS (
+    SELECT
+      MEASURE(customers.c2) AS c2,
+      MEASURE(customers.c4) AS c4
+    FROM retail_model__customers AS customers
+    WHERE
+      FALSE
+  )
   SELECT
-    customers.region AS area,
-    MEASURE(orders.total_revenue) AS revenue
-  FROM retail_model__orders AS orders
-  LEFT JOIN retail_model__customers AS customers
-    ON orders.customer_id = customers.customer_id
-  GROUP BY
-    customers.region
+    COALESCE(b_orders.region, b_customers.region) AS region,
+    COALESCE(b_orders.area, b_customers.area) AS area,
+    CASE
+      WHEN b_orders.present IS NULL
+      THEN e_orders.total_revenue
+      ELSE b_orders.total_revenue
+    END AS total_revenue,
+    CASE WHEN b_orders.present IS NULL THEN e_orders.revenue ELSE b_orders.revenue END AS revenue,
+    CAST(CASE WHEN b_orders.present IS NULL THEN e_orders.c1 ELSE b_orders.c1 END AS DOUBLE) / CASE WHEN b_customers.present IS NULL THEN e_customers.c2 ELSE b_customers.c2 END AS revenue_per_customer,
+    CAST(CASE WHEN b_orders.present IS NULL THEN e_orders.c3 ELSE b_orders.c3 END AS DOUBLE) / CASE WHEN b_customers.present IS NULL THEN e_customers.c4 ELSE b_customers.c4 END AS per_customer
+  FROM b_orders
+  FULL JOIN b_customers
+    ON b_orders.region IS NOT DISTINCT FROM b_customers.region
+    AND b_orders.area IS NOT DISTINCT FROM b_customers.area
+  CROSS JOIN e_orders
+  CROSS JOIN e_customers
 warnings: []

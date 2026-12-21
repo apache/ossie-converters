@@ -47,6 +47,7 @@ from metricflow_semantic_interfaces.implementations.metric import (
 from metricflow_semantic_interfaces.implementations.semantic_model import (
     PydanticNodeRelation,
     PydanticSemanticModel,
+    PydanticSemanticModelDefaults,
 )
 from metricflow_semantic_interfaces.implementations.semantic_manifest import PydanticSemanticManifest
 from metricflow_semantic_interfaces.test_utils import default_meta, semantic_model_with_guaranteed_meta
@@ -220,7 +221,8 @@ class TestDimensionConversion:
 
         field = _fields(result)[0]
         assert field.description == "Order status"
-        assert field.label == "Status"
+        assert field.display_name == "Status"
+        assert field.label is None
 
 
 class TestMeasureConversion:
@@ -254,7 +256,8 @@ class TestMeasureConversion:
 
         field = _fields(result)[0]
         assert field.description == "Total revenue"
-        assert field.label == "Revenue"
+        assert field.display_name == "Revenue"
+        assert field.label is None
 
 
 class TestEntityConversion:
@@ -319,15 +322,18 @@ class TestConfigMetaCustomExtensions:
                 _entity(
                     "order_id",
                     entity_type=EntityType.PRIMARY,
-                    config=PydanticSemanticLayerElementConfig(meta={"hidden": True}),
+                    config=PydanticSemanticLayerElementConfig(meta={"owner": "finance", "hidden": True}),
                 )
             ],
         )
         result = MSIToOssieConverter().convert(_manifest(semantic_models=[sm])).output
 
-        extensions = _fields(result)[0].nonportable_extensions
+        field = _fields(result)[0]
+        assert field.extended_metadata is not None
+        assert field.extended_metadata.hidden is True
+        extensions = field.nonportable_extensions
         assert extensions is not None
-        assert extensions[0].data == {"meta": {"hidden": True}}
+        assert extensions[0].data == {"meta": {"owner": "finance"}}
 
     def test_measure_config_meta_becomes_custom_extension(self) -> None:
         sm = semantic_model_with_guaranteed_meta(
@@ -353,13 +359,16 @@ class TestConfigMetaCustomExtensions:
         revenue = _simple_metric(
             "revenue",
             "revenue",
-            config=PydanticSemanticLayerElementConfig(meta={"group_label": "Revenue"}),
+            config=PydanticSemanticLayerElementConfig(meta={"group_label": "Revenue", "team": "finance"}),
         )
         result = MSIToOssieConverter().convert(_manifest(semantic_models=[sm], metrics=[revenue])).output
 
-        extensions = _ossie_metrics(result)[0].nonportable_extensions
+        metric_out = _ossie_metrics(result)[0]
+        assert metric_out.extended_metadata is not None
+        assert metric_out.extended_metadata.group_labels == ["Revenue"]
+        extensions = metric_out.nonportable_extensions
         assert extensions is not None
-        assert extensions[0].data == {"meta": {"group_label": "Revenue"}}
+        assert extensions[0].data == {"meta": {"team": "finance"}}
 
     def test_semantic_model_config_meta_becomes_dataset_custom_extension(self) -> None:
         sm = PydanticSemanticModel(
@@ -471,18 +480,18 @@ class TestDialectConfiguration:
         assert _fields(result)[0].expression == OssieExpression(sql="status")
 
     @pytest.mark.parametrize(
-        "sql,portable",
+        "sql,metric_sql",
         [
-            ("DATEDIFF(day, started_at, ended_at)", True),
-            ("COALESCE(amount, 0)", True),
-            ("TRY_TO_NUMBER(amount)", False),
-            ("NVL(amount, 0)", False),
-            ("amount::INT", False),
-            ("5 / 2", False),
-            ("ROUND(2.5, 0)", False),
+            ("DATEDIFF(day, started_at, ended_at)", "SUM(DATEDIFF(day, orders.started_at, orders.ended_at))"),
+            ("COALESCE(amount, 0)", "SUM(COALESCE(orders.amount, 0))"),
+            ("TRY_TO_NUMBER(amount)", None),
+            ("NVL(amount, 0)", None),
+            ("amount::INT", None),
+            ("5 / 2", None),
+            ("ROUND(2.5, 0)", None),
         ],
     )
-    def test_portable_output_checks_the_whole_expression(self, sql: str, portable: bool) -> None:
+    def test_portable_output_checks_the_whole_expression(self, sql: str, metric_sql: Optional[str]) -> None:
         orders = semantic_model_with_guaranteed_meta(
             name="orders", dimensions=[_dimension("value", expr=sql)]
         )
@@ -490,13 +499,110 @@ class TestDialectConfiguration:
         output = MSIToOssieConverter().convert(_manifest(semantic_models=[orders], metrics=[metric])).output
         field = _fields(output)[0].expression
         aggregate = _ossie_metrics(output)[0].expression
-        assert (field.sql, aggregate.sql) == ((sql, f"SUM({sql})") if portable else (None, None))
+        portable = metric_sql is not None
+        assert (field.sql, aggregate.sql) == ((sql, metric_sql) if portable else (None, None))
         if not portable:
             assert field.nonportable_dialects[0].dialect == OssieDialect.ANSI_SQL
 
     def test_portable_count_distinct_requires_one_expression(self) -> None:
         assert is_portable_sql("COUNT(DISTINCT orders.amount)")
         assert not is_portable_sql("COUNT(DISTINCT orders.amount, orders.quantity)")
+
+    @pytest.mark.parametrize(
+        "sql",
+        [
+            "customer_id || '-' || channel",
+            "UPPER(email)",
+            "LOWER(email)",
+            "LENGTH(email)",
+            "TRIM(email)",
+            "LTRIM(email)",
+            "RTRIM(email)",
+            "LEFT(email, 3)",
+            "RIGHT(email, 3)",
+            "SUBSTRING(email, 1, 3)",
+            "REPLACE(email, '@', ' at ')",
+            "SPLIT_PART(email, '@', 2)",
+            "CHARINDEX('@', email)",
+            "CONTAINS(email, '@')",
+            "STARTSWITH(email, 'info')",
+            "ENDSWITH(email, '.de')",
+            "CURRENT_DATE",
+            "YEAR(ordered_on)",
+            "QUARTER(ordered_on)",
+            "MONTH(ordered_on)",
+            "DAY(ordered_on)",
+            "DAYOFYEAR(ordered_on)",
+            "HOUR(ordered_at)",
+            "MINUTE(ordered_at)",
+            "SECOND(ordered_at)",
+            "ABS(amount)",
+            "CEIL(amount)",
+            "FLOOR(amount)",
+            "SIGN(amount)",
+            "POWER(amount, 2)",
+            "SQRT(amount)",
+            "EXP(amount)",
+            "LN(amount)",
+            "NVL2(email, 1, 0)",
+        ],
+    )
+    def test_required_scalar_functions_are_portable(self, sql: str) -> None:
+        assert is_portable_sql(sql)
+
+    @pytest.mark.parametrize(
+        "sql",
+        [
+            # A warehouse's own function gives a different result.
+            "CONCAT(customer_id, '-', channel)",  # PostgreSQL ignores NULL arguments
+            "GREATEST(amount, tax)",  # PostgreSQL ignores NULLs
+            "LEAST(amount, tax)",
+            "ROUND(amount, 2)",  # PostgreSQL usually breaks ties to even on doubles
+            "LOG(10, amount)",  # BigQuery takes the base second
+            # Forms the language does not define.
+            "TRIM(email, 'x')",
+            "LTRIM(email, 'x')",
+            "CHARINDEX('@', email, 3)",
+            "SUBSTRING(email, 2)",
+            "CEIL(amount, 2)",
+            "FLOOR(amount, 2)",
+            "NVL2(email, 1)",
+            # Arguments on which warehouses disagree: a count or position that is not a positive
+            # integer, or an empty delimiter.
+            "LEFT(email, -1)",
+            "RIGHT(email, 0)",
+            "LEFT(email, n)",
+            "SUBSTRING(email, 0, 3)",
+            "SUBSTRING(email, 1, -1)",
+            "SPLIT_PART(email, '@', 0)",
+            "SPLIT_PART(email, '@', -1)",
+            "SPLIT_PART(email, '', 1)",
+            # Node types the list does not admit.
+            "EXTRACT(YEAR FROM ordered_on)",
+            "DATE_TRUNC('MONTH', ordered_on)",
+            # Spellings the reader rewrites.
+            "CEILING(amount)",
+            "MOD(amount, 2)",
+            "POSITION('@' IN email)",
+        ],
+    )
+    def test_scalar_functions_left_in_a_dialect_entry(self, sql: str) -> None:
+        assert not is_portable_sql(sql)
+
+    def test_required_string_functions_export_as_portable_fields(self) -> None:
+        consents = semantic_model_with_guaranteed_meta(
+            name="consents",
+            dimensions=[
+                _dimension("consent_choice", expr="customer_id || '-' || channel"),
+                _dimension("channel_label", expr="UPPER(channel)"),
+            ],
+        )
+        output = MSIToOssieConverter().convert(_manifest(semantic_models=[consents])).output
+
+        assert [field.expression for field in _fields(output)] == [
+            OssieExpression(sql="customer_id || '-' || channel"),
+            OssieExpression(sql="UPPER(channel)"),
+        ]
 
     @pytest.mark.parametrize("sql", ["orders.id IS NOT NULL", "orders.status != 'cancelled'"])
     def test_portable_predicate_keeps_original_spelling(self, sql: str) -> None:
@@ -859,6 +965,26 @@ class TestMetricConversion:
 
         assert [field.name for field in _fields(output)] == ["sale_amount"]
 
+    @pytest.mark.parametrize(
+        ("agg", "expected"),
+        [
+            (AggregationType.SUM, "SUM(orders.amount)"),
+            (AggregationType.COUNT, "SUM(CASE WHEN orders.amount IS NOT NULL THEN 1 ELSE 0 END)"),
+        ],
+    )
+    def test_metric_input_matches_a_field_whose_expr_ends_in_a_newline(
+        self, agg: AggregationType, expected: str
+    ) -> None:
+        # A dimension expr written as a YAML block scalar (expr: |) ends in a newline.
+        orders = semantic_model_with_guaranteed_meta(
+            name="orders", dimensions=[_dimension("amount", expr="amount\n")]
+        )
+        metric = _metric_with_agg("total", agg, "amount", "orders")
+        output = MSIToOssieConverter().convert(_manifest([orders], [metric])).output
+
+        assert [field.name for field in _fields(output)] == ["amount"]
+        assert _expression_text(_ossie_metrics(output)[0].expression) == expected
+
     def test_missing_metric_field_is_reused_without_overwriting_existing_fields(self) -> None:
         orders = semantic_model_with_guaranteed_meta(
             name="orders",
@@ -906,17 +1032,93 @@ class TestMetricConversion:
         assert (expression.sql or expression.nonportable_dialects[0].expression) == f"SUM({qualified})"
 
     @pytest.mark.parametrize(
-        ("sql", "fields"),
+        ("sql", "fields", "field_names", "qualified"),
         [
-            ("COALESCE(amount, tax)", [("amount", "amount")]),
-            ("COALESCE(amount, 0)", [("sale_amount", "amount")]),
-            ("COALESCE(amount, 0)", [("amount", "net_amount")]),
-            ("COALESCE(other.amount, 0)", [("amount", "amount")]),
+            # A column no dimension declares gets a field, as a bare input does.
+            ("COALESCE(amount, tax)", [("amount", "amount")], ["amount", "tax"], "COALESCE(orders.amount, orders.tax)"),
+            (
+                "case when granted then 1 else 0 end",
+                [("channel", "channel")],
+                ["channel", "granted"],
+                "case when orders.granted then 1 else 0 end",
+            ),
+            # Already qualified with its own dataset: the column still needs a field to name.
+            (
+                "COALESCE(orders.amount, 0)",
+                [("channel", "channel")],
+                ["channel", "amount"],
+                "COALESCE(orders.amount, 0)",
+            ),
+            # Added fields follow the order of the input.
+            (
+                "CASE WHEN ts > d THEN amount ELSE 0 END",
+                [("channel", "channel")],
+                ["channel", "ts", "d", "amount"],
+                "CASE WHEN orders.ts > orders.d THEN orders.amount ELSE 0 END",
+            ),
+            # Also where the parsed tree holds them in another order.
+            (
+                "DATEDIFF(day, started_at, ended_at)",
+                [("channel", "channel")],
+                ["channel", "started_at", "ended_at"],
+                "DATEDIFF(day, orders.started_at, orders.ended_at)",
+            ),
+            # A field under another name that reads the column.
+            ("COALESCE(amount, 0)", [("sale_amount", "amount")], ["sale_amount"], "COALESCE(orders.sale_amount, 0)"),
+            (
+                'COALESCE("amount paid", 0)',
+                [("amount_paid", '"amount paid"')],
+                ["amount_paid"],
+                "COALESCE(orders.amount_paid, 0)",
+            ),
+            # A dimension expr from a YAML block scalar ends in a newline.
+            ("COALESCE(amount, 0)", [("amount", "amount\n")], ["amount"], "COALESCE(orders.amount, 0)"),
+            # The field named like the column reads another column, so the column gets a field of its own.
+            (
+                "COALESCE(amount, 0)",
+                [("amount", "net_amount")],
+                ["amount", "amount_input"],
+                "COALESCE(orders.amount_input, 0)",
+            ),
+            # A column read twice gets one field.
+            (
+                "CASE WHEN amount > 0 THEN amount ELSE 0 END",
+                [("channel", "channel")],
+                ["channel", "amount"],
+                "CASE WHEN orders.amount > 0 THEN orders.amount ELSE 0 END",
+            ),
         ],
     )
-    def test_compound_metric_input_requires_matching_declared_fields(
-        self, sql: str, fields: list[tuple[str, str]]
+    def test_compound_metric_input_resolves_each_column_as_a_bare_input(
+        self, sql: str, fields: list[tuple[str, str]], field_names: list[str], qualified: str
     ) -> None:
+        orders = semantic_model_with_guaranteed_meta(
+            name="orders", dimensions=[_dimension(name, expr=expr) for name, expr in fields]
+        )
+        metric = _metric_with_agg("total", AggregationType.SUM, sql, "orders")
+        output = MSIToOssieConverter().convert(_manifest([orders], [metric])).output
+
+        assert [field.name for field in _fields(output)] == field_names
+        assert _expression_text(_ossie_metrics(output)[0].expression) == f"SUM({qualified})"
+
+    @pytest.mark.parametrize(
+        ("sql", "fields"),
+        [
+            ("COALESCE(other.amount, 0)", [("amount", "amount")]),
+            # A column of another relation is neither renamed after a field nor given one.
+            ("COALESCE(other.amount, 0)", [("sale_amount", "amount")]),
+            ("COALESCE(other.tax, 0)", [("amount", "amount")]),
+            # Columns no field reads that are not plain identifiers: a new field needs a plain name,
+            # as for a bare input.
+            ('COALESCE("amount paid", amount)', [("amount", "amount")]),
+            ("COALESCE(amount$1, amount)", [("amount", "amount")]),
+            # Not portable Ossie SQL and no dialect given: the parse cannot be trusted to find the columns.
+            # Read unit-first, BigQuery's DATE_TRUNC(ts, MONTH) would add a field for MONTH.
+            ("CASE WHEN DATE_TRUNC(ts, MONTH) = d THEN 1 ELSE 0 END", [("status", "status")]),
+            ("NVL(granted, 0)", [("amount", "amount")]),
+        ],
+    )
+    def test_compound_metric_input_stays_as_written(self, sql: str, fields: list[tuple[str, str]]) -> None:
         orders = semantic_model_with_guaranteed_meta(
             name="orders", dimensions=[_dimension(name, expr=expr) for name, expr in fields]
         )
@@ -925,6 +1127,41 @@ class TestMetricConversion:
 
         assert [field.name for field in _fields(output)] == [name for name, _ in fields]
         assert _expression_text(_ossie_metrics(output)[0].expression) == f"SUM({sql})"
+
+    @pytest.mark.parametrize(
+        "dialect", [OssieDialect.POSTGRES, OssieDialect.BIGQUERY, OssieDialect.TRINO, OssieDialect.DUCKDB]
+    )
+    @pytest.mark.parametrize(
+        ("sql", "field_names", "qualified"),
+        [
+            ("DATEDIFF(DAY, a, b)", ["status", "a", "b"], "DATEDIFF(DAY, orders.a, orders.b)"),
+            ("DATEADD(MONTH, 1, a)", ["status", "a"], "DATEADD(MONTH, 1, orders.a)"),
+        ],
+    )
+    def test_portable_compound_input_is_read_as_portable_sql_under_a_given_dialect(
+        self, dialect: OssieDialect, sql: str, field_names: list[str], qualified: str
+    ) -> None:
+        # OssieToMSIConverter writes portable DATEDIFF/DATEADD unit-first under any dialect. Read with
+        # that dialect's parser, the unit would become a field.
+        orders = semantic_model_with_guaranteed_meta(name="orders", dimensions=[_dimension("status")])
+        metric = _metric_with_agg("total", AggregationType.SUM, sql, "orders")
+        output = MSIToOssieConverter(dialect=dialect).convert(_manifest([orders], [metric])).output
+
+        assert [field.name for field in _fields(output)] == field_names
+        assert _expression_text(_ossie_metrics(output)[0].expression) == f"SUM({qualified})"
+
+    def test_compound_metric_input_adds_fields_under_a_given_dialect(self) -> None:
+        orders = semantic_model_with_guaranteed_meta(name="orders", dimensions=[_dimension("status")])
+        metric = _metric_with_agg(
+            "total", AggregationType.SUM, "CASE WHEN DATE_TRUNC(ts, MONTH) = d THEN 1 ELSE 0 END", "orders"
+        )
+        output = MSIToOssieConverter(dialect=OssieDialect.BIGQUERY).convert(_manifest([orders], [metric])).output
+
+        assert [field.name for field in _fields(output)] == ["status", "ts", "d"]
+        assert (
+            _expression_text(_ossie_metrics(output)[0].expression)
+            == "SUM(CASE WHEN DATE_TRUNC(orders.ts, MONTH) = orders.d THEN 1 ELSE 0 END)"
+        )
 
     @pytest.mark.parametrize("agg", [AggregationType.COUNT, AggregationType.SUM])
     def test_a_row_count_always_comes_back_as_portable_sum_1(self, agg: AggregationType) -> None:
@@ -2524,3 +2761,220 @@ class TestDatatypeMetadata:
 
         assert _fields(result)[0].datatype is OssieDataType.INTEGER
         assert _ossie_metrics(result)[0].datatype is OssieDataType.INTEGER
+
+
+class TestJoinedFilterReferences:
+    """Filter references that reach another semantic model through an entity, and metric_time."""
+
+    @staticmethod
+    def _models(*, second_customer_model: bool = False) -> list:
+        orders = semantic_model_with_guaranteed_meta(
+            name="orders",
+            entities=[_entity("customer_id", EntityType.FOREIGN)],
+            dimensions=[
+                _dimension("ordered_at", DimensionType.TIME, granularity=TimeGranularity.DAY),
+                _dimension("channel"),
+                _dimension("amount"),
+            ],
+        )
+        orders = orders.copy(
+            update={
+                "primary_entity": "order",
+                "defaults": PydanticSemanticModelDefaults(agg_time_dimension="ordered_at"),
+            }
+        )
+        customers = semantic_model_with_guaranteed_meta(
+            name="customers",
+            entities=[_entity("customer_id")],
+            dimensions=[
+                _dimension("region", expr="region_code"),
+                _dimension("first_order_on", DimensionType.TIME, granularity=TimeGranularity.DAY),
+            ],
+        )
+        models = [orders, customers]
+        if second_customer_model:
+            models.append(customers.copy(update={"name": "customers_snapshot"}))
+        return models
+
+    @pytest.mark.parametrize(
+        ("reference", "field"),
+        [
+            ("Dimension('customer_id__region')", "customers.region"),
+            ("TimeDimension('customer_id__first_order_on', 'day')", "customers.first_order_on"),
+            ("TimeDimension('metric_time', 'day')", "orders.ordered_at"),
+            ("Dimension('order__channel')", "orders.channel"),
+            # A coarser grain has no field to stand for it: the reference stays as MetricFlow wrote it.
+            ("TimeDimension('customer_id__first_order_on', 'month')", "customer_id__first_order_on__month"),
+            ("TimeDimension('metric_time', 'week')", "metric_time__week"),
+            # A date part is not a granularity: day of month stays unresolved, as MetricFlow wrote it.
+            ("TimeDimension('order__ordered_at').date_part('day')", "order__ordered_at__day"),
+            ("TimeDimension('customer_id__first_order_on').date_part('day')", "customer_id__first_order_on__day"),
+        ],
+    )
+    def test_reference_through_an_entity_resolves_to_the_related_dataset(self, reference: str, field: str) -> None:
+        metric = _metric_with_agg(
+            "filtered_revenue", AggregationType.SUM, "amount", "orders", filter_sql=f"{{{{ {reference} }}}} IS NOT NULL"
+        )
+        result = MSIToOssieConverter().convert(_manifest(semantic_models=self._models(), metrics=[metric])).output
+
+        assert (
+            _expression_text(_ossie_metrics(result)[0].expression)
+            == f"SUM(CASE WHEN {field} IS NOT NULL THEN orders.amount END)"
+        )
+
+    @pytest.mark.parametrize(
+        ("names", "expected"),
+        [
+            (["Region"], "customers.Region"),
+            (["Region", "REGION"], "customer_id__region"),
+            (["REGION", "Region"], "customer_id__region"),
+            (["region", "Region"], "customers.region"),
+        ],
+    )
+    def test_lowercase_alias_requires_a_unique_dimension(self, names: list[str], expected: str) -> None:
+        orders, customers = self._models()
+        customers = customers.copy(update={"dimensions": [_dimension(name) for name in names]})
+        models = {model.name: model for model in (orders, customers)}
+
+        rendered = _render_filter_template("{{ Dimension('customer_id__region') }}", orders, models)
+
+        assert rendered == expected
+
+    def test_reference_stays_unresolved_when_a_second_model_keyed_on_the_entity_declares_it(self) -> None:
+        # customers_snapshot is a copy of customers, so both declare region.
+        metric = _metric_with_agg(
+            "filtered_revenue",
+            AggregationType.SUM,
+            "amount",
+            "orders",
+            filter_sql="{{ Dimension('customer_id__region') }} = 'EMEA'",
+        )
+        manifest = _manifest(semantic_models=self._models(second_customer_model=True), metrics=[metric])
+        result = MSIToOssieConverter().convert(manifest).output
+
+        assert _expression_text(_ossie_metrics(result)[0].expression) == (
+            "SUM(CASE WHEN customer_id__region = 'EMEA' THEN orders.amount END)"
+        )
+
+    @staticmethod
+    def _with_segments(*names: str) -> dict:
+        # A second model keyed on customer_id, as dbt projects often spread a customer's attributes.
+        segments = semantic_model_with_guaranteed_meta(
+            name="customer_segments",
+            entities=[_entity("customer_id")],
+            dimensions=[_dimension(name) for name in names],
+        )
+        return {model.name: model for model in (*TestJoinedFilterReferences._models(), segments)}
+
+    @pytest.mark.parametrize(
+        ("reference", "expected"),
+        [
+            # Each name belongs to one of the models keyed on customer_id, which MetricFlow joins for it.
+            ("customer_id__region", "customers.region"),
+            ("customer_id__segment", "customer_segments.segment"),
+            # No model keyed on customer_id declares it: the reference stays as MetricFlow wrote it.
+            ("customer_id__tier", "customer_id__tier"),
+        ],
+    )
+    def test_reference_resolves_to_the_one_model_keyed_on_the_entity_that_declares_it(
+        self, reference: str, expected: str
+    ) -> None:
+        models = self._with_segments("segment")
+
+        rendered = _render_filter_template(f"{{{{ Dimension('{reference}') }}}} = 'x'", models["orders"], models)
+
+        assert rendered == f"{expected} = 'x'"
+
+    @pytest.mark.parametrize("name", ["region", "Region"])
+    def test_reference_stays_unresolved_when_two_models_keyed_on_the_entity_declare_it(self, name: str) -> None:
+        # MetricFlow cannot plan customer_id__region when two of the joinable models declare it.
+        models = self._with_segments(name, "segment")
+
+        rendered = _render_filter_template(
+            "{{ Dimension('customer_id__region') }} = 'x' AND {{ Dimension('customer_id__segment') }} = 'y'",
+            models["orders"],
+            models,
+        )
+
+        assert rendered == "customer_id__region = 'x' AND customer_segments.segment = 'y'"
+
+    @pytest.mark.parametrize("entity", ["page", "previous_page"])
+    def test_reference_stays_unresolved_when_two_entities_reach_the_same_model(self, entity: str) -> None:
+        # pages.is_homepage would not say which of the two joins a filter on page or previous_page went through.
+        page_views = semantic_model_with_guaranteed_meta(
+            name="page_views",
+            entities=[
+                _entity("page_view", expr="event_key"),
+                _entity("page", EntityType.FOREIGN, expr="page_location"),
+                _entity("previous_page", EntityType.FOREIGN, expr="previous_page_location"),
+            ],
+            dimensions=[_dimension("viewed_at", DimensionType.TIME, granularity=TimeGranularity.DAY)],
+        )
+        page_views = page_views.copy(update={"defaults": PydanticSemanticModelDefaults(agg_time_dimension="viewed_at")})
+        pages = semantic_model_with_guaranteed_meta(
+            name="pages",
+            entities=[_entity("page", expr="location"), _entity("previous_page", EntityType.UNIQUE, expr="location")],
+            dimensions=[_dimension("is_homepage")],
+        )
+        metric = _metric_with_agg(
+            "views",
+            AggregationType.SUM,
+            "event_key",
+            "page_views",
+            filter_sql=f"{{{{ Dimension('{entity}__is_homepage') }}}} IS TRUE",
+        )
+        result = MSIToOssieConverter().convert(_manifest(semantic_models=[page_views, pages], metrics=[metric])).output
+
+        assert f"{entity}__is_homepage IS TRUE" in _expression_text(_ossie_metrics(result)[0].expression)
+        assert "pages.is_homepage" not in _expression_text(_ossie_metrics(result)[0].expression)
+
+    @pytest.mark.parametrize("entity", ["customer", "buyer"])
+    def test_reference_stays_unresolved_when_a_shared_entity_also_reaches_the_model(self, entity: str) -> None:
+        # customers is reached through buyer and through customer, which customer_segments keys on too:
+        # customers.region would not say which of the two joins the filter went through.
+        orders = semantic_model_with_guaranteed_meta(
+            name="orders",
+            entities=[_entity("customer", EntityType.FOREIGN), _entity("buyer", EntityType.FOREIGN)],
+            dimensions=[_dimension("channel")],
+        )
+        customers = semantic_model_with_guaranteed_meta(
+            name="customers",
+            entities=[_entity("customer"), _entity("buyer", EntityType.UNIQUE)],
+            dimensions=[_dimension("region")],
+        )
+        segments = semantic_model_with_guaranteed_meta(
+            name="customer_segments", entities=[_entity("customer")], dimensions=[_dimension("spend_band")]
+        )
+        models = {model.name: model for model in (orders, customers, segments)}
+
+        rendered = _render_filter_template(
+            f"{{{{ Dimension('{entity}__region') }}}} = 'x' AND {{{{ Dimension('customer__spend_band') }}}} = 'y'",
+            orders,
+            models,
+        )
+
+        assert rendered == f"{entity}__region = 'x' AND customer_segments.spend_band = 'y'"
+
+    def test_reference_stays_unresolved_when_the_aggregated_value_is_a_constant(self) -> None:
+        # SUM(CASE WHEN customers.region = 'EMEA' THEN 1 END) names only customers, so it would count customers.
+        metric = _metric_with_agg(
+            "emea_orders",
+            AggregationType.SUM,
+            "1",
+            "orders",
+            filter_sql="{{ Dimension('customer_id__region') }} = 'EMEA'",
+        )
+        result = MSIToOssieConverter().convert(_manifest(semantic_models=self._models(), metrics=[metric])).output
+
+        assert _expression_text(_ossie_metrics(result)[0].expression) == (
+            "SUM(CASE WHEN customer_id__region = 'EMEA' THEN 1 END)"
+        )
+
+    def test_primary_entity_without_a_key_column_travels_as_a_dbt_extension(self) -> None:
+        result = MSIToOssieConverter().convert(_manifest(semantic_models=self._models())).output
+        orders = next(dataset for dataset in result.datasets if dataset.name == "orders")
+
+        assert any(
+            extension.vendor_name == "DBT" and extension.data.get("primary_entity") == "order"
+            for extension in orders.nonportable_extensions or []
+        )

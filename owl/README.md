@@ -36,17 +36,18 @@ The mapping and its limitations are documented in the ohi LinkML docs: [Ossie to
 **Ossie → OWL**
 
 - Each entity type becomes an `owl:Class`, with `rdfs:subClassOf` for the concepts it extends.
-- Each relationship becomes an `owl:ObjectProperty` (to an entity type) or `owl:DatatypeProperty` (to a value type), with `rdfs:domain` and `rdfs:range`. Multiplicities and required relationships become cardinality restrictions on the class, and `identify_by` becomes `owl:hasKey` (a single `OneToOne` relationship becomes a required property instead).
-- A value type that lists its allowed values becomes a class defined by `owl:oneOf` its values, which are named individuals. Any other value type is replaced by the XSD datatype it is built on, restricted by its value ranges, such as `xsd:decimal[>= -90, <= 90]`.
+- Each relationship becomes an `owl:ObjectProperty` (to an entity type) or `owl:DatatypeProperty` (to a value type), with `rdfs:domain` and `rdfs:range`. Multiplicities and required relationships become cardinality restrictions on the class, and `identify_by` becomes `owl:hasKey`.
+- A value type that lists its allowed values becomes a class defined by `owl:oneOf` its values, which are named individuals. Any other value type becomes a datatype of its own name, defined as the XSD datatype it is built on, restricted by its value ranges, such as `xsd:decimal[>= -90, <= 90]`.
+- A relationship with several roles, such as `{Flight} at {DateTime} registers {DegreesLatitude}`, becomes a class of its own, named after its concept and the relationship (`FlightRegistersLatitudeSeries`), with a property for each role.
 - `derived_by` rules and `ontology_mappings` (datasets, join paths, metrics) are dropped.
 
 **OWL → Ossie**
 
 - Each class becomes an entity type, with `extends` from its named superclasses.
-- Each object or datatype property becomes a relationship of the concept in its `rdfs:domain`, with its `rdfs:range` as the role's concept. A functional property or `owl:maxCardinality 1` makes it `ManyToOne`, and a minimum cardinality makes it required.
+- Each object or datatype property becomes a relationship of the concept in its `rdfs:domain`, with its `rdfs:range` as the role's concept. A functional property or `owl:maxCardinality 1` makes it `ManyToOne`, or `OneToOne` when it is the class's key, and a minimum cardinality makes it required.
 - `owl:hasKey` becomes `identify_by`, a class defined by `owl:oneOf` becomes a value type that lists its values, and datatype restrictions become value ranges.
 - Labels fill the verbalizations and comments the descriptions.
-- A property with no `rdfs:domain` is dropped, since an Ossie relationship belongs to a concept. Things the import does not read, such as individuals outside an enumeration, property chains and general class axioms, are reported once per kind with `warnings.warn`. `owl:imports` are not followed.
+- A property with no `rdfs:domain` can be used on anything, but an Ossie relationship belongs to a concept, so it goes to an extra entity type, `Thing`, for `owl:Thing`. Every class without a superclass then extends `Thing`. Things the import does not read, such as individuals outside an enumeration, property chains and general class axioms, are reported once per kind with `warnings.warn`. `owl:imports` are not followed.
 - A pattern (`xsd:pattern`) becomes a `REGEXP_LIKE(...)` formula, which the `apache-ossie-ontology` parser supports when building the runtime model. Raw-formula conversion remains available through `OwlToOssieConverter(formula_factory=FormulaFactory())` (from `ossie_ontology.model`).
 
 ## Prerequisites
@@ -94,7 +95,7 @@ print(OssieToOwlConverter.convert(ontology, schema_id="https://example.org/my-on
 
 `OwlToOssieConverter` reads Turtle or N-Triples, from a string (`convert`) or a file (`convert_file`). `name` names the ontology; by default it is the ontology's `rdfs:label` if that is a usable name, else the prefix of most of its terms. `metadata_language` picks the language of labels and comments in ontologies that contain multilingual strings; where there is no text in that language, text in another language or without a language tag is used instead. `convert_to_spec` stops at the Ossie document, and `to_model` builds the runtime model from it later.
 
-A round trip, Ossie → OWL → Ossie, does not give back the same document. Relationship names are rebuilt from the property IRIs, so `name` on `Person` comes back as `person_name`. Value types come back as the built-in they are built on, and a single `OneToOne` relationship in `identify_by` comes back as a required `ManyToOne` one, no longer a key.
+A round trip, Ossie → OWL → Ossie, keeps concepts, value types, relationship names and keys, but does not give back exactly the same document. A `OneToOne` relationship outside `identify_by` comes back as `ManyToOne`. Concepts come back with an `iri`, a subtype repeats the `identify_by` of the concept it extends, and the role of a relationship from a concept to itself gets a name, so `{Person} knows {Person}` comes back as `{Person} knows {Person:knows}`.
 
 ## Scripts
 

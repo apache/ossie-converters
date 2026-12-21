@@ -22,7 +22,7 @@ defines the dialect -- operator precedence, `CASE`, `CAST`, `EXTRACT`, `POSITION
 shape of an expression is no longer this package's problem. What remains is
 deciding which shapes it may lower, and to what.
 
-**sqlglot parses; it does not validate.** It accepts 18 of the 25 expressions in
+**sqlglot parses; it does not validate.** It accepts invalid expressions from
 `ossie/compliance/expressions/invalid.txt`: `a b` becomes `a AS b`,
 `SELECT a FROM t` parses whole, `ARRAY[1, 2]` becomes a constructor. So what is
 lowered here is an explicit allowlist of node types, and anything outside it is
@@ -72,6 +72,11 @@ _REFUSE_ON_SIGHT = (
     (re.compile(r"\bINTERVAL\b", re.IGNORECASE), "an INTERVAL literal"),
     (re.compile(r"\bESCAPE\b", re.IGNORECASE), "a LIKE ... ESCAPE clause"),
     (re.compile(r"\bSELECT\b", re.IGNORECASE), "a SELECT statement, not an expression"),
+    # NOT makes a boolean expression, which an arithmetic or concatenation
+    # operand does not take unparenthesized. Read from the text because sqlglot
+    # drops a unary plus: `+ NOT a` parses as `NOT a`.
+    (re.compile(r"(?:[-+*/%]|\|\|)\s*NOT\b", re.IGNORECASE),
+     "an unparenthesized NOT as an arithmetic or concatenation operand"),
 )
 
 #: sqlglot node -> the catalog key naming the same construct. Operators are
@@ -462,6 +467,14 @@ class _OssieSql(Dialect):
     NULL_ORDERING = "nulls_are_large"
 
     class Parser(sqlglot_parser.Parser):
+        def _parse_paren(self) -> exp.Expression | None:
+            # SQLGlot also inserts Paren nodes around IS predicates.
+            # Only parentheses present in the input allow another comparison.
+            node = super()._parse_paren()
+            if isinstance(node, exp.Paren):
+                node.meta["explicit_parentheses"] = True
+            return node
+
         FUNCTIONS = {
             **sqlglot_parser.Parser.FUNCTIONS,
             "DATEDIFF": _part_first(exp.DateDiff, "DATEDIFF"),
@@ -472,6 +485,16 @@ class _OssieSql(Dialect):
             "DATE_DIFF": lambda args: exp.Anonymous(this="DATE_DIFF", expressions=args),
             "DATE_ADD": lambda args: exp.Anonymous(this="DATE_ADD", expressions=args),
         }
+
+
+def _check_predicate_operands(tree: exp.Expression) -> None:
+    """The grammar requires a valueExpr on each side and in each IN list slot."""
+    for predicate in tree.find_all(exp.Predicate):
+        for value in predicate.iter_expressions():
+            if isinstance(value, exp.Paren) and not value.meta.get("explicit_parentheses"):
+                value = value.this
+            if isinstance(value, (exp.Predicate, exp.Not, exp.Connector)):
+                raise _Refused("parenthesize a boolean expression used as a predicate operand")
 
 
 def _row_level(*nodes: exp.Expression | None) -> None:
@@ -769,6 +792,10 @@ def _frame_offset(bound, side) -> float:
     """A frame bound as a row offset from the current row: preceding is negative."""
     if bound in (None, "CURRENT ROW"):
         return 0
+    if side not in ("PRECEDING", "FOLLOWING"):
+        # sqlglot reads `ROWS BETWEEN 1 PRECEDING AND 2` and `ROWS UNBOUNDED`
+        # without a side; the grammar requires one after an offset.
+        raise _Refused("a window frame offset without PRECEDING or FOLLOWING")
     if bound == "UNBOUNDED":
         return float("-inf") if side == "PRECEDING" else float("inf")
     if not (isinstance(bound, exp.Literal) and not bound.is_string
@@ -827,6 +854,9 @@ def _lower_window(node: exp.Window, recur, log: IssueLog, *, object_ref: str) ->
     if spec is None:
         start, end, kind = float("-inf"), 0, "RANGE"
     else:
+        if spec.args.get("exclude") is not None:
+            raise _Refused("a window frame EXCLUDE clause; a portable frame ends at its "
+                           "last bound")
         kind = spec.args.get("kind")
         start = _frame_offset(spec.args.get("start"), spec.args.get("start_side"))
         end = _frame_offset(spec.args.get("end"), spec.args.get("end_side"))
@@ -1289,6 +1319,10 @@ def lower_portable(
         tree = sqlglot.parse_one(expr, read=_OssieSql)
     except Exception:
         tree = None
+    if tree is not None and any(not i.name for i in tree.find_all(exp.Identifier)):
+        # sqlglot reads `""` as a column with an empty name; an ANSI quoted
+        # identifier is non-empty.
+        tree = None
     if tree is None or isinstance(tree, exp.Star):
         log.add(
             code="TS-EXPR-ANSI-UNSTRUCTURED",
@@ -1318,6 +1352,7 @@ def lower_portable(
             )
             return None
     try:
+        _check_predicate_operands(tree)
         return _lower(tree, resolve, log, object_ref=object_ref,
                       resolve_reference=resolve_reference,
                       resolve_metric=resolve_metric)

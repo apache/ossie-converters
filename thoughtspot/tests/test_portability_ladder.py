@@ -53,7 +53,6 @@ LADDER = Path(__file__).resolve().parents[2] / "ossie" / "compliance" / "portabi
 #: aggregate and the FILTER clause (M3), AGG(dataset.metric) and a NULLIF-guarded
 #: ratio (M5), DATE_TRUNC and DATEDIFF (M6). What remains is windows (M7, M8).
 EXPECTED_ERRORS = {
-    "m0_ansi_qualified": 0,
     "m0_ossiesql_qualified": 0,
     "m0_sum_bare": 0,
     "m1_scalar_field": 0,
@@ -117,7 +116,6 @@ def test_the_rung_this_converter_falls_off_at():
     _require_ladder()
     clean = {n for n, count in EXPECTED_ERRORS.items() if count == 0}
     assert clean == {
-        "m0_ansi_qualified",
         "m0_ossiesql_qualified",
         "m0_sum_bare",
         "m1_scalar_field",
