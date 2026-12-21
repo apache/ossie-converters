@@ -21,6 +21,10 @@ from ossie_hex.hex import hex_ref
 from ossie_hex.ossie_to_hex.context import ExportContext
 from ossie_hex.ossie_to_hex.convert_ossie_dialect_expression import (
     convert_ossie_dialect_expression,
+    convert_parsed_ossie_dialect_expression,
+)
+from ossie_hex.ossie_to_hex.load_ossie_dialect_expression import (
+    parse_ossie_dialect_expression,
 )
 from ossie_hex.util.parse_sql import exp
 from tests.ossie_to_hex.utils import Quick
@@ -130,3 +134,54 @@ def test_checks_all_references_before_omitting_invalid_sql() -> None:
 
     assert result is None
     assert references == ["amount", "tax"]
+
+
+def test_agg_replaces_the_whole_call_and_resolves_its_argument_only_once() -> None:
+    ctx = ExportContext()
+    expression = Quick.dialect_expression(
+        "OSSIE_SQL_2026", "AGG(orders.total) + SUM(orders.tax)"
+    )
+    parsed = parse_ossie_dialect_expression(expression, ctx=ctx)
+    assert parsed is not None
+    fields: list[str] = []
+    metrics: list[str] = []
+
+    def resolve(column: exp.Column) -> exp.Expression:
+        fields.append(column.name)
+        ref = hex_ref("tax_2")
+        return exp.Var(this=ref)
+
+    def resolve_agg(column: exp.Column) -> exp.Expression:
+        metrics.append(column.name)
+        ref = hex_ref("total_2")
+        return exp.Var(this=ref)
+
+    result = convert_parsed_ossie_dialect_expression(
+        parsed.expr, parsed.dialect, resolve=resolve, resolve_agg=resolve_agg
+    )
+
+    assert result == snapshot("${total_2} + SUM(${tax_2})")
+    assert fields == ["tax"]
+    assert metrics == ["total"]
+    assert parsed.expr.sql() == "AGG(orders.total) + SUM(orders.tax)"
+
+
+def test_unresolved_agg_argument_is_not_retried_as_a_field() -> None:
+    ctx = ExportContext()
+    expression = Quick.dialect_expression(
+        "OSSIE_SQL_2026", "AGG(orders.missing) + SUM(orders.tax)"
+    )
+    parsed = parse_ossie_dialect_expression(expression, ctx=ctx)
+    assert parsed is not None
+    fields: list[str] = []
+
+    def resolve(column: exp.Column) -> exp.Expression:
+        fields.append(column.name)
+        return column
+
+    result = convert_parsed_ossie_dialect_expression(
+        parsed.expr, parsed.dialect, resolve=resolve, resolve_agg=lambda column: None
+    )
+
+    assert result is None
+    assert fields == ["tax"]

@@ -23,7 +23,7 @@ from ossie import OssieDialectExpression
 from ..hex import HexSql
 from ..util.parse_sql import SQLGlotDialect, exp
 from .context import ExportContext
-from .load_ossie_dialect_expression import parse_ossie_dialect_expression
+from .load_ossie_dialect_expression import is_agg_call, parse_ossie_dialect_expression
 
 OssieRefResolver = Callable[[exp.Column], exp.Expression | None]
 """A function that resolves an Ossie column reference to a Hex SQL expression.
@@ -66,8 +66,12 @@ def convert_parsed_ossie_dialect_expression(
     dialect: SQLGlotDialect | None,
     *,
     resolve: OssieRefResolver,
+    resolve_agg: OssieRefResolver | None = None,
 ) -> HexSql | None:
     """Convert an already parsed Ossie expression to Hex SQL.
+
+    For a validated model metric, ``resolve_agg`` replaces the entire AGG call
+    with a measure reference. Its argument is never resolved as a field.
 
     Returns None if the resolver cannot resolve a reference.
     """
@@ -75,12 +79,19 @@ def convert_parsed_ossie_dialect_expression(
 
     def replace_reference(node: exp.Expression) -> exp.Expression:
         nonlocal valid
-        if not isinstance(node, exp.Column):
+        if resolve_agg is not None and is_agg_call(node):
+            args = node.expressions
+            replacement = None
+            if len(args) == 1 and isinstance(args[0], exp.Column):
+                replacement = resolve_agg(args[0])
+        elif isinstance(node, exp.Column):
+            replacement = resolve(node)
+        else:
             return node
-        replacement = resolve(node)
         if replacement is None:
             valid = False
-            return node
+            # A replacement stops SQLGlot visiting the argument of a failed AGG.
+            return node.copy()
         return replacement
 
     transformed = expr.transform(replace_reference)
