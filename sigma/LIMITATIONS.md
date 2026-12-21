@@ -196,6 +196,15 @@ References from outside the document (controls, other data models,
 materializations) cannot be updated from the Ossie file; see
 [Stable ids](README.md#stable-ids).
 
+## Same-named table elements are renamed
+
+Sigma identifies elements by ID, so two of them can share a name, for example on
+different pages. Ossie dataset names must be unique. The first element in the spec keeps
+the name; each later one is imported as `<name>_2`, `<name>_3` and so on, skipping names
+that other elements use, with a `DATASET_RENAMED` issue. Reordering the elements in Sigma
+can therefore change which dataset has the suffix on the next import. Ossie → Sigma
+restores the original element name unless the dataset was renamed in Ossie.
+
 ## Same-named metrics are renamed at model scope
 
 A Sigma metric belongs to one element, but Sigma → Ossie puts every metric at model
