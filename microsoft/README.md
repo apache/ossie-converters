@@ -748,7 +748,12 @@ on the aggregated table's own columns; `DIVIDE(a, b)`; `+`, `-` and `*` between 
 `BLANK + 5` is 5, `BLANK + BLANK` is BLANK); `/` by a non-zero literal; references to
 other measures; `VAR` / `RETURN`; and logic: `IF`, `SWITCH(TRUE, ...)`, `COALESCE`,
 `BLANK()`, `ISBLANK`, `TRUE` / `FALSE`, `AND` / `OR` / `NOT`, and comparisons (DAX
-compares a BLANK number as 0, so `BLANK = 0` is TRUE; strict `==` does not); and math
+compares a BLANK number as 0, so `BLANK = 0` is TRUE; strict `==` does not). A boolean that
+may be BLANK reads as FALSE in comparisons, `NOT`, `AND` / `OR` and conditions, as checked in
+Power BI: `Sales[Flag] = TRUE()` is `COALESCE(Sales.Flag, FALSE) = TRUE`, and a bare `Sales[Flag]` in
+`FILTER` is `COALESCE(Sales.Flag, FALSE)`. A boolean is compared with `=` and `<>` only, and
+only with TRUE, FALSE, `BLANK()` or another boolean; `<`, `>` and a comparison with a number
+stay DAX; and math
 functions (`ABS`, `SQRT`, `POWER`, `LOG`, `INT`, `TRUNC`, `ROUND`, `MOD`, `QUOTIENT`,
 trigonometry, ...) when their argument can never be BLANK, for example `ABS(COALESCE([Sales], 0))`,
 since what they return for BLANK is not documented. Their domains are checked as well:
@@ -766,7 +771,7 @@ literal, `COALESCE(x, "")`, or, in a calculated column, a column the model decla
 (`BLANK() & BLANK()` is BLANK, not `""`), so a nullable operand is wrapped in
 `COALESCE(x, '')` and the result is guarded only when every operand may be BLANK. Numbers
 and dates stay refused, because DAX converts them to text by locale.
-Arithmetic and conditions take only numbers. A comparison takes numbers, or, for `=` and `<>`
+Arithmetic takes only numbers. A comparison takes numbers, booleans (see above), or, for `=` and `<>`
 only, text against a text literal: `IF(MAX('Customer'[Country]) = "DE", 1, 0)` is translated
 outside filters too, as `COALESCE(MAX(Customer.Country), '') ILIKE 'DE'`, case-insensitively as
 DAX compares text. `<`, `>` and comparisons of two text values stay DAX. `SUM`, `AVERAGE`, `MIN` and
