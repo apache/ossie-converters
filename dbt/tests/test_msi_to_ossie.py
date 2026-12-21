@@ -1529,7 +1529,9 @@ class TestMetricConversion:
         assert _expression_text(scaled_ossie.expression) == (
             "SUM(CASE WHEN order__region = 'EU' THEN orders.revenue END) * 2"
         )
-        assert result.issues == []
+        assert result.issues == [
+            ConverterIssue(issue_type=ConverterIssueType.FILTER_CASE_SEMANTICS_LOSS, element_name="scaled")
+        ]
 
     def test_derived_metric_accepts_a_reference_listed_twice_resolving_identically(self) -> None:
         """A redundant duplicate is not ambiguous: both occurrences resolve to the same SQL."""
@@ -2978,3 +2980,183 @@ class TestJoinedFilterReferences:
             extension.vendor_name == "DBT" and extension.data.get("primary_entity") == "order"
             for extension in orders.nonportable_extensions or []
         )
+
+
+class TestFilterCaseSemanticsLoss:
+    """Exporting a MetricFlow filter as CASE keeps empty groups (#466)."""
+
+    def _model(self) -> PydanticSemanticModel:
+        return semantic_model_with_guaranteed_meta(
+            name="orders",
+            entities=[_entity("order_id")],
+            dimensions=[_dimension("region")],
+            measures=[
+                _measure("revenue", agg=AggregationType.SUM, expr="amount"),
+                _measure("is_big", agg=AggregationType.SUM_BOOLEAN, expr="amount > 100"),
+            ],
+        )
+
+    def test_filtered_simple_metric_reports_loss(self) -> None:
+        sm = self._model()
+        filtered = _metric_with_agg(
+            "emea_rev",
+            AggregationType.SUM,
+            "amount",
+            "orders",
+            filter_sql="{{ Dimension('order_id__region') }} = 'EMEA'",
+        )
+        filtered_bool = _metric_with_agg(
+            "emea_big",
+            AggregationType.SUM_BOOLEAN,
+            "amount > 100",
+            "orders",
+            filter_sql="{{ Dimension('order_id__region') }} = 'EMEA'",
+        )
+        result = MSIToOssieConverter().convert(_manifest(semantic_models=[sm], metrics=[filtered, filtered_bool]))
+
+        assert "CASE WHEN" in _expression_text(_ossie_metrics(result.output)[0].expression)
+        assert "CASE WHEN" in _expression_text(_ossie_metrics(result.output)[1].expression)
+        assert [i for i in result.issues if i.issue_type is ConverterIssueType.FILTER_CASE_SEMANTICS_LOSS] == [
+            ConverterIssue(issue_type=ConverterIssueType.FILTER_CASE_SEMANTICS_LOSS, element_name="emea_rev"),
+            ConverterIssue(issue_type=ConverterIssueType.FILTER_CASE_SEMANTICS_LOSS, element_name="emea_big"),
+        ]
+
+    def test_unfiltered_simple_metric_does_not_report_loss(self) -> None:
+        sm = self._model()
+        unfiltered = _metric_with_agg("total_rev", AggregationType.SUM, "amount", "orders")
+        result = MSIToOssieConverter().convert(_manifest(semantic_models=[sm], metrics=[unfiltered]))
+
+        assert result.issues == []
+
+    def test_ratio_with_filtered_legs_reports_once(self) -> None:
+        sm = self._model()
+        num = _metric_with_agg(
+            "emea_rev",
+            AggregationType.SUM,
+            "amount",
+            "orders",
+            filter_sql="{{ Dimension('order_id__region') }} = 'EMEA'",
+        )
+        den = _metric_with_agg(
+            "apac_rev",
+            AggregationType.SUM,
+            "amount",
+            "orders",
+            filter_sql="{{ Dimension('order_id__region') }} = 'APAC'",
+        )
+        ratio = PydanticMetric(
+            name="emea_to_apac",
+            description=None,
+            type=MetricType.RATIO,
+            type_params=PydanticMetricTypeParams(
+                numerator=PydanticMetricInput(name="emea_rev"),
+                denominator=PydanticMetricInput(name="apac_rev"),
+            ),
+            filter=None,
+            metadata=default_meta(),
+            config=None,
+        )
+        result = MSIToOssieConverter().convert(_manifest(semantic_models=[sm], metrics=[num, den, ratio]))
+
+        ratio_issues = [
+            i
+            for i in result.issues
+            if i.issue_type is ConverterIssueType.FILTER_CASE_SEMANTICS_LOSS and i.element_name == "emea_to_apac"
+        ]
+        assert ratio_issues == [
+            ConverterIssue(issue_type=ConverterIssueType.FILTER_CASE_SEMANTICS_LOSS, element_name="emea_to_apac")
+        ]
+
+    def test_derived_reports_only_when_substituting_filtered_input(self) -> None:
+        sm = self._model()
+        filtered = _metric_with_agg(
+            "emea_rev",
+            AggregationType.SUM,
+            "amount",
+            "orders",
+            filter_sql="{{ Dimension('order_id__region') }} = 'EMEA'",
+        )
+        unfiltered = _metric_with_agg("total_rev", AggregationType.SUM, "amount", "orders")
+        uses_filtered = PydanticMetric(
+            name="double_emea",
+            description=None,
+            type=MetricType.DERIVED,
+            type_params=PydanticMetricTypeParams(
+                expr="emea_rev * 2",
+                metrics=[PydanticMetricInput(name="emea_rev")],
+            ),
+            filter=None,
+            metadata=default_meta(),
+            config=None,
+        )
+        unused_filtered = PydanticMetric(
+            name="double_total",
+            description=None,
+            type=MetricType.DERIVED,
+            type_params=PydanticMetricTypeParams(
+                expr="total_rev * 2",
+                metrics=[
+                    PydanticMetricInput(name="total_rev"),
+                    PydanticMetricInput(name="emea_rev"),
+                ],
+            ),
+            filter=None,
+            metadata=default_meta(),
+            config=None,
+        )
+        result = MSIToOssieConverter().convert(
+            _manifest(semantic_models=[sm], metrics=[filtered, unfiltered, uses_filtered, unused_filtered])
+        )
+
+        flagged = {
+            i.element_name for i in result.issues if i.issue_type is ConverterIssueType.FILTER_CASE_SEMANTICS_LOSS
+        }
+        assert flagged == {"emea_rev", "double_emea"}
+
+    def test_cumulative_with_filter_reports_both_issues(self) -> None:
+        sm = self._model()
+        base = _metric_with_agg(
+            "emea_rev",
+            AggregationType.SUM,
+            "amount",
+            "orders",
+            filter_sql="{{ Dimension('order_id__region') }} = 'EMEA'",
+        )
+        cumulative = PydanticMetric(
+            name="cum_emea_rev",
+            description=None,
+            type=MetricType.CUMULATIVE,
+            type_params=PydanticMetricTypeParams(
+                measure=PydanticMetricInputMeasure(name="revenue"),
+                cumulative_type_params=PydanticCumulativeTypeParams(
+                    metric=PydanticMetricInput(name="emea_rev"),
+                    window=PydanticMetricTimeWindow(count=7, granularity="day"),
+                ),
+            ),
+            filter=None,
+            metadata=default_meta(),
+            config=None,
+        )
+        result = MSIToOssieConverter().convert(_manifest(semantic_models=[sm], metrics=[base, cumulative]))
+
+        cum_types = {i.issue_type for i in result.issues if i.element_name == "cum_emea_rev"}
+        assert cum_types == {
+            ConverterIssueType.CUMULATIVE_SEMANTICS_LOSS,
+            ConverterIssueType.FILTER_CASE_SEMANTICS_LOSS,
+        }
+
+    def test_dropped_private_filtered_metric_does_not_report_filter_case_loss(self) -> None:
+        sm = self._model()
+        priv = _metric_with_agg(
+            "secret_rev",
+            AggregationType.SUM,
+            "amount",
+            "orders",
+            filter_sql="{{ Dimension('order_id__region') }} = 'EMEA'",
+            is_private=True,
+        )
+        result = MSIToOssieConverter().convert(_manifest(semantic_models=[sm], metrics=[priv]))
+
+        assert result.issues == [
+            ConverterIssue(issue_type=ConverterIssueType.PRIVATE_METRIC_DROPPED, element_name="secret_rev")
+        ]
