@@ -153,7 +153,11 @@ constant (`SUM(1)` names no column of its own dataset, so it would count the rel
 one's rows); otherwise it is left as written. Several models can therefore share an
 entity, as `customers` and `customer_segments` share `customer_id`, as long as each
 dimension name belongs to one of them; MetricFlow cannot resolve a name that two of them
-declare, so the export leaves it as written.
+declare, so the export leaves it as written. This includes the metric's own model
+when it holds the same key and the other model is reachable through that key.
+For example, if both declare `region`, `customer_id__region` stays unresolved.
+If the metric's model holds a foreign key instead, the reference still resolves
+to `customers.region`. An unqualified `region` still refers to the local field.
 `{{ TimeDimension('metric_time', 'day') }}` resolves to the metric's aggregation time
 dimension, and a time dimension referenced at its own granularity to its field; a date
 part (`.date_part('day')`) is left as written. A

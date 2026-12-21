@@ -22,6 +22,7 @@ from typing import Mapping, Optional, Sequence, Tuple
 import jinja2
 from jinja2.sandbox import SandboxedEnvironment
 
+from metricflow_semantic_interfaces.protocols.entity import Entity
 from metricflow_semantic_interfaces.protocols.semantic_model import SemanticModel
 from metricflow_semantic_interfaces.protocols.where_filter import WhereFilterIntersection
 from metricflow_semantic_interfaces.type_enums import DimensionType, EntityType
@@ -142,9 +143,20 @@ class _MetricStub:
         return self._name
 
 
+def _can_compete_for_local_field(model: SemanticModel, entity: Entity, target: SemanticModel) -> bool:
+    """A primary_entity name alone supplies no join column for MetricFlow."""
+    if model.has_validity_dimensions and target.has_validity_dimensions:
+        return False
+    # A natural key needs a validity window to select a single target row.
+    keys = {EntityType.PRIMARY, EntityType.UNIQUE}
+    if entity.type is not EntityType.NATURAL and target.has_validity_dimensions:
+        keys.add(EntityType.NATURAL)
+    return any(e.name == entity.name and e.type in keys for e in target.entities)
+
+
 def _joined_references(
     model: SemanticModel, models: Mapping[str, SemanticModel]
-) -> Tuple[Mapping[str, str], Mapping[str, str], Mapping[str, str]]:
+) -> Tuple[Mapping[str, str], Mapping[str, str], Mapping[str, str], set[str]]:
     """References that reach another semantic model through one of this model's entities.
 
     `<entity>__<dimension>` resolves to `<model>.<dimension>` when `<model>` is the only other semantic model
@@ -154,12 +166,14 @@ def _joined_references(
     cannot resolve a name that two of them declare, so neither is resolved.
     A model this one reaches through two or more entities has none: `<model>.<dimension>` would not say which
     relationship the filter joins through.
-    Returns (dimensions, time dimensions, time dimension granularities).
+    Returns dimensions, time dimensions, granularities and qualified names that also match a local field.
     """
     key_types = (EntityType.PRIMARY, EntityType.UNIQUE, EntityType.NATURAL)
     dimensions: dict = {}
     time_dimensions: dict = {}
     granularities: dict = {}
+    ambiguous: set[str] = set()
+    home_names = {dim.name.lower() for dim in model.dimensions}
     targets_of = {}
     for entity in model.entities:
         targets = [
@@ -173,6 +187,14 @@ def _joined_references(
         ]
         if targets:
             targets_of[entity.name] = targets
+        if entity.type in key_types:
+            for target in targets:
+                if _can_compete_for_local_field(model, entity, target):
+                    ambiguous.update(
+                        f"{entity.name}__{dim.name}".lower()
+                        for dim in target.dimensions
+                        if dim.name.lower() in home_names
+                    )
     reached = Counter(target.name for targets in targets_of.values() for target in targets)
     for entity_name, targets in targets_of.items():
         # How many of the models declare each name; spellings within one model are left to the caller, as before.
@@ -189,7 +211,7 @@ def _joined_references(
                     time_dimensions[reference] = f"{target.name}.{dim.name}"
                     if dim.type_params is not None:
                         granularities[reference] = str(dim.type_params.time_granularity.value).lower()
-    return dimensions, time_dimensions, granularities
+    return dimensions, time_dimensions, granularities, ambiguous
 
 
 def _render_filter_template(
@@ -215,6 +237,7 @@ def _render_filter_template(
     time_dimensions: Mapping[str, str] = {}
     granularities: Mapping[str, str] = {}
     entities: Mapping[str, str] = {}
+    ambiguous: set[str] = set()
 
     if model is not None:
         local_entities = {e.name for e in model.entities if e.type in (EntityType.PRIMARY, EntityType.UNIQUE)}
@@ -240,7 +263,7 @@ def _render_filter_template(
         }
         if models:
             # Dimensions of the models this one joins to through its entities (e.g. customer__region).
-            joined_dimensions, joined_time_dimensions, joined_granularities = _joined_references(model, models)
+            joined_dimensions, joined_time_dimensions, joined_granularities, ambiguous = _joined_references(model, models)
             dimensions = {**joined_dimensions, **dimensions}
             time_dimensions = {**joined_time_dimensions, **time_dimensions}
             granularities = {**joined_granularities, **granularities}
@@ -253,6 +276,9 @@ def _render_filter_template(
     # An exported filter uses MetricFlow's lowercase spelling even when
     # the manifest still carries the original dimension name.
     def with_lowercase_dimensions(references: Mapping[str, str]) -> Mapping[str, str]:
+        # Remove both spellings before a lowercase alias can bring the reference back.
+        if ambiguous:
+            references = {ref: field for ref, field in references.items() if ref.lower() not in ambiguous}
         result = dict(references)
         counts = Counter(ref.lower() for ref in references)
         for ref, field in references.items():

@@ -30,6 +30,7 @@ from ossie import OssieCardinality, OssieDataType, OssieDialect, OssieExpression
 from ossie_dbt.msi_to_ossie import MSIToOssieConverter
 from metricflow_semantics.model.dbt_manifest_parser import parse_manifest_from_dbt_generated_manifest
 from metricflow_semantic_interfaces.implementations.element_config import PydanticSemanticLayerElementConfig
+from metricflow_semantic_interfaces.implementations.elements.dimension import PydanticDimensionValidityParams
 from metricflow_semantic_interfaces.implementations.elements.measure import (
     PydanticMeasure,
     PydanticNonAdditiveDimensionParameters,
@@ -2884,6 +2885,107 @@ class TestJoinedFilterReferences:
         rendered = _render_filter_template(f"{{{{ Dimension('{reference}') }}}} = 'x'", models["orders"], models)
 
         assert rendered == f"{expected} = 'x'"
+
+    @pytest.mark.parametrize("reverse", [False, True])
+    @pytest.mark.parametrize("name", ["region", "Region"])
+    @pytest.mark.parametrize("key", [EntityType.PRIMARY, EntityType.UNIQUE, EntityType.NATURAL, EntityType.FOREIGN])
+    def test_home_dimension_competes_only_through_a_key(self, reverse: bool, name: str, key: EntityType) -> None:
+        home = semantic_model_with_guaranteed_meta(
+            name="orders",
+            entities=[_entity("customer_id", key)],
+            dimensions=[_dimension("region")],
+        )
+        target = semantic_model_with_guaranteed_meta(
+            name="customers", entities=[_entity("customer_id")], dimensions=[_dimension(name), _dimension("city")]
+        )
+        models = {m.name: m for m in ([target, home] if reverse else [home, target])}
+        rendered = _render_filter_template(
+            "{{ Dimension('customer_id__region') }} = {{ Dimension('region') }} "
+            "AND {{ Dimension('customer_id__city') }} = 'Paris'",
+            home,
+            models,
+        )
+        expected = f"customers.{name}" if key is EntityType.FOREIGN else "customer_id__region"
+        assert rendered == f"{expected} = orders.region AND customers.city = 'Paris'"
+
+    def test_primary_entity_name_alone_does_not_make_a_competing_join(self) -> None:
+        _, home = self._models()
+        other = semantic_model_with_guaranteed_meta(
+            name="segments", entities=[], dimensions=[_dimension("region")]
+        )
+        other = other.copy(update={"primary_entity": "customer_id"})
+        models = {m.name: m for m in (home, other)}
+
+        assert _render_filter_template("{{ Dimension('customer_id__region') }}", home, models) == "customers.region"
+
+    @pytest.mark.parametrize(
+        ("target_key", "home_validity", "target_validity", "expected"),
+        [
+            (EntityType.NATURAL, False, False, "customers.region"),
+            (EntityType.NATURAL, False, True, "customer_id__region"),
+            (EntityType.UNIQUE, True, True, "customers.region"),
+            (EntityType.UNIQUE, True, False, "customer_id__region"),
+        ],
+    )
+    def test_local_dimension_only_competes_with_a_joinable_target(
+        self, target_key: EntityType, home_validity: bool, target_validity: bool, expected: str
+    ) -> None:
+        def dimensions(validity: bool) -> list:
+            fields = [_dimension("region")]
+            if validity:
+                for name, start in (("valid_from", True), ("valid_to", False)):
+                    field = _dimension(name, DimensionType.TIME, granularity=TimeGranularity.DAY)
+                    field.type_params.validity_params = PydanticDimensionValidityParams(is_start=start, is_end=not start)
+                    fields.append(field)
+            return fields
+
+        home = semantic_model_with_guaranteed_meta(
+            name="customers", entities=[_entity("customer_id")], dimensions=dimensions(home_validity)
+        )
+        other = semantic_model_with_guaranteed_meta(
+            name="segments", entities=[_entity("customer_id", target_key)], dimensions=dimensions(target_validity)
+        )
+        models = {m.name: m for m in (home, other)}
+
+        assert _render_filter_template("{{ Dimension('customer_id__region') }}", home, models) == expected
+
+    def test_home_dimension_stays_unresolved_with_two_other_key_holders(self) -> None:
+        models = self._with_segments("region")
+        models["snapshot"] = models["customers"].copy(update={"name": "snapshot"})
+        metric = _metric_with_agg(
+            "filtered_customers",
+            AggregationType.COUNT,
+            "customer_id",
+            "customers",
+            filter_sql="{{ Dimension('customer_id__region') }} = 'EMEA'",
+        )
+        manifest = _manifest(semantic_models=list(models.values()), metrics=[metric])
+        result = MSIToOssieConverter().convert(manifest).output
+
+        assert "customer_id__region = 'EMEA'" in _expression_text(_ossie_metrics(result)[0].expression)
+
+    @pytest.mark.parametrize(
+        ("reference", "expected"),
+        [
+            ("TimeDimension('customer_id__ordered_at')", "customer_id__ordered_at"),
+            ("TimeDimension('customer_id__ordered_at', 'day')", "customer_id__ordered_at__day"),
+        ],
+    )
+    def test_ambiguous_home_time_dimension_keeps_metric_time_and_other_paths(self, reference: str, expected: str) -> None:
+        home = semantic_model_with_guaranteed_meta(
+            name="buyers",
+            entities=[_entity("customer_id"), _entity("buyer_id", EntityType.UNIQUE)],
+            dimensions=[_dimension("ordered_at", DimensionType.TIME, granularity=TimeGranularity.DAY)],
+        )
+        other = home.copy(update={"name": "customers", "entities": [_entity("customer_id")]})
+        rendered = _render_filter_template(
+            f"{{{{ {reference} }}}} = {{{{ TimeDimension('metric_time', 'day') }}}} "
+            "AND {{ TimeDimension('buyer_id__ordered_at', 'day') }} IS NOT NULL",
+            home,
+            {m.name: m for m in (home, other)},
+            agg_time_dimension="ordered_at",
+        )
+        assert rendered == f"{expected} = buyers.ordered_at AND buyers.ordered_at IS NOT NULL"
 
     @pytest.mark.parametrize("name", ["region", "Region"])
     def test_reference_stays_unresolved_when_two_models_keyed_on_the_entity_declare_it(self, name: str) -> None:
