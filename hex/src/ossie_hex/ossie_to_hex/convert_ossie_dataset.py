@@ -107,6 +107,9 @@ def convert_ossie_dataset(
                 )
                 if measure is not None:
                     spec["measures"].append(measure)
+                else:
+                    # Model metrics are converted next and may reference this measure.
+                    ctx.hex_ids.discard_dataset_metric(ossie_dataset.name, metric.name)
 
         with ctx.problem_scope("ai_context"):
             if ossie_dataset.ai_context is not None:

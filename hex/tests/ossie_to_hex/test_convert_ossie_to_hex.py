@@ -886,3 +886,38 @@ def test_model_metric_can_evaluate_a_dataset_metric(tmp_path: Path) -> None:
         ("doubled", "2 * ${total}"),
     ]
     assert problems_snapshot(problems, include_causes=True) == snapshot("")
+
+
+def test_agg_cannot_reference_a_measure_that_failed_conversion(tmp_path: Path) -> None:
+    total = Quick.metric("total", "Integer", "SUM(amount)")
+    orders = Quick.dataset(
+        "orders",
+        "public.orders",
+        [
+            ("id", "Integer", "id"),
+            ("amount", "Integer", [("OSSIE_SQL_2026", "amount")]),
+        ],
+        metrics=[total],
+    )
+    doubled = Quick.metric("doubled", "Integer", "AGG(orders.total) * 2")
+    count = Quick.metric("count", "Integer", "COUNT(orders.id)")
+    sales = Quick.semantic_model("sales", [orders], [doubled, count], [])
+    source = tmp_path / "model.yml"
+    data = sales.model_dump(mode="json", exclude_none=True)
+    source.write_text(dump_yaml(data), encoding="utf-8")
+
+    project, problems = convert_ossie_to_hex(source)
+
+    assert project is not None
+    model = project.resources[0]
+    assert isinstance(model, HexModel)
+    assert [m.id for m in model.measures] == ["count"]
+    assert problems_snapshot(problems, include_causes=True) == snapshot("""\
+[ERROR] No usable expression: an OSSIE_SQL_2026 entry in nonportable_dialects is opaque, so the portable form must be the top-level sql
+Cause: ['datasets', 'orders', 'fields', 'amount', 'expression', 'nonportable_dialects']
+
+[ERROR] Unable to resolve field orders.amount to a Hex ID
+Cause: ['datasets', 'orders', 'metrics', 'total', 'expression']
+
+[ERROR] Unable to convert expression: Unable to resolve dataset metric orders.total to a Hex ID
+Cause: ['metrics', 'doubled', 'expression']""")

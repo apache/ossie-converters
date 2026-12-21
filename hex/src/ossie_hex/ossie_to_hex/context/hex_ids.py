@@ -127,3 +127,7 @@ class ExportHexIds:
         ):
             return None
         return pair
+
+    def discard_dataset_metric(self, dataset_name: str, metric_name: str) -> None:
+        """Forget the Hex ID of a dataset metric that could not be exported."""
+        self.dataset_metrics.pop((dataset_name, metric_name), None)
