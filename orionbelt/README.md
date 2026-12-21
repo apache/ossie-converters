@@ -176,6 +176,8 @@ OBML, but are not interpreted by other Ossie consumers:
   pair of objects are an OBML-specific topology feature.
 - **Measures / metrics and column-level value concepts in the ontology layer** -
   not represented in the Ossie ontology export.
+- When exporting a metric, only column references in SQL code become OBML
+  references. A string such as 'orders.amount' or 'example.com' stays literal.
 - **Ossie metrics with no OBML representation** - a metric whose only expression is
   in a non-SQL dialect (`MDX`, `TABLEAU`, `MAQL`), or whose SQL expression cannot
   be decomposed into OBML measures/metrics, is **not** dropped: the original Ossie

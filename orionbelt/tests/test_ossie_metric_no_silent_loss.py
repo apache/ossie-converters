@@ -145,6 +145,51 @@ class TestDialectCatching:
         assert "expression" not in measure  # resolved to a simple-agg measure
         assert not any(w.startswith("LOSSY:") for w in converter.warnings)
 
+    @pytest.mark.parametrize(
+        "literal",
+        [
+            "Orders.amount",
+            "orders.AMOUNT",
+            "example.com",
+            "Orders.absent",
+            "Joe''s Orders.amount",
+            'see "Orders"."amount" here',
+            "SUM(Orders.amount)",
+            "Orders.amount)",
+        ],
+    )
+    def test_reference_like_literal_in_measure(self, literal: str) -> None:
+        sql = f"SUM(CASE WHEN Orders.place = '{literal}' THEN ORDERS.AMOUNT ELSE 0 END)"
+        model = _ossie_model([{"name": "Total", "expression": {"sql": sql}}])
+        model["datasets"][0]["fields"].append({"name": "place", "datatype": "String"})
+        converter = conv.OssietoOBML(model)
+        obml = converter.convert()
+        measure = obml["measures"]["Total"]
+        assert measure["expression"] == (
+            "CASE WHEN {[Orders].[place]} = '" + literal + "' THEN {[Orders].[amount]} ELSE 0 END"
+        )
+        assert not any(w.startswith("LOSSY:") for w in converter.warnings)
+        assert conv.validate_obml(obml).valid
+
+    @pytest.mark.parametrize("comment", ["/* unknown.field */", "-- unknown.field\n"])
+    def test_references_in_comments(self, comment: str) -> None:
+        sql = f"SUM(Orders.amount {comment} * Orders.id)"
+        obml = conv.OssietoOBML(_ossie_model([_metric("Total", "ANSI_SQL", sql)])).convert()
+        assert obml["measures"]["Total"]["expression"] == (
+            "{[Orders].[amount]} " + comment + " * {[Orders].[id]}"
+        )
+
+    def test_complex_metric_replaces_only_the_real_aggregate(self) -> None:
+        sql = (
+            "CASE WHEN 'SUM(Orders.amount)' = 'a.b' "
+            "THEN SUM(Orders.amount) ELSE MAX(Orders.id) END"
+        )
+        obml = conv.OssietoOBML(_ossie_model([_metric("Total", "ANSI_SQL", sql)])).convert()
+        assert obml["metrics"]["Total"]["expression"] == (
+            "CASE WHEN 'SUM(Orders.amount)' = 'a.b' "
+            "THEN {[_Orders_amount_sum]} ELSE {[_Orders_id_max]} END"
+        )
+
     def test_decimal_literals_not_rewritten_as_refs(self) -> None:
         # A decimal literal inside an expression measure must stay literal, not
         # become an OBML ref like {[1].[23]} (which fails validate_obml).
