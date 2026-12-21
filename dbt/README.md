@@ -239,6 +239,10 @@ error. On export, normalized time spines are written to
   uses a numeric factor so that `5 / 2` gives `2.5`. MetricFlow still computes
   ratios between metrics. Explicit PostgreSQL expressions take precedence.
 - Single aggregations (`SUM(col)`, `COUNT(DISTINCT col)`, etc.) → SIMPLE metric with `metric_aggregation_params`
+- Standalone `COUNT` metrics use `fill_nulls_with: 0` so that an empty input returns
+  zero when MetricFlow renders the count as a sum. This leaves `COUNT(DISTINCT ...)`
+  and generated ratio inputs unchanged. The reverse conversion reports
+  `TIMESPINE_SEMANTICS_LOSS` because it cannot preserve the fill setting.
 - `COUNT(*)` / `COUNT(<dataset>.*)` → `count` SIMPLE metric with `expr: '1'`, because MetricFlow cannot render a bare `*` inside a count. The counted dataset comes from the qualifier, so with more than one dataset write `COUNT(orders.*)`; a bare `COUNT(*)`, or a qualifier that matches no dataset, is skipped with a `ROW_COUNT_METRIC_DROPPED` warning
 - `SUM(<constant>)` (e.g. `SUM(1)`) keeps its constant, but has no column to place it in a dataset: with more than one dataset it is skipped with `ROW_COUNT_METRIC_DROPPED`
 - `COUNT(DISTINCT *)`, `COUNT(DISTINCT 1)` and the like, anywhere in an expression, are skipped with `ROW_COUNT_METRIC_DROPPED`: they count whether any row exists, not how many

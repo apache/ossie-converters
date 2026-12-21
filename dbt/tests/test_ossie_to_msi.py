@@ -630,6 +630,44 @@ class TestOssieToMSIMetricConversion:
         assert m.type_params.expr == "amount"
         assert m.type_params.metric_aggregation_params.semantic_model == "orders"
 
+    @pytest.mark.parametrize(
+        ("expression", "fill"),
+        [
+            ("COUNT(*)", 0),
+            ("COUNT(orders.*)", 0),
+            ("COUNT(orders.amount)", 0),
+            ("COUNT(CASE WHEN orders.amount > 0 THEN orders.amount END)", 0),
+            ("COUNT(DISTINCT orders.amount)", None),
+            ("SUM(orders.amount)", None),
+            ("AVG(orders.amount)", None),
+        ],
+    )
+    def test_count_on_empty_input(self, expression, fill) -> None:
+        doc = _ossie_doc(
+            datasets=[_ossie_dataset("orders", fields=[_ossie_field("amount")])],
+            metrics=[_ossie_metric("sales", expression)],
+        )
+        result = OssieToMSIConverter().convert(doc).output
+
+        assert result.metrics[0].type_params.fill_nulls_with == fill
+
+    def test_only_standalone_counts_request_null_filling(self) -> None:
+        doc = _ossie_doc(
+            datasets=[_ossie_dataset("orders", fields=[_ossie_field("amount")])],
+            metrics=[
+                _ossie_metric("items", "COUNT(orders.amount)"),
+                _ossie_metric("share", "COUNT(orders.amount) / NULLIF(COUNT(orders.*), 0)"),
+            ],
+        )
+        result = OssieToMSIConverter().convert(doc).output
+
+        assert {m.name: m.type_params.fill_nulls_with for m in result.metrics} == {
+            "items": 0,
+            "share_numerator": None,
+            "share_denominator": None,
+            "share": None,
+        }
+
     def test_count_distinct_expression(self) -> None:
         doc = _ossie_doc(
             datasets=[_ossie_dataset("orders", fields=[_ossie_field("user_id")])],
@@ -2698,6 +2736,15 @@ class TestJoinedFilterConditions:
         assert metric is not None
         expected = " OR ".join("{{ Dimension('customer_id__region') }} = '%s'" % v for v in values)
         assert [f.where_sql_template for f in metric.filter.where_filters] == [expected]
+        assert [i.issue_type for i in result.issues] == [ConverterIssueType.FILTER_GROUP_SEMANTICS_LOSS]
+
+    def test_filtered_count_keeps_zero_for_an_empty_total(self) -> None:
+        result, metric = self._converted(
+            self._doc("COUNT(CASE WHEN customers.region = 'missing' THEN orders.amount END)")
+        )
+
+        assert metric.type_params.fill_nulls_with == 0
+        assert metric.filter is not None
         assert [i.issue_type for i in result.issues] == [ConverterIssueType.FILTER_GROUP_SEMANTICS_LOSS]
 
     def test_condition_on_a_related_dataset_becomes_a_filter(self) -> None:
