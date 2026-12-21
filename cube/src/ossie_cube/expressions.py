@@ -469,8 +469,8 @@ _NILADIC_VALUES = frozenset("""
 
 def _is_niladic_value(text, source_dialect):
     name = str(text).strip().upper()
-    # GoogleSQL uses SESSION_USER() for the principal and allows a column named user.
-    if name == "USER" and source_dialect == "BIGQUERY":
+    # GoogleSQL allows these bare column names. SESSION_USER() is a function call.
+    if source_dialect == "BIGQUERY" and name in {"USER", "SESSION_USER", "LOCALTIME"}:
         return False
     return name in _NILADIC_VALUES
 

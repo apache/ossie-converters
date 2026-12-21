@@ -89,6 +89,7 @@ def test_a_member_reading_a_literal_is_not_a_join_column(literal, reference):
     ("comment", None), ("if", None), ("qualify", None), ("pivot", None),
     ("unpivot", None), ("merge", None), ("__ossie_unit_8__", None),
     ("list", "SNOWFLAKE"), ("end", "BIGQUERY"), ("user", "BIGQUERY"),
+    ("session_user", "BIGQUERY"), ("localtime", "BIGQUERY"),
 ])
 def test_real_column_equalities_remain_portable(column, dialect):
     ossie, _ = convert_cube_to_ossie(_files(column + " = {users}.id"), source_dialect=dialect)
@@ -212,6 +213,7 @@ def _project(files, dialect=None):
 @pytest.mark.parametrize("value,dialect", [
     ("USER", None), ("user", "SNOWFLAKE"), ("SESSION_USER", "SNOWFLAKE"),
     ("LOCALTIMESTAMP", "DATABRICKS"), ("TRUE", None),
+    ("SESSION_USER()", "BIGQUERY"), ("LOCALTIME", "SNOWFLAKE"), ("USER", "DATABRICKS"),
 ])
 @pytest.mark.parametrize("member", [False, True])
 def test_projection_refuses_a_join_filtered_by_a_context_value(value, dialect, member):
@@ -222,10 +224,13 @@ def test_projection_refuses_a_join_filtered_by_a_context_value(value, dialect, m
         _project(files, dialect)
 
 
-@pytest.mark.parametrize("column,dialect", [("{CUBE}.user", None), ("user", "BIGQUERY")])
-def test_projection_keeps_a_physical_user_column(column, dialect):
+@pytest.mark.parametrize("column,dialect", [
+    ("{CUBE}.user", None), ("user", "BIGQUERY"),
+    ("session_user", "BIGQUERY"), ("localtime", "BIGQUERY"),
+])
+def test_projection_keeps_a_physical_column_named_like_a_context_value(column, dialect):
     ossie, _, _ = _project(_files(column + " = {users}.id"), dialect)
-    assert _join_field_expression(model_of(ossie)) == "user"
+    assert _join_field_expression(model_of(ossie)) == column.rsplit(".", 1)[-1]
 
 
 def test_projection_through_a_keyword_column_keeps_its_join():
