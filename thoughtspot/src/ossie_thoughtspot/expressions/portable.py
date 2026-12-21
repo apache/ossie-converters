@@ -72,6 +72,11 @@ _REFUSE_ON_SIGHT = (
     (re.compile(r"\bINTERVAL\b", re.IGNORECASE), "an INTERVAL literal"),
     (re.compile(r"\bESCAPE\b", re.IGNORECASE), "a LIKE ... ESCAPE clause"),
     (re.compile(r"\bSELECT\b", re.IGNORECASE), "a SELECT statement, not an expression"),
+    # NOT makes a boolean expression, which an arithmetic or concatenation
+    # operand does not take unparenthesized. Read from the text because sqlglot
+    # drops a unary plus: `+ NOT a` parses as `NOT a`.
+    (re.compile(r"(?:[-+*/%]|\|\|)\s*NOT\b", re.IGNORECASE),
+     "an unparenthesized NOT as an arithmetic or concatenation operand"),
 )
 
 #: sqlglot node -> the catalog key naming the same construct. Operators are
@@ -787,6 +792,10 @@ def _frame_offset(bound, side) -> float:
     """A frame bound as a row offset from the current row: preceding is negative."""
     if bound in (None, "CURRENT ROW"):
         return 0
+    if side not in ("PRECEDING", "FOLLOWING"):
+        # sqlglot reads `ROWS BETWEEN 1 PRECEDING AND 2` and `ROWS UNBOUNDED`
+        # without a side; the grammar requires one after an offset.
+        raise _Refused("a window frame offset without PRECEDING or FOLLOWING")
     if bound == "UNBOUNDED":
         return float("-inf") if side == "PRECEDING" else float("inf")
     if not (isinstance(bound, exp.Literal) and not bound.is_string
@@ -845,6 +854,9 @@ def _lower_window(node: exp.Window, recur, log: IssueLog, *, object_ref: str) ->
     if spec is None:
         start, end, kind = float("-inf"), 0, "RANGE"
     else:
+        if spec.args.get("exclude") is not None:
+            raise _Refused("a window frame EXCLUDE clause; a portable frame ends at its "
+                           "last bound")
         kind = spec.args.get("kind")
         start = _frame_offset(spec.args.get("start"), spec.args.get("start_side"))
         end = _frame_offset(spec.args.get("end"), spec.args.get("end_side"))
@@ -1306,6 +1318,10 @@ def lower_portable(
     try:
         tree = sqlglot.parse_one(expr, read=_OssieSql)
     except Exception:
+        tree = None
+    if tree is not None and any(not i.name for i in tree.find_all(exp.Identifier)):
+        # sqlglot reads `""` as a column with an empty name; an ANSI quoted
+        # identifier is non-empty.
         tree = None
     if tree is None or isinstance(tree, exp.Star):
         log.add(

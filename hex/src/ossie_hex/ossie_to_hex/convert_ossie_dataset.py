@@ -41,14 +41,26 @@ def convert_ossie_dataset(
             spec["description"] = ossie_dataset.description
 
         with ctx.problem_scope("source"):
-            stripped = ossie_dataset.source.strip()
+            source = ossie_dataset.source
+            if not isinstance(source, str):
+                # A structured source (apache/ossie#704) names a table by its
+                # parts, each one name as stored. Hex takes the table as text, and
+                # writing the parts as text needs the quoting rules of the target
+                # warehouse, which this converter does not apply yet.
+                ctx.error(
+                    "A structured dataset source is not supported; "
+                    "write the source as a string",
+                    code="structured-source",
+                )
+                return None
+            stripped = source.strip()
             if not stripped:
                 ctx.warn("Dataset source is empty")
-                spec["base_sql_query"] = ossie_dataset.source
+                spec["base_sql_query"] = source
             elif is_table_name(stripped):
-                spec["base_sql_table"] = ossie_dataset.source
+                spec["base_sql_table"] = source
             else:
-                spec["base_sql_query"] = ossie_dataset.source
+                spec["base_sql_query"] = source
 
         # ASSUMPTION: It's not clear whether values of `primary_key` and `unique_keys`
         # are physical or logical columns, or both. For now, I'm assuming they are
