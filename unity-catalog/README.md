@@ -155,13 +155,20 @@ stored on the metric-view properties.
 dataset `source` is the metric view itself
 (`<catalog>.<schema>.<metric_view_name>`), so Unity Catalog permissions,
 exposed columns, and the metric-view `filter` stay in force. Dimensions become
-identifier references to the exposed metric-view columns. Each metric always
-gets a `DATABRICKS` `MEASURE(source.<measure>)` entry, matching the
-`databricks/` converter and the Ossie dialect catalog. When the measure reads
-only exposed dimensions, the converter also writes portable `sql` in terms of
-those dimension names. When a measure reads a column that is not exposed, the
+identifier references to the exposed metric-view columns. A field that is not
+a metric-view dimension, such as a `SNOWFLAKE`-only expression omitted at
+export, keeps its dialect entries and does not get a fabricated portable
+`sql` that names a missing column. The converter warns `FIELD_UNEXPOSED`.
+Each metric always gets a `DATABRICKS` `MEASURE(source.<measure>)` entry,
+matching the `databricks/` converter and the Ossie dialect catalog. When the
+measure reads only exposed dimensions, the converter also writes portable
+`sql` in terms of those dimension names, including qualified inputs such as
+`SUM(source.amount)`. When a measure reads a column that is not exposed, the
 converter omits portable `sql`, keeps `MEASURE()`, and warns
-`METRIC_UNEXPOSED_INPUTS`. Governed mode does not wrap the source in
+`METRIC_UNEXPOSED_INPUTS`. Measures with `window:` or `COUNT_IF(...)` stay
+non-portable the same way the `databricks/` converter treats them: portable
+`sql` is omitted, `MEASURE()` is kept, and the converter warns
+`METRIC_NOT_PORTABLE`. Governed mode does not wrap the source in
 `SELECT * ... WHERE`.
 
 `from-unity-catalog --source-mode unpacked` restores the underlying table or

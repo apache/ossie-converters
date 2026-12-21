@@ -321,14 +321,28 @@ fn governed_dataset(
             records.get(name).unwrap_or(&Value::Null),
         ));
     }
-    // Fields omitted from the metric view, such as vendor-only dialects, still
-    // keep their names so relationships remain valid. Underlying expressions stay hidden.
+    // Fields omitted from the metric view, such as vendor-only dialects, keep
+    // their names so relationships remain valid. Do not invent portable sql for
+    // a column the metric view does not expose.
     for record in &field_records {
         let Some(name) = record.get("name").and_then(Value::as_str) else {
             continue;
         };
         if seen_fields.insert(name.to_string()) {
-            fields.push(governed_field(name, record));
+            if let Some(field) = unexposed_governed_field(name, record) {
+                warnings.warn(
+                    "FIELD_UNEXPOSED",
+                    "field is not exposed on the metric view; dialect expressions were kept without portable sql",
+                    &format!("datasets[{dataset_name}].fields[{name}]"),
+                );
+                fields.push(field);
+            } else {
+                warnings.warn(
+                    "FIELD_UNEXPOSED",
+                    "field is not exposed on the metric view and has no dialect expression; omitted",
+                    &format!("datasets[{dataset_name}].fields[{name}]"),
+                );
+            }
         }
     }
     let mut dataset = json!({
@@ -349,6 +363,34 @@ fn governed_field(name: &str, record: &Value) -> Value {
         "name": name,
         "expression": {"sql": ossie_ident(name)},
     });
+    copy_field_metadata(&mut field, record);
+    field
+}
+
+fn unexposed_governed_field(name: &str, record: &Value) -> Option<Value> {
+    let dialects: Vec<Value> = record
+        .pointer("/expression/nonportable_dialects")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|entry| {
+            entry.get("dialect").and_then(Value::as_str).is_some()
+                && entry.get("expression").and_then(Value::as_str).is_some()
+        })
+        .collect();
+    if dialects.is_empty() {
+        return None;
+    }
+    let mut field = json!({
+        "name": name,
+        "expression": {"nonportable_dialects": dialects},
+    });
+    copy_field_metadata(&mut field, record);
+    Some(field)
+}
+
+fn copy_field_metadata(field: &mut Value, record: &Value) {
     if let Some(datatype) = record.get("datatype") {
         field["datatype"] = datatype.clone();
     }
@@ -365,7 +407,6 @@ fn governed_field(name: &str, record: &Value) -> Value {
             field["extended_metadata"] = extended_metadata.clone();
         }
     }
-    field
 }
 
 fn unpacked_table_dataset(bundle: &Value, table: &Value, dataset_name: &str) -> Value {
@@ -543,8 +584,20 @@ fn governed_metrics(
             .filter(|expr| !expr.is_empty())
             .unwrap_or(name);
         let mut expression = Map::new();
-        if let Some(portable) = portable_sql(measure_expr, dimensions) {
+        let reason = nonportable_measure_reason(&measure, measure_expr);
+        let portable = if reason.is_some() {
+            None
+        } else {
+            portable_sql(measure_expr, dimensions)
+        };
+        if let Some(portable) = portable {
             expression.insert("sql".into(), json!(portable));
+        } else if let Some(reason) = reason {
+            warnings.warn(
+                "METRIC_NOT_PORTABLE",
+                reason,
+                &format!("datasets[{dataset_name}].metrics[{name}]"),
+            );
         } else {
             warnings.warn(
                 "METRIC_UNEXPOSED_INPUTS",
@@ -578,6 +631,50 @@ fn governed_metrics(
     metrics
 }
 
+fn nonportable_measure_reason(measure: &Value, expression: &str) -> Option<&'static str> {
+    if measure_has_window(measure) {
+        return Some("measure has a window; only the Spark SQL MEASURE() expression was emitted");
+    }
+    if has_count_if(expression) {
+        return Some("measure uses COUNT_IF; only the Spark SQL MEASURE() expression was emitted");
+    }
+    None
+}
+
+fn measure_has_window(measure: &Value) -> bool {
+    match measure.get("window") {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(flag)) => *flag,
+        Some(Value::Array(items)) => !items.is_empty(),
+        Some(Value::Object(map)) => !map.is_empty(),
+        Some(Value::String(text)) => !text.is_empty(),
+        Some(_) => true,
+    }
+}
+
+fn has_count_if(expression: &str) -> bool {
+    let upper = expression.to_ascii_uppercase();
+    let bytes = upper.as_bytes();
+    let mut index = 0;
+    while let Some(found) = upper[index..].find("COUNT_IF") {
+        let start = index + found;
+        let before_ok = start == 0 || !is_ident_byte(bytes[start - 1]);
+        let mut look = start + "COUNT_IF".len();
+        while look < bytes.len() && (bytes[look] as char).is_ascii_whitespace() {
+            look += 1;
+        }
+        if before_ok && look < bytes.len() && bytes[look] == b'(' {
+            return true;
+        }
+        index = start + 1;
+    }
+    false
+}
+
+fn is_ident_byte(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || byte == b'_'
+}
+
 fn portable_sql(expression: &str, dimensions: &[(String, String)]) -> Option<String> {
     let mut mapping = BTreeMap::new();
     for (name, expr) in dimensions {
@@ -597,7 +694,9 @@ fn portable_sql(expression: &str, dimensions: &[(String, String)]) -> Option<Str
             return None;
         }
     }
-    Some(rewrite_idents(expression, &mapping))
+    Some(drop_source_qualifiers(&rewrite_idents(
+        expression, &mapping,
+    )))
 }
 
 fn column_refs(expression: &str) -> Option<Vec<(String, String)>> {
@@ -755,6 +854,57 @@ fn rewrite_idents(expression: &str, mapping: &BTreeMap<String, String>) -> Strin
             } else {
                 out.push_str(&ident);
             }
+            continue;
+        }
+        out.push(ch);
+        index += 1;
+    }
+    out
+}
+
+fn drop_source_qualifiers(expression: &str) -> String {
+    let chars: Vec<char> = expression.chars().collect();
+    let length = chars.len();
+    let mut out = String::new();
+    let mut index = 0;
+    while index < length {
+        let ch = chars[index];
+        if ch == '\'' {
+            let start = index;
+            index += 1;
+            while index < length {
+                if chars[index] == '\'' {
+                    if index + 1 < length && chars[index + 1] == '\'' {
+                        index += 2;
+                        continue;
+                    }
+                    index += 1;
+                    break;
+                }
+                index += 1;
+            }
+            out.extend(chars[start..index].iter());
+            continue;
+        }
+        if ch.is_ascii_alphabetic() || ch == '_' {
+            let start = index;
+            index += 1;
+            while index < length && (chars[index].is_ascii_alphanumeric() || chars[index] == '_') {
+                index += 1;
+            }
+            let ident: String = chars[start..index].iter().collect();
+            let mut look = index;
+            while look < length && chars[look].is_whitespace() {
+                look += 1;
+            }
+            if ident.eq_ignore_ascii_case("source") && look < length && chars[look] == '.' {
+                index = look + 1;
+                while index < length && chars[index].is_whitespace() {
+                    index += 1;
+                }
+                continue;
+            }
+            out.push_str(&ident);
             continue;
         }
         out.push(ch);

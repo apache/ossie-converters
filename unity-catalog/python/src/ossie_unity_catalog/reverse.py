@@ -58,6 +58,7 @@ PROPERTY_TO_OSSIE = {
 }
 
 _SIMPLE_IDENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+_COUNT_IF = re.compile(r"\bCOUNT_IF\s*\(", re.IGNORECASE)
 _SQL_WORDS = {
     "ALL",
     "AND",
@@ -368,11 +369,27 @@ def _governed_dataset(
         name = dimension["name"]
         seen_fields.add(name)
         fields.append(_governed_field(name, records.get(name) or {}))
-    # Fields omitted from the metric view, such as vendor-only dialects, still
-    # keep their names so relationships remain valid. Underlying expressions stay hidden.
+    # Fields omitted from the metric view, such as vendor-only dialects, keep
+    # their names so relationships remain valid. Do not invent portable sql for
+    # a column the metric view does not expose.
     for name, record in records.items():
         if name not in seen_fields:
-            fields.append(_governed_field(name, record))
+            field = _unexposed_governed_field(name, record)
+            if field is None:
+                result.warn(
+                    "FIELD_UNEXPOSED",
+                    "field is not exposed on the metric view and has no dialect "
+                    "expression; omitted",
+                    f"datasets[{dataset_name}].fields[{name}]",
+                )
+                continue
+            result.warn(
+                "FIELD_UNEXPOSED",
+                "field is not exposed on the metric view; dialect expressions "
+                "were kept without portable sql",
+                f"datasets[{dataset_name}].fields[{name}]",
+            )
+            fields.append(field)
     dataset: dict[str, Any] = {
         "name": dataset_name,
         "source": source,
@@ -390,6 +407,31 @@ def _governed_field(name: str, record: Mapping[str, Any]) -> dict[str, Any]:
         "name": name,
         "expression": {"sql": _ossie_ident(name)},
     }
+    _copy_field_metadata(field, record)
+    return field
+
+
+def _unexposed_governed_field(name: str, record: Mapping[str, Any]) -> dict[str, Any] | None:
+    """Keep dialect-only expressions for a field the metric view does not expose."""
+    expression = record.get("expression")
+    if not isinstance(expression, Mapping):
+        return None
+    dialects = [
+        entry
+        for entry in expression.get("nonportable_dialects") or []
+        if isinstance(entry, Mapping) and entry.get("dialect") and entry.get("expression")
+    ]
+    if not dialects:
+        return None
+    field: dict[str, Any] = {
+        "name": name,
+        "expression": {"nonportable_dialects": dialects},
+    }
+    _copy_field_metadata(field, record)
+    return field
+
+
+def _copy_field_metadata(field: dict[str, Any], record: Mapping[str, Any]) -> None:
     if record.get("datatype"):
         field["datatype"] = record["datatype"]
     description = record.get("description")
@@ -399,7 +441,6 @@ def _governed_field(name: str, record: Mapping[str, Any]) -> dict[str, Any]:
         field["display_name"] = record["display_name"]
     if isinstance(record.get("extended_metadata"), Mapping):
         field["extended_metadata"] = record["extended_metadata"]
-    return field
 
 
 def _unpacked_table_dataset(
@@ -517,7 +558,8 @@ def _governed_metrics(
         expr = measure.get("expr")
         measure_expr = str(expr) if isinstance(expr, str) and expr else name
         metric: dict[str, Any] = {"name": name}
-        portable = _portable_sql(measure_expr, dimensions)
+        reason = _nonportable_measure_reason(measure, measure_expr)
+        portable = None if reason else _portable_sql(measure_expr, dimensions)
         expression: dict[str, Any] = {
             "nonportable_dialects": [
                 {
@@ -528,6 +570,12 @@ def _governed_metrics(
         }
         if portable:
             expression["sql"] = portable
+        elif reason:
+            result.warn(
+                "METRIC_NOT_PORTABLE",
+                reason,
+                f"datasets[{dataset_name}].metrics[{name}]",
+            )
         else:
             result.warn(
                 "METRIC_UNEXPOSED_INPUTS",
@@ -540,6 +588,15 @@ def _governed_metrics(
             metric["description"] = description
         metrics.append(metric)
     return metrics
+
+
+def _nonportable_measure_reason(measure: Mapping[str, Any], expression: str) -> str | None:
+    """Window measures and COUNT_IF stay Databricks-only, matching databricks/."""
+    if measure.get("window"):
+        return "measure has a window; only the Spark SQL MEASURE() expression was emitted"
+    if _COUNT_IF.search(expression):
+        return "measure uses COUNT_IF; only the Spark SQL MEASURE() expression was emitted"
+    return None
 
 
 def _portable_sql(expression: str, dimensions: list[dict[str, str]]) -> str | None:
@@ -556,7 +613,7 @@ def _portable_sql(expression: str, dimensions: list[dict[str, str]]) -> str | No
             return None
         if name.lower() not in mapping:
             return None
-    return _rewrite_idents(expression, mapping)
+    return _drop_source_qualifiers(_rewrite_idents(expression, mapping))
 
 
 def _column_refs(expression: str) -> list[tuple[str, str]] | None:
@@ -621,8 +678,7 @@ def _column_refs(expression: str) -> list[tuple[str, str]] | None:
                 while prev >= 0 and (text[prev].isalnum() or text[prev] == "_"):
                     prev -= 1
                 qualifier = text[prev + 1 : end]
-            next_char = look if look < length else ""
-            if next_char == ".":
+            if look < length and text[look] == ".":
                 continue
             refs.append((qualifier, ident))
             continue
@@ -655,6 +711,47 @@ def _rewrite_idents(expression: str, mapping: Mapping[str, str]) -> str:
         return _ossie_ident(mapped)
 
     return re.sub(r"[A-Za-z_][A-Za-z0-9_]*", replace, expression)
+
+
+def _drop_source_qualifiers(expression: str) -> str:
+    """Drop metric-view `source.` prefixes so portable SQL names dimensions."""
+    out: list[str] = []
+    index = 0
+    length = len(expression)
+    while index < length:
+        char = expression[index]
+        if char == "'":
+            start = index
+            index += 1
+            while index < length:
+                if expression[index] == "'":
+                    if index + 1 < length and expression[index + 1] == "'":
+                        index += 2
+                        continue
+                    index += 1
+                    break
+                index += 1
+            out.append(expression[start:index])
+            continue
+        if char.isalpha() or char == "_":
+            start = index
+            index += 1
+            while index < length and (expression[index].isalnum() or expression[index] == "_"):
+                index += 1
+            ident = expression[start:index]
+            look = index
+            while look < length and expression[look].isspace():
+                look += 1
+            if ident.lower() == "source" and look < length and expression[look] == ".":
+                index = look + 1
+                while index < length and expression[index].isspace():
+                    index += 1
+                continue
+            out.append(ident)
+            continue
+        out.append(char)
+        index += 1
+    return "".join(out)
 
 
 def _ossie_ident(name: str) -> str:

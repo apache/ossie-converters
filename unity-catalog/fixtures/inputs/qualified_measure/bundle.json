@@ -1,0 +1,134 @@
+{
+  "catalog": {
+    "comment": "Ossie model qualified_orders",
+    "name": "ossie",
+    "properties": {
+      "ossie.model": "qualified_orders",
+      "ossie.version": "0.3.0.dev0"
+    }
+  },
+  "format": "ossie-unity-catalog",
+  "format_version": "1",
+  "metric_views": [
+    {
+      "full_name": "ossie.qualified_orders.orders_metrics",
+      "name": "orders_metrics",
+      "table": {
+        "catalog_name": "ossie",
+        "columns": [
+          {
+            "comment": "amount",
+            "name": "amount",
+            "nullable": true,
+            "position": 0,
+            "type_json": "{\"metadata\":{},\"name\":\"amount\",\"nullable\":true,\"type\":\"string\"}",
+            "type_name": "STRING",
+            "type_text": "string"
+          },
+          {
+            "comment": "total_amount",
+            "name": "total_amount",
+            "nullable": true,
+            "position": 1,
+            "type_json": "{\"metadata\":{},\"name\":\"total_amount\",\"nullable\":true,\"type\":\"string\"}",
+            "type_name": "STRING",
+            "type_text": "string"
+          }
+        ],
+        "comment": "Metric view for Ossie dataset orders",
+        "name": "orders_metrics",
+        "properties": {
+          "ossie.dataset": "orders",
+          "ossie.fields": "[{\"datatype\":\"Decimal\",\"expression\":{\"sql\":\"amount\"},\"name\":\"amount\"}]",
+          "ossie.metric_view": "dataset",
+          "ossie.metrics": "[{\"expression\":{\"sql\":\"SUM(amount)\"},\"name\":\"total_amount\"}]",
+          "ossie.source": "retail.orders"
+        },
+        "schema_name": "qualified_orders",
+        "table_type": "METRIC_VIEW",
+        "view_definition": "dimensions:\n  - expr: amount\n    name: amount\nmeasures:\n  - expr: SUM(source.amount)\n    name: total_amount\nsource: retail.orders\nversion: \"0.1\"\n",
+        "view_dependencies": {
+          "dependencies": [
+            {
+              "table": {
+                "table_full_name": "retail.orders"
+              }
+            }
+          ]
+        }
+      },
+      "yaml": {
+        "dimensions": [
+          {
+            "expr": "amount",
+            "name": "amount"
+          }
+        ],
+        "measures": [
+          {
+            "expr": "SUM(source.amount)",
+            "name": "total_amount"
+          }
+        ],
+        "source": "retail.orders",
+        "version": "0.1"
+      }
+    }
+  ],
+  "schema": {
+    "catalog_name": "ossie",
+    "comment": "Ossie model qualified_orders",
+    "name": "qualified_orders",
+    "properties": {
+      "ossie.model": "qualified_orders"
+    }
+  },
+  "source_kind": "semantic_model",
+  "tables": [
+    {
+      "catalog_name": "ossie",
+      "columns": [
+        {
+          "comment": "amount",
+          "name": "amount",
+          "nullable": true,
+          "position": 0,
+          "type_json": "{\"metadata\":{},\"name\":\"amount\",\"nullable\":true,\"type\":\"string\"}",
+          "type_name": "STRING",
+          "type_text": "string"
+        },
+        {
+          "comment": "total_amount",
+          "name": "total_amount",
+          "nullable": true,
+          "position": 1,
+          "type_json": "{\"metadata\":{},\"name\":\"total_amount\",\"nullable\":true,\"type\":\"string\"}",
+          "type_name": "STRING",
+          "type_text": "string"
+        }
+      ],
+      "comment": "Metric view for Ossie dataset orders",
+      "name": "orders_metrics",
+      "properties": {
+        "ossie.dataset": "orders",
+        "ossie.fields": "[{\"datatype\":\"Decimal\",\"expression\":{\"sql\":\"amount\"},\"name\":\"amount\"}]",
+        "ossie.metric_view": "dataset",
+        "ossie.metrics": "[{\"expression\":{\"sql\":\"SUM(amount)\"},\"name\":\"total_amount\"}]",
+        "ossie.source": "retail.orders"
+      },
+      "schema_name": "qualified_orders",
+      "table_type": "METRIC_VIEW",
+      "view_definition": "dimensions:\n  - expr: amount\n    name: amount\nmeasures:\n  - expr: SUM(source.amount)\n    name: total_amount\nsource: retail.orders\nversion: \"0.1\"\n",
+      "view_dependencies": {
+        "dependencies": [
+          {
+            "table": {
+              "table_full_name": "retail.orders"
+            }
+          }
+        ]
+      }
+    }
+  ],
+  "warnings": []
+}

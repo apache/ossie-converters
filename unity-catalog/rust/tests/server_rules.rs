@@ -563,6 +563,110 @@ fn governed_mode_reads_the_metric_view() {
 }
 
 #[test]
+fn governed_mode_keeps_dialect_only_fields_without_fake_sql() {
+    let dir = std::env::temp_dir().join("ossie-uc-dialect-only-field");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let fixture =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../fixtures/inputs/dialect_only_field");
+    let (restored, warnings) = convert_unity_catalog_to_ossie(&fixture, "governed").unwrap();
+    let fields = restored["datasets"][0]["fields"].as_array().unwrap();
+    let amount = fields
+        .iter()
+        .find(|field| field["name"] == "amount")
+        .unwrap();
+    let week = fields
+        .iter()
+        .find(|field| field["name"] == "order_week")
+        .unwrap();
+    assert_eq!(amount["expression"]["sql"], "amount");
+    assert!(week["expression"].get("sql").is_none());
+    assert_eq!(
+        week["expression"]["nonportable_dialects"][0]["dialect"],
+        "SNOWFLAKE"
+    );
+    assert_eq!(
+        week["expression"]["nonportable_dialects"][0]["expression"],
+        "DATE_TRUNC('WEEK', order_date)"
+    );
+    let dumped = ossie_unity_catalog::yaml_emit::dump_yaml(&restored);
+    assert!(!dumped.contains("sql: order_week"));
+    assert!(warnings
+        .0
+        .iter()
+        .any(|warning| warning.to_string().contains("FIELD_UNEXPOSED")));
+    let output = dir.join("dialect-only.yaml");
+    std::fs::write(&output, dumped).unwrap();
+    validate_ossie(&output);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn governed_mode_emits_portable_sql_for_qualified_measure() {
+    let dir = std::env::temp_dir().join("ossie-uc-qualified-measure");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let fixture =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../fixtures/inputs/qualified_measure");
+    let (restored, warnings) = convert_unity_catalog_to_ossie(&fixture, "governed").unwrap();
+    let metric = &restored["datasets"][0]["metrics"][0];
+    assert_eq!(metric["expression"]["sql"], "SUM(amount)");
+    assert_eq!(
+        metric["expression"]["nonportable_dialects"][0]["expression"],
+        "MEASURE(source.total_amount)"
+    );
+    assert!(warnings.0.is_empty());
+    let output = dir.join("qualified.yaml");
+    std::fs::write(
+        &output,
+        ossie_unity_catalog::yaml_emit::dump_yaml(&restored),
+    )
+    .unwrap();
+    validate_ossie(&output);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn governed_mode_keeps_window_and_count_if_nonportable() {
+    let dir = std::env::temp_dir().join("ossie-uc-nonportable-measures");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let fixture =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../fixtures/inputs/nonportable_measures");
+    let (restored, warnings) = convert_unity_catalog_to_ossie(&fixture, "governed").unwrap();
+    let metrics = restored["datasets"][0]["metrics"].as_array().unwrap();
+    for name in ["big_orders", "trailing_amount"] {
+        let metric = metrics
+            .iter()
+            .find(|metric| metric["name"] == name)
+            .unwrap();
+        assert!(metric["expression"].get("sql").is_none());
+        assert_eq!(
+            metric["expression"]["nonportable_dialects"][0]["expression"],
+            format!("MEASURE(source.{name})")
+        );
+    }
+    let rendered: Vec<String> = warnings.0.iter().map(ToString::to_string).collect();
+    assert!(rendered
+        .iter()
+        .any(|warning| warning.contains("METRIC_NOT_PORTABLE") && warning.contains("COUNT_IF")));
+    assert!(rendered
+        .iter()
+        .any(|warning| warning.contains("METRIC_NOT_PORTABLE") && warning.contains("window")));
+    assert!(!rendered
+        .iter()
+        .any(|warning| warning.contains("METRIC_UNEXPOSED_INPUTS")));
+    let output = dir.join("nonportable.yaml");
+    std::fs::write(
+        &output,
+        ossie_unity_catalog::yaml_emit::dump_yaml(&restored),
+    )
+    .unwrap();
+    validate_ossie(&output);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn governed_mode_hides_unexposed_metric_inputs() {
     let dir = std::env::temp_dir().join("ossie-uc-unexposed-metric");
     let _ = std::fs::remove_dir_all(&dir);
