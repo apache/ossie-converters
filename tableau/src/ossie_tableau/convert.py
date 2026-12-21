@@ -226,8 +226,10 @@ def _ident(s: str) -> str:
 
 
 USER_NS = "http://www.tableausoftware.com/xml/user"
-# The name of the column in the original Ossie model, when it differs from the Tableau name. Only object count columns have one so far.
+# The name of the column in the original Ossie model, when it differs from the Tableau name (object count columns and renamed dataset metrics).
 OSSIE_NAME_ATTR = f"{{{USER_NS}}}ossie-name"
+# The owning dataset name for a dataset-scoped metric emitted as a calculation.
+OSSIE_DATASET_ATTR = f"{{{USER_NS}}}ossie-dataset"
 ET.register_namespace("user", USER_NS)
 
 _IDENT_RE = re.compile(r"\A[A-Za-z_][A-Za-z0-9_]*\Z")
@@ -1529,6 +1531,7 @@ def convert_datasource(ds: ET.Element, source_file: str = "", params: list[ET.El
 
     metric_expr: dict[str, str] = {}
     metric_names: dict[str, str] = {}  # calc internal name -> Ossie metric name
+    ds_metric_calcs: dict[str, tuple[_Table, str]] = {}  # calc internal name -> (table, dataset metric name)
 
     def _ref_is_field_or_metric(ref: str) -> bool:
         if ref in resolve or internal_of.get(ref) in emitted or internal_of.get(ref) in metric_expr:
@@ -1618,6 +1621,12 @@ def convert_datasource(ds: ET.Element, source_file: str = "", params: list[ET.El
                     if hit is None and k in emitted:
                         t, fname, _dt = emitted[k]
                         return f"[{t.name}].[{fname}]"
+                    if hit is None and k in ds_metric_calcs:
+                        if _inside_aggregate(formula, ref):
+                            reasons.append("calc_reference")
+                            return None
+                        t_ds, ds_mname = ds_metric_calcs[k]
+                        return f"[{t_ds.name}].[{ds_mname}]"
                     if hit is None and k in metric_expr:
                         if _inside_aggregate(formula, ref):
                             reasons.append("calc_reference")
@@ -1714,14 +1723,20 @@ def convert_datasource(ds: ET.Element, source_file: str = "", params: list[ET.El
             if reasons:
                 lose(iname, c, formula, reasons[0], row_cause(formula, m) if reasons[0] == "row_level_calc" else None)
                 continue
-            mname = _unique(_ident(label), used_m)
+            target_ds_name = c.get(OSSIE_DATASET_ATTR)
+            target_ds = next((t for t in tables if t.name == target_ds_name), None) if target_ds_name else None
+            if target_ds is not None:
+                mname = _unique(c.get(OSSIE_NAME_ATTR) or _ident(label), target_ds.used_fields)
+            else:
+                mname = _unique(c.get(OSSIE_NAME_ATTR) or _ident(label), used_m)
             mext = _field_extension(c, folders.get(iname), {
                 "names": stash.pack("field_names", {"name": mname, "label": None}, {"local": iname, "caption": c.get("caption")})})
+            sql_home = target_ds.name if target_ds is not None else ("" if len(tables) > 1 else (tables[0].name if tables else None))
             extra: list = []
             if table_calc_shape or viz_shape:
                 opts = copts.get(iname) or copts.get(label) or {}
                 extra = _sql_dialects(
-                    out, tables[0].name if tables else None, mname, losses, quiet=True,
+                    out, target_ds.name if target_ds is not None else (tables[0].name if tables else None), mname, losses, quiet=True,
                     order_names=addr.get(iname) or addr.get(label) or addr.get("*"), rank_desc=opts.get("rank_desc"),
                 )
                 # Brace / {FIXED : AGG} (lod_total) plus SIZE and {FIXED [d]: AGG} * n (it_sql_reconcile). Other viz shapes keep SQL + a loud loss.
@@ -1740,7 +1755,7 @@ def convert_datasource(ds: ET.Element, source_file: str = "", params: list[ET.El
                         detail += "; FIXED body is not an aggregate (Tableau rejects this formula)"
                     losses.append(Loss("sql_unreconciled", label, detail))
             else:
-                sq = _sql_dialect(out, "" if len(tables) > 1 else (tables[0].name if tables else None), mname, losses)
+                sq = _sql_dialect(out, sql_home, mname, losses)
                 extra = [sq] if sq is not None else []
                 if sq is None:
                     losses.append(Loss("sql_untranslated", label, "warehouse SQL could not be produced; TABLEAU expression kept"))
@@ -1749,17 +1764,24 @@ def convert_datasource(ds: ET.Element, source_file: str = "", params: list[ET.El
                                    else "level-of-detail/TOTAL aggregate emitted with the TABLEAU expression only; no SQL form"))
             metric_expr[iname] = out
             metric_names[iname] = mname
-            metric_name_set.add(mname)
+            if target_ds is not None:
+                ds_metric_calcs[iname] = (target_ds, mname)
+            else:
+                metric_name_set.add(mname)
             if inlined:
                 losses.append(Loss("metric_inlined", label, "references another calculation; its aggregate expression is inlined"))
-            metrics.append(OssieMetric(
+            metric_obj = OssieMetric(
                 name=mname,
                 description=_description(c),
                 expression=OssieExpression(nonportable_dialects=[OssieDialectExpression(dialect=OssieDialect.TABLEAU, expression=out)] + extra),
                 datatype=TYPE_MAP.get(c.get("datatype") or ""),
                 ai_context=_with_caption_synonym(_read_ai_context(c), mname, c.get("caption")),
-                nonportable_extensions=_combine_exts(mext, take_foreign(f"metric:{mname}")),
-            ))
+                nonportable_extensions=_combine_exts(mext, take_foreign(f"metric:{target_ds.name}.{mname}" if target_ds is not None else f"metric:{mname}")),
+            )
+            if target_ds is not None:
+                ds_metrics[target_ds.name].append(metric_obj)
+            else:
+                metrics.append(metric_obj)
             progress = True
         if not progress:
             for iname in nxt:
