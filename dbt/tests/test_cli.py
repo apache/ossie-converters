@@ -104,6 +104,34 @@ def test_ossie_to_msi_warns_about_a_dropped_metric(
     assert json.loads(output_path.read_text())["metrics"] == []
 
 
+def test_ossie_to_msi_warns_when_a_filter_dimension_is_a_time_grain(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    document = _ossie_doc(
+        datasets=[
+            _ossie_dataset("orders", fields=[_ossie_field("customer"), _ossie_field("amount")]),
+            _ossie_dataset(
+                "customers", fields=[_ossie_field("customer"), _ossie_field("year")], primary_key=["customer"]
+            ),
+        ],
+        relationships=[_ossie_relationship("buyer", "orders", "customers", ["customer"], ["customer"])],
+        metrics=[
+            _ossie_metric("sales", "SUM(CASE WHEN customers.year = 2024 THEN orders.amount END)"),
+            _ossie_metric("total", "SUM(orders.amount)"),
+        ],
+    )
+    source = tmp_path / "model.yaml"
+    output = tmp_path / "manifest.json"
+    source.write_text(document.to_ossie_yaml())
+
+    _run_cli(["ossie-to-msi", "-i", str(source), "-o", str(output)], monkeypatch)
+
+    stderr = capsys.readouterr().err
+    assert "FILTER_DIMENSION_NAME_CONFLICT: sales was dropped" in stderr
+    assert "fiscal_year" in stderr
+    assert [m["name"] for m in json.loads(output.read_text())["metrics"]] == ["total"]
+
+
 def test_ossie_to_msi_warns_only_for_the_relationship_missing_an_entity(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:

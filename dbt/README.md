@@ -286,6 +286,11 @@ error. On export, normalized time spines are written to
   through `customer_id` ambiguous. Entity and dimension names in these filters use
   MetricFlow's lowercase spelling. A filter is skipped with its metric if two
   fields would give it the same entity or dimension name, even on an exact match.
+  MetricFlow interprets a trailing time grain in a filter reference such as
+  `customer__year` as a grain on `customer`. If a filter needs such a reference,
+  the converter skips the metric with `FILTER_DIMENSION_NAME_CONFLICT`. Use a
+  dimension name like `fiscal_year` to keep the filter. Conditions that stay in
+  local SQL and references to `metric_time` are unaffected.
   A sole unknown qualifier is accepted as an alias only in a single-dataset
   document. Multiple unknown qualifiers are never collapsed.
 - Field and metric selection prefers the configured dialect, then top-level

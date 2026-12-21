@@ -99,6 +99,10 @@ _ISSUE_REASON: dict[ConverterIssueType, str] = {
         "no single aggregation time dimension could be carried across, and the converter does not guess one, "
         "so MetricFlow cannot tell which time dimension the metric aggregates on"
     ),
+    ConverterIssueType.FILTER_DIMENSION_NAME_CONFLICT: (
+        "MetricFlow reads a dimension name in the filter as a time grain. "
+        "Use a distinct dimension name such as fiscal_year instead of year"
+    ),
     ConverterIssueType.FILTER_GROUP_SEMANTICS_LOSS: (
         "a CASE condition on a related dataset became a MetricFlow filter, which is applied before aggregation: "
         "a group with no matching rows is left out instead of returned with 0 (COUNT) or NULL; the other groups "
@@ -111,6 +115,7 @@ _DROPPED_ISSUE_TYPES = {
     ConverterIssueType.PRIVATE_METRIC_DROPPED,
     ConverterIssueType.NATURAL_ENTITY_DROPPED,
     ConverterIssueType.ROW_COUNT_METRIC_DROPPED,
+    ConverterIssueType.FILTER_DIMENSION_NAME_CONFLICT,
     ConverterIssueType.AMBIGUOUS_REFERENCE_METRIC_DROPPED,
     ConverterIssueType.UNSUPPORTED_FIELD_EXPRESSION,
     ConverterIssueType.UNSUPPORTED_METRIC_EXPRESSION,

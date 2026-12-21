@@ -96,6 +96,7 @@ from metricflow_semantic_interfaces.type_enums import (
 
 # The language of the top-level `sql`; the label this converter gives that expression.
 _PORTABLE_SQL = "OSSIE_SQL_2026"
+_FILTER_TIME_GRAINS = frozenset(grain.value for grain in TimeGranularity)
 
 
 @dataclass(frozen=True)
@@ -139,6 +140,10 @@ class _UnresolvedRowCountDataset(Exception):
     more than one dataset, or a qualifier matching none or several), or it is a form with no sensible
     translation at all, such as ``COUNT(DISTINCT *)``.
     """
+
+
+class _FilterDimensionNameConflict(Exception):
+    """MetricFlow would parse the dimension in an entity reference as a time grain."""
 
 
 class _UnsupportedMetricExpression(Exception):
@@ -453,8 +458,9 @@ class OssieToMSIConverter:
                 matches = [f for f in dataset.fields or [] if f.name.lower() == dimension]
                 if len(matches) != 1 or matches[0].name != column.name:
                     return None
+                is_metric_time = column.table == main and column.name == agg_time
                 if column.table == main:
-                    if agg_time and column.name == agg_time:
+                    if is_metric_time:
                         reference = "{{ TimeDimension('metric_time', 'day') }}"
                     elif primary_entity:
                         reference = "{{ Dimension('%s__%s') }}" % (primary_entity.lower(), dimension)
@@ -469,6 +475,10 @@ class OssieToMSIConverter:
                     )
                 else:
                     return None
+                # In customer__year, MetricFlow reads year as a grain on customer.
+                # The metric_time reference has no entity prefix and stays valid.
+                if not is_metric_time and dimension in _FILTER_TIME_GRAINS:
+                    raise _FilterDimensionNameConflict
                 # Only replace column nodes. Placeholder text can also appear
                 # in literals or as the prefix of another placeholder.
                 column.replace(exp.Var(this=reference))
@@ -894,6 +904,8 @@ class OssieToMSIConverter:
                 issues.append(
                     ConverterIssue(issue_type=ConverterIssueType.ROW_COUNT_METRIC_DROPPED, element_name=metric.name)
                 )
+            except _FilterDimensionNameConflict:
+                issues.append(ConverterIssue(ConverterIssueType.FILTER_DIMENSION_NAME_CONFLICT, metric.name))
             except _UnsupportedMetricExpression:
                 issues.append(
                     ConverterIssue(ConverterIssueType.UNSUPPORTED_METRIC_EXPRESSION, metric.name)
