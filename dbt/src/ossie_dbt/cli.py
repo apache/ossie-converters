@@ -45,6 +45,9 @@ _ISSUE_REASON: dict[ConverterIssueType, str] = {
         "so the relationship cannot be reconstructed on import"
     ),
     ConverterIssueType.NATURAL_ENTITY_DROPPED: "Ossie has no natural-key entity type",
+    ConverterIssueType.RELATIONSHIP_CARDINALITY_CHANGED: (
+        "the exported entity types imply a different join cardinality on reimport, which can change query paths"
+    ),
     ConverterIssueType.RELATIONSHIP_ENTITY_MISMATCH: (
         "the two fields export under different entity names, so MetricFlow cannot join them by name"
     ),
@@ -64,6 +67,9 @@ _ISSUE_REASON: dict[ConverterIssueType, str] = {
     ConverterIssueType.CONSTANT_METRIC_SEMANTIC_MODEL_LOSS: (
         "its expression is a constant such as SUM(1), which has no column to say which semantic model it "
         "counts; with more than one dataset, converting it back to dbt will refuse it"
+    ),
+    ConverterIssueType.COMPOSITE_RELATIONSHIP_LOSS: (
+        "exporting columns as separate entities cannot preserve a multi-column join as one relationship"
     ),
     ConverterIssueType.ROW_COUNT_METRIC_DROPPED: (
         "a row count or constant aggregate (COUNT(*), SUM(1), ...) did not identify exactly one dataset "

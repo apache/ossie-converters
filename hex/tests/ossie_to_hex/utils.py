@@ -33,6 +33,7 @@ from ossie import (
     OssieNonportableExtension,
     OssieRelationship,
     OssieSemanticModel,
+    OssieSource,
 )
 
 
@@ -97,7 +98,7 @@ class Quick:
     @staticmethod
     def dataset(
         name: str,
-        source: str,
+        source: OssieSource,
         fields: list[tuple[str, str, list[tuple[str, str]] | str]],
         *,
         description: str | None = None,

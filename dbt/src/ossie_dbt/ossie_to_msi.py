@@ -40,11 +40,12 @@ from ossie_dbt.converter_issues import ConverterIssue, ConverterIssueType, Conve
 from ossie_dbt.ratio_helpers import mark_ratio_helpers
 from ossie_dbt.expression_utils import (
     ROW_COUNT_EXPR,
-    postgres_weekday_sql,
+    postgres_date_part_sql,
     _extract_agg_info,
     _contains_distinct_row_count,
     _get_dataset_qualifier,
     postgres_comparison_sql,
+    postgres_extraction_sql,
     _is_constant_expr,
     postgres_round_sql,
     _strip_qualifier,
@@ -173,7 +174,11 @@ class OssieToMSIConverter:
     def convert(self, document: OssieSemanticModel) -> ConverterResult[PydanticSemanticManifest]:
         self._relationships = list(document.relationships or [])
         semantic_models: List[PydanticSemanticModel] = []
-        issues: List[ConverterIssue] = []
+        issues = [
+            ConverterIssue(ConverterIssueType.COMPOSITE_RELATIONSHIP_LOSS, relationship.name)
+            for relationship in document.relationships or []
+            if len(relationship.from_columns) > 1
+        ]
 
         for dataset in document.datasets:
             model, dataset_issues = self._convert_dataset(dataset, document)
@@ -206,19 +211,35 @@ class OssieToMSIConverter:
     def _relationship_issues(
         document: OssieSemanticModel, semantic_models: List[PydanticSemanticModel]
     ) -> List[ConverterIssue]:
-        """A single-column join needs a shared entity name in the exported manifest."""
+        """Compare each surviving single-column join with what the importer will infer."""
         entities = {
-            (model.name, entity.name.casefold()) for model in semantic_models for entity in model.entities
+            (model.name, entity.name.casefold()): entity.type
+            for model in semantic_models for entity in model.entities
         }
         issues = []
         for rel in document.relationships or []:
             if len(rel.from_columns) != 1 or len(rel.to_columns) != 1:
                 continue
             left, right = rel.from_columns[0].casefold(), rel.to_columns[0].casefold()
-            if left == right:
+            source = entities.get((rel.from_dataset, left))
+            target = entities.get((rel.to, right))
+            if source is None or target is None:
                 continue
-            if (rel.from_dataset, left) in entities and (rel.to, right) in entities:
+            if left != right:
                 issues.append(ConverterIssue(ConverterIssueType.RELATIONSHIP_ENTITY_MISMATCH, rel.name))
+                continue
+            if rel.from_dataset == rel.to or source == target == EntityType.FOREIGN:
+                continue
+
+            # Compare in the declared direction. The importer puts the foreign side first.
+            if source == EntityType.FOREIGN:
+                inferred = OssieCardinality.MANY_TO_ONE
+            elif target == EntityType.FOREIGN:
+                inferred = OssieCardinality.ONE_TO_MANY
+            else:
+                inferred = OssieCardinality.ONE_TO_ONE
+            if inferred != (rel.cardinality or OssieCardinality.MANY_TO_ONE):
+                issues.append(ConverterIssue(ConverterIssueType.RELATIONSHIP_CARDINALITY_CHANGED, rel.name))
         return issues
 
     # ------------------------------------------------------------------
@@ -292,6 +313,8 @@ class OssieToMSIConverter:
     ) -> Optional[Tuple[str, List[str]]]:
         """Move conditions on related datasets out of `AGG(CASE WHEN cond THEN value END)` into metric filters.
 
+        `COUNT(DISTINCT CASE WHEN cond THEN value END)` is read the same way.
+
         A MetricFlow SIMPLE metric reads one semantic model, but the dbt -> Ossie side writes a filter through
         an entity (`{{ Dimension('customer__region') }}`) as a column of the related dataset
         (`customers.region`). Each such condition becomes a MetricFlow filter again, through the
@@ -303,9 +326,13 @@ class OssieToMSIConverter:
             tree = sqlglot.parse_one(expr_str, read=dialect)
         except sqlglot.errors.SqlglotError:
             return None
-        if not isinstance(tree, exp.AggFunc) or not isinstance(tree.this, exp.Case):
+        if not isinstance(tree, exp.AggFunc):
             return None
-        case = tree.this
+        # sqlglot parses COUNT(DISTINCT x) as Count(this=Distinct(expressions=[x])), so the CASE is one level down.
+        distinct = tree.this if isinstance(tree.this, exp.Distinct) and len(tree.this.expressions) == 1 else None
+        case = distinct.expressions[0] if distinct is not None else tree.this
+        if not isinstance(case, exp.Case):
+            return None
         ifs = case.args.get("ifs") or []
         if len(ifs) != 1 or case.args.get("default") is not None:
             return None
@@ -364,6 +391,7 @@ class OssieToMSIConverter:
             ):
                 relationships_to.setdefault(relationship.from_dataset, []).append(relationship)
         entity_to = {}
+        shared_key: Dict[str, List[str]] = {}
         for related, found in relationships_to.items():
             target = by_name.get(related)
             if len(found) != 1 or target is None:
@@ -402,15 +430,15 @@ class OssieToMSIConverter:
                 ) != 1:
                     continue
                 entity = target_entity = entity.lower()
-            if (
-                entity is not None
-                and entity == target_entity
-                and [ds.name for ds in datasets if ds.name != main and entity.lower() in key_entities(ds)]
-                == [related]
-            ):
+            if entity is None or entity != target_entity:
+                continue
+            key_holders = [ds.name for ds in datasets if ds.name != main and entity.lower() in key_entities(ds)]
+            if related in key_holders:
                 # A declared key may have been skipped during field conversion.
                 if (main, entity.casefold()) in exported.entities and (related, entity.casefold()) in exported.entities:
                     entity_to[related] = entity
+                    # Other datasets keyed on the same entity; a filter dimension one of them also has is ambiguous.
+                    shared_key[related] = [name for name in key_holders if name != related]
 
         def conjuncts(node: exp.Expression) -> List[exp.Expression]:
             node = node.unnest()
@@ -428,9 +456,15 @@ class OssieToMSIConverter:
                 continue
             if not fields <= exported.dimensions:
                 return None
+            # MetricFlow applies this condition in WHERE. Aggregates and windows
+            # inside a subquery belong to that query's own scope.
+            if any(
+                isinstance(node, (exp.AggFunc, exp.Window))
+                for node in conjunct.walk(prune=lambda node: isinstance(node, exp.Query))
+            ):
+                return None
             # Held in a parenthesis so a condition that is a bare column can be replaced too.
             holder = exp.Paren(this=conjunct.copy())
-            references: Dict[str, str] = {}
             for column in list(holder.find_all(exp.Column)):
                 # MetricFlow lowercases dimension names when loading the manifest.
                 # Keep the actual field and its SQL unchanged.
@@ -449,6 +483,13 @@ class OssieToMSIConverter:
                     else:
                         return None
                 elif column.table in entity_to:
+                    # MetricFlow cannot tell which of several datasets keyed on the entity this dimension belongs to.
+                    if any(
+                        name.lower() == dimension
+                        for table, name in exported.dimensions
+                        if table in shared_key[column.table]
+                    ):
+                        return None
                     entity = entity_to[column.table].lower()
                     reference = (
                         "{{ TimeDimension('%s__%s', 'day') }}" % (entity, dimension)
@@ -457,19 +498,18 @@ class OssieToMSIConverter:
                     )
                 else:
                     return None
-                token = f"ossie_ref_{len(references)}"
-                references[token] = reference
-                column.replace(exp.column(token))
-            sql = holder.this.sql(dialect=dialect)
-            for token, reference in references.items():
-                sql = sql.replace(token, reference)
-            templates.append(sql)
+                # Only replace column nodes. Placeholder text can also appear
+                # in literals or as the prefix of another placeholder. Keep a column
+                # node: SQLGlot quotes a Var used as a date unit.
+                column.replace(exp.Column(this=exp.Identifier(this=reference, quoted=False)))
+            templates.append(holder.this.sql(dialect=dialect))
         if not templates:
             return None
-        if local:
-            tree.set("this", exp.Case(ifs=[exp.If(this=exp.and_(*local), true=value)]))
+        inner = exp.Case(ifs=[exp.If(this=exp.and_(*local), true=value)]) if local else value
+        if distinct is not None:
+            distinct.set("expressions", [inner])
         else:
-            tree.set("this", value)
+            tree.set("this", inner)
         return tree.sql(dialect=dialect), templates
 
     @staticmethod
@@ -1202,12 +1242,15 @@ class OssieToMSIConverter:
                 return dialect_expr
 
         if ossie_sql_expr is not None and self._dialect == OssieDialect.POSTGRES:
-            sql = postgres_weekday_sql(ossie_sql_expr.expression)
+            sql = postgres_date_part_sql(ossie_sql_expr.expression)
             if sql != ossie_sql_expr.expression:
                 ossie_sql_expr = OssieDialectExpression(dialect=OssieDialect.POSTGRES, expression=sql)
 
         if ossie_sql_expr is not None:
             if self._dialect == OssieDialect.POSTGRES:
+                sql = postgres_extraction_sql(ossie_sql_expr.expression, ossie_expr.sql)
+                if sql != ossie_sql_expr.expression:
+                    ossie_sql_expr = OssieDialectExpression(dialect=OssieDialect.POSTGRES, expression=sql)
                 sql = postgres_comparison_sql(ossie_sql_expr.expression)
                 ossie_sql_expr = ossie_sql_expr.model_copy(update={"expression": sql})
                 sql = postgres_round_sql(ossie_sql_expr.expression)
