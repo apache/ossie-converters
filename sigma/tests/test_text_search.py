@@ -23,7 +23,7 @@ import pytest
 from ossie_sigma.sigma_formula import parse_formula, to_ansi_sql, to_sql
 
 
-@pytest.mark.parametrize("search", ["50%", "a_b", "_", "%", "!", "!_", "b", "it's", ""])
+@pytest.mark.parametrize("search", ["50%", "a_b", "_", "%", "!", "!_", "b", "it's", "a\\b", "b\\", ""])
 @pytest.mark.parametrize(
     ("function", "matches"),
     [
@@ -33,7 +33,7 @@ from ossie_sigma.sigma_formula import parse_formula, to_ansi_sql, to_sql
     ],
 )
 def test_text_search_matches_the_exact_text(function, matches, search):
-    names = ["50%", "500", "a_b", "axb", "50% off", "x_", "b!", "!_", "it's", "%", "_a", ""]
+    names = ["50%", "500", "a_b", "axb", "50% off", "x_", "b!", "!_", "it's", "%", "_a", "ab", "a\\b", "b\\", ""]
     with contextlib.closing(sqlite3.connect(":memory:")) as db:
         db.execute('CREATE TABLE t ("Name" TEXT, "Search" TEXT)')
         db.executemany("INSERT INTO t VALUES (?, ?)", [(name, search) for name in names])

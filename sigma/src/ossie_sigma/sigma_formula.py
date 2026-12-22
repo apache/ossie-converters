@@ -451,11 +451,13 @@ def _text_search(
 
     Sigma's Contains(), StartsWith(), and EndsWith() look for the exact text, and only
     its Like() reads ``%`` and ``_`` as wildcards, so both are escaped here. A literal
-    without them needs no ESCAPE clause. A column is escaped when the SQL runs.
+    with a backslash also needs the ESCAPE clause, because some engines (PostgreSQL)
+    otherwise escape with a backslash. Other literals need no ESCAPE clause. A column
+    is escaped when the SQL runs.
     """
     if isinstance(search, exp.Literal):
         value = search.this
-        if "%" in value or "_" in value:
+        if any(char in value for char in ("%", "_", "\\")):
             for char in (_LIKE_ESCAPE, "%", "_"):
                 value = value.replace(char, _LIKE_ESCAPE + char)
             # One literal, so that sqlglot can also render it for BigQuery, which has no ESCAPE.
