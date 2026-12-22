@@ -49,11 +49,7 @@ def _cmd_semantido_to_ossie(args: argparse.Namespace) -> None:
 def _cmd_ossie_to_semantido(args: argparse.Namespace) -> None:
     with open(args.input, "r", encoding="utf-8") as handle:
         document = OssieSemanticModel.model_validate(yaml.safe_load(handle))
-    try:
-        result = ossie_to_semantido_source(document)
-    except UnsupportedSourceError as error:
-        print(f"Error: {error}", file=sys.stderr)
-        raise SystemExit(2) from error
+    result = ossie_to_semantido_source(document)
     _report_issues(result.issues)
     with open(args.output, "w", encoding="utf-8") as handle:
         handle.write(result.output)
@@ -115,7 +111,11 @@ def main() -> None:
     from_ossie.set_defaults(func=_cmd_ossie_to_semantido)
 
     args = parser.parse_args()
-    args.func(args)
+    try:
+        args.func(args)
+    except UnsupportedSourceError as error:
+        print(f"Error: {error}", file=sys.stderr)
+        raise SystemExit(2) from error
 
 
 if __name__ == "__main__":
