@@ -555,7 +555,9 @@ def test_foreign_keys_covering_a_composite_primary_key_stay_one_relationship() -
     }
 
 
-_QUOTED_WORDS = {"select", "from", "null", "true", "false"}
+_QUOTED_COLUMNS = {
+    "select", "from", "null", "true", "false", "current_date", "GrossWeight", "order", "current_user"
+}
 
 
 @pytest.mark.parametrize(
@@ -564,8 +566,9 @@ _QUOTED_WORDS = {"select", "from", "null", "true", "false"}
         (["Account Ref", "tenant.code"], ["Account Key", 'Tenant "Code"']),
         (["select", "source_scope"], ["from", "target_scope"]),
         (["null", "false"], ["true", "target_scope"]),
+        (["current_date", "GrossWeight"], ["order", "current_user"]),
     ],
-    ids=["spaces-dots-and-quotes", "reserved-identifiers", "literal-names"],
+    ids=["spaces-dots-and-quotes", "reserved-identifiers", "literal-names", "value-and-case"],
 )
 def test_relationship_fields_reference_quoted_physical_columns(
     source_columns: list[str], target_columns: list[str]
@@ -587,7 +590,7 @@ def test_relationship_fields_reference_quoted_physical_columns(
             assert field in fields
             expression = fields[field]["expression"]["nonportable_dialects"][0]["expression"]
             assert _simple_source_column(expression, ds["name"], "") == raw
-            if not raw.replace("_", "").isalnum() or raw in _QUOTED_WORDS:
+            if not raw.replace("_", "").isalnum() or raw in _QUOTED_COLUMNS:
                 assert expression == '"' + raw.replace('"', '""') + '"'
     assert datasets[relationship["to"]]["primary_key"] == relationship["to_columns"]
     restored = yaml.safe_load(convert_ossie_to_auto_ontology(exported))
@@ -629,6 +632,35 @@ def test_a_metric_keeps_the_quotes_of_a_quoted_source_column(
 
     [analysis] = native["semantic_layer"]["custom_analyses"]
     assert f"COUNT(DISTINCT {reference})" in analysis["sql"]
+
+
+@pytest.mark.parametrize(
+    ("column", "expected"),
+    [
+        ("current_date", '"current_date"'),
+        ("CURRENT_USER", '"CURRENT_USER"'),
+        ("current_timestamp", '"current_timestamp"'),
+        ("current_catalog", '"current_catalog"'),
+        ("user", '"user"'),
+        ("current_schema", '"current_schema"'),
+        ("order", '"order"'),
+        ("group", '"group"'),
+        ("GrossWeight", '"GrossWeight"'),
+        ("order_count", "order_count"),
+        ("current_date_id", "current_date_id"),
+    ],
+)
+def test_physical_column_expressions_read_the_named_column(column: str, expected: str) -> None:
+    native = yaml.safe_load(_auto_ontology_yaml())
+    database = native["data_layer"]["databases"][0]
+    orders = next(t for t in database["schemas"][0]["tables"] if t["name"] == "orders")
+    physical = next(c for c in orders["columns"] if c["name"] == "order_date")
+    physical["name"] = column
+
+    model = yaml.safe_load(convert_auto_ontology_to_ossie(yaml.safe_dump(native)))
+    dataset = next(d for d in model["datasets"] if d["name"] == "orders")
+    field = next(f for f in dataset["fields"] if f["name"] == "order_date")
+    assert field["expression"]["nonportable_dialects"][0]["expression"] == expected
 
 
 def test_a_relationship_named_by_a_sql_attribute_field_keeps_its_column() -> None:
