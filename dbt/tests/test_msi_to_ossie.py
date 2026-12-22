@@ -59,6 +59,7 @@ from metricflow_semantic_interfaces.type_enums import (
     MetricType,
     TimeGranularity,
 )
+from metricflow_semantic_interfaces.validations.semantic_manifest_validator import SemanticManifestValidator
 from tests.helpers import (
     _dimension,
     _entity,
@@ -2905,7 +2906,15 @@ class TestJoinedFilterReferences:
         segments = customers.copy(update={"name": "segments", "entities": [], "primary_entity": "customer_id"})
         models = [orders, segments]
         if with_key:
-            models.append(customers)
+            # Keep the shared dimensions valid under distinct primary entities.
+            models.append(
+                customers.copy(
+                    update={
+                        "entities": [_entity("customer_id", EntityType.UNIQUE)],
+                        "primary_entity": "profile",
+                    }
+                )
+            )
         if reverse:
             models.reverse()
         metric = _metric_with_agg(
@@ -2918,7 +2927,10 @@ class TestJoinedFilterReferences:
                 "{{ TimeDimension('customer_id__first_order_on', 'day') }} IS NOT NULL"
             ),
         )
-        result = MSIToOssieConverter().convert(_manifest(semantic_models=models, metrics=[metric])).output
+        manifest = _manifest(semantic_models=models, metrics=[metric])
+        errors = SemanticManifestValidator().validate_semantic_manifest(manifest).errors
+        assert not errors, errors
+        result = MSIToOssieConverter().convert(manifest).output
 
         region = "customers.region" if with_key else "customer_id__region"
         first = "customers.first_order_on" if with_key else "customer_id__first_order_on__day"
