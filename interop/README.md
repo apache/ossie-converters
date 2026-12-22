@@ -144,9 +144,10 @@ registered at the moment: the original Cube -> Ossie -> Databricks -> Ossie -> C
 routes went away with the Databricks metric-view exporter. These checks are
 reported separately from the acceptance matrix and its degradation warnings.
 
-Ten independent Ossie **document regression fixtures** cover three dialect-only
-cases, four key cases, and three source cases. All ten run against Cube,
-Databricks, and dbt. The dialect cases also run against Omni and Sigma. Document
+The original ten Ossie **document regression fixtures** cover three dialect-only
+cases, four key cases, and three source cases across Cube, Databricks, and dbt.
+Four additional source fixtures run through the Databricks Ossie adapter.
+The dialect cases also run against Omni and Sigma. Document
 regressions and any native binding regressions are reported separately from
 the broad acceptance matrix. Each fixture has a versioned assertion file.
 
@@ -216,7 +217,7 @@ expression is reported as a failure.
 | `dialect` | DATABRICKS-only, SNOWFLAKE-only, OSSIE_SQL_2026-only | Every input expression has only the declared dialect; fields, computed expressions, and metrics survive conversion |
 | `portable-sql` | Primary SQL alone and primary SQL with conflicting tagged OSSIE_SQL_2026 | Field and metric expressions, metric dataset binding, and each dataset's physical table survive |
 | `keys` | Single primary/alternate keys, composite primary key, composite unique-only key, joined fact/dimension keys | Key declarations, their roles, compound grouping, and exposed key fields survive |
-| `sources` | Two-part, three-part, quoted identifiers containing dots | Physical table identity survives in both native metadata and returned Ossie |
+| `sources` | One to three parts, quoted dots, structured table identifiers | Physical table identity survives in both native metadata and returned Ossie |
 
 Dialect fixtures have one dataset, a computed discount field, a computed uppercase
 field, and an aggregate metric. Expression assertions compare SQLGlot-normalized
@@ -249,9 +250,17 @@ Source assertions compare parsed identifier parts, preserving quoted dots and
 quoted case while normalizing unquoted case. Native checks inspect Cube
 `sql_table`, Metric View root/join `source`, and dbt's `node_relation`. dbt's
 catalog, schema, and alias slots are checked individually: reconstructing the
-same full string from incorrectly split slots cannot pass. Each physical source
-must be one two- or three-part reference; SQL queries and multiple statements
-are outside these source fixtures.
+same full string from incorrectly split slots cannot pass. String references have one to three parts.
+SQL queries
+and multiple statements are outside these source fixtures.
+
+The producer cases from [#180](https://github.com/apache/ossie-converters/issues/180)
+cover `tag`, `schema_a.customer` and two structured sources. The identifier
+`[schema_a, customer]` names two parts. `["schema_a.customer"]` names one.
+The Databricks adapter must preserve these boundaries through export and return.
+An opt-in integration test also checks that the BigQuery LookML exporter rejects
+both objects with the dataset name and writes no output. This check does not
+count a failed export as a successful round trip.
 
 Artifacts live under `document-regressions/<fixture>--to--<target>/`: input and
 expectation snapshots, conversion outputs, command logs, and `result.json`.
@@ -548,7 +557,7 @@ codes, and report persistence. Binding mutations cover wrong-table attribution
 (including a column present on both tables), wrong aggregation grain, changed
 functions/keys, missing measures, and unsupported SQL. Default tests do not
 require Maven or vendor services. Native-return and document regression integration
-tests are opt-in after preparing the selected converters and selecting Java 21+
+tests are opt-in after preparing the selected converters (including BigQuery) and selecting Java 21+
 on `PATH`:
 
 ```sh
