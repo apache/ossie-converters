@@ -149,7 +149,7 @@ def test_computed_dimension_sql_qualifies_its_columns():
 ])
 def test_non_string_source_is_not_interpolated_into_from(source):
     orders = _ORDERS.replace("sales.public.orders", source)
-    with pytest.raises(ConversionError, match=r"Dataset 'orders'.*source.*string"):
+    with pytest.raises(ConversionError, match="^Dataset 'orders' requires a source string for Cube export$"):
         convert_ossie_to_cube(_ossie(orders))
 
 

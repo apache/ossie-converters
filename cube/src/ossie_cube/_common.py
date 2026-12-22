@@ -1307,10 +1307,7 @@ def parse_source(source, dataset_name):
     if source is None or (isinstance(source, str) and not source.strip()):
         raise ConversionError(f"Dataset '{dataset_name}': missing/empty 'source'")
     if not isinstance(source, str):
-        raise ConversionError(
-            f"Dataset '{dataset_name}': Cube export requires 'source' to be a string "
-            "(table name or SQL query)"
-        )
+        raise ConversionError(f"Dataset {dataset_name!r} requires a source string for Cube export")
     s = source.strip()
     # Leading comments and parentheses are not part of the query's first keyword:
     # `/* note */ SELECT ...` and `(SELECT ...)` are subqueries too, and would break
