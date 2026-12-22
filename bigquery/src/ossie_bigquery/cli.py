@@ -20,6 +20,7 @@
 Usage::
 
     ossie-bigquery bigquery-to-ossie -i graph.sql -o model.yaml
+    ossie-bigquery ossie-to-bigquery -i model.yaml -o graph.sql
     ossie-bigquery ossie-to-lookml -i model.yaml -o model.lkml
 
 The original bare ``-i``/``-o`` form remains an Ossie-to-LookML alias.
@@ -29,9 +30,11 @@ import argparse
 import sys
 
 from .bigquery_to_ossie import BigQueryConversionError, convert_bigquery_to_ossie
+from .ossie_to_bigquery import convert_ossie_to_bigquery
 from .ossie_to_lookml import OssieConversionError, convert_ossie_to_lookml
 
 BIGQUERY_TO_OSSIE = "bigquery-to-ossie"
+OSSIE_TO_BIGQUERY = "ossie-to-bigquery"
 OSSIE_TO_LOOKML = "ossie-to-lookml"
 
 
@@ -68,6 +71,23 @@ def _build_parser():
         help="Path to write the Ossie YAML output",
     )
 
+    ossie_to_bigquery = subparsers.add_parser(
+        OSSIE_TO_BIGQUERY,
+        help="Export Ossie YAML to BigQuery Property Graph DDL",
+    )
+    ossie_to_bigquery.add_argument(
+        "-i", "--input", required=True, metavar="FILE",
+        help="Path to the Ossie YAML input file",
+    )
+    ossie_to_bigquery.add_argument(
+        "-o", "--output", required=True, metavar="FILE",
+        help="Path to write the BigQuery DDL output",
+    )
+    ossie_to_bigquery.add_argument(
+        "--graph-name", metavar="PROJECT.DATASET.GRAPH",
+        help="Override the graph name (defaults to the Ossie model name)",
+    )
+
     ossie_to_lookml = subparsers.add_parser(
         OSSIE_TO_LOOKML,
         help="Export Ossie YAML to LookML",
@@ -97,6 +117,13 @@ def main(argv=None):
         _run(
             convert_bigquery_to_ossie,
             BigQueryConversionError,
+            args.input,
+            args.output,
+        )
+    elif args.command == OSSIE_TO_BIGQUERY:
+        _run(
+            lambda source: convert_ossie_to_bigquery(source, graph_name=args.graph_name),
+            OssieConversionError,
             args.input,
             args.output,
         )
