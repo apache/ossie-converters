@@ -36,6 +36,8 @@ import java.nio.file.Files;
 import java.nio.file.Paths;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
@@ -178,6 +180,16 @@ class SalesforceToOssieConverterTest {
         assertEquals("customer_id__c", dialects.get(0).get("expression"));
     }
 
+    private static Map<?, ?> salesforceData(Map<String, Object> model) {
+        List<?> extensions = assertInstanceOf(List.class, model.get("nonportable_extensions"));
+        Map<?, ?> extension = extensions.stream()
+                .map(entry -> assertInstanceOf(Map.class, entry))
+                .filter(entry -> "SALESFORCE".equals(entry.get("vendor_name")))
+                .findFirst()
+                .orElseThrow(() -> new AssertionError("Missing SALESFORCE extension"));
+        return assertInstanceOf(Map.class, extension.get("data"));
+    }
+
     @Test
     void testCalculatedDimensionConversion() throws Exception {
         List<String> results = converter.convert(salesforceJson);
@@ -205,15 +217,11 @@ class SalesforceToOssieConverterTest {
         assertEquals("Decimal", orderYear.get("datatype"));
 
         // customer_order_key should remain in nonportable_extensions (multiple dependencies)
-        List<Map<String, Object>> customExtensions = (List<Map<String, Object>>) model.get("nonportable_extensions");
-        assertNotNull(customExtensions);
-        Map<String, Object> sfExtension = customExtensions.stream()
-                .filter(ext -> "SALESFORCE".equals(ext.get("vendor_name")))
-                .findFirst()
-                .orElse(null);
-        assertNotNull(sfExtension);
-        String data = (String) sfExtension.get("data");
-        assertTrue(data.contains("customer_order_key"), "customer_order_key should be in nonportable_extensions");
+        Map<?, ?> data = salesforceData(model);
+        List<?> entries = assertInstanceOf(List.class, data.get("semanticCalculatedDimensions"));
+        assertEquals(Set.of("customer_order_key", "current_timestamp"), entries.stream()
+                .map(entry -> assertInstanceOf(Map.class, entry).get("apiName"))
+                .collect(Collectors.toSet()));
     }
 
     @Test
@@ -249,18 +257,11 @@ class SalesforceToOssieConverterTest {
         Map<String, Object> model = ossieRoot;
 
         // Unsupported relationships (Formula/SemanticField) should be in nonportable_extensions
-        List<Map<String, Object>> customExtensions = (List<Map<String, Object>>) model.get("nonportable_extensions");
-        assertNotNull(customExtensions);
-
-        Map<String, Object> sfExtension = customExtensions.stream()
-                .filter(ext -> "SALESFORCE".equals(ext.get("vendor_name")))
-                .findFirst()
-                .orElse(null);
-        assertNotNull(sfExtension);
-
-        String data = (String) sfExtension.get("data");
-        assertTrue(data.contains("semanticRelationships"));
-        assertTrue(data.contains("Customers_Products_Formula"));
+        Map<?, ?> data = salesforceData(model);
+        List<?> entries = assertInstanceOf(List.class, data.get("semanticRelationships"));
+        assertEquals(List.of("Customers_Products_Formula"), entries.stream()
+                .map(entry -> assertInstanceOf(Map.class, entry).get("apiName"))
+                .toList());
     }
 
     @Test
@@ -293,21 +294,10 @@ class SalesforceToOssieConverterTest {
         Map<String, Object> model = ossieRoot;
 
         // Check model-level nonportable_extensions
-        List<Map<String, Object>> customExtensions = (List<Map<String, Object>>) model.get("nonportable_extensions");
-        assertNotNull(customExtensions);
-        assertTrue(customExtensions.size() > 0);
-
-        Map<String, Object> sfExtension = customExtensions.stream()
-                .filter(ext -> "SALESFORCE".equals(ext.get("vendor_name")))
-                .findFirst()
-                .orElse(null);
-        assertNotNull(sfExtension);
-        assertNotNull(sfExtension.get("data"));
-
-        // Verify Salesforce-specific properties are preserved
-        String data = (String) sfExtension.get("data");
-        assertTrue(data.contains("label"));
-        assertTrue(data.contains("dataspace"));
+        Map<?, ?> data = salesforceData(model);
+        assertEquals("Customer Orders Model", data.get("label"));
+        assertEquals("default", data.get("dataspace"));
+        assertEquals("Queryable", data.get("isQueryable"));
     }
 
     @Test
