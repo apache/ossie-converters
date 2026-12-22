@@ -473,12 +473,12 @@ class _OssieSql(Dialect):
             # between a single bound and a BETWEEN with a missing end.
             between = self._prev.token_type == TokenType.BETWEEN
             if self._curr.token_type == TokenType.BETWEEN:
-                self.raise_error("Unexpected BETWEEN before a frame bound")
+                raise _Refused("unexpected BETWEEN before a bound")
             bound = super()._parse_window_spec()
             if bound["value"] is None:
-                self.raise_error("Expected a window frame bound")
+                raise _Refused("expected a bound")
             if between != (self._curr.token_type == TokenType.AND):
-                self.raise_error("Window frame requires BETWEEN and AND together")
+                raise _Refused("BETWEEN and AND must appear together")
             return bound
 
         def _parse_paren(self) -> exp.Expression | None:
@@ -1331,6 +1331,14 @@ def lower_portable(
         return None
     try:
         tree = sqlglot.parse_one(expr, read=_OssieSql)
+    except _Refused as refused:
+        log.add(
+            code="TS-EXPR-ANSI-UNSTRUCTURED",
+            severity=Severity.WARNING,
+            message=f"portable expression {expr!r} has an incomplete window frame ({refused.reason})",
+            object_ref=object_ref,
+        )
+        return None
     except Exception:
         tree = None
     if tree is not None and any(not i.name for i in tree.find_all(exp.Identifier)):
