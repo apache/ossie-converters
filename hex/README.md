@@ -48,6 +48,9 @@ Requires Python 3.11 or newer.
 
 Convert one Ossie semantic model document into one Hex semantic project.
 
+In the input document, use `from` for the source dataset of each relationship.
+The Python attribute `from_dataset` is not a valid document key.
+
 ```bash
 ossie-hex export -i <file> -o <directory> \
   [--dialect <dialect>] [-v]

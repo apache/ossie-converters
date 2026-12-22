@@ -19,6 +19,7 @@ import re
 from pathlib import Path
 
 import pytest
+import yaml
 from inline_snapshot import snapshot
 
 from ossie_hex.cli import main
@@ -254,3 +255,35 @@ Warnings (1)
 Info (1)
   [load] Unknown dialect: UNKNOWN_DIALECT.
 """)
+
+
+@pytest.mark.parametrize("case", ["missing", "duplicate", "conflicting"])
+def test_export_rejects_python_relationship_key(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], case: str
+) -> None:
+    source = Path(__file__).resolve().parents[3] / "ossie/examples/renamed_fields.yaml"
+    document = yaml.safe_load(source.read_text(encoding="utf-8"))
+    relationship = document["relationships"][0]
+    relationship["from_dataset"] = relationship[
+        "to" if case == "conflicting" else "from"
+    ]
+    if case == "missing":
+        del relationship["from"]
+    src = tmp_path / "shop.yaml"
+    src.write_text(yaml.safe_dump(document), encoding="utf-8")
+
+    out = tmp_path / "hex"
+    assert main(["export", "-i", str(src), "-o", str(out), "-vv"]) == 1
+    err = capsys.readouterr().err
+    assert "Traceback" not in err
+    key = "from" if case == "missing" else "from_dataset"
+    assert f"relationships.0.{key}" in err.splitlines()
+    assert not out.exists()
+
+    src.write_bytes(source.read_bytes())
+    assert main(["export", "-i", str(src), "-o", str(out)]) == 0
+    orders = out / "renamed_fields" / "orders.yml"
+    assert (
+        yaml.safe_load(orders.read_text(encoding="utf-8"))["relations"][0]["target"]
+        == "customers"
+    )
