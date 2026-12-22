@@ -140,6 +140,11 @@ non-reconstructible measures (filtered, `percentile`/`list`/`*_distinct_on`,
 raw-SQL), and files with no Ossie form (query views, extends-only views,
 unrecognized files).
 
+Keys and join endpoints refer to declared fields. A simple aggregate over a
+qualified field uses its dimension even when another dimension reads a physical
+column with that name. For legacy keys and aggregates, a physical column alone
+selects a dimension only when the match is unique.
+
 **Expression dialects.** Omni runs SQL on the model's database connection.
 Import emits `ANSI_SQL`. Export first uses an exact `--dialect` match (or
 top-level `expression.sql` when no target is specified), then `ANSI_SQL`.

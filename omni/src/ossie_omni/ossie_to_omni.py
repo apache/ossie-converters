@@ -194,7 +194,7 @@ def _convert_model(model, explicit_base_view, dialect):
     # verbatim at their original positions.
     imported = "topics" in model_stash
     rel_entries = [
-        _convert_relationship(rel, view_names, imported) for rel in relationships
+        _convert_relationship(rel, view_names, dims_by_view, imported) for rel in relationships
     ]
     for item in sorted(model_stash.get("extra_relationships") or [],
                        key=lambda x: x.get("index", 0)):
@@ -330,9 +330,11 @@ def _convert_dataset(ds, vname, view_names, dialect):
     dimensions = {}
     col_to_dim = {}
     field_to_dim = {}
+    declared = set()
     taken = set()
     for field in ds.get("fields", []) or []:
         fname = require_str(field, "name", f"{scope}: field")
+        declared.add(fname)
         fscope = f"field '{fname}'"
         dname = sanitize_name(fname, f"{scope}: field", taken)
         taken.add(dname.lower())
@@ -344,7 +346,10 @@ def _convert_dataset(ds, vname, view_names, dialect):
         dimensions[dname] = dim
         field_to_dim[fname] = dname
         if is_simple_identifier(expr):
-            col_to_dim[expr.strip()] = dname
+            # Legacy models can use a physical name. It only identifies a
+            # dimension when exactly one field reads that column.
+            col = expr.strip()
+            col_to_dim[col] = None if col in col_to_dim else dname
 
     # primary_key: mark the matching dimension (creating a hidden one for a key
     # column no field covers); a composite key becomes the view-level
@@ -357,10 +362,9 @@ def _convert_dataset(ds, vname, view_names, dialect):
     elif pk:
         pk_dims = []
         for col in pk:
-            # A key entry is either a raw column some dimension covers, or
-            # already a dimension name (import resolves a computed dimension's
-            # key to its field name).
-            dname = col_to_dim.get(col) or (col if col in dimensions else None)
+            if col in declared and col not in field_to_dim:
+                raise ConversionError(f"{scope}: key field '{col}' has no usable expression")
+            dname = field_to_dim.get(col) or col_to_dim.get(col)
             if dname is None:
                 dname = sanitize_name(col, f"{scope}: primary key column", taken)
                 taken.add(dname.lower())
@@ -393,7 +397,8 @@ def _convert_dataset(ds, vname, view_names, dialect):
         _warn(scope, "foreign-vendor nonportable_extensions dropped")
     return view, {"cols": col_to_dim, "names": set(dimensions),
                   "fields": field_to_dim,
-                  "declared": {f["name"] for f in ds.get("fields", []) or []}}
+                  "declared": declared,
+                  "unquoted": {n.lower(): field_to_dim.get(n) for n in declared}}
 
 
 def _convert_field(field, dname, expr, fscope):
@@ -451,7 +456,7 @@ def _convert_field(field, dname, expr, fscope):
     return dim
 
 
-def _convert_relationship(rel, view_names, imported=False):
+def _convert_relationship(rel, view_names, dims_by_view, imported=False):
     rname = rel.get("name", "<unnamed>")
     scope = f"relationship '{rname}'"
     from_cols = rel.get("from_columns") or []
@@ -485,8 +490,10 @@ def _convert_relationship(rel, view_names, imported=False):
     if "on_sql" in stash:
         entry["on_sql"] = stash["on_sql"]
     else:
+        source = dims_by_view[from_view]["fields"]
+        target = dims_by_view[to_view]["fields"]
         entry["on_sql"] = " AND ".join(
-            "${" + f"{from_view}.{fc}" + "} = ${" + f"{to_view}.{tc}" + "}"
+            f"${{{from_view}.{source.get(fc, fc)}}} = ${{{to_view}.{target.get(tc, tc)}}}"
             for fc, tc in zip(from_cols, to_cols)
         )
     # Precedence: portable cardinality > stashed relationship_type > fresh
@@ -718,8 +725,13 @@ def _convert_metric(metric, resolve_base, view_names, dims_by_view, dialect,
                 # a modeled field (referenced as ${name}) or a raw column covered
                 # by a field; only an unmodeled name stays a raw column ref.
                 vname, ref = dotted.group(1), dotted.group(2)
-                dims = dims_by_view.get(vname) or {"cols": {}, "names": set()}
-                dim = dims["cols"].get(ref) or (ref if ref in dims["names"] else None)
+                dims = dims_by_view[vname]
+                # This unquoted reference names a logical field first. A
+                # physical column of another field may have the same name.
+                fields = dims["unquoted"]
+                if ref.lower() in fields and fields[ref.lower()] is None:
+                    raise ConversionError(f"{scope}: field '{ref}' has no usable expression")
+                dim = fields.get(ref.lower()) or dims["cols"].get(ref)
                 measure = {"sql": "${" + dim + "}" if dim else ref,
                            "aggregate_type": agg}
                 target = vname

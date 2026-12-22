@@ -50,6 +50,55 @@ def _field(name, expr=None, dialect="ANSI_SQL", **extra):
     return f
 
 
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("ref", ["amount", "AMOUNT"])
+def test_declared_field_wins_over_another_dimensions_column(reverse, ref):
+    fields = [_field("amount", "tax"), _field("tax", "amount")]
+    if reverse:
+        fields.reverse()
+    files = export(minimal(datasets=[{
+        "name": "orders", "source": "sch.orders", "fields": fields, "primary_key": ["amount"],
+    }], metrics=[{"name": "total", "expression": {"sql": f"SUM(orders.{ref})"}}]))
+    view = parse(files["views/orders.view.yaml"])
+    assert view["measures"]["total"] == {"sql": "${amount}", "aggregate_type": "sum"}
+    assert view["dimensions"]["amount"] == {"sql": "tax", "primary_key": True}
+    assert view["dimensions"]["tax"] == {"sql": "amount"}
+
+
+def test_legacy_column_fallback_requires_a_unique_dimension():
+    fields = [_field("first", "raw"), _field("second", "raw"), _field("third", "other")]
+    files = export(minimal(datasets=[{
+        "name": "orders", "source": "sch.orders", "fields": fields, "primary_key": ["raw"],
+    }], metrics=[{"name": ref, "expression": {"sql": f"SUM(orders.{ref})"}}
+                 for ref in ("raw", "other")]))
+    view = parse(files["views/orders.view.yaml"])
+    assert view["measures"]["raw"]["sql"] == "${raw}"
+    assert view["measures"]["other"]["sql"] == "${third}"
+    assert view["dimensions"]["raw"] == {"hidden": True, "primary_key": True}
+
+
+def test_relationship_and_key_use_the_sanitized_field_name():
+    files = export(minimal(datasets=[
+        {"name": "orders", "source": "sch.orders", "fields": [_field("user key", "fk")]},
+        {"name": "users", "source": "sch.users", "fields": [_field("user id", "pk")],
+         "primary_key": ["user id"]},
+    ], relationships=[{"name": "buyer", "from": "orders", "to": "users",
+                       "from_columns": ["user key"], "to_columns": ["user id"]}]))
+    assert parse(files["relationships.yaml"])[0]["on_sql"] == "${orders.user_key} = ${users.user_id}"
+    assert parse(files["views/users.view.yaml"])["dimensions"]["user_id"]["primary_key"]
+
+
+@pytest.mark.parametrize("key", [True, False])
+def test_dropped_field_cannot_silently_bind_to_a_physical_column(key):
+    files = minimal(datasets=[{
+        "name": "orders", "source": "sch.orders",
+        "fields": [_field("amount", dialect="UNKNOWN"), _field("tax", "amount")],
+        "primary_key": ["amount"] if key else [],
+    }], metrics=[{"name": "total", "expression": {"sql": "SUM(orders.amount)"}}])
+    with pytest.raises(ConversionError, match="field 'amount' has no usable expression"):
+        export(files)
+
+
 # --- fixtures ---------------------------------------------------------------
 
 def test_fixtureA_export_matches_expected():

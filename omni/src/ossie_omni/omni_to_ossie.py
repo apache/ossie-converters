@@ -336,16 +336,20 @@ def _convert_view(vname, view, meta):
             stash[key] = templated
 
     dims = view.get("dimensions") or {}
-    covered = set()  # names the exporter can resolve back to a dimension
+    by_column = {}
     for dname, dim in dims.items():
         dim = dim or {}
         field, col = _convert_dimension(vname, dname, dim)
         fields.append(field)
-        covered.update((dname, col))
+        by_column.setdefault(col, []).append(dname)
         if dim.get("primary_key"):
-            pk_cols.append(col)
-        if dname in compound:
-            compound = [col if c == dname else c for c in compound]
+            pk_cols.append(dname)
+    # Resolve each entry once. Chaining substitutions can turn two distinct
+    # fields into the same key when their physical names are exchanged.
+    compound = [
+        by_column[c][0] if c not in dims and len(by_column.get(c, [])) == 1 else c
+        for c in compound
+    ]
     if fields:
         ds["fields"] = fields
 
@@ -354,7 +358,7 @@ def _convert_view(vname, view, meta):
     # that was normalized away, or an entry no dimension covers).
     if raw_compound and (
             compound != [str(c) for c in raw_compound]
-            or any(str(c) not in covered for c in compound)):
+            or any(str(c) not in dims for c in compound)):
         stash["custom_compound_primary_key_sql"] = list(raw_compound)
 
     if compound:
@@ -473,11 +477,11 @@ def _convert_relationship(entry, index, views):
             return None
         la, lf, ra, rf = m.groups()
         if aliases.get(la) == from_view and aliases.get(ra) == to_view:
-            from_cols.append(_field_column(views[from_view], lf))
-            to_cols.append(_field_column(views[to_view], rf))
+            from_cols.append(lf)
+            to_cols.append(rf)
         elif aliases.get(la) == to_view and aliases.get(ra) == from_view:
-            from_cols.append(_field_column(views[from_view], rf))
-            to_cols.append(_field_column(views[to_view], lf))
+            from_cols.append(rf)
+            to_cols.append(lf)
         else:
             _warn(what, f"on_sql clause '{clause.strip()}' references views other "
                         f"than '{from_view}'/'{to_view}' (or their aliases); "
@@ -489,7 +493,7 @@ def _convert_relationship(entry, index, views):
     stash = {}
     # Export rebuilds on_sql from the Ossie columns in canonical form; when that
     # would not reproduce the original (an alias reference, reversed clause
-    # sides, `and` casing, spacing, a field-to-column translation), the
+    # sides, `and` casing, spacing), the
     # original rides in the stash instead.
     rebuilt = " AND ".join(
         "${" + f"{from_view}.{fc}" + "} = ${" + f"{to_view}.{tc}" + "}"
@@ -534,16 +538,6 @@ def _convert_relationship(entry, index, views):
             stash[key] = entry[key]
     write_stash(rel, stash)
     return rel
-
-
-def _field_column(view, fname):
-    """Resolve a ${view.field} reference to the field's underlying column when the
-    dimension is a bare column, else keep the field name."""
-    dim = (view.get("dimensions") or {}).get(fname) or {}
-    sql = dim.get("sql")
-    if sql is None:
-        return fname
-    return sql.strip() if is_simple_identifier(str(sql)) else fname
 
 
 def _convert_measures(views, relationships, base_view):
