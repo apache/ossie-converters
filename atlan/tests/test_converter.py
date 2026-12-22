@@ -440,10 +440,13 @@ def test_reverse_refuses_structured_sources_on_either_side_of_a_join(table):
     doc = _doc(rec)
     ds = next(d for d in doc["datasets"] if d["source"].endswith(table))
     ds["source"] = {"kind": "table", "identifier": ["TPCDS", "PUBLIC", table]}
-    with pytest.raises(A.NotConvertible, match="source.*string"):
+    with pytest.raises(A.NotConvertible) as error:
         convert_ossie_to_registry(doc, rec["name"])
-    with pytest.raises(A.NotConvertible, match="source.*string"):
+    expected = f"Dataset {ds['name']!r} requires a source string for Atlan export"
+    assert str(error.value) == expected
+    with pytest.raises(A.NotConvertible) as error:
         write_back(doc, doc["metrics"][0]["name"], rec)
+    assert str(error.value) == expected
 
 
 def test_deleting_the_datatype_in_ossie_is_no_patch():
