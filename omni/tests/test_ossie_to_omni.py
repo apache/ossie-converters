@@ -94,7 +94,7 @@ def test_dropped_field_cannot_silently_bind_to_a_physical_column(key):
         "name": "orders", "source": "sch.orders",
         "fields": [_field("amount", dialect="UNKNOWN"), _field("tax", "amount")],
         "primary_key": ["amount"] if key else [],
-    }], metrics=[{"name": "total", "expression": {"sql": "SUM(orders.amount)"}}])
+    }], metrics=[] if key else [{"name": "total", "expression": {"sql": "SUM(orders.amount)"}}])
     with pytest.raises(ConversionError, match="field 'amount' has no usable expression"):
         export(files)
 
