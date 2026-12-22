@@ -403,7 +403,7 @@ _PRECEDENCE: tuple[tuple[tuple[type, ...], int], ...] = (
     ((exp.Or,), 1),
     ((exp.And,), 2),
     ((exp.Not,), 3),
-    ((exp.EQ, exp.NEQ, exp.LT, exp.LTE, exp.GT, exp.GTE, exp.Is, exp.Like, exp.In), 4),
+    ((exp.EQ, exp.NEQ, exp.LT, exp.LTE, exp.GT, exp.GTE, exp.Is, exp.Like, exp.Escape, exp.In), 4),
     ((exp.DPipe,), 5),
     ((exp.Add, exp.Sub), 6),
     ((exp.Mul, exp.Div, exp.Mod), 7),
@@ -520,6 +520,41 @@ def _build_string_slice(
     raise _NotTranslatable(f"Unsupported arity for {name}: {len(args)} args")
 
 
+_LIKE_ESCAPE = "!"
+
+
+def _text_search(
+    text: exp.Expression, search: exp.Expression, *, prefix: str = "", suffix: str = ""
+) -> exp.Expression:
+    """Build ``text LIKE prefix || search || suffix`` with *search* matched literally.
+
+    Sigma's Contains(), StartsWith(), and EndsWith() look for the exact text, and only
+    its Like() reads ``%`` and ``_`` as wildcards, so both are escaped here. A literal
+    without them needs no ESCAPE clause. A column is escaped when the SQL runs.
+    """
+    if isinstance(search, exp.Literal):
+        value = search.this
+        if "%" in value or "_" in value:
+            for char in (_LIKE_ESCAPE, "%", "_"):
+                value = value.replace(char, _LIKE_ESCAPE + char)
+            # One literal, so that sqlglot can also render it for BigQuery, which has no ESCAPE.
+            like = exp.Like(this=text, expression=exp.Literal.string(prefix + value + suffix))
+            return exp.Escape(this=like, expression=exp.Literal.string(_LIKE_ESCAPE))
+        escaped = False
+    else:
+        for char in (_LIKE_ESCAPE, "%", "_"):
+            search = exp.func(
+                "REPLACE", search, exp.Literal.string(char), exp.Literal.string(_LIKE_ESCAPE + char)
+            )
+        escaped = True
+    parts = [exp.Literal.string(prefix)] if prefix else []
+    parts.append(search)
+    if suffix:
+        parts.append(exp.Literal.string(suffix))
+    like = exp.Like(this=text, expression=_concat(*parts))
+    return exp.Escape(this=like, expression=exp.Literal.string(_LIKE_ESCAPE)) if escaped else like
+
+
 _DATE_PART_UNITS = frozenset(
     {"year", "quarter", "month", "week", "day", "hour", "minute", "second", "millisecond"}
 )
@@ -613,12 +648,11 @@ def _build_call(node: FuncCall, dataset_alias: Optional[str]) -> exp.Expression:
         return _concat(*built)
 
     if name == "contains" and len(args) == 2:
-        pattern = _concat(exp.Literal.string("%"), built[1], exp.Literal.string("%"))
-        return exp.Like(this=built[0], expression=pattern)
+        return _text_search(built[0], built[1], prefix="%", suffix="%")
     if name == "startswith" and len(args) == 2:
-        return exp.Like(this=built[0], expression=_concat(built[1], exp.Literal.string("%")))
+        return _text_search(built[0], built[1], suffix="%")
     if name == "endswith" and len(args) == 2:
-        return exp.Like(this=built[0], expression=_concat(exp.Literal.string("%"), built[1]))
+        return _text_search(built[0], built[1], prefix="%")
     if name == "replace" and len(args) == 3:
         return exp.func("REPLACE", *built)
 

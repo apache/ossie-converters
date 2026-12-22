@@ -15,6 +15,9 @@
 # specific language governing permissions and limitations
 # under the License.
 
+import contextlib
+import sqlite3
+
 import pytest
 
 from ossie_sigma.sigma_formula import (
@@ -78,6 +81,11 @@ from ossie_sigma.sigma_formula import (
             "COUNT(CASE WHEN \"Qty\" > 1 AND \"Status\" = 'won' THEN 1 END)",
         ),
         ('Contains([Name], "a")', "T", "\"Name\" LIKE '%' || 'a' || '%'"),
+        # Contains(), StartsWith() and EndsWith() match the exact text, so % and _ are escaped.
+        ('Contains([Name], "50%")', "T", "\"Name\" LIKE '%50!%%' ESCAPE '!'"),
+        ('StartsWith([Name], "a_b!")', "T", "\"Name\" LIKE 'a!_b!!%' ESCAPE '!'"),
+        ('EndsWith([Name], "_x")', "T", "\"Name\" LIKE '%!_x' ESCAPE '!'"),
+        ('Not Contains([Name], "_")', "T", "NOT \"Name\" LIKE '%!_%' ESCAPE '!'"),
         ("Concat([A], [B])", "T", '"A" || "B"'),
         ("2 ^ 3", "T", "POWER(2, 3)"),
         ('DateAdd([D], 3, "day")', "T", "DATE_ADD(\"D\", 3, 'DAY')"),
@@ -115,6 +123,32 @@ from ossie_sigma.sigma_formula import (
 def test_translatable_formulas(formula, dataset_alias, expected_sql):
     node = parse_formula(formula)
     assert to_ansi_sql(node, dataset_alias=dataset_alias) == expected_sql
+
+
+@pytest.mark.parametrize("search", ["50%", "a_b", "_", "%", "!", "!_", "b", "it's", ""])
+@pytest.mark.parametrize(
+    ("function", "matches"),
+    [
+        ("Contains", lambda text, search: search in text),
+        ("StartsWith", str.startswith),
+        ("EndsWith", str.endswith),
+    ],
+)
+def test_text_search_matches_the_exact_text(function, matches, search):
+    names = ["50%", "500", "a_b", "axb", "50% off", "x_", "b!", "!_", "it's", "%", "_a", ""]
+    with contextlib.closing(sqlite3.connect(":memory:")) as db:
+        db.execute('CREATE TABLE t ("Name" TEXT, "Search" TEXT)')
+        db.executemany("INSERT INTO t VALUES (?, ?)", [(name, search) for name in names])
+        # The search text can be a literal or a column.
+        for argument in (f'"{search}"', "[Search]"):
+            sql = to_ansi_sql(parse_formula(f"{function}([Name], {argument})"))
+            found = [row[0] for row in db.execute(f'SELECT "Name" FROM t WHERE {sql} ORDER BY rowid')]
+            assert found == [name for name in names if matches(name, search)]
+
+
+def test_escaped_text_search_renders_for_bigquery():
+    # BigQuery has no ESCAPE clause and always escapes with a backslash.
+    assert to_sql(parse_formula('Contains([Name], "a_b")'), dialect="bigquery") == r"`Name` LIKE '%a\\_b%'"
 
 
 def test_renders_to_a_warehouse_dialect_from_the_same_tree():
