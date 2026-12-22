@@ -47,7 +47,7 @@ def test_export_rejects_structured_source(
         _run_cli(["ossie-to-msi", "-i", str(path), "-o", str(output)], monkeypatch)
     assert error.value.code == 1
     message = capsys.readouterr().err
-    assert "orders" in message and "source" in message and "string" in message
+    assert message.strip() == "Error: Dataset 'orders' requires a source string for dbt export"
     assert not output.exists()
 
 

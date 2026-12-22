@@ -58,6 +58,6 @@ def test_both_clis_reject_structured_sources_without_writing(tmp_path, legacy):
         capture_output=True, text=True, timeout=60,
     )
     assert result.returncode != 0
-    assert "orders" in result.stderr and "source" in result.stderr and "string" in result.stderr
+    assert result.stderr.strip().endswith("Dataset 'orders' requires a source string for OrionBelt export")
     assert "Traceback" not in result.stderr
     assert not output.exists()

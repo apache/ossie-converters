@@ -497,6 +497,6 @@ def test_unsupported_source_is_not_a_skippable_metric(skip):
     model = yaml.safe_load(convert_starburst_to_ossie(FIXTURE.read_text()))
     dataset = model["datasets"][-1]
     dataset["source"] = {"kind": "table", "identifier": ["shop", "public", "sales.orders"]}
-    with pytest.raises(ConversionError, match="source.*string") as error:
+    with pytest.raises(ConversionError) as error:
         convert_ossie_to_starburst(yaml.safe_dump(model), skip_unsupported_metrics=skip)
-    assert dataset["name"] in str(error.value)
+    assert str(error.value) == f"Dataset {dataset['name']!r} requires a source string for Starburst export"

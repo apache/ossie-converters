@@ -731,6 +731,6 @@ def test_export_rejects_structured_source(ossie_document, parts):
     raw = ossie_document.model_dump(mode="json", by_alias=True, exclude_none=True)
     raw["datasets"][-1]["source"] = {"kind": "table", "identifier": parts}
     document = OssieSemanticModel.model_validate(raw)
-    with pytest.raises(ValueError, match="source.*string") as error:
+    with pytest.raises(ValueError) as error:
         OssieToWisdomConverter().convert(document)
-    assert document.datasets[-1].name in str(error.value)
+    assert str(error.value) == f"Dataset {document.datasets[-1].name!r} requires a source string for Wisdom export"

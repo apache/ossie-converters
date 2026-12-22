@@ -2086,5 +2086,5 @@ def test_structured_source_is_rejected_in_both_export_formats(method):
     raw = _document().model_dump(mode="json", by_alias=True, exclude_none=True)
     raw["datasets"][0]["source"] = {"kind": "table", "identifier": ["marts", "sales.orders"]}
     document = OssieSemanticModel.model_validate(raw)
-    with pytest.raises(ValueError, match="orders.*source.*string"):
+    with pytest.raises(ValueError, match="^Dataset 'orders' requires a source string for Lightdash export$"):
         getattr(OssieToLightdashConverter(), method)(document)
