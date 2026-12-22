@@ -49,6 +49,7 @@ import sqlglot
 from sqlglot import expressions as exp
 from sqlglot import parser as sqlglot_parser
 from sqlglot.dialects.dialect import Dialect
+from sqlglot.tokens import TokenType
 
 from .. import identifiers
 from ..issues import IssueLog, Severity
@@ -467,6 +468,19 @@ class _OssieSql(Dialect):
     NULL_ORDERING = "nulls_are_large"
 
     class Parser(sqlglot_parser.Parser):
+        def _parse_window_spec(self):
+            # SQLGlot calls this once per bound. Its AST loses the distinction
+            # between a single bound and a BETWEEN with a missing end.
+            between = self._prev.token_type == TokenType.BETWEEN
+            if self._curr.token_type == TokenType.BETWEEN:
+                self.raise_error("Unexpected BETWEEN before a frame bound")
+            bound = super()._parse_window_spec()
+            if bound["value"] is None:
+                self.raise_error("Expected a window frame bound")
+            if between != (self._curr.token_type == TokenType.AND):
+                self.raise_error("Window frame requires BETWEEN and AND together")
+            return bound
+
         def _parse_paren(self) -> exp.Expression | None:
             # SQLGlot also inserts Paren nodes around IS predicates.
             # Only parentheses present in the input allow another comparison.
