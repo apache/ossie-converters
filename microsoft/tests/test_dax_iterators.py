@@ -160,6 +160,50 @@ def test_iterator_refusals(dax, reason):
     assert reason in why, why
 
 
+_K_ZERO = (
+    "PERCENTILEX.INC with k = 0 is not translated: the DAX reference gives both the smallest "
+    "value and an error for k = 0, and the result is not verified (k above 0 and at most 1 is "
+    "translated)"
+)
+_K_RANGE = (
+    "PERCENTILEX.INC is translated only with a literal k between 0 and 1 (DAX raises an error "
+    "outside that range)"
+)
+
+
+# PERCENTILEX.INC(T, T[Val], 0) did not return in the Power BI service (DAX query view,
+# 2026-12-18; cancelled after 2.5 minutes), and the DAX reference gives both the smallest
+# value and an error for k = 0, so PERCENTILE_CONT(0) is not emitted.
+@pytest.mark.parametrize(
+    ("dax", "reason"),
+    [
+        ("PERCENTILEX.INC('Sales', 'Sales'[Price], 0)", _K_ZERO),
+        ("PERCENTILEX.INC('Sales', 'Sales'[Price], 0.0)", _K_ZERO),
+        ("PERCENTILEX.INC('Sales', 'Sales'[Price], 0e0)", _K_ZERO),
+        ("PERCENTILEX.INC(FILTER('Sales', 'Sales'[Qty] > 1), 'Sales'[Price], 0)", _K_ZERO),
+        # Not a literal: refused by the literal rule, so no PERCENTILE_CONT(0) either.
+        ("PERCENTILEX.INC('Sales', 'Sales'[Price], -0)", _K_RANGE),
+        ("PERCENTILEX.INC('Sales', 'Sales'[Price], 1 - 1)", _K_RANGE),
+    ],
+)
+def test_percentilex_inc_k_zero_is_refused(dax, reason):
+    sql, why = translate_measure(dax, resolve)
+    assert sql is None
+    assert why == reason
+
+
+def test_percentilex_inc_k_above_zero_still_translates():
+    sql, why = translate_measure("PERCENTILEX.INC('Sales', 'Sales'[Price], 0.5)", resolve)
+    assert why is None
+    assert sql == "PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY Sales.Price)"
+
+
+def test_percentilex_exc_is_refused_at_k_zero_too():
+    sql, why = translate_measure("PERCENTILEX.EXC('Sales', 'Sales'[Price], 0)", resolve)
+    assert sql is None
+    assert why == "PERCENTILEX.EXC has no faithful OSSIE_SQL_2026 equivalent"
+
+
 def test_a_variable_is_not_a_table():
     sql, why = translate_measure("VAR t = 1 RETURN SUMX(t, 'Sales'[Qty])", resolve)
     assert sql is None

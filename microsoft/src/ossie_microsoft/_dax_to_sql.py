@@ -56,7 +56,7 @@ and, each by a rule that makes it exact:
   result is NULL, as DAX's BLANK.
 * ``MEDIAN``, ``STDEV.S`` (-> ``STDDEV_SAMP``) and ``VAR.S`` (-> ``VAR_SAMP``) over a
   numeric column, and ``PERCENTILE.INC(col, k)`` -> ``PERCENTILE_CONT(k) WITHIN GROUP
-  (ORDER BY col)`` for a literal ``k`` between 0 and 1 (both interpolate at position
+  (ORDER BY col)`` for a literal ``k`` above 0 and at most 1 (both interpolate at position
   ``k * (n - 1) + 1``). Where DAX raises an error for too few values (one value for
   ``STDEV.S`` and ``VAR.S``), SQL's sample forms return NULL: neither side produces a
   number. ``STDEV.P`` and ``VAR.P`` are refused, because SQL's population forms return 0
@@ -65,7 +65,8 @@ and, each by a rule that makes it exact:
 and the X-iterators over a table named directly: ``SUMX(T, e)`` -> ``SUM(e)``, likewise
 ``AVERAGEX`` (``AVG``), ``MINX`` / ``MAXX``, ``COUNTX`` (``COUNT``, not over TRUE/FALSE),
 ``COUNTAX`` (``COUNT``, TRUE/FALSE included, as ``COUNTA`` counts them), ``MEDIANX``,
-``PERCENTILEX.INC`` (``PERCENTILE_CONT ... WITHIN GROUP``), ``STDEVX.S`` and ``VARX.S``.
+``PERCENTILEX.INC`` (``PERCENTILE_CONT ... WITHIN GROUP``, with the same rule for ``k``),
+``STDEVX.S`` and ``VARX.S``.
 ``STDEVX.P`` and ``VARX.P`` are refused for the same reason as ``STDEV.P``.
 The row expression ``e`` is translated in the row context of ``T``:
 ``T[col]`` is the column's value on the row, and the BLANK rules above apply per row. DAX
@@ -260,6 +261,10 @@ What is refused (and why, so the refusal is defensible)
   tiers.
 * ``SWITCH`` matching a value (``SWITCH(x, 1, "a", ...)``): how BLANK matches a value is
   not documented, so only the ``SWITCH(TRUE, ...)`` form is translated.
+* ``PERCENTILE.INC`` and ``PERCENTILEX.INC`` with a literal ``k`` of 0: the DAX reference
+  gives both the smallest value and an error for ``k = 0``, and the result is not verified,
+  so ``PERCENTILE_CONT(0)`` is not known to match. A ``k`` that is not a literal (``-0``,
+  ``1 - 1``, a measure) is refused too: only a literal ``k`` is translated.
 * Comparisons of text other than ``=`` and ``<>`` against a text literal (``<``, ``>``, or
   two text values), and results that mix types (text in one branch, a number in
   another): later tiers. This includes ``SUM``, ``AVERAGE``, ``MIN`` and ``MAX`` over a
@@ -411,6 +416,19 @@ TRANSLATED_FUNCTIONS = frozenset(_AGGREGATES) | frozenset(
         ("EVEN", "ODD", "ISO.CEILING", "SQRTPI", "COUNTAX")) | (
     frozenset(("ISEVEN", "ISODD", "ISNUMBER", "ISNUMERIC", "ISTEXT", "ISSTRING", "ISNONTEXT",
                "ISLOGICAL", "ISBOOLEAN")))
+
+
+def _refuse_percentile_k_zero(name, k):
+    """Refuse PERCENTILE.INC / PERCENTILEX.INC with a literal ``k`` of 0 (``0``, ``0.0``,
+    ``0e0``). The DAX reference gives both the smallest value and an error for ``k = 0``, and
+    the result is not verified, so ``PERCENTILE_CONT(0)`` is not known to match."""
+    if float(k.text) == 0:
+        raise _RefusedError(
+            f"{name} with k = 0 is not translated: the DAX reference gives both the smallest "
+            "value and an error for k = 0, and the result is not verified (k above 0 and at "
+            "most 1 is translated)"
+        )
+
 
 _EXPONENT = re.compile(r"([^eE]*)(.*)")
 _INTEGER = re.compile(r"\d+")
@@ -738,7 +756,7 @@ class _Translator:
 
         Both interpolate linearly between the values at position k * (n - 1) + 1 (the
         inclusive definition). ``k`` must be a literal between 0 and 1: DAX raises an error
-        outside that range.
+        outside that range. ``k = 0`` is refused (see ``_refuse_percentile_k_zero``).
         """
         if len(node.args) != 2:
             raise _RefusedError("PERCENTILE.INC takes 2 arguments")
@@ -751,6 +769,7 @@ class _Translator:
                 "PERCENTILE.INC is translated only with a literal k between 0 and 1 (DAX "
                 "raises an error outside that range)"
             )
+        _refuse_percentile_k_zero("PERCENTILE.INC", k)
         text = f"PERCENTILE_CONT({k.text}) WITHIN GROUP (ORDER BY {field})"
         return _Sql(self.filtered(text, node.args[0].table, "PERCENTILE.INC"), _ATOM, True)
 
@@ -803,6 +822,7 @@ class _Translator:
                     "PERCENTILEX.INC is translated only with a literal k between 0 and 1 "
                     "(DAX raises an error outside that range)"
                 )
+            _refuse_percentile_k_zero("PERCENTILEX.INC", k)
             text = f"PERCENTILE_CONT({k.text}) WITHIN GROUP (ORDER BY {value.text})"
         else:
             text = template.format(value.text)
