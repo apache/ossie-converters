@@ -433,6 +433,12 @@ def write_tds(doc: OssieSemanticModel, conn: Connection) -> TdsResult:
         resolved = table_to_ds.get(table.lower(), table).lower()
         return resolved != home.lower() and resolved != "source"
 
+    def lookup_scoped(table: str | None, name: str, home: str) -> _Col | None:
+        """A dataset-scoped metric's column. `source.x` is the source column `x`, even if a field is named `x` (spec.md, Metric Scoping, rule 2)."""
+        if table and table.lower() == "source" and "source" not in table_to_ds:
+            return next((c for c in cols if c.ds.lower() == home.lower() and c.remote and c.remote.lower() == name.lower()), None)
+        return lookup(home, name)
+
     def _metric_bracket(name: str, home: str | None = None, counts: bool = True, strict_home: bool = False) -> str | None:
         """A model metric's calculation local, else (with `counts`) the count/dataset metric matching `name`.
 
@@ -510,12 +516,10 @@ def write_tds(doc: OssieSemanticModel, conn: Connection) -> TdsResult:
             if strict_home and home is not None:
                 if n.table and _is_other_dataset(n.table, home):
                     raise _CrossDatasetRef(n.sql())
-                c = lookup(home, n.name)
+                c = lookup_scoped(n.table, n.name, home)
                 if c is None:
-                    mref = dataset_metric_ref(home, n.name)
-                    if mref:
-                        return mref
-                    if not n.table and (lookup(None, n.name) is not None or dataset_metric_ref(None, n.name) is not None):
+                    # Another metric of the dataset is not a declared field (spec.md, Metric Scoping, rule 1).
+                    if not n.table and dataset_metric_ref(home, n.name) is None and (lookup(None, n.name) is not None or dataset_metric_ref(None, n.name) is not None):
                         raise _CrossDatasetRef(n.sql())
                     raise Untranslatable(f"unresolved column {n.sql()}")
                 return _quote_local(c.local)
@@ -532,12 +536,8 @@ def write_tds(doc: OssieSemanticModel, conn: Connection) -> TdsResult:
             if strict_home and home is not None:
                 if n.table and _is_other_dataset(n.table, home):
                     raise _CrossDatasetRef(f"AGG({n.sql()})")
-                r = dataset_metric_ref(home, n.name)
-                if r is None:
-                    if not n.table and dataset_metric_ref(None, n.name) is not None:
-                        raise _CrossDatasetRef(f"AGG({n.sql()})")
-                    raise Untranslatable(f"AGG({n.sql()}) does not name a dataset metric")
-                return r
+                # Rule 7 allows only AGG(source.measure) here, and a measure of the source has no Tableau form.
+                raise Untranslatable(f"AGG({n.sql()}) in a dataset-scoped metric; only AGG(source.measure) is valid, and Tableau has no form for it")
             r = dataset_metric_ref(n.table, n.name) if n.table and home is None else None
             if r is None:
                 raise Untranslatable(f"AGG({n.sql()}) does not name a dataset metric")
@@ -548,10 +548,10 @@ def write_tds(doc: OssieSemanticModel, conn: Connection) -> TdsResult:
             if strict_home and home is not None:
                 if table and _is_other_dataset(table, home):
                     raise _CrossDatasetRef(ident)
-                c = lookup(home, name)
+                c = lookup_scoped(table, name, home)
                 if c:
                     return _quote_local(c.local)
-                return dataset_metric_ref(home, name)
+                return None
             c = lookup(table, name) or (lookup(None, name) if not table else None)
             if c:
                 return _quote_local(c.local)

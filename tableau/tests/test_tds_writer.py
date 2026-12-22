@@ -376,7 +376,10 @@ def test_dataset_scoped_metrics_write_and_roundtrip_issue_728(tmp_path):
         "customers": ["customer_count", "customers_Count"],
     }
     assert [m.name for m in back.metrics or []] == ["revenue_per_customer"]
-    assert back.metrics[0].expression.nonportable_dialects[0].expression == "[orders].[revenue] / [customers].[customer_count]"
+    model_metric = back.metrics[0].expression.nonportable_dialects
+    assert model_metric[0].expression == "[orders].[revenue] / [customers].[customer_count]"
+    # A model metric evaluates a dataset metric with AGG(dataset.metric), never by its bare name (spec rule 6).
+    assert model_metric[1].expression == 'AGG("orders"."revenue") / AGG("customers"."customer_count")'
 
 
 @pytest.mark.unit
@@ -403,11 +406,11 @@ def test_colliding_dataset_metric_names_roundtrip(tmp_path):
 
 
 @pytest.mark.unit
-def test_dataset_metric_tableau_dialect_and_same_dataset_dep():
+def test_dataset_metric_tableau_dialect_and_same_dataset_dep(tmp_path):
     doc = _two_datasets(
         a_metrics=[
-            {"name": "avg_amt", "expression": {"sql": "AGG(revenue) / NULLIF(COUNT(ID), 0)"}},
-            {"name": "revenue", "expression": {"nonportable_dialects": [{"dialect": "TABLEAU", "expression": "SUM([AMT])"}]}},
+            {"name": "revenue", "expression": _ex("TABLEAU", "SUM([AMT])")},
+            {"name": "avg_amt", "expression": _ex("TABLEAU", "[revenue] / COUNT([ID])")},
         ],
     )
     res = write_tds(doc, CONN)
@@ -416,7 +419,48 @@ def test_dataset_metric_tableau_dialect_and_same_dataset_dep():
     formulas = _formulas(res)
     assert formulas["revenue"] == "SUM([AMT])"
     rev_col = next(c for c in root.findall("column") if c.get("caption") == "revenue")
-    assert formulas["avg_amt"] == f"{rev_col.get('name')} / IF COUNT([ID]) = 0 THEN NULL ELSE COUNT([ID]) END"
+    assert formulas["avg_amt"] == f"{rev_col.get('name')} / COUNT([ID])"
+
+    # The TABLEAU form keeps the reference. SQL cannot name another metric of the dataset (spec rules 1 and 7), so it is inlined.
+    back = _round_trip(doc, tmp_path).document
+    avg = next(m for m in back.datasets[0].metrics if m.name == "avg_amt")
+    assert [e.expression for e in avg.expression.nonportable_dialects] == ["[A].[revenue] / COUNT([A].[ID])", "(SUM((AMT))) / COUNT((ID))"]
+
+
+@pytest.mark.unit
+def test_model_metric_references_a_count_column_with_agg(tmp_path):
+    doc = _two_datasets([{"name": "n", "expression": {"sql": "COUNT(*)"}}], metrics=[{"name": "x", "expression": {"sql": "SUM(B.AMT) / AGG(A.n)"}}])
+    back = _round_trip(doc, tmp_path).document
+    assert back.metrics[0].expression.nonportable_dialects[1].expression == 'SUM((B.AMT)) / AGG(A."n")'
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("sql", [
+    "AGG(revenue) / NULLIF(COUNT(ID), 0)",
+    "AGG(A.revenue)",
+    "revenue / NULLIF(COUNT(ID), 0)",
+    # A measure of the source, not the dataset's own `revenue`.
+    "AGG(source.revenue)",
+])
+def test_dataset_metric_sql_cannot_use_another_metric(sql):
+    # A dataset-scoped metric reads declared fields, and calls AGG only as AGG(source.measure) (spec rules 1 and 7).
+    res = write_tds(_two_datasets([{"name": "revenue", "expression": {"sql": "SUM(AMT)"}}, {"name": "x", "expression": {"sql": sql}}]), CONN)
+    assert [(l.kind, l.name) for l in res.losses] == [("untranslatable_expression", "A.x")]
+    assert _formulas(res) == {"revenue": "SUM([AMT])"}
+
+
+@pytest.mark.unit
+def test_dataset_metric_source_column_is_not_a_field_of_that_name():
+    # Field `gross` reads column NET, so `source.gross` is column GROSS, which field `total` reads.
+    doc = _two_datasets([{"name": "a", "expression": {"sql": "SUM(source.gross)"}}, {"name": "b", "expression": {"sql": "SUM(gross)"}}])
+    fields = doc.datasets[0].fields
+    fields += [
+        OssieField.model_validate({"name": "gross", "expression": {"sql": "NET"}, "datatype": "Decimal"}),
+        OssieField.model_validate({"name": "total", "expression": {"sql": "GROSS"}, "datatype": "Decimal"}),
+    ]
+    res = write_tds(doc, CONN)
+    assert {l.kind for l in res.losses} <= {"field_renamed"}
+    assert _formulas(res) == {"a": "SUM([GROSS])", "b": "SUM([NET])"}
 
 
 _CUMULATIVE = """SUM(orders.total_sales) OVER (
