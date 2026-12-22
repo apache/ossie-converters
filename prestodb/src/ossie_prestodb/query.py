@@ -17,7 +17,6 @@
 
 """Compile a grouped AGG query over two exported dataset views to PrestoDB."""
 
-import re
 from dataclasses import dataclass
 
 import sqlglot
@@ -141,8 +140,21 @@ def _condition(node, relations):
 
 
 def _portable_field_key(name: str) -> str:
-    # Regular identifiers fold to uppercase. Names requiring quotes keep their spelling.
-    return name.upper() if re.fullmatch(r"[^\W\d][\w$]*", name) else model_name(name)
+    # Use Core's regular-name test. For explicitly delimited declarations,
+    # unescape the identifier just as the view exporter does.
+    try:
+        column = sqlglot.parse_one(f"x.{name}", into=exp.Condition)
+    except SqlglotError:
+        return model_name(name)
+    if (
+        isinstance(column, exp.Column)
+        and len(column.parts) == 2
+        and isinstance(column.this, exp.Identifier)
+        and not column.this.quoted
+        and column.name == name
+    ):
+        return name.upper()
+    return model_name(name)
 
 
 def _metric(ref, owner):
@@ -181,6 +193,9 @@ def compile_query(model: OssieSemanticModel, sql: str, catalog: str, schema: str
     """Use model keys to aggregate each contributing row once per output group."""
     try:
         statements = sqlglot.parse(sql, read=_OssieQuery)
+        # SQLGlot retains comments after a terminator on a Semicolon node.
+        if len(statements) == 2 and isinstance(statements[1], exp.Semicolon):
+            statements.pop()
         if len(statements) != 1 or not isinstance(statements[0], exp.Select):
             raise QueryError("expected one semantic SELECT")
         return _compile(model, statements[0], f"{quote(catalog)}.{quote(schema)}")
@@ -195,7 +210,7 @@ def _compile(model, select, prefix):
         raise QueryError("expected two model datasets connected by one JOIN")
     join = joins[0]
     _only(join, "this", "side", "kind", "on")
-    if join.kind and join.kind not in ("INNER", "OUTER"):
+    if join.kind and join.kind != ("OUTER" if join.side else "INNER"):
         raise QueryError(f"unsupported join kind {join.kind}")
     join_type = (join.side or join.kind or "INNER").upper()
     if join_type not in ("INNER", "LEFT", "RIGHT", "FULL") or join.args.get("on") is None:

@@ -95,6 +95,62 @@ def test_type_checks_do_not_report_view_metadata_omissions():
     assert not any("omitted metadata" in note for note in result.diagnostics)
 
 
+def test_type_check_with_no_decimal_fields_is_executable():
+    model = OssieSemanticModel.model_validate(_model())
+    result = export_views(model, "memory", "publish", check_types=True)
+    assert result.ddl == 'SELECT TRUE AS "no_declared_decimal_fields";\n'
+
+
+def test_type_checks_do_not_warn_about_omitted_metrics_or_relationships():
+    path = ROOT / "ossie/examples/tpcds_semantic_model.yaml"
+    model = OssieSemanticModel.from_ossie_yaml(path.read_text(encoding="utf-8"))
+    assert model.metrics and model.relationships
+    checks = export_views(model, "memory", "analytics", check_types=True)
+    assert not any("omitted" in note for note in checks.diagnostics)
+
+
+@pytest.mark.parametrize("sql", ["UPPER(NULL)", "COALESCE(NULL, UPPER((NULL)))"])
+def test_upper_gives_null_a_string_type(sql):
+    doc = _model()
+    doc["datasets"][0]["fields"][0]["expression"] = {"sql": sql}
+    assert f'{sql} AS "id"' in project(doc).ddl
+
+
+@pytest.mark.parametrize(
+    ("sql", "expected"),
+    [
+        ("NULL || label", 'CAST(NULL AS VARCHAR) || "label"'),
+        ("label || (NULL)", '"label" || CAST((NULL) AS VARCHAR)'),
+        ("COALESCE(NULL, (NULL)) || label", 'CAST(COALESCE(NULL, (NULL)) AS VARCHAR) || "label"'),
+        ("label || COALESCE(other, NULL)", '"label" || COALESCE("other", NULL)'),
+        ("'NULL || ;' || label", "'NULL || ;' || \"label\""),
+    ],
+)
+def test_concat_types_only_untyped_null_operands(sql, expected):
+    doc = _model()
+    doc["datasets"][0]["fields"][0]["expression"] = {"sql": sql}
+    assert f'{expected} AS "id"' in project(doc).ddl
+
+
+def test_source_overrides_and_delimiters_are_scoped_per_dataset():
+    doc = _model()
+    ds = doc["datasets"][0]
+    doc["datasets"] = [
+        {**ds, "name": "a", "source": "single"},
+        {**ds, "name": "b", "source": 'raw."two.parts"'},
+        {**ds, "name": "c", "source": '`la``ke`.raw."base"'},
+    ]
+    model = OssieSemanticModel.model_validate(doc)
+    for options, catalog, schema in [
+        ({"source_catalog": "warehouse"}, "warehouse", "out"),
+        ({"source_schema": "private"}, "memory", "private"),
+    ]:
+        views = sqlglot.parse(export_views(model, "memory", "out", **options).ddl, read="presto")
+        assert [[p.name for p in v.expression.args["from_"].this.parts] for v in views] == [
+            [catalog, schema, "single"], [catalog, "raw", "two.parts"], ["la`ke", "raw", "base"]
+        ]
+
+
 def test_canonical_tpcds_and_diagnostics():
     path = ROOT / "ossie/examples/tpcds_semantic_model.yaml"
     model = OssieSemanticModel.from_ossie_yaml(path.read_text(encoding="utf-8"))
@@ -307,11 +363,16 @@ def test_output_write_failure_leaves_previous_file(tmp_path, monkeypatch):
     def fail_replace(*args):
         raise OSError("destination unavailable")
 
-    monkeypatch.setattr(os, "replace", fail_replace)
-    with pytest.raises(SystemExit) as error:
-        main(["-i", str(source), "-o", str(dest), "--catalog", "memory", "--schema", "publish"])
+    args = ["-i", str(source), "-o", str(dest), "--catalog", "memory", "--schema", "publish"]
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "replace", fail_replace)
+        with pytest.raises(SystemExit) as error:
+            main(args)
     assert error.value.code == 1
     assert dest.read_bytes() == b"prior output"
+    assert set(tmp_path.iterdir()) == {source, dest}
+    assert main(args) == 0
+    assert dest.read_text(encoding="utf-8") == project(_model()).ddl
     assert set(tmp_path.iterdir()) == {source, dest}
 
 

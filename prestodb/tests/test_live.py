@@ -235,6 +235,29 @@ def test_quoted_names_nulls_decimal_and_redeployment(database, tmp_path):
     assert query(sql) == [["0.10", "東京;"], ["0.30", None]]
 
 
+def test_null_strings_keep_varchar_through_view_and_outer_expression(database, tmp_path):
+    query, schema = database
+    raw = f"memory.{schema}.raw"
+    query(f"CREATE TABLE {raw} AS SELECT 'abc' AS label")
+    expressions = {
+        "typed": "UPPER(NULL)",
+        "prefix": "NULL || label",
+        "suffix": "label || (NULL)",
+        "nested": "UPPER(COALESCE(NULL, NULL) || label || NULL)",
+        "control": "UPPER('a''b;--' || COALESCE(NULL, label))",
+    }
+    fields = [{"name": name, "expression": {"sql": sql}} for name, sql in expressions.items()]
+    dataset = {"source": raw, "name": "strings", "fields": fields}
+    deploy_model(query, tmp_path, {"name": "demo", "version": "0.3.0.dev0", "datasets": [dataset]}, schema)
+    view = f"memory.{schema}.strings"
+    columns = query(f"SHOW COLUMNS FROM {view}")
+    assert [c[0] for c in columns] == list(expressions)
+    assert all(c[1].startswith("varchar") for c in columns)
+    assert query(f"SELECT *, COALESCE(prefix, 'empty') FROM {view}") == [
+        [None, None, None, None, "A'B;--ABC", "empty"]
+    ]
+
+
 def test_read_only_tpcds_destination(database, tmp_path):
     query, schema = database
     model = {
@@ -398,6 +421,36 @@ def test_official_metric_queries_with_generated_views(database, tmp_path, record
         evidence.append({"rows": actual, "sql": sql})
     assert evidence
     record_property(case_name, json.dumps(evidence))
+
+
+def test_self_join_uses_each_alias_key_and_logical_fields(database, tmp_path):
+    query, schema = database
+    raw = f"memory.{schema}.staff"
+    query(f"""CREATE TABLE {raw} AS SELECT * FROM (VALUES
+        (1, NULL, 70, 999), (2, 1, 10, 888), (3, 1, 10, 777), (4, 2, 0, 666))
+        t(person_id, manager_id, price, amount)""")
+    fields = {
+        "id": "person_id", "boss": "manager_id", "amount": "price",
+        "_ossie_key_count": "amount", "_ossie_key_count_": "manager_id",
+    }
+    dataset = {
+        "source": raw,
+        "name": "people",
+        "primary_key": ["ID"],
+        "fields": [{"name": name, "expression": {"sql": sql}} for name, sql in fields.items()],
+        "metrics": [
+            {"name": "total", "expression": {"sql": 'SUM("AMOUNT")'}},
+            {"name": "other", "expression": {"sql": "SUM(_ossie_key_count)"}},
+        ],
+    }
+    model = {"name": "demo", "version": "0.3.0.dev0", "datasets": [dataset]}
+    deploy_model(query, tmp_path, model, schema)
+    statement = """SELECT m.id, AGG(m.total) AS g0, AGG(e.total) AS take0, AGG(m.other) AS v1
+                   FROM demo.people m LEFT OUTER JOIN demo.people e ON (m.id = e.boss)
+                   GROUP BY m.id ORDER BY g0 DESC, m.id"""
+    assert metric_query(query, tmp_path, model, schema, statement) == [
+        [1, 70, 20, 999], [2, 10, 0, 888], [3, 10, None, 777], [4, 0, None, 666]
+    ]
 
 
 def test_joined_sum_keys_outer_groups_and_bad_data(database, tmp_path):

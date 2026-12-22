@@ -93,6 +93,13 @@ def select_sql(expression: OssieExpression) -> tuple[str, str]:
     return alternatives[0], "ANSI_SQL"
 
 
+def _untyped_null(node: exp.Expression) -> bool:
+    node = node.unnest()
+    return isinstance(node, exp.Null) or (
+        isinstance(node, exp.Coalesce) and all(_untyped_null(arg) for arg in node.iter_expressions())
+    )
+
+
 def row_sql(expression: OssieExpression) -> tuple[str, str]:
     sql, dialect = select_sql(expression)
     # Only the common scalar subset below is accepted. Parsing in the target
@@ -110,8 +117,14 @@ def row_sql(expression: OssieExpression) -> tuple[str, str]:
             raise ValueError("expected an unqualified physical source column")
         if isinstance(node, exp.Identifier):
             quote(node.name)
-    if not tree.find(exp.Column, exp.Literal, exp.Boolean):
+    if not tree.find(exp.Column, exp.Literal, exp.Boolean, exp.Upper):
         raise ValueError("an all-NULL projection has no concrete view column type")
+    # Presto can bind varchar || NULL to array concatenation. Only supply a
+    # type where the operand has none, after validating the input expression.
+    for concat in tree.find_all(exp.DPipe):
+        for operand in (concat.this, concat.expression):
+            if _untyped_null(operand):
+                operand.replace(exp.cast(operand, "VARCHAR"))
     return tree.sql(
         dialect="presto", identify=True, comments=False, unsupported_level=ErrorLevel.RAISE
     ), dialect
@@ -231,9 +244,9 @@ def export_views(
     collisions = targets & sources
     if collisions:
         raise ValueError(f"target view collides with a source table: {sorted(collisions)!r}")
-    notes.extend(f"warning: omitted metric {metric.name}" for metric in model.metrics or ())
-    notes.extend(f"warning: omitted relationship {rel.name}" for rel in model.relationships or ())
     if not check_types:
+        notes.extend(f"warning: omitted metric {metric.name}" for metric in model.metrics or ())
+        notes.extend(f"warning: omitted relationship {rel.name}" for rel in model.relationships or ())
         notes.extend(_metadata_warnings(model))
     if check_types and not statements:
         statements.append('SELECT TRUE AS "no_declared_decimal_fields";')

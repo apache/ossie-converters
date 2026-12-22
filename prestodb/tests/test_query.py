@@ -20,6 +20,7 @@ from pathlib import Path
 import pytest
 import yaml
 from ossie.models import OssieSemanticModel
+from ossie_prestodb.cli import main
 from ossie_prestodb.query import compile_query
 
 SCOTT = Path(__file__).resolve().parents[2] / "ossie/compliance/query/scott/scott_model.ossie.yaml"
@@ -40,6 +41,9 @@ COUNT = "AGG(e.emp_count) AS employees"
         f"SELECT {COUNT} {JOIN} GROUP BY ROLLUP(e.job)",
         f"SELECT {COUNT} {JOIN} JOIN scott_model.dept other ON e.deptno = other.deptno",
         f"SELECT {COUNT} {JOIN.replace('JOIN', 'LEFT SEMI JOIN')}",
+        f"SELECT {COUNT} {JOIN.replace('JOIN', 'LEFT INNER JOIN')}",
+        f"SELECT {COUNT} {JOIN.replace('JOIN', 'RIGHT INNER JOIN')}",
+        f"SELECT {COUNT} {JOIN.replace('JOIN', 'FULL INNER JOIN')}",
         f"SELECT {COUNT} {JOIN.replace('scott_model.emp', 'wrong.emp')}",
         f"SELECT {COUNT} {JOIN.replace('e.deptno = d.deptno', 'e.sal > d.deptno')}",
         f"SELECT {COUNT} {JOIN.replace('e.deptno = d.deptno', 'e.deptno = e.deptno')}",
@@ -50,6 +54,40 @@ def test_query_rejects_unsupported_shapes(query):
     model = OssieSemanticModel.from_ossie_yaml(SCOTT.read_text(encoding="utf-8"))
     with pytest.raises(ValueError):
         compile_query(model, query, "memory", "analytics")
+
+
+@pytest.mark.parametrize("kind", ["INNER", "LEFT OUTER", "RIGHT OUTER", "FULL OUTER"])
+def test_explicit_join_kind_preserves_the_join_side(kind):
+    model = OssieSemanticModel.from_ossie_yaml(SCOTT.read_text(encoding="utf-8"))
+    join = JOIN.replace("JOIN", f"{kind} JOIN")
+    sql = compile_query(model, f"SELECT {COUNT} {join}; /* done */", "memory", "analytics")
+    assert f"\n  {kind.split()[0]} JOIN " in sql
+
+
+def test_query_cli_preserves_files_then_retries(tmp_path, capsys):
+    source = tmp_path / "query.sql"
+    out = tmp_path / "result.sql"
+    args = [
+        "-i", str(SCOTT), "--query", str(source), "-o", str(out),
+        "--catalog", "memory", "--schema", "s",
+    ]
+    sql = f'SELECT AGG(e.emp_count) AS "a;""b" {JOIN}; -- end'
+    out.write_bytes(b"previous")
+    for bad in (sql + "\nSELECT 2", sql.replace("JOIN", "LEFT INNER JOIN")):
+        source.write_text(bad, encoding="utf-8")
+        with pytest.raises(SystemExit) as error:
+            main(args)
+        assert error.value.code == 1
+        assert "Traceback" not in capsys.readouterr().err
+        assert out.read_bytes() == b"previous"
+    source.write_text(sql, encoding="utf-8-sig")
+    original = source.read_bytes()
+    with pytest.raises(SystemExit):
+        main([*args, "-o", str(source)])
+    assert source.read_bytes() == original
+    assert main(args) == 0
+    assert 'AS "a;""b"' in out.read_text(encoding="utf-8")
+    assert set(tmp_path.iterdir()) == {source, out}
 
 
 @pytest.mark.parametrize("key", [None, ["absent"]])
@@ -92,7 +130,16 @@ def _compile_salary_metric(expression, field_name):
 
 @pytest.mark.parametrize(
     ("formula", "field_name"),
-    [('SUM("sal")', "sal"), ('COUNT("SaL")', "sal"), ('SUM("NET PAY")', "Net Pay")],
+    [
+        ('SUM("sal")', "sal"),
+        ('COUNT("SaL")', "sal"),
+        ('SUM("NET PAY")', "Net Pay"),
+        ('SUM("$price")', "$price"),
+        ('SUM("e\u0301")', "e\u0301"),
+        ('SUM("SELECT")', "select"),
+        ('SUM("A.B")', "a.b"),
+        ('SUM("BILL")', '"Bill"'),
+    ],
 )
 def test_portable_metric_rejects_mismatched_quoted_field(formula, field_name):
     with pytest.raises(ValueError, match=r'e\.sum_sal: unknown field "'):
@@ -106,12 +153,56 @@ def test_portable_metric_rejects_mismatched_quoted_field(formula, field_name):
         ({"sql": 'SUM("SAL")'}, "Sal", '"Sal"'),
         ({"sql": 'COUNT("Net Pay")'}, "Net Pay", '"Net Pay"'),
         ({"sql": 'SUM("Net ""Pay""")'}, 'Net "Pay"', '"Net ""Pay"""'),
+        ({"sql": 'SUM("$PRICE")'}, "$price", '"$price"'),
+        ({"sql": 'SUM("E\u0301")'}, "e\u0301", '"e\u0301"'),
+        ({"sql": 'SUM("a.b")'}, "a.b", '"a.b"'),
+        ({"sql": 'SUM("select")'}, "select", '"select"'),
+        ({"sql": 'SUM("name /*note*/")'}, "name /*note*/", '"name /*note*/"'),
+        ({"sql": 'SUM("Bill")'}, '"Bill"', '"Bill"'),
+        ({"sql": 'SUM("Net ""Pay""")'}, '"Net ""Pay"""', '"Net ""Pay"""'),
         ({"nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": 'SUM("SaL")'}]}, "sal", '"sal"'),
     ],
 )
 def test_metric_binds_the_declared_view_column(expression, field_name, expected):
     sql = _compile_salary_metric(expression, field_name)
     assert f'"e".{expected} AS v0' in sql
+
+
+def test_ambiguous_metric_is_not_resolved_by_order():
+    doc = yaml.safe_load(SCOTT.read_text(encoding="utf-8"))
+    emp = next(ds for ds in doc["datasets"] if ds["name"] == "emp")
+    emp["metrics"].append({"name": "EMP_COUNT", "expression": {"sql": "COUNT(job)"}})
+    for _ in range(2):
+        with pytest.raises(ValueError, match="ambiguous dataset metric"):
+            compile_query(OssieSemanticModel.model_validate(doc), f"SELECT {COUNT} {JOIN}", "a", "b")
+        emp["metrics"].reverse()
+
+
+def test_ambiguous_portable_metric_field_is_not_resolved_by_order():
+    doc = yaml.safe_load(SCOTT.read_text(encoding="utf-8"))
+    emp = next(ds for ds in doc["datasets"] if ds["name"] == "emp")
+    emp["fields"].extend(
+        [
+            {"name": "Straße", "expression": {"sql": "sal"}},
+            {"name": "STRASSE", "expression": {"sql": "comm"}},
+        ]
+    )
+    metric = next(m for m in emp["metrics"] if m["name"] == "sum_sal")
+    metric["expression"] = {"sql": "SUM(strasse)"}
+    for _ in range(2):
+        with pytest.raises(ValueError, match="ambiguous field"):
+            model = OssieSemanticModel.model_validate(doc)
+            compile_query(model, f"SELECT AGG(e.sum_sal) AS total {JOIN}", "a", "b")
+        emp["fields"].reverse()
+
+
+@pytest.mark.parametrize(
+    "sql", ['SUM("sal")', "SUM(sal + comm)", "SUM(DISTINCT sal)", " ", "COUNT(*) FILTER (WHERE FALSE)"]
+)
+def test_invalid_portable_metric_cannot_fall_back_to_ansi(sql):
+    ansi = {"dialect": "ANSI_SQL", "expression": "COUNT(*)"}
+    with pytest.raises(ValueError, match="e.sum_sal"):
+        _compile_salary_metric({"sql": sql, "nonportable_dialects": [ansi]}, "sal")
 
 
 @pytest.mark.parametrize(

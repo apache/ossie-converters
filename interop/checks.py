@@ -96,6 +96,37 @@ def meaningful_ossie(data):
     return bool(counts["fields"] or counts["metrics"])
 
 
+def _prestodb_members(path):
+    targets = set()
+    members = 0
+    for view in sqlglot.parse(path.read_text(encoding="utf-8"), read="presto"):
+        if not isinstance(view, exp.Create) or view.kind != "VIEW" or not isinstance(view.this, exp.Table):
+            raise ContentError(f"{path}: expected CREATE VIEW")
+        target = tuple(part.name.lower() for part in view.this.parts)
+        if target in targets:
+            raise ContentError(f"{path}: duplicate target view {view.this.sql()}")
+        targets.add(target)
+        query = view.expression
+        source = query.args.get("from_") if isinstance(query, exp.Select) else None
+        if (
+            not source
+            or not isinstance(source.this, exp.Table)
+            or not isinstance(source.this.this, exp.Identifier)
+            or query.args.get("joins")
+        ):
+            raise ContentError(f"{path}: expected a view over a source table")
+        names = set()
+        for field in query.expressions:
+            name = field.alias_or_name.lower() if isinstance(field, (exp.Column, exp.Alias)) else ""
+            if not name or field.unalias().unnest().is_star or name in names:
+                raise ContentError(f"{path}: expected distinct named view columns")
+            names.add(name)
+        if not names:
+            raise ContentError(f"{path}: expected named view columns")
+        members += len(names)
+    return members
+
+
 def native_content(path, native_format, output_shape):
     if output_shape == "directory":
         if not path.is_dir():
@@ -122,18 +153,7 @@ def native_content(path, native_format, output_shape):
     for item in paths:
         try:
             if native_format == "prestodb-sql":
-                statements = sqlglot.parse(item.read_text(encoding="utf-8"), read="presto")
-                for view in statements:
-                    if not isinstance(view, exp.Create) or view.kind != "VIEW":
-                        raise ContentError(f"{item}: expected CREATE VIEW")
-                    query = view.expression
-                    if not isinstance(query, exp.Select) or not query.args.get("from_"):
-                        raise ContentError(f"{item}: expected a view over a source table")
-                    if not query.expressions or any(
-                        not field.output_name or field.is_star for field in query.expressions
-                    ):
-                        raise ContentError(f"{item}: expected named view columns")
-                    members += len(query.expressions)
+                members += _prestodb_members(item)
                 model_files.append(str(item))
                 continue
             if native_format == "holistics":
