@@ -108,7 +108,10 @@ python -m pip install -e ../ossie/python -e . pytest jsonschema
   mappings. An entity without a representable key remains a concept, but gets no
   row population mapping; the converter warns instead of inventing an identifier.
 - Standalone mapping documents connect entity identities, non-key properties and
-  foreign-key joins to quoted dataset/field references. Links are populated only
+  foreign-key joins to quoted dataset/field references. These references use
+  uppercase for regular logical identifiers and retain the spelling of names
+  such as `demo/Order`. Physical column SQL keeps its original spelling.
+  Links are populated only
   when their foreign keys supply the target's identity. Missing identity/junction
   mappings produce warnings while retaining the conceptual relationships.
 - Core joins become binary ontology relationships with ManyToOne multiplicity

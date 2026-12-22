@@ -89,8 +89,14 @@ def _data_projection(model):
     }
 
 
+def _declared_name(name):
+    # Regular identifiers fold to uppercase before a quoted reference is
+    # compared. Delimited names such as demo/Order retain their spelling.
+    return name.upper() if name.replace("$", "_").isidentifier() else name
+
+
 def _column(dataset, field):
-    return f"{_quote(dataset)}.{_quote(field)}"
+    return f"{_quote(_declared_name(dataset))}.{_quote(_declared_name(field))}"
 
 
 @lru_cache(maxsize=1)
@@ -175,9 +181,18 @@ def validate_ontology_documents(model, ontology, mapping):
                     raise ConversionError(
                         f"Unknown ontology role concept: {role['concept']}"
                     )
-    datasets = {
-        d["name"]: {f["name"] for f in d.get("fields", [])} for d in model["datasets"]
+    columns = {
+        _column(d["name"], f["name"])
+        for d in model["datasets"] for f in d.get("fields", [])
     }
+    # Older bundles quoted the original spelling. Keep them reversible only
+    # when their mapping is unchanged and the original field still exists.
+    metadata = _metadata(mapping, "ontology")
+    if metadata and metadata.get("concept_mappings") == mapping["concept_mappings"]:
+        columns.update(
+            f'{_quote(d["name"])}.{_quote(f["name"])}'
+            for d in model["datasets"] for f in d.get("fields", [])
+        )
 
     def check_object(obj, concept):
         concept = obj.get("concept", concept)
@@ -190,7 +205,7 @@ def validate_ontology_documents(model, ontology, mapping):
                     "This converter supports only quoted dataset.field mapping expressions"
                 )
             dataset, field = (s.replace('""', '"') for s in match.groups())
-            if dataset not in datasets or field not in datasets[dataset]:
+            if obj["expression"] not in columns:
                 raise ConversionError(
                     f"Mapping references an unknown dataset/field: {dataset}.{field}"
                 )

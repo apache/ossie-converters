@@ -111,7 +111,7 @@ def test_complete_context_projection_and_native_fidelity(context_pig):
     )
     assert (
         customer_link["object_mapping"]["referent_mappings"][0]["expression"]
-        == '"demo/Order"."CustomerID"'
+        == '"demo/Order"."CUSTOMERID"'
     )
     assert export(b) == original
     assert context_pig == original and b == before
@@ -189,8 +189,8 @@ def test_composite_identity_and_foreign_key_mapping(context_pig):
         if n["object_mapping"]["concept"] == "demo_Customer"
     )
     assert link["object_mapping"]["referent_mappings"] == [
-        {"relationship": "field_Tenant", "expression": '"demo/Order"."Tenant"'},
-        {"relationship": "field_ID", "expression": '"demo/Order"."CustomerID"'},
+        {"relationship": "field_Tenant", "expression": '"demo/Order"."TENANT"'},
+        {"relationship": "field_ID", "expression": '"demo/Order"."CUSTOMERID"'},
     ]
     assert export(b) == context_pig
 
@@ -282,10 +282,10 @@ def test_case_distinct_core_datasets_keep_concepts_and_row_mappings():
         concept = by_dataset[dataset]
         assert components[concept]["identify_by"] == ["field_ID"]
         assert mappings[concept]["object_mappings"][0]["referent_mappings"] == [
-            {"relationship": "field_ID", "expression": f'"{dataset}"."ID"'}
+            {"relationship": "field_ID", "expression": '"ORDERS"."ID"'}
         ]
         child = mappings[concept]["link_mappings"][0]["children"][0]
-        assert child["object_mapping"]["expression"] == f'"{dataset}"."{field}"'
+        assert child["object_mapping"]["expression"] == f'"ORDERS"."{field.upper()}"'
     join = components[by_dataset["Orders"]]["relationships"][-1]
     assert join["roles"][0]["concept"] == by_dataset["orders"]
     validate_ontology_documents(model, ontology, mapping)
@@ -418,7 +418,7 @@ def test_type_edge_edit_delete_and_add(context_pig):
         (
             lambda b: b["mapping"]["concept_mappings"][0]["object_mappings"][0][
                 "referent_mappings"
-            ][0].update(expression='"demo/Order"."CustomerID"'),
+            ][0].update(expression='"demo/Order"."CUSTOMERID"'),
             "Editing mapping",
         ),
     ],
@@ -664,3 +664,45 @@ def test_new_type_edge_rejects_blank_namespace(context_pig):
     )
     with pytest.raises(ConversionError, match="namespace"):
         export(b, namespace="   ")
+
+
+@pytest.mark.parametrize("field,expected", [
+    ("id", "ID"),
+    ("Id", "ID"),
+    ("ID", "ID"),
+    ("été", "ÉTÉ"),
+    ("a$b", "A$B"),
+    ("x.id", "x.id"),
+    ("a/b", "a/b"),
+    ("two words", "two words"),
+    ('x"y', 'x""y'),
+])
+def test_mapping_references_logical_names_without_changing_native_sql(field, expected):
+    order = entity("Order", fields=[{"id": field, "dataType": "STRING", "required": True}])
+    order["primaryKeys"] = [field]
+    native = {"objects": [order]}
+    with pytest.warns(UserWarning, match="no binding"):
+        b = celonis_to_ossie_bundle(native)
+    cm = b["mapping"]["concept_mappings"][0]
+    for obj in (cm["object_mappings"][0], cm["link_mappings"][0]["object_mapping"]):
+        assert obj["referent_mappings"][0]["expression"] == f'"demo/Order"."{expected}"'
+    column = b["semantic_model"]["datasets"][0]["fields"][0]
+    assert column["name"] == field
+    sql = column["expression"]["nonportable_dialects"][0]["expression"]
+    assert sql == '"' + field.replace('"', '""') + '"'
+    assert export(b) == native
+
+
+def test_legacy_mapping_keeps_its_native_round_trip():
+    order = entity("Order", fields=[{"id": "id", "dataType": "STRING", "required": True}])
+    order["primaryKeys"] = ["id"]
+    native = {"objects": [order]}
+    with pytest.warns(UserWarning, match="no binding"):
+        b = celonis_to_ossie_bundle(native)
+    cm = b["mapping"]["concept_mappings"][0]
+    for obj in (cm["object_mappings"][0], cm["link_mappings"][0]["object_mapping"]):
+        obj["referent_mappings"][0]["expression"] = '"demo/Order"."id"'
+    with pytest.raises(ConversionError, match="unknown dataset/field"):
+        validate_ontology_documents(b["semantic_model"], b["ontology"], b["mapping"])
+    mapping_metadata(b)["concept_mappings"] = deepcopy([cm])
+    assert export(b) == native
