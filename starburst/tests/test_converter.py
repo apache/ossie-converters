@@ -169,6 +169,10 @@ def test_export_resolves_aliases_and_calculated_fields():
         ("SUM(orders.amount) + SUM(buyers.amount)", "exactly one identifiable dataset"),
         ("SUM(orders.amount) / 100", "explicit TRINO expression"),
         ("SUM(orders.amount[1])", "subscripts need an explicit TRINO expression"),
+        (
+            "SUM(ELEMENT_AT(orders.amount, 1))",
+            "subscripts need an explicit TRINO expression",
+        ),
         ("AGG(orders.revenue)", "no Context Studio equivalent"),
     ],
 )
@@ -318,6 +322,7 @@ def test_import_metric_resolves_declared_columns_when_source_is_shadowed():
         ("CAST(payload AS JSON)", False),
         ("CAST(payload AS VARCHAR(10))", True),
         ("tags[1]", False),
+        ("ELEMENT_AT(tags, 1)", False),
         ("UPPER(tags[1])", False),
         ("UPPER('tags[1]')", True),
     ],
