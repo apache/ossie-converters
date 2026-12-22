@@ -180,12 +180,14 @@ def window_to_over(window, view, func, scope):
     return "(" + " ".join(parts) + ")", notes
 
 
-def split_over(expr):
+def split_over(expr, masked=None):
     """Split `fn(args) OVER (body)` into (`fn(args)`, `body`); None if `expr` is not
     one function call followed by a closing OVER clause."""
-    for m in _top_level_matches(expr, r"\bOVER\s*\("):
+    # Use equal-width blanks for literals and comments, but return the original SQL.
+    scan = expr if masked is None else masked
+    for m in _top_level_matches(scan, r"\bOVER\s*\("):
         open_at = m.end() - 1
-        if _closing_paren(expr, open_at) == len(expr.rstrip()) - 1 and is_single_call(expr[:m.start()]):
+        if _closing_paren(scan, open_at) == len(expr.rstrip()) - 1 and is_single_call(scan[:m.start()]):
             return expr[:m.start()].strip(), expr.rstrip()[open_at + 1:-1].strip()
     return None
 
