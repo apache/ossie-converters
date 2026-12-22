@@ -109,8 +109,9 @@ are stable:
 
 - Model `ai_context` splits back into `domainSystemInstructions` (leading text) and one
   knowledge item per `- ` bullet.
-- A field whose expression is just its own (possibly quoted) name becomes a column;
-  anything else becomes a formula. `dimension.is_time` becomes a `TIMESTAMP` data type
+- A field whose expression is just its own name becomes a column, including when
+  the name is quoted with doubled double quotes or backticks inside it.
+  Other expressions become formulas. `dimension.is_time` becomes a `TIMESTAMP` data type
   (wisdom re-derives exact types from the warehouse).
 - Relationships become `MANY_TO_ONE` edges (Ossie's `from` is the many side). A relationship
   with a `WISDOM` custom extension written by `wisdom-to-ossie` gets its type back from it:
