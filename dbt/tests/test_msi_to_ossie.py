@@ -15,7 +15,9 @@
 # specific language governing permissions and limitations
 # under the License.
 
+import contextlib
 import json
+import sqlite3
 from datetime import date
 from typing import List, Optional
 
@@ -2983,7 +2985,7 @@ class TestJoinedFilterReferences:
 
 
 class TestFilterCaseSemanticsLoss:
-    """Exporting a MetricFlow filter as CASE keeps empty groups (#466)."""
+    """Moving a MetricFlow filter inside the aggregation keeps empty groups (#466)."""
 
     def _model(self) -> PydanticSemanticModel:
         return semantic_model_with_guaranteed_meta(
@@ -3066,6 +3068,59 @@ class TestFilterCaseSemanticsLoss:
         assert ratio_issues == [
             ConverterIssue(issue_type=ConverterIssueType.FILTER_CASE_SEMANTICS_LOSS, element_name="emea_to_apac")
         ]
+
+    @pytest.mark.parametrize("filtered_leg", ["numerator", "denominator"])
+    def test_ratio_with_one_filtered_leg_reports_loss(self, filtered_leg: str) -> None:
+        emea = _metric_with_agg(
+            "emea_rev",
+            AggregationType.SUM,
+            "amount",
+            "orders",
+            filter_sql="{{ Dimension('order_id__region') }} = 'EMEA'",
+        )
+        total = _metric_with_agg("total_rev", AggregationType.SUM, "amount", "orders")
+        legs = {"numerator": "total_rev", "denominator": "total_rev", filtered_leg: "emea_rev"}
+        ratio = PydanticMetric(
+            name="ratio",
+            description=None,
+            type=MetricType.RATIO,
+            type_params=PydanticMetricTypeParams(
+                numerator=PydanticMetricInput(name=legs["numerator"]),
+                denominator=PydanticMetricInput(name=legs["denominator"]),
+            ),
+            filter=None,
+            metadata=default_meta(),
+            config=None,
+        )
+        result = MSIToOssieConverter().convert(_manifest(semantic_models=[self._model()], metrics=[emea, total, ratio]))
+
+        assert [i.element_name for i in result.issues] == ["emea_rev", "ratio"]
+
+    @pytest.mark.parametrize(
+        ("agg", "empty_group_value"),
+        [
+            (AggregationType.SUM, None),
+            (AggregationType.COUNT, None),
+            (AggregationType.SUM_BOOLEAN, None),
+            (AggregationType.AVERAGE, None),
+            (AggregationType.MIN, None),
+            (AggregationType.MAX, None),
+            (AggregationType.COUNT_DISTINCT, 0),
+        ],
+    )
+    def test_group_with_no_matching_rows_is_kept_with_the_documented_value(
+        self, agg: AggregationType, empty_group_value: int | None
+    ) -> None:
+        metric = _metric_with_agg("m", agg, "amount", "orders", filter_sql="{{ Dimension('order_id__region') }} = 'EMEA'")
+        result = MSIToOssieConverter().convert(_manifest(semantic_models=[self._model()], metrics=[metric]))
+        sql = _expression_text(_ossie_metrics(result.output)[0].expression)
+
+        with contextlib.closing(sqlite3.connect(":memory:")) as db:
+            db.execute("CREATE TABLE orders (day TEXT, region TEXT, revenue INTEGER)")
+            db.executemany("INSERT INTO orders VALUES (?, ?, ?)", [("mon", "EMEA", 5), ("tue", "APAC", 7)])
+            rows = dict(db.execute(f"SELECT day, {sql} FROM orders GROUP BY day").fetchall())
+        assert rows["mon"] is not None
+        assert rows["tue"] == empty_group_value
 
     def test_derived_reports_only_when_substituting_filtered_input(self) -> None:
         sm = self._model()

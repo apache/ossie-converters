@@ -57,8 +57,8 @@ _ISSUE_REASON: dict[ConverterIssueType, str] = {
         "(join_to_timespine / fill_nulls_with); the aggregation was preserved"
     ),
     ConverterIssueType.FILTER_CASE_SEMANTICS_LOSS: (
-        "a MetricFlow filter became a CASE inside the aggregation, so a group with no matching rows "
-        "is kept with 0 (COUNT, SUM_BOOLEAN) or NULL instead of left out; the other groups and the total are unchanged"
+        "a MetricFlow filter moved inside the aggregation, so a group with no matching rows is kept "
+        "with 0 (COUNT_DISTINCT) or NULL (the others) instead of left out; the other groups and the total are unchanged"
     ),
     ConverterIssueType.FOREIGN_ENTITY_RELATIONSHIP_LOSS: (
         "both join fields export as FOREIGN entities. Even when their names differ only in case, "
