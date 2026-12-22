@@ -180,6 +180,8 @@ case-distinct Ossie datasets that would share a native identity.
 
 ## First-version limits
 
+Export requires a string `source` for each dataset, even when the model contains preserved Celonis bindings.
+
 - SQL metrics are rejected on export: translating SQL aggregations into PQL is
   not implemented. Native PQL metrics are preserved in the model extension.
 - Celonis timestamps map to DateTime. New timezone-aware DateTimeTz fields are

@@ -24,7 +24,10 @@ import yaml
 from ossie import OssieSemanticModel
 
 from ossie_semantido.loaders import load_from_module
-from ossie_semantido.ossie_to_semantido import ossie_to_semantido_source
+from ossie_semantido.ossie_to_semantido import (
+    UnsupportedSourceError,
+    ossie_to_semantido_source,
+)
 from ossie_semantido.semantido_to_ossie import semantic_layer_to_ossie
 
 
@@ -46,7 +49,11 @@ def _cmd_semantido_to_ossie(args: argparse.Namespace) -> None:
 def _cmd_ossie_to_semantido(args: argparse.Namespace) -> None:
     with open(args.input, "r", encoding="utf-8") as handle:
         document = OssieSemanticModel.model_validate(yaml.safe_load(handle))
-    result = ossie_to_semantido_source(document)
+    try:
+        result = ossie_to_semantido_source(document)
+    except UnsupportedSourceError as error:
+        print(f"Error: {error}", file=sys.stderr)
+        raise SystemExit(2) from error
     _report_issues(result.issues)
     with open(args.output, "w", encoding="utf-8") as handle:
         handle.write(result.output)

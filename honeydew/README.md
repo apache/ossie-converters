@@ -38,6 +38,8 @@ Ossie documents contain one model directly at the root, with `version`, `name`,
 
 ### Ossie → Honeydew mapping
 
+Export expects a string in each dataset’s `source`. A structured table source stops conversion before any workspace files are written.
+
 | Ossie concept | Honeydew concept |
 |-------------|-----------------|
 | `name` | `workspace.yml name` |
