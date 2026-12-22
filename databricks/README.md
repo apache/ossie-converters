@@ -170,6 +170,8 @@ evaluates a dataset metric with `AGG(dataset.metric)`.
 
 ### Explicit failure
 
+Metric views require a string `source`. Deployment checks every dataset. A wide table query checks only the datasets it reads.
+
 `deploy` and the query compiler do not write a metric view that is incomplete, or an expression
 whose meaning they cannot keep. They raise `ConversionError`, which names each object, when:
 
