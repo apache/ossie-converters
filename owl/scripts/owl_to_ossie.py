@@ -55,7 +55,7 @@
 import argparse
 from pathlib import Path
 
-from ossie_ontology.model import FormulaFactory
+from ossie.ontology.model import FormulaFactory
 
 from ossie_owl import OwlToOssieConverter
 

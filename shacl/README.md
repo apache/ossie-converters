@@ -26,8 +26,8 @@ Converts Apache Ossie ontologies into [SHACL](https://www.w3.org/TR/shacl/) shap
 | `ossie_to_shacl` | Ossie model → SHACL shapes (Turtle or N-Triples) |
 
 The converter works with an `OssieOntology` from
-[`apache-ossie-ontology`](../ontology/README.md), which this package depends on
-and resolves from `../ontology`.
+`ossie.ontology` in [`apache-ossie`](../ossie/python/README.md), which this package depends on
+and resolves from the `ossie` submodule.
 
 The conversion goes through [LinkML](https://linkml.io/): Ossie → LinkML → SHACL. Both steps are done by the natively-compiled [ohi LinkML](https://linkml.ohi.dev/) library, through the [`neverblink-linkml`](https://pypi.org/project/neverblink-linkml/) package. This package only provides a wrapper – please file any issues [here](https://github.com/NeverBlink-OSS/ohi/issues).
 
@@ -71,7 +71,7 @@ uv sync
 The package is importable as `ossie_shacl` after installation:
 
 ```python
-from ossie_ontology.parser import OssieParser
+from ossie.ontology.parser import OssieParser
 from ossie_shacl import OssieToShaclConverter
 
 ontology = OssieParser().parse("ontology.yaml")

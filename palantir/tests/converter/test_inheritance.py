@@ -26,7 +26,7 @@ import pytest
 
 from ossie_palantir.palantir_to_ossie import PalantirToOssieConverter
 from ossie_palantir.model import Status
-from ossie_ontology.model import OssieOntology
+from ossie.ontology.model import OssieOntology
 
 from tests.converter.builders import (
     dataset,

@@ -31,10 +31,10 @@ from relationalai.util.naming import NameCache
 from ossie_relationalai.fields import render_field, table_schema
 from ossie_relationalai.mappings import ConditionValue, EntityMapping
 from ossie_relationalai.ontology import OntologyModel
-from ossie_ontology.expr.formula.model import Formula
+from ossie.ontology.expr.formula.model import Formula
 from ossie_relationalai.formula import FormulaConverter, MappingFormulaConverter
-from ossie_ontology.reasoner import OntologyReasoner
-from ossie_ontology.model import (
+from ossie.ontology.reasoner import OntologyReasoner
+from ossie.ontology.model import (
     Concept,
     Dataset,
     DatasetField,
@@ -543,7 +543,7 @@ class OssieToRelationalAIConverter:
     @staticmethod
     def _convert_formulas(oc: OntologyComponent, ontology: OntologyModel, reasoner: OntologyReasoner) -> None:
         # `derived_by` does not guarantee a *parsed* formula. `FormulaFactory`
-        # hands back a plain `ossie_ontology.model.Formula` — raw text, no AST —
+        # hands back a plain `ossie.ontology.model.Formula` — raw text, no AST —
         # and owl2osi builds them that way on purpose: OWL's formula vocabulary
         # is not what the formula validator models. Wiring a FormulaParserFactory
         # into owl2osi was tried and fails every OWL shape, not just one:
@@ -601,7 +601,7 @@ class OssieToRelationalAIConverter:
 
     @staticmethod
     def _sort_dependency_graph(concepts: list[Concept]) -> list[str]:
-        from ossie_ontology.common.graph import topological_sort
+        from ossie.ontology.common.graph import topological_sort
         from relationalai.semantics.frontend.base import CoreConcepts
         nodes = []
         edges = []

@@ -18,8 +18,8 @@
 """Formula AST -> PyRel rules.
 
 A `GenericFormulaConverter` visitor, like `collector` and `unbound` in
-`ossie_ontology.expr.formula.visitor`; the difference is only what it emits.
-The grammar, the AST and the validator stay in `ossie_ontology`, which never
+`ossie.ontology.expr.formula.visitor`; the difference is only what it emits.
+The grammar, the AST and the validator stay in `ossie.ontology`, which never
 imports `relationalai`, so parsing and validating formulas works without the
 SDK. This module is the half that needs it.
 """
@@ -34,11 +34,11 @@ from relationalai.semantics import not_
 from relationalai.semantics.frontend.base import Ref, Concept as RAIConcept, CoreConcepts, Chain, \
     Relationship as RAIRelationship
 
-from ossie_ontology.reasoner import OntologyReasoner
+from ossie.ontology.reasoner import OntologyReasoner
 from ossie_relationalai.fields import render_field
 from ossie_relationalai.mappings import ConditionValue, ValueMapping
 from ossie_relationalai.ontology import OntologyModel
-from ossie_ontology.expr.formula.model import (
+from ossie.ontology.expr.formula.model import (
     AggregationMethod,
     Conjunction,
     Disjunction,
@@ -56,15 +56,15 @@ from ossie_ontology.expr.formula.model import (
     AggExpr,
     Formula
 )
-from ossie_ontology.expr.formula.visitor import GenericFormulaConverter
-from ossie_ontology.expr import Node
-from ossie_ontology.expr.common import AggMethod as ModelAggMethod
-from ossie_ontology.expr.model import Expression, BinOp
-from ossie_ontology.model import OntologyComponent, Concept, Relationship, Role
+from ossie.ontology.expr.formula.visitor import GenericFormulaConverter
+from ossie.ontology.expr import Node
+from ossie.ontology.expr.common import AggMethod as ModelAggMethod
+from ossie.ontology.expr.model import Expression, BinOp
+from ossie.ontology.model import OntologyComponent, Concept, Relationship, Role
 
 # The Ossie aggregation vocabulary, resolved to the pyrel builtins that implement
 # it. This is the only place the two vocabularies meet: `AggMethod` itself is
-# vendor-neutral and lives in `ossie_ontology.expr.common` alongside the grammar
+# vendor-neutral and lives in `ossie.ontology.expr.common` alongside the grammar
 # that produces it, so nothing in the Ossie layer has to know pyrel exists.
 SEMANTIC_MODEL_TO_PYREL_AGG = {
     ModelAggMethod.SUM: pyrel.sum,

@@ -20,41 +20,21 @@ name = "apache-ossie"
 version = "0.3.0.dev0"
 source = { editable = "../ossie/python" }
 dependencies = [
+    { name = "ply" },
     { name = "pydantic" },
     { name = "pyyaml" },
 ]
 
 [package.metadata]
 requires-dist = [
+    { name = "ply" },
     { name = "pydantic", specifier = ">=2.0" },
     { name = "pyyaml", specifier = ">=6.0" },
 ]
 
 [package.metadata.requires-dev]
-dev = [{ name = "pytest", specifier = ">=8.0" }]
-
-[[package]]
-name = "apache-ossie-ontology"
-version = "0.1.0"
-source = { editable = "../ontology" }
-dependencies = [
-    { name = "apache-ossie" },
-    { name = "ply" },
-    { name = "pydantic" },
-    { name = "pyyaml" },
-]
-
-[package.metadata]
-requires-dist = [
-    { name = "apache-ossie", editable = "../ossie/python" },
-    { name = "ply" },
-    { name = "pydantic" },
-    { name = "pyyaml" },
-]
-
-[package.metadata.requires-dev]
 dev = [
-    { name = "pytest", specifier = "==9.2.0" },
+    { name = "pytest", specifier = ">=8.0" },
     { name = "pytest-snapshot" },
 ]
 
@@ -63,7 +43,7 @@ name = "apache-ossie-shacl"
 version = "0.1.0"
 source = { editable = "." }
 dependencies = [
-    { name = "apache-ossie-ontology" },
+    { name = "apache-ossie" },
     { name = "neverblink-linkml" },
 ]
 
@@ -76,7 +56,7 @@ dev = [
 
 [package.metadata]
 requires-dist = [
-    { name = "apache-ossie-ontology", editable = "../ontology" },
+    { name = "apache-ossie", editable = "../ossie/python" },
     { name = "neverblink-linkml", specifier = "~=0.19.1" },
 ]
 

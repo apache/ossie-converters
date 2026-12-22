@@ -26,8 +26,8 @@ Converts a Palantir ontology export into an Apache Ossie ontology.
 | `palantir_to_ossie` | Palantir ontology → Ossie model |
 
 The converter produces an `OssieOntology` from
-[`apache-ossie-ontology`](../ontology/README.md), which this package depends on
-and resolves from `../ontology`. From there the ontology package can write it as
+`ossie.ontology` in [`apache-ossie`](../ossie/python/README.md), which this package depends on
+and resolves from the `ossie` submodule. From there `ossie.ontology` can write it as
 Ossie spec YAML, or convert it onward to RelationalAI.
 
 ## Prerequisites
@@ -64,7 +64,7 @@ The package is importable as `ossie_palantir` after installation:
 ```python
 from pathlib import Path
 
-from ossie_ontology.converter.ossie_to_spec.converter import OssieToSpecConverter
+from ossie.ontology.converter.ossie_to_spec.converter import OssieToSpecConverter
 from ossie_palantir import PalantirParser, PalantirToOssieConverter
 
 palantir_model = PalantirParser().parse(Path("palantir_export.zip"))
@@ -74,7 +74,7 @@ print(OssieToSpecConverter.convert(ontology).to_ossie_yaml())
 
 `PalantirParser` accepts a `.zip` archive or an already extracted folder. By
 default `PalantirToOssieConverter` parses and validates formulas into an AST;
-pass the plain `FormulaFactory` from `ossie_ontology.model` to keep them as raw
+pass the plain `FormulaFactory` from `ossie.ontology.model` to keep them as raw
 text instead.
 
 ## Scripts

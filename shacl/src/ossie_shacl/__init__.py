@@ -19,7 +19,7 @@
 """Apache Ossie -> SHACL.
 
 `OssieToShaclConverter` turns an `OssieOntology` from the
-`apache-ossie-ontology` package into SHACL shapes. The translation itself is
+`ossie.ontology` package of `apache-ossie` into SHACL shapes. The translation itself is
 done by `ohi_linkml`, from the `neverblink-linkml` distribution, by way of
 LinkML.
 """

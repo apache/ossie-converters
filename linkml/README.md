@@ -27,8 +27,8 @@ Converts between [LinkML](https://linkml.io/) schemas and Apache Ossie ontologie
 | `ossie_to_linkml` | Ossie model → LinkML schema |
 
 Both converters work with an `OssieOntology` from
-[`apache-ossie-ontology`](../ontology/README.md), which this package depends on
-and resolves from `../ontology`.
+`ossie.ontology` in [`apache-ossie`](../ossie/python/README.md), which this package depends on
+and resolves from the `ossie` submodule.
 
 The converters use the natively-compiled [ohi LinkML](https://linkml.ohi.dev/) library, through the [`neverblink-linkml`](https://pypi.org/project/neverblink-linkml/) package (see: [converter source code](https://github.com/NeverBlink-OSS/ohi/tree/main/generator/src/eu/neverblink/linkml/generator/ossie)). This package only provides wrappers – please file any issues [here](https://github.com/NeverBlink-OSS/ohi/issues).
 
@@ -66,7 +66,7 @@ uv sync
 The package is importable as `ossie_linkml` after installation:
 
 ```python
-from ossie_ontology.converter.ossie_to_spec.converter import OssieToSpecConverter
+from ossie.ontology.converter.ossie_to_spec.converter import OssieToSpecConverter
 from ossie_linkml import LinkmlToOssieConverter, OssieToLinkmlConverter
 
 ontology = LinkmlToOssieConverter().convert_file("schema.yaml")
@@ -75,7 +75,7 @@ print(OssieToSpecConverter.convert(ontology).to_ossie_yaml())
 print(OssieToLinkmlConverter.convert(ontology, schema_id="https://example.org/my-schema"))
 ```
 
-`LinkmlToOssieConverter` parses every `requires` and `derived_by` formula, like the rest of `apache-ossie-ontology`, so a formula the parser cannot read raises an error. To keep formulas as raw text instead, pass `LinkmlToOssieConverter(formula_factory=FormulaFactory())` (from `ossie_ontology.model`). `convert_to_spec` and `scripts/linkml_to_ossie.py` stop at the Ossie document and are not affected.
+`LinkmlToOssieConverter` parses every `requires` and `derived_by` formula, like the rest of `ossie.ontology`, so a formula the parser cannot read raises an error. To keep formulas as raw text instead, pass `LinkmlToOssieConverter(formula_factory=FormulaFactory())` (from `ossie.ontology.model`). `convert_to_spec` and `scripts/linkml_to_ossie.py` stop at the Ossie document and are not affected.
 
 ## Scripts
 

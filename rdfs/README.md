@@ -27,8 +27,8 @@ Converts between [RDFS](https://www.w3.org/TR/rdf-schema/) vocabularies and Apac
 | `rdfs_to_ossie` | RDFS vocabulary (Turtle or N-Triples) → Ossie model |
 
 Both converters work with an `OssieOntology` from
-[`apache-ossie-ontology`](../ontology/README.md), which this package depends on
-and resolves from `../ontology`.
+`ossie.ontology` in [`apache-ossie`](../ossie/python/README.md), which this package depends on
+and resolves from the `ossie` submodule.
 
 Both directions go through [LinkML](https://linkml.io/): Ossie → LinkML → RDFS, and RDFS → LinkML → Ossie. All steps are done by the natively-compiled [ohi LinkML](https://linkml.ohi.dev/) library, through the [`neverblink-linkml`](https://pypi.org/project/neverblink-linkml/) package. This package only provides wrappers – please file any issues [here](https://github.com/NeverBlink-OSS/ohi/issues).
 
@@ -81,7 +81,7 @@ uv sync
 The package is importable as `ossie_rdfs` after installation:
 
 ```python
-from ossie_ontology.converter.ossie_to_spec.converter import OssieToSpecConverter
+from ossie.ontology.converter.ossie_to_spec.converter import OssieToSpecConverter
 from ossie_rdfs import OssieToRdfsConverter, RdfsToOssieConverter
 
 ontology = RdfsToOssieConverter().convert_file("vocabulary.ttl")
