@@ -195,5 +195,5 @@ def test_export_rejects_structured_source_before_restoring_native_source(tmp_pat
         main(["ossie-to-sigma", "-i", str(path), "-o", str(output)])
     assert error.value.code == 1
     message = capsys.readouterr().err
-    assert "orders" in message and "source" in message and "string" in message
+    assert message.strip() == "Error: Dataset 'orders' requires a source string for Sigma export"
     assert not output.exists()

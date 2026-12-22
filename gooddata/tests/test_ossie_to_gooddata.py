@@ -203,7 +203,7 @@ def test_export_rejects_structured_source_before_date_conversion(date_kind):
         dataset["nonportable_extensions"] = [
             {"vendor_name": "GOODDATA", "data": {"date_dimension": True}}
         ]
-    with pytest.raises(ValueError, match="events.*source.*string"):
+    with pytest.raises(ValueError, match="^Dataset 'events' requires a source string for GoodData export$"):
         ossie_to_gooddata({"name": "model", "datasets": [dataset]})
 
 

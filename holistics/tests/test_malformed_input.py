@@ -258,5 +258,5 @@ def test_structured_source_cannot_fall_back_to_the_saved_table_name(aml_type):
             "vendor_name": "HOLISTICS",
             "data": {"_v": 1, "aml_type": aml_type, "table_name": "old_orders"},
         }]
-    with pytest.raises(ConversionError, match="orders.*source.*string"):
+    with pytest.raises(ConversionError, match="^Dataset 'orders' requires a source string for Holistics export$"):
         ossie_to_aml.convert(payload, "ANSI_SQL", data_source_name="probe")
