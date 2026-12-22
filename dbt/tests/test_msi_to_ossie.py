@@ -3097,19 +3097,24 @@ class TestFilterCaseSemanticsLoss:
         assert [i.element_name for i in result.issues] == ["emea_rev", "ratio"]
 
     @pytest.mark.parametrize(
-        ("agg", "empty_group_value"),
+        ("agg", "values", "matching", "only_null", "empty_group"),
         [
-            (AggregationType.SUM, None),
-            (AggregationType.COUNT, None),
-            (AggregationType.SUM_BOOLEAN, None),
-            (AggregationType.AVERAGE, None),
-            (AggregationType.MIN, None),
-            (AggregationType.MAX, None),
-            (AggregationType.COUNT_DISTINCT, 0),
+            (AggregationType.SUM, (5, 3), 8, None, None),
+            (AggregationType.COUNT, (5, 3), 2, 0, None),
+            (AggregationType.SUM_BOOLEAN, (True, False), 1, 0, None),
+            (AggregationType.AVERAGE, (5, 3), 4, None, None),
+            (AggregationType.MIN, (5, 3), 3, None, None),
+            (AggregationType.MAX, (5, 3), 5, None, None),
+            (AggregationType.COUNT_DISTINCT, (5, 3), 2, 0, 0),
         ],
     )
     def test_group_with_no_matching_rows_is_kept_with_the_documented_value(
-        self, agg: AggregationType, empty_group_value: int | None
+        self,
+        agg: AggregationType,
+        values: tuple[int, int],
+        matching: int,
+        only_null: int | None,
+        empty_group: int | None,
     ) -> None:
         metric = _metric_with_agg("m", agg, "amount", "orders", filter_sql="{{ Dimension('order_id__region') }} = 'EMEA'")
         result = MSIToOssieConverter().convert(_manifest(semantic_models=[self._model()], metrics=[metric]))
@@ -3117,10 +3122,17 @@ class TestFilterCaseSemanticsLoss:
 
         with contextlib.closing(sqlite3.connect(":memory:")) as db:
             db.execute("CREATE TABLE orders (day TEXT, region TEXT, revenue INTEGER)")
-            db.executemany("INSERT INTO orders VALUES (?, ?, ?)", [("mon", "EMEA", 5), ("tue", "APAC", 7)])
+            db.executemany(
+                "INSERT INTO orders VALUES (?, ?, ?)",
+                [
+                    ("mon", "EMEA", values[0]),
+                    ("mon", "EMEA", values[1]),
+                    ("tue", "EMEA", None),
+                    ("wed", "APAC", values[0]),
+                ],
+            )
             rows = dict(db.execute(f"SELECT day, {sql} FROM orders GROUP BY day").fetchall())
-        assert rows["mon"] is not None
-        assert rows["tue"] == empty_group_value
+        assert rows == {"mon": matching, "tue": only_null, "wed": empty_group}
 
     def test_derived_reports_only_when_substituting_filtered_input(self) -> None:
         sm = self._model()
