@@ -89,9 +89,11 @@ module for review. The cases:
   (`UNMAPPED_DATA_TYPE`).
 - **Missing primary key** — SQLAlchemy requires one, so a primary key is
   synthesized on the first column (`MISSING_PRIMARY_KEY`).
-- **Awkward identifiers** — a column name that is not a valid Python identifier
-  is sanitized, with the real name carried via `Column("original", …)`
-  (`IDENTIFIER_SANITIZED`).
+- **Awkward identifiers** — each field gets a distinct Python attribute within
+  its table. When names collide, the converter skips suffixes already used by
+  other fields and avoids shadowing column metadata or constructors. It keeps
+  the physical name via `Column("original", …)` and reports the final attribute
+  in `IDENTIFIER_SANITIZED`.
 - **Unknown governance / registry values** — an unrecognized privacy level,
   time grain, concept-relation kind or mapping helper, or a relationship whose
   `from` dataset is absent, is reported and skipped rather than emitted as code

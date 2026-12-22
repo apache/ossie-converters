@@ -19,6 +19,11 @@
 class-name casing/collisions, a synthesized primary key, enum validation,
 computed-expression reporting, and registry hardening."""
 
+import pytest
+import semantido
+from sqlalchemy import create_engine, select
+from sqlalchemy.orm import DeclarativeBase
+
 from ossie import OssieSemanticModel
 
 from ossie_semantido.converter_issues import ConverterIssueType
@@ -74,6 +79,128 @@ def test_awkward_identifiers_are_sanitized_and_originals_preserved():
     sanitized = _issues_of(result, ConverterIssueType.IDENTIFIER_SANITIZED)
     assert "t.order-id -> order_id" in sanitized
     assert "t.class -> class_" in sanitized
+
+
+@pytest.fixture
+def load_models(monkeypatch):
+    # Each generated module needs its own SQLAlchemy registry and tables.
+    class Base(semantido.SemanticBase, DeclarativeBase):
+        pass
+
+    monkeypatch.setattr(semantido, "SemanticDeclarativeBase", Base)
+
+    def load(document):
+        result = ossie_to_semantido_source(document)
+        namespace = {}
+        exec(compile(result.output, "<generated>", "exec"), namespace)
+        return result, namespace
+
+    return load
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_colliding_columns_preserve_values_and_keys(load_models, reverse):
+    names = ["gross.weight", 'gross"weight', "gross_weight", "gross_weight_2"]
+    if reverse:
+        names.reverse()
+    fields = []
+    for name in names:
+        quoted = '"' + name.replace('"', '""') + '"'
+        fields.append(
+            dict(_field(name, expression=_expr(quoted)), description=f"About {name}")
+        )
+    document = _doc("parcel", "parcel", fields, primary_key=["gross.weight"])
+    result, models = load_models(document)
+    parcel = models["Parcel"]
+    table = parcel.__table__
+    assert list(table.columns.keys()) == names
+    assert list(table.primary_key.columns.keys()) == ["gross.weight"]
+
+    # Neither a generated base nor its first suffix may steal an authored name.
+    attrs = {p.columns[0].name: p.key for p in parcel.__mapper__.column_attrs}
+    assert attrs["gross_weight"] == "gross_weight"
+    assert attrs["gross_weight_2"] == "gross_weight_2"
+    assert _issues_of(result, ConverterIssueType.IDENTIFIER_SANITIZED) == {
+        f"parcel.{name} -> {attrs[name]}" for name in ("gross.weight", 'gross"weight')
+    }
+    for name, attr in attrs.items():
+        assert getattr(parcel, attr + "_description") == f"About {name}"
+
+    with create_engine("sqlite://").begin() as conn:
+        table.create(conn)
+        conn.execute(table.insert(), dict(zip(names, [71, 13, 29, 41])))
+        columns = [getattr(parcel, attrs[name]) for name in names]
+        assert conn.execute(select(*columns)).one() == (71, 13, 29, 41)
+
+
+@pytest.mark.parametrize(
+    "names",
+    [
+        ["class", "class_"],
+        ["1st", "_1st"],
+        ["金額", "重量"],
+        ["Column", "units"],
+        ["units", "units_description"],
+        ["units_description", "units"],
+    ],
+)
+def test_column_attributes_do_not_shadow_each_other_or_metadata(load_models, names):
+    fields = [_field("id")] + [dict(_field(n), description=n) for n in names]
+    _, models = load_models(_doc("item", "item", fields))
+    item = models["Item"]
+    assert list(item.__table__.columns.keys()) == ["id", *names]
+    for prop in item.__mapper__.column_attrs:
+        if prop.key != "id":
+            assert getattr(item, prop.key + "_description") == prop.columns[0].name
+
+
+def test_columns_leave_mapper_and_implicit_metadata_available(load_models):
+    names = [
+        "metadata",
+        "registry",
+        "units",
+        "units_synonyms",
+        "units_is_time_dimension",
+    ]
+    fields = [_field("id")] + [_field(n) for n in names]
+    _, models = load_models(_doc("stock", "stock", fields))
+    stock = models["Stock"]
+    base = models["SemanticDeclarativeBase"]
+    assert stock.metadata is base.metadata
+    assert stock.registry is base.registry
+    assert list(stock.__table__.columns.keys()) == ["id", *names]
+    table = base.sync_semantic_layer().tables["stock"]
+    units = next(column for column in table.columns if column.name == "units")
+    assert not units.synonyms
+    assert not units.is_time_dimension
+
+
+def test_time_dimension_follows_the_renamed_attribute(load_models):
+    document = _doc(
+        "events",
+        "events",
+        [_field("id"), _field("event-date", "Date"), _field("event_date")],
+    )
+    data = document.model_dump()
+    data["datasets"][0]["nonportable_extensions"] = [
+        {"vendor_name": "SEMANTIDO", "data": {"time_dimension": "event-date"}}
+    ]
+    _, models = load_models(OssieSemanticModel.model_validate(data))
+    layer = models["SemanticDeclarativeBase"].sync_semantic_layer()
+    table = layer.tables["events"]
+    assert table.time_dimension == "event_date_2"
+    assert models["Events"].event_date_2.property.columns[0].name == "event-date"
+    assert [c.name for c in table.columns if c.is_time_dimension] == ["event_date_2"]
+
+
+def test_column_attributes_are_scoped_to_each_dataset(load_models):
+    document = _doc("left", "left_table", [_field("id"), _field("a-b"), _field("a b")])
+    document.datasets.extend(
+        _doc("right", "right_table", [_field("id"), _field("a b")]).datasets
+    )
+    _, models = load_models(document)
+    assert list(models["Left"].__mapper__.column_attrs.keys()) == ["id", "a_b", "a_b_2"]
+    assert list(models["Right"].__mapper__.column_attrs.keys()) == ["id", "a_b"]
 
 
 def test_foreign_key_value_is_repr_escaped():
