@@ -87,6 +87,11 @@ _DOTTED_REF_RE = re.compile(
     r"(?<![\w.$])([A-Za-z_][A-Za-z0-9_]*)\.([A-Za-z_][A-Za-z0-9_]*)(?![\w.])"
 )
 
+# Only match the entire operand of a simple aggregate. A quoted field
+# may itself contain dots and escaped quotes.
+_AGG_FIELD_RE = re.compile(r'([A-Za-z_][A-Za-z0-9_]*)\.([^\W\d][\w$]*|"(?:""|[^"])+")')
+
+
 # A bare identifier that is not a function name or the head of a dotted reference.
 _BARE_NAME_RE = re.compile(r"(?<![\w.$\"])([A-Za-z_]\w*)(?![\w.])(?!\s*\()")
 _WINDOW_ARG_KEYWORDS = {"ALL", "DISTINCT", "FALSE", "NULL", "TRUE"}
@@ -285,6 +290,12 @@ def _convert_model(model, explicit_base_view, dialect):
     return files
 
 
+def _lookup_dimension(fields, key, scope, name):
+    if key in fields and fields[key] is None:
+        raise ConversionError(f"{scope}: field '{name}' has no usable expression")
+    return fields.get(key)
+
+
 def _convert_dataset(ds, vname, view_names, dialect):
     """Build one Omni view dict from an Ossie dataset. Returns (view, dims) where
     dims = {"cols": {column: dimension name}, "names": set of dimension names}
@@ -351,6 +362,17 @@ def _convert_dataset(ds, vname, view_names, dialect):
             col = expr.strip()
             col_to_dim[col] = None if col in col_to_dim else dname
 
+    # Keys and join endpoints compare field names case-insensitively. In
+    # SQL, regular declarations fold to uppercase and delimited names stay exact.
+    key_fields = {}
+    sql_fields = {}
+    for name in sorted(declared):
+        folded = name.casefold()
+        normalized = name.upper() if name.replace("$", "_").isidentifier() else name
+        if folded in key_fields or normalized in sql_fields:
+            raise ConversionError(f"{scope}: ambiguous field name '{name}'")
+        key_fields[folded] = sql_fields[normalized] = field_to_dim.get(name)
+
     # primary_key: mark the matching dimension (creating a hidden one for a key
     # column no field covers); a composite key becomes the view-level
     # custom_compound_primary_key_sql list of field names -- restored verbatim
@@ -362,9 +384,7 @@ def _convert_dataset(ds, vname, view_names, dialect):
     elif pk:
         pk_dims = []
         for col in pk:
-            if col in declared and col not in field_to_dim:
-                raise ConversionError(f"{scope}: key field '{col}' has no usable expression")
-            dname = field_to_dim.get(col) or col_to_dim.get(col)
+            dname = _lookup_dimension(key_fields, col.casefold(), scope, col) or col_to_dim.get(col)
             if dname is None:
                 dname = sanitize_name(col, f"{scope}: primary key column", taken)
                 taken.add(dname.lower())
@@ -382,7 +402,8 @@ def _convert_dataset(ds, vname, view_names, dialect):
     if ds.get("unique_keys"):
         # A unique key that merely restates the primary key (the same columns,
         # in any order) is redundant, not lost.
-        extra = [k for k in ds["unique_keys"] if set(k) != set(pk)]
+        primary = {c.casefold() for c in pk}
+        extra = [k for k in ds["unique_keys"] if {c.casefold() for c in k} != primary]
         if extra:
             _warn(scope, "unique_keys have no Omni home; dropped")
 
@@ -398,7 +419,7 @@ def _convert_dataset(ds, vname, view_names, dialect):
     return view, {"cols": col_to_dim, "names": set(dimensions),
                   "fields": field_to_dim,
                   "declared": declared,
-                  "unquoted": {n.lower(): field_to_dim.get(n) for n in declared}}
+                  "keys": key_fields, "sql": sql_fields}
 
 
 def _convert_field(field, dname, expr, fscope):
@@ -490,10 +511,12 @@ def _convert_relationship(rel, view_names, dims_by_view, imported=False):
     if "on_sql" in stash:
         entry["on_sql"] = stash["on_sql"]
     else:
-        source = dims_by_view[from_view]["fields"]
-        target = dims_by_view[to_view]["fields"]
+        def endpoint(view, field):
+            dim = _lookup_dimension(dims_by_view[view]["keys"], field.casefold(), scope, field)
+            return f"${{{view}.{dim or field}}}"
+
         entry["on_sql"] = " AND ".join(
-            f"${{{from_view}.{source.get(fc, fc)}}} = ${{{to_view}.{target.get(tc, tc)}}}"
+            f"{endpoint(from_view, fc)} = {endpoint(to_view, tc)}"
             for fc, tc in zip(from_cols, to_cols)
         )
     # Precedence: portable cardinality > stashed relationship_type > fresh
@@ -719,21 +742,20 @@ def _convert_metric(metric, resolve_base, view_names, dims_by_view, dialect,
         if func == "COUNT" and inner == "*":
             measure, target = {"aggregate_type": "count"}, None
         else:
-            dotted = _DOTTED_REF_RE.fullmatch(inner)
+            dotted = _AGG_FIELD_RE.fullmatch(inner)
             if dotted and dotted.group(1) in sanitized_views:
                 # AGG(view.name): a structured measure on that view. `name` may be
                 # a modeled field (referenced as ${name}) or a raw column covered
                 # by a field; only an unmodeled name stays a raw column ref.
                 vname, ref = dotted.group(1), dotted.group(2)
                 dims = dims_by_view[vname]
-                # This unquoted reference names a logical field first. A
-                # physical column of another field may have the same name.
-                fields = dims["unquoted"]
-                if ref.lower() in fields and fields[ref.lower()] is None:
-                    raise ConversionError(f"{scope}: field '{ref}' has no usable expression")
-                dim = fields.get(ref.lower()) or dims["cols"].get(ref)
-                measure = {"sql": "${" + dim + "}" if dim else ref,
-                           "aggregate_type": agg}
+                quoted = ref.startswith('"')
+                key = ref[1:-1].replace('""', '"') if quoted else ref.upper()
+                dim = _lookup_dimension(dims["sql"], key, scope, ref)
+                if not quoted:
+                    dim = dim or dims["cols"].get(ref)
+                raw = inner if quoted else ref
+                measure = {"sql": "${" + dim + "}" if dim else raw, "aggregate_type": agg}
                 target = vname
             elif not referenced:
                 # AGG over the base view's own columns (bare or computed).

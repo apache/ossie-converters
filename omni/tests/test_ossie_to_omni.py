@@ -65,6 +65,66 @@ def test_declared_field_wins_over_another_dimensions_column(reverse, ref):
     assert view["dimensions"]["tax"] == {"sql": "amount"}
 
 
+@pytest.mark.parametrize("field,ref,expected", [
+    ("straße", "STRASSE", "stra_e"),
+    ("straße", "straße", "stra_e"),
+    ("amount", '"AMOUNT"', "amount"),
+    ("Net.Amount", '"Net.Amount"', "net_amount"),
+    ('order"id', '"order""id"', "order_id"),
+])
+def test_aggregate_resolves_sql_identifiers_before_sanitizing(field, ref, expected):
+    files = export(minimal(datasets=[{
+        "name": "orders", "source": "sch.orders",
+        "fields": [_field(field, "tax"), _field("tax", "STRASSE")],
+    }], metrics=[{"name": "total", "expression": {"sql": f"SUM(orders.{ref})"}}]))
+    view = parse(files["views/orders.view.yaml"])
+    assert view["measures"]["total"]["sql"] == "${" + expected + "}"
+    assert view["dimensions"][expected]["sql"] == "tax"
+
+
+def test_quoted_lowercase_name_does_not_bind_to_a_regular_field():
+    files = export(minimal(metrics=[{
+        "name": "total", "expression": {"sql": 'SUM(orders."amount")'}}]))
+    assert parse(files["views/orders.view.yaml"])["measures"]["total"]["sql"] == 'orders."amount"'
+
+
+def test_primary_key_matches_the_declared_field_case_insensitively():
+    files = export(minimal(datasets=[{
+        "name": "orders", "source": "sch.orders", "primary_key": ["AMOUNT"],
+        "fields": [_field("amount", "tax"), _field("tax", "AMOUNT")],
+    }]))
+    dims = parse(files["views/orders.view.yaml"])["dimensions"]
+    assert dims["amount"]["primary_key"]
+    assert "primary_key" not in dims["tax"]
+
+
+def test_join_uses_case_insensitive_field_names_on_both_sides():
+    files = export(minimal(datasets=[
+        {"name": "orders", "source": "sch.orders", "fields": [_field("amount", "tax")]},
+        {"name": "users", "source": "sch.users", "fields": [_field("id", "raw_id")]},
+    ], relationships=[{"name": "buyer", "from": "orders", "to": "users",
+                       "from_columns": ["AMOUNT"], "to_columns": ["ID"]}]))
+    assert parse(files["relationships.yaml"])[0]["on_sql"] == "${orders.amount} = ${users.id}"
+
+
+def test_casefold_collision_cannot_pick_a_field_by_declaration_order():
+    fields = [_field("straße", "tax"), _field("strasse", "amount")]
+    with pytest.raises(ConversionError, match="ambiguous field name"):
+        export(minimal(datasets=[{
+            "name": "orders", "source": "sch.orders", "fields": fields,
+        }]))
+
+
+def test_case_variant_of_a_primary_key_is_not_an_extra_unique_key():
+    model = minimal(datasets=[{
+        "name": "orders", "source": "sch.orders", "fields": [_field("amount")],
+        "primary_key": ["AMOUNT"], "unique_keys": [["amount"]],
+    }])
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        convert_ossie_to_omni(model)
+
+
 def test_legacy_column_fallback_requires_a_unique_dimension():
     fields = [_field("first", "raw"), _field("second", "raw"), _field("third", "other")]
     files = export(minimal(datasets=[{
