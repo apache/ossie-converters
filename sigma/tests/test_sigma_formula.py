@@ -80,8 +80,9 @@ from ossie_sigma.sigma_formula import (
         ('Contains([Name], "a")', "T", "\"Name\" LIKE '%' || 'a' || '%'"),
         ("Concat([A], [B])", "T", '"A" || "B"'),
         ("2 ^ 3", "T", "POWER(2, 3)"),
-        ('DateAdd([D], 3, "day")', "T", "DATE_ADD(\"D\", 3, 'DAY')"),
-        ('DateDiff([Start], [End], "month")', "T", 'DATEDIFF("End", "Start", MONTH)'),
+        ('DateAdd("day", 3, [D])', "T", 'DATEADD(DAY, 3, "D")'),
+        ('DateAdd("month", -1, [D])', "T", 'DATEADD(MONTH, -1, "D")'),
+        ('Max(DateAdd("hour", 2, [D]))', "T", 'MAX(DATEADD(HOUR, 2, "D"))'),
         ("If([A] = [B], Null(), [A])", "T", 'CASE WHEN "A" = "B" THEN NULL ELSE "A" END'),
         # Sigma's If() returns Null when the else argument is omitted.
         ("If([A] > 0, [B])", "T", 'CASE WHEN "A" > 0 THEN "B" END'),
@@ -259,8 +260,15 @@ def test_reverse_median_refuses_distinct_and_window_modifiers():
         "RunningSum([Amount])",
         "Rank([Amount])",
         "SomeUnknownFunction([X])",
-        # A date part Sigma accepts but SQL has no unit keyword for.
-        'DateAdd([D], 1, "fortnight")',
+        # Not a unit of Sigma's DateAdd().
+        'DateAdd("fortnight", 1, [D])',
+        # Sigma's DateAdd() takes the unit first.
+        'DateAdd([D], 1, "day")',
+        # Sigma truncates a decimal amount; an engine may round it.
+        'DateAdd("day", 1.5, [D])',
+        'DateAdd("day", [N], [D])',
+        # Sigma does not document whether DateDiff() counts boundaries, as DATEDIFF does.
+        'DateDiff("month", [Start], [End])',
         # Arities the mapping does not claim to cover.
         "Left([Name])",
         "If([A])",
@@ -288,6 +296,41 @@ def test_untranslatable_functions_return_none(formula):
 def test_unparseable_formulas_raise(formula):
     with pytest.raises(FormulaParseError):
         parse_formula(formula)
+
+
+@pytest.mark.parametrize("unit", ["year", "quarter", "month", "week", "day", "hour", "minute", "second"])
+def test_dateadd_round_trips_through_portable_sql(unit):
+    formula = f'DateAdd("{unit}", -7, [D])'
+    sql = to_ansi_sql(parse_formula(formula))
+    assert sql == f'DATEADD({unit.upper()}, -7, "D")'
+    assert sql_to_sigma_formula(sql) == formula
+
+
+@pytest.mark.parametrize(
+    ("sql", "dialect"),
+    [
+        ("DATEADD(day, 7, d)", "snowflake"),
+        ("DATEADD(day, 7, d)", "databricks"),
+        ("DATE_ADD(d, INTERVAL 7 DAY)", "bigquery"),
+    ],
+)
+def test_warehouse_dateadd_becomes_sigma_dateadd(sql, dialect):
+    assert sql_to_sigma_formula(sql, dialect=dialect) == 'DateAdd("day", 7, [d])'
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "DATEADD(day, n, d)",
+        "DATEADD(day, 1.5, d)",
+        "DATEADD(fortnight, 1, d)",
+        'DATEADD("day", 1, d)',
+        "DATEADD(t.day, 1, d)",
+        "DATEADD(day, 1)",
+    ],
+)
+def test_dateadd_without_a_sigma_equivalent_is_not_translated(sql):
+    assert sql_to_sigma_formula(sql) is None
 
 
 def test_is_plain_column_ref():

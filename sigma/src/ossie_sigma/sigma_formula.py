@@ -333,6 +333,38 @@ def column_references(formula: str) -> list[ColumnRef]:
 # SQL rendering (Sigma AST -> sqlglot AST -> SQL text)
 # --------------------------------------------------------------------------
 
+# The units of Sigma's DateAdd(), which are also parts of the spec's DATEADD.
+_DATE_ADD_UNITS = frozenset({"year", "quarter", "month", "week", "day", "hour", "minute", "second"})
+
+
+def _build_portable_dateadd(args: list[exp.Expression]) -> exp.Expression:
+    part = args[0] if len(args) == 3 else None
+    if (
+        isinstance(part, exp.Column)
+        and len(part.parts) == 1
+        and not part.this.args.get("quoted")
+        and part.name.lower() in _DATE_ADD_UNITS
+    ):
+        return exp.DateAdd(this=args[2], expression=args[1], unit=exp.var(part.name.upper()))
+    return exp.Anonymous(this="DATEADD", expressions=args)
+
+
+class PortableSQL(Dialect):
+    """SQLGlot's generic grammar with the spec's ``DATEADD(part, amount, date)``.
+
+    The generic reader leaves DATEADD unparsed, and the generic writer emits
+    ``DATE_ADD(date, amount, 'PART')``.
+    """
+
+    class Parser(sqlglot.Parser):
+        FUNCTIONS = {**sqlglot.Parser.FUNCTIONS, "DATEADD": _build_portable_dateadd}
+
+    class Generator(sqlglot.Generator):
+        TRANSFORMS = {
+            **sqlglot.Generator.TRANSFORMS,
+            exp.DateAdd: lambda self, e: self.func("DATEADD", e.args.get("unit"), e.expression, e.this),
+        }
+
 
 class _NotTranslatable(Exception):
     pass
@@ -520,18 +552,16 @@ def _build_string_slice(
     raise _NotTranslatable(f"Unsupported arity for {name}: {len(args)} args")
 
 
-_DATE_PART_UNITS = frozenset(
-    {"year", "quarter", "month", "week", "day", "hour", "minute", "second", "millisecond"}
-)
+def _is_whole_number(node: exp.Expression) -> bool:
+    """Whether *node* is an integer literal, optionally negated.
 
-
-def _date_part_unit(node: FormulaNode) -> exp.Expression:
-    """Turn Sigma's trailing ``"day"``-style date-part argument into a SQL unit keyword."""
-    if isinstance(node, Literal) and node.kind == "string":
-        unit = str(node.value).lower().rstrip("s")
-        if unit in _DATE_PART_UNITS:
-            return exp.var(unit.upper())
-    raise _NotTranslatable(f"Unsupported date part: {node!r}")
+    Sigma truncates a decimal DateAdd() amount, while engines may round it, so
+    an amount whose value is not known here is not translated.
+    """
+    if isinstance(node, exp.Neg):
+        node = node.this
+    # BigQuery's INTERVAL 7 DAY is parsed with its amount as the string '7'.
+    return isinstance(node, exp.Literal) and node.this.isascii() and node.this.isdigit()
 
 
 def _build_call(node: FuncCall, dataset_alias: Optional[str]) -> exp.Expression:
@@ -631,13 +661,18 @@ def _build_call(node: FuncCall, dataset_alias: Optional[str]) -> exp.Expression:
     if name in _EXTRACT_PARTS and len(args) == 1:
         return exp.Extract(this=exp.var(_EXTRACT_PARTS[name]), expression=built[0])
 
-    # Sigma passes the date part as a trailing string literal: DateAdd(d, n, "day"),
-    # DateDiff(start, end, "day"). SQL wants it as an unquoted unit keyword.
-    if name in ("dateadd", "datediff") and len(args) == 3:
-        unit = _date_part_unit(args[2])
-        if name == "dateadd":
-            return exp.DateAdd(this=built[0], expression=built[1], unit=unit)
-        return exp.DateDiff(this=built[1], expression=built[0], unit=unit)
+    if name == "dateadd" and len(args) == 3:
+        # DateAdd("day", 7, [Date]): the unit is a string literal and comes first.
+        unit = args[0]
+        if not (
+            isinstance(unit, Literal)
+            and unit.kind == "string"
+            and str(unit.value).lower() in _DATE_ADD_UNITS
+        ):
+            raise _NotTranslatable(f"Unsupported DateAdd() unit: {unit!r}")
+        if not _is_whole_number(built[1]):
+            raise _NotTranslatable("DateAdd() amount must be a whole-number literal")
+        return exp.DateAdd(this=built[2], expression=built[1], unit=exp.var(str(unit.value).upper()))
 
     if name in _DIRECT_FUNCTIONS:
         return exp.func(_DIRECT_FUNCTIONS[name], *built)
@@ -665,7 +700,7 @@ _REVERSE_EXTRACT_PARTS = {v: k.capitalize() for k, v in _EXTRACT_PARTS.items()}
 
 
 def sql_to_sigma_formula(
-    sql: str, dataset_alias: Optional[str] = None, *, dialect: str | type[Dialect] | None = Dialect,
+    sql: str, dataset_alias: Optional[str] = None, *, dialect: str | type[Dialect] | None = PortableSQL,
     source_alias: Optional[str] = None,
     modeled_fields: Optional[set[str]] = None,
     modeled_dependencies: Optional[set[str]] = None,
@@ -881,6 +916,16 @@ def _render_sql_node(
         if node.to.is_type(*exp.DataType.FLOAT_TYPES) and not node.to.expressions:
             return f"Number({_render_sql_node(node.this, dataset_alias, source_alias)})"
 
+    # Databricks DATEADD is parsed as exp.TimestampAdd.
+    if isinstance(node, (exp.DateAdd, exp.TimestampAdd)):
+        unit, amount = node.args.get("unit"), node.expression
+        if not isinstance(unit, exp.Var) or unit.name.lower() not in _DATE_ADD_UNITS:
+            raise _NotTranslatable("Unsupported DATEADD part")
+        if not _is_whole_number(amount):
+            raise _NotTranslatable("DATEADD amount must be a whole-number literal")
+        count = f"-{amount.this.this}" if isinstance(amount, exp.Neg) else amount.this
+        return f'DateAdd("{unit.name.lower()}", {count}, {_render_sql_node(node.this, dataset_alias, source_alias)})'
+
     if isinstance(node, exp.CurrentDate):
         return "Today()"
     if isinstance(node, exp.CurrentTimestamp):
@@ -914,8 +959,10 @@ def to_sqlglot(node: FormulaNode, dataset_alias: Optional[str] = None) -> Option
         return None
 
 
-def to_sql(node: FormulaNode, dataset_alias: Optional[str] = None, dialect: str = "") -> Optional[str]:
-    """Render *node* as SQL in *dialect* (sqlglot's ANSI-closest generator by default),
+def to_sql(
+    node: FormulaNode, dataset_alias: Optional[str] = None, dialect: str | type[Dialect] = PortableSQL
+) -> Optional[str]:
+    """Render *node* as SQL in *dialect* (:class:`PortableSQL` by default),
     or return ``None`` if it uses a construct with no portable SQL equivalent (e.g. a
     table-calculation function like ``RunningSum`` that depends on UI-configured
     partition/order context Sigma does not pass as formula arguments).

@@ -31,6 +31,7 @@ from ossie_sigma.sigma_formula import (
     FormulaNode,
     FormulaParseError,
     FuncCall,
+    PortableSQL,
     UnaryOp,
     parse_formula,
     to_ansi_sql,
@@ -164,9 +165,9 @@ def sigma_dialect_text(expression: OssieExpression) -> Optional[str]:
     return None
 
 
-# SQLGlot has no ANSI dialect. Select the generic reader explicitly for portable SQL.
+# SQLGlot has no ANSI dialect, so portable SQL uses the generic reader with the spec's DATEADD.
 SQL_DIALECT_READERS = {
-    OssieDialect.ANSI_SQL: Dialect,
+    OssieDialect.ANSI_SQL: PortableSQL,
     OssieDialect.DATABRICKS: "databricks",
     OssieDialect.SNOWFLAKE: "snowflake",
     OssieDialect.BIGQUERY: "bigquery",
@@ -189,7 +190,7 @@ def preferred_sql_expression(
 
 
 def infer_single_dataset_qualifier(
-    sql: str, dataset_names: set[str], *, dialect: str | type[Dialect] | None = Dialect
+    sql: str, dataset_names: set[str], *, dialect: str | type[Dialect] | None = PortableSQL
 ) -> Optional[str]:
     """Return the sole known dataset referenced by *sql*'s qualified columns, if unambiguous.
 

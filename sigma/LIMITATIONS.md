@@ -129,6 +129,16 @@ because it rounds to a scale (`DECIMAL` and `NUMBER` default to scale 0). `Int(x
 translates to `FLOOR(x)`: Sigma's `Int()` rounds down (`Int(-3.2)` is `-4`), which is not
 what `CAST(x AS INT)` does. Date casts are not mapped yet.
 
+`DateAdd("day", 7, d)` translates to `DATEADD(DAY, 7, d)` and back, for the units `year`,
+`quarter`, `month`, `week`, `day`, `hour`, `minute` and `second`. The amount must be a
+whole-number literal: Sigma truncates a decimal amount and an engine may round it, so a
+column or calculated amount is not mapped. See Sigma's
+[DateAdd](https://help.sigmacomputing.com/docs/dateadd) reference.
+
+`DateDiff("month", a, b)` is not mapped. The spec's `DATEDIFF` counts the boundaries
+crossed, and Sigma's [DateDiff](https://help.sigmacomputing.com/docs/datediff) reference
+does not say whether it does the same.
+
 ### Median and percentile limits
 
 `Median(x)` emits `PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY x)`.
