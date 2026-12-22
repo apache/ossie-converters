@@ -130,7 +130,8 @@ def _extension(payload: dict) -> OssieNonportableExtension:
     return OssieNonportableExtension(vendor_name=VENDOR_NAME, data=payload)
 
 
-def _ansi(expression: str) -> OssieExpression:
+def _column_expression(name: str) -> OssieExpression:
+    expression = '"' + name.replace('"', '""') + '"'
     return OssieExpression(
         nonportable_dialects=[
             OssieDialectExpression(dialect=OssieDialect.ANSI_SQL, expression=expression)
@@ -166,7 +167,7 @@ def _column_to_field(column: Column) -> OssieField:
 
     return OssieField(
         name=column.name,
-        expression=_ansi(column.name),
+        expression=_column_expression(column.name),
         dimension=OssieDimension(is_time=True) if column.is_time_dimension else None,
         datatype=_ossie_datatype(column.data_type),
         description=column.description or None,

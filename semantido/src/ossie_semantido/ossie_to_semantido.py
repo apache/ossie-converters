@@ -157,6 +157,10 @@ def _parse_source(source: str) -> tuple[str, Optional[str]]:
     return table, schema
 
 
+_IDENTIFIER = r'(?:[a-zA-Z_][a-zA-Z_0-9]*|"(?:[^"]|"")+"|`(?:[^`]|``)+`)'
+_COLUMN_REFERENCE = re.compile(rf"(?:{_IDENTIFIER}\s*\.\s*)*({_IDENTIFIER})")
+
+
 def _is_plain_column_ref(field: OssieField) -> bool:
     """True when the field's expression is just a reference to its column.
 
@@ -175,7 +179,14 @@ def _is_plain_column_ref(field: OssieField) -> bool:
     )
     if expression is None:
         return False
-    token = expression.strip().split(".")[-1].strip().strip('"').strip("`")
+    # A dot inside a delimited identifier is part of the column name.
+    match = _COLUMN_REFERENCE.fullmatch(expression.strip())
+    if not match:
+        return False
+    token = match.group(1)
+    if token[0] in ('"', "`"):
+        quote = token[0]
+        token = token[1:-1].replace(quote * 2, quote)
     return token == field.name
 
 

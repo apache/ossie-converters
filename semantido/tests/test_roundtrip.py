@@ -23,7 +23,9 @@ from sqlalchemy import Column, ForeignKey, Integer, String, UniqueConstraint
 from sqlalchemy.orm import DeclarativeBase
 
 from semantido import ConceptRegistry, SemanticBase, semantic_table
+from semantido.generators import semantic_layer
 from ossie_semantido.constants import VENDOR_NAME
+from ossie_semantido.converter_issues import ConverterIssueType
 from ossie_semantido.ossie_to_semantido import ossie_to_semantido_source
 from ossie_semantido.semantido_to_ossie import semantic_layer_to_ossie
 
@@ -136,3 +138,33 @@ def test_generated_module_executes_and_resyncs():
     assert table.unique_keys == [["primary_isin"]]
     assert {c.name: c.concept for c in table.columns}["primary_isin"] == "isin"
     assert layer.concept_registry.concepts["figi"].grain == "listing"
+
+
+def test_physical_column_names_survive_as_ansi_identifiers():
+    expected = {
+        "id": '"id"',
+        "current_date": '"current_date"',
+        "order": '"order"',
+        "GrossWeight": '"GrossWeight"',
+        "grossweight": '"grossweight"',
+        "gross.weight": '"gross.weight"',
+        'net"weight': '"net""weight"',
+    }
+    table = semantic_layer.Table(
+        name="parcel",
+        description="One row per parcel.",
+        primary_key=["id"],
+        columns=[
+            semantic_layer.Column(name, "INTEGER", name, semantic_layer.PrivacyLevel.PUBLIC)
+            for name in expected
+        ],
+    )
+    layer = semantic_layer.SemanticLayer(tables={table.name: table})
+    document = semantic_layer_to_ossie(layer, model_name="shipping").output
+    fields = document.datasets[0].fields
+    assert {f.name: f.expression.nonportable_dialects[0].expression for f in fields} == expected
+    result = ossie_to_semantido_source(document)
+    assert not any(i.issue_type == ConverterIssueType.NON_ANSI_EXPRESSION_DROPPED for i in result.issues)
+    namespace = {}
+    exec(compile(result.output, "<generated>", "exec"), namespace)  # noqa: S102
+    assert list(namespace["Parcel"].__table__.columns.keys()) == list(expected)
