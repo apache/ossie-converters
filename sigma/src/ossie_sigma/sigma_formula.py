@@ -441,6 +441,41 @@ def _case(cond: exp.Expression, then: exp.Expression, otherwise: Optional[exp.Ex
     return exp.Case(ifs=[exp.If(this=cond, true=then)], default=otherwise)
 
 
+_LIKE_ESCAPE = "!"
+
+
+def _text_search(
+    text: exp.Expression, search: exp.Expression, *, prefix: str = "", suffix: str = ""
+) -> exp.Expression:
+    """Build ``text LIKE prefix || search || suffix`` with *search* matched literally.
+
+    Sigma's Contains(), StartsWith(), and EndsWith() look for the exact text, and only
+    its Like() reads ``%`` and ``_`` as wildcards, so both are escaped here. A literal
+    without them needs no ESCAPE clause. A column is escaped when the SQL runs.
+    """
+    if isinstance(search, exp.Literal):
+        value = search.this
+        if "%" in value or "_" in value:
+            for char in (_LIKE_ESCAPE, "%", "_"):
+                value = value.replace(char, _LIKE_ESCAPE + char)
+            # One literal, so that sqlglot can also render it for BigQuery, which has no ESCAPE.
+            like = exp.Like(this=text, expression=exp.Literal.string(prefix + value + suffix))
+            return exp.Escape(this=like, expression=exp.Literal.string(_LIKE_ESCAPE))
+        escaped = False
+    else:
+        for char in (_LIKE_ESCAPE, "%", "_"):
+            search = exp.func(
+                "REPLACE", search, exp.Literal.string(char), exp.Literal.string(_LIKE_ESCAPE + char)
+            )
+        escaped = True
+    parts = [exp.Literal.string(prefix)] if prefix else []
+    parts.append(search)
+    if suffix:
+        parts.append(exp.Literal.string(suffix))
+    like = exp.Like(this=text, expression=_concat(*parts))
+    return exp.Escape(this=like, expression=exp.Literal.string(_LIKE_ESCAPE)) if escaped else like
+
+
 def _within_group(
     percentile: exp.Expression, value: exp.Expression, *, discrete: bool = False
 ) -> exp.Expression:
@@ -518,41 +553,6 @@ def _build_string_slice(
     if name in ("mid", "substring") and len(args) == 2:
         return exp.Substring(this=text, start=_build_node(args[1], dataset_alias))
     raise _NotTranslatable(f"Unsupported arity for {name}: {len(args)} args")
-
-
-_LIKE_ESCAPE = "!"
-
-
-def _text_search(
-    text: exp.Expression, search: exp.Expression, *, prefix: str = "", suffix: str = ""
-) -> exp.Expression:
-    """Build ``text LIKE prefix || search || suffix`` with *search* matched literally.
-
-    Sigma's Contains(), StartsWith(), and EndsWith() look for the exact text, and only
-    its Like() reads ``%`` and ``_`` as wildcards, so both are escaped here. A literal
-    without them needs no ESCAPE clause. A column is escaped when the SQL runs.
-    """
-    if isinstance(search, exp.Literal):
-        value = search.this
-        if "%" in value or "_" in value:
-            for char in (_LIKE_ESCAPE, "%", "_"):
-                value = value.replace(char, _LIKE_ESCAPE + char)
-            # One literal, so that sqlglot can also render it for BigQuery, which has no ESCAPE.
-            like = exp.Like(this=text, expression=exp.Literal.string(prefix + value + suffix))
-            return exp.Escape(this=like, expression=exp.Literal.string(_LIKE_ESCAPE))
-        escaped = False
-    else:
-        for char in (_LIKE_ESCAPE, "%", "_"):
-            search = exp.func(
-                "REPLACE", search, exp.Literal.string(char), exp.Literal.string(_LIKE_ESCAPE + char)
-            )
-        escaped = True
-    parts = [exp.Literal.string(prefix)] if prefix else []
-    parts.append(search)
-    if suffix:
-        parts.append(exp.Literal.string(suffix))
-    like = exp.Like(this=text, expression=_concat(*parts))
-    return exp.Escape(this=like, expression=exp.Literal.string(_LIKE_ESCAPE)) if escaped else like
 
 
 _DATE_PART_UNITS = frozenset(
