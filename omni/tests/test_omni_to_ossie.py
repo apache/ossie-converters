@@ -479,3 +479,22 @@ def test_compound_key_can_use_an_unambiguous_legacy_column():
     restored = convert_ossie_to_omni(dump_yaml(model))
     assert parse(restored["views/orders.view.yaml"])["custom_compound_primary_key_sql"] == [
         "id", "line_no"]
+
+
+@pytest.mark.parametrize("operand,field", [("amount", "tax"), ("${amount}", "amount")])
+def test_raw_column_and_field_reference_are_distinct_operands(operand, field):
+    files = minimal_files(dimensions={"amount": {"sql": "tax"}, "tax": {"sql": "amount"}},
+                          measures={"total": {"aggregate_type": "sum", "sql": operand}})
+    model = imp(files)
+    assert expr_of(model["metrics"][0]) == f"SUM(orders.{field})"
+    restored = convert_ossie_to_omni(dump_yaml(model))
+    assert parse(restored["views/orders.view.yaml"])["measures"]["total"]["sql"] == operand
+
+
+def test_raw_column_shadowed_by_a_computed_dimension_stays_raw():
+    files = minimal_files(dimensions={"d0": {}, "d2": {"sql": "${d0} + 1"}},
+                          measures={"m0": {"aggregate_type": "min", "sql": "d2"}})
+    with pytest.warns(UserWarning, match="shadowed by a dimension"):
+        model = convert_omni_to_ossie(files)
+    restored = convert_ossie_to_omni(model)
+    assert parse(restored["views/orders.view.yaml"])["measures"]["m0"]["sql"] == "d2"

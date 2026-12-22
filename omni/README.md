@@ -143,7 +143,10 @@ unrecognized files).
 Keys and join endpoints refer to declared fields. A simple aggregate over a
 qualified field uses its dimension even when another dimension reads a physical
 column with that name. For legacy keys and aggregates, a physical column alone
-selects a dimension only when the match is unique.
+selects a dimension only when the match is unique. Import keeps a bare column
+distinct from a dimension reference. If a dimension shadows the column and
+there is no unique matching field, import warns and preserves the original
+measure for re-export.
 
 **Expression dialects.** Omni runs SQL on the model's database connection.
 Import emits `ANSI_SQL`. Export first uses an exact `--dialect` match (or

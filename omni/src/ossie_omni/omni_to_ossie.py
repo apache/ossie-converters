@@ -213,8 +213,10 @@ def convert_omni_to_ossie(files, model_name=None, topic=None):
         model["ai_context"] = ai
 
     datasets = []
+    columns = {}
     for vname, view in views.items():
-        datasets.append(_convert_view(vname, view, view_meta[vname]))
+        dataset, columns[vname] = _convert_view(vname, view, view_meta[vname])
+        datasets.append(dataset)
     model["datasets"] = datasets
 
     # A join Ossie cannot represent -- one touching a view with no Ossie dataset (a
@@ -248,7 +250,7 @@ def convert_omni_to_ossie(files, model_name=None, topic=None):
         model["relationships"] = relationships
 
     base_view = mapped_topic.get("base_view")
-    metrics = _convert_measures(views, relationships, base_view)
+    metrics = _convert_measures(views, relationships, base_view, columns)
     if metrics:
         model["metrics"] = metrics
 
@@ -341,7 +343,8 @@ def _convert_view(vname, view, meta):
         dim = dim or {}
         field, col = _convert_dimension(vname, dname, dim)
         fields.append(field)
-        by_column.setdefault(col, []).append(dname)
+        if col is not None:
+            by_column.setdefault(col, []).append(dname)
         if dim.get("primary_key"):
             pk_cols.append(dname)
     # Resolve each entry once. Chaining substitutions can turn two distinct
@@ -386,13 +389,13 @@ def _convert_view(vname, view, meta):
     if extras:
         stash["view_extras"] = extras
     write_stash(ds, stash)
-    return ds
+    return ds, by_column
 
 
 def _convert_dimension(vname, dname, dim):
     """Build one Ossie field from an Omni dimension. Returns (field, column) where
     `column` is the underlying column used for key resolution (the translated
-    expression when it is a bare column, else the dimension name)."""
+    expression when it is a bare column, else None)."""
     scope = f"dimension '{vname}.{dname}'"
     stash = {}
 
@@ -443,7 +446,7 @@ def _convert_dimension(vname, dname, dim):
         stash[key] = value
 
     write_stash(field, stash)
-    column = expr.strip() if is_simple_identifier(expr) else dname
+    column = expr.strip() if is_simple_identifier(expr) else None
     return field, column
 
 
@@ -540,7 +543,7 @@ def _convert_relationship(entry, index, views):
     return rel
 
 
-def _convert_measures(views, relationships, base_view):
+def _convert_measures(views, relationships, base_view, columns):
     """Turn every view's measures into Ossie model-level metrics.
 
     A metric name is the measure name when globally unique, else
@@ -570,11 +573,12 @@ def _convert_measures(views, relationships, base_view):
                     f"colliding measures in Omni")
             seen.add(metric_name)
             metrics.append(
-                _convert_measure(vname, mname, metric_name, measure, effective_base))
+                _convert_measure(vname, mname, metric_name, measure, effective_base,
+                                 columns[vname], view.get("dimensions") or {}))
     return metrics
 
 
-def _convert_measure(vname, mname, metric_name, measure, effective_base):
+def _convert_measure(vname, mname, metric_name, measure, effective_base, columns, dims):
     scope = f"measure '{vname}.{mname}'"
     stash = {}
 
@@ -607,6 +611,19 @@ def _convert_measure(vname, mname, metric_name, measure, effective_base):
             raise ConversionError(f"{scope}: aggregate_type '{agg}' requires sql")
         else:
             inner = _measure_operand(vname, str(sql))
+            if is_simple_identifier(sql):
+                # A bare operand is physical. ${name} is a dimension reference.
+                # Keep the spelling when export would introduce a reference.
+                raw = sql.strip()
+                matches = columns.get(raw, [])
+                if matches or raw in dims:
+                    reconstructible = False
+                if len(matches) == 1:
+                    inner = f"{vname}.{matches[0]}"
+                elif raw in dims:
+                    _warn(scope, f"raw column '{raw}' is shadowed by a dimension and has "
+                                 "no unique field; original measure preserved in "
+                                 "nonportable_extensions")
             if agg == "count_distinct":
                 expr = f"COUNT(DISTINCT {inner})"
             else:
