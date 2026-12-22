@@ -28,6 +28,7 @@ import sys
 from pathlib import Path
 
 import yaml
+from pydantic import ValidationError
 
 from ossie import OssieSemanticModel
 from ossie_wisdom.converter_issues import ConverterIssueType
@@ -77,11 +78,29 @@ def _cmd_wisdom_to_ossie(args: argparse.Namespace) -> None:
     print(f"Written to {output_path}", file=sys.stderr)
 
 
+def _read_model(path: Path) -> OssieSemanticModel:
+    try:
+        raw = yaml.safe_load(path.read_text(encoding="utf-8"))
+    except (OSError, yaml.YAMLError, ValueError) as exc:
+        print(f"Error: cannot read {path}: {exc}", file=sys.stderr)
+        raise SystemExit(1) from exc
+    try:
+        return OssieSemanticModel.model_validate(raw, by_alias=True, by_name=False)
+    except ValidationError as exc:
+        first = exc.errors(include_input=False, include_url=False)[0]
+        loc, message = first["loc"], first["msg"]
+        if len(loc) > 3 and loc[0] == "datasets" and loc[2] == "source":
+            loc, message = loc[:3], "expected a non-empty string or a table source"
+        location = ".".join(map(str, loc)) or "document"
+        print(f"Error: {path}: {location}: {message}", file=sys.stderr)
+        raise SystemExit(1) from exc
+
+
 def _cmd_ossie_to_wisdom(args: argparse.Namespace) -> None:
     input_path = Path(args.input)
     output_path = Path(args.output)
 
-    document = OssieSemanticModel.model_validate(yaml.safe_load(input_path.read_text()))
+    document = _read_model(input_path)
     result = OssieToWisdomConverter().convert(document)
 
     _print_issues(result)
