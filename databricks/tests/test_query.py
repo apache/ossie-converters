@@ -524,6 +524,34 @@ def test_model_metric_aggregates_fields():
         compile_ossie_wide_table_query(model, {"metrics": ["wrong"]})
 
 
+def test_structured_source_on_an_intermediate_dataset():
+    model, _, _ = _case(CASES[0])
+    model["datasets"].append(
+        {
+            "name": "regions",
+            "source": "retail.regions",
+            "primary_key": ["region"],
+            "fields": [{"name": "region", "expression": {"sql": "region"}}],
+        }
+    )
+    model["relationships"].append(
+        {
+            "name": "customers_to_regions",
+            "from": "customers",
+            "to": "regions",
+            "from_columns": ["region"],
+            "to_columns": ["region"],
+        }
+    )
+    query = {"dimensions": ["regions.region"], "metrics": ["orders.total_revenue"]}
+    customers = next(d for d in model["datasets"] if d["name"] == "customers")
+    customers["source"] = {"kind": "table", "identifier": ["retail", "customers"]}
+
+    # Neither the metric nor the dimension names customers, but the join reads it.
+    with pytest.raises(ConversionError, match="Dataset 'customers' requires a source string"):
+        compile_ossie_wide_table_query(model, query)
+
+
 def test_query_source():
     """A dataset that the query reads has a table, a view or a metric view as its source."""
     model, _, _ = _case(CASES[0])
