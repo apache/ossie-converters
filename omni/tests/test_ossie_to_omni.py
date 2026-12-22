@@ -118,7 +118,7 @@ def test_casefold_collision_cannot_pick_a_field_by_declaration_order():
 def test_case_variant_of_a_primary_key_is_not_an_extra_unique_key():
     model = minimal(datasets=[{
         "name": "orders", "source": "sch.orders", "fields": [_field("amount")],
-        "primary_key": ["AMOUNT"], "unique_keys": [["amount"]],
+        "primary_key": ["AMOUNT"], "unique_keys": [["Amount"]],
     }])
     with warnings.catch_warnings():
         warnings.simplefilter("error")
