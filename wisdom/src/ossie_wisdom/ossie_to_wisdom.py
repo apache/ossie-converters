@@ -64,6 +64,10 @@ def _stable_id(prefix: str, value: str) -> str:
     return f"{prefix}_{hashlib.md5(value.encode('utf-8'), usedforsecurity=False).hexdigest()}"
 
 
+class UnsupportedSourceError(ValueError):
+    """A dataset source cannot be represented in a Wisdom export."""
+
+
 class OssieToWisdomConverter:
     """Converts an Ossie Document into a wisdom domain export dict."""
 
@@ -209,7 +213,7 @@ class OssieToWisdomConverter:
         ref = zsheet_refs[dataset.name]
         ref_lite = {"uuid": ref["uuid"], "name": ref["name"]}
         if not isinstance(dataset.source, str):
-            raise ValueError(f"Dataset {dataset.name!r} requires a source string for Wisdom export")
+            raise UnsupportedSourceError(f"Dataset {dataset.name!r} requires a source string for Wisdom export")
         database, schema, table = self._split_source(dataset.source)
 
         columns: List[dict] = []

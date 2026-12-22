@@ -734,3 +734,22 @@ def test_export_rejects_structured_source(ossie_document, parts):
     with pytest.raises(ValueError) as error:
         OssieToWisdomConverter().convert(document)
     assert str(error.value) == f"Dataset {document.datasets[-1].name!r} requires a source string for Wisdom export"
+
+
+def test_cli_reports_structured_source_before_writing(ossie_document, tmp_path, monkeypatch, capsys):
+    from ossie_wisdom.cli import main
+
+    raw = ossie_document.model_dump(mode="json", by_alias=True, exclude_none=True)
+    dataset = raw["datasets"][-1]
+    dataset["source"] = {"kind": "table", "identifier": ["public", "orders"]}
+    src = tmp_path / "model.yaml"
+    src.write_text(json.dumps(raw), encoding="utf-8")
+    out = tmp_path / "domain.json"
+    out.write_text("original", encoding="utf-8")
+    monkeypatch.setattr("sys.argv", ["ossie-wisdom", "ossie-to-wisdom", "-i", str(src), "-o", str(out)])
+
+    with pytest.raises(SystemExit) as error:
+        main()
+    assert error.value.code == 1
+    assert f"Dataset {dataset['name']!r} requires a source string for Wisdom export" in capsys.readouterr().err
+    assert out.read_text(encoding="utf-8") == "original"
