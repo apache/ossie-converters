@@ -75,6 +75,10 @@ def _cmd_ossie_to_sigma(args: argparse.Namespace) -> None:
     except (OSError, UnicodeError) as exc:
         print(f"Error: cannot read {input_path}: {exc}", file=sys.stderr)
         raise SystemExit(1) from exc
+    except (KeyError, AttributeError, IndexError) as exc:
+        # PyYAML can raise these for malformed boolean, timestamp, or numeric tags.
+        print(f"Error: {input_path}: not valid Ossie YAML: invalid tagged scalar", file=sys.stderr)
+        raise SystemExit(1) from exc
     except (yaml.YAMLError, ValueError) as exc:
         print(f"Error: {input_path}: not valid Ossie YAML: {exc}", file=sys.stderr)
         raise SystemExit(1) from exc
@@ -117,11 +121,17 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
         except ValidationError as exc:
             if exc.title != OssieSemanticModel.__name__:
                 raise
-            first = exc.errors(include_input=False, include_url=False)[0]
-            loc, message = first["loc"], first["msg"]
+            errors = exc.errors(include_input=False, include_url=False)
+            loc, message = errors[0]["loc"], errors[0]["msg"]
             # A source union error includes a Pydantic branch name, not a document key.
             if len(loc) > 3 and loc[0] == "datasets" and loc[2] == "source":
-                loc, message = loc[:3], "expected a non-empty string or a table source"
+                for error in errors:
+                    detail = error["loc"]
+                    if detail[:3] == loc[:3] and len(detail) > 4:
+                        loc, message = loc[:3] + detail[4:], error["msg"]
+                        break
+                else:
+                    loc, message = loc[:3], "expected a non-empty string or a table source"
             path = ".".join(map(str, loc)) or "document"
             print(f"Error: {args.input}: {path}: {message}", file=sys.stderr)
             raise SystemExit(1) from exc

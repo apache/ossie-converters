@@ -165,6 +165,25 @@ def test_cli_ossie_to_sigma_rejects_duplicate_ossie_yaml_keys(
     ("[]", "document:"),
     ("version: 0.3.0.dev0\nname: shop\ndatasets: [{name: orders}]", "datasets.0.source"),
     ('{"version":"0.3.0.dev0","name":"shop","datasets":[{"name":"orders","source":null}]}', "datasets.0.source"),
+    ("name: !!bool abc", "not valid Ossie YAML"),
+    ("name: !!timestamp abc", "not valid Ossie YAML"),
+    ("name: !!int '+'", "not valid Ossie YAML"),
+    ("name: !!float '_'", "not valid Ossie YAML"),
+    (
+        "version: 0.3.0.dev0\nname: shop\ndatasets:\n"
+        "- name: orders\n  source: {kind: table, identifer: [ORDERS]}",
+        "datasets.0.source.identifier: Field required",
+    ),
+    (
+        "version: 0.3.0.dev0\nname: shop\ndatasets:\n"
+        "- name: orders\n  source: {kind: table, identifier: [sales, 42]}",
+        "datasets.0.source.identifier.1: Input should be a valid string",
+    ),
+    (
+        "version: 0.3.0.dev0\nname: shop\ndatasets:\n"
+        "- name: first\n  source: null\n- name: second\n  source: {kind: table}",
+        "datasets.0.source: expected a non-empty string or a table source",
+    ),
     ("name: 2025-13-01", "not valid Ossie YAML"),
     (None, "cannot read"),
 ])
