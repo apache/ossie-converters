@@ -33,6 +33,25 @@ from ossie_wisdom.cli import main
         (b"\xff", "cannot read"),
         ("[]", "document:"),
         ("datasets: [", "cannot read"),
+        ("name: !!bool abc", "cannot read"),
+        ("name: !!timestamp abc", "cannot read"),
+        ("name: !!int '+'", "cannot read"),
+        ("name: !!float '_'", "cannot read"),
+        (
+            "version: 0.3.0.dev0\nname: shop\ndatasets:\n"
+            "- name: orders\n  source: {kind: table, identifer: [ORDERS]}",
+            "datasets.0.source.identifier: Field required",
+        ),
+        (
+            "version: 0.3.0.dev0\nname: shop\ndatasets:\n"
+            "- name: orders\n  source: {kind: table, identifier: [sales, 42]}",
+            "datasets.0.source.identifier.1: Input should be a valid string",
+        ),
+        (
+            "version: 0.3.0.dev0\nname: shop\ndatasets:\n"
+            "- name: first\n  source: null\n- name: second\n  source: {kind: table}",
+            "datasets.0.source: expected a non-empty string or a table source",
+        ),
         ("name: 2025-13-01", "cannot read"),
         (
             "name: shop\nversion: 0.3.0.dev0\ndatasets: [{name: orders, source: null}]",

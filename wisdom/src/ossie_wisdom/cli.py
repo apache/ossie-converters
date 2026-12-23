@@ -81,16 +81,26 @@ def _cmd_wisdom_to_ossie(args: argparse.Namespace) -> None:
 def _read_model(path: Path) -> OssieSemanticModel:
     try:
         raw = yaml.safe_load(path.read_text(encoding="utf-8"))
+    except (KeyError, AttributeError, IndexError) as exc:
+        # PyYAML can raise these for malformed boolean, timestamp, or numeric tags.
+        print(f"Error: cannot read {path}: invalid tagged scalar", file=sys.stderr)
+        raise SystemExit(1) from exc
     except (OSError, yaml.YAMLError, ValueError) as exc:
         print(f"Error: cannot read {path}: {exc}", file=sys.stderr)
         raise SystemExit(1) from exc
     try:
         return OssieSemanticModel.model_validate(raw, by_alias=True, by_name=False)
     except ValidationError as exc:
-        first = exc.errors(include_input=False, include_url=False)[0]
-        loc, message = first["loc"], first["msg"]
+        errors = exc.errors(include_input=False, include_url=False)
+        loc, message = errors[0]["loc"], errors[0]["msg"]
         if len(loc) > 3 and loc[0] == "datasets" and loc[2] == "source":
-            loc, message = loc[:3], "expected a non-empty string or a table source"
+            for error in errors:
+                detail = error["loc"]
+                if detail[:3] == loc[:3] and len(detail) > 4:
+                    loc, message = loc[:3] + detail[4:], error["msg"]
+                    break
+            else:
+                loc, message = loc[:3], "expected a non-empty string or a table source"
         location = ".".join(map(str, loc)) or "document"
         print(f"Error: {path}: {location}: {message}", file=sys.stderr)
         raise SystemExit(1) from exc
