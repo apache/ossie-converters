@@ -204,8 +204,9 @@ the name; each later one is imported as `<name>_2`, `<name>_3` and so on, skippi
 that other elements use, with a `DATASET_RENAMED` issue. Reordering the elements in Sigma
 can therefore change which dataset has the suffix on the next import. Ossie → Sigma
 restores the original element name unless the dataset was renamed in Ossie. Names are
-compared exactly, so `Orders` and `orders` are both kept: the generated SQL quotes dataset
-names, which makes them case-sensitive.
+compared exactly, so `Orders` and `orders` are both kept. The generated SQL quotes dataset
+names, which makes them case-sensitive in PostgreSQL, for example. DuckDB and SQLite ignore
+case even in quoted names, so a query that uses both datasets fails there.
 
 ## Same-named metrics are renamed at model scope
 
