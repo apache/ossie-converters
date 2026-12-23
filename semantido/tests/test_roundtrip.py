@@ -142,11 +142,17 @@ def test_generated_module_executes_and_resyncs():
 
 def test_physical_column_names_survive_as_ansi_identifiers():
     expected = {
-        "id": '"id"',
+        "id": "id",
+        "order_count": "order_count",
+        "amount": "amount",
+        "current_date_id": "current_date_id",
+        "user": '"user"',
+        "total金額": '"total金額"',
+        "x$1": '"x$1"',
         "current_date": '"current_date"',
         "order": '"order"',
         "GrossWeight": '"GrossWeight"',
-        "grossweight": '"grossweight"',
+        "grossweight": "grossweight",
         "gross.weight": '"gross.weight"',
         'net"weight': '"net""weight"',
     }

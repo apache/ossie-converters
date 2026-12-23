@@ -157,7 +157,7 @@ def _parse_source(source: str) -> tuple[str, Optional[str]]:
     return table, schema
 
 
-_IDENTIFIER = r'(?:[a-zA-Z_][a-zA-Z_0-9]*|"(?:[^"]|"")+"|`(?:[^`]|``)+`)'
+_IDENTIFIER = r'(?:[^\W\d][\w$]*|"(?:[^"]|"")+"|`(?:[^`]|``)+`)'
 _COLUMN_REFERENCE = re.compile(rf"(?:{_IDENTIFIER}\s*\.\s*)*({_IDENTIFIER})")
 
 

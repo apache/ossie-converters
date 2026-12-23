@@ -205,6 +205,9 @@ def test_qualified_column_and_computed_suffix_are_distinct():
         "t",
         [
             _field("id"),
+            _field("金額", expression=_expr("売上.金額")),
+            _field("x$1", expression=_expr("t.x$1")),
+            _field("subtotal", expression=_expr("1 + 売上.subtotal")),
             _field("a.b", expression=_expr('"table.name"."a.b"')),
             _field("a`b", expression=_expr("`t`.`a``b`")),
             _field("amount", expression=_expr("1 + t.amount")),
@@ -213,7 +216,7 @@ def test_qualified_column_and_computed_suffix_are_distinct():
     )
     result = ossie_to_semantido_source(document)
     assert _issues_of(result, ConverterIssueType.NON_ANSI_EXPRESSION_DROPPED) == {
-        "t.amount", "t.other"
+        "t.amount", "t.other", "t.subtotal"
     }
 
 
