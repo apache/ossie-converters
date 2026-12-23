@@ -31,14 +31,16 @@ from ossie import (
     OssieAIContextObject,
     OssieDataset,
     OssieDataType,
-    OssieDialect,
-    OssieDialectExpression,
     OssieDimension,
     OssieExpression,
     OssieField,
     OssieNonportableExtension,
     OssieRelationship,
     OssieSemanticModel,
+)
+from semantido.exporters.ossie_exporter import (
+    DEFAULT_AUDIT_PATTERN,
+    ossie_identifier,
 )
 from semantido.generators.semantic_layer import (
     Column,
@@ -130,15 +132,40 @@ def _extension(payload: dict) -> OssieNonportableExtension:
     return OssieNonportableExtension(vendor_name=VENDOR_NAME, data=payload)
 
 
-def _ansi(expression: str) -> OssieExpression:
-    return OssieExpression(
-        nonportable_dialects=[
-            OssieDialectExpression(dialect=OssieDialect.ANSI_SQL, expression=expression)
-        ]
-    )
+_NUMERIC_DATATYPES = {
+    OssieDataType.INTEGER,
+    OssieDataType.DECIMAL,
+    OssieDataType.FLOAT,
+}
 
 
-def _column_to_field(column: Column) -> OssieField:
+def _dimension(
+    column: Column, table: Table, datatype: Optional[OssieDataType]
+) -> Optional[OssieDimension]:
+    """Build the ``dimension`` block, matching semantido's own Ossie exporter.
+
+    - A declared time axis, or any date/timestamp that is not an audit column,
+      is ``is_time: true``.
+    - An audit timestamp (``created_at``, ``updated_at``, ...) is
+      ``is_time: false``, because a temporal ``datatype`` defaults to true.
+    - Keys and non-numeric columns are ``is_time: false``. Some consumers read a
+      field with no block as a fact, names and flags included.
+    - Any other number gets no block, so it can be aggregated.
+    """
+    if column.is_time_dimension or column.name == table.time_dimension:
+        return OssieDimension(is_time=True)
+    if datatype in (OssieDataType.DATE, OssieDataType.DATE_TIME):
+        return OssieDimension(is_time=not DEFAULT_AUDIT_PATTERN.search(column.name))
+    if (
+        datatype not in _NUMERIC_DATATYPES
+        or column.is_foreign_key
+        or column.name in (table.primary_key or [])
+    ):
+        return OssieDimension(is_time=False)
+    return None
+
+
+def _column_to_field(column: Column, table: Table) -> OssieField:
     ai_kwargs = {}
     if column.synonyms:
         ai_kwargs["synonyms"] = tuple(column.synonyms)
@@ -164,11 +191,12 @@ def _column_to_field(column: Column) -> OssieField:
         # regenerate the authored list.
         extension_payload["application_rules"] = list(column.application_rules)
 
+    datatype = _ossie_datatype(column.data_type)
     return OssieField(
         name=column.name,
-        expression=_ansi(column.name),
-        dimension=OssieDimension(is_time=True) if column.is_time_dimension else None,
-        datatype=_ossie_datatype(column.data_type),
+        expression=OssieExpression(sql=ossie_identifier(column.name)),
+        dimension=_dimension(column, table, datatype),
+        datatype=datatype,
         description=column.description or None,
         ai_context=OssieAIContextObject(**ai_kwargs) if ai_kwargs else None,
         nonportable_extensions=[_extension(extension_payload)]
@@ -211,7 +239,7 @@ def _table_to_dataset(table: Table) -> OssieDataset:
         primary_key=table.primary_key if table.primary_key else None,
         description=table.description or None,
         ai_context=OssieAIContextObject(**ai_kwargs) if ai_kwargs else None,
-        fields=[_column_to_field(c) for c in table.columns] or None,
+        fields=[_column_to_field(c, table) for c in table.columns] or None,
         nonportable_extensions=[_extension(extension_payload)]
         if extension_payload
         else None,

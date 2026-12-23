@@ -42,6 +42,7 @@ from ossie import (
     OssieField,
     OssieSemanticModel,
 )
+from semantido.exporters.ossie_exporter import ossie_identifier
 from semantido.generators.semantic_layer import PrivacyLevel, TimeGrain
 
 from ossie_semantido.constants import VENDOR_NAME
@@ -176,7 +177,8 @@ def _is_plain_column_ref(field: OssieField) -> bool:
     if expression is None:
         return False
     token = expression.strip().split(".")[-1].strip().strip('"').strip("`")
-    return token == field.name
+    # The split above cannot read a quoted name that holds a dot or a quote.
+    return token == field.name or expression.strip() == ossie_identifier(field.name)
 
 
 def _vendor_payload(entity) -> dict:

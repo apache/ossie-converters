@@ -29,9 +29,9 @@ semantic layer, and emits Ossie YAML through the typed `apache-ossie`
 objects. The reverse direction is code generation: it produces a Python
 module of `@semantic_table`-decorated models from an Ossie document.
 
-Tracks the **semantido ≥ 0.5.2** surface: concept bindings (`concept=` /
+Requires **semantido ≥ 0.7.0** and covers its authoring surface: concept bindings (`concept=` /
 `<column>_concept`), the concept registry — definitions, relations,
-external mappings, and grain — carried as a model-level custom extension,
+external mappings, and grain — carried as a model-level nonportable extension,
 and `unique_keys`. A module-level `CONCEPT_REGISTRY` in the loaded models
 module is passed to `sync_semantic_layer()` automatically; the reverse
 direction regenerates it as a `build_registry()` function.
@@ -54,24 +54,39 @@ ossie-semantido ossie-to-semantido \
 | semantido                                 | Ossie                             | Notes                                                |
 |-------------------------------------------|-----------------------------------|------------------------------------------------------|
 | decorated table                           | `datasets[]`                      | `source` from schema-qualified table name; reverse re-parses `source` into table + schema |
-| column                                    | `fields[]`                        | expression emitted as `ANSI_SQL` column reference    |
+| column                                    | `fields[]`                        | database column name, written as portable `sql` and quoted only when needed |
 | column SQL type                           | field `datatype` + `data_type` extension | portable logical type (`String`, `Integer`, …) set on `datatype`; exact SQL type kept in the extension for a lossless round-trip |
 | `description` / `<col>_description`       | `description`                     |                                                      |
 | `business_context`, `application_context` | dataset `ai_context.instructions` |                                                      |
 | `synonyms` / `<col>_synonyms`             | `ai_context.synonyms`             |                                                      |
 | `<col>_sample_values`                     | field `ai_context.examples`       |                                                      |
-| `time_dimension=` + `<col>_time_grain`    | field `dimension.is_time`         | grain preserved in extensions                        |
+| `time_dimension=` + `<col>_time_grain`    | field `dimension.is_time`         | grain preserved in extensions; see [Dimension blocks](#dimension-blocks) |
 | FK relationships                          | `relationships[]`                 | single and composite joins parsed to aligned `from_columns`/`to_columns`; name includes the FK columns so same-pair/composite joins stay unique. Reverse regenerates `ForeignKey` / `ForeignKeyConstraint` from `relationships[]` |
-| `sql_filters`                             | dataset `custom_extensions`       | no Ossie core field (see below)                      |
-| `<col>_privacy_level`                     | field `custom_extensions`         | no Ossie core field (see below)                      |
+| `sql_filters`                             | dataset `nonportable_extensions`  | no Ossie core field (see below)                      |
+| `<col>_privacy_level`                     | field `nonportable_extensions`    | no Ossie core field (see below)                      |
 
-### Metadata carried in `custom_extensions`
+### Dimension blocks
+
+Fields get the same `dimension` block as in semantido's own Ossie export:
+
+| Column                                                        | `dimension`       |
+|---------------------------------------------------------------|-------------------|
+| declared time dimension, or any other date/timestamp          | `is_time: true`   |
+| audit timestamp, recognized by name (`created_at`, `updated_at`, …) | `is_time: false` |
+| primary or foreign key, text, flag, or other non-numeric type | `is_time: false`  |
+| any other number                                              | none              |
+
+Ossie reads a temporal `datatype` with no block as a time axis, so audit
+timestamps opt out explicitly. To keep one as a time axis, set
+`<col>_is_time_dimension = True`.
+
+### Metadata carried in `nonportable_extensions`
 
 semantido captures runtime-governance metadata that has no core-spec home
 in Ossie today: per-field privacy classification, default SQL filters /
 row-level security fragments, and time-dimension grain. These are preserved
-losslessly under `vendor_name: SEMANTIDO` with `data` as a serialized JSON
-string, so no information is lost in interchange — but tools without
+losslessly under `vendor_name: SEMANTIDO` with `data` as a structured
+object, so no information is lost in interchange — but tools without
 semantido awareness will not interpret them.
 
 ### Known lossy conversions
@@ -97,7 +112,7 @@ module for review. The cases:
   `from` dataset is absent, is reported and skipped rather than emitted as code
   that would fail to import.
 
-Non-`SEMANTIDO` `custom_extensions` are preserved on import but cannot be
+Non-`SEMANTIDO` `nonportable_extensions` are preserved on import but cannot be
 regenerated into semantido code on export (semantido has no place to carry
 another vendor's metadata); they are therefore not round-tripped through the
 reverse direction.

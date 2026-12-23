@@ -1,0 +1,156 @@
+# Licensed to the Apache Software Foundation (ASF) under one
+# or more contributor license agreements.  See the NOTICE file
+# distributed with this work for additional information
+# regarding copyright ownership.  The ASF licenses this file
+# to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance
+# with the License.  You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+
+version: 0.3.0.dev0
+name: trading_star
+datasets:
+- name: party
+  source: main.ref.party
+  primary_key:
+  - party_id
+  description: Legal entities.
+  ai_context:
+    synonyms:
+    - counterparties
+  fields:
+  - name: party_id
+    expression:
+      sql: party_id
+    dimension:
+      is_time: false
+    description: 'Column: party_id'
+    datatype: Integer
+    nonportable_extensions:
+    - vendor_name: SEMANTIDO
+      data:
+        data_type: INTEGER
+  - name: nm
+    expression:
+      sql: nm
+    dimension:
+      is_time: false
+    description: 'Column: nm'
+    datatype: String
+    ai_context:
+      synonyms:
+      - counterparty name
+    nonportable_extensions:
+    - vendor_name: SEMANTIDO
+      data:
+        data_type: VARCHAR
+- name: trade
+  source: main.ref.trade
+  primary_key:
+  - trade_id
+  description: One row per trade.
+  ai_context:
+    instructions: Notional is unsigned.
+  fields:
+  - name: trade_id
+    expression:
+      sql: trade_id
+    dimension:
+      is_time: false
+    description: 'Column: trade_id'
+    datatype: Integer
+    nonportable_extensions:
+    - vendor_name: SEMANTIDO
+      data:
+        data_type: INTEGER
+  - name: party_id
+    expression:
+      sql: party_id
+    dimension:
+      is_time: false
+    description: 'Column: party_id'
+    datatype: Integer
+    nonportable_extensions:
+    - vendor_name: SEMANTIDO
+      data:
+        data_type: INTEGER
+        references: main.ref.party.party_id
+  - name: executed_at
+    expression:
+      sql: executed_at
+    dimension:
+      is_time: true
+    description: 'Column: executed_at'
+    datatype: DateTime
+    nonportable_extensions:
+    - vendor_name: SEMANTIDO
+      data:
+        data_type: TIMESTAMP
+  - name: created_at
+    expression:
+      sql: created_at
+    dimension:
+      is_time: false
+    description: 'Column: created_at'
+    datatype: DateTime
+    nonportable_extensions:
+    - vendor_name: SEMANTIDO
+      data:
+        data_type: TIMESTAMP
+  - name: notional
+    expression:
+      sql: notional
+    description: Unsigned notional.
+    datatype: Decimal
+    nonportable_extensions:
+    - vendor_name: SEMANTIDO
+      data:
+        data_type: DECIMAL
+  - name: is_cancelled
+    expression:
+      sql: is_cancelled
+    dimension:
+      is_time: false
+    description: 'Column: is_cancelled'
+    datatype: Boolean
+    nonportable_extensions:
+    - vendor_name: SEMANTIDO
+      data:
+        data_type: BOOLEAN
+  - name: trader_email
+    expression:
+      sql: trader_email
+    dimension:
+      is_time: false
+    description: 'Column: trader_email'
+    datatype: String
+    nonportable_extensions:
+    - vendor_name: SEMANTIDO
+      data:
+        privacy_level: confidential
+        data_type: VARCHAR
+  nonportable_extensions:
+  - vendor_name: SEMANTIDO
+    data:
+      sql_filters:
+      - is_cancelled = FALSE
+      time_dimension: executed_at
+      business_context: Notional is unsigned.
+relationships:
+- name: trade__party__party_id
+  from: trade
+  to: party
+  from_columns:
+  - party_id
+  to_columns:
+  - party_id
+  ai_context:
+    instructions: The party that traded.
