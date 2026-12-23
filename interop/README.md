@@ -247,7 +247,8 @@ checked independently, and key fields explicitly exposed by the fixture must
 remain present.
 
 Source assertions compare parsed identifier parts, preserving quoted dots and
-quoted case while normalizing unquoted case. Native checks inspect Cube
+quoted case. Only unquoted parts of SQL strings are normalized. Structured
+identifier parts are stored names and are compared exactly, including case. Native checks inspect Cube
 `sql_table`, Metric View root/join `source`, and dbt's `node_relation`. dbt's
 catalog, schema, and alias slots are checked individually: reconstructing the
 same full string from incorrectly split slots cannot pass. String references have one to three parts.
@@ -257,7 +258,10 @@ and multiple statements are outside these source fixtures.
 The producer cases from [#180](https://github.com/apache/ossie-converters/issues/180)
 cover `tag`, `schema_a.customer` and two structured sources. The identifier
 `[schema_a, customer]` names two parts. `["schema_a.customer"]` names one.
-The Databricks adapter must preserve these boundaries through export and return.
+The Databricks Ossie adapter passes these four inputs through unchanged.
+These cases check schema acceptance and the contract checker. Tests also
+supply deliberately changed identifiers to verify that the checker rejects
+them. They do not exercise a native Databricks conversion.
 An opt-in integration test also checks that the BigQuery LookML exporter rejects
 both objects with the dataset name and writes no output. This check does not
 count a failed export as a successful round trip.

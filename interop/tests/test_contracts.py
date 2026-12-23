@@ -495,6 +495,29 @@ def test_structured_source_rejects_invalid_or_changed_parts(parts):
     assert check_document(data, "sources", oracle)["grade"] == "FAIL"
 
 
+@pytest.mark.parametrize(
+    ("expected", "actual", "grade"),
+    [
+        ("Schema_A.customer", ["schema_a", "customer"], "OK"),
+        ("Schema_A.customer", ["Schema_A", "customer"], "FAIL"),
+        ('"Schema_A".customer', ["Schema_A", "customer"], "OK"),
+        ('"Schema_A".customer', ["schema_a", "customer"], "FAIL"),
+        ('"Schema_A".customer', "Schema_A.customer", "FAIL"),
+        ('"Schema_A".customer', '"Schema_A".CUSTOMER', "OK"),
+    ],
+)
+def test_source_case_depends_on_the_identifier_representation(tmp_path, expected, actual, grade):
+    data = document("source-table-parts")
+    data["datasets"][0]["source"] = (
+        {"kind": "table", "identifier": actual} if isinstance(actual, list) else actual
+    )
+    oracle = {"sources": [expected]}
+    path = tmp_path / "returned.yaml"
+    path.write_text(yaml.safe_dump(data), encoding="utf-8")
+    assert check_document(data, "sources", oracle)["grade"] == grade
+    assert check_native_sources(path, "ossie", oracle)["grade"] == grade
+
+
 @pytest.mark.parametrize("source", ["``", "schema..orders", "tag alias", "tag; other"])
 def test_invalid_table_references_fail(source):
     data = document("source-tag")
