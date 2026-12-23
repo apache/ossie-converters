@@ -157,6 +157,8 @@ def _column_attributes(fields: list[OssieField]) -> Iterator[tuple[OssieField, s
         "TimeGrain",
         "metadata",
         "registry",
+        "get_semantic_bridge",
+        "sync_semantic_layer",
     }
     next_suffix = {}
     for field in fields:

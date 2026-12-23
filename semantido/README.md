@@ -91,7 +91,7 @@ module for review. The cases:
   synthesized on the first column (`MISSING_PRIMARY_KEY`).
 - **Awkward identifiers** — each field gets a distinct Python attribute within
   its table. When names collide, the converter skips suffixes already used by
-  other fields and avoids shadowing column metadata or constructors. It keeps
+  other fields and avoids shadowing column metadata, constructors or base methods. It keeps
   the physical name via `Column("original", …)` and reports the final attribute
   in `IDENTIFIER_SANITIZED`.
 - **Unknown governance / registry values** — an unrecognized privacy level,

@@ -175,6 +175,20 @@ def test_columns_leave_mapper_and_implicit_metadata_available(load_models):
     assert not units.is_time_dimension
 
 
+@pytest.mark.parametrize("method", ["get_semantic_bridge", "sync_semantic_layer"])
+def test_columns_preserve_semantic_base_methods(load_models, method):
+    fields = [_field("id"), _field(method), _field(method + "_2")]
+    result, models = load_models(_doc("stock", "stock", fields))
+    stock = models["Stock"]
+    assert list(stock.__table__.columns.keys()) == ["id", method, method + "_2"]
+    assert _issues_of(result, ConverterIssueType.IDENTIFIER_SANITIZED) == {
+        f"stock.{method} -> {method}_3"
+    }
+    assert stock.get_semantic_bridge() is not None
+    table = stock.sync_semantic_layer().tables["stock"]
+    assert [c.name for c in table.columns] == ["id", method + "_3", method + "_2"]
+
+
 def test_time_dimension_follows_the_renamed_attribute(load_models):
     document = _doc(
         "events",
