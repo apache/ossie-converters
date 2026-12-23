@@ -117,6 +117,8 @@ _CONCEPT_HELPERS = {
 }
 
 _IDENT_SUB_RE = re.compile(r"[^0-9a-zA-Z_]")
+_IDENTIFIER = r'(?:[^\W\d][\w$]*|"(?:[^"]|"")+"|`(?:[^`]|``)+`)'
+_COLUMN_REFERENCE = re.compile(rf"(?:{_IDENTIFIER}\s*\.\s*)*({_IDENTIFIER})")
 
 
 def _safe_identifier(name: str) -> str:
@@ -155,10 +157,6 @@ def _parse_source(source: str) -> tuple[str, Optional[str]]:
     table = parts[-1]
     schema = parts[-2] if len(parts) >= 2 else None
     return table, schema
-
-
-_IDENTIFIER = r'(?:[^\W\d][\w$]*|"(?:[^"]|"")+"|`(?:[^`]|``)+`)'
-_COLUMN_REFERENCE = re.compile(rf"(?:{_IDENTIFIER}\s*\.\s*)*({_IDENTIFIER})")
 
 
 def _is_plain_column_ref(field: OssieField) -> bool:
