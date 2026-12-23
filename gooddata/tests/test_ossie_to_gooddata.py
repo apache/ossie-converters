@@ -566,6 +566,80 @@ def test_composite_target_without_dimensions_keeps_pair_order():
         ossie_to_gooddata(model)
 
 
+@pytest.mark.parametrize("convert", [_convert_to_attribute, _convert_to_fact])
+@pytest.mark.parametrize("ansi", [False, True])
+@pytest.mark.parametrize(("sql", "expected"), [
+    ("  raw_weight  ", "raw_weight"),
+    ("金額", "金額"),
+    ('"gross.weight"', "gross.weight"),
+    ('"gross""weight"', 'gross"weight'),
+    ('" gross weight "', " gross weight "),
+    ('"NULL"', "NULL"),
+])
+def test_physical_source_column(convert, ansi, sql, expected):
+    expression = _direct_field(sql)["expression"] if ansi else {"sql": sql}
+    field = {"name": "weight", "expression": expression}
+    assert convert(field, "items").source_column == expected
+
+
+@pytest.mark.parametrize("ansi", [False, True])
+@pytest.mark.parametrize("sql", [
+    "weight + 1", "SUM(weight)", "t.weight", '"t"."weight"', "'weight'",
+    "42", "NULL", "true", "CURRENT_DATE", '""', '"broken', "   ",
+])
+def test_reject_non_column_source(ansi, sql):
+    expression = _direct_field(sql)["expression"] if ansi else {"sql": sql}
+    field = {"name": "gross", "expression": expression}
+    with pytest.raises(ValueError, match="gross.*single column"):
+        ossie_to_gooddata({"name": "m", "datasets": [{"name": "items", "fields": [field]}]})
+
+
+def test_validate_only_the_selected_source():
+    field = _direct_field('"a.b"')
+    field["expression"]["sql"] = "weight + 1"
+    assert _convert_to_fact(field, "items").source_column == "a.b"
+    field["expression"]["nonportable_dialects"][0]["expression"] = "weight + 1"
+    field["expression"]["sql"] = "weight"
+    with pytest.raises(ValueError, match="single column"):
+        _convert_to_fact(field, "items")
+    assert _convert_to_fact({"name": "a.b"}, "items").source_column == "a.b"
+
+
+def test_reference_uses_decoded_column_name():
+    model = {
+        "name": "shop",
+        "datasets": [
+            {"name": "sales", "fields": [{"name": "buyer", "expression": {"sql": '"buyer.id"'}}]},
+            {"name": "customer", "fields": [{**_direct_field('"raw.id"'), "name": "id"}], "primary_key": ["id"]},
+        ],
+        "relationships": [
+            {"name": "r", "from": "sales", "to": "customer", "from_columns": ["buyer"], "to_columns": ["id"]}
+        ],
+    }
+    sales, customer = ossie_to_gooddata(model).ldm.datasets
+    assert sales.references[0].sources[0].column == "buyer.id"
+    assert customer.attributes[0].source_column == "raw.id"
+
+
+@pytest.mark.parametrize("kind", ["label", "fact"])
+@pytest.mark.parametrize("name", ["gross.weight", 'gross"weight', "gross weight", "current_date"])
+def test_native_gooddata_columns_keep_their_raw_names(kind, name):
+    field = _direct_field(name)
+    field["expression"]["nonportable_dialects"].append(
+        {"dialect": "MAQL", "expression": f"{{{kind}/items.weight}}"}
+    )
+    convert = _convert_to_attribute if kind == "label" else _convert_to_fact
+    assert convert(field, "items").source_column == name
+
+
+def test_maql_does_not_override_an_ansi_calculation():
+    field = _direct_field("weight + 1")
+    field["name"] = "gross"
+    field["expression"]["nonportable_dialects"].append({"dialect": "MAQL", "expression": "{fact/items.gross}"})
+    with pytest.raises(ValueError, match="gross.*single column"):
+        _convert_to_fact(field, "items")
+
+
 def test_key_names_use_unambiguous_case_insensitive_matches():
     model = {
         "name": "shop",

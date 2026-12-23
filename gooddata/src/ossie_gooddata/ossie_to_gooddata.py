@@ -311,11 +311,37 @@ def _convert_to_fact(field_def: dict[str, Any], dataset_id: str) -> GdFact:
 
 
 def _get_source_column(field_def: dict[str, Any]) -> str:
-    """Extract the source column name from an Ossie field's ANSI_SQL expression."""
-    for dialect_expr in field_def.get("expression", {}).get("nonportable_dialects", []):
-        if dialect_expr.get("dialect") == "ANSI_SQL":
-            return dialect_expr["expression"]
-    return field_def["name"]
+    """Return a physical column for attributes, facts and reference sources."""
+    expression = field_def.get("expression", {})
+    dialects = expression.get("nonportable_dialects", [])
+    for entry in dialects:
+        if entry.get("dialect") == "ANSI_SQL":
+            sql = entry["expression"]
+            # The GoodData importer writes the raw name alongside a MAQL reference.
+            if sql == field_def["name"] and any(
+                d.get("dialect") == "MAQL"
+                and (_MAQL_LABEL_RE.fullmatch(d["expression"]) or _MAQL_FACT_RE.fullmatch(d["expression"]))
+                for d in dialects
+            ):
+                return sql
+            break
+    else:
+        sql = expression.get("sql")
+        if not isinstance(sql, str) or not sql:
+            return field_def["name"]
+
+    text = sql.strip()
+    if re.fullmatch(r'"(?:[^"]|"")+"', text):
+        return text[1:-1].replace('""', '"')
+    if re.fullmatch(r"[^\W\d][\w$]*", text) and text.upper() not in {
+        "NULL", "TRUE", "FALSE", "CURRENT_DATE", "CURRENT_TIME", "CURRENT_TIMESTAMP",
+        "CURRENT_USER", "CURRENT_CATALOG", "CURRENT_SCHEMA", "SESSION_USER", "SYSTEM_USER",
+        "LOCALTIME", "LOCALTIMESTAMP", "USER",
+    }:
+        return text
+    raise ValueError(
+        f"Field '{field_def['name']}': GoodData sourceColumn requires a single column identifier, got {sql!r}"
+    )
 
 
 def _detect_type_from_maql(field_def: dict[str, Any]) -> str:
