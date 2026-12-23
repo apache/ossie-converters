@@ -261,6 +261,17 @@ def test_renaming_an_aliased_dataset_in_ossie_survives_export():
     assert [p["elements"][0]["name"] for p in exported["pages"]] == ["orders", "archive"]
 
 
+def test_element_names_that_differ_only_by_case_are_kept():
+    spec = _two_pages({"name": "Orders"}, {"name": "orders"})
+
+    result = SigmaToOssieConverter().convert(spec)
+    model = result.output
+    assert [d.name for d in model.datasets] == ["Orders", "orders"]
+    assert [_ansi(m.expression) for m in model.metrics] == ['SUM("Orders"."Amount")', 'SUM("orders"."Amount")']
+    assert not [i for i in result.issues if i.issue_type.value == "DATASET_RENAMED"]
+    assert OssieToSigmaConverter().convert(model).output == spec
+
+
 def test_dataset_alias_skips_a_name_already_in_use():
     spec = _two_pages({"name": "orders"}, {"name": "orders"})
     spec["pages"][0]["elements"].append({**spec["pages"][0]["elements"][0], "id": "o3", "name": "orders_2", "metrics": []})
