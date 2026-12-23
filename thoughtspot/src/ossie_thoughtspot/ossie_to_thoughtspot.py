@@ -760,9 +760,10 @@ def _build_table_body(
     body.update(_shared_body(dataset, payload, connection))
 
     columns: list[dict] = []
-    for field in dataset.get("fields") or []:
+    for field, name in _physical_fields(dataset):
         column = _physical_table_column(field, log)
         if column is not None:
+            column["name"] = name
             _merge_physical_column(columns, column, log, object_ref=object_ref)
     unsurfaced = payload.get(DATASET_STASH_UNSURFACED_COLUMNS)
     columns.extend(
@@ -829,9 +830,10 @@ def _build_sql_view_body(
 
     output_aliases = payload.get(DATASET_STASH_SQL_OUTPUT_COLUMNS) or {}
     columns: list[dict] = []
-    for field in dataset.get("fields") or []:
+    for field, name in _physical_fields(dataset):
         column = _physical_sql_view_column(field, output_aliases, log)
         if column is not None:
+            column["name"] = name
             _merge_physical_column(
                 columns, column, log, object_ref=object_ref,
                 authoritative={"sql_output_column": set(output_aliases.values())},
@@ -1661,24 +1663,60 @@ def to_thoughtspot_expression(
     )
 
 
-def _field_physical_display_name(field: dict) -> str | None:
-    """The physical Table column's own display name `field` maps to, or
-    `None` when `field` is computed.
+def _physical_fields(dataset: dict) -> list[tuple[dict, str | None]]:
+    """Allocate Table, SQL View and Model references from the same dataset.
 
-    Mirrors `_physical_identity`'s own classification (THOUGHTSPOT-entry
-    priority, else any dialect's bare SQL identifier) without its logging or
-    its `db_column_name` lookup: this module's job here is only to classify
-    physical-vs-computed and to name the display column, and `build_table`
-    (called separately, on the same field, from the same log) already reports
-    any db_column_name assumption -- calling `_physical_identity` again here
-    would double-report the same finding under a second `object_ref`.
+    Native brackets already name a column. A portable label only suggests a
+    name: different source columns can share it. Reserve native names and
+    existing suffixes before allocating, even when they occur later.
+    """
+    fields = dataset.get("fields") or []
+    payload = stash.read_stash(dataset)
+    aliases = payload.get(DATASET_STASH_SQL_OUTPUT_COLUMNS) or {}
+    if aliases and _decide_kind(dataset, payload, IssueLog(), object_ref="") != "sql_view":
+        aliases = {}
+    hidden = payload.get(DATASET_STASH_UNSURFACED_COLUMNS) or []
+    reserved = {c.get("name") for c in hidden if isinstance(c, dict)}
+    allocated: dict[tuple[str, str], str] = {}
+    taken: set[str] = set()
+    bindings = []
+    for field in fields:
+        name, source = _field_physical_binding(field)
+        if name:
+            reserved.add(name)
+            if source is None:
+                taken.add(name)
+                # A portable alias of this very column can still share it.
+                # build_table reports any stale stash once, at emission.
+                identity = _physical_identity(field, IssueLog(), object_ref="")
+                if identity:
+                    raw = aliases.get(field.get("name")) or identity[1]
+                    allocated[(name, raw)] = name
+            else:
+                source = aliases.get(field.get("name")) or source
+        bindings.append((field, name, source))
 
-    An ambiguous bracket (the table or column part itself contains "::") is
-    treated the same as "not a bare column reference" rather than left to
-    raise: `_physical_identity`, called on this same field from `build_table`
-    before this function ever runs, already reports the ambiguity once --
-    reporting it again here would be the same double report this function's
-    own docstring already rules out for db_column_name.
+    result = []
+    for field, name, source in bindings:
+        if name and source:
+            key = (name, source)
+            if key not in allocated:
+                candidate, suffix = name, 1
+                while candidate in taken or (suffix > 1 and candidate in reserved):
+                    suffix += 1
+                    candidate = f"{name}_{suffix}"
+                taken.add(candidate)
+                allocated[key] = candidate
+            name = allocated[key]
+        result.append((field, name))
+    return result
+
+
+def _field_physical_binding(field: dict) -> tuple[str | None, str | None]:
+    """Return the preferred name and, for portable fields, its source.
+
+    Mirror _physical_identity without repeating its diagnostics. A native
+    bracket fixes the name, and a computed expression has no physical name.
     """
     dialects = portable_expression_entries(field.get("expression"))
     ts_entry = next((d for d in dialects if d.get("dialect") == DIALECT), None)
@@ -1686,14 +1724,14 @@ def _field_physical_display_name(field: dict) -> str | None:
         try:
             bare = formula.is_bare_column_ref(ts_entry.get("expression", ""))
         except ValueError:
-            return None
-        return bare[1] if bare is not None else None
+            return None, None
+        return (bare[1] if bare is not None else None), None
 
-    display_name = field.get("label") or field.get("name")
     for entry in dialects:
-        if _bare_sql_identifier(entry.get("expression", "")) is not None:
-            return display_name
-    return None
+        identifier = _bare_sql_identifier(entry.get("expression", ""))
+        if identifier is not None:
+            return field.get("label") or field.get("name"), identifier
+    return None, None
 
 
 #: The shared fallback `_table_name` returns when a dataset has no usable
@@ -1833,6 +1871,7 @@ def _drop_never_emit_true_properties(
 
 def _build_field(
     field: dict,
+    physical_column_name: str | None,
     dataset_prefix: str,
     table_doc: TmlDocument | None,
     allocator: _DisplayNameAllocator,
@@ -1886,7 +1925,6 @@ def _build_field(
     properties: dict = {"column_type": "ATTRIBUTE"}
     formulas_entry: dict | None = None
 
-    physical_column_name = _field_physical_display_name(field)
     if physical_column_name is not None:
         exists = any(
             c.get("name") == physical_column_name for c in _physical_columns_of(table_doc)
@@ -2166,11 +2204,10 @@ def _build_field_index(
         dataset_prefix = dataset.get("name")
         if not dataset_prefix:
             continue
-        for field in dataset.get("fields") or []:
+        for field, physical_column_name in _physical_fields(dataset):
             field_name = field.get("name")
             if not field_name:
                 continue
-            physical_column_name = _field_physical_display_name(field)
             if physical_column_name is None:
                 continue
             index[f"{dataset_prefix}.{field_name}"] = (dataset_prefix, physical_column_name)
@@ -2959,9 +2996,9 @@ def build_model(semantic_model: dict, tables: Sequence[TmlDocument], log: IssueL
         dataset_prefix = dataset.get("name") or "<unnamed>"
         dataset_name = _declared_name(dataset)
         table_doc = table_doc_by_prefix.get(dataset_prefix)
-        for field in dataset.get("fields") or []:
+        for field, physical_name in _physical_fields(dataset):
             built = _build_field(
-                field, dataset_prefix, table_doc, allocator,
+                field, physical_name, dataset_prefix, table_doc, allocator,
                 _field_expression_resolver(source_index, field_index, dataset_prefix),
                 log, resolve_reference=_scoped_reference_resolver(
                     dataset, physical_bindings, table_doc, field_expression=True),
