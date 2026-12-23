@@ -123,12 +123,8 @@ def test_count_star_uses_a_real_primary_key_property(model):
     sql = _metric_sql(result)
     assert "*" not in sql
     assert "COUNT(" in sql
-    fields = result["datasets"][0]["fields"]
-    assert any(
-        field["name"] == "sales_count_input"
-        and field["expression"]["nonportable_dialects"][0]["expression"] == "`sale_id`"
-        for field in fields
-    )
+    assert sql == "COUNT(sale_id)"
+    assert len(result["datasets"][0]["fields"]) == 3
 
 
 @pytest.mark.parametrize(
@@ -137,7 +133,6 @@ def test_count_star_uses_a_real_primary_key_property(model):
         "AVG(COALESCE(amount, 0))",
         "SUM(CASE WHEN amount > 5 THEN amount ELSE 0 END)",
         "SUM(amount + 1)",
-        "SUM(source.amount)",
     ],
 )
 def test_scalar_aggregate_inputs_become_properties(model, sql):
@@ -551,7 +546,7 @@ def test_source_field_shadow_does_not_reinterpret_a_metric_as_source_columns(mod
 def test_count_star_does_not_depend_on_the_authored_source_namespace(model):
     model["datasets"][0]["fields"].append(_field("source", "source.amount"))
     model["datasets"][0]["metrics"] = [_metric("rows", "COUNT(*)")]
-    assert "rows_input" in _metric_sql(_round_trip(model))
+    assert _metric_sql(_round_trip(model)) == "COUNT(sale_id)"
 
 
 def test_source_and_declared_field_with_same_name_remain_distinct(model):
@@ -604,3 +599,128 @@ def test_rejected_metric_leaves_no_generated_properties(model):
     assert [item["name"] for item in result["datasets"][0]["metrics"]] == ["good"]
     assert "bad_input" not in {item["name"] for item in result["datasets"][0]["fields"]}
     assert "good_input" in _metric_sql(result)
+
+
+@pytest.mark.parametrize(
+    "relationship_kind", ["ordinary", "aliased", "composite", "self", "one_to_many"]
+)
+def test_repeated_round_trips_reach_a_fixed_point(relationship_kind, model):
+    if relationship_kind == "aliased":
+        model["datasets"][0]["fields"][1] = _field("cust_ref", "source.customer_id")
+        model["relationships"][0]["from_columns"] = ["cust_ref"]
+    elif relationship_kind == "composite":
+        for dataset in model["datasets"]:
+            dataset["fields"].append(_field("tenant_id"))
+            dataset["primary_key"].insert(0, "tenant_id")
+        for side in ["from_columns", "to_columns"]:
+            model["relationships"][0][side].insert(0, "tenant_id")
+    elif relationship_kind == "self":
+        model["relationships"][0].update(to="Sales", to_columns=["sale_id"])
+    elif relationship_kind == "one_to_many":
+        model["relationships"][0].update(
+            {
+                "from": "Customers",
+                "to": "Sales",
+                "cardinality": "OneToMany",
+            }
+        )
+    model["datasets"][0]["metrics"] = [
+        _metric("n_orders", "COUNT(*)"),
+        _metric("n_positive", "COUNT(*) FILTER (WHERE amount > 0)"),
+        _metric(
+            "n_customers",
+            "COUNT(DISTINCT CASE WHEN amount > 0 THEN source.customer_id END)",
+        ),
+    ]
+    ddl = _export(model)
+    normalized = []
+    field_counts = []
+    for _ in range(4):
+        imported = yaml.safe_load(convert_bigquery_to_ossie(ddl))
+        field_counts.append(
+            [len(dataset["fields"]) for dataset in imported["datasets"]]
+        )
+        ddl = _export(imported)
+        normalized.append(ddl)
+    assert all(ddl == normalized[0] for ddl in normalized[1:])
+    assert all(counts == field_counts[0] for counts in field_counts[1:])
+
+
+def test_imported_helper_with_quoted_columns_is_reused(model):
+    model["datasets"][0]["fields"].append(
+        _field("existing_input", "CASE WHEN `amount` > 0 THEN `sale_id` ELSE NULL END")
+    )
+    model["datasets"][0]["fields"][-1]["expression"] = {
+        "nonportable_dialects": [
+            {
+                "dialect": "BIGQUERY",
+                "expression": "CASE WHEN `amount` > 0 THEN `sale_id` ELSE NULL END",
+            }
+        ],
+    }
+    model["datasets"][0]["metrics"] = [
+        _metric("positive", "COUNT(*) FILTER (WHERE amount > 0)")
+    ]
+    ddl = _export(model)
+    assert "MEASURE(COUNT(`existing_input`))" in ddl
+    assert "AS `positive_input`" not in ddl
+
+
+def test_equivalent_aggregate_inputs_share_one_property(model):
+    model["datasets"][0]["metrics"] = [
+        _metric("gross", "SUM(amount + 1)"),
+        _metric("average", "AVG(amount + 1)"),
+    ]
+    result = _round_trip(model)
+    inputs = [
+        f for f in result["datasets"][0]["fields"] if f["name"].endswith("_input")
+    ]
+    assert len(inputs) == 1
+    assert _metric_sql(result, metric=1) == "AVG(gross_input)"
+
+
+def test_source_column_reuses_its_declared_passthrough_property(model):
+    model["datasets"][0]["metrics"] = [_metric("raw", "SUM(source.amount)")]
+    result = _round_trip(model)
+    assert _metric_sql(result) == "SUM(amount)"
+    assert len(result["datasets"][0]["fields"]) == 3
+
+
+def test_existing_numbered_relationship_names_do_not_grow(model):
+    first = model["relationships"][0]
+    first["name"] = "Purchase"
+    second = deepcopy(first)
+    second["name"] = "Purchase_to_Customers_source"
+    model["relationships"].append(second)
+    ddl = _export(model)
+    normalized = []
+    for _ in range(4):
+        result = yaml.safe_load(convert_bigquery_to_ossie(ddl))
+        assert [r["name"] for r in result["relationships"]] == [
+            "Purchase_to_Customers_source",
+            "Purchase_to_Customers_source_2",
+        ]
+        ddl = _export(result)
+        normalized.append(ddl)
+    assert all(ddl == normalized[0] for ddl in normalized[1:])
+
+
+def test_matching_properties_preserve_literal_case(model):
+    model["datasets"][0]["fields"].append(
+        _field("lower_input", "CASE WHEN amount > 0 THEN 'usd' END")
+    )
+    model["datasets"][0]["metrics"] = [
+        _metric("upper", "COUNT(CASE WHEN amount > 0 THEN 'USD' END)")
+    ]
+    result = _round_trip(model)
+    assert "upper_input" in _metric_sql(result)
+    assert len(result["datasets"][0]["fields"]) == 5
+
+
+def test_reimport_keeps_the_referenced_matching_property(model):
+    model["datasets"][0]["fields"] += [
+        _field("first_input", "COALESCE(amount,0)"),
+        _field("chosen_input", "COALESCE(amount,0)"),
+    ]
+    model["datasets"][0]["metrics"] = [_metric("revenue", "SUM(chosen_input)")]
+    assert _metric_sql(_round_trip(model)) == "SUM(chosen_input)"

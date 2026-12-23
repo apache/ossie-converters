@@ -132,8 +132,10 @@ including single-input `DISTINCT` and scalar combinations of aggregates.
   ordinary properties that the measure aggregates. BigQuery evaluates them on
   source rows, so unmatched `GRAPH_EXPAND` rows do not contribute. These generated
   properties use the metric name followed by `_input` and a numeric suffix when
-  needed to avoid collisions; they remain visible after reimport. Computed or
-  renamed fields also use generated input properties to avoid ambiguity with
+  needed to avoid collisions; they remain visible after reimport. An existing
+  unambiguous property with the same physical expression is reused, including
+  properties imported from earlier exports. Computed or renamed fields use
+  separate input properties when needed to avoid ambiguity with
   physical columns. Generated names avoid declared fields and metrics across
   the graph, as well as the known physical key and relationship columns.
 - Measures over source measures (`AGG(source.measure)`), nested aggregates,
@@ -152,7 +154,11 @@ cardinality is not retained in DDL. Self-relationships and composite keys are
 supported. Datasets that originated from graph edge tables become nodes with
 relationships: the original graph element roles and labels are not recovered.
 The original graph names, relationship names and SQL spelling are not guaranteed
-to survive a round trip.
+to survive the first round trip. Relationship names are normalized once; later
+imports preserve the normalized suffix, including collision numbers. When a key
+or foreign key uses a field alias, the importer adds its physical column as a
+field once so relationships reference declared fields. Repeated import/export
+cycles then keep helper names, relationship names and field inventories stable.
 
 Metrics cannot shadow physical key or relationship columns, including columns
 exposed under a different field alias. A declared field that shadows such a
@@ -175,11 +181,12 @@ The regular `uv run pytest` suite covers export, CLI errors and reimport without
 credentials. The explicit live check below creates temporary tables using DDL
 and CSV loads, executes generated graph DDL, checks 16 aggregate results across
 fanout and unmatched rows, reads canonical DDL from `INFORMATION_SCHEMA`, validates
-the imported Ossie model, and reexports it to a second graph. All 16 results must
-match again, including the distinction between source columns and computed fields
-with the same name. It also creates self-referential graphs in both cardinality
-directions and a graph with composite keys, validates their canonical-DDL
-reimports, and checks two composite-key aggregates (34 aggregate assertions in
+the imported Ossie model, and reexports it through two further graphs. All 16
+results must match on all three graphs, including the distinction between source
+columns and computed fields with the same name. The generated DDL bodies must be
+identical after initial normalization. It also creates self-referential graphs
+in both cardinality directions and a graph with composite keys, validates their canonical-DDL
+reimports, and checks two composite-key aggregates (50 aggregate assertions in
 total). The temporary dataset is removed in `finally` and its absence is verified.
 No live BigQuery check runs in CI.
 

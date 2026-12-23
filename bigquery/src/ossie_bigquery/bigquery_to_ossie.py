@@ -928,7 +928,12 @@ def _node_lookup(reference, nodes):
 
 
 def _relationship_name(edge_name, target, suffix, used):
-    base = f"{edge_name}_to_{target.name}_{suffix}"
+    ending = f"_to_{target.name}_{suffix}"
+    prefix, _, number = edge_name.rpartition("_")
+    normalized = edge_name.casefold().endswith(ending.casefold()) or (
+        number.isdecimal() and prefix.casefold().endswith(ending.casefold())
+    )
+    base = edge_name if normalized else edge_name + ending
     name = "".join(char if char.isalnum() or char == "_" else "_" for char in base)
     if not name or name[0].isdigit():
         name = f"rel_{name}"

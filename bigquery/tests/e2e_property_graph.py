@@ -249,7 +249,14 @@ def main():
         sales = model["datasets"][1]
         sales["fields"][0]["name"] = "sale_key"
         sales["primary_key"] = ["sale_key"]
+        sales["fields"][1]["name"] = "cust_ref"
         sales["fields"][2]["expression"]["sql"] = "source.amount * 2"
+        model["relationships"][0]["from_columns"] = ["cust_ref"]
+        for metric in sales["metrics"]:
+            if metric["name"] == "paying_customers":
+                metric["expression"]["sql"] = (
+                    "COUNT(DISTINCT cust_ref) FILTER (WHERE amount > 0)"
+                )
         model["datasets"][2]["fields"][1]["name"] = "sale_ref"
         model["relationships"][1]["from_columns"] = ["sale_ref"]
         model["relationships"][1]["to_columns"] = ["sale_key"]
@@ -309,7 +316,8 @@ def main():
             f"AGG({measure}) AS {name}" for name, measure in expressions.items()
         )
         results = []
-        for graph_name in ["SalesGraph", "RoundTripGraph"]:
+        graph_names = ["SalesGraph", "RoundTripGraph", "StableGraph"]
+        for cycle, graph_name in enumerate(graph_names):
             actual = json.loads(
                 query(f"SELECT {selections} FROM GRAPH_EXPAND('{prefix}.{graph_name}')")
             )[0]
@@ -320,15 +328,16 @@ def main():
                     value,
                 )
             results.append(actual)
-            if graph_name == "SalesGraph":
+            if graph_name != "StableGraph":
                 canonical = json.loads(
                     query(
-                        f"SELECT ddl FROM `{prefix}.INFORMATION_SCHEMA.PROPERTY_GRAPHS` WHERE property_graph_name = 'SalesGraph'"
+                        f"SELECT ddl FROM `{prefix}.INFORMATION_SCHEMA.PROPERTY_GRAPHS` WHERE property_graph_name = '{graph_name}'"
                     )
                 )[0]["ddl"]
-                ddl_file = report / "canonical.sql"
+                suffix = "" if cycle == 0 else "_2"
+                ddl_file = report / ("canonical" + suffix + ".sql")
                 ddl_file.write_text(canonical, encoding="utf-8")
-                imported = report / "roundtrip.yaml"
+                imported = report / ("roundtrip" + suffix + ".yaml")
                 cli("bigquery-to-ossie", "-i", ddl_file, "-o", imported)
                 validation = _run(
                     [
@@ -337,7 +346,7 @@ def main():
                         str(imported),
                     ]
                 )
-                (report / "validation.txt").write_text(validation)
+                (report / ("validation" + suffix + ".txt")).write_text(validation)
                 assert (
                     "Validation PASSED" in validation
                     and "skipping" not in validation.lower()
@@ -362,21 +371,27 @@ def main():
                 )
                 for key in ["description", "nonportable_extensions"]:
                     assert amount[key] == sales["fields"][2][key], key
+                next_graph = report / ("roundtrip.sql" if cycle == 0 else "stable.sql")
                 cli(
                     "ossie-to-bigquery",
                     "-i",
                     imported,
                     "-o",
-                    report / "roundtrip.sql",
+                    next_graph,
                     "--graph-name",
-                    prefix + ".RoundTripGraph",
+                    prefix + "." + graph_names[cycle + 1],
                 )
-                query((report / "roundtrip.sql").read_text())
+                if cycle == 1:
+                    first = (report / "roundtrip.sql").read_text().splitlines()[1:]
+                    second = next_graph.read_text().splitlines()[1:]
+                    assert first == second, "DDL changed after initial normalization"
+                query(next_graph.read_text())
         _check_key_round_trips(prefix, report, query, cli)
         summary = {
             "project": args.project,
             "dataset": dataset,
-            "aggregate_assertions": 34,
+            "aggregate_assertions": 50,
+            "ddl_fixed_point": "passed",
             "results": results,
             "metadata": "passed",
             "validator": "passed",
@@ -385,7 +400,7 @@ def main():
         }
         (report / "results.json").write_text(json.dumps(summary, indent=2))
         print(
-            "PASS: 34 live aggregate assertions, self/composite-key round-trips, metadata and pinned validation"
+            "PASS: 50 live aggregate assertions, stable repeated DDL, self/composite-key round-trips, metadata and pinned validation"
         )
     finally:
         _run(bq + ["rm", "-r", "-f", "-d", dataset_id])

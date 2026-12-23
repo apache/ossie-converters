@@ -192,6 +192,23 @@ def _sql(tree, context):
         ) from error
 
 
+def _expression_key(tree):
+    """Compare physical expressions independently of identifier spelling."""
+    normalized = tree.copy()
+    for node in reversed(list(normalized.walk())):
+        if isinstance(node, exp.Identifier):
+            node.set("this", node.name.casefold())
+            node.set("quoted", False)
+        elif isinstance(node, exp.Case) and node.args.get("default") is None:
+            node.set("default", exp.Null())
+        elif isinstance(node, exp.Paren):
+            if node is normalized:
+                normalized = node.this
+            else:
+                node.replace(node.this)
+    return normalized
+
+
 @dataclass
 class _Node:
     name: str
@@ -200,7 +217,7 @@ class _Node:
     fields: dict
     properties: list[str]
     used_names: set[str]
-    helpers: list[str] = field(default_factory=list)
+    helpers: dict[str, exp.Expression] = field(default_factory=dict)
     metric_names: set[str] = field(default_factory=set)
 
     def physical_columns(self, names, context):
@@ -250,30 +267,38 @@ class _Node:
         return tree.transform(replace)
 
     def aggregate_input(self, tree, metric_name, context):
-        if (
-            isinstance(tree, exp.Column)
-            and not tree.table
-            and not tree.args.get("db")
-            and not tree.args.get("catalog")
-            and tree.name.casefold() in self.fields
-        ):
-            physical = self.fields[tree.name.casefold()]
-            if (
-                isinstance(physical, exp.Column)
-                and physical.name.casefold() == tree.name.casefold()
-            ):
-                return exp.column(tree.name, quoted=True)
-            # BigQuery considers a computed property ambiguous with an input
-            # column of the same name inside MEASURE. Aggregate a separate
-            # property over its physical expression instead.
         physical = self.property_expression(tree, context)
+        key = _expression_key(physical)
+        source_columns = {
+            column.name.casefold()
+            for expression in self.fields.values()
+            for column in expression.find_all(exp.Column)
+        }
+        candidates = {**self.fields, **self.helpers}
+        if isinstance(tree, exp.Column) and not tree.table:
+            name = tree.name.casefold()
+            if name in self.fields:
+                # Preserve the referenced property even if canonical DDL has
+                # reordered other fields with an equivalent expression.
+                candidates = {name: self.fields[name], **candidates}
+        for name, expression in candidates.items():
+            # A computed property that shadows an input column is ambiguous
+            # inside MEASURE; reuse only an unambiguous matching property.
+            if name.casefold() in source_columns and not (
+                isinstance(expression, exp.Column)
+                and expression.name.casefold() == name.casefold()
+            ):
+                continue
+            if _expression_key(expression) == key:
+                return exp.column(name, quoted=True)
         name = f"{metric_name}_input"
         index = 2
         while name.casefold() in self.used_names:
             name = f"{metric_name}_input_{index}"
             index += 1
         self.used_names.add(name.casefold())
-        self.helpers.append(f"{_sql(physical, context)} AS {_identifier(name)}")
+        _sql(physical, context)  # Validate within the metric's rollback boundary.
+        self.helpers[name] = physical
         return exp.column(name, quoted=True)
 
 
@@ -356,14 +381,14 @@ def _node(dataset, reserved_names):
     for metric in metrics:
         metric_name = metric["name"]
         metric_context = f"Metric '{name}.{metric_name}'"
-        helper_count = len(node.helpers)
+        helpers = node.helpers.copy()
         used_names = node.used_names.copy()
         try:
             tree = _expression(metric, metric_context, dataset, metric=True)
             converted = _measure(tree, node, metric_name, metric_context)
             options = _options(metric, metric_context)
         except OssieConversionError as error:
-            del node.helpers[helper_count:]
+            node.helpers = helpers
             node.used_names = used_names
             warnings.warn(
                 f"Skipping {metric_context}: {error}", UserWarning, stacklevel=3
@@ -592,7 +617,10 @@ def convert_ossie_to_bigquery(ossie_yaml_str, graph_name=None):
     )
     definitions = []
     for node in nodes.values():
-        properties = node.properties + node.helpers
+        properties = node.properties + [
+            f"{_sql(expression, node.name)} AS {_identifier(name)}"
+            for name, expression in node.helpers.items()
+        ]
         definitions.append(
             f"{node.source} AS {_identifier(node.name)}\n"
             f"  KEY {_columns(node.key)}\n"
