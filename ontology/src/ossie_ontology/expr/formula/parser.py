@@ -75,7 +75,7 @@ class FormulaParser:
         ("left", "OR"),
         ("left", "AND"),
         ("right", "NOT"),
-        ("nonassoc", "LIKE", "ILIKE", "EQUALS", "NOTEQUALS",
+        ("nonassoc", "IS", "LIKE", "ILIKE", "EQUALS", "NOTEQUALS",
          "GREATER", "GREATEREQ", "LESS", "LESSEQ"),
         ("left", "LPAREN"),
         ("left", "DOT"),
@@ -121,6 +121,14 @@ class FormulaParser:
         "formula : EXISTS LPAREN formula RPAREN"
         p[0] = Exists(p[3])
 
+    def p_formula_is_null(self, p):
+        "formula : expr IS NULL"
+        p[0] = Negation(p[1])
+
+    def p_formula_is_not_null(self, p):
+        "formula : expr IS NOT NULL"
+        p[0] = Negation(Negation(p[1]))
+
     def p_formula_not(self, p):
         "formula : NOT formula"
         p[0] = Negation(p[2])
@@ -150,6 +158,13 @@ class FormulaParser:
     def p_expr_where(self, p):
         "expr : expr WHERE LPAREN formula RPAREN"
         p[0] = WhereExpr(p[1], p[4])
+
+    def p_expr_case_when(self, p):
+        """
+        expr : CASE WHEN formula THEN expr END
+             | CASE WHEN formula THEN expr ELSE NULL END
+        """
+        p[0] = WhereExpr(p[5], p[3])
 
     def p_expr_parenthesized(self, p):
         "expr : LPAREN expr RPAREN"
