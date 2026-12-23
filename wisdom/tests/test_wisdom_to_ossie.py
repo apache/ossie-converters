@@ -116,6 +116,30 @@ def test_sql_keywords_are_column_references(dialect, quote, keyword, ordinary):
     assert {column["name"] for column in columns} >= set(names + controls)
 
 
+@pytest.mark.parametrize(
+    ("name", "expected"),
+    [
+        ("a`b", r"`a\`b`"),
+        (r"a\b", r"`a\\b`"),
+        (r"a\`b", r"`a\\\`b`"),
+        ("ends\\", r"`ends\\`"),
+    ],
+)
+def test_bigquery_column_escapes_survive_import_and_export(name, expected):
+    export = json.loads(FIXTURE.read_text())
+    export["connections"][0]["dialect"] = "bigquery"
+    table = export["tables"][0]["zsheet_json"]
+    table["columns"].append({"name": name})
+    table["formulas"].append({"name": "adjusted", "expression": expected + " + 1"})
+    model = WisdomToOssieConverter().convert(export).output
+    orders = next(ds for ds in model.datasets if ds.name == "orders")
+    expressions = {f.name: f.expression.nonportable_dialects[0].expression for f in orders.fields}
+    assert expressions[name] == expected
+    restored = OssieToWisdomConverter().convert(model).output["tables"][0]["zsheet_json"]
+    assert name in {c["name"] for c in restored["columns"]}
+    assert {f["name"]: f["expression"] for f in restored["formulas"]}["adjusted"] == expected + " + 1"
+
+
 def test_ansi_column_reads_the_stored_value_instead_of_the_current_date():
     export = json.loads(FIXTURE.read_text())
     export["connections"][0]["dialect"] = "ansi"

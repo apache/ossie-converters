@@ -57,7 +57,8 @@ python ../ossie/validation/validate.py semantic_model.yaml --schema ../ossie/cor
 
 Column expressions quote common SQL keywords and value expressions such as `order` and
 `current_date` with double quotes for ANSI SQL and Snowflake, or backticks for Databricks
-and BigQuery. Formula and measure expressions are emitted verbatim under the table's dialect
+and BigQuery. BigQuery escapes backslashes and embedded backticks with a backslash
+as described in the [GoogleSQL lexical reference](https://cloud.google.com/bigquery/docs/reference/standard-sql/lexical#quoted_identifiers). Formula and measure expressions are emitted verbatim under the table's dialect
 (`ansi` and `ansi_sql` → `ANSI_SQL`, `snowflake` → `SNOWFLAKE`, `databricks` → `DATABRICKS`,
 `bigquery` → `BIGQUERY`). Other dialects fall back to `ANSI_SQL` with an
 `UNSUPPORTED_DIALECT` warning.

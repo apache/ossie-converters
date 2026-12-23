@@ -48,7 +48,11 @@ _DIALECT_MAP: Dict[str, OssieDialect] = {
     "ansi_sql": OssieDialect.ANSI_SQL,
 }
 
-_BACKTICK_DIALECTS = {OssieDialect.DATABRICKS, OssieDialect.BIGQUERY}
+
+def quote_bigquery_identifier(name: str) -> str:
+    # GoogleSQL quoted identifiers use string escapes. Escape the backslash first.
+    return "`" + name.replace("\\", "\\\\").replace("`", "\\`") + "`"
+
 
 _TIME_DATA_TYPES = {"DATE", "DATETIME", "TIMESTAMP"}
 
@@ -436,7 +440,9 @@ class WisdomToOssieConverter:
         """Quotes a column name for use as a SQL expression when it is not a plain identifier."""
         if _SIMPLE_IDENTIFIER.fullmatch(name) and name.upper() not in _COLUMN_KEYWORDS[dialect]:
             return name
-        if dialect in _BACKTICK_DIALECTS:
+        if dialect == OssieDialect.BIGQUERY:
+            return quote_bigquery_identifier(name)
+        if dialect == OssieDialect.DATABRICKS:
             return "`" + name.replace("`", "``") + "`"
         return '"' + name.replace('"', '""') + '"'
 
