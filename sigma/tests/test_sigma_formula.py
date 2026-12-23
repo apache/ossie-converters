@@ -306,6 +306,19 @@ def test_dateadd_round_trips_through_portable_sql(unit):
     assert sql_to_sigma_formula(sql) == formula
 
 
+@pytest.mark.parametrize("amount", ["-7", "0", "7"])
+def test_dateadd_round_trips_through_bigquery(amount):
+    formula = f'DateAdd("day", {amount}, [d])'
+    sql = to_sql(parse_formula(formula), dialect="bigquery")
+    assert sql == f"DATE_ADD(`d`, INTERVAL {amount} DAY)"
+    assert sql_to_sigma_formula(sql, dialect="bigquery") == formula
+
+
+@pytest.mark.parametrize("amount", ["-1.5", "'--7'", "-'-7'", "'-'", "-n", "(1 - 8)"])
+def test_unsupported_bigquery_dateadd_amount_is_not_translated(amount):
+    assert sql_to_sigma_formula(f"DATE_ADD(d, INTERVAL {amount} DAY)", dialect="bigquery") is None
+
+
 @pytest.mark.parametrize(
     ("sql", "dialect"),
     [

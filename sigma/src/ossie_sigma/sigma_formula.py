@@ -558,10 +558,16 @@ def _is_whole_number(node: exp.Expression) -> bool:
     Sigma truncates a decimal DateAdd() amount, while engines may round it, so
     an amount whose value is not known here is not translated.
     """
-    if isinstance(node, exp.Neg):
+    negated = isinstance(node, exp.Neg)
+    if negated:
         node = node.this
-    # BigQuery's INTERVAL 7 DAY is parsed with its amount as the string '7'.
-    return isinstance(node, exp.Literal) and node.this.isascii() and node.this.isdigit()
+    if not isinstance(node, exp.Literal):
+        return False
+    digits = node.this
+    if node.is_string and not negated:
+        # BigQuery's INTERVAL -7 DAY is parsed with its amount as the string '-7'.
+        digits = digits.removeprefix("-")
+    return digits.isascii() and digits.isdigit()
 
 
 def _build_call(node: FuncCall, dataset_alias: Optional[str]) -> exp.Expression:
