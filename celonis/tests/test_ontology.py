@@ -706,3 +706,24 @@ def test_legacy_mapping_keeps_its_native_round_trip():
         validate_ontology_documents(b["semantic_model"], b["ontology"], b["mapping"])
     mapping_metadata(b)["concept_mappings"] = deepcopy([cm])
     assert export(b) == native
+
+
+@pytest.mark.parametrize("names", [("id", "ID", "label"), ("id", "Label", "LABEL")])
+def test_mapping_rejects_ambiguous_field_references(names):
+    model = {
+        "version": "0.3.0.dev0",
+        "name": "example",
+        "datasets": [
+            {
+                "name": "orders",
+                "source": "orders",
+                "primary_key": ["id"],
+                "fields": [
+                    {"name": name, "datatype": "String", "expression": {"sql": name}}
+                    for name in names
+                ],
+            }
+        ],
+    }
+    with pytest.raises(ConversionError, match="Ambiguous mapping column.*orders"):
+        build_ontology_documents(model)

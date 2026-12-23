@@ -181,10 +181,14 @@ def validate_ontology_documents(model, ontology, mapping):
                     raise ConversionError(
                         f"Unknown ontology role concept: {role['concept']}"
                     )
-    columns = {
-        _column(d["name"], f["name"])
-        for d in model["datasets"] for f in d.get("fields", [])
-    }
+    columns = set()
+    for dataset in model["datasets"]:
+        name = dataset["name"]
+        fields = dataset.get("fields", [])
+        references = {_column(name, field["name"]) for field in fields}
+        if len(references) != len(fields):
+            raise ConversionError(f"Ambiguous mapping column in dataset {name}")
+        columns.update(references)
     # Older bundles quoted the original spelling. Keep them reversible only
     # when their mapping is unchanged and the original field still exists.
     metadata = _metadata(mapping, "ontology")

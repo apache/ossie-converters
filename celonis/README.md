@@ -110,7 +110,8 @@ python -m pip install -e ../ossie/python -e . pytest jsonschema
 - Standalone mapping documents connect entity identities, non-key properties and
   foreign-key joins to quoted dataset/field references. These references use
   uppercase for regular logical identifiers and retain the spelling of names
-  such as `demo/Order`. Physical column SQL keeps its original spelling.
+  such as `demo/Order`. Mapping validation rejects fields in the same dataset
+  that normalize to the same identifier. Physical column SQL keeps its original spelling.
   Links are populated only
   when their foreign keys supply the target's identity. Missing identity/junction
   mappings produce warnings while retaining the conceptual relationships.
