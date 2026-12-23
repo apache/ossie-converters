@@ -2883,12 +2883,22 @@ class TestJoinedFilterConditions:
             f"{{{{ TimeDimension('customer_id__first_order_on', 'day') }}}}{end}) IS NULL"
         ]
 
-    def test_postgres_date_part_distinguishes_a_unit_column_from_a_literal(self) -> None:
-        # The column may contain e.g. 'month' even though its name is also a valid date part.
+    @pytest.mark.parametrize("name", ["month", "year", "day", "hour"])
+    def test_postgres_date_part_preserves_a_grain_named_operand(self, name):
+        # The filter name check needs the column before MetricFlow can interpret
+        # a trailing time grain. Older parsers turned it into a fixed unit.
+        tree = sqlglot.parse_one(
+            f"DATE_PART(customers.{name}, customers.first_order_on)", read="postgres"
+        )
+        columns = {(c.table, c.name) for c in tree.find_all(sqlglot.exp.Column)}
+        assert columns == {("customers", name), ("customers", "first_order_on")}
+
+    @pytest.mark.parametrize("name", ["doy", "calendar_month"])
+    def test_postgres_date_part_distinguishes_a_unit_column_from_a_literal(self, name) -> None:
         doc = self._doc("SUM(orders.amount)")
-        doc.datasets[1].fields.append(_ossie_field("doy", datatype=OssieDataType.STRING))
+        doc.datasets[1].fields.append(_ossie_field(name, datatype=OssieDataType.STRING))
         sql = (
-            "SUM(CASE WHEN DATE_PART(customers.doy, customers.first_order_on) = 78 "
+            f"SUM(CASE WHEN DATE_PART(customers.{name}, customers.first_order_on) = 78 "
             "AND DATE_PART('doy', customers.first_order_on) = 78 THEN orders.amount END)"
         )
         expression = _multi_dialect_expr((OssieDialect.POSTGRES, sql))
@@ -2896,7 +2906,7 @@ class TestJoinedFilterConditions:
         result = OssieToMSIConverter(dialect=OssieDialect.POSTGRES).convert(doc)
         date = "{{ TimeDimension('customer_id__first_order_on', 'day') }}"
         assert [f.where_sql_template for f in result.output.metrics[0].filter.where_filters] == [
-            "DATE_PART({{ Dimension('customer_id__doy') }}, " + date + ") = 78",
+            "DATE_PART({{ Dimension('customer_id__%s') }}, " % name + date + ") = 78",
             f"DATE_PART('doy', {date}) = 78",
         ]
 
