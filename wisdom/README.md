@@ -110,7 +110,8 @@ are stable:
 - Model `ai_context` splits back into `domainSystemInstructions` (leading text) and one
   knowledge item per `- ` bullet.
 - A field whose expression is just its own name becomes a column, including when
-  the name is quoted with doubled double quotes or backticks inside it.
+  the name contains escaped double quotes or backticks. The reader also accepts
+  doubled backticks from older exports.
   Other expressions become formulas. `dimension.is_time` becomes a `TIMESTAMP` data type
   (wisdom re-derives exact types from the warehouse).
 - Relationships become `MANY_TO_ONE` edges (Ossie's `from` is the many side). A relationship
