@@ -132,7 +132,8 @@ what `CAST(x AS INT)` does. Date casts are not mapped yet.
 `DateAdd("day", 7, d)` translates to `DATEADD(DAY, 7, d)` and back, for the units `year`,
 `quarter`, `month`, `week`, `day`, `hour`, `minute` and `second`. The amount must be a
 whole-number literal: Sigma truncates a decimal amount and an engine may round it, so a
-column or calculated amount is not mapped. See Sigma's
+column or calculated amount is not mapped. Subtraction functions such as BigQuery's
+`DATE_SUB` are not mapped either; use a negative amount instead. See Sigma's
 [DateAdd](https://help.sigmacomputing.com/docs/dateadd) reference.
 
 `DateDiff("month", a, b)` is not mapped. The spec's `DATEDIFF` counts the boundaries
