@@ -23,6 +23,9 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.yaml.snakeyaml.Yaml;
 import org.apache.ossie.converter.polaris.model.OssieModel;
 import org.apache.ossie.converter.polaris.model.OssieModel.*;
 
@@ -108,6 +111,36 @@ class OssiePolarisConverterTest {
             + "    description: Total revenue across all orders\n";
 
     // -- Parser tests -------------------------------------------------------
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+        "NULL", "true", "OFF", "123", "1e3", "2026-01-02", "SUM(a)\n+ 1", "SUM(a)\r\n+ 2",
+        "MAX(\"a\\b\")", "  SUM(重量)  ", "SUM(a) # comment", "COUNT(*)"
+    })
+    void testMetricExpressionRemainsTextAcrossTwoRoundTrips(String expression) {
+        OssieModelParser parser = new OssieModelParser();
+        OssieModel model = parser.parse(new ByteArrayInputStream(MINIMAL_MODEL.getBytes(StandardCharsets.UTF_8)));
+        model.getSemanticModel().getMetrics().get(0).setExpressions(List.of(
+                new DialectExpression("ANSI_SQL", expression),
+                new DialectExpression("POSTGRES", "SUM(orders.total_amount)")));
+
+        for (int round = 0; round < 2; round++) {
+            String yaml = new OssieYamlGenerator().generate(model);
+            Object document = new Yaml().load(yaml);
+            JsonNode value = new ObjectMapper().valueToTree(document)
+                    .at("/metrics/0/expression/nonportable_dialects/0/expression");
+            assertTrue(value.isTextual());
+            assertEquals(expression, value.textValue());
+
+            model = parser.parse(new ByteArrayInputStream(yaml.getBytes(StandardCharsets.UTF_8)));
+            List<DialectExpression> expressions = model.getSemanticModel().getMetrics().get(0).getExpressions();
+            assertEquals(2, expressions.size());
+            assertEquals("ANSI_SQL", expressions.get(0).getDialect());
+            assertEquals(expression, expressions.get(0).getExpression());
+            assertEquals("POSTGRES", expressions.get(1).getDialect());
+            assertEquals("SUM(orders.total_amount)", expressions.get(1).getExpression());
+        }
+    }
 
     @Test
     void testParseMinimalModel() {
