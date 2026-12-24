@@ -89,6 +89,9 @@ item named `Board revenue` comes back as `module_custom_instructions.sql_generat
 
 ## Mapping
 
+Both exports from Ossie require `source` to be a `database.schema.table` string.
+A structured table source stops conversion and reports the dataset name.
+
 Semantic view → Ossie:
 
 | Semantic view | Ossie |
