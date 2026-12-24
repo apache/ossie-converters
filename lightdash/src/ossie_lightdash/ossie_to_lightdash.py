@@ -351,13 +351,25 @@ class OssieToLightdashConverter:
                 return fields[name] is None
             return name.casefold() in omitted.get(dataset, set())
 
+        field_names: dict[str, dict[str, list[str]]] = {}
+        for ds in datasets:
+            names = field_names.setdefault(ds.name, {})
+            for field in ds.fields or []:
+                names.setdefault(field.name.casefold(), []).append(field.name)
+
+        def resolve(dataset: str, column: str) -> str | None:
+            names = field_names[dataset].get(column.casefold(), [])
+            if not names or column in names:
+                return column
+            return names[0] if len(names) == 1 else None
+
         check_metric = is_omitted if any(omitted.values()) else None
 
         # Plan joins before rendering expressions, because fields and metrics can
         # reference other datasets only through the joins their own dataset
         # declares.
         joins_by_dataset, references_by_dataset, explicit_cardinalities = self._plan_joins(
-            semantic_model, model_name_by_dataset, is_omitted, issues
+            semantic_model, model_name_by_dataset, is_omitted, resolve, issues
         )
 
         models_by_dataset: Dict[str, Dict[str, Any]] = {}
@@ -407,6 +419,7 @@ class OssieToLightdashConverter:
                 model_name_by_dataset[dataset.name],
                 field_sql[dataset.name],
                 is_omitted,
+                resolve,
                 dataset_names,
                 references_by_dataset.get(dataset.name, {}),
                 issues,
@@ -459,6 +472,7 @@ class OssieToLightdashConverter:
         semantic_model: OssieSemanticModel,
         model_name_by_dataset: Dict[str, str],
         is_omitted: Callable[[str, str], bool],
+        resolve: Callable[[str, str], str | None],
         issues: List[ConverterIssue],
     ) -> Tuple[
         Dict[str, List[Dict[str, Any]]], Dict[str, JoinReferences],
@@ -468,18 +482,6 @@ class OssieToLightdashConverter:
         joins_by_dataset: Dict[str, List[Dict[str, Any]]] = {}
         references_by_dataset: Dict[str, JoinReferences] = {}
         joined_pairs: Set[Tuple[str, str]] = set()
-        field_names: dict[str, dict[str, list[str]]] = {}
-        for ds in semantic_model.datasets or []:
-            names = field_names.setdefault(ds.name, {})
-            for field in ds.fields or []:
-                names.setdefault(field.name.casefold(), []).append(field.name)
-
-        def resolve(dataset: str, column: str) -> str | None:
-            names = field_names[dataset].get(column.casefold(), [])
-            if not names or column in names:
-                return column
-            return names[0] if len(names) == 1 else None
-
         for relationship in semantic_model.relationships or []:
             from_model_name = model_name_by_dataset.get(relationship.from_dataset)
             to_model_name = model_name_by_dataset.get(relationship.to)
@@ -559,6 +561,7 @@ class OssieToLightdashConverter:
         model_name: str,
         field_sql: dict[str, str | None],
         is_omitted: Callable[[str, str], bool],
+        resolve: Callable[[str, str], str | None],
         dataset_names: Set[str],
         references: JoinReferences,
         issues: List[ConverterIssue],
@@ -664,7 +667,11 @@ class OssieToLightdashConverter:
             if any(is_omitted(dataset.name, key) for key in keys):
                 issues.append(ConverterIssue(ConverterIssueType.FIELD_OMITTED, dataset.name))
             else:
-                meta["primary_key"] = keys[0] if len(keys) == 1 else keys
+                resolved = [resolve(dataset.name, key) for key in keys]
+                if None in resolved:
+                    issues.append(ConverterIssue(ConverterIssueType.AMBIGUOUS_PRIMARY_KEY, dataset.name))
+                else:
+                    meta["primary_key"] = resolved[0] if len(resolved) == 1 else resolved
         ai_hint = _ai_hint(dataset.ai_context)
         if ai_hint is not None:
             meta["ai_hint"] = ai_hint

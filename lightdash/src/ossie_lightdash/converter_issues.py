@@ -43,6 +43,7 @@ class ConverterIssueType(Enum):
     # length, so no correct `sql_on` exists.
     RELATIONSHIP_COLUMNS_MISMATCHED = "RELATIONSHIP_COLUMNS_MISMATCHED"
     # Export: a join key has no exact spelling and several case-insensitive matches.
+    AMBIGUOUS_PRIMARY_KEY = "AMBIGUOUS_PRIMARY_KEY"
     AMBIGUOUS_JOIN_COLUMN = "AMBIGUOUS_JOIN_COLUMN"
     # Import: the model-level metric has no `sql`, so it has no Ossie
     # expression. The metric is skipped.
@@ -115,6 +116,7 @@ ISSUE_EXPLANATIONS = {
     ConverterIssueType.JOIN_SQL_UNPARSED: "no column pair in sql_on; kept for Lightdash only, no relationship",
     ConverterIssueType.JOIN_STASHED: "chained join, expression join or extra conditions; kept verbatim for Lightdash, relationships derived from the column pairs",
     ConverterIssueType.CROSS_DATASET_METRIC_DROPPED: "no single model joins every dataset the expression references",
+    ConverterIssueType.AMBIGUOUS_PRIMARY_KEY: "primary key matches multiple fields ignoring case; skipped",
     ConverterIssueType.AMBIGUOUS_JOIN_COLUMN: "join column matches multiple fields ignoring case; skipped",
     ConverterIssueType.RELATIONSHIP_COLUMNS_MISMATCHED: "from_columns and to_columns differ in length; skipped",
     ConverterIssueType.SOURCE_FIELD_COLLISION: (

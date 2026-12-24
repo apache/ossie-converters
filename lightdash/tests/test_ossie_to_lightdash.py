@@ -2040,6 +2040,36 @@ def test_join_uses_exact_field_before_casefold(reverse, target, name):
         assert result.output[0]["joins"][0]["sql_on"] == expected
 
 
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("composite", [False, True])
+@pytest.mark.parametrize("key,expected", [("masse", "masse"), ("maße", "maße"), ("MASSE", None),
+                                           ("CUSTOMER_ID", "customer_id")])
+def test_primary_key_and_join_resolve_the_same_field(reverse, composite, key, expected):
+    doc = _document()
+    doc.metrics.clear()
+    orders = doc.datasets[0]
+    orders.fields.extend([
+        OssieField(name="masse", expression=_ansi("price")),
+        OssieField(name="maße", expression=_ansi("tax")),
+    ])
+    if reverse:
+        orders.fields.reverse()
+    keys = ["order_date", key] if composite else [key]
+    doc.datasets[0] = orders.model_copy(update={"primary_key": keys})
+    doc.relationships[0].from_columns[:] = [key]
+
+    result = OssieToLightdashConverter().convert_models(doc)
+    model = result.output[0]
+    if expected is None:
+        assert "primary_key" not in model
+        assert not model.get("joins")
+        assert any(i.issue_type is ConverterIssueType.AMBIGUOUS_PRIMARY_KEY
+                   and i.element_name == "orders" for i in result.issues)
+    else:
+        assert model["primary_key"] == (["order_date", expected] if composite else expected)
+        assert model["joins"][0]["sql_on"] == f"${{orders.{expected}}} = ${{customers.customer_id}}"
+
+
 def test_ambiguous_composite_join_does_not_reserve_an_alias():
     doc = _document()
     doc.metrics.clear()

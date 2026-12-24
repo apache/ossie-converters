@@ -137,7 +137,7 @@ format stores in the extension (`sql_filter`, `group_details`,
 | ----- | -------------------- |
 | `dataset` | dbt model. `name` is the unquoted table identifier of a simple `source`, otherwise a valid form of `dataset.name`. Collisions are rejected. |
 | `dataset.source` | Assembled on import from `--database`, `--schema`, and the model name. |
-| `dataset.primary_key` | Model `meta.primary_key`. A single key exports as a string, a composite key as a list. |
+| `dataset.primary_key` | Model `meta.primary_key`. A single key exports as a string, a composite key as a list. Exact field names take precedence over unique case-insensitive matches. An ambiguous component skips the entire key with a warning. |
 | `ai_context` on datasets, fields, and metrics | `ai_hint` on models, dimensions, and metrics. A multi-line instruction is a list of hints. On export, the synonyms and examples of the structured form become extra hints. |
 | `field` with `dimension` | A column. Every dbt column is a Lightdash dimension by default, so a dimension with no other attributes is a plain column entry with no `meta`. |
 | `field` without `dimension` (measure-only) | `columns[].meta.dimension.hidden: true`. A hidden column is the closest Lightdash equivalent of a field that is not for grouping. It keeps its `type`, `label`, and `ai_hint`. |
