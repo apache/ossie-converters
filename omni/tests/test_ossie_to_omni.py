@@ -107,12 +107,48 @@ def test_join_uses_case_insensitive_field_names_on_both_sides():
     assert parse(files["relationships.yaml"])[0]["on_sql"] == "${orders.amount} = ${users.id}"
 
 
-def test_casefold_collision_cannot_pick_a_field_by_declaration_order():
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("ref,expected", [("masse", "masse"), ("maße", "ma_e")])
+def test_exact_reference_wins_over_folded_collisions(reverse, ref, expected):
+    fields = [_field("masse", "price"), _field("maße", "tax")]
+    if reverse:
+        fields.reverse()
+    files = export(minimal(datasets=[
+        {"name": "orders", "source": "sch.orders", "fields": fields, "primary_key": [ref]},
+        {"name": "items", "source": "sch.items", "fields": [_field("id")]},
+    ], metrics=[{"name": "total", "expression": {"sql": f"SUM(orders.{ref})"}}],
+        relationships=[{"name": "buyer", "from": "orders", "to": "items",
+                        "from_columns": [ref], "to_columns": ["id"]}]), base_view="orders")
+    view = parse(files["views/orders.view.yaml"])
+    assert view["dimensions"][expected]["primary_key"] is True
+    assert view["measures"]["total"]["sql"] == "${" + expected + "}"
+    assert parse(files["relationships.yaml"])[0]["on_sql"] == "${orders." + expected + "} = ${items.id}"
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("reference", ["key", "metric", "join"])
+def test_casefold_collision_cannot_pick_a_field_by_declaration_order(reverse, reference):
     fields = [_field("straße", "tax"), _field("strasse", "amount")]
-    with pytest.raises(ConversionError, match="ambiguous field name"):
-        export(minimal(datasets=[{
-            "name": "orders", "source": "sch.orders", "fields": fields,
-        }]))
+    if reverse:
+        fields.reverse()
+    orders = {"name": "orders", "source": "sch.orders", "fields": fields}
+    model = {"datasets": [orders]}
+    if reference == "key":
+        orders["primary_key"] = ["STRASSE"]
+    elif reference == "metric":
+        model["metrics"] = [{"name": "total", "expression": {"sql": "SUM(orders.STRASSE)"}}]
+    else:
+        model["datasets"].append({"name": "items", "source": "sch.items", "fields": [_field("id")]})
+        model["relationships"] = [{"name": "buyer", "from": "orders", "to": "items",
+                                   "from_columns": ["STRASSE"], "to_columns": ["id"]}]
+    with pytest.raises(ConversionError, match="ambiguous field name 'STRASSE'"):
+        export(minimal(**model), base_view="orders")
+
+
+def test_unused_folded_collision_does_not_block_export():
+    fields = [_field("masse", "price"), _field("maße", "tax")]
+    files = export(minimal(datasets=[{"name": "orders", "source": "sch.orders", "fields": fields}]))
+    assert set(parse(files["views/orders.view.yaml"])["dimensions"]) == {"masse", "ma_e"}
 
 
 def test_case_variant_of_a_primary_key_is_not_an_extra_unique_key():

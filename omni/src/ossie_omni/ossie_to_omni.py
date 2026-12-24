@@ -291,9 +291,18 @@ def _convert_model(model, explicit_base_view, dialect):
 
 
 def _lookup_dimension(fields, key, scope, name):
-    if key in fields and fields[key] is None:
+    matches = fields.get(key)
+    if not matches:
+        return None
+    if name in matches:
+        dimension = matches[name]
+    elif len(matches) == 1:
+        dimension = next(iter(matches.values()))
+    else:
+        raise ConversionError(f"{scope}: ambiguous field name '{name}'")
+    if dimension is None:
         raise ConversionError(f"{scope}: field '{name}' has no usable expression")
-    return fields.get(key)
+    return dimension
 
 
 def _convert_dataset(ds, vname, view_names, dialect):
@@ -366,12 +375,12 @@ def _convert_dataset(ds, vname, view_names, dialect):
     # SQL, regular declarations fold to uppercase and delimited names stay exact.
     key_fields = {}
     sql_fields = {}
-    for name in sorted(declared):
+    # A collision only matters when a reference needs the folded lookup.
+    for name in declared:
         folded = name.casefold()
         normalized = name.upper() if name.replace("$", "_").isidentifier() else name
-        if folded in key_fields or normalized in sql_fields:
-            raise ConversionError(f"{scope}: ambiguous field name '{name}'")
-        key_fields[folded] = sql_fields[normalized] = field_to_dim.get(name)
+        key_fields.setdefault(folded, {})[name] = field_to_dim.get(name)
+        sql_fields.setdefault(normalized, {})[name] = field_to_dim.get(name)
 
     # primary_key: mark the matching dimension (creating a hidden one for a key
     # column no field covers); a composite key becomes the view-level
