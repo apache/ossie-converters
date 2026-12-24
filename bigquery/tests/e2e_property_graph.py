@@ -75,6 +75,9 @@ def _check_key_round_trips(prefix, report, query, cli):
             }
         ],
     }
+    employee["datasets"][0]["metrics"] = [
+        {"name": "employee_count", "expression": {"sql": "COUNT(*)"}}
+    ]
     reverse = deepcopy(employee)
     reverse["relationships"][0].update(
         from_columns=["emp_id"], to_columns=["manager_id"], cardinality="OneToMany"
@@ -155,6 +158,13 @@ def _check_key_round_trips(prefix, report, query, cli):
         assert relationship["from_columns"] == from_columns, relationship
         assert relationship["to_columns"] == to_columns, relationship
         assert relationship["cardinality"] == "ManyToOne", relationship
+        if "Employee" in name:
+            actual = json.loads(
+                query(
+                    f"SELECT AGG(Employees_employee_count) AS employee_count FROM GRAPH_EXPAND('{prefix}.{name}')"
+                )
+            )[0]
+            assert int(actual["employee_count"]) == 3, actual
     actual = json.loads(
         query(
             f"SELECT AGG(TenantSales_revenue) AS revenue, AGG(TenantSales_row_count) AS row_count FROM GRAPH_EXPAND('{prefix}.TenantGraph')"
@@ -169,6 +179,252 @@ def _check_key_round_trips(prefix, report, query, cli):
         ),
         encoding="utf-8",
     )
+
+
+def _check_review_cases(prefix, dataset_id, report, query, cli, bq):
+    """Execute the review reproducers, including directed graph queries."""
+    query(f"""CREATE TABLE `{prefix}.ReviewSales` (
+        sale_id INT64 NOT NULL, customer_id INT64, amount FLOAT64,
+        amount_usd FLOAT64, address STRUCT<city STRING>,
+        PRIMARY KEY(sale_id) NOT ENFORCED
+    );
+    CREATE TABLE `{prefix}.ReviewCustomers` (
+        customer_id INT64 NOT NULL, PRIMARY KEY(customer_id) NOT ENFORCED
+    )""")
+    rows = [
+        {
+            "sale_id": 1,
+            "customer_id": 1,
+            "amount": 100,
+            "amount_usd": 5,
+            "address": {"city": "Paris"},
+        },
+        {
+            "sale_id": 2,
+            "customer_id": 2,
+            "amount": 200,
+            "amount_usd": 7,
+            "address": {"city": "Tokyo"},
+        },
+        {
+            "sale_id": 3,
+            "customer_id": None,
+            "amount": 500,
+            "amount_usd": 11,
+            "address": None,
+        },
+    ]
+    for table, records in [
+        ("ReviewSales", rows),
+        ("ReviewCustomers", [{"customer_id": 1}, {"customer_id": 2}]),
+    ]:
+        path = report / (table + ".jsonl")
+        path.write_text("\n".join(json.dumps(row) for row in records) + "\n")
+        _run(
+            bq
+            + [
+                "load",
+                "--source_format=NEWLINE_DELIMITED_JSON",
+                dataset_id + "." + table,
+                str(path),
+            ]
+        )
+
+    metadata = {
+        "description": "Sales in USD",
+        "ai_context": {
+            "synonyms": ["transactions"],
+            "instructions": "Use settled sales.",
+            "examples": ["What is the revenue?"],
+        },
+    }
+    model = {
+        "version": "0.3.0.dev0",
+        "name": "ReviewGraph",
+        "datasets": [
+            {
+                "name": "Orders",
+                "source": prefix + ".ReviewSales",
+                "primary_key": ["sale_id"],
+                "fields": [
+                    {"name": name, "expression": {"sql": expression}}
+                    for name, expression in [
+                        ("sale_id", "source.sale_id"),
+                        ("customer_id", "source.customer_id"),
+                        ("amount", "source.amount_usd"),
+                        ("city", "source.address.city"),
+                    ]
+                ],
+                "metrics": [{"name": "cities", "expression": {"sql": "COUNT(city)"}}],
+                **deepcopy(metadata),
+            },
+            {
+                "name": "Buyers",
+                "source": "bigquery.googleapis.com/projects/"
+                + prefix.split(".")[0]
+                + "/datasets/"
+                + prefix.split(".")[1]
+                + "/tables/ReviewCustomers",
+                "primary_key": ["customer_id"],
+                "fields": [
+                    {"name": "customer_id", "expression": {"sql": "source.customer_id"}}
+                ],
+            },
+        ],
+        "metrics": [
+            {
+                "name": "root_revenue",
+                "expression": {"sql": "SUM(Orders.amount)"},
+                **deepcopy(metadata),
+            }
+        ],
+        "relationships": [
+            {
+                "name": "OrderedBy",
+                "from": "Orders",
+                "to": "Buyers",
+                "from_columns": ["customer_id"],
+                "to_columns": ["customer_id"],
+                "cardinality": "ManyToOne",
+                "ai_context": deepcopy(metadata["ai_context"]),
+                "nonportable_extensions": [
+                    {
+                        "vendor_name": "BIGQUERY",
+                        "data": {"description": "Order customer"},
+                    }
+                ],
+            }
+        ],
+    }
+    model["datasets"][0]["fields"][2].update(deepcopy(metadata))
+    results = []
+    for cardinality in ["ManyToOne", "OneToMany", "OneToOne"]:
+        current = deepcopy(model)
+        relationship = current["relationships"][0]
+        relationship["cardinality"] = cardinality
+        if cardinality == "OneToMany":
+            relationship["from"], relationship["to"] = "Buyers", "Orders"
+        name = "Review" + cardinality
+        source = report / (name + ".yaml")
+        graph = report / (name + ".sql")
+        source.write_text(yaml.safe_dump(current, allow_unicode=True, sort_keys=False))
+        cli(
+            "ossie-to-bigquery",
+            "-i",
+            source,
+            "-o",
+            graph,
+            "--graph-name",
+            prefix + "." + name,
+        )
+        query(graph.read_text())
+        # Exercise the explicit replacement path on an already existing graph.
+        cli(
+            "ossie-to-bigquery",
+            "-i",
+            source,
+            "-o",
+            graph,
+            "--graph-name",
+            prefix + "." + name,
+            "--or-replace",
+        )
+        query(graph.read_text())
+        edge_label = relationship["name"]
+        for cycle in range(2):
+            actual = json.loads(
+                query(
+                    f"SELECT AGG(Orders_root_revenue) AS revenue, AGG(Orders_cities) AS cities FROM GRAPH_EXPAND('{prefix}.{name}')"
+                )
+            )[0]
+            assert float(actual["revenue"]) == 23, actual
+            assert int(actual["cities"]) == 2, actual
+            source_label, target_label = (
+                ("Buyers", "Orders")
+                if cardinality == "OneToMany"
+                else ("Orders", "Buyers")
+            )
+            source_key, target_key = (
+                ("customer_id", "sale_id")
+                if cardinality == "OneToMany"
+                else ("sale_id", "customer_id")
+            )
+            pairs = json.loads(
+                query(f"""SELECT * FROM GRAPH_TABLE(
+                `{prefix}.{name}`
+                MATCH (a:{source_label})-[e:{edge_label}]->(b:{target_label})
+                RETURN a.{source_key} AS source_id, b.{target_key} AS target_id
+            ) ORDER BY source_id, target_id""")
+            )
+            assert [
+                (int(row["source_id"]), int(row["target_id"])) for row in pairs
+            ] == [(1, 1), (2, 2)], pairs
+            canonical = json.loads(
+                query(
+                    f"SELECT ddl FROM `{prefix}.INFORMATION_SCHEMA.PROPERTY_GRAPHS` WHERE property_graph_name = '{name}'"
+                )
+            )[0]["ddl"]
+            canonical_file = report / f"{name}_canonical_{cycle}.sql"
+            canonical_file.write_text(canonical)
+            imported = report / f"{name}_imported_{cycle}.yaml"
+            cli("bigquery-to-ossie", "-i", canonical_file, "-o", imported)
+            validation = _run(
+                [
+                    sys.executable,
+                    str(ROOT.parent / "ossie/validation/validate.py"),
+                    str(imported),
+                ]
+            )
+            assert (
+                "Validation PASSED" in validation
+                and "skipping" not in validation.lower()
+            ), validation
+            (report / f"{name}_validation_{cycle}.txt").write_text(validation)
+            result = yaml.safe_load(imported.read_text())
+            orders = next(
+                item for item in result["datasets"] if item["name"] == "Orders"
+            )
+            for entity in [
+                orders,
+                next(item for item in orders["fields"] if item["name"] == "amount"),
+                next(
+                    item for item in orders["metrics"] if item["name"] == "root_revenue"
+                ),
+            ]:
+                for key, value in metadata.items():
+                    assert entity[key] == value, (key, entity)
+            imported_relationship = result["relationships"][0]
+            assert imported_relationship["ai_context"] == metadata["ai_context"]
+            assert (
+                imported_relationship["nonportable_extensions"]
+                == relationship["nonportable_extensions"]
+            )
+            assert (imported_relationship["from"], imported_relationship["to"]) == (
+                relationship["from"],
+                relationship["to"],
+            )
+            results.append(
+                {
+                    "cardinality": cardinality,
+                    "cycle": cycle,
+                    "aggregates": actual,
+                    "directed_pairs": pairs,
+                }
+            )
+            if cycle == 0:
+                edge_label = imported_relationship["name"]
+                cli(
+                    "ossie-to-bigquery",
+                    "-i",
+                    imported,
+                    "-o",
+                    graph,
+                    "--graph-name",
+                    prefix + "." + name,
+                    "--or-replace",
+                )
+                query(graph.read_text())
+    (report / "review_cases.json").write_text(json.dumps(results, indent=2))
 
 
 def main():
@@ -387,10 +643,12 @@ def main():
                     assert first == second, "DDL changed after initial normalization"
                 query(next_graph.read_text())
         _check_key_round_trips(prefix, report, query, cli)
+        _check_review_cases(prefix, dataset_id, report, query, cli, bq)
         summary = {
             "project": args.project,
             "dataset": dataset,
-            "aggregate_assertions": 50,
+            "aggregate_assertions": 64,
+            "directed_query_assertions": 6,
             "ddl_fixed_point": "passed",
             "results": results,
             "metadata": "passed",
@@ -400,7 +658,7 @@ def main():
         }
         (report / "results.json").write_text(json.dumps(summary, indent=2))
         print(
-            "PASS: 50 live aggregate assertions, stable repeated DDL, self/composite-key round-trips, metadata and pinned validation"
+            "PASS: 64 live aggregate assertions, 6 directed graph queries, stable repeated DDL, self/composite-key round-trips, metadata and pinned validation"
         )
     finally:
         _run(bq + ["rm", "-r", "-f", "-d", dataset_id])

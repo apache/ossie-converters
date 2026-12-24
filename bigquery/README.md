@@ -50,6 +50,8 @@ uv run ossie-bigquery ossie-to-bigquery -i model.yaml -o graph.sql \
 
 `--graph-name` is optional and defaults to the model's `name`. The command writes
 DDL only; execute it separately against existing BigQuery source tables.
+Add `--or-replace` to emit `CREATE OR REPLACE PROPERTY GRAPH` when updating an
+existing graph. Without this flag, the command emits plain `CREATE`.
 
 The existing Ossie-to-LookML command is also available explicitly:
 
@@ -75,11 +77,12 @@ CI without credentials.
 | Named node properties | Fields with `BIGQUERY` expressions |
 | `MEASURE(...)` | Dataset-scoped metric on the element's dataset |
 | Derived measure using `AGG(other_measure)` | Metric with same-element measures inlined into its expression |
-| Edge table on an endpoint with `NO PROPERTIES` | `ManyToOne` relationship from the table row to the referenced node |
+| Edge table on an endpoint with `NO PROPERTIES` | Relationship preserving SOURCE -> DESTINATION: `ManyToOne` when SOURCE owns the edge rows, otherwise `OneToMany` |
 | Self-referential edge on a node table | FK-to-node-key relationship, independent of endpoint order |
 | Edge table with its own properties, measures, or source table | Edge dataset and `ManyToOne` relationships to its endpoints |
-| Property `description` and `synonyms` options | Field or metric description and `ai_context.synonyms` |
+| Default-label or property `description` and `synonyms` options | Dataset, field or metric description and `ai_context.synonyms`; edge-label descriptions use a BIGQUERY extension on relationships |
 | Property `extensions` options | `nonportable_extensions` data under vendor `BIGQUERY` |
+| Unique `instructions` / JSON string-array `examples` extension pairs | `ai_context.instructions` / `ai_context.examples` |
 
 Dataset-scoped metrics retain the measure grain through the dataset's
 `primary_key`. Derived measures are inlined because Ossie dataset metrics cannot
@@ -117,7 +120,11 @@ that select physical columns. Keys and relationship columns are resolved through
 field expressions rather than assuming that a field name is a physical column.
 Sources can be one-, two-, or three-part table names. Dataset, field, metric and
 relationship names must be simple SQL identifiers. Query sources and computed
-keys are rejected.
+keys are rejected. BigQuery resource-name sources such as
+`bigquery.googleapis.com/projects/p/datasets/d/tables/t` are normalized to
+`p.d.t` (also accepting `//` and `https://` prefixes). STRUCT paths such as
+`address.city` and `source.address.city` are supported in field expressions;
+keys must still select top-level source columns.
 
 Expressions use the same BigQuery/ANSI/portable selection and date translation as
 the existing LookML exporter. Opaque dialect entries are never treated as SQL.
@@ -133,25 +140,39 @@ including single-input `DISTINCT` and scalar combinations of aggregates.
   source rows, so unmatched `GRAPH_EXPAND` rows do not contribute. These generated
   properties use the metric name followed by `_input` and a numeric suffix when
   needed to avoid collisions; they remain visible after reimport. An existing
-  unambiguous property with the same physical expression is reused, including
-  properties imported from earlier exports. Computed or renamed fields use
-  separate input properties when needed to avoid ambiguity with
-  physical columns. Generated names avoid declared fields and metrics across
+  same-name pass-through property or matching `_input` property from an earlier
+  export is reused. Other computed or renamed fields always get separate input
+  properties: undeclared physical columns can otherwise make their names
+  ambiguous inside `MEASURE`. Generated names avoid declared fields and metrics across
   the graph, as well as the known physical key and relationship columns.
 - Measures over source measures (`AGG(source.measure)`), nested aggregates,
   window functions, subqueries and unsupported aggregate functions are warned
-  and omitted. Model-root metrics are also warned and omitted because this
-  exporter does not assign model-root calculations to element tables.
+  and omitted. A model-root aggregate whose inputs all explicitly qualify one
+  dataset (for example, `SUM(orders.amount)`) is placed on that dataset.
+  Multi-dataset, unqualified, input-free, and `AGG`-derived root metrics remain
+  outside this exporter's placement support and are omitted with a warning.
 - Literal `COUNT` inputs are warned and omitted; use `COUNT(*)` to count rows.
   Aggregate calls inside a FILTER predicate are also rejected with a warning.
-- Property descriptions, `ai_context.synonyms`, and ordered BIGQUERY
-  `data.extensions` key/value entries are preserved. Other metadata, including
-  field datatypes and dataset descriptions, is reported as unrepresented.
+- Dataset and relationship metadata uses `DEFAULT LABEL OPTIONS`; field and
+  metric metadata uses property `OPTIONS`. Descriptions, `ai_context.synonyms`,
+  `ai_context.instructions` and `ai_context.examples` are preserved. Instructions
+  use an `instructions` extension pair; examples use an `examples` pair containing
+  a JSON string array. Opaque and duplicate extension pairs stay in ordered
+  BIGQUERY `data.extensions`. Ossie relationships have no portable description
+  field, so their native edge-label description uses BIGQUERY `data.description`.
+  Conflicting AI and raw extension values are rejected rather than silently
+  replacing either value. Other metadata, including field datatypes and model
+  descriptions, is reported as unrepresented.
+- Measure names must be unique across the graph, ignoring case. A field and a
+  measure also cannot share a graph property name.
 
-Relationships must reference the target's primary key. `OneToMany` is exported
-with its endpoints reversed; `OneToOne` is exported with a warning that its
-cardinality is not retained in DDL. Self-relationships and composite keys are
-supported. Datasets that originated from graph edge tables become nodes with
+Relationships must reference the primary key on their one side. `ManyToOne`
+and `OneToOne` follow the logical `from` -> `to` direction, with the edge declared
+on the `from` table. `OneToMany` retains `from` -> `to` while declaring the edge
+on the `to` table. `OneToOne` warns that DDL does not retain its cardinality.
+Self-relationships retain the FK-first endpoint order so `GRAPH_EXPAND` does not
+follow a self-cycle. Composite keys are supported.
+Datasets that originated from graph edge tables become nodes with
 relationships: the original graph element roles and labels are not recovered.
 The original graph names, relationship names and SQL spelling are not guaranteed
 to survive the first round trip. Relationship names are normalized once; later
@@ -186,8 +207,14 @@ results must match on all three graphs, including the distinction between source
 columns and computed fields with the same name. The generated DDL bodies must be
 identical after initial normalization. It also creates self-referential graphs
 in both cardinality directions and a graph with composite keys, validates their canonical-DDL
-reimports, and checks two composite-key aggregates (50 aggregate assertions in
-total). The temporary dataset is removed in `finally` and its absence is verified.
+reimports, and checks two composite-key aggregates. Additional review cases cover
+undeclared physical columns shadowing aliases, STRUCT fields, resource-name
+sources, root-metric placement, metadata and replacement of existing graphs.
+They check aggregates and directed `GRAPH_TABLE` results before and after a
+canonical-DDL round trip for `ManyToOne`, `OneToMany`, and `OneToOne`. Both self
+graphs are queried with `GRAPH_EXPAND`. There are 64 aggregate assertions and
+six directed-query assertions in total. The temporary dataset is removed in
+`finally` and its absence is verified.
 No live BigQuery check runs in CI.
 
 ```bash
@@ -199,6 +226,18 @@ This requires an authenticated `bq` CLI and permission to create and delete a
 temporary dataset in the chosen project. The `--with` option supplies the pinned
 Ossie validator's schema-checking dependency in an isolated environment; it does
 not change the converter dependencies.
+
+### Property-based validation
+
+The optional Hypothesis runner generates 300 examples for each of five
+properties: stable input names through repeated round trips, metadata escaping,
+relationship direction, graph-wide measure-name uniqueness, and root-metric
+ownership. It runs without credentials and installs its pinned test tool only
+for this command; it does not add a project dependency or skipped pytest tests.
+
+```bash
+uv run --with hypothesis==6.177.3 python tests/property_graph_properties.py
+```
 
 ## Mapping
 

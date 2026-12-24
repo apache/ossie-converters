@@ -17,8 +17,10 @@
 
 """Export Ossie datasets and their metrics to BigQuery Property Graph DDL."""
 
+import json
 import re
 import warnings
+from copy import deepcopy
 from dataclasses import dataclass, field
 
 import sqlglot
@@ -36,6 +38,7 @@ from .ossie_to_lookml import (
     _require_mapping,
     _require_name_list,
     _rewrite_ossie_date_functions,
+    _warn_unknown_functions,
 )
 
 
@@ -52,6 +55,12 @@ def _identifier(name):
 def _table(value, context):
     if not isinstance(value, str) or not value.strip():
         raise OssieConversionError(f"{context}: expected a physical table name")
+    resource = re.fullmatch(
+        r"(?:https://|//)?bigquery\.googleapis\.com/projects/([^/]+)/datasets/([^/]+)/tables/([^/]+)",
+        value,
+    )
+    if resource:
+        value = ".".join(_identifier(part) for part in resource.groups())
     try:
         table = sqlglot.parse_one(value, read="bigquery", into=exp.Table)
     except sqlglot.errors.SqlglotError as error:
@@ -87,6 +96,7 @@ def _literal(value):
 
 def _options(entity, context):
     options = []
+    extensions = []
     description = entity.get("description")
     if description is not None:
         if not isinstance(description, str):
@@ -97,29 +107,73 @@ def _options(entity, context):
         synonyms = _require_name_list(ai_context, "synonyms", context)
         if synonyms:
             options.append("synonyms = [" + ", ".join(map(_literal, synonyms)) + "]")
-        _warn_unrepresented(ai_context, {"synonyms"}, context + " ai_context")
+        instructions = ai_context.get("instructions")
+        if instructions is not None:
+            if not isinstance(instructions, str):
+                raise OssieConversionError(f"{context}: instructions must be a string")
+            extensions.append(("instructions", instructions))
+        examples = ai_context.get("examples")
+        if examples is not None:
+            if not isinstance(examples, list) or not all(
+                isinstance(item, str) for item in examples
+            ):
+                raise OssieConversionError(
+                    f"{context}: examples must be a list of strings"
+                )
+            extensions.append(("examples", json.dumps(examples, ensure_ascii=False)))
+        _warn_unrepresented(
+            ai_context,
+            {"synonyms", "instructions", "examples"},
+            context + " ai_context",
+        )
     elif ai_context:
         warnings.warn(
             f"{context}: string ai_context has no BigQuery property option",
             stacklevel=3,
         )
-    extensions = []
+    ai_extensions = dict(extensions)
     for extension in _require_list(entity, "nonportable_extensions", context):
         _require_mapping(extension, context + " extension")
         if str(extension.get("vendor_name", "")).upper() != "BIGQUERY":
             warnings.warn(f"{context}: skipping non-BIGQUERY extension", stacklevel=3)
             continue
         data = _require_mapping(extension.get("data"), context + " extension data")
+        if "description" in data:
+            if not isinstance(data["description"], str):
+                raise OssieConversionError(
+                    f"{context}: extension description must be a string"
+                )
+            if description is not None and description != data["description"]:
+                raise OssieConversionError(
+                    f"{context}: conflicting description options"
+                )
+            if description is None:
+                description = data["description"]
+                options.append(f"description = {_literal(description)}")
         for entry in _require_list(data, "extensions", context):
             _require_mapping(entry, context + " extension entry")
             if not all(isinstance(entry.get(key), str) for key in ("key", "value")):
                 raise OssieConversionError(
                     f"{context}: extension entries require string key/value"
                 )
-            extensions.append(f"({_literal(entry['key'])}, {_literal(entry['value'])})")
-        _warn_unrepresented(data, {"extensions"}, context + " extension data")
+            pair = (entry["key"], entry["value"])
+            if pair[0] in ai_extensions and ai_extensions[pair[0]] != pair[1]:
+                raise OssieConversionError(
+                    f"{context}: conflicting extension '{pair[0]}'"
+                )
+            if pair[0] not in ai_extensions:
+                extensions.append(pair)
+        _warn_unrepresented(
+            data, {"extensions", "description"}, context + " extension data"
+        )
     if extensions:
-        options.append("extensions = [" + ", ".join(extensions) + "]")
+        options.append(
+            "extensions = ["
+            + ", ".join(
+                f"({_literal(key)}, {_literal(value)})" for key, value in extensions
+            )
+            + "]"
+        )
     return " OPTIONS(" + ", ".join(options) + ")" if options else ""
 
 
@@ -159,13 +213,16 @@ def _expression(entity, context, dataset, metric=False):
             types[("SOURCE", physical.name.upper())] = datatype
             if not metric:
                 types[(None, physical.name.upper())] = datatype
+    read = tree.meta.get(_READ_AS) or dialect
     tree = _rewrite_ossie_date_functions(
         tree,
-        tree.meta.get(_READ_AS) or dialect,
+        read,
         context,
         dataset["name"] if metric else None,
         types,
     )
+    if read != "BIGQUERY":
+        _warn_unknown_functions(tree, context)
     if any(
         isinstance(node, (exp.Query, exp.Window, exp.Command, exp.DDL, exp.DML))
         for node in tree.walk()
@@ -209,6 +266,18 @@ def _expression_key(tree):
     return normalized
 
 
+def _source_column(column, *, quoted=None):
+    """Remove Ossie's source namespace while retaining STRUCT field paths."""
+    if (
+        isinstance(column, exp.Column)
+        and len(column.parts) > 1
+        and column.parts[0].name.casefold() == "source"
+    ):
+        path = ".".join(part.sql(dialect="bigquery") for part in column.parts[1:])
+        return exp.to_column(path, dialect="bigquery", quoted=quoted)
+    return column
+
+
 @dataclass
 class _Node:
     name: str
@@ -217,6 +286,7 @@ class _Node:
     fields: dict
     properties: list[str]
     used_names: set[str]
+    label_options: str = ""
     helpers: dict[str, exp.Expression] = field(default_factory=dict)
     metric_names: set[str] = field(default_factory=set)
 
@@ -224,7 +294,7 @@ class _Node:
         columns = []
         for name in names:
             tree = self.fields.get(name.casefold())
-            if not isinstance(tree, exp.Column):
+            if not isinstance(tree, exp.Column) or len(tree.parts) != 1:
                 raise OssieConversionError(
                     f"{context}: key field '{name}' must select a physical source column"
                 )
@@ -249,12 +319,12 @@ class _Node:
         def replace(node):
             if not isinstance(node, exp.Column):
                 return node
+            if len(node.parts) > 1 and node.parts[0].name.casefold() == "source":
+                return _source_column(node, quoted=True)
             if node.args.get("db") or node.args.get("catalog"):
                 raise OssieConversionError(
                     f"{context}: qualified source paths are unsupported"
                 )
-            if node.table.casefold() == "source":
-                return exp.column(node.name, quoted=True)
             if node.table:
                 raise OssieConversionError(
                     f"{context}: references another dataset: {node.sql()}"
@@ -282,6 +352,16 @@ class _Node:
                 # reordered other fields with an equivalent expression.
                 candidates = {name: self.fields[name], **candidates}
         for name, expression in candidates.items():
+            passthrough = (
+                isinstance(expression, exp.Column)
+                and len(expression.parts) == 1
+                and expression.name.casefold() == name.casefold()
+            )
+            # Only our generated input properties can safely be reused under
+            # an alias: DDL does not list undeclared source columns that might
+            # otherwise shadow an arbitrary property name inside MEASURE.
+            if not passthrough and not re.fullmatch(r".+_input(?:_[0-9]+)?", name):
+                continue
             # A computed property that shadows an input column is ambiguous
             # inside MEASURE; reuse only an unambiguous matching property.
             if name.casefold() in source_columns and not (
@@ -322,16 +402,7 @@ def _node(dataset, reserved_names):
             raise OssieConversionError(
                 f"{field_context}: a field cannot select a wildcard"
             )
-        for column in tree.find_all(exp.Column):
-            if (
-                column.table.casefold() not in {"", "source"}
-                or column.args.get("db")
-                or column.args.get("catalog")
-            ):
-                raise OssieConversionError(
-                    f"{field_context}: must reference source columns"
-                )
-            column.set("table", None)
+        tree = tree.transform(_source_column)
         fields[field_name.casefold()] = tree
         properties.append(
             f"{_sql(tree, field_context)} AS {_identifier(field_name)}"
@@ -360,7 +431,15 @@ def _node(dataset, reserved_names):
         for tree in fields.values()
         for column in tree.find_all(exp.Column)
     }
-    node = _Node(name, source, [], fields, properties, used_names)
+    node = _Node(
+        name,
+        source,
+        [],
+        fields,
+        properties,
+        used_names,
+        label_options=_options(dataset, context),
+    )
     node.key = node.physical_columns(key, context)
     metric_names = set()
     metrics = _require_list(dataset, "metrics", context)
@@ -411,7 +490,18 @@ def _node(dataset, reserved_names):
             metric_context,
         )
     _warn_unrepresented(
-        dataset, {"name", "source", "primary_key", "fields", "metrics"}, context
+        dataset,
+        {
+            "name",
+            "source",
+            "primary_key",
+            "fields",
+            "metrics",
+            "description",
+            "ai_context",
+            "nonportable_extensions",
+        },
+        context,
     )
     return node
 
@@ -542,15 +632,33 @@ def _edge(relationship, nodes, used_names):
         )
     _warn_unrepresented(
         relationship,
-        {"name", "from", "to", "from_columns", "to_columns", "cardinality"},
+        {
+            "name",
+            "from",
+            "to",
+            "from_columns",
+            "to_columns",
+            "cardinality",
+            "description",
+            "ai_context",
+            "nonportable_extensions",
+        },
         context,
     )
+    source_endpoint = f"KEY {_columns(source.key)} REFERENCES {_identifier(source.name)} {_columns(source.key)}"
+    destination_endpoint = f"KEY {_columns(from_columns)} REFERENCES {_identifier(target.name)} {_columns(to_columns)}"
+    # GRAPH_EXPAND needs the FK first for self references. OneToMany also
+    # retains its original logical direction after normalizing the row table.
+    if cardinality == "OneToMany" or source is target:
+        source_endpoint, destination_endpoint = destination_endpoint, source_endpoint
+    options = _options(relationship, context)
     return (
         f"{source.source} AS {_identifier(name)}\n"
         f"  KEY {_columns(source.key)}\n"
-        f"  SOURCE KEY {_columns(from_columns)} REFERENCES {_identifier(target.name)} {_columns(to_columns)}\n"
-        f"  DESTINATION KEY {_columns(source.key)} REFERENCES {_identifier(source.name)} {_columns(source.key)}\n"
-        "  NO PROPERTIES"
+        f"  SOURCE {source_endpoint}\n"
+        f"  DESTINATION {destination_endpoint}\n"
+        + (f"  DEFAULT LABEL{options}\n" if options else "")
+        + "  NO PROPERTIES"
     )
 
 
@@ -558,7 +666,57 @@ def _indent(text, spaces):
     return "\n".join(" " * spaces + line for line in text.splitlines())
 
 
-def convert_ossie_to_bigquery(ossie_yaml_str, graph_name=None):
+def _place_root_metrics(model):
+    """Place root aggregates only when one explicit dataset owns every input."""
+    datasets = deepcopy(_require_list(model, "datasets", "Model"))
+    owners = {
+        str(dataset.get("name", "")).casefold(): dataset
+        for dataset in datasets
+        if isinstance(dataset, dict)
+    }
+    for metric in _require_list(model, "metrics", "Model"):
+        _require_mapping(metric, "Model metric")
+        context = f"model-root metric '{metric.get('name', '')}'"
+        try:
+            text, dialect = _extract_expression(metric.get("expression"), context)
+            tree = _parse(text, dialect, context) if text else None
+            columns = list(tree.find_all(exp.Column)) if tree is not None else []
+            names = {column.table.casefold() for column in columns}
+            if (
+                len(names) != 1
+                or not names <= owners.keys()
+                or any(column.db or column.catalog for column in columns)
+            ):
+                raise OssieConversionError(
+                    "exporter requires inputs qualified by one dataset"
+                )
+            if any(isinstance(node, exp.Agg) for node in tree.walk()):
+                raise OssieConversionError(
+                    "exporter does not yet inline model-root AGG references"
+                )
+            owner = owners[next(iter(names))]
+            for column in columns:
+                column.set("table", None)
+            placed = deepcopy(metric)
+            read = tree.meta.get(_READ_AS) or dialect
+            expression = tree.sql(dialect=_SQLGLOT_DIALECTS[read])
+            placed["expression"] = (
+                {"sql": expression}
+                if read == "OSSIE_SQL_2026"
+                else {
+                    "nonportable_dialects": [
+                        {"dialect": read, "expression": expression}
+                    ]
+                }
+            )
+            metrics = _require_list(owner, "metrics", f"Dataset '{owner['name']}'")
+            owner["metrics"] = [*metrics, placed]
+        except OssieConversionError as error:
+            warnings.warn(f"Skipping {context}: {error}", UserWarning, stacklevel=3)
+    return datasets
+
+
+def convert_ossie_to_bigquery(ossie_yaml_str, graph_name=None, *, or_replace=False):
     """Return CREATE PROPERTY GRAPH DDL; physical source tables must already exist."""
     try:
         model = yaml.safe_load(ossie_yaml_str)
@@ -574,7 +732,7 @@ def convert_ossie_to_bigquery(ossie_yaml_str, graph_name=None):
     name = _table(
         graph_name if graph_name is not None else model.get("name"), "Graph name"
     )
-    datasets = _require_list(model, "datasets", "Model")
+    datasets = _place_root_metrics(model)
     if not datasets:
         raise OssieConversionError("At least one dataset is required")
     reserved_names = set()
@@ -594,6 +752,10 @@ def convert_ossie_to_bigquery(ossie_yaml_str, graph_name=None):
         nodes[node.name.casefold()] = node
     field_names = {name for node in nodes.values() for name in node.fields}
     metric_names = {name for node in nodes.values() for name in node.metric_names}
+    if sum(len(node.metric_names) for node in nodes.values()) != len(metric_names):
+        raise OssieConversionError(
+            "BigQuery measure names must be unique across the graph (case-insensitive)"
+        )
     conflicts = field_names & metric_names
     if conflicts:
         raise OssieConversionError(
@@ -605,13 +767,6 @@ def convert_ossie_to_bigquery(ossie_yaml_str, graph_name=None):
         _edge(item, nodes, used_names)
         for item in _require_list(model, "relationships", "Model")
     ]
-    for metric in _require_list(model, "metrics", "Model"):
-        _require_mapping(metric, "Model metric")
-        warnings.warn(
-            f"Skipping model-root metric '{metric.get('name', '')}': BigQuery measures belong to one element table",
-            UserWarning,
-            stacklevel=2,
-        )
     _warn_unrepresented(
         model, {"version", "name", "datasets", "relationships", "metrics"}, "Model"
     )
@@ -624,11 +779,12 @@ def convert_ossie_to_bigquery(ossie_yaml_str, graph_name=None):
         definitions.append(
             f"{node.source} AS {_identifier(node.name)}\n"
             f"  KEY {_columns(node.key)}\n"
-            "  PROPERTIES (\n"
+            + (f"  DEFAULT LABEL{node.label_options}\n" if node.label_options else "")
+            + "  PROPERTIES (\n"
             + ",\n".join(_indent(prop, 4) for prop in properties)
             + "\n  )"
         )
-    ddl = f"CREATE PROPERTY GRAPH {name}\nNODE TABLES (\n"
+    ddl = f"CREATE{' OR REPLACE' if or_replace else ''} PROPERTY GRAPH {name}\nNODE TABLES (\n"
     ddl += ",\n".join(_indent(item, 2) for item in definitions) + "\n)"
     if edges:
         ddl += (

@@ -89,7 +89,9 @@ def test_exports_sales_keys_relationships_and_metrics(model):
     ddl = _export(model)
     result = _round_trip(model)
     assert "CREATE PROPERTY GRAPH `SalesGraph`" in ddl
-    assert "SOURCE KEY (`customer_id`) REFERENCES `Customers` (`customer_id`)" in ddl
+    assert (
+        "DESTINATION KEY (`customer_id`) REFERENCES `Customers` (`customer_id`)" in ddl
+    )
     assert result["datasets"][0]["primary_key"] == ["sale_id"]
     assert result["datasets"][0]["metrics"][0]["name"] == "total_revenue"
     assert _metric_sql(result) == "SUM(amount)"
@@ -211,7 +213,12 @@ def test_one_to_many_reverses_the_edge_table(model):
             "cardinality": "OneToMany",
         }
     )
-    assert _round_trip(model)["relationships"][0]["from"] == "Sales"
+    relationship = _round_trip(model)["relationships"][0]
+    assert (relationship["from"], relationship["to"], relationship["cardinality"]) == (
+        "Customers",
+        "Sales",
+        "OneToMany",
+    )
 
 
 @pytest.mark.parametrize("kind,index", [("fields", 2), ("metrics", 0)])
@@ -271,8 +278,10 @@ def test_unsupported_metrics_are_warned_and_omitted(model, sql, reason):
     )
 
 
-def test_model_root_metrics_are_warned_and_omitted(model):
-    model["metrics"] = [_metric("global_revenue", "SUM(Sales.amount)")]
+def test_multi_dataset_root_metrics_are_warned_and_omitted(model):
+    model["metrics"] = [
+        _metric("global_revenue", "SUM(Sales.amount) + COUNT(Customers.customer_id)")
+    ]
     with pytest.warns(UserWarning, match="model-root metric"):
         assert "global_revenue" not in _export(model)
 
@@ -690,15 +699,15 @@ def test_existing_numbered_relationship_names_do_not_grow(model):
     first = model["relationships"][0]
     first["name"] = "Purchase"
     second = deepcopy(first)
-    second["name"] = "Purchase_to_Customers_source"
+    second["name"] = "Purchase_to_Customers_destination"
     model["relationships"].append(second)
     ddl = _export(model)
     normalized = []
     for _ in range(4):
         result = yaml.safe_load(convert_bigquery_to_ossie(ddl))
         assert [r["name"] for r in result["relationships"]] == [
-            "Purchase_to_Customers_source",
-            "Purchase_to_Customers_source_2",
+            "Purchase_to_Customers_destination",
+            "Purchase_to_Customers_destination_2",
         ]
         ddl = _export(result)
         normalized.append(ddl)
@@ -724,3 +733,280 @@ def test_reimport_keeps_the_referenced_matching_property(model):
     ]
     model["datasets"][0]["metrics"] = [_metric("revenue", "SUM(chosen_input)")]
     assert _metric_sql(_round_trip(model)) == "SUM(chosen_input)"
+
+
+def test_measure_names_are_unique_across_datasets_ignoring_case(model):
+    model["datasets"][0]["metrics"] = [_metric("row_count", "COUNT(*)")]
+    model["datasets"][1]["metrics"] = [_metric("ROW_COUNT", "COUNT(*)")]
+    with pytest.raises(OssieConversionError, match="unique across the graph"):
+        _export(model)
+
+
+def test_renamed_property_uses_input_even_when_shadowing_column_is_undeclared(model):
+    model["datasets"][0]["fields"][2] = _field("amount", "source.amount_usd")
+    model["datasets"][0]["metrics"] = [_metric("revenue", "SUM(amount)")]
+    ddl = _export(model)
+    assert "MEASURE(SUM(`revenue_input`))" in ddl
+    assert "amount_usd AS `revenue_input`" in ddl
+    normalized = _export(yaml.safe_load(convert_bigquery_to_ossie(ddl)))
+    assert _export(yaml.safe_load(convert_bigquery_to_ossie(normalized))) == normalized
+
+
+def test_portable_unknown_function_warns(model):
+    model["datasets"][0]["fields"].append(
+        _field("year_part", "DATE_PART('year', source.d)")
+    )
+    with pytest.warns(UserWarning, match="DATE_PART.*not translated"):
+        _export(model)
+
+
+def test_bigquery_nested_source_fields_can_be_projected(model):
+    model["datasets"][0]["fields"].append(
+        {
+            "name": "city",
+            "expression": {
+                "nonportable_dialects": [
+                    {"dialect": "BIGQUERY", "expression": "address.city"}
+                ]
+            },
+        }
+    )
+    assert "address.city AS `city`" in _export(model)
+
+
+def test_resource_table_sources_are_normalized(model):
+    model["datasets"][0]["source"] = (
+        "bigquery.googleapis.com/projects/my-project/datasets/retail/tables/Sales"
+    )
+    assert "`my-project`.`retail`.`Sales`" in _export(model)
+
+
+def test_or_replace_is_opt_in(model):
+    assert _export(model).startswith("CREATE PROPERTY GRAPH")
+    assert _export(model, or_replace=True).startswith(
+        "CREATE OR REPLACE PROPERTY GRAPH"
+    )
+
+
+def test_single_dataset_root_metric_is_placed(model):
+    model["metrics"] = [_metric("root_revenue", "SUM(Sales.amount)")]
+    result = _round_trip(model)
+    assert [m["name"] for m in result["datasets"][0]["metrics"]] == [
+        "total_revenue",
+        "root_revenue",
+    ]
+
+
+def test_many_to_one_edges_follow_logical_from_to(model):
+    ddl = _export(model)
+    assert "SOURCE KEY (`sale_id`) REFERENCES `Sales` (`sale_id`)" in ddl
+    assert (
+        "DESTINATION KEY (`customer_id`) REFERENCES `Customers` (`customer_id`)" in ddl
+    )
+
+
+def test_element_and_ai_metadata_round_trip(model):
+    metadata = {
+        "description": "Retail sales",
+        "ai_context": {
+            "synonyms": ["transactions"],
+            "instructions": "Use settled sales.",
+            "examples": ["revenue?"],
+        },
+    }
+    model["datasets"][0].update(deepcopy(metadata))
+    model["relationships"][0].update(deepcopy(metadata))
+    model["relationships"][0].pop("description")
+    model["datasets"][0]["fields"][2].update(deepcopy(metadata))
+    model["datasets"][0]["metrics"][0].update(deepcopy(metadata))
+    result = _round_trip(model)
+    for entity in [
+        result["datasets"][0],
+        result["datasets"][0]["fields"][2],
+        result["datasets"][0]["metrics"][0],
+    ]:
+        assert entity["description"] == metadata["description"]
+        assert entity["ai_context"] == metadata["ai_context"]
+    assert result["relationships"][0]["ai_context"] == metadata["ai_context"]
+
+
+@pytest.mark.parametrize(
+    "path", ["address.city", "source.address.city", "source.address.region.city"]
+)
+def test_nested_fields_remain_paths_after_repeated_round_trips(model, path):
+    model["datasets"][0]["fields"].append(_field("city", path))
+    model["datasets"][0]["metrics"] = [_metric("cities", "COUNT(city)")]
+    ddl = _export(model)
+    normalized = _export(yaml.safe_load(convert_bigquery_to_ossie(ddl)))
+    assert _export(yaml.safe_load(convert_bigquery_to_ossie(normalized))) == normalized
+    assert "address." in normalized
+    assert "`address.city`" not in normalized
+
+
+@pytest.mark.parametrize("path", ["source.address.city", "source.address.region.city"])
+def test_metric_can_read_a_nested_physical_column(model, path):
+    model["datasets"][0]["metrics"] = [_metric("cities", f"COUNT({path})")]
+    assert "cities_input" in _metric_sql(_round_trip(model))
+
+
+@pytest.mark.parametrize("prefix", ["", "//", "https://"])
+def test_resource_table_source_prefixes(model, prefix):
+    model["datasets"][0]["source"] = (
+        prefix + "bigquery.googleapis.com/projects/p/datasets/d/tables/t"
+    )
+    assert "`p`.`d`.`t` AS `Sales`" in _export(model)
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SUM(amount)",
+        "COUNT(*)",
+        "SUM(Unknown.amount)",
+        "SUM(Sales.amount) + COUNT(Customers.customer_id)",
+        "AGG(Sales.total_revenue)",
+    ],
+)
+def test_unplaceable_root_metric_has_explicit_exporter_warning(model, sql):
+    model["metrics"] = [_metric("unplaced", sql)]
+    with pytest.warns(UserWarning, match="Skipping model-root metric.*exporter"):
+        assert "unplaced" not in _export(model)
+
+
+@pytest.mark.parametrize("dialect", [None, "ANSI_SQL", "BIGQUERY"])
+def test_root_metric_preserves_dialect_metadata_and_input(model, dialect):
+    metric = _metric("root_total", "SUM(Sales.amount)")
+    if dialect:
+        metric["expression"] = {
+            "nonportable_dialects": [
+                {"dialect": dialect, "expression": "SUM(Sales.amount)"}
+            ]
+        }
+    metric["description"] = "Root total"
+    model["metrics"] = [metric]
+    original = deepcopy(model)
+    result = _round_trip(model)
+    placed = result["datasets"][0]["metrics"][-1]
+    assert placed["name"] == "root_total"
+    assert placed["description"] == "Root total"
+    assert _metric_sql(result, metric=1) == "SUM(amount)"
+    assert model == original
+
+
+def test_root_and_dataset_measure_names_cannot_collide(model):
+    model["metrics"] = [_metric("TOTAL_REVENUE", "SUM(Sales.amount)")]
+    with pytest.raises(OssieConversionError, match="duplicate field or metric"):
+        _export(model)
+
+
+def test_cli_can_opt_in_to_replacing_a_graph(tmp_path, model):
+    source = tmp_path / "model.yaml"
+    target = tmp_path / "graph.sql"
+    source.write_text(yaml.safe_dump(model))
+    cli.main(
+        ["ossie-to-bigquery", "-i", str(source), "-o", str(target), "--or-replace"]
+    )
+    assert target.read_text().startswith("CREATE OR REPLACE PROPERTY GRAPH")
+
+
+def test_native_unknown_function_does_not_claim_a_failed_translation(model):
+    model["datasets"][0]["fields"].append(
+        {
+            "name": "custom",
+            "expression": {
+                "nonportable_dialects": [
+                    {"dialect": "BIGQUERY", "expression": "MY_FUNCTION(amount)"}
+                ]
+            },
+        }
+    )
+    with warnings.catch_warnings(record=True) as caught:
+        _export(model)
+    assert not any("not translated" in str(item.message) for item in caught)
+
+
+@pytest.mark.parametrize(
+    "entries",
+    [
+        [("examples", "not-json")],
+        [("examples", "[1]")],
+        [("instructions", "first"), ("instructions", "second")],
+        [("examples", '["first"]'), ("examples", '["second"]')],
+    ],
+)
+def test_opaque_or_duplicate_ai_extension_keys_remain_opaque(model, entries):
+    entity = model["datasets"][0]
+    entity["nonportable_extensions"] = [
+        {
+            "vendor_name": "BIGQUERY",
+            "data": {
+                "extensions": [{"key": key, "value": value} for key, value in entries]
+            },
+        }
+    ]
+    normalized = _round_trip(model)
+    assert (
+        normalized["datasets"][0]["nonportable_extensions"]
+        == entity["nonportable_extensions"]
+    )
+    assert (
+        _round_trip(normalized)["datasets"][0]["nonportable_extensions"]
+        == entity["nonportable_extensions"]
+    )
+
+
+def test_native_edge_description_uses_an_extension_not_an_invalid_relationship_field(
+    model,
+):
+    model["relationships"][0]["nonportable_extensions"] = [
+        {"vendor_name": "BIGQUERY", "data": {"description": "Sales to their customer"}}
+    ]
+    ddl = _export(model)
+    result = yaml.safe_load(convert_bigquery_to_ossie(ddl))
+    relationship = result["relationships"][0]
+    assert "description" not in relationship
+    assert (
+        relationship["nonportable_extensions"]
+        == model["relationships"][0]["nonportable_extensions"]
+    )
+    assert "DEFAULT LABEL OPTIONS(description = 'Sales to their customer')" in ddl
+
+
+@pytest.mark.parametrize("text", ["\n", "a\nb\t", "\\n", "a'b\\c", "日本語\n説明"])
+def test_metadata_escapes_survive_default_and_property_options(model, text):
+    for entity in [model["datasets"][0], model["datasets"][0]["fields"][2]]:
+        entity.update(
+            description=text, ai_context={"instructions": text, "examples": [text]}
+        )
+    result = _round_trip(model)
+    for entity in [result["datasets"][0], result["datasets"][0]["fields"][2]]:
+        assert entity["description"] == text
+        assert entity["ai_context"] == {"instructions": text, "examples": [text]}
+
+
+def test_numbered_input_properties_above_nine_stay_stable(model):
+    model["datasets"][0]["fields"].extend(
+        _field("revenue_input" + (f"_{index}" if index > 1 else ""))
+        for index in range(1, 12)
+    )
+    model["datasets"][0]["metrics"] = [_metric("revenue", "SUM(amount + 1)")]
+    assert "revenue_input_12" in _metric_sql(_round_trip(model))
+    normalized = _export(_round_trip(model))
+    assert _export(yaml.safe_load(convert_bigquery_to_ossie(normalized))) == normalized
+
+
+def test_a_physical_column_named_source_is_not_a_namespace(model):
+    model["datasets"][0]["fields"].append(_field("source_value", "source"))
+    assert "source AS `source_value`" in _export(model)
+
+
+def test_one_to_many_import_without_a_referenced_node_key_warns_instead_of_crashing():
+    ddl = """CREATE PROPERTY GRAPH G
+    NODE TABLES (customers PROPERTIES(customer_id), orders KEY(order_id) PROPERTIES(order_id, customer_id))
+    EDGE TABLES (orders AS Contains KEY(order_id)
+        SOURCE KEY(customer_id) REFERENCES customers
+        DESTINATION KEY(order_id) REFERENCES orders(order_id) NO PROPERTIES)"""
+    with pytest.warns(UserWarning) as caught:
+        result = yaml.safe_load(convert_bigquery_to_ossie(ddl))
+    assert any("without a KEY" in str(item.message) for item in caught)
+    assert not result.get("relationships")

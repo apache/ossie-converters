@@ -80,20 +80,20 @@ class TestSchoolGraph:
 
         assert model["relationships"] == [
             {
-                "name": "CollegeDept_to_College_source",
-                "from": "Department",
-                "to": "College",
+                "name": "CollegeDept_to_Department_destination",
+                "from": "College",
+                "to": "Department",
                 "from_columns": ["college_id"],
                 "to_columns": ["college_id"],
-                "cardinality": "ManyToOne",
+                "cardinality": "OneToMany",
             },
             {
-                "name": "DeptCourse_to_Department_source",
-                "from": "Course",
-                "to": "Department",
+                "name": "DeptCourse_to_Course_destination",
+                "from": "Department",
+                "to": "Course",
                 "from_columns": ["dept_id"],
                 "to_columns": ["dept_id"],
-                "cardinality": "ManyToOne",
+                "cardinality": "OneToMany",
             },
         ]
 
@@ -692,5 +692,5 @@ class TestSchoolGraph:
         assert fields["name"]["ai_context"] == {"synonyms": ["display name"]}
         assert fields["name"]["description"] == "Full name"
         messages = [str(item.message) for item in caught]
-        assert any("Label metadata on 'Account'" in message for message in messages)
+        assert any("Label metadata on 'Customer'" in message for message in messages)
         assert any("Graph label 'Customer'" in message for message in messages)

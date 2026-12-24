@@ -25,6 +25,7 @@ the ``BIGQUERY`` dialect so they are not mistaken for portable SQL.
 
 from __future__ import annotations
 
+import json
 import warnings
 from dataclasses import dataclass, field
 
@@ -78,6 +79,7 @@ class _Element:
     destination_columns: list[str] | None = None
     destination_node: str | None = None
     destination_node_columns: list[str] | None = None
+    label_options: dict = field(default_factory=dict)
 
     @property
     def properties(self):
@@ -115,7 +117,7 @@ class _DdlParser:
     def __init__(self, source):
         self.source = source
         try:
-            self.tokens = BigQuery.Tokenizer().tokenize(source)
+            self.tokens = BigQuery().tokenize(source)
         except TokenError as error:
             raise BigQueryConversionError(f"Invalid BigQuery DDL: {error}") from error
         self.index = 0
@@ -318,14 +320,14 @@ class _DdlParser:
         while self.peek():
             if self.accept("LABEL"):
                 label, _ = self.identifier("label")
-                self._label_options(element.name)
+                self._label_options(element, label)
                 group = self.optional_property_spec(label)
                 element.groups.append(group)
                 continue
             if self.accept("DEFAULT"):
                 self.expect("LABEL")
                 label = element.name
-                self._label_options(element.name)
+                self._label_options(element, label)
                 group = self.optional_property_spec(label)
                 element.groups.append(group)
                 continue
@@ -348,20 +350,24 @@ class _DdlParser:
             return self.property_spec(label)
         return _PropertyGroup(label, all_columns=True)
 
-    def _label_options(self, element_name):
+    def _label_options(self, element, label):
         if not self.accept("OPTIONS"):
             return
         tokens, _ = self.parenthesized()
         options = _parse_options(tokens)
-        if options.get("description") or options.get("synonyms"):
+        if label.casefold() == element.name.casefold():
+            element.label_options = {
+                key: value for key, value in options.items() if key != "unknown"
+            }
+        else:
             warnings.warn(
-                f"Label metadata on '{element_name}' is not represented in Ossie v1",
+                f"Label metadata on '{label}' is not represented in Ossie v1",
                 UserWarning,
                 stacklevel=3,
             )
-        if options.get("extensions") or options.get("unknown"):
+        if options.get("unknown"):
             warnings.warn(
-                f"Some label OPTIONS on '{element_name}' are not represented in Ossie v1",
+                f"Some label OPTIONS on '{element.name}' are not represented in Ossie v1",
                 UserWarning,
                 stacklevel=3,
             )
@@ -777,21 +783,37 @@ def _has_null_row_difference(expression):
     )
 
 
-def _context(synonyms):
-    return {"synonyms": list(synonyms)} if synonyms else None
-
-
-def _extension_document(prop):
-    if not prop.extensions:
-        return None
-    return {
-        "vendor_name": "BIGQUERY",
-        "data": {
-            "extensions": [
-                {"key": key, "value": value} for key, value in prop.extensions
-            ]
-        },
-    }
+def _metadata_document(description=None, synonyms=(), extensions=()):
+    """Read AI metadata conventions without discarding opaque extensions."""
+    result = {}
+    if description is not None:
+        result["description"] = description
+    ai_context = {"synonyms": list(synonyms)} if synonyms else {}
+    remaining = []
+    for key, value in extensions:
+        unique = sum(name == key for name, _ in extensions) == 1
+        if key == "instructions" and unique:
+            ai_context[key] = value
+        elif key == "examples" and unique:
+            try:
+                examples = json.loads(value)
+            except (ValueError, TypeError):
+                examples = None
+            if isinstance(examples, list) and all(
+                isinstance(item, str) for item in examples
+            ):
+                ai_context[key] = examples
+            else:
+                remaining.append({"key": key, "value": value})
+        else:
+            remaining.append({"key": key, "value": value})
+    if ai_context:
+        result["ai_context"] = ai_context
+    if remaining:
+        result["nonportable_extensions"] = [
+            {"vendor_name": "BIGQUERY", "data": {"extensions": remaining}}
+        ]
+    return result
 
 
 def _field_document(prop):
@@ -803,14 +825,7 @@ def _field_document(prop):
             ]
         },
     }
-    if prop.description:
-        result["description"] = prop.description
-    ai_context = _context(prop.synonyms)
-    if ai_context:
-        result["ai_context"] = ai_context
-    extension = _extension_document(prop)
-    if extension:
-        result["nonportable_extensions"] = [extension]
+    result.update(_metadata_document(prop.description, prop.synonyms, prop.extensions))
     if prop.has_unknown_options:
         warnings.warn(
             f"Unknown BigQuery OPTIONS on property '{prop.name}' are not represented",
@@ -850,6 +865,7 @@ def _dataset_document(element, name=None, required_columns=()):
             )
 
     result = {"name": name or element.name, "source": element.table_raw}
+    result.update(_metadata_document(**element.label_options))
     if element.key:
         result["primary_key"] = element.key
     else:
@@ -878,14 +894,7 @@ def _dataset_document(element, name=None, required_columns=()):
                     ]
                 },
             }
-            if prop.description:
-                output["description"] = prop.description
-            ai_context = _context(prop.synonyms)
-            if ai_context:
-                output["ai_context"] = ai_context
-            extension = _extension_document(prop)
-            if extension:
-                output["nonportable_extensions"] = [extension]
+            output.update(_metadata_document(prop.description, prop.synonyms, prop.extensions))
             if any(isinstance(node, exp.Agg) for node in parsed.walk()):
                 warnings.warn(
                     f"Derived measure '{prop.name}' was inlined into its Ossie metric; "
@@ -946,14 +955,17 @@ def _relationship_name(edge_name, target, suffix, used):
     return candidate
 
 
-def _relationship(edge_name, source, target, source_columns, target_columns, suffix, used):
+def _relationship(
+    edge_name, source, target, source_columns, target_columns, suffix, used,
+    cardinality="ManyToOne",
+):
     return {
         "name": _relationship_name(edge_name, target, suffix, used),
         "from": source.name,
         "to": target.name,
         "from_columns": source_columns,
         "to_columns": target_columns,
-        "cardinality": "ManyToOne",
+        "cardinality": cardinality,
     }
 
 
@@ -980,6 +992,7 @@ def _edge_relationships(edge, nodes, datasets, relationships, used_relationship_
         }
     )
     if simple_edge:
+        cardinality = "ManyToOne"
         # When the edge is declared on one endpoint's table, the other key is
         # the foreign key that defines the Ossie relationship.
         if source_node is destination_node:
@@ -1015,15 +1028,17 @@ def _edge_relationships(edge, nodes, datasets, relationships, used_relationship_
             to_columns = destination_node_columns
             suffix = "destination"
         else:
-            source = destination_node
-            target = source_node
-            from_columns = edge.source_columns
-            to_columns = source_node_columns
-            suffix = "source"
+            source = source_node
+            target = destination_node
+            from_columns = source_node_columns
+            to_columns = edge.source_columns
+            suffix = "destination"
+            cardinality = "OneToMany"
 
-        if not to_columns:
+        if not from_columns or not to_columns:
+            missing_key_node = source if not from_columns else target
             warnings.warn(
-                f"Edge '{edge.name}' references node '{target.name}' without a KEY or "
+                f"Edge '{edge.name}' references node '{missing_key_node.name}' without a KEY or "
                 "explicit referenced columns; the relationship is omitted",
                 UserWarning,
                 stacklevel=3,
@@ -1042,8 +1057,20 @@ def _edge_relationships(edge, nodes, datasets, relationships, used_relationship_
                 to_columns,
                 suffix,
                 used_relationship_names,
+                cardinality=cardinality,
             )
         )
+        metadata = _metadata_document(**edge.label_options)
+        # Relationships have no portable description field in Ossie. Keep the
+        # native label option under its BigQuery name instead of invalid YAML.
+        if "description" in metadata:
+            metadata.setdefault("nonportable_extensions", []).append(
+                {
+                    "vendor_name": "BIGQUERY",
+                    "data": {"description": metadata.pop("description")},
+                }
+            )
+        relationships[-1].update(metadata)
         return
 
     # An edge with its own properties, measures, or physical row source is a

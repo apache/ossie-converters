@@ -87,6 +87,10 @@ def _build_parser():
         "--graph-name", metavar="PROJECT.DATASET.GRAPH",
         help="Override the graph name (defaults to the Ossie model name)",
     )
+    ossie_to_bigquery.add_argument(
+        "--or-replace", action="store_true",
+        help="Replace an existing graph (the default is CREATE without replacement)",
+    )
 
     ossie_to_lookml = subparsers.add_parser(
         OSSIE_TO_LOOKML,
@@ -122,7 +126,9 @@ def main(argv=None):
         )
     elif args.command == OSSIE_TO_BIGQUERY:
         _run(
-            lambda source: convert_ossie_to_bigquery(source, graph_name=args.graph_name),
+            lambda source: convert_ossie_to_bigquery(
+                source, graph_name=args.graph_name, or_replace=args.or_replace
+            ),
             OssieConversionError,
             args.input,
             args.output,
