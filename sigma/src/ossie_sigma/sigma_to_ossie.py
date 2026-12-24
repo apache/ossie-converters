@@ -369,6 +369,9 @@ class SigmaToOssieConverter:
                 # can restore the exact original list rather than re-deriving it from
                 # the internal column ids that `unique_keys` resolves to.
                 dataset_ext["unique_keys_raw"] = raw_unique_keys
+                # Keep the imported projection separate from the editable list.
+                # An unresolved composite key has an empty projection.
+                dataset_ext["imported_primary_key"] = list(unique_keys)
 
             datasets.append(
                 OssieDataset(
@@ -505,6 +508,8 @@ class SigmaToOssieConverter:
                     "id": rel_id,
                     "element_id": element["id"],
                     "raw_keys": rel.get("keys"),
+                    "imported_from": [dataset_name, list(from_columns)],
+                    "imported_to": [target_name, list(to_columns)],
                 }
                 if rel.get("name"):
                     rel_ext["explicit_name"] = True
