@@ -1535,6 +1535,34 @@ def test_plain_field_wins_over_a_folded_alias_even_when_the_alias_was_dropped(ot
     assert model["relationships"][0]["join_keys"]["left"] == ["masse"]
 
 
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("name,expected", [("masse", "price"), ("maße", "tax")])
+def test_alias_resolution_is_local_to_each_table_after_roundtrip(reverse, name, expected):
+    doc = _alias_model()
+    doc.pop("metrics")
+    left, right = doc["datasets"]
+    left.pop("metrics")
+    for dataset, columns in [(left, ("price", "tax")), (right, ("buyer_id", "region"))]:
+        dataset["fields"] = [
+            {"name": field, "datatype": "Integer", "expression": _ansi(column)}
+            for field, column in zip(("masse", "maße"), columns)
+        ]
+        dataset["primary_key"] = [name]
+    if reverse:
+        left["fields"].reverse()
+    else:
+        right["fields"].reverse()
+    doc["relationships"][0].update(from_columns=[name], to_columns=[name])
+    first, _ = convert_quietly(convert_ossie_to_solid, yaml.safe_dump(doc))
+    imported, _ = convert_quietly(convert_solid_to_ossie, first)
+    second, _ = convert_quietly(convert_ossie_to_solid, imported)
+    target = "buyer_id" if name == "masse" else "region"
+    for text in (first, second):
+        model = solid_model_of(text)
+        assert [t["primary_key"] for t in model["tables"]] == [expected, target]
+        assert model["relationships"][0]["join_keys"] == {"left": [expected], "right": [target]}
+
+
 def test_dropped_exact_field_does_not_fall_back_to_a_folded_alias():
     doc = _keyed_model(primary_key=["masse"], from_columns=["masse"])
     doc["datasets"][0]["fields"].extend([
