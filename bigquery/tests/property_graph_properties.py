@@ -86,24 +86,49 @@ def _import(ddl):
 
 @CHECKS
 @given(
-    name=IDENTIFIERS, offset=st.integers(-10000, 10000), collisions=st.integers(0, 15)
+    name=IDENTIFIERS,
+    offset=st.integers(-10000, 10000),
+    collisions=st.integers(0, 15),
+    struct_input=st.booleans(),
+    raw_metric_first=st.booleans(),
 )
-def check_input_names_and_round_trip_fixed_point(name, offset, collisions):
+def check_input_names_and_round_trip_fixed_point(
+    name, offset, collisions, struct_input, raw_metric_first
+):
     model = _model()
     orders = model["datasets"][0]
-    orders["fields"][2] = _field("amount", "source.amount_usd")
+    physical = (
+        "source." + name + "_input.amount" if struct_input else "source.amount_usd"
+    )
+    orders["fields"][2] = _field("amount", physical)
     orders["fields"].extend(
         _field(name + "_input" + (f"_{index}" if index > 1 else ""))
         for index in range(1, collisions + 1)
     )
+    if collisions:
+        orders["fields"][3] = _field(name + "_input", f"{physical} + {offset}")
     orders["metrics"] = [
         {"name": name, "expression": {"sql": f"SUM(amount + {offset})"}}
     ]
+    raw_source = "source." + name + "_input" + (".amount" if struct_input else "")
+    orders["metrics"].append(
+        {"name": name + "_raw", "expression": {"sql": f"SUM({raw_source})"}}
+    )
+    if raw_metric_first:
+        orders["metrics"].reverse()
     original = deepcopy(model)
     first = _import(_export(model))
+    assert {item["name"] for item in first["datasets"][0]["metrics"]} == {
+        name,
+        name + "_raw",
+    }
     field_names = [item["name"].casefold() for item in first["datasets"][0]["fields"]]
     assert len(field_names) == len(set(field_names))
-    assert first["datasets"][0]["metrics"][0]["name"] == name
+    metric = next(
+        item for item in first["datasets"][0]["metrics"] if item["name"] == name
+    )
+    expression = metric["expression"]["nonportable_dialects"][0]["expression"]
+    assert expression != f"SUM({name}_input)"
     normalized = _export(first)
     for _ in range(3):
         assert _export(_import(normalized)) == normalized

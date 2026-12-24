@@ -287,6 +287,7 @@ class _Node:
     properties: list[str]
     used_names: set[str]
     label_options: str = ""
+    source_columns: set[str] = field(default_factory=set)
     helpers: dict[str, exp.Expression] = field(default_factory=dict)
     metric_names: set[str] = field(default_factory=set)
 
@@ -306,6 +307,7 @@ class _Node:
             declared = self.fields.get(tree.name.casefold())
             if declared is not None and not (
                 isinstance(declared, exp.Column)
+                and len(declared.parts) == 1
                 and declared.name.casefold() == tree.name.casefold()
             ):
                 raise OssieConversionError(
@@ -339,11 +341,10 @@ class _Node:
     def aggregate_input(self, tree, metric_name, context):
         physical = self.property_expression(tree, context)
         key = _expression_key(physical)
-        source_columns = {
-            column.name.casefold()
-            for expression in self.fields.values()
-            for column in expression.find_all(exp.Column)
-        }
+        self.source_columns.update(
+            column.parts[0].name.casefold() for column in physical.find_all(exp.Column)
+        )
+        self.used_names.update(self.source_columns)
         candidates = {**self.fields, **self.helpers}
         if isinstance(tree, exp.Column) and not tree.table:
             name = tree.name.casefold()
@@ -364,10 +365,7 @@ class _Node:
                 continue
             # A computed property that shadows an input column is ambiguous
             # inside MEASURE; reuse only an unambiguous matching property.
-            if name.casefold() in source_columns and not (
-                isinstance(expression, exp.Column)
-                and expression.name.casefold() == name.casefold()
-            ):
+            if name.casefold() in self.source_columns and not passthrough:
                 continue
             if _expression_key(expression) == key:
                 return exp.column(name, quoted=True)
@@ -426,8 +424,9 @@ def _node(dataset, reserved_names):
         )
     # Reimport adds physical key/FK columns as fields. Generated properties must
     # not occupy those names, even when the Ossie fields use different aliases.
-    used_names = reserved_names | {
-        column.name.casefold()
+    # A STRUCT path reserves its root column rather than its leaf field name.
+    source_columns = {
+        column.parts[0].name.casefold()
         for tree in fields.values()
         for column in tree.find_all(exp.Column)
     }
@@ -437,8 +436,9 @@ def _node(dataset, reserved_names):
         [],
         fields,
         properties,
-        used_names,
+        reserved_names | source_columns,
         label_options=_options(dataset, context),
+        source_columns=source_columns,
     )
     node.key = node.physical_columns(key, context)
     metric_names = set()
@@ -457,13 +457,28 @@ def _node(dataset, reserved_names):
                 f"{context}: metric '{metric_name}' collides with a physical key column"
             )
     node.used_names.update(metric_names)
+    parsed_metrics = []
     for metric in metrics:
+        metric_context = f"Metric '{name}.{metric['name']}'"
+        try:
+            tree = _expression(metric, metric_context, dataset, metric=True)
+        except OssieConversionError as error:
+            warnings.warn(
+                f"Skipping {metric_context}: {error}", UserWarning, stacklevel=3
+            )
+            continue
+        # Reserve explicit source inputs from every metric before generating
+        # any properties, so metric order cannot introduce a physical collision.
+        for column in tree.find_all(exp.Column):
+            if len(column.parts) > 1 and column.parts[0].name.casefold() == "source":
+                node.source_columns.add(column.parts[1].name.casefold())
+        parsed_metrics.append((metric, metric_context, tree))
+    node.used_names.update(node.source_columns)
+    for metric, metric_context, tree in parsed_metrics:
         metric_name = metric["name"]
-        metric_context = f"Metric '{name}.{metric_name}'"
         helpers = node.helpers.copy()
         used_names = node.used_names.copy()
         try:
-            tree = _expression(metric, metric_context, dataset, metric=True)
             converted = _measure(tree, node, metric_name, metric_context)
             options = _options(metric, metric_context)
         except OssieConversionError as error:

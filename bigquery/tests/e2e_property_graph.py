@@ -185,7 +185,7 @@ def _check_review_cases(prefix, dataset_id, report, query, cli, bq):
     """Execute the review reproducers, including directed graph queries."""
     query(f"""CREATE TABLE `{prefix}.ReviewSales` (
         sale_id INT64 NOT NULL, customer_id INT64, amount FLOAT64,
-        amount_usd FLOAT64, address STRUCT<city STRING>,
+        amount_usd FLOAT64, address STRUCT<city STRING>, revenue_input STRUCT<amount FLOAT64>,
         PRIMARY KEY(sale_id) NOT ENFORCED
     );
     CREATE TABLE `{prefix}.ReviewCustomers` (
@@ -198,6 +198,7 @@ def _check_review_cases(prefix, dataset_id, report, query, cli, bq):
             "amount": 100,
             "amount_usd": 5,
             "address": {"city": "Paris"},
+            "revenue_input": {"amount": 5},
         },
         {
             "sale_id": 2,
@@ -205,6 +206,7 @@ def _check_review_cases(prefix, dataset_id, report, query, cli, bq):
             "amount": 200,
             "amount_usd": 7,
             "address": {"city": "Tokyo"},
+            "revenue_input": {"amount": 7},
         },
         {
             "sale_id": 3,
@@ -212,6 +214,7 @@ def _check_review_cases(prefix, dataset_id, report, query, cli, bq):
             "amount": 500,
             "amount_usd": 11,
             "address": None,
+            "revenue_input": {"amount": 11},
         },
     ]
     for table, records in [
@@ -255,7 +258,14 @@ def _check_review_cases(prefix, dataset_id, report, query, cli, bq):
                         ("city", "source.address.city"),
                     ]
                 ],
-                "metrics": [{"name": "cities", "expression": {"sql": "COUNT(city)"}}],
+                "metrics": [
+                    {"name": "cities", "expression": {"sql": "COUNT(city)"}},
+                    {"name": "revenue", "expression": {"sql": "SUM(amount)"}},
+                    {
+                        "name": "nested_revenue",
+                        "expression": {"sql": "SUM(source.revenue_input.amount)"},
+                    },
+                ],
                 **deepcopy(metadata),
             },
             {
@@ -333,12 +343,17 @@ def _check_review_cases(prefix, dataset_id, report, query, cli, bq):
         edge_label = relationship["name"]
         for cycle in range(2):
             actual = json.loads(
-                query(
-                    f"SELECT AGG(Orders_root_revenue) AS revenue, AGG(Orders_cities) AS cities FROM GRAPH_EXPAND('{prefix}.{name}')"
-                )
+                query(f"""SELECT
+                    AGG(Orders_root_revenue) AS revenue,
+                    AGG(Orders_cities) AS cities,
+                    AGG(Orders_revenue) AS renamed_revenue,
+                    AGG(Orders_nested_revenue) AS nested_revenue
+                FROM GRAPH_EXPAND('{prefix}.{name}')""")
             )[0]
             assert float(actual["revenue"]) == 23, actual
             assert int(actual["cities"]) == 2, actual
+            assert float(actual["renamed_revenue"]) == 23, actual
+            assert float(actual["nested_revenue"]) == 23, actual
             source_label, target_label = (
                 ("Buyers", "Orders")
                 if cardinality == "OneToMany"
@@ -647,7 +662,7 @@ def main():
         summary = {
             "project": args.project,
             "dataset": dataset,
-            "aggregate_assertions": 64,
+            "aggregate_assertions": 76,
             "directed_query_assertions": 6,
             "ddl_fixed_point": "passed",
             "results": results,
@@ -658,7 +673,7 @@ def main():
         }
         (report / "results.json").write_text(json.dumps(summary, indent=2))
         print(
-            "PASS: 64 live aggregate assertions, 6 directed graph queries, stable repeated DDL, self/composite-key round-trips, metadata and pinned validation"
+            "PASS: 76 live aggregate assertions, 6 directed graph queries, stable repeated DDL, self/composite-key round-trips, metadata and pinned validation"
         )
     finally:
         _run(bq + ["rm", "-r", "-f", "-d", dataset_id])

@@ -1010,3 +1010,67 @@ def test_one_to_many_import_without_a_referenced_node_key_warns_instead_of_crash
         result = yaml.safe_load(convert_bigquery_to_ossie(ddl))
     assert any("without a KEY" in str(item.message) for item in caught)
     assert not result.get("relationships")
+
+
+@pytest.mark.parametrize("key_kind", ["primary", "foreign"])
+def test_struct_leaf_cannot_shadow_a_required_top_level_key(model, key_kind):
+    dataset = model["datasets"][0]
+    index = 0 if key_kind == "primary" else 1
+    physical_name = dataset["fields"][index]["name"]
+    alias = physical_name + "_alias"
+    dataset["fields"][index] = _field(alias, "source." + physical_name)
+    dataset["fields"].append(_field(physical_name, "source.payload." + physical_name))
+    if key_kind == "primary":
+        dataset["primary_key"] = [alias]
+    else:
+        model["relationships"][0]["from_columns"] = [alias]
+    with pytest.raises(OssieConversionError, match="shadows required physical column"):
+        _export(model)
+
+
+@pytest.mark.parametrize("sql", ["SUM(amount)", "SUM(source.revenue_input.amount)"])
+def test_generated_input_avoids_a_struct_source_column_name(model, sql):
+    if sql == "SUM(amount)":
+        model["datasets"][0]["fields"][2] = _field(
+            "amount", "source.revenue_input.amount"
+        )
+    model["datasets"][0]["metrics"] = [_metric("revenue", sql)]
+    ddl = _export(model)
+    assert "MEASURE(SUM(`revenue_input_2`))" in ddl
+    result = yaml.safe_load(convert_bigquery_to_ossie(ddl))
+    helper = next(
+        item
+        for item in result["datasets"][0]["fields"]
+        if item["name"] == "revenue_input_2"
+    )
+    assert (
+        helper["expression"]["nonportable_dialects"][0]["expression"].replace("`", "")
+        == "revenue_input.amount"
+    )
+    normalized = _export(result)
+    assert _export(yaml.safe_load(convert_bigquery_to_ossie(normalized))) == normalized
+
+
+@pytest.mark.parametrize("trailing", ["SELECT 1", "SUM(Sales.customer_id)"])
+def test_root_metric_rejects_multiple_statements_instead_of_truncating(model, trailing):
+    model["metrics"] = [_metric("invalid_root", "SUM(Sales.amount); " + trailing)]
+    with pytest.warns(UserWarning, match="expected exactly one expression"):
+        ddl = _export(model)
+    assert "invalid_root" not in ddl
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("existing_input", [False, True])
+def test_all_metrics_reserve_physical_source_names_before_allocating_inputs(
+    model, reverse, existing_input
+):
+    if existing_input:
+        model["datasets"][0]["fields"].append(
+            _field("revenue_input", "source.amount + 1")
+        )
+    metrics = [
+        _metric("revenue", "SUM(amount + 1)"),
+        _metric("raw", "SUM(source.revenue_input)"),
+    ]
+    model["datasets"][0]["metrics"] = metrics[::-1] if reverse else metrics
+    assert "MEASURE(SUM(`revenue_input_2`))" in _export(model)

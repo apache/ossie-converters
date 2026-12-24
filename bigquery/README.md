@@ -144,7 +144,9 @@ including single-input `DISTINCT` and scalar combinations of aggregates.
   export is reused. Other computed or renamed fields always get separate input
   properties: undeclared physical columns can otherwise make their names
   ambiguous inside `MEASURE`. Generated names avoid declared fields and metrics across
-  the graph, as well as the known physical key and relationship columns.
+  the graph, as well as known top-level physical columns, including STRUCT roots.
+  Explicit `source` inputs from every metric are reserved before any helper is
+  generated, so metric ordering cannot introduce a physical-name collision.
 - Measures over source measures (`AGG(source.measure)`), nested aggregates,
   window functions, subqueries and unsupported aggregate functions are warned
   and omitted. A model-root aggregate whose inputs all explicitly qualify one
@@ -208,11 +210,12 @@ columns and computed fields with the same name. The generated DDL bodies must be
 identical after initial normalization. It also creates self-referential graphs
 in both cardinality directions and a graph with composite keys, validates their canonical-DDL
 reimports, and checks two composite-key aggregates. Additional review cases cover
-undeclared physical columns shadowing aliases, STRUCT fields, resource-name
-sources, root-metric placement, metadata and replacement of existing graphs.
+undeclared physical columns shadowing aliases, STRUCT fields, input-name
+collisions across metrics, resource-name sources, root-metric placement,
+metadata and replacement of existing graphs.
 They check aggregates and directed `GRAPH_TABLE` results before and after a
 canonical-DDL round trip for `ManyToOne`, `OneToMany`, and `OneToOne`. Both self
-graphs are queried with `GRAPH_EXPAND`. There are 64 aggregate assertions and
+graphs are queried with `GRAPH_EXPAND`. There are 76 aggregate assertions and
 six directed-query assertions in total. The temporary dataset is removed in
 `finally` and its absence is verified.
 No live BigQuery check runs in CI.
