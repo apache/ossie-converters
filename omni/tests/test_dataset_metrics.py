@@ -195,3 +195,64 @@ def test_dataset_metric_omni_files_survive_import_export():
     imported = convert_omni_to_ossie(original)
     assert len(parse(imported)["metrics"]) == 2  # existing model-scoped import representation
     assert parse_files(convert_ossie_to_omni(imported)) == parse_files(original)
+
+
+def _street_dataset(expression):
+    ds = dataset("orders", [metric("total", expression)])
+    ds["fields"] = [
+        {"name": "straße", "expression": {"sql": "tax"}},
+        {"name": "tax", "expression": {"sql": "STRASSE"}},
+    ]
+    return ds
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("ref,expected", [
+    ("STRASSE", "${stra_e}"),
+    ("strasse", "${stra_e}"),
+    ("straße", "${stra_e}"),
+    ('"straße"', "${stra_e}"),
+    ('"STRASSE"', '"STRASSE"'),
+    ("TAX", "${tax}"),
+])
+def test_dataset_metric_matches_the_declared_name_before_a_physical_column(reverse, ref, expected):
+    ds = _street_dataset(f"SUM({ref})")
+    if reverse:
+        ds["fields"].reverse()
+    view = parse(export(ds)["views/orders.view.yaml"])
+    assert view["dimensions"]["stra_e"]["sql"] == "tax"
+    assert view["dimensions"]["tax"]["sql"] == "STRASSE"
+    assert view["measures"]["total"] == {"sql": expected, "aggregate_type": "sum"}
+
+
+def test_dataset_metric_does_not_rewrite_text_or_comments_with_the_same_name():
+    ds = _street_dataset("SUM(CASE WHEN 'STRASSE' = 'STRASSE' THEN STRASSE /* STRASSE */ END)")
+    view = parse(export(ds)["views/orders.view.yaml"])
+    assert view["measures"]["total"]["sql"] == "CASE WHEN 'STRASSE' = 'STRASSE' THEN ${stra_e} /* STRASSE */ END"
+
+
+def test_dropped_unicode_field_cannot_fall_through_to_a_source_column():
+    ds = _street_dataset("SUM(STRASSE)")
+    ds["fields"][0]["expression"] = {"nonportable_dialects": [{"dialect": "MDX", "expression": "tax"}]}
+    with pytest.warns(UserWarning, match="dropping field"):
+        with pytest.raises(ConversionError, match="STRASSE.*no usable expression"):
+            export(ds)
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_ambiguous_dataset_field_is_not_chosen_by_order(reverse):
+    ds = _street_dataset("SUM(STRASSE)")
+    ds["fields"][1]["name"] = "strasse"
+    if reverse:
+        ds["fields"].reverse()
+    with pytest.raises(ConversionError, match="ambiguous field name"):
+        export(ds)
+
+
+def test_window_and_measure_use_the_same_unquoted_field_binding():
+    ds = _street_dataset("RANK() OVER (PARTITION BY STRASSE ORDER BY strasse DESC)")
+    view = parse(export(ds)["views/orders.view.yaml"])
+    assert view["measures"]["total"]["window"] == {
+        "partition_by": ["orders.stra_e"],
+        "order_by": [{"field": "orders.stra_e", "desc": True}],
+    }

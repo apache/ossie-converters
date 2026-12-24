@@ -556,6 +556,15 @@ def _pick_base_view(model_name, datasets, relationships, hint):
     return roots[0]
 
 
+def _unquoted_dimensions(dims):
+    """Index regular SQL names, keeping dropped or ambiguous fields unresolved."""
+    fields = {}
+    for name in dims["declared"]:
+        key = name.upper()
+        fields[key] = None if key in fields else dims["fields"].get(name)
+    return fields
+
+
 def _build_topic(model, base_vname, view_names, relationships):
     """Generate the topic for a fresh export: base view + the nested join map of
     every view reachable from it, plus the model's description/AI context."""
@@ -608,8 +617,7 @@ def _dataset_metric_expression(expr, dims, scope):
         re.DOTALL)
     keywords = {"ALL", "AND", "AS", "BETWEEN", "CASE", "DISTINCT", "ELSE", "END",
                 "FALSE", "IN", "IS", "LIKE", "NOT", "NULL", "OR", "THEN", "TRUE", "WHEN"}
-    unquoted_fields = {name.lower(): dim for name, dim in dims["fields"].items()}
-    unquoted_declared = {name.lower() for name in dims["declared"]}
+    unquoted = _unquoted_dimensions(dims)
 
     def replace(match):
         name = match.group("name")
@@ -629,12 +637,14 @@ def _dataset_metric_expression(expr, dims, scope):
             name = name[1:-1].replace('""', '"')
         elif name.upper() in keywords:
             return name
-        key = name if quoted else name.lower()
-        fields = dims["fields"] if quoted else unquoted_fields
-        declared = dims["declared"] if quoted else unquoted_declared
-        if key in fields:
+        key = name if quoted else name.upper()
+        fields = dims["fields"] if quoted else unquoted
+        declared = dims["declared"] if quoted else unquoted
+        if fields.get(key) is not None:
             return "${" + fields[key] + "}"
         if key in declared:
+            if not quoted and sum(n.upper() == key for n in dims["declared"]) > 1:
+                raise ConversionError(f"{scope}: ambiguous field name '{name}'")
             raise ConversionError(f"{scope}: field '{name}' has no usable expression")
         return match.group(0)
 
@@ -670,8 +680,7 @@ def _convert_metric(metric, resolve_base, view_names, dims_by_view, dialect,
     if split:
         head, body = split
         try:
-            fields = ({n.lower(): d for n, d in dims_by_view[own_view]["fields"].items()}
-                      if own_view else None)
+            fields = _unquoted_dimensions(dims_by_view[own_view]) if own_view else None
             window = over_to_window(body, own_view, sanitized_views, function_name(head),
                                     fields)
             reason = _non_measure_window_arg(head, sanitized_views, metric_names or set())

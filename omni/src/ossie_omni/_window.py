@@ -195,8 +195,8 @@ def _field_ref(text, view, views, fields):
     if view is not None:
         # A dataset-scoped metric names its own fields by single-part name, matched
         # like the rest of its expression (unquoted names ignore case).
-        if _BARE.match(text) and text.lower() in fields:
-            return f"{view}.{fields[text.lower()]}"
+        if _BARE.match(text) and fields.get(text.upper()) is not None:
+            return f"{view}.{fields[text.upper()]}"
         raise WindowUnmappable(f"'{text}' is not a field of the metric's dataset")
     m = _DOTTED.match(text)
     if m and m.group(1) in views:
@@ -206,7 +206,7 @@ def _field_ref(text, view, views, fields):
 
 def over_to_window(body, view, views, func, fields=None):
     """Parse an OVER clause body into an Omni `window:` mapping. `view` is set for a
-    dataset-scoped metric: its bare field names resolve through `fields` (lowercased
+    dataset-scoped metric: its bare field names resolve through `fields` (uppercased
     Ossie field name -> Omni dimension name) to that view. `views` are the known
     view names, for the `view.field` references of a model-scoped metric."""
     fields = fields or {}
