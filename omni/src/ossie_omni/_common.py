@@ -439,9 +439,11 @@ def parse_source(source, dataset_name):
     (parts may be double-quoted: `"Omni Views".channel_info`).
     Omni views require a `schema`, so a bare 1-part table name is rejected.
     """
-    if not source or not str(source).strip():
+    if source is not None and not isinstance(source, str):
+        raise ConversionError(f"Dataset '{dataset_name}' requires a source string for Omni export")
+    if not source or not source.strip():
         raise ConversionError(f"Dataset '{dataset_name}': missing/empty 'source'")
-    s = str(source).strip()
+    s = source.strip()
     if re.match(r"(?i)(select|with)\b", s):
         return ("sql", s)
     if not _SOURCE_PARTS_RE.match(s):

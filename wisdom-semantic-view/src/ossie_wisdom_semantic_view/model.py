@@ -52,6 +52,16 @@ def die(message: str) -> None:
     raise SystemExit(1)
 
 
+def split_source(dataset: dict) -> tuple[str, str, str]:
+    source = dataset.get("source")
+    if not isinstance(source, str):
+        die(f"Dataset '{dataset['name']}' requires a source string")
+    parts = source.split(".")
+    if len(parts) != 3 or not all(parts):
+        die(source)
+    return parts[0], parts[1], parts[2]
+
+
 def reject_key(key: str) -> None:
     print(key, file=sys.stderr)
     raise SystemExit(1)
