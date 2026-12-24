@@ -142,14 +142,13 @@ def expression_block(sql: str) -> dict[str, Any]:
 
 
 def portable_sql(expression: Any) -> str | None:
-    """Prefer top-level ``sql``, then ``OSSIE_SQL_2026``, then ``ANSI_SQL``."""
+    """Prefer top-level ``sql``, then ``ANSI_SQL``. Opaque dialects are ignored."""
     if not isinstance(expression, dict):
         return None
     primary = expression.get("sql")
     if isinstance(primary, str) and primary.strip():
         return primary.strip()
 
-    by_dialect: dict[str, str] = {}
     for entry in as_list(expression.get("nonportable_dialects")):
         if not isinstance(entry, dict):
             continue
@@ -159,11 +158,8 @@ def portable_sql(expression: Any) -> str | None:
             continue
         if not isinstance(dialect, str) or not dialect.strip():
             continue
-        by_dialect[dialect.strip().upper()] = text.strip()
-
-    for dialect in ("OSSIE_SQL_2026", "ANSI_SQL"):
-        if dialect in by_dialect:
-            return by_dialect[dialect]
+        if dialect.strip().upper() == "ANSI_SQL":
+            return text.strip()
     return None
 
 

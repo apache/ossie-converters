@@ -42,9 +42,19 @@ def test_portable_sql_ignores_opaque_dialects():
         )
         is None
     )
+    assert (
+        portable_sql(
+            {
+                "nonportable_dialects": [
+                    {"dialect": "OSSIE_SQL_2026", "expression": "SUM(TOTAL)"},
+                ]
+            }
+        )
+        is None
+    )
 
 
-def test_portable_sql_accepts_ansi_then_ossie_tag():
+def test_portable_sql_accepts_ansi_sql_interop():
     assert (
         portable_sql(
             {
@@ -64,7 +74,7 @@ def test_portable_sql_accepts_ansi_then_ossie_tag():
                 ]
             }
         )
-        == "SUM(TOTAL)"
+        == "SUM(amount)"
     )
 
 

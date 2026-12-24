@@ -48,7 +48,9 @@ they were present on import, but does not emit Collection definition files.
   omitted from the Ossie document.
 - Native SQL with `{{template tags}}` is refused.
 - Mapped aggregates are emitted as top-level portable `sql`. Export reads
-  `sql`, then `OSSIE_SQL_2026`, then `ANSI_SQL`; other dialects are skipped.
+  top-level `sql`, then `ANSI_SQL` for interop. An `OSSIE_SQL_2026` entry in
+  `nonportable_dialects` is opaque (apache/ossie#868) and is skipped like any
+  other vendor dialect.
 - Model-root metric Cards use `dataset.field` qualification; dataset-scoped
   measures keep unqualified field names.
 - No claim of query-result equivalence with Metabase’s engine.

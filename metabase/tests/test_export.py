@@ -157,7 +157,8 @@ datasets:
 
 
 def test_export_ignores_opaque_dialects(assert_valid_ossie):
-    ossie = """
+    for dialect in ("BIGQUERY", "OSSIE_SQL_2026"):
+        ossie = f"""
 version: 0.3.0.dev0
 name: shop
 datasets:
@@ -172,17 +173,17 @@ datasets:
       - name: total_revenue
         expression:
           nonportable_dialects:
-            - dialect: BIGQUERY
+            - dialect: {dialect}
               expression: SUM(TOTAL)
 """
-    assert_valid_ossie(ossie)
-    files, issues = ossie_to_metabase(ossie, database="Shop_DB")
-    assert not any("/measures/" in p for p in files)
-    assert any(
-        i.issue_type.name == "METRIC_NOT_CONVERTIBLE"
-        and "no SQL expression" in i.detail
-        for i in issues
-    )
+        assert_valid_ossie(ossie)
+        files, issues = ossie_to_metabase(ossie, database="Shop_DB")
+        assert not any("/measures/" in p for p in files), dialect
+        assert any(
+            i.issue_type.name == "METRIC_NOT_CONVERTIBLE"
+            and "no SQL expression" in i.detail
+            for i in issues
+        ), dialect
 
 
 def test_export_accepts_ansi_sql_interop(assert_valid_ossie):
