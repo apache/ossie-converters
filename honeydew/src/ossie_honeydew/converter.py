@@ -712,7 +712,6 @@ _SQL_BARE_KEYWORDS = frozenset(
 
 _QUOTED_OR_COMMENT = re.compile(
     r"'(?:[^']|'')*'"
-    r'|"(?:[^"]|"")*"'
     r"|`(?:[^`]|``)*`"
     r"|--[^\n]*"
     r"|/\*.*?\*/",
@@ -720,7 +719,17 @@ _QUOTED_OR_COMMENT = re.compile(
 )
 _BARE_IDENT = re.compile(r"(?<![.\w])([A-Za-z_][A-Za-z0-9_]*)\b(?!\s*\()(?!\s*\.)")
 _SOURCE_COL = re.compile(r"(?<![.\w])source\.([A-Za-z_][A-Za-z0-9_]*)\b", re.IGNORECASE)
-_AS_IDENT = re.compile(r"(?<![.\w])AS\s+([A-Za-z_][A-Za-z0-9_]*)\b", re.IGNORECASE)
+_SOURCE_COL_QUOTED = re.compile(
+    r'(?<![.\w])(?:"source"|source)\s*\.\s*(?:"([A-Za-z_][A-Za-z0-9_]*)"|([A-Za-z_][A-Za-z0-9_]*)\b)',
+    re.IGNORECASE,
+)
+_DQ_IDENT = re.compile(
+    r'(?<![.\w])"([A-Za-z_][A-Za-z0-9_]*)"(?!\s*\()(?!\s*\.)'
+)
+_AS_IDENT = re.compile(
+    r'(?<![.\w])AS\s+(?:"([A-Za-z_][A-Za-z0-9_]*)"|([A-Za-z_][A-Za-z0-9_]*))\b',
+    re.IGNORECASE,
+)
 
 
 def _sql_code_spans(sql: str) -> list[tuple[int, int]]:
@@ -757,7 +766,12 @@ def _sub_outside_literals(
 
 
 def _as_protected_spans(sql: str) -> list[tuple[int, int]]:
-    return [(m.start(1), m.end(1)) for m in _finditer_outside_literals(_AS_IDENT, sql)]
+    spans: list[tuple[int, int]] = []
+    for match in _finditer_outside_literals(_AS_IDENT, sql):
+        start = match.start(1) if match.start(1) >= 0 else match.start(2)
+        end = match.end(1) if match.start(1) >= 0 else match.end(2)
+        spans.append((start, end))
+    return spans
 
 
 def _span_overlaps(start: int, end: int, protected: list[tuple[int, int]]) -> bool:
@@ -767,12 +781,24 @@ def _span_overlaps(start: int, end: int, protected: list[tuple[int, int]]) -> bo
     return False
 
 
+def _normalize_ossie_quoted_idents(sql: str) -> str:
+    """Unquote Ossie double-quoted identifiers (``"amount"``, ``"source"."amount"``)."""
+
+    def replace_source(match: re.Match[str]) -> str:
+        col = match.group(1) or match.group(2)
+        return f"source.{col}"
+
+    result = _sub_outside_literals(_SOURCE_COL_QUOTED, replace_source, sql)
+    return _sub_outside_literals(_DQ_IDENT, lambda m: m.group(1), result)
+
+
 def _warn_undeclared_bare_names(
     sql: str,
     metric_name: str,
     field_names: set[str],
     dataset_name: str,
 ) -> None:
+    sql = _normalize_ossie_quoted_idents(sql)
     protected = _as_protected_spans(sql)
     for match in _finditer_outside_literals(_BARE_IDENT, sql):
         if _span_overlaps(match.start(1), match.end(1), protected):
@@ -799,6 +825,7 @@ def _qualify_dataset_metric_sql(
 ) -> str:
     """Rewrite dataset-metric SQL to Honeydew ``entity.attribute`` form."""
     calculated_names = calculated_names or set()
+    result = _normalize_ossie_quoted_idents(sql)
 
     def replace_source(match: re.Match[str]) -> str:
         col = match.group(1)
@@ -810,7 +837,7 @@ def _qualify_dataset_metric_sql(
             )
         return f"{entity_name}.{col}"
 
-    result = _sub_outside_literals(_SOURCE_COL, replace_source, sql)
+    result = _sub_outside_literals(_SOURCE_COL, replace_source, result)
 
     for name in sorted(field_names, key=len, reverse=True):
         pattern = re.compile(
@@ -835,14 +862,18 @@ def _dequalify_dataset_metric_sql(
     sql: str,
     entity_name: str,
     field_names: set[str],
+    calculated_names: set[str] | None = None,
 ) -> str:
     """Restore Honeydew ``entity.attr`` to bare field or ``source.col`` form."""
+    calculated_names = calculated_names or set()
     pattern = re.compile(
         rf"(?<![.\w]){re.escape(entity_name)}\.([A-Za-z_][A-Za-z0-9_]*)\b"
     )
 
     def replace(match: re.Match[str]) -> str:
         col = match.group(1)
+        if col in calculated_names:
+            return f"source.{col}"
         if col in field_names:
             return col
         return f"source.{col}"
@@ -923,10 +954,19 @@ def convert_honeydew_to_ossie(workspace_dir: str) -> str:
         scoped = dataset_metrics_by_entity.get(ds["name"])
         if not scoped:
             continue
+        fields = ds.get("fields") or []
         field_names = {
             f["name"]
-            for f in (ds.get("fields") or [])
+            for f in fields
             if isinstance(f, dict) and isinstance(f.get("name"), str) and f["name"]
+        }
+        calculated_names = {
+            f["name"]
+            for f in fields
+            if isinstance(f, dict)
+            and isinstance(f.get("name"), str)
+            and f["name"]
+            and _get_honeydew_extension(f).get("type") == "calculated_attribute"
         }
         for metric in scoped:
             dialects = (metric.get("expression") or {}).get("nonportable_dialects") or []
@@ -935,7 +975,10 @@ def convert_honeydew_to_ossie(workspace_dir: str) -> str:
             expr = dialects[0].get("expression")
             if isinstance(expr, str) and expr:
                 dialects[0]["expression"] = _dequalify_dataset_metric_sql(
-                    expr, ds["name"], field_names
+                    expr,
+                    ds["name"],
+                    field_names,
+                    calculated_names=calculated_names,
                 )
         ds["metrics"] = scoped
 

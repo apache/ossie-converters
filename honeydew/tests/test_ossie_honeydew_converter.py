@@ -1101,6 +1101,91 @@ def test_ossie_to_honeydew_source_column_with_calculated_field_warns():
     )
 
 
+def test_dataset_scoped_metric_round_trip_keeps_source_when_calculated(tmp_path):
+    model = {
+        "name": "shop",
+        "datasets": [
+            {
+                "name": "orders",
+                "source": "shop.public.orders",
+                "fields": [
+                    {
+                        "name": "amount",
+                        "expression": {"sql": "quantity * price"},
+                        "dimension": False,
+                    }
+                ],
+                "metrics": [
+                    {"name": "raw_amount", "expression": {"sql": "SUM(source.amount)"}},
+                ],
+            }
+        ],
+    }
+    with warnings.catch_warnings(record=True):
+        warnings.simplefilter("always")
+        result = _ossie_roundtrip(model, tmp_path)
+    orders = next(ds for ds in result["datasets"] if ds["name"] == "orders")
+    assert orders["metrics"][0]["expression"] == {
+        "nonportable_dialects": [
+            {"dialect": "ANSI_SQL", "expression": "SUM(source.amount)"}
+        ]
+    }
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        'SUM("amount")',
+        'SUM("source"."amount")',
+        'SUM(source."amount")',
+        'SUM("source".amount)',
+    ],
+)
+def test_ossie_to_honeydew_double_quoted_idents_are_rewritten(sql):
+    model = {
+        "name": "shop",
+        "datasets": [
+            {
+                "name": "orders",
+                "source": "shop.public.orders",
+                "fields": [_minimal_ossie_field("amount", "amount", is_dimension=False)],
+                "metrics": [{"name": "total", "expression": {"sql": sql}}],
+            }
+        ],
+    }
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        files = convert_ossie_to_honeydew(_ossie(model))
+    assert yaml.safe_load(files["schema/orders/metrics/total.yml"])["sql"] == (
+        "SUM(orders.amount)"
+    )
+    assert not any("not a declared field" in str(w.message) for w in caught)
+
+
+def test_ossie_to_honeydew_double_quoted_undeclared_name_warns():
+    model = {
+        "name": "shop",
+        "datasets": [
+            {
+                "name": "orders",
+                "source": "shop.public.orders",
+                "fields": [_minimal_ossie_field("amount", "amount", is_dimension=False)],
+                "metrics": [
+                    {"name": "bad", "expression": {"sql": 'SUM("missing")'}},
+                ],
+            }
+        ],
+    }
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        files = convert_ossie_to_honeydew(_ossie(model))
+    assert yaml.safe_load(files["schema/orders/metrics/bad.yml"])["sql"] == "SUM(missing)"
+    assert any(
+        "not a declared field" in str(w.message) and "missing" in str(w.message)
+        for w in caught
+    )
+
+
 def test_ossie_to_honeydew_string_literal_status_codes_do_not_warn():
     model = {
         "name": "petstore",
