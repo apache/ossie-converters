@@ -575,6 +575,8 @@ def _root_measure_sql(metric: Mapping[str, Any], root_dataset: Mapping[str, Any]
             tree = parse(metric["expression"]["sql"], OSSIE)
 
             def rename(column: exp.Column) -> exp.Expression | None:
+                if column.table.lower() == _SOURCE:
+                    return None
                 if column.table == root_dataset["name"]:
                     return exp.column(column.name)
                 return None
