@@ -172,8 +172,11 @@ normalized name exactly, following the core spec.
 Both metric scopes produce Model measures. ThoughtSpot has a model-wide namespace,
 so colliding display names are allocated distinct names and formula ids, with a
 warning. When fields share a label but refer to different source columns, the
-Table or SQL View also gives those columns distinct names. Model references
-and formulas use the corresponding physical names. Import continues to produce model-scoped Ossie metrics. Native
+Table or SQL View gives those columns distinct names across all its aliases.
+Unquoted identifiers match ignoring case. Quoted identifiers retain their spelling.
+Model references and formulas use the same names, including when another alias
+lists the fields in a different order. Import continues to produce model-scoped
+Ossie metrics. Native
 `THOUGHTSPOT` expressions still take precedence and are preserved verbatim.
 
 Portable expressions are parsed with sqlglot and lowered node by node:

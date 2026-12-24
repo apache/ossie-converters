@@ -889,3 +889,87 @@ class TestPhysicalLabelCollisions:
             "datasets": [_dataset("parcels", "shop.public.warehouse", fields)],
         }).documents
         assert "[parcels::Qty_2]" in docs.model.body["formulas"][0]["expr"]
+
+
+@pytest.mark.parametrize("view", [False, True])
+@pytest.mark.parametrize("reverse", [False, True])
+def test_shared_table_aliases_use_one_allocation_for_fields_and_formulas(view, reverse):
+    source = "SELECT weight, cost FROM warehouse" if view else "shop.public.warehouse"
+    datasets = []
+    for name in ("a", "b"):
+        fields = [_physical("x", "weight", label="Amount"), _physical("y", "cost", label="Amount")]
+        if name == "b":
+            fields.reverse()
+        datasets.append(_dataset(name, source, fields, dataset_stash={"table_name": "warehouse", "alias": name}))
+    if reverse:
+        datasets.reverse()
+    result = to_tml({
+        "name": "shop", "datasets": datasets,
+        "metrics": [{"name": f"total_{ds}_{field}", "expression": {"sql": f"SUM({ds}.{field})"}}
+                    for ds in ("a", "b") for field in ("x", "y")],
+    })
+    assert "TS-TABLE-COLUMN-CONFLICT" not in [i["code"] for i in result.issues.as_dicts()]
+    docs = result.documents
+    assert len(docs.tables) == 1
+    columns = docs.tables[0].body["sql_view_columns" if view else "columns"]
+    assert len(columns) == 2
+    physical = {c["sql_output_column" if view else "db_column_name"]: c["name"] for c in columns}
+    assert len(set(physical.values())) == 2
+    ids = [c["column_id"] for c in docs.model.body["columns"] if "column_id" in c]
+    formulas = {f["name"]: f["expr"] for f in docs.model.body["formulas"]}
+    expected = []
+    for ds in datasets:
+        for field in ds["fields"]:
+            raw = {"x": "weight", "y": "cost"}[field["name"]]
+            ref = f"{ds['name']}::{physical[raw]}"
+            expected.append(ref)
+            assert f"[{ref}]" in formulas[f"total_{ds['name']}_{field['name']}"]
+    assert ids == expected
+
+
+@pytest.mark.parametrize("native", [False, True])
+@pytest.mark.parametrize("reverse", [False, True])
+def test_unquoted_sources_share_a_column_but_quoted_case_is_exact(native, reverse):
+    first = _round_tripped_physical("x", "a", "Weight") if native else _physical("x", "Weight", label="Weight")
+    fields = [first, _physical("y", "weight", label="Weight")]
+    if reverse:
+        fields.reverse()
+    ds = _dataset("a", "shop.public.warehouse", fields)
+    ds["metrics"] = [{"name": "total", "expression": {"sql": "SUM(source.WEIGHT)"}}]
+    docs = to_tml({"name": "shop", "datasets": [ds]}).documents
+    assert len(docs.tables[0].body["columns"]) == 1
+    assert "[a::Weight]" in docs.model.body["formulas"][0]["expr"]
+    ds["fields"] = [_physical("x", '"Weight"', label="W"), _physical("y", '"weight"', label="W")]
+    ds["metrics"] = [{"name": "total", "expression": {"sql": 'SUM(source."weight")'}}]
+    docs = to_tml({"name": "shop", "datasets": [ds]}).documents
+    assert [c["db_column_name"] for c in docs.tables[0].body["columns"]] == ["Weight", "weight"]
+    assert "[a::W_2]" in docs.model.body["formulas"][0]["expr"]
+
+
+@pytest.mark.parametrize("other_alias", [False, True])
+def test_generated_suffix_cannot_take_a_later_measure_name(other_alias):
+    stash = {"table_name": "warehouse"}
+    a = _dataset("a", "shop.public.warehouse", [
+        _physical("x", "weight", label="Amount"), _physical("y", "cost", label="Amount")
+    ], dataset_stash=stash)
+    b = _dataset("b", "shop.public.warehouse", [], dataset_stash=stash)
+    (b if other_alias else a)["metrics"] = [
+        {"name": "total", "datatype": "Integer", "expression": {"sql": "AGG(source.Amount_2)"}}
+    ]
+    docs = to_tml({"name": "shop", "datasets": [a, b]}).documents
+    columns = docs.tables[0].body["columns"]
+    assert [(c["name"], c["db_column_name"]) for c in columns] == [
+        ("Amount", "weight"), ("Amount_3", "cost"), ("Amount_2", "Amount_2")
+    ]
+    assert columns[-1]["properties"]["is_pre_aggregated_measure"]
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_recorded_sql_view_alias_beats_a_case_variant_fallback(reverse):
+    fields = [_physical("x", "d", label="Day"), _physical("y", "d", label="Day")]
+    if reverse:
+        fields.reverse()
+    ds = _dataset("a", "SELECT d AS D FROM warehouse", fields,
+                  dataset_stash={DATASET_STASH_SQL_OUTPUT_COLUMNS: {"x": "D"}})
+    columns = build_table(ds, IssueLog()).body["sql_view_columns"]
+    assert [(c["name"], c["sql_output_column"]) for c in columns] == [("Day", "D")]

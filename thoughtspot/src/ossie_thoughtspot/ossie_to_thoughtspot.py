@@ -288,8 +288,16 @@ def portable_expression_entries(expression: Any) -> list[dict]:
     ]
 
 
-def _physical_identity(field: dict, log: IssueLog, *, object_ref: str) -> tuple[str, str] | None:
-    """`(display name, warehouse identifier)` for a physical field, or `None`
+@dataclass(frozen=True)
+class _ColumnIdentity:
+    name: str
+    source: str
+    native: bool = False
+    quoted: bool = False
+
+
+def _physical_identity(field: dict, log: IssueLog, *, object_ref: str) -> _ColumnIdentity | None:
+    """Display name and warehouse identifier for a physical field, or `None`
     when the field is computed and has no single physical column to become.
 
     A THOUGHTSPOT-dialect entry, when present, is authoritative and is
@@ -362,7 +370,7 @@ def _physical_identity(field: dict, log: IssueLog, *, object_ref: str) -> tuple[
             witness=column, witness_key=FIELD_STASH_DB_COLUMN_NAME_WITNESS,
         )
         if isinstance(stashed_db_column_name, str) and stashed_db_column_name:
-            return column, stashed_db_column_name
+            return _ColumnIdentity(column, stashed_db_column_name, native=True)
         raw_stashed = field_stash.get(FIELD_STASH_DB_COLUMN_NAME)
         if was_stashed and not (isinstance(raw_stashed, str) and raw_stashed):
             # The stash is unusable, but NOT because the field was
@@ -383,7 +391,7 @@ def _physical_identity(field: dict, log: IssueLog, *, object_ref: str) -> tuple[
                 ),
                 object_ref=object_ref,
             )
-            return column, column
+            return _ColumnIdentity(column, column, native=True)
         if was_stashed:
             log.add(
                 code="TS-FIELD-DB-COLUMN-NAME-STALE",
@@ -399,7 +407,7 @@ def _physical_identity(field: dict, log: IssueLog, *, object_ref: str) -> tuple[
                 ),
                 object_ref=object_ref,
             )
-            return column, column
+            return _ColumnIdentity(column, column, native=True)
         # No `db_column_name` stashed. For a field this converter itself
         # produced that is a RECORDED FACT, not a guess: the forward direction
         # stashes the key ONLY when the warehouse name differs from the display
@@ -424,7 +432,7 @@ def _physical_identity(field: dict, log: IssueLog, *, object_ref: str) -> tuple[
                 ),
                 object_ref=object_ref,
             )
-        return column, column
+        return _ColumnIdentity(column, column, native=True)
 
     display_name = field.get("label") or field.get("name")
     for entry in dialects:
@@ -439,7 +447,7 @@ def _physical_identity(field: dict, log: IssueLog, *, object_ref: str) -> tuple[
                 object_ref=object_ref,
             )
             return None
-        return display_name, identifier
+        return _ColumnIdentity(display_name, identifier, quoted=entry["expression"].strip().startswith('"'))
     return None
 
 
@@ -506,59 +514,6 @@ def _field_datatype(field: dict, log: IssueLog, *, object_ref: str) -> str:
 
 def _field_object_ref(field: dict) -> str:
     return f"field:{field.get('label') or field.get('name') or '<unnamed>'}"
-
-
-def _physical_table_column(field: dict, log: IssueLog) -> dict | None:
-    """One Table `columns[]` entry for `field`, or `None` when it is computed.
-
-    `description` is deliberately never copied here. Every field that
-    reaches this function is, by construction, also surfaced as a Model
-    `columns[]` ATTRIBUTE entry (`_build_field`, which writes the same
-    description there) -- a Table-only physical column never becomes a
-    `field` at all; it survives verbatim through
-    `DATASET_STASH_UNSURFACED_COLUMNS` instead. So the Model entry is the
-    only correct home for a Model-surfaced field's description; writing it
-    here too would assert something on the Table document its own source
-    never carried.
-    """
-    object_ref = _field_object_ref(field)
-    identity = _physical_identity(field, log, object_ref=object_ref)
-    if identity is None:
-        return None
-    name, db_column_name = identity
-    return {
-        "name": name,
-        # Always present, even equal to `name` -- some ThoughtSpot instances
-        # reject an import that omits it.
-        "db_column_name": db_column_name,
-        "db_column_properties": {"data_type": _field_datatype(field, log, object_ref=object_ref)},
-    }
-
-
-def _physical_sql_view_column(field: dict, output_aliases: dict, log: IssueLog) -> dict | None:
-    """One SQL View `sql_view_columns[]` entry for `field`, or `None` when it
-    is computed.
-
-    `output_aliases` is the dataset's stashed `field name -> sql_output_column`
-    map. It wins when present, because a query output alias is not something
-    the field's own expression can be relied on to reconstruct; the bare
-    identifier `_physical_identity` finds is only a fallback for a
-    hand-authored field with no such record.
-    """
-    object_ref = _field_object_ref(field)
-    identity = _physical_identity(field, log, object_ref=object_ref)
-    if identity is None:
-        return None
-    name, fallback_identifier = identity
-    sql_output_column = output_aliases.get(field.get("name")) or fallback_identifier
-    # `description` is never copied here -- see the matching note on
-    # _physical_table_column just above; the same reasoning applies
-    # unchanged to a SQL View's own physical column.
-    return {
-        "name": name,
-        "sql_output_column": sql_output_column,
-        "db_column_properties": {"data_type": _field_datatype(field, log, object_ref=object_ref)},
-    }
 
 
 def _derive_kind(source: str) -> tuple[str, bool]:
@@ -753,29 +708,35 @@ def _unsurfaced_columns_still_unsurfaced(
 
 
 def _build_table_body(
-    dataset: dict, payload: dict, connection: str | None, log: IssueLog, *, object_ref: str
+    dataset: dict, payload: dict, connection: str | None, log: IssueLog, *, object_ref: str,
+    fields: list[_PhysicalField],
 ) -> dict:
     db, schema, db_table = _source_parts(dataset, payload, log, object_ref=object_ref)
     body: dict = {"name": _table_name(dataset, payload), "db": db, "schema": schema, "db_table": db_table}
     body.update(_shared_body(dataset, payload, connection))
-
-    columns: list[dict] = []
-    for field, name in _physical_fields(dataset):
-        column = _physical_table_column(field, log)
-        if column is not None:
-            column["name"] = name
-            _merge_physical_column(columns, column, log, object_ref=object_ref)
-    unsurfaced = payload.get(DATASET_STASH_UNSURFACED_COLUMNS)
-    columns.extend(
-        _unsurfaced_columns_still_unsurfaced(unsurfaced, {c["name"] for c in columns})
-    )
-    body["columns"] = columns
+    body["columns"] = _bound_columns(fields, payload, "table", log, object_ref)
     return body
+
+
+def _bound_columns(
+    fields: list[_PhysicalField], payload: dict, kind: str, log: IssueLog, object_ref: str,
+) -> list[dict]:
+    """Emit each bound source once. Descriptions belong on Model fields."""
+    key = "sql_output_column" if kind == "sql_view" else "db_column_name"
+    columns: list[dict] = []
+    for binding in fields:
+        if binding.name is None:
+            continue
+        datatype = _field_datatype(binding.field, log, object_ref=_field_object_ref(binding.field))
+        column = {"name": binding.name, key: binding.source, "db_column_properties": {"data_type": datatype}}
+        _merge_physical_column(columns, column, log, object_ref=object_ref)
+    hidden = payload.get(DATASET_STASH_UNSURFACED_COLUMNS)
+    columns.extend(_unsurfaced_columns_still_unsurfaced(hidden, {c["name"] for c in columns}))
+    return columns
 
 
 def _merge_physical_column(
     columns: list[dict], column: dict, log: IssueLog, *, object_ref: str,
-    authoritative: dict[str, set] | None = None,
 ) -> None:
     """Append `column`, or fold it into the entry already naming that column.
 
@@ -797,19 +758,9 @@ def _merge_physical_column(
     if existing is None:
         columns.append(column)
         return
-    trusted = authoritative or {}
     for key, value in column.items():
         if key not in existing or existing[key] == value:
             existing.setdefault(key, value)
-            continue
-        # A value the SOURCE document recorded beats one this converter
-        # guessed. Without this, "first wins" handed a SQL View the alias
-        # derived from a display name (`d`) over the stashed one (`D`) --
-        # lowercased, and so bound to nothing on a case-sensitive warehouse.
-        if value in trusted.get(key, ()) and existing[key] not in trusted.get(key, ()):
-            existing[key] = value
-            continue
-        if existing[key] in trusted.get(key, ()):
             continue
         log.add(
             code="TS-DATASET-COLUMN-DISAGREEMENT",
@@ -823,26 +774,12 @@ def _merge_physical_column(
 
 
 def _build_sql_view_body(
-    dataset: dict, payload: dict, connection: str | None, log: IssueLog, *, object_ref: str
+    dataset: dict, payload: dict, connection: str | None, log: IssueLog, *, object_ref: str,
+    fields: list[_PhysicalField],
 ) -> dict:
     body: dict = {"name": _table_name(dataset, payload), "sql_query": dataset.get("source") or ""}
     body.update(_shared_body(dataset, payload, connection))
-
-    output_aliases = payload.get(DATASET_STASH_SQL_OUTPUT_COLUMNS) or {}
-    columns: list[dict] = []
-    for field, name in _physical_fields(dataset):
-        column = _physical_sql_view_column(field, output_aliases, log)
-        if column is not None:
-            column["name"] = name
-            _merge_physical_column(
-                columns, column, log, object_ref=object_ref,
-                authoritative={"sql_output_column": set(output_aliases.values())},
-            )
-    unsurfaced = payload.get(DATASET_STASH_UNSURFACED_COLUMNS)
-    columns.extend(
-        _unsurfaced_columns_still_unsurfaced(unsurfaced, {c["name"] for c in columns})
-    )
-    body["sql_view_columns"] = columns
+    body["sql_view_columns"] = _bound_columns(fields, payload, "sql_view", log, object_ref)
     return body
 
 
@@ -1032,7 +969,10 @@ def _pre_aggregated_measure_columns(
     return index
 
 
-def build_table(dataset: dict, log: IssueLog, *, connection_name: str | None = None) -> TmlDocument:
+def build_table(
+    dataset: dict, log: IssueLog, *, connection_name: str | None = None,
+    fields: list[_PhysicalField] | None = None,
+) -> TmlDocument:
     """One Ossie dataset -> one ThoughtSpot `table:`/`sql_view:` TML document.
 
     `connection_name` is the fallback used when the dataset carries no
@@ -1052,6 +992,8 @@ def build_table(dataset: dict, log: IssueLog, *, connection_name: str | None = N
     name = dataset.get("name") or "<unnamed>"
     object_ref = f"dataset:{name}"
     payload = stash.read_stash(dataset)
+    if fields is None:
+        fields = _physical_fields([dataset], log)[id(dataset)]
     connection = _connection_name(payload, connection_name, log, object_ref=object_ref)
 
     if dataset.get("ai_context"):
@@ -1070,11 +1012,11 @@ def build_table(dataset: dict, log: IssueLog, *, connection_name: str | None = N
         )
 
     if _decide_kind(dataset, payload, log, object_ref=object_ref) == "sql_view":
-        body = _build_sql_view_body(dataset, payload, connection, log, object_ref=object_ref)
+        body = _build_sql_view_body(dataset, payload, connection, log, object_ref=object_ref, fields=fields)
         _mint_pre_aggregated_measures(dataset, body, "sql_view", log, object_ref=object_ref)
         return TmlDocument(kind="sql_view", body=body, guid=None)
 
-    body = _build_table_body(dataset, payload, connection, log, object_ref=object_ref)
+    body = _build_table_body(dataset, payload, connection, log, object_ref=object_ref, fields=fields)
     _mint_pre_aggregated_measures(dataset, body, "table", log, object_ref=object_ref)
     return TmlDocument(kind="table", body=body, guid=None)
 
@@ -1663,43 +1605,76 @@ def to_thoughtspot_expression(
     )
 
 
-def _physical_fields(dataset: dict) -> list[tuple[dict, str | None]]:
-    """Allocate Table, SQL View and Model references from the same dataset.
+@dataclass(frozen=True)
+class _PhysicalField:
+    field: dict
+    name: str | None
+    source: str | None
 
-    Native brackets already name a column. A portable label only suggests a
-    name: different source columns can share it. Reserve native names and
-    existing suffixes before allocating, even when they occur later.
+
+def _physical_fields(datasets: Sequence[dict], log: IssueLog) -> dict[int, list[_PhysicalField]]:
+    """Allocate once per Table or SQL View, with one ordered list per dataset.
+
+    A dataset can be unnamed or share a name. Use object identity to pass its
+    bindings to the Table, Model and formula builders without changing the input.
     """
-    fields = dataset.get("fields") or []
-    payload = stash.read_stash(dataset)
-    aliases = payload.get(DATASET_STASH_SQL_OUTPUT_COLUMNS) or {}
-    if aliases and _decide_kind(dataset, payload, IssueLog(), object_ref="") != "sql_view":
-        aliases = {}
-    hidden = payload.get(DATASET_STASH_UNSURFACED_COLUMNS) or []
-    reserved = {c.get("name") for c in hidden if isinstance(c, dict)}
-    allocated: dict[tuple[str, str], str] = {}
-    taken: set[str] = set()
-    bindings = []
-    for field in fields:
-        name, source = _field_physical_binding(field)
-        if name:
-            reserved.add(name)
-            if source is None:
-                taken.add(name)
-                # A portable alias of this very column can still share it.
-                # build_table reports any stale stash once, at emission.
-                identity = _physical_identity(field, IssueLog(), object_ref="")
-                if identity:
-                    raw = aliases.get(field.get("name")) or identity[1]
-                    allocated[(name, raw)] = name
-            else:
-                source = aliases.get(field.get("name")) or source
-        bindings.append((field, name, source))
+    groups: dict[tuple, list[dict]] = {}
+    result = {id(ds): [] for ds in datasets}
+    for ds in datasets:
+        payload = stash.read_stash(ds)
+        table = _table_name(ds, payload)
+        # build_model also accepts a structured table source with prebuilt Tables.
+        kind = "table"
+        if isinstance(ds.get("source"), str):
+            kind = _decide_kind(ds, payload, IssueLog(), object_ref="")
+        groups.setdefault((kind, table if table != _UNNAMED_TABLE else id(ds)), []).append(ds)
+    for (kind, _), group in groups.items():
+        _allocate_columns(group, kind, result, log)
+    return result
 
-    result = []
-    for field, name, source in bindings:
-        if name and source:
-            key = (name, source)
+
+def _allocate_columns(
+    group: list[dict], kind: str, result: dict[int, list[_PhysicalField]], log: IssueLog,
+) -> None:
+    reserved = set()
+    taken = set()
+    allocated = {}
+    sources = {}
+    bindings = []
+    for dataset in group:
+        payload = stash.read_stash(dataset)
+        aliases = (payload.get(DATASET_STASH_SQL_OUTPUT_COLUMNS) or {}) if kind == "sql_view" else {}
+        hidden = payload.get(DATASET_STASH_UNSURFACED_COLUMNS) or []
+        reserved.update(c.get("name") for c in hidden if isinstance(c, dict))
+        for metric in dataset.get("metrics") or []:
+            measure = _pre_aggregated_source_measure(metric)
+            if measure:
+                reserved.add(measure)
+                taken.add(measure)
+        for field in dataset.get("fields") or []:
+            identity = _physical_identity(field, log, object_ref=_field_object_ref(field))
+            name = key = native_source = None
+            if identity:
+                name = identity.name
+                reserved.add(name)
+                alias = aliases.get(field.get("name"))
+                if not isinstance(alias, str):
+                    alias = None
+                raw = alias or identity.source
+                key = (name, raw if identity.quoted else raw.casefold())
+                # Preserve the recorded spelling even if a later alias
+                # supplies it after an unquoted fallback.
+                sources.setdefault(key, raw)
+                if alias or (identity.native and kind == "table"):
+                    sources[key] = raw
+                if identity.native:
+                    native_source = raw
+                    taken.add(name)
+                    allocated[key] = name
+            bindings.append((dataset, field, name, key, native_source))
+
+    for dataset, field, name, key, native_source in bindings:
+        if key is not None:
             if key not in allocated:
                 candidate, suffix = name, 1
                 while candidate in taken or (suffix > 1 and candidate in reserved):
@@ -1708,30 +1683,9 @@ def _physical_fields(dataset: dict) -> list[tuple[dict, str | None]]:
                 taken.add(candidate)
                 allocated[key] = candidate
             name = allocated[key]
-        result.append((field, name))
-    return result
-
-
-def _field_physical_binding(field: dict) -> tuple[str | None, str | None]:
-    """Return the preferred name and, for portable fields, its source.
-
-    Mirror _physical_identity without repeating its diagnostics. A native
-    bracket fixes the name, and a computed expression has no physical name.
-    """
-    dialects = portable_expression_entries(field.get("expression"))
-    ts_entry = next((d for d in dialects if d.get("dialect") == DIALECT), None)
-    if ts_entry is not None:
-        try:
-            bare = formula.is_bare_column_ref(ts_entry.get("expression", ""))
-        except ValueError:
-            return None, None
-        return (bare[1] if bare is not None else None), None
-
-    for entry in dialects:
-        identifier = _bare_sql_identifier(entry.get("expression", ""))
-        if identifier is not None:
-            return field.get("label") or field.get("name"), identifier
-    return None, None
+        # Conflicting native definitions must still reach the conflict check.
+        source = native_source if native_source and kind == "table" else sources.get(key)
+        result[id(dataset)].append(_PhysicalField(field, name, source))
 
 
 #: The shared fallback `_table_name` returns when a dataset has no usable
@@ -2187,7 +2141,7 @@ def _build_metric(
 
 
 def _build_field_index(
-    datasets: list[dict],
+    datasets: list[dict], bindings: dict[int, list[_PhysicalField]],
 ) -> dict[str, tuple[str, str]]:
     """`"dataset.field" -> (TABLE, physical column display name)`, for every
     physical field in every dataset -- the data `resolve_field` (the
@@ -2204,7 +2158,8 @@ def _build_field_index(
         dataset_prefix = dataset.get("name")
         if not dataset_prefix:
             continue
-        for field, physical_column_name in _physical_fields(dataset):
+        for binding in bindings[id(dataset)]:
+            field, physical_column_name = binding.field, binding.name
             field_name = field.get("name")
             if not field_name:
                 continue
@@ -2809,7 +2764,10 @@ def _join_entry_for_unrepresentable(entry: dict, log: IssueLog) -> tuple[str, di
     }
 
 
-def build_model(semantic_model: dict, tables: Sequence[TmlDocument], log: IssueLog) -> TmlDocument:
+def build_model(
+    semantic_model: dict, tables: Sequence[TmlDocument], log: IssueLog, *,
+    bindings: dict[int, list[_PhysicalField]] | None = None,
+) -> TmlDocument:
     """One Ossie semantic model -> one ThoughtSpot `model:` TML document.
 
     `semantic_model` is the Ossie document root itself (apache/ossie#383): its
@@ -2963,7 +2921,9 @@ def build_model(semantic_model: dict, tables: Sequence[TmlDocument], log: IssueL
         model_tables.append(table_entry)
         model_tables_by_prefix[dataset_prefix] = table_entry
 
-    field_index = _build_field_index(datasets)
+    if bindings is None:
+        bindings = _physical_fields(datasets, IssueLog())
+    field_index = _build_field_index(datasets, bindings)
     source_index = _build_source_column_index(table_doc_by_prefix)
     pre_aggregated = _pre_aggregated_measure_columns(table_doc_by_prefix)
     resolve_field = field_index.get
@@ -2996,7 +2956,8 @@ def build_model(semantic_model: dict, tables: Sequence[TmlDocument], log: IssueL
         dataset_prefix = dataset.get("name") or "<unnamed>"
         dataset_name = _declared_name(dataset)
         table_doc = table_doc_by_prefix.get(dataset_prefix)
-        for field, physical_name in _physical_fields(dataset):
+        for binding in bindings[id(dataset)]:
+            field, physical_name = binding.field, binding.name
             built = _build_field(
                 field, physical_name, dataset_prefix, table_doc, allocator,
                 _field_expression_resolver(source_index, field_index, dataset_prefix),
@@ -3824,8 +3785,10 @@ def convert(ossie_document: dict) -> TmlConversion:
 
     log = IssueLog()
     _report_foreign_extensions(semantic_model, log)
+    datasets = semantic_model["datasets"]
+    bindings = _physical_fields(datasets, log)
     tables = _deduplicate_table_documents(
-        [build_table(dataset, log) for dataset in semantic_model.get("datasets") or []], log
+        [build_table(ds, log, fields=bindings[id(ds)]) for ds in datasets], log
     )
-    model = build_model(semantic_model, tables, log)
+    model = build_model(semantic_model, tables, log, bindings=bindings)
     return TmlConversion(documents=DocumentSet(model=model, tables=tuple(tables)), issues=log)
