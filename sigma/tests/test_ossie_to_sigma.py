@@ -119,6 +119,48 @@ def test_composite_primary_key_uses_field_ids_in_key_order(key):
     assert not result.issues
 
 
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("name", ["masse", "maße", "MASSE"])
+def test_primary_key_uses_exact_field_before_casefold(reverse, name):
+    fields = [
+        OssieField(name="line", expression=_ansi("line")),
+        OssieField(name="masse", expression=_ansi("price")),
+        OssieField(name="maße", expression=_ansi("tax")),
+    ]
+    if reverse:
+        fields.reverse()
+    ds = OssieDataset(
+        name="lines", source="shop.public.lines", fields=fields, primary_key=["line", name],
+    )
+    result = OssieToSigmaConverter().convert(OssieSemanticModel(name="shop", datasets=[ds]))
+    element = result.output["pages"][0]["elements"][0]
+    if name == "MASSE":
+        assert "uniqueKeys" not in element
+        assert any(i.issue_type is ConverterIssueType.UNIQUE_KEY_COLUMN_UNRESOLVED for i in result.issues)
+    else:
+        ids = {field.name: column["id"] for field, column in zip(fields, element["columns"])}
+        assert element["uniqueKeys"] == [ids["line"], ids[name]]
+
+
+@pytest.mark.parametrize("name", ["masse", "maße", "MASSE"])
+def test_primary_key_never_rebinds_an_omitted_field(name):
+    dataset = OssieDataset(
+        name="lines", source="shop.public.lines", primary_key=[name],
+        fields=[
+            OssieField(name="masse", expression=OssieExpression(sql="REGEXP_REPLACE(raw_line, '-', '')")),
+            OssieField(name="maße", expression=_ansi("tax")),
+        ],
+    )
+    result = OssieToSigmaConverter().convert(OssieSemanticModel(name="shop", datasets=[dataset]))
+    element = result.output["pages"][0]["elements"][0]
+    column, = element["columns"]
+    if name == "maße":
+        assert element["uniqueKeys"] == [column["id"]]
+    else:
+        assert "uniqueKeys" not in element
+        assert any(i.issue_type is ConverterIssueType.UNIQUE_KEY_COLUMN_UNRESOLVED for i in result.issues)
+
+
 def test_omitted_column_does_not_shorten_a_composite_primary_key():
     dataset = OssieDataset(
         name="lines", source="shop.public.lines", primary_key=["order_id", "line_no"],

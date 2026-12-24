@@ -221,6 +221,13 @@ def _resolve_formula(
     return None
 
 
+def _declared_field(name: str, matches: list[str]) -> str | None:
+    """Select a field before checking whether it survived export."""
+    if len(matches) == 1:
+        return matches[0]
+    return name if matches.count(name) == 1 else None
+
+
 class OssieToSigmaConverter:
     """Converts an :class:`OssieSemanticModel` into a Sigma data model spec (as plain JSON)."""
 
@@ -340,22 +347,21 @@ class OssieToSigmaConverter:
         # name a field's expression instead of the field. None means ambiguous.
         expr_ids_by_dataset: dict[str, dict[str, Optional[str]]] = {}
         built_elements: list[tuple[OssieDataset, dict[str, Any]]] = []
-        for dataset in model.datasets:
-            element = self._build_element(
-                dataset, dataset_element_id, metrics_by_element, field_ids_by_dataset,
-                expr_ids_by_dataset, issues
-            )
-            built_elements.append((dataset, element))
-            ext = _sigma_ext(dataset) or {}
-            page = _page(ext.get("page_id"), ext.get("page_name"))
-            page["elements"].append(element)
-
         declared_fields: dict[str, dict[str, list[str]]] = {}
         for dataset in model.datasets:
             names: dict[str, list[str]] = {}
             for field in dataset.fields or []:
                 names.setdefault(field.name.casefold(), []).append(field.name)
             declared_fields[dataset.name] = names
+            element = self._build_element(
+                dataset, dataset_element_id, metrics_by_element, field_ids_by_dataset,
+                expr_ids_by_dataset, names, issues
+            )
+            built_elements.append((dataset, element))
+            ext = _sigma_ext(dataset) or {}
+            page = _page(ext.get("page_id"), ext.get("page_name"))
+            page["elements"].append(element)
+
         for dataset, element in built_elements:
             relationships = relationships_by_element.get(dataset_element_id[dataset.name], [])
             built = [
@@ -384,6 +390,7 @@ class OssieToSigmaConverter:
         metrics_by_element: dict[str, list[OssieMetric]],
         field_ids_by_dataset: dict[str, dict[str, str]],
         expr_ids_by_dataset: dict[str, dict[str, Optional[str]]],
+        declared: dict[str, list[str]],
         issues: list[ConverterIssue],
     ) -> dict[str, Any]:
         ext = _sigma_ext(dataset) or {}
@@ -488,17 +495,23 @@ class OssieToSigmaConverter:
             # references, neither of which `field_ids` can reconstruct.
             element["uniqueKeys"] = ext["unique_keys_raw"]
         elif dataset.primary_key:
-            ids_by_name = {name.casefold(): col_id for name, col_id in field_ids.items()}
-            missing = [name for name in dataset.primary_key if name.casefold() not in ids_by_name]
+            missing = []
+            key_ids = []
+            for name in dataset.primary_key:
+                field = _declared_field(name, declared.get(name.casefold(), []))
+                if field is None or field not in field_ids:
+                    missing.append(name)
+                else:
+                    key_ids.append(field_ids[field])
             if missing:
                 issues.append(ConverterIssue(
                     ConverterIssueType.UNIQUE_KEY_COLUMN_UNRESOLVED,
                     dataset.name,
-                    f"Primary key fields {missing!r} have no exported columns. "
+                    f"Primary key fields {missing!r} do not resolve to unique exported columns. "
                     "The entire key was omitted because a subset need not be unique.",
                 ))
             else:
-                element["uniqueKeys"] = [ids_by_name[name.casefold()] for name in dataset.primary_key]
+                element["uniqueKeys"] = key_ids
         element.update(ext.get("native") or {})
 
         metrics = [self._build_metric(m, dataset.name, issues) for m in metrics_by_element.get(element_id, [])]
@@ -683,8 +696,8 @@ class OssieToSigmaConverter:
                 names = declared_fields.get(side, {}).get(column.casefold(), [])
                 if names:
                     # An omitted field still owns its name. Never substitute an expression.
-                    if len(names) == 1 or names.count(column) == 1:
-                        field = names[0] if len(names) == 1 else column
+                    field = _declared_field(column, names)
+                    if field is not None:
                         if field in ids:
                             return ids[field]
                         reason = "was omitted from the Sigma output (no usable expression)"
