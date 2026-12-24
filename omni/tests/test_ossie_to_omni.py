@@ -145,6 +145,21 @@ def test_casefold_collision_cannot_pick_a_field_by_declaration_order(reverse, re
         export(minimal(**model), base_view="orders")
 
 
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("ref", ['"MASSE"', "MASSE"])
+def test_sql_collision_prefers_the_declared_uppercase_spelling(reverse, ref):
+    fields = [_field("MASSE", "price"), _field("maße", "tax")]
+    if reverse:
+        fields.reverse()
+    files = export(minimal(
+        datasets=[{"name": "orders", "source": "sch.orders", "fields": fields}],
+        metrics=[{"name": "total", "expression": {"sql": f"SUM(orders.{ref})"}}],
+    ))
+    view = parse(files["views/orders.view.yaml"])
+    assert view["measures"]["total"]["sql"] == "${MASSE}"
+    assert view["dimensions"]["MASSE"]["sql"] == "price"
+
+
 def test_unused_folded_collision_does_not_block_export():
     fields = [_field("masse", "price"), _field("maße", "tax")]
     files = export(minimal(datasets=[{"name": "orders", "source": "sch.orders", "fields": fields}]))

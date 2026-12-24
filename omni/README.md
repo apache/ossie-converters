@@ -140,8 +140,11 @@ non-reconstructible measures (filtered, `percentile`/`list`/`*_distinct_on`,
 raw-SQL), and files with no Ossie form (query views, extends-only views,
 unrecognized files).
 
-Keys and join endpoints refer to declared fields. A simple aggregate over a
-qualified field uses its dimension even when another dimension reads a physical
+Keys and join endpoints refer to declared fields. When several names fold to
+the same spelling, an exact match wins. A reference that still matches more
+than one field raises an error. Unused names do not block export.
+
+A simple aggregate over a qualified field uses its dimension even when another dimension reads a physical
 column with that name. For legacy keys and aggregates, a physical column alone
 selects a dimension only when the match is unique. Import keeps a bare column
 distinct from a dimension reference. If a dimension shadows the column and

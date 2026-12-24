@@ -760,7 +760,7 @@ def _convert_metric(metric, resolve_base, view_names, dims_by_view, dialect,
                 dims = dims_by_view[vname]
                 quoted = ref.startswith('"')
                 key = ref[1:-1].replace('""', '"') if quoted else ref.upper()
-                dim = _lookup_dimension(dims["sql"], key, scope, ref)
+                dim = _lookup_dimension(dims["sql"], key, scope, key if quoted else ref)
                 if not quoted:
                     dim = dim or dims["cols"].get(ref)
                 raw = inner if quoted else ref
