@@ -32,6 +32,7 @@ from ossie_wisdom_semantic_view.model import (
     only_snowflake,
     OSSIE_TO_WISDOM,
     snowflake_expression,
+    split_source,
 )
 from ossie_wisdom_semantic_view.semantic_view import MANY_SIDE, ONE_SIDE, RELATIONSHIP_NAME
 
@@ -136,7 +137,7 @@ def ossie_to_wisdom(model: dict) -> dict:
     for dataset in model["datasets"]:
         uuid = zsheet_uuid(dataset["name"])
         zsheets.append({"uuid": uuid, "name": dataset["name"], "version": "1"})
-        database, schema, table_name = _split_source(dataset["source"])
+        database, schema, table_name = split_source(dataset)
         columns = []
         primary_key = list(dataset.get("primary_key") or [])
         for field in dataset["fields"]:
@@ -405,13 +406,6 @@ def _wisdom_table_to_dataset(zsheet: dict) -> dict:
         "primary_key": list(primary_key),
         "fields": fields,
     }
-
-
-def _split_source(source: str) -> tuple[str, str, str]:
-    parts = source.split(".")
-    if len(parts) != 3 or not all(parts):
-        die(source)
-    return parts[0], parts[1], parts[2]
 
 
 def _parse_bullets(content: str) -> list[str]:

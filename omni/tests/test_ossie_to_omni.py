@@ -194,6 +194,19 @@ def test_subquery_source_becomes_sql_view():
     assert parse(files["views/orders.view.yaml"])["sql"] == "SELECT * FROM t"
 
 
+@pytest.mark.parametrize("source", [
+    {"kind": "table", "identifier": ["orders"]},
+    {"kind": "table", "identifier": ["db", "public", "orders"]},
+    {"kind": "table", "identifier": ["db.sales.orders"]},
+    ["db.sales.orders"],
+    {},
+])
+def test_non_string_source_names_the_dataset_without_dumping_the_source(source):
+    with pytest.raises(ConversionError) as error:
+        export(minimal(datasets=[{"name": "line_items", "source": source, "fields": [_field("id")]}]))
+    assert str(error.value) == "Dataset 'line_items' requires a source string for Omni export"
+
+
 def test_one_part_source_rejected():
     with pytest.raises(ConversionError, match="no schema part"):
         export(minimal(datasets=[{"name": "orders", "source": "orders"}]))
