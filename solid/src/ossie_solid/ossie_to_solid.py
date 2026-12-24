@@ -597,15 +597,14 @@ def _convert_dataset(dataset, dialect, recorded_dialect, marks_dimensions):
             (dimensions if is_dimension else facts).append(column)
 
     primary_key = string_list(dataset.get("primary_key"), f"dataset '{name}': primary_key")
-    undeclared, dropped_fields = _unresolved(primary_key, fields, unreadable)
-    if undeclared or dropped_fields:
+    columns, problems = _resolve_columns(primary_key, fields, aliases, unreadable)
+    if problems:
         warn("dataset", f"'{name}': primary_key names "
-                        f"{_why_unresolved(undeclared, dropped_fields)}, so the key was "
+                        f"{problems}, so the key was "
                         f"dropped")
     elif primary_key:
         # Solid stores a composite key as one comma-joined scalar.
-        table["primary_key"] = PK_SEPARATOR.join(
-            dict.fromkeys(_column_names(primary_key, aliases)))
+        table["primary_key"] = PK_SEPARATOR.join(dict.fromkeys(columns))
     unique_keys = as_list(dataset.get("unique_keys"), f"dataset '{name}': unique_keys")
     if unique_keys and unique_keys != [primary_key]:
         warn("dataset", f"'{name}': unique_keys have no Solid equivalent and were "
@@ -631,21 +630,32 @@ class _Unreadable(Exception):
     _convert_dataset)."""
 
 
-def _unresolved(names, fields, unreadable=()):
-    """Split the names in `names` that do not resolve to a column Solid gets into
-    (undeclared, dropped): not one of `fields`, a dataset's field mappings, or a field
-    dropped as unreadable. Keys and join columns name fields; like the spec's
-    validator, ignoring case."""
-    declared = {f["name"].casefold() for f in fields
-                if isinstance(f, dict) and isinstance(f.get("name"), str)}
-    gone = {n.casefold() for n in unreadable}
-    names = list(dict.fromkeys(names))
-    return ([n for n in names if n.casefold() not in declared],
-            [n for n in names if n.casefold() in gone])
+def _resolve_columns(names, fields, aliases, unreadable, prefix=""):
+    """Resolve declared fields before mapping aliases to catalog columns."""
+    declared = {}
+    for field in fields:
+        if isinstance(field, dict) and isinstance(field.get("name"), str):
+            name = field["name"]
+            declared.setdefault(name.casefold(), []).append(name)
 
+    columns, undeclared, dropped, ambiguous = [], [], [], []
+    for name in names:
+        matches = declared.get(name.casefold(), [])
+        if not matches:
+            undeclared.append(prefix + name)
+            continue
+        if name in matches:
+            field = name
+        elif len(matches) == 1:
+            field = matches[0]
+        else:
+            ambiguous.append(prefix + name)
+            continue
+        if field in unreadable:
+            dropped.append(prefix + name)
+        else:
+            columns.append(aliases[field][0] if field in aliases else name)
 
-def _why_unresolved(undeclared, dropped):
-    """Name the unresolved key or join columns, saying why each one is."""
     parts = []
     if undeclared:
         parts.append(f"{', '.join(undeclared)}, which "
@@ -654,16 +664,10 @@ def _why_unresolved(undeclared, dropped):
         parts.append(f"{', '.join(dropped)}, which "
                      f"{'was' if len(dropped) == 1 else 'were'} dropped from the "
                      f"table")
-    return "; and ".join(parts)
-
-
-def _column_names(fields, aliases):
-    """The Solid column names of `fields`, a list of field names: a field that is an
-    alias for another column (see _convert_field) names that column. Names match
-    ignoring case, as keys and join columns are checked (see _undeclared)."""
-    by_folded = {name.casefold(): alias for name, alias in aliases.items()}
-    return [by_folded[f.casefold()][0] if f.casefold() in by_folded else f
-            for f in fields]
+    if ambiguous:
+        parts.append(f"{', '.join(ambiguous)}, which "
+                     f"{'is' if len(ambiguous) == 1 else 'are'} ambiguous ignoring case")
+    return columns, "; and ".join(parts)
 
 
 def _alias_read(field, dialect):
@@ -987,16 +991,15 @@ def _convert_relationships(relationships, by_name, dropped=frozenset(), aliases=
             warn("relationship", f"'{name}' joins {' and '.join(gone)}, whose source is "
                                  f"a SQL query Solid cannot hold, so it was dropped")
             continue
-        undeclared, unreadable_columns = [], []
-        for end, columns in ((source, source_columns), (target, target_columns)):
-            missing_fields, dropped_fields = _unresolved(
-                columns, by_name[end].get("fields") or [], unreadable.get(end, ()))
-            undeclared += [f"{end}.{column}" for column in missing_fields]
-            unreadable_columns += [f"{end}.{column}" for column in dropped_fields]
-        if undeclared or unreadable_columns:
-            warn("relationship", f"'{name}' joins on "
-                                 f"{_why_unresolved(undeclared, unreadable_columns)}, so "
-                                 f"it was dropped")
+        source_columns, source_error = _resolve_columns(
+            source_columns, by_name[source].get("fields") or [],
+            aliases.get(source, {}), unreadable.get(source, ()), f"{source}.")
+        target_columns, target_error = _resolve_columns(
+            target_columns, by_name[target].get("fields") or [],
+            aliases.get(target, {}), unreadable.get(target, ()), f"{target}.")
+        if source_error or target_error:
+            problems = "; and ".join(filter(None, (source_error, target_error)))
+            warn("relationship", f"'{name}' joins on {problems}, so it was dropped")
             continue
 
         stash = read_stash(relationship, f"relationship '{name}'")
@@ -1035,8 +1038,8 @@ def _convert_relationships(relationships, by_name, dropped=frozenset(), aliases=
             "left_table": by_name[left]["source"],
             "right_table": by_name[right]["source"],
             "join_keys": {
-                "left": _column_names(left_columns, aliases.get(left, {})),
-                "right": _column_names(right_columns, aliases.get(right, {})),
+                "left": left_columns,
+                "right": right_columns,
             },
         }
         label = f"relationship '{name}'"

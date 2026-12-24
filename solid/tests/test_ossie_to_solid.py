@@ -1495,6 +1495,59 @@ def test_a_key_naming_an_alias_field_in_another_case_still_names_its_column():
     assert model["relationships"][0]["join_keys"]["left"] == ["customer_id"]
 
 
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("ref,expected", [("masse", "price"), ("maße", "tax"), ("MASSE", None)])
+def test_key_and_both_join_endpoints_resolve_aliases_before_folding(reverse, ref, expected):
+    doc = _keyed_model(primary_key=["id", ref])
+    fields = doc["datasets"][0]["fields"]
+    fields.extend([
+        {"name": "masse", "datatype": "Integer", "expression": _ansi("price")},
+        {"name": "maße", "datatype": "Integer", "expression": _ansi("tax")},
+    ])
+    if reverse:
+        fields.reverse()
+    doc["relationships"][0].update(from_columns=["manager_id", ref], to_columns=["id", "maße"])
+    solid, messages = convert_quietly(convert_ossie_to_solid, yaml.safe_dump(doc))
+    model = solid_model_of(solid)
+    table = model["tables"][0]
+    if expected is None:
+        assert "primary_key" not in table
+        assert "relationships" not in model
+        assert any("primary_key" in w and "MASSE" in w and "ambiguous" in w for w in messages)
+        assert any("manager" in w and "employees.MASSE" in w and "ambiguous" in w for w in messages)
+    else:
+        assert table["primary_key"] == "id, " + expected
+        assert model["relationships"][0]["join_keys"] == {
+            "left": ["manager_id", expected], "right": ["id", "tax"]}
+        assert not any("ambiguous" in w for w in messages)
+
+
+@pytest.mark.parametrize("other", ["tax", "tax + 1"])
+def test_plain_field_wins_over_a_folded_alias_even_when_the_alias_was_dropped(other):
+    doc = _keyed_model(primary_key=["masse"], from_columns=["masse"])
+    doc["datasets"][0]["fields"].extend([
+        {"name": "masse", "datatype": "Integer", "expression": _ansi("masse")},
+        {"name": "maße", "datatype": "Integer", "expression": _ansi(other)},
+    ])
+    solid, _ = convert_quietly(convert_ossie_to_solid, yaml.safe_dump(doc))
+    model = solid_model_of(solid)
+    assert model["tables"][0]["primary_key"] == "masse"
+    assert model["relationships"][0]["join_keys"]["left"] == ["masse"]
+
+
+def test_dropped_exact_field_does_not_fall_back_to_a_folded_alias():
+    doc = _keyed_model(primary_key=["masse"], from_columns=["masse"])
+    doc["datasets"][0]["fields"].extend([
+        {"name": "masse", "datatype": "Integer", "expression": _ansi("price + 1")},
+        {"name": "maße", "datatype": "Integer", "expression": _ansi("tax")},
+    ])
+    solid, messages = convert_quietly(convert_ossie_to_solid, yaml.safe_dump(doc))
+    model = solid_model_of(solid)
+    assert "primary_key" not in model["tables"][0]
+    assert "relationships" not in model
+    assert any("employees.masse" in w and "dropped" in w for w in messages)
+
+
 def test_every_relationship_to_a_query_backed_dataset_is_dropped_not_just_the_first():
     """The dropped datasets were once shadowed by a later local of the same name, so
     only the first relationship checked against them."""
