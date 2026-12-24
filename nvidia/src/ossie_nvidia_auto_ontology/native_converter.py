@@ -24,8 +24,9 @@ import json
 import os
 import re
 import sys
+import warnings
 from collections import Counter, defaultdict
-from collections.abc import Iterable, Mapping, Set
+from collections.abc import Iterable, Iterator, Mapping, Set
 from copy import deepcopy
 from pathlib import Path
 from typing import Any
@@ -378,7 +379,7 @@ def convert_ossie_to_auto_ontology(
                 )
             field_names.add(field_name)
             expressions = _normalize_expressions(field.get("expression"), field_name)
-            selected = _pick_expression(expressions, field_name)
+            selected = _pick_expression(expressions, field_name)["expression"]
             field_sql[name][field_name] = selected
             source_column = _passthrough_source_column(
                 field, selected, name, str(context["source"]["table"])
@@ -408,8 +409,11 @@ def convert_ossie_to_auto_ontology(
             raise AutoOntologyConversionError(f"Duplicate metric name {name!r}")
         metric_names.add(name)
         expressions = _normalize_expressions(metric.get("expression"), name)
-        selected = _pick_expression(expressions, name)
+        preferred = _pick_expression(expressions, name)
+        selected = preferred["expression"]
         refs = _metric_table_refs(metric, selected, datasets)
+        if preferred["dialect"] == "OSSIE_SQL_2026":
+            selected = _expand_metric_agg(selected, name, refs, datasets)
         physical = _substitute_field_refs(
             selected, None, refs, datasets, field_sql
         )
@@ -521,6 +525,19 @@ def convert_ossie_to_auto_ontology(
                     }
                 )
 
+    if not native:
+        # On a fresh export each relationship produced one join, in order.
+        # Generate SQL from the same choices as the catalog, keeping all FKs.
+        # SQL joins datasets, so two that read one table each keep their own.
+        # A pair keeps the place it was first declared in: SQL generation uses
+        # the first relationship that links a dataset.
+        dataset_pairs = [(str(r["from"]), str(r["to"])) for r in relationships]
+        relationships = [
+            relationships[i] for i in _join_indices(joins, dataset_pairs)
+        ]
+    catalog_joins = _join_indices(joins, map(_join_table_pair, joins))
+    joins = [joins[i] for i in sorted(catalog_joins)]
+
     sql_groups: dict[str, list[dict[str, Any]]] = {key: [] for key in _SQL_GROUPS}
     for name, context in datasets.items():
         for field, _, selected, refs in context["computed_fields"]:
@@ -585,28 +602,43 @@ def convert_ossie_to_auto_ontology(
         physical_unchanged = _stored_sql_matches_metric(
             selected, stored_sql, datasets, preserved
         )
+        if expression_unchanged and physical_unchanged and physical != selected:
+            updated = _remapped_projection(
+                stored_sql, name, physical, refs, datasets, field_sql, preserved
+            )
+            if updated != stored_sql:
+                stored_sql = updated
+                # IDs still present in the snapshot can refer to the old field.
+                extension = {**extension, "sql_column_is": []}
         if not _selected_names_current_fields(
             selected, None, refs, datasets, field_sql
         ):
             # Metric text still names a field this export does not have, so
             # substitution cannot tell whether the stored SQL is stale.
             physical_unchanged = True
-        full_sql = str(
-            stored_sql
-            if expression_unchanged and physical_unchanged
+        reuse_sql = expression_unchanged and physical_unchanged
+        full_sql = (
+            str(stored_sql)
+            if reuse_sql
             else _wrap_expression(physical, name, refs, datasets, relationships)
         )
+        if reuse_sql and native_relationships and len(refs) == 2:
+            previous = native_relationships.previous_metric_join(
+                refs, table_ids, relationships
+            )
+            if previous:
+                original = _wrap_expression(physical, name, refs, datasets, [previous])
+                updated = _wrap_expression(
+                    physical, name, refs, datasets, relationships
+                )
+                full_sql = _update_generated_join(full_sql, original, updated, name)
         referenced_column_ids = _sql_column_ids(
             physical, None, refs, datasets, column_ids
         )
         preserved_column_ids = extension.get(
             "sql_column_is", preserved_analysis.get("sql_column_is")
         )
-        if (
-            expression_unchanged
-            and physical_unchanged
-            and _all_resolvable_ids(preserved_column_ids, column_ids)
-        ):
+        if reuse_sql and _all_resolvable_ids(preserved_column_ids, column_ids):
             referenced_column_ids = list(preserved_column_ids)
         if not referenced_column_ids:
             referenced_column_ids = _first_resolvable_column_ids(
@@ -631,7 +663,6 @@ def convert_ossie_to_auto_ontology(
             }
         )
 
-    joins = _one_join_per_table_pair(joins)
     if native:
         foreign_keys, joins, semantic_fks = _reconcile_native_relationships(
             native,
@@ -1655,17 +1686,20 @@ def _substitute_columns_with_fields(
     return parsed.sql() if changed else sql
 
 
+def _readable_dialects(entries: Iterable[Any]) -> Iterator[dict[str, Any]]:
+    return (
+        item for item in entries
+        if isinstance(item, dict) and str(item.get("dialect", "")).upper() != "OSSIE_SQL_2026"
+    )
+
+
 def _field_expression_sql(field: Mapping[str, Any]) -> str | None:
     expression = field.get("expression")
     if not isinstance(expression, dict):
         return None
-    dialects = expression.get("nonportable_dialects") or []
-    if (
-        dialects
-        and isinstance(dialects[0], dict)
-        and dialects[0].get("expression") is not None
-    ):
-        return str(dialects[0]["expression"])
+    first = next(_readable_dialects(expression.get("nonportable_dialects") or []), None)
+    if first is not None and first.get("expression") is not None:
+        return str(first["expression"])
     sql = expression.get("sql")
     if sql is not None:
         return str(sql)
@@ -2169,7 +2203,7 @@ def _field_columns(
         try:
             expression = _pick_expression(
                 _normalize_expressions(field.get("expression"), name), name
-            )
+            )["expression"]
         except AutoOntologyConversionError:
             continue
         # Keys and relationships name a column, so an SQL attribute that
@@ -2178,6 +2212,17 @@ def _field_columns(
         if column:
             columns.setdefault(name, column)
     return columns
+
+
+def _key_column(columns: Mapping[str, str], reference: str) -> str:
+    """Resolve metadata against declared fields before considering a legacy column name."""
+    if not _PLAIN_NAME.fullmatch(reference):
+        return columns.get(reference, reference)
+    folded = reference.casefold()
+    matches = [column for name, column in columns.items() if name.casefold() == folded]
+    if len(matches) > 1:
+        raise AutoOntologyConversionError(f"Ambiguous key field {reference!r}")
+    return matches[0] if matches else reference
 
 
 def _keys_as_columns(
@@ -2193,11 +2238,11 @@ def _keys_as_columns(
     result = dict(dataset)
     if isinstance(dataset.get("primary_key"), list):
         result["primary_key"] = [
-            field_columns.get(str(column), column) for column in dataset["primary_key"]
+            _key_column(field_columns, str(column)) for column in dataset["primary_key"]
         ]
     if isinstance(dataset.get("unique_keys"), list):
         result["unique_keys"] = [
-            [field_columns.get(str(column), column) for column in key]
+            [_key_column(field_columns, str(column)) for column in key]
             if isinstance(key, list)
             else key
             for key in dataset["unique_keys"]
@@ -2216,7 +2261,7 @@ def _relationship_as_columns(
     result = dict(relationship)
     for side, key in (("from", "from_columns"), ("to", "to_columns")):
         columns = field_columns.get(str(relationship[side]), {})
-        result[key] = [columns.get(str(column), column) for column in relationship[key]]
+        result[key] = [_key_column(columns, str(column)) for column in relationship[key]]
     return result
 
 
@@ -2290,29 +2335,26 @@ def _normalize_expressions(value: Any, name: str) -> list[dict[str, str]]:
             "dialect": str(item["dialect"]),
             "expression": str(item["expression"]),
         }
-        for item in dialects
-        if isinstance(item, dict)
-        and item.get("dialect")
+        for item in _readable_dialects(dialects)
+        if item.get("dialect")
         and item.get("expression") is not None
     ]
     if sql is not None:
         # The top-level `sql` is written in OSSIE_SQL_2026 and wins over an
         # OSSIE_SQL_2026 entry. It goes first, so it is read when there is no
         # ANSI_SQL entry.
-        result = [{"dialect": "OSSIE_SQL_2026", "expression": str(sql)}] + [
-            item for item in result if item["dialect"].upper() != "OSSIE_SQL_2026"
-        ]
+        result.insert(0, {"dialect": "OSSIE_SQL_2026", "expression": str(sql)})
     if not result:
         raise AutoOntologyConversionError(f"{name!r} has no usable expression dialect")
     return result
 
 
-def _pick_expression(expressions: list[dict[str, str]], name: str) -> str:
+def _pick_expression(expressions: list[dict[str, str]], name: str) -> dict[str, str]:
     for expression in expressions:
         if expression["dialect"].upper() == "ANSI_SQL":
-            return expression["expression"]
+            return expression
     if expressions:
-        return expressions[0]["expression"]
+        return expressions[0]
     raise AutoOntologyConversionError(f"{name!r} has no usable expression")
 
 
@@ -2335,8 +2377,8 @@ def _reads_double_quotes_as_names(field: Mapping[str, Any], expression: str) -> 
         return True
     dialects = [
         str(item.get("dialect") or "").upper()
-        for item in value.get("nonportable_dialects") or []
-        if isinstance(item, dict) and item.get("expression") == expression
+        for item in _readable_dialects(value.get("nonportable_dialects") or [])
+        if item.get("expression") == expression
     ]
     if value.get("sql") == expression:
         dialects.append("OSSIE_SQL_2026")
@@ -2480,6 +2522,71 @@ def _field_table_refs(
         sql=reference_sql,
     )
     return result
+
+
+def _agg_calls(tree: exp.Expression) -> Iterator[exp.Func]:
+    # Older SQLGlot versions parse AGG as an anonymous function.
+    for node in tree.find_all(exp.Func):
+        if isinstance(node, exp.Anonymous):
+            if node.name.upper() == "AGG" and not isinstance(node.parent, exp.Dot):
+                yield node
+        elif node.sql_name() == "AGG":
+            yield node
+
+
+def _expand_metric_agg(
+    sql: str, name: str, refs: list[str], datasets: Mapping[str, Any]
+) -> str:
+    """Resolve portable AGG calls before looking up fields and catalog columns."""
+    if "AGG" not in sql.upper():
+        return sql
+    tree = _parse_sql(sql)
+    if tree is None:
+        return sql
+    calls = list(_agg_calls(tree))
+    if not calls:
+        return sql
+    if len(refs) != 1:
+        raise AutoOntologyConversionError(
+            f"Metric {name!r} cannot expand AGG across multiple datasets"
+        )
+    owner = refs[0]
+    dataset = datasets[owner]["original"]
+    fields = {field["name"] for field in dataset.get("fields") or []}
+    for call in calls:
+        error = f"Metric {name!r} cannot expand {call.sql()}"
+        args = call.expressions if isinstance(call, exp.Anonymous) else [call.this]
+        if (
+            len(args) != 1
+            or not isinstance(args[0], exp.Column)
+            or args[0].table != owner
+            or args[0].db
+            or isinstance(call.parent, exp.Filter)
+        ):
+            raise AutoOntologyConversionError(error)
+        ref = args[0].name
+        matches = [
+            metric for metric in dataset.get("metrics") or []
+            if isinstance(metric, dict) and metric.get("name") == ref
+        ]
+        if len(matches) != 1 or ref in fields:
+            raise AutoOntologyConversionError(error)
+        expression = matches[0].get("expression")
+        body = expression.get("sql") if isinstance(expression, dict) else None
+        parsed = _parse_sql(body) if isinstance(body, str) else None
+        if parsed is None or parsed.find(exp.Query) or any(_agg_calls(parsed)):
+            raise AutoOntologyConversionError(error)
+        for column in parsed.find_all(exp.Column):
+            if _is_date_part_unit(column):
+                continue
+            if column.table or column.name not in fields:
+                raise AutoOntologyConversionError(error)
+            column.set("table", exp.to_identifier(owner))
+        if call is tree:
+            return parsed.sql()
+        # A metric may itself be an arithmetic expression.
+        call.replace(parsed if isinstance(parsed, exp.Func) else exp.Paren(this=parsed))
+    return tree.sql()
 
 
 def _metric_table_refs(
@@ -2799,6 +2906,33 @@ def _wrap_expression(
     return f"SELECT {stripped} AS {_quote_identifier(name)} FROM {from_sql}{suffix}"
 
 
+def _update_generated_join(
+    sql: str, original: str, updated: str, metric_name: str
+) -> str:
+    """Replace a known generated join, or flag a retained key for review."""
+    if original == updated or not sql.startswith(original):
+        return sql
+    suffix = sql[len(original) :]
+    if suffix.strip() in ("", ";"):
+        return updated + suffix
+    if re.match(r"\s+WHERE\b", suffix, re.IGNORECASE):
+        # Only inspect the outer query. A nested predicate can use other clauses.
+        parsed = _parse_sql(sql)
+        if (
+            isinstance(parsed, exp.Select)
+            and parsed.args.get("where")
+            and _has_only_args(parsed, _FILTER_SELECT_ARGS | {"joins"})
+        ):
+            return updated + suffix
+    warnings.warn(
+        f"Metric {metric_name!r} still uses the previous join key after a "
+        "relationship change. Review the preserved custom SQL before importing.",
+        UserWarning,
+        stacklevel=3,
+    )
+    return sql
+
+
 def _expression_from_sql(sql: str) -> str:
     parsed = _parse_sql(sql)
     if parsed is None:
@@ -2907,6 +3041,47 @@ def _stored_sql_matches_metric(
         )
         for sql_attributes in (False, True)
     )
+
+
+def _remapped_projection(
+    sql: str,
+    name: str,
+    physical: str,
+    refs: list[str],
+    datasets: Mapping[str, Any],
+    field_sql: Mapping[str, Mapping[str, str]],
+    preserved: Mapping[str, Any],
+) -> str:
+    """Refresh a generated projection when a field stops reading its own name.
+
+    Reverse substitution can leave a column untouched and still produce the
+    expected field name. Check the old binding before trusting that match.
+    """
+    projection, marker, tail = sql.partition(f" AS {_quote_identifier(name)} FROM ")
+    if not marker or not projection.startswith("SELECT "):
+        return sql
+    parsed = _parse_sql(sql)
+    if not (
+        isinstance(parsed, exp.Select)
+        and len(parsed.expressions) == 1
+        and parsed.expressions[0].alias == name
+        and _has_only_args(parsed, _FILTER_SELECT_ARGS | {"joins"})
+        and _expression_matches(projection.removeprefix("SELECT "), _expression_from_sql(sql))
+    ):
+        return sql
+    for column in parsed.expressions[0].find_all(exp.Column):
+        if _is_date_part_unit(column):
+            continue
+        owner = _column_dataset(column, None, refs, datasets)
+        if not owner:
+            continue
+        source = datasets[owner]["source"]
+        key = (owner, column.name, _source_key(source), column.name)
+        expression = field_sql[owner].get(column.name)
+        if expression and key in preserved["column_attributes"]:
+            if _simple_source_column(expression, owner, source["table"]) != column.name:
+                return f"SELECT {physical}{marker}{tail}"
+    return sql
 
 
 def _selected_names_current_fields(
@@ -3198,6 +3373,38 @@ class _NativeRelationships:
                 covered.add((source["name"], target["name"]))
         return covered
 
+    def previous_metric_join(
+        self,
+        refs: list[str],
+        table_ids: Mapping[str, str],
+        relationships: list[dict[str, Any]],
+    ) -> dict[str, Any] | None:
+        """Recover the old predicate for an unambiguous two-dataset edit."""
+        endpoints = set(refs)
+        links = [
+            link for link in relationships if {link["from"], link["to"]} == endpoints
+        ]
+        if len(links) != 1:
+            return None
+        link = links[0]
+        if len(link["from_columns"]) != 1:
+            return None
+        pair = (table_ids[link["from"]], table_ids[link["to"]])
+        original = [join for join in self._joins if _join_table_pair(join) == pair]
+        if len(original) != 1:
+            return None
+        # Match only a single, explicit key. Native columns may be IDs or names.
+        columns = original[0].get("join_columns") or []
+        if len(columns) != 1 or not isinstance(columns[0], dict):
+            return None
+        source = _join_column_name(columns[0].get("source"), pair[0], self._catalog)
+        target = _join_column_name(columns[0].get("target"), pair[1], self._catalog)
+        if not source or not target:
+            return None
+        if [source] == link["from_columns"] and [target] == link["to_columns"]:
+            return None
+        return {**link, "from_columns": [source], "to_columns": [target]}
+
     def _column(self, column_id: Any) -> dict[str, Any] | None:
         return self._catalog["columns"].get(str(column_id or ""))
 
@@ -3232,8 +3439,13 @@ def _join_table_pair(join: Mapping[str, Any]) -> tuple[str, str]:
     )
 
 
-def _one_join_per_table_pair(joins: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Keep one generated join per source and target table.
+def _join_indices(
+    joins: list[dict[str, Any]], pairs: Iterable[tuple[str, str]]
+) -> list[int]:
+    """Select one generated join per pair of source and target.
+
+    *pairs* names the source and target of each join, and the result lists the
+    pairs in order of first appearance.
 
     Auto Ontology stores one join per pair of tables. Merging the columns of
     two relationships between the same tables would make one join that needs
@@ -3245,14 +3457,12 @@ def _one_join_per_table_pair(joins: list[dict[str, Any]]) -> list[dict[str, Any]
     ``_reconcile_native_relationships``.
     """
     best: dict[tuple[str, str], int] = {}
-    for index, join in enumerate(joins):
-        pair = _join_table_pair(join)
+    for index, (join, pair) in enumerate(zip(joins, pairs, strict=True)):
         if pair not in best or len(join["join_columns"]) > len(
             joins[best[pair]]["join_columns"]
         ):
             best[pair] = index
-    kept = set(best.values())
-    return [join for index, join in enumerate(joins) if index in kept]
+    return list(best.values())
 
 
 def _reconcile_native_relationships(

@@ -18,7 +18,7 @@ from typing import Any
 
 from ossie import OssieField
 
-from ..hex import HexDataType, HexDimension, is_temporal_hex_datatype
+from ..hex import HexDataType, HexDimension, HexVisibility, is_temporal_hex_datatype
 from .context import ExportContext
 from .convert_ossie_datatype import convert_ossie_datatype
 from .convert_ossie_expression import convert_ossie_expression
@@ -35,11 +35,12 @@ def convert_ossie_field(
         dataset_name = ctx.dataset_name
         spec["id"] = ctx.hex_ids.for_field(dataset_name, ossie_field.name)
 
-        if ossie_field.label:
-            # this property is described by the spec as "label for categorization". that
-            # doesn't seem it's a display name, but other converters use it as such, so
-            # we'll do the same for now.
-            spec["name"] = ossie_field.label
+        if ossie_field.display_name:
+            spec["name"] = ossie_field.display_name
+
+        with ctx.problem_scope("label"):
+            if ossie_field.label:
+                ctx.warn("Not supported", code="categorization")
 
         if ossie_field.description:
             spec["description"] = ossie_field.description
@@ -70,6 +71,10 @@ def convert_ossie_field(
             # in the case that it's _not_ a time dimension, the datatype should fully
             # describe it, so no action is needed
 
+        with ctx.problem_scope("extended_metadata"):
+            if ossie_field.extended_metadata and ossie_field.extended_metadata.hidden:
+                spec["visibility"] = HexVisibility.INTERNAL
+
         with ctx.problem_scope("ai_context"):
             if ossie_field.ai_context is not None:
                 ctx.warn("Not supported", code="ai-context")
@@ -78,13 +83,12 @@ def convert_ossie_field(
             if ossie_field.nonportable_extensions is not None:
                 ctx.warn("Not supported", code="custom-extensions")
 
-        spec["unique"] = ctx.is_unique_field(ossie_field.name)
-
         if spec["id"] is None:
             return None
 
+        spec["unique"] = ctx.is_unique_dimension(spec["id"])
+
         # Attributes not set:
-        # - HexDimension.visibility: Ossie does not support this concept
         # - HexDimension.expr_calc: Ossie does not express Hex calculation language
 
         return HexDimension(**spec)

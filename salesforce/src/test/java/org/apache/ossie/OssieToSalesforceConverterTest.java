@@ -364,6 +364,56 @@ class OssieToSalesforceConverterTest {
         assertNull(sfDataObject.get("semanticDimensions"), "the field should be omitted");
     }
 
+    @Test
+    void fieldWithOnlyAnOpaqueOssieEntryIsOmittedWithAWarningThatNamesTheOpaqueCase() {
+        Map<String, Object> ossieField = Map.of(
+                "name", "opaque_plain",
+                "dimension", Map.of(),
+                "expression", Map.of("nonportable_dialects", List.of(
+                        Map.of("dialect", "OSSIE_SQL_2026", "expression", "YEAR(order_date)"))));
+
+        assertEquals("Field 'opaque_plain' in dataset 'Orders' has only an OSSIE_SQL_2026 entry, which is opaque "
+                + "per the spec (apache/ossie#868) and is not used as SQL, so export cannot translate it; "
+                + "omitting the field", omittedFieldWarning(ossieField));
+    }
+
+    @Test
+    void fieldWithNoExpressionKeepsTheNeitherSqlNorDialectWarning() {
+        Map<String, Object> ossieField = Map.of("name", "bare", "dimension", Map.of(), "expression", Map.of());
+
+        assertEquals("Field 'bare' in dataset 'Orders' has neither sql nor a dialect expression, so "
+                + "export cannot translate it; omitting the field", omittedFieldWarning(ossieField));
+    }
+
+    /** Exports one field of dataset Orders, asserts the field is omitted, and returns its single warning. */
+    private String omittedFieldWarning(Map<String, Object> ossieField) {
+        Map<String, Object> sourceData = Map.of(
+                "datasets", List.of(Map.of("name", "Orders", "fields", List.of(ossieField))));
+        Map<String, Object> sfDataObject = new LinkedHashMap<>(Map.of("apiName", "Orders"));
+        Map<String, Object> outputData = new LinkedHashMap<>(
+                Map.of("semanticDataObjects", new ArrayList<>(List.of(sfDataObject))));
+
+        Logger fieldLogger = (Logger) LoggerFactory.getLogger(FieldMappingHandler.class);
+        ListAppender<ILoggingEvent> warnings = new ListAppender<>();
+        warnings.start();
+        fieldLogger.addAppender(warnings);
+        try {
+            new FieldMappingHandler(ConversionDirection.OSSIE_TO_SALESFORCE,
+                    new CustomExtensionHandler(jsonMapper))
+                    .execute(sourceData, outputData, Map.of());
+        } finally {
+            fieldLogger.detachAppender(warnings);
+        }
+
+        assertNull(sfDataObject.get("semanticDimensions"), "the field should be omitted");
+        List<String> reported = warnings.list.stream()
+                .filter(event -> event.getLevel() == Level.WARN)
+                .map(ILoggingEvent::getFormattedMessage)
+                .toList();
+        assertEquals(1, reported.size(), "the omitted field should be reported once: " + reported);
+        return reported.get(0);
+    }
+
     /**
      * Converts {@code ossieModel}, adding every warning {@link FieldMappingHandler} reported
      * while doing so to {@code warningsOut}.

@@ -66,8 +66,10 @@ from ._common import (
     dialect_expressions,
     foreign_vendor_extensions,
     is_date_only_format,
+    opaque_expression,
     prune,
     read_stash,
+    set_annotation,
     sql_identifier,
     sql_identifier_name,
     underlying_datetime_type,
@@ -119,6 +121,14 @@ def _untranslatable(scope, kind, dialect, reason=None):
         f"BLANK() and preserves the original dialect and expression as annotations. "
         f"Supply a '{DIALECT_DAX}' expression to convert it.",
     )
+
+
+# Why an OSSIE_SQL_2026 entry is not translated: it is opaque, so the converter keeps its
+# text as metadata instead of reading it (apache/ossie#868, apache/ossie#872).
+OPAQUE_REASON = (
+    "an OSSIE_SQL_2026 entry in nonportable_dialects is opaque; only the top-level sql "
+    "is read"
+)
 
 # Apache Ossie types that Power BI cannot represent faithfully. Power BI stores every
 # temporal value as `dateTime`, so a time-of-day type gains a date part and a
@@ -760,12 +770,22 @@ def _convert_field(field, dataset_scope, resolve_column, source_path, dataset_na
 
     column = {"name": name}
     expressions = dialect_expressions(field.get("expression"))
+    # Only an opaque OSSIE_SQL_2026 entry: it has no readable form, so it must not fall
+    # through to a plain column named after the field.
+    opaque = None if expressions else opaque_expression(field.get("expression"))
     placeholder = False
     metadata_properties = None
 
-    source_column = _source_column(expressions, name, stash)
+    source_column = None if opaque is not None else _source_column(expressions, name, stash)
     if source_column is not None:
         column["sourceColumn"] = source_column
+    elif opaque is not None:
+        column["type"] = "calculated"
+        column["expression"] = "BLANK()"
+        placeholder = True
+        _untranslatable(scope, "calculated column", DIALECT_OSSIE_SQL, OPAQUE_REASON)
+        _apply_expression_annotations(column, DIALECT_OSSIE_SQL, opaque)
+        metadata_properties = [EXPRESSION_DIALECT_ANNOTATION, EXPRESSION_ANNOTATION]
     else:
         dialect, expression = _preferred_expression(expressions)
         if dialect != DIALECT_DAX:
@@ -884,23 +904,24 @@ def _source_column(expressions, name, stash):
         # A preserved source column the source query exposes under a name that is not a
         # bare SQL identifier, still unedited. Restrict stash matching to double-quoted
         # SQL dialects so string literals in other dialects cannot replay an old stash,
-        # while accepting both current quoted and legacy unquoted imports.
+        # while accepting both quoted and unquoted imports from older versions.
         return stashed
 
     return sql_identifier_name(expression, dialect)
 
 
 def _preferred_expression(expressions):
-    # DAX is native. The portable `sql` form is the spec's primary form, so it comes
+    # DAX is native, so a DAX entry is the one form Power BI evaluates without
+    # translation. The portable top-level `sql` is the spec's primary form, so it comes
     # next, ahead of an ANSI_SQL entry that may be a stale copy; it reads as
-    # OSSIE_SQL_2026.
+    # OSSIE_SQL_2026. An OSSIE_SQL_2026 entry is opaque (apache/ossie#868) and is not in
+    # `expressions` at all (see dialect_expressions).
     if DIALECT_DAX in expressions:
         return DIALECT_DAX, expressions[DIALECT_DAX]
     if PORTABLE_SQL in expressions:
         return DIALECT_OSSIE_SQL, expressions[PORTABLE_SQL]
-    for dialect in (DIALECT_ANSI, DIALECT_OSSIE_SQL):
-        if dialect in expressions:
-            return dialect, expressions[dialect]
+    if DIALECT_ANSI in expressions:
+        return DIALECT_ANSI, expressions[DIALECT_ANSI]
     dialect = next(
         (name for name in sorted(expressions) if name in sql_to_dax.READABLE_DIALECTS),
         None,
@@ -1036,7 +1057,8 @@ def _apply_measures(
         )
 
         expressions = dialect_expressions(metric.get("expression"))
-        if not expressions:
+        opaque = None if expressions else opaque_expression(metric.get("expression"))
+        if not expressions and opaque is None:
             warn(scope, "metric has no expression; skipped")
             record("metric", source_path, metric, "dropped", reason="missing_expression")
             continue
@@ -1070,17 +1092,22 @@ def _apply_measures(
                 f"{seen_measures[measure_name.casefold()]}; renamed to '{exported_name}'",
             )
 
-        dialect, expression = _preferred_expression(expressions)
         placeholder = False
-        if dialect == DIALECT_DAX:
-            dax = _tmsl_text(expression)
+        if opaque is not None:
+            dialect, expression = DIALECT_OSSIE_SQL, opaque
+            _untranslatable(scope, "measure", dialect, OPAQUE_REASON)
+            dax, placeholder = "BLANK()", True
         else:
-            dax = _translate_metric_expression(
-                expression, dialect, tables, scope, home_table=home_table
-            )
-            if dax is None:
-                dax = "BLANK()"
-                placeholder = True
+            dialect, expression = _preferred_expression(expressions)
+            if dialect == DIALECT_DAX:
+                dax = _tmsl_text(expression)
+            else:
+                dax = _translate_metric_expression(
+                    expression, dialect, tables, scope, home_table=home_table
+                )
+                if dax is None:
+                    dax = "BLANK()"
+                    placeholder = True
 
         measure = {
             "name": exported_name,
@@ -1250,9 +1277,21 @@ def _convert_relationships(relationships, table_columns):
                         "OneToOne": "OneToOne",
                     }[portable]
                 from_cardinality, to_cardinality = _PORTABLE_CARDINALITY[mapped]
-                tmsl["fromCardinality"] = from_cardinality
-                tmsl["toCardinality"] = to_cardinality
-                portable_cardinality_applied = True
+                stashed_cardinality = (
+                    str(stash.get("fromCardinality", "many")).lower(),
+                    str(stash.get("toCardinality", "one")).lower(),
+                )
+                # A current stash that already means the same pair is replayed as
+                # written (spelling, omitted defaults), so an unedited round trip
+                # reproduces the source TMSL exactly.
+                if not (
+                    metadata_is_current
+                    and any(key in stash for key in RELATIONSHIP_CARDINALITY_METADATA)
+                    and stashed_cardinality == (from_cardinality, to_cardinality)
+                ):
+                    tmsl["fromCardinality"] = from_cardinality
+                    tmsl["toCardinality"] = to_cardinality
+                    portable_cardinality_applied = True
         guarded_metadata = (
             RELATIONSHIP_ENDPOINT_METADATA
             if "normalizedEndpoints" in stash
@@ -1265,6 +1304,13 @@ def _convert_relationships(relationships, table_columns):
                 metadata_is_current or key not in guarded_metadata
             ):
                 tmsl.setdefault(key, value)
+        if (
+            portable_cardinality_applied
+            and tmsl["fromCardinality"] == tmsl["toCardinality"] == "one"
+        ):
+            # Power BI documents one-to-one relationships as always filtering in both
+            # directions, while TMSL's default crossFilteringBehavior is oneDirection.
+            tmsl.setdefault("crossFilteringBehavior", "bothDirections")
         _apply_ai_context(tmsl, relationship.get("ai_context"))
         converted.append(prune(tmsl))
         record(
@@ -1317,7 +1363,7 @@ def _endpoints_exist(scope, table_columns, from_table, from_column, to_table, to
 def _apply_underlying_datetime_type(column, datatype):
     original = underlying_datetime_type(column)
     if datatype == "Time" or (datatype == "Date" and original == "Time"):
-        _set_annotation(column, UNDERLYING_DATETIME_TYPE_ANNOTATION, datatype)
+        set_annotation(column, UNDERLYING_DATETIME_TYPE_ANNOTATION, datatype)
     elif original and datatype and original != datatype:
         # An edit to the portable type takes precedence over the imported annotation.
         remaining = [
@@ -1350,21 +1396,12 @@ def _apply_ai_context(target, ai_context):
         if isinstance(ai_context, str)
         else json.dumps(ai_context, ensure_ascii=False, sort_keys=True)
     )
-    _set_annotation(target, AI_CONTEXT_ANNOTATION, value)
+    set_annotation(target, AI_CONTEXT_ANNOTATION, value)
 
 
 def _apply_expression_annotations(target, dialect, expression):
-    _set_annotation(target, EXPRESSION_DIALECT_ANNOTATION, dialect)
-    _set_annotation(target, EXPRESSION_ANNOTATION, expression)
-
-
-def _set_annotation(target, name, value):
-    annotations = target.setdefault("annotations", [])
-    for annotation in annotations:
-        if isinstance(annotation, dict) and annotation.get("name") == name:
-            annotation["value"] = str(value)
-            return
-    annotations.append({"name": name, "value": str(value)})
+    set_annotation(target, EXPRESSION_DIALECT_ANNOTATION, dialect)
+    set_annotation(target, EXPRESSION_ANNOTATION, expression)
 
 
 def _tmsl_text(value):

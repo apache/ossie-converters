@@ -45,6 +45,9 @@ statements:
   - name: total_returns
     expr: SUM(amount)
     comment: Total return amount
+  - name: total_amount
+    expr: SUM(amount)
+    comment: Total return amount, named as in orders
   - name: return_count
     expr: COUNT(*)
     comment: Number of returns

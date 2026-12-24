@@ -17,8 +17,8 @@
 
 version: 0.3.0.dev0
 name: Sample model
-ontology:
-  - concept: Person
+concepts:
+  - name: Person
     type: EntityType
     identify_by: [ssn]
     relationships:
@@ -37,9 +37,9 @@ ontology:
           - concept: City
         verbalizes: ['{Person} has {City}']
         multiplicity: ManyToOne
-  - concept: SocialSecurityNr
+  - name: SocialSecurityNr
     type: ValueType
     extends: [Integer]
-  - concept: Salary
+  - name: Salary
     type: ValueType
     extends: [Decimal]
