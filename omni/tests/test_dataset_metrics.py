@@ -256,3 +256,57 @@ def test_window_and_measure_use_the_same_unquoted_field_binding():
         "partition_by": ["orders.stra_e"],
         "order_by": [{"field": "orders.stra_e", "desc": True}],
     }
+
+
+def _colliding_fields(expression, names=("masse", "maße")):
+    ds = dataset("orders", [metric("total", expression)])
+    ds["fields"] = [{"name": name, "expression": {"sql": column}}
+                    for name, column in zip(names, ("price", "tax"))]
+    return ds
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("names,ref,expected", [
+    (("masse", "maße"), "masse", "${masse}"),
+    (("masse", "maße"), "maße", "${ma_e}"),
+    (("masse", "maße"), '"MASSE"', '"MASSE"'),
+    (("id", "ıd"), "id", "${id}"),
+    (("MASSE", "maße"), "MASSE", "${MASSE}"),
+])
+def test_exact_spelling_wins_over_an_uppercase_collision(reverse, names, ref, expected):
+    ds = _colliding_fields(f"SUM({ref})", names)
+    if reverse:
+        ds["fields"].reverse()
+    view = parse(export(ds)["views/orders.view.yaml"])
+    assert view["measures"]["total"]["sql"] == expected
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_window_resolves_each_exact_spelling_before_folding(reverse):
+    ds = _colliding_fields("RANK() OVER (PARTITION BY masse ORDER BY maße DESC)")
+    if reverse:
+        ds["fields"].reverse()
+    view = parse(export(ds)["views/orders.view.yaml"])
+    assert view["measures"]["total"]["window"] == {
+        "partition_by": ["orders.masse"],
+        "order_by": [{"field": "orders.ma_e", "desc": True}],
+    }
+
+
+@pytest.mark.parametrize("expression", [
+    "SUM(MASSE)",
+    "RANK() OVER (PARTITION BY MASSE ORDER BY masse)",
+    "RANK() OVER (ORDER BY MASSE)",
+])
+def test_no_exact_spelling_leaves_the_collision_ambiguous(expression):
+    with pytest.raises(ConversionError, match="ambiguous field name 'MASSE'"):
+        export(_colliding_fields(expression))
+
+
+@pytest.mark.parametrize("expression", ["COUNT(masse)", "RANK() OVER (ORDER BY masse)"])
+def test_dropped_exact_field_cannot_bind_to_a_case_variant(expression):
+    ds = _colliding_fields(expression)
+    ds["fields"][0]["expression"] = {"nonportable_dialects": [{"dialect": "MDX", "expression": "price"}]}
+    with pytest.warns(UserWarning, match="dropping field"):
+        with pytest.raises(ConversionError, match="field 'masse' has no usable expression"):
+            export(ds)
