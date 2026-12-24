@@ -161,6 +161,36 @@ def test_primary_key_never_rebinds_an_omitted_field(name):
         assert any(i.issue_type is ConverterIssueType.UNIQUE_KEY_COLUMN_UNRESOLVED for i in result.issues)
 
 
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("key,physical", [("masse", "price"), ("maße", "tax")])
+def test_primary_key_and_join_share_the_same_column_after_roundtrip(reverse, key, physical):
+    fields = [
+        OssieField(name="masse", expression=_ansi("price")),
+        OssieField(name="maße", expression=_ansi("tax")),
+    ]
+    if reverse:
+        fields.reverse()
+    model = OssieSemanticModel(
+        name="shop",
+        datasets=[
+            OssieDataset(name="orders", source="shop.public.orders", fields=fields, primary_key=[key]),
+            OssieDataset(name="buyers", source="shop.public.buyers", fields=[
+                OssieField(name="id", expression=_ansi("id")),
+            ]),
+        ],
+        relationships=[OssieRelationship(name="buyer", from_dataset="orders", to="buyers",
+                                         from_columns=[key], to_columns=["id"])],
+    )
+    converter = OssieToSigmaConverter()
+    first = converter.convert(model).output
+    restored = SigmaToOssieConverter().convert(first).output
+    for spec in (first, converter.convert(restored).output):
+        orders = spec["pages"][0]["elements"][0]
+        column = next(c for c in orders["columns"] if c["formula"] == f"[orders/{physical}]")
+        assert orders["uniqueKeys"] == [column["id"]]
+        assert orders["relationships"][0]["keys"][0]["sourceColumnId"] == column["id"]
+
+
 def test_omitted_column_does_not_shorten_a_composite_primary_key():
     dataset = OssieDataset(
         name="lines", source="shop.public.lines", primary_key=["order_id", "line_no"],
