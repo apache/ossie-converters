@@ -221,11 +221,24 @@ def _resolve_formula(
     return None
 
 
-def _declared_field(name: str, matches: list[str]) -> str | None:
-    """Select a field before checking whether it survived export."""
-    if len(matches) == 1:
-        return matches[0]
-    return name if matches.count(name) == 1 else None
+def _declared_field(
+    matches: list[str], entry: str, element_name: str, issues: list[ConverterIssue],
+) -> str | None:
+    """Return the field a key or join entry names, before checking it survived export.
+
+    `matches` holds the declared field names equal to the entry ignoring case, in
+    declaration order. Ossie identifiers are case insensitive, so those names
+    declare one field and the entry names the first of them, as the reference
+    validator resolves it. Callers never fall back to another spelling.
+    """
+    if len(matches) > 1:
+        issues.append(ConverterIssue(
+            ConverterIssueType.FIELD_NAME_CASE_COLLISION,
+            element_name,
+            f"{entry} matches fields {matches!r} ignoring case. It names the first "
+            f"declared, '{matches[0]}', as Ossie resolves it.",
+        ))
+    return matches[0] if matches else None
 
 
 class OssieToSigmaConverter:
@@ -498,7 +511,9 @@ class OssieToSigmaConverter:
             missing = []
             key_ids = []
             for name in dataset.primary_key:
-                field = _declared_field(name, declared.get(name.casefold(), []))
+                field = _declared_field(
+                    declared.get(name.casefold(), []), f"Primary key entry '{name}'", dataset.name, issues,
+                )
                 if field is None or field not in field_ids:
                     missing.append(name)
                 else:
@@ -507,7 +522,7 @@ class OssieToSigmaConverter:
                 issues.append(ConverterIssue(
                     ConverterIssueType.UNIQUE_KEY_COLUMN_UNRESOLVED,
                     dataset.name,
-                    f"Primary key fields {missing!r} do not resolve to unique exported columns. "
+                    f"Primary key fields {missing!r} have no exported columns. "
                     "The entire key was omitted because a subset need not be unique.",
                 ))
             else:
@@ -696,16 +711,15 @@ class OssieToSigmaConverter:
                 names = declared_fields.get(side, {}).get(column.casefold(), [])
                 if names:
                     # An omitted field still owns its name. Never substitute an expression.
-                    field = _declared_field(column, names)
-                    if field is not None:
-                        if field in ids:
-                            return ids[field]
-                        reason = "was omitted from the Sigma output (no usable expression)"
-                    else:
-                        reason = "is ambiguous because multiple fields match ignoring case"
+                    field = _declared_field(
+                        names, f"Join column '{column}' of dataset '{side}'", f"{dataset_name}.{rel.name}", issues,
+                    )
+                    if field in ids:
+                        return ids[field]
+                    named = "" if field == column else f" names field '{field}', which"
                     detail = (
-                        f"Join column '{column}' of dataset '{side}' {reason}, "
-                        "so the relationship was dropped."
+                        f"Join column '{column}' of dataset '{side}'{named} was omitted from the "
+                        "Sigma output (no usable expression), so the relationship was dropped."
                     )
                 else:
                     expression_id = expr_ids_by_dataset.get(side, {}).get(column)

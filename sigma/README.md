@@ -130,7 +130,7 @@ Path("data_model.json").write_text(json.dumps(result.output, indent=2))
 | Element (`kind: table`) | `OssieDataset` | `source` = warehouse path joined with `.` for `warehouse-table`; the other five source kinds get a marker plus the native `source` block in `nonportable_extensions` |
 | Element (any other `kind`) | *not modeled* | Preserved verbatim in a model-level `nonportable_extensions` entry so `ossie-to-sigma` restores it unchanged |
 | Column (`formula`) | `OssieField.expression` | See [Expression translation](#expression-translation) |
-| Element `uniqueKeys` | `OssieDataset.primary_key` | Export prefers an exact field name, then a unique case-insensitive match. An ambiguous or omitted field invalidates the whole key. Both directions report and omit an incomplete key, since a subset may not be unique. Import preserves the original `uniqueKeys` in `nonportable_extensions` for exact reconstruction |
+| Element `uniqueKeys` | `OssieDataset.primary_key` | Export resolves field names case-insensitively. Names that differ only in case declare one field, so an entry names the first of them, as in the Ossie validator, and the converter reports `FIELD_NAME_CASE_COLLISION`. An omitted field invalidates the whole key. Both directions report and omit an incomplete key, since a subset may not be unique. Import preserves the original `uniqueKeys` in `nonportable_extensions` for exact reconstruction |
 | Element `metrics[]` | `OssieMetric` | Import promotes metrics to model level, qualifies formulas with the owning dataset and renames conflicting metric names (see below). Export places dataset-scoped metrics on their declaring element |
 | `relationships[]` (join keys) | `OssieRelationship` | See [Relationship resolution](#relationship-resolution) |
 | Column/element/relationship native `id` | *(preserved, not surfaced)* | Stashed in `nonportable_extensions` (`vendor_name: SIGMA`) so re-export can reuse Sigma's own stable ids rather than minting new ones — see [Stable ids](#stable-ids) |
@@ -225,9 +225,11 @@ for details. `Count()` / `COUNT(*)` behavior is unchanged.
 ### Relationship resolution
 
 On export, each relationship key first resolves to a field of its own dataset,
-preferring an exact spelling. A case-insensitive match must be unique. If
-the name is ambiguous or the field was omitted, the converter reports
-`RELATIONSHIP_COLUMN_UNRESOLVED` and drops the whole relationship.
+ignoring case. Ossie identifiers are case insensitive, so field names that
+differ only in case declare one field. As in the Ossie validator, the key names
+the first of them, and the converter reports `FIELD_NAME_CASE_COLLISION`. If
+that field was omitted, the converter reports `RELATIONSHIP_COLUMN_UNRESOLVED`
+and drops the whole relationship rather than use another spelling.
 Only a key that names no declared field can fall back to a unique matching
 field expression.
 

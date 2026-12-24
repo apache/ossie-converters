@@ -119,9 +119,15 @@ def test_composite_primary_key_uses_field_ids_in_key_order(key):
     assert not result.issues
 
 
+def _collisions(result) -> list:
+    return [i for i in result.issues if i.issue_type is ConverterIssueType.FIELD_NAME_CASE_COLLISION]
+
+
 @pytest.mark.parametrize("reverse", [False, True])
 @pytest.mark.parametrize("name", ["masse", "maße", "MASSE"])
-def test_primary_key_uses_exact_field_before_casefold(reverse, name):
+def test_primary_key_names_the_first_declared_case_variant(reverse, name):
+    # "masse" and "maße" are equal after casefold(), so Ossie reads them as one field
+    # and a key entry names the first declared, whichever spelling the entry uses.
     fields = [
         OssieField(name="line", expression=_ansi("line")),
         OssieField(name="masse", expression=_ansi("price")),
@@ -129,41 +135,46 @@ def test_primary_key_uses_exact_field_before_casefold(reverse, name):
     ]
     if reverse:
         fields.reverse()
+    first = "maße" if reverse else "masse"
     ds = OssieDataset(
         name="lines", source="shop.public.lines", fields=fields, primary_key=["line", name],
     )
     result = OssieToSigmaConverter().convert(OssieSemanticModel(name="shop", datasets=[ds]))
     element = result.output["pages"][0]["elements"][0]
-    if name == "MASSE":
-        assert "uniqueKeys" not in element
-        assert any(i.issue_type is ConverterIssueType.UNIQUE_KEY_COLUMN_UNRESOLVED for i in result.issues)
-    else:
-        ids = {field.name: column["id"] for field, column in zip(fields, element["columns"])}
-        assert element["uniqueKeys"] == [ids["line"], ids[name]]
+    ids = {field.name: column["id"] for field, column in zip(fields, element["columns"])}
+    assert element["uniqueKeys"] == [ids["line"], ids[first]]
+    [issue] = result.issues
+    assert issue.issue_type is ConverterIssueType.FIELD_NAME_CASE_COLLISION
+    assert issue.element_name == "lines"
+    assert f"'{name}'" in issue.detail and f"first declared, '{first}'" in issue.detail
 
 
+@pytest.mark.parametrize("reverse", [False, True])
 @pytest.mark.parametrize("name", ["masse", "maße", "MASSE"])
-def test_primary_key_never_rebinds_an_omitted_field(name):
-    dataset = OssieDataset(
-        name="lines", source="shop.public.lines", primary_key=[name],
-        fields=[
-            OssieField(name="masse", expression=OssieExpression(sql="REGEXP_REPLACE(raw_line, '-', '')")),
-            OssieField(name="maße", expression=_ansi("tax")),
-        ],
-    )
+def test_primary_key_never_rebinds_an_omitted_field(reverse, name):
+    fields = [
+        OssieField(name="masse", expression=OssieExpression(sql="REGEXP_REPLACE(raw_line, '-', '')")),
+        OssieField(name="maße", expression=_ansi("tax")),
+    ]
+    if reverse:
+        fields.reverse()
+    dataset = OssieDataset(name="lines", source="shop.public.lines", primary_key=[name], fields=fields)
     result = OssieToSigmaConverter().convert(OssieSemanticModel(name="shop", datasets=[dataset]))
     element = result.output["pages"][0]["elements"][0]
     column, = element["columns"]
-    if name == "maße":
+    assert len(_collisions(result)) == 1
+    if reverse:
         assert element["uniqueKeys"] == [column["id"]]
     else:
+        # The first declared spelling was omitted; the exported "maße" must not stand in.
         assert "uniqueKeys" not in element
         assert any(i.issue_type is ConverterIssueType.UNIQUE_KEY_COLUMN_UNRESOLVED for i in result.issues)
 
 
 @pytest.mark.parametrize("reverse", [False, True])
-@pytest.mark.parametrize("key,physical", [("masse", "price"), ("maße", "tax")])
-def test_primary_key_and_join_share_the_same_column_after_roundtrip(reverse, key, physical):
+@pytest.mark.parametrize("key", ["masse", "maße", "MASSE"])
+def test_primary_key_and_join_share_the_same_column_after_roundtrip(reverse, key):
+    physical = "tax" if reverse else "price"
     fields = [
         OssieField(name="masse", expression=_ansi("price")),
         OssieField(name="maße", expression=_ansi("tax")),
@@ -182,7 +193,9 @@ def test_primary_key_and_join_share_the_same_column_after_roundtrip(reverse, key
                                          from_columns=[key], to_columns=["id"])],
     )
     converter = OssieToSigmaConverter()
-    first = converter.convert(model).output
+    result = converter.convert(model)
+    assert {i.element_name for i in _collisions(result)} == {"orders", "orders.buyer"}
+    first = result.output
     restored = SigmaToOssieConverter().convert(first).output
     for spec in (first, converter.convert(restored).output):
         orders = spec["pages"][0]["elements"][0]
@@ -1087,36 +1100,59 @@ def test_relationship_field_name_precedes_another_fields_expression(key):
     assert not result.issues
 
 
-@pytest.mark.parametrize("side", ["from", "to"])
-@pytest.mark.parametrize("key, index", [("merchant_id", 0), ("MERCHANT_ID", 1), ("Merchant_Id", None)])
-def test_case_collisions_require_an_exact_relationship_field_name(side, key, index):
+def _case_variant_join_model(side: str, key: str, first: OssieField, second: OssieField) -> OssieSemanticModel:
     model = _aliased_field_model()
     target, source = model.datasets
     dataset = source if side == "from" else target
-    dataset.fields[:] = [
-        OssieField(name="merchant_id", expression=_ansi("buyer_id")),
-        OssieField(name="MERCHANT_ID", expression=_ansi("seller_id")),
-        OssieField(name="legacy_id", expression=_ansi(key)),
-    ]
+    dataset.fields[:] = [first, second, OssieField(name="legacy_id", expression=_ansi(key))]
     rel = model.relationships[0]
     if side == "from":
         rel.from_columns[0] = key
     else:
         rel.to_columns[0] = key
+    return model
+
+
+@pytest.mark.parametrize("side", ["from", "to"])
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("key", ["merchant_id", "MERCHANT_ID", "Merchant_Id"])
+def test_relationship_case_variants_name_the_first_declared_field(side, reverse, key):
+    variants = [
+        OssieField(name="merchant_id", expression=_ansi("buyer_id")),
+        OssieField(name="MERCHANT_ID", expression=_ansi("seller_id")),
+    ]
+    if reverse:
+        variants.reverse()
+    model = _case_variant_join_model(side, key, *variants)
 
     result = OssieToSigmaConverter().convert(model)
 
     dim, fact = result.output["pages"][0]["elements"]
-    if index is None:
-        assert not fact.get("relationships")
-        [issue] = result.issues
-        assert issue.issue_type == ConverterIssueType.RELATIONSHIP_COLUMN_UNRESOLVED
-        assert key in issue.detail and "ambiguous" in issue.detail
-    else:
-        [pair] = fact["relationships"][0]["keys"]
-        element, column = (fact, "sourceColumnId") if side == "from" else (dim, "targetColumnId")
-        assert pair[column] == element["columns"][index]["id"]
-        assert not result.issues
+    [pair] = fact["relationships"][0]["keys"]
+    element, column = (fact, "sourceColumnId") if side == "from" else (dim, "targetColumnId")
+    assert pair[column] == element["columns"][0]["id"]
+    [issue] = result.issues
+    assert issue.issue_type is ConverterIssueType.FIELD_NAME_CASE_COLLISION
+    assert issue.element_name == "fact_sales.fact_sales_to_dim_merchant"
+    assert f"first declared, '{variants[0].name}'" in issue.detail
+
+
+@pytest.mark.parametrize("side", ["from", "to"])
+@pytest.mark.parametrize("key", ["merchant_id", "MERCHANT_ID"])
+def test_relationship_never_rebinds_an_omitted_case_variant(side, key):
+    model = _case_variant_join_model(
+        side, key,
+        OssieField(name="merchant_id", expression=OssieExpression(sql="REGEXP_REPLACE(raw_id, '-', '')")),
+        OssieField(name="MERCHANT_ID", expression=_ansi("seller_id")),
+    )
+
+    result = OssieToSigmaConverter().convert(model)
+
+    _, fact = result.output["pages"][0]["elements"]
+    assert not fact.get("relationships")
+    [unresolved] = [i for i in result.issues if i.issue_type is ConverterIssueType.RELATIONSHIP_COLUMN_UNRESOLVED]
+    assert "'merchant_id'" in unresolved.detail and "omitted" in unresolved.detail
+    assert len(_collisions(result)) == 1
 
 
 @pytest.mark.parametrize("key", ["date_key", "DATE_KEY"])
