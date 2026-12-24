@@ -36,6 +36,9 @@ and `unique_keys`. A module-level `CONCEPT_REGISTRY` in the loaded models
 module is passed to `sync_semantic_layer()` automatically; the reverse
 direction regenerates it as a `build_registry()` function.
 
+Generated class names that would hide an imported symbol receive a numeric
+suffix (for example, `Column_2`). The database table name stays unchanged.
+
 ## Usage
 
 ```bash
