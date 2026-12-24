@@ -455,8 +455,10 @@ the browser.
 ### Relationship cardinality
 
 When generating `sql_on`, the exporter resolves each key against the fields
-of its own dataset, ignoring case. The join uses the declared dimension
-names and retains any join alias.
+of its own dataset. An exact spelling wins, followed by a unique case-insensitive
+match. If several fields match and none is exact, the exporter reports
+`AMBIGUOUS_JOIN_COLUMN` and skips the whole join. The join uses the declared
+dimension names and retains any join alias.
 
 Direct joins import `many-to-one`, `one-to-many`, and `one-to-one` as Ossie
 `ManyToOne`, `OneToMany`, and `OneToOne`, with the declared endpoints and

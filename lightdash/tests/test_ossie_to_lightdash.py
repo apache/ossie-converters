@@ -2012,6 +2012,71 @@ def test_opaque_entry_cannot_supply_a_fallback(alternative, warning):
     ) is warning
 
 
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("target", [False, True])
+@pytest.mark.parametrize("name", ["masse", "maße", "MASSE"])
+def test_join_uses_exact_field_before_casefold(reverse, target, name):
+    doc = _document()
+    doc.metrics.clear()
+    fields = [
+        OssieField(name="masse", expression=_ansi("price")),
+        OssieField(name="maße", expression=_ansi("tax")),
+    ]
+    if reverse:
+        fields.reverse()
+    if target:
+        doc.datasets[1].fields[:] = fields
+        doc.relationships[0].to_columns[:] = [name]
+    else:
+        doc.datasets[0].fields[:] = fields
+        doc.relationships[0].from_columns[:] = [name]
+    result = OssieToLightdashConverter().convert_models(doc)
+    if name == "MASSE":
+        assert not result.output[0].get("joins")
+        assert any(i.issue_type is ConverterIssueType.AMBIGUOUS_JOIN_COLUMN for i in result.issues)
+    else:
+        left, right = ("customer_id", name) if target else (name, "customer_id")
+        expected = f"${{orders.{left}}} = ${{customers.{right}}}"
+        assert result.output[0]["joins"][0]["sql_on"] == expected
+
+
+def test_ambiguous_composite_join_does_not_reserve_an_alias():
+    doc = _document()
+    doc.metrics.clear()
+    doc.datasets[0].fields.extend([
+        OssieField(name="masse", expression=_ansi("price")),
+        OssieField(name="maße", expression=_ansi("tax")),
+    ])
+    doc.datasets[1].fields.append(OssieField(name="region", expression=_ansi("region")))
+    doc.relationships.insert(0, doc.relationships[0].model_copy(update={
+        "name": "ambiguous", "from_columns": ["customer_id", "MASSE"],
+        "to_columns": ["customer_id", "region"],
+    }))
+    result = OssieToLightdashConverter().convert_models(doc)
+    join, = result.output[0]["joins"]
+    assert "alias" not in join
+    assert join["sql_on"] == "${orders.customer_id} = ${customers.customer_id}"
+    assert [i.element_name for i in result.issues
+            if i.issue_type is ConverterIssueType.AMBIGUOUS_JOIN_COLUMN] == ["ambiguous"]
+
+
+@pytest.mark.parametrize("name", ["masse", "maße"])
+def test_join_does_not_substitute_a_field_for_an_omitted_exact_match(name):
+    doc = _document()
+    doc.metrics.clear()
+    doc.datasets[0].fields[:] = [
+        OssieField(name="masse", expression=_opaque_expression()),
+        OssieField(name="maße", expression=_ansi("tax")),
+    ]
+    doc.relationships[0].from_columns[:] = [name]
+    result = OssieToLightdashConverter().convert_models(doc)
+    if name == "masse":
+        assert not result.output[0].get("joins")
+        assert any(i.issue_type is ConverterIssueType.FIELD_OMITTED for i in result.issues)
+    else:
+        assert result.output[0]["joins"][0]["sql_on"] == "${orders.maße} = ${customers.customer_id}"
+
+
 def test_omitted_field_does_not_leave_a_partial_key_join_or_dependent_metric():
     document = _document()
     orders = document.datasets[0]
