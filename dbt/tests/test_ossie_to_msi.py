@@ -2893,6 +2893,32 @@ class TestJoinedFilterConditions:
         columns = {(c.table, c.name) for c in tree.find_all(sqlglot.exp.Column)}
         assert columns == {("customers", name), ("customers", "first_order_on")}
 
+    @pytest.mark.parametrize("name", ["month", "year", "day", "hour"])
+    def test_postgres_date_part_applies_the_same_filter_policy_as_a_direct_reference(self, name):
+        # A unit column must reach the same dimension checks as a plain filter.
+        # In particular, a rejected grain name must not escape as a literal.
+        def convert(condition):
+            doc = self._doc("SUM(orders.amount)")
+            doc.datasets[1].fields.append(_ossie_field(name, datatype=OssieDataType.STRING))
+            sql = f"SUM(CASE WHEN {condition} THEN orders.amount END)"
+            expr = _multi_dialect_expr((OssieDialect.POSTGRES, sql))
+            model = doc.model_copy(update={"metrics": [doc.metrics[0].model_copy(update={"expression": expr})]})
+            return OssieToMSIConverter(dialect=OssieDialect.POSTGRES).convert(model)
+
+        direct = convert(f"customers.{name} IS NULL")
+        result = convert(f"DATE_PART(customers.{name}, customers.first_order_on) = 1")
+        if not direct.output.metrics:
+            assert not result.output.metrics
+            assert result.issues == direct.issues
+            assert [issue.issue_type.value for issue in result.issues] == ["FILTER_DIMENSION_NAME_CONFLICT"]
+            return
+
+        dimension = direct.output.metrics[0].filter.where_filters[0].where_sql_template.removesuffix(" IS NULL")
+        date = "{{ TimeDimension('customer_id__first_order_on', 'day') }}"
+        assert [f.where_sql_template for f in result.output.metrics[0].filter.where_filters] == [
+            f"DATE_PART({dimension}, {date}) = 1"
+        ]
+
     @pytest.mark.parametrize("name", ["doy", "calendar_month"])
     def test_postgres_date_part_distinguishes_a_unit_column_from_a_literal(self, name) -> None:
         doc = self._doc("SUM(orders.amount)")
