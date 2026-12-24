@@ -187,7 +187,7 @@ def _convert_dataset(dataset):
 
     # source -> base_table
     source = dataset.get("source")
-    base_table = _parse_source(source)
+    base_table = _parse_source(source, name)
     if base_table is not None:
         result["base_table"] = base_table
 
@@ -385,7 +385,7 @@ def _local_table_aliases(dataset_name, source):
     aliases = set()
     if dataset_name:
         aliases.add(str(dataset_name))
-    parsed = _parse_source(source) if source else None
+    parsed = _parse_source(source, dataset_name)
     if isinstance(parsed, dict) and parsed.get("table"):
         aliases.add(str(parsed["table"]).strip('"'))
     return {alias.lower() for alias in aliases}
@@ -718,16 +718,20 @@ def _try_parse_source_relation(source_stripped):
     return None
 
 
-def _parse_source(source):
+def _parse_source(source, dataset_name=None):
     """Parses an Ossie dataset source string into a Snowflake base_table dict.
 
     Returns None if source is empty/None. Returns {"definition": source} for
     subqueries. Otherwise splits into 3-part db.schema.table.
     """
-    if not source:
+    if source is None:
         return None
+    if not isinstance(source, str):
+        raise OssieConversionError(
+            f"Dataset '{dataset_name}' requires a source string for Snowflake export"
+        )
 
-    source_stripped = str(source).strip()
+    source_stripped = source.strip()
     if not source_stripped:
         return None
 
