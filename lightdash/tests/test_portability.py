@@ -137,16 +137,12 @@ def test_every_metric_survives_with_its_expression(fixture, assert_valid_ossie):
 
 
 @pytest.mark.parametrize("fixture", sorted(FIXTURES))
-def test_expressions_come_back_portable(fixture):
-    """Tagged `ANSI_SQL` unless told otherwise: Lightdash records which
-    warehouse a project runs on, not which SQL subset an expression uses."""
-    returned = _round_trip(FIXTURES[fixture])
-    tags = {
-        dialect.dialect
-        for element in [*returned.metrics, *returned.datasets[0].fields]
-        for dialect in element.expression.nonportable_dialects
-    }
-    assert tags == {OssieDialect.ANSI_SQL}
+@pytest.mark.parametrize("dialect", [OssieDialect.ANSI_SQL, OssieDialect.SNOWFLAKE])
+def test_import_labels_expressions_with_the_selected_warehouse(fixture, dialect):
+    returned = _round_trip(FIXTURES[fixture], import_dialect=dialect)
+    for element in [*returned.metrics, *returned.datasets[0].fields]:
+        (entry,) = element.expression.nonportable_dialects
+        assert entry.dialect == dialect
 
 
 @pytest.mark.parametrize("fixture", ["M0", "M1", "M2", "M3"])

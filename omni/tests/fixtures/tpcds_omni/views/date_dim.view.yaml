@@ -27,6 +27,8 @@ dimensions:
     synonyms:
     - date
     - calendar date
+    - sale date
+    - transaction date
     timeframes:
     - raw
     - date

@@ -147,8 +147,11 @@ def _joined_references(
 ) -> Tuple[Mapping[str, str], Mapping[str, str], Mapping[str, str]]:
     """References that reach another semantic model through one of this model's entities.
 
-    `<entity>__<dimension>` resolves to `<model>.<dimension>` when exactly one other semantic model has that
-    entity as its primary, unique or natural key: the dataset the Ossie relationship for that entity points to.
+    `<entity>__<dimension>` resolves to `<model>.<dimension>` when `<model>` is the only other semantic model
+    that has that entity as its primary, unique or natural key and declares the dimension: the dataset the
+    Ossie relationship for that entity points to. Several models can share the entity, as MetricFlow allows,
+    as long as each dimension name (in MetricFlow's lowercase spelling) belongs to one of them; MetricFlow
+    cannot resolve a name that two of them declare, so neither is resolved.
     A model this one reaches through two or more entities has none: `<model>.<dimension>` would not say which
     relationship the filter joins through.
     Returns (dimensions, time dimensions, time dimension granularities).
@@ -157,7 +160,7 @@ def _joined_references(
     dimensions: dict = {}
     time_dimensions: dict = {}
     granularities: dict = {}
-    target_of = {}
+    targets_of = {}
     for entity in model.entities:
         targets = [
             other
@@ -168,19 +171,24 @@ def _joined_references(
                 or any(e.name == entity.name and e.type in key_types for e in other.entities)
             )
         ]
-        if len(targets) == 1:
-            target_of[entity.name] = targets[0]
-    reached = Counter(target.name for target in target_of.values())
-    for entity_name, target in target_of.items():
-        if reached[target.name] != 1:
-            continue
-        for dim in target.dimensions:
-            reference = f"{entity_name}__{dim.name}"
-            dimensions[reference] = f"{target.name}.{dim.name}"
-            if dim.type is DimensionType.TIME:
-                time_dimensions[reference] = f"{target.name}.{dim.name}"
-                if dim.type_params is not None:
-                    granularities[reference] = str(dim.type_params.time_granularity.value).lower()
+        if targets:
+            targets_of[entity.name] = targets
+    reached = Counter(target.name for targets in targets_of.values() for target in targets)
+    for entity_name, targets in targets_of.items():
+        # How many of the models declare each name; spellings within one model are left to the caller, as before.
+        owners = Counter(name for target in targets for name in {dim.name.lower() for dim in target.dimensions})
+        for target in targets:
+            if reached[target.name] != 1:
+                continue
+            for dim in target.dimensions:
+                if owners[dim.name.lower()] != 1:
+                    continue
+                reference = f"{entity_name}__{dim.name}"
+                dimensions[reference] = f"{target.name}.{dim.name}"
+                if dim.type is DimensionType.TIME:
+                    time_dimensions[reference] = f"{target.name}.{dim.name}"
+                    if dim.type_params is not None:
+                        granularities[reference] = str(dim.type_params.time_granularity.value).lower()
     return dimensions, time_dimensions, granularities
 
 
@@ -242,12 +250,26 @@ def _render_filter_template(
             time_dimensions = {**time_dimensions, "metric_time": time_dimensions[agg_time]}
             granularities = {**granularities, "metric_time": granularities.get(agg_time, "day")}
 
+    # An exported filter uses MetricFlow's lowercase spelling even when
+    # the manifest still carries the original dimension name.
+    def with_lowercase_dimensions(references: Mapping[str, str]) -> Mapping[str, str]:
+        result = dict(references)
+        counts = Counter(ref.lower() for ref in references)
+        for ref, field in references.items():
+            if "__" in ref and counts[ref.lower()] == 1:
+                result[ref.lower()] = field
+        return result
+
     return (
         SandboxedEnvironment(undefined=jinja2.StrictUndefined)
         .from_string(template)
         .render(
-            Dimension=partial(_DimensionStub, local_fields=dimensions),
-            TimeDimension=partial(_TimeDimensionStub, local_fields=time_dimensions, granularities=granularities),
+            Dimension=partial(_DimensionStub, local_fields=with_lowercase_dimensions(dimensions)),
+            TimeDimension=partial(
+                _TimeDimensionStub,
+                local_fields=with_lowercase_dimensions(time_dimensions),
+                granularities=with_lowercase_dimensions(granularities),
+            ),
             Entity=partial(_EntityStub, local_fields=entities),
             Metric=_MetricStub,
         )

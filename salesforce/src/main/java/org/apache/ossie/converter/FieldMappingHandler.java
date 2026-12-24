@@ -350,6 +350,15 @@ public class FieldMappingHandler implements PipelineStep {
             // Determine field type based on Ossie structure
             boolean hasDimension = ossieField.containsKey(DIMENSION);
             ExpressionInfo expressionInfo = unwrapExpression(ossieField);
+            if (expressionInfo == null && hasOpaqueEntry(ossieField)) {
+                logger.warn(
+                        "Field '{}' in dataset '{}' has only an OSSIE_SQL_2026 entry, which is opaque per the "
+                                + "spec (apache/ossie#868) and is not used as SQL, so export cannot translate it; "
+                                + "omitting the field",
+                        getString(ossieField, NAME),
+                        getString(ossieDataset, NAME));
+                continue;
+            }
             if (expressionInfo == null) {
                 logger.warn(
                         "Field '{}' in dataset '{}' has neither sql nor a dialect expression, so "
@@ -528,8 +537,23 @@ public class FieldMappingHandler implements PipelineStep {
     private record ExpressionInfo(String expression, String dialect) {}
 
     /**
+     * Whether a field lists an OSSIE_SQL_2026 entry among its {@code nonportable_dialects}. Such an entry is
+     * opaque (apache/ossie#868), so when it is the field's only expression the omission warning names it.
+     *
+     * @param ossieField The Ossie field containing expression structure
+     * @return true if one of the field's dialect entries is written in OSSIE_SQL_2026
+     */
+    private static boolean hasOpaqueEntry(Map<String, Object> ossieField) {
+        Object dialectsObj = asMap(ossieField.get(EXPRESSION)).get(NONPORTABLE_DIALECTS);
+        return dialectsObj != null && asList(dialectsObj).stream()
+                .anyMatch(dialectObj -> DIALECT_OSSIE_SQL_2026.equals(getString(asMap(dialectObj), DIALECT)));
+    }
+
+    /**
      * Extracts the expression value and dialect from Ossie field's expression: a TABLEAU entry,
-     * then the top-level sql, then expression.nonportable_dialects[0].expression.
+     * then the top-level sql, then the first expression.nonportable_dialects entry that is not
+     * OSSIE_SQL_2026. An OSSIE_SQL_2026 entry is opaque (apache/ossie#868) and is never read as SQL,
+     * so a field whose only expression is one has no usable expression.
      * This unwraps the nested structure to get the simple column reference and its dialect.
      *
      * @param ossieField The Ossie field containing expression structure
@@ -561,10 +585,13 @@ public class FieldMappingHandler implements PipelineStep {
         }
 
         if (selectedDialectObj == null) {
-            if (dialects.isEmpty()) {
+            selectedDialectObj = dialects.stream()
+                    .filter(dialectObj -> !DIALECT_OSSIE_SQL_2026.equals(getString(asMap(dialectObj), DIALECT)))
+                    .findFirst()
+                    .orElse(null);
+            if (selectedDialectObj == null) {
                 return null;
             }
-            selectedDialectObj = dialects.get(0);
         }
 
         Map<String, Object> selectedDialect = asMap(selectedDialectObj);

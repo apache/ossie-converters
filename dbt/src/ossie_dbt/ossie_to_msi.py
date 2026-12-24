@@ -23,6 +23,8 @@ from sqlglot import exp
 
 from ossie import (
     OssieCardinality,
+    OssieFieldExtendedMetadata,
+    OssieMetricExtendedMetadata,
     OssieNonportableExtension,
     OssieDataset,
     OssieDataType,
@@ -38,10 +40,12 @@ from ossie_dbt.converter_issues import ConverterIssue, ConverterIssueType, Conve
 from ossie_dbt.ratio_helpers import mark_ratio_helpers
 from ossie_dbt.expression_utils import (
     ROW_COUNT_EXPR,
+    postgres_date_part_sql,
     _extract_agg_info,
     _contains_distinct_row_count,
     _get_dataset_qualifier,
     postgres_comparison_sql,
+    postgres_extraction_sql,
     _is_constant_expr,
     postgres_round_sql,
     _strip_qualifier,
@@ -100,6 +104,12 @@ class _KeySets:
     primary: Set[str]
     unique: Set[str]
     foreign: Set[str]
+
+
+@dataclass(frozen=True)
+class _ExportedFields:
+    entities: Set[Tuple[str, str]]
+    dimensions: Set[Tuple[str, str]]
 
 
 def _unique_metric_name(base: str, taken_names: Set[str]) -> str:
@@ -164,18 +174,27 @@ class OssieToMSIConverter:
     def convert(self, document: OssieSemanticModel) -> ConverterResult[PydanticSemanticManifest]:
         self._relationships = list(document.relationships or [])
         semantic_models: List[PydanticSemanticModel] = []
-        issues: List[ConverterIssue] = []
+        issues = [
+            ConverterIssue(ConverterIssueType.COMPOSITE_RELATIONSHIP_LOSS, relationship.name)
+            for relationship in document.relationships or []
+            if len(relationship.from_columns) > 1
+        ]
 
         for dataset in document.datasets:
             model, dataset_issues = self._convert_dataset(dataset, document)
             semantic_models.append(model)
             issues.extend(dataset_issues)
-        metrics, metric_issues, sub_metric_owners = self._convert_metrics(document)
+        exported = _ExportedFields(
+            entities={(m.name, e.name.casefold()) for m in semantic_models for e in m.entities},
+            dimensions={(m.name, d.name) for m in semantic_models for d in m.dimensions},
+        )
+        metrics, metric_issues, sub_metric_owners = self._convert_metrics(document, exported)
         issues.extend(metric_issues)
-        issues.extend(self._missing_relationship_entity_issues(document, semantic_models))
+        issues.extend(self._missing_relationship_entity_issues(document, exported.entities))
 
         time_spines, spine_issues = self._time_spines_from_extensions(document.nonportable_extensions, document.name)
         issues.extend(spine_issues)
+        issues.extend(self._relationship_issues(document, semantic_models))
         issues.extend(self._time_binding_issues(document, semantic_models, metrics, time_spines, sub_metric_owners))
         issues.extend(self._foreign_pair_issues(document, semantic_models))
 
@@ -187,6 +206,41 @@ class OssieToMSIConverter:
             ),
             issues=issues,
         )
+
+    @staticmethod
+    def _relationship_issues(
+        document: OssieSemanticModel, semantic_models: List[PydanticSemanticModel]
+    ) -> List[ConverterIssue]:
+        """Compare each surviving single-column join with what the importer will infer."""
+        entities = {
+            (model.name, entity.name.casefold()): entity.type
+            for model in semantic_models for entity in model.entities
+        }
+        issues = []
+        for rel in document.relationships or []:
+            if len(rel.from_columns) != 1 or len(rel.to_columns) != 1:
+                continue
+            left, right = rel.from_columns[0].casefold(), rel.to_columns[0].casefold()
+            source = entities.get((rel.from_dataset, left))
+            target = entities.get((rel.to, right))
+            if source is None or target is None:
+                continue
+            if left != right:
+                issues.append(ConverterIssue(ConverterIssueType.RELATIONSHIP_ENTITY_MISMATCH, rel.name))
+                continue
+            if rel.from_dataset == rel.to or source == target == EntityType.FOREIGN:
+                continue
+
+            # Compare in the declared direction. The importer puts the foreign side first.
+            if source == EntityType.FOREIGN:
+                inferred = OssieCardinality.MANY_TO_ONE
+            elif target == EntityType.FOREIGN:
+                inferred = OssieCardinality.ONE_TO_MANY
+            else:
+                inferred = OssieCardinality.ONE_TO_ONE
+            if inferred != (rel.cardinality or OssieCardinality.MANY_TO_ONE):
+                issues.append(ConverterIssue(ConverterIssueType.RELATIONSHIP_CARDINALITY_CHANGED, rel.name))
+        return issues
 
     # ------------------------------------------------------------------
     # Time spine and aggregation time dimension (#302)
@@ -255,8 +309,11 @@ class OssieToMSIConverter:
         datasets: List[OssieDataset],
         dialect: str,
         agg_time_dimension: Optional[str],
+        exported: _ExportedFields,
     ) -> Optional[Tuple[str, List[str]]]:
         """Move conditions on related datasets out of `AGG(CASE WHEN cond THEN value END)` into metric filters.
+
+        `COUNT(DISTINCT CASE WHEN cond THEN value END)` is read the same way.
 
         A MetricFlow SIMPLE metric reads one semantic model, but the dbt -> Ossie side writes a filter through
         an entity (`{{ Dimension('customer__region') }}`) as a column of the related dataset
@@ -269,9 +326,13 @@ class OssieToMSIConverter:
             tree = sqlglot.parse_one(expr_str, read=dialect)
         except sqlglot.errors.SqlglotError:
             return None
-        if not isinstance(tree, exp.AggFunc) or not isinstance(tree.this, exp.Case):
+        if not isinstance(tree, exp.AggFunc):
             return None
-        case = tree.this
+        # sqlglot parses COUNT(DISTINCT x) as Count(this=Distinct(expressions=[x])), so the CASE is one level down.
+        distinct = tree.this if isinstance(tree.this, exp.Distinct) and len(tree.this.expressions) == 1 else None
+        case = distinct.expressions[0] if distinct is not None else tree.this
+        if not isinstance(case, exp.Case):
+            return None
         ifs = case.args.get("ifs") or []
         if len(ifs) != 1 or case.args.get("default") is not None:
             return None
@@ -294,11 +355,9 @@ class OssieToMSIConverter:
             return [name.casefold() for name in columns or []]
 
         def field_named(dataset: OssieDataset, column: str) -> Optional[str]:
-            # The field of that exact name, else the only one that matches case-insensitively.
-            names = [f.name for f in dataset.fields or []]
-            if column in names:
-                return column
-            matches = [name for name in names if name.casefold() == column.casefold()]
+            # Even an exact spelling cannot distinguish two entities after
+            # MetricFlow normalizes their names.
+            matches = [f.name for f in dataset.fields or [] if f.name.casefold() == column.casefold()]
             return matches[0] if len(matches) == 1 else None
 
         def key_entities(dataset: OssieDataset) -> Set[str]:
@@ -306,49 +365,80 @@ class OssieToMSIConverter:
             keys = set(folded(dataset.primary_key))
             for unique_key in dataset.unique_keys or []:
                 keys.update(folded(unique_key))
-            names = {f.name for f in dataset.fields or [] if f.name.casefold() in keys}
+            names = {f.name.lower() for f in dataset.fields or [] if f.name.casefold() in keys}
             stored = self._primary_entity_from_extensions(dataset.nonportable_extensions)
-            return names | ({stored} if stored else set())
+            return names | ({stored.lower()} if stored else set())
 
         primary_entity = self._primary_entity_from_extensions(main_dataset.nonportable_extensions) or (
             field_named(main_dataset, main_dataset.primary_key[0])
             if main_dataset.primary_key and len(main_dataset.primary_key) == 1
             else None
         )
-        # The entity each related dataset is reached through. MetricFlow joins on entities of the same name,
-        # from this dataset's foreign entity to a key of the related one, so a relationship only counts when
-        # it is many-to-one or one-to-one on one column with the same name on both sides, and that column is
-        # the related dataset's primary or unique key. A dataset reached by two relationships has none, and
-        # so has an entity that another dataset also declares as a key: the reference would be ambiguous.
 
+        def is_key(dataset: OssieDataset, columns: List[str]) -> bool:
+            return folded(columns) == folded(dataset.primary_key) or any(
+                folded(columns) == folded(key) for key in dataset.unique_keys or []
+            )
+
+        # Count paths from the value's dataset before picking an entity. A second
+        # path can be written in the opposite direction.
         relationships_to: Dict[str, List[OssieRelationship]] = {}
         for relationship in getattr(self, "_relationships", []):
-            if relationship.from_dataset == main:
+            if relationship.from_dataset == main and relationship.cardinality is not OssieCardinality.ONE_TO_MANY:
                 relationships_to.setdefault(relationship.to, []).append(relationship)
+            elif relationship.to == main and relationship.cardinality in (
+                OssieCardinality.ONE_TO_MANY, OssieCardinality.ONE_TO_ONE,
+            ):
+                relationships_to.setdefault(relationship.from_dataset, []).append(relationship)
         entity_to = {}
+        shared_key: Dict[str, List[str]] = {}
         for related, found in relationships_to.items():
-            relationship = found[0]
             target = by_name.get(related)
+            if len(found) != 1 or target is None:
+                continue
+            relationship = found[0]
+            if relationship.to == main:
+                # Only the declared 'from' side gets a foreign entity for OneToOne.
+                if relationship.cardinality is OssieCardinality.ONE_TO_ONE and not is_key(
+                    main_dataset, relationship.to_columns
+                ):
+                    continue
+                relationship = relationship.model_copy(update={
+                    "from_dataset": main, "to": related,
+                    "from_columns": relationship.to_columns, "to_columns": relationship.from_columns,
+                    "cardinality": (
+                        OssieCardinality.MANY_TO_ONE
+                        if relationship.cardinality is OssieCardinality.ONE_TO_MANY
+                        else OssieCardinality.ONE_TO_ONE
+                    ),
+                })
             if (
-                len(found) != 1
-                or target is None
-                or relationship.cardinality is OssieCardinality.ONE_TO_MANY
-                or len(relationship.from_columns) != 1
+                len(relationship.from_columns) != 1
                 or folded(relationship.to_columns) != folded(relationship.from_columns)
-                or not (
-                    folded(target.primary_key) == folded(relationship.to_columns)
-                    or folded(relationship.to_columns) in [folded(keys) for keys in target.unique_keys or []]
-                )
+                or not is_key(target, relationship.to_columns)
             ):
                 continue
+            target_entity = field_named(target, relationship.to_columns[0])
             entity = field_named(main_dataset, relationship.from_columns[0])
-            if (
-                entity is not None
-                and entity == field_named(target, relationship.to_columns[0])
-                and [dataset.name for dataset in datasets if dataset.name != main and entity in key_entities(dataset)]
-                == [related]
-            ):
-                entity_to[related] = entity
+            if entity is not None and target_entity is not None and entity != target_entity:
+                if entity.lower() != target_entity.lower():
+                    continue
+                # A case-only match cannot disambiguate two relationships, including
+                # a second one declared from the other end.
+                if sum(
+                    {rel.from_dataset, rel.to} == {main, related} for rel in self._relationships
+                ) != 1:
+                    continue
+                entity = target_entity = entity.lower()
+            if entity is None or entity != target_entity:
+                continue
+            key_holders = [ds.name for ds in datasets if ds.name != main and entity.lower() in key_entities(ds)]
+            if related in key_holders:
+                # A declared key may have been skipped during field conversion.
+                if (main, entity.casefold()) in exported.entities and (related, entity.casefold()) in exported.entities:
+                    entity_to[related] = entity
+                    # Other datasets keyed on the same entity; a filter dimension one of them also has is ambiguous.
+                    shared_key[related] = [name for name in key_holders if name != related]
 
         def conjuncts(node: exp.Expression) -> List[exp.Expression]:
             node = node.unnest()
@@ -359,46 +449,67 @@ class OssieToMSIConverter:
         local: List[exp.Expression] = []
         templates: List[str] = []
         for conjunct in conjuncts(condition):
-            owners = {column.table for column in conjunct.find_all(exp.Column)}
+            fields = {(column.table, column.name) for column in conjunct.find_all(exp.Column)}
+            owners = {owner for owner, _ in fields}
             if owners <= {main, ""}:
                 local.append(conjunct)
                 continue
+            if not fields <= exported.dimensions:
+                return None
+            # MetricFlow applies this condition in WHERE. Aggregates and windows
+            # inside a subquery belong to that query's own scope.
+            if any(
+                isinstance(node, (exp.AggFunc, exp.Window))
+                for node in conjunct.walk(prune=lambda node: isinstance(node, exp.Query))
+            ):
+                return None
             # Held in a parenthesis so a condition that is a bare column can be replaced too.
             holder = exp.Paren(this=conjunct.copy())
-            references: Dict[str, str] = {}
             for column in list(holder.find_all(exp.Column)):
+                # MetricFlow lowercases dimension names when loading the manifest.
+                # Keep the actual field and its SQL unchanged.
+                dataset = by_name.get(column.table)
+                if dataset is None:
+                    return None
+                dimension = column.name.lower()
+                matches = [f for f in dataset.fields or [] if f.name.lower() == dimension]
+                if len(matches) != 1 or matches[0].name != column.name:
+                    return None
                 if column.table == main:
                     if agg_time and column.name == agg_time:
                         reference = "{{ TimeDimension('metric_time', 'day') }}"
                     elif primary_entity:
-                        reference = "{{ Dimension('%s__%s') }}" % (primary_entity, column.name)
+                        reference = "{{ Dimension('%s__%s') }}" % (primary_entity.lower(), dimension)
                     else:
                         return None
                 elif column.table in entity_to:
-                    entity = entity_to[column.table]
-                    field = next((f for f in by_name[column.table].fields or [] if f.name == column.name), None)
-                    if field is None:
+                    # MetricFlow cannot tell which of several datasets keyed on the entity this dimension belongs to.
+                    if any(
+                        name.lower() == dimension
+                        for table, name in exported.dimensions
+                        if table in shared_key[column.table]
+                    ):
                         return None
+                    entity = entity_to[column.table].lower()
                     reference = (
-                        "{{ TimeDimension('%s__%s', 'day') }}" % (entity, column.name)
-                        if field.is_time_dimension()
-                        else "{{ Dimension('%s__%s') }}" % (entity, column.name)
+                        "{{ TimeDimension('%s__%s', 'day') }}" % (entity, dimension)
+                        if matches[0].is_time_dimension()
+                        else "{{ Dimension('%s__%s') }}" % (entity, dimension)
                     )
                 else:
                     return None
-                token = f"ossie_ref_{len(references)}"
-                references[token] = reference
-                column.replace(exp.column(token))
-            sql = holder.this.sql(dialect=dialect)
-            for token, reference in references.items():
-                sql = sql.replace(token, reference)
-            templates.append(sql)
+                # Only replace column nodes. Placeholder text can also appear
+                # in literals or as the prefix of another placeholder. Keep a column
+                # node: SQLGlot quotes a Var used as a date unit.
+                column.replace(exp.Column(this=exp.Identifier(this=reference, quoted=False)))
+            templates.append(holder.this.sql(dialect=dialect))
         if not templates:
             return None
-        if local:
-            tree.set("this", exp.Case(ifs=[exp.If(this=exp.and_(*local), true=value)]))
+        inner = exp.Case(ifs=[exp.If(this=exp.and_(*local), true=value)]) if local else value
+        if distinct is not None:
+            distinct.set("expressions", [inner])
         else:
-            tree.set("this", value)
+            tree.set("this", inner)
         return tree.sql(dialect=dialect), templates
 
     @staticmethod
@@ -439,14 +550,11 @@ class OssieToMSIConverter:
 
     @staticmethod
     def _missing_relationship_entity_issues(
-        document: OssieSemanticModel, semantic_models: List[PydanticSemanticModel]
+        document: OssieSemanticModel, entities: Set[Tuple[str, str]]
     ) -> List[ConverterIssue]:
         """Check both ends of each single-column join against the entities actually exported."""
         if not document.relationships:
             return []
-        entities = {
-            (model.name, entity.name.casefold()) for model in semantic_models for entity in model.entities
-        }
         issues = []
         for rel in document.relationships:
             if len(rel.from_columns) != 1 or len(rel.to_columns) != 1:
@@ -487,6 +595,12 @@ class OssieToMSIConverter:
                 )
             )
 
+        primary_entity = self._primary_entity_from_extensions(dataset.nonportable_extensions)
+        if key_sets.primary and dimensions and not primary_entity and not any(
+            entity.type is EntityType.PRIMARY for entity in entities
+        ):
+            issues.append(ConverterIssue(ConverterIssueType.MISSING_PRIMARY_ENTITY, dataset.name))
+
         config, config_issues = self._config_from_custom_extensions(dataset.nonportable_extensions, dataset.name)
         issues.extend(config_issues)
         return (
@@ -499,7 +613,7 @@ class OssieToMSIConverter:
                 measures=[],
                 config=config,
                 defaults=self._defaults_from_extensions(dataset.nonportable_extensions),
-                primary_entity=self._primary_entity_from_extensions(dataset.nonportable_extensions),
+                primary_entity=primary_entity,
             ),
             issues,
         )
@@ -546,6 +660,66 @@ class OssieToMSIConverter:
         if restored is None:
             return None, issues
         return PydanticSemanticLayerElementConfig(meta=_with_ossie_datatype(restored, datatype)), issues
+
+    @staticmethod
+    def _msi_label(display_name: Optional[str], label: Optional[str] = None) -> Optional[str]:
+        """Prefer Ossie `display_name` (dbt label); fall back to legacy `label`."""
+        return display_name or label
+
+    @classmethod
+    def _with_meta(cls, config: Optional[PydanticSemanticLayerElementConfig], meta: Dict[str, Any]) -> (
+        PydanticSemanticLayerElementConfig
+    ):
+        return PydanticSemanticLayerElementConfig(meta=meta)
+
+    @classmethod
+    def _merge_extended_metadata_into_config(
+        cls,
+        config: Optional[PydanticSemanticLayerElementConfig],
+        extended_metadata: Optional[OssieFieldExtendedMetadata | OssieMetricExtendedMetadata],
+    ) -> Optional[PydanticSemanticLayerElementConfig]:
+        """Restore portable presentation lifted to `extended_metadata` back into `config.meta`."""
+        if extended_metadata is None:
+            return config
+        meta: Dict[str, Any] = dict(config.meta) if config is not None and config.meta else {}
+        payload = extended_metadata.model_dump(exclude_none=True)
+        if "hidden" in payload:
+            meta["hidden"] = payload["hidden"]
+        group_labels = payload.get("group_labels")
+        if isinstance(group_labels, list) and group_labels:
+            if len(group_labels) == 1:
+                meta["group_label"] = group_labels[0]
+            else:
+                meta["group_labels"] = group_labels
+        for key in ("desired_direction", "default_aggregation", "default_time_granularity"):
+            if key in payload:
+                meta[key] = payload[key]
+        if not meta:
+            return config
+        return cls._with_meta(config, meta)
+
+    @classmethod
+    def _config_preserving_categorization_label(
+        cls,
+        config: Optional[PydanticSemanticLayerElementConfig],
+        display_name: Optional[str],
+        label: Optional[str],
+    ) -> Optional[PydanticSemanticLayerElementConfig]:
+        """Keep Ossie categorization `label` when MSI takes the display-name slot.
+
+        MetricFlow has a single `label`. Ossie `display_name` is the dbt display label;
+        Ossie `label` is categorization (apache/ossie#287). Whenever Ossie `label` is set,
+        store it under `config.meta.ossie.label` so equal display_name/label pairs still
+        round-trip (MSI alone cannot tell the two apart).
+        """
+        if not label:
+            return config
+        meta: Dict[str, Any] = dict(config.meta) if config is not None and config.meta else {}
+        ossie_meta = meta.get("ossie")
+        ossie_meta = dict(ossie_meta) if isinstance(ossie_meta, dict) else {}
+        ossie_meta["label"] = label
+        meta["ossie"] = ossie_meta
+        return cls._with_meta(config, meta)
 
     @staticmethod
     def _build_key_sets(dataset: OssieDataset, ossie_sm: OssieSemanticModel) -> _KeySets:
@@ -625,6 +799,9 @@ class OssieToMSIConverter:
         semantic model measures, so there is no measure classification step.
         """
         config, issues = self._config_from_custom_extensions(field.nonportable_extensions, field.name, field.datatype)
+        config = self._merge_extended_metadata_into_config(config, field.extended_metadata)
+        config = self._config_preserving_categorization_label(config, field.display_name, field.label)
+        label = self._msi_label(field.display_name, field.label)
         key_name = field.name.casefold()
         if key_name in primary_key_cols:
             entities.append(
@@ -633,7 +810,7 @@ class OssieToMSIConverter:
                     type=EntityType.PRIMARY,
                     expr=expr_or_none,
                     description=field.description,
-                    label=field.label,
+                    label=label,
                     role=None,
                     config=config,
                 )
@@ -646,7 +823,7 @@ class OssieToMSIConverter:
                     type=EntityType.UNIQUE,
                     expr=expr_or_none,
                     description=field.description,
-                    label=field.label,
+                    label=label,
                     role=None,
                     config=config,
                 )
@@ -659,7 +836,7 @@ class OssieToMSIConverter:
                     type=EntityType.FOREIGN,
                     expr=expr_or_none,
                     description=field.description,
-                    label=field.label,
+                    label=label,
                     role=None,
                     config=config,
                 )
@@ -674,7 +851,7 @@ class OssieToMSIConverter:
                     type_params=PydanticDimensionTypeParams(time_granularity=TimeGranularity.DAY),
                     expr=expr_or_none,
                     description=field.description,
-                    label=field.label,
+                    label=label,
                     config=config,
                 )
             )
@@ -686,7 +863,7 @@ class OssieToMSIConverter:
                 type_params=None,
                 expr=expr_or_none,
                 description=field.description,
-                label=field.label,
+                label=label,
                 config=config,
             )
         )
@@ -697,7 +874,7 @@ class OssieToMSIConverter:
     # ------------------------------------------------------------------
 
     def _convert_metrics(
-        self, ossie_sm: OssieSemanticModel
+        self, ossie_sm: OssieSemanticModel, exported: _ExportedFields
     ) -> Tuple[List[PydanticMetric], List[ConverterIssue], Dict[str, str]]:
         """The manifest metrics, the issues, and every generated sub-metric with the metric that owns it."""
         metrics: List[PydanticMetric] = []
@@ -716,10 +893,13 @@ class OssieToMSIConverter:
             config, config_issues = self._config_from_custom_extensions(
                 metric.nonportable_extensions, metric.name, metric.datatype
             )
+            config = self._merge_extended_metadata_into_config(config, metric.extended_metadata)
+            label = self._msi_label(metric.display_name)
             # Reserve sub-metric names on a copy, so a dropped metric leaves no gap in the numbering.
             reserved_names = set(taken_names)
             try:
                 converted = self._convert_metric(
+                    exported,
                     metric.name,
                     dialect_expr.expression,
                     metric.description,
@@ -728,6 +908,7 @@ class OssieToMSIConverter:
                     portable_postgres=self._uses_portable_postgres(metric.expression),
                     taken_names=reserved_names,
                     config=config,
+                    label=label,
                     agg_time_dimension=self._agg_time_dimension_from_extensions(metric.nonportable_extensions),
                 )
                 # Sign after restoring user metadata; never replace that metadata.
@@ -753,6 +934,7 @@ class OssieToMSIConverter:
 
     def _convert_metric(
         self,
+        exported: _ExportedFields,
         name: str,
         expr_str: str,
         description: Optional[str],
@@ -762,6 +944,7 @@ class OssieToMSIConverter:
         portable_postgres: bool = False,
         taken_names: Optional[Set[str]] = None,
         config: Optional[PydanticSemanticLayerElementConfig] = None,
+        label: Optional[str] = None,
         agg_time_dimension: Optional[str] = None,
     ) -> List[PydanticMetric]:
         """Return one or more PydanticMetric objects for the given Ossie expression.
@@ -778,7 +961,7 @@ class OssieToMSIConverter:
             taken_names = {name}
         # --- SIMPLE: single aggregation ---
         filter_templates: List[str] = []
-        split = self._split_joined_filter(expr_str, datasets, dialect, agg_time_dimension)
+        split = self._split_joined_filter(expr_str, datasets, dialect, agg_time_dimension, exported)
         if split is not None:
             expr_str, filter_templates = split
         agg_result = _extract_agg_info(expr_str, dialect)
@@ -808,6 +991,7 @@ class OssieToMSIConverter:
                 PydanticMetric(
                     name=name,
                     description=description,
+                    label=label,
                     type=MetricType.SIMPLE,
                     type_params=PydanticMetricTypeParams(
                         expr=col,
@@ -839,16 +1023,19 @@ class OssieToMSIConverter:
             # Helpers are converter-generated. Copying the author's meta onto them
             # would duplicate it on the next dbt -> Ossie pass.
             num_metrics = self._convert_metric(
+                exported,
                 num_name, num_expr, None, datasets, dialect,
                 portable_postgres=portable_postgres, taken_names=taken_names, agg_time_dimension=agg_time_dimension,
             )
             den_metrics = self._convert_metric(
+                exported,
                 den_name, den_expr, None, datasets, dialect,
                 portable_postgres=portable_postgres, taken_names=taken_names, agg_time_dimension=agg_time_dimension,
             )
             ratio_metric = PydanticMetric(
                 name=name,
                 description=description,
+                label=label,
                 type=MetricType.RATIO,
                 type_params=PydanticMetricTypeParams(
                     numerator=PydanticMetricInput(name=num_name, filter=None, alias=None),
@@ -1054,8 +1241,16 @@ class OssieToMSIConverter:
             if dialect_expr.dialect == self._dialect:
                 return dialect_expr
 
+        if ossie_sql_expr is not None and self._dialect == OssieDialect.POSTGRES:
+            sql = postgres_date_part_sql(ossie_sql_expr.expression)
+            if sql != ossie_sql_expr.expression:
+                ossie_sql_expr = OssieDialectExpression(dialect=OssieDialect.POSTGRES, expression=sql)
+
         if ossie_sql_expr is not None:
             if self._dialect == OssieDialect.POSTGRES:
+                sql = postgres_extraction_sql(ossie_sql_expr.expression, ossie_expr.sql)
+                if sql != ossie_sql_expr.expression:
+                    ossie_sql_expr = OssieDialectExpression(dialect=OssieDialect.POSTGRES, expression=sql)
                 sql = postgres_comparison_sql(ossie_sql_expr.expression)
                 ossie_sql_expr = ossie_sql_expr.model_copy(update={"expression": sql})
                 sql = postgres_round_sql(ossie_sql_expr.expression)

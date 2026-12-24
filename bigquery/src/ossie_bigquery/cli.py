@@ -15,41 +15,98 @@
 # specific language governing permissions and limitations
 # under the License.
 
-"""Command line entry point for the BigQuery / LookML converter.
+"""Command line entry point for the BigQuery converter.
 
-Usage:
-    ossie-bigquery -i input.yaml -o output.lkml
+Usage::
+
+    ossie-bigquery bigquery-to-ossie -i graph.sql -o model.yaml
+    ossie-bigquery ossie-to-lookml -i model.yaml -o model.lkml
+
+The original bare ``-i``/``-o`` form remains an Ossie-to-LookML alias.
 """
 
 import argparse
 import sys
 
+from .bigquery_to_ossie import BigQueryConversionError, convert_bigquery_to_ossie
 from .ossie_to_lookml import OssieConversionError, convert_ossie_to_lookml
+
+BIGQUERY_TO_OSSIE = "bigquery-to-ossie"
+OSSIE_TO_LOOKML = "ossie-to-lookml"
+
+
+def _run(convert, error_type, input_path, output_path):
+    try:
+        with open(input_path, "r", encoding="utf-8-sig") as source_file:
+            source = source_file.read()
+        output = convert(source)
+        with open(output_path, "w", encoding="utf-8") as output_file:
+            output_file.write(output)
+    except (error_type, OSError, UnicodeDecodeError) as error:
+        print(f"Error: {error}", file=sys.stderr)
+        sys.exit(1)
+    print(f"Converted {input_path} -> {output_path}")
+
+
+def _build_parser():
+    parser = argparse.ArgumentParser(
+        prog="ossie-bigquery",
+        description="Convert between BigQuery Property Graph DDL and Ossie/LookML.",
+    )
+    subparsers = parser.add_subparsers(dest="command", required=True)
+
+    bigquery_to_ossie = subparsers.add_parser(
+        BIGQUERY_TO_OSSIE,
+        help="Import BigQuery Property Graph DDL into Ossie YAML",
+    )
+    bigquery_to_ossie.add_argument(
+        "-i", "--input", required=True, metavar="FILE",
+        help="Path to a BigQuery CREATE PROPERTY GRAPH DDL file",
+    )
+    bigquery_to_ossie.add_argument(
+        "-o", "--output", required=True, metavar="FILE",
+        help="Path to write the Ossie YAML output",
+    )
+
+    ossie_to_lookml = subparsers.add_parser(
+        OSSIE_TO_LOOKML,
+        help="Export Ossie YAML to LookML",
+    )
+    ossie_to_lookml.add_argument(
+        "-i", "--input", required=True, metavar="FILE",
+        help="Path to the Ossie YAML input file",
+    )
+    ossie_to_lookml.add_argument(
+        "-o", "--output", required=True, metavar="FILE",
+        help="Path to write the LookML output",
+    )
+    return parser
+
+
+def _normalize(argv):
+    """Keep the existing bare invocation working as the export alias."""
+    if argv and argv[0].startswith("-") and argv[0] not in ("-h", "--help"):
+        return [OSSIE_TO_LOOKML, *argv]
+    return argv
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(
-        description="Convert Ossie YAML semantic model to LookML (Looker / BigQuery)"
-    )
-    parser.add_argument(
-        "-i", "--input", required=True, help="Path to the Ossie YAML input file"
-    )
-    parser.add_argument(
-        "-o", "--output", required=True, help="Path to write the LookML output"
-    )
-    args = parser.parse_args(argv)
-
-    try:
-        with open(args.input, "r", encoding="utf-8-sig") as f:
-            ossie_yaml_str = f.read()
-        lookml_str = convert_ossie_to_lookml(ossie_yaml_str)
-        with open(args.output, "w", encoding="utf-8") as f:
-            f.write(lookml_str)
-    except (OssieConversionError, OSError) as e:
-        print(f"Error: {e}", file=sys.stderr)
-        sys.exit(1)
-
-    print(f"Converted {args.input} -> {args.output}")
+    argv = sys.argv[1:] if argv is None else list(argv)
+    args = _build_parser().parse_args(_normalize(argv))
+    if args.command == BIGQUERY_TO_OSSIE:
+        _run(
+            convert_bigquery_to_ossie,
+            BigQueryConversionError,
+            args.input,
+            args.output,
+        )
+    else:
+        _run(
+            convert_ossie_to_lookml,
+            OssieConversionError,
+            args.input,
+            args.output,
+        )
 
 
 if __name__ == "__main__":

@@ -172,7 +172,7 @@ export.
 | ------------------------- | ---------------------------------------------- | ------------------------------------------------------------------------ |
 | Container                 | Semantic model                                 | Semantic project                                                         |
 | Logical entity            | Dataset                                        | Model                                                                    |
-| Data source               | Dataset `source`                               | Model `base_sql_table` or `base_sql_query`                               |
+| Data source               | Dataset `source` (string; _object form not supported, dataset omitted_) | Model `base_sql_table` or `base_sql_query`              |
 | Primary key               | Dataset `primary_key` (simple, composite)      | _Not supported; translated to Dimension `unique: true`; drops composite_ |
 | Unique key                | Dataset `unique_keys` (simple, composite)      | Dimension `unique: true` (simple); _Composite not supported_             |
 | Row-level attribute       | Field                                          | Dimension                                                                |
@@ -180,7 +180,7 @@ export.
 | Connections               | Relationship                                   | Relation                                                                 |
 | Arbitrary join condition  | _Not supported beyond column-pair equality._   | Relation `join_sql`                                                      |
 | Explicit join cardinality | Relationship `cardinality`                     | Relation `type`                                                          |
-| Quantitative measures     | Metric                                         | Measure                                                                  |
+| Quantitative measures     | Metric (model-scoped) (_dataset-scoped not supported_) | Measure                                                          |
 | Unique identifier         | Dataset / Field / Metric / Relationship `name` | Model / Dimension / Measure / Relation `id`                              |
 | Display metadata          | Field / Metric `display_name`, `description`   | Model / Dimension / Measure / Relation `name`, `description`             |
 | Categorization            | Field `label`                                  | _Not supported._                                                         |

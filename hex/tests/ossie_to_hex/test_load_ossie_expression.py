@@ -22,7 +22,7 @@ from ossie import OssieDialect, OssieDialectExpression, OssieExpression
 from ossie_hex.ossie_to_hex.context import ExportContext
 from ossie_hex.ossie_to_hex.load_ossie_expression import (
     load_ossie_field_expression,
-    load_ossie_metric_expression,
+    load_ossie_model_metric_expression,
 )
 from tests.ossie_to_hex.utils import Quick
 from tests.utils import problems_snapshot
@@ -68,14 +68,12 @@ def test_reports_problems_in_top_level_sql_at_sql(ctx: ExportContext) -> None:
     ctx.set_ossie_dialect(None)
     opaque = OssieDialectExpression(dialect="OSSIE_SQL_2026", expression="id")
     field = OssieExpression(sql="SELECT FROM", nonportable_dialects=[opaque])
+    ctx.ossie_namespace.add_field("foo", "bar")
     metric = OssieExpression(sql="SUM(foo.missing)")
 
     with ctx.phase_scope("load"):
         assert load_ossie_field_expression(field, ctx=ctx) is field
-        assert (
-            load_ossie_metric_expression(metric, field_names=[("foo", "bar")], ctx=ctx)
-            is metric
-        )
+        assert load_ossie_model_metric_expression(metric, ctx=ctx) is metric
 
     assert problems_snapshot(ctx.problems, include_causes=True) == snapshot("""\
 [ERROR] Unable to parse: Expected table name but got None. Line 1, Col: 11.
@@ -124,7 +122,7 @@ Cause: ['nonportable_dialects', 'ANSI_SQL', 'expression']\
 
 def test_only_validates_preferred_dialect(ctx: ExportContext) -> None:
     ctx.set_ossie_dialect(OssieDialect.ANSI_SQL)
-    field_names = [("foo", "bar")]
+    ctx.ossie_namespace.add_field("foo", "bar")
     expression = Quick.expression(
         [
             ("DAX", "SUM(foo[missing])"),  # Invalid reference, unused.
@@ -132,15 +130,17 @@ def test_only_validates_preferred_dialect(ctx: ExportContext) -> None:
         ]
     )
 
-    result = load_ossie_metric_expression(expression, field_names=field_names, ctx=ctx)
+    result = load_ossie_model_metric_expression(expression, ctx=ctx)
 
     assert result is expression
     assert not ctx.problems
 
 
-def test_reports_metric_expression_with_invalid_reference(ctx: ExportContext) -> None:
+def test_reports_model_metric_expression_with_invalid_reference(
+    ctx: ExportContext,
+) -> None:
     ctx.set_ossie_dialect(OssieDialect.ANSI_SQL)
-    field_names = [("foo", "bar")]
+    ctx.ossie_namespace.add_field("foo", "bar")
     expression = Quick.expression(
         [
             ("DAX", "SELECT FROM"),  # Invalid syntax, unused.
@@ -149,7 +149,7 @@ def test_reports_metric_expression_with_invalid_reference(ctx: ExportContext) ->
         ]
     )
 
-    result = load_ossie_metric_expression(expression, field_names=field_names, ctx=ctx)
+    result = load_ossie_model_metric_expression(expression, ctx=ctx)
 
     assert result is expression
     assert problems_snapshot(ctx.problems, include_causes=True) == snapshot("""\
@@ -176,17 +176,16 @@ def test_preserves_freeform_field_dialect(ctx: ExportContext) -> None:
     assert not ctx.problems
 
 
-def test_preserves_freeform_metric_dialect(ctx: ExportContext) -> None:
+def test_preserves_freeform_model_metric_dialect(ctx: ExportContext) -> None:
     ctx.set_ossie_dialect("UNKNOWN_DIALECT")
+    ctx.ossie_namespace.add_field("foo", "bar")
     variant = OssieDialectExpression.model_construct(
         dialect="UNKNOWN_DIALECT", expression="SUM(foo.bar)"
     )
     expression = OssieExpression(nonportable_dialects=[variant])
 
     with ctx.phase_scope("load"):
-        result = load_ossie_metric_expression(
-            expression, field_names=[("foo", "bar")], ctx=ctx
-        )
+        result = load_ossie_model_metric_expression(expression, ctx=ctx)
 
     assert result is expression
     assert result.nonportable_dialects is not None

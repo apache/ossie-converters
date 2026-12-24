@@ -20,6 +20,7 @@
 from __future__ import annotations
 
 import re
+from dataclasses import dataclass
 from typing import Any
 
 from ossie_gooddata.datatype_mapping import ossie_to_gooddata_datatype
@@ -72,9 +73,7 @@ def ossie_to_gooddata(
 
     sm = ossie_model
     relationship_map = _build_relationship_map(sm)
-    # Pre-pass: for each Ossie dataset, record whether it is a date instance
-    # and map its physical source columns to the attribute ids that will
-    # be generated. Reference target columns resolve via this map.
+    # Index logical keys before emitting references to later datasets.
     target_info = _build_target_info(sm)
 
     for ds in sm.get("datasets", []):
@@ -89,24 +88,57 @@ def ossie_to_gooddata(
     return GdDeclarativeModel(ldm=GdLdm(datasets=datasets, date_instances=date_instances))
 
 
-def _build_target_info(sm: dict[str, Any]) -> dict[str, dict[str, Any]]:
-    """For each dataset: {is_date: bool, col_to_attr_id: {source_col -> attr id}}."""
-    info: dict[str, dict[str, Any]] = {}
+@dataclass
+class _DatasetKeys:
+    is_date: bool
+    columns: dict[str, str]
+    attributes: dict[str, str]
+    by_column: dict[str, str]
+
+    def field_name(self, key: str) -> str:
+        if key in self.columns:
+            return key
+        folded = key.casefold()
+        matches = [name for name in self.columns if name.casefold() == folded]
+        if len(matches) > 1:
+            raise ValueError(f"Ambiguous field reference '{key}': {matches}")
+        return matches[0] if matches else key
+
+    def attribute(self, name: str) -> str | None:
+        name = self.field_name(name)
+        # Older exports used physical keys. Never let a source column
+        # on another field shadow a declared field with the same name.
+        if name in self.columns:
+            return self.attributes.get(name)
+        return self.by_column.get(name)
+
+
+def _build_target_info(sm: dict[str, Any]) -> dict[str, _DatasetKeys]:
+    targets: dict[str, set[str]] = {}
+    for rel in sm.get("relationships", []):
+        targets.setdefault(rel["to"], set()).update(rel.get("to_columns", rel.get("from_columns", [])))
+
+    info = {}
     for ds in sm.get("datasets", []):
         ds_name = ds["name"]
-        is_date = _is_date_dataset(ds)
-        col_to_attr: dict[str, str] = {}
-        if not is_date:
-            for f in ds.get("fields", []):
-                if f.get("dimension") is None and _detect_type_from_maql(f) != "attribute":
-                    continue
-                src = _get_source_column(f)
-                if src in col_to_attr:
+        if _is_date_dataset(ds):
+            info[ds_name] = _DatasetKeys(True, {}, {}, {})
+            continue
+        fields = ds.get("fields", [])
+        columns = {field["name"]: _get_source_column(field) for field in fields}
+        keys = _DatasetKeys(False, columns, {}, {})
+        info[ds_name] = keys
+        required = {keys.field_name(k) for k in targets.get(ds_name, set()).union(ds.get("primary_key", []))}
+        for field in fields:
+            name = field["name"]
+            src = keys.columns[name]
+            # GoodData references and grain both require attributes.
+            if name in required or field.get("dimension") is not None or _detect_type_from_maql(field) == "attribute":
+                if src in keys.by_column:
                     raise ValueError(
                         f"Dataset '{ds_name}': source column '{src}' maps to multiple attributes."
                     )
-                col_to_attr[src] = f"attr.{ds_name}.{f['name']}"
-        info[ds_name] = {"is_date": is_date, "col_to_attr": col_to_attr}
+                keys.attributes[name] = keys.by_column[src] = f"attr.{ds_name}.{name}"
     return info
 
 
@@ -140,7 +172,7 @@ def _build_relationship_map(
 def _convert_ossie_dataset(
     ds: dict[str, Any],
     relationship_map: dict[str, list[dict[str, Any]]],
-    target_info: dict[str, dict[str, Any]],
+    target_info: dict[str, _DatasetKeys],
     data_source_id: str,
 ) -> tuple[GdDataset, GdDateInstance | None]:
     """Convert an Ossie dataset to a GoodData dataset or date instance."""
@@ -163,26 +195,17 @@ def _convert_ossie_dataset(
     attributes: list[GdAttribute] = []
     facts: list[GdFact] = []
 
+    keys = target_info[ds_name]
     for field_def in fields:
-        is_dimension = field_def.get("dimension") is not None
-
-        if is_dimension:
-            attr = _convert_to_attribute(field_def, ds_name)
-            attributes.append(attr)
+        if field_def["name"] in keys.attributes:
+            attributes.append(_convert_to_attribute(field_def, ds_name))
         else:
-            # Check MAQL expression to determine if fact or attribute
-            maql_type = _detect_type_from_maql(field_def)
-            if maql_type == "attribute":
-                attr = _convert_to_attribute(field_def, ds_name)
-                attributes.append(attr)
-            else:
-                facts.append(_convert_to_fact(field_def, ds_name))
+            facts.append(_convert_to_fact(field_def, ds_name))
 
-    attribute_ids_by_column = {attr.source_column: attr.id for attr in attributes}
     grain = [
-        GdGrain(id=attribute_ids_by_column[column], type="attribute")
-        for column in dict.fromkeys(ds.get("primary_key", []))
-        if column in attribute_ids_by_column
+        GdGrain(id=attribute, type="attribute")
+        for key in dict.fromkeys(ds.get("primary_key", []))
+        if (attribute := keys.attribute(key)) is not None
     ]
 
     # Convert relationships from this dataset to GoodData references
@@ -332,26 +355,28 @@ def _has_explicit_time_role(field_def: dict[str, Any]) -> bool:
 
 def _convert_relationship(
     rel: dict[str, Any],
-    target_info: dict[str, dict[str, Any]],
+    target_info: dict[str, _DatasetKeys],
 ) -> GdReference:
     to_ds = rel["to"]
     from_columns: list[str] = rel.get("from_columns", [])
     to_columns: list[str] = rel.get("to_columns", from_columns)
 
-    target_meta = target_info.get(to_ds, {"is_date": False, "col_to_attr": {}})
+    target_meta = target_info.get(to_ds)
+    source = target_info[rel["from"]]
     sources: list[GdReferenceSource] = []
     for from_col, to_col in zip(from_columns, to_columns):
-        if target_meta["is_date"]:
+        if target_meta and target_meta.is_date:
             target = GdReferenceTarget(id=to_ds, type="date")
         else:
-            attr_id = target_meta["col_to_attr"].get(to_col)
+            attr_id = target_meta.attribute(to_col) if target_meta else None
             if attr_id is None:
                 raise ValueError(
                     f"Relationship '{rel.get('name', from_col)}': target column "
                     f"'{to_col}' not found as a field of dataset '{to_ds}'."
                 )
             target = GdReferenceTarget(id=attr_id, type="attribute")
-        sources.append(GdReferenceSource(column=from_col, target=target))
+        column = source.columns.get(source.field_name(from_col), from_col)
+        sources.append(GdReferenceSource(column=column, target=target))
 
     return GdReference(
         identifier=GdReferenceIdentifier(id=to_ds, type="dataset"),

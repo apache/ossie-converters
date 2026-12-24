@@ -137,6 +137,37 @@ def test_valid_rule_formula_parses(validation_dir: Path, fixture: str):
     assert parse(validation_dir, fixture) is not None
 
 
+def _parse_employer_rule(validation_dir: Path, tmp_path: Path, rule: str) -> OssieOntology:
+    source = (validation_dir / "scoped_require_scope_valid.yaml").read_text(encoding="utf-8")
+    original = "Person.employer(Company) AND Company.revenue > 0"
+    assert original in source
+    path = tmp_path / "employer.yaml"
+    path.write_text(source.replace(original, rule, 1), encoding="utf-8")
+    return OssieParser().parse(path)
+
+
+def test_relationship_accepts_explicit_first_role(validation_dir: Path, tmp_path: Path):
+    rule = "Person.employer(Person, Company)"
+    model = _parse_employer_rule(validation_dir, tmp_path, rule)
+    assert any(r.raw_expr == rule for r in model.ontology.lookup_concept("Person").requires)
+
+
+@pytest.mark.parametrize(
+    "rule",
+    [
+        "Person.employer(Person, Company, x)",
+        "Person.employer(Person, Company, Person)",
+        "Person.employer(Person, Company, 1)",
+        # Inferring x from ssn later must not turn this into an ambiguous type error.
+        "Person.employer(Person, Company, x) AND Person.ssn(x)",
+    ],
+)
+def test_too_many_relationship_arguments(validation_dir: Path, tmp_path: Path, rule: str):
+    message = f"Too many arguments for 'Person.employer' in the formula '{rule}': expected at most 2, got 3"
+    with pytest.raises(ValueError, match=re.escape(message)):
+        _parse_employer_rule(validation_dir, tmp_path, rule)
+
+
 # ---------------------------------------------------------------------------
 # Mapping formulas
 # ---------------------------------------------------------------------------
@@ -163,6 +194,19 @@ MAPPING_ERRORS = [
 def test_invalid_mapping_formula_is_rejected(validation_dir: Path, fixture: str, message: str):
     with pytest.raises(ValueError, match=re.escape(message)):
         parse(validation_dir, fixture)
+
+
+def test_extra_relationship_argument_reaches_mapping_validation(validation_dir: Path):
+    from ossie_ontology.expr.factory import MappingFormulaParserFactory
+
+    model = parse(validation_dir, "mapping_formula_valid.yaml")
+    mapping, = model.ontology_mappings
+    mapping_factory = MappingFormulaParserFactory()
+    expr = "CashPayment.netAmount(CashPayment, Amount, x)"
+
+    # Type inference is shared, but mappings have their own validation errors.
+    with pytest.raises(ValueError, match="mapping expression"):
+        mapping_factory(expr, ontology=model.ontology, semantic_model=mapping.semantic_model)
 
 
 def test_mapping_formula_reaches_the_object_mapping_as_a_formula(validation_dir: Path):

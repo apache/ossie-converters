@@ -20,8 +20,10 @@ from typing import Any
 from ossie import OssieMetric
 
 from ..hex import HexDataType, HexEntityId, HexMeasure, HexSql, HexVisibility
+from ..ossie import OssieDialectName
+from ..ossie.namespace import AmbiguousReference
 from ..util.parse_sql import exp
-from .context import ExportContext, MetricAnalysis, MetricAssignment
+from .context import ExportContext, ModelMetricAnalysis, ModelMetricAssignment
 from .convert_ossie_datatype import convert_ossie_datatype
 from .convert_ossie_dialect_expression import (
     convert_parsed_ossie_dialect_expression,
@@ -33,17 +35,17 @@ from .pick_ossie_dialect_expression import (
 )
 
 
-def analyze_ossie_metric(
-    ossie_metric: OssieMetric,
+def analyze_ossie_model_metric(
+    ossie_model_metric: OssieMetric,
     *,
     ctx: ExportContext,
-) -> MetricAnalysis | None:
-    """Return expression data needed to assign and convert a metric."""
+) -> ModelMetricAnalysis | None:
+    """Return expression data needed to assign and convert a model-scoped metric."""
 
-    with ctx.problem_scope(ossie_metric.name):
+    with ctx.problem_scope(ossie_model_metric.name):
         with ctx.problem_scope("expression"):
             ossie_dialect_expression = pick_ossie_dialect_expression(
-                dialect_expressions_of(ossie_metric.expression),
+                dialect_expressions_of(ossie_model_metric.expression),
                 ctx=ctx,
             )
             if ossie_dialect_expression is None:
@@ -55,8 +57,9 @@ def analyze_ossie_metric(
             if parsed is None:
                 ctx.error("Unable to parse expression")
                 return
-            elif not _references_have_hex_ids(parsed.expr, ctx=ctx):
-                ctx.error("Unable to resolve all references to Hex IDs")
+            if not _resolve_references(
+                parsed.expr, dialect=ossie_dialect_expression.dialect, ctx=ctx
+            ):
                 return
 
             dataset_names = _find_dataset_names(parsed.expr)
@@ -68,41 +71,41 @@ def analyze_ossie_metric(
                     + f" Found {len(dataset_names)}: {', '.join(dataset_names)}."
                 )
 
-        return MetricAnalysis(
-            name=ossie_metric.name,
+        return ModelMetricAnalysis(
+            name=ossie_model_metric.name,
             expr=parsed.expr,
             dialect=parsed.dialect,
             dataset_names=dataset_names,
         )
 
 
-def convert_ossie_metric(
-    ossie_metric: OssieMetric,
+def convert_ossie_model_metric(
+    ossie_model_metric: OssieMetric,
     *,
     ctx: ExportContext,
 ) -> tuple[HexMeasure, HexEntityId] | None:
-    """Convert and assign an analyzed Ossie metric when possible."""
+    """Convert and assign an analyzed Ossie model-scoped metric when possible."""
 
-    with ctx.problem_scope(ossie_metric.name):
+    with ctx.problem_scope(ossie_model_metric.name):
         spec: dict[str, Any] = {}
         source_model_id: HexEntityId | None = None
 
-        spec["id"] = ctx.hex_ids.for_metric(ossie_metric.name)
+        spec["id"] = ctx.hex_ids.for_model_metric(ossie_model_metric.name)
 
-        if ossie_metric.display_name:
-            spec["name"] = ossie_metric.display_name
+        if ossie_model_metric.display_name:
+            spec["name"] = ossie_model_metric.display_name
 
-        if ossie_metric.description:
-            spec["description"] = ossie_metric.description
+        if ossie_model_metric.description:
+            spec["description"] = ossie_model_metric.description
 
         with ctx.problem_scope("datatype"):
             spec["type"] = convert_ossie_datatype(
-                ossie_metric.datatype,
+                ossie_model_metric.datatype,
                 HexDataType.NUMBER,
             )
 
-        analysis = _get_metric_analysis(ossie_metric, ctx=ctx)
-        assignment = ctx.assignment.for_metric(ossie_metric.name)
+        analysis = _get_model_metric_analysis(ossie_model_metric, ctx=ctx)
+        assignment = ctx.assignment.for_model_metric(ossie_model_metric.name)
         if analysis is not None and assignment is not None:
             source_dataset_name = assignment.source
             source_model_id = ctx.hex_ids.for_dataset(source_dataset_name)
@@ -111,22 +114,25 @@ def convert_ossie_metric(
                 return None
 
         with ctx.problem_scope("expression"):
-            spec["func_sql"] = _convert_metric_expression(
+            spec["func_sql"] = _convert_model_metric_expression(
                 analysis,
                 assignment,
                 ctx=ctx,
             )
 
         with ctx.problem_scope("extended_metadata"):
-            if ossie_metric.extended_metadata and ossie_metric.extended_metadata.hidden:
+            if (
+                ossie_model_metric.extended_metadata
+                and ossie_model_metric.extended_metadata.hidden
+            ):
                 spec["visibility"] = HexVisibility.INTERNAL
 
         with ctx.problem_scope("ai_context"):
-            if ossie_metric.ai_context is not None:
+            if ossie_model_metric.ai_context is not None:
                 ctx.warn("Not supported", code="ai-context")
 
         with ctx.problem_scope("nonportable_extensions"):
-            if ossie_metric.nonportable_extensions is not None:
+            if ossie_model_metric.nonportable_extensions is not None:
                 ctx.warn("Not supported", code="custom-extensions")
 
         if spec["id"] is None or spec["func_sql"] is None or source_model_id is None:
@@ -138,15 +144,15 @@ def convert_ossie_metric(
         return HexMeasure(**spec), source_model_id
 
 
-def assign_ossie_metric(
-    ossie_metric: OssieMetric,
+def assign_ossie_model_metric(
+    ossie_model_metric: OssieMetric,
     conversion: tuple[HexMeasure, HexEntityId] | None,
     *,
     ctx: ExportContext,
 ) -> None:
     if conversion is None:
         return
-    with ctx.problem_scope(ossie_metric.name):
+    with ctx.problem_scope(ossie_model_metric.name):
         hex_measure, hex_model_id = conversion
         hex_model = ctx.hex_model_by_id(hex_model_id)
         if hex_model is None:
@@ -155,17 +161,17 @@ def assign_ossie_metric(
         hex_model.measures.append(hex_measure)
 
 
-def _convert_metric_expression(
-    analysis: MetricAnalysis | None,
-    assignment: MetricAssignment | None,
+def _convert_model_metric_expression(
+    analysis: ModelMetricAnalysis | None,
+    assignment: ModelMetricAssignment | None,
     *,
     ctx: ExportContext,
 ) -> HexSql | None:
     if analysis is None or assignment is None:
         return None
 
-    # Metric references are local dimensions or dimensions reached through the
-    # exact relationship selected by assignment planning.
+    # A model-scoped metric can reference local dimensions and dimensions
+    # reached through the relationship chosen during assignment.
     def resolve(dataset_name: str, field_name: str) -> tuple[str | None, str]:
         dimension_id = ctx.hex_ids.for_field(dataset_name, field_name)
         if dimension_id is None:
@@ -212,35 +218,43 @@ def _find_dataset_names(expr: exp.Expression) -> tuple[str, ...]:
     )
 
 
-def _references_have_hex_ids(
+def _resolve_references(
     expr: exp.Expression,
     *,
+    dialect: OssieDialectName,
     ctx: ExportContext,
 ) -> bool:
-    """Return whether every validated Ossie reference has a Hex ID."""
+    """Use declared names for assignment and subsequent lookup of final Hex IDs."""
+    for column in expr.find_all(exp.Column):
+        try:
+            pair = ctx.hex_ids.resolve_column(column, dialect=dialect)
+        except AmbiguousReference as e:
+            ctx.error(str(e))
+            return False
+        if pair is None:
+            ctx.error(f"Unable to resolve field {column} to a Hex ID")
+            return False
+        dataset, field = pair
+        column.set("table", exp.to_identifier(dataset))
+        column.set("this", exp.to_identifier(field))
+    return True
 
-    return all(
-        column.table
-        and ctx.hex_ids.for_dataset(column.table) is not None
-        and ctx.hex_ids.for_field(column.table, column.name) is not None
-        for column in expr.find_all(exp.Column)
-    )
 
-
-def _get_metric_analysis(
-    ossie_metric: OssieMetric,
+def _get_model_metric_analysis(
+    ossie_model_metric: OssieMetric,
     *,
     ctx: ExportContext,
-) -> MetricAnalysis | None:
+) -> ModelMetricAnalysis | None:
     """
-    Safely retrieve the analysis for an Ossie metric.
+    Safely retrieve the analysis for an Ossie model-scoped metric.
 
     Returns:
-        MetricAnalysis | None: The analysis object for the given Ossie metric, or None if the
-        metric was not successfully analyzed (an error will have already been reported).
+        ModelMetricAnalysis | None: The analysis object for the given metric,
+        or None if the metric was not successfully analyzed (an error will
+        have already been reported).
     """
     try:
-        return ctx.analysis.for_metric(ossie_metric.name)
+        return ctx.analysis.for_model_metric(ossie_model_metric.name)
     except KeyError:
         # indicates a programming error by us; nothing the user can do about it
         ctx.fatal("Unexpected error.", internal_message="Should have been analyzed")
