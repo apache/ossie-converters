@@ -282,13 +282,57 @@ def test_case_distinct_core_datasets_keep_concepts_and_row_mappings():
         concept = by_dataset[dataset]
         assert components[concept]["identify_by"] == ["field_ID"]
         assert mappings[concept]["object_mappings"][0]["referent_mappings"] == [
-            {"relationship": "field_ID", "expression": '"ORDERS"."ID"'}
+            {"relationship": "field_ID", "expression": f'"{dataset}"."ID"'}
         ]
         child = mappings[concept]["link_mappings"][0]["children"][0]
-        assert child["object_mapping"]["expression"] == f'"ORDERS"."{field.upper()}"'
+        assert child["object_mapping"]["expression"] == f'"{dataset}"."{field.upper()}"'
+    target = mappings[by_dataset["Orders"]]["link_mappings"][0]["children"][-1]
+    assert target["object_mapping"]["concept"] == by_dataset["orders"]
+    assert target["object_mapping"]["referent_mappings"][0]["expression"] == '"Orders"."ID"'
     join = components[by_dataset["Orders"]]["relationships"][-1]
     assert join["roles"][0]["concept"] == by_dataset["orders"]
     validate_ontology_documents(model, ontology, mapping)
+
+
+@pytest.mark.parametrize("names", [
+    ("orders", "Orders"),
+    ("Orders", "orders"),
+    ("orders", "ORDERS", "Orders"),
+    ("straße", "STRASSE"),
+])
+def test_mapping_distinguishes_shared_keys_and_properties_across_datasets(names):
+    model = {
+        "version": "0.3.0.dev0",
+        "name": "example",
+        "datasets": [
+            {
+                "name": name,
+                "source": name,
+                "primary_key": ["id"],
+                "fields": [
+                    {"name": field, "datatype": "String", "expression": {"sql": field}}
+                    for field in ("id", "label")
+                ],
+            }
+            for name in (*names, "items")
+        ],
+    }
+    ontology, mapping = build_ontology_documents(model)
+    records = mapping["nonportable_extensions"][0]["data"]["concepts"]
+    by_concept = {r["concept"]: r["dataset"] for r in records}
+    assert len(mapping["concept_mappings"]) == len(names) + 1
+    for cm in mapping["concept_mappings"]:
+        dataset = by_concept[cm["concept"]]
+        qualifier = "ITEMS" if dataset == "items" else dataset
+        key = cm["object_mappings"][0]["referent_mappings"][0]
+        value = cm["link_mappings"][0]["children"][0]["object_mapping"]
+        assert key["expression"] == f'"{qualifier}"."ID"'
+        assert value["expression"] == f'"{qualifier}"."LABEL"'
+    validate_ontology_documents(model, ontology, mapping)
+    if names == ("orders", "Orders"):
+        key["expression"] = '"ORDERS"."ID"'
+        with pytest.raises(ConversionError, match="unknown dataset/field"):
+            validate_ontology_documents(model, ontology, mapping)
 
 
 def test_duplicate_native_dataset_identity_is_rejected(context_pig):

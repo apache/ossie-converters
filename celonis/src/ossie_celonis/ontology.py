@@ -20,6 +20,7 @@
 import json
 import re
 import warnings
+from collections import Counter
 from copy import deepcopy
 from functools import lru_cache
 from importlib.resources import files
@@ -95,8 +96,15 @@ def _declared_name(name):
     return name.upper() if name.replace("$", "_").isidentifier() else name
 
 
-def _column(dataset, field):
-    return f"{_quote(_declared_name(dataset))}.{_quote(_declared_name(field))}"
+def _mapping_qualifiers(model):
+    """Keep original spelling for every member of a colliding group."""
+    names = {d["name"]: _declared_name(d["name"]) for d in model["datasets"]}
+    counts = Counter(names.values())
+    return {name: name if counts[key] > 1 else key for name, key in names.items()}
+
+
+def _column(qualifier, field):
+    return f"{_quote(qualifier)}.{_quote(_declared_name(field))}"
 
 
 @lru_cache(maxsize=1)
@@ -181,11 +189,12 @@ def validate_ontology_documents(model, ontology, mapping):
                     raise ConversionError(
                         f"Unknown ontology role concept: {role['concept']}"
                     )
+    qualifiers = _mapping_qualifiers(model)
     columns = set()
     for dataset in model["datasets"]:
         name = dataset["name"]
         fields = dataset.get("fields", [])
-        references = {_column(name, field["name"]) for field in fields}
+        references = {_column(qualifiers[name], field["name"]) for field in fields}
         if len(references) != len(fields):
             raise ConversionError(f"Ambiguous mapping column in dataset {name}")
         columns.update(references)
@@ -406,11 +415,13 @@ def build_ontology_documents(model, *, semantic_model_iri=None, ontology_iri=Non
                 stacklevel=2,
             )
 
+    qualifiers = _mapping_qualifiers(model)
+
     def objects(dataset_name, columns=None):
         keys = identifiers.get(dataset_name)
         if not keys:
             return None
-        columns = columns or {k: _column(dataset_name, k) for k in keys}
+        columns = columns or {k: _column(qualifiers[dataset_name], k) for k in keys}
         if not all(k in columns for k in keys):
             return None
         return {
@@ -430,7 +441,7 @@ def build_ontology_documents(model, *, semantic_model_iri=None, ontology_iri=Non
             {
                 "object_mapping": {
                     "concept": value_type,
-                    "expression": _column(dataset["name"], field),
+                    "expression": _column(qualifiers[dataset["name"]], field),
                 },
                 "relationship": name,
             }
@@ -466,7 +477,7 @@ def build_ontology_documents(model, *, semantic_model_iri=None, ontology_iri=Non
         target_obj = objects(
             join["to"],
             {
-                b: _column(join["from"], a)
+                b: _column(qualifiers[join["from"]], a)
                 for a, b in zip(join["from_columns"], join["to_columns"])
             },
         )
