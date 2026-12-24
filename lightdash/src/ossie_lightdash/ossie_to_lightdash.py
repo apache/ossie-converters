@@ -30,8 +30,10 @@ definition derived from Ossie.
 """
 
 import re
+import unicodedata
 from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
+from sqlglot import exp
 from sqlglot.errors import SqlglotError
 
 from ossie import (
@@ -233,6 +235,24 @@ def _model_name_for(dataset: OssieDataset) -> str:
     return candidate
 
 
+def _bigquery_field_sql(sql: str, field_name: str, issues: List[ConverterIssue]) -> str | None:
+    # Only a single quoted identifier is a direct source column. Double
+    # quotes would make it a string literal in GoogleSQL.
+    match = re.fullmatch(r'"((?:[^"]|"")+)"', sql.strip())
+    if not match:
+        return sql
+    column = match.group(1).replace('""', '"')
+    # https://cloud.google.com/bigquery/docs/schemas#flexible-column-names
+    if not all(
+        ch.isalnum() or ch.isspace() or ch in "&%=+:'<>#|"
+        or unicodedata.category(ch) in {"Pc", "Pd", "Mn", "Mc", "Me"}
+        for ch in column
+    ):
+        issues.append(ConverterIssue(ConverterIssueType.UNSUPPORTED_BIGQUERY_COLUMN, field_name))
+        return None
+    return "${TABLE}." + exp.to_identifier(column, quoted=True).sql(dialect="bigquery")
+
+
 class OssieToLightdashConverter:
     """Converts an ``OssieSemanticModel`` into Lightdash definitions.
 
@@ -276,7 +296,12 @@ class OssieToLightdashConverter:
         return ConverterResult(output=models, issues=issues)
 
     def _pick_expression(
-        self, expression: OssieExpression, element_name: str, issues: List[ConverterIssue]
+        self,
+        expression: OssieExpression,
+        element_name: str,
+        issues: List[ConverterIssue],
+        *,
+        field: bool = False,
     ) -> str | None:
         # SDKs before apache/ossie#868 still define this entry as portable.
         legacy = getattr(OssieDialect, "OSSIE_SQL_2026", None)
@@ -298,11 +323,15 @@ class OssieToLightdashConverter:
                 expression = expression.model_copy(update={"sql": postgres_division_sql(expression.sql)})
             if self._dialect == OssieDialect.POSTGRES:
                 return postgres_round_sql(postgres_date_part_sql(expression.sql))
-            return expression.sql
-        if legacy is not None and legacy in by_dialect:
-            return by_dialect[legacy]
-        if OssieDialect.ANSI_SQL in by_dialect:
-            return by_dialect[OssieDialect.ANSI_SQL]
+        sql = expression.sql
+        if sql is None and legacy is not None:
+            sql = by_dialect.get(legacy)
+        if sql is None:
+            sql = by_dialect.get(OssieDialect.ANSI_SQL)
+        if sql is not None:
+            if field and self._dialect == OssieDialect.BIGQUERY:
+                return _bigquery_field_sql(sql, element_name, issues)
+            return sql
         if not alternatives:
             issues.append(ConverterIssue(ConverterIssueType.NO_USABLE_DIALECT, element_name))
             return None
@@ -334,7 +363,7 @@ class OssieToLightdashConverter:
         # An omitted dimension cannot be referenced by a generated join or key.
         field_sql = {
             dataset.name: {
-                field.name: self._pick_expression(field.expression, field.name, issues)
+                field.name: self._pick_expression(field.expression, field.name, issues, field=True)
                 for field in dataset.fields or []
             }
             for dataset in datasets

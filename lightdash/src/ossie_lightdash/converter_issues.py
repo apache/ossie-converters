@@ -70,6 +70,7 @@ class ConverterIssueType(Enum):
     # Export: a key, join or metric depends on an omitted field.
     FIELD_OMITTED = "FIELD_OMITTED"
     # Export: a field or metric has no usable SQL expression.
+    UNSUPPORTED_BIGQUERY_COLUMN = "UNSUPPORTED_BIGQUERY_COLUMN"
     NO_USABLE_DIALECT = "NO_USABLE_DIALECT"
     # Export: the field expression references a dataset that the field's
     # dataset does not join, so Lightdash can't resolve the reference.
@@ -128,6 +129,7 @@ ISSUE_EXPLANATIONS = {
     ConverterIssueType.ALIAS_REFERENCE_FLATTENED: "${alias.column} now points at the joined model; which join was meant is lost",
     ConverterIssueType.DIALECT_UNAVAILABLE: "no preferred dialect, portable SQL or ANSI_SQL, using the first remaining dialect",
     ConverterIssueType.FIELD_OMITTED: "key, join or metric skipped because it references an omitted field",
+    ConverterIssueType.UNSUPPORTED_BIGQUERY_COLUMN: "BigQuery does not support a character in this column name, field omitted",
     ConverterIssueType.NO_USABLE_DIALECT: "no usable expression, field or metric omitted",
     ConverterIssueType.FIELD_REFERENCE_UNJOINED: "expression names a dataset this model does not join; emitted as is",
     ConverterIssueType.METRIC_NAME_COLLISION: "two metrics map to one name on the same model; the later one is renamed",

@@ -183,6 +183,14 @@ expression it omits the field or metric and reports `NO_USABLE_DIALECT`.
 It reports `FIELD_OMITTED` when skipping a primary key, generated join or
 metric that references an omitted field.
 
+With `export --dialect BIGQUERY`, a field whose portable or ANSI SQL is a
+single double-quoted column name uses a backtick-quoted source reference.
+For example, `"GrossWeight"` becomes `` ${TABLE}.`GrossWeight` `` in the
+dimension SQL. If a character is outside BigQuery's [flexible column name
+rules](https://cloud.google.com/bigquery/docs/schemas#flexible-column-names),
+export skips the field and reports `UNSUPPORTED_BIGQUERY_COLUMN`. Explicit
+BigQuery SQL and compound expressions are left unchanged.
+
 With `export --dialect POSTGRES`, division in top-level `sql` uses a numeric
 factor to keep the fractional part of integer quotients. For example, `5 / 2`
 gives `2.5`. Explicit PostgreSQL expressions keep their original arithmetic.
