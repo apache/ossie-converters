@@ -144,7 +144,11 @@ def select_expression(expression):
         check_portable(node)
         return node
     if "ANSI_SQL" in dialects:
-        return parse_expression(dialects["ANSI_SQL"], read=None)
+        node = parse_expression(dialects["ANSI_SQL"], read=None)
+        # SQLGlot treats subscripts as zero-based by default and shifts them for Trino.
+        if node.find(exp.Bracket) is not None:
+            raise ConversionError("subscripts need an explicit TRINO expression")
+        return node
     raise ConversionError("expression needs TRINO, top-level sql, or ANSI_SQL")
 
 

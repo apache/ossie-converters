@@ -404,6 +404,39 @@ def test_export_supports_portable_case_with_logical_operators():
 
 
 @pytest.mark.parametrize(
+    ("kind", "sql"),
+    [
+        ("fields", "tags[1]"),
+        ("fields", "UPPER(tags[1])"),
+        ("metrics", "SUM(source.amounts[1])"),
+    ],
+)
+def test_export_rejects_subscripts_in_ansi_sql_fallback(kind, sql):
+    model = yaml.safe_load(convert_starburst_to_ossie(FIXTURE.read_text()))
+    model["datasets"][0][kind][0]["expression"] = {
+        "nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": sql}]
+    }
+
+    with pytest.raises(
+        ConversionError, match="subscripts need an explicit TRINO expression"
+    ):
+        convert_ossie_to_starburst(yaml.safe_dump(model))
+
+
+def test_export_prefers_explicit_trino_subscript_over_ansi_sql():
+    model = yaml.safe_load(convert_starburst_to_ossie(FIXTURE.read_text()))
+    model["datasets"][0]["metrics"][0]["expression"] = {
+        "nonportable_dialects": [
+            {"dialect": "ANSI_SQL", "expression": "SUM(net_amount[2])"},
+            {"dialect": "TRINO", "expression": "SUM(net_amount[1])"},
+        ]
+    }
+
+    native = yaml.safe_load(convert_ossie_to_starburst(yaml.safe_dump(model)))
+    assert native["semantics"]["metrics"][0]["sql"] == "SUM(net_amount[1])"
+
+
+@pytest.mark.parametrize(
     ("dialects", "portable", "expected"),
     [
         (["ANSI_SQL"], None, "SUM(net_amount)"),

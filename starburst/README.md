@@ -58,6 +58,10 @@ This option applies only to metrics. A field without a usable expression
 stops the export even with this option, since other metrics and relationships
 can depend on that field.
 
+For expressions with subscripts such as `tags[1]`, provide an explicit
+`TRINO` entry. Export rejects subscripts in the `ANSI_SQL` fallback to
+avoid changing the index when rendering Trino SQL.
+
 The `STARBURST` nonportable extension carries native domain metadata,
 catalog and schema annotations, terms, rules, constraints, sample queries,
 business contexts, and any joins or semantic entries without an equivalent
