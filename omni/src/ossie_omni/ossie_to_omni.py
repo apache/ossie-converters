@@ -44,6 +44,7 @@ from ._common import (
     instructions_of,
     is_simple_identifier,
     load_yaml,
+    omni_sql_to_ossie,
     ossie_expr_refs_to_omni,
     parse_source,
     pick_expression,
@@ -54,8 +55,9 @@ from ._common import (
     synonyms_of,
     topic_file,
     view_file,
-    write_stash,  # noqa: F401  (re-exported for symmetry in tests)
+    write_stash,
 )
+from .omni_to_ossie import _convert_relationship as _import_relationship
 from ._window import WindowUnmappable, function_name, over_to_window, split_over
 
 
@@ -141,6 +143,12 @@ def convert_ossie_to_omni(ossie_yaml_str, base_view=None, dialect=None):
     return _convert_model(root, base_view, dialect)
 
 
+def _join_projection(rel, stash, view_names):
+    left = [view_names[rel["from"]], rel["from_columns"]]
+    right = [view_names[rel["to"]], rel["to_columns"]]
+    return right + left if stash.get("relationship_type") == REL_ONE_TO_MANY else left + right
+
+
 def _convert_model(model, explicit_base_view, dialect):
     name = model.get("name", "<unnamed>")
     dataset_list = model.get("datasets", []) or []
@@ -177,6 +185,7 @@ def _convert_model(model, explicit_base_view, dialect):
     # canonical `views/<name>.view.yaml` layout.
     dims_by_view = {}
     view_paths = {}
+    views = {}
     for ds_name, ds in datasets.items():
         vname = view_names[ds_name]
         stashed_file = read_stash(ds).get("file")
@@ -188,6 +197,23 @@ def _convert_model(model, explicit_base_view, dialect):
         view, dim_names = _convert_dataset(ds, vname, view_names, dialect)
         files[view_paths[vname]] = dump_yaml(view)
         dims_by_view[vname] = dim_names
+        views[vname] = view
+
+    # Earlier imports saved the exact SQL without its modeled endpoints.
+    # Replay the same parser against the emitted dimensions so that reversed
+    # clauses, aliases and one_to_many use the same rules as a fresh import.
+    for index, rel in enumerate(relationships):
+        saved = read_stash(rel)
+        if "on_sql" not in saved or "imported_join" in saved:
+            continue
+        left, right = view_names[rel["from"]], view_names[rel["to"]]
+        if saved.get("relationship_type") == REL_ONE_TO_MANY:
+            left, right = right, left
+        original = _import_relationship(
+            dict(saved, join_from_view=left, join_to_view=right), index, views)
+        if original is not None:
+            saved["imported_join"] = _join_projection(original, saved, view_names)
+            write_stash(rel, saved)
 
     # Relationships: converted Ossie relationships in order, with any joins a
     # prior import could not map (they touch a query/extends view) reinserted
@@ -351,7 +377,14 @@ def _convert_dataset(ds, vname, view_names, dialect):
     # custom_compound_primary_key_sql list of field names -- restored verbatim
     # when a prior import stashed the original (`${view.field}`-form) list.
     pk = ds.get("primary_key") or []
-    if stash.get("custom_compound_primary_key_sql"):
+    raw_key = stash.get("custom_compound_primary_key_sql")
+    original_key = stash.get("imported_primary_key")
+    if raw_key and original_key is None:
+        # Legacy documents may use either dimension names or physical columns.
+        original_key = [omni_sql_to_ossie(str(c), vname)[0].strip() for c in raw_key]
+        if original_key == [col_to_dim.get(c, c) for c in pk]:
+            original_key = pk
+    if raw_key and original_key == pk:
         view["custom_compound_primary_key_sql"] = \
             stash["custom_compound_primary_key_sql"]
     elif pk:
@@ -482,8 +515,17 @@ def _convert_relationship(rel, view_names, imported=False):
         if key in stash:
             entry[key] = stash[key]
 
-    if "on_sql" in stash:
+    join = _join_projection(rel, stash, view_names)
+    if "on_sql" in stash and stash.get("imported_join", join) == join:
         entry["on_sql"] = stash["on_sql"]
+    elif "join_from_view_as" in entry or "join_to_view_as" in entry:
+        # A self-join can use two different aliases of the same view.
+        left = entry.get("join_from_view_as") or from_view
+        right = entry.get("join_to_view_as") or to_view
+        entry["on_sql"] = " AND ".join(
+            "${" + f"{left}.{fc}" + "} = ${" + f"{right}.{tc}" + "}"
+            for fc, tc in zip(from_cols, to_cols)
+        )
     else:
         entry["on_sql"] = " AND ".join(
             "${" + f"{from_view}.{fc}" + "} = ${" + f"{to_view}.{tc}" + "}"

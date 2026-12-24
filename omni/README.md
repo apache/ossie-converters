@@ -153,6 +153,11 @@ with `--dialect ANSI_SQL` or `--dialect OSSIE_SQL_2026`. Pass `--dialect`
 for the Omni connection to get SQL for that warehouse.
 A field or metric with no usable expression is dropped with a warning.
 
+Import records the key fields and join endpoints with the original compound
+key and join SQL. Export preserves the original spelling while those values
+match. Editing the columns or removing the key overrides the saved form.
+For older files, export recovers the original values from the saved key and join SQL.
+
 ## Requirements
 
 Conversion raises a `ConversionError` (rather than guessing or emitting

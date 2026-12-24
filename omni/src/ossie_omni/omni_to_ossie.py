@@ -356,6 +356,7 @@ def _convert_view(vname, view, meta):
             compound != [str(c) for c in raw_compound]
             or any(str(c) not in covered for c in compound)):
         stash["custom_compound_primary_key_sql"] = list(raw_compound)
+        stash["imported_primary_key"] = [str(c) for c in compound]
 
     if compound:
         unknown = [c for c in compound if not is_simple_identifier(str(c))]
@@ -496,6 +497,8 @@ def _convert_relationship(entry, index, views):
         for fc, tc in zip(from_cols, to_cols))
     if rebuilt != on_sql:
         stash["on_sql"] = on_sql
+        # Compare in Omni orientation, before the one_to_many flip.
+        stash["imported_join"] = [from_view, from_cols, to_view, to_cols]
     rel_type = str(entry.get("relationship_type") or REL_MANY_TO_ONE)
     if "relationship_type" in entry:
         stash["relationship_type"] = rel_type
