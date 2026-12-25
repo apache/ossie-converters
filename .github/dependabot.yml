@@ -46,6 +46,7 @@ updates:
       - "/databricks"
       - "/dbt"
       - "/gooddata"
+      - "/hologres"
       - "/honeydew"
       - "/interop"
       - "/lightdash"

@@ -20,7 +20,7 @@
 # Cross-converter interoperability
 
 Repository-owned acceptance and pairwise checks for [issue #41](https://github.com/apache/ossie-converters/issues/41).
-The registry includes **all 35 converter projects**, with explicit capability skips.
+The registry includes **all 36 converter projects**, with explicit capability skips.
 The agreed design and remaining milestones are in [the implementation plan](../docs/plans/issue-41-interop-matrix.md).
 
 ## Run
@@ -85,6 +85,7 @@ Timed-out process groups are killed on POSIX systems. Logs go directly to files.
 | Wisdom Semantic View | API adapter for its native Snowflake semantic-view boundary and the intermediate core Ossie model |
 | BigQuery, Hex | Export only; native-to-Ossie import is not implemented |
 | Snowflake | Cortex Analyst YAML import and Ossie YAML export |
+| [Hologres](../hologres/README.md) | Semantic View catalog YAML import and export. DDL execution is covered separately by the optional live test |
 | Holistics | Compiled dataset JSON import and AML source export; re-import of generated AML requires a Holistics compiler |
 | Ataccama, Polaris | Explicit skip: requires a provisioned live REST catalog, outside the file runner |
 | Ontology, Palantir, RelationalAI | Explicit skip: uses the ontology domain/schema, requiring a separate matrix |

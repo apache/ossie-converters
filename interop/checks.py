@@ -287,6 +287,11 @@ def _additional_members(data, native_format):
             len(table.get("dimensions") or []) + len(table.get("facts") or [])
             for table in model.get("tables") or []
         ) + len(model.get("metrics") or [])
+    if native_format == "hologres":
+        return sum(
+            len(table.get("dimensions") or []) + len(table.get("metrics") or [])
+            for table in data.get("tables") or []
+        )
     if native_format in ("snowflake", "semantic-view"):
         return len(data.get("metrics") or []) + sum(
             sum(

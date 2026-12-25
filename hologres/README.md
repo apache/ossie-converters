@@ -121,3 +121,11 @@ print(render_ddl(ossie_to_hologres(model), schema="analytics"))
 Run `uv run pytest` from this directory. The suite includes the pinned
 Ossie validator and a subset of TPC-DS. Its full model includes derived
 metrics that cannot be represented in a Hologres Semantic View.
+
+The interop matrix uses YAML for both directions. The supplied Snowflake
+fixture loses explicit types and a time marker, and its model metric becomes
+a dataset metric. The reverse path through Snowflake uppercases source names
+and lifts metrics to the model level. Physical columns used via `source` can
+then appear as undeclared fields. Neither round trip is lossless. The
+Flights example declares no dimensions or metrics, so it fails export
+until fields are marked as dimensions.

@@ -39,6 +39,7 @@ body:
         - gooddata
         - hex
         - holistics
+        - hologres
         - honeydew
         - lightdash
         - linkml

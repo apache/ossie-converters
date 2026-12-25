@@ -38,7 +38,7 @@ git submodule update --init
 ```
 
 Repository-level cross-converter acceptance and pairwise checks live in
-[`interop/`](interop/README.md). The matrix registers all 35 converter projects,
+[`interop/`](interop/README.md). The matrix registers all 36 converter projects,
 with explicit capability skips, JSON/Markdown reports, and intermediate artifacts.
 
 The Microsoft converter also has an optional
@@ -53,7 +53,7 @@ Contributions follow the Apache Ossie
 
 ## Text file encoding
 
-Use UTF-8 for semantic-model YAML and JSON files. The BigQuery, Snowflake, dbt,
+Use UTF-8 for semantic-model YAML and JSON files. The BigQuery, Hologres, Snowflake, dbt,
 OrionBelt, Sigma, Honeydew and Omni CLIs read UTF-8 (with an optional UTF-8 BOM)
 and write UTF-8, independently of the system locale. This includes native model
 directories and OrionBelt's legacy CLI.
@@ -106,6 +106,7 @@ A converter handles two directions of translation:
 Read an Ossie semantic model and produce the equivalent vendor-specific representation. For example:
 
 - Ossie → Snowflake semantic model definition
+- Ossie → [Hologres Semantic View](hologres/README.md) DDL or catalog YAML (Hologres 5.0+)
 - Ossie → dbt `semantic_models` YAML
 - Ossie → Tableau data source / Salesforce semantic layer
 - Ossie → Databricks Unity Catalog metric views
@@ -114,6 +115,9 @@ Read an Ossie semantic model and produce the equivalent vendor-specific represen
 ### Import (Vendor → Apache Ossie)
 
 Read a vendor-specific semantic model and produce a valid Ossie model, including mapping vendor-specific metadata into `nonportable_extensions`.
+
+The [Hologres converter](hologres/README.md) imports the `model_yaml` property
+of a Semantic View and keeps its metrics scoped to their owning datasets.
 
 ## Supported Vendors
 
