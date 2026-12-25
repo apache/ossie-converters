@@ -325,7 +325,10 @@ def _dataset_to_files(
     dataset_attrs, calc_attrs = _fields_to_honeydew(fields, entity_name)
 
     # ── dataset YAML ───────────────────────────────────────────────────────────
-    source_sql, dataset_type = _parse_ossie_source(ds.get("source", ""))
+    source = ds.get("source", "")
+    if not isinstance(source, str):
+        raise HoneydewConversionError(f"Dataset {entity_name!r} requires a source string for Honeydew export")
+    source_sql, dataset_type = _parse_ossie_source(source)
     dataset_dict: dict[str, Any] = {
         "type": "dataset",
         "entity": entity_name,

@@ -51,6 +51,8 @@ ossie-semantido ossie-to-semantido \
 
 ## Mapping
 
+Generating a module requires a string `source` for each dataset. A structured table source stops generation before the output file is opened.
+
 | semantido                                 | Ossie                             | Notes                                                |
 |-------------------------------------------|-----------------------------------|------------------------------------------------------|
 | decorated table                           | `datasets[]`                      | `source` from schema-qualified table name; reverse re-parses `source` into table + schema |
