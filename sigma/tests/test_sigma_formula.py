@@ -78,6 +78,13 @@ from ossie_sigma.sigma_formula import (
             "COUNT(CASE WHEN \"Qty\" > 1 AND \"Status\" = 'won' THEN 1 END)",
         ),
         ('Contains([Name], "a")', "T", "\"Name\" LIKE '%' || 'a' || '%'"),
+        # Contains(), StartsWith() and EndsWith() match the exact text, so % and _ are escaped.
+        ('Contains([Name], "50%")', "T", "\"Name\" LIKE '%50!%%' ESCAPE '!'"),
+        ('StartsWith([Name], "a_b!")', "T", "\"Name\" LIKE 'a!_b!!%' ESCAPE '!'"),
+        # Without ESCAPE, PostgreSQL would read the backslash as an escape character.
+        ('Contains([Name], "a\\b")', "T", "\"Name\" LIKE '%a\\b%' ESCAPE '!'"),
+        ('EndsWith([Name], "_x")', "T", "\"Name\" LIKE '%!_x' ESCAPE '!'"),
+        ('Not Contains([Name], "_")', "T", "NOT \"Name\" LIKE '%!_%' ESCAPE '!'"),
         ("Concat([A], [B])", "T", '"A" || "B"'),
         ("2 ^ 3", "T", "POWER(2, 3)"),
         ('DateAdd([D], 3, "day")', "T", "DATE_ADD(\"D\", 3, 'DAY')"),
