@@ -490,3 +490,13 @@ def test_cli_opaque_only_field_aborts_export_even_when_skipping_metrics(tmp_path
     captured = capsys.readouterr()
     assert "expression needs TRINO, top-level sql, or ANSI_SQL" in captured.err
     assert not captured.out
+
+
+@pytest.mark.parametrize("skip", [False, True])
+def test_unsupported_source_is_not_a_skippable_metric(skip):
+    model = yaml.safe_load(convert_starburst_to_ossie(FIXTURE.read_text()))
+    dataset = model["datasets"][-1]
+    dataset["source"] = {"kind": "table", "identifier": ["shop", "public", "sales.orders"]}
+    with pytest.raises(ConversionError) as error:
+        convert_ossie_to_starburst(yaml.safe_dump(model), skip_unsupported_metrics=skip)
+    assert str(error.value) == f"Dataset {dataset['name']!r} requires a source string for Starburst export"
