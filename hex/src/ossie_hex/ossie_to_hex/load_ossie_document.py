@@ -127,7 +127,7 @@ def _validate_document_yaml(
     if data is None:
         return None
     try:
-        document = OssieSemanticModel.model_validate(data)
+        document = OssieSemanticModel.model_validate(data, by_alias=True, by_name=False)
     except ValidationError as e:
         ctx.fatal(f"Invalid Ossie document: {e}")
         return None
