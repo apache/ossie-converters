@@ -284,7 +284,14 @@ _SCHEMA_ORDER = {t: n for n, t in enumerate(
     "datasource-dependencies explainability filter object-graph".split())}
 
 
+class UnsupportedSourceError(ValueError):
+    """The dataset source cannot be represented on export."""
+
+
 def write_tds(doc: OssieSemanticModel, conn: Connection) -> TdsResult:
+    for dataset in doc.datasets:
+        if not isinstance(dataset.source, str):
+            raise UnsupportedSourceError(f"Dataset {dataset.name!r} requires a source string for Tableau export")
     losses: list[Loss] = []
 
     def restore(ext: dict, key: str, kind: str, witness, label: str):

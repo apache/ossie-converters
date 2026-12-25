@@ -570,3 +570,23 @@ def test_date_function_without_a_date_part_is_a_loss(conn, dialect, avg, due):
     res = write_tds(_date_doc(dialect, avg, due), conn)
     lost = {l.name for l in res.losses if l.kind == "untranslatable_expression"}
     assert {"avg_days", "sales.due_date"} <= lost
+
+
+@pytest.mark.parametrize("parts", [["public.orders"], ["db", "public", "orders"]])
+def test_structured_source_does_not_overwrite_tds(tmp_path, parts, capsys):
+    import yaml
+    from ossie_tableau.cli import main
+
+    model = _doc().model_dump(mode="json", by_alias=True, exclude_none=True)
+    dataset = model["datasets"][-1]
+    dataset["source"] = {"kind": "table", "identifier": parts}
+    src = tmp_path / "model.yaml"
+    src.write_text(yaml.safe_dump(model))
+    output = tmp_path / "model.tds"
+    output.write_text("original")
+    with pytest.raises(SystemExit) as error:
+        main(["to-tds", str(src), "-o", str(tmp_path), "--server", "server"])
+    assert error.value.code == 2
+    assert f"Dataset {dataset['name']!r} requires a source string for Tableau export" in capsys.readouterr().err
+    assert output.read_text() == "original"
+    assert not (tmp_path / "model.tds.loss.json").exists()

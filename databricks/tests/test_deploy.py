@@ -23,6 +23,7 @@ from conftest import assert_golden, fixture, warnings_of
 
 from ossie_databricks import (
     ConversionError,
+    compile_ossie_wide_table_query,
     convert_ossie_model_from_databricks,
     deploy_ossie_model_to_databricks,
 )
@@ -575,3 +576,29 @@ def test_source_qualifier_stays_a_source_column_when_dataset_is_named_source(dat
     view = yaml.safe_load(result.value[f"metric_views/{dataset_name}.yaml"])
     measures = {measure["name"]: measure["expr"] for measure in view["measures"]}
     assert measures == {"net": "SUM(amount)", "gross": f"SUM({dataset_name}.amount)"}
+
+
+@pytest.mark.parametrize("parts", [["public.orders"], ["db", "public", "orders"]])
+def test_structured_source_is_rejected_when_read(parts):
+    model = {
+        "version": "0.3.0.dev0",
+        "name": "shop",
+        "datasets": [
+            {
+                "name": name,
+                "source": "shop.raw.users",
+                "metrics": [{"name": "total", "expression": {"sql": "COUNT(*)"}}],
+            }
+            for name in ("users", "orders")
+        ],
+    }
+    model["datasets"][1]["source"] = {"kind": "table", "identifier": parts}
+    message = "Dataset 'orders' requires a source string for Databricks export"
+    with pytest.raises(ConversionError) as error:
+        _deploy(model)
+    assert str(error.value) == message
+    with pytest.raises(ConversionError) as error:
+        compile_ossie_wide_table_query(model, {"metrics": ["orders.total"]})
+    assert str(error.value) == message
+    result = compile_ossie_wide_table_query(model, {"metrics": ["users.total"]})
+    assert "shop.raw.users" in result.value[0]
