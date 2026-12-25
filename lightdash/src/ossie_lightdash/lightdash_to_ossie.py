@@ -658,7 +658,16 @@ class LightdashToOssieConverter:
             label = dimension_meta.get("label")
             ai_context = _ai_context(dimension_meta.get("ai_hint"))
             if dimension_meta.get("sql"):
-                rewritten = context.rewrite(dimension_meta["sql"], column_name)
+                sql = dimension_meta["sql"]
+                # Undo the direct source reference emitted by BigQuery export.
+                # Escaped names and compound expressions need dialect-specific parsing.
+                direct = None
+                if self._dialect == PORTABLE_SQL:
+                    direct = re.fullmatch(r"\$\{TABLE\}\.`([^`\\]+)`", sql.strip())
+                rewritten = (
+                    '"' + direct.group(1).replace('"', '""') + '"'
+                    if direct else context.rewrite(sql, column_name)
+                )
                 if rewritten is None:
                     return None
                 # `${TABLE}.col` on column `col` is the plain column.

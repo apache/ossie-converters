@@ -186,10 +186,18 @@ metric that references an omitted field.
 With `export --dialect BIGQUERY`, a field whose portable or ANSI SQL is a
 single double-quoted column name uses a backtick-quoted source reference.
 For example, `"GrossWeight"` becomes `` ${TABLE}.`GrossWeight` `` in the
-dimension SQL. If a character is outside BigQuery's [flexible column name
+dimension SQL. Export reports `BIGQUERY_COLUMN_REWRITTEN` for each such change.
+When importing a BigQuery project, use `import --dialect BIGQUERY` to preserve
+double-quoted string literals. With the default `ANSI_SQL`, export interprets
+`"Unknown"` as a column and can omit a literal such as `"N/A"`.
+If a character is outside BigQuery's [flexible column name
 rules](https://cloud.google.com/bigquery/docs/schemas#flexible-column-names),
 export skips the field and reports `UNSUPPORTED_BIGQUERY_COLUMN`. Explicit
 BigQuery SQL and compound expressions are left unchanged.
+
+For a portable round trip, `import --dialect OSSIE_SQL_2026` converts a direct
+reference such as `` ${TABLE}.`Gross Weight` `` back to `"Gross Weight"`.
+This applies only to a single source column without backslash escapes.
 
 With `export --dialect POSTGRES`, division in top-level `sql` uses a numeric
 factor to keep the fractional part of integer quotients. For example, `5 / 2`

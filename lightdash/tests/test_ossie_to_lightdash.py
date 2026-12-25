@@ -100,6 +100,7 @@ def test_bigquery_does_not_rewrite_explicit_sql_or_other_expressions(dialect, sq
     )
     out = OssieToLightdashConverter(OssieDialect.BIGQUERY).convert_models(doc)
     assert out.output[0]["dimensions"][0]["sql"] == expected
+    assert not any(i.issue_type is ConverterIssueType.BIGQUERY_COLUMN_REWRITTEN for i in out.issues)
 
 
 @pytest.mark.parametrize("portable", [False, True])
@@ -118,6 +119,8 @@ def test_bigquery_uses_the_physical_name_and_keeps_an_explicit_override(portable
     dimensions = {d["name"]: d["sql"] for d in out.output[0]["dimensions"]}
     assert dimensions["weight"] == '${TABLE}.`Gross Weight`'
     assert dimensions["override"] == '"literal"'
+    assert [i.element_name for i in out.issues
+            if i.issue_type is ConverterIssueType.BIGQUERY_COLUMN_REWRITTEN] == ["weight"]
 
 
 @pytest.mark.parametrize("target", [OssieDialect.POSTGRES, OssieDialect.SNOWFLAKE])
@@ -147,6 +150,77 @@ def test_bigquery_skips_the_whole_key_and_join_for_an_invalid_physical_name():
     assert "invalid" not in {d["name"] for d in model["dimensions"]}
     assert "customer_id" in {d["name"] for d in model["dimensions"]}
     assert sum(i.issue_type is ConverterIssueType.FIELD_OMITTED for i in result.issues) == 2
+
+
+@pytest.mark.parametrize("dialect", [OssieDialect.ANSI_SQL, OssieDialect.BIGQUERY])
+@pytest.mark.parametrize("literal", ['"Unknown"', '"N/A"'])
+def test_bigquery_import_dialect_controls_literal_interpretation(dialect, literal):
+    # No vendor extension is needed to reproduce the default import.
+    source = {"models": [{"name": "orders", "columns": [
+        {"name": "id", "meta": {"dimension": {"type": "number"}}},
+        {"name": "status", "meta": {"dimension": {"type": "string", "sql": literal, "label": "Status"}}},
+    ]}]}
+    importer = (LightdashToOssieConverter() if dialect == OssieDialect.ANSI_SQL
+                else LightdashToOssieConverter(dialect))
+    document = importer.convert(source, schema="public").output
+    result = OssieToLightdashConverter(OssieDialect.BIGQUERY).convert_models(document)
+    dims = {d["name"]: d["sql"] for d in result.output[0]["dimensions"]}
+    issues = [(i.issue_type, i.element_name) for i in result.issues]
+    if dialect == OssieDialect.BIGQUERY:
+        assert dims["status"] == literal
+        assert not issues
+    elif literal == '"Unknown"':
+        assert dims["status"] == "${TABLE}.`Unknown`"
+        assert issues == [(ConverterIssueType.BIGQUERY_COLUMN_REWRITTEN, "status")]
+    else:
+        assert "status" not in dims
+        assert issues == [(ConverterIssueType.UNSUPPORTED_BIGQUERY_COLUMN, "status")]
+
+
+@pytest.mark.parametrize("name", ["Gross Weight", "金額", "order", "net-cost", "a'b"])
+def test_bigquery_column_roundtrips_through_portable_sql_to_postgres(name):
+    quoted = f'"{name}"'
+    doc = OssieSemanticModel(name="sales", datasets=[
+        OssieDataset(name="orders", source="db.public.orders", fields=[
+            OssieField(name="weight", expression=OssieExpression(sql=quoted)),
+        ]),
+    ])
+    exporter = OssieToLightdashConverter(OssieDialect.BIGQUERY)
+    bq = exporter.convert(doc)
+    assert [(i.issue_type, i.element_name) for i in bq.issues] == [
+        (ConverterIssueType.BIGQUERY_COLUMN_REWRITTEN, "weight")]
+    imported = LightdashToOssieConverter("OSSIE_SQL_2026").convert(bq.output, schema="public")
+    assert not imported.issues
+    assert imported.output.datasets[0].fields[0].expression.sql == quoted
+    pg = OssieToLightdashConverter(OssieDialect.POSTGRES).convert_models(imported.output)
+    assert pg.output[0]["dimensions"][0]["sql"] == quoted
+    again = exporter.convert_models(imported.output)
+    assert again.output[0]["dimensions"][0]["sql"] == f"${{TABLE}}.`{name}`"
+
+
+@pytest.mark.parametrize("sql", [
+    "${TABLE}.`Gross Weight` + 1", "'`Gross Weight`'",
+    "${TABLE}.`a`.`b`", "${TABLE}.`a` /* note */", "${TABLE}.`a\\b`",
+])
+def test_portable_import_only_decodes_a_direct_bigquery_column(sql):
+    source = {"models": [{"name": "orders", "columns": [
+        {"name": "weight", "meta": {"dimension": {"sql": sql}}},
+    ]}]}
+    result = LightdashToOssieConverter("OSSIE_SQL_2026").convert(source, schema="public")
+    assert result.output.datasets[0].fields[0].expression.sql == sql.replace("${TABLE}", "orders")
+
+
+@pytest.mark.parametrize("dialect", [OssieDialect.ANSI_SQL, OssieDialect.BIGQUERY, "OSSIE_SQL_2026"])
+def test_backtick_column_conversion_is_limited_to_portable_import(dialect):
+    source = {"models": [{"name": "orders", "columns": [
+        {"name": "weight", "meta": {"dimension": {"sql": '${TABLE}.`a"b`'}}},
+    ]}]}
+    result = LightdashToOssieConverter(dialect).convert(source, schema="public")
+    field = result.output.datasets[0].fields[0]
+    if dialect == "OSSIE_SQL_2026":
+        assert field.expression.sql == '"a""b"'
+    else:
+        assert field.expression.nonportable_dialects[0].expression == 'orders.`a"b`'
 
 
 def _document() -> OssieSemanticModel:

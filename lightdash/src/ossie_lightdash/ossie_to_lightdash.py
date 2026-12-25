@@ -250,6 +250,7 @@ def _bigquery_field_sql(sql: str, field_name: str, issues: List[ConverterIssue])
     ):
         issues.append(ConverterIssue(ConverterIssueType.UNSUPPORTED_BIGQUERY_COLUMN, field_name))
         return None
+    issues.append(ConverterIssue(ConverterIssueType.BIGQUERY_COLUMN_REWRITTEN, field_name))
     return "${TABLE}." + exp.to_identifier(column, quoted=True).sql(dialect="bigquery")
 
 
