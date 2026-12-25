@@ -58,6 +58,12 @@ def _element(spec):
     return spec["pages"][0]["elements"][0]
 
 
+@pytest.mark.parametrize("dialect", ["sql", "ANSI_SQL", "SNOWFLAKE", "DATABRICKS"])
+def test_dateadd_qualifies_a_warehouse_column_named_like_its_part(dialect):
+    element = _element(_export(_model("DATEADD(day, 7, calendar_alias.day)", dialect)))
+    assert element["columns"][0]["formula"] == 'DateAdd("day", 7, [dim_date_vw/day])'
+
+
 def test_opaque_dialect_is_never_translated_as_portable_sql():
     model = _model("wrong_column", "OSSIE_SQL_2026")
     result = OssieToSigmaConverter().convert(OssieSemanticModel.model_validate(model))
