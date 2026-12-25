@@ -20,8 +20,9 @@ from pathlib import Path
 
 import pytest
 from inline_snapshot import snapshot
+from ossie import OssieMetricExtendedMetadata
 
-from ossie_hex.hex import HexModel
+from ossie_hex.hex import HexModel, HexVisibility
 from ossie_hex.ossie_to_hex.convert_ossie_to_hex import convert_ossie_to_hex
 from ossie_hex.util.yaml import dump_yaml
 from tests.ossie_to_hex.utils import Quick
@@ -202,6 +203,9 @@ resources:
     type: number
     expr_sql: ss_net_profit
   measures:
+  - id: total_quantity
+    description: Total quantity sold across all store sales
+    func_sql: SUM(${ss_quantity})
   - id: total_sales
     description: Total sales revenue across all transactions
     func_sql: SUM(${ss_ext_sales_price})
@@ -803,4 +807,59 @@ def test_metric_reference_with_different_case(tmp_path: Path) -> None:
         "uppercase_field": "SUM(${amount})",
         "quoted": "SUM(${amount})",
     }
+    assert problems_snapshot(problems, include_causes=True) == snapshot("")
+
+
+def test_invalid_dataset_metric_does_not_reserve_a_measure_id(tmp_path: Path) -> None:
+    invalid = Quick.metric("total", "Integer", "SUM(missing)")
+    orders = Quick.dataset(
+        "orders", "public.orders", [("amount", "Integer", "amount")], metrics=[invalid]
+    )
+    total = Quick.metric("total", "Integer", "SUM(orders.amount)")
+    sales = Quick.semantic_model("sales", [orders], [total], [])
+    source = tmp_path / "model.yml"
+    data = sales.model_dump(mode="json", exclude_none=True)
+    source.write_text(dump_yaml(data), encoding="utf-8")
+
+    project, problems = convert_ossie_to_hex(source)
+
+    assert project is not None
+    model = project.resources[0]
+    assert isinstance(model, HexModel)
+    assert [(m.id, m.func_sql) for m in model.measures] == [("total", "SUM(${amount})")]
+    assert problems_snapshot(problems, include_causes=True) == snapshot("""\
+[ERROR] Field 'missing' not declared in dataset 'orders'
+Cause: ['datasets', 'orders', 'metrics', 'total', 'expression', 'sql']""")
+
+
+def test_dataset_metric_resolves_local_fields_and_source_columns(
+    tmp_path: Path,
+) -> None:
+    total = Quick.metric(
+        "total",
+        "Integer",
+        'SUM(AMOUNT) - SUM(source."Discount")',
+        display_name="Net sales",
+        extended_metadata=OssieMetricExtendedMetadata(hidden=True),
+    )
+    orders = Quick.dataset(
+        "orders",
+        "public.orders",
+        [("amount", "Integer", "order_amount")],
+        metrics=[total],
+    )
+    sales = Quick.semantic_model("sales", [orders], [], [])
+    source = tmp_path / "model.yml"
+    data = sales.model_dump(mode="json", exclude_none=True)
+    source.write_text(dump_yaml(data), encoding="utf-8")
+
+    project, problems = convert_ossie_to_hex(source)
+
+    assert project is not None
+    model = project.resources[0]
+    assert isinstance(model, HexModel)
+    [measure] = model.measures
+    assert measure.func_sql == 'SUM(${amount}) - SUM("Discount")'
+    assert measure.name == "Net sales"
+    assert measure.visibility == HexVisibility.INTERNAL
     assert problems_snapshot(problems, include_causes=True) == snapshot("")

@@ -35,14 +35,17 @@ class OssieNamespace:
 
     def __init__(self) -> None:
         self._dataset_names = _NameIndex()
-        # Each key is a dataset name exactly as declared.
+        # Fields and metrics share a namespace, but only fields can satisfy
+        # field references. Both indexes use the dataset name exactly as declared.
         self._fields_by_dataset_name: dict[str, _NameIndex] = {}
+        self._metrics_by_dataset_name: dict[str, _NameIndex] = {}
 
     def add_dataset(self, dataset_name: str) -> None:
         """Register a dataset name."""
         if not self.has_dataset(dataset_name):
             self._dataset_names.add(dataset_name)
             self._fields_by_dataset_name[dataset_name] = _NameIndex()
+            self._metrics_by_dataset_name[dataset_name] = _NameIndex()
 
     def add_field(self, dataset_name: str, field_name: str) -> None:
         """Register an Ossie field name under its parent dataset's name."""
@@ -95,6 +98,34 @@ class OssieNamespace:
             return None
         return dataset_name, field_name
 
+    def resolve_local_field(
+        self, dataset_name: str, column: exp.Column, *, dialect: OssieDialectName
+    ) -> str | None:
+        """Resolve an unqualified SQL field within its declaring dataset."""
+        fields = self._fields_by_dataset_name.get(dataset_name)
+        if (
+            fields is None
+            or column.table
+            or not isinstance(column.this, exp.Identifier)
+        ):
+            return None
+        return fields.resolve(column.this, dialect=dialect, reference=column)
+
+    def add_dataset_metric(self, dataset_name: str, metric_name: str) -> None:
+        """Register a metric name under its parent dataset's name."""
+        self.add_dataset(dataset_name)
+        self._metrics_by_dataset_name[dataset_name].add(metric_name)
+
+    def has_dataset_metric(self, dataset_name: str, metric_name: str) -> bool:
+        """Check for an exact match against the declared dataset and metric names."""
+        metrics = self._metrics_by_dataset_name.get(dataset_name)
+        return metrics is not None and metric_name in metrics
+
+    def conflicts_with_field(self, dataset_name: str, metric_name: str) -> bool:
+        """Check whether a metric and a field declare the same Ossie identifier."""
+        fields = self._fields_by_dataset_name.get(dataset_name)
+        return fields is not None and fields.conflicts_with(metric_name)
+
 
 class _NameIndex:
     """Index declared names within one namespace."""
@@ -142,6 +173,10 @@ class _NameIndex:
         if key in index and index[key] is None:
             raise AmbiguousReference(f"Ambiguous field reference: {reference}")
         return index.get(key)
+
+    def conflicts_with(self, name: str) -> bool:
+        """Compare declarations using Ossie SQL identifier rules."""
+        return _declared_name(name) in self._portable
 
 
 @lru_cache

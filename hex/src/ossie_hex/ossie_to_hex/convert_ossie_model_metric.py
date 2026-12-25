@@ -19,7 +19,14 @@ from typing import Any
 
 from ossie import OssieMetric
 
-from ..hex import HexDataType, HexEntityId, HexMeasure, HexSql, HexVisibility
+from ..hex import (
+    HexDataType,
+    HexEntityId,
+    HexMeasure,
+    HexSql,
+    HexVisibility,
+    hex_dimension_ref,
+)
 from ..ossie import OssieDialectName
 from ..ossie.namespace import AmbiguousReference
 from ..util.parse_sql import exp
@@ -172,14 +179,18 @@ def _convert_model_metric_expression(
 
     # A model-scoped metric can reference local dimensions and dimensions
     # reached through the relationship chosen during assignment.
-    def resolve(dataset_name: str, field_name: str) -> tuple[str | None, str]:
+    def resolve(column: exp.Column) -> exp.Expression:
+        if not column.table:
+            return column
+        dataset_name, field_name = column.table, column.name
         dimension_id = ctx.hex_ids.for_field(dataset_name, field_name)
         if dimension_id is None:
             raise ResolveError(
                 f"Unable to resolve field {dataset_name}.{field_name} to a Hex ID"
             )
         if dataset_name == assignment.source:
-            return None, dimension_id
+            ref = hex_dimension_ref(dimension_id)
+            return exp.Var(this=ref)
         if assignment.relationship is None:
             raise ResolveError(
                 f"Metric assignment has no relationship to {dataset_name!r}"
@@ -189,7 +200,8 @@ def _convert_model_metric_expression(
             raise ResolveError(
                 f"Relationship {assignment.relationship.name!r} has no Hex ID"
             )
-        return relation_id, dimension_id
+        ref = hex_dimension_ref(dimension_id, relation_id=relation_id)
+        return exp.Var(this=ref)
 
     try:
         return convert_parsed_ossie_dialect_expression(
