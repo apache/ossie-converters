@@ -117,6 +117,8 @@ _CONCEPT_HELPERS = {
 }
 
 _IDENT_SUB_RE = re.compile(r"[^0-9a-zA-Z_]")
+_IDENTIFIER = r'(?:[^\W\d][\w$]*|"(?:[^"]|"")+"|`(?:[^`]|``)+`)'
+_COLUMN_REFERENCE = re.compile(rf"(?:{_IDENTIFIER}\s*\.\s*)*({_IDENTIFIER})")
 
 
 def _safe_identifier(name: str) -> str:
@@ -175,7 +177,14 @@ def _is_plain_column_ref(field: OssieField) -> bool:
     )
     if expression is None:
         return False
-    token = expression.strip().split(".")[-1].strip().strip('"').strip("`")
+    # A dot inside a delimited identifier is part of the column name.
+    match = _COLUMN_REFERENCE.fullmatch(expression.strip())
+    if not match:
+        return False
+    token = match.group(1)
+    if token[0] in ('"', "`"):
+        quote = token[0]
+        token = token[1:-1].replace(quote * 2, quote)
     return token == field.name
 
 

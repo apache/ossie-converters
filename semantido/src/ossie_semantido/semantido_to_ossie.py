@@ -130,7 +130,26 @@ def _extension(payload: dict) -> OssieNonportableExtension:
     return OssieNonportableExtension(vendor_name=VENDOR_NAME, data=payload)
 
 
-def _ansi(expression: str) -> OssieExpression:
+# Keep ordinary references recognizable to consumers that add a table qualifier.
+# Use the same ANSI keyword set as the Wisdom importer.
+_ANSI_KEYWORDS = frozenset(
+    """
+    ALL AND ANY ARRAY AS ASC ASYMMETRIC BETWEEN BOTH BY CASE CAST CHECK COLLATE COLUMN CONSTRAINT
+    CREATE CROSS CURRENT_CATALOG CURRENT_DATE CURRENT_ROLE CURRENT_SCHEMA CURRENT_TIME
+    CURRENT_TIMESTAMP CURRENT_USER DEFAULT DELETE DESC DISTINCT DROP ELSE END EXCEPT EXISTS FALSE
+    FETCH FOR FOREIGN FROM FULL GRANT GROUP HAVING IN INNER INSERT INTERSECT INTO IS JOIN LATERAL
+    LEADING LEFT LIKE LIMIT LOCALTIME LOCALTIMESTAMP NATURAL NOT NULL OFFSET ON ONLY OR ORDER OUTER
+    PRIMARY REFERENCES RIGHT SELECT SESSION_USER SET SOME SYMMETRIC SYSTEM_USER TABLE THEN TO
+    TRAILING TRUE UNION UNIQUE UPDATE USER USING VALUES WHEN WHERE WINDOW WITH
+    """.split()
+)
+
+
+def _column_expression(name: str) -> OssieExpression:
+    if re.fullmatch(r"[a-z_][a-z0-9_]*", name) and name.upper() not in _ANSI_KEYWORDS:
+        expression = name
+    else:
+        expression = '"' + name.replace('"', '""') + '"'
     return OssieExpression(
         nonportable_dialects=[
             OssieDialectExpression(dialect=OssieDialect.ANSI_SQL, expression=expression)
@@ -166,7 +185,7 @@ def _column_to_field(column: Column) -> OssieField:
 
     return OssieField(
         name=column.name,
-        expression=_ansi(column.name),
+        expression=_column_expression(column.name),
         dimension=OssieDimension(is_time=True) if column.is_time_dimension else None,
         datatype=_ossie_datatype(column.data_type),
         description=column.description or None,
