@@ -48,7 +48,8 @@ Ossie documents contain one model directly at the root, with `version`, `name`,
 | Computed field expression | Calculated Attribute (`calculated_attribute` YAML) |
 | `field.ai_context` | AI Metadata on the attribute or entity |
 | `relationship` (from → to) | `entity.relations` on the "from" entity (`rel_type` follows Ossie cardinality) |
-| `metric` | `metric` YAML (assigned to entity by expression parse) |
+| `metric` (model root) | `metric` YAML (assigned to entity by expression parse or `HONEYDEW` entity hint) |
+| `datasets[].metrics` | `metric` YAML on the declaring entity |
 
 ### Honeydew → Ossie mapping
 
@@ -61,7 +62,8 @@ Ossie documents contain one model directly at the root, with `version`, `name`,
 | `calculated_attribute` SQL | `fields` with `ANSI_SQL` expression + `HONEYDEW` custom extension |
 | `entity.relations` (`many-to-one`) | `relationship` with `from` = this entity |
 | `entity.relations` (`one-to-many`) | `relationship` with `from` = target entity |
-| `metric.sql` | `metric` expression in `ANSI_SQL` dialect |
+| `metric.sql` (with `ossie` `dataset_scoped` metadata) | `datasets[].metrics` entry |
+| `metric.sql` (otherwise) | model-root `metric` with `HONEYDEW` entity hint |
 
 ## Requirements
 
@@ -95,6 +97,7 @@ uv run pytest
 - **One source dataset per entity**: Honeydew entities can have multiple source dataset files; the converter always generates exactly one, because an Ossie `dataset` block describes a single table or SQL query.
 - **Datatype inference**: an Ossie field's `datatype` maps to the Honeydew datatype (`String`→`string`, `Integer`→`number`, `Decimal`/`Float`→`float`, `Boolean`→`bool`, `Date`→`date`, `Time`→`time`, `DateTime`/`DateTimeTz`→`timestamp`). Honeydew has no exact-decimal or timezone-aware type, so `Decimal` and `DateTimeTz` are approximated. Fields that omit `datatype` (or declare `Opaque`) fall back to inference from the `dimension.is_time` flag (`timestamp`) and the presence/absence of the `dimension` key (`string` vs `number`). On the return trip the Honeydew datatype becomes the Ossie `dimension` shape, not a `datatype` — so `Ossie → Honeydew → Ossie` does not preserve the declared `datatype`. Ossie `metric.datatype` is not read; Honeydew metrics are always emitted as `number`.
 - **SQL expressions**: The Ossie-to-Honeydew converter prefers `expression.sql`, then `ANSI_SQL`. It ignores opaque `OSSIE_SQL_2026` entries and warns when a field or metric has only that entry. Honeydew uses the selected SQL for both metric placement and export. When only other dialects have usable SQL, the converter uses the first usable expression and warns. Calculated attributes and metrics imported from Honeydew carry `ANSI_SQL` expressions with Honeydew's `entity.attribute` references.
+- **Dataset-scoped metrics**: `datasets[].metrics` are exported as Honeydew metrics on the declaring entity. Unqualified field names and `source.column` (including Ossie double-quoted forms such as `"amount"` and `"source"."amount"`) are rewritten to Honeydew's `entity.attribute` form (string literals, comments, and identifiers after `AS` such as `CAST(... AS date)` are left alone). An `ossie` metadata `dataset_scoped` flag records the scope; import restores `datasets[].metrics` and de-qualifies `entity.attr` back to bare field names or `source.column` so Metric Scoping stays valid. When `col` is a calculated field, import restores `source.col` so a round-trip of `SUM(source.amount)` does not become bare `SUM(amount)`. Model-root metrics are still assigned by expression parse or a `HONEYDEW` entity hint. A model-root metric and a dataset-scoped metric that share a name on the same entity warn and keep the later definition. A field and a dataset metric that share a name on the same dataset also warn. Unqualified names that are not declared fields of the dataset warn. Rewriting `source.col` when `col` is a calculated field also warns, because Honeydew may resolve `entity.col` to that calculated attribute.
 - **Perspectives and domains**: Not converted (no Ossie equivalent).
 - **Connection expressions** (`connection_expr`): Preserved in `HONEYDEW` custom extensions on the Ossie relationship and restored on the return trip.
 - **`ai_context`**: Ossie `ai_context` fields (synonyms, instructions) are stored in Honeydew `metadata` for round-trip recovery. Instructions are also merged into `description` for human readability.
