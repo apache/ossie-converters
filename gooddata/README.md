@@ -84,6 +84,9 @@ uv run pytest
 
 ### Source columns
 
+The first field declared under a case-insensitive name supplies the grain
+and both sides of a reference. Each dataset resolves its own fields.
+
 On export, an `ANSI_SQL` entry takes precedence over the portable `sql`.
 A bare name or one double-quoted identifier maps to a physical column.
 For example, `"gross.weight"` maps to the single column `gross.weight`.

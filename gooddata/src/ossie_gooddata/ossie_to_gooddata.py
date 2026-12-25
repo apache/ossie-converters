@@ -96,13 +96,10 @@ class _DatasetKeys:
     by_column: dict[str, str]
 
     def field_name(self, key: str) -> str:
-        if key in self.columns:
-            return key
+        # As in Ossie's validator, the first declaration owns the folded
+        # name. Only undeclared references can fall back to physical keys.
         folded = key.casefold()
-        matches = [name for name in self.columns if name.casefold() == folded]
-        if len(matches) > 1:
-            raise ValueError(f"Ambiguous field reference '{key}': {matches}")
-        return matches[0] if matches else key
+        return next((name for name in self.columns if name.casefold() == folded), key)
 
     def attribute(self, name: str) -> str | None:
         name = self.field_name(name)
@@ -131,6 +128,7 @@ def _build_target_info(sm: dict[str, Any]) -> dict[str, _DatasetKeys]:
         required = {keys.field_name(k) for k in targets.get(ds_name, set()).union(ds.get("primary_key", []))}
         for field in fields:
             name = field["name"]
+            keys.columns[name] = _physical_column(field, keys.columns[name])
             src = keys.columns[name]
             # GoodData references and grain both require attributes.
             if name in required or field.get("dimension") is not None or _detect_type_from_maql(field) == "attribute":
@@ -256,7 +254,7 @@ def _convert_to_date_instance_from_fields(ds: dict[str, Any]) -> GdDateInstance:
 def _convert_to_attribute(field_def: dict[str, Any], dataset_id: str) -> GdAttribute:
     """Convert an Ossie field (dimension) to a GoodData attribute."""
     field_name = field_def["name"]
-    source_col = _get_source_column(field_def)
+    source_col = _physical_column(field_def, _get_source_column(field_def))
     attr_id = f"attr.{dataset_id}.{field_name}"
 
     # Check for label info in nonportable_extensions
@@ -293,7 +291,7 @@ def _convert_to_attribute(field_def: dict[str, Any], dataset_id: str) -> GdAttri
 def _convert_to_fact(field_def: dict[str, Any], dataset_id: str) -> GdFact:
     """Convert an Ossie field (non-dimension) to a GoodData fact."""
     field_name = field_def["name"]
-    source_col = _get_source_column(field_def)
+    source_col = _physical_column(field_def, _get_source_column(field_def))
     gd_ext = _get_gooddata_extension(field_def)
 
     return GdFact(
@@ -311,24 +309,35 @@ def _convert_to_fact(field_def: dict[str, Any], dataset_id: str) -> GdFact:
 
 
 def _get_source_column(field_def: dict[str, Any]) -> str:
-    """Return a physical column for attributes, facts and reference sources."""
+    """Extract the source column name from an Ossie field's expression.
+
+    The ANSI_SQL entry wins, then the portable top-level ``sql`` (OSSIE_SQL_2026).
+    """
     expression = field_def.get("expression", {})
-    dialects = expression.get("nonportable_dialects", [])
-    for entry in dialects:
-        if entry.get("dialect") == "ANSI_SQL":
-            sql = entry["expression"]
-            # The GoodData importer writes the raw name alongside a MAQL reference.
-            if sql == field_def["name"] and any(
+    for dialect_expr in expression.get("nonportable_dialects", []):
+        if dialect_expr.get("dialect") == "ANSI_SQL":
+            return dialect_expr["expression"]
+    portable = expression.get("sql")
+    if isinstance(portable, str) and portable:
+        return portable
+    return field_def["name"]
+
+
+def _physical_column(field_def: dict[str, Any], sql: str) -> str:
+    """Validate SQL but preserve native names and the no-SQL fallback."""
+    if sql == field_def["name"]:
+        expression = field_def.get("expression", {})
+        dialects = expression.get("nonportable_dialects", [])
+        if any(d.get("dialect") == "ANSI_SQL" for d in dialects):
+            # Native GoodData names are stored verbatim beside a MAQL reference.
+            if any(
                 d.get("dialect") == "MAQL"
                 and (_MAQL_LABEL_RE.fullmatch(d["expression"]) or _MAQL_FACT_RE.fullmatch(d["expression"]))
                 for d in dialects
             ):
                 return sql
-            break
-    else:
-        sql = expression.get("sql")
-        if not isinstance(sql, str) or not sql:
-            return field_def["name"]
+        elif not isinstance(expression.get("sql"), str) or not expression["sql"]:
+            return sql
 
     text = sql.strip()
     if re.fullmatch(r'"(?:[^"]|"")+"', text):

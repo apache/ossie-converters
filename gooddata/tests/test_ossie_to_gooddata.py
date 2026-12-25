@@ -605,6 +605,12 @@ def test_validate_only_the_selected_source():
     assert _convert_to_fact({"name": "a.b"}, "items").source_column == "a.b"
 
 
+@pytest.mark.parametrize("sql", [None, "", 42])
+def test_missing_sql_preserves_raw_field_name(sql):
+    field = {"name": "a.b", "expression": {"sql": sql}}
+    assert _convert_to_fact(field, "items").source_column == "a.b"
+
+
 def test_reference_uses_decoded_column_name():
     model = {
         "name": "shop",
@@ -657,8 +663,38 @@ def test_key_names_use_unambiguous_case_insensitive_matches():
     assert reference.target.id == "attr.customer.Id"
     assert [key.id for key in customer.grain] == ["attr.customer.Id"]
     model["datasets"][1]["fields"].append(_direct_field("iD"))
-    with pytest.raises(ValueError, match="Ambiguous field reference"):
-        ossie_to_gooddata(model)
+    sales, customer = ossie_to_gooddata(model).ldm.datasets
+    assert sales.references[0].sources[0].target.id == "attr.customer.Id"
+    assert [key.id for key in customer.grain] == ["attr.customer.Id"]
+
+
+@pytest.mark.parametrize("names", [("cust", "Cust"), ("maße", "masse"), ("masse", "maße")])
+@pytest.mark.parametrize("reverse_source", [False, True])
+@pytest.mark.parametrize("reverse_target", [False, True])
+@pytest.mark.parametrize("upper", [False, True])
+def test_reference_and_grain_use_first_declaration_per_dataset(names, reverse_source, reverse_target, upper):
+    ref = names[0].upper() if upper else names[1]
+
+    def fields(prefix, reverse):
+        items = [{**_direct_field(f"{prefix}_{i}"), "name": name} for i, name in enumerate(names)]
+        return items[::-1] if reverse else items
+
+    model = {
+        "name": "shop",
+        "datasets": [
+            {"name": "sales", "fields": fields("fk", reverse_source)},
+            {"name": "buyers", "fields": fields("pk", reverse_target), "primary_key": [ref]},
+        ],
+        "relationships": [
+            {"name": "r", "from": "sales", "to": "buyers", "from_columns": [ref], "to_columns": [ref]}
+        ],
+    }
+    sales, buyers = ossie_to_gooddata(model).ldm.datasets
+    reference = sales.references[0].sources[0]
+    assert reference.column == ("fk_1" if reverse_source else "fk_0")
+    assert reference.target.id == f"attr.buyers.{names[int(reverse_target)]}"
+    assert [key.id for key in buyers.grain] == [reference.target.id]
+    assert [a.source_column for a in buyers.attributes] == ["pk_1" if reverse_target else "pk_0"]
 
 
 def test_primary_key_without_dimension_becomes_an_attribute():
@@ -677,15 +713,15 @@ def test_legacy_physical_relationship_keys_still_resolve():
     model = {
         "name": "shop",
         "datasets": [
-            {"name": "buyer", "fields": [{**_direct_field("raw_id", dimension={}), "name": "id"}]},
-            {"name": "orders", "fields": [{**_direct_field("raw_fk"), "name": "customer"}]},
+            {"name": "buyer", "fields": [{**_direct_field("Raw_ID", dimension={}), "name": "id"}]},
+            {"name": "orders", "fields": [{**_direct_field("Raw_FK"), "name": "customer"}]},
         ],
         "relationships": [
-            {"name": "buyer_link", "from": "orders", "to": "buyer", "from_columns": ["raw_fk"], "to_columns": ["raw_id"]}
+            {"name": "buyer_link", "from": "orders", "to": "buyer", "from_columns": ["Raw_FK"], "to_columns": ["Raw_ID"]}
         ],
     }
     source = ossie_to_gooddata(model).ldm.datasets[1].references[0].sources[0]
-    assert (source.column, source.target.id) == ("raw_fk", "attr.buyer.id")
+    assert (source.column, source.target.id) == ("Raw_FK", "attr.buyer.id")
 
 
 def test_reference_to_target_without_dimension_with_only_portable_sql():
