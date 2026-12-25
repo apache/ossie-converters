@@ -57,6 +57,7 @@ from metricflow_semantic_interfaces.type_enums import (
     DataType,
     DimensionType,
     MetricType,
+    TimeGranularity,
 )
 from metricflow_semantic_interfaces.validations.semantic_manifest_validator import SemanticManifestValidator
 from tests.helpers import (
@@ -2972,6 +2973,67 @@ class TestJoinedFilterConditions:
         assert metric is not None
         assert metric.filter is None
         assert not [i for i in result.issues if i.issue_type is ConverterIssueType.FILTER_GROUP_SEMANTICS_LOSS]
+
+    @pytest.mark.parametrize("name", [grain.value for grain in TimeGranularity] + ["Year", "MONTH"])
+    @pytest.mark.parametrize("is_time", [False, True])
+    def test_filter_dimension_named_like_a_time_grain(self, name: str, is_time: bool) -> None:
+        doc = self._doc(f"SUM(CASE WHEN customers.{name} IS NOT NULL THEN orders.amount END)")
+        doc.datasets[1].fields.append(_ossie_field(name, is_time=is_time))
+
+        result, metric = self._converted(doc)
+
+        assert metric is None
+        assert result.issues == [ConverterIssue(ConverterIssueType.FILTER_DIMENSION_NAME_CONFLICT, "filtered_revenue")]
+
+    @pytest.mark.parametrize("name", ["fiscal_year", "days", "day_code"])
+    def test_filter_dimension_containing_a_time_grain_keeps_its_reference(self, name: str) -> None:
+        doc = self._doc(f"SUM(CASE WHEN customers.{name} = 'year' THEN orders.amount END)")
+        doc.datasets[1].fields.append(_ossie_field(name))
+
+        _, metric = self._converted(doc)
+
+        assert [f.where_sql_template for f in metric.filter.where_filters] == [
+            "{{ Dimension('customer_id__%s') }} = 'year'" % name
+        ]
+
+    def test_local_time_grain_name_conflicts_only_when_moved_into_a_filter(self) -> None:
+        def convert(operator: str):
+            doc = self._doc(
+                f"SUM(CASE WHEN orders.year = 2024 {operator} customers.region = 'EMEA' THEN orders.amount END)"
+            )
+            doc.datasets[0].fields.append(_ossie_field("year"))
+            return self._converted(doc)
+
+        # AND leaves the local condition in SQL. OR needs a reference to order__year.
+        _, metric = convert("AND")
+        assert metric.type_params.expr == "CASE WHEN year = 2024 THEN amount END"
+        result, metric = convert("OR")
+        assert metric is None
+        assert result.issues == [ConverterIssue(ConverterIssueType.FILTER_DIMENSION_NAME_CONFLICT, "filtered_revenue")]
+
+    def test_aggregation_time_named_like_a_time_grain_still_uses_metric_time(self) -> None:
+        doc = self._doc("SUM(CASE WHEN orders.day >= customers.first_order_on THEN orders.amount END)")
+        orders = doc.datasets[0]
+        orders.fields.append(_ossie_field("day", is_time=True))
+        orders.nonportable_extensions[0].data["defaults"]["agg_time_dimension"] = "day"
+
+        _, metric = self._converted(doc)
+
+        assert [f.where_sql_template for f in metric.filter.where_filters] == [
+            "{{ TimeDimension('metric_time', 'day') }} >= {{ TimeDimension('customer_id__first_order_on', 'day') }}"
+        ]
+
+    def test_filter_name_conflict_drops_the_whole_ratio_without_leaking_helpers(self) -> None:
+        doc = self._doc(
+            "SUM(orders.amount) / NULLIF(COUNT(DISTINCT CASE WHEN customers.month = 1 THEN orders.customer_id END), 0)"
+        )
+        doc.datasets[1].fields.append(_ossie_field("month"))
+        doc.metrics.append(_ossie_metric("total", "SUM(orders.amount)"))
+
+        result, _ = self._converted(doc)
+
+        assert [m.name for m in result.output.metrics] == ["total"]
+        assert result.issues == [ConverterIssue(ConverterIssueType.FILTER_DIMENSION_NAME_CONFLICT, "filtered_revenue")]
 
     def test_bare_condition_and_related_time_dimension(self) -> None:
         _, metric = self._converted(
