@@ -318,7 +318,9 @@ def test_initialize_reports_duplicates_and_keeps_their_mappings(
     field = AMOUNT.model_copy(update={"name": "dupe"})
     metric = TOTAL.model_copy(update={"name": "dupe"})
     relationship = ORDERS_CUSTOMERS.model_copy(update={"name": "dupe"})
-    source = OssieSemanticModel(
+    # The SDK rejects repeated names (apache/ossie#1198); build the model without
+    # validation to reach the exporter's own check.
+    source = OssieSemanticModel.model_construct(
         name="sales",
         datasets=[
             dataset,
@@ -347,7 +349,9 @@ def test_finalize_assigns_one_suffixed_mapping_for_duplicate_names(
     ctx: ExportContext,
 ) -> None:
     duplicate = AMOUNT.model_copy(update={"name": "Amount"})
-    source = OssieSemanticModel(
+    # The SDK rejects repeated names (apache/ossie#1198); build the model without
+    # validation to reach the exporter's own check.
+    source = OssieSemanticModel.model_construct(
         name="sales",
         datasets=[ORDERS.model_copy(update={"fields": [duplicate, duplicate, AMOUNT]})],
     )

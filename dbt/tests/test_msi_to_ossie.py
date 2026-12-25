@@ -27,7 +27,7 @@ from ossie_dbt.converter_issues import ConverterIssue, ConverterIssueType
 from ossie_dbt.expression_utils import is_portable_sql
 from ossie_dbt.filter_utils import _render_filter_template
 from ossie import OssieCardinality, OssieDataType, OssieDialect, OssieExpression, OssieSemanticModel
-from ossie_dbt.msi_to_ossie import MSIToOssieConverter
+from ossie_dbt.msi_to_ossie import MSIToOssieConverter, _EntityEntry
 from metricflow_semantics.model.dbt_manifest_parser import parse_manifest_from_dbt_generated_manifest
 from metricflow_semantic_interfaces.implementations.element_config import PydanticSemanticLayerElementConfig
 from metricflow_semantic_interfaces.implementations.elements.measure import (
@@ -721,16 +721,17 @@ class TestRelationshipConversion:
         assert result.relationships is None
 
     def test_same_dataset_entities_excluded(self) -> None:
-        orders = semantic_model_with_guaranteed_meta(
-            name="orders",
-            entities=[
-                _entity("order", entity_type=EntityType.PRIMARY, expr="order_id"),
-                _entity("order", entity_type=EntityType.FOREIGN, expr="order_id"),
-            ],
-        )
-        result = MSIToOssieConverter().convert(_manifest(semantic_models=[orders])).output
+        # A semantic model cannot declare one entity name twice (MetricFlow's
+        # UniqueAndValidNameRule, and Ossie's unique field names), so feed the
+        # pairing step an index that lists one dataset twice.
+        index = {
+            "order": [
+                _EntityEntry(dataset="orders", entity_type=EntityType.PRIMARY),
+                _EntityEntry(dataset="orders", entity_type=EntityType.FOREIGN),
+            ]
+        }
 
-        assert result.relationships is None
+        assert MSIToOssieConverter._build_relationships(index) == []
 
     def test_three_datasets_produce_all_pairs(self, snapshot: SnapshotAssertion) -> None:
         users_a = semantic_model_with_guaranteed_meta(

@@ -569,7 +569,9 @@ def test_synthesized_ids_are_stable_across_processes():
 def test_relationship_ids_are_scoped_by_owning_dataset():
     """Two unrelated relationships sharing a name, on different table pairs, must not
     collide onto the same synthesized Sigma relationship id."""
-    document = OssieSemanticModel(
+    # The SDK rejects repeated relationship names (apache/ossie#1198); build the
+    # model without validation to keep the converter's id scoping covered.
+    document = OssieSemanticModel.model_construct(
         name="m",
         datasets=[
             OssieDataset(name="orders", source="db.public.orders"),
