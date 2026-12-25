@@ -108,7 +108,7 @@ specific to **export** (Ossie -> Omni) or **import** (Omni -> Ossie).
 | `name` | topic file name | Import: the mapped topic's name (override with `--name`). |
 | `model.description` / `ai_context.instructions` | topic `description` / `ai_context` | Import: taken from the sole topic, or `--topic`. |
 | dataset | `views/<name>.view.yaml` | Import: a stashed original path (`DELIGHTED/response.view`) is restored on export. |
-| `dataset.source` `catalog.schema.table` / `schema.table` | view `catalog` + `schema` + `table_name` | `table_name` left implicit when it matches the file name; a part that is not a plain identifier is double-quoted (`"Omni Views".upload`). |
+| `dataset.source` `catalog.schema.table` / `schema.table` | view `catalog` + `schema` + `table_name` | Export requires a string source. `table_name` left implicit when it matches the file name; a part that is not a plain identifier is double-quoted (`"Omni Views".upload`). |
 | `dataset.source` `SELECT ...` | view `sql:` | A SQL-defined view. |
 | `dataset.description` / `ai_context.instructions` | view `description` / `ai_context` | |
 | `dataset.primary_key` (single) | `primary_key: true` on the matching dimension | Export: a key column no field covers becomes a hidden dimension. |

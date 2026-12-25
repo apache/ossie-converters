@@ -79,6 +79,8 @@ type is preserved in the Ossie document but is not restored by a round trip.
 
 ## Import mapping
 
+When exporting to Snowflake, supply a string source. Structured table sources are unsupported.
+
 Snowflake `tables[].base_table` becomes `datasets[].source`; dimensions,
 time dimensions, and facts become fields; table metrics are lifted to the
 model-level metrics list. Synonyms and custom instructions become `ai_context`,

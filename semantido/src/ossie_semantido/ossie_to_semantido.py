@@ -569,7 +569,13 @@ def ossie_to_semantido_source(document: OssieSemanticModel) -> ConverterResult[s
     if model_payload.get("concept_registry"):
         registry_block = _emit_registry(model_payload["concept_registry"], issues)
 
-    class_names: set = set()
+    # Each class definition rebinds a module global. Keep imported constructors
+    # and the base available to later classes and to build_registry().
+    class_names = {
+        *_SA_BASE_TYPES, "ForeignKey", "ForeignKeyConstraint", "UniqueConstraint",
+        "SemanticDeclarativeBase", "PrivacyLevel", "TimeGrain",
+        "ConceptRegistry", "OntologySource",
+    }
     for dataset in document.datasets:
         for metric in dataset.metrics or []:
             issues.append(
