@@ -106,6 +106,19 @@ _SQL_RESERVED_NAMES = frozenset(
         "with",
     }
 )
+# Physical names come from the catalog. Quoting them must not change the
+# separate rules for generating logical field and dataset names.
+_COLUMN_KEYWORDS = _SQL_RESERVED_NAMES | _SQL_LITERAL_NAMES | frozenset(
+    """
+    all array asc asymmetric both by cast check collate column constraint
+    current_catalog current_date current_role current_schema current_time
+    current_timestamp current_user default delete end exists foreign full
+    group is lateral leading left limit localtime localtimestamp natural
+    offset only order primary references right session_user some symmetric
+    system_user table to trailing unique user values window
+    """.split()
+)
+
 # sqlglot's default parser first, since it is closest to ANSI, then the
 # dialects Auto Ontology connections commonly report.
 _SQL_DIALECTS = (
@@ -3119,8 +3132,8 @@ def _ossie_column_expression(column: str) -> dict[str, Any]:
     """Render one physical identifier, not a SQL expression or a name path."""
     if (
         not re.fullmatch(_BARE_COLUMN, column)
-        or column.casefold() in _SQL_RESERVED_NAMES
-        or column.casefold() in _SQL_LITERAL_NAMES
+        or column != column.lower()
+        or column in _COLUMN_KEYWORDS
     ):
         column = exp.to_identifier(column, quoted=True).sql()
     return _ossie_expression(column)
