@@ -1,0 +1,86 @@
+# Licensed to the Apache Software Foundation (ASF) under one
+# or more contributor license agreements.  See the NOTICE file
+# distributed with this work for additional information
+# regarding copyright ownership.  The ASF licenses this file
+# to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance
+# with the License.  You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+
+# Windows over aggregates in a component of two datasets. Layer 3 rejects a model-scoped metric
+# with a window function (wide_table_semantics.md 5.2, E_DEFERRED_WINDOWED_METRIC), so in 0.3 the
+# windows are dataset-scoped metrics, computed in their dataset's base view only (the main view's
+# FULL OUTER JOIN would add groups that change a window's values), and a model-scoped metric
+# reads one through AGG, in the same base view. 0.3 changes from the
+# 0.1.1 case: key and relationship columns, and orders.amount and customers.rate, are fields;
+# revenue is dataset-scoped; running_amount and customer_rank are dataset-scoped, and
+# running_amount partitions by its own customer_id instead of customers.region, which a
+# dataset-scoped metric cannot read; running_share, which read two model-scoped metrics by name,
+# reads running_amount and revenue with AGG. running_amount_per_rate, a window over an aggregate
+# of two datasets, has no 0.3 form and is dropped.
+version: "0.3.0.dev0"
+name: trend
+description: Windows over aggregates of a component of two datasets
+datasets:
+  - name: orders
+    source: osi_raw.orders
+    primary_key: [order_id]
+    fields:
+      - name: order_id
+        expression:
+          sql: order_id
+      - name: customer_id
+        expression:
+          sql: customer_id
+      - name: order_day
+        dimension:
+          is_time: true
+        expression:
+          sql: order_day
+      - name: amount
+        expression:
+          sql: amount
+    metrics:
+      - name: revenue
+        expression:
+          sql: SUM(source.amount)
+      - name: running_amount
+        expression:
+          sql: >-
+            SUM(SUM(amount)) OVER (PARTITION BY customer_id ORDER BY order_day
+            ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)
+  - name: customers
+    source: osi_raw.customers
+    primary_key: [customer_id]
+    fields:
+      - name: customer_id
+        expression:
+          sql: customer_id
+      - name: region
+        expression:
+          sql: region
+      - name: rate
+        expression:
+          sql: rate
+    metrics:
+      - name: customer_rank
+        expression:
+          sql: RANK() OVER (ORDER BY COUNT(DISTINCT customer_id) DESC)
+relationships:
+  - name: orders_customer
+    from: orders
+    to: customers
+    from_columns: [customer_id]
+    to_columns: [customer_id]
+metrics:
+  - name: running_share
+    expression:
+      sql: AGG(orders.running_amount) / AGG(orders.revenue)
