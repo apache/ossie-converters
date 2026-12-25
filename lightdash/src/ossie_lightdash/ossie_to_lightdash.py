@@ -339,31 +339,27 @@ class OssieToLightdashConverter:
             }
             for dataset in datasets
         }
-        omitted = {
-            dataset: {name.casefold() for name, sql in fields.items() if sql is None}
-            for dataset, fields in field_sql.items()
-        }
+        # Bind before pruning. A later spelling must not replace a missing
+        # first field, even if the reference matches the later one exactly.
+        field_names: dict[str, dict[str, str]] = {}
+        for dataset, fields in field_sql.items():
+            names = field_names[dataset] = {}
+            for name in fields:
+                first = names.setdefault(name.casefold(), name)
+                if first != name:
+                    issues.append(ConverterIssue(
+                        ConverterIssueType.FIELD_NAME_CASE_COLLISION, f"{dataset}.{name}"
+                    ))
+
+        def resolve(dataset: str, column: str) -> str:
+            return field_names.get(dataset, {}).get(column.casefold(), column)
 
         def is_omitted(dataset: str, name: str) -> bool:
-            # An exact match can still be usable when a case variant was omitted.
             fields = field_sql.get(dataset, {})
-            if name in fields:
-                return fields[name] is None
-            return name.casefold() in omitted.get(dataset, set())
+            column = resolve(dataset, name)
+            return column in fields and fields[column] is None
 
-        field_names: dict[str, dict[str, list[str]]] = {}
-        for ds in datasets:
-            names = field_names.setdefault(ds.name, {})
-            for field in ds.fields or []:
-                names.setdefault(field.name.casefold(), []).append(field.name)
-
-        def resolve(dataset: str, column: str) -> str | None:
-            names = field_names[dataset].get(column.casefold(), [])
-            if not names or column in names:
-                return column
-            return names[0] if len(names) == 1 else None
-
-        check_metric = is_omitted if any(omitted.values()) else None
+        check_metric = is_omitted if any(None in fields.values() for fields in field_sql.values()) else None
 
         # Plan joins before rendering expressions, because fields and metrics can
         # reference other datasets only through the joins their own dataset
@@ -445,6 +441,7 @@ class OssieToLightdashConverter:
                 columns_by_dataset,
                 references_by_dataset,
                 check_metric,
+                resolve,
                 issues,
             )
         # A dataset-scoped metric (`datasets[].metrics`) belongs to its
@@ -458,6 +455,7 @@ class OssieToLightdashConverter:
                     columns_by_dataset,
                     references_by_dataset,
                     check_metric,
+                    resolve,
                     issues,
                     scope_dataset=dataset.name,
                 )
@@ -472,7 +470,7 @@ class OssieToLightdashConverter:
         semantic_model: OssieSemanticModel,
         model_name_by_dataset: Dict[str, str],
         is_omitted: Callable[[str, str], bool],
-        resolve: Callable[[str, str], str | None],
+        resolve: Callable[[str, str], str],
         issues: List[ConverterIssue],
     ) -> Tuple[
         Dict[str, List[Dict[str, Any]]], Dict[str, JoinReferences],
@@ -509,9 +507,6 @@ class OssieToLightdashConverter:
                 (resolve(relationship.from_dataset, left), resolve(relationship.to, right))
                 for left, right in zip(relationship.from_columns, relationship.to_columns)
             ]
-            if any(left is None or right is None for left, right in pairs):
-                issues.append(ConverterIssue(ConverterIssueType.AMBIGUOUS_JOIN_COLUMN, relationship.name))
-                continue
             extension_data = _lightdash_extension_data(relationship, issues)
             # Lightdash rejects a second join to the same table without an
             # alias. An alias from the extension is restored. Otherwise the
@@ -561,7 +556,7 @@ class OssieToLightdashConverter:
         model_name: str,
         field_sql: dict[str, str | None],
         is_omitted: Callable[[str, str], bool],
-        resolve: Callable[[str, str], str | None],
+        resolve: Callable[[str, str], str],
         dataset_names: Set[str],
         references: JoinReferences,
         issues: List[ConverterIssue],
@@ -668,10 +663,7 @@ class OssieToLightdashConverter:
                 issues.append(ConverterIssue(ConverterIssueType.FIELD_OMITTED, dataset.name))
             else:
                 resolved = [resolve(dataset.name, key) for key in keys]
-                if None in resolved:
-                    issues.append(ConverterIssue(ConverterIssueType.AMBIGUOUS_PRIMARY_KEY, dataset.name))
-                else:
-                    meta["primary_key"] = resolved[0] if len(resolved) == 1 else resolved
+                meta["primary_key"] = resolved[0] if len(resolved) == 1 else resolved
         ai_hint = _ai_hint(dataset.ai_context)
         if ai_hint is not None:
             meta["ai_hint"] = ai_hint
@@ -688,6 +680,7 @@ class OssieToLightdashConverter:
         columns_by_dataset: Dict[str, Dict[str, Dict[str, Any]]],
         references_by_dataset: Dict[str, JoinReferences],
         is_omitted: Callable[[str, str], bool] | None,
+        resolve: Callable[[str, str], str],
         issues: List[ConverterIssue],
         scope_dataset: Optional[str] = None,
     ) -> None:
@@ -782,15 +775,9 @@ class OssieToLightdashConverter:
                 and not source_column
                 and inner_qualifier in (None, target_dataset)
             ):
-                name = strip_qualifier(inner)
-                columns = columns_by_dataset[target_dataset]
-                if name in columns:
+                name = resolve(target_dataset, strip_qualifier(inner))
+                if name in columns_by_dataset[target_dataset]:
                     target_column = name
-                else:
-                    folded = name.casefold()
-                    matches = [col for col in columns if col.casefold() == folded]
-                    if len(matches) == 1:
-                        target_column = matches[0]
             if target_column is None:
                 definition["sql"] = ossie_sql_to_lightdash(
                     inner,
