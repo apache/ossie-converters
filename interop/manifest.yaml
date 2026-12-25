@@ -90,6 +90,9 @@ converters:
     output: file
     fixtures:
       tpcds: gooddata/tests/fixtures/gooddata_tpcds.json
+  denodo:
+    cwd: denodo
+    skip: Denodo VQL is not yet a native format in the interop harness. Conversion in both directions is tested in denodo/tests.
   hex:
     cwd: hex
     toolchain: uv
