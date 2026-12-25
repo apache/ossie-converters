@@ -42,7 +42,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from typing import Optional, Union
+from typing import Callable, Optional, Union
 
 import sqlglot
 from sqlglot import Dialect, expressions as exp
@@ -669,6 +669,7 @@ def sql_to_sigma_formula(
     source_alias: Optional[str] = None,
     modeled_fields: Optional[set[str]] = None,
     modeled_dependencies: Optional[set[str]] = None,
+    metric_field: Optional[Callable[[str], Optional[str]]] = None,
 ) -> Optional[str]:
     """Best-effort translation from the given SQL dialect into Sigma formula syntax.
 
@@ -681,6 +682,17 @@ def sql_to_sigma_formula(
         tree = sqlglot.parse_one(sql, read=dialect)
     except Exception:  # noqa: BLE001 - sqlglot raises several internal error types
         return None
+
+    if metric_field is not None:
+        # Only metric operands name declared fields. A field's own SQL
+        # reads physical columns, and quoted names keep their spelling.
+        for column in tree.find_all(exp.Column):
+            if column.db or (column.table and column.table != dataset_alias):
+                continue
+            if isinstance(column.this, exp.Identifier) and not column.this.quoted:
+                resolved = metric_field(column.name)
+                if resolved is not None:
+                    column.meta["sigma_modeled_field"] = resolved
 
     if source_alias and modeled_fields:
         # Explicit dataset.field dependencies name modeled siblings. Bare field

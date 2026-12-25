@@ -20,7 +20,7 @@
 from __future__ import annotations
 
 import re
-from typing import Any, Optional, Union
+from typing import Any, Callable, Optional, Union
 from uuid import NAMESPACE_URL, uuid5
 
 import sqlglot
@@ -182,6 +182,7 @@ def _resolve_formula(
     expression, dataset_alias: str, element_name: str, issues: list[ConverterIssue],
     *, source_alias: Optional[str] = None, modeled_fields: Optional[set[str]] = None,
     modeled_dependencies: Optional[set[str]] = None,
+    metric_field: Optional[Callable[[str], Optional[str]]] = None,
 ) -> Optional[str]:
     """Prefer native Sigma formula text, then translate the preferred SQL dialect.
 
@@ -200,7 +201,7 @@ def _resolve_formula(
         translated = sql_to_sigma_formula(
             sql.expression, dataset_alias=dataset_alias, dialect=SQL_DIALECT_READERS[sql.dialect],
             source_alias=source_alias, modeled_fields=modeled_fields,
-            modeled_dependencies=modeled_dependencies,
+            modeled_dependencies=modeled_dependencies, metric_field=metric_field,
         )
         if translated is not None:
             return translated
@@ -224,7 +225,7 @@ def _resolve_formula(
 def _declared_field(
     matches: list[str], entry: str, element_name: str, issues: list[ConverterIssue],
 ) -> str | None:
-    """Return the field a key or join entry names, before checking it survived export.
+    """Return the field a key, join or metric names, before checking it survived export.
 
     `matches` holds the declared field names equal to the entry ignoring case, in
     declaration order. Ossie identifiers are case insensitive, so those names
@@ -529,7 +530,10 @@ class OssieToSigmaConverter:
                 element["uniqueKeys"] = key_ids
         element.update(ext.get("native") or {})
 
-        metrics = [self._build_metric(m, dataset.name, issues) for m in metrics_by_element.get(element_id, [])]
+        metrics = [
+            self._build_metric(m, dataset.name, declared, issues)
+            for m in metrics_by_element.get(element_id, [])
+        ]
         metrics = [m for m in metrics if m is not None]
         if omitted_fields:
             omitted_names = {name.casefold() for name in omitted_fields}
@@ -540,7 +544,7 @@ class OssieToSigmaConverter:
                     missing = any(
                         ref.table in (None, dataset.name)
                         and ref.column.casefold() in omitted_names
-                        for ref in references
+                        for ref in references if ref.column not in field_ids
                     )
                 except FormulaParseError:
                     missing = True  # Cannot verify it after removing modeled columns.
@@ -636,10 +640,18 @@ class OssieToSigmaConverter:
         return column
 
     def _build_metric(
-        self, metric: OssieMetric, dataset_name: str, issues: list[ConverterIssue]
+        self, metric: OssieMetric, dataset_name: str, declared: dict[str, list[str]],
+        issues: list[ConverterIssue],
     ) -> Optional[dict[str, Any]]:
         ext = _sigma_ext(metric) or {}
-        formula = _resolve_formula(metric.expression, dataset_name, f"{dataset_name}.{metric.name}", issues)
+        label = f"{dataset_name}.{metric.name}"
+
+        def metric_field(name: str) -> Optional[str]:
+            return _declared_field(
+                declared.get(name.casefold(), []), f"Metric operand '{name}'", label, issues,
+            )
+
+        formula = _resolve_formula(metric.expression, dataset_name, label, issues, metric_field=metric_field)
         if formula is None:
             return None
 

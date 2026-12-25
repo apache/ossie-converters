@@ -36,6 +36,7 @@ from pydantic import ValidationError
 
 from ossie_sigma.converter_issues import ConverterIssueType
 from ossie_sigma.ossie_to_sigma import OssieToSigmaConverter, _stable_id
+from ossie_sigma.sigma_formula import sql_to_sigma_formula
 from ossie_sigma.sigma_to_ossie import SigmaToOssieConverter
 
 from .helpers import load_fixture, normalize
@@ -1581,3 +1582,77 @@ def test_names_written_in_ossie_survive_a_sigma_extension_without_an_id():
     element = OssieToSigmaConverter().convert(document).output["pages"][0]["elements"][0]
     assert [metric.get("name") for metric in element["metrics"]] == ["revenue"]
     assert [rel.get("name") for rel in element["relationships"]] == ["buyer"]
+
+
+@pytest.mark.parametrize("names", [("maße", "masse"), ("masse", "maße"), ("cust", "Cust")])
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("omitted", [None, 0, 1])
+@pytest.mark.parametrize("portable", [False, True])
+def test_metric_scopes_and_primary_key_use_the_same_declaration(names, reverse, omitted, portable):
+    def expr(sql):
+        return OssieExpression(sql=sql) if portable else _ansi(sql)
+
+    fields = [OssieField(name=name, expression=expr(raw))
+              for name, raw in zip(names, ("old_id", "new_id"))]
+    if reverse:
+        fields.reverse()
+    if omitted is not None:
+        fields[omitted] = OssieField(name=fields[omitted].name, expression=expr("SUM(x) OVER ()"))
+    ref = names[1]
+    doc = OssieSemanticModel(
+        name="shop",
+        datasets=[OssieDataset(
+            name="orders", source="db.public.orders", fields=fields, primary_key=[ref],
+            metrics=[OssieMetric(name="local", expression=expr(f"SUM({ref})"))],
+        )],
+        metrics=[OssieMetric(name="total", expression=expr(f"MAX(orders.{names[0].upper()})"))],
+    )
+    result = OssieToSigmaConverter().convert(doc)
+    element = result.output["pages"][0]["elements"][0]
+    assert any(
+        issue.issue_type is ConverterIssueType.FIELD_NAME_CASE_COLLISION
+        and issue.element_name == "orders.local"
+        and f"Metric operand '{ref}'" in issue.detail
+        for issue in result.issues
+    )
+    if omitted == 0:
+        assert "uniqueKeys" not in element
+        assert "metrics" not in element
+        assert any(i.element_name == "orders.local" for i in result.issues)
+    else:
+        first = fields[0].name
+        assert element["uniqueKeys"] == [element["columns"][0]["id"]]
+        assert [m["formula"] for m in element["metrics"]] == [f"Max([{first}])", f"Sum([{first}])"]
+        assert element["columns"][0]["formula"] == ("[orders/new_id]" if reverse else "[orders/old_id]")
+
+
+def test_metric_resolution_preserves_quoted_names_and_native_formulas():
+    doc = OssieSemanticModel(
+        name="shop",
+        datasets=[OssieDataset(
+            name="orders", source="db.public.orders",
+            fields=[OssieField(name="maße", expression=_ansi("old_id")),
+                    OssieField(name="masse", expression=_ansi("new_id"))],
+            metrics=[
+                OssieMetric(name="quoted", expression=_ansi('SUM("masse")')),
+                OssieMetric(name="native", expression=OssieExpression(
+                    sql="SUM(masse)", nonportable_dialects=[
+                        OssieDialectExpression(dialect=OssieDialect.SIGMA, expression="Sum([masse])")
+                    ])),
+                OssieMetric(name="both", expression=_ansi('SUM(masse) + MAX("masse")')),
+            ],
+        )],
+    )
+    element = OssieToSigmaConverter().convert(doc).output["pages"][0]["elements"][0]
+    assert [m["formula"] for m in element["metrics"]] == [
+        "Sum([masse])", "Sum([masse])", "(Sum([maße]) + Max([masse]))",
+    ]
+
+
+@pytest.mark.parametrize("operand", ["other.amount", "db.orders.amount", "source.amount"])
+def test_metric_lookup_does_not_rebind_foreign_or_source_columns(operand):
+    def unexpected_lookup(name):
+        pytest.fail(f"Unexpected local lookup for {name} in {operand}")
+
+    sql = f"SUM({operand})"
+    assert sql_to_sigma_formula(sql, "orders", metric_field=unexpected_lookup) == sql_to_sigma_formula(sql, "orders")
