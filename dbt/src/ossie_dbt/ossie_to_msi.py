@@ -945,6 +945,7 @@ class OssieToMSIConverter:
         taken_names: Optional[Set[str]] = None,
         config: Optional[PydanticSemanticLayerElementConfig] = None,
         label: Optional[str] = None,
+        is_ratio_input: bool = False,
         agg_time_dimension: Optional[str] = None,
     ) -> List[PydanticMetric]:
         """Return one or more PydanticMetric objects for the given Ossie expression.
@@ -995,6 +996,9 @@ class OssieToMSIConverter:
                     type=MetricType.SIMPLE,
                     type_params=PydanticMetricTypeParams(
                         expr=col,
+                        # MetricFlow lowers COUNT to SUM of row indicators, which is NULL on empty input.
+                        # Keep generated ratio inputs unchanged so filling cannot alter the quotient.
+                        fill_nulls_with=0 if agg is AggregationType.COUNT and not is_ratio_input else None,
                         metric_aggregation_params=PydanticMetricAggregationParams(
                             semantic_model=semantic_model_name,
                             agg=agg,
@@ -1026,11 +1030,13 @@ class OssieToMSIConverter:
                 exported,
                 num_name, num_expr, None, datasets, dialect,
                 portable_postgres=portable_postgres, taken_names=taken_names, agg_time_dimension=agg_time_dimension,
+                is_ratio_input=True,
             )
             den_metrics = self._convert_metric(
                 exported,
                 den_name, den_expr, None, datasets, dialect,
                 portable_postgres=portable_postgres, taken_names=taken_names, agg_time_dimension=agg_time_dimension,
+                is_ratio_input=True,
             )
             ratio_metric = PydanticMetric(
                 name=name,
