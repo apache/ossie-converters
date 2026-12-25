@@ -1,0 +1,105 @@
+# Licensed to the Apache Software Foundation (ASF) under one
+# or more contributor license agreements.  See the NOTICE file
+# distributed with this work for additional information
+# regarding copyright ownership.  The ASF licenses this file
+# to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance
+# with the License.  You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+
+# Shared CLI cases for the Python and Rust Unity Catalog converters.
+# Paths are relative to this fixtures directory. `input_from` names an
+# earlier case whose output is the input of this case.
+
+cases:
+  - id: retail-convert
+    command: to-unity-catalog
+    input: inputs/retail_model.ossie.yaml
+    output_kind: directory
+    storage_location: file:///tmp/ossie
+  - id: retail-reverse
+    command: from-unity-catalog
+    input_from: retail-convert
+    output_kind: file
+  - id: flights-model-convert
+    command: to-unity-catalog
+    input: inputs/flights.semantic_model.yaml
+    output_kind: directory
+    storage_location: file:///tmp/ossie
+  - id: flights-model-reverse
+    command: from-unity-catalog
+    input_from: flights-model-convert
+    output_kind: file
+  - id: retail-deploy
+    command: deploy
+    input_from: retail-convert
+  - id: field-metadata-convert
+    command: to-unity-catalog
+    input: inputs/field_metadata.ossie.yaml
+    output_kind: directory
+  - id: field-metadata-reverse
+    command: from-unity-catalog
+    input_from: field-metadata-convert
+    output_kind: file
+  - id: filtered-metric-view-reverse
+    command: from-unity-catalog
+    input: inputs/filtered_metric_view
+    output_kind: file
+  - id: filtered-metric-view-unpacked
+    command: from-unity-catalog
+    input: inputs/filtered_metric_view
+    output_kind: file
+    source_mode: unpacked
+  - id: composite-keys-convert
+    command: to-unity-catalog
+    input: inputs/composite_keys.ossie.yaml
+    output_kind: directory
+  - id: composite-keys-reverse
+    command: from-unity-catalog
+    input_from: composite-keys-convert
+    output_kind: file
+  - id: composite-keys-unpacked
+    command: from-unity-catalog
+    input_from: composite-keys-convert
+    output_kind: file
+    source_mode: unpacked
+  - id: unexposed-metric-view-reverse
+    command: from-unity-catalog
+    input: inputs/unexposed_metric_view
+    output_kind: file
+  - id: dialect-only-field-reverse
+    command: from-unity-catalog
+    input: inputs/dialect_only_field
+    output_kind: file
+  - id: qualified-measure-reverse
+    command: from-unity-catalog
+    input: inputs/qualified_measure
+    output_kind: file
+  - id: nonportable-measures-reverse
+    command: from-unity-catalog
+    input: inputs/nonportable_measures
+    output_kind: file
+  - id: retail-unpacked
+    command: from-unity-catalog
+    input_from: retail-convert
+    output_kind: file
+    source_mode: unpacked
+  - id: missing-input
+    command: to-unity-catalog
+    input: inputs/does-not-exist.yaml
+    output_kind: directory
+    exit_code: 1
+  - id: bundle-as-model
+    command: to-unity-catalog
+    input_from: retail-convert
+    input_file: bundle.json
+    output_kind: directory
+    exit_code: 1

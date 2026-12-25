@@ -47,6 +47,11 @@ microsoft/tests/fixtures/mini-pbip/**
 # apache/ossie git submodule (checked by its own repository)
 ossie/**
 
+# Vendored Unity Catalog OpenAPI and vocabulary used by unity-catalog tests
+unity-catalog/fixtures/vendor/**
+# Same vendored OpenAPI document, packaged so an installed wheel can validate
+unity-catalog/python/src/ossie_unity_catalog/vendor/**
+
 # Git and IDE
 .git/**
 .idea/**

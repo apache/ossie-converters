@@ -1,0 +1,261 @@
+<!--
+  Licensed to the Apache Software Foundation (ASF) under one
+  or more contributor license agreements.  See the NOTICE file
+  distributed with this work for additional information
+  regarding copyright ownership.  The ASF licenses this file
+  to you under the Apache License, Version 2.0 (the
+  "License"); you may not use this file except in compliance
+  with the License.  You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+  Unless required by applicable law or agreed to in writing,
+  software distributed under the License is distributed on an
+  "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+  KIND, either express or implied.  See the License for the
+  specific language governing permissions and limitations
+  under the License.
+-->
+
+# Apache Ossie converter for Unity Catalog Open Source
+
+This package converts Apache Ossie semantic models into
+[Unity Catalog Open Source](https://github.com/unitycatalog/unitycatalog)
+`v0.8.0` artifacts: catalog, schema, table, and metric-view payloads.
+
+The existing [`databricks/`](../databricks/README.md) converter compiles Ossie
+queries and Databricks metric views. This converter targets the open-source
+Unity Catalog REST APIs shipped in `v0.8.0`. It does not reuse the Databricks
+query compiler.
+
+Unity Catalog `/knowledge` (domains, pages, snippets, and Turtle) is not in
+OSS `v0.8.0`. Ontology and mapping conversion will follow once Unity Catalog
+releases those APIs.
+
+## Architecture
+
+```
+Ossie semantic model
+         │
+         ▼
+Rust converter library
+         │
+         ▼
+catalog payloads
+catalogs, schemas, tables, METRIC_VIEW YAML
+         │
+         ▼
+offline bundle  or  REST deploy
+```
+
+The Rust crate is the single converter implementation. The Python package and
+both CLIs call that library for parsing, conversion, validation, serialization,
+and deployment. Python translates arguments, results, warnings, and errors, and
+handles CLI presentation.
+
+## Mapping
+
+| Ossie | Unity Catalog OSS | Notes |
+|---|---|---|
+| Semantic model | Catalog + schema | Model name and version stay on catalog properties. Relationships stay on `ossie.relationships`. |
+| Dataset | Metric view source | The metric view reads the dataset `source` directly. A string source or a `kind: table` source is accepted; other source kinds are rejected. An `EXTERNAL` table is created only with `--include-dataset-tables`. A SQL `source` becomes a `VIEW`. |
+| Field | Metric-view dimension | Spark `version: "0.1"` members contain only `name` and `expr`. Descriptions stay on the metric-view columns. `display_name` and `extended_metadata` stay on the `ossie.fields` records and round-trip. |
+| Dataset metric | Metric view measure | Metric-view YAML uses Unity Catalog OSS / Spark `version: "0.1"`. |
+| Model metric | Model metric view | The view source and `view_dependencies` come from the datasets named in the metric expressions. |
+| Semantic relationship | Catalog property `ossie.relationships` | Join columns stay structured so names that contain `=` or `,` round-trip. |
+
+## Open source today and Databricks managed features
+
+| Capability | Unity Catalog OSS `v0.8.0` | Databricks managed |
+|---|---|---|
+| Catalogs, schemas, tables, comments | Yes, `api/all.yaml` | Yes |
+| Metric views | Yes, table type `METRIC_VIEW` | Yes, Databricks metric-view YAML `1.1` via `databricks/` |
+| Query compiler / wide-table SQL | Not in this package | `databricks/` |
+| Domains, pages, snippets, Turtle | Not in `v0.8.0` | Unity Ontology |
+
+## Layout
+
+The Rust crate is self-contained in `unity-catalog/rust/`. The Python package is
+a PyO3/maturin binding over that crate.
+
+```text
+unity-catalog/
+├── README.md
+├── python/          # pyproject.toml, thin binding, tests/, uv.lock
+├── rust/            # Cargo.toml, Cargo.lock, src/, tests/
+└── fixtures/        # shared inputs and case descriptors
+```
+
+`unity-catalog/rust/tests/fixtures.rs` runs every case in `fixtures/cases.yaml`
+against the Rust CLI.
+
+## Setup
+
+```bash
+git submodule update --init
+cd unity-catalog/python
+uv sync
+```
+
+Building the package compiles the Rust crate. A Rust toolchain is required.
+
+## Convert offline
+
+```bash
+uv run ossie-unity-catalog to-unity-catalog \
+  -i ../../ossie/compliance/wide_table/retail/retail_model.ossie.yaml \
+  -o /tmp/retail-uc \
+  --storage-location file:///tmp/ossie
+
+uv run ossie-unity-catalog from-unity-catalog \
+  -i /tmp/retail-uc \
+  -o /tmp/retail.ossie.yaml
+```
+
+`from-unity-catalog` defaults to `--source-mode governed`. Pass
+`--source-mode unpacked` to restore the underlying tables and expressions.
+
+The output directory contains `bundle.json`, OpenAPI payloads, and metric-view
+YAML.
+
+## Metric views and dataset sources
+
+Each dataset metric view sets `source` to the Ossie dataset `source`, the same
+choice the Databricks converter makes. Field expressions name columns of that
+source, including renamed columns such as `sql: o_id` for a field named
+`order_id`. The view therefore reads the table that already holds those
+columns. Model-scoped metrics use the source of each dataset named in the
+expression, and `view_dependencies` lists those same sources.
+
+Spark 4.2.0 reads metric-view `version: "0.1"` members with only `name` and
+`expr`. The converter writes that shape. Descriptions are stored on the
+metric-view columns and restored from there. Field `display_name` and
+`extended_metadata` are stored on the structured `ossie.fields` records and
+restored from those records. They are omitted from the records when the
+source field does not set them. Synonyms stay on dataset table properties.
+
+Every table column, including metric-view columns, carries a Spark
+`StructField` in `type_json`: `name`, `type`, `nullable`, and `metadata`.
+Metric-view payloads include at least one `view_dependencies` entry. If a
+table create fails, deploy deletes the catalog and schema that this deploy
+created, so the next run does not stop on a leftover catalog.
+
+## Dataset tables
+
+By default the converter does not create `EXTERNAL` Parquet tables for dataset
+sources. The source tables are assumed to already exist in Unity Catalog under
+the names the Ossie model uses, and the metric views read those tables.
+
+Pass `--include-dataset-tables` when those tables do not exist yet, for example
+in a sandbox, a demo, or an offline round trip. The flag is a fallback: it
+stubs an `EXTERNAL` table per dataset so deploy has a table payload to create.
+`--storage-location` applies only to those stub tables. Reverse conversion
+does not need the stubs, because dataset fields, sources, and keys are also
+stored on the metric-view properties.
+
+## Reverse source modes
+
+`from-unity-catalog --source-mode governed` is the default. The restored
+dataset `source` is the metric view itself
+(`<catalog>.<schema>.<metric_view_name>`), so Unity Catalog permissions,
+exposed columns, and the metric-view `filter` stay in force. Dimensions become
+identifier references to the exposed metric-view columns. A field that is not
+a metric-view dimension, such as a `SNOWFLAKE`-only expression omitted at
+export, keeps its dialect entries and does not get a fabricated portable
+`sql` that names a missing column. The converter warns `FIELD_UNEXPOSED`.
+Each metric always gets a `DATABRICKS` `MEASURE(source.<measure>)` entry,
+matching the `databricks/` converter and the Ossie dialect catalog. When the
+measure reads only exposed dimensions, the converter also writes portable
+`sql` in terms of those dimension names, including qualified inputs such as
+`SUM(source.amount)`. When a measure reads a column that is not exposed, the
+converter omits portable `sql`, keeps `MEASURE()`, and warns
+`METRIC_UNEXPOSED_INPUTS`. Measures with `window:` or `COUNT_IF(...)` stay
+non-portable the same way the `databricks/` converter treats them: portable
+`sql` is omitted, `MEASURE()` is kept, and the converter warns
+`METRIC_NOT_PORTABLE`. Governed mode does not wrap the source in
+`SELECT * ... WHERE`.
+
+`from-unity-catalog --source-mode unpacked` restores the underlying table or
+SQL for migration. A dataset metric-view `filter` is applied by rewriting the
+dataset `source` to `SELECT * FROM <source> WHERE <filter>`, or
+`SELECT * FROM (<source>) AS _mv WHERE <filter>` when the source is already a
+SQL query. The converter warns that the filter was applied through that
+`SELECT * ... WHERE` wrapper. Ossie `dataset.source` accepts a table name or a
+query, and the pinned validator accepts both forms. Re-export treats the
+wrapped `SELECT` as a SQL dataset source and emits a `VIEW`; it does not
+reconstruct metric-view `filter`. A model-scoped metric-view filter has no
+dataset source to wrap, so unpacked import warns and leaves the model metrics
+unchanged.
+
+The library reverse functions take the same `source_mode` argument.
+
+## Dialects, names, and keys
+
+At export, a metric-view expression uses portable `sql`, or a Spark-runnable
+dialect (`DATABRICKS` or `ANSI_SQL`). Any other dialect, such as `DAX`,
+`TABLEAU`, or `HOLISTICS_SQL`, is left out of the metric view with a warning.
+The converter does not copy that vendor text into `expr` and does not invent
+an expression from the member name. The original expression and dialect stay
+on the bundle. At import, a non-portable entry is restored under
+`nonportable_dialects` with its original dialect, never as portable `sql`.
+
+Two fields on the same dataset that normalize to the same Unity Catalog column
+name, such as `item id` and `item_id`, stop conversion. The error names both
+original field names.
+
+Primary keys and relationship join columns are stored as ordered structured
+data. Keys that contain `=` or `,`, such as `buyer=key` or `acct,id`,
+round-trip unchanged.
+
+## Spec validation
+
+`tests/test_spec_round_trip.py` converts every semantic model in this
+repository that currently passes the pinned `ossie/validation/validate.py`
+check, reverses the bundle through the Python binding in governed and unpacked
+mode, and runs `validate.py` again on each restored document. Unpacked reverse
+of the shared fixtures also checks that dataset sources and expressions
+round-trip. CI fails if the converter emits an Ossie document the pinned spec
+rejects.
+
+```bash
+uv run ossie-unity-catalog to-unity-catalog \
+  -i ../../ossie/compliance/wide_table/retail/retail_model.ossie.yaml \
+  -o /tmp/retail-uc \
+  --include-dataset-tables \
+  --storage-location file:///tmp/ossie
+```
+
+## Deploy to a local Unity Catalog server
+
+```bash
+export UC_TOKEN=...   # omit when the server runs without authorization
+uv run ossie-unity-catalog deploy -i /tmp/retail-uc --uri http://localhost:8080
+```
+
+`deploy` creates the catalog, schema, and tables.
+
+## Python
+
+```python
+from ossie_unity_catalog import convert_ossie_to_unity_catalog, convert_unity_catalog_to_ossie
+
+bundle = convert_ossie_to_unity_catalog("retail_model.ossie.yaml").value
+model = convert_unity_catalog_to_ossie(bundle, source_mode="governed").value
+unpacked = convert_unity_catalog_to_ossie(bundle, source_mode="unpacked").value
+```
+
+## Tests
+
+```bash
+uv run ruff check
+uv run ruff format --check
+uv run pytest
+cargo fmt --manifest-path ../rust/Cargo.toml --check
+cargo clippy --manifest-path ../rust/Cargo.toml --all-targets --locked -- -D warnings
+cargo test --manifest-path ../rust/Cargo.toml --locked
+```
+
+The suite converts the shared fixtures in `unity-catalog/fixtures/`, round-trips
+Ossie → Unity Catalog → Ossie, and validates payloads against the vendored
+Unity Catalog OSS `v0.8.0` `api/all.yaml`. Conversion validates those payloads
+in the shared Rust export path.

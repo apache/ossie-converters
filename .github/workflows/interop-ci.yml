@@ -50,6 +50,7 @@ on:
       - 'starburst/**'
       - 'tableau/**'
       - 'thoughtspot/**'
+      - 'unity-catalog/**'
       - 'wisdom/**'
       - 'wisdom-semantic-view/**'
       - 'linkml/**'
@@ -93,6 +94,7 @@ on:
       - 'starburst/**'
       - 'tableau/**'
       - 'thoughtspot/**'
+      - 'unity-catalog/**'
       - 'wisdom/**'
       - 'wisdom-semantic-view/**'
       - 'linkml/**'
@@ -147,6 +149,12 @@ jobs:
           version: '0.12.19'
           enable-cache: true
           cache-dependency-glob: '**/uv.lock'
+
+      # The Unity Catalog Python package compiles its Rust crate during uv sync.
+      - name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
 
       - name: Install harness dependencies
         run: uv sync --project interop --locked --group execution

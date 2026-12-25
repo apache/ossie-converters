@@ -1,0 +1,165 @@
+#
+# Licensed to the Apache Software Foundation (ASF) under one
+# or more contributor license agreements.  See the NOTICE file
+# distributed with this work for additional information
+# regarding copyright ownership.  The ASF licenses this file
+# to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance
+# with the License.  You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+#
+
+name: Converters Unity Catalog CI
+
+on:
+  push:
+    branches: [ "main" ]
+    paths:
+      - 'unity-catalog/**'
+      - 'ossie'
+      - '.github/workflows/converter-unity-catalog-ci.yml'
+  pull_request:
+    branches: [ "main" ]
+    paths:
+      - 'unity-catalog/**'
+      - 'ossie'
+      - '.github/workflows/converter-unity-catalog-ci.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.12", "3.13", "3.14"]
+
+    steps:
+      - name: Checkout project
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: true
+
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.12.19"
+
+      # GitHub-hosted runners ship rustup; install the stable toolchain with it
+      # instead of a third-party action that the repository action policy rejects.
+      - name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal --component rustfmt --component clippy
+          rustup default stable
+
+      - name: Sync dependencies
+        working-directory: unity-catalog/python
+        run: |
+          uv sync
+
+      - name: Lint
+        working-directory: unity-catalog/python
+        run: |
+          uv run ruff check
+          uv run ruff format --check
+
+      - name: Unit Tests
+        working-directory: unity-catalog/python
+        run: |
+          uv run pytest --ignore=tests/test_spec_round_trip.py --ignore=tests/test_packaging.py
+
+      - name: Validate round trips against the Ossie spec
+        working-directory: unity-catalog/python
+        run: |
+          uv run --with jsonschema --with pyyaml --with sqlglot pytest tests/test_spec_round_trip.py
+
+      - name: Smoke-test installed wheel
+        working-directory: unity-catalog/python
+        run: |
+          uv build --wheel --out-dir "$RUNNER_TEMP/unity-catalog-dist"
+          uv venv "$RUNNER_TEMP/unity-catalog-wheel"
+          uv pip install --python "$RUNNER_TEMP/unity-catalog-wheel/bin/python" "$RUNNER_TEMP"/unity-catalog-dist/*.whl
+          cd "$RUNNER_TEMP"
+          unity-catalog-wheel/bin/python -c "
+          from ossie_unity_catalog import convert_ossie_to_unity_catalog
+          model = {
+              'version': '0.3.0.dev0',
+              'name': 'minimal',
+              'datasets': [{
+                  'name': 'orders',
+                  'source': 'sales.public.orders',
+                  'fields': [{'name': 'order_id', 'expression': {'sql': 'order_id'}}],
+              }],
+          }
+          bundle = convert_ossie_to_unity_catalog(model).value
+          assert bundle['tables']
+          "
+          cp "$GITHUB_WORKSPACE/unity-catalog/fixtures/inputs/retail_model.ossie.yaml" "$RUNNER_TEMP/retail.yaml"
+          unity-catalog-wheel/bin/ossie-unity-catalog to-unity-catalog -i retail.yaml -o wheel-out --storage-location file:///tmp/ossie
+          test -s wheel-out/bundle.json
+          unity-catalog-wheel/bin/ossie-unity-catalog from-unity-catalog -i wheel-out -o wheel-round-trip.yaml
+          test -s wheel-round-trip.yaml
+
+      - name: Smoke-test installed sdist
+        working-directory: unity-catalog/python
+        run: |
+          uv build --sdist --out-dir "$RUNNER_TEMP/unity-catalog-sdist"
+          uv venv "$RUNNER_TEMP/unity-catalog-sdist-venv"
+          uv pip install --python "$RUNNER_TEMP/unity-catalog-sdist-venv/bin/python" "$RUNNER_TEMP"/unity-catalog-sdist/*.tar.gz
+          "$RUNNER_TEMP/unity-catalog-sdist-venv/bin/python" -c "
+          from ossie_unity_catalog import convert_ossie_to_unity_catalog
+          bundle = convert_ossie_to_unity_catalog({
+              'version': '0.3.0.dev0',
+              'name': 'minimal',
+              'datasets': [{
+                  'name': 'orders',
+                  'source': 'sales.public.orders',
+                  'fields': [{'name': 'order_id', 'expression': {'sql': 'order_id'}}],
+              }],
+          }).value
+          assert bundle['tables']
+          "
+
+  rust:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout project
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: true
+
+      - name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal --component rustfmt --component clippy
+          rustup default stable
+
+      - name: Format
+        working-directory: unity-catalog/rust
+        run: cargo fmt --check
+
+      - name: Clippy
+        working-directory: unity-catalog/rust
+        run: cargo clippy --all-targets --locked -- -D warnings
+
+      - name: Test
+        working-directory: unity-catalog/rust
+        run: cargo test --locked
+
+      - name: Build Rust converter
+        working-directory: unity-catalog/rust
+        run: cargo build --locked
