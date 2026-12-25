@@ -275,9 +275,10 @@ ANSI SQL a quoted name is case-sensitive, so `"AMOUNT"` is the field `amount` bu
 `"Amount"` is not.
 
 Apache Ossie **keys and join columns must name declared fields** (enforced by the spec's
-validator since apache/ossie#649). Export prefers an exact field name, then a unique
-case-insensitive match, before resolving an alias to its catalog column. An ambiguous
-reference drops the whole key or relationship with a warning. A Solid table may key or join on
+validator since apache/ossie#649). Export resolves keys, join columns and unquoted metric
+references to the first field declared under that case-insensitive name, then
+follows its alias to the catalog column. A later spelling cannot replace a
+dropped field. A Solid table may key or join on
 a column it does not list; import declares each such column as a field, with a warning,
 and marks it so export leaves it out again. On export, a primary key or relationship that
 names an undeclared field is dropped with a warning rather than pointing Solid at a

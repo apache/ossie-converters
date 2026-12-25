@@ -66,6 +66,7 @@ from .expressions import (
     SCOPED,
     UNPARSED,
     column_read,
+    column_reference,
     is_aggregate,
     is_column_reference,
     is_query,
@@ -257,18 +258,18 @@ def _convert_model(ossie, explicit_dialect, model_name):
         raise ConversionError(
             "Every dataset's source is a SQL query, and Solid's tables come from the "
             "warehouse catalog, so there is nothing to convert")
-    # Per dataset, the fields that are aliases for another column, as {field: (the
-    # column's name, its SQL text)}: keys, joins and metrics name the field, Solid the
-    # column.
+    # Per dataset, the first declaration of each case-folded name, its alias
+    # (catalog column and SQL text) if any, and fields dropped as unreadable.
     _require_some_sql(datasets, dropped, resolved_dialect)
-    aliases, unreadable = {}, {}
+    declared, aliases, unreadable = {}, {}, {}
     solid["tables"], by_table = [], {}
     for dataset in datasets:
         if dataset["name"] in dropped:
             continue
         # Relationships and metrics name a dataset's table by this too, through by_name.
         dataset["source"] = _solid_table_name(dataset)
-        table, aliases[dataset["name"]], unreadable[dataset["name"]] = _convert_dataset(
+        name = dataset["name"]
+        table, declared[name], aliases[name], unreadable[name] = _convert_dataset(
             dataset, resolved_dialect, recorded_dialect, marks_dimensions)
         first = by_table.get(table["name"].lower())
         if first is None:
@@ -294,7 +295,7 @@ def _convert_model(ossie, explicit_dialect, model_name):
         solid["metrics"] = metrics
     relationships = _convert_relationships(
         as_list(ossie.get("relationships"), "model: relationships"), by_name, dropped,
-        aliases, unreadable)
+        aliases, unreadable, declared)
     if relationships:
         solid["relationships"] = relationships
     for key in ("example_queries", "benchmark_questions"):
@@ -569,7 +570,6 @@ def _convert_dataset(dataset, dialect, recorded_dialect, marks_dimensions):
     ]
     results = [None] * len(fields)
     taken = {}
-    unreadable = set()
     for pass_aliases in (False, True):
         for idx, field in enumerate(fields):
             if is_alias[idx] != pass_aliases:
@@ -579,25 +579,38 @@ def _convert_dataset(dataset, dialect, recorded_dialect, marks_dimensions):
                     field, dialect, recorded_dialect, name, marks_dimensions, taken)
             except _Unreadable as e:
                 warn("field", str(e))
-                unreadable.add(field["name"])
                 continue
             results[idx] = result
             column = result[0]
             if not pass_aliases and column is not None:
                 taken.setdefault(column["name"].lower(), field["name"])
 
-    dimensions, facts, aliases = [], [], {}
+    # Resolve names in declaration order, not the two processing passes above.
+    # Like the validator's _field_by_fold, reserve even an unreadable first field.
+    dimensions, facts = [], []
+    declared, aliases, unreadable = {}, {}, {}
     for field, result in zip(fields, results):
+        field_name = field["name"]
+        key = field_name.casefold()
+        if key not in declared:
+            declared[key] = field_name
+            if result is None:
+                unreadable[key] = field_name
+            elif result[2]:
+                aliases[key] = result[2]
+        elif field_name.lower() != declared[key].lower() and key not in unreadable:
+            # Even a plain field can need a rewrite: maße and masse resolve
+            # together in Ossie but can be different physical columns.
+            first = declared[key]
+            aliases.setdefault(key, (first, column_reference(first, dialect)))
         if result is None:
             continue
-        column, is_dimension, alias = result
-        if alias:
-            aliases[field["name"]] = alias
+        column, is_dimension, _ = result
         if column is not None:
             (dimensions if is_dimension else facts).append(column)
 
     primary_key = string_list(dataset.get("primary_key"), f"dataset '{name}': primary_key")
-    columns, problems = _resolve_columns(primary_key, fields, aliases, unreadable)
+    columns, problems = _resolve_columns(primary_key, declared, aliases, unreadable)
     if problems:
         warn("dataset", f"'{name}': primary_key names "
                         f"{problems}, so the key was "
@@ -620,7 +633,7 @@ def _convert_dataset(dataset, dialect, recorded_dialect, marks_dimensions):
     # Unlike `dimensions`, Solid always emits `facts` -- as `[]` when a table has none.
     table["facts"] = facts
     _restore_extra(table, stash, "extra", f"dataset '{name}'")
-    return table, aliases, unreadable
+    return table, declared, aliases, unreadable
 
 
 class _Unreadable(Exception):
@@ -630,31 +643,16 @@ class _Unreadable(Exception):
     _convert_dataset)."""
 
 
-def _resolve_columns(names, fields, aliases, unreadable, prefix=""):
-    """Resolve declared fields before mapping aliases to catalog columns."""
-    declared = {}
-    for field in fields:
-        if isinstance(field, dict) and isinstance(field.get("name"), str):
-            name = field["name"]
-            declared.setdefault(name.casefold(), []).append(name)
-
-    columns, undeclared, dropped, ambiguous = [], [], [], []
+def _resolve_columns(names, declared, aliases, unreadable, prefix=""):
+    columns, undeclared, dropped = [], [], []
     for name in names:
-        matches = declared.get(name.casefold(), [])
-        if not matches:
+        key = name.casefold()
+        if key not in declared:
             undeclared.append(prefix + name)
-            continue
-        if name in matches:
-            field = name
-        elif len(matches) == 1:
-            field = matches[0]
-        else:
-            ambiguous.append(prefix + name)
-            continue
-        if field in unreadable:
+        elif key in unreadable:
             dropped.append(prefix + name)
         else:
-            columns.append(aliases[field][0] if field in aliases else name)
+            columns.append(aliases[key][0] if key in aliases else name)
 
     parts = []
     if undeclared:
@@ -664,9 +662,6 @@ def _resolve_columns(names, fields, aliases, unreadable, prefix=""):
         parts.append(f"{', '.join(dropped)}, which "
                      f"{'was' if len(dropped) == 1 else 'were'} dropped from the "
                      f"table")
-    if ambiguous:
-        parts.append(f"{', '.join(ambiguous)}, which "
-                     f"{'is' if len(ambiguous) == 1 else 'are'} ambiguous ignoring case")
     return columns, "; and ".join(parts)
 
 
@@ -955,10 +950,7 @@ def _solid_name(name, stash, scope, label):
     return name
 
 
-def _convert_relationships(relationships, by_name, dropped=frozenset(), aliases=None,
-                           unreadable=None):
-    aliases = aliases or {}
-    unreadable = unreadable or {}
+def _convert_relationships(relationships, by_name, dropped, aliases, unreadable, declared):
     converted = []
     for relationship in relationships:
         if not isinstance(relationship, dict):
@@ -992,11 +984,9 @@ def _convert_relationships(relationships, by_name, dropped=frozenset(), aliases=
                                  f"a SQL query Solid cannot hold, so it was dropped")
             continue
         source_columns, source_error = _resolve_columns(
-            source_columns, by_name[source].get("fields") or [],
-            aliases.get(source, {}), unreadable.get(source, ()), f"{source}.")
+            source_columns, declared[source], aliases[source], unreadable[source], f"{source}.")
         target_columns, target_error = _resolve_columns(
-            target_columns, by_name[target].get("fields") or [],
-            aliases.get(target, {}), unreadable.get(target, ()), f"{target}.")
+            target_columns, declared[target], aliases[target], unreadable[target], f"{target}.")
         if source_error or target_error:
             problems = "; and ".join(filter(None, (source_error, target_error)))
             warn("relationship", f"'{name}' joins on {problems}, so it was dropped")
@@ -1059,8 +1049,7 @@ def _convert_metrics(metrics, by_name, dialect, scope=None, taken=None,
     fields that are aliases for another column (see _convert_model); a metric reads the
     column."""
     aliases = aliases or {}
-    lost_fields = {d.lower(): {n.lower(): n for n in names}
-                   for d, names in (unreadable or {}).items()}
+    lost_fields = {d.lower(): names for d, names in (unreadable or {}).items()}
     renames = {d: {f: text for f, (_, text) in fields.items()}
                for d, fields in aliases.items()}
     dataset_names = list(by_name)
@@ -1120,6 +1109,9 @@ def _convert_metrics(metrics, by_name, dialect, scope=None, taken=None,
             warn("metric", f"'{label}' has no {dialect} expression; the {fallback} "
                            f"one was used")
 
+        # Check the original field references. An alias can read a physical
+        # column with the same name as a different, dropped field.
+        original = expression
         renamed_expression, status = rename_fields(expression, dialect, renames, scope)
         if status in (UNPARSED, AMBIGUOUS, SCOPED):
             warn("metric", f"'{label}' reads a field that is an alias for another "
@@ -1143,7 +1135,7 @@ def _convert_metrics(metrics, by_name, dialect, scope=None, taken=None,
             continue
         lost = sorted(
             f"{by_folded[d]}.{lost_fields[d][f]}"
-            for d, f in referenced_fields(expression, dialect, dataset_names, fields, scope)
+            for d, f in referenced_fields(original, dialect, dataset_names, fields, scope)
             if f in lost_fields.get(d, {}))
         if lost:
             warn("metric", f"'{label}' reads {', '.join(lost)}, which "

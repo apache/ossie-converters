@@ -1496,8 +1496,8 @@ def test_a_key_naming_an_alias_field_in_another_case_still_names_its_column():
 
 
 @pytest.mark.parametrize("reverse", [False, True])
-@pytest.mark.parametrize("ref,expected", [("masse", "price"), ("maße", "tax"), ("MASSE", None)])
-def test_key_and_both_join_endpoints_resolve_aliases_before_folding(reverse, ref, expected):
+@pytest.mark.parametrize("ref", ["masse", "maße", "MASSE"])
+def test_key_and_both_join_endpoints_use_the_first_declaration(reverse, ref):
     doc = _keyed_model(primary_key=["id", ref])
     fields = doc["datasets"][0]["fields"]
     fields.extend([
@@ -1510,16 +1510,110 @@ def test_key_and_both_join_endpoints_resolve_aliases_before_folding(reverse, ref
     solid, messages = convert_quietly(convert_ossie_to_solid, yaml.safe_dump(doc))
     model = solid_model_of(solid)
     table = model["tables"][0]
+    expected = "tax" if reverse else "price"
+    assert table["primary_key"] == "id, " + expected
+    assert model["relationships"][0]["join_keys"] == {
+        "left": ["manager_id", expected], "right": ["id", expected]}
+    assert not any("ambiguous" in w for w in messages)
+
+
+@pytest.mark.parametrize("names,ref", [
+    (("cust", "Cust"), "cust"),
+    (("maße", "masse"), "MASSE"),
+])
+@pytest.mark.parametrize("reverse", [False, True])
+def test_keys_and_both_metric_scopes_read_the_same_alias(names, ref, reverse):
+    doc = _alias_model()
+    orders = doc["datasets"][0]
+    orders["fields"][1:] = [
+        {"name": name, "datatype": "Integer", "expression": _ansi(column)}
+        for name, column in zip(names, ("legacy_id", "customer_id"))
+    ]
+    if reverse:
+        orders["fields"].reverse()
+    orders["primary_key"] = [ref]
+    doc["relationships"][0]["from_columns"] = [ref]
+    orders["metrics"][0]["expression"] = _ansi(f"COUNT(DISTINCT {ref})")
+    doc["metrics"][0]["expression"] = _ansi(f"COUNT(DISTINCT orders.{ref})")
+    model, _ = _export(doc)
+    column = "customer_id" if reverse else "legacy_id"
+    assert model["tables"][0]["primary_key"] == column
+    assert model["relationships"][0]["join_keys"]["left"] == [column]
+    assert {m["name"]: m["expression"] for m in model["metrics"]} == {
+        "buyers": f"COUNT(DISTINCT {column})", "buyers_here": f"COUNT(DISTINCT {column})"}
+
+
+@pytest.mark.parametrize("names,ref", [
+    (("customer_id", "Customer_ID"), "CUSTOMER_ID"),
+    (("cust", "CUST"), "Cust"),
+])
+def test_matching_fields_reading_the_same_column_keep_the_key_and_join(names, ref):
+    doc = _keyed_model(primary_key=[ref], from_columns=[ref])
+    doc["datasets"][0]["fields"].extend(
+        {"name": name, "datatype": "Integer", "expression": _ansi("customer_id")}
+        for name in names)
+    model, messages = _export(doc)
+    assert model["tables"][0]["primary_key"].lower() == "customer_id"
+    assert model["relationships"][0]["join_keys"]["left"][0].lower() == "customer_id"
+    assert not any("ambiguous" in w for w in messages)
+
+
+@pytest.mark.parametrize("first,second,expected", [
+    ("cust", "other_id", "cust"),
+    ("cust", "amount + 1", "cust"),
+    ("customer_id", "amount + 1", "customer_id"),
+    ("amount + 1", "customer_id", None),
+])
+def test_shadowed_fields_do_not_change_metric_or_key_resolution(first, second, expected):
+    doc = _alias_model()
+    orders = doc["datasets"][0]
+    orders["primary_key"] = ["Cust"]
+    orders["fields"][1]["expression"] = _ansi(first)
+    orders["fields"].append({"name": "Cust", "datatype": "Integer", "expression": _ansi(second)})
+    model, messages = _export(doc)
     if expected is None:
-        assert "primary_key" not in table
+        assert "primary_key" not in model["tables"][0]
         assert "relationships" not in model
-        assert any("primary_key" in w and "MASSE" in w and "ambiguous" in w for w in messages)
-        assert any("manager" in w and "employees.MASSE" in w and "ambiguous" in w for w in messages)
+        assert "metrics" not in model
+        assert any("orders.cust" in w and "metric was dropped" in w for w in messages)
     else:
-        assert table["primary_key"] == "id, " + expected
-        assert model["relationships"][0]["join_keys"] == {
-            "left": ["manager_id", expected], "right": ["id", "tax"]}
-        assert not any("ambiguous" in w for w in messages)
+        assert model["tables"][0]["primary_key"].lower() == expected
+        assert model["relationships"][0]["join_keys"]["left"] == [expected]
+        assert [m["expression"] for m in model["metrics"]] == [f"COUNT(DISTINCT {expected})"] * 2
+
+
+def test_metric_resolves_the_field_before_checking_for_dropped_columns():
+    doc = _alias_model()
+    doc["datasets"][0]["fields"].append(
+        {"name": "customer_id", "datatype": "Integer", "expression": _ansi("id + 1")})
+    model, _ = _export(doc)
+    assert [m["expression"] for m in model["metrics"]] == ["COUNT(DISTINCT customer_id)"] * 2
+
+
+@pytest.mark.parametrize("first,second", [("maße", "masse"), ("masse", "maße")])
+@pytest.mark.parametrize("sql", ["plain", "computed", "alias"])
+def test_unicode_field_resolution_agrees_across_keys_and_formulas(first, second, sql):
+    doc = _alias_model()
+    orders = doc["datasets"][0]
+    column = {"plain": first, "computed": "a + 1", "alias": "legacy_id"}[sql]
+    orders["fields"][1:] = [
+        {"name": first, "datatype": "Integer", "expression": _ansi(column)},
+        {"name": second, "datatype": "Integer", "expression": _ansi("other_id")},
+    ]
+    orders["primary_key"] = [second]
+    doc["relationships"][0]["from_columns"] = [second]
+    orders["metrics"][0]["expression"] = _ansi(f"MAX({second})")
+    doc["metrics"][0]["expression"] = _ansi(f"MAX(orders.{second})")
+    model, _ = _export(doc)
+    if sql == "computed":
+        assert "primary_key" not in model["tables"][0]
+        assert "relationships" not in model
+        assert "metrics" not in model
+    else:
+        assert model["tables"][0]["primary_key"] == column
+        assert model["relationships"][0]["join_keys"]["left"] == [column]
+        sql_name = '"maße"' if column == "maße" else column
+        assert [m["expression"] for m in model["metrics"]] == [f"MAX({sql_name})"] * 2
 
 
 @pytest.mark.parametrize("other", ["tax", "tax + 1"])
@@ -1536,8 +1630,8 @@ def test_plain_field_wins_over_a_folded_alias_even_when_the_alias_was_dropped(ot
 
 
 @pytest.mark.parametrize("reverse", [False, True])
-@pytest.mark.parametrize("name,expected", [("masse", "price"), ("maße", "tax")])
-def test_alias_resolution_is_local_to_each_table_after_roundtrip(reverse, name, expected):
+@pytest.mark.parametrize("name", ["masse", "maße"])
+def test_alias_resolution_is_local_to_each_table_after_roundtrip(reverse, name):
     doc = _alias_model()
     doc.pop("metrics")
     left, right = doc["datasets"]
@@ -1556,7 +1650,8 @@ def test_alias_resolution_is_local_to_each_table_after_roundtrip(reverse, name, 
     first, _ = convert_quietly(convert_ossie_to_solid, yaml.safe_dump(doc))
     imported, _ = convert_quietly(convert_solid_to_ossie, first)
     second, _ = convert_quietly(convert_ossie_to_solid, imported)
-    target = "buyer_id" if name == "masse" else "region"
+    expected = "tax" if reverse else "price"
+    target = "buyer_id" if reverse else "region"
     for text in (first, second):
         model = solid_model_of(text)
         assert [t["primary_key"] for t in model["tables"]] == [expected, target]
