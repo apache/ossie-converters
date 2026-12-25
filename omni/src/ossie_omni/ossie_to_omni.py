@@ -47,6 +47,9 @@ from ._common import (
     ossie_expr_refs_to_omni,
     parse_source,
     pick_expression,
+    pick_expression_with_dialect,
+    sql_string_pattern,
+    sql_text_pattern,
     read_stash,
     require_str,
     safe_relative_path,
@@ -96,7 +99,6 @@ def _non_measure_window_arg(head, views, metric_names):
     """Why a window function's arguments are not all metrics, or None when they are.
     Omni reads a window measure's sql as a function over other measures, so only
     view-qualified metric names (or no argument, as in `RANK()`) map to `window:`."""
-    head = re.sub(r"'(?:''|[^'])*'", "''", head)  # string literals are not names
     if re.search(r"\(\s*\*\s*\)", head):
         return "'*' counts rows, not a measure"
     for m in _DOTTED_REF_RE.finditer(head):
@@ -591,14 +593,14 @@ def _build_topic(model, base_vname, view_names, relationships):
     return topic
 
 
-def _dataset_metric_expression(expr, dims, scope):
+def _dataset_metric_expression(expr, dims, scope, dialect):
     """Bind unqualified declared fields to Omni dimensions, not source columns.
 
     Preserve SQL strings, comments and temporal syntax. Quoted field names are
     resolved before sanitization just like their unquoted counterparts.
     """
     identifier = r'(?:"(?:""|[^"])*"|[A-Za-z_]\w*)'
-    string = r"'(?:''|[^'])*'"
+    string = sql_string_pattern(dialect)
     trivia = r"(?:\s|--[^\n]*|/\*.*?\*/)*"
     typed_literal = rf"(?i:DATE|TIME|TIMESTAMP)\b{trivia}{string}"
     extract_prefix = rf"(?i:EXTRACT)\b{trivia}\({trivia}(?:{identifier}|{string}){trivia}(?i:FROM)\b"
@@ -660,13 +662,15 @@ def _convert_metric(metric, resolve_base, view_names, dims_by_view, dialect,
         _apply_metric_metadata(metric, measure)
         return own_view or stash.get("view") or resolve_base(), mname, measure
 
-    expr = pick_expression(metric.get("expression"), dialect, scope=scope)
+    expr, selected = pick_expression_with_dialect(metric.get("expression"), dialect, scope=scope)
     if expr is None:
         _warn(scope, "no usable SQL expression; dropping metric")
         return None
     sanitized_views = set(view_names.values())
     window = None
-    split = split_over(expr)
+    text = sql_text_pattern(selected)
+    masked = text.sub(lambda m: " " * len(m[0]), expr)
+    split = split_over(expr, masked)
     if split:
         head, body = split
         try:
@@ -674,7 +678,8 @@ def _convert_metric(metric, resolve_base, view_names, dims_by_view, dialect,
                       if own_view else None)
             window = over_to_window(body, own_view, sanitized_views, function_name(head),
                                     fields)
-            reason = _non_measure_window_arg(head, sanitized_views, metric_names or set())
+            reason = _non_measure_window_arg(text.sub(" ", head), sanitized_views,
+                                             metric_names or set())
             if reason:
                 window = None
                 raise WindowUnmappable(f"Omni window sql must reference measures, but {reason}")
@@ -682,15 +687,15 @@ def _convert_metric(metric, resolve_base, view_names, dims_by_view, dialect,
         except WindowUnmappable as exc:
             _warn(scope, f"window not mapped to Omni window parameters ({exc}); "
                          f"emitted as raw SQL")
-    elif re.search(r"\bOVER\s*\(", expr, re.IGNORECASE):
+    elif re.search(r"\bOVER\s*\(", masked, re.IGNORECASE):
         _warn(scope, "window is not a trailing OVER clause on one function call; "
                      "emitted as raw SQL, not Omni window parameters")
     if own_view:
-        expr = _dataset_metric_expression(expr, dims_by_view[own_view], scope)
+        expr = _dataset_metric_expression(expr, dims_by_view[own_view], scope, selected)
 
     referenced = {
         m.group(1)
-        for m in _DOTTED_REF_RE.finditer(expr)
+        for m in _DOTTED_REF_RE.finditer(text.sub(" ", expr))
         if m.group(1) in sanitized_views
     }
 
@@ -701,9 +706,9 @@ def _convert_metric(metric, resolve_base, view_names, dims_by_view, dialect,
         homes = referenced or {f.split(".")[0] for f in window.get("partition_by", [])} | {
             e["field"].split(".")[0] for e in window.get("order_by", [])}
         target = next(iter(homes)) if len(homes) == 1 else None
-        measure = {"sql": ossie_expr_refs_to_omni(expr, sanitized_views), "window": window}
+        measure = {"sql": ossie_expr_refs_to_omni(expr, sanitized_views, text), "window": window}
     m = None if window is not None else _AGG_CALL_RE.match(expr)
-    if m and _balanced(m.group(2)):
+    if m and _balanced(text.sub(" ", m.group(2))):
         func, inner = m.group(1).upper(), m.group(2).strip()
         distinct = re.match(r"(?i)^DISTINCT\s+(.+)$", inner, re.DOTALL)
         if func == "COUNT" and distinct:
@@ -728,7 +733,7 @@ def _convert_metric(metric, resolve_base, view_names, dims_by_view, dialect,
                 measure = {"sql": inner, "aggregate_type": agg}
                 target = None
             elif len(referenced) == 1:
-                measure = {"sql": ossie_expr_refs_to_omni(inner, sanitized_views),
+                measure = {"sql": ossie_expr_refs_to_omni(inner, sanitized_views, text),
                            "aggregate_type": agg}
                 target = next(iter(referenced))
 
@@ -736,7 +741,7 @@ def _convert_metric(metric, resolve_base, view_names, dims_by_view, dialect,
         # Anything else (a ratio, a multi-view aggregate, window SQL) becomes a
         # raw-SQL measure; `view.col` references switch to `${view.col}` form.
         target = next(iter(referenced)) if len(referenced) == 1 else None
-        measure = {"sql": ossie_expr_refs_to_omni(expr, sanitized_views)}
+        measure = {"sql": ossie_expr_refs_to_omni(expr, sanitized_views, text)}
         if len(referenced) > 1:
             _warn(scope, f"expression spans views {sorted(referenced)}; emitted as a "
                          f"raw-SQL measure on the base view -- verify the join path")

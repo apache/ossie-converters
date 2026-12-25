@@ -355,6 +355,23 @@ def test_multiple_roots_require_base_view():
         export(ossie)
 
 
+@pytest.mark.parametrize("literal", [
+    "orders.amount", "orders.unknown", "Joe''s orders.amount", "orders.amount)",
+    "users.id", "example.com",
+])
+def test_dotted_literal_does_not_choose_a_view_or_become_a_reference(literal):
+    sql = f"SUM(CASE WHEN users.code = '{literal}' THEN users.id ELSE 0 END)"
+    files = export(minimal(datasets=[
+        {"name": "orders", "source": "sch.orders", "fields": [_field("amount")]},
+        {"name": "users", "source": "sch.users", "fields": [_field("id"), _field("code")]},
+    ], metrics=[{"name": "total", "expression": {"sql": sql}}]), base_view="orders")
+    assert "measures" not in parse(files["views/orders.view.yaml"])
+    assert parse(files["views/users.view.yaml"])["measures"]["total"] == {
+        "sql": "CASE WHEN ${users.code} = '" + literal + "' THEN ${users.id} ELSE 0 END",
+        "aggregate_type": "sum",
+    }
+
+
 def test_metric_aggregate_becomes_structured_measure():
     files = export(minimal(metrics=[
         {"name": "total", "expression": {"nonportable_dialects": [
@@ -696,3 +713,36 @@ def test_stashed_null_path_falls_back_to_canonical(where):
         text = dump_yaml(document)
         expected = "views/orders.view.yaml"
     assert expected in export(text)
+
+
+@pytest.mark.parametrize("dialect,literal", [
+    ("SNOWFLAKE", r"Joe\'s orders.amount)"),
+    ("BIGQUERY", r"Joe\'s orders.amount"),
+    ("DATABRICKS", r"Joe\'s orders.amount"),
+    ("SNOWFLAKE", r"orders.amount\\"),
+    ("ANSI_SQL", "orders.amount\\"),
+])
+def test_measure_uses_selected_expression_escapes(dialect, literal):
+    sql = f"SUM(CASE WHEN '{literal}' = users.code THEN users.id ELSE 0 END)"
+    expression = {"nonportable_dialects": [{"dialect": dialect, "expression": sql}]}
+    files = export(minimal(datasets=[
+        {"name": "orders", "source": "sch.orders", "fields": [_field("amount")]},
+        {"name": "users", "source": "sch.users", "fields": [_field("id"), _field("code")]},
+    ], metrics=[{"name": "total", "expression": expression}]), base_view="orders",
+        dialect="SNOWFLAKE" if dialect == "ANSI_SQL" else dialect)
+    assert "measures" not in parse(files["views/orders.view.yaml"])
+    assert parse(files["views/users.view.yaml"])["measures"]["total"] == {
+        "sql": f"CASE WHEN '{literal}' = ${{users.code}} THEN ${{users.id}} ELSE 0 END",
+        "aggregate_type": "sum",
+    }
+
+
+def test_dataset_metric_preserves_escaped_literal():
+    sql = r"SUM(CASE WHEN 'Joe\'s orders.amount' = code THEN amount ELSE 0 END)"
+    files = export(minimal(datasets=[{
+        "name": "orders", "source": "sch.orders", "fields": [_field("amount"), _field("code")],
+        "metrics": [{"name": "total", "expression": {"nonportable_dialects": [
+            {"dialect": "SNOWFLAKE", "expression": sql}]}}],
+    }]), dialect="SNOWFLAKE")
+    assert parse(files["views/orders.view.yaml"])["measures"]["total"]["sql"] == (
+        r"CASE WHEN 'Joe\'s orders.amount' = ${code} THEN ${amount} ELSE 0 END")

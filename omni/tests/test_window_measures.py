@@ -376,3 +376,14 @@ def test_window_measure_without_window_parameters_is_unchanged():
     model, warns = to_ossie(omni_files(plain={"sql": f"AVG(${{{BASE}}})"}))
     assert expr_of(metric(model, "plain")) == f"AVG({BASE})"
     assert not warns
+
+
+def test_window_comment_is_neither_a_dimension_nor_a_closing_parenthesis():
+    model, _ = to_ossie(omni_files())
+    model["metrics"].append({"name": "running", "expression": {
+        "sql": f"SUM({BASE} /* ) order_items.status */) OVER (ORDER BY order_items.id)"}})
+    view, notes = back_to_omni(model)
+    measure = view["measures"]["running"]
+    assert not notes
+    assert measure["window"]["order_by"][0]["field"] == "order_items.id"
+    assert measure["sql"] == f"SUM(${{{BASE}}} /* ) order_items.status */)"
