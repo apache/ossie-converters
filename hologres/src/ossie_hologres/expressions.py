@@ -45,11 +45,12 @@ def parse(sql: str, where: str, *, metric: bool) -> exp.Expression:
             raise ValueError(f"{where}: star is only supported in COUNT(*)")
         if isinstance(node, (exp.Query, exp.Subquery, exp.Window, exp.Filter, exp.Alias,
                              exp.DDL, exp.DML, exp.Command, exp.Parameter, exp.Placeholder,
-                             exp.Order, exp.Rand, exp.ExplodingGenerateSeries, exp.Unnest)):
+                             exp.Order, exp.Rand, exp.ExplodingGenerateSeries, exp.Unnest,
+                             exp.Explode, exp.Anonymous)):
             raise ValueError(f"{where}: unsupported {node.key}")
         if isinstance(node, exp.Column) and (node.db or node.catalog):
             raise ValueError(f"{where}: expected a column or alias.column")
-    if metric and tree.expressions:
+    if metric and (tree.this is None or tree.expressions):
         raise ValueError(f"{where}: expected one aggregate argument")
     return tree
 
@@ -73,3 +74,25 @@ def import_expression(sql: str, alias: str, name: str, *, metric: bool) -> dict:
     if all(isinstance(node, portable) for node in tree.walk()):
         return {"sql": text}
     return {"nonportable_dialects": [{"dialect": "POSTGRES", "expression": text}]}
+
+
+def select_sql(expression, where: str) -> str:
+    dialects = {d.dialect.upper(): d.expression for d in expression.nonportable_dialects or []}
+    sql = dialects.get("POSTGRES") or expression.sql or dialects.get("ANSI_SQL")
+    if not sql:
+        raise ValueError(f"{where}: expected POSTGRES, portable sql or ANSI_SQL")
+    return sql
+
+
+def qualify(col: exp.Column, alias: str) -> None:
+    col.set("table", exp.to_identifier(alias, quoted=alias.lower() != alias or not alias.isidentifier()))
+
+
+def field_expression(field, alias: str) -> exp.Expression:
+    where = f"{alias}.{field.name}"
+    tree = parse(select_sql(field.expression, where), where, metric=False)
+    for col in tree.find_all(exp.Column):
+        if col.table and col.table.casefold() != alias.casefold():
+            raise ValueError(f"{where}: unexpected table alias {col.table!r}")
+        qualify(col, alias)
+    return tree

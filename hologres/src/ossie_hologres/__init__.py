@@ -18,5 +18,6 @@
 """Offline Hologres Semantic View conversion."""
 
 from .hologres_to_ossie import hologres_to_ossie
+from .ossie_to_hologres import ossie_to_hologres
 
-__all__ = ["hologres_to_ossie"]
+__all__ = ["hologres_to_ossie", "ossie_to_hologres"]
