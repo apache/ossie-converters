@@ -49,6 +49,10 @@ ossie-semantido ossie-to-semantido \
     -i [model].ossie.yaml -o generated_model_[model name].py
 ```
 
+Use `from` for the source dataset of a relationship in Ossie YAML.
+`from_dataset` is the Python attribute. On invalid input, `ossie-to-semantido`
+reports the file and error on stderr and exits with status 2 before writing output.
+
 ## Mapping
 
 | semantido                                 | Ossie                             | Notes                                                |

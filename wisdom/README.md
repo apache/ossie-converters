@@ -31,6 +31,10 @@ ossie-wisdom wisdom-to-ossie -i domain-export.json -o semantic_model.yaml
 ossie-wisdom ossie-to-wisdom -i semantic_model.yaml -o domain-export.json
 ```
 
+Use `from` for the source dataset of a relationship in Ossie YAML.
+`from_dataset` is the Python attribute. On invalid input, `ossie-to-wisdom`
+reports the file and error on stderr and exits with status 1 before writing output.
+
 Conversion warnings (information loss) are printed to stderr; the output YAML validates
 against the [Ossie JSON Schema](https://github.com/apache/ossie/blob/main/core-spec/ossie-schema.json):
 

@@ -19,9 +19,11 @@
 
 import argparse
 import sys
+from pathlib import Path
 
 import yaml
 from ossie import OssieSemanticModel
+from pydantic import ValidationError
 
 from ossie_semantido.loaders import load_from_module
 from ossie_semantido.ossie_to_semantido import ossie_to_semantido_source
@@ -43,9 +45,36 @@ def _cmd_semantido_to_ossie(args: argparse.Namespace) -> None:
         handle.write(result.output.to_ossie_yaml())
 
 
+def _read_model(path: Path) -> OssieSemanticModel:
+    try:
+        raw = yaml.safe_load(path.read_text(encoding="utf-8"))
+    except (KeyError, AttributeError, IndexError) as exc:
+        # PyYAML can raise these for malformed boolean, timestamp, or numeric tags.
+        print(f"Error: cannot read {path}: invalid tagged scalar", file=sys.stderr)
+        raise SystemExit(2) from exc
+    except (OSError, yaml.YAMLError, ValueError) as exc:
+        print(f"Error: cannot read {path}: {exc}", file=sys.stderr)
+        raise SystemExit(2) from exc
+    try:
+        return OssieSemanticModel.model_validate(raw, by_alias=True, by_name=False)
+    except ValidationError as exc:
+        errors = exc.errors(include_input=False, include_url=False)
+        loc, message = errors[0]["loc"], errors[0]["msg"]
+        if len(loc) > 3 and loc[0] == "datasets" and loc[2] == "source":
+            for error in errors:
+                detail = error["loc"]
+                if detail[:3] == loc[:3] and len(detail) > 4:
+                    loc, message = loc[:3] + detail[4:], error["msg"]
+                    break
+            else:
+                loc, message = loc[:3], "expected a non-empty string or a table source"
+        location = ".".join(map(str, loc)) or "document"
+        print(f"Error: {path}: {location}: {message}", file=sys.stderr)
+        raise SystemExit(2) from exc
+
+
 def _cmd_ossie_to_semantido(args: argparse.Namespace) -> None:
-    with open(args.input, "r", encoding="utf-8") as handle:
-        document = OssieSemanticModel.model_validate(yaml.safe_load(handle))
+    document = _read_model(Path(args.input))
     result = ossie_to_semantido_source(document)
     _report_issues(result.issues)
     with open(args.output, "w", encoding="utf-8") as handle:
