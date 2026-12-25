@@ -185,6 +185,7 @@ export.
 | Display metadata          | Field / Metric `display_name`, `description`   | Model / Dimension / Measure / Relation `name`, `description`             |
 | Categorization            | Field `label`                                  | _Not supported._                                                         |
 | AI context                | `ai_context`                                   | _Not supported._                                                         |
+| Extended metadata         | `extended_metadata` (excluding `hidden`)       | _Not supported._                                                         |
 | Custom extension          | `nonportable_extensions`                            | _Not supported._                                                         |
 | Cross-dataset reference   | `dataset.field` qualifier                      | `${relation.dimension}` qualifier                                        |
 | Time role                 | Dimension `is_time`, temporal `datatype`       | Temporal `type`; _Additional time metadata not supported._               |
