@@ -33,37 +33,45 @@ Both conversion directions are supported:
 
 ## Installation
 
-```bash
-pip install apache-ossie-dbt
-```
-
-Or with uv:
+The converter and its pinned `apache-ossie` dependency are not yet published to
+PyPI. Install from a checkout with the Ossie submodule initialized:
 
 ```bash
-uv add apache-ossie-dbt
+git clone --recurse-submodules https://github.com/apache/ossie-converters.git
+cd ossie-converters/dbt
+uv sync
 ```
+
+Run the CLI with `uv run ossie-dbt ...` from this directory. The source override
+in `pyproject.toml` resolves `apache-ossie` from `../ossie/python`.
 
 ## CLI usage
 
 ### dbt → Apache Ossie
 
-Generate `semantic_manifest.json` from your dbt project first:
+Run this in your dbt project first, using your dbt CLI:
 
 ```bash
 dbt parse
 # output: target/semantic_manifest.json
 ```
 
-Then convert to Ossie YAML:
+Check `dbt --version` to identify the runtime. The dbt platform CLI has its own
+version numbering; that number does not identify a local dbt v2 engine.
+
+Then, from this converter's `dbt/` directory, convert the generated artifact to
+Ossie YAML:
 
 ```bash
-ossie-dbt msi-to-ossie -i target/semantic_manifest.json -o semantic_model.yaml
+uv run ossie-dbt msi-to-ossie \
+  -i /path/to/dbt/project/target/semantic_manifest.json -o semantic_model.yaml
 ```
 
 By default the Ossie semantic model is named `semantic_model`. Override it with `--model-name`:
 
 ```bash
-ossie-dbt msi-to-ossie -i target/semantic_manifest.json -o semantic_model.yaml --model-name my_project
+uv run ossie-dbt msi-to-ossie \
+  -i /path/to/dbt/project/target/semantic_manifest.json -o semantic_model.yaml --model-name my_project
 ```
 
 The Ossie output contains one model at the document root (`name`, `datasets`,
@@ -74,10 +82,61 @@ model becomes an Ossie dataset; dbt manifests can still contain multiple
 
 Conversion issues (e.g. dropped CONVERSION or PRIVATE metrics) are printed as warnings to stderr. The output file is still written.
 
+### Publishing to a Snowflake semantic view
+
+The converter emits the current Ossie development format, `0.3.0.dev0`.
+Snowflake's `SYSTEM$CREATE_SEMANTIC_VIEW_FROM_OSSIE_YAML` currently accepts
+`0.1.1`, so passing this output directly to that procedure raises an unsupported
+version error. Changing only the version string is insufficient: the expression
+and extension formats also differ.
+
+Use the existing Snowflake converter to produce Snowflake-native YAML. From the
+repository root, with your dbt project's `semantic_manifest.json` already generated:
+
+```bash
+uv run --project dbt ossie-dbt msi-to-ossie \
+  -i /path/to/dbt/project/target/semantic_manifest.json -o model.ossie.yaml
+uv run --project snowflake ossie-snowflake ossie-to-snowflake \
+  -i model.ossie.yaml -o model.snowflake.yaml
+```
+
+Load the contents of `model.snowflake.yaml` with
+`SYSTEM$CREATE_SEMANTIC_VIEW_FROM_YAML`, which accepts Snowflake-native YAML:
+
+```sql
+CALL SYSTEM$CREATE_SEMANTIC_VIEW_FROM_YAML(
+  'MY_DB.MY_SCHEMA',
+  $$
+  # Paste the contents of model.snowflake.yaml here.
+  $$,
+  TRUE
+);
+```
+
+The `TRUE` argument verifies the specification without creating an object. Run
+the call without that argument to create the semantic view. The target schema
+and referenced source tables must exist, with the required privileges.
+
+This path was exercised with **dbt v2.0.20** and **Snowflake 10.44.109** using
+the [dbt v2 fixture](tests/fixtures/dbt_v2). It covers the new model-embedded
+Semantic Layer YAML format, metric-only source columns, a renamed primary entity,
+distinct counts, conditional sums and a derived metric. The converter consumes
+the generated `semantic_manifest.json`, not the authoring YAML. dbt's own
+`osi_document.json` is a separate artifact and is not the output of this converter.
+
+Review conversion warnings: features and metadata unsupported by the destination
+can be omitted. This route does not promise lossless interchange of all dbt
+Semantic Layer features.
+
+References: [dbt versions](https://docs.getdbt.com/docs/dbt-versions),
+[new Semantic Layer YAML](https://docs.getdbt.com/docs/build/latest-metrics-spec),
+[Snowflake Ossie loader](https://docs.snowflake.com/en/sql-reference/stored-procedures/system_create_semantic_view_from_ossie_yaml),
+[Snowflake native YAML loader](https://docs.snowflake.com/en/sql-reference/stored-procedures/system_create_semantic_view_from_yaml).
+
 ### Apache Ossie → dbt
 
 ```bash
-ossie-dbt ossie-to-msi -i semantic_model.yaml -o semantic_manifest.json
+uv run ossie-dbt ossie-to-msi -i semantic_model.yaml -o semantic_manifest.json
 ```
 
 By default, the exporter writes the full manifest even when it warns that a
@@ -91,9 +150,9 @@ the entire manifest or change the Python API.
 ### Help
 
 ```bash
-ossie-dbt --help
-ossie-dbt msi-to-ossie --help
-ossie-dbt ossie-to-msi --help
+uv run ossie-dbt --help
+uv run ossie-dbt msi-to-ossie --help
+uv run ossie-dbt ossie-to-msi --help
 ```
 
 ## Python API
