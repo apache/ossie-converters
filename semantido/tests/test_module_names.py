@@ -18,13 +18,18 @@
 
 """Generated models must not shadow imports used by other models."""
 
+import ast
+
 import pytest
 import semantido
 from sqlalchemy import create_engine, select
 from sqlalchemy.orm import DeclarativeBase
 
 from ossie import OssieSemanticModel
-from ossie_semantido.ossie_to_semantido import ossie_to_semantido_source
+from ossie_semantido.ossie_to_semantido import (
+    _IMPORTED_NAMES,
+    ossie_to_semantido_source,
+)
 
 
 @pytest.mark.parametrize("reverse", [False, True])
@@ -63,3 +68,66 @@ def test_model_names_leave_imports_available(monkeypatch, reverse, name, symbol)
             table = Base.metadata.tables[dataset["source"]]
             connection.execute(table.insert().values(id=1, note=dataset["name"]))
             assert connection.execute(select(table.c.note)).scalar_one() == dataset["name"]
+
+
+def test_every_import_is_reserved_from_class_names():
+    """A module using every optional import imports exactly the reserved names."""
+    semantido_ext = {"vendor_name": "SEMANTIDO"}
+    registry = {
+        "namespace": "shop",
+        "sources": {"schema": {"namespace": "https://schema.org/", "version": "29.0"}},
+        "concepts": {"sku": {"definition": "Stock keeping unit."}},
+    }
+    fields = [
+        {"name": n, "datatype": "Integer", "expression": {"sql": n}}
+        for n in ("id", "variant_id", "parent_id", "parent_variant_id", "owner_id")
+    ]
+    model = OssieSemanticModel.model_validate(
+        {
+            "name": "shop",
+            "nonportable_extensions": [
+                {**semantido_ext, "data": {"concept_registry": registry}}
+            ],
+            "datasets": [
+                {
+                    "name": "parent",
+                    "source": "parent",
+                    "primary_key": ["id", "variant_id"],
+                    "fields": fields[:2],
+                },
+                {
+                    "name": "child",
+                    "source": "child",
+                    "primary_key": ["id"],
+                    "fields": fields,
+                    "nonportable_extensions": [
+                        {**semantido_ext, "data": {"unique_keys": [["variant_id"]]}}
+                    ],
+                },
+            ],
+            "relationships": [
+                {
+                    "name": "child_parent",
+                    "from": "child",
+                    "to": "parent",
+                    "from_columns": ["parent_id", "parent_variant_id"],
+                    "to_columns": ["id", "variant_id"],
+                },
+                {
+                    "name": "child_owner",
+                    "from": "child",
+                    "to": "parent",
+                    "from_columns": ["owner_id"],
+                    "to_columns": ["id"],
+                },
+            ],
+        }
+    )
+    tree = ast.parse(ossie_to_semantido_source(model).output)
+    imported = {
+        alias.asname or alias.name
+        for node in tree.body
+        if isinstance(node, (ast.Import, ast.ImportFrom))
+        for alias in node.names
+    }
+    assert imported == _IMPORTED_NAMES
