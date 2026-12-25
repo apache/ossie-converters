@@ -97,6 +97,10 @@ _ISSUE_REASON: dict[ConverterIssueType, str] = {
         "more than one DBT nonportable_extensions entry carried meta, so only the first "
         "was restored to config.meta"
     ),
+    ConverterIssueType.IMPLICIT_ENTITY_RELATIONSHIP: (
+        "reimport infers single-column joins that the Ossie model does not declare. "
+        "Give unrelated keys distinct logical names to prevent extra joins"
+    ),
     ConverterIssueType.TIME_SPINE_LOSS: (
         "the Ossie model carries no DBT time spine, so the manifest has none and MetricFlow cannot load it; "
         "add a time spine to the project configuration"
