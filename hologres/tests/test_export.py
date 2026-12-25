@@ -57,16 +57,64 @@ def test_string_literal_and_postgres_variant(doc):
     assert ossie_to_hologres(doc)["tables"][0]["dimensions"][0]["expr"] == "o.other"
 
 
-@pytest.mark.parametrize("sql", [
-    "SUM(o.order_id * c.customer_id)", "SUM(o.order_id) / COUNT(*)",
-    "COUNT(*)", "AVG(o.order_id) OVER ()", "SUM(o.order_id) FILTER (WHERE true)",
-    "SUM((SELECT 1))", "COUNT(o.unknown)", "COUNT(x.id)", "SUM(SUM(o.order_id))",
-    "COUNT(DISTINCT o.order_id, o.status_dim)", "COUNT(o.order_id, o.status_dim)",
-    "COUNT(*) ; DELETE FROM orders", "COUNT(random())", "COUNT($1)", "SUM(DISTINCT o.order_id)",
-])
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SUM(o.order_id * c.customer_id)",
+        "SUM(o.order_id) / COUNT(*)",
+        "COUNT(*)",
+        "AVG(o.order_id) OVER ()",
+        "SUM(o.order_id) FILTER (WHERE true)",
+        "SUM((SELECT 1))",
+        "COUNT(o.unknown)",
+        "COUNT(x.id)",
+        "SUM(SUM(o.order_id))",
+        "COUNT(DISTINCT o.order_id, o.status_dim)",
+        "COUNT(o.order_id, o.status_dim)",
+        "COUNT(*) ; DELETE FROM orders",
+        "COUNT(random())",
+        "COUNT($1)",
+        "SUM(DISTINCT o.order_id)",
+    ],
+)
 def test_unsupported_expression(doc, sql):
     doc["metrics"] = [{"name": "bad_metric", "expression": {"sql": sql}}]
     with pytest.raises(ValueError, match="bad_metric"):
+        ossie_to_hologres(doc)
+
+
+def test_source_qualifier_shadowed_by_field(doc):
+    doc["datasets"][0]["fields"][0]["name"] = "Source"
+    with pytest.raises(ValueError, match="source"):
+        ossie_to_hologres(doc)
+
+
+def test_true_division_only_for_portable_sql(doc):
+    orders = doc["datasets"][0]
+    orders["fields"][0]["expression"] = {"sql": "qty / 2"}
+    orders["metrics"][0]["expression"] = {"sql": "SUM(source.qty / 2)"}
+    table = ossie_to_hologres(doc)["tables"][0]
+    assert table["dimensions"][0]["expr"] == "CAST(o.qty AS DECIMAL) / 2"
+    assert table["metrics"][0]["expr"] == "SUM(CAST(o.qty AS DECIMAL) / 2)"
+    orders["metrics"][0]["expression"]["nonportable_dialects"] = [
+        {"dialect": "POSTGRES", "expression": "SUM(source.qty / 2)"}
+    ]
+    assert ossie_to_hologres(doc)["tables"][0]["metrics"][0]["expr"] == "SUM(o.qty / 2)"
+
+
+@pytest.mark.parametrize("function", ["GREATEST", "LEAST"])
+def test_portable_comparisons_propagate_null(doc, function):
+    doc["datasets"][0]["fields"][0]["expression"] = {"sql": f"{function}(a, b)"}
+    dimension = ossie_to_hologres(doc)["tables"][0]["dimensions"][0]
+    assert dimension["expr"] == (
+        f"CASE WHEN o.a IS NULL OR o.b IS NULL THEN NULL ELSE {function}(o.a, o.b) END"
+    )
+
+
+@pytest.mark.parametrize("value", [True, False])
+def test_time_role_warning(doc, value):
+    doc["datasets"][0]["fields"][0]["dimension"] = {"is_time": value}
+    with pytest.warns(UserWarning, match="is_time"):
         ossie_to_hologres(doc)
 
 
@@ -94,11 +142,12 @@ def test_reject_non_table_source(doc, source):
 
 def test_single_dataset_count_and_structured_source():
     doc = {
-        "version": "0.3.0.dev0", "name": "v",
+        "version": "0.3.0.dev0",
+        "name": "v",
         "datasets": [{"name": "a", "source": {"kind": "table", "identifier": ["s", "t.x"]}}],
         "metrics": [{"name": "rows", "expression": {"sql": "COUNT(*)"}}],
     }
-    table, = ossie_to_hologres(doc)["tables"]
+    (table,) = ossie_to_hologres(doc)["tables"]
     assert table["base_table"] == {"schema": "s", "table": "t.x"}
     assert table["metrics"] == [{"name": "rows", "expr": "COUNT(*)"}]
 
@@ -115,12 +164,21 @@ def test_tpcds():
     assert len(view["tables"]) == 5
     assert len(view["relationships"]) == 4
     assert [m["expr"] for m in view["tables"][0]["metrics"]] == [
-        "SUM(store_sales.ss_quantity)", "SUM(store_sales.ss_ext_sales_price)",
+        "SUM(store_sales.ss_quantity)",
+        "SUM(store_sales.ss_ext_sales_price)",
         "SUM(store_sales.ss_net_profit)",
     ]
 
 
-@pytest.mark.parametrize("sql", ["COUNT()", "SUM(unnest(source.items))", "SUM(nextval('seq'))"])
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "COUNT()",
+        "SUM(unnest(source.items))",
+        "SUM(nextval('seq'))",
+        "SUM(ROW_NUMBER())",
+    ],
+)
 def test_invalid_aggregate_arguments(doc, sql):
     doc["datasets"][0]["metrics"][0]["expression"] = {"sql": sql}
     with pytest.raises(ValueError, match="total"):

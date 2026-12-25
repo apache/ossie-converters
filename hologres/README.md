@@ -99,6 +99,11 @@ print(render_ddl(ossie_to_hologres(model), schema="analytics"))
 - Export selects `POSTGRES`, then portable `expression.sql`, then `ANSI_SQL`.
   Import emits portable SQL for simple columns and aggregates. More complex
   expressions use a `POSTGRES` variant. SQL formatting and casts can change.
+  For portable SQL, export casts the numerator of division to decimal and
+  propagates NULLs for `GREATEST` and `LEAST`. Explicit PostgreSQL expressions
+  keep native division and NULL behavior.
+- When a dimension is named `source`, the importer adds ordinary fields for
+  the physical columns its table metrics need. This keeps the scope valid.
 - String table names follow PostgreSQL identifier folding. Structured table
   identifiers preserve each part. Query sources and computed keys are unsupported.
   One-to-many links reverse both endpoints and column lists. The target must

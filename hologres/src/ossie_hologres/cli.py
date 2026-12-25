@@ -18,9 +18,9 @@
 """Command line interface for offline Hologres conversion."""
 
 import argparse
-from pathlib import Path
 import sys
 import warnings
+from pathlib import Path
 
 import yaml
 from ossie import OssieSemanticModel
@@ -51,7 +51,9 @@ def main(argv: list[str] | None = None) -> int:
                 if args.schema is not None and args.format != "ddl":
                     parser.error("--schema requires --format ddl")
                 doc = OssieSemanticModel.from_ossie_yaml(source)
-                native = ossie_to_hologres(doc.model_dump(mode="json", by_alias=True, exclude_none=True))
+                native = ossie_to_hologres(
+                    doc.model_dump(mode="json", by_alias=True, exclude_none=True)
+                )
                 if args.format == "ddl":
                     output = render_ddl(native, schema=args.schema)
                 else:

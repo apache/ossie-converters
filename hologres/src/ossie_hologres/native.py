@@ -114,5 +114,7 @@ class View(NativeModel):
                 pair.right_column is not None and pair.right_column != key
                 for pair, key in zip(pairs, keys)
             ):
-                raise ValueError(f"{where}: REFERENCES must match {rel.right_table} primary key {keys}")
+                raise ValueError(
+                    f"{where}: REFERENCES must match {rel.right_table} primary key {keys}"
+                )
         return self

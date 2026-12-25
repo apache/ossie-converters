@@ -17,14 +17,28 @@
 
 """Parse individual SQL expressions and bind columns without rewriting literals."""
 
+import re
+from collections.abc import Callable
+
 import sqlglot
+from ossie import OssieExpression, OssieField
 from sqlglot import exp
+from sqlglot.dialects.postgres import Postgres
 from sqlglot.errors import SqlglotError
 
 AGGREGATES = (exp.Count, exp.Sum, exp.Avg, exp.Min, exp.Max)
 
 
+class ExpressionError(ValueError):
+    """The SQL expression cannot be represented in a Hologres Semantic View."""
+
+
 def parse(sql: str, where: str, *, metric: bool) -> exp.Expression:
+    # PostgreSQL allows a reserved word after a dot, even when the parser
+    # would otherwise treat the word as the start of a statement.
+    simple = re.fullmatch(r"([a-zA-Z_]\w*)\.([a-zA-Z_]\w*)", sql.strip())
+    if not metric and simple and simple[2].upper() in Postgres.Tokenizer.KEYWORDS:
+        sql = f'{simple[1]}."{simple[2].lower()}"'
     try:
         statements = sqlglot.parse(sql, read="postgres")
     except SqlglotError as error:
@@ -32,6 +46,8 @@ def parse(sql: str, where: str, *, metric: bool) -> exp.Expression:
     if len(statements) != 1 or statements[0] is None:
         raise ValueError(f"{where}: expected a single expression")
     tree = statements[0]
+    if not isinstance(tree, (exp.Condition, exp.Interval)):
+        raise ExpressionError(f"{where}: expected a scalar expression, got {tree.key}")
     if metric and not isinstance(tree, AGGREGATES):
         raise ValueError(f"{where}: expected a single COUNT, SUM, AVG, MIN or MAX aggregate")
     for node in tree.walk():
@@ -43,11 +59,33 @@ def parse(sql: str, where: str, *, metric: bool) -> exp.Expression:
             raise ValueError(f"{where}: only COUNT(DISTINCT expr) supports DISTINCT")
         if isinstance(node, exp.Star) and not (isinstance(tree, exp.Count) and node is tree.this):
             raise ValueError(f"{where}: star is only supported in COUNT(*)")
-        if isinstance(node, (exp.Query, exp.Subquery, exp.Window, exp.Filter, exp.Alias,
-                             exp.DDL, exp.DML, exp.Command, exp.Parameter, exp.Placeholder,
-                             exp.Order, exp.Rand, exp.ExplodingGenerateSeries, exp.Unnest,
-                             exp.Explode, exp.Anonymous)):
-            raise ValueError(f"{where}: unsupported {node.key}")
+        if isinstance(
+            node,
+            (
+                exp.Query,
+                exp.Subquery,
+                exp.Window,
+                exp.Filter,
+                exp.Alias,
+                exp.DDL,
+                exp.DML,
+                exp.Command,
+                exp.Parameter,
+                exp.Placeholder,
+                exp.Order,
+                exp.Rand,
+                exp.ExplodingGenerateSeries,
+                exp.Unnest,
+                exp.Explode,
+                exp.Anonymous,
+                exp.Uuid,
+                exp.RowNumber,
+                exp.GenerateSeries,
+                exp.Values,
+                exp.Tuple,
+            ),
+        ):
+            raise ExpressionError(f"{where}: unsupported {node.key}")
         if isinstance(node, exp.Column) and (node.db or node.catalog):
             raise ValueError(f"{where}: expected a column or alias.column")
     if metric and (tree.this is None or tree.expressions):
@@ -70,12 +108,26 @@ def native_expression(sql: str, alias: str, name: str, *, metric: bool) -> exp.E
     return tree
 
 
-def import_expression(sql: str, alias: str, name: str, *, metric: bool) -> dict:
+def import_expression(
+    sql: str,
+    alias: str,
+    name: str,
+    *,
+    metric: bool,
+    resolve: Callable[[str], str] | None = None,
+) -> dict:
     tree = native_expression(sql, alias, name, metric=metric)
     for col in tree.find_all(exp.Column):
         # An Ossie field reads the source directly. A metric must distinguish
         # physical columns from logical fields, even if their names coincide.
-        col.set("table", exp.to_identifier("source") if metric else None)
+        if resolve is not None:
+            field = resolve(physical_name(col.this))
+            col.replace(exp.column(field))
+        else:
+            col.set("table", exp.to_identifier("source") if metric else None)
+            # A keyword like o.current_date can become a function once bare.
+            if not metric and col.name.upper() in Postgres.Tokenizer.KEYWORDS:
+                col.set("this", exp.to_identifier(physical_name(col.this), quoted=True))
     text = tree.sql(dialect="postgres", comments=False)
     portable = (*AGGREGATES, exp.Star, exp.Distinct, exp.Column, exp.Identifier)
     if all(isinstance(node, portable) for node in tree.walk()):
@@ -83,21 +135,42 @@ def import_expression(sql: str, alias: str, name: str, *, metric: bool) -> dict:
     return {"nonportable_dialects": [{"dialect": "POSTGRES", "expression": text}]}
 
 
-def select_sql(expression, where: str) -> str:
+def export_expression(expression: OssieExpression, where: str, *, metric: bool) -> exp.Expression:
     dialects = {d.dialect.upper(): d.expression for d in expression.nonportable_dialects or []}
     sql = dialects.get("POSTGRES") or expression.sql or dialects.get("ANSI_SQL")
     if not sql:
         raise ValueError(f"{where}: expected POSTGRES, portable sql or ANSI_SQL")
-    return sql
+    tree = parse(sql, where, metric=metric)
+    if "POSTGRES" in dialects or not expression.sql:
+        return tree
+
+    # Ossie specifies true division and NULL propagation. PostgreSQL truncates
+    # integer quotients and ignores NULL operands of GREATEST and LEAST.
+    for node in reversed(list(tree.walk())):
+        if isinstance(node, exp.Div):
+            node.set("this", exp.cast(node.this, "DECIMAL", dialect="postgres"))
+        elif isinstance(node, (exp.Greatest, exp.Least)):
+            missing = exp.or_(*(arg.is_(exp.Null()) for arg in node.iter_expressions()))
+            wrapped = exp.case().when(missing, exp.Null()).else_(node.copy())
+            if node is tree:
+                tree = wrapped
+            else:
+                node.replace(wrapped)
+    return tree
 
 
 def qualify(col: exp.Column, alias: str) -> None:
-    col.set("table", exp.to_identifier(alias, quoted=alias.lower() != alias or not alias.isidentifier()))
+    quoted = (
+        alias.lower() != alias
+        or not alias.isidentifier()
+        or alias.upper() in Postgres.Tokenizer.KEYWORDS
+    )
+    col.set("table", exp.to_identifier(alias, quoted=quoted))
 
 
-def field_expression(field, alias: str) -> exp.Expression:
+def field_expression(field: OssieField, alias: str) -> exp.Expression:
     where = f"{alias}.{field.name}"
-    tree = parse(select_sql(field.expression, where), where, metric=False)
+    tree = export_expression(field.expression, where, metric=False)
     for col in tree.find_all(exp.Column):
         if col.table and col.table.casefold() != alias.casefold():
             raise ValueError(f"{where}: unexpected table alias {col.table!r}")

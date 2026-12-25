@@ -15,9 +15,9 @@
 # specific language governing permissions and limitations
 # under the License.
 
-from pathlib import Path
 import subprocess
 import sys
+from pathlib import Path
 
 import yaml
 
@@ -25,7 +25,10 @@ import yaml
 def run_cli(command, source, target, *args):
     return subprocess.run(
         [sys.executable, "-m", "ossie_hologres.cli", command, "-i", source, "-o", target, *args],
-        capture_output=True, encoding="utf-8", timeout=30,
+        capture_output=True,
+        encoding="utf-8",
+        timeout=30,
+        check=False,
     )
 
 

@@ -23,7 +23,13 @@ import warnings
 from ossie import OssieDataset, OssieMetric, OssieSemanticModel
 from sqlglot import exp
 
-from .expressions import field_expression, parse, physical_name, qualify, select_sql
+from .expressions import (
+    ExpressionError,
+    export_expression,
+    field_expression,
+    physical_name,
+    qualify,
+)
 from .native import View, check_unique
 
 _PART = r'(?:"(?:[^"]|"")+"|[^\W\d][\w$]*)'
@@ -42,7 +48,7 @@ def _base_table(dataset: OssieDataset) -> dict:
         parts = source.identifier
         if len(parts) > 3:
             raise ValueError(f"{dataset.name}.source: expected at most three table name parts")
-    return dict(zip(("database", "schema", "table")[-len(parts):], parts))
+    return dict(zip(("database", "schema", "table")[-len(parts) :], parts))
 
 
 def _member(item, tree: exp.Expression) -> dict:
@@ -79,14 +85,14 @@ class _Binding:
         for name in names:
             tree = self.field(name, "key")
             if not isinstance(tree, exp.Column):
-                raise ValueError(f"{self.alias}.{name}: key must reference a physical column")
+                raise ExpressionError(f"{self.alias}.{name}: key must reference a physical column")
             columns.append(physical_name(tree.this))
         return columns
 
 
 def _add_metric(metric: OssieMetric, tables: dict[str, _Binding], owner: _Binding | None = None):
     where = f"{owner.alias}.{metric.name}" if owner else metric.name
-    tree = parse(select_sql(metric.expression, where), where, metric=True)
+    tree = export_expression(metric.expression, where, metric=True)
     columns = list(tree.find_all(exp.Column))
     scoped = owner is not None
     if not scoped:
@@ -96,6 +102,8 @@ def _add_metric(metric: OssieMetric, tables: dict[str, _Binding], owner: _Bindin
         owner = tables[aliases.pop()]
     for col in columns:
         if scoped and col.table.casefold() == "source":
+            if "source" in owner.fields:
+                raise ValueError(f"{where}: field named source hides the source qualifier")
             qualify(col, owner.alias)
         else:
             if scoped and col.table:
@@ -131,9 +139,19 @@ def _relationship(rel, tables: dict[str, _Binding]) -> dict:
 
 def _warn_metadata(model: OssieSemanticModel) -> None:
     def report(item, path, *extra):
-        keys = ("ai_context", "nonportable_extensions", "display_name", "label",
-                "extended_metadata", "datatype", *extra)
+        keys = (
+            "ai_context",
+            "nonportable_extensions",
+            "display_name",
+            "label",
+            "extended_metadata",
+            "datatype",
+            *extra,
+        )
         lost = [key for key in keys if getattr(item, key, None) is not None]
+        dimension = getattr(item, "dimension", None)
+        if dimension is not None and dimension.is_time is not None:
+            lost.append("dimension.is_time")
         if lost:
             warnings.warn(f"{path}: Hologres omits {', '.join(lost)}", stacklevel=3)
 

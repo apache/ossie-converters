@@ -17,9 +17,9 @@
 
 """Opt-in comparison of the original view, exported DDL and a physical baseline."""
 
-from contextlib import ExitStack, contextmanager
 import os
 import subprocess
+from contextlib import ExitStack, contextmanager
 from uuid import uuid4
 
 import pytest
@@ -36,7 +36,11 @@ pytestmark = pytest.mark.skipif(
 def _sql(statement: str) -> str:
     result = subprocess.run(
         ["psql", "-X", "-w", "-qAt", "-v", "ON_ERROR_STOP=1", "-f", "-"],
-        input=statement, encoding="utf-8", capture_output=True, timeout=60,
+        input=statement,
+        encoding="utf-8",
+        capture_output=True,
+        timeout=60,
+        check=False,
     )
     if result.returncode:
         pytest.fail(result.stderr)
@@ -70,10 +74,9 @@ def _workspace():
 
 
 def test_cleanup_after_error():
-    with pytest.raises(RuntimeError, match="interrupted"):
-        with _workspace() as schema:
-            _sql(f"CREATE TABLE {schema}.orders (id int);")
-            raise RuntimeError("interrupted")
+    with pytest.raises(RuntimeError, match="interrupted"), _workspace() as schema:
+        _sql(f"CREATE TABLE {schema}.orders (id int);")
+        raise RuntimeError("interrupted")
     _check_cleanup(schema)
 
 
@@ -81,7 +84,6 @@ def test_sales_recreation():
     version = _sql("SELECT hg_version();")
     assert "Hologres" in version
     with _workspace() as schema:
-
         _sql(f"""
             CREATE TABLE {schema}.customers (customer_id int PRIMARY KEY, city text, credit_limit int);
             CREATE TABLE {schema}.orders (order_id int PRIMARY KEY, customer_id int, amount int, status text);
@@ -113,10 +115,11 @@ def test_sales_recreation():
         """)
         assert baseline == "杭州|60|3|300"
         for view in ("sales", "recreated"):
-            assert _sql(f"""
+            actual = _sql(f"""
                 SELECT city_dim, AGG(total), AGG(order_count), AGG(credit)
                 FROM {schema}.{view} GROUP BY city_dim;
-            """) == baseline
+            """)
+            assert actual == baseline
 
 
 def test_quoted_names_and_aggregates():
@@ -126,21 +129,56 @@ def test_quoted_names_and_aggregates():
             INSERT INTO {schema}.orders VALUES (10, 'a'), (20, 'a'), (20, 'a');
         """)
         native = {
-            "name": "sales", "description": "client's orders",
-            "tables": [{
-                "name": "t", "base_table": {"schema": schema, "table": "orders"},
-                "dimensions": [{"name": "group_dim", "expr": 'upper(t."group")'}],
-                "metrics": [
-                    {"name": "distinct_n", "expr": 'count(distinct t."Value")'},
-                    {"name": "smallest", "expr": 'min(t."Value")'},
-                    {"name": "largest", "expr": 'max(t."Value")'},
-                    {"name": "mean", "expr": 'avg(t."Value")'},
-                ],
-            }],
+            "name": "sales",
+            "description": "client's orders",
+            "tables": [
+                {
+                    "name": "t",
+                    "base_table": {"schema": schema, "table": "orders"},
+                    "dimensions": [{"name": "group_dim", "expr": 'upper(t."group")'}],
+                    "metrics": [
+                        {"name": "distinct_n", "expr": 'count(distinct t."Value")'},
+                        {"name": "smallest", "expr": 'min(t."Value")'},
+                        {"name": "largest", "expr": 'max(t."Value")'},
+                        {"name": "mean", "expr": 'avg(t."Value")'},
+                    ],
+                }
+            ],
         }
         _sql(render_ddl(ossie_to_hologres(hologres_to_ossie(native)), schema=schema))
         assert _read_model(schema, "sales")["description"] == "client's orders"
-        assert _sql(f"""
+        actual = _sql(f"""
             SELECT group_dim, AGG(distinct_n), AGG(smallest), AGG(largest), round(AGG(mean), 1)
             FROM {schema}.sales GROUP BY group_dim;
-        """) == "A|2|10|20|16.7"
+        """)
+        assert actual == "A|2|10|20|16.7"
+
+
+def test_portable_arithmetic_and_nulls():
+    with _workspace() as schema:
+        _sql(f"""
+            CREATE TABLE {schema}.orders (amount int, other int);
+            INSERT INTO {schema}.orders VALUES (5, NULL);
+        """)
+        doc = {
+            "version": "0.3.0.dev0",
+            "name": "sales",
+            "datasets": [
+                {
+                    "name": "o",
+                    "source": f"{schema}.orders",
+                    "metrics": [
+                        {"name": "half", "expression": {"sql": "SUM(source.amount / 2)"}},
+                        {
+                            "name": "largest",
+                            "expression": {"sql": "SUM(GREATEST(source.amount, source.other))"},
+                        },
+                    ],
+                }
+            ],
+        }
+        _sql(render_ddl(ossie_to_hologres(doc), schema=schema))
+        actual = _sql(f"""
+            SELECT round(AGG(half), 1), AGG(largest) IS NULL FROM {schema}.sales;
+        """)
+        assert actual == "2.5|t"

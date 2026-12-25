@@ -19,8 +19,8 @@ from pathlib import Path
 
 import pytest
 import yaml
-
 from interop.checks import Validator
+
 from ossie_hologres import hologres_to_ossie
 
 
@@ -37,11 +37,16 @@ def test_sales_import(sales, tmp_path):
     assert total["expression"]["sql"] == "SUM(source.amount)"
     assert count["expression"]["sql"] == "COUNT(*)"
     assert customers["metrics"][0]["expression"]["sql"] == "SUM(source.credit_limit)"
-    assert doc["relationships"] == [{
-        "name": "order_customer", "from": "o", "to": "c",
-        "from_columns": ["customer_id"], "to_columns": ["customer_id"],
-        "cardinality": "ManyToOne",
-    }]
+    assert doc["relationships"] == [
+        {
+            "name": "order_customer",
+            "from": "o",
+            "to": "c",
+            "from_columns": ["customer_id"],
+            "to_columns": ["customer_id"],
+            "cardinality": "ManyToOne",
+        }
+    ]
     path = tmp_path / "sales.yaml"
     path.write_text(yaml.safe_dump(doc), encoding="utf-8")
     _, messages = Validator(Path(__file__).resolve().parents[2]).validate(path)
@@ -64,12 +69,15 @@ def test_unnamed_relationship_and_column_alias(sales):
     assert doc["datasets"][1]["primary_key"] == ["id"]
 
 
-@pytest.mark.parametrize("change", [
-    {"right_table": "missing"},
-    {"relationship_type": "many_to_many"},
-    {"relationship_columns": [{"left_column": "x", "right_column": "wrong"}]},
-    {"relationship_columns": []},
-])
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"right_table": "missing"},
+        {"relationship_type": "many_to_many"},
+        {"relationship_columns": [{"left_column": "x", "right_column": "wrong"}]},
+        {"relationship_columns": []},
+    ],
+)
 def test_invalid_references(sales, change):
     sales["relationships"][0].update(change)
     with pytest.raises(ValueError, match="order_customer|relationship"):
@@ -86,6 +94,6 @@ def test_postgres_only_expression(sales):
     sales["tables"][0]["metrics"][0]["expr"] = "sum((o.amount * (2)::numeric))"
     expression = hologres_to_ossie(sales)["datasets"][0]["metrics"][0]["expression"]
     assert "sql" not in expression
-    variant, = expression["nonportable_dialects"]
+    (variant,) = expression["nonportable_dialects"]
     assert variant["dialect"] == "POSTGRES"
     assert "source.amount" in variant["expression"]

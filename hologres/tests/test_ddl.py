@@ -34,12 +34,17 @@ def test_sales_ddl(sales):
 
 def test_quoted_identifiers_and_comments():
     view = {
-        "name": 'a"b', "description": "client's view",
-        "tables": [{
-            "name": "order",
-            "base_table": {"schema": "a.b", "table": 'select"t'},
-            "dimensions": [{"name": "城市", "expr": '''"order"."City"''', "description": "it's"}],
-        }],
+        "name": 'a"b',
+        "description": "client's view",
+        "tables": [
+            {
+                "name": "order",
+                "base_table": {"schema": "a.b", "table": 'select"t'},
+                "dimensions": [
+                    {"name": "城市", "expr": '''"order"."City"''', "description": "it's"}
+                ],
+            }
+        ],
     }
     sql = render_ddl(view, schema='test"schema')
     assert 'CREATE SEMANTIC VIEW "test""schema"."a""b"' in sql
@@ -55,7 +60,20 @@ def test_reject_multiple_databases(sales):
         render_ddl(sales)
 
 
-@pytest.mark.parametrize("expr", ["o.status; DROP TABLE orders", "c.city", "SUM(o.amount)", "SELECT 1"])
+@pytest.mark.parametrize(
+    "expr",
+    [
+        "o.status; DROP TABLE orders",
+        "c.city",
+        "SUM(o.amount)",
+        "SELECT 1",
+        "BEGIN",
+        "COMMIT",
+        "VALUES (1)",
+        "GEN_RANDOM_UUID()",
+        "ROW_NUMBER()",
+    ],
+)
 def test_ddl_validates_raw_native_input(sales, expr):
     sales["tables"][0]["dimensions"][0]["expr"] = expr
     with pytest.raises(ValueError, match="status_dim"):

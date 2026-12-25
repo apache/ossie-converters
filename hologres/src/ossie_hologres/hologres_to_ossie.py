@@ -26,10 +26,12 @@ from .expressions import import_expression, parse, physical_name
 from .native import Member, Table, View
 
 
-def _member(table: Table, member: Member, *, metric: bool) -> dict:
+def _member(table: Table, member: Member, *, metric: bool, resolve=None) -> dict:
     result = {
         "name": member.name,
-        "expression": import_expression(member.expr, table.name, member.name, metric=metric),
+        "expression": import_expression(
+            member.expr, table.name, member.name, metric=metric, resolve=resolve
+        ),
     }
     if member.description is not None:
         result["description"] = member.description
@@ -41,15 +43,40 @@ def _member(table: Table, member: Member, *, metric: bool) -> dict:
 def _dataset(table: Table) -> dict:
     parts = table.base_table.parts
     # A dotted string cannot preserve literal dots or case-sensitive names.
-    source = ".".join(parts) if all(re.fullmatch(r"[a-z_][a-z0-9_]*", p) for p in parts) else {
-        "kind": "table", "identifier": parts
-    }
+    source = (
+        ".".join(parts)
+        if all(re.fullmatch(r"[a-z_][a-z0-9_]*", p) for p in parts)
+        else {"kind": "table", "identifier": parts}
+    )
     dataset = {"name": table.name, "source": source}
     if table.dimensions:
         dataset["fields"] = [_member(table, d, metric=False) for d in table.dimensions]
     if table.metrics:
-        dataset["metrics"] = [_member(table, m, metric=True) for m in table.metrics]
+        # A declared field named source hides the source qualifier in Ossie.
+        # Bind those physical columns to ordinary, non-dimension fields instead.
+        shadowed = any(d.name.casefold() == "source" for d in table.dimensions)
+        taken = {m.name.casefold() for m in table.dimensions + table.metrics}
+        projections = {}
+
+        def resolve(column: str) -> str:
+            if column not in projections:
+                name = f"source_column_{len(projections) + 1}"
+                while name in taken:
+                    name += "_"
+                projections[column] = name
+                dataset["fields"].append(_projection(name, column))
+            return projections[column]
+
+        dataset["metrics"] = [
+            _member(table, m, metric=True, resolve=resolve if shadowed else None)
+            for m in table.metrics
+        ]
     return dataset
+
+
+def _projection(name: str, column: str) -> dict:
+    sql = exp.to_identifier(column, quoted=True).sql(dialect="postgres")
+    return {"name": name, "expression": {"sql": sql}}
 
 
 def _key_field(dataset: dict, column: str) -> str:
@@ -62,12 +89,11 @@ def _key_field(dataset: dict, column: str) -> str:
             if isinstance(tree, exp.Column) and physical_name(tree.this) == column:
                 return field["name"]
     taken = {m["name"].casefold() for m in fields + dataset.get("metrics", [])}
+    taken.add("source")
     name = column
     while name.casefold() in taken:
         name += "_key"
-    quoted = not re.fullmatch(r"[a-z_][a-z0-9_]*", column)
-    sql = exp.to_identifier(column, quoted=quoted).sql(dialect="postgres")
-    fields.append({"name": name, "expression": {"sql": sql}})
+    fields.append(_projection(name, column))
     return name
 
 
@@ -89,14 +115,16 @@ def hologres_to_ossie(model: dict) -> dict:
             while name.casefold() in names:
                 name += "_rel"
             names.add(name.casefold())
-        relationships.append({
-            "name": name,
-            "from": rel.left_table,
-            "to": rel.right_table,
-            "from_columns": [_key_field(left, p.left_column) for p in rel.relationship_columns],
-            "to_columns": right["primary_key"],
-            "cardinality": "ManyToOne",
-        })
+        relationships.append(
+            {
+                "name": name,
+                "from": rel.left_table,
+                "to": rel.right_table,
+                "from_columns": [_key_field(left, p.left_column) for p in rel.relationship_columns],
+                "to_columns": right["primary_key"],
+                "cardinality": "ManyToOne",
+            }
+        )
     return OssieSemanticModel(
         name=view.name,
         description=view.description,
