@@ -112,6 +112,8 @@ are stable:
 - A field whose expression is just its own (possibly quoted) name becomes a column;
   anything else becomes a formula. `dimension.is_time` becomes a `TIMESTAMP` data type
   (wisdom re-derives exact types from the warehouse).
+- The column check handles escaped double quotes and backticks, including
+  doubled backticks from older exports.
 - Relationships become `MANY_TO_ONE` edges (Ossie's `from` is the many side). A relationship
   with a `WISDOM` custom extension written by `wisdom-to-ossie` gets its type back from it:
   `ONE_TO_ONE`, `MANY_TO_MANY`, or `ONE_TO_MANY` with the two sides (and their columns)

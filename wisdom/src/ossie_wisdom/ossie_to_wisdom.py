@@ -317,7 +317,11 @@ class OssieToWisdomConverter:
         return expression.nonportable_dialects[0].expression
 
     def _is_bare_column(self, expression: str, name: str) -> bool:
-        return expression in (name, f'"{name}"', f"`{name}`")
+        return expression in (
+            name,
+            '"' + name.replace('"', '""') + '"',
+            "`" + name.replace("`", "``") + "`",
+        )
 
     def _assign_metrics(
         self, model: OssieSemanticModel, dataset_dialects: Dict[str, OssieDialect], issues: List[ConverterIssue]

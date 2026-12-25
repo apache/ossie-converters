@@ -104,6 +104,39 @@ def test_tables_and_locations(export):
     assert metadata[orders["ref"]["uuid"]]["table_name"] == "orders"
 
 
+@pytest.mark.parametrize(
+    ("dialect", "name", "expression"),
+    [
+        ("ansi", 'a"b', '"a""b"'),
+        ("snowflake", 'a."b"', '"a.""b"""'),
+        ("bigquery", "a`b", None),
+        ("databricks", "a.`b`", "`a.``b```"),
+    ],
+)
+def test_escaped_column_stays_a_column_on_repeated_round_trips(dialect, name, expression):
+    export = json.loads(FIXTURE.read_text())
+    export["connections"][0]["dialect"] = dialect
+    table = _table(export, "orders")
+    table["columns"].append({"name": name, "description": "physical"})
+    # Verify column identity independently of the BigQuery writer's escape style.
+    formula = (expression or "amount") + " + 1"
+    table["formulas"].append({"name": "adjusted", "expression": formula})
+
+    for _ in range(2):
+        model = WisdomToOssieConverter().convert(export).output
+        field = next(f for f in model.datasets[0].fields if f.name == name)
+        if expression is not None:
+            assert field.expression.nonportable_dialects[0].expression == expression
+        export = OssieToWisdomConverter().convert(model).output
+        table = _table(export, "orders")
+        columns = {c["name"]: c for c in table["columns"]}
+        formulas = {f["name"]: f["expression"] for f in table["formulas"]}
+        assert name in columns
+        assert columns[name]["description"] == "physical"
+        assert name not in formulas
+        assert formulas["adjusted"] == formula
+
+
 def test_fields_split_into_columns_and_formulas(export):
     orders = _table(export, "orders")
     column_names = [column["name"] for column in orders["columns"]]
