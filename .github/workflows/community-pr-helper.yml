@@ -15,41 +15,78 @@
 # specific language governing permissions and limitations
 # under the License.
 
+# Welcomes first-time contributors. Runs after PR Signal completes.
+# workflow_run always runs from the default branch and this job checks out
+# nothing; it reads the pull request from the API. See
+# https://infra.apache.org/github-actions-workflow-run.html
 name: Community PR Helper
 
 on:
-  pull_request_target:
-    types: [opened]
+  workflow_run:
+    workflows: ["PR Signal"]
+    types: [completed]
 
-permissions:
-  contents: read
-  pull-requests: write
+permissions: {}
+
+concurrency:
+  group: community-pr-helper-${{ github.event.workflow_run.head_repository.id }}-${{ github.event.workflow_run.head_branch }}
+  cancel-in-progress: false
 
 jobs:
   welcome:
-    if: github.repository_owner == 'apache'
+    if: >-
+      github.repository == 'apache/ossie-converters' &&
+      github.event.workflow_run.path == '.github/workflows/pr-signal.yml' &&
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'pull_request'
     runs-on: ubuntu-latest
+    permissions:
+      pull-requests: write
     steps:
-      - uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+      - name: Welcome a first-time contributor once
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         with:
           script: |
-            // Only greet first-time contributors — search for prior PRs by this author
-            const author = context.payload.pull_request.user.login;
-            const { data: result } = await github.rest.search.issuesAndPullRequests({
-              q: `is:pr repo:${context.repo.owner}/${context.repo.repo} author:${author}`
+            // Fork runs can have an empty pull_requests array. Match the current
+            // head of exactly one open PR, even if several forks share a commit.
+            const run = context.payload.workflow_run;
+            if (!run.head_repository || !run.head_branch || !/^[0-9a-f]{40}$/.test(run.head_sha)) return;
+            const { owner, repo } = context.repo;
+            const prs = await github.paginate(github.rest.pulls.list, {
+              owner, repo, state: 'open',
+              head: run.head_repository.owner.login + ':' + run.head_branch
             });
+            const matches = prs.filter(pr => pr.head.repo?.id === run.head_repository.id &&
+              pr.head.ref === run.head_branch && pr.head.sha === run.head_sha);
+            if (matches.length !== 1) {
+              core.info('No unique open pull request for this head, skipping.');
+              return;
+            }
+            const [pr] = matches;
 
-            if (result.total_count > 1) {
-              console.log('Not a first-time contributor, skipping welcome.');
+            const issue_number = pr.number;
+            const marker = '<!-- community-pr-helper:welcome -->';
+            const greeting = 'Thank you for your first contribution to Apache Ossie (incubating)!';
+            const comments = await github.paginate(github.rest.issues.listComments,
+              { owner, repo, issue_number, per_page: 100 });
+            // Also recognize welcomes sent before the marker was introduced.
+            if (comments.some(c => c.user?.login === 'github-actions[bot]' &&
+                (c.body?.includes(marker) || c.body?.startsWith(greeting)))) return;
+
+            const { data } = await github.rest.search.issuesAndPullRequests({
+              q: `is:pr repo:${owner}/${repo} author:${pr.user.login}`,
+              per_page: 1
+            });
+            if (data.incomplete_results || data.total_count !== 1 || data.items[0]?.number !== issue_number) {
+              core.info('Could not confirm a first contribution, skipping.');
               return;
             }
 
             await github.rest.issues.createComment({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              issue_number: context.payload.pull_request.number,
+              owner, repo, issue_number,
               body: [
-                'Thank you for your first contribution to Apache Ossie (incubating)!',
+                marker,
+                greeting,
                 '',
                 'A committer will review your PR. In the meantime, please ensure:',
                 '',
