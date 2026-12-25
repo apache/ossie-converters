@@ -249,7 +249,14 @@ resolved (the physical column has no corresponding modeled column, e.g. it was n
 anywhere in the element as a column), the physical column name is used verbatim and a converter
 issue is recorded. **The raw, unresolved `sourceColumnId`/`targetColumnId` values are always
 preserved in the relationship's `nonportable_extensions`,** so `ossie-to-sigma` reconstructs the exact
-original join regardless of whether name resolution succeeded — see [Limitations](#limitations).
+original join when its endpoints are unchanged, even if name resolution failed.
+
+Import records the modeled primary key and both join endpoints alongside the
+original references. Editing or removing a primary key overrides its saved
+value. Editing a join endpoint rebuilds that side from the current fields and
+preserves the untouched side, including raw warehouse references. Documents
+from earlier versions can still be checked when every saved ID on that side
+matches a current field. Otherwise the original references are preserved.
 
 ### Stable ids
 

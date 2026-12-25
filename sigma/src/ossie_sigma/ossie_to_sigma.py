@@ -142,6 +142,23 @@ def _export_name(name: Optional[str], ext: dict[str, Any]) -> Optional[str]:
     return None if ext.get("id") and name == ext["id"] else name
 
 
+def _original_columns(raw_ids: list[str], ids: dict[str, str]) -> list[str] | None:
+    """Recover an older import's projection only if every id is still known."""
+    by_id = {value: name for name, value in ids.items()}
+    if not all(value in by_id for value in raw_ids):
+        return None
+    return [by_id[value] for value in raw_ids]
+
+
+def _keep_endpoint(
+    imported: Any, dataset: str, columns: list[str], raw_ids: list[str], ids: dict[str, str],
+) -> bool:
+    if imported is not None:
+        return imported == [dataset, columns]
+    original = _original_columns(raw_ids, ids)
+    return original is None or original == columns
+
+
 def _dataset_metric_issue(metric: OssieMetric, dataset_name: str) -> ConverterIssue | None:
     """Check the SQL fallback only when no native Sigma formula takes precedence."""
     native = (_sigma_ext(metric) or {}).get("native") or {}
@@ -349,7 +366,11 @@ class OssieToSigmaConverter:
         relationships_by_element: dict[str, list[OssieRelationship]] = {}
         for rel in model.relationships or []:
             ext = _sigma_ext(rel) or {}
-            element_id = ext.get("element_id") or dataset_element_id.get(rel.from_dataset, "")
+            element_id = ext.get("element_id")
+            imported_from = ext.get("imported_from")
+            if not element_id or (isinstance(imported_from, list) and imported_from
+                                  and imported_from[0] != rel.from_dataset):
+                element_id = dataset_element_id.get(rel.from_dataset, "")
             if missing_owner(element_id, "Relationship", f"{rel.from_dataset}.{rel.name}"):
                 continue
             relationships_by_element.setdefault(element_id, []).append(rel)
@@ -502,7 +523,10 @@ class OssieToSigmaConverter:
         }
         if dataset.description:
             element["description"] = dataset.description
-        if "unique_keys_raw" in ext:
+        original_key = ext.get("imported_primary_key")
+        if original_key is None and "unique_keys_raw" in ext:
+            original_key = _original_columns(ext["unique_keys_raw"], field_ids)
+        if "unique_keys_raw" in ext and (original_key is None or original_key == (dataset.primary_key or [])):
             # Preserved verbatim from the Sigma -> Ossie direction: it may contain
             # entries that never resolved to a modeled field (kept only in Ossie's
             # nonportable_extensions, not in primary_key) or raw warehouse column
@@ -701,7 +725,18 @@ class OssieToSigmaConverter:
             result["description"] = ext["description"]
 
         raw_keys = ext.get("raw_keys")
-        if raw_keys is not None:
+        # An untouched endpoint can be an inode reference with no modeled
+        # column. Rebuilding both ends after a one-sided edit would lose it.
+        pairs = [k for k in raw_keys or [] if k.get("sourceColumnId") and k.get("targetColumnId")]
+        keep_source = _keep_endpoint(
+            ext.get("imported_from"), rel.from_dataset, rel.from_columns,
+            [key["sourceColumnId"] for key in pairs], source_ids,
+        )
+        keep_target = _keep_endpoint(
+            ext.get("imported_to"), rel.to, rel.to_columns,
+            [key["targetColumnId"] for key in pairs], target_ids,
+        )
+        if raw_keys is not None and keep_source and keep_target:
             result["keys"] = raw_keys
         else:
             if len(rel.from_columns) != len(rel.to_columns):
@@ -751,9 +786,12 @@ class OssieToSigmaConverter:
                 )
                 return None if names else column
 
-            for from_col, to_col in zip(rel.from_columns, rel.to_columns):
-                source_id = resolved(dataset_name, from_col, source_ids)
-                target_id = resolved(rel.to, to_col, target_ids)
+            for i, (from_col, to_col) in enumerate(zip(rel.from_columns, rel.to_columns)):
+                original = pairs[i] if i < len(pairs) else {}
+                source_id = original.get("sourceColumnId") if keep_source else None
+                target_id = original.get("targetColumnId") if keep_target else None
+                source_id = source_id or resolved(dataset_name, from_col, source_ids)
+                target_id = target_id or resolved(rel.to, to_col, target_ids)
                 if source_id is None or target_id is None:
                     omitted = True
                     continue
