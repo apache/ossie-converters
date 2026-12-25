@@ -20,6 +20,7 @@
 package org.apache.ossie.converter;
 
 import org.apache.ossie.converter.pipeline.PipelineStep;
+import org.apache.ossie.exception.ConversionException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -349,6 +350,13 @@ public class FieldMappingHandler implements PipelineStep {
 
             // Determine field type based on Ossie structure
             boolean hasDimension = ossieField.containsKey(DIMENSION);
+            // The Ossie schema requires `expression` on every field. Input is validated before this
+            // step, so a field without it reaches here only through a direct call; refuse it by name
+            // rather than dereference the missing object.
+            if (ossieField.get(EXPRESSION) == null) {
+                throw new ConversionException("Field '" + getString(ossieField, NAME) + "' in dataset '"
+                        + getString(ossieDataset, NAME) + "' has no expression; the Ossie schema requires one");
+            }
             ExpressionInfo expressionInfo = unwrapExpression(ossieField);
             if (expressionInfo == null && hasOpaqueEntry(ossieField)) {
                 logger.warn(
@@ -370,6 +378,12 @@ public class FieldMappingHandler implements PipelineStep {
 
             String expression = expressionInfo.expression();
             String dialect = expressionInfo.dialect();
+            if (expression == null) {
+                throw new ConversionException("Field '" + getString(ossieField, NAME) + "' in dataset '"
+                        + getString(ossieDataset, NAME) + "' has an expression entry"
+                        + (dialect == null ? "" : " for dialect '" + dialect + "'")
+                        + " with no expression value; the Ossie schema requires one");
+            }
 
             // Export only translates a calculated expression written in the Tableau dialect.
             if (!DIALECT_TABLEAU.equals(dialect) && isCalculatedExpression(expression, dialect)) {
