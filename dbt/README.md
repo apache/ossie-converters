@@ -286,16 +286,18 @@ error. On export, normalized time spines are written to
   unique key (key columns match field names case-insensitively, as for entities), and
   no other dataset keyed on that entity may have a dimension of the same name, e.g.
   `customers.region = 'EMEA'` becomes `{{ Dimension('customer_id__region') }} = 'EMEA'`.
-  MetricFlow applies the filter in `WHERE`. If the condition contains an aggregate
-  or window function at that query level, the converter skips the metric with
-  `UNSUPPORTED_METRIC_EXPRESSION`.
   The value's own aggregation time dimension in such a condition becomes
   `{{ TimeDimension('metric_time', 'day') }}`, and its other fields need the dataset's
   primary entity (from the dataset key's field or a `DBT` `primary_entity` entry); conditions
   on the value's own dataset alone stay in the `CASE`. MetricFlow applies a filter before
   aggregating, so a group with no matching rows is left out of a grouped result instead of
   returned with 0 (`COUNT`) or NULL; every other group and the total are unchanged. Each such
-  metric is reported with `FILTER_GROUP_SEMANTICS_LOSS`. MetricFlow lowercases entity
+  metric is reported with `FILTER_GROUP_SEMANTICS_LOSS`. The filter runs in `WHERE`, so a
+  metric whose filter would contain an aggregate or window function at that query level is
+  skipped with `UNSUPPORTED_METRIC_EXPRESSION`. So is one whose condition has a subquery that
+  aggregates a dataset's column or reads one from its own `FROM`, because the exported filter
+  reads every column from the outer query.
+  MetricFlow lowercases entity
   names when loading a manifest. Join fields that differ only in case must each
   resolve to one field. A third dataset keyed on `CUSTOMER_ID` with a `region` field makes a
   filter on `region` through `customer_id` ambiguous. Entity and dimension names in these filters use

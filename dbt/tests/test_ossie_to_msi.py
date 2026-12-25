@@ -3167,6 +3167,11 @@ class TestJoinedFilterConditions:
         "COUNT(customers.region) OVER () > 0",
         "orders.channel = 'web' AND MAX(customers.region) = 'EMEA'",
         "customers.region = 'EMEA' OR COUNT(customers.region) OVER () > 0",
+        "ROW_NUMBER() OVER (ORDER BY customers.region) = 1",
+        "customers.region = (SELECT MAX(customers.region) FROM customers)",
+        "EXISTS(SELECT MAX(customers.region))",
+        "customers.region = (SELECT customers.region FROM customers ORDER BY customers.region DESC LIMIT 1)",
+        "customers.region = (SELECT customers.region FROM (SELECT 'EMEA' AS region) AS customers)",
     ])
     def test_related_filter_rejects_unsafe_conditions(self, condition: str) -> None:
         sql = f"SUM(CASE WHEN {condition} THEN orders.amount END)"
@@ -3179,6 +3184,8 @@ class TestJoinedFilterConditions:
         "REGION_CODE(customers.region) = 'EMEA'",
         "customers.region IN (SELECT MAX('EMEA'))",
         "customers.region = (SELECT MAX('EMEA') OVER ())",
+        "customers.region = (SELECT MAX('EMEA') FROM customers)",
+        "EXISTS(SELECT 1 FROM regions WHERE customers.region = 'EMEA')",
     ])
     def test_related_filter_preserves_valid_conditions(self, condition: str) -> None:
         sql = f"SUM(CASE WHEN {condition} THEN orders.amount END)"
