@@ -19,10 +19,12 @@
 
 package org.apache.ossie.converter.polaris;
 
+import com.fasterxml.jackson.databind.node.TextNode;
 import org.apache.ossie.converter.polaris.model.OssieModel;
 import org.apache.ossie.converter.polaris.model.OssieModel.*;
 
 import java.util.List;
+import java.util.stream.Collectors;
 
 /**
  * Generates Ossie YAML from an {@link OssieModel}.
@@ -83,13 +85,13 @@ public class OssieYamlGenerator {
         sb.append("    source: ").append(ds.getSource()).append("\n");
 
         if (!ds.getPrimaryKey().isEmpty()) {
-            sb.append("    primary_key: [").append(String.join(", ", ds.getPrimaryKey())).append("]\n");
+            sb.append("    primary_key: [").append(columnNames(ds.getPrimaryKey())).append("]\n");
         }
 
         if (!ds.getUniqueKeys().isEmpty()) {
             sb.append("    unique_keys:\n");
             for (List<String> uk : ds.getUniqueKeys()) {
-                sb.append("      - [").append(String.join(", ", uk)).append("]\n");
+                sb.append("      - [").append(columnNames(uk)).append("]\n");
             }
         }
 
@@ -109,8 +111,20 @@ public class OssieYamlGenerator {
         }
     }
 
+    private String columnNames(List<String> names) {
+        return names.stream().map(this::columnName).collect(Collectors.joining(", "));
+    }
+
+    private String columnName(String name) {
+        // An unquoted YAML scalar can become a boolean, null or a number.
+        if (name.matches("[A-Za-z_][A-Za-z_0-9]*") && !name.matches("(?i)null|yes|no|true|false|on|off")) {
+            return name;
+        }
+        return TextNode.valueOf(name).toString();
+    }
+
     private void generateField(StringBuilder sb, Field field) {
-        sb.append("      - name: ").append(field.getName()).append("\n");
+        sb.append("      - name: ").append(columnName(field.getName())).append("\n");
 
         if (field.getDatatype() != null) {
             sb.append("        datatype: ").append(field.getDatatype()).append("\n");
@@ -121,14 +135,7 @@ public class OssieYamlGenerator {
             sb.append("          nonportable_dialects:\n");
             for (DialectExpression de : field.getExpressions()) {
                 sb.append("            - dialect: ").append(de.getDialect()).append("\n");
-                sb.append("              expression: ");
-                String expr = de.getExpression();
-                if (needsQuoting(expr)) {
-                    sb.append("\"").append(escapeYaml(expr)).append("\"");
-                } else {
-                    sb.append(expr);
-                }
-                sb.append("\n");
+                sb.append("              expression: ").append(TextNode.valueOf(de.getExpression())).append("\n");
             }
         }
 
