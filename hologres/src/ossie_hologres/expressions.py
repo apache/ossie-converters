@@ -59,13 +59,20 @@ def physical_name(identifier: exp.Identifier) -> str:
     return identifier.name if identifier.quoted else identifier.name.lower()
 
 
-def import_expression(sql: str, alias: str, name: str, *, metric: bool) -> dict:
+def native_expression(sql: str, alias: str, name: str, *, metric: bool) -> exp.Expression:
     where = f"{alias}.{name}"
     tree = parse(sql, where, metric=metric)
     for col in tree.find_all(exp.Column):
         qualifier = col.args.get("table")
         if qualifier and physical_name(qualifier) != alias:
             raise ValueError(f"{where}: unexpected table alias {col.table!r}")
+        qualify(col, alias)
+    return tree
+
+
+def import_expression(sql: str, alias: str, name: str, *, metric: bool) -> dict:
+    tree = native_expression(sql, alias, name, metric=metric)
+    for col in tree.find_all(exp.Column):
         # An Ossie field reads the source directly. A metric must distinguish
         # physical columns from logical fields, even if their names coincide.
         col.set("table", exp.to_identifier("source") if metric else None)
