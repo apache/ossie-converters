@@ -25,9 +25,13 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Callable
 from typing import Any
 
 from sqlglot import expressions as exp
+from sqlglot import tokenize
+from sqlglot.errors import TokenError
+from sqlglot.tokens import TokenType
 
 from ossie_orionbelt._common import (
     _COLUMN_REF_RE,
@@ -60,6 +64,45 @@ from ossie_orionbelt._portable import matching_names
 # canonical name that is not a bare word (e.g. a display name with spaces) so the
 # downstream ``dataset.column`` parsers below never split it on whitespace.
 _RESOLVED_IDENT = r"(?:\w+|\[[^\]]+\])"
+
+
+# A quoted identifier may itself contain an apostrophe. Consume the whole
+# identifier, but keep it visible to the column matcher.
+_SQL_TEXT = re.compile(
+    r"""(?P<identifier>"(?:""|[^"])*"|`[^`]*`|\[[^\]]*\])"""
+    r"|'(?:''|[^'])*'|--[^\r\n]*|/\*.*?\*/",
+    re.DOTALL,
+)
+
+
+def _normalize_escaped_quotes(expr: str, dialect: str) -> str:
+    """Express backslash-escaped apostrophes using OBML's doubled quotes."""
+    if dialect not in ("DATABRICKS", "SNOWFLAKE") or "\\'" not in expr:
+        return expr
+    pieces = []
+    start = 0
+    for token in tokenize(expr, read=_OSSIE_DIALECT_TO_SQLGLOT[dialect]):
+        if token.token_type != TokenType.STRING or "\\'" not in expr[token.start : token.end]:
+            continue
+        pieces.extend((expr[start : token.start], "'" + token.text.replace("'", "''") + "'"))
+        start = token.end + 1
+    pieces.append(expr[start:])
+    return "".join(pieces)
+
+
+def _sql_code(expr: str) -> str:
+    """Hide strings and comments without moving any reference or parenthesis."""
+    return _SQL_TEXT.sub(lambda m: m[0] if m["identifier"] else "?" * len(m[0]), expr)
+
+
+def _replace_column_refs(expr: str, replace: Callable[[re.Match[str]], str]) -> str:
+    pieces = []
+    start = 0
+    for match in _COLUMN_REF_RE.finditer(_sql_code(expr)):
+        pieces.extend((expr[start : match.start()], replace(match)))
+        start = match.end()
+    pieces.append(expr[start:])
+    return "".join(pieces)
 
 
 def _contains_query(sql: str, dialect: str) -> bool:
@@ -999,6 +1042,12 @@ class OssietoOBML:
                 self._preserve_unconverted_metric(m, "expression contains a query")
                 continue
 
+            try:
+                expr_text = _normalize_escaped_quotes(expr_text, _expr_dialect)
+            except TokenError:
+                self._preserve_unconverted_metric(m, "cannot tokenize escaped string literals")
+                continue
+
             # Resolve `dataset.column` references to canonical Ossie names
             # before parsing. Copying raw Snowflake/Databricks identifiers
             # verbatim would yield OBML refs to non-existent dataObjects/columns;
@@ -1398,7 +1447,7 @@ class OssietoOBML:
             # dataset.column parsers keep multi-word display names intact.
             return f"{self._q_ident(ds_hits[0])}.{self._q_ident(col_hits[0])}"
 
-        rewritten = _COLUMN_REF_RE.sub(repl, expr)
+        rewritten = _replace_column_refs(expr, repl)
         return (None, problems[0]) if problems else (rewritten, "")
 
     def _preserve_unconverted_metric(self, ossie_metric: dict, reason: str) -> None:
@@ -1454,9 +1503,10 @@ class OssietoOBML:
             return None
         inner = match.group(2).strip()
 
+        code = _sql_code(inner)
         # Check balanced parens: the inner must not have unmatched parens
         depth = 0
-        for ch in inner:
+        for ch in code:
             if ch == "(":
                 depth += 1
             elif ch == ")":
@@ -1467,13 +1517,13 @@ class OssietoOBML:
             return None  # Unmatched open paren
 
         # Must contain dataset.column references
-        if not re.search(rf"{_RESOLVED_IDENT}\.{_RESOLVED_IDENT}", inner):
+        if not re.search(rf"{_RESOLVED_IDENT}\.{_RESOLVED_IDENT}", code):
             return None
         # Must NOT be a simple dataset.column (already handled by _parse_simple_agg)
-        if re.match(rf"^(DISTINCT\s+)?{_RESOLVED_IDENT}\.{_RESOLVED_IDENT}$", inner, re.IGNORECASE):
+        if re.match(rf"^(DISTINCT\s+)?{_RESOLVED_IDENT}\.{_RESOLVED_IDENT}$", code, re.IGNORECASE):
             return None
         # Must NOT contain nested aggregation calls (those are complex metrics)
-        if re.search(r"\b(" + "|".join(agg_funcs) + r")\s*\(", inner, re.IGNORECASE):
+        if re.search(r"\b(" + "|".join(agg_funcs) + r")\s*\(", code, re.IGNORECASE):
             return None
         return agg.lower(), inner
 
@@ -1485,7 +1535,8 @@ class OssietoOBML:
         underscore are rewritten. By this point references are already canonical
         (resolved upstream), so the bare-identifier branch is what fires.
         """
-        return _COLUMN_REF_RE.sub(
+        return _replace_column_refs(
+            sql_expr,
             lambda m: (
                 "{["
                 + self._unquote_identifier(m.group("ds"))
@@ -1493,7 +1544,6 @@ class OssietoOBML:
                 + self._unquote_identifier(m.group("col"))
                 + "]}"
             ),
-            sql_expr,
         )
 
     def _decompose_complex_metric(self, name: str, expr: str) -> tuple[str, dict]:
@@ -1511,14 +1561,13 @@ class OssietoOBML:
         agg_funcs = {"SUM", "COUNT", "AVG", "MIN", "MAX", "ANY_VALUE", "MEDIAN", "MODE", "LISTAGG"}
 
         auto_measures: dict[str, Any] = {}
-        obml_expr = expr
-
+        code = _sql_code(expr)
         # Find all AGG(...) calls with balanced parentheses
         matches = []
         i = 0
         while i < len(expr):
             # Look for WORD( pattern
-            m = re.match(r"(\w+)\s*\(", expr[i:])
+            m = re.match(r"(\w+)\s*\(", code[i:])
             if m and m.group(1).upper() in agg_funcs:
                 agg = m.group(1)
                 start = i
@@ -1527,20 +1576,21 @@ class OssietoOBML:
                 depth = 1
                 j = paren_start + 1
                 while j < len(expr) and depth > 0:
-                    if expr[j] == "(":
+                    if code[j] == "(":
                         depth += 1
-                    elif expr[j] == ")":
+                    elif code[j] == ")":
                         depth -= 1
                     j += 1
                 if depth == 0:
-                    full = expr[start:j]
                     inner = expr[paren_start + 1 : j - 1].strip()
-                    matches.append((full, agg, inner))
+                    matches.append((start, j, agg, inner))
                     i = j
                     continue
             i += 1
 
-        for full_match, agg, inner in matches:
+        pieces = []
+        previous = 0
+        for start, end, agg, inner in matches:
             # Check for DISTINCT keyword
             is_distinct = False
             inner_clean = inner
@@ -1582,6 +1632,9 @@ class OssietoOBML:
                     measure_def["distinct"] = True
                 auto_measures[measure_key] = measure_def
 
-            obml_expr = obml_expr.replace(full_match, "{[" + measure_key + "]}", 1)
+            # A literal can contain the same call before the actual aggregate.
+            pieces.extend((expr[previous:start], "{[" + measure_key + "]}"))
+            previous = end
 
-        return obml_expr, auto_measures
+        pieces.append(expr[previous:])
+        return "".join(pieces), auto_measures

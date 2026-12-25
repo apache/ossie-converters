@@ -145,6 +145,104 @@ class TestDialectCatching:
         assert "expression" not in measure  # resolved to a simple-agg measure
         assert not any(w.startswith("LOSSY:") for w in converter.warnings)
 
+    @pytest.mark.parametrize(
+        "literal",
+        [
+            "Orders.amount",
+            "orders.AMOUNT",
+            "example.com",
+            "Orders.absent",
+            "Joe''s Orders.amount",
+            'see "Orders"."amount" here',
+            "SUM(Orders.amount)",
+            "Orders.amount)",
+        ],
+    )
+    def test_reference_like_literal_in_measure(self, literal: str) -> None:
+        sql = f"SUM(CASE WHEN Orders.place = '{literal}' THEN ORDERS.AMOUNT ELSE 0 END)"
+        model = _ossie_model([{"name": "Total", "expression": {"sql": sql}}])
+        model["datasets"][0]["fields"].append({"name": "place", "datatype": "String"})
+        converter = conv.OssietoOBML(model)
+        obml = converter.convert()
+        measure = obml["measures"]["Total"]
+        assert measure["expression"] == (
+            "CASE WHEN {[Orders].[place]} = '" + literal + "' THEN {[Orders].[amount]} ELSE 0 END"
+        )
+        assert not any(w.startswith("LOSSY:") for w in converter.warnings)
+        assert conv.validate_obml(obml).valid
+
+    @pytest.mark.parametrize("comment", ["/* unknown.field */", "-- unknown.field\n"])
+    def test_references_in_comments(self, comment: str) -> None:
+        sql = f"SUM(Orders.amount {comment} * Orders.id)"
+        obml = conv.OssietoOBML(_ossie_model([_metric("Total", "ANSI_SQL", sql)])).convert()
+        assert obml["measures"]["Total"]["expression"] == (
+            "{[Orders].[amount]} " + comment + " * {[Orders].[id]}"
+        )
+
+    @pytest.mark.parametrize(
+        "dialect, literal, expected",
+        [
+            ("DATABRICKS", r"'it\'s'", "'it''s'"),
+            ("DATABRICKS", r"'it\'s Orders.absent)'", "'it''s Orders.absent)'"),
+            ("DATABRICKS", r"'ends in \\'", r"'ends in \\'"),
+            ("SNOWFLAKE", r"'it\'s'", "'it''s'"),
+            ("ANSI_SQL", "'it''s'", "'it''s'"),
+            ("ANSI_SQL", r"'ends in \'", r"'ends in \'"),
+        ],
+    )
+    def test_literal_escapes_follow_the_selected_dialect(
+        self, dialect: str, literal: str, expected: str
+    ) -> None:
+        sql = (
+            f"SUM(CASE WHEN Orders.place = {literal} THEN Orders.amount END) + "
+            "SUM(CASE WHEN Orders.place = 'x' THEN Orders.id END)"
+        )
+        model = _ossie_model([_metric("Total", dialect, sql)])
+        model["datasets"][0]["fields"].append({"name": "place", "datatype": "String"})
+        obml = conv.OssietoOBML(model).convert()
+        measures = obml["measures"]
+        assert len(measures) == 2
+        assert [m["expression"] for m in measures.values()] == [
+            "CASE WHEN {[Orders].[place]} = " + expected + " THEN {[Orders].[amount]} END",
+            "CASE WHEN {[Orders].[place]} = 'x' THEN {[Orders].[id]} END",
+        ]
+        left, right = measures
+        assert obml["metrics"]["Total"]["expression"] == f"{{[{left}]}} + {{[{right}]}}"
+        assert conv.validate_obml(obml).valid
+
+    def test_unterminated_escaped_string_preserves_the_metric(self) -> None:
+        metric = _metric(
+            "Total", "DATABRICKS", r"SUM(CASE WHEN Orders.id = 'it\'s THEN Orders.amount END)"
+        )
+        converter = conv.OssietoOBML(_ossie_model([metric]))
+        obml = converter.convert()
+        assert "Total" not in obml.get("measures", {})
+        assert _unconverted_stash(obml)[0]["expression"] == metric["expression"]
+        assert any("cannot tokenize" in warning for warning in converter.warnings)
+
+    @pytest.mark.parametrize("literal", [")", "(", "MAX(Orders.id)", "x) + MIN(Orders.id)"])
+    def test_complex_aggregates_ignore_parentheses_inside_literals(self, literal: str) -> None:
+        sql = f"SUM(CASE WHEN Orders.place = '{literal}' THEN Orders.amount END) + MAX(Orders.id)"
+        model = _ossie_model([_metric("Total", "ANSI_SQL", sql)])
+        model["datasets"][0]["fields"].append({"name": "place", "datatype": "String"})
+        obml = conv.OssietoOBML(model).convert()
+        first, second = obml["measures"].values()
+        assert first["expression"] == (
+            "CASE WHEN {[Orders].[place]} = '" + literal + "' THEN {[Orders].[amount]} END"
+        )
+        assert second["aggregation"] == "max"
+        assert second["columns"] == [{"dataObject": "Orders", "column": "id"}]
+
+    @pytest.mark.parametrize(
+        "left", ["'SUM(Orders.amount)'", "COALESCE('SUM(Orders.amount)', 'x')"]
+    )
+    def test_complex_metric_replaces_only_the_real_aggregate(self, left: str) -> None:
+        sql = f"CASE WHEN {left} = 'a.b' THEN SUM(Orders.amount) ELSE MAX(Orders.id) END"
+        obml = conv.OssietoOBML(_ossie_model([_metric("Total", "ANSI_SQL", sql)])).convert()
+        assert obml["metrics"]["Total"]["expression"] == (
+            f"CASE WHEN {left} = 'a.b' THEN {{[_Orders_amount_sum]}} ELSE {{[_Orders_id_max]}} END"
+        )
+
     def test_decimal_literals_not_rewritten_as_refs(self) -> None:
         # A decimal literal inside an expression measure must stay literal, not
         # become an OBML ref like {[1].[23]} (which fails validate_obml).
