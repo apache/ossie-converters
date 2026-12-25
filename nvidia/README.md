@@ -137,6 +137,12 @@ The instance needs a connection for every database in the document.
   names are kept as synonyms.
 - `ai_context`, dimensions, synonyms and custom extensions have no
   Auto Ontology equivalent and are dropped on export.
+- Changing a dataset's table or schema within one database updates generated
+  single-table analyses and SQL attributes, including their column IDs.
+  A filtered analysis stays unchanged if the projection changes or the
+  filter names a column missing from the new source. Unquoted filter names
+  must match one column ignoring case. Quoted names must match exactly.
+  Review custom SQL and joins manually.
 - Import embeds the full native document in an `NVIDIA_AUTO_ONTOLOGY`
   extension to keep the round trip intact, so Ossie files from large catalogs
   are large.
