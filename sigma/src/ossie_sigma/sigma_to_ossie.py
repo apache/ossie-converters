@@ -98,6 +98,39 @@ def _vendor_ext(data: dict[str, Any]) -> OssieNonportableExtension:
     return OssieNonportableExtension(vendor_name=OssieVendor.SIGMA.value, data=data)
 
 
+def _rename_duplicate_relationships(
+    relationships: list[OssieRelationship], issues: list[ConverterIssue]
+) -> list[OssieRelationship]:
+    """Give same-named relationships unique model-level names.
+
+    Runs on the emitted relationships only, so a dropped one never renames another.
+    """
+    counts = Counter(rel.name for rel in relationships)
+    reserved_names = set(counts)
+    renamed: list[OssieRelationship] = []
+    for rel in relationships:
+        name = rel.name
+        if counts[name] == 1:
+            renamed.append(rel)
+            continue
+        alias = _unique_alias(f"{rel.from_dataset}_{name}", reserved_names)
+        ext = {**rel.nonportable_extensions[0].data, "imported_name": alias}
+        if ext.get("explicit_name"):
+            ext["original_name"] = name
+            clash = "Multiple relationships use this name."
+        else:
+            clash = "This unnamed relationship's ID is also the name or ID of another relationship."
+        renamed.append(rel.model_copy(update={"name": alias, "nonportable_extensions": [_vendor_ext(ext)]}))
+        issues.append(
+            ConverterIssue(
+                ConverterIssueType.RELATIONSHIP_RENAMED,
+                f"{rel.from_dataset}.{name}",
+                f"{clash} Imported as '{alias}' at model scope.",
+            )
+        )
+    return renamed
+
+
 def _require_id(obj: dict[str, Any], kind: str, dataset_name: str, issues: list[ConverterIssue]) -> Optional[str]:
     """Return ``obj["id"]``, or ``None`` and record a :class:`ConverterIssue` if absent.
 
@@ -190,6 +223,17 @@ class _ElementIndex:
                 return resolved, True
             return physical_name, False
         return column_ref_id, False
+
+
+def _unique_alias(base: str, reserved_names: set[str]) -> str:
+    """Return *base*, or *base* with the first free ``_2``, ``_3``, ... suffix, and reserve it."""
+    alias = base
+    suffix = 2
+    while alias in reserved_names:
+        alias = f"{base}_{suffix}"
+        suffix += 1
+    reserved_names.add(alias)
+    return alias
 
 
 class SigmaToOssieConverter:
@@ -409,13 +453,7 @@ class SigmaToOssieConverter:
                 if metric.get("name"):
                     metric_ext["explicit_name"] = True
                 if metric_counts[metric_name] > 1:
-                    base = f"{dataset_name}_{metric_name}"
-                    alias = base
-                    suffix = 2
-                    while alias in reserved_names:
-                        alias = f"{base}_{suffix}"
-                        suffix += 1
-                    reserved_names.add(alias)
+                    alias = _unique_alias(f"{dataset_name}_{metric_name}", reserved_names)
                     metric_ext["imported_name"] = alias
                     if metric.get("name"):
                         metric_ext["original_name"] = metric_name
@@ -525,6 +563,8 @@ class SigmaToOssieConverter:
                         nonportable_extensions=[_vendor_ext(rel_ext)],
                     )
                 )
+
+        relationships = _rename_duplicate_relationships(relationships, issues)
 
         model_ext: dict[str, Any] = {k: spec[k] for k in _MODEL_LEVEL_SPEC_KEYS if k in spec}
         native = _native_residue(spec, _MAPPED_MODEL_KEYS | frozenset(_MODEL_LEVEL_SPEC_KEYS))
