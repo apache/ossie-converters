@@ -180,13 +180,13 @@ export.
 | Connections               | Relationship                                   | Relation                                                                 |
 | Arbitrary join condition  | _Not supported beyond column-pair equality._   | Relation `join_sql`                                                      |
 | Explicit join cardinality | Relationship `cardinality`                     | Relation `type`                                                          |
-| Quantitative measures     | Metric (model-scoped) (_dataset-scoped not supported_) | Measure                                                          |
+| Quantitative measures     | Metric (model-scoped or dataset-scoped)        | Measure                                                                  |
 | Unique identifier         | Dataset / Field / Metric / Relationship `name` | Model / Dimension / Measure / Relation `id`                              |
 | Display metadata          | Field / Metric `display_name`, `description`   | Model / Dimension / Measure / Relation `name`, `description`             |
 | Categorization            | Field `label`                                  | _Not supported._                                                         |
 | AI context                | `ai_context`                                   | _Not supported._                                                         |
 | Custom extension          | `nonportable_extensions`                            | _Not supported._                                                         |
-| Cross-dataset reference   | `dataset.field` qualifier                      | `${relation.dimension}` qualifier                                        |
+| Cross-dataset reference   | `dataset.field` or `AGG(dataset.metric)`       | `${relation.dimension}` or `${relation.measure}`                         |
 | Time role                 | Dimension `is_time`, temporal `datatype`       | Temporal `type`; _Additional time metadata not supported._               |
 | Curated view              | _Not supported._                               | View                                                                     |
 | Visibility                | Field / Metric `extended_metadata.hidden`      | Model / Dimension / Measure / Relation `visibility`                      |

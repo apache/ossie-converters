@@ -17,6 +17,8 @@
 
 from typing import Annotated
 
+from ._brand import HexEntityId
+
 HexSql = Annotated[
     str,
     """A SQL expression in the context of a Hex entity.
@@ -34,3 +36,12 @@ HexSql = Annotated[
         - foreign physical, qualified: `${relation}.column`
     """,
 ]
+
+
+def hex_ref(
+    member_id: HexEntityId, *, relation_id: HexEntityId | None = None
+) -> HexSql:
+    """Build a local or relation-qualified reference to a Hex dimension or measure."""
+    if relation_id is None:
+        return f"${{{member_id}}}"
+    return f"${{{relation_id}.{member_id}}}"

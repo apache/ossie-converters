@@ -31,6 +31,9 @@ class ExportHexIds:
     ossie_namespace: OssieNamespace
     datasets: MutableMapping[str, HexEntityId] = field(default_factory=dict)
     fields: MutableMapping[tuple[str, str], HexEntityId] = field(default_factory=dict)
+    dataset_metrics: MutableMapping[tuple[str, str], HexEntityId] = field(
+        default_factory=dict
+    )
     model_metrics: MutableMapping[str, HexEntityId] = field(default_factory=dict)
     relationships: MutableMapping[str, HexEntityId] = field(default_factory=dict)
 
@@ -94,3 +97,37 @@ class ExportHexIds:
 
     def for_relationship(self, name: str) -> HexEntityId | None:
         return self.relationships.get(name)
+
+    def set_for_dataset_metric(
+        self, dataset_name: str, metric_name: str, hex_id: HexEntityId
+    ) -> None:
+        self.dataset_metrics[(dataset_name, metric_name)] = hex_id
+
+    def for_dataset_metric(
+        self, dataset_name: str, metric_name: str
+    ) -> HexEntityId | None:
+        return self.dataset_metrics.get((dataset_name, metric_name))
+
+    def resolve_dataset_metric_ref(
+        self, column: exp.Column, *, dialect: OssieDialectName
+    ) -> tuple[str, str] | None:
+        """Resolve a dataset metric reference for model metric assignment.
+
+        Returns:
+            ``(dataset_name, metric_name)`` as declared in the Ossie model,
+            or ``None`` if the reference is unresolved or either name lacks a Hex ID.
+        """
+        pair = self.ossie_namespace.resolve_dataset_metric_ref(column, dialect=dialect)
+        if pair is None:
+            return None
+        dataset_name, metric_name = pair
+        if (
+            self.for_dataset(dataset_name) is None
+            or self.for_dataset_metric(dataset_name, metric_name) is None
+        ):
+            return None
+        return pair
+
+    def discard_dataset_metric(self, dataset_name: str, metric_name: str) -> None:
+        """Forget the Hex ID of a dataset metric that could not be exported."""
+        self.dataset_metrics.pop((dataset_name, metric_name), None)

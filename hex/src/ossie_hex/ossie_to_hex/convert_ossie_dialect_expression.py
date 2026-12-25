@@ -23,13 +23,13 @@ from ossie import OssieDialectExpression
 from ..hex import HexSql
 from ..util.parse_sql import SQLGlotDialect, exp
 from .context import ExportContext
-from .load_ossie_dialect_expression import parse_ossie_dialect_expression
+from .load_ossie_dialect_expression import is_agg_call, parse_ossie_dialect_expression
 
-OssieRefResolver = Callable[[str, str], tuple[str | None, str]]
-"""A function that resolves components of an Ossie field expression (i.e. 
-reference) to components of a Hex semantic reference.
+OssieRefResolver = Callable[[exp.Column], exp.Expression | None]
+"""A function that resolves an Ossie column reference to a Hex SQL expression.
 
-In this case, only qualified field expressions (e.g. `dataset.field`) are supported.
+The metric's scope determines what the column refers to. The parsed column
+preserves the qualifier and the quoting of each identifier.
 """
 
 
@@ -66,18 +66,33 @@ def convert_parsed_ossie_dialect_expression(
     dialect: SQLGlotDialect | None,
     *,
     resolve: OssieRefResolver,
-) -> HexSql:
-    """Convert an already parsed Ossie expression to Hex SQL."""
+    resolve_agg: OssieRefResolver | None = None,
+) -> HexSql | None:
+    """Convert an already parsed Ossie expression to Hex SQL.
+
+    For a validated model metric, ``resolve_agg`` replaces the entire AGG call
+    with a measure reference. Its argument is never resolved as a field.
+
+    Returns None if the resolver cannot resolve a reference.
+    """
+    valid = True
 
     def replace_reference(node: exp.Expression) -> exp.Expression:
-        if not isinstance(node, exp.Column) or not node.table:
-            return node
-        hex_relation_id, hex_item_id = resolve(node.table, node.name)
-        if hex_relation_id is None:
-            replacement = f"${{{hex_item_id}}}"
+        nonlocal valid
+        if resolve_agg is not None and is_agg_call(node):
+            args = node.expressions
+            replacement = None
+            if len(args) == 1 and isinstance(args[0], exp.Column):
+                replacement = resolve_agg(args[0])
+        elif isinstance(node, exp.Column):
+            replacement = resolve(node)
         else:
-            replacement = f"${{{hex_relation_id}.{hex_item_id}}}"
-        return exp.Var(this=replacement)
+            return node
+        if replacement is None:
+            valid = False
+            # A replacement stops SQLGlot visiting the argument of a failed AGG.
+            return node.copy()
+        return replacement
 
     transformed = expr.transform(replace_reference)
-    return transformed.sql(dialect=dialect)
+    return transformed.sql(dialect=dialect) if valid else None

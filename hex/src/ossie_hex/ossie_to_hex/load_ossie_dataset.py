@@ -17,9 +17,10 @@
 
 from __future__ import annotations
 
-from ossie import OssieDataset, OssieField
+from ossie import OssieDataset, OssieField, OssieMetric
 
 from .context import ExportContext
+from .load_ossie_dataset_metric import load_ossie_dataset_metric
 from .load_ossie_field import load_ossie_field
 
 
@@ -32,6 +33,9 @@ def load_ossie_dataset(
 
     Validates field expressions and supplies missing datatypes while preserving
     fields. Removes empty unique keys.
+
+    Loads dataset-scoped metrics and omits those with invalid expressions
+    before the converter allocates Hex IDs.
     """
     with ctx.problem_scope(dataset.name):
         fields = list[OssieField]()
@@ -39,6 +43,16 @@ def load_ossie_dataset(
             for field in dataset.fields or []:
                 if field := load_ossie_field(field, ctx=ctx):
                     fields.append(field)
+
+        metrics: list[OssieMetric] | None = None
+        with ctx.problem_scope("metrics"):
+            if dataset.metrics is not None:
+                metrics = []
+                for metric in dataset.metrics:
+                    if metric := load_ossie_dataset_metric(
+                        metric, dataset_name=dataset.name, ctx=ctx
+                    ):
+                        metrics.append(metric)
 
         unique_keys = list[list[str]]()
         with ctx.problem_scope("unique_keys"):
@@ -53,6 +67,7 @@ def load_ossie_dataset(
     return dataset.model_copy(
         update={
             "fields": fields,
+            "metrics": metrics,
             "unique_keys": unique_keys,
         }
     )

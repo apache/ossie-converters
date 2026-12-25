@@ -16,11 +16,13 @@
 # under the License.
 
 import pytest
-from ossie import OssieDataset
+from inline_snapshot import snapshot
+from ossie import OssieDataset, OssieDataType
 
 from ossie_hex.ossie_to_hex.context import ExportContext
 from ossie_hex.ossie_to_hex.load_ossie_dataset import load_ossie_dataset
 from tests.ossie_to_hex.utils import Quick
+from tests.utils import problems_snapshot
 
 
 @pytest.fixture
@@ -67,3 +69,51 @@ def test_preserves_fields_with_invalid_expressions(ctx: ExportContext) -> None:
     assert result.fields is not None
     assert result.fields == foo.fields
     assert ctx.problems
+
+
+def test_loads_dataset_metric_with_default_datatype(ctx: ExportContext) -> None:
+    ctx.ossie_namespace.add_field("orders", "amount")
+    total = Quick.metric("total", None, "SUM(AMOUNT)")
+    orders = Quick.dataset(
+        "orders", "public.orders", [("amount", "Integer", "amount")], metrics=[total]
+    )
+
+    result = load_ossie_dataset(orders, ctx=ctx)
+
+    assert result.metrics == [
+        total.model_copy(update={"datatype": OssieDataType.DECIMAL})
+    ]
+    assert total.datatype is None
+    assert problems_snapshot(ctx.problems, include_causes=True) == snapshot("""\
+[WARNING] Missing. Hex requires a datatype. Using default 'Decimal'.
+Cause: ['orders', 'metrics', 'total', 'datatype']""")
+
+
+def test_skips_only_dataset_metrics_without_usable_sql(ctx: ExportContext) -> None:
+    opaque = Quick.metric("opaque", "Integer", [("OSSIE_SQL_2026", "COUNT(*)")])
+    count = Quick.metric("order_count", "Integer", "COUNT(*)")
+    orders = Quick.dataset("orders", "public.orders", [], metrics=[opaque, count])
+
+    result = load_ossie_dataset(orders, ctx=ctx)
+
+    assert result.metrics == [count]
+    assert problems_snapshot(ctx.problems, include_causes=True) == snapshot("""\
+[ERROR] No usable expression: an OSSIE_SQL_2026 entry in nonportable_dialects is opaque, so the portable form must be the top-level sql
+Cause: ['orders', 'metrics', 'opaque', 'expression', 'nonportable_dialects']""")
+
+
+def test_reports_each_missing_field_before_dropping_the_metric(
+    ctx: ExportContext,
+) -> None:
+    total = Quick.metric("total", "Integer", "SUM(amount) + SUM(tax)")
+    orders = Quick.dataset("orders", "public.orders", [], metrics=[total])
+
+    result = load_ossie_dataset(orders, ctx=ctx)
+
+    assert result.metrics == []
+    assert problems_snapshot(ctx.problems, include_causes=True) == snapshot("""\
+[ERROR] Field 'amount' not declared in dataset 'orders'
+Cause: ['orders', 'metrics', 'total', 'expression', 'sql']
+
+[ERROR] Field 'tax' not declared in dataset 'orders'
+Cause: ['orders', 'metrics', 'total', 'expression', 'sql']""")

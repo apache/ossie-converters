@@ -48,10 +48,9 @@ def initialize_hex_namespace(
 ) -> None:
     """Initialize identifier mappings for Ossie semantic model members (Ossie names to Hex IDs).
 
-    Dataset IDs are allocated within the project. Member IDs (fields,
-    model-scoped metrics, and relationships) are provisional until
-    placements are known. Call `finalize_hex_namespace` after assignment
-    and before converting members.
+    Dataset IDs are allocated within the project. Member IDs (fields, metrics,
+    and relationships) are provisional until placements are known. Call
+    `finalize_hex_namespace` after assignment and before converting members.
     Failed names stay in the source so their remaining properties can still be
     examined by later conversion steps.
     """
@@ -77,6 +76,13 @@ def initialize_hex_namespace(
                 field_ids = _convert_names(field_names, ctx=ctx)
                 for name, hex_id in field_ids.items():
                     ctx.hex_ids.set_for_field(ossie_dataset.name, name, hex_id)
+            with ctx.problem_scope(ossie_dataset.name, "metrics"):
+                dataset_metric_names: list[str] = []
+                for ossie_dataset_metric in ossie_dataset.metrics or []:
+                    dataset_metric_names.append(ossie_dataset_metric.name)
+                dataset_metric_ids = _convert_names(dataset_metric_names, ctx=ctx)
+                for name, hex_id in dataset_metric_ids.items():
+                    ctx.hex_ids.set_for_dataset_metric(ossie_dataset.name, name, hex_id)
 
     with ctx.problem_scope("metrics"):
         model_metric_names: list[str] = []
@@ -105,6 +111,7 @@ def finalize_hex_namespace(
         _member_allocation_inputs(ossie_semantic_model, ctx=ctx), ctx=ctx
     )
     ctx.hex_ids.fields.clear()
+    ctx.hex_ids.dataset_metrics.clear()
     ctx.hex_ids.model_metrics.clear()
     ctx.hex_ids.relationships.clear()
     _store_ids(allocated, ctx=ctx)
@@ -120,7 +127,13 @@ class _Member:
     instances can be dictionary keys and deduplicated during allocation.
     """
 
-    group: Literal["datasets", "fields", "model_metrics", "relationships"]
+    group: Literal[
+        "datasets",
+        "fields",
+        "dataset_metrics",
+        "model_metrics",
+        "relationships",
+    ]
     """The category or spec field which contains the member."""
 
     name: str
@@ -138,7 +151,10 @@ class _Member:
     """
 
     dataset_name: str | None = None
-    """The original owning dataset name for a field; None for other groups."""
+    """The original owning dataset name for a field or dataset-scoped metric.
+
+    Other groups have no owning dataset.
+    """
 
     @property
     def path(self) -> KeyPath:
@@ -146,6 +162,9 @@ class _Member:
         if self.group == "fields":
             assert self.dataset_name is not None
             return ["datasets", self.dataset_name, "fields", self.name]
+        elif self.group == "dataset_metrics":
+            assert self.dataset_name is not None
+            return ["datasets", self.dataset_name, "metrics", self.name]
         elif self.group == "model_metrics":
             return ["metrics", self.name]
         return [self.group, self.name]
@@ -186,13 +205,13 @@ def _allocate_ids(
             reserved_ids_by_namespace[namespace_key].add(allocation_input.base_id)
     result: dict[_Member, HexEntityId] = {}
     # Preserve valid source IDs first; ties are stable across input reorderings.
-    # Exact duplicate names share one mapping; their error was already reported.
+    # Exact duplicate names share one mapping. Their error was already reported.
     for allocation_input in sorted(
         set(allocation_inputs),
         key=lambda n: (
             n.name != n.base_id,
             n.name,
-            n.group,
+            _GROUP_PRIORITY.index(n.group),
             n.namespace_keys,
         ),
     ):
@@ -233,6 +252,17 @@ def _allocate_ids(
     return result
 
 
+_GROUP_PRIORITY = (
+    "datasets",
+    "fields",
+    "dataset_metrics",
+    "model_metrics",
+    "relationships",
+)
+"""Break ties between identical names by giving local definitions priority
+over members assigned to the model."""
+
+
 def _store_ids(ids: dict[_Member, HexEntityId], *, ctx: ExportContext) -> None:
     """Store allocated IDs under the original names used to resolve references."""
     for allocation_input, hex_id in ids.items():
@@ -241,6 +271,11 @@ def _store_ids(ids: dict[_Member, HexEntityId], *, ctx: ExportContext) -> None:
         elif allocation_input.group == "fields":
             assert allocation_input.dataset_name is not None
             ctx.hex_ids.set_for_field(
+                allocation_input.dataset_name, allocation_input.name, hex_id
+            )
+        elif allocation_input.group == "dataset_metrics":
+            assert allocation_input.dataset_name is not None
+            ctx.hex_ids.set_for_dataset_metric(
                 allocation_input.dataset_name, allocation_input.name, hex_id
             )
         elif allocation_input.group == "model_metrics":
@@ -266,9 +301,10 @@ def _member_allocation_inputs(
 ) -> list[_Member]:
     """Collect normalized members with the namespaces chosen by assignment.
 
-    Fields occupy their owning dataset's namespace. Model-scoped metrics occupy
-    the assigned model's namespace. Relationships occupy every planned source
-    model's namespace. Source paths follow the original Ossie definitions.
+    Fields and dataset-scoped metrics occupy their owning dataset's namespace.
+    Model-scoped metrics occupy the assigned model's namespace. Relationships
+    occupy every planned source model's namespace. Source paths follow the
+    original Ossie definitions.
     """
     result: list[_Member] = []
     for dataset in model.datasets:
@@ -280,6 +316,19 @@ def _member_allocation_inputs(
                 _Member(
                     "fields",
                     field.name,
+                    hex_id,
+                    namespace_keys=(dataset.name,),
+                    dataset_name=dataset.name,
+                )
+            )
+        for metric in dataset.metrics or []:
+            hex_id = ctx.hex_ids.for_dataset_metric(dataset.name, metric.name)
+            if hex_id is None:
+                continue
+            result.append(
+                _Member(
+                    "dataset_metrics",
+                    metric.name,
                     hex_id,
                     namespace_keys=(dataset.name,),
                     dataset_name=dataset.name,
