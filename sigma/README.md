@@ -63,6 +63,9 @@ ossie-sigma sigma-to-ossie -i data_model.json -o semantic_model.yaml
 ossie-sigma ossie-to-sigma -i semantic_model.yaml -o data_model.json
 ```
 
+If the Ossie input fails validation, the command reports the file and the
+first error on stderr and exits with status 1 without writing the output.
+
 The output is a Sigma data model spec JSON document suitable for
 `sigcli data-models spec create`/`update`.
 

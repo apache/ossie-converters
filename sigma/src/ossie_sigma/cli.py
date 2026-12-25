@@ -30,6 +30,7 @@ from pathlib import Path
 from typing import Optional, Sequence
 
 import yaml
+from pydantic import ValidationError
 
 from ossie import OssieSemanticModel
 from ossie._loading import UniqueKeyLoader
@@ -71,7 +72,14 @@ def _cmd_ossie_to_sigma(args: argparse.Namespace) -> None:
 
     try:
         raw = yaml.load(input_path.read_text(encoding="utf-8-sig"), Loader=UniqueKeyLoader)
-    except yaml.YAMLError as exc:
+    except (OSError, UnicodeError) as exc:
+        print(f"Error: cannot read {input_path}: {exc}", file=sys.stderr)
+        raise SystemExit(1) from exc
+    except (KeyError, AttributeError, IndexError) as exc:
+        # PyYAML can raise these for malformed boolean, timestamp, or numeric tags.
+        print(f"Error: {input_path}: not valid Ossie YAML: invalid tagged scalar", file=sys.stderr)
+        raise SystemExit(1) from exc
+    except (yaml.YAMLError, ValueError) as exc:
         print(f"Error: {input_path}: not valid Ossie YAML: {exc}", file=sys.stderr)
         raise SystemExit(1) from exc
     document = OssieSemanticModel.model_validate(raw, by_alias=True, by_name=False)
@@ -108,7 +116,25 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
     if args.command == "sigma-to-ossie":
         _cmd_sigma_to_ossie(args)
     elif args.command == "ossie-to-sigma":
-        _cmd_ossie_to_sigma(args)
+        try:
+            _cmd_ossie_to_sigma(args)
+        except ValidationError as exc:
+            if exc.title != OssieSemanticModel.__name__:
+                raise
+            errors = exc.errors(include_input=False, include_url=False)
+            loc, message = errors[0]["loc"], errors[0]["msg"]
+            # A source union error includes a Pydantic branch name, not a document key.
+            if len(loc) > 3 and loc[0] == "datasets" and loc[2] == "source":
+                for error in errors:
+                    detail = error["loc"]
+                    if detail[:3] == loc[:3] and len(detail) > 4:
+                        loc, message = loc[:3] + detail[4:], error["msg"]
+                        break
+                else:
+                    loc, message = loc[:3], "expected a non-empty string or a table source"
+            path = ".".join(map(str, loc)) or "document"
+            print(f"Error: {args.input}: {path}: {message}", file=sys.stderr)
+            raise SystemExit(1) from exc
 
 
 if __name__ == "__main__":

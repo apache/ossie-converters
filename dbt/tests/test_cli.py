@@ -22,7 +22,6 @@ from pathlib import Path
 
 import pytest
 import yaml
-from pydantic import ValidationError
 
 from ossie_dbt import cli
 from tests.helpers import _ossie_dataset, _ossie_doc, _ossie_field, _ossie_metric, _ossie_relationship
@@ -317,7 +316,56 @@ def test_postgres_weekday_in_exported_manifest(tmp_path: Path, monkeypatch: pyte
     assert json.loads(target.read_text())["semantic_models"][0]["dimensions"][0]["expr"] == "EXTRACT(ISODOW FROM event_date)"
 
 
-def test_export_rejects_python_relationship_key(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize(("text", "location"), [
+    ("[]", "document:"),
+    ("version: 0.3.0.dev0\nname: shop\ndatasets: [{name: orders}]", "datasets.0.source"),
+    ('{"version":"0.3.0.dev0","name":"shop","datasets":[{"name":"orders","source":null}]}', "datasets.0.source"),
+    ("name: !!bool abc", "not valid Ossie YAML"),
+    ("name: !!timestamp abc", "not valid Ossie YAML"),
+    ("name: !!int '+'", "not valid Ossie YAML"),
+    ("name: !!float '_'", "not valid Ossie YAML"),
+    (
+        "version: 0.3.0.dev0\nname: shop\ndatasets:\n"
+        "- name: orders\n  source: {kind: table, identifer: [ORDERS]}",
+        "datasets.0.source.identifier: Field required",
+    ),
+    (
+        "version: 0.3.0.dev0\nname: shop\ndatasets:\n"
+        "- name: orders\n  source: {kind: table, identifier: [sales, 42]}",
+        "datasets.0.source.identifier.1: Input should be a valid string",
+    ),
+    (
+        "version: 0.3.0.dev0\nname: shop\ndatasets:\n"
+        "- name: first\n  source: null\n- name: second\n  source: {kind: table}",
+        "datasets.0.source: expected a non-empty string or a table source",
+    ),
+    ("name: 2025-13-01", "not valid Ossie YAML"),
+    (None, "cannot read"),
+])
+def test_export_keeps_existing_output_on_invalid_input(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], text: str | None, location: str,
+) -> None:
+    model = tmp_path / "model.yaml"
+    if text is not None:
+        model.write_text(text, encoding="utf-8-sig")
+    output = tmp_path / "out.json"
+    output.write_bytes(b"previous export")
+
+    with pytest.raises(SystemExit) as error:
+        _run_cli(["ossie-to-msi", "-i", str(model), "-o", str(output)], monkeypatch)
+    assert error.value.code == 1
+    captured = capsys.readouterr()
+    assert not captured.out
+    assert str(model) in captured.err and location in captured.err
+    assert "input_value" not in captured.err
+    assert "constrained-str" not in captured.err
+    assert "Traceback" not in captured.err
+    assert output.read_bytes() == b"previous export"
+
+
+def test_export_rejects_python_relationship_key(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
     source = Path(__file__).resolve().parents[2] / "ossie/examples/renamed_fields.yaml"
     document = yaml.safe_load(source.read_text(encoding="utf-8"))
     relationship = document["relationships"][0]
@@ -326,6 +374,12 @@ def test_export_rejects_python_relationship_key(tmp_path: Path, monkeypatch: pyt
     model.write_text(yaml.safe_dump(document), encoding="utf-8")
     output = tmp_path / "out.json"
 
-    with pytest.raises(ValidationError, match=r"relationships\.0\.from"):
+    with pytest.raises(SystemExit) as error:
         _run_cli(["ossie-to-msi", "-i", str(model), "-o", str(output)], monkeypatch)
+    assert error.value.code == 1
+    captured = capsys.readouterr()
+    assert not captured.out
+    assert str(model) in captured.err
+    assert "relationships.0.from: Field required" in captured.err
+    assert "Traceback" not in captured.err
     assert not output.exists()
