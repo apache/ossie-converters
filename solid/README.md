@@ -176,19 +176,17 @@ converter uses the dialect recorded at import, then the single vendor dialect th
 expressions use. A model that did not come from Solid gets the `source_system` of that
 dialect (`snowflake`, `databricks`, `big_query`), which Solid's YAML import requires; one
 in portable SQL gets none, with a warning. A model that came from Solid keeps what its
-export had, even none. When the chosen dialect is missing from an expression, its portable form
-is read instead — `ANSI_SQL`, else `OSSIE_SQL_2026`, the spec's portable dialect built on
-ANSI SQL:2003 Core — with a warning naming which one was used. The `OSSIE_SQL_2026` form
-may be the expression's top-level `sql` (apache/ossie#617), which may stand alone and
-which the spec makes authoritative over an `OSSIE_SQL_2026` entry in `nonportable_dialects`; when
-the two differ, the top-level `sql` is read, with a warning. A model written only in
-`ANSI_SQL` and/or `OSSIE_SQL_2026` resolves to `ANSI_SQL` and reads either form silently.
-A field with neither the chosen dialect nor a portable form raises.
+export had, even none. When the chosen dialect is missing, the
+converter tries `ANSI_SQL` and then top-level `sql`. A warehouse-specific export warns
+when it uses either fallback. Only top-level `sql` supplies the portable form.
+An `OSSIE_SQL_2026` entry in `nonportable_dialects` is opaque and is ignored, including
+during duplicate checks. The converter warns when dropping a field or metric with
+no usable expression. Export fails if no readable field remains.
 
 **Only SQL dialects are read.** Apache Ossie's dialects also include expression
 languages that are not SQL — `MDX`, `TABLEAU`, `MAQL` — which this converter cannot
 parse, qualify or unqualify. One of those never becomes the resolved dialect: the model
-is reported, and each expression's portable (`ANSI_SQL` or `OSSIE_SQL_2026`) form is
+is reported, and each expression's fallback (`ANSI_SQL` or top-level `sql`) form is
 read instead. An expression offering only a non-SQL dialect raises rather than passing a
 formula Solid cannot execute into a SQL field. (This is what lets GoodData's
 `MAQL`-and-`ANSI_SQL` models convert on their SQL side.)
