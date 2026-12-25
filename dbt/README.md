@@ -311,7 +311,9 @@ error. On export, normalized time spines are written to
   `sql` use `ISODOW` for `DAYOFWEEK` and `DOY` for `DAYOFYEAR`. When the same
   expression contains unit-first `DATEADD` or `DATEDIFF`, the converter reads
   those calls in the portable dialect before rendering PostgreSQL. An explicit
-  PostgreSQL expression still takes precedence.
+  PostgreSQL expression still takes precedence. In that dialect, a column such as
+  `customers.doy` in `DATE_PART(customers.doy, ts)` supplies the unit for each row.
+  Only a literal such as `'doy'` specifies a fixed unit.
   Parsing and rendering retain that dialect through ratio decomposition.
   The ANSI/portable core uses SQLGlot's Snowflake reader for its unit-first
   `DATEADD`/`DATEDIFF` syntax; this is syntax handling, not Snowflake execution.
