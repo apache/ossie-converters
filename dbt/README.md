@@ -279,7 +279,9 @@ error. On export, normalized time spines are written to
   the metric.
   Two such paths are ambiguous even if declared in opposite directions.
   `COUNT(DISTINCT CASE WHEN condition THEN value END)` is read the same way; a
-  `DISTINCT` over more than one expression is not.
+  `DISTINCT` over more than one expression is not. Neither is a `CASE` that compares an
+  operand, such as `CASE orders.channel WHEN customers.region THEN value END`; only
+  `CASE TRUE WHEN condition` is read as the condition.
   If either join entity or a dimension used by the filter was skipped on export,
   the dependent metric is skipped with an `UNSUPPORTED_METRIC_EXPRESSION` warning.
   The join must use one column with the same name on both sides, the related dataset's primary or

@@ -2953,6 +2953,44 @@ class TestJoinedFilterConditions:
         assert metric is None
         assert ConverterIssue(ConverterIssueType.UNSUPPORTED_METRIC_EXPRESSION, "filtered_revenue") in result.issues
 
+    @pytest.mark.parametrize("agg", ["SUM(", "COUNT(DISTINCT "])
+    @pytest.mark.parametrize(
+        "case",
+        [
+            "CASE orders.channel WHEN customers.region",
+            "CASE customers.region WHEN customers.region",
+            "CASE FALSE WHEN customers.region = 'EMEA'",
+            "CASE NULL WHEN customers.region = 'EMEA'",
+        ],
+    )
+    def test_case_operand_compared_with_a_related_column_is_not_read_as_a_filter(self, case: str, agg: str) -> None:
+        # The WHEN part alone is not the condition, so a filter made from it would select other rows.
+        result, metric = self._converted(self._doc(f"{agg}{case} THEN orders.amount END)"))
+
+        assert metric is None
+        assert ConverterIssue(ConverterIssueType.UNSUPPORTED_METRIC_EXPRESSION, "filtered_revenue") in result.issues
+
+    @pytest.mark.parametrize("operand", ["TRUE", "(TRUE)"])
+    def test_case_true_with_a_related_condition_becomes_a_filter(self, operand: str) -> None:
+        _, metric = self._converted(
+            self._doc(
+                f"SUM(CASE {operand} WHEN customers.region = 'EMEA' AND orders.channel = 'web' THEN orders.amount END)"
+            )
+        )
+
+        assert metric is not None
+        assert metric.type_params.expr == "CASE WHEN channel = 'web' THEN amount END"
+        assert [f.where_sql_template for f in metric.filter.where_filters] == [
+            "{{ Dimension('customer_id__region') }} = 'EMEA'"
+        ]
+
+    def test_case_operand_on_the_metrics_own_dataset_stays_in_the_case(self) -> None:
+        _, metric = self._converted(self._doc("SUM(CASE orders.channel WHEN 'web' THEN orders.amount END)"))
+
+        assert metric is not None
+        assert metric.type_params.expr == "CASE channel WHEN 'web' THEN amount END"
+        assert metric.filter is None
+
     def test_ratio_with_a_related_condition_reports_the_group_loss_once(self) -> None:
         result, metric = self._converted(
             self._doc(
