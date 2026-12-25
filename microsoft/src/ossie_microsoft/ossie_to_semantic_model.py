@@ -28,7 +28,8 @@ Power BI evaluates DAX. An expression that cannot be translated is emitted as
 dialect and expression are stored as annotations on that object.
 
 The ``source`` argument configures generated Direct Lake partitions. Per-dataset
-``source_bindings`` generate Snowflake Import partitions instead.
+``source_bindings`` generate Snowflake Import partitions instead. A dataset ``source`` must
+be a string; a structured source such as ``kind: table`` is refused.
 
 The ``ai_context`` values are saved as annotations on the semantic model object. Relationships which
 depend on multiple columns are not supported in Power BI and are skipped. The ``primary_key`` and
@@ -438,6 +439,11 @@ def _convert_datasets(datasets, source_bindings, require_source_bindings):
 def _convert_dataset(dataset, source_path, source_bindings, require_source_bindings):
     name = dataset["name"]
     scope = f"dataset '{name}'"
+    # Only a string source maps to a partition. A structured source such as
+    # `{kind: table, identifier: [...]}` is refused even when a binding or preserved
+    # partitions would replace it, so the named table is never silently ignored.
+    if dataset.get("source") is not None and not isinstance(dataset["source"], str):
+        raise ConversionError(f"Dataset {name!r} requires a source string for Power BI export")
     stash = read_stash(dataset)
     partitions = stash.get("partitions")
     binding = source_bindings.get(name) if source_bindings is not None else None
