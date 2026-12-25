@@ -131,7 +131,8 @@ wrapped in ``COALESCE(x, 0)``.
 and math functions, but only for arguments that can never be BLANK (a literal,
 ``COALESCE(x, 0)``, a variable holding one), because Microsoft does not document what
 they return for BLANK: ``ABS``, ``SIGN``, ``SQRT``, ``POWER``, ``EXP``, ``LN``, ``LOG10``,
-``PI``, trigonometry, ``DEGREES`` / ``RADIANS``; ``LOG(number, base)`` -> ``LOG(base,
+``PI``, trigonometry, ``SINH`` / ``COSH`` / ``TANH`` (SQL:2016 T622, the same function
+under the same name), ``DEGREES`` / ``RADIANS``; ``LOG(number, base)`` -> ``LOG(base,
 number)`` (base 10 when omitted, ``LOG10``); ``INT`` -> ``FLOOR``; ``TRUNC`` and ``ROUNDDOWN``
 -> ``TRUNC(x, d)``; ``QUOTIENT`` -> ``TRUNC(CAST(n AS DOUBLE) / d, 0)``; and ``MOD``, whose
 result takes the sign of the divisor, -> ``n - d * FLOOR(CAST(n AS DOUBLE) / d)`` (the
@@ -398,7 +399,7 @@ _SEMANTIC_MISMATCH = {
 TRANSLATED_FUNCTIONS = frozenset(_AGGREGATES) | frozenset(
     ("ABS", "SIGN", "SQRT", "POWER", "EXP", "LN", "LOG", "LOG10", "INT", "TRUNC",
      "ROUND", "ROUNDDOWN", "QUOTIENT", "MOD", "PI", "SIN", "COS", "TAN", "ASIN", "ACOS", "ATAN",
-     "DEGREES", "RADIANS")
+     "DEGREES", "RADIANS", "SINH", "COSH", "TANH")
 ) | {
     "DIVIDE", "IF", "IF.EAGER", "SWITCH", "COALESCE", "BLANK", "ISBLANK",
     "TRUE", "FALSE", "AND", "OR", "NOT", "FILTER", "KEEPFILTERS",
@@ -1777,6 +1778,9 @@ _MATH_FUNCTIONS = {
     "ATAN": ({1}, _call("ATAN")),
     "DEGREES": ({1}, _call("DEGREES")),
     "RADIANS": ({1}, _call("RADIANS")),
+    "SINH": ({1}, _call("SINH")),
+    "COSH": ({1}, _call("COSH")),
+    "TANH": ({1}, _call("TANH")),
 }
 
 #: Math functions that read a BLANK argument as 0, so a nullable argument is wrapped in
@@ -1798,9 +1802,10 @@ _MATH_REFUSED = {
 
 #: Numeric functions refused for a reason of their own: the reason says what the spec lacks,
 #: what the reference does not settle, or why the closed form is not exact.
-_HYPERBOLIC_REASON = (
-    "the spec has no hyperbolic function, and the exponential or logarithmic form overflows "
-    "for large arguments and cancels for small ones, so it is not exact"
+_INVERSE_HYPERBOLIC_REASON = (
+    "the spec has no inverse hyperbolic function (SQL:2016 T622 defines only the direct ones), "
+    "and the logarithmic form overflows for large arguments and cancels for small ones, so it "
+    "is not exact"
 )
 _FINANCIAL_REASON = (
     "is a financial function, which OSSIE_SQL_2026 does not have: DAX raises an error on "
@@ -1811,20 +1816,17 @@ _FINANCIAL_REASON = (
 _LONG_TAIL_REFUSED = {
     "ATAN2": "ATAN2 has no page in the DAX function reference, so its argument order and "
     "result cannot be checked against DAX",
-    "SINH": f"SINH {_HYPERBOLIC_REASON}",
-    "COSH": f"COSH {_HYPERBOLIC_REASON}",
-    "TANH": f"TANH {_HYPERBOLIC_REASON}",
-    "ASINH": f"ASINH {_HYPERBOLIC_REASON}",
-    "ACOSH": f"ACOSH {_HYPERBOLIC_REASON}",
-    "ATANH": f"ATANH {_HYPERBOLIC_REASON}",
+    "ASINH": f"ASINH {_INVERSE_HYPERBOLIC_REASON}",
+    "ACOSH": f"ACOSH {_INVERSE_HYPERBOLIC_REASON}",
+    "ATANH": f"ATANH {_INVERSE_HYPERBOLIC_REASON}",
     "COT": "COT is 1 / TAN(x), and TAN(x) is zero at multiples of pi, where the spec defines "
     "no result for a division by zero",
-    "COTH": "COTH is 1 / TANH(x), which divides by zero at x = 0, and TANH is refused: "
-    f"{_HYPERBOLIC_REASON}",
+    "COTH": "COTH is 1 / TANH(x), which divides by zero at x = 0, where DAX raises an error "
+    "and the spec gives no value",
     "ACOT": "ACOT is ATAN(1 / x), which divides by zero at x = 0, or PI / 2 - ATAN(x), which "
     "cancels for large x, so no single form is exact",
     "ACOTH": "ACOTH is ATANH(1 / x), which is undefined at x = 1 and x = -1, and ATANH is "
-    f"refused: {_HYPERBOLIC_REASON}",
+    f"refused: {_INVERSE_HYPERBOLIC_REASON}",
     "GCD": "GCD needs a loop over its arguments (Euclid's algorithm), which OSSIE_SQL_2026 "
     "expressions cannot express",
     "LCM": "LCM needs a loop over its arguments, which OSSIE_SQL_2026 expressions cannot express",
