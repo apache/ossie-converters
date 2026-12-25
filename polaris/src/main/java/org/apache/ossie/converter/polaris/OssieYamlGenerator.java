@@ -19,6 +19,7 @@
 
 package org.apache.ossie.converter.polaris;
 
+import com.fasterxml.jackson.databind.node.TextNode;
 import org.apache.ossie.converter.polaris.model.OssieModel;
 import org.apache.ossie.converter.polaris.model.OssieModel.*;
 
@@ -172,14 +173,7 @@ public class OssieYamlGenerator {
             sb.append("      nonportable_dialects:\n");
             for (DialectExpression de : metric.getExpressions()) {
                 sb.append("        - dialect: ").append(de.getDialect()).append("\n");
-                sb.append("          expression: ");
-                String expr = de.getExpression();
-                if (needsQuoting(expr)) {
-                    sb.append("\"").append(escapeYaml(expr)).append("\"");
-                } else {
-                    sb.append(expr);
-                }
-                sb.append("\n");
+                sb.append("          expression: ").append(TextNode.valueOf(de.getExpression())).append("\n");
             }
         }
 
