@@ -417,12 +417,15 @@ def test_import_report_distinguishes_dax_outcomes(tmp_path, translate, expressio
     assert entry["status"] == status
     assert entry.get("reason") == reason
     assert entry["table"] == "Orders"
-    metric = yaml.safe_load(output.read_text())["metrics"][0]
+    document = yaml.safe_load(output.read_text())
+    # Translated, Revenue reads only Orders, so it is a metric of that dataset.
+    metrics = document["datasets"][0]["metrics"] if status == "translated" else document["metrics"]
+    metric = metrics[0]
     metric_expression = metric["expression"]
     dialects = metric_expression.get("nonportable_dialects", [])
     assert {e["dialect"] for e in dialects} == {"DAX"}
     if status == "translated":
-        assert metric_expression["sql"] == "SUM(Orders.Amount)"
+        assert metric_expression["sql"] == "SUM(Amount)"
     else:
         assert "sql" not in metric_expression
     if reason == "dax_translation_refused":

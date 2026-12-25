@@ -28,6 +28,15 @@ from ossie_microsoft.pbip import import_powerbi_project, resolve_definition_dir,
 from ossie_microsoft.tom import TomUnavailableError
 
 
+def _all_metrics(document):
+    """Model-level and dataset-scoped metrics (a measure that reads only its own table is
+    written as a metric of that dataset when translated)."""
+    metrics = list(document.get("metrics") or [])
+    for dataset in document.get("datasets") or []:
+        metrics += dataset.get("metrics") or []
+    return metrics
+
+
 def _write(path: Path, text: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text, encoding="utf-8")
@@ -323,7 +332,7 @@ def test_cli_import_translation_preserves_dax_and_adds_sql_only_when_requested(
         args.append("--translate-dax")
     assert main(args) == 0
     document = yaml.safe_load(capsys.readouterr().out)
-    metric = next(item for item in document["metrics"] if item["name"] == "Total Sales")
+    metric = next(item for item in _all_metrics(document) if item["name"] == "Total Sales")
     expression = metric["expression"]
     dialects = {
         item["dialect"]: item["expression"]
@@ -331,7 +340,8 @@ def test_cli_import_translation_preserves_dax_and_adds_sql_only_when_requested(
     }
     expected = {"DAX": "SUM ( Sales[Amount] )"}
     if translate_dax:
-        assert expression["sql"] == "SUM(Sales.Amount)"
+        # Total Sales reads only its own table, so it is a metric of the Sales dataset.
+        assert expression["sql"] == "SUM(Amount)"
     else:
         assert "sql" not in expression
     assert dialects == expected
@@ -343,9 +353,9 @@ def test_project_api_translates_measures_with_the_existing_converter(tmp_path, m
         "ossie_microsoft.pbip.deserialize_tmdl_documents", lambda documents: bim
     )
     document = yaml.safe_load(import_powerbi_project(root / "mini.pbip", translate_dax=True))
-    metric = next(item for item in document["metrics"] if item["name"] == "Total Sales")
+    metric = next(item for item in _all_metrics(document) if item["name"] == "Total Sales")
     assert metric["expression"] == {
-        "sql": "SUM(Sales.Amount)",
+        "sql": "SUM(Amount)",
         "nonportable_dialects": [
             {"dialect": "DAX", "expression": "SUM ( Sales[Amount] )"},
         ],
@@ -432,7 +442,7 @@ def test_a_tmsl_project_is_imported_from_its_model_bim(
 
     monkeypatch.setattr("ossie_microsoft.pbip.deserialize_tmdl_documents", no_tom)
     document = yaml.safe_load(import_powerbi_project(root / entry))
-    assert any(item["name"] == "Total Sales" for item in document["metrics"])
+    assert any(item["name"] == "Total Sales" for item in _all_metrics(document))
 
 
 def _mixed_storage_project(root: Path, bim, definition_state: str) -> Path:
@@ -491,7 +501,7 @@ def test_cli_can_import_an_explicit_model_from_a_mixed_storage_folder(
 
     assert main(["import", "-i", str(root / "mini.SemanticModel" / entry)]) == 0
     document = yaml.safe_load(capsys.readouterr().out)
-    assert any(item["name"] == "Total Sales" for item in document["metrics"])
+    assert any(item["name"] == "Total Sales" for item in _all_metrics(document))
 
 
 def test_cli_imports_a_tmsl_semantic_model_folder(tmp_path, bim, capsys):

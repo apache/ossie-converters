@@ -376,15 +376,17 @@ def test_count_of_an_annotated_time_column_translates(bim):
         document = build_ossie_document(model, translate_dax=True)
 
     def metric(name):
-        return next(item for item in document["metrics"] if item["name"] == name)
+        # Measures that read only Sales are dataset-scoped metrics of Sales.
+        sales = next(d for d in document["datasets"] if d["name"] == "Sales")
+        return next(item for item in sales["metrics"] if item["name"] == name)
 
     assert _field(document, "Clock")["datatype"] == "Time"
-    assert _sql(metric("Clock Count")) == "COUNT(Sales.Clock)"
+    assert _sql(metric("Clock Count")) == "COUNT(Clock)"
     assert _sql(metric("Clock Distinct")) == (
-        "(COUNT(DISTINCT Sales.Clock) + MAX(CASE WHEN Sales.Clock IS NULL THEN 1 ELSE 0 END))"
+        "(COUNT(DISTINCT Clock) + MAX(CASE WHEN Clock IS NULL THEN 1 ELSE 0 END))"
     )
-    assert _sql(metric("Clock Min")) == "MIN(Sales.Clock)"
-    assert _sql(metric("Clock Max")) == "MAX(Sales.Clock)"
+    assert _sql(metric("Clock Min")) == "MIN(Clock)"
+    assert _sql(metric("Clock Max")) == "MAX(Clock)"
 
 
 # A calculated column stores its value converted to its declared type, so a date in a
