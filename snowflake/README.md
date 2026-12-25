@@ -81,10 +81,11 @@ type is preserved in the Ossie document but is not restored by a round trip.
 
 When exporting to Snowflake, supply a string source. Structured table sources are unsupported.
 
-Snowflake `tables[].base_table` becomes `datasets[].source`; dimensions,
-time dimensions, and facts become fields; table metrics are lifted to the
-model-level metrics list. Synonyms and custom instructions become `ai_context`,
-and column uniqueness becomes a dataset `unique_keys` entry. Selected
+Snowflake `tables[].base_table` becomes `datasets[].source`. Dimensions,
+time dimensions, and facts become fields. Most table metrics move to the
+model level. Counts such as `COUNT(*)` stay on the dataset when possible.
+Synonyms and custom instructions become `ai_context`, and column
+uniqueness becomes a dataset `unique_keys` entry. Selected
 Snowflake-only properties (`sample_values`, `cortex_search_service`, `is_enum`,
 `filters`, `verified_queries`, and `module_custom_instructions`) are retained in
 `nonportable_extensions`; known unsupported properties such as `tags`, `labels`,
@@ -127,11 +128,23 @@ including failed-cast behavior and NULL handling; review the generated SQL befor
 Snowflake, top-level `sql` and ANSI_SQL expressions retain their precedence
 and do not produce this translation warning.
 
-On import, table-scoped metrics are lifted to model scope and their column
-references are qualified with the source table name. Metrics with duplicate
-names after lifting produce a warning. Legacy Snowflake `join_type` and
-`relationship_type` annotations are currently dropped with a warning; the
-importer does not translate them into Ossie cardinality.
+On import, most table-level metrics move to model scope with their column
+references qualified by the table name. A count whose arguments read no
+column, such as `COUNT(*)` or `COUNT(1)`, needs its table to determine which
+rows to count. The importer keeps the whole metric on that dataset, including
+expressions such as `SUM(amount) / NULLIF(COUNT(*), 0)`. Query it as
+`customers.customer_count` in a wide table query. A `COUNT(customer_id)`
+still moves to model scope and counts only non-NULL values.
+
+If the count conflicts with a field name, is used by a sibling metric, or
+cannot be expressed using local fields alone, the importer warns and keeps
+the previous model-level output. Such a count still lacks a home dataset
+for wide table queries. Counts inside a subquery or window do not by
+themselves change the scope. Duplicate names after lifting produce a warning.
+
+Legacy Snowflake `join_type` and `relationship_type` annotations are currently
+dropped with a warning. The importer does not translate them into Ossie
+cardinality.
 
 ### Relationship cardinality
 
