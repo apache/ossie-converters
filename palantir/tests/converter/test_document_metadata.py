@@ -22,7 +22,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from ossie_ontology.converter.ossie_to_spec.converter import OssieToSpecConverter
+from ossie.ontology.converter.ossie_to_spec.converter import OssieToSpecConverter
 
 from tests.converter.builders import dataset, object_type
 from tests.converter.helpers import _convert

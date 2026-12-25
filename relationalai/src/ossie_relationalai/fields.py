@@ -39,7 +39,7 @@ from typing import Any, Callable
 from relationalai.semantics import Concept as RAIConcept, not_, union
 from relationalai.semantics.std import strings
 
-from ossie_ontology.expr.sql import (
+from ossie.ontology.expr.sql import (
     And,
     Binary,
     Call,
@@ -55,7 +55,7 @@ from ossie_ontology.expr.sql import (
     field_expression,
     parse_field_expression,
 )
-from ossie_ontology.model import Dataset, DatasetField
+from ossie.ontology.model import Dataset, DatasetField
 from ossie_relationalai.mappings import ConditionValue
 
 # RelationalAI reads its tables from Snowflake, so a field written in that

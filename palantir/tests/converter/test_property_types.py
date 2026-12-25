@@ -23,9 +23,9 @@ from pathlib import Path
 
 import pytest
 
-from ossie_ontology.converter.ossie_to_spec.converter import OssieToSpecConverter
-from ossie_ontology.model import DatasetField, OssieOntology
-from ossie_ontology.parser import OssieParser
+from ossie.ontology.converter.ossie_to_spec.converter import OssieToSpecConverter
+from ossie.ontology.model import DatasetField, OssieOntology
+from ossie.ontology.parser import OssieParser
 
 from tests.converter.builders import (
     dataset,

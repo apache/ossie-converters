@@ -46,7 +46,7 @@ from pathlib import Path
 
 import pytest
 
-from ossie_ontology.parser import OssieParser
+from ossie.ontology.parser import OssieParser
 
 pyrel = pytest.importorskip(
     "relationalai.semantics",
@@ -196,7 +196,7 @@ def test_the_reasoner_sees_declared_identifiers(behaviours_dir: Path):
     reasoner takes the constructing roles straight from the concept rather than
     waiting for a constraint producer that does not exist.
     """
-    from ossie_ontology.reasoner import OntologyReasoner
+    from ossie.ontology.reasoner import OntologyReasoner
 
     ontology = OssieParser().parse(behaviours_dir / "derived_identifier.yaml")
     reasoner = OntologyReasoner()
@@ -367,8 +367,8 @@ def test_a_bare_column_mapping_formula_converts(validation_dir: Path):
     """
     from collections import OrderedDict
 
-    from ossie_ontology.expr.factory import Formula, FormulaCollector
-    from ossie_ontology.expr.formula.parser import FormulaParser
+    from ossie.ontology.expr.factory import Formula, FormulaCollector
+    from ossie.ontology.expr.formula.parser import FormulaParser
     from ossie_relationalai.formula import MappingFormulaConverter
     from ossie_relationalai.mappings import ValueMapping
 

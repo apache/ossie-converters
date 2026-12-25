@@ -22,7 +22,7 @@ from io import IOBase
 from pathlib import Path
 from typing import Any, Iterable
 
-from ossie_ontology.common.utils import camel_to_snake
+from ossie.ontology.common.utils import camel_to_snake
 from ossie_palantir.model import DataSet, DataSetColumn, DataSetModel, ObjectType, Ontology, DataType, \
     ArrayDataType, Property, Status, ManyToOneRelation, Relation, ManyToManyRelation, IntermediaryRelation, DataSource
 from ossie_palantir.file_utils import iter_json_files_from_dir_in_zip, open_top_level_file_from_zip, \

@@ -24,16 +24,12 @@ on:
     branches: [ "main" ]
     paths:
       - 'rdfs/**'
-      # Depends on ../ontology for its code and shared test specs.
-      - 'ontology/**'
       - 'ossie'
       - '.github/workflows/converter-rdfs-ci.yml'
   pull_request:
     branches: [ "main" ]
     paths:
       - 'rdfs/**'
-      # Depends on ../ontology for its code and shared test specs.
-      - 'ontology/**'
       - 'ossie'
       - '.github/workflows/converter-rdfs-ci.yml'
 

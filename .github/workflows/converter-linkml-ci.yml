@@ -24,14 +24,12 @@ on:
     branches: [ "main" ]
     paths:
       - 'linkml/**'
-      - 'ontology/**'
       - 'ossie'
       - '.github/workflows/converter-linkml-ci.yml'
   pull_request:
     branches: [ "main" ]
     paths:
       - 'linkml/**'
-      - 'ontology/**'
       - 'ossie'
       - '.github/workflows/converter-linkml-ci.yml'
 

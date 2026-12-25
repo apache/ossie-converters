@@ -33,9 +33,9 @@ _FIXTURES_DIR = _TESTS_DIR / "fixtures"
 
 # The full ontologies are not copied here. The ontology suite snapshots the same
 # corpus as spec YAML, so both suites read the one copy under
-# ontology/tests/fixtures/specs/ (this package already depends on ../ontology),
+# ossie/python/tests/ontology/fixtures/specs/ (this package already depends on apache-ossie),
 # and a change to a spec shows up in both sets of snapshots.
-_SPECS_DIR = _TESTS_DIR.parents[1] / "ontology" / "tests" / "fixtures" / "specs"
+_SPECS_DIR = _TESTS_DIR.parents[1] / "ossie" / "python" / "tests" / "ontology" / "fixtures" / "specs"
 
 # The corpus the PyRel snapshot suite runs over. Each name is the stem of a
 # `<name>.yaml` under _SPECS_DIR and of the snapshot it produces.
