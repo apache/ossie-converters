@@ -190,13 +190,12 @@ def split_over(expr):
     return None
 
 
-def _field_ref(text, view, views, fields):
+def _field_ref(text, view, views, resolve_field):
     text = text.strip()
     if view is not None:
-        # A dataset-scoped metric names its own fields by single-part name, matched
-        # like the rest of its expression (unquoted names ignore case).
-        if _BARE.match(text) and text.lower() in fields:
-            return f"{view}.{fields[text.lower()]}"
+        field = resolve_field(text) if _BARE.match(text) else None
+        if field is not None:
+            return f"{view}.{field}"
         raise WindowUnmappable(f"'{text}' is not a field of the metric's dataset")
     m = _DOTTED.match(text)
     if m and m.group(1) in views:
@@ -204,12 +203,10 @@ def _field_ref(text, view, views, fields):
     raise WindowUnmappable(f"'{text}' is not a field reference")
 
 
-def over_to_window(body, view, views, func, fields=None):
+def over_to_window(body, view, views, func, resolve_field=None):
     """Parse an OVER clause body into an Omni `window:` mapping. `view` is set for a
-    dataset-scoped metric: its bare field names resolve through `fields` (lowercased
-    Ossie field name -> Omni dimension name) to that view. `views` are the known
-    view names, for the `view.field` references of a model-scoped metric."""
-    fields = fields or {}
+    dataset-scoped metric, whose bare fields use the metric's resolver.
+    Model-scoped metrics use `view.field` references to known `views`."""
     pos = {}
     for key, pattern in (("partition", r"\bPARTITION\s+BY\b"), ("order", r"\bORDER\s+BY\b"),
                          ("frame", r"(?<![\w.\"])(?:ROWS|RANGE|GROUPS)\b")):
@@ -235,7 +232,7 @@ def over_to_window(body, view, views, func, fields=None):
     for i, (key, _) in enumerate(ordered):
         text = section(i)
         if key == "partition":
-            window["partition_by"] = [_field_ref(p, view, views, fields)
+            window["partition_by"] = [_field_ref(p, view, views, resolve_field)
                                       for p in _split_top(text)]
         elif key == "order":
             entries = []
@@ -243,7 +240,7 @@ def over_to_window(body, view, views, func, fields=None):
                 m = _ORDER_ITEM.match(raw)
                 if not m:
                     raise WindowUnmappable(f"ORDER BY '{raw}' is not a plain field")
-                entry = {"field": _field_ref(m.group("ref"), view, views, fields)}
+                entry = {"field": _field_ref(m.group("ref"), view, views, resolve_field)}
                 if (m.group("dir") or "").upper() == "DESC":
                     entry["desc"] = True
                 if m.group("nulls"):
