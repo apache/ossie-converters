@@ -100,6 +100,7 @@ without it loses the query rewriting and the optimisation that link drives.
 |---|---|
 | a bare column name | `{{ #SOURCE.column }}` |
 | `<this dataset>.<field>` | `{{ field }}` |
+| a dimension body the forward path inlined a sibling into, unchanged | the stashed AML body, `{{ field }}` included. See [expressions](expressions.md#a-sibling-dimension-is-inlined) |
 | a metric name owned by this model | `{{ <measure name> }}` |
 | a reference to a field of another dataset | no `@sql` form, so it is written model-qualified and an ERROR names it. See [Ossie SQL to AQL](aql.md) |
 
