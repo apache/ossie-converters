@@ -20,7 +20,7 @@
 from __future__ import annotations
 
 import re
-from typing import Any, Optional, Union
+from typing import Any, Callable, Optional, Union
 from uuid import NAMESPACE_URL, uuid5
 
 import sqlglot
@@ -182,6 +182,7 @@ def _resolve_formula(
     expression, dataset_alias: str, element_name: str, issues: list[ConverterIssue],
     *, source_alias: Optional[str] = None, modeled_fields: Optional[set[str]] = None,
     modeled_dependencies: Optional[set[str]] = None,
+    metric_field: Optional[Callable[[str], Optional[str]]] = None,
 ) -> Optional[str]:
     """Prefer native Sigma formula text, then translate the preferred SQL dialect.
 
@@ -200,7 +201,7 @@ def _resolve_formula(
         translated = sql_to_sigma_formula(
             sql.expression, dataset_alias=dataset_alias, dialect=SQL_DIALECT_READERS[sql.dialect],
             source_alias=source_alias, modeled_fields=modeled_fields,
-            modeled_dependencies=modeled_dependencies,
+            modeled_dependencies=modeled_dependencies, metric_field=metric_field,
         )
         if translated is not None:
             return translated
@@ -219,6 +220,26 @@ def _resolve_formula(
         )
     )
     return None
+
+
+def _declared_field(
+    matches: list[str], entry: str, element_name: str, issues: list[ConverterIssue],
+) -> str | None:
+    """Return the field a key, join or metric names, before checking it survived export.
+
+    `matches` holds the declared field names equal to the entry ignoring case, in
+    declaration order. Ossie identifiers are case insensitive, so those names
+    declare one field and the entry names the first of them, as the reference
+    validator resolves it. Callers never fall back to another spelling.
+    """
+    if len(matches) > 1:
+        issues.append(ConverterIssue(
+            ConverterIssueType.FIELD_NAME_CASE_COLLISION,
+            element_name,
+            f"{entry} matches fields {matches!r} ignoring case. It names the first "
+            f"declared, '{matches[0]}', as Ossie resolves it.",
+        ))
+    return matches[0] if matches else None
 
 
 class OssieToSigmaConverter:
@@ -340,22 +361,21 @@ class OssieToSigmaConverter:
         # name a field's expression instead of the field. None means ambiguous.
         expr_ids_by_dataset: dict[str, dict[str, Optional[str]]] = {}
         built_elements: list[tuple[OssieDataset, dict[str, Any]]] = []
-        for dataset in model.datasets:
-            element = self._build_element(
-                dataset, dataset_element_id, metrics_by_element, field_ids_by_dataset,
-                expr_ids_by_dataset, issues
-            )
-            built_elements.append((dataset, element))
-            ext = _sigma_ext(dataset) or {}
-            page = _page(ext.get("page_id"), ext.get("page_name"))
-            page["elements"].append(element)
-
         declared_fields: dict[str, dict[str, list[str]]] = {}
         for dataset in model.datasets:
             names: dict[str, list[str]] = {}
             for field in dataset.fields or []:
                 names.setdefault(field.name.casefold(), []).append(field.name)
             declared_fields[dataset.name] = names
+            element = self._build_element(
+                dataset, dataset_element_id, metrics_by_element, field_ids_by_dataset,
+                expr_ids_by_dataset, names, issues
+            )
+            built_elements.append((dataset, element))
+            ext = _sigma_ext(dataset) or {}
+            page = _page(ext.get("page_id"), ext.get("page_name"))
+            page["elements"].append(element)
+
         for dataset, element in built_elements:
             relationships = relationships_by_element.get(dataset_element_id[dataset.name], [])
             built = [
@@ -384,6 +404,7 @@ class OssieToSigmaConverter:
         metrics_by_element: dict[str, list[OssieMetric]],
         field_ids_by_dataset: dict[str, dict[str, str]],
         expr_ids_by_dataset: dict[str, dict[str, Optional[str]]],
+        declared: dict[str, list[str]],
         issues: list[ConverterIssue],
     ) -> dict[str, Any]:
         ext = _sigma_ext(dataset) or {}
@@ -488,8 +509,16 @@ class OssieToSigmaConverter:
             # references, neither of which `field_ids` can reconstruct.
             element["uniqueKeys"] = ext["unique_keys_raw"]
         elif dataset.primary_key:
-            ids_by_name = {name.casefold(): col_id for name, col_id in field_ids.items()}
-            missing = [name for name in dataset.primary_key if name.casefold() not in ids_by_name]
+            missing = []
+            key_ids = []
+            for name in dataset.primary_key:
+                field = _declared_field(
+                    declared.get(name.casefold(), []), f"Primary key entry '{name}'", dataset.name, issues,
+                )
+                if field is None or field not in field_ids:
+                    missing.append(name)
+                else:
+                    key_ids.append(field_ids[field])
             if missing:
                 issues.append(ConverterIssue(
                     ConverterIssueType.UNIQUE_KEY_COLUMN_UNRESOLVED,
@@ -498,10 +527,13 @@ class OssieToSigmaConverter:
                     "The entire key was omitted because a subset need not be unique.",
                 ))
             else:
-                element["uniqueKeys"] = [ids_by_name[name.casefold()] for name in dataset.primary_key]
+                element["uniqueKeys"] = key_ids
         element.update(ext.get("native") or {})
 
-        metrics = [self._build_metric(m, dataset.name, issues) for m in metrics_by_element.get(element_id, [])]
+        metrics = [
+            self._build_metric(m, dataset.name, declared, issues)
+            for m in metrics_by_element.get(element_id, [])
+        ]
         metrics = [m for m in metrics if m is not None]
         if omitted_fields:
             omitted_names = {name.casefold() for name in omitted_fields}
@@ -512,7 +544,7 @@ class OssieToSigmaConverter:
                     missing = any(
                         ref.table in (None, dataset.name)
                         and ref.column.casefold() in omitted_names
-                        for ref in references
+                        for ref in references if ref.column not in field_ids
                     )
                 except FormulaParseError:
                     missing = True  # Cannot verify it after removing modeled columns.
@@ -608,10 +640,18 @@ class OssieToSigmaConverter:
         return column
 
     def _build_metric(
-        self, metric: OssieMetric, dataset_name: str, issues: list[ConverterIssue]
+        self, metric: OssieMetric, dataset_name: str, declared: dict[str, list[str]],
+        issues: list[ConverterIssue],
     ) -> Optional[dict[str, Any]]:
         ext = _sigma_ext(metric) or {}
-        formula = _resolve_formula(metric.expression, dataset_name, f"{dataset_name}.{metric.name}", issues)
+        label = f"{dataset_name}.{metric.name}"
+
+        def metric_field(name: str) -> Optional[str]:
+            return _declared_field(
+                declared.get(name.casefold(), []), f"Metric operand '{name}'", label, issues,
+            )
+
+        formula = _resolve_formula(metric.expression, dataset_name, label, issues, metric_field=metric_field)
         if formula is None:
             return None
 
@@ -683,16 +723,15 @@ class OssieToSigmaConverter:
                 names = declared_fields.get(side, {}).get(column.casefold(), [])
                 if names:
                     # An omitted field still owns its name. Never substitute an expression.
-                    if len(names) == 1 or names.count(column) == 1:
-                        field = names[0] if len(names) == 1 else column
-                        if field in ids:
-                            return ids[field]
-                        reason = "was omitted from the Sigma output (no usable expression)"
-                    else:
-                        reason = "is ambiguous because multiple fields match ignoring case"
+                    field = _declared_field(
+                        names, f"Join column '{column}' of dataset '{side}'", f"{dataset_name}.{rel.name}", issues,
+                    )
+                    if field in ids:
+                        return ids[field]
+                    named = "" if field == column else f" names field '{field}', which"
                     detail = (
-                        f"Join column '{column}' of dataset '{side}' {reason}, "
-                        "so the relationship was dropped."
+                        f"Join column '{column}' of dataset '{side}'{named} was omitted from the "
+                        "Sigma output (no usable expression), so the relationship was dropped."
                     )
                 else:
                     expression_id = expr_ids_by_dataset.get(side, {}).get(column)
