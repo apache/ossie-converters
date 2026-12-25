@@ -42,6 +42,7 @@ from ossie_thoughtspot.constants import (
 )
 from ossie_thoughtspot.issues import IssueLog
 from ossie_thoughtspot.ossie_to_thoughtspot import build_table
+from ossie_thoughtspot.ossie_to_thoughtspot import convert as to_tml
 from ossie_thoughtspot.tml import DocumentSet, TmlDocument, dump_document, load_document
 from ossie_thoughtspot.tml_to_ossie import convert as tml_to_ossie_convert
 
@@ -791,3 +792,249 @@ class TestRoundTripAgainstTheForwardDirection:
         assert by_name["Amount"]["db_column_name"] == "O_AMOUNT"
         assert by_name["Is Priority"]["db_column_name"] == "O_IS_PRIORITY"
         assert not [i for i in log.as_dicts() if i["code"] == "TS-FIELD-DB-COLUMN-NAME-ASSUMED"]
+
+
+class TestPhysicalLabelCollisions:
+    @pytest.mark.parametrize("label", ["Amount", "同一名稱"])
+    @pytest.mark.parametrize("reverse", [False, True])
+    @pytest.mark.parametrize("local", [False, True])
+    @pytest.mark.parametrize("view", [False, True])
+    def test_metrics_keep_their_source_columns(self, label, reverse, local, view):
+        fields = [
+            {"name": name, "label": label, "datatype": "Integer", "expression": {"sql": raw}}
+            for name, raw in [("mass", "weight"), ("fee", "cost")]
+        ]
+        if reverse:
+            fields.reverse()
+        source = "SELECT weight, cost FROM warehouse" if view else "shop.public.warehouse"
+        dataset = _dataset("parcels", source, fields)
+        doc = {"name": "shop", "version": "0.3.0.dev0", "datasets": [dataset]}
+        prefix = "" if local else "parcels."
+        (dataset if local else doc)["metrics"] = [
+            {"name": f"total_{key}", "expression": {"sql": f"SUM({prefix}{key})"}}
+            for key in ("mass", "fee")
+        ]
+
+        docs = to_tml(doc).documents
+        table = docs.tables[0].body
+        key = "sql_output_column" if view else "db_column_name"
+        physical = {c[key]: c["name"] for c in table["sql_view_columns" if view else "columns"]}
+        assert set(physical) == {"weight", "cost"}
+        assert len(set(physical.values())) == 2
+        model = docs.model.body
+        ids = [c["column_id"] for c in model["columns"] if "column_id" in c]
+        assert ids == [f"parcels::{physical[f['expression']['sql']]}" for f in fields]
+        formulas = {f["name"]: f["expr"] for f in model["formulas"]}
+        for metric, raw in [("total_mass", "weight"), ("total_fee", "cost")]:
+            assert f"[parcels::{physical[raw]}]" in formulas[metric]
+        assert [field["label"] for field in fields] == [label, label]
+
+    def test_a_repeated_source_still_shares_one_column_and_suffixes_are_reserved(self):
+        fields = [
+            _physical("mass", "weight", label="Value"),
+            _physical("fee", "cost", label="Value"),
+            _physical("fee_again", "cost", label="Value"),
+            _physical("other", "amount", label="Value_2"),
+        ]
+        table = build_table(_dataset("parcels", "warehouse", fields), IssueLog())
+        assert [(c["name"], c["db_column_name"]) for c in table.body["columns"]] == [
+            ("Value", "weight"), ("Value_3", "cost"), ("Value_2", "amount")
+        ]
+
+    def test_explicit_native_reference_keeps_its_original_name(self):
+        fields = [
+            _physical("mass", "weight", label="Cost"),
+            _round_tripped_physical("fee", "parcels", "Cost"),
+        ]
+        table = build_table(_dataset("parcels", "warehouse", fields), IssueLog())
+        assert [(c["name"], c["db_column_name"]) for c in table.body["columns"]] == [
+            ("Cost_2", "weight"), ("Cost", "Cost")
+        ]
+
+    def test_portable_and_native_aliases_of_one_column_still_share_it(self):
+        fields = [
+            _physical("fee", "Cost", label="Cost"),
+            _round_tripped_physical("other", "parcels", "Cost"),
+        ]
+        table = build_table(_dataset("parcels", "warehouse", fields), IssueLog())
+        assert [c["name"] for c in table.body["columns"]] == ["Cost"]
+
+    @pytest.mark.parametrize("view", [True, False])
+    def test_only_a_view_uses_the_stashed_output_alias_to_identify_the_source(self, view):
+        fields = [_physical("a", "weight", label="Qty"), _physical("b", "cost", label="Qty")]
+        source = "SELECT weight AS amount FROM warehouse" if view else "shop.public.warehouse"
+        dataset = _dataset("parcels", source, fields, dataset_stash={
+            DATASET_STASH_SQL_OUTPUT_COLUMNS: {"a": "amount", "b": "amount"},
+        })
+        table = build_table(dataset, IssueLog())
+        if view:
+            assert [c["sql_output_column"] for c in table.body["sql_view_columns"]] == ["amount"]
+        else:
+            assert [c["db_column_name"] for c in table.body["columns"]] == ["weight", "cost"]
+
+    def test_duplicate_display_names_alone_do_not_change_source_names(self):
+        fields = [dict(_physical(name), display_name="數量") for name in ("weight", "cost")]
+        table = build_table(_dataset("parcels", "warehouse", fields), IssueLog())
+        assert [(c["name"], c["db_column_name"]) for c in table.body["columns"]] == [
+            ("weight", "weight"), ("cost", "cost")
+        ]
+
+    @pytest.mark.parametrize("computed_first", [False, True])
+    def test_computed_field_resolves_the_correct_physical_alias(self, computed_first):
+        fields = [_physical("mass", "weight", label="Qty"), _physical("fee", "cost", label="Qty")]
+        computed = {"name": "adjusted", "expression": {"sql": "fee + 1"}}
+        fields.insert(0 if computed_first else len(fields), computed)
+        docs = to_tml({
+            "name": "shop", "version": "0.3.0.dev0",
+            "datasets": [_dataset("parcels", "shop.public.warehouse", fields)],
+        }).documents
+        assert "[parcels::Qty_2]" in docs.model.body["formulas"][0]["expr"]
+
+
+@pytest.mark.parametrize("view", [False, True])
+@pytest.mark.parametrize("reverse", [False, True])
+def test_shared_table_aliases_use_one_allocation_for_fields_and_formulas(view, reverse):
+    source = "SELECT weight, cost FROM warehouse" if view else "shop.public.warehouse"
+    datasets = []
+    for name in ("a", "b"):
+        fields = [_physical("x", "weight", label="Amount"), _physical("y", "cost", label="Amount")]
+        if name == "b":
+            fields.reverse()
+        datasets.append(_dataset(name, source, fields, dataset_stash={"table_name": "warehouse", "alias": name}))
+    if reverse:
+        datasets.reverse()
+    result = to_tml({
+        "name": "shop", "datasets": datasets,
+        "metrics": [{"name": f"total_{ds}_{field}", "expression": {"sql": f"SUM({ds}.{field})"}}
+                    for ds in ("a", "b") for field in ("x", "y")],
+    })
+    assert "TS-TABLE-COLUMN-CONFLICT" not in [i["code"] for i in result.issues.as_dicts()]
+    docs = result.documents
+    assert len(docs.tables) == 1
+    columns = docs.tables[0].body["sql_view_columns" if view else "columns"]
+    assert len(columns) == 2
+    physical = {c["sql_output_column" if view else "db_column_name"]: c["name"] for c in columns}
+    assert len(set(physical.values())) == 2
+    ids = [c["column_id"] for c in docs.model.body["columns"] if "column_id" in c]
+    formulas = {f["name"]: f["expr"] for f in docs.model.body["formulas"]}
+    expected = []
+    for ds in datasets:
+        for field in ds["fields"]:
+            raw = {"x": "weight", "y": "cost"}[field["name"]]
+            ref = f"{ds['name']}::{physical[raw]}"
+            expected.append(ref)
+            assert f"[{ref}]" in formulas[f"total_{ds['name']}_{field['name']}"]
+    assert ids == expected
+
+
+@pytest.mark.parametrize("native", [False, True])
+@pytest.mark.parametrize("reverse", [False, True])
+def test_unquoted_sources_share_a_column_but_quoted_case_is_exact(native, reverse):
+    first = _round_tripped_physical("x", "a", "Weight") if native else _physical("x", "Weight", label="Weight")
+    fields = [first, _physical("y", "weight", label="Weight")]
+    if reverse:
+        fields.reverse()
+    ds = _dataset("a", "shop.public.warehouse", fields)
+    ds["metrics"] = [{"name": "total", "expression": {"sql": "SUM(source.WEIGHT)"}}]
+    docs = to_tml({"name": "shop", "datasets": [ds]}).documents
+    assert len(docs.tables[0].body["columns"]) == 1
+    assert "[a::Weight]" in docs.model.body["formulas"][0]["expr"]
+    ds["fields"] = [_physical("x", '"Weight"', label="W"), _physical("y", '"weight"', label="W")]
+    ds["metrics"] = [{"name": "total", "expression": {"sql": 'SUM(source."weight")'}}]
+    docs = to_tml({"name": "shop", "datasets": [ds]}).documents
+    assert [c["db_column_name"] for c in docs.tables[0].body["columns"]] == ["Weight", "weight"]
+    assert "[a::W_2]" in docs.model.body["formulas"][0]["expr"]
+
+
+@pytest.mark.parametrize("other_alias", [False, True])
+def test_generated_suffix_cannot_take_a_later_measure_name(other_alias):
+    stash = {"table_name": "warehouse"}
+    a = _dataset("a", "shop.public.warehouse", [
+        _physical("x", "weight", label="Amount"), _physical("y", "cost", label="Amount")
+    ], dataset_stash=stash)
+    b = _dataset("b", "shop.public.warehouse", [], dataset_stash=stash)
+    (b if other_alias else a)["metrics"] = [
+        {"name": "total", "datatype": "Integer", "expression": {"sql": "AGG(source.Amount_2)"}}
+    ]
+    docs = to_tml({"name": "shop", "datasets": [a, b]}).documents
+    columns = docs.tables[0].body["columns"]
+    assert [(c["name"], c["db_column_name"]) for c in columns] == [
+        ("Amount", "weight"), ("Amount_3", "cost"), ("Amount_2", "Amount_2")
+    ]
+    assert columns[-1]["properties"]["is_pre_aggregated_measure"]
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_recorded_sql_view_alias_beats_a_case_variant_fallback(reverse):
+    fields = [_physical("x", "d", label="Day"), _physical("y", "d", label="Day")]
+    if reverse:
+        fields.reverse()
+    ds = _dataset("a", "SELECT d AS D FROM warehouse", fields,
+                  dataset_stash={DATASET_STASH_SQL_OUTPUT_COLUMNS: {"x": "D"}})
+    columns = build_table(ds, IssueLog()).body["sql_view_columns"]
+    assert [(c["name"], c["sql_output_column"]) for c in columns] == [("Day", "D")]
+
+
+@pytest.mark.parametrize("view", [False, True])
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("names", [("maße", "masse"), ("cust", "Cust")])
+@pytest.mark.parametrize("shared_label", [False, True])
+def test_metric_scopes_bind_the_first_field_before_allocating_labels(view, reverse, names, shared_label):
+    source = "SELECT weight, cost FROM warehouse" if view else "shop.public.warehouse"
+    fields = [_physical(name, raw, label="Amount" if shared_label else raw)
+              for name, raw in zip(names, ("weight", "cost"))]
+    if reverse:
+        fields.reverse()
+    ds = _dataset("a", source, fields, dataset_stash={"table_name": "warehouse", "alias": "a"})
+    ds["metrics"] = [{"name": "local", "expression": {"sql": f"SUM({names[1]})"}}]
+    result = to_tml({
+        "name": "shop", "datasets": [ds],
+        "metrics": [{"name": "total", "expression": {"sql": f"SUM(a.{names[0].upper()})"}}],
+    })
+    docs = result.documents
+    columns = docs.tables[0].body["sql_view_columns" if view else "columns"]
+    physical = {c["sql_output_column" if view else "db_column_name"]: c["name"] for c in columns}
+    assert len(set(physical.values())) == 2
+    expected = physical["cost" if reverse else "weight"]
+    formulas = docs.model.body["formulas"]
+    assert len(formulas) == 2
+    assert all(f"[a::{expected}]" in f["expr"] for f in formulas)
+
+
+def test_metric_cannot_use_a_later_spelling_when_the_first_field_was_dropped():
+    fields = [_field("maße", [{"dialect": "ANSI_SQL", "expression": "MISSING_FUNC(cost)"}]), _physical("masse", "cost")]
+    ds = _dataset("a", "shop.public.warehouse", fields)
+    ds["metrics"] = [{"name": "local", "expression": {"sql": "SUM(masse)"}}]
+    result = to_tml({"name": "shop", "datasets": [ds], "metrics": [
+        {"name": "total", "expression": {"sql": "SUM(a.masse)"}},
+    ]})
+    assert not result.documents.model.body.get("formulas")
+    assert "TS-EXPR-ANSI-UNRESOLVED" in [i["code"] for i in result.issues.as_dicts()]
+
+
+def test_quoted_metric_operands_keep_their_own_binding():
+    fields = [_physical("masse", "cost"), _physical("maße", "weight")]
+    ds = _dataset("a", "shop.public.warehouse", fields)
+    result = to_tml({"name": "shop", "datasets": [ds], "metrics": [
+        {"name": "total", "expression": {"sql": 'SUM(a."maße")'}},
+    ]})
+    assert "[a::maße]" in result.documents.model.body["formulas"][0]["expr"]
+
+
+@pytest.mark.parametrize("reverse_datasets", [False, True])
+def test_metric_binding_is_local_to_each_dataset(reverse_datasets):
+    fields = [_physical("maße", "weight"), _physical("masse", "cost")]
+    datasets = [
+        _dataset("a", "shop.public.orders", fields),
+        _dataset("b", "shop.public.items", fields[::-1]),
+    ]
+    result = to_tml({
+        "name": "shop", "datasets": datasets[::-1] if reverse_datasets else datasets,
+        "metrics": [
+            {"name": "quantity", "expression": {"sql": "SUM(a.masse)"}},
+            {"name": "price", "expression": {"sql": "SUM(b.maße)"}},
+        ],
+    })
+    formulas = {f["name"]: f["expr"] for f in result.documents.model.body["formulas"]}
+    assert "[a::maße]" in formulas["quantity"]
+    assert "[b::masse]" in formulas["price"]

@@ -409,7 +409,7 @@ class TestAmbiguousColumnReferenceInModel:
     test_ossie_to_thoughtspot_tables.py's own TestAmbiguousColumnReference)
     reports this once and omits the physical column; `build_model` reaches
     the same ambiguous reference through a second, unlogging call
-    (`_field_physical_display_name`, to avoid a duplicate report under a
+    (`_field_physical_binding`, to avoid a duplicate report under a
     second object_ref) and must not raise either -- the field is emitted as
     a formula carrying the ambiguous text verbatim, which will fail to
     import until the ambiguity is fixed, exactly as any other unresolvable

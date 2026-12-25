@@ -37,7 +37,7 @@ trusting a document comparison alone.
 
 Two real, previously uncaught crashes were found while writing this
 suite -- both now fixed (see ossie_to_thoughtspot.py's `_physical_identity`/
-`_field_physical_display_name` and tml_to_ossie.py's `convert`/
+`_field_physical_binding` and tml_to_ossie.py's `convert`/
 `_index_attribute_columns`) and both exercised directly by the properties
 below, so a regression reopens loudly rather than silently. Every
 *remaining* difference this suite predicts is computed by `_field_survives`
