@@ -143,12 +143,10 @@ RECLASSIFIED = {
     ],
 }
 
-# PORTABLE or PORTABLE+RULE functions the translator refuses by name that keep their verdict:
-# each has an exact OSSIE_SQL_2026 form that is not emitted yet. ROUNDUP is the spec's CEIL
-# applied to the scaled value, exact where the arithmetic stays DECIMAL, as ROUND's rewrite
-# is. AVERAGEA, MINA and MAXA are AVERAGE, MIN and MAX over a numeric column (MINA and MAXA
-# return 0 where there are no values, so they are COALESCE(MIN(x), 0) and COALESCE(MAX(x), 0)).
-FUTURE_TRANSLATIONS = {"ROUNDUP", "AVERAGEA", "MINA", "MAXA"}
+# PORTABLE or PORTABLE+RULE functions the translator refuses by name. Empty: ROUNDUP, AVERAGEA,
+# MINA and MAXA were translated for the arguments that are exact (E1), and what they still refuse
+# is refused in their own code, with a reason that names the argument.
+FUTURE_TRANSLATIONS = set()
 
 _NAMED_REFUSALS = (
     _dax_to_sql._MATH_REFUSED,
