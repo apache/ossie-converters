@@ -1378,6 +1378,7 @@ def _scoped_reference_resolver(
     table_doc: TmlDocument | None = None,
     *,
     field_expression: bool = False,
+    declared_fields: dict[tuple[str, str], str] | None = None,
     on_undeclared_source_column: Callable[[str], None] | None = None,
 ) -> _ReferenceResolver:
     """Resolve source-first field inputs and emitted metric operands."""
@@ -1456,20 +1457,23 @@ def _scoped_reference_resolver(
                         )
                     return reference
                 return None
-            candidates = [
-                value
-                for (owner, name), value in field_bindings.items()
-                if owner == dataset_prefix and _identifier_matches(parts[0], name)
-            ]
+            owner = dataset_prefix
         else:
             if len(parts) != 2:
                 return None
-            candidates = [
-                value
-                for (owner, name), value in field_bindings.items()
-                if _identifier_matches(parts[0], owner)
-                and _identifier_matches(parts[1], name)
-            ]
+            owners = {ds for ds, _ in field_bindings if _identifier_matches(parts[0], ds)}
+            if len(owners) != 1:
+                return None
+            owner = next(iter(owners))
+
+        written = parts[-1]
+        if declared_fields is not None and not written.startswith('"'):
+            name = declared_fields.get((owner, written.casefold()))
+            return field_bindings.get((owner, name)) if name is not None else None
+        candidates = [
+            value for (ds, name), value in field_bindings.items()
+            if ds == owner and _identifier_matches(written, name)
+        ]
         return candidates[0] if len(candidates) == 1 else None
 
     return resolve
@@ -2983,6 +2987,16 @@ def build_model(
             else:
                 field_bindings[(dataset_name, field_name)] = f"[{columns_entry['column_id']}]"
 
+    # Field bindings are built in physical/formula order. Resolve unquoted
+    # metric operands in declaration order, even if the first field was dropped.
+    declared_fields = {}
+    for dataset in datasets:
+        owner = _declared_name(dataset)
+        if owner is not None:
+            for field in dataset.get("fields") or []:
+                if (name := _declared_name(field)) is not None:
+                    declared_fields.setdefault((owner, name.casefold()), name)
+
     for dataset in datasets:
         dataset_metrics = dataset.get("metrics") or []
         if not dataset_metrics:
@@ -3107,7 +3121,7 @@ def build_model(
                 metric, allocator, resolve_in_dataset, log,
                 resolve_reference=_scoped_reference_resolver(
                     dataset, field_bindings, table_doc_by_prefix.get(dataset_prefix),
-                    on_undeclared_source_column=_report_undeclared),
+                    declared_fields=declared_fields, on_undeclared_source_column=_report_undeclared),
                 dataset_name=dataset_prefix,
             )
             if built is None:
@@ -3166,7 +3180,8 @@ def build_model(
     for metric in semantic_model.get("metrics") or []:
         built = _build_metric(
             metric, allocator, resolve_field, log,
-            resolve_reference=_scoped_reference_resolver(None, field_bindings),
+            resolve_reference=_scoped_reference_resolver(
+                None, field_bindings, declared_fields=declared_fields),
             resolve_metric=resolve_metric,
         )
         if built is None:

@@ -973,3 +973,68 @@ def test_recorded_sql_view_alias_beats_a_case_variant_fallback(reverse):
                   dataset_stash={DATASET_STASH_SQL_OUTPUT_COLUMNS: {"x": "D"}})
     columns = build_table(ds, IssueLog()).body["sql_view_columns"]
     assert [(c["name"], c["sql_output_column"]) for c in columns] == [("Day", "D")]
+
+
+@pytest.mark.parametrize("view", [False, True])
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("names", [("maße", "masse"), ("cust", "Cust")])
+@pytest.mark.parametrize("shared_label", [False, True])
+def test_metric_scopes_bind_the_first_field_before_allocating_labels(view, reverse, names, shared_label):
+    source = "SELECT weight, cost FROM warehouse" if view else "shop.public.warehouse"
+    fields = [_physical(name, raw, label="Amount" if shared_label else raw)
+              for name, raw in zip(names, ("weight", "cost"))]
+    if reverse:
+        fields.reverse()
+    ds = _dataset("a", source, fields, dataset_stash={"table_name": "warehouse", "alias": "a"})
+    ds["metrics"] = [{"name": "local", "expression": {"sql": f"SUM({names[1]})"}}]
+    result = to_tml({
+        "name": "shop", "datasets": [ds],
+        "metrics": [{"name": "total", "expression": {"sql": f"SUM(a.{names[0].upper()})"}}],
+    })
+    docs = result.documents
+    columns = docs.tables[0].body["sql_view_columns" if view else "columns"]
+    physical = {c["sql_output_column" if view else "db_column_name"]: c["name"] for c in columns}
+    assert len(set(physical.values())) == 2
+    expected = physical["cost" if reverse else "weight"]
+    formulas = docs.model.body["formulas"]
+    assert len(formulas) == 2
+    assert all(f"[a::{expected}]" in f["expr"] for f in formulas)
+
+
+def test_metric_cannot_use_a_later_spelling_when_the_first_field_was_dropped():
+    fields = [_field("maße", [{"dialect": "ANSI_SQL", "expression": "MISSING_FUNC(cost)"}]), _physical("masse", "cost")]
+    ds = _dataset("a", "shop.public.warehouse", fields)
+    ds["metrics"] = [{"name": "local", "expression": {"sql": "SUM(masse)"}}]
+    result = to_tml({"name": "shop", "datasets": [ds], "metrics": [
+        {"name": "total", "expression": {"sql": "SUM(a.masse)"}},
+    ]})
+    assert not result.documents.model.body.get("formulas")
+    assert "TS-EXPR-ANSI-UNRESOLVED" in [i["code"] for i in result.issues.as_dicts()]
+
+
+def test_quoted_metric_operands_keep_their_own_binding():
+    fields = [_physical("masse", "cost"), _physical("maße", "weight")]
+    ds = _dataset("a", "shop.public.warehouse", fields)
+    result = to_tml({"name": "shop", "datasets": [ds], "metrics": [
+        {"name": "total", "expression": {"sql": 'SUM(a."maße")'}},
+    ]})
+    assert "[a::maße]" in result.documents.model.body["formulas"][0]["expr"]
+
+
+@pytest.mark.parametrize("reverse_datasets", [False, True])
+def test_metric_binding_is_local_to_each_dataset(reverse_datasets):
+    fields = [_physical("maße", "weight"), _physical("masse", "cost")]
+    datasets = [
+        _dataset("a", "shop.public.orders", fields),
+        _dataset("b", "shop.public.items", fields[::-1]),
+    ]
+    result = to_tml({
+        "name": "shop", "datasets": datasets[::-1] if reverse_datasets else datasets,
+        "metrics": [
+            {"name": "quantity", "expression": {"sql": "SUM(a.masse)"}},
+            {"name": "price", "expression": {"sql": "SUM(b.maße)"}},
+        ],
+    })
+    formulas = {f["name"]: f["expr"] for f in result.documents.model.body["formulas"]}
+    assert "[a::maße]" in formulas["quantity"]
+    assert "[b::masse]" in formulas["price"]
