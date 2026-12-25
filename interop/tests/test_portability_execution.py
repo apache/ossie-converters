@@ -304,8 +304,51 @@ def test_datediff_keeps_end_first_columns_on_the_default_reader(tag, end_column)
     authored = _sql_form(src, text) if tag == "sql" else _with_metric(src, "m", text, tag)
     returned = _sql_form(src, reference)
     finding = execute._check_metric("m", authored, returned)
+    if tag == "OSSIE_SQL_2026":
+        assert finding.outcome == execute.NOT_RUN
+        assert "no portable expression" in finding.detail
+        return
     assert finding.outcome == execute.DIFFERENT, finding.detail
     assert finding.returned_result == finding.authored_result + 1
+
+
+def test_execution_uses_only_a_graded_portable_key_and_keeps_literal_spaces():
+    opaque = {"dialect": "OSSIE_SQL_2026", "expression": "SUM(b)"}
+    expression = {"nonportable_dialects": [opaque]}
+    assert execute._execution_text(expression, "OSSIE_SQL_2026") == (None, None)
+
+    ansi = "SUM(CASE WHEN a = 'x  y' THEN 1 END)"
+    expression["nonportable_dialects"].append({"dialect": "ANSI_SQL", "expression": ansi})
+    expected = ("ANSI_SQL", ansi) if "ANSI_SQL" in grade.PORTABLE_DIALECTS else (None, None)
+    assert execute._execution_text(expression, "OSSIE_SQL_2026") == expected
+
+    sql = "SUM(CASE WHEN a = 'x   y' THEN 2 END)"
+    expression["sql"] = sql
+    assert execute._execution_text(expression) == ("OSSIE_SQL_2026", sql)
+    preferred = expected if "ANSI_SQL" in grade.PORTABLE_DIALECTS else ("OSSIE_SQL_2026", sql)
+    assert execute._execution_text(expression, "ANSI_SQL") == preferred
+
+
+@requires_engine
+@pytest.mark.parametrize("target", ["metric", "field"])
+def test_opaque_ossie_entry_cannot_supply_portable_sql(target):
+    src = _sql_form(_sales(AMOUNT_STATUS, ELSE_ZERO), ELSE_ZERO)
+    for field in src["datasets"][0]["fields"]:
+        field["expression"] = {"sql": field["name"]}
+    returned = _sql_form(src, NO_ELSE)
+    if target == "metric":
+        element = src["metrics"][0]
+        reason = "no portable expression"
+    else:
+        element = src["datasets"][0]["fields"][0]
+        reason = "with a portable expression"
+    sql = element["expression"]["sql"]
+    element["expression"] = {
+        "nonportable_dialects": [{"dialect": "OSSIE_SQL_2026", "expression": sql}]
+    }
+    (finding,) = execute.check(src, returned).findings
+    assert finding.outcome == execute.NOT_RUN
+    assert reason in finding.detail
 
 
 @requires_engine
