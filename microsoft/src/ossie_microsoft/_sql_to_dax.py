@@ -59,8 +59,9 @@ Differences that are left in place
 Two divergences from SQL are deliberate, because both fail *visibly* rather than
 returning a quietly wrong number:
 
-* SQL `COUNT` returns 0 over an empty set, whereas the DAX count functions return
-  BLANK. Coercing to 0 would need a wrapper on every measure and would defeat Power
+* SQL `COUNT` (and `COUNT(*)`, exported as `COUNTROWS`) returns 0 over an empty set,
+  whereas the DAX count functions return BLANK. Coercing to 0 would need a wrapper on
+  every measure and would defeat Power
   BI's convention of hiding empty rows in a visual, so BLANK is kept.
 * DAX `STDEV.S`, `STDEV.P`, `VAR.S` and `VAR.P` raise an error when fewer than two
   non-blank rows remain, where SQL yields NULL (sample) or 0 (population). That

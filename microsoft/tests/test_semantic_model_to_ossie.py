@@ -961,7 +961,12 @@ def test_output_validates_against_core_spec_schema(bim, translate_dax):
         "model": [osi],
         "dataset": osi["datasets"],
         "field": [field for dataset in osi["datasets"] for field in dataset.get("fields", [])],
-        "metric": osi["metrics"],
+        # Model-level and dataset-scoped metrics alike: a measure that reads only its table
+        # is a dataset's metric when it is translated.
+        "metric": [
+            *osi.get("metrics", []),
+            *(metric for dataset in osi["datasets"] for metric in dataset.get("metrics", [])),
+        ],
         "relationship": osi["relationships"],
     }
     for objects in sites.values():
