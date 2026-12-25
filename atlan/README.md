@@ -119,6 +119,10 @@ the metric.
 
 ## What the converter refuses
 
+On export and write-back, the base and joined datasets need string table names.
+A metric that uses a structured table source cannot be represented in the registry.
+Other metrics in the same export can still convert.
+
 Each of these would convert to a metric that returns a different number, or to nothing a
 consumer could run, so the record becomes an issue instead:
 
