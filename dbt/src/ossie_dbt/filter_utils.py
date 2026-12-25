@@ -162,14 +162,12 @@ def _joined_references(
     granularities: dict = {}
     targets_of = {}
     for entity in model.entities:
+        # primary_entity names local fields but supplies no column for a join from another model.
         targets = [
             other
             for other in models.values()
             if other.name != model.name
-            and (
-                other.primary_entity == entity.name
-                or any(e.name == entity.name and e.type in key_types for e in other.entities)
-            )
+            and any(e.name == entity.name and e.type in key_types for e in other.entities)
         ]
         if targets:
             targets_of[entity.name] = targets

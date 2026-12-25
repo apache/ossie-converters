@@ -131,6 +131,9 @@ unless a DBT extension supplies `primary_entity`. A UNIQUE entity alone does
 not satisfy this requirement. The exporter keeps the model, but MetricFlow
 may fail to load the manifest even for queries on other datasets.
 
+A model that only names `primary_entity` can qualify its local dimensions,
+but it supplies no key column for another model to join through.
+
 If either field of a single-column relationship is missing from its dataset's
 exported entities, the converter reports `MISSING_RELATIONSHIP_ENTITY` with
 the relationship name. It does not infer a key.

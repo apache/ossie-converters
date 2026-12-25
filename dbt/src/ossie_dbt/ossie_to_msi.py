@@ -361,13 +361,11 @@ class OssieToMSIConverter:
             return matches[0] if len(matches) == 1 else None
 
         def key_entities(dataset: OssieDataset) -> Set[str]:
-            # The entities a dataset declares as its primary or unique key (or its stored primary entity).
+            # A stored primary_entity qualifies local dimensions but does not create a join key.
             keys = set(folded(dataset.primary_key))
             for unique_key in dataset.unique_keys or []:
                 keys.update(folded(unique_key))
-            names = {f.name.lower() for f in dataset.fields or [] if f.name.casefold() in keys}
-            stored = self._primary_entity_from_extensions(dataset.nonportable_extensions)
-            return names | ({stored.lower()} if stored else set())
+            return {f.name.lower() for f in dataset.fields or [] if f.name.casefold() in keys}
 
         primary_entity = self._primary_entity_from_extensions(main_dataset.nonportable_extensions) or (
             field_named(main_dataset, main_dataset.primary_key[0])

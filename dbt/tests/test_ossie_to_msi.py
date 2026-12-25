@@ -3469,9 +3469,6 @@ class TestJoinedFilterConditions:
     @pytest.mark.parametrize("key", [
         {"primary_key": ["CUSTOMER_ID"]},
         {"unique_keys": [["CUSTOMER_ID"]]},
-        {"nonportable_extensions": [
-            OssieNonportableExtension(vendor_name="DBT", data={"primary_entity": "CUSTOMER_ID"})
-        ]},
     ])
     def test_another_key_owner_differing_only_in_case_blocks_the_filter(self, key: dict) -> None:
         doc = self._doc("SUM(CASE WHEN customers.region = 'EMEA' THEN orders.amount END)")
@@ -3485,6 +3482,37 @@ class TestJoinedFilterConditions:
 
         assert metric is None
         assert ConverterIssue(ConverterIssueType.UNSUPPORTED_METRIC_EXPRESSION, "filtered_revenue") in result.issues
+
+    @pytest.mark.parametrize("reverse", [False, True])
+    @pytest.mark.parametrize("name", ["customer_id", "CUSTOMER_ID"])
+    def test_stored_primary_entity_without_a_key_does_not_block_the_filter(self, name: str, reverse: bool) -> None:
+        doc = self._doc("SUM(CASE WHEN customers.region = 'EMEA' THEN orders.amount END)")
+        orders, customers = doc.datasets
+        # Only customers has a join key. Give it a distinct primary entity so
+        # both models can declare region in a valid MetricFlow manifest.
+        customers = customers.model_copy(update={
+            "primary_key": None,
+            "unique_keys": [["customer_id"]],
+            "nonportable_extensions": [OssieNonportableExtension(vendor_name="DBT", data={"primary_entity": "profile"})],
+        })
+        snapshot = _ossie_dataset(
+            "snapshot", fields=[_ossie_field("region")],
+            nonportable_extensions=[OssieNonportableExtension(vendor_name="DBT", data={"primary_entity": name})],
+        )
+        datasets = [orders, customers, snapshot]
+        if reverse:
+            datasets.reverse()
+        result, metric = self._converted(doc.model_copy(update={"datasets": datasets}))
+
+        expected = "{{ Dimension('customer_id__region') }} = 'EMEA'"
+        assert metric is not None
+        assert metric.filter.where_filters[0].where_sql_template == expected
+        assert not SemanticManifestValidator().validate_semantic_manifest(result.output).errors
+        returned = MSIToOssieConverter().convert(result.output).output
+        exported, again = self._converted(returned)
+        assert again is not None
+        assert again.filter.where_filters[0].where_sql_template == expected
+        assert not SemanticManifestValidator().validate_semantic_manifest(exported.output).errors
 
     @pytest.mark.parametrize("name", ["REGION", "Region"])
     def test_filter_uses_metricflow_dimension_spelling(self, name: str) -> None:
