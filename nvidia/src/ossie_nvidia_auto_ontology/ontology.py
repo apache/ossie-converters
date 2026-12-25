@@ -465,11 +465,19 @@ def _field(concept: _Concept, field_name: str) -> dict[str, Any]:
 
 
 def _field_column(dataset: dict[str, Any], item: dict[str, Any]) -> str | None:
-    """Return the source column a field passes through, if it is one."""
-    sql = _field_expression_sql(item)
+    """Return the source column a field passes through, if it is one.
+
+    The top-level sql is the portable form and is read ahead of the dialect
+    entries, as _normalize_expressions does; a field written only as sql keeps
+    its column. The dialect entries are read only when there is no sql.
+    """
+    expression = item.get("expression")
+    sql = expression.get("sql") if isinstance(expression, dict) else None
+    if sql is None:
+        sql = _field_expression_sql(item)
     if sql is None:
         return None
-    return _simple_source_column(sql, str(dataset["name"]), "")
+    return _simple_source_column(str(sql), str(dataset["name"]), "")
 
 
 def _field_expression(dataset: dict[str, Any], item: dict[str, Any]) -> str:

@@ -25,26 +25,22 @@ datasets:
   fields:
   - name: sr_return_reason
     expression:
+      sql: SR_RETURN_REASON
       nonportable_dialects:
-      - dialect: OSSIE_SQL_2026
-        expression: SR_RETURN_REASON
       - dialect: ANSI_SQL
         expression: SR_RETURN_REASON
   - name: sr_returned_date
     expression:
+      sql: SR_RETURNED_DATE
       nonportable_dialects:
-      - dialect: OSSIE_SQL_2026
-        expression: SR_RETURNED_DATE
       - dialect: ANSI_SQL
         expression: SR_RETURNED_DATE
 metrics:
 - name: defective_return_pct_defective_pct
   expression:
+    sql: ROUND(COUNT(CASE WHEN store_returns.sr_return_reason = 'defective' THEN 1 END) * 100.0 / NULLIF(COUNT(CASE
+      WHEN store_returns.sr_return_reason IN ('defective', 'changed_mind') THEN 1 END), 0), 1)
     nonportable_dialects:
-    - dialect: OSSIE_SQL_2026
-      expression: ROUND(COUNT(CASE WHEN store_returns.sr_return_reason = 'defective' THEN 1 END) * 100.0
-        / NULLIF(COUNT(CASE WHEN store_returns.sr_return_reason IN ('defective', 'changed_mind') THEN
-        1 END), 0), 1)
     - dialect: ANSI_SQL
       expression: ROUND(COUNT(CASE WHEN store_returns.sr_return_reason = 'defective' THEN 1 END) * 100.0
         / NULLIF(COUNT(CASE WHEN store_returns.sr_return_reason IN ('defective', 'changed_mind') THEN
@@ -83,10 +79,8 @@ metrics:
           score: 7.5
 - name: defective_return_pct_classified_returns
   expression:
+    sql: COUNT(CASE WHEN store_returns.sr_return_reason IN ('defective', 'changed_mind') THEN 1 END)
     nonportable_dialects:
-    - dialect: OSSIE_SQL_2026
-      expression: COUNT(CASE WHEN store_returns.sr_return_reason IN ('defective', 'changed_mind') THEN
-        1 END)
     - dialect: ANSI_SQL
       expression: COUNT(CASE WHEN store_returns.sr_return_reason IN ('defective', 'changed_mind') THEN
         1 END)

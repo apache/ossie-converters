@@ -624,6 +624,29 @@ def test_sql_only_metric_is_exported_without_missing_issue():
     assert _issues_of(result, ConverterIssueType.MISSING_DIALECT_EXPRESSION) == []
 
 
+def test_sql_is_preferred_over_an_ossie_sql_2026_entry():
+    """The top-level sql is authoritative over an OSSIE_SQL_2026 entry (apache/ossie#617)."""
+    from ossie import OssieMetric
+
+    document = OssieSemanticModel(
+        name="m",
+        datasets=[OssieDataset(name="orders", source="analytics.sales.orders", fields=[])],
+        metrics=[
+            OssieMetric(
+                name="total_amount",
+                expression=OssieExpression(
+                    sql="SUM(orders.amount)",
+                    nonportable_dialects=[OssieDialectExpression(dialect="OSSIE_SQL_2026", expression="COUNT(*)")],
+                ),
+            )
+        ],
+    )
+    result = OssieToWisdomConverter().convert(document, exported_at="2026-07-10T00:00:00+00:00")
+    measures = _table(result.output, "orders").get("measures", [])
+    assert "SUM(orders.amount)" in json.dumps(measures)
+    assert "COUNT(*)" not in json.dumps(measures)
+
+
 def test_ossie_sql_2026_entries_are_opaque():
     """An OSSIE_SQL_2026 entry is opaque (apache/ossie#868), so it is no portable fallback."""
     from ossie import OssieMetric
