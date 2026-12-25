@@ -226,8 +226,10 @@ def _ident(s: str) -> str:
 
 
 USER_NS = "http://www.tableausoftware.com/xml/user"
-# The name of the column in the original Ossie model, when it differs from the Tableau name. Only object count columns have one so far.
+# The name of the column in the original Ossie model, when it differs from the Tableau name (object count columns and renamed dataset metrics).
 OSSIE_NAME_ATTR = f"{{{USER_NS}}}ossie-name"
+# The owning dataset name for a dataset-scoped metric emitted as a calculation.
+OSSIE_DATASET_ATTR = f"{{{USER_NS}}}ossie-dataset"
 ET.register_namespace("user", USER_NS)
 
 _IDENT_RE = re.compile(r"\A[A-Za-z_][A-Za-z0-9_]*\Z")
@@ -801,8 +803,11 @@ _NUM_TYPES = {"INTEGER", "DECIMAL", "FLOAT", "NUMBER", "NUMERIC", "DOUBLE", "REA
 
 
 def _make_sql_resolver(ds_fields: dict, wh: Warehouse = DEFAULT, addressing: dict[str, list[str]] | None = None,
-                       metric_names: set[str] | None = None):
-    """Return `sql_dialect(tab, home, label, losses)` over an index of ds_fields that is built once and extended incrementally as fields are appended."""
+                       metric_names: set[str] | None = None, ds_metrics: dict[str, list[OssieMetric]] | None = None):
+    """Return `sql_dialect(tab, home, label, losses)` over an index of ds_fields that is built once and extended incrementally as fields are appended.
+
+    `ds_metrics` holds the dataset-scoped metrics written so far. `scope` is the dataset that declares the metric being written, or None.
+    """
     from .calc_parser import Untranslatable, translate
     import sqlglot
     from sqlglot import exp
@@ -832,8 +837,28 @@ def _make_sql_resolver(ds_fields: dict, wh: Warehouse = DEFAULT, addressing: dic
             return home
         return next(iter(ds_fields), None)
 
-    def _resolved(ds, name, home):
+    def _dataset_metric(ds, name, scope):
+        """The SQL for a reference to a dataset-scoped metric, or None when `ds.name` is not one."""
+        metric = next((m for m in (ds_metrics or {}).get(ds, ()) if m.name == name), None)
+        if metric is None:
+            return None
+        if ds != scope:
+            # A model metric evaluates it with AGG(dataset.metric) (spec.md, Metric Scoping, rule 6).
+            col = exp.Column(
+                this=exp.to_identifier(name, quoted=needs_quote(name, wh)),
+                table=exp.to_identifier(ds, quoted=needs_quote(ds, wh)),
+            )
+            return exp.Anonymous(this="AGG", expressions=[col]), "num"
+        # A metric of the same dataset cannot name it (rules 1 and 7), so its SQL is inlined.
+        sql, read, _ = pick_sql(metric.expression, wh)
+        if sql is None:
+            raise Untranslatable(f"dataset metric {ds}.{name} has no SQL")
+        return exp.Paren(this=sqlglot.parse_one(sql, read=read)), "num"
+
+    def _resolved(ds, name, home, scope=None):
         if ds is not None:
+            if (ds, name) not in type_of and (metric := _dataset_metric(ds, name, scope)) is not None:
+                return metric
             hits = by_name.get(name, set())
             key = (ds, name) if (ds, name) in type_of else (next(iter(hits)) if len(hits) == 1 else None)
             hit = sql_of.get(key) if key else None
@@ -879,12 +904,12 @@ def _make_sql_resolver(ds_fields: dict, wh: Warehouse = DEFAULT, addressing: dic
         return out
 
     def sql_dialect(tab: str, home: str | None, label: str, losses: list,
-                    order_names: list[str] | None = None) -> "OssieDialectExpression | None":
+                    order_names: list[str] | None = None, scope: str | None = None) -> "OssieDialectExpression | None":
         """Target-warehouse rendering of a TABLEAU-dialect expression, or None when it cannot be translated exactly enough."""
         refresh()
 
         def resolve(ds, name):
-            return _resolved(ds, name, home)
+            return _resolved(ds, name, home, scope)
         try:
             t = translate(tab, resolve, wh, order=_order_exprs(resolve, home, order_names),
                           metric_names=metric_names)
@@ -896,12 +921,12 @@ def _make_sql_resolver(ds_fields: dict, wh: Warehouse = DEFAULT, addressing: dic
         return OssieDialectExpression(dialect=OssieDialect[wh.ossie_dialect], expression=sql)
 
     def sql_dialects(tab: str, home: str | None, label: str, losses: list, quiet: bool = False,
-                     order_names: list[str] | None = None, rank_desc: bool | None = None) -> list:
+                     order_names: list[str] | None = None, rank_desc: bool | None = None, scope: str | None = None) -> list:
         """SNOWFLAKE + ANSI_SQL + BIGQUERY."""
         refresh()
 
         def resolve(ds, name):
-            return _resolved(ds, name, home)
+            return _resolved(ds, name, home, scope)
 
         from .warehouse import BIGQUERY as BQ_WH, SNOWFLAKE as SF_WH
         order = _order_exprs(resolve, home, order_names)
@@ -1044,7 +1069,8 @@ def convert_datasource(ds: ET.Element, source_file: str = "", params: list[ET.El
     otypes = ordering_types or {}
     copts = calc_options or {}
     metric_name_set: set[str] = set()
-    _sql_dialect, _sql_dialects = _make_sql_resolver(ds_fields, wh, addr, metric_name_set)
+    ds_metrics: dict[str, list[OssieMetric]] = {t.name: [] for t in tables}
+    _sql_dialect, _sql_dialects = _make_sql_resolver(ds_fields, wh, addr, metric_name_set, ds_metrics)
     foreign_by_path: dict[str, list[OssieNonportableExtension]] = {}
     fe_el = _user_kid(ds, "ossie-foreign-extensions")
     if fe_el is not None and (fe_el.text or "").strip():
@@ -1506,7 +1532,6 @@ def convert_datasource(ds: ET.Element, source_file: str = "", params: list[ET.El
 
     # Each object-id column is its dataset's COUNT(*) metric.
     object_metrics: dict[str, tuple[_Table, str]] = {}  # object id -> (table, metric name)
-    ds_metrics: dict[str, list[OssieMetric]] = {t.name: [] for t in tables}
     for c in colinfo.values():
         om = _OBJECT_COUNT_COLUMN_RE.match(c.get("name") or "")
         if c.get("datatype") != "table" or not om or om.group(1) not in by_obj:
@@ -1529,6 +1554,7 @@ def convert_datasource(ds: ET.Element, source_file: str = "", params: list[ET.El
 
     metric_expr: dict[str, str] = {}
     metric_names: dict[str, str] = {}  # calc internal name -> Ossie metric name
+    ds_metric_calcs: dict[str, tuple[_Table, str]] = {}  # calc internal name -> (table, dataset metric name)
 
     def _ref_is_field_or_metric(ref: str) -> bool:
         if ref in resolve or internal_of.get(ref) in emitted or internal_of.get(ref) in metric_expr:
@@ -1618,6 +1644,12 @@ def convert_datasource(ds: ET.Element, source_file: str = "", params: list[ET.El
                     if hit is None and k in emitted:
                         t, fname, _dt = emitted[k]
                         return f"[{t.name}].[{fname}]"
+                    if hit is None and k in ds_metric_calcs:
+                        if _inside_aggregate(formula, ref):
+                            reasons.append("calc_reference")
+                            return None
+                        t_ds, ds_mname = ds_metric_calcs[k]
+                        return f"[{t_ds.name}].[{ds_mname}]"
                     if hit is None and k in metric_expr:
                         if _inside_aggregate(formula, ref):
                             reasons.append("calc_reference")
@@ -1714,15 +1746,22 @@ def convert_datasource(ds: ET.Element, source_file: str = "", params: list[ET.El
             if reasons:
                 lose(iname, c, formula, reasons[0], row_cause(formula, m) if reasons[0] == "row_level_calc" else None)
                 continue
-            mname = _unique(_ident(label), used_m)
+            target_ds_name = c.get(OSSIE_DATASET_ATTR)
+            target_ds = next((t for t in tables if t.name == target_ds_name), None) if target_ds_name else None
+            if target_ds is not None:
+                mname = _unique(c.get(OSSIE_NAME_ATTR) or _ident(label), target_ds.used_fields)
+            else:
+                mname = _unique(c.get(OSSIE_NAME_ATTR) or _ident(label), used_m)
             mext = _field_extension(c, folders.get(iname), {
                 "names": stash.pack("field_names", {"name": mname, "label": None}, {"local": iname, "caption": c.get("caption")})})
+            sql_home = target_ds.name if target_ds is not None else ("" if len(tables) > 1 else (tables[0].name if tables else None))
             extra: list = []
             if table_calc_shape or viz_shape:
                 opts = copts.get(iname) or copts.get(label) or {}
                 extra = _sql_dialects(
-                    out, tables[0].name if tables else None, mname, losses, quiet=True,
+                    out, target_ds.name if target_ds is not None else (tables[0].name if tables else None), mname, losses, quiet=True,
                     order_names=addr.get(iname) or addr.get(label) or addr.get("*"), rank_desc=opts.get("rank_desc"),
+                    scope=target_ds.name if target_ds is not None else None,
                 )
                 # Brace / {FIXED : AGG} (lod_total) plus SIZE and {FIXED [d]: AGG} * n (it_sql_reconcile). Other viz shapes keep SQL + a loud loss.
                 # TWB table-calc settings the SQL does not model make even a reconciled shape unreconciled.
@@ -1740,7 +1779,7 @@ def convert_datasource(ds: ET.Element, source_file: str = "", params: list[ET.El
                         detail += "; FIXED body is not an aggregate (Tableau rejects this formula)"
                     losses.append(Loss("sql_unreconciled", label, detail))
             else:
-                sq = _sql_dialect(out, "" if len(tables) > 1 else (tables[0].name if tables else None), mname, losses)
+                sq = _sql_dialect(out, sql_home, mname, losses, scope=target_ds.name if target_ds is not None else None)
                 extra = [sq] if sq is not None else []
                 if sq is None:
                     losses.append(Loss("sql_untranslated", label, "warehouse SQL could not be produced; TABLEAU expression kept"))
@@ -1749,17 +1788,24 @@ def convert_datasource(ds: ET.Element, source_file: str = "", params: list[ET.El
                                    else "level-of-detail/TOTAL aggregate emitted with the TABLEAU expression only; no SQL form"))
             metric_expr[iname] = out
             metric_names[iname] = mname
-            metric_name_set.add(mname)
+            if target_ds is not None:
+                ds_metric_calcs[iname] = (target_ds, mname)
+            else:
+                metric_name_set.add(mname)
             if inlined:
                 losses.append(Loss("metric_inlined", label, "references another calculation; its aggregate expression is inlined"))
-            metrics.append(OssieMetric(
+            metric_obj = OssieMetric(
                 name=mname,
                 description=_description(c),
                 expression=OssieExpression(nonportable_dialects=[OssieDialectExpression(dialect=OssieDialect.TABLEAU, expression=out)] + extra),
                 datatype=TYPE_MAP.get(c.get("datatype") or ""),
                 ai_context=_with_caption_synonym(_read_ai_context(c), mname, c.get("caption")),
-                nonportable_extensions=_combine_exts(mext, take_foreign(f"metric:{mname}")),
-            ))
+                nonportable_extensions=_combine_exts(mext, take_foreign(f"metric:{target_ds.name}.{mname}" if target_ds is not None else f"metric:{mname}")),
+            )
+            if target_ds is not None:
+                ds_metrics[target_ds.name].append(metric_obj)
+            else:
+                metrics.append(metric_obj)
             progress = True
         if not progress:
             for iname in nxt:

@@ -108,7 +108,8 @@ def _ai_context_el(ctx) -> ET.Element | None:
     return _el("user:ossie-ai-context", text=json.dumps(body, sort_keys=True))
 
 
-def _collect_foreign(doc: OssieSemanticModel, object_metric: dict[str, OssieMetric]) -> list[dict]:
+def _collect_foreign(doc: OssieSemanticModel, object_metric: dict[str, OssieMetric],
+                     emitted_ds_metrics: list[tuple[OssieDataset, OssieMetric]] = ()) -> list[dict]:
     out: list[dict] = []
 
     def add(path: str, obj) -> None:
@@ -123,6 +124,8 @@ def _collect_foreign(doc: OssieSemanticModel, object_metric: dict[str, OssieMetr
             add(f"field:{ds.name}.{f.name}", f)
     for ds_name, m in object_metric.items():
         add(f"metric:{ds_name}.{m.name}", m)
+    for ds, m in emitted_ds_metrics:
+        add(f"metric:{ds.name}.{m.name}", m)
     for r in doc.relationships or []:
         add(f"relationship:{r.name}", r)
     for m in doc.metrics or []:
@@ -307,17 +310,17 @@ def write_tds(doc: OssieSemanticModel, conn: Connection) -> TdsResult:
     def object_count_column(ds: str) -> str:
         return f"[__tableau_internal_object_id__].[{oid[ds]}]"
 
-    # A dataset's first metric that is exactly `COUNT(*)` is its object-id column, not a calculation. Tableau does not scope
-    # calculations to a logical table, so the dataset's other metrics are not written.
+    # A dataset's first metric that is exactly `COUNT(*)` is its object-id column, not a calculation.
+    # Remaining single-dataset metrics are emitted as measure calculations scoped to that dataset's fields.
     object_metric: dict[str, OssieMetric] = {}
+    ds_calc_metrics: list[tuple[OssieDataset, OssieMetric]] = []
     for ds in doc.datasets:
         for m in ds.metrics or []:
             expression = _dialect(m.expression, "TABLEAU") or _pick(m.expression, wh)[0] or ""
             if ds.name not in object_metric and _COUNT_STAR.fullmatch(expression.strip()):
                 object_metric[ds.name] = m
             else:
-                losses.append(Loss("dataset_metric", f"{ds.name}.{m.name}",
-                                   "not written: only a dataset's first COUNT(*) metric has a Tableau form (the table's count column)"))
+                ds_calc_metrics.append((ds, m))
     table_to_ds: dict[str, str] = {}
     for ds in doc.datasets:
         for alias in _dataset_aliases(ds):
@@ -400,8 +403,12 @@ def write_tds(doc: OssieSemanticModel, conn: Connection) -> TdsResult:
         return hits[0] if len(hits) == 1 else None
 
     metric_locals: dict[str, str] = {}
+    ds_metric_locals: dict[tuple[str, str], str] = {}
     # (dataset, metric name) of a dataset's count metric -> its formula; Tableau rejects both a bare object-id column and `COUNT(*)`.
     count_refs = {(d.lower(), m.name.lower()): f"COUNT({object_count_column(d)})" for d, m in object_metric.items()}
+
+    def _quote_local(local: str) -> str:
+        return "[" + local.replace("]", "]]") + "]"
 
     def count_ref(table: str | None, name: str) -> str | None:
         if table:
@@ -409,17 +416,47 @@ def write_tds(doc: OssieSemanticModel, conn: Connection) -> TdsResult:
         hits = [r for (_, n), r in count_refs.items() if n == name.lower()]
         return hits[0] if len(hits) == 1 else None
 
-    def _metric_bracket(name: str, home: str | None = None, counts: bool = True) -> str | None:
-        """A model metric's calculation local, else (with `counts`) the count of the one dataset whose count metric is `name`.
+    def dataset_metric_ref(table: str | None, name: str) -> str | None:
+        cr = count_ref(table, name)
+        if cr is not None:
+            return cr
+        if table:
+            local = ds_metric_locals.get((table_to_ds.get(table.lower(), table).lower(), name.lower()))
+            return _quote_local(local) if local else None
+        hits = [loc for (_, n), loc in ds_metric_locals.items() if n == name.lower()]
+        return _quote_local(hits[0]) if len(hits) == 1 else None
+
+    class _CrossDatasetRef(Exception):
+        pass
+
+    def _is_other_dataset(table: str, home: str) -> bool:
+        resolved = table_to_ds.get(table.lower(), table).lower()
+        return resolved != home.lower() and resolved != "source"
+
+    def lookup_scoped(table: str | None, name: str, home: str) -> _Col | None:
+        """A dataset-scoped metric's column. `source.x` is the source column `x`, even if a field is named `x` (spec.md, Metric Scoping, rule 2)."""
+        if table and table.lower() == "source" and "source" not in table_to_ds:
+            return next((c for c in cols if c.ds.lower() == home.lower() and c.remote and c.remote.lower() == name.lower()), None)
+        return lookup(home, name)
+
+    def _metric_bracket(name: str, home: str | None = None, counts: bool = True, strict_home: bool = False) -> str | None:
+        """A model metric's calculation local, else (with `counts`) the count/dataset metric matching `name`.
 
         A count is never looked up by bare name inside a field expression (`home` set), where the name is a source column.
+        When `strict_home` is set (a dataset-scoped metric), only metrics belonging to `home` match.
         """
+        if strict_home and home is not None:
+            cr = count_ref(home, name)
+            if cr is not None:
+                return cr
+            local = ds_metric_locals.get((home.lower(), name.lower()))
+            return _quote_local(local) if local else None
         local = metric_locals.get(name.lower())
         if not local:
-            return count_ref(None, name) if counts and home is None else None
-        return "[" + local.replace("]", "]]") + "]"
+            return dataset_metric_ref(None, name) if counts and home is None else None
+        return _quote_local(local)
 
-    def rewrite_tableau(label: str, formula: str, home: str | None = None) -> str | None:
+    def rewrite_tableau(label: str, formula: str, home: str | None = None, strict_home: bool = False) -> str | None:
         """Rewrite [Dataset].[field] pairs and bare [field] refs (resolved within `home`) to local column names.
 
         After field lookup misses, an unqualified `[MetricName]` or a bare metric identifier
@@ -431,66 +468,106 @@ def write_tds(doc: OssieSemanticModel, conn: Connection) -> TdsResult:
         i = 0
 
         def q(c: _Col) -> str:
-            return "[" + c.local.replace("]", "]]") + "]"
-        while i < len(toks):
-            t = toks[i]
-            text = formula[t.start:t.end]
-            if t.kind == "ref":
-                if i + 2 < len(toks) and formula[toks[i + 1].start:toks[i + 1].end] == "." and toks[i + 2].kind == "ref":
-                    c = lookup(t.value, toks[i + 2].value)
-                    cref = count_ref(t.value, toks[i + 2].value) if c is None else None
-                    if c is None and cref is None:
-                        bad.append(f"[{t.value}].[{toks[i + 2].value}]")
-                    out.append(q(c) if c else cref or formula[t.start:toks[i + 2].end])
-                    i += 3
-                    continue
-                c = lookup(home, t.value) if home else None
-                if c is None:
-                    c = lookup(None, t.value)
-                if c is None:
-                    qloc = _metric_bracket(t.value, home)
-                    if qloc:
-                        out.append(qloc)
-                        i += 1
+            return _quote_local(c.local)
+        try:
+            while i < len(toks):
+                t = toks[i]
+                text = formula[t.start:t.end]
+                if t.kind == "ref":
+                    if i + 2 < len(toks) and formula[toks[i + 1].start:toks[i + 1].end] == "." and toks[i + 2].kind == "ref":
+                        if strict_home and home is not None and _is_other_dataset(t.value, home):
+                            raise _CrossDatasetRef(f"[{t.value}].[{toks[i + 2].value}]")
+                        target_ds = home if strict_home and home is not None else t.value
+                        c = lookup(target_ds, toks[i + 2].value)
+                        mref = dataset_metric_ref(target_ds, toks[i + 2].value) if c is None else None
+                        if c is None and mref is None:
+                            bad.append(f"[{t.value}].[{toks[i + 2].value}]")
+                        out.append(q(c) if c else mref or formula[t.start:toks[i + 2].end])
+                        i += 3
                         continue
-                    bad.append(f"[{t.value}]")
-                out.append(q(c) if c else text)
-            else:
-                if t.kind == "code" and (metric_locals or (count_refs and home is None)):
-                    text = _IDENT.sub(lambda m: _metric_bracket(m.group(0), home) or m.group(0), text)
-                out.append(text)
-            i += 1
+                    c = lookup(home, t.value) if home else None
+                    if c is None and not strict_home:
+                        c = lookup(None, t.value)
+                    if c is None:
+                        qloc = _metric_bracket(t.value, home, strict_home=strict_home)
+                        if qloc:
+                            out.append(qloc)
+                            i += 1
+                            continue
+                        if strict_home and home is not None and (lookup(None, t.value) is not None or dataset_metric_ref(None, t.value) is not None):
+                            raise _CrossDatasetRef(f"[{t.value}]")
+                        bad.append(f"[{t.value}]")
+                    out.append(q(c) if c else text)
+                else:
+                    if t.kind == "code" and (strict_home or metric_locals or (count_refs and home is None) or (ds_metric_locals and home is None)):
+                        text = _IDENT.sub(lambda m: _metric_bracket(m.group(0), home, strict_home=strict_home) or m.group(0), text)
+                    out.append(text)
+                i += 1
+        except _CrossDatasetRef:
+            losses.append(Loss("dataset_metric", label, "references another dataset; cannot be scoped to a single logical table"))
+            return None
         if bad:
             losses.append(Loss("untranslatable_expression", label, f"unresolved reference(s) {bad[:3]}"))
             return None
         return "".join(out)
 
-    def from_sql(label: str, sql: str, home: str | None = None, read: ReadDialect | bool = True) -> str | None:
+    def from_sql(label: str, sql: str, home: str | None = None, read: ReadDialect | bool = True, strict_home: bool = False) -> str | None:
         def ref(n: exp.Column) -> str:
+            if strict_home and home is not None:
+                if n.table and _is_other_dataset(n.table, home):
+                    raise _CrossDatasetRef(n.sql())
+                c = lookup_scoped(n.table, n.name, home)
+                if c is None:
+                    # Another metric of the dataset is not a declared field (spec.md, Metric Scoping, rule 1).
+                    if not n.table and dataset_metric_ref(home, n.name) is None and (lookup(None, n.name) is not None or dataset_metric_ref(None, n.name) is not None):
+                        raise _CrossDatasetRef(n.sql())
+                    raise Untranslatable(f"unresolved column {n.sql()}")
+                return _quote_local(c.local)
             c = lookup(n.table or home, n.name) or (lookup(None, n.name) if not n.table else None)
             if c is None:
-                mref = (count_ref(n.table, n.name) if n.table else None) or _metric_bracket(n.name, home, counts=not n.table)
+                mref = (dataset_metric_ref(n.table, n.name) if n.table else None) or _metric_bracket(n.name, home, counts=not n.table)
                 if mref:
                     return mref
                 raise Untranslatable(f"unresolved column {n.sql()}")
-            return "[" + c.local.replace("]", "]]") + "]"
+            return _quote_local(c.local)
+
         def agg_ref(n: exp.Column) -> str:
-            # `AGG(dataset.metric)` is how a model metric evaluates a dataset metric; only a dataset's count is written.
-            r = count_ref(n.table, n.name) if n.table and home is None else None
+            # `AGG(dataset.metric)` evaluates a dataset-scoped metric (count column or emitted calculation).
+            if strict_home and home is not None:
+                if n.table and _is_other_dataset(n.table, home):
+                    raise _CrossDatasetRef(f"AGG({n.sql()})")
+                # Rule 7 allows only AGG(source.measure) here, and a measure of the source has no Tableau form.
+                raise Untranslatable(f"AGG({n.sql()}) in a dataset-scoped metric; only AGG(source.measure) is valid, and Tableau has no form for it")
+            r = dataset_metric_ref(n.table, n.name) if n.table and home is None else None
             if r is None:
-                raise Untranslatable(f"AGG({n.sql()}) does not name a dataset's count metric")
+                raise Untranslatable(f"AGG({n.sql()}) does not name a dataset metric")
             return r
+
         def resolve_ident(ident: str) -> str | None:
             table, name = (ident.rsplit(".", 1) if "." in ident else (None, ident))
+            if strict_home and home is not None:
+                if table and _is_other_dataset(table, home):
+                    raise _CrossDatasetRef(ident)
+                c = lookup_scoped(table, name, home)
+                if c:
+                    return _quote_local(c.local)
+                return None
             c = lookup(table, name) or (lookup(None, name) if not table else None)
             if c:
-                return "[" + c.local.replace("]", "]]") + "]"
-            return (count_ref(table, name) if table else None) or _metric_bracket(name, home, counts=not table)
+                return _quote_local(c.local)
+            return (dataset_metric_ref(table, name) if table else None) or _metric_bracket(name, home, counts=not table)
 
         try:
             return calc_from_sql(sql, ref, wh, read, agg_ref=agg_ref)
+        except _CrossDatasetRef:
+            losses.append(Loss("dataset_metric", label, "references another dataset; cannot be scoped to a single logical table"))
+            return None
         except Untranslatable as e:
-            tab_win = _excluding_window_to_tableau(sql, resolve_ident)
+            try:
+                tab_win = _excluding_window_to_tableau(sql, resolve_ident)
+            except _CrossDatasetRef:
+                losses.append(Loss("dataset_metric", label, "references another dataset; cannot be scoped to a single logical table"))
+                return None
             if tab_win:
                 losses.append(Loss(
                     "table_calc_translated", label,
@@ -628,59 +705,77 @@ def write_tds(doc: OssieSemanticModel, conn: Connection) -> TdsResult:
             return [(a, b) for a, b in re.findall(r"\b([A-Za-z_][\w]*)\.([A-Za-z_][\w]*)\b", sql)]
         return [(c.table or None, c.name) for c in tree.find_all(exp.Column)]
 
-    metrics = list(doc.metrics or [])
-    metric_index = {m.name.lower(): m for m in metrics}
+    def _topo_order(items: list[OssieMetric], home: str | None = None) -> list[OssieMetric]:
+        idx = {m.name.lower(): m for m in items}
 
-    def _metric_deps(m) -> list[str]:
-        sql, read = _pick(m.expression, wh)
-        if not sql:
-            return []
-        deps: list[str] = []
-        for table, name in _metric_sql_refs(sql, read):
-            if lookup(table, name) or (lookup(None, name) if not table else None):
-                continue
-            hit = metric_index.get(name.lower())
-            if hit is not None and hit is not m:
-                deps.append(hit.name.lower())
-        return deps
+        def deps(m: OssieMetric) -> list[str]:
+            sql, read = _pick(m.expression, wh)
+            if not sql:
+                return []
+            out: list[str] = []
+            for table, name in _metric_sql_refs(sql, read):
+                if lookup(table or home, name) or (not home and lookup(None, name) if not table else None):
+                    continue
+                hit = idx.get(name.lower())
+                if hit is not None and hit is not m:
+                    out.append(hit.name.lower())
+            return out
 
-    pending = dict.fromkeys(m.name.lower() for m in metrics)
-    ordered: list = []
-    while pending:
-        ready = [metric_index[n] for n in list(pending) if all(d not in pending for d in _metric_deps(metric_index[n]))]
-        if not ready:
-            ready = [metric_index[n] for n in list(pending)]
-        for m in ready:
-            pending.pop(m.name.lower(), None)
-            ordered.append(m)
+        pending = dict.fromkeys(m.name.lower() for m in items)
+        ordered_items: list[OssieMetric] = []
+        while pending:
+            ready = [idx[n] for n in list(pending) if all(d not in pending for d in deps(idx[n]))]
+            if not ready:
+                ready = [idx[n] for n in list(pending)]
+            for m in ready:
+                pending.pop(m.name.lower(), None)
+                ordered_items.append(m)
+        return ordered_items
 
-    for m in ordered:
+    def _emit_metric(m: OssieMetric, ds: OssieDataset | None, name_counts: dict[str, int]) -> bool:
+        label = f"{ds.name}.{m.name}" if ds is not None else m.name
         tab = _dialect(m.expression, "TABLEAU")
         sql, read = _pick(m.expression, wh)
-        formula = rewrite_tableau(m.name, tab) if tab is not None else (from_sql(m.name, sql, None, read) if sql is not None else None)
+        raw_expr = (tab if tab is not None else sql or "").strip()
+        if ds is not None and _COUNT_STAR.fullmatch(raw_expr):
+            formula: str | None = f"COUNT({object_count_column(ds.name)})"
+        elif tab is not None:
+            formula = rewrite_tableau(label, tab, ds.name if ds is not None else None, strict_home=ds is not None)
+        elif sql is not None:
+            formula = from_sql(label, sql, ds.name if ds is not None else None, read, strict_home=ds is not None)
+        else:
+            losses.append(Loss("untranslatable_expression", label, f"no TABLEAU/{wh.ossie_dialect}/ANSI_SQL/OSSIE_SQL_2026 expression"))
+            return False
         if formula is None:
-            if tab is None and sql is None:
-                losses.append(Loss("untranslatable_expression", m.name, f"no TABLEAU/{wh.ossie_dialect}/ANSI_SQL/OSSIE_SQL_2026 expression"))
-            continue
+            return False
         dt = TDS_TYPE[m.datatype][0] if m.datatype else "real"
-        kids = []
+        kids: list[ET.Element] = []
         if m.description:
             kids.append(_el("desc", None, _el("formatted-text", None, _el("run", text=m.description))))
         if (aiel := _ai_context_el(m.ai_context)) is not None:
             kids.append(aiel)
         mext = _tableau_ext(m)
-        names = restore(mext, "names", "field_names", {"name": m.name, "label": None}, m.name)
-        local = f"Calculation_{_h('metric', m.name, n=20)}"
+        names = restore(mext, "names", "field_names", {"name": m.name, "label": None}, label)
+        local = (f"Calculation_{_h('dataset_metric', ds.name, m.name, n=20)}" if ds is not None
+                 else f"Calculation_{_h('metric', m.name, n=20)}")
         local_restored = False
         if names and names["local"] and names["local"].lower() not in used:
             local = names["local"]
             local_restored = True
         used.add(local.lower())
-        metric_locals[m.name.lower()] = local
+        if ds is not None:
+            ds_metric_locals[(ds.name.lower(), m.name.lower())] = local
+        else:
+            metric_locals[m.name.lower()] = local
         mattrs = {"datatype": dt, "name": f"[{local}]", "role": "measure", "type": "quantitative"}
-        mcap = (names["caption"] or (None if local_restored else m.name)) if names else m.name
+        default_cap = f"{m.name} ({ds.name})" if ds is not None and name_counts.get(m.name.lower(), 0) > 1 else m.name
+        mcap = (names["caption"] or (None if local_restored else default_cap)) if names else default_cap
         if mcap:
             mattrs["caption"] = mcap
+        if ds is not None:
+            mattrs["user:ossie-dataset"] = ds.name
+            if mcap != m.name:
+                mattrs["user:ossie-name"] = m.name
         if mext.get("hidden"):
             mattrs["hidden"] = "true"
         for key, attr in (("semantic_role", "semantic-role"), ("default_format", "default-format"), ("default_aggregation", "aggregation")):
@@ -689,6 +784,26 @@ def write_tds(doc: OssieSemanticModel, conn: Connection) -> TdsResult:
         if mext.get("folder"):
             folders.setdefault(mext["folder"], []).append(f"[{local}]")
         columns.append(_el("column", mattrs, _el("calculation", {"class": "tableau", "formula": formula}), *kids))
+        return True
+
+    metrics = list(doc.metrics or [])
+    name_counts: dict[str, int] = {}
+    for _, m in ds_calc_metrics:
+        name_counts[m.name.lower()] = name_counts.get(m.name.lower(), 0) + 1
+    for m in metrics:
+        name_counts[m.name.lower()] = name_counts.get(m.name.lower(), 0) + 1
+
+    emitted_ds_metrics: list[tuple[OssieDataset, OssieMetric]] = []
+    ds_metrics_by_ds: dict[str, tuple[OssieDataset, list[OssieMetric]]] = {}
+    for ds, m in ds_calc_metrics:
+        ds_metrics_by_ds.setdefault(ds.name, (ds, []))[1].append(m)
+    for ds, items in ds_metrics_by_ds.values():
+        for m in _topo_order(items, home=ds.name):
+            if _emit_metric(m, ds, name_counts):
+                emitted_ds_metrics.append((ds, m))
+
+    for m in _topo_order(metrics):
+        _emit_metric(m, None, name_counts)
 
     # --- object graph
     objects = []
@@ -768,7 +883,7 @@ def write_tds(doc: OssieSemanticModel, conn: Connection) -> TdsResult:
     root.extend(tail)
     if (aiel := _ai_context_el(doc.ai_context)) is not None:
         root.append(aiel)
-    foreign = _collect_foreign(doc, object_metric)
+    foreign = _collect_foreign(doc, object_metric, emitted_ds_metrics)
     if foreign:
         root.append(_el("user:ossie-foreign-extensions", text=json.dumps(foreign)))
     for i in raw_items:
