@@ -49,15 +49,19 @@ python ../ossie/validation/validate.py semantic_model.yaml --schema ../ossie/cor
 | `datasets[].source` | table `location.database.schema.dbTable` |
 | `datasets[].description` | table `description` |
 | `datasets[].primary_key` | table `primaryKey.columns`, else columns flagged `isPrimaryKey` |
-| `datasets[].fields[]` | table `columns[]` (expression = bare column name) and `formulas[]` (expression verbatim) |
+| `datasets[].fields[]` | table `columns[]` (column name quoted when needed) and `formulas[]` (expression verbatim) |
 | `fields[].label` | column/formula `properties.displayName` |
 | `fields[].dimension.is_time` | set when `properties.dataType` is `DATE`, `DATETIME`, or `TIMESTAMP` |
 | `relationships[]` | domain `relationshipGraph.relationships[]` (see cardinality below) |
 | `metrics[]` | every table's `measures[]`, hoisted to the model level |
 
-Expressions are emitted verbatim under the Ossie dialect mapped from the table's connection
-(`snowflake → SNOWFLAKE`, `databricks → DATABRICKS`, `bigquery → BIGQUERY`). Connections with
-any other dialect fall back to `ANSI_SQL` verbatim with an `UNSUPPORTED_DIALECT` warning.
+Column expressions quote common SQL keywords and value expressions such as `order` and
+`current_date` with double quotes for ANSI SQL and Snowflake, or backticks for Databricks
+and BigQuery. BigQuery escapes backslashes and embedded backticks with a backslash
+as described in the [GoogleSQL lexical reference](https://cloud.google.com/bigquery/docs/reference/standard-sql/lexical#quoted_identifiers). Formula and measure expressions are emitted verbatim under the table's dialect
+(`ansi` and `ansi_sql` → `ANSI_SQL`, `snowflake` → `SNOWFLAKE`, `databricks` → `DATABRICKS`,
+`bigquery` → `BIGQUERY`). Other dialects fall back to `ANSI_SQL` with an
+`UNSUPPORTED_DIALECT` warning.
 
 ### Relationship cardinality
 

@@ -45,7 +45,11 @@ from ossie import (
     OssieVendor,
 )
 from ossie_wisdom.converter_issues import ConverterIssue, ConverterIssueType, ConverterResult
-from ossie_wisdom.wisdom_to_ossie import RELATIONSHIP_TYPE_NOTES, decode_extension_data
+from ossie_wisdom.wisdom_to_ossie import (
+    RELATIONSHIP_TYPE_NOTES,
+    decode_extension_data,
+    quote_bigquery_identifier,
+)
 
 _NOTE_RELATIONSHIP_TYPES = {note: relationship_type for relationship_type, note in RELATIONSHIP_TYPE_NOTES.items()}
 
@@ -227,7 +231,9 @@ class OssieToWisdomConverter:
                 properties["displayName"] = field.label
             if field.dimension and field.dimension.is_time:
                 properties["dataType"] = "TIMESTAMP"
-            if self._is_bare_column(expression, field.name):
+            if self._is_bare_column(expression, field.name) or (
+                dialect == OssieDialect.BIGQUERY and expression == quote_bigquery_identifier(field.name)
+            ):
                 column: dict = {"name": field.name}
                 if field.description:
                     column["description"] = field.description

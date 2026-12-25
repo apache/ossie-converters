@@ -16,13 +16,15 @@
 # under the License.
 
 import json
+import sqlite3
+from contextlib import closing
 from pathlib import Path
 
 import pytest
 import yaml
 
 from ossie import OssieDialect, OssieSemanticModel
-from ossie_wisdom import ConverterIssueType, WisdomToOssieConverter
+from ossie_wisdom import ConverterIssueType, OssieToWisdomConverter, WisdomToOssieConverter
 
 FIXTURE = Path(__file__).parent / "fixtures" / "sample_export.json"
 
@@ -79,6 +81,87 @@ def test_columns_become_fields(model):
     assert "amount" in fields
     # Non-identifier column names are quoted in the expression so they parse as SQL.
     assert fields["Discount - Percent"].expression.nonportable_dialects[0].expression == '"Discount - Percent"'
+
+
+@pytest.mark.parametrize(
+    ("dialect", "quote", "keyword", "ordinary"),
+    [
+        ("ansi", '"', "current_catalog", "qualify"),
+        ("ansi_sql", '"', "current_schema", "sample"),
+        ("snowflake", '"', "qualify", "limit"),
+        ("databricks", "`", "anti", "unnest"),
+        ("bigquery", "`", "unnest", "anti"),
+    ],
+)
+def test_sql_keywords_are_column_references(dialect, quote, keyword, ordinary):
+    export = json.loads(FIXTURE.read_text())
+    export["connections"][0]["dialect"] = dialect
+    table = export["tables"][0]["zsheet_json"]
+    names = ["order", "SELECT", "Group", "current_date", "Current_User", "current_timestamp", "NULL", "true", keyword]
+    if dialect in ("ansi", "ansi_sql"):
+        names.append("user")
+    controls = ["order_count", "current_date_id", "selected", ordinary]
+    table["columns"].extend({"name": name} for name in names + controls)
+
+    model = WisdomToOssieConverter().convert(export).output
+    orders = next(dataset for dataset in model.datasets if dataset.name == "orders")
+    expressions = {field.name: field.expression.nonportable_dialects[0].expression for field in orders.fields}
+    for name in names:
+        assert expressions[name] == f"{quote}{name}{quote}"
+    for name in controls:
+        assert expressions[name] == name
+
+    restored = OssieToWisdomConverter().convert(model).output
+    columns = restored["tables"][0]["zsheet_json"]["columns"]
+    assert {column["name"] for column in columns} >= set(names + controls)
+
+
+@pytest.mark.parametrize(
+    ("name", "expected"),
+    [
+        ("a`b", r"`a\`b`"),
+        (r"a\b", r"`a\\b`"),
+        (r"a\`b", r"`a\\\`b`"),
+        ("ends\\", r"`ends\\`"),
+    ],
+)
+def test_bigquery_column_escapes_survive_import_and_export(name, expected):
+    export = json.loads(FIXTURE.read_text())
+    export["connections"][0]["dialect"] = "bigquery"
+    table = export["tables"][0]["zsheet_json"]
+    table["columns"].append({"name": name})
+    table["formulas"].append({"name": "adjusted", "expression": expected + " + 1"})
+    model = WisdomToOssieConverter().convert(export).output
+    orders = next(ds for ds in model.datasets if ds.name == "orders")
+    expressions = {f.name: f.expression.nonportable_dialects[0].expression for f in orders.fields}
+    assert expressions[name] == expected
+    restored = OssieToWisdomConverter().convert(model).output["tables"][0]["zsheet_json"]
+    assert name in {c["name"] for c in restored["columns"]}
+    assert {f["name"]: f["expression"] for f in restored["formulas"]}["adjusted"] == expected + " + 1"
+
+
+def test_ansi_column_reads_the_stored_value_instead_of_the_current_date():
+    export = json.loads(FIXTURE.read_text())
+    export["connections"][0]["dialect"] = "ansi"
+    export["tables"][0]["zsheet_json"]["columns"].append({"name": "current_date"})
+
+    model = WisdomToOssieConverter().convert(export).output
+    field = next(field for field in model.datasets[0].fields if field.name == "current_date")
+    sql = field.expression.nonportable_dialects[0].expression
+    with closing(sqlite3.connect(":memory:")) as db:
+        assert db.execute(f'SELECT {sql} FROM (SELECT 71 AS "current_date")').fetchone() == (71,)
+
+
+def test_column_and_formula_can_use_the_same_keyword():
+    export = json.loads(FIXTURE.read_text())
+    table = export["tables"][0]["zsheet_json"]
+    table["columns"].append({"name": "current_date"})
+    table["formulas"].append({"name": "today", "expression": "current_date"})
+
+    model = WisdomToOssieConverter().convert(export).output
+    fields = {field.name: field for field in model.datasets[0].fields}
+    assert fields["current_date"].expression.nonportable_dialects[0].expression == '"current_date"'
+    assert fields["today"].expression.nonportable_dialects[0].expression == "current_date"
 
 
 def test_formulas_become_fields(model):
