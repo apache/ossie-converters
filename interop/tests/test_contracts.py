@@ -816,31 +816,80 @@ def test_real_converter_preserves_declared_document_contracts(tmp_path, name, ta
     result = runner.document_regression(
         name, manifest.document_regressions[name], target
     )
-    # These fixtures do not supply MetricFlow time bindings. Keep the warnings
-    # visible and reject any other loss, including a missing relationship.
     if target == "dbt" and name in {
         "dialect-databricks-only",
         "dialect-ossie-sql-2026-only",
         "keys-single",
+        "keys-joined",
         "source-two-part",
     }:
-        assert result["grade"] == "LOSSY", json.dumps(result, indent=2)
-        diagnostics = result["diagnostics"]
-        assert sorted(d["code"] for d in diagnostics) == [
-            "AGG_TIME_DIMENSION_LOSS",
-            "TIME_SPINE_LOSS",
-        ]
-        for diagnostic in diagnostics:
-            assert diagnostic["converter"] == "dbt"
-            assert diagnostic["severity"] == "WARNING"
-            assert diagnostic["stage"].endswith("/conversion/export")
-        for stage in ("input_validation", "validation"):
-            assert result[stage] == {"errors": [], "warnings": []}
-        assert not result["inventory_changes"]["removed"]
-        assert not result["inventory_changes"]["added"]
+        _assert_dbt_export(result, loses_join=name == "keys-joined")
         if name == "source-two-part":
             assert result["native_assertions"]["grade"] == "OK"
     else:
         assert result["grade"] == "OK", json.dumps(result, indent=2)
     assert result["input_assertions"]["grade"] == "OK"
     assert result["assertions"]["grade"] == "OK"
+
+
+def _assert_dbt_export(result, *, loses_join=False):
+    # These fixtures omit MetricFlow time bindings. Only keys-joined also
+    # exports the two ends of the join under different entity names.
+    assert result["grade"] == "LOSSY", json.dumps(result, indent=2)
+    expected = ["AGG_TIME_DIMENSION_LOSS", "TIME_SPINE_LOSS"]
+    removed = []
+    if loses_join:
+        expected.append("RELATIONSHIP_ENTITY_MISMATCH")
+        removed.append(
+            [
+                "relationship",
+                "orders",
+                "customer",
+                "order_customer_id=customer_id",
+                "ManyToOne",
+            ]
+        )
+    diagnostics = result["diagnostics"]
+    assert sorted(d["code"] for d in diagnostics) == sorted(expected)
+    for diagnostic in diagnostics:
+        assert diagnostic["converter"] == "dbt"
+        assert diagnostic["severity"] == "WARNING"
+        assert diagnostic["stage"].endswith("/conversion/export")
+        if diagnostic["code"] == "RELATIONSHIP_ENTITY_MISMATCH":
+            assert diagnostic["message"].startswith(
+                "[WARNING] RELATIONSHIP_ENTITY_MISMATCH: orders_to_customer "
+            )
+    for stage in ("input_validation", "validation"):
+        assert result[stage] == {"errors": [], "warnings": []}
+    assert result["inventory_changes"]["removed"] == removed
+    assert not result["inventory_changes"]["added"]
+
+
+@pytest.mark.integration
+@pytest.mark.skipif(
+    os.environ.get("OSSIE_INTEROP_INTEGRATION") != "1",
+    reason="set OSSIE_INTEROP_INTEGRATION=1 with prepared converters",
+)
+def test_dbt_keeps_join_when_entity_names_match(tmp_path):
+    # Change only the logical foreign key. Its physical column stays order_customer_id.
+    manifest = load_manifest(ROOT / "interop/manifest.yaml", ROOT)
+    contract = manifest.document_regressions["keys-joined"]
+    data = yaml.safe_load(contract.input.read_text())
+    orders = next(ds for ds in data["datasets"] if ds["name"] == "orders")
+    key = next(f for f in orders["fields"] if f["name"] == "order_customer_id")
+    key["name"] = "customer_id"
+    data["relationships"][0]["from_columns"] = ["customer_id"]
+    source = tmp_path / "matching-entities.yaml"
+    source.write_text(yaml.safe_dump(data))
+
+    runner = _prepared_runner(tmp_path, manifest.converters["dbt"])
+    result = runner.document_regression(
+        "keys-joined", replace(contract, input=source), "dbt"
+    )
+    _assert_dbt_export(result)
+    assert result["input_assertions"]["grade"] == "OK"
+    assert result["assertions"]["grade"] == "OK"
+    returned = yaml.safe_load(Path(result["output"]).read_text())
+    orders = next(ds for ds in returned["datasets"] if ds["name"] == "orders")
+    key = next(f for f in orders["fields"] if f["name"] == "customer_id")
+    assert key["expression"]["sql"] == "order_customer_id"
