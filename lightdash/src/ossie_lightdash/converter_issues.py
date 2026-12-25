@@ -69,6 +69,9 @@ class ConverterIssueType(Enum):
     DIALECT_UNAVAILABLE = "DIALECT_UNAVAILABLE"
     # Export: a key, join or metric depends on an omitted field.
     FIELD_OMITTED = "FIELD_OMITTED"
+    # Export: a quoted column was rewritten for BigQuery or could not be represented.
+    BIGQUERY_COLUMN_REWRITTEN = "BIGQUERY_COLUMN_REWRITTEN"
+    UNSUPPORTED_BIGQUERY_COLUMN = "UNSUPPORTED_BIGQUERY_COLUMN"
     # Export: a field or metric has no usable SQL expression.
     NO_USABLE_DIALECT = "NO_USABLE_DIALECT"
     # Export: the field expression references a dataset that the field's
@@ -128,6 +131,12 @@ ISSUE_EXPLANATIONS = {
     ConverterIssueType.ALIAS_REFERENCE_FLATTENED: "${alias.column} now points at the joined model; which join was meant is lost",
     ConverterIssueType.DIALECT_UNAVAILABLE: "no preferred dialect, portable SQL or ANSI_SQL, using the first remaining dialect",
     ConverterIssueType.FIELD_OMITTED: "key, join or metric skipped because it references an omitted field",
+    ConverterIssueType.BIGQUERY_COLUMN_REWRITTEN: (
+        "treated double-quoted SQL as a BigQuery column. For string literals, import with --dialect BIGQUERY"
+    ),
+    ConverterIssueType.UNSUPPORTED_BIGQUERY_COLUMN: (
+        "unsupported BigQuery column name, field omitted. For string literals, import with --dialect BIGQUERY"
+    ),
     ConverterIssueType.NO_USABLE_DIALECT: "no usable expression, field or metric omitted",
     ConverterIssueType.FIELD_REFERENCE_UNJOINED: "expression names a dataset this model does not join; emitted as is",
     ConverterIssueType.METRIC_NAME_COLLISION: "two metrics map to one name on the same model; the later one is renamed",
