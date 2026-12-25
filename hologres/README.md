@@ -129,3 +129,20 @@ and lifts metrics to the model level. Physical columns used via `source` can
 then appear as undeclared fields. Neither round trip is lossless. The
 Flights example declares no dimensions or metrics, so it fails export
 until fields are marked as dimensions.
+
+### Optional live verification
+
+Configure libpq (`PGHOST`, `PGPORT`, `PGDATABASE`, `PGUSER` and a password
+file or an equivalent service configuration) for a disposable test database.
+The account needs permission to create schemas, tables and semantic views.
+The tests use randomly named schemas and remove their objects on exit.
+
+```sh
+OSSIE_HOLOGRES_LIVE=1 uv run --locked pytest tests/test_live.py -q
+```
+
+Tested on Hologres 5.1.1. The sales test compares the original view with
+the recreated view and a physical SQL baseline. Two customers with three
+orders must yield 60 in sales, three orders and 300 in customer credit.
+The suite also checks quoted column names, distinct counts and cleanup
+after an interrupted test. Hologres 5.0 has not been tested directly.
