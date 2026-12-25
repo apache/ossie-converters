@@ -20,6 +20,7 @@
 from dataclasses import replace
 import json
 from pathlib import Path
+import sys
 from types import SimpleNamespace
 
 import pytest
@@ -317,3 +318,87 @@ def test_orionbelt_registration_enables_native_semantic_validation():
     assert (
         converter.prepare[converter.prepare.index("--extra") + 1] == "obml-validation"
     )
+
+
+def test_prestodb_native_content_counts_view_projections(tmp_path):
+    path = tmp_path / "views.sql"
+    path.write_text(
+        "CREATE VIEW stats AS SELECT qty AS n, cost AS total FROM sales;\n"
+        "CREATE VIEW ids AS SELECT id FROM customers;",
+        encoding="utf-8",
+    )
+    assert native_content(path, "prestodb-sql", "file") == {"files": [str(path)], "members": 3}
+    path.write_text("CREATE VIEW stats AS SELECT qty FROM sales; SELECT 1;", encoding="utf-8")
+    with pytest.raises(ContentError, match="CREATE VIEW"):
+        native_content(path, "prestodb-sql", "file")
+    path.write_text("CREATE VIEW ids AS SELECT * FROM customers;", encoding="utf-8")
+    with pytest.raises(ContentError, match="named view columns"):
+        native_content(path, "prestodb-sql", "file")
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "SELECT t.* AS everything FROM t",
+        "SELECT (t.*) AS everything FROM t",
+        "SELECT id FROM LATERAL t",
+        "SELECT id FROM t()",
+        "SELECT 1 FROM t",
+        "SELECT id AS n, amount AS N FROM t",
+        "SELECT id FROM (SELECT 1 AS id) t",
+        "SELECT id FROM UNNEST(ARRAY[1]) AS t(id)",
+        "SELECT a.id FROM a JOIN b ON a.id = b.id",
+        "SELECT id FROM t; CREATE VIEW V AS SELECT other FROM t",
+        "SELECT id FROM t WHERE (",
+    ],
+)
+def test_prestodb_invalid_native_views_are_not_counted(tmp_path, query):
+    path = tmp_path / "views.sql"
+    path.write_text(f"CREATE VIEW v AS {query}", encoding="utf-8")
+    with pytest.raises(ContentError):
+        native_content(path, "prestodb-sql", "file")
+
+
+@pytest.mark.parametrize(
+    ("statement", "error"),
+    [
+        ("CREATE TABLE v AS SELECT id FROM t", "expected CREATE VIEW"),
+        ("CREATE VIEW v(x) AS SELECT id FROM t", "expected CREATE VIEW"),
+        ("CREATE VIEW v AS SELECT 1 AS n", "view over a source table"),
+        ("CREATE VIEW v AS SELECT FROM t", "expected named view columns"),
+    ],
+)
+def test_prestodb_rejects_invalid_second_statement(tmp_path, statement, error):
+    path = tmp_path / "views.sql"
+    path.write_text(f"CREATE VIEW ids AS SELECT id FROM t; {statement}", encoding="utf-8")
+    with pytest.raises(ContentError, match=error):
+        native_content(path, "prestodb-sql", "file")
+
+
+def test_prestodb_registration_publishes_sql_and_skips_reimport(matrix):  # noqa: F811
+    converter, run, _ = matrix
+    target = load_manifest(ROOT / "interop/manifest.yaml", ROOT).converters["prestodb"]
+    assert target.import_command is None and target.import_skip
+    assert target.export_command[:3] == ["uv", "run", "--no-sync"]
+    assert "ossie-prestodb" in target.export_command
+    writer = (
+        "import pathlib, sys\n"
+        "pathlib.Path(sys.argv[1]).write_text("
+        "'CREATE VIEW a.v AS SELECT 1 AS x FROM t; CREATE VIEW b.v AS SELECT x FROM u;')"
+    )
+    target = replace(
+        target,
+        prepare=converter("prestodb").prepare,
+        export_command=[sys.executable, "-c", writer, "{output}"],
+    )
+    _, report = run([converter("source"), target])
+    cases = [case for case in report["cases"] if case["target"] == "prestodb"]
+    assert {case["tier"] for case in cases} == {"A", "B"}
+    for case in cases:
+        if case["tier"] == "A":
+            assert case["grade"] == "OK"
+            assert Path(case["output"]).name == "native.sql"
+            assert case["content"]["members"] == 2
+        else:
+            assert case["grade"] == "SKIP" and case["expected_skip"]
+            assert not case["commands"]

@@ -59,6 +59,7 @@ on:
       - 'relationalai/**'
       - 'shacl/**'
       - 'polaris/**'
+      - 'prestodb/**'
       - 'salesforce/**'
       - 'semantido/**'
   pull_request:
@@ -102,6 +103,7 @@ on:
       - 'relationalai/**'
       - 'shacl/**'
       - 'polaris/**'
+      - 'prestodb/**'
       - 'salesforce/**'
       - 'semantido/**'
   workflow_dispatch:
