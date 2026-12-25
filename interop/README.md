@@ -115,8 +115,10 @@ registration with an explicit reason.
 
 Every registered native fixture is imported once and validated using the pinned
 `ossie/validation/validate.py`, including its JSON Schema and semantic checks.
-The explicit canonical fixtures are core TPC-DS and Flights; ontology and mapping
-examples are intentionally outside this matrix.
+The explicit canonical fixtures are core TPC-DS and Flights, plus `semantido-star`,
+a document the semantido converter wrote. semantido has no file-based import, so
+this fixture is how the matrix covers its output; `semantido/tests` keeps it
+current. Ontology and mapping examples are intentionally outside this matrix.
 
 - **Tier A:** every canonical document and every valid imported fixture is
   exported to every selected converter, including its own converter. Exported
