@@ -82,6 +82,18 @@ uv run pytest
 | Date Instance | Dataset with `GOODDATA` custom_extension (`date_dimension: true`) |
 | MAQL expression | Dialect entry (`dialect: MAQL`) |
 
+### Source columns
+
+The first field declared under a case-insensitive name supplies the grain
+and both sides of a reference. Each dataset resolves its own fields.
+
+On export, an `ANSI_SQL` entry takes precedence over the portable `sql`.
+A bare name or one double-quoted identifier maps to a physical column.
+For example, `"gross.weight"` maps to the single column `gross.weight`.
+A calculation or qualified path raises an error that identifies the field.
+Without SQL, the field name is the fallback. Native imports retain the raw
+column name paired with a GoodData MAQL reference.
+
 ### Data Types
 
 | GoodData source type | Ossie `DataType` |
