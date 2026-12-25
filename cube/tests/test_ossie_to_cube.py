@@ -141,6 +141,18 @@ def test_computed_dimension_sql_qualifies_its_columns():
         "{CUBE}.c_first_name || ' ' || {CUBE}.c_last_name")
 
 
+@pytest.mark.parametrize("source", [
+    "{kind: table, identifier: [sales, public, orders]}",
+    "{kind: table, identifier: ['sales.orders']}",
+    "[sales, orders]",
+    "123",
+])
+def test_non_string_source_is_not_interpolated_into_from(source):
+    orders = _ORDERS.replace("sales.public.orders", source)
+    with pytest.raises(ConversionError, match="^Dataset 'orders' requires a source string for Cube export$"):
+        convert_ossie_to_cube(_ossie(orders))
+
+
 def test_source_becomes_sql_table_or_sql():
     files, _ = convert_ossie_to_cube(_ossie(_ORDERS))
     assert _cubes(files)["orders"]["sql_table"] == "sales.public.orders"
