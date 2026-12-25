@@ -58,3 +58,32 @@ def test_non_ascii_identifier():
 def test_illegal_character_reports_only_that_character():
     with pytest.raises(SyntaxError, match=r"^Illegal character '\$' at position 2$"):
         tokens("a $ b")
+
+
+@pytest.mark.parametrize(
+    "text, expected",
+    [
+        ("a = 1", [("ID", "a"), ("EQUALS", "=="), ("INTEGER", 1)]),
+        ("a == 1", [("ID", "a"), ("EQUALS", "=="), ("INTEGER", 1)]),
+        ("a <> ''", [("ID", "a"), ("NOTEQUALS", "!="), ("STRING_LITERAL", "")]),
+        ("a != ''", [("ID", "a"), ("NOTEQUALS", "!="), ("STRING_LITERAL", "")]),
+        (
+            "CASE WHEN a IS NOT NULL THEN b ELSE NULL END",
+            [
+                ("CASE", "CASE"),
+                ("WHEN", "WHEN"),
+                ("ID", "a"),
+                ("IS", "IS"),
+                ("NOT", "NOT"),
+                ("NULL", "NULL"),
+                ("THEN", "THEN"),
+                ("ID", "b"),
+                ("ELSE", "ELSE"),
+                ("NULL", "NULL"),
+                ("END", "END"),
+            ],
+        ),
+    ],
+)
+def test_sql_conditional_tokens(text: str, expected: list[tuple[str, object]]):
+    assert tokens(text) == expected

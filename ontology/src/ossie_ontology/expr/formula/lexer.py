@@ -27,20 +27,27 @@ class FormulaLexer:
         'AND': 'AND',
         'AVG': 'AVG',
         'BY' : 'BY',
+        'CASE': 'CASE',
         'COUNT': 'COUNT',
+        'ELSE': 'ELSE',
+        'END': 'END',
         'EXISTS': 'EXISTS',
         'FALSE': 'FALSE',
         'GROUP': 'GROUP',
         'ILIKE': 'ILIKE',
         'IN': 'IN',
+        'IS': 'IS',
         'LIKE': 'LIKE',
         'MAX' : 'MAX',
         'MIN' : 'MIN',
         'NOT': 'NOT',
+        'NULL': 'NULL',
         'OR': 'OR',
         'REGEXP_LIKE': 'REGEXP_LIKE',
         'SUM': 'SUM',
+        'THEN': 'THEN',
         'TRUE': 'TRUE',
+        'WHEN': 'WHEN',
         'WHERE': 'WHERE'
     }
 
@@ -74,7 +81,6 @@ class FormulaLexer:
     t_COMMA = r','
     t_DIVIDE = r'/'
     t_DOT = r'\.'
-    t_EQUALS = r'=='
     t_GREATER = r'>'
     t_LBRACKET = r'\['
     t_LESS = r'<'
@@ -84,6 +90,12 @@ class FormulaLexer:
     t_RBRACKET = r'\]'
     t_RPAREN = r'\)'
     t_TIMES = r'\*'
+
+    def t_EQUALS(self, t):
+        r'==|='
+        t.value = '=='
+        t.type = 'EQUALS'
+        return t
 
     def t_GREATEREQ(self, t):
         r'>='
@@ -100,7 +112,8 @@ class FormulaLexer:
         t.lexer.lineno += t.value.count('\n')
 
     def t_NOTEQUALS(self, t):
-        r'!='
+        r'!=|<>'
+        t.value = '!='
         t.type = 'NOTEQUALS'
         return t
 
