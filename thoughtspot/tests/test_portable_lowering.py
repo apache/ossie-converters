@@ -35,6 +35,50 @@ def _lower(expr: str) -> tuple[str | None, list[str]]:
     return out, [i["code"] for i in log.as_dicts()]
 
 
+@pytest.mark.parametrize("expr", [
+    "CASE WHEN a b END",
+    "CASE x WHEN 1 2 END",
+    "CASE WHEN a THEN 1 WHEN b 2 ELSE 3 END",
+    "CASE WHEN CASE WHEN a THEN b END 2 END",
+    "CASE WHEN a /* THEN */ b END",
+    "CASE WHEN a 1 WHEN b THEN 2 END",
+    "CASE WHEN a THEN CASE WHEN b 2 END ELSE 3 END",
+    "CAST(x AS INT",
+    "CAST(x AS DECIMAL(10, 2)",
+    "TRY_CAST(x AS INTEGER /* ) */",
+    'CAST(")" AS INT',
+    "SUM(amount) FILTER (amount > 0)",
+    "COUNT(*) FILTER (/* WHERE */ x > 0)",
+    "SUM(x) FILTER (WHERE x > 0) + MAX(y) FILTER (y > 0)",
+    'COUNT(DISTINCT x) FILTER ("where" > 0)',
+])
+def test_missing_sql_syntax_is_not_inferred(expr):
+    log = IssueLog()
+    assert lower_portable(expr, lambda key: ("D", key), log, object_ref="metric:probe") is None
+    assert [(issue.code, issue.object_ref) for issue in log.issues] == [
+        ("TS-EXPR-ANSI-UNSTRUCTURED", "metric:probe"),
+    ]
+
+
+@pytest.mark.parametrize("expr", [
+    "CASE WHEN a THEN CASE WHEN b THEN x END ELSE 0 END",
+    "CASE WHEN CASE WHEN a THEN b END THEN x END",
+    "CASE x WHEN 1 THEN 2 WHEN 3 THEN 4 END",
+    'CASE WHEN "when" THEN "end" END',
+    "CASE WHEN a THEN 'WHEN END' END",
+    "CAST(x AS DECIMAL(10, 2))",
+    'CAST(")" AS INT)',
+    'CAST("(" AS INT)',
+    "TRY_CAST(x AS INTEGER /* ) */)",
+    "SUM(amount) FILTER (WHERE amount > 0)",
+    "COALESCE('FILTER (x)', 'PARTITION BY )')",
+])
+def test_complete_clauses_keep_their_formulas(expr):
+    formula, codes = _lower(expr)
+    assert formula is not None
+    assert "TS-EXPR-ANSI-UNSTRUCTURED" not in codes
+
+
 @pytest.mark.parametrize(
     "expr",
     [
