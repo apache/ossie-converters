@@ -806,6 +806,7 @@ def _frame_offset(bound, side) -> float:
     """A frame bound as a row offset from the current row: preceding is negative."""
     if bound in (None, "CURRENT ROW"):
         return 0
+    side = side.upper() if side else side
     if side not in ("PRECEDING", "FOLLOWING"):
         # sqlglot reads `ROWS BETWEEN 1 PRECEDING AND 2` and `ROWS UNBOUNDED`
         # without a side; the grammar requires one after an offset.
@@ -871,7 +872,7 @@ def _lower_window(node: exp.Window, recur, log: IssueLog, *, object_ref: str) ->
         if spec.args.get("exclude") is not None:
             raise _Refused("a window frame EXCLUDE clause; a portable frame ends at its "
                            "last bound")
-        kind = spec.args.get("kind")
+        kind = spec.text("kind").upper()
         start = _frame_offset(spec.args.get("start"), spec.args.get("start_side"))
         end = _frame_offset(spec.args.get("end"), spec.args.get("end_side"))
     if start == float("-inf") and end == 0:

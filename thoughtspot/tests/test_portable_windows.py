@@ -73,6 +73,16 @@ def test_an_unordered_window_is_an_exact_group_aggregate(expr, formula):
      "moving_sum ( [D::x] , 2 , 1 , [D::d] )"),
     ("SUM(x) OVER (ORDER BY d ROWS BETWEEN CURRENT ROW AND 3 FOLLOWING)",
      "moving_sum ( [D::x] , 0 , 3 , [D::d] )"),
+    ("SUM(x) OVER (ORDER BY d rows 2 PRECEDING)",
+     "moving_sum ( [D::x] , 2 , 0 , [D::d] )"),
+    ("SUM(x) OVER (ORDER BY d ROWS 2 preceding)",
+     "moving_sum ( [D::x] , 2 , 0 , [D::d] )"),
+    ("AVG(x) OVER (ORDER BY d rOwS BeTwEeN 2 pReCeDiNg AnD 1 fOlLoWiNg)",
+     "moving_average ( [D::x] , 2 , 1 , [D::d] )"),
+    ("MIN(x) OVER (ORDER BY d range between unbounded preceding and current row)",
+     "cumulative_min ( [D::x] , [D::d] )"),
+    ("MAX(x) OVER (ORDER BY d rows between current row and 3 following)",
+     "moving_max ( [D::x] , 0 , 3 , [D::d] )"),
     ("SUM(x) OVER (ORDER BY y, d)", "cumulative_sum ( [D::x] , [D::y] , [D::d] )"),
 ])
 def test_an_ordered_window_is_translated_with_a_warning(expr, formula):
@@ -96,6 +106,10 @@ def test_an_ordered_window_is_translated_with_a_warning(expr, formula):
      "a frame that leaves out the current row is a LAG"),
     ("SUM(x) OVER (ORDER BY d ROWS BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWING)",
      "an unbounded end"),
+    ("SUM(x) OVER (ORDER BY d range between 2 preceding and current row)",
+     "a lowercase range offset is still an interval"),
+    ("SUM(x) OVER (ORDER BY d rows between 3 preceding and 1 preceding)",
+     "the current row must still be in the frame"),
     ("SUM(x) OVER (ORDER BY d RANGE BETWEEN 3 PRECEDING AND CURRENT ROW)",
      "a RANGE offset is an interval, not a row count"),
     ("SUM(SUM(x) OVER (PARTITION BY r))", "a window inside an aggregate"),
@@ -107,6 +121,14 @@ def test_an_ordered_window_is_translated_with_a_warning(expr, formula):
 def test_what_has_no_faithful_form_is_refused(expr, reason):
     out, _ = _translate(expr)
     assert out is None, reason
+
+
+@pytest.mark.parametrize("frame", ["rows between 2 preceding", "rOwS bEtWeEn 2 preceding aNd"])
+def test_incomplete_mixed_case_frame_is_refused(frame):
+    out, codes = _translate(f"SUM(x) OVER (ORDER BY d {frame})")
+    assert out is None
+    assert "TS-EXPR-ANSI-UNSTRUCTURED" in codes
+    assert APPROXIMATE not in codes
 
 
 def test_percent_of_total_composes():
