@@ -111,7 +111,7 @@ def test_complete_context_projection_and_native_fidelity(context_pig):
     )
     assert (
         customer_link["object_mapping"]["referent_mappings"][0]["expression"]
-        == '"demo/Order"."CustomerID"'
+        == '"demo/Order"."CUSTOMERID"'
     )
     assert export(b) == original
     assert context_pig == original and b == before
@@ -189,8 +189,8 @@ def test_composite_identity_and_foreign_key_mapping(context_pig):
         if n["object_mapping"]["concept"] == "demo_Customer"
     )
     assert link["object_mapping"]["referent_mappings"] == [
-        {"relationship": "field_Tenant", "expression": '"demo/Order"."Tenant"'},
-        {"relationship": "field_ID", "expression": '"demo/Order"."CustomerID"'},
+        {"relationship": "field_Tenant", "expression": '"demo/Order"."TENANT"'},
+        {"relationship": "field_ID", "expression": '"demo/Order"."CUSTOMERID"'},
     ]
     assert export(b) == context_pig
 
@@ -236,7 +236,7 @@ def test_type_endpoint_resolution_and_case_insensitivity(context_pig):
         celonis_to_ossie_bundle(context_pig)
 
 
-def test_case_distinct_core_datasets_keep_concepts_and_row_mappings():
+def test_only_delimited_case_distinct_datasets_keep_separate_join_mappings():
     model = {
         "version": "0.3.0.dev0",
         "name": "example",
@@ -270,25 +270,98 @@ def test_case_distinct_core_datasets_keep_concepts_and_row_mappings():
             }
         ],
     }
+    with pytest.raises(ConversionError, match="Dataset identity collision: orders"):
+        build_ontology_documents(model)
+
+    # Delimited dataset names retain their spelling even when case differs.
+    for dataset in model["datasets"]:
+        dataset["name"] = "demo/" + dataset["name"]
+    model["relationships"][0].update({"from": "demo/Orders", "to": "demo/orders"})
     ontology, mapping = build_ontology_documents(model)
     components = {c["name"]: c for c in ontology["concepts"]}
     records = mapping["nonportable_extensions"][0]["data"]["concepts"]
     by_dataset = {r["dataset"]: r["concept"] for r in records}
-    assert set(by_dataset) == {"Orders", "orders"}
+    assert set(by_dataset) == {"demo/Orders", "demo/orders"}
     assert len(components) == len(set(by_dataset.values())) == 2
     mappings = {m["concept"]: m for m in mapping["concept_mappings"]}
     assert set(mappings) == set(components)
-    for dataset, field in [("Orders", "UpperValue"), ("orders", "LowerValue")]:
+    for dataset, field in [("demo/Orders", "UpperValue"), ("demo/orders", "LowerValue")]:
         concept = by_dataset[dataset]
         assert components[concept]["identify_by"] == ["field_ID"]
         assert mappings[concept]["object_mappings"][0]["referent_mappings"] == [
             {"relationship": "field_ID", "expression": f'"{dataset}"."ID"'}
         ]
         child = mappings[concept]["link_mappings"][0]["children"][0]
-        assert child["object_mapping"]["expression"] == f'"{dataset}"."{field}"'
-    join = components[by_dataset["Orders"]]["relationships"][-1]
-    assert join["roles"][0]["concept"] == by_dataset["orders"]
+        assert child["object_mapping"]["expression"] == f'"{dataset}"."{field.upper()}"'
+    target = mappings[by_dataset["demo/Orders"]]["link_mappings"][0]["children"][-1]
+    assert target["object_mapping"]["concept"] == by_dataset["demo/orders"]
+    assert target["object_mapping"]["referent_mappings"][0]["expression"] == '"demo/Orders"."ID"'
+    join = components[by_dataset["demo/Orders"]]["relationships"][-1]
+    assert join["roles"][0]["concept"] == by_dataset["demo/orders"]
     validate_ontology_documents(model, ontology, mapping)
+
+
+def shared_key_model(names):
+    return {
+        "version": "0.3.0.dev0",
+        "name": "example",
+        "datasets": [
+            {
+                "name": name,
+                "source": name,
+                "primary_key": ["id"],
+                "fields": [
+                    {"name": field, "datatype": "String", "expression": {"sql": field}}
+                    for field in ("id", "label")
+                ],
+            }
+            for name in (*names, "items")
+        ],
+    }
+
+
+@pytest.mark.parametrize("names", [
+    ("orders", "Orders"),
+    ("Orders", "orders"),
+    ("orders", "ORDERS", "Orders"),
+    ("straße", "STRASSE"),
+    ("i", "ı"),
+])
+def test_mapping_rejects_ambiguous_dataset_qualifiers(names):
+    with pytest.raises(ConversionError, match=f"Dataset identity collision: {names[1]}"):
+        build_ontology_documents(shared_key_model(names))
+
+
+@pytest.mark.filterwarnings("error:.*no representable key")
+def test_dataset_collision_precedes_keyless_mapping_warnings():
+    model = shared_key_model(("orders", "Orders"))
+    del model["datasets"][0]["primary_key"]
+    with pytest.raises(ConversionError, match="Dataset identity collision: Orders"):
+        build_ontology_documents(model)
+
+
+def test_mapping_distinguishes_shared_keys_and_properties_across_datasets():
+    names = ("orders", "returns")
+    model = shared_key_model(names)
+    ontology, mapping = build_ontology_documents(model)
+    records = mapping["nonportable_extensions"][0]["data"]["concepts"]
+    by_concept = {r["concept"]: r["dataset"] for r in records}
+    assert len(mapping["concept_mappings"]) == len(names) + 1
+    for cm in mapping["concept_mappings"]:
+        dataset = by_concept[cm["concept"]]
+        qualifier = dataset.upper()
+        key = cm["object_mappings"][0]["referent_mappings"][0]
+        value = cm["link_mappings"][0]["children"][0]["object_mapping"]
+        assert key["expression"] == f'"{qualifier}"."ID"'
+        assert value["expression"] == f'"{qualifier}"."LABEL"'
+    validate_ontology_documents(model, ontology, mapping)
+    model["datasets"][1]["name"] = "Orders"
+    with pytest.raises(ConversionError, match="Dataset identity collision: Orders"):
+        validate_ontology_documents(model, ontology, mapping)
+    model["datasets"][1]["name"] = "returns"
+    key["expression"] = '"orders"."ID"'
+    with pytest.raises(ConversionError, match="unknown dataset/field"):
+        validate_ontology_documents(model, ontology, mapping)
 
 
 def test_duplicate_native_dataset_identity_is_rejected(context_pig):
@@ -418,7 +491,7 @@ def test_type_edge_edit_delete_and_add(context_pig):
         (
             lambda b: b["mapping"]["concept_mappings"][0]["object_mappings"][0][
                 "referent_mappings"
-            ][0].update(expression='"demo/Order"."CustomerID"'),
+            ][0].update(expression='"demo/Order"."CUSTOMERID"'),
             "Editing mapping",
         ),
     ],
@@ -664,3 +737,66 @@ def test_new_type_edge_rejects_blank_namespace(context_pig):
     )
     with pytest.raises(ConversionError, match="namespace"):
         export(b, namespace="   ")
+
+
+@pytest.mark.parametrize("field,expected", [
+    ("id", "ID"),
+    ("Id", "ID"),
+    ("ID", "ID"),
+    ("été", "ÉTÉ"),
+    ("a$b", "A$B"),
+    ("x.id", "x.id"),
+    ("a/b", "a/b"),
+    ("two words", "two words"),
+    ('x"y', 'x""y'),
+])
+def test_mapping_references_logical_names_without_changing_native_sql(field, expected):
+    order = entity("Order", fields=[{"id": field, "dataType": "STRING", "required": True}])
+    order["primaryKeys"] = [field]
+    native = {"objects": [order]}
+    with pytest.warns(UserWarning, match="no binding"):
+        b = celonis_to_ossie_bundle(native)
+    cm = b["mapping"]["concept_mappings"][0]
+    for obj in (cm["object_mappings"][0], cm["link_mappings"][0]["object_mapping"]):
+        assert obj["referent_mappings"][0]["expression"] == f'"demo/Order"."{expected}"'
+    column = b["semantic_model"]["datasets"][0]["fields"][0]
+    assert column["name"] == field
+    sql = column["expression"]["nonportable_dialects"][0]["expression"]
+    assert sql == '"' + field.replace('"', '""') + '"'
+    assert export(b) == native
+
+
+def test_legacy_mapping_keeps_its_native_round_trip():
+    order = entity("Order", fields=[{"id": "id", "dataType": "STRING", "required": True}])
+    order["primaryKeys"] = ["id"]
+    native = {"objects": [order]}
+    with pytest.warns(UserWarning, match="no binding"):
+        b = celonis_to_ossie_bundle(native)
+    cm = b["mapping"]["concept_mappings"][0]
+    for obj in (cm["object_mappings"][0], cm["link_mappings"][0]["object_mapping"]):
+        obj["referent_mappings"][0]["expression"] = '"demo/Order"."id"'
+    with pytest.raises(ConversionError, match="unknown dataset/field"):
+        validate_ontology_documents(b["semantic_model"], b["ontology"], b["mapping"])
+    mapping_metadata(b)["concept_mappings"] = deepcopy([cm])
+    assert export(b) == native
+
+
+@pytest.mark.parametrize("names", [("id", "ID", "label"), ("id", "Label", "LABEL")])
+def test_mapping_rejects_ambiguous_field_references(names):
+    model = {
+        "version": "0.3.0.dev0",
+        "name": "example",
+        "datasets": [
+            {
+                "name": "orders",
+                "source": "orders",
+                "primary_key": ["id"],
+                "fields": [
+                    {"name": name, "datatype": "String", "expression": {"sql": name}}
+                    for name in names
+                ],
+            }
+        ],
+    }
+    with pytest.raises(ConversionError, match="Ambiguous mapping column.*orders"):
+        build_ontology_documents(model)

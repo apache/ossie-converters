@@ -89,8 +89,28 @@ def _data_projection(model):
     }
 
 
-def _column(dataset, field):
-    return f"{_quote(dataset)}.{_quote(field)}"
+def _declared_name(name):
+    # Regular identifiers fold to uppercase before a quoted reference is
+    # compared. Delimited names such as demo/Order retain their spelling.
+    return name.upper() if name.replace("$", "_").isidentifier() else name
+
+
+def _mapping_qualifiers(model):
+    """Reject ambiguous declarations before emitting quoted references."""
+    qualifiers = {}
+    seen = set()
+    for dataset in model["datasets"]:
+        name = dataset["name"]
+        qualifier = _declared_name(name)
+        if qualifier in seen:
+            raise ConversionError(f"Dataset identity collision: {name}")
+        seen.add(qualifier)
+        qualifiers[name] = qualifier
+    return qualifiers
+
+
+def _column(qualifier, field):
+    return f"{_quote(qualifier)}.{_quote(_declared_name(field))}"
 
 
 @lru_cache(maxsize=1)
@@ -175,9 +195,23 @@ def validate_ontology_documents(model, ontology, mapping):
                     raise ConversionError(
                         f"Unknown ontology role concept: {role['concept']}"
                     )
-    datasets = {
-        d["name"]: {f["name"] for f in d.get("fields", [])} for d in model["datasets"]
-    }
+    qualifiers = _mapping_qualifiers(model)
+    columns = set()
+    for dataset in model["datasets"]:
+        name = dataset["name"]
+        fields = dataset.get("fields", [])
+        references = {_column(qualifiers[name], field["name"]) for field in fields}
+        if len(references) != len(fields):
+            raise ConversionError(f"Ambiguous mapping column in dataset {name}")
+        columns.update(references)
+    # Older bundles quoted the original spelling. Keep them reversible only
+    # when their mapping is unchanged and the original field still exists.
+    metadata = _metadata(mapping, "ontology")
+    if metadata and metadata.get("concept_mappings") == mapping["concept_mappings"]:
+        columns.update(
+            f'{_quote(d["name"])}.{_quote(f["name"])}'
+            for d in model["datasets"] for f in d.get("fields", [])
+        )
 
     def check_object(obj, concept):
         concept = obj.get("concept", concept)
@@ -190,7 +224,7 @@ def validate_ontology_documents(model, ontology, mapping):
                     "This converter supports only quoted dataset.field mapping expressions"
                 )
             dataset, field = (s.replace('""', '"') for s in match.groups())
-            if dataset not in datasets or field not in datasets[dataset]:
+            if obj["expression"] not in columns:
                 raise ConversionError(
                     f"Mapping references an unknown dataset/field: {dataset}.{field}"
                 )
@@ -249,6 +283,7 @@ def validate_ontology_documents(model, ontology, mapping):
 def build_ontology_documents(model, *, semantic_model_iri=None, ontology_iri=None):
     """Project dataset entities, field properties, data joins and native type edges."""
     _validate(model)
+    qualifiers = _mapping_qualifiers(model)
     metadata = _metadata(model, "model")
     remainder = metadata["remainder"] if metadata else {}
     native_entities = {}
@@ -391,7 +426,7 @@ def build_ontology_documents(model, *, semantic_model_iri=None, ontology_iri=Non
         keys = identifiers.get(dataset_name)
         if not keys:
             return None
-        columns = columns or {k: _column(dataset_name, k) for k in keys}
+        columns = columns or {k: _column(qualifiers[dataset_name], k) for k in keys}
         if not all(k in columns for k in keys):
             return None
         return {
@@ -411,7 +446,7 @@ def build_ontology_documents(model, *, semantic_model_iri=None, ontology_iri=Non
             {
                 "object_mapping": {
                     "concept": value_type,
-                    "expression": _column(dataset["name"], field),
+                    "expression": _column(qualifiers[dataset["name"]], field),
                 },
                 "relationship": name,
             }
@@ -447,7 +482,7 @@ def build_ontology_documents(model, *, semantic_model_iri=None, ontology_iri=Non
         target_obj = objects(
             join["to"],
             {
-                b: _column(join["from"], a)
+                b: _column(qualifiers[join["from"]], a)
                 for a, b in zip(join["from_columns"], join["to_columns"])
             },
         )
