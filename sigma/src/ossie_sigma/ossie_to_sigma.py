@@ -409,6 +409,9 @@ class OssieToSigmaConverter:
     ) -> dict[str, Any]:
         ext = _sigma_ext(dataset) or {}
         element_id = dataset_element_id[dataset.name]
+        # An unedited import alias goes back to the name native formulas refer to.
+        element_name = _export_name(dataset.name, ext) if "imported_name" in ext else dataset.name
+        own_names = (None, dataset.name, element_name)
 
         # A round-tripped element carries its whole native `source` block, so every
         # source kind (`sql`, `join`, `union`, `data-model`, ...) is reproduced exactly.
@@ -454,7 +457,7 @@ class OssieToSigmaConverter:
                 for ref in native_refs:
                     if source.get("kind") == "warehouse-table" and ref.table == source["path"][-1]:
                         continue
-                    if ref.table not in (None, dataset.name):
+                    if ref.table not in own_names:
                         continue
                     for sibling in dataset.fields or []:
                         if sibling.name.casefold() == ref.column.casefold():
@@ -496,10 +499,12 @@ class OssieToSigmaConverter:
         element: dict[str, Any] = {
             "id": element_id,
             "kind": "table",
-            "name": dataset.name,
+            "name": element_name,
             "source": source,
             "columns": columns,
         }
+        if element_name is None:
+            del element["name"]
         if dataset.description:
             element["description"] = dataset.description
         if "unique_keys_raw" in ext:
@@ -542,7 +547,7 @@ class OssieToSigmaConverter:
                 try:
                     references = column_references(metric["formula"])
                     missing = any(
-                        ref.table in (None, dataset.name)
+                        ref.table in own_names
                         and ref.column.casefold() in omitted_names
                         for ref in references if ref.column not in field_ids
                     )

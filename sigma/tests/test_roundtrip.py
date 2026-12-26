@@ -194,6 +194,128 @@ metrics:
     assert expressions["ANSI_SQL"] == sql
 
 
+def _two_pages(first: dict, second: dict) -> dict:
+    """Two table elements on two pages, over `orders` and `orders_archive`."""
+
+    def table(element_id: str, table_name: str, extra: dict) -> dict:
+        return {
+            "id": element_id,
+            "kind": "table",
+            "source": {"kind": "warehouse-table", "path": ["db", "s", table_name]},
+            "columns": [{"id": f"{element_id}_amount", "name": "Amount", "formula": f"[{table_name}/amount]"}],
+            "metrics": [{"id": f"{element_id}_total", "name": "total", "formula": "Sum([Amount])"}],
+            **extra,
+        }
+
+    return {
+        "kind": "data-model",
+        "name": "two_pages",
+        "schemaVersion": 1,
+        "pages": [
+            {"id": "p1", "name": "Page 1", "elements": [table("o1", "orders", first)]},
+            {"id": "p2", "name": "Page 2", "elements": [table("o2", "orders_archive", second)]},
+        ],
+    }
+
+
+def _ansi(expression) -> str:
+    return next(d.expression for d in expression.nonportable_dialects if d.dialect == "ANSI_SQL")
+
+
+@pytest.mark.parametrize("source, target", [(0, 1), (1, 0)])
+def test_same_named_elements_roundtrip_with_unique_dataset_names(source, target):
+    spec = _two_pages({"name": "orders"}, {"name": "orders"})
+    ids = ["o1", "o2"]
+    spec["pages"][source]["elements"][0]["relationships"] = [
+        {
+            "id": "rel",
+            "name": "other",
+            "targetElementId": ids[target],
+            "keys": [{"sourceColumnId": f"{ids[source]}_amount", "targetColumnId": f"{ids[target]}_amount"}],
+        }
+    ]
+
+    result = SigmaToOssieConverter().convert(spec)
+    model = result.output
+    names = ["orders", "orders_2"]
+    assert [d.name for d in model.datasets] == names
+    assert [m.name for m in model.metrics] == ["orders_total", "orders_2_total"]
+    assert [_ansi(m.expression) for m in model.metrics] == ['SUM("orders"."Amount")', 'SUM("orders_2"."Amount")']
+    relationship = model.relationships[0]
+    assert (relationship.from_dataset, relationship.to) == (names[source], names[target])
+    assert [(i.element_name, i.detail) for i in result.issues if i.issue_type.value == "DATASET_RENAMED"] == [
+        ("orders", "Another table element uses this name. Element 'o2' was imported as 'orders_2'.")
+    ]
+
+    serialized = yaml.safe_load(model.to_ossie_yaml())
+    reparsed = OssieSemanticModel.model_validate(serialized)
+    assert OssieToSigmaConverter().convert(reparsed).output == spec
+
+
+def test_renaming_an_aliased_dataset_in_ossie_survives_export():
+    spec = _two_pages({"name": "orders"}, {"name": "orders"})
+    serialized = yaml.safe_load(SigmaToOssieConverter().convert(spec).output.to_ossie_yaml())
+    serialized["datasets"][1]["name"] = "archive"
+
+    exported = OssieToSigmaConverter().convert(OssieSemanticModel.model_validate(serialized)).output
+    assert [p["elements"][0]["name"] for p in exported["pages"]] == ["orders", "archive"]
+
+
+def test_element_names_that_differ_only_by_case_are_kept():
+    spec = _two_pages({"name": "Orders"}, {"name": "orders"})
+
+    result = SigmaToOssieConverter().convert(spec)
+    model = result.output
+    assert [d.name for d in model.datasets] == ["Orders", "orders"]
+    assert [_ansi(m.expression) for m in model.metrics] == ['SUM("Orders"."Amount")', 'SUM("orders"."Amount")']
+    assert not [i for i in result.issues if i.issue_type.value == "DATASET_RENAMED"]
+    assert OssieToSigmaConverter().convert(model).output == spec
+
+
+def test_dataset_alias_skips_a_name_already_in_use():
+    spec = _two_pages({"name": "orders"}, {"name": "orders"})
+    spec["pages"][0]["elements"].append({**spec["pages"][0]["elements"][0], "id": "o3", "name": "orders_2", "metrics": []})
+    del spec["pages"][0]["elements"][1]["metrics"]
+
+    model = SigmaToOssieConverter().convert(spec).output
+    assert [d.name for d in model.datasets] == ["orders", "orders_2", "orders_3"]
+    assert OssieToSigmaConverter().convert(model).output == spec
+
+
+def test_unnamed_element_whose_id_clashes_stays_unnamed_on_export():
+    spec = _two_pages({"name": "o2"}, {})
+
+    model = SigmaToOssieConverter().convert(spec).output
+    assert [d.name for d in model.datasets] == ["o2", "o2_2"]
+    assert OssieToSigmaConverter().convert(model).output == spec
+
+
+def test_formulas_that_name_a_renamed_element_still_resolve():
+    spec = _two_pages({"name": "orders"}, {"name": "orders"})
+    archive = spec["pages"][1]["elements"][0]
+    archive["columns"].append({"id": "double", "name": "Double", "formula": "[orders/Amount] * 2"})
+    archive["metrics"][0]["formula"] = "Sum([orders/Double])"
+
+    result = SigmaToOssieConverter().convert(spec)
+    dataset = result.output.datasets[1]
+    assert _ansi(dataset.fields[1].expression) == '"amount" * 2'
+    assert _ansi(result.output.metrics[1].expression) == 'SUM("orders_2"."Double")'
+    assert OssieToSigmaConverter().convert(result.output).output == spec
+
+
+def test_metric_on_an_omitted_column_of_a_renamed_element_is_reported():
+    spec = _two_pages({"name": "orders"}, {"name": "orders"})
+    spec["pages"][1]["elements"][0]["metrics"][0]["formula"] = "Sum([orders/Amount])"
+    serialized = yaml.safe_load(SigmaToOssieConverter().convert(spec).output.to_ossie_yaml())
+    serialized["datasets"][1]["fields"][0]["expression"] = {
+        "nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": "RANK() OVER (ORDER BY amount)"}]
+    }
+
+    result = OssieToSigmaConverter().convert(OssieSemanticModel.model_validate(serialized))
+    assert "metrics" not in result.output["pages"][1]["elements"][0]
+    assert [i.element_name for i in result.issues] == ["orders_2.Amount", "orders_2.total"]
+
+
 def test_same_named_metrics_roundtrip_without_model_name_collisions():
     spec = load_fixture("fixtureA_sigma.json")
     orders, customers = [e for p in spec["pages"] for e in p["elements"] if e["kind"] == "table"]

@@ -37,24 +37,27 @@ from ossie_sigma.sigma_formula import (
 )
 
 
-def qualify(node: FormulaNode, table_name: str) -> FormulaNode:
+def qualify(node: FormulaNode, table_name: str, element_name: Optional[str] = None) -> FormulaNode:
     """Rewrite every unqualified :class:`ColumnRef` in *node* to reference *table_name*.
 
     Sigma metric formulas are scoped to their owning element and reference sibling
     columns unqualified (e.g. ``Sum([Amount])``); Ossie metrics live at the model
     level and may span datasets via relationships, so their expressions must be
-    fully dataset-qualified.
+    fully dataset-qualified. A reference that names its own element (*element_name*)
+    also becomes *table_name*, which differs when the dataset was renamed on import.
     """
     if isinstance(node, ColumnRef):
-        return node if node.table is not None else ColumnRef(table_name, node.column)
+        return ColumnRef(table_name, node.column) if node.table in (None, element_name) else node
     if isinstance(node, UnaryOp):
-        return UnaryOp(node.op, qualify(node.operand, table_name))
+        return UnaryOp(node.op, qualify(node.operand, table_name, element_name))
     if isinstance(node, BinOp):
         return BinOp(
-            node.op, qualify(node.left, table_name), qualify(node.right, table_name)
+            node.op,
+            qualify(node.left, table_name, element_name),
+            qualify(node.right, table_name, element_name),
         )
     if isinstance(node, FuncCall):
-        return FuncCall(node.name, tuple(qualify(a, table_name) for a in node.args))
+        return FuncCall(node.name, tuple(qualify(a, table_name, element_name) for a in node.args))
     return node
 
 
