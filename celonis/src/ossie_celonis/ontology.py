@@ -20,7 +20,6 @@
 import json
 import re
 import warnings
-from collections import Counter
 from copy import deepcopy
 from functools import lru_cache
 from importlib.resources import files
@@ -97,10 +96,17 @@ def _declared_name(name):
 
 
 def _mapping_qualifiers(model):
-    """Keep original spelling for every member of a colliding group."""
-    names = {d["name"]: _declared_name(d["name"]) for d in model["datasets"]}
-    counts = Counter(names.values())
-    return {name: name if counts[key] > 1 else key for name, key in names.items()}
+    """Reject ambiguous declarations before emitting quoted references."""
+    qualifiers = {}
+    seen = set()
+    for dataset in model["datasets"]:
+        name = dataset["name"]
+        qualifier = _declared_name(name)
+        if qualifier in seen:
+            raise ConversionError(f"Dataset identity collision: {name}")
+        seen.add(qualifier)
+        qualifiers[name] = qualifier
+    return qualifiers
 
 
 def _column(qualifier, field):
@@ -277,6 +283,7 @@ def validate_ontology_documents(model, ontology, mapping):
 def build_ontology_documents(model, *, semantic_model_iri=None, ontology_iri=None):
     """Project dataset entities, field properties, data joins and native type edges."""
     _validate(model)
+    qualifiers = _mapping_qualifiers(model)
     metadata = _metadata(model, "model")
     remainder = metadata["remainder"] if metadata else {}
     native_entities = {}
@@ -414,8 +421,6 @@ def build_ontology_documents(model, *, semantic_model_iri=None, ontology_iri=Non
                 f"{dataset['name']} has no representable key; ontology concept has no row mapping",
                 stacklevel=2,
             )
-
-    qualifiers = _mapping_qualifiers(model)
 
     def objects(dataset_name, columns=None):
         keys = identifiers.get(dataset_name)
