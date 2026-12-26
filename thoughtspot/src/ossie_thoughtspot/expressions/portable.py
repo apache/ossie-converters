@@ -49,6 +49,7 @@ import sqlglot
 from sqlglot import expressions as exp
 from sqlglot import parser as sqlglot_parser
 from sqlglot.dialects.dialect import Dialect
+from sqlglot.tokens import TokenType
 
 from .. import identifiers
 from ..issues import IssueLog, Severity
@@ -457,6 +458,42 @@ def _build_date_trunc(args):
     return exp.Anonymous(this="DATE_TRUNC", expressions=args)
 
 
+def _check_source_tokens(tokens) -> None:
+    """Reject missing syntax that SQLGlot fills in or drops from the tree."""
+    depth = 0
+    # Each nested CASE tracks whether its current WHEN still needs THEN.
+    pending_then: list[bool] = []
+    for i, token in enumerate(tokens):
+        kind = token.token_type
+        if kind == TokenType.L_PAREN:
+            depth += 1
+        elif kind == TokenType.R_PAREN:
+            depth -= 1
+            if depth < 0:
+                raise sqlglot.errors.ParseError("unexpected closing parenthesis")
+        elif kind == TokenType.CASE:
+            pending_then.append(False)
+        elif pending_then and kind in (TokenType.WHEN, TokenType.END, TokenType.ELSE):
+            if pending_then[-1]:
+                raise sqlglot.errors.ParseError("WHEN needs THEN")
+            if kind == TokenType.END:
+                pending_then.pop()
+            elif kind == TokenType.WHEN:
+                pending_then[-1] = True
+        elif pending_then and kind == TokenType.THEN:
+            pending_then[-1] = False
+        elif kind == TokenType.FILTER and i and i + 2 < len(tokens):
+            # A postfix FILTER follows the aggregate's closing parenthesis.
+            if (
+                tokens[i - 1].token_type == TokenType.R_PAREN
+                and tokens[i + 1].token_type == TokenType.L_PAREN
+                and tokens[i + 2].token_type != TokenType.WHERE
+            ):
+                raise sqlglot.errors.ParseError("FILTER needs WHERE")
+    if depth:
+        raise sqlglot.errors.ParseError("missing closing parenthesis")
+
+
 class _OssieSql(Dialect):
     """sqlglot's default reader, with DATEDIFF, DATEADD and DATE_TRUNC read in
     the specification's order, and BigQuery's part-last DATE_DIFF and DATE_ADD
@@ -485,6 +522,10 @@ class _OssieSql(Dialect):
             "DATE_DIFF": lambda args: exp.Anonymous(this="DATE_DIFF", expressions=args),
             "DATE_ADD": lambda args: exp.Anonymous(this="DATE_ADD", expressions=args),
         }
+
+        def parse(self, raw_tokens, sql):
+            _check_source_tokens(raw_tokens)
+            return super().parse(raw_tokens, sql)
 
 
 def _check_predicate_operands(tree: exp.Expression) -> None:

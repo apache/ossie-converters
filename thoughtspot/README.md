@@ -196,6 +196,11 @@ is NULL, tested explicitly, since Databricks's own functions skip a NULL.
 `AGG(dataset.metric)` becomes a reference to that dataset metric's formula,
 or to its pre-aggregated column when the metric is `AGG(source.measure)`;
 ThoughtSpot evaluates either in the query's context.
+
+Each `WHEN` in portable SQL needs a `THEN`. Parentheses must balance, including
+in `CAST` and `TRY_CAST`. An aggregate filter must use `FILTER (WHERE ...)`.
+The converter reports an incomplete expression and omits its formula.
+
 Some constructs go through the warehouse as a `sql_*_op` pass-through, where
 ThoughtSpot has no native function or its native one differs. Among them:
 `LIKE` and `ILIKE` (ThoughtSpot's string matching ignores case), `MOD` over a
