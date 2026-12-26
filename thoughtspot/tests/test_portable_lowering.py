@@ -62,6 +62,37 @@ def test_a_simple_case_compares_its_subject_in_every_branch():
     assert out == "( if ( [D::x] = 1 ) then 'a' else if ( [D::x] = 2 ) then 'b' else null )"
 
 
+@pytest.mark.parametrize("expr", [
+    "x BETWEEN 1 5",
+    "x NOT BETWEEN 1 5",
+    "x between 1 /* AND */ 5",
+    "x BETWEEN 1 5 AND y > 0",
+    "x BETWEEN 1 AND 5 OR y NOT BETWEEN 2 9",
+    "x BETWEEN CASE WHEN a AND b THEN 1 ELSE 0 END 5",
+    'x BETWEEN 1 5 OR "AND"(a, b)',
+    "CASE WHEN x BETWEEN 1 5 THEN 1 ELSE 0 END",
+])
+def test_between_requires_its_own_separator(expr):
+    log = IssueLog()
+    assert lower_portable(expr, lambda key: ("D", key), log, object_ref="metric:probe") is None
+    assert [(issue.code, issue.object_ref) for issue in log.issues] == [
+        ("TS-EXPR-ANSI-UNSTRUCTURED", "metric:probe"),
+    ]
+
+
+@pytest.mark.parametrize("expr, expected", [
+    ("x BETWEEN 1 AND 5", "[D::x] between 1 and 5"),
+    ("x NOT BETWEEN 1 AND 5", "not ( [D::x] between 1 and 5 )"),
+    ("x between -2 /* lower */ and 1 + 3", "[D::x] between (- 2) and (1 + 3)"),
+    ('x BETWEEN "AND" AND y', '[D::x] between [D::"AND"] and [D::y]'),
+    ("x BETWEEN 1 AND 5 AND y > 0", "([D::x] between 1 and 5) and ([D::y] > 0)"),
+    ("x BETWEEN CASE WHEN a AND b THEN 1 ELSE 0 END AND 5",
+     "[D::x] between ( if ( [D::a] and [D::b] ) then 1 else 0 ) and 5"),
+])
+def test_between_keeps_each_bound_and_the_outer_predicate(expr, expected):
+    assert _lower(expr) == (expected, [])
+
+
 def test_a_vendor_function_is_looked_up_by_its_own_name():
     # sqlglot parses ZEROIFNULL as an Anonymous node, whose sql_name() is
     # "ANONYMOUS", so the catalog lookup missed and a vetted row was refused.
