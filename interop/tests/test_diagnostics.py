@@ -26,7 +26,7 @@ from interop.execution import diagnostics, has_degradation
 
 def decode(tmp_path, converter, text):
     stderr = tmp_path / "stderr.txt"
-    stderr.write_text(text)
+    stderr.write_text(text, encoding="utf-8")
     return diagnostics({"stderr": str(stderr)}, converter)
 
 
