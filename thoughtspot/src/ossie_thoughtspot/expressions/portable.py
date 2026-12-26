@@ -49,6 +49,7 @@ import sqlglot
 from sqlglot import expressions as exp
 from sqlglot import parser as sqlglot_parser
 from sqlglot.dialects.dialect import Dialect
+from sqlglot.tokens import TokenType
 
 from .. import identifiers
 from ..issues import IssueLog, Severity
@@ -1284,6 +1285,22 @@ def _refuse_on_sight(expr: str) -> str | None:
     taken for a placeholder. The brace check reads the text as written: a brace
     is refused wherever it appears.
     """
+    if "," in expr:
+        # SQLGlot drops empty list items while parsing. Check the original
+        # tokens so commas inside comments, strings and quoted names are inert.
+        try:
+            tokens = _OssieSql().tokenize(expr)
+        except sqlglot.errors.TokenError:
+            # Leave malformed quoting to the normal parse diagnostic.
+            tokens = []
+        for i, token in enumerate(tokens):
+            if token.token_type != TokenType.COMMA or i == 0:
+                continue
+            prior = tokens[i - 1].token_type
+            if prior in (TokenType.L_PAREN, TokenType.COMMA, TokenType.PARTITION_BY, TokenType.ORDER_BY):
+                return "an empty list item before a comma"
+            if prior == TokenType.DISTINCT and i >= 2 and tokens[i - 2].token_type == TokenType.L_PAREN:
+                return "an empty list item before a comma"
     unquoted = _QUOTED.sub(_blank, expr)
     for pattern, reason in _REFUSE_ON_SIGHT:
         text = expr if pattern.pattern == r"\{" else unquoted
