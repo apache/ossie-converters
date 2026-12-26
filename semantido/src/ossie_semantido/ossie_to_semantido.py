@@ -42,7 +42,10 @@ from ossie import (
     OssieField,
     OssieSemanticModel,
 )
-from semantido.exporters.ossie_exporter import ossie_identifier
+from semantido.exporters.ossie_exporter import (
+    DEFAULT_AUDIT_PATTERN,
+    ossie_identifier,
+)
 from semantido.generators.semantic_layer import PrivacyLevel, TimeGrain
 
 from ossie_semantido.constants import VENDOR_NAME
@@ -69,6 +72,7 @@ _TYPE_MAP = {
     "TIME": "Time",
     "DATETIME": "DateTime",
     "TIMESTAMP": "DateTime",
+    "INTERVAL": "Interval",
     "BOOLEAN": "Boolean",
     "BOOL": "Boolean",
 }
@@ -100,6 +104,7 @@ _SA_BASE_TYPES = [
     "Double",
     "Float",
     "Integer",
+    "Interval",
     "Numeric",
     "SmallInteger",
     "String",
@@ -193,6 +198,9 @@ def _sqlalchemy_type(field: OssieField, issues: List[ConverterIssue]) -> str:
     # semantido -> Ossie -> semantido round-trip keeps the original type.
     data_type = _vendor_payload(field).get("data_type", "")
     base = data_type.split("(")[0].strip().upper()
+    if base == "DATETIME" and field.datatype is None:
+        # How semantido reports an Interval; its DateTime columns are TIMESTAMP.
+        return "Interval"
     if base in _TYPE_MAP:
         return _TYPE_MAP[base]
     # No usable vendor type: fall back to the portable Ossie datatype so a
@@ -266,7 +274,10 @@ def _emit_dataset(
     if payload.get("sql_filters"):
         decorator_kwargs.append(f"    sql_filters={payload['sql_filters']!r},")
     if payload.get("time_dimension"):
-        decorator_kwargs.append(f"    time_dimension={payload['time_dimension']!r},")
+        # The payload holds the database column name (semantido 0.7.0+), but
+        # semantic_table() looks the column up by its Python attribute.
+        time_attr = _safe_identifier(payload["time_dimension"])
+        decorator_kwargs.append(f"    time_dimension={time_attr!r},")
 
     table_name, schema = _parse_source(dataset.source)
     lines = ["@semantic_table("] + decorator_kwargs + [")"]
@@ -350,6 +361,17 @@ def _emit_dataset(
             lines.append(
                 f"    {attr}_sample_values = {[str(e) for e in field_ctx.examples]!r}"
             )
+        if (
+            field.dimension
+            and field.dimension.is_time
+            and field.name != payload.get("time_dimension")
+            and (
+                sa_type not in ("Date", "DateTime")
+                or DEFAULT_AUDIT_PATTERN.search(field.name)
+            )
+        ):
+            # Written only where semantido would not infer the time role itself.
+            lines.append(f"    {attr}_is_time_dimension = True")
         if field_payload.get("time_grain"):
             grain = field_payload["time_grain"].upper()
             if grain in _TIME_GRAINS:

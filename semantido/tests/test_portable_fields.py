@@ -35,10 +35,12 @@ from sqlalchemy import (
     Float,
     ForeignKey,
     Integer,
+    Interval,
     Numeric,
     String,
     Time,
 )
+from sqlalchemy.dialects import postgresql
 from sqlalchemy.orm import DeclarativeBase
 
 from ossie_semantido.converter_issues import ConverterIssueType
@@ -65,12 +67,15 @@ class Trade(_Base):
 
     trade_id = Column(Integer, primary_key=True)
     party = Column("party_ref", BigInteger, ForeignKey("party.PARTY_ID"))
-    executed_at = Column("exec_ts", DateTime)
+    executed_at = Column("Executed At", DateTime)
     value_date = Column(Date)
     cutoff = Column(Time)
+    hold = Column(Interval)
     created_at = Column(DateTime)
     loaded_at = Column(DateTime)
     loaded_at_is_time_dimension = True
+    fiscal_year = Column(Integer)
+    fiscal_year_is_time_dimension = True
     notional = Column("Notional Amt", Numeric(18, 2))
     rate = Column(Float)
     order = Column(Integer)
@@ -79,6 +84,19 @@ class Trade(_Base):
     quoted = Column('a"b', Integer)
     is_cancelled = Column(Boolean)
     email = Column(String(200))
+
+
+def _export(module, path, output):
+    """Load a models module through the CLI and return the document it writes.
+
+    A separate process keeps the models out of the shared registry.
+    """
+    subprocess.run(
+        [sys.executable, "-m", "ossie_semantido.cli", "semantido-to-ossie"]
+        + ["-m", module, "-p", str(path), "-n", module, "-o", str(output)],
+        check=True,
+    )
+    return output.read_text(encoding="utf-8")
 
 
 @pytest.fixture(name="layer")
@@ -108,6 +126,7 @@ def test_expressions_are_portable_sql_only(document):
     [
         ("party", "PARTY_ID", '"PARTY_ID"'),  # case-sensitive
         ("party", "nm", "nm"),  # renamed: the database name, not the attribute
+        ("trade", "Executed At", '"Executed At"'),
         ("trade", "Notional Amt", '"Notional Amt"'),
         ("trade", "order", '"order"'),  # reserved in SQLAlchemy
         ("trade", "qualify", '"qualify"'),  # reserved in Ossie only
@@ -122,11 +141,13 @@ def test_expression_is_the_quoted_database_column(document, dataset, column, sql
 @pytest.mark.parametrize(
     "column, is_time",
     [
-        ("exec_ts", True),  # the declared axis
+        ("Executed At", True),  # the declared axis
         ("value_date", True),
         ("created_at", False),  # audit timestamp
         ("loaded_at", True),  # audit name, but declared as a time dimension
+        ("fiscal_year", True),  # not a date, but declared as a time dimension
         ("cutoff", False),
+        ("hold", False),  # a duration, not a point in time
         ("trade_id", False),  # primary key
         ("party_ref", False),  # foreign key
         ("is_cancelled", False),
@@ -143,7 +164,11 @@ def test_dimension_block(document, column, is_time):
 def test_fields_match_the_semantido_exporter(layer, document):
     def shape(datasets):
         return {
-            (d["name"], f["name"]): (f["expression"], f.get("dimension"), f["datatype"])
+            (d["name"], f["name"]): (
+                f["expression"],
+                f.get("dimension"),
+                f.get("datatype"),
+            )
             for d in datasets
             for f in d["fields"]
         }
@@ -164,28 +189,64 @@ def test_keys_and_joins_name_declared_fields(document):
     assert set(relationship.to_columns) <= names["party"]
 
 
-def test_quoted_names_are_read_back_as_plain_columns(document):
+def test_quoted_names_are_read_back_as_plain_columns(document, tmp_path):
     result = ossie_to_semantido_source(document)
-    compile(result.output, "<generated>", "exec")
     assert not [
         i
         for i in result.issues
         if i.issue_type is ConverterIssueType.NON_ANSI_EXPRESSION_DROPPED
     ]
 
+    # The generated module must load and sync, not just compile, and export the
+    # same fields again: database names, types, and time roles, including a time
+    # dimension that is not an identifier and declared secondary time axes.
+    (tmp_path / "generated.py").write_text(result.output, encoding="utf-8")
+    again = OssieSemanticModel.from_ossie_yaml(
+        _export("generated", tmp_path, tmp_path / "again.yaml")
+    )
+    assert again.datasets == document.datasets
+    assert again.relationships == document.relationships
+
+
+def test_interval_is_read_back_as_a_duration(document):
+    assert _fields(document, "trade")["hold"].datatype is None
+    source = ossie_to_semantido_source(document).output
+    assert "hold = Column(Interval)" in source
+    assert "Executed_At = Column('Executed At', DateTime)" in source
+
+
+def test_dialect_interval_is_read_back_as_a_duration():
+    # Dialect types such as postgresql.INTERVAL are reported as INTERVAL.
+    class Base(SemanticBase, DeclarativeBase):
+        pass
+
+    @semantic_table(description="Tasks.")
+    class _Task(Base):
+        __tablename__ = "task"
+        id = Column(Integer, primary_key=True)
+        took = Column(postgresql.INTERVAL)
+
+    layer = Base.sync_semantic_layer()
+    document = semantic_layer_to_ossie(layer, model_name="tasks").output
+    result = ossie_to_semantido_source(document)
+    assert "took = Column(Interval)" in result.output
+    assert not result.issues
+
+
+def test_time_flag_is_generated_only_where_it_is_needed(document):
+    source = ossie_to_semantido_source(document).output
+    flags = [line.strip() for line in source.splitlines() if "_is_time_dim" in line]
+    assert flags == [
+        "loaded_at_is_time_dimension = True",
+        "fiscal_year_is_time_dimension = True",
+    ]
+
 
 def test_interop_fixture_is_current(tmp_path):
     # interop/manifest.yaml registers this file as a canonical document, so it
-    # must stay what the converter writes. A separate process keeps its models
-    # out of the shared registry.
+    # must stay what the converter writes.
     fixture = FIXTURES / "trading_star"
-    output = tmp_path / "out.yaml"
-    subprocess.run(
-        [sys.executable, "-m", "ossie_semantido.cli", "semantido-to-ossie"]
-        + ["-m", "trading_star", "-p", str(fixture)]
-        + ["-n", "trading_star", "-o", str(output)],
-        check=True,
-    )
+    output = _export("trading_star", fixture, tmp_path / "out.yaml")
     expected = (fixture / "trading_star.ossie.yaml").read_text(encoding="utf-8")
-    assert yaml.safe_load(output.read_text(encoding="utf-8")) == yaml.safe_load(expected)
+    assert yaml.safe_load(output) == yaml.safe_load(expected)
     OssieSemanticModel.from_ossie_yaml(expected)

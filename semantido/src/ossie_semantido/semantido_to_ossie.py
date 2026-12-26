@@ -40,6 +40,7 @@ from ossie import (
 )
 from semantido.exporters.ossie_exporter import (
     DEFAULT_AUDIT_PATTERN,
+    TEMPORAL_TYPES,
     ossie_identifier,
 )
 from semantido.generators.semantic_layer import (
@@ -114,7 +115,8 @@ _OSSIE_DATATYPE_BY_SQL = {
     "BOOL": OssieDataType.BOOLEAN,
     "DATE": OssieDataType.DATE,
     "TIME": OssieDataType.TIME,
-    "DATETIME": OssieDataType.DATE_TIME,
+    # No "DATETIME": semantido reports DateTime as TIMESTAMP, and DATETIME only for
+    # Interval, a duration with no portable datatype.
     "TIMESTAMP": OssieDataType.DATE_TIME,
 }
 
@@ -132,16 +134,7 @@ def _extension(payload: dict) -> OssieNonportableExtension:
     return OssieNonportableExtension(vendor_name=VENDOR_NAME, data=payload)
 
 
-_NUMERIC_DATATYPES = {
-    OssieDataType.INTEGER,
-    OssieDataType.DECIMAL,
-    OssieDataType.FLOAT,
-}
-
-
-def _dimension(
-    column: Column, table: Table, datatype: Optional[OssieDataType]
-) -> Optional[OssieDimension]:
+def _dimension(column: Column, table: Table) -> Optional[OssieDimension]:
     """Build the ``dimension`` block, matching semantido's own Ossie exporter.
 
     - A declared time axis, or any date/timestamp that is not an audit column,
@@ -154,10 +147,10 @@ def _dimension(
     """
     if column.is_time_dimension or column.name == table.time_dimension:
         return OssieDimension(is_time=True)
-    if datatype in (OssieDataType.DATE, OssieDataType.DATE_TIME):
+    if column.data_type in TEMPORAL_TYPES:
         return OssieDimension(is_time=not DEFAULT_AUDIT_PATTERN.search(column.name))
     if (
-        datatype not in _NUMERIC_DATATYPES
+        column.logical_type not in ("Integer", "Decimal", "Float")
         or column.is_foreign_key
         or column.name in (table.primary_key or [])
     ):
@@ -191,12 +184,11 @@ def _column_to_field(column: Column, table: Table) -> OssieField:
         # regenerate the authored list.
         extension_payload["application_rules"] = list(column.application_rules)
 
-    datatype = _ossie_datatype(column.data_type)
     return OssieField(
         name=column.name,
         expression=OssieExpression(sql=ossie_identifier(column.name)),
-        dimension=_dimension(column, table, datatype),
-        datatype=datatype,
+        dimension=_dimension(column, table),
+        datatype=_ossie_datatype(column.data_type),
         description=column.description or None,
         ai_context=OssieAIContextObject(**ai_kwargs) if ai_kwargs else None,
         nonportable_extensions=[_extension(extension_payload)]
