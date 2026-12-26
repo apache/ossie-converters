@@ -422,6 +422,6 @@ def test_runner_persists_binding_failures_and_respects_dependency_results(
     assert saved["grade"] == grade
     assert saved["expectations"] == f"regressions/{name}/expectations.yaml"
     assert (tmp_path / f"regressions/{name}/result.json").is_file()
-    assert "Native metric-binding regressions" in (tmp_path / "report.md").read_text()
+    assert "Native metric-binding regressions" in (tmp_path / "report.md").read_text(encoding="utf-8")
     assert exit_code(runner.report) == 0
     assert exit_code(runner.report, strict=True) == (0 if grade == "OK" else 1)
