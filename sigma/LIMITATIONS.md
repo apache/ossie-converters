@@ -206,7 +206,7 @@ can therefore change which dataset has the suffix on the next import. Ossie → 
 restores the original element name unless the dataset was renamed in Ossie. Names are
 compared exactly, so `Orders` and `orders` are both kept. The generated SQL quotes dataset
 names, which makes them case-sensitive in PostgreSQL, for example. DuckDB and SQLite ignore
-case even in quoted names, so a query that uses both datasets fails there.
+case even in quoted names, so a query that uses both names without a schema fails there.
 
 ## Same-named metrics are renamed at model scope
 
