@@ -489,6 +489,14 @@ class _OssieSql(Dialect):
                 node.meta["explicit_parentheses"] = True
             return node
 
+        def _parse_partition_by(self):
+            # An absent clause is valid. SQLGlot also returns [] for an empty one.
+            present = self._curr.token_type == TokenType.PARTITION_BY
+            keys = super()._parse_partition_by()
+            if present and not keys:
+                raise sqlglot.errors.ParseError("PARTITION BY needs a key")
+            return keys
+
         FUNCTIONS = {
             **sqlglot_parser.Parser.FUNCTIONS,
             "DATEDIFF": _part_first(exp.DateDiff, "DATEDIFF"),

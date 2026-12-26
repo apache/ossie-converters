@@ -131,6 +131,25 @@ def test_incomplete_mixed_case_frame_is_refused(frame):
     assert APPROXIMATE not in codes
 
 
+@pytest.mark.parametrize("clause", [
+    "PARTITION BY",
+    "PARTITION BY ORDER BY x",
+    "partition by /* key */ order by y rows 2 preceding",
+    "PARTITION BY ORDER BY y ROWS BETWEEN 2 PRECEDING AND 1 FOLLOWING",
+])
+def test_empty_partition_is_not_an_unpartitioned_window(clause):
+    out, codes = _translate(f"SUM(x) OVER ({clause})")
+    assert out is None
+    assert codes == ["TS-EXPR-ANSI-UNSTRUCTURED"]
+
+
+@pytest.mark.parametrize("name", ["rows", "range", "y"])
+def test_partition_column_is_not_a_frame_keyword(name):
+    out, codes = _translate(f"SUM(x) OVER (PARTITION BY {name})")
+    assert out == f"group_aggregate ( sum ( [D::x] ) , {{ [D::{name}] }} , query_filters ( ) )"
+    assert codes == []
+
+
 def test_percent_of_total_composes():
     out, codes = _translate("x / SUM(x) OVER () * 100")
     assert out == ("([D::x] / (group_aggregate ( sum ( [D::x] ) , {} , "

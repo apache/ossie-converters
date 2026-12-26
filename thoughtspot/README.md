@@ -220,7 +220,8 @@ other terms is not translated yet.
 A window with no `ORDER BY` is a fixed partition total, and becomes an exact
 `group_aggregate`. I.e. `amount / SUM(amount) OVER (PARTITION BY region)` is
 `[amount] / group_aggregate ( sum ( [amount] ) , { [region] } , query_filters ( ) )`.
-Frame keywords are case-insensitive.
+Frame keywords are case-insensitive. An explicit `PARTITION BY` needs at least
+one key. An empty clause is refused even when followed by `ORDER BY`.
 A window with an `ORDER BY` becomes `cumulative_*` or `moving_*`, with the
 warning `TS-EXPR-WINDOW-APPROXIMATE`. ThoughtSpot partitions these by the
 search's other columns and counts the query's result rows, not dates, so they
