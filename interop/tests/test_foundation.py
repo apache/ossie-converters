@@ -453,23 +453,31 @@ def test_missing_toolchain_is_explicit_and_never_satisfies_strict(matrix, monkey
     assert exit_code(report, strict=True) == 1
 
 
-def _uv_stub(tmp_path, version_text, *, exit_code=0):
+def _uv_stub(tmp_path, monkeypatch, version_text, *, exit_code=0):
     """A stand-in `uv` that reports `version_text` for --version."""
-    path = tmp_path / "uv"
-    path.write_text(
-        "#!/bin/sh\n"
-        f'echo "{version_text}"\n'
-        f"exit {exit_code}\n"
-    )
-    path.chmod(0o755)
-    return path
+    import shutil
+
+    if os.name == "nt":
+        path = tmp_path / "uv.cmd"
+        path.write_text(
+            f"@echo off\necho {version_text}\nexit /b {exit_code}\n", encoding="ascii"
+        )
+    else:
+        path = tmp_path / "uv"
+        path.write_text(
+            f'#!/bin/sh\necho "{version_text}"\nexit {exit_code}\n', encoding="ascii"
+        )
+        path.chmod(0o755)
+    monkeypatch.setenv("PATH", str(tmp_path), prepend=os.pathsep)
+    resolved = shutil.which("uv")
+    assert resolved is not None and Path(resolved) == path
+    return Path(resolved)
 
 
 def test_uv_newer_than_required_version_passes_the_preflight(matrix, tmp_path, monkeypatch):
     converter, run, _ = matrix
-    stub = _uv_stub(tmp_path, "uv 0.12.9 (9f9286029 2026-09-01)")
+    _uv_stub(tmp_path, monkeypatch, "uv 0.12.9 (9f9286029 2026-09-01)")
     (tmp_path / "pyproject.toml").write_text('[tool.uv]\nrequired-version = ">=0.9.0"\n')
-    monkeypatch.setenv("PATH", f"{stub.parent}:{os.environ['PATH']}")
     _, report = run([converter("alpha")])
     assert report["preparations"]["alpha"]["grade"] == "OK"
     assert "uv at" not in report["preparations"]["alpha"]["reason"]
@@ -482,9 +490,8 @@ def test_uv_older_than_required_version_is_an_environment_skip(matrix, tmp_path,
     failure, which reads as a broken harness rather than the wrong interpreter.
     """
     converter, run, _ = matrix
-    stub = _uv_stub(tmp_path, "uv 0.6.3")
+    stub = _uv_stub(tmp_path, monkeypatch, "uv 0.6.3")
     (tmp_path / "pyproject.toml").write_text('[tool.uv]\nrequired-version = ">=0.9.0"\n')
-    monkeypatch.setenv("PATH", f"{stub.parent}:{os.environ['PATH']}")
     _, report = run([converter("alpha")])
     preparation = report["preparations"]["alpha"]
     assert preparation["grade"] == "SKIP"
@@ -498,9 +505,8 @@ def test_uv_older_than_required_version_is_an_environment_skip(matrix, tmp_path,
 
 def test_uv_preflight_does_not_claim_a_version_it_could_not_read(matrix, tmp_path, monkeypatch):
     converter, run, _ = matrix
-    stub = _uv_stub(tmp_path, "unparseable output")
+    stub = _uv_stub(tmp_path, monkeypatch, "unparseable output")
     (tmp_path / "pyproject.toml").write_text('[tool.uv]\nrequired-version = ">=0.9.0"\n')
-    monkeypatch.setenv("PATH", f"{stub.parent}:{os.environ['PATH']}")
     _, report = run([converter("alpha")])
     preparation = report["preparations"]["alpha"]
     assert preparation["grade"] == "SKIP"
@@ -528,8 +534,7 @@ def test_required_version_comparison(version, requirement, expected):
 
 def test_uv_preflight_is_skipped_without_a_declared_requirement(matrix, tmp_path, monkeypatch):
     converter, run, _ = matrix
-    stub = _uv_stub(tmp_path, "uv 0.6.3")
-    monkeypatch.setenv("PATH", f"{stub.parent}:{os.environ['PATH']}")
+    _uv_stub(tmp_path, monkeypatch, "uv 0.6.3")
     _, report = run([converter("alpha")])
     assert report["preparations"]["alpha"]["grade"] == "OK"
 
