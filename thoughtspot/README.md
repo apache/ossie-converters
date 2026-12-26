@@ -220,12 +220,16 @@ other terms is not translated yet.
 A window with no `ORDER BY` is a fixed partition total, and becomes an exact
 `group_aggregate`. I.e. `amount / SUM(amount) OVER (PARTITION BY region)` is
 `[amount] / group_aggregate ( sum ( [amount] ) , { [region] } , query_filters ( ) )`.
+Frame keywords are case-insensitive. An explicit `PARTITION BY` needs at least
+one key. An empty clause is refused even when followed by `ORDER BY`.
 A window with an `ORDER BY` becomes `cumulative_*` or `moving_*`, with the
 warning `TS-EXPR-WINDOW-APPROXIMATE`. ThoughtSpot partitions these by the
 search's other columns and counts the query's result rows, not dates, so they
 match SQL only when the search groups by the `ORDER BY` columns alone. An
 ordered window is refused when it also has a `PARTITION BY`, orders `DESC` or
-by an expression, or has a frame that leaves out the current row. `ROW_NUMBER`,
+by an expression, or has a frame that leaves out the current row. A single
+frame bound implies an end at the current row. A BETWEEN frame requires both
+bounds and the separating AND. `ROW_NUMBER`,
 `RANK`, `NTILE`, `LAG` and `LEAD` are refused. One difference is accepted rather than refused:
 ThoughtSpot compares strings without regard to case, so `=`, `IN`, simple
 `CASE`, `NULLIF`, `IS [NOT] DISTINCT FROM`, `CONTAINS`, `STARTSWITH` and

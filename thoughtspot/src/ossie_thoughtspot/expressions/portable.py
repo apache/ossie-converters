@@ -49,6 +49,7 @@ import sqlglot
 from sqlglot import expressions as exp
 from sqlglot import parser as sqlglot_parser
 from sqlglot.dialects.dialect import Dialect
+from sqlglot.tokens import TokenType
 
 from .. import identifiers
 from ..issues import IssueLog, Severity
@@ -467,6 +468,19 @@ class _OssieSql(Dialect):
     NULL_ORDERING = "nulls_are_large"
 
     class Parser(sqlglot_parser.Parser):
+        def _parse_window_spec(self):
+            # SQLGlot calls this once per bound. Its AST loses the distinction
+            # between a single bound and a BETWEEN with a missing end.
+            between = self._prev.token_type == TokenType.BETWEEN
+            if self._curr.token_type == TokenType.BETWEEN:
+                raise _Refused("unexpected BETWEEN before a bound")
+            bound = super()._parse_window_spec()
+            if bound["value"] is None:
+                raise _Refused("expected a bound")
+            if between != (self._curr.token_type == TokenType.AND):
+                raise _Refused("BETWEEN and AND must appear together")
+            return bound
+
         def _parse_paren(self) -> exp.Expression | None:
             # SQLGlot also inserts Paren nodes around IS predicates.
             # Only parentheses present in the input allow another comparison.
@@ -474,6 +488,14 @@ class _OssieSql(Dialect):
             if isinstance(node, exp.Paren):
                 node.meta["explicit_parentheses"] = True
             return node
+
+        def _parse_partition_by(self):
+            # An absent clause is valid. SQLGlot also returns [] for an empty one.
+            present = self._curr.token_type == TokenType.PARTITION_BY
+            keys = super()._parse_partition_by()
+            if present and not keys:
+                raise sqlglot.errors.ParseError("PARTITION BY needs a key")
+            return keys
 
         FUNCTIONS = {
             **sqlglot_parser.Parser.FUNCTIONS,
@@ -792,6 +814,7 @@ def _frame_offset(bound, side) -> float:
     """A frame bound as a row offset from the current row: preceding is negative."""
     if bound in (None, "CURRENT ROW"):
         return 0
+    side = side.upper() if side else side
     if side not in ("PRECEDING", "FOLLOWING"):
         # sqlglot reads `ROWS BETWEEN 1 PRECEDING AND 2` and `ROWS UNBOUNDED`
         # without a side; the grammar requires one after an offset.
@@ -857,7 +880,7 @@ def _lower_window(node: exp.Window, recur, log: IssueLog, *, object_ref: str) ->
         if spec.args.get("exclude") is not None:
             raise _Refused("a window frame EXCLUDE clause; a portable frame ends at its "
                            "last bound")
-        kind = spec.args.get("kind")
+        kind = spec.text("kind").upper()
         start = _frame_offset(spec.args.get("start"), spec.args.get("start_side"))
         end = _frame_offset(spec.args.get("end"), spec.args.get("end_side"))
     if start == float("-inf") and end == 0:
@@ -1317,6 +1340,14 @@ def lower_portable(
         return None
     try:
         tree = sqlglot.parse_one(expr, read=_OssieSql)
+    except _Refused as refused:
+        log.add(
+            code="TS-EXPR-ANSI-UNSTRUCTURED",
+            severity=Severity.WARNING,
+            message=f"portable expression {expr!r} has an incomplete window frame ({refused.reason})",
+            object_ref=object_ref,
+        )
+        return None
     except Exception:
         tree = None
     if tree is not None and any(not i.name for i in tree.find_all(exp.Identifier)):
