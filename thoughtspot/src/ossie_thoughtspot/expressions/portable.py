@@ -49,6 +49,7 @@ import sqlglot
 from sqlglot import expressions as exp
 from sqlglot import parser as sqlglot_parser
 from sqlglot.dialects.dialect import Dialect
+from sqlglot.tokens import TokenType
 
 from .. import identifiers
 from ..issues import IssueLog, Severity
@@ -445,6 +446,18 @@ def _part_first(node_type: type, name: str):
     return build
 
 
+def _parse_between_predicate(parser, this):
+    # Keep SQLGlot's modifier nodes for the unsupported-argument check.
+    if parser._match_texts({"SYMMETRIC", "ASYMMETRIC"}, advance=False):
+        return parser._parse_between(this)
+    # SQLGlot accepts a missing AND. Require it at the boundary so an
+    # AND inside a bound or a later predicate cannot stand in for it.
+    low = parser._parse_bitwise()
+    if not parser._match(TokenType.AND):
+        raise sqlglot.errors.ParseError("BETWEEN needs AND between its bounds")
+    return parser.expression(exp.Between(this=this, low=low, high=parser._parse_bitwise()))
+
+
 def _build_date_trunc(args):
     """`DATE_TRUNC(part, d)`, the part named in full and written first.
 
@@ -484,6 +497,10 @@ class _OssieSql(Dialect):
             # DATE_DIFF(d, e, WEEK) counts Sunday weeks. Left unparsed.
             "DATE_DIFF": lambda args: exp.Anonymous(this="DATE_DIFF", expressions=args),
             "DATE_ADD": lambda args: exp.Anonymous(this="DATE_ADD", expressions=args),
+        }
+        RANGE_PARSERS = {
+            **sqlglot_parser.Parser.RANGE_PARSERS,
+            TokenType.BETWEEN: _parse_between_predicate,
         }
 
 
