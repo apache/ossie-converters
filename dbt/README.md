@@ -142,6 +142,14 @@ dataset keys. On conversion back to Ossie, a shared entity that is PRIMARY or
 UNIQUE in both datasets produces `OneToOne`. A FOREIGN-to-PRIMARY/UNIQUE pair
 uses the default `ManyToOne` direction.
 
+Ossie → MSI reports `IMPLICIT_ENTITY_RELATIONSHIP` once per shared entity
+name that would introduce extra single-column joins on reimport. Each warning
+lists up to three pairs and counts any others. A matching column pair in a
+multi-column join is already covered by `COMPOSITE_RELATIONSHIP_LOSS`. A
+link to a third dataset sharing that name still triggers the warning.
+Give unrelated keys distinct logical names while retaining their physical
+column expressions.
+
 A metric filter that reaches another semantic model through an entity, such as
 `{{ Dimension('customer_id__region') }}`, resolves to that model's dataset
 (`customers.region`) when that model is the only other semantic model that has the entity

@@ -15,7 +15,9 @@
 # specific language governing permissions and limitations
 # under the License.
 
+from collections import defaultdict
 from dataclasses import dataclass
+from itertools import combinations
 from typing import Any, Dict, List, Optional, Set, Tuple
 
 import sqlglot
@@ -195,6 +197,7 @@ class OssieToMSIConverter:
         time_spines, spine_issues = self._time_spines_from_extensions(document.nonportable_extensions, document.name)
         issues.extend(spine_issues)
         issues.extend(self._relationship_issues(document, semantic_models))
+        issues.extend(self._implicit_relationship_issues(document, semantic_models))
         issues.extend(self._time_binding_issues(document, semantic_models, metrics, time_spines, sub_metric_owners))
         issues.extend(self._foreign_pair_issues(document, semantic_models))
 
@@ -240,6 +243,49 @@ class OssieToMSIConverter:
                 inferred = OssieCardinality.ONE_TO_ONE
             if inferred != (rel.cardinality or OssieCardinality.MANY_TO_ONE):
                 issues.append(ConverterIssue(ConverterIssueType.RELATIONSHIP_CARDINALITY_CHANGED, rel.name))
+        return issues
+
+    @staticmethod
+    def _implicit_relationship_issues(
+        document: OssieSemanticModel, models: List[PydanticSemanticModel]
+    ) -> List[ConverterIssue]:
+        """Report extra joins implied by the entities actually written to the manifest."""
+        # Composite loss is reported separately. Suppress only the paired
+        # endpoints, so a third dataset with the same entity still warns.
+        declared = {
+            frozenset({
+                (r.from_dataset.lower(), left.lower()),
+                (r.to.lower(), right.lower()),
+            })
+            for r in document.relationships or []
+            for left, right in zip(r.from_columns, r.to_columns)
+        }
+        by_name: Dict[str, List[Tuple[str, PydanticEntity]]] = defaultdict(list)
+        for model in models:
+            for entity in model.entities:
+                by_name[entity.name.lower()].append((model.name, entity))
+
+        issues = []
+        for name, entries in by_name.items():
+            # A common key such as "id" can imply hundreds of extra pairs.
+            examples = []
+            count = 0
+            for (left, a), (right, b) in combinations(entries, 2):
+                if left == right or a.type == b.type == EntityType.FOREIGN:
+                    continue
+                if frozenset({(left.lower(), name), (right.lower(), name)}) in declared:
+                    continue
+                count += 1
+                if len(examples) < 3:
+                    first, second = sorted((f"{left}.{a.name}", f"{right}.{b.name}"))
+                    examples.append(f"{first} = {second}")
+            if count:
+                if count > len(examples):
+                    examples.append(f"and {count - len(examples)} more")
+                issues.append(ConverterIssue(
+                    ConverterIssueType.IMPLICIT_ENTITY_RELATIONSHIP,
+                    f"entity '{name}' ({', '.join(examples)})",
+                ))
         return issues
 
     # ------------------------------------------------------------------
