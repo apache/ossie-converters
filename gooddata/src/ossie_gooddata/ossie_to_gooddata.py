@@ -20,6 +20,7 @@
 from __future__ import annotations
 
 import re
+import warnings
 from dataclasses import dataclass
 from typing import Any
 
@@ -94,6 +95,7 @@ class _DatasetKeys:
     columns: dict[str, str]
     attributes: dict[str, str]
     by_column: dict[str, str]
+    grain: list[str]
 
     def field_name(self, key: str) -> str:
         if key in self.columns:
@@ -115,30 +117,48 @@ class _DatasetKeys:
 
 def _build_target_info(sm: dict[str, Any]) -> dict[str, _DatasetKeys]:
     targets: dict[str, set[str]] = {}
+    target_keys: dict[str, list[list[str]]] = {}
     for rel in sm.get("relationships", []):
-        targets.setdefault(rel["to"], set()).update(rel.get("to_columns", rel.get("from_columns", [])))
+        to_columns = rel.get("to_columns", rel.get("from_columns", []))
+        targets.setdefault(rel["to"], set()).update(to_columns)
+        if rel.get("cardinality", "ManyToOne") in ("ManyToOne", "OneToOne"):
+            target_keys.setdefault(rel["to"], []).append(to_columns)
 
     info = {}
     for ds in sm.get("datasets", []):
         ds_name = ds["name"]
         if _is_date_dataset(ds):
-            info[ds_name] = _DatasetKeys(True, {}, {}, {})
+            info[ds_name] = _DatasetKeys(True, {}, {}, {}, [])
             continue
         fields = ds.get("fields", [])
         columns = {field["name"]: _get_source_column(field) for field in fields}
-        keys = _DatasetKeys(False, columns, {}, {})
+        keys = _DatasetKeys(False, columns, {}, {}, [])
         info[ds_name] = keys
         required = {keys.field_name(k) for k in targets.get(ds_name, set()).union(ds.get("primary_key", []))}
         for field in fields:
             name = field["name"]
             src = keys.columns[name]
-            # GoodData references and grain both require attributes.
-            if name in required or field.get("dimension") is not None or _detect_type_from_maql(field) == "attribute":
+            if field.get("dimension") is not None or _detect_type_from_maql(field) == "attribute":
                 if src in keys.by_column:
                     raise ValueError(
                         f"Dataset '{ds_name}': source column '{src}' maps to multiple attributes."
                     )
                 keys.attributes[name] = keys.by_column[src] = f"attr.{ds_name}.{name}"
+        # GoodData references and grain both require attributes. A key field
+        # over a column that already has an attribute uses that attribute.
+        for name in keys.columns:
+            if name in required and name not in keys.attributes:
+                src = keys.columns[name]
+                keys.attributes[name] = keys.by_column.setdefault(src, f"attr.{ds_name}.{name}")
+        grain_key = ds.get("primary_key") or []
+        if not grain_key:
+            # A many-to-one or one-to-one relationship joins on fields that
+            # are unique in its target, so one such key can be the grain.
+            candidates = {frozenset(map(keys.field_name, key)) for key in target_keys.get(ds_name, [])}
+            if len(candidates) == 1:
+                grain_key = target_keys[ds_name][0]
+        grain = (keys.attribute(key) for key in grain_key)
+        keys.grain = list(dict.fromkeys(attribute for attribute in grain if attribute is not None))
     return info
 
 
@@ -197,16 +217,12 @@ def _convert_ossie_dataset(
 
     keys = target_info[ds_name]
     for field_def in fields:
-        if field_def["name"] in keys.attributes:
+        if keys.attributes.get(field_def["name"]) == f"attr.{ds_name}.{field_def['name']}":
             attributes.append(_convert_to_attribute(field_def, ds_name))
         else:
             facts.append(_convert_to_fact(field_def, ds_name))
 
-    grain = [
-        GdGrain(id=attribute, type="attribute")
-        for key in dict.fromkeys(ds.get("primary_key", []))
-        if (attribute := keys.attribute(key)) is not None
-    ]
+    grain = [GdGrain(id=attribute, type="attribute") for attribute in keys.grain]
 
     # Convert relationships from this dataset to GoodData references
     references = []
@@ -377,6 +393,14 @@ def _convert_relationship(
             target = GdReferenceTarget(id=attr_id, type="attribute")
         column = source.columns.get(source.field_name(from_col), from_col)
         sources.append(GdReferenceSource(column=column, target=target))
+
+    targets = [item.target.id for item in sources if item.target.type == "attribute"]
+    if targets and set(targets) != set(target_meta.grain):
+        warnings.warn(
+            f"Relationship '{rel.get('name', to_ds)}' joins on {targets}, but GoodData references "
+            f"point at the grain of '{to_ds}', which is {target_meta.grain or 'empty'}.",
+            stacklevel=2,
+        )
 
     return GdReference(
         identifier=GdReferenceIdentifier(id=to_ds, type="dataset"),

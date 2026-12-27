@@ -38,7 +38,15 @@ legacy `semantic_model` wrappers before conversion; see the
 On export, primary keys and relationship endpoints refer to Ossie field names.
 GoodData uses the source column for the referencing side and the attribute ID
 for the target. Key and target fields become attributes even without a
-`dimension` entry. A declared field takes precedence over a legacy physical key.
+`dimension` entry. A key or target field whose source column already has an
+attribute uses that attribute. A declared field takes precedence over a legacy
+physical key.
+
+A GoodData reference points at the grain of the dataset it references. A
+dataset without `primary_key` takes as its grain the fields that its
+`ManyToOne` and `OneToOne` relationships join on, when they all join on the
+same fields. A relationship that joins on fields other than the grain is
+exported with a warning.
 
 ## Usage
 
@@ -75,8 +83,8 @@ uv run pytest
 | GoodData LDM | Ossie Semantic Model |
 |---|---|
 | Dataset | Dataset |
-| Attribute (+ Labels) | Field with `dimension` metadata |
-| Fact | Field without `dimension` metadata |
+| Attribute (+ Labels) | Field with `dimension` metadata, or a field used as a key or relationship target |
+| Fact | Any other field |
 | Source column data type | Field `datatype` |
 | Reference (FK) | Relationship |
 | Date Instance | Dataset with `GOODDATA` custom_extension (`date_dimension: true`) |

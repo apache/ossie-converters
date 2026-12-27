@@ -628,3 +628,66 @@ def test_reference_to_target_without_dimension_with_only_portable_sql():
     sales, customer = ossie_to_gooddata(model).ldm.datasets
     assert sales.references[0].sources[0].target.id == "attr.Customer.CustomerKey"
     assert [attr.id for attr in customer.attributes] == ["attr.Customer.CustomerKey"]
+
+
+@pytest.mark.parametrize("key_first", [False, True])
+def test_key_over_a_dimension_column_uses_that_attribute(key_first):
+    fields = [{**_direct_field("cid"), "name": "id"}, {**_direct_field("cid", dimension={}), "name": "label"}]
+    model = {
+        "name": "shop",
+        "datasets": [
+            {"name": "sales", "fields": [{**_direct_field("c_fk"), "name": "cust"}]},
+            {"name": "customer", "primary_key": ["id"], "fields": fields if key_first else fields[::-1]},
+        ],
+        "relationships": [
+            {"name": "r", "from": "sales", "to": "customer", "from_columns": ["cust"], "to_columns": ["id"]}
+        ],
+    }
+    sales, customer = ossie_to_gooddata(model).ldm.datasets
+    assert [(s.column, s.target.id) for s in sales.references[0].sources] == [("c_fk", "attr.customer.label")]
+    assert [a.id for a in customer.attributes] == ["attr.customer.label"]
+    assert [g.id for g in customer.grain] == ["attr.customer.label"]
+    assert [f.id for f in customer.facts] == ["fact.customer.id"]
+
+
+def _keyless_target(**relationship):
+    return {
+        "name": "shop",
+        "datasets": [
+            {"name": "sales", "fields": [_direct_field("nation_fk")]},
+            {"name": "nation", "fields": [_direct_field("nation_key"), _direct_field("name")]},
+        ],
+        "relationships": [
+            {"name": "r", "from": "sales", "to": "nation", "from_columns": ["nation_fk"], "to_columns": ["nation_key"]}
+            | relationship
+        ],
+    }
+
+
+def test_target_without_primary_key_uses_the_joined_key_as_grain(recwarn):
+    nation = ossie_to_gooddata(_keyless_target()).ldm.datasets[1]
+    assert [item.id for item in nation.grain] == ["attr.nation.nation_key"]
+    assert not [w for w in recwarn if "GoodData references" in str(w.message)]
+
+
+def test_one_to_many_target_is_not_made_a_grain():
+    with pytest.warns(UserWarning, match="GoodData references point at the grain of 'nation', which is empty"):
+        nation = ossie_to_gooddata(_keyless_target(cardinality="OneToMany")).ldm.datasets[1]
+    assert nation.grain == []
+
+
+def test_target_joined_on_two_different_keys_gets_no_grain():
+    model = _keyless_target()
+    model["relationships"].append(
+        {"name": "by_name", "from": "sales", "to": "nation", "from_columns": ["nation_fk"], "to_columns": ["name"]}
+    )
+    with pytest.warns(UserWarning, match="GoodData references point at the grain of 'nation', which is empty"):
+        nation = ossie_to_gooddata(model).ldm.datasets[1]
+    assert nation.grain == []
+
+
+def test_reference_to_a_field_outside_the_grain_warns():
+    model = _keyless_target(to_columns=["name"])
+    model["datasets"][1]["primary_key"] = ["nation_key"]
+    with pytest.warns(UserWarning, match=r"joins on \['attr.nation.name'\]"):
+        ossie_to_gooddata(model)
