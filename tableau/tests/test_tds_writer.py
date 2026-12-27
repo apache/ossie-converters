@@ -428,6 +428,55 @@ def test_dataset_metric_tableau_dialect_and_same_dataset_dep(tmp_path):
 
 
 @pytest.mark.unit
+def test_non_identifier_dataset_name_keeps_metric_scoped(tmp_path):
+    doc = OssieSemanticModel.model_validate({
+        "name": "shop",
+        "datasets": [
+            {
+                "name": "order items",
+                "source": "DB.SCH.ORDER_ITEMS",
+                "fields": [{"name": "amount", "expression": {"sql": "amount"}, "datatype": "Decimal"}],
+                "metrics": [{"name": "revenue", "expression": {"sql": "SUM(amount)"}}],
+            },
+            {
+                "name": "order_items",
+                "source": "DB.SCH.ORDER_ITEMS_ALT",
+                "fields": [{"name": "amount", "expression": {"sql": "amount"}, "datatype": "Decimal"}],
+                "metrics": [{"name": "alt_revenue", "expression": {"sql": "SUM(amount)"}}],
+            },
+        ],
+    })
+    res = write_tds(doc, CONN)
+    assert not res.losses
+    back = _round_trip(doc, tmp_path).document
+    assert not (back.metrics or [])
+    by_ds = {d.name: sorted(m.name for m in d.metrics or []) for d in back.datasets}
+    assert by_ds == {
+        "order_items": ["order_items_Count", "revenue"],
+        "order_items_acct_snowflakecomputing_com": ["alt_revenue", "order_items_Count"],
+    }
+
+
+@pytest.mark.unit
+def test_dataset_metric_tableau_dialect_independent_of_declaration_order(tmp_path):
+    doc = _two_datasets(
+        a_metrics=[
+            {"name": "avg_amt", "expression": _ex("TABLEAU", "[revenue] / COUNT([ID])")},
+            {"name": "revenue", "expression": _ex("TABLEAU", "SUM([AMT])")},
+        ],
+    )
+    res = write_tds(doc, CONN)
+    assert not res.losses
+    root = ET.fromstring(res.xml)
+    formulas = _formulas(res)
+    rev_col = next(c for c in root.findall("column") if c.get("caption") == "revenue")
+    assert formulas["revenue"] == "SUM([AMT])"
+    assert formulas["avg_amt"] == f"{rev_col.get('name')} / COUNT([ID])"
+    back = _round_trip(doc, tmp_path).document
+    assert sorted(m.name for m in back.datasets[0].metrics or []) == ["A_Count", "avg_amt", "revenue"]
+
+
+@pytest.mark.unit
 def test_model_metric_references_a_count_column_with_agg(tmp_path):
     doc = _two_datasets([{"name": "n", "expression": {"sql": "COUNT(*)"}}], metrics=[{"name": "x", "expression": {"sql": "SUM(B.AMT) / AGG(A.n)"}}])
     back = _round_trip(doc, tmp_path).document

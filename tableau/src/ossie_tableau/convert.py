@@ -1747,7 +1747,15 @@ def convert_datasource(ds: ET.Element, source_file: str = "", params: list[ET.El
                 lose(iname, c, formula, reasons[0], row_cause(formula, m) if reasons[0] == "row_level_calc" else None)
                 continue
             target_ds_name = c.get(OSSIE_DATASET_ATTR)
-            target_ds = next((t for t in tables if t.name == target_ds_name), None) if target_ds_name else None
+            target_ds = (
+                (
+                    next((t for t in tables if t.caption == target_ds_name), None)
+                    or next((t for t in tables if t.name == target_ds_name), None)
+                    or next((t for t in tables if t.name == _ident(target_ds_name)), None)
+                )
+                if target_ds_name
+                else None
+            )
             if target_ds is not None:
                 mname = _unique(c.get(OSSIE_NAME_ATTR) or _ident(label), target_ds.used_fields)
             else:

@@ -705,15 +705,38 @@ def write_tds(doc: OssieSemanticModel, conn: Connection) -> TdsResult:
             return [(a, b) for a, b in re.findall(r"\b([A-Za-z_][\w]*)\.([A-Za-z_][\w]*)\b", sql)]
         return [(c.table or None, c.name) for c in tree.find_all(exp.Column)]
 
+    def _metric_tableau_refs(formula: str) -> list[tuple[str | None, str]]:
+        toks = tokenize(formula)
+        out: list[tuple[str | None, str]] = []
+        i = 0
+        while i < len(toks):
+            t = toks[i]
+            if t.kind == "ref":
+                if i + 2 < len(toks) and formula[toks[i + 1].start:toks[i + 1].end] == "." and toks[i + 2].kind == "ref":
+                    out.append((t.value, toks[i + 2].value))
+                    i += 3
+                    continue
+                out.append((None, t.value))
+            i += 1
+        return out
+
     def _topo_order(items: list[OssieMetric], home: str | None = None) -> list[OssieMetric]:
         idx = {m.name.lower(): m for m in items}
 
         def deps(m: OssieMetric) -> list[str]:
-            sql, read = _pick(m.expression, wh)
-            if not sql:
-                return []
+            tab = _dialect(m.expression, "TABLEAU")
+            refs: list[tuple[str | None, str]]
+            if tab is not None:
+                refs = _metric_tableau_refs(tab)
+            else:
+                sql, read = _pick(m.expression, wh)
+                if not sql:
+                    return []
+                refs = _metric_sql_refs(sql, read)
             out: list[str] = []
-            for table, name in _metric_sql_refs(sql, read):
+            for table, name in refs:
+                if table and home and _is_other_dataset(table, home):
+                    continue
                 if lookup(table or home, name) or (not home and lookup(None, name) if not table else None):
                     continue
                 hit = idx.get(name.lower())
