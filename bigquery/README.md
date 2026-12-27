@@ -185,7 +185,9 @@ the unit first or last. The converter warns and uses top-level `sql` if
 available. Otherwise it skips the field or metric. An explicit `BIGQUERY`
 expression still takes precedence. Quoting a column resolves the ambiguity:
 `DATEDIFF(week, start_date, "day")` reads the column `day` and counts weeks,
-while `DATEDIFF("week", start_date, DAY)` reads the column `week` and counts days.
+while `DATEDIFF("week", start_date, DAY)` counts days if `week` is a field.
+If the last argument cannot be a unit, `DATEDIFF("week", start_date, end_date)`
+counts Monday boundaries between the two dates.
 For example, `"Customer ID"` is an identifier in ANSI and a string literal in
 BigQuery, `DATE_TRUNC('month', d)` becomes `DATE_TRUNC(d, MONTH)`,
 `DATEADD(day, 7, d)` becomes `DATE_ADD(d, INTERVAL 7 DAY)`, and
