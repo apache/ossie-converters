@@ -90,9 +90,12 @@ def _data_projection(model):
 
 
 def _declared_name(name):
-    # Regular identifiers fold to uppercase before a quoted reference is
-    # compared. Delimited names such as demo/Order retain their spelling.
-    return name.upper() if name.replace("$", "_").isidentifier() else name
+    # Core folds names that parse unquoted after a dot. Unlike x.from,
+    # x.select and x.not are not column references in sqlglot.
+    if not name.replace("$", "_").isidentifier():
+        return name
+    upper = name.upper()
+    return name if upper in {"SELECT", "NOT"} else upper
 
 
 def _mapping_qualifiers(model):

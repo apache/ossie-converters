@@ -341,7 +341,7 @@ def test_dataset_collision_precedes_keyless_mapping_warnings():
 
 
 def test_mapping_distinguishes_shared_keys_and_properties_across_datasets():
-    names = ("orders", "returns")
+    names = ("orders", "returns", "select", "NoT", "from")
     model = shared_key_model(names)
     ontology, mapping = build_ontology_documents(model)
     records = mapping["nonportable_extensions"][0]["data"]["concepts"]
@@ -349,7 +349,7 @@ def test_mapping_distinguishes_shared_keys_and_properties_across_datasets():
     assert len(mapping["concept_mappings"]) == len(names) + 1
     for cm in mapping["concept_mappings"]:
         dataset = by_concept[cm["concept"]]
-        qualifier = dataset.upper()
+        qualifier = dataset if dataset in ("select", "NoT") else dataset.upper()
         key = cm["object_mappings"][0]["referent_mappings"][0]
         value = cm["link_mappings"][0]["children"][0]["object_mapping"]
         assert key["expression"] == f'"{qualifier}"."ID"'
@@ -745,6 +745,11 @@ def test_new_type_edge_rejects_blank_namespace(context_pig):
     ("ID", "ID"),
     ("été", "ÉTÉ"),
     ("a$b", "A$B"),
+    ("select", "select"),
+    ("NoT", "NoT"),
+    ("from", "FROM"),
+    ("selected", "SELECTED"),
+    ("notice", "NOTICE"),
     ("x.id", "x.id"),
     ("a/b", "a/b"),
     ("two words", "two words"),
