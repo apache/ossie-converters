@@ -326,16 +326,27 @@ class MSIToOssieConverter:
                     )
                 )
 
-        # Only an unchanged generated family with a loss-free exported owner can
+        # Only an unchanged generated family with an exported owner and no other loss can
         # be folded away. Never suppress private-metric warnings: inlining an
         # expression cannot preserve visibility, filters, or every other consumer.
         exported = {metric.name for metric in ossie_metrics}
-        lossy = {issue.element_name for issue in issues}
+        # The owner inlines its helpers' filters and reports their FILTER_CASE_SEMANTICS_LOSS itself.
+        lossy = {
+            issue.element_name
+            for issue in issues
+            if issue.issue_type is not ConverterIssueType.FILTER_CASE_SEMANTICS_LOSS
+        }
         helpers = set()
         for owner, names in helper_families.items():
             if owner in exported and not ({owner, *names} & lossy):
                 helpers.update(names)
         ossie_metrics = [metric for metric in ossie_metrics if metric.name not in helpers]
+        issues = [
+            issue
+            for issue in issues
+            if issue.issue_type is not ConverterIssueType.FILTER_CASE_SEMANTICS_LOSS
+            or issue.element_name not in helpers
+        ]
 
         # Metric conversion can accumulate new fields. Copy the frozen datasets
         # that need those fields before exporting them.
