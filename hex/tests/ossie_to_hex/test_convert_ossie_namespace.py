@@ -392,3 +392,74 @@ def test_finalize_reports_allocation_failure_and_preserves_source(
         )
     ]
     assert source.model_dump() == before
+
+
+def test_dataset_metric_ids_are_local_to_the_owning_dataset(ctx: ExportContext) -> None:
+    orders = Quick.dataset(
+        "orders",
+        "public.orders",
+        [],
+        metrics=[Quick.metric("total", "Integer", "COUNT(*)")],
+    )
+    customers = Quick.dataset(
+        "customers",
+        "public.customers",
+        [],
+        metrics=[Quick.metric("total", "Integer", "COUNT(*)")],
+    )
+    sales = Quick.semantic_model("sales", [orders, customers], [], [])
+
+    initialize_hex_namespace(sales, ctx=ctx)
+    finalize_hex_namespace(sales, ctx=ctx)
+
+    assert ctx.hex_ids.for_dataset_metric("orders", "total") == "total"
+    assert ctx.hex_ids.for_dataset_metric("customers", "total") == "total"
+    assert not ctx.problems
+
+
+def test_assigned_metric_shares_ids_with_local_fields_and_metrics(
+    ctx: ExportContext,
+) -> None:
+    orders = Quick.dataset(
+        "orders",
+        "public.orders",
+        [("total_2", "Integer", "amount")],
+        metrics=[Quick.metric("total", "Integer", "SUM(total_2)")],
+    )
+    total = Quick.metric("total", "Integer", "MAX(orders.total_2)")
+    sales = Quick.semantic_model("sales", [orders], [total], [])
+
+    initialize_hex_namespace(sales, ctx=ctx)
+    assert ctx.hex_ids.for_dataset_metric("orders", "total") == "total"
+    assert ctx.hex_ids.for_model_metric("total") == "total"
+
+    ctx.assignment.set_for_model_metric(ModelMetricAssignment("total", "orders", None))
+    finalize_hex_namespace(sales, ctx=ctx)
+
+    assert ctx.hex_ids.for_field("orders", "total_2") == "total_2"
+    assert ctx.hex_ids.for_dataset_metric("orders", "total") == "total"
+    assert ctx.hex_ids.for_model_metric("total") == "total_3"
+    assert [(p.code, p.cause_path) for p in ctx.problems] == [
+        ("identifier-collision", ["metrics", "total"]),
+    ]
+
+
+def test_normalized_dataset_metric_collision_reports_its_source_path(
+    ctx: ExportContext,
+) -> None:
+    orders = Quick.dataset(
+        "orders",
+        "public.orders",
+        [("order_count", "Integer", "quantity")],
+        metrics=[Quick.metric("Order Count", "Integer", "COUNT(*)")],
+    )
+    sales = Quick.semantic_model("sales", [orders], [], [])
+
+    initialize_hex_namespace(sales, ctx=ctx)
+    finalize_hex_namespace(sales, ctx=ctx)
+
+    assert ctx.hex_ids.for_field("orders", "order_count") == "order_count"
+    assert ctx.hex_ids.for_dataset_metric("orders", "Order Count") == "order_count_2"
+    assert [(p.code, p.cause_path) for p in ctx.problems if p.code] == [
+        ("identifier-collision", ["datasets", "orders", "metrics", "Order Count"]),
+    ]

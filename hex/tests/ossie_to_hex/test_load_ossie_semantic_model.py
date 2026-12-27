@@ -126,3 +126,17 @@ def test_dropped_field_remains_declared(ctx: ExportContext) -> None:
 [ERROR] No usable expression: an OSSIE_SQL_2026 entry in nonportable_dialects is opaque, so the portable form must be the top-level sql
 Cause: ['datasets', 'orders', 'fields', 'amount', 'expression', 'nonportable_dialects']\
 """)
+
+
+def test_dropped_dataset_metric_remains_declared(ctx: ExportContext) -> None:
+    total = Quick.metric("total", "Integer", "SUM(missing)")
+    dataset = Quick.dataset("orders", "public.orders", [], metrics=[total])
+    sales = Quick.semantic_model("sales", [dataset], [], [])
+
+    result = load_ossie_semantic_model(sales, ctx=ctx)
+
+    assert result.datasets[0].metrics == []
+    assert ctx.ossie_namespace.has_dataset_metric("orders", "total")
+    assert problems_snapshot(ctx.problems, include_causes=True) == snapshot("""\
+[ERROR] Field 'missing' not declared in dataset 'orders'
+Cause: ['datasets', 'orders', 'metrics', 'total', 'expression', 'sql']""")

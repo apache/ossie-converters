@@ -19,7 +19,7 @@ from typing import Any
 
 from ossie import OssieCardinality, OssieRelationship
 
-from ..hex import HexEntityId, HexRelation, HexRelationType
+from ..hex import HexEntityId, HexRelation, HexRelationType, HexSql, hex_ref
 from ..ossie.namespace import AmbiguousReference
 from .context import (
     RELATIONSHIP_DIRECTIONS,
@@ -202,8 +202,10 @@ def _hex_join_sql(
     hex_relation_id: HexEntityId,
     local_ids: list[HexEntityId],
     remote_ids: list[HexEntityId],
-) -> str:
-    return " AND ".join(
-        f"${{{local}}} = ${{{hex_relation_id}.{remote}}}"
-        for local, remote in zip(local_ids, remote_ids, strict=True)
-    )
+) -> HexSql:
+    conditions: list[HexSql] = []
+    for local, remote in zip(local_ids, remote_ids, strict=True):
+        local_ref = hex_ref(local)
+        remote_ref = hex_ref(remote, relation_id=hex_relation_id)
+        conditions.append(f"{local_ref} = {remote_ref}")
+    return " AND ".join(conditions)

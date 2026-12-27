@@ -352,3 +352,59 @@ def test_declared_field_without_a_hex_id(ctx: ExportContext) -> None:
     assert problems_snapshot(ctx.problems) == snapshot(
         "[ERROR] Unable to resolve field bar.AMOUNT to a Hex ID"
     )
+
+
+def test_agg_and_field_references_share_the_declared_dataset(
+    ctx: ExportContext,
+) -> None:
+    ctx.ossie_namespace.add_dataset_metric("bar", "Total")
+    ctx.hex_ids.set_for_dataset_metric("bar", "Total", "total")
+    foo = Quick.metric("foo", "Integer", 'agg(BAR."TOTAL") + SUM(bar.baz)')
+
+    analysis = analyze_ossie_model_metric(foo, ctx=ctx)
+
+    assert analysis is not None
+    assert analysis.dataset_names == ("bar",)
+    assert not ctx.problems
+
+
+def test_agg_does_not_accept_a_field_or_a_model_metric(ctx: ExportContext) -> None:
+    field = Quick.metric("field", "Integer", "AGG(bar.baz)")
+    model_metric = Quick.metric("model_metric", "Integer", "AGG(bar.foo)")
+
+    result1 = analyze_ossie_model_metric(field, ctx=ctx)
+    result2 = analyze_ossie_model_metric(model_metric, ctx=ctx)
+
+    assert result1 is None
+    assert result2 is None
+    assert problems_snapshot(ctx.problems) == snapshot("""\
+[ERROR] Unable to resolve dataset metric bar.baz to a Hex ID
+
+[ERROR] Unable to resolve dataset metric bar.foo to a Hex ID\
+""")
+
+
+def test_invalid_agg_prevents_assignment(ctx: ExportContext) -> None:
+    foo = Quick.metric("foo", "Integer", "AGG(bar.baz + 1)")
+
+    analysis = analyze_ossie_model_metric(foo, ctx=ctx)
+
+    assert analysis is None
+    assert problems_snapshot(ctx.problems) == snapshot(
+        "[ERROR] Expected AGG(dataset.metric), got AGG(bar.baz + 1)"
+    )
+
+
+def test_vendor_agg_preserves_the_function_and_converts_the_field(
+    ctx: ExportContext,
+) -> None:
+    foo = Quick.metric("foo", "Integer", [("SNOWFLAKE", "AGG(bar.baz)")])
+    analysis = analyze_ossie_model_metric(foo, ctx=ctx)
+    ctx.analysis.set_for_model_metric(foo.name, analysis)
+
+    result = convert_ossie_model_metric(foo, ctx=ctx)
+
+    assert result is not None
+    measure, _ = result
+    assert measure.func_sql == snapshot("AGG(${baz})")
+    assert not ctx.problems
