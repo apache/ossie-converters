@@ -25,7 +25,7 @@ from ossie_sigma.ossie_to_sigma import OssieToSigmaConverter
 from ossie_sigma.sigma_to_ossie import SigmaToOssieConverter
 
 
-def _editable_keys(target="b-mass"):
+def _editable_keys(target="b-mass", *, unique_keys=None):
     def table(name):
         return {
             "id": f"table-{name}", "name": name, "kind": "table",
@@ -36,6 +36,8 @@ def _editable_keys(target="b-mass"):
         }
 
     a, b, c = map(table, "abc")
+    if unique_keys is not None:
+        a["uniqueKeys"] = unique_keys
     a["relationships"] = [{
         "id": "r", "name": "buyer", "targetElementId": "table-b",
         "keys": [{"sourceColumnId": "a-mass", "targetColumnId": target}],
@@ -62,6 +64,42 @@ def test_primary_key_edit_survives_the_native_snapshot(key):
     result = _export_keys(doc)
     assert result["a"].get("uniqueKeys") == ([f"a-{name}" for name in key] if key else None)
     assert result["b"]["uniqueKeys"] == ["b-mass"]
+
+
+@pytest.mark.parametrize("raw", [
+    ["missing"],
+    ["a-mass", "missing"],
+    ["missing", "a-mass"],
+])
+@pytest.mark.parametrize("legacy", [False, True])
+def test_unresolved_dataset_key_before_and_after_an_edit(raw, legacy):
+    doc = _editable_keys(unique_keys=raw)
+    ds = doc["datasets"][0]
+    assert not ds.get("primary_key")
+    if legacy:
+        # Earlier imports stored only the native IDs, with no modeled key to compare.
+        del ds["nonportable_extensions"][0]["data"]["imported_primary_key"]
+
+    assert _export_keys(doc)["a"]["uniqueKeys"] == raw
+    ds["primary_key"] = ["fee"]
+    result = _export_keys(doc)
+    assert result["a"]["uniqueKeys"] == (raw if legacy else ["a-fee"])
+    assert result["b"]["uniqueKeys"] == ["b-mass"]
+
+
+@pytest.mark.parametrize("edited", [None, ["fee"], ["fee", "mass"]])
+def test_legacy_dataset_key_can_be_edited_when_all_saved_ids_resolve(edited):
+    doc = _editable_keys(unique_keys=["a-mass", "a-fee"])
+    ds = doc["datasets"][0]
+    del ds["nonportable_extensions"][0]["data"]["imported_primary_key"]
+    assert _export_keys(doc)["a"]["uniqueKeys"] == ["a-mass", "a-fee"]
+    if edited:
+        ds["primary_key"] = edited
+    else:
+        del ds["primary_key"]
+    assert _export_keys(doc)["a"].get("uniqueKeys") == (
+        [f"a-{field}" for field in edited] if edited else None
+    )
 
 
 @pytest.mark.parametrize("left,right", [(True, False), (False, True), (True, True)])

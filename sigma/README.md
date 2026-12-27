@@ -248,9 +248,14 @@ original join when its endpoints are unchanged, even if name resolution failed.
 Import records the modeled primary key and both join endpoints alongside the
 original references. Editing or removing a primary key overrides its saved
 value. Editing a join endpoint rebuilds that side from the current fields and
-preserves the untouched side, including raw warehouse references. Documents
-from earlier versions can still be checked when every saved ID on that side
-matches a current field. Otherwise the original references are preserved.
+preserves the untouched side, including raw warehouse references.
+
+Earlier imports lack these snapshots. For a dataset key or one side of a join,
+edits apply only when every saved ID in that key or endpoint still resolves to
+a current field. Otherwise export preserves the entire original list. For example,
+if `missing` is unresolved in `uniqueKeys: [a-mass, missing]`, changing
+`primary_key` to `[fee]` in an older document still exports `[a-mass, missing]`.
+Re-importing the source before making that edit lets export use the new key.
 
 ### Stable ids
 
