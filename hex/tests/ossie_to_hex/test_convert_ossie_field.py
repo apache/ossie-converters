@@ -21,9 +21,11 @@ import pytest
 from inline_snapshot import snapshot
 from ossie import (
     OssieAIContextObject,
+    OssieDefaultAggregation,
     OssieDimension,
     OssieFieldExtendedMetadata,
     OssieNonportableExtension,
+    OssieTimeGranularity,
 )
 
 from ossie_hex.hex import HexDataType, HexVisibility
@@ -152,3 +154,33 @@ def test_converts_expression(ctx: ExportContext) -> None:
     assert result is not None
     assert result.expr_sql == snapshot("foo")
     assert not ctx.problems
+
+
+def test_warns_about_unsupported_field_metadata(ctx: ExportContext) -> None:
+    metadata = OssieFieldExtendedMetadata(
+        hidden=True,
+        group_labels=["Sales", "Orders"],
+        default_aggregation=OssieDefaultAggregation.MIN,
+        default_time_granularity=OssieTimeGranularity.MONTH,
+    )
+    foo = Quick.field(
+        "foo",
+        "Date",
+        "foo",
+        dimension=OssieDimension(is_time=True),
+        extended_metadata=metadata,
+    )
+
+    result = convert_ossie_field(foo, ctx=ctx)
+
+    assert result is not None
+    assert result.visibility == HexVisibility.INTERNAL
+    assert problems_snapshot(ctx.problems, include_causes=True) == snapshot("""\
+[WARNING] Not supported
+Cause: ['fields', 'foo', 'extended_metadata', 'group_labels']
+
+[WARNING] Not supported
+Cause: ['fields', 'foo', 'extended_metadata', 'default_aggregation']
+
+[WARNING] Not supported
+Cause: ['fields', 'foo', 'extended_metadata', 'default_time_granularity']""")
