@@ -447,15 +447,22 @@ def _part_first(node_type: type, name: str):
 
 
 def _parse_between_predicate(parser, this):
-    # Keep SQLGlot's modifier nodes for the unsupported-argument check.
-    if parser._match_texts({"SYMMETRIC", "ASYMMETRIC"}, advance=False):
-        return parser._parse_between(this)
-    # SQLGlot accepts a missing AND. Require it at the boundary so an
-    # AND inside a bound or a later predicate cannot stand in for it.
+    # Parse a value first. SQLGlot otherwise consumes the column in
+    # "BETWEEN asymmetric + 1 AND 5" as a modifier and drops the reference.
     low = parser._parse_bitwise()
+    symmetric = None
+    if (isinstance(low, exp.Column) and not low.table and not low.this.quoted
+            and low.name.upper() in {"SYMMETRIC", "ASYMMETRIC"}
+            and parser._curr.token_type != TokenType.AND):
+        # Preserve an actual modifier for the unsupported-argument diagnostic.
+        symmetric = low.name.upper() == "SYMMETRIC"
+        low = parser._parse_bitwise()
+    # SQLGlot can supply a missing AND. Require it at the bound itself.
     if not parser._match(TokenType.AND):
         raise sqlglot.errors.ParseError("BETWEEN needs AND between its bounds")
-    return parser.expression(exp.Between(this=this, low=low, high=parser._parse_bitwise()))
+    return parser.expression(exp.Between(
+        this=this, low=low, high=parser._parse_bitwise(), symmetric=symmetric,
+    ))
 
 
 def _build_date_trunc(args):
@@ -1226,6 +1233,9 @@ def _lower(node: exp.Expression, resolve: Resolver, log: IssueLog, *, object_ref
         return render("str1 || str2", [node.left, node.right])
 
     if isinstance(node, exp.Between):
+        # ASYMMETRIC is stored as False, which the generic argument check skips.
+        if node.args.get("symmetric") is not None:
+            raise _Refused("BETWEEN modifiers are outside the portable grammar")
         return render("BETWEEN", [node.this, node.args["low"], node.args["high"]])
 
     if isinstance(node, exp.In):

@@ -64,6 +64,12 @@ def test_a_simple_case_compares_its_subject_in_every_branch():
 
 @pytest.mark.parametrize("expr", [
     "x BETWEEN 1 5",
+    "x BETWEEN SYMMETRIC 1 5",
+    "x BETWEEN ASYMMETRIC 1 5",
+    "x NOT BETWEEN AsYmMeTrIc /* lower */ 1 5 AND flag",
+    "x BETWEEN asymmetric + 1 5 AND flag",
+    'x NOT BETWEEN "symmetric" 5 AND flag',
+    "x BETWEEN t.asymmetric 5 AND flag",
     "x NOT BETWEEN 1 5",
     "x between 1 /* AND */ 5",
     "x BETWEEN 1 5 AND y > 0",
@@ -81,6 +87,12 @@ def test_between_requires_its_own_separator(expr):
 
 
 @pytest.mark.parametrize("expr, expected", [
+    ("x BETWEEN asymmetric AND 5", "[D::x] between [D::asymmetric] and 5"),
+    ("x BETWEEN asymmetric + 1 AND 5", "[D::x] between ([D::asymmetric] + 1) and 5"),
+    ("x NOT BETWEEN SyMmEtRiC - 1 AND 5", "not ( [D::x] between ([D::SyMmEtRiC] - 1) and 5 )"),
+    ("x BETWEEN symmetric.low AND t.high", "[D::x] between [D::symmetric.low] and [D::t.high]"),
+    ('x BETWEEN "asymmetric" AND 5', '[D::x] between [D::"asymmetric"] and 5'),
+    ("x BETWEEN 'asymmetric' AND 'z'", "[D::x] between 'asymmetric' and 'z'"),
     ("x BETWEEN 1 AND 5", "[D::x] between 1 and 5"),
     ("x NOT BETWEEN 1 AND 5", "not ( [D::x] between 1 and 5 )"),
     ("x between -2 /* lower */ and 1 + 3", "[D::x] between (- 2) and (1 + 3)"),
@@ -91,6 +103,19 @@ def test_between_requires_its_own_separator(expr):
 ])
 def test_between_keeps_each_bound_and_the_outer_predicate(expr, expected):
     assert _lower(expr) == (expected, [])
+
+
+def test_between_does_not_discard_an_unresolved_lower_bound():
+    log = IssueLog()
+    out = lower_portable(
+        "x BETWEEN asymmetric + 1 AND 5",
+        lambda key: ("D", key) if key == "x" else None,
+        log, object_ref="metric:probe",
+    )
+    assert out is None
+    assert [(issue.code, issue.object_ref) for issue in log.issues] == [
+        ("TS-EXPR-ANSI-UNRESOLVED", "metric:probe"),
+    ]
 
 
 def test_a_vendor_function_is_looked_up_by_its_own_name():
@@ -306,6 +331,8 @@ def test_datediff_reads_its_dates_in_the_specifications_order():
         "SUM(AGG(s.m))",
         # An argument the specification does not have is refused, not dropped.
         "x BETWEEN SYMMETRIC 5 AND 1",
+        "x BETWEEN ASYMMETRIC 1 AND 5",
+        "x NOT BETWEEN aSyMmEtRiC /* gap */ NULL AND 5",
         "LENGTH(s, 'bytes')",
         "CONTAINS(s, 'a', 'b')",
         "LEFT(s, 2, 3)",
