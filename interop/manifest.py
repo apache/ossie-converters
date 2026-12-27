@@ -136,6 +136,7 @@ NATIVE_SHAPES = {
             "starburst",
             "wisdom",
             "semantic-view",
+            "fabric-semantic-view",
             "salesforce",
         ),
         "file",

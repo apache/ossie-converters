@@ -1,0 +1,89 @@
+# Licensed to the Apache Software Foundation (ASF) under one
+# or more contributor license agreements.  See the NOTICE file
+# distributed with this work for additional information
+# regarding copyright ownership.  The ASF licenses this file
+# to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance
+# with the License.  You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+
+# Synthetic example: a small retail view on invented tables. It is written in the
+# converter's own output style, so importing and exporting it gives the same text.
+version: 0.2.0.dev0
+name: retail
+description: Sales lines with their customers, products and dates.
+datasets:
+- name: sales
+  source: dbo.sales
+  description: One row per sales line.
+- name: customers
+  source: dbo.customers
+  description: One row per customer.
+- name: products
+  source: dbo.products
+- name: dates
+  source: calendar.dates
+  description: One row per day.
+relationships:
+- name: sales_to_customers
+  from: sales
+  to: customers
+  from_columns:
+  - customer_id
+  to_columns:
+  - customer_id
+- name: sales_to_products
+  from: sales
+  to: products
+  from_columns:
+  - product_id
+  to_columns:
+  - product_id
+- name: sales_to_dates
+  from: sales
+  to: dates
+  from_columns:
+  - order date
+  to_columns:
+  - date
+metrics:
+- name: Total Net Sales
+  description: Sales value after discounts.
+  expression:
+    dialects:
+    - dialect: DAX
+      expression: "SUM('sales'[net_amount])"
+- name: Order Count
+  expression:
+    dialects:
+    - dialect: DAX
+      expression: "DISTINCTCOUNTNOBLANK('sales'[order_id])"
+- name: Sales Lines
+  expression:
+    dialects:
+    - dialect: DAX
+      expression: "COUNTROWS('sales')"
+- name: Customer Count
+  expression:
+    dialects:
+    - dialect: DAX
+      expression: "COUNTROWS('customers')"
+- name: Average Order Value
+  expression:
+    dialects:
+    - dialect: DAX
+      expression: "DIVIDE([Total Net Sales], [Order Count])"
+- name: Products Sold
+  description: DISTINCTCOUNT counts a blank product as one; kept as DAX only.
+  expression:
+    dialects:
+    - dialect: DAX
+      expression: "DISTINCTCOUNT('sales'[product_id])"

@@ -80,6 +80,16 @@ converters:
     output: file
     fixtures:
       orders: interop/fixtures/dbt/semantic_manifest.json
+  fabric-semantic-view:
+    cwd: fabric-semantic-view
+    toolchain: uv
+    prepare: [uv, sync, --locked, --no-dev]
+    import: [uv, run, --no-sync, ossie-fabric-semantic-view, import, -i, '{input}', -o, '{output}']
+    export: [uv, run, --no-sync, ossie-fabric-semantic-view, export, -i, '{input}', -o, '{output}']
+    native_format: fabric-semantic-view
+    output: file
+    fixtures:
+      retail: fabric-semantic-view/tests/fixtures/retail/retail.semantic_view.yaml
   gooddata:
     cwd: gooddata
     toolchain: uv

@@ -45,6 +45,7 @@ updates:
       - "/cube"
       - "/databricks"
       - "/dbt"
+      - "/fabric-semantic-view"
       - "/gooddata"
       - "/honeydew"
       - "/interop"

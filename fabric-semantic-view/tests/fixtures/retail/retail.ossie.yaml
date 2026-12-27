@@ -1,0 +1,128 @@
+# Licensed to the Apache Software Foundation (ASF) under one
+# or more contributor license agreements.  See the NOTICE file
+# distributed with this work for additional information
+# regarding copyright ownership.  The ASF licenses this file
+# to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance
+# with the License.  You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+
+# Expected import of retail.semantic_view.yaml.
+version: 0.3.0.dev0
+name: retail
+description: Sales lines with their customers, products and dates.
+datasets:
+- name: sales
+  source: dbo.sales
+  description: One row per sales line.
+  fields:
+  - name: customer_id
+    expression:
+      sql: customer_id
+  - name: product_id
+    expression:
+      sql: product_id
+  - name: order date
+    expression:
+      sql: '"order date"'
+  - name: net_amount
+    expression:
+      sql: net_amount
+  - name: order_id
+    expression:
+      sql: order_id
+  metrics:
+  - name: Total Net Sales
+    expression:
+      sql: SUM(net_amount)
+      nonportable_dialects:
+      - dialect: DAX
+        expression: SUM('sales'[net_amount])
+    description: Sales value after discounts.
+  - name: Order Count
+    expression:
+      sql: COUNT(DISTINCT order_id)
+      nonportable_dialects:
+      - dialect: DAX
+        expression: DISTINCTCOUNTNOBLANK('sales'[order_id])
+  - name: Sales Lines
+    expression:
+      sql: COUNT(*)
+      nonportable_dialects:
+      - dialect: DAX
+        expression: COUNTROWS('sales')
+- name: customers
+  source: dbo.customers
+  primary_key:
+  - customer_id
+  description: One row per customer.
+  fields:
+  - name: customer_id
+    expression:
+      sql: customer_id
+  metrics:
+  - name: Customer Count
+    expression:
+      sql: COUNT(*)
+      nonportable_dialects:
+      - dialect: DAX
+        expression: COUNTROWS('customers')
+- name: products
+  source: dbo.products
+  primary_key:
+  - product_id
+  fields:
+  - name: product_id
+    expression:
+      sql: product_id
+- name: dates
+  source: calendar.dates
+  primary_key:
+  - date
+  description: One row per day.
+  fields:
+  - name: date
+    expression:
+      sql: '"date"'
+relationships:
+- name: sales_to_customers
+  from: sales
+  to: customers
+  from_columns:
+  - customer_id
+  to_columns:
+  - customer_id
+- name: sales_to_products
+  from: sales
+  to: products
+  from_columns:
+  - product_id
+  to_columns:
+  - product_id
+- name: sales_to_dates
+  from: sales
+  to: dates
+  from_columns:
+  - order date
+  to_columns:
+  - date
+metrics:
+- name: Average Order Value
+  expression:
+    nonportable_dialects:
+    - dialect: DAX
+      expression: DIVIDE([Total Net Sales], [Order Count])
+- name: Products Sold
+  expression:
+    nonportable_dialects:
+    - dialect: DAX
+      expression: DISTINCTCOUNT('sales'[product_id])
+  description: DISTINCTCOUNT counts a blank product as one; kept as DAX only.

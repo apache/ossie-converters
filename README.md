@@ -141,6 +141,8 @@ The Ossie specification currently defines extensions for the following vendors:
 
 [`wisdom-semantic-view`](wisdom-semantic-view/README.md) is a separate, fixture-scoped bridge. It reads Snowflake semantic-view YAML, writes one Ossie document and a Wisdom domain-export JSON (format `1.0`), and reverses that path. It keeps metric synonyms and `module_custom_instructions.sql_generation`. The general-purpose [`snowflake`](snowflake/README.md) converter handles Cortex Analyst YAML ↔ Ossie; the Wisdom bridge adds its fixture-specific mapping and enrichment workflow. The [`wisdom`](wisdom/README.md) spoke converts domain-export JSON but drops synonyms and field or metric `ai_context`.
 
+[`fabric-semantic-view`](fabric-semantic-view/README.md) converts Microsoft Fabric semantic views (lakehouse YAML in Fabric's `0.2.0.dev0` dialect, which Fabric publishes as a Direct Lake semantic model) to and from Ossie. It writes no `nonportable_extensions` of its own and is separate from the Power BI semantic model converter in [`microsoft`](microsoft/README.md).
+
 Each vendor may define non-portable extensions (via the `nonportable_extensions` field in the Ossie spec) to carry vendor-specific metadata that does not have an equivalent in the core specification.
 
 ## Mapping Core Constructs

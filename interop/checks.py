@@ -206,6 +206,12 @@ def _additional_members(data, native_format):
     """
     if native_format == "omni":
         return len(data.get("dimensions") or {}) + len(data.get("measures") or {})
+    if native_format == "fabric-semantic-view":
+        # A Fabric semantic view declares no columns (Fabric reads them from the
+        # lakehouse tables); its members are datasets, relationships and metrics.
+        return sum(
+            len(data.get(key) or []) for key in ("datasets", "relationships", "metrics")
+        )
     if native_format == "atlan":
         # A registry export lists metric records; each carries its definition's formula.
         return sum(

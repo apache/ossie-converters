@@ -1,0 +1,86 @@
+# Licensed to the Apache Software Foundation (ASF) under one
+# or more contributor license agreements.  See the NOTICE file
+# distributed with this work for additional information
+# regarding copyright ownership.  The ASF licenses this file
+# to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance
+# with the License.  You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+
+# Expected export of orders.ossie.yaml.
+version: 0.2.0.dev0
+name: orders
+description: Orders, their lines, customers, products and shipments.
+datasets:
+- name: order_lines
+  source: sales.order_lines
+  description: One row per order line.
+- name: orders
+  source: sales.orders
+- name: customers
+  source: dbo.customers
+- name: products
+  source: sales.products
+- name: shipments
+  source: sales.shipments
+relationships:
+- name: lines_to_orders
+  from: order_lines
+  to: orders
+  from_columns:
+  - order_id
+  to_columns:
+  - order_id
+- name: customers_to_orders
+  from: orders
+  to: customers
+  from_columns:
+  - customer_id
+  to_columns:
+  - customer_id
+- name: lines_to_products
+  from: order_lines
+  to: products
+  from_columns:
+  - product_id
+  to_columns:
+  - product_id
+metrics:
+- name: revenue
+  expression:
+    dialects:
+    - dialect: DAX
+      expression: "SUM('order_lines'[amount])"
+- name: line_count
+  expression:
+    dialects:
+    - dialect: DAX
+      expression: "COUNTROWS('order_lines')"
+- name: average_quantity
+  expression:
+    dialects:
+    - dialect: DAX
+      expression: "AVERAGE('order_lines'[quantity])"
+- name: total_revenue
+  expression:
+    dialects:
+    - dialect: DAX
+      expression: "SUM('order_lines'[amount])"
+- name: distinct_buyers
+  expression:
+    dialects:
+    - dialect: DAX
+      expression: "DISTINCTCOUNTNOBLANK('orders'[customer_id])"
+- name: revenue_share
+  expression:
+    dialects:
+    - dialect: DAX
+      expression: "DIVIDE([revenue], CALCULATE([revenue], ALL('order_lines')))"
