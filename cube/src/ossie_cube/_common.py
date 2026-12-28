@@ -1304,9 +1304,11 @@ def parse_source(source, dataset_name):
     into catalog/schema/table is needed -- unlike Omni, Cube has no separate
     `schema` key, which also means a bare one-part table name is fine.
     """
-    if not source or not str(source).strip():
+    if source is None or (isinstance(source, str) and not source.strip()):
         raise ConversionError(f"Dataset '{dataset_name}': missing/empty 'source'")
-    s = str(source).strip()
+    if not isinstance(source, str):
+        raise ConversionError(f"Dataset {dataset_name!r} requires a source string for Cube export")
+    s = source.strip()
     # Leading comments and parentheses are not part of the query's first keyword:
     # `/* note */ SELECT ...` and `(SELECT ...)` are subqueries too, and would break
     # Cube's compile if emitted as a table reference. The query itself is only trimmed.
