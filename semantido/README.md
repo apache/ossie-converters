@@ -63,7 +63,7 @@ Generating a module requires a string `source` for each dataset. A structured ta
 | semantido                                 | Ossie                             | Notes                                                |
 |-------------------------------------------|-----------------------------------|------------------------------------------------------|
 | decorated table                           | `datasets[]`                      | `source` from schema-qualified table name; reverse re-parses `source` into table + schema |
-| column                                    | `fields[]`                        | expression emitted as `ANSI_SQL` column reference    |
+| column                                    | `fields[]`                        | simple lowercase names stay bare in `ANSI_SQL`. Keywords, case-sensitive names and special characters use double quotes    |
 | column SQL type                           | field `datatype` + `data_type` extension | portable logical type (`String`, `Integer`, …) set on `datatype`; exact SQL type kept in the extension for a lossless round-trip |
 | `description` / `<col>_description`       | `description`                     |                                                      |
 | `business_context`, `application_context` | dataset `ai_context.instructions` |                                                      |
