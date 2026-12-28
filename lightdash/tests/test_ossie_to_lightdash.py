@@ -2345,3 +2345,46 @@ def test_postgres_dateadd_dataset_scoped_metric_uses_local_field_type():
     model = OssieToLightdashConverter(OssieDialect.POSTGRES).convert_models(doc).output[0]
     sql = model["metrics"]["latest"]["sql"]
     assert "INTERVAL '1 MONTH'" in sql and " AS DATE)" in sql
+
+
+@pytest.mark.parametrize("other", ["DateTime", "DateTimeTz", "String", "Date", None])
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("spelling", ["created_at", "CREATED_AT", '"created_at"'])
+def test_postgres_dateadd_shared_source(other, reverse, spelling):
+    fields = [
+        {"name": "created_on", "datatype": "Date", "expression": {"sql": " created_at "}, "dimension": {}},
+        {"name": "created_ts", "datatype": other, "expression": {"sql": spelling}, "dimension": {}},
+        {"name": "next_ts", "datatype": "DateTime", "dimension": {},
+         "expression": {"sql": "DATEADD(day, 1, created_at)"}},
+    ]
+    doc = OssieSemanticModel.model_validate({
+        "version": "0.3.0.dev0", "name": "orders",
+        "datasets": [{"name": "events", "source": "public.events", "fields": fields[::-1] if reverse else fields}],
+        "metrics": [{"name": "latest", "expression": {"sql": "MAX(events.next_ts)"}}],
+    })
+    export = OssieToLightdashConverter(OssieDialect.POSTGRES)
+    model = export.convert_models(doc).output[0]
+    dbt = export.convert(doc).output["models"][0]
+    for sql in (
+        next(d["sql"] for d in model["dimensions"] if d["name"] == "next_ts"),
+        _column(dbt, "next_ts")["meta"]["dimension"]["sql"],
+    ):
+        assert "created_at" in sql and "INTERVAL '1 DAY'" in sql
+        assert (" AS DATE)" in sql) == (other in ("Date", None))
+
+
+def test_postgres_dateadd_preserves_quoted_case():
+    sql = 'DATEADD(day, 1, D) = DATEADD(day, 1, "D")'
+    result = _export_date_part_dimension({"sql": sql}, OssieDialect.POSTGRES)
+    left, right = result.split(" = ")
+    assert " AS DATE)" in left and " AS DATE)" not in right
+    assert '(D)' in left and '("D")' in right
+
+
+@pytest.mark.parametrize("operand", ["d", "D", "events.d", "events.D"])
+def test_postgres_dateadd_single_dataset_metric(operand):
+    doc = _date_part_document({"sql": "1"})
+    metric = OssieMetric(name="latest", expression=OssieExpression(sql=f"MAX(DATEADD(day, 1, {operand}))"))
+    doc = doc.model_copy(update={"metrics": [metric]})
+    model = OssieToLightdashConverter(OssieDialect.POSTGRES).convert_models(doc).output[0]
+    assert " AS DATE)" in model["metrics"]["latest"]["sql"]

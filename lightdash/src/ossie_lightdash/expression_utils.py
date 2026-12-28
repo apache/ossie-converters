@@ -115,6 +115,15 @@ _POSTGRES_INTERVALS = {
 }
 
 
+def postgres_date_key(sql: str) -> str:
+    """Fold simple unquoted PostgreSQL names only. Preserve string literals and quoted case."""
+    sql = sql.strip()
+    parts = sql.split(".")
+    if all(re.fullmatch(r'[A-Za-z_][A-Za-z0-9_$]*|"[a-z_][a-z0-9_$]*"', part) for part in parts):
+        return ".".join(part.strip('"').lower() for part in parts)
+    return sql
+
+
 def postgres_dateadd_sql(sql: str, date_inputs: frozenset[str] = frozenset()) -> str:
     """Rewrite portable DATEADD without rendering unrelated SQL through another dialect."""
     if "dateadd" not in sql.lower():
@@ -161,7 +170,7 @@ def postgres_dateadd_sql(sql: str, date_inputs: frozenset[str] = frozenset()) ->
             end = tokens[hi].end + 1
             operand = sql[start:end]
             calendar_unit = part not in {"HOUR", "MINUTE", "SECOND"}
-            is_date = (start, end) in date_calls or operand in date_inputs
+            is_date = (start, end) in date_calls or postgres_date_key(operand) in date_inputs
             if calendar_unit and not is_date:
                 # A typed literal or an explicit cast is also unambiguous.
                 try:

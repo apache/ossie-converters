@@ -30,7 +30,7 @@ definition derived from Ossie.
 """
 
 import re
-from typing import Any, Callable, Dict, List, Optional, Set, Tuple
+from typing import Any, Callable, Dict, Iterable, List, Optional, Set, Tuple
 
 from sqlglot.errors import SqlglotError
 
@@ -56,6 +56,7 @@ from ossie_lightdash.expression_utils import (
     parse_aggregation,
     postgres_date_part_sql,
     postgres_dateadd_sql,
+    postgres_date_key,
     qualifier_of,
     qualify_bare_columns,
     postgres_division_sql,
@@ -338,11 +339,7 @@ class OssieToLightdashConverter:
             model_name_by_dataset[dataset.name] = name
 
         date_sources = {
-            ds.name: frozenset(
-                f.expression.sql.strip() for f in ds.fields or []
-                if f.datatype == OssieDataType.DATE and f.expression.sql
-            )
-            for ds in datasets
+            ds.name: _date_inputs((f.expression.sql, f.datatype) for f in ds.fields or []) for ds in datasets
         }
         # An omitted dimension cannot be referenced by a generated join or key.
         field_sql = {
@@ -446,10 +443,11 @@ class OssieToLightdashConverter:
             models_by_dataset[dataset.name] = model
             columns_by_dataset[dataset.name] = columns
 
-        model_dates = frozenset(
-            f"{ds.name}.{f.name}" for ds in datasets for f in ds.fields or []
-            if f.datatype == OssieDataType.DATE
+        model_dates = _date_inputs(
+            (f"{ds.name}.{field.name}", field.datatype) for ds in datasets for field in ds.fields or []
         )
+        if len(datasets) == 1:
+            model_dates |= _date_inputs((f.name, f.datatype) for f in datasets[0].fields or [])
         for metric in semantic_model.metrics or []:
             self._convert_metric(
                 metric,
@@ -465,7 +463,7 @@ class OssieToLightdashConverter:
         # A dataset-scoped metric (`datasets[].metrics`) belongs to its
         # dataset and names that dataset's fields unqualified.
         for dataset in datasets:
-            local_dates = frozenset(f.name for f in dataset.fields or [] if f.datatype == OssieDataType.DATE)
+            local_dates = _date_inputs((f.name, f.datatype) for f in dataset.fields or [])
             for metric in dataset.metrics or []:
                 self._convert_metric(
                     metric,
@@ -904,3 +902,18 @@ class OssieToLightdashConverter:
             ):
                 return name
         return None
+
+
+def _date_inputs(inputs: Iterable[tuple[str | None, OssieDataType | None]]) -> frozenset[str]:
+    """A shared source is a date only when all its declared types agree."""
+    dates: set[str] = set()
+    other: set[str] = set()
+    for sql, datatype in inputs:
+        if datatype is None or not sql:
+            continue
+        key = postgres_date_key(sql)
+        if datatype == OssieDataType.DATE:
+            dates.add(key)
+        else:
+            other.add(key)
+    return frozenset(dates - other)
