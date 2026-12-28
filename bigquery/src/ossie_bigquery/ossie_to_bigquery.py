@@ -76,6 +76,28 @@ def _table(value, context):
     return table.sql(dialect="bigquery", identify=True)
 
 
+def _table_source(value, context):
+    if isinstance(value, dict):
+        if value.get("kind") != "table":
+            raise OssieConversionError(f"{context}: unsupported source kind")
+        if value.keys() - {"kind", "identifier"}:
+            raise OssieConversionError(
+                f"{context}: unsupported table source properties"
+            )
+        parts = _require_name_list(value, "identifier", context)
+        if not 1 <= len(parts) <= 3:
+            raise OssieConversionError(
+                f"{context}: BigQuery requires one to three table name parts"
+            )
+        # Do not reinterpret a literal dot as a BigQuery path separator.
+        if any("." in part for part in parts):
+            raise OssieConversionError(
+                f"{context}: literal dots in table name parts are unsupported"
+            )
+        value = ".".join(map(_identifier, parts))
+    return _table(value, context)
+
+
 def _warn_unrepresented(entity, supported, context):
     dropped = [
         key
@@ -384,7 +406,7 @@ def _node(dataset, reserved_names):
     _require_mapping(dataset, "Dataset")
     name = _name(dataset.get("name"), "Dataset name")
     context = f"Dataset '{name}'"
-    source = _table(dataset.get("source"), context + " source")
+    source = _table_source(dataset.get("source"), context + " source")
     fields = {}
     properties = []
     for item in _require_list(dataset, "fields", context):

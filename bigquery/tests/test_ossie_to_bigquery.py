@@ -367,7 +367,14 @@ def test_official_fixture_reimports_without_metric_loss():
     assert len(result["relationships"]) == len(imported["relationships"])
 
 
-def test_export_cli_and_reimport_cli(model, tmp_path):
+@pytest.mark.parametrize("structured", [False, True])
+def test_export_cli_and_reimport_cli(model, tmp_path, structured):
+    if structured:
+        for dataset in model["datasets"]:
+            dataset["source"] = {
+                "kind": "table",
+                "identifier": ["retail", dataset["name"]],
+            }
     source = tmp_path / "sales.yaml"
     graph = tmp_path / "sales.sql"
     result = tmp_path / "roundtrip.yaml"
@@ -779,6 +786,75 @@ def test_resource_table_sources_are_normalized(model):
         "bigquery.googleapis.com/projects/my-project/datasets/retail/tables/Sales"
     )
     assert "`my-project`.`retail`.`Sales`" in _export(model)
+
+
+@pytest.mark.parametrize(
+    "parts",
+    [
+        ["Sales"],
+        ["retail", "Sales"],
+        ["my-project", "retail", "Sales"],
+        ["retail", "GROUP"],
+        ["retail", "Sales 2026"],
+        ["retail", "売上"],
+        ["retail", " Sales "],
+    ],
+)
+def test_structured_table_sources_match_string_sources(model, parts):
+    dataset = model["datasets"][0]
+    dataset["source"] = ".".join(f"`{part}`" for part in parts)
+    expected = _export(model)
+    dataset["source"] = {"kind": "table", "identifier": parts}
+    original = deepcopy(model)
+    ddl = _export(model)
+    assert ddl == expected
+    # The owner table is used for both its node and the relationship edge.
+    assert ddl.count(".".join(f"`{part}`" for part in parts) + " AS ") == 2
+    result = _round_trip(model)
+    assert result["datasets"][0]["source"] == ".".join(f"`{part}`" for part in parts)
+    assert _metric_sql(result) == "SUM(amount)"
+    assert result["relationships"][0]["from"] == "Sales"
+    assert result["relationships"][0]["to"] == "Customers"
+    assert model == original
+
+
+@pytest.mark.parametrize(
+    "source,reason",
+    [
+        ({}, "unsupported source kind"),
+        ({"kind": "query", "identifier": ["Sales"]}, "unsupported source kind"),
+        ({"kind": "TABLE", "identifier": ["Sales"]}, "unsupported source kind"),
+        ({"kind": ["table"]}, "unsupported source kind"),
+        ({"kind": "table"}, "one to three"),
+        ({"kind": "table", "identifier": None}, "one to three"),
+        ({"kind": "table", "identifier": []}, "one to three"),
+        ({"kind": "table", "identifier": "retail.Sales"}, "must be a list"),
+        ({"kind": "table", "identifier": {}}, "must be a list"),
+        ({"kind": "table", "identifier": [""]}, "non-empty strings"),
+        ({"kind": "table", "identifier": ["retail", None]}, "non-empty strings"),
+        ({"kind": "table", "identifier": [1]}, "non-empty strings"),
+        ({"kind": "table", "identifier": [True]}, "non-empty strings"),
+        ({"kind": "table", "identifier": [["Sales"]]}, "non-empty strings"),
+        ({"kind": "table", "identifier": ["a", "b", "c", "d"]}, "one to three"),
+        ({"kind": "table", "identifier": ["retail.Sales"]}, "literal dots"),
+        ({"kind": "table", "identifier": ["retail", "Sales.2026"]}, "literal dots"),
+        (
+            {"kind": "table", "identifier": ["Sales"], "query": "SELECT 1"},
+            "unsupported table source properties",
+        ),
+    ],
+)
+def test_invalid_structured_table_sources_are_errors(model, source, reason):
+    model["datasets"][0]["source"] = source
+    with pytest.raises(
+        OssieConversionError, match="Dataset 'Sales' source:.*" + reason
+    ):
+        _export(model)
+
+
+def test_graph_name_still_requires_a_string(model):
+    with pytest.raises(OssieConversionError, match="Graph name:.*physical table"):
+        _export(model, graph_name={"kind": "table", "identifier": ["Graph"]})
 
 
 def test_or_replace_is_opt_in(model):

@@ -229,6 +229,29 @@ def check_single_dataset_root_metrics_preserve_their_owner(name, offset, dialect
     assert _export(_import(normalized)) == normalized
 
 
+@CHECKS
+@given(
+    parts=st.lists(
+        st.text(alphabet="abcXYZ012_- 日本語", min_size=1, max_size=12),
+        min_size=1,
+        max_size=3,
+    )
+)
+def check_structured_sources_preserve_table_identity(parts):
+    model = _model()
+    quoted = ".".join(f"`{part}`" for part in parts)
+    model["datasets"][0]["source"] = quoted
+    expected = _export(model)
+    model["datasets"][0]["source"] = {"kind": "table", "identifier": parts}
+    original = deepcopy(model)
+    assert _export(model) == expected
+    result = _import(expected)
+    assert result["datasets"][0]["source"] == quoted
+    normalized = _export(result)
+    assert _export(_import(normalized)) == normalized
+    assert model == original
+
+
 if __name__ == "__main__":
     for check in [
         check_input_names_and_round_trip_fixed_point,
@@ -236,6 +259,7 @@ if __name__ == "__main__":
         check_relationship_direction_survives_round_trips,
         check_graph_wide_measure_collisions_are_rejected,
         check_single_dataset_root_metrics_preserve_their_owner,
+        check_structured_sources_preserve_table_identity,
     ]:
         check()
         print(f"PASS: {check.__name__} (300 generated examples)")
