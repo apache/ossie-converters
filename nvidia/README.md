@@ -82,6 +82,10 @@ across datasets raise an error naming the model metric.
 | Metric | Custom analysis |
 | Relationship | Join and foreign keys, from the many side; one join per pair of tables |
 
+When a table references itself, its own key identifies each object in the
+ontology. For example, a hierarchy can use `(tenant_id, node_id)` for the node
+and `(tenant_id, parent_id)` for the parent link. Both use the same tenant.
+
 When you change the single join key between two datasets on a round trip,
 the converter updates the metric join if the stored SQL matches the query
 it generated for the original key. It preserves a native `WHERE` filter when
