@@ -80,6 +80,9 @@ Conversion issues (e.g. dropped CONVERSION or PRIVATE metrics) are printed as wa
 ossie-dbt ossie-to-msi -i semantic_model.yaml -o semantic_manifest.json
 ```
 
+If the Ossie input fails validation, the command reports the file and the
+first error on stderr and exits with status 1 without writing the output.
+
 By default, the exporter writes the full manifest even when it warns that a
 model lost its primary entity. MetricFlow may then reject the whole manifest.
 
