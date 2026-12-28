@@ -2193,12 +2193,9 @@ def _build_source_column_index(
     `cust` over the source column `customer_name`, and then the two
     namespaces disagree about every key.
 
-    Built from the already-built documents rather than re-derived from the
-    fields, for the reason `_field_physical_display_name` gives for not
-    calling `_physical_identity` a second time -- `build_table` has already
-    classified each of these fields against the real log, so a second pass
-    would either repeat its findings or need a throwaway log that swallows
-    them. The built column states the answer outright, as `db_column_name`
+    Read the emitted documents so the index uses the names allocated by
+    `_physical_fields` without repeating diagnostics. The built column gives
+    the source directly as `db_column_name`
     for a Table and `sql_output_column` for a SQL View.
     """
     index: dict[str, tuple[str, str]] = {}
