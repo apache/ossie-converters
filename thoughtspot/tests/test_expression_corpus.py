@@ -294,6 +294,7 @@ def test_the_corpus_is_present_and_the_expected_size():
         (80, 35, 13),  # IN list cases in apache/ossie#1055
         (94, 67, 13),  # apache/ossie@7a4b084
         (95, 75, 13),  # Window frame bounds in apache/ossie#1154
+        (95, 88, 13),  # apache/ossie@8a02c2f (#1168, #1170, #1174)
     }
 
 
