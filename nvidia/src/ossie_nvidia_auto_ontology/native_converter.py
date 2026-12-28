@@ -446,6 +446,11 @@ def convert_ossie_to_auto_ontology(
             "represents": [table_ids[name]],
             "columns_attributes": [],
         }
+        # Auto Ontology clears fallback status when a description is edited.
+        if term["description"] == (preserved_term.get("description") or ""):
+            for key in ("generation_status", "generation_note"):
+                if key in preserved_term:
+                    term[key] = preserved_term[key]
         for field, source_column in context["simple_fields"]:
             field_name = str(field["name"])
             preserved_attr = preserved["column_attributes"].get(

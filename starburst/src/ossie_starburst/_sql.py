@@ -150,6 +150,8 @@ def select_expression(expression):
 
 def check_portable(expression):
     for node in expression.walk():
+        if isinstance(node, exp.Bracket):
+            raise ConversionError("subscripts need an explicit TRINO expression")
         if isinstance(node, (exp.Div, exp.IntDiv)):
             raise ConversionError(
                 "portable division needs an explicit TRINO expression"

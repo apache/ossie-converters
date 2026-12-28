@@ -212,6 +212,8 @@ def _model_name_for(dataset: OssieDataset) -> str:
     Raises:
         ValueError: If neither forms a valid model name.
     """
+    if not isinstance(dataset.source, str):
+        raise ValueError(f"Dataset {dataset.name!r} requires a source string for Lightdash export")
     source = dataset.source.strip()
     # BigQuery can quote the whole project.dataset.table path with backticks.
     if re.fullmatch(r"`[A-Za-z_][A-Za-z0-9_-]*(?:\.[A-Za-z_][A-Za-z0-9_]*)+`", source):

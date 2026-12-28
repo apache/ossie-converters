@@ -420,12 +420,17 @@ def test_a_physical_only_relationship_gains_no_join_or_semantic_fk() -> None:
 
 def test_relationship_records_survive_a_native_cycle_unchanged() -> None:
     native = yaml.safe_load(_auto_ontology_yaml())
-
-    restored = yaml.safe_load(
-        convert_ossie_to_auto_ontology(
-            convert_auto_ontology_to_ossie(_auto_ontology_yaml())
-        )
+    native["semantic_layer"]["semantic_fks"][0].update(
+        use_in_join_paths=False,
+        method="value_confirmed",
+        containment=0.99,
+        vector_distance=0.04,
+        join_verified=False,
+        rationale="Pending review",
     )
+
+    model = convert_auto_ontology_to_ossie(yaml.safe_dump(native))
+    restored = yaml.safe_load(convert_ossie_to_auto_ontology(model))
 
     assert restored["data_layer"]["joins"] == native["data_layer"]["joins"]
     assert (
@@ -1869,6 +1874,39 @@ def test_display_names_become_identifiers_and_come_back() -> None:
     restored = yaml.safe_load(convert_ossie_to_auto_ontology(ossie))
     assert restored["semantic_layer"] == native["semantic_layer"]
     assert restored["data_layer"] == native["data_layer"]
+
+
+def test_round_trip_keeps_term_generation_status_and_note() -> None:
+    native = yaml.safe_load(_auto_ontology_yaml())
+    _term(native, "orders").update(
+        generation_status="fallback",
+        generation_note="the model returned no structured result",
+    )
+    _term(native, "customers").update(generation_status="generated", generation_note=None)
+
+    model = convert_auto_ontology_to_ossie(yaml.safe_dump(native))
+    restored = yaml.safe_load(convert_ossie_to_auto_ontology(model))
+
+    for name in ("orders", "customers"):
+        assert _term(restored, name) == _term(native, name)
+
+
+@pytest.mark.parametrize("description", ["Completed purchases", ""])
+def test_edited_description_does_not_restore_a_placeholder_status(description: str) -> None:
+    native = yaml.safe_load(_auto_ontology_yaml())
+    _term(native, "orders").update(
+        generation_status="fallback", generation_note="no candidate columns"
+    )
+    model = yaml.safe_load(convert_auto_ontology_to_ossie(yaml.safe_dump(native)))
+    orders = next(item for item in model["datasets"] if item["name"] == "orders")
+    orders["description"] = description
+
+    restored = yaml.safe_load(convert_ossie_to_auto_ontology(yaml.safe_dump(model)))
+    term = _term(restored, "orders")
+
+    assert term["description"] == description
+    assert term.get("generation_status", "generated") == "generated"
+    assert term.get("generation_note") is None
 
 
 def test_keys_and_relationships_name_the_fields_that_read_them() -> None:

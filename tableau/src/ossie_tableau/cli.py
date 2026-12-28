@@ -111,7 +111,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "to-tds":
         import yaml
         from ossie.models import OssieSemanticModel
-        from .tds_writer import write_tds
+        from .tds_writer import UnsupportedSourceError, write_tds
         doc = OssieSemanticModel.model_validate(yaml.safe_load(Path(args.ossie_yaml).read_text()))
         wh = WAREHOUSES[args.warehouse_type]
         saved = _saved_connection(doc, wh)
@@ -126,9 +126,13 @@ def main(argv: list[str] | None = None) -> int:
             extra["EXECCATALOG"] = args.project or saved.get("EXECCATALOG", "") or db
             extra["project"] = db or saved.get("project", "")
             extra["authentication"] = saved.get("authentication", "")
-        res = write_tds(doc, Connection(wh, server, db, args.schema or saved.get("schema", ""),
-                                        args.role or saved.get("service", ""),
-                                        args.username or saved.get("username", ""), extra=extra))
+        conn = Connection(wh, server, db, args.schema or saved.get("schema", ""),
+                          args.role or saved.get("service", ""),
+                          args.username or saved.get("username", ""), extra=extra)
+        try:
+            res = write_tds(doc, conn)
+        except UnsupportedSourceError as error:
+            ap.error(str(error))
         stem = _tds_stem(Path(args.ossie_yaml).name)
         (out / f"{stem}.tds").write_text(res.xml)
         (out / f"{stem}.tds.loss.json").write_text(json.dumps([dataclasses.asdict(x) for x in res.losses], indent=2))

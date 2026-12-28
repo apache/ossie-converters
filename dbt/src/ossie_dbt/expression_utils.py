@@ -468,6 +468,61 @@ def _is_scalar_expression(node: exp.Expression) -> bool:
 # SQLGlot's Snowflake reader understands Ossie's unit-first DATEADD and DATEDIFF.
 PORTABLE_SQL_READER = "snowflake"
 
+
+def postgres_datediff_sql(sql: str) -> str:
+    """Render portable DATEDIFF before the PostgreSQL reader can treat its unit as a column."""
+    if "datediff" not in sql.lower():
+        return sql
+    try:
+        tokens = sqlglot.tokenize(sql, read=PORTABLE_SQL_READER)
+    except sqlglot.errors.TokenError:
+        return sql
+
+    # Rewrite just the calls. Re-rendering the entire expression also changes
+    # surrounding divisions, quoted function names and unrelated date parts.
+    stack: list[list[int]] = []
+    spans = []
+    for i, token in enumerate(tokens):
+        if token.token_type == TokenType.L_PAREN:
+            stack.append([i])
+        elif token.token_type == TokenType.COMMA and stack:
+            stack[-1].append(i)
+        elif token.token_type == TokenType.R_PAREN and stack:
+            args = stack.pop()
+            if len(args) != 3:
+                continue
+            left, comma, _ = args
+            if not left or comma != left + 2 or (left >= 2 and tokens[left - 2].token_type == TokenType.DOT):
+                continue
+            name, unit = tokens[left - 1], tokens[left + 1]
+            if sql[name.start:name.end + 1].upper() != "DATEDIFF":
+                continue
+            if sql[unit.start:unit.end + 1].upper() not in {
+                "YEAR", "QUARTER", "MONTH", "WEEK", "DAY", "HOUR", "MINUTE", "SECOND"
+            }:
+                continue
+            spans.append((name.start, token.end + 1))
+
+    # An outer call includes its nested calls. Render it once, inside out.
+    replacements = {}
+    cursor = 0
+    for start, end in sorted(spans):
+        if start < cursor:
+            continue
+        try:
+            tree = sqlglot.parse_one(sql[start:end], read=PORTABLE_SQL_READER)
+        except sqlglot.errors.SqlglotError:
+            continue
+        if not isinstance(tree, exp.DateDiff):
+            continue
+        for diff in reversed(list(tree.find_all(exp.DateDiff))):
+            if diff is not tree:
+                diff.replace(_postgres_calendar_diff(diff))
+        replacements[start, end] = _postgres_calendar_diff(tree).sql(dialect="postgres")
+        cursor = end
+    return replace_columns_in_sql(sql, replacements)
+
+
 def _portable_tokens(sql: str) -> list[tuple[TokenType, str]]:
     tokens = sqlglot.tokenize(sql, read=PORTABLE_SQL_READER)
     parts = []
@@ -623,6 +678,11 @@ def _extract_agg_info(
     try:
         tree = sqlglot.parse_one(expression.strip(), read=dialect)
     except sqlglot.errors.SqlglotError:
+        return None
+
+    # A three-argument vendor DATEDIFF is ambiguous. Rendering PostgreSQL
+    # would silently use the end column as the unit and drop it from the SQL.
+    if dialect == "postgres" and any(diff.args.get("unit") is not None for diff in tree.find_all(exp.DateDiff)):
         return None
 
     if isinstance(tree, exp.Count):

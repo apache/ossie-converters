@@ -80,6 +80,9 @@ Conversion issues (e.g. dropped CONVERSION or PRIVATE metrics) are printed as wa
 ossie-dbt ossie-to-msi -i semantic_model.yaml -o semantic_manifest.json
 ```
 
+If the Ossie input fails validation, the command reports the file and the
+first error on stderr and exits with status 1 without writing the output.
+
 By default, the exporter writes the full manifest even when it warns that a
 model lost its primary entity. MetricFlow may then reject the whole manifest.
 
@@ -131,6 +134,9 @@ unless a DBT extension supplies `primary_entity`. A UNIQUE entity alone does
 not satisfy this requirement. The exporter keeps the model, but MetricFlow
 may fail to load the manifest even for queries on other datasets.
 
+A model that only names `primary_entity` can qualify its local dimensions,
+but it supplies no key column for another model to join through.
+
 If either field of a single-column relationship is missing from its dataset's
 exported entities, the converter reports `MISSING_RELATIONSHIP_ENTITY` with
 the relationship name. It does not infer a key.
@@ -141,6 +147,14 @@ cardinality use the `from` side. PRIMARY and UNIQUE entities follow the declared
 dataset keys. On conversion back to Ossie, a shared entity that is PRIMARY or
 UNIQUE in both datasets produces `OneToOne`. A FOREIGN-to-PRIMARY/UNIQUE pair
 uses the default `ManyToOne` direction.
+
+Ossie → MSI reports `IMPLICIT_ENTITY_RELATIONSHIP` once per shared entity
+name that would introduce extra single-column joins on reimport. Each warning
+lists up to three pairs and counts any others. A matching column pair in a
+multi-column join is already covered by `COMPOSITE_RELATIONSHIP_LOSS`. A
+link to a third dataset sharing that name still triggers the warning.
+Give unrelated keys distinct logical names while retaining their physical
+column expressions.
 
 A metric filter that reaches another semantic model through an entity, such as
 `{{ Dimension('customer_id__region') }}`, resolves to that model's dataset
@@ -153,7 +167,11 @@ constant (`SUM(1)` names no column of its own dataset, so it would count the rel
 one's rows); otherwise it is left as written. Several models can therefore share an
 entity, as `customers` and `customer_segments` share `customer_id`, as long as each
 dimension name belongs to one of them; MetricFlow cannot resolve a name that two of them
-declare, so the export leaves it as written.
+declare, so the export leaves it as written. This includes the metric's own model
+when it holds the same key and the other model is reachable through that key.
+For example, if both declare `region`, `customer_id__region` stays unresolved.
+If the metric's model holds a foreign key instead, the reference still resolves
+to `customers.region`. An unqualified `region` still refers to the local field.
 `{{ TimeDimension('metric_time', 'day') }}` resolves to the metric's aggregation time
 dimension, and a time dimension referenced at its own granularity to its field; a date
 part (`.date_part('day')`) is left as written. A
@@ -254,6 +272,10 @@ error. On export, normalized time spines are written to
   uses a numeric factor so that `5 / 2` gives `2.5`. MetricFlow still computes
   ratios between metrics. Explicit PostgreSQL expressions take precedence.
 - Single aggregations (`SUM(col)`, `COUNT(DISTINCT col)`, etc.) → SIMPLE metric with `metric_aggregation_params`
+- Standalone `COUNT` metrics use `fill_nulls_with: 0` so that an empty input returns
+  zero when MetricFlow renders the count as a sum. This leaves `COUNT(DISTINCT ...)`
+  and generated ratio inputs unchanged. The reverse conversion reports
+  `TIMESPINE_SEMANTICS_LOSS` because it cannot preserve the fill setting.
 - `COUNT(*)` / `COUNT(<dataset>.*)` → `count` SIMPLE metric with `expr: '1'`, because MetricFlow cannot render a bare `*` inside a count. The counted dataset comes from the qualifier, so with more than one dataset write `COUNT(orders.*)`; a bare `COUNT(*)`, or a qualifier that matches no dataset, is skipped with a `ROW_COUNT_METRIC_DROPPED` warning
 - `SUM(<constant>)` (e.g. `SUM(1)`) keeps its constant, but has no column to place it in a dataset: with more than one dataset it is skipped with `ROW_COUNT_METRIC_DROPPED`
 - `COUNT(DISTINCT *)`, `COUNT(DISTINCT 1)` and the like, anywhere in an expression, are skipped with `ROW_COUNT_METRIC_DROPPED`: they count whether any row exists, not how many
@@ -301,6 +323,11 @@ error. On export, normalized time spines are written to
   filter on `region` through `customer_id` ambiguous. Entity and dimension names in these filters use
   MetricFlow's lowercase spelling. A filter is skipped with its metric if two
   fields would give it the same entity or dimension name, even on an exact match.
+  MetricFlow interprets a trailing time grain in a filter reference such as
+  `customer__year` as a grain on `customer`. If a filter needs such a reference,
+  the converter skips the metric with `FILTER_DIMENSION_NAME_CONFLICT`. Use a
+  dimension name like `fiscal_year` to keep the filter. Conditions that stay in
+  local SQL and references to `metric_time` are unaffected.
   A sole unknown qualifier is accepted as an alias only in a single-dataset
   document. Multiple unknown qualifiers are never collapsed.
 - Field and metric selection prefers the configured dialect, then top-level
@@ -315,6 +342,11 @@ error. On export, normalized time spines are written to
   Parsing and rendering retain that dialect through ratio decomposition.
   The ANSI/portable core uses SQLGlot's Snowflake reader for its unit-first
   `DATEADD`/`DATEDIFF` syntax; this is syntax handling, not Snowflake execution.
+- Standalone portable `DATEDIFF(part, start, end)` calls count calendar
+  boundaries on PostgreSQL. For example, crossing midnight counts as one
+  day even if the timestamps are only a second apart. The date part is
+  never a column. A metric with an ambiguous three-argument `DATEDIFF`
+  in an explicit PostgreSQL expression is reported as unsupported.
 - With `ossie-to-msi --dialect POSTGRES`, portable `YEAR`, `QUARTER`, `MONTH`,
   `DAY`, `DAYOFYEAR`, `HOUR`, `MINUTE` and `SECOND` calls use `EXTRACT` in
   dimensions and metric inputs. `DAYOFYEAR` uses `DOY`. `SECOND` uses

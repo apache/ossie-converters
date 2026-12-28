@@ -105,6 +105,10 @@ def from_dataset(dataset: Mapping[str, Any], result: Result) -> dict[str, Any]:
     source column of the same name, and a name of a dimension that is also another member is
     written `source.<column>`.
     """
+    if not isinstance(dataset["source"], str):
+        raise ConversionError(
+            f"Dataset {dataset['name']!r} requires a source string for Databricks export"
+        )
     view: dict[str, Any] = {
         "version": VERSION,
         "source": dataset["source"].strip().removesuffix(";").rstrip(),

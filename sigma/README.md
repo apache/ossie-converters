@@ -63,6 +63,9 @@ ossie-sigma sigma-to-ossie -i data_model.json -o semantic_model.yaml
 ossie-sigma ossie-to-sigma -i semantic_model.yaml -o data_model.json
 ```
 
+If the Ossie input fails validation, the command reports the file and the
+first error on stderr and exits with status 1 without writing the output.
+
 The output is a Sigma data model spec JSON document suitable for
 `sigcli data-models spec create`/`update`.
 
@@ -137,10 +140,17 @@ Path("data_model.json").write_text(json.dumps(result.output, indent=2))
 | Column `format` | `datatype` (coarse) + `nonportable_extensions` | Sigma has no column datatype, only a display format with two kinds (`number`, `datetime`); anything else becomes `Opaque`. By default, Ossie → Sigma writes a `number` kind for numeric columns only, and date columns and metrics get no `format`; pass `--format-defaults` (`format_defaults=`) to set defaults for `number` and `datetime`. The native format object is always preserved |
 | `filters`, `folders`, `order`, `sort`, `summary`, `groupings`, `columnSecurities`, `visibleAsSource`, `hidden`, metric `timeline`/`isHighlighted`/`format`, `relationshipType` | *not modeled* | Presentation/governance state with no Ossie equivalent, preserved verbatim under a `native` key in `nonportable_extensions`. Captured by subtraction, so fields added by a future `schemaVersion` round-trip too |
 
+When multiple table elements share a name, the first keeps it and each later one
+gets the suffix `_2`, `_3`, and so on, reported as `DATASET_RENAMED`. Metrics and
+relationships use the new dataset name. Export restores the original element name
+unless you renamed the dataset in Ossie.
+
 When multiple metrics share a name, the importer prefixes each conflicting name
 with its dataset (for example, `Orders_total`) and reports `METRIC_RENAMED`.
-If that name is taken, it appends `_2`, `_3`, and so on. Export restores the
-original Sigma name unless you renamed the metric in Ossie. For unnamed metrics
+Relationships that share a name are prefixed with their source dataset in the
+same way and reported as `RELATIONSHIP_RENAMED`. If that name is taken, it
+appends `_2`, `_3`, and so on. Export restores the original Sigma name unless
+you renamed the metric or relationship in Ossie. For unnamed metrics
 and relationships, export omits `name` until you edit the generated alias or
 ID-based name in Ossie.
 

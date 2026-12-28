@@ -337,6 +337,26 @@ document_regressions:
     input: interop/fixtures/contracts/keys-joined/input.yaml
     targets: [cube, databricks, dbt]
     expectations: interop/fixtures/contracts/keys-joined/expectations.yaml
+  source-tag:
+    category: sources
+    input: interop/fixtures/contracts/source-tag/input.yaml
+    targets: [databricks]
+    expectations: interop/fixtures/contracts/source-tag/expectations.yaml
+  source-customer:
+    category: sources
+    input: interop/fixtures/contracts/source-customer/input.yaml
+    targets: [databricks]
+    expectations: interop/fixtures/contracts/source-customer/expectations.yaml
+  source-table-parts:
+    category: sources
+    input: interop/fixtures/contracts/source-table-parts/input.yaml
+    targets: [databricks]
+    expectations: interop/fixtures/contracts/source-table-parts/expectations.yaml
+  source-table-dot:
+    category: sources
+    input: interop/fixtures/contracts/source-table-dot/input.yaml
+    targets: [databricks]
+    expectations: interop/fixtures/contracts/source-table-dot/expectations.yaml
   source-two-part:
     category: sources
     input: interop/fixtures/contracts/source-two-part/input.yaml

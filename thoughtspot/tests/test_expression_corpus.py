@@ -292,7 +292,8 @@ def test_the_corpus_is_present_and_the_expected_size():
         (66, 25, 0),   # Before apache/ossie#1038
         (78, 32, 11),  # apache/ossie#1038
         (80, 35, 13),  # IN list cases in apache/ossie#1055
-        (94, 67, 13),  # Current pin, apache/ossie@7a4b084
+        (94, 67, 13),  # apache/ossie@7a4b084
+        (95, 75, 13),  # Window frame bounds in apache/ossie#1154
     }
 
 

@@ -48,11 +48,57 @@ _DIALECT_MAP: Dict[str, OssieDialect] = {
     "ansi_sql": OssieDialect.ANSI_SQL,
 }
 
-_BACKTICK_DIALECTS = {OssieDialect.DATABRICKS, OssieDialect.BIGQUERY}
+
+def quote_bigquery_identifier(name: str) -> str:
+    # GoogleSQL quoted identifiers use string escapes. Escape the backslash first.
+    return "`" + name.replace("\\", "\\\\").replace("`", "\\`") + "`"
+
 
 _TIME_DATA_TYPES = {"DATE", "DATETIME", "TIMESTAMP"}
 
-_SIMPLE_IDENTIFIER = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+_SIMPLE_IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+
+# Follow the dialect lists in solid/src/ossie_solid/_reserved_words.py, with
+# CURRENT_CATALOG and CURRENT_SCHEMA also treated as SQL value expressions.
+# Keep Snowflake separate: quoting an ordinary name changes case resolution.
+_ANSI_KEYWORDS = frozenset(
+    """
+    ALL AND ANY ARRAY AS ASC ASYMMETRIC BETWEEN BOTH BY CASE CAST CHECK COLLATE COLUMN CONSTRAINT
+    CREATE CROSS CURRENT_CATALOG CURRENT_DATE CURRENT_ROLE CURRENT_SCHEMA CURRENT_TIME
+    CURRENT_TIMESTAMP CURRENT_USER DEFAULT DELETE DESC DISTINCT DROP ELSE END EXCEPT EXISTS FALSE
+    FETCH FOR FOREIGN FROM FULL GRANT GROUP HAVING IN INNER INSERT INTERSECT INTO IS JOIN LATERAL
+    LEADING LEFT LIKE LIMIT LOCALTIME LOCALTIMESTAMP NATURAL NOT NULL OFFSET ON ONLY OR ORDER OUTER
+    PRIMARY REFERENCES RIGHT SELECT SESSION_USER SET SOME SYMMETRIC SYSTEM_USER TABLE THEN TO
+    TRAILING TRUE UNION UNIQUE UPDATE USER USING VALUES WHEN WHERE WINDOW WITH
+    """.split()
+)
+_COLUMN_KEYWORDS = {
+    OssieDialect.ANSI_SQL: _ANSI_KEYWORDS,
+    OssieDialect.SNOWFLAKE: frozenset(
+        """
+        ALL ALTER AND ANY AS BETWEEN BY CASE CAST CHECK COLUMN CONNECT CONSTRAINT CREATE CROSS
+        CURRENT CURRENT_DATE CURRENT_TIME CURRENT_TIMESTAMP CURRENT_USER DELETE DISTINCT DROP ELSE
+        EXISTS FALSE FOLLOWING FOR FROM FULL GRANT GROUP HAVING ILIKE IN INCREMENT INNER INSERT
+        INTERSECT INTO IS JOIN LATERAL LEFT LIKE LOCALTIME LOCALTIMESTAMP MINUS NATURAL NOT NULL OF
+        ON OR ORDER QUALIFY REGEXP REVOKE RIGHT RLIKE ROW ROWS SAMPLE SELECT SET SOME START TABLE
+        TABLESAMPLE THEN TO TRIGGER TRUE TRY_CAST UNION UNIQUE UPDATE USING VALUES WHEN WHENEVER
+        WHERE WINDOW WITH
+        """.split()
+    ),
+    OssieDialect.DATABRICKS: _ANSI_KEYWORDS | frozenset(
+        """
+        ANTI AUTHORIZATION ESCAPE MINUS OVERLAPS SEMI TIME UNKNOWN
+        """.split()
+    ),
+    OssieDialect.BIGQUERY: _ANSI_KEYWORDS | frozenset(
+        """
+        ASSERT_ROWS_MODIFIED AT CONTAINS CUBE CURRENT DEFINE ENUM ESCAPE EXCLUDE EXTRACT FOLLOWING
+        GROUPING GROUPS HASH IF IGNORE INTERVAL LOOKUP MERGE NEW NO NULLS OF OVER PARTITION
+        PRECEDING PROTO QUALIFY RANGE RECURSIVE RESPECT ROLLUP ROWS STRUCT TABLESAMPLE TREAT
+        UNBOUNDED UNNEST WITHIN
+        """.split()
+    ),
+}
 
 # Relationship `ai_context` notes for the Wisdom types Ossie direction can't express.
 # The type itself is kept in a WISDOM custom extension. ONE_TO_MANY's note is no longer
@@ -392,9 +438,11 @@ class WisdomToOssieConverter:
 
     def _quote_identifier(self, name: str, dialect: OssieDialect) -> str:
         """Quotes a column name for use as a SQL expression when it is not a plain identifier."""
-        if _SIMPLE_IDENTIFIER.match(name):
+        if _SIMPLE_IDENTIFIER.fullmatch(name) and name.upper() not in _COLUMN_KEYWORDS[dialect]:
             return name
-        if dialect in _BACKTICK_DIALECTS:
+        if dialect == OssieDialect.BIGQUERY:
+            return quote_bigquery_identifier(name)
+        if dialect == OssieDialect.DATABRICKS:
             return "`" + name.replace("`", "``") + "`"
         return '"' + name.replace('"', '""') + '"'
 

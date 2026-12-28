@@ -23,6 +23,7 @@ from conftest import assert_golden, fixture, warnings_of
 
 from ossie_databricks import (
     ConversionError,
+    compile_ossie_wide_table_query,
     convert_ossie_model_from_databricks,
     deploy_ossie_model_to_databricks,
 )
@@ -603,3 +604,29 @@ def test_deploy_display_names_are_independent_of_labels(label, title):
     assert stored["fields"][2].get("label") == label
     assert stored["fields"][2].get("display_name") == title
     assert stored["metrics"][0].get("display_name") == title
+
+
+@pytest.mark.parametrize("parts", [["public.orders"], ["db", "public", "orders"]])
+def test_structured_source_is_rejected_when_read(parts):
+    model = {
+        "version": "0.3.0.dev0",
+        "name": "shop",
+        "datasets": [
+            {
+                "name": name,
+                "source": "shop.raw.users",
+                "metrics": [{"name": "total", "expression": {"sql": "COUNT(*)"}}],
+            }
+            for name in ("users", "orders")
+        ],
+    }
+    model["datasets"][1]["source"] = {"kind": "table", "identifier": parts}
+    message = "Dataset 'orders' requires a source string for Databricks export"
+    with pytest.raises(ConversionError) as error:
+        _deploy(model)
+    assert str(error.value) == message
+    with pytest.raises(ConversionError) as error:
+        compile_ossie_wide_table_query(model, {"metrics": ["orders.total"]})
+    assert str(error.value) == message
+    result = compile_ossie_wide_table_query(model, {"metrics": ["users.total"]})
+    assert "shop.raw.users" in result.value[0]
