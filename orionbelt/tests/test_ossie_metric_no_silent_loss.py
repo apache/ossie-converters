@@ -182,12 +182,21 @@ class TestDialectCatching:
     @pytest.mark.parametrize(
         "dialect, literal, expected",
         [
-            ("DATABRICKS", r"'it\'s'", "'it''s'"),
-            ("DATABRICKS", r"'it\'s Orders.absent)'", "'it''s Orders.absent)'"),
-            ("DATABRICKS", r"'ends in \\'", r"'ends in \\'"),
-            ("SNOWFLAKE", r"'it\'s'", "'it''s'"),
-            ("ANSI_SQL", "'it''s'", "'it''s'"),
-            ("ANSI_SQL", r"'ends in \'", r"'ends in \'"),
+            (dialect, "'it''s'", "'it''s'")
+            for dialect in conv._SQL_PARSEABLE_DIALECTS
+        ]
+        + [
+            (dialect, literal, expected)
+            for dialect in ("CLICKHOUSE", "DATABRICKS", "REDSHIFT", "SNOWFLAKE")
+            for literal, expected in (
+                (r"'it\'s'", "'it''s'"),
+                (r"'it\'s Orders.absent)'", "'it''s Orders.absent)'"),
+                (r"'ends in \\'", r"'ends in \\'"),
+            )
+        ]
+        + [
+            (dialect, r"'ends in \'", r"'ends in \'")
+            for dialect in ("ANSI_SQL", "OSSIE_SQL_2026", "POSTGRES", "TRINO")
         ],
     )
     def test_literal_escapes_follow_the_selected_dialect(

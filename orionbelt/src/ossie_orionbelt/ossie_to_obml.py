@@ -77,7 +77,7 @@ _SQL_TEXT = re.compile(
 
 def _normalize_escaped_quotes(expr: str, dialect: str) -> str:
     """Express backslash-escaped apostrophes using OBML's doubled quotes."""
-    if dialect not in ("DATABRICKS", "SNOWFLAKE") or "\\'" not in expr:
+    if dialect not in ("CLICKHOUSE", "DATABRICKS", "REDSHIFT", "SNOWFLAKE") or "\\'" not in expr:
         return expr
     pieces = []
     start = 0
