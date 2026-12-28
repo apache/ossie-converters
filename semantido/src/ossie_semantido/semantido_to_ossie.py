@@ -49,6 +49,7 @@ from semantido.generators.semantic_layer import (
 from ossie_semantido.constants import VENDOR_NAME
 from ossie_semantido.converter_issues import (
     ConverterIssue,
+    ConverterIssueType,
     ConverterResult,
 )
 
@@ -145,6 +146,43 @@ _ANSI_KEYWORDS = frozenset(
 )
 
 
+# A table reference: names that are "quoted", `quoted`, [quoted] or unquoted, with dots between.
+SOURCE_NAME = r'(?:"(?:[^"]|"")+"|`(?:[^`]|``)+`|\[(?:[^\]]|\]\])+\]|[\w$#@-]+)'
+_TABLE_REFERENCE = re.compile(rf"(?!(?i:select)-){SOURCE_NAME}(?:\.{SOURCE_NAME})*")
+
+
+def has_quoted_names(source: str) -> bool:
+    """Whether the source is a table reference with quotes around at least one name."""
+    has_quotes = not set('"`[').isdisjoint(source)
+    return has_quotes and _TABLE_REFERENCE.fullmatch(source) is not None
+
+
+def qualified_name(table: str, schema: Optional[str]) -> str:
+    return f"{schema}.{table}" if schema else table
+
+
+def can_quote(table: str, schema: Optional[str]) -> bool:
+    """Whether these are names for certain, and not part of a query or of other text."""
+    # SQLAlchemy writes a database and schema as one dotted schema: db.sales.
+    return bool(
+        re.fullmatch(r"[\w$#@-]*", schema or "")
+        and re.fullmatch(r"[\w$#@-]+(?:\.[\w$#@-]+)*", table)
+    )
+
+
+def join_source(table: str, schema: Optional[str]) -> str:
+    """Write a table and its schema as an Ossie ``source``, with the quotes the names need."""
+    if not can_quote(table, schema):
+        return qualified_name(table, schema)
+    plain = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+    # A schema such as default is common, so only a table name is checked for keywords.
+    if not plain.fullmatch(table) or table.upper() in _ANSI_KEYWORDS:
+        table = f'"{table}"'
+    if schema and not plain.fullmatch(schema):
+        schema = f'"{schema}"'
+    return qualified_name(table, schema)
+
+
 def _column_expression(name: str) -> OssieExpression:
     if re.fullmatch(r"[a-z_][a-z0-9_]*", name) and name.upper() not in _ANSI_KEYWORDS:
         expression = name
@@ -157,7 +195,7 @@ def _column_expression(name: str) -> OssieExpression:
     )
 
 
-def _column_to_field(column: Column) -> OssieField:
+def _column_to_field(column: Column, sources: dict) -> OssieField:
     ai_kwargs = {}
     if column.synonyms:
         ai_kwargs["synonyms"] = tuple(column.synonyms)
@@ -174,7 +212,11 @@ def _column_to_field(column: Column) -> OssieField:
     if column.data_type:
         extension_payload["data_type"] = column.data_type
     if column.references:
-        extension_payload["references"] = column.references
+        # Name the table by its source, if semantido kept it.
+        target = column.references.rpartition(".")[0]
+        extension_payload["references"] = (
+            sources.get(target, target) + column.references[len(target) :]
+        )
     if column.concept:  # semantido v0.4.0+
         extension_payload["concept"] = column.concept
     if column.application_rules:
@@ -196,7 +238,7 @@ def _column_to_field(column: Column) -> OssieField:
     )
 
 
-def _table_to_dataset(table: Table) -> OssieDataset:
+def _table_to_dataset(table: Table, sources: dict) -> OssieDataset:
     instructions_parts = [
         p for p in (table.business_context, table.application_context) if p
     ]
@@ -226,11 +268,11 @@ def _table_to_dataset(table: Table) -> OssieDataset:
 
     return OssieDataset(
         name=table.name,
-        source=f"{table.schema}.{table.name}" if table.schema else table.name,
+        source=sources[qualified_name(table.name, table.schema)],
         primary_key=table.primary_key if table.primary_key else None,
         description=table.description or None,
         ai_context=OssieAIContextObject(**ai_kwargs) if ai_kwargs else None,
-        fields=[_column_to_field(c) for c in table.columns] or None,
+        fields=[_column_to_field(c, sources) for c in table.columns] or None,
         nonportable_extensions=[_extension(extension_payload)]
         if extension_payload
         else None,
@@ -287,12 +329,19 @@ def _foreign_key_relationships(layer: SemanticLayer) -> List[OssieRelationship]:
             rel.description
         )
 
+    # A table name can contain a dot, so look the whole name up first.
+    names = {
+        qualified_name(table.name, table.schema): table.name
+        for table in layer.tables.values()
+    }
     relationships: List[OssieRelationship] = []
     for table in layer.tables.values():
         for fk in table.foreign_keys or []:
             parsed_refs = [_parse_reference(ref) for ref in fk.references]
             # Every column of one constraint targets the same table.
-            to_table = parsed_refs[0][0]
+            to_table = names.get(
+                fk.references[0].rpartition(".")[0], parsed_refs[0][0]
+            )
             to_columns = [column for _, column in parsed_refs]
             from_columns = list(fk.columns)
             description = descriptions.get(
@@ -323,7 +372,23 @@ def semantic_layer_to_ossie(
     """Convert a synced semantido SemanticLayer into an Ossie document."""
     issues: List[ConverterIssue] = []
 
-    datasets = [_table_to_dataset(t) for t in layer.tables.values()]
+    tables = {
+        qualified_name(table.name, table.schema): table
+        for table in layer.tables.values()
+    }
+    sources = {name: join_source(t.name, t.schema) for name, t in tables.items()}
+    # Add no quotes if the names already have some, or if the next export would read
+    # another table than this one, as with the dotted schema db.sales.
+    if any(
+        has_quoted_names(name)
+        or (name.count(".") > 1 and not can_quote(table.name, table.schema))
+        for name, table in tables.items()
+    ):
+        sources = {name: name for name in tables}
+    for name, table in tables.items():
+        if sources[name] != name:
+            issues.append(ConverterIssue(ConverterIssueType.SOURCE_QUOTED, table.name))
+    datasets = [_table_to_dataset(t, sources) for t in tables.values()]
 
     relationships = _foreign_key_relationships(layer)
 

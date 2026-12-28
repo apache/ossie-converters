@@ -51,6 +51,13 @@ from ossie_semantido.converter_issues import (
     ConverterIssueType,
     ConverterResult,
 )
+from ossie_semantido.semantido_to_ossie import (
+    SOURCE_NAME,
+    can_quote,
+    has_quoted_names,
+    join_source,
+    qualified_name,
+)
 
 _TYPE_MAP = {
     "VARCHAR": "String",
@@ -223,12 +230,58 @@ def _class_name(dataset_name: str, used: set) -> str:
     return name
 
 
-def _parse_source(source: str) -> tuple[str, Optional[str]]:
+# database.schema.table; semantido never returns the database name.
+_WITH_DATABASE = re.compile(rf"{SOURCE_NAME}\.({SOURCE_NAME}\.{SOURCE_NAME})")
+
+
+def _source_names(source: str) -> List[str]:
+    """Split a ``source`` into its names, without their quotes."""
+    if not has_quoted_names(source):
+        return source.split(".")
+    return [
+        name[1:-1] if name[0] in '"`[' else name
+        for name in re.findall(SOURCE_NAME, source)
+    ]
+
+
+def _parse_source(source: str, keep_quotes: bool = False) -> tuple[str, Optional[str]]:
     """Split an Ossie ``source`` (``[database.]schema.table``) into (table, schema)."""
-    parts = source.split(".")
+    parts = source.split(".") if keep_quotes else _source_names(source)
     table = parts[-1]
     schema = parts[-2] if len(parts) >= 2 else None
     return table, schema
+
+
+def _tables(document: OssieSemanticModel) -> tuple[List[tuple], List[tuple]]:
+    """Return the (table, schema) of each dataset, with the quotes and as generated.
+
+    Quotes are removed from all names or, as before, from none. They stay if converting
+    back could not restore them, or if two tables would then have the same table name.
+    """
+    for ds in document.datasets:
+        if not isinstance(ds.source, str):
+            raise UnsupportedSourceError(
+                f"Dataset {ds.name!r} requires a source string for semantido export"
+            )
+    before = [_parse_source(ds.source, keep_quotes=True) for ds in document.datasets]
+    after = [_parse_source(ds.source) for ds in document.datasets]
+    if any(
+        has_quoted_names(qualified_name(*new)) or (new != old and not can_quote(*new))
+        for old, new in zip(before, after)
+    ):
+        return before, before
+    # semantido keeps one table per table name, and SQLAlchemy one per schema.table.
+    count = max(len(set(before)), len(set(after)))
+    if len({table for table, _ in after}) < count:
+        return before, before
+    if len({qualified_name(*table) for table in after}) < count:
+        return before, before
+    return before, after
+
+
+def _referenced_table(reference: str) -> str:
+    """Without the column, which SQLAlchemy always takes from after the last dot."""
+    return reference.rpartition(".")[0] or reference
 
 
 def _is_plain_column_ref(field: OssieField) -> bool:
@@ -309,6 +362,9 @@ def _emit_dataset(
     class_names: set,
     single_fks: dict,
     composite_fks: list,
+    table_name: str,
+    schema: Optional[str],
+    renamed: dict,
 ) -> str:
     payload = _vendor_payload(dataset)
     ctx = _ai(dataset)
@@ -354,7 +410,6 @@ def _emit_dataset(
         )
         decorator_kwargs.append(f"    time_dimension={time_attr!r},")
 
-    table_name, schema = _parse_source(dataset.source)
     lines = ["@semantic_table("] + decorator_kwargs + [")"]
     lines.append(f"class {_class_name(dataset.name, class_names)}(SemanticDeclarativeBase):")
     lines.append(f"    __tablename__ = {table_name!r}")
@@ -404,7 +459,12 @@ def _emit_dataset(
         pk = ", primary_key=True" if field.name in primary_keys else ""
         # An authored FK in the extension wins; otherwise take a single-column
         # relationship targeting this column. Composite FKs go in __table_args__.
-        reference = field_payload.get("references") or single_fks.get(field.name)
+        reference = field_payload.get("references")
+        if not reference:
+            reference = single_fks.get(field.name)
+        elif isinstance(reference, str):
+            target = _referenced_table(reference)
+            reference = renamed.get(target, target) + reference[len(target) :]
         fk = f", ForeignKey({reference!r})" if reference else ""
         lines.append(f"    {attr} = Column({name_arg}{sa_type}{fk}{pk})")
 
@@ -602,7 +662,12 @@ class UnsupportedSourceError(ValueError):
     """The dataset source cannot be represented on export."""
 
 
-def _relationship_fks(document: OssieSemanticModel, issues: List[ConverterIssue]):
+def _relationship_fks(
+    document: OssieSemanticModel,
+    tables: List[tuple],
+    renamed: dict,
+    issues: List[ConverterIssue],
+):
     """Index the document's relationships by the dataset that owns the FK.
 
     Returns ``(single_by_dataset, composite_by_dataset)``: single-column joins
@@ -616,17 +681,9 @@ def _relationship_fks(document: OssieSemanticModel, issues: List[ConverterIssue]
     ``NoReferencedTableError``.
     """
 
-    def _qualified_table(source: str) -> str:
-        table, schema = _parse_source(source)
-        return f"{schema}.{table}" if schema else table
-
-    table_by_dataset = {}
-    for ds in document.datasets:
-        if not isinstance(ds.source, str):
-            raise UnsupportedSourceError(
-                f"Dataset {ds.name!r} requires a source string for semantido export"
-            )
-        table_by_dataset[ds.name] = _qualified_table(ds.source)
+    table_by_dataset = {
+        ds.name: qualified_name(*table) for ds, table in zip(document.datasets, tables)
+    }
     single: dict = defaultdict(dict)
     composite: dict = defaultdict(list)
     for rel in document.relationships or []:
@@ -636,7 +693,8 @@ def _relationship_fks(document: OssieSemanticModel, issues: List[ConverterIssue]
                 ConverterIssue(ConverterIssueType.RELATIONSHIP_DROPPED, rel.name)
             )
             continue
-        to_table = table_by_dataset.get(rel.to, rel.to)
+        # A target that is not a dataset can still name a table.
+        to_table = table_by_dataset.get(rel.to) or renamed.get(rel.to, rel.to)
         targets = [f"{to_table}.{col}" for col in rel.to_columns]
         if len(rel.from_columns) == 1 and len(targets) == 1:
             single[rel.from_dataset][rel.from_columns[0]] = targets[0]
@@ -658,7 +716,33 @@ def ossie_to_semantido_source(document: OssieSemanticModel) -> ConverterResult[s
     for metric in document.metrics or []:
         issues.append(ConverterIssue(ConverterIssueType.METRIC_DROPPED, metric.name))
 
-    single_fks, composite_fks = _relationship_fks(document, issues)
+    before, tables = _tables(document)
+    renamed = {}
+    if tables != before:
+        # An authored reference names a table as an earlier version did, or as its source.
+        names = [qualified_name(*table) for table in tables]
+        renamed = dict(zip([ds.source for ds in document.datasets], names))
+        renamed.update(zip([qualified_name(*table) for table in before], names))
+        # A key whose table semantido dropped must not find another one by its new name.
+        references = [
+            _vendor_payload(field).get("references")
+            for ds in document.datasets
+            for field in ds.fields or []
+        ]
+        targets = {_referenced_table(ref) for ref in references if isinstance(ref, str)}
+        relationships = document.relationships or []
+        targets |= {rel.to for rel in relationships} - {ds.name for ds in document.datasets}
+        # SQLAlchemy would read a column with a dot as part of the table name.
+        dotted = any("." in col for rel in relationships for col in rel.to_columns)
+        if dotted or not targets.isdisjoint(set(names) - set(renamed)):
+            tables, renamed = before, {}
+    for ds, table in zip(document.datasets, tables):
+        match = _WITH_DATABASE.fullmatch(ds.source)
+        if join_source(*table) not in (ds.source, match and match[1]):
+            issues.append(
+                ConverterIssue(ConverterIssueType.SOURCE_NOT_PRESERVED, ds.name)
+            )
+    single_fks, composite_fks = _relationship_fks(document, tables, renamed, issues)
 
     model_payload = _vendor_payload(document)
     registry_block = None
@@ -668,7 +752,7 @@ def ossie_to_semantido_source(document: OssieSemanticModel) -> ConverterResult[s
     # Keep imported constructors and the base available to later classes and
     # to build_registry().
     class_names = set(_IMPORTED_NAMES)
-    for dataset in document.datasets:
+    for dataset, table in zip(document.datasets, tables):
         for metric in dataset.metrics or []:
             issues.append(
                 ConverterIssue(
@@ -682,6 +766,8 @@ def ossie_to_semantido_source(document: OssieSemanticModel) -> ConverterResult[s
                 class_names,
                 single_fks.get(dataset.name, {}),
                 composite_fks.get(dataset.name, []),
+                *table,
+                renamed,
             )
         )
     if registry_block is not None:
@@ -690,7 +776,10 @@ def ossie_to_semantido_source(document: OssieSemanticModel) -> ConverterResult[s
     todo_block = ""
     if issues:
         todo_lines = "\n".join(
-            f"#   {i.issue_type.value}: {i.element_name}" for i in issues
+            # A line break in a name would end the comment.
+            f"#   {i.issue_type.value}: "
+            + "".join(c if c.isprintable() else " " for c in i.element_name)
+            for i in issues
         )
         todo_block = (
             "# TODO(ossie-semantido): the following Ossie constructs have no\n"
