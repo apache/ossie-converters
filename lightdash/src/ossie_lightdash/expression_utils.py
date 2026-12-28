@@ -109,6 +109,93 @@ class ParsedAggregation:
     percentile: Optional[float] = None
 
 
+_POSTGRES_INTERVALS = {
+    "YEAR": "1 YEAR", "QUARTER": "3 MONTH", "MONTH": "1 MONTH", "WEEK": "7 DAY",
+    "DAY": "1 DAY", "HOUR": "1 HOUR", "MINUTE": "1 MINUTE", "SECOND": "1 SECOND",
+}
+
+
+def postgres_dateadd_sql(sql: str, date_inputs: frozenset[str] = frozenset()) -> str:
+    """Rewrite portable DATEADD without rendering unrelated SQL through another dialect."""
+    if "dateadd" not in sql.lower():
+        return sql
+    try:
+        tokens = sqlglot.tokenize(sql)
+    except sqlglot.errors.TokenError:
+        return sql
+
+    stack: list[list[int]] = []
+    edits = []
+    date_calls: set[tuple[int, int]] = set()
+    closing: dict[int, int] = {}
+    for i, token in enumerate(tokens):
+        if token.token_type == TokenType.L_PAREN:
+            stack.append([i])
+        elif token.token_type == TokenType.COMMA and stack:
+            stack[-1].append(i)
+        elif token.token_type == TokenType.R_PAREN and stack:
+            args = stack.pop()
+            closing[args[0]] = i
+            if len(args) != 3:
+                continue
+            left, first, second = args
+            if not left or first != left + 2 or second == first + 1:
+                continue
+            call, unit = tokens[left - 1], tokens[left + 1]
+            if sql[call.start:call.end + 1].upper() != "DATEADD":
+                continue
+            if left >= 2 and tokens[left - 2].token_type == TokenType.DOT:
+                continue
+            part = sql[unit.start:unit.end + 1].upper()
+            if part not in _POSTGRES_INTERVALS:
+                continue
+
+            # Strip only matching parentheses that enclose the entire date operand.
+            lo, hi = second + 1, i - 1
+            while closing.get(lo) == hi:
+                lo += 1
+                hi -= 1
+            if lo > hi:
+                continue
+            start = tokens[lo].start
+            end = tokens[hi].end + 1
+            operand = sql[start:end]
+            calendar_unit = part not in {"HOUR", "MINUTE", "SECOND"}
+            is_date = (start, end) in date_calls or operand in date_inputs
+            if calendar_unit and not is_date:
+                # A typed literal or an explicit cast is also unambiguous.
+                try:
+                    value = sqlglot.parse_one(operand)
+                except sqlglot.errors.SqlglotError:
+                    continue
+                is_date = (
+                    isinstance(value, exp.Cast) and value.to.is_type("date")
+                    or isinstance(value, exp.CurrentDate)
+                )
+            cast = calendar_unit and is_date
+            if cast:
+                date_calls.add((call.start, token.end + 1))
+
+            # Edit delimiters only, so nested calls and comments in either operand survive.
+            amount = tokens[first].end + 1
+            source = tokens[second].end + 1
+            if not sql[amount:tokens[first + 1].start].strip():
+                amount = tokens[first + 1].start
+            if not sql[source:tokens[second + 1].start].strip():
+                source = tokens[second + 1].start
+            edits.append((call.start, amount, "CAST(((" if cast else "(("))
+            edits.append((tokens[second].start, source, f") * INTERVAL '{_POSTGRES_INTERVALS[part]}' + ("))
+            edits.append((token.start, token.end + 1, ")) AS DATE)" if cast else "))"))
+
+    parts = []
+    cursor = 0
+    for start, end, replacement in sorted(edits):
+        parts.extend((sql[cursor:start], replacement))
+        cursor = end
+    parts.append(sql[cursor:])
+    return "".join(parts)
+
+
 def postgres_date_part_sql(sql: str) -> str:
     """Translate portable date parts without reformatting the surrounding SQL."""
     if "(" not in sql:
