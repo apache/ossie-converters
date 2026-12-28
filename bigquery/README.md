@@ -41,6 +41,18 @@ Import a BigQuery Property Graph definition from a local DDL file:
 uv run ossie-bigquery bigquery-to-ossie -i graph.sql -o model.yaml
 ```
 
+Export an Ossie model to BigQuery Property Graph DDL:
+
+```bash
+uv run ossie-bigquery ossie-to-bigquery -i model.yaml -o graph.sql \
+  --graph-name my_project.retail.SalesGraph
+```
+
+`--graph-name` is optional and defaults to the model's `name`. The command writes
+DDL only; execute it separately against existing BigQuery source tables.
+Add `--or-replace` to emit `CREATE OR REPLACE PROPERTY GRAPH` when updating an
+existing graph. Without this flag, the command emits plain `CREATE`.
+
 The existing Ossie-to-LookML command is also available explicitly:
 
 ```bash
@@ -65,11 +77,12 @@ CI without credentials.
 | Named node properties | Fields with `BIGQUERY` expressions |
 | `MEASURE(...)` | Dataset-scoped metric on the element's dataset |
 | Derived measure using `AGG(other_measure)` | Metric with same-element measures inlined into its expression |
-| Edge table on an endpoint with `NO PROPERTIES` | `ManyToOne` relationship from the table row to the referenced node |
+| Edge table on an endpoint with `NO PROPERTIES` | Relationship preserving SOURCE -> DESTINATION: `ManyToOne` when SOURCE owns the edge rows, otherwise `OneToMany` |
 | Self-referential edge on a node table | FK-to-node-key relationship, independent of endpoint order |
 | Edge table with its own properties, measures, or source table | Edge dataset and `ManyToOne` relationships to its endpoints |
-| Property `description` and `synonyms` options | Field or metric description and `ai_context.synonyms` |
+| Default-label or property `description` and `synonyms` options | Dataset, field or metric description and `ai_context.synonyms`; edge-label descriptions use a BIGQUERY extension on relationships |
 | Property `extensions` options | `nonportable_extensions` data under vendor `BIGQUERY` |
+| Unique `instructions` / JSON string-array `examples` extension pairs | `ai_context.instructions` / `ai_context.examples` |
 
 Dataset-scoped metrics retain the measure grain through the dataset's
 `primary_key`. Derived measures are inlined because Ossie dataset metrics cannot
@@ -95,8 +108,139 @@ measures exclude them. When a measure references a declared property containing
 one of these expressions, no warning is needed: BigQuery evaluates that property
 on the element table's rows, so unmatched rows do not contribute.
 
-Ontology and mapping documents, query translation, BigQuery export, and lossless
-round-tripping are outside this importer.
+Ontology and mapping documents, query translation, and lossless round-tripping
+are outside this importer.
+
+## Ossie to BigQuery Property Graph
+
+`ossie-to-bigquery` exports physical-table datasets as node tables, equality
+relationships as edge tables with `NO PROPERTIES`, and dataset-scoped metrics as
+`MEASURE` properties. Each dataset needs an explicit `primary_key` over fields
+that select physical columns. Keys and relationship columns are resolved through
+field expressions rather than assuming that a field name is a physical column.
+Sources can be one-, two-, or three-part table names. Dataset, field, metric and
+relationship names must be simple SQL identifiers. Query sources and computed
+keys are rejected. BigQuery resource-name sources such as
+`bigquery.googleapis.com/projects/p/datasets/d/tables/t` are normalized to
+`p.d.t` (also accepting `//` and `https://` prefixes). STRUCT paths such as
+`address.city` and `source.address.city` are supported in field expressions;
+keys must still select top-level source columns.
+
+Expressions use the same BigQuery/ANSI/portable selection and date translation as
+the existing LookML exporter. Opaque dialect entries are never treated as SQL.
+An unsupported field is an error; an unsupported metric is omitted with a
+warning. Supported measure aggregates are `SUM`, `AVG`, `MIN`, `MAX`, and `COUNT`,
+including single-input `DISTINCT` and scalar combinations of aggregates.
+
+- `COUNT(*)` becomes a count of a property selecting the first primary-key
+  column. Primary-key columns must be non-null and uniquely identify real rows.
+- An aggregate `FILTER (WHERE ...)` becomes a conditional input property.
+- Scalar aggregate inputs, including `COALESCE`, `IFNULL` and `CASE`, become
+  ordinary properties that the measure aggregates. BigQuery evaluates them on
+  source rows, so unmatched `GRAPH_EXPAND` rows do not contribute. These generated
+  properties use the metric name followed by `_input` and a numeric suffix when
+  needed to avoid collisions; they remain visible after reimport. An existing
+  same-name pass-through property or matching `_input` property from an earlier
+  export is reused. Other computed or renamed fields always get separate input
+  properties: undeclared physical columns can otherwise make their names
+  ambiguous inside `MEASURE`. Generated names avoid declared fields and metrics across
+  the graph, as well as known top-level physical columns, including STRUCT roots.
+  Explicit `source` inputs from every metric are reserved before any helper is
+  generated, so metric ordering cannot introduce a physical-name collision.
+- Measures over source measures (`AGG(source.measure)`), nested aggregates,
+  window functions, subqueries and unsupported aggregate functions are warned
+  and omitted. A model-root aggregate whose inputs all explicitly qualify one
+  dataset (for example, `SUM(orders.amount)`) is placed on that dataset.
+  Multi-dataset, unqualified, input-free, and `AGG`-derived root metrics remain
+  outside this exporter's placement support and are omitted with a warning.
+- Literal `COUNT` inputs are warned and omitted; use `COUNT(*)` to count rows.
+  Aggregate calls inside a FILTER predicate are also rejected with a warning.
+- Dataset and relationship metadata uses `DEFAULT LABEL OPTIONS`; field and
+  metric metadata uses property `OPTIONS`. Descriptions, `ai_context.synonyms`,
+  `ai_context.instructions` and `ai_context.examples` are preserved. Instructions
+  use an `instructions` extension pair; examples use an `examples` pair containing
+  a JSON string array. Opaque and duplicate extension pairs stay in ordered
+  BIGQUERY `data.extensions`. Ossie relationships have no portable description
+  field, so their native edge-label description uses BIGQUERY `data.description`.
+  Conflicting AI and raw extension values are rejected rather than silently
+  replacing either value. Other metadata, including field datatypes and model
+  descriptions, is reported as unrepresented.
+- Measure names must be unique across the graph, ignoring case. A field and a
+  measure also cannot share a graph property name.
+
+Relationships must reference the primary key on their one side. `ManyToOne`
+and `OneToOne` follow the logical `from` -> `to` direction, with the edge declared
+on the `from` table. `OneToMany` retains `from` -> `to` while declaring the edge
+on the `to` table. `OneToOne` warns that DDL does not retain its cardinality.
+Self-relationships retain the FK-first endpoint order so `GRAPH_EXPAND` does not
+follow a self-cycle. Composite keys are supported.
+Datasets that originated from graph edge tables become nodes with
+relationships: the original graph element roles and labels are not recovered.
+The original graph names, relationship names and SQL spelling are not guaranteed
+to survive the first round trip. Relationship names are normalized once; later
+imports preserve the normalized suffix, including collision numbers. When a key
+or foreign key uses a field alias, the importer adds its physical column as a
+field once so relationships reference declared fields. Repeated import/export
+cycles then keep helper names, relationship names and field inventories stable.
+
+Metrics cannot shadow physical key or relationship columns, including columns
+exposed under a different field alias. A declared field that shadows such a
+physical column with a different expression is rejected. Graph-wide field versus
+measure name collisions are also rejected because BigQuery requires a consistent
+type for each property name across elements.
+
+BigQuery also requires properties sharing a name across graph elements to have
+compatible types. Column types cannot be checked offline without the source
+schema. `GRAPH_EXPAND` has additional topology restrictions, including acyclic
+reachable relationships and suitable root nodes; a valid DDL graph does not
+necessarily meet those query restrictions. See Google's
+[graph schema reference](https://docs.cloud.google.com/bigquery/docs/reference/standard-sql/graph-schema-statements),
+[measure rules](https://docs.cloud.google.com/bigquery/docs/graph-measures), and
+[`GRAPH_EXPAND` restrictions](https://docs.cloud.google.com/bigquery/docs/reference/standard-sql/graph-sql-queries#graph_expand).
+
+### Live sandbox validation
+
+The regular `uv run pytest` suite covers export, CLI errors and reimport without
+credentials. The explicit live check below creates temporary tables using DDL
+and CSV loads, executes generated graph DDL, checks 16 aggregate results across
+fanout and unmatched rows, reads canonical DDL from `INFORMATION_SCHEMA`, validates
+the imported Ossie model, and reexports it through two further graphs. All 16
+results must match on all three graphs, including the distinction between source
+columns and computed fields with the same name. The generated DDL bodies must be
+identical after initial normalization. It also creates self-referential graphs
+in both cardinality directions and a graph with composite keys, validates their canonical-DDL
+reimports, and checks two composite-key aggregates. Additional review cases cover
+undeclared physical columns shadowing aliases, STRUCT fields, input-name
+collisions across metrics, resource-name sources, root-metric placement,
+metadata and replacement of existing graphs.
+They check aggregates and directed `GRAPH_TABLE` results before and after a
+canonical-DDL round trip for `ManyToOne`, `OneToMany`, and `OneToOne`. Both self
+graphs are queried with `GRAPH_EXPAND`. There are 76 aggregate assertions and
+six directed-query assertions in total. The temporary dataset is removed in
+`finally` and its absence is verified.
+No live BigQuery check runs in CI.
+
+```bash
+uv run --with jsonschema python tests/e2e_property_graph.py \
+  --project YOUR_SANDBOX_PROJECT --report-dir /tmp/ossie-graph-report
+```
+
+This requires an authenticated `bq` CLI and permission to create and delete a
+temporary dataset in the chosen project. The `--with` option supplies the pinned
+Ossie validator's schema-checking dependency in an isolated environment; it does
+not change the converter dependencies.
+
+### Property-based validation
+
+The optional Hypothesis runner generates 300 examples for each of five
+properties: stable input names through repeated round trips, metadata escaping,
+relationship direction, graph-wide measure-name uniqueness, and root-metric
+ownership. It runs without credentials and installs its pinned test tool only
+for this command; it does not add a project dependency or skipped pytest tests.
+
+```bash
+uv run --with hypothesis==6.177.3 python tests/property_graph_properties.py
+```
 
 ## Mapping
 
