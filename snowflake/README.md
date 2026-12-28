@@ -45,6 +45,33 @@ uv run ossie-snowflake ossie-to-snowflake -i semantic_model.yaml -o cortex_analy
 
 The original bare `-i` / `-o` form remains an alias for `ossie-to-snowflake`.
 
+### Creating a Snowflake semantic view
+
+The output of `ossie-to-snowflake` is Snowflake-native YAML. It can be loaded by
+[`SYSTEM$CREATE_SEMANTIC_VIEW_FROM_YAML`](https://docs.snowflake.com/en/sql-reference/stored-procedures/system_create_semantic_view_from_yaml)
+to create a semantic view over existing source tables:
+
+```sql
+CALL SYSTEM$CREATE_SEMANTIC_VIEW_FROM_YAML(
+  'MY_DB.MY_SCHEMA',
+  $$
+  # Paste the generated Snowflake YAML here.
+  $$,
+  TRUE
+);
+```
+
+With `TRUE`, the procedure verifies the YAML without creating the view. Omit
+that argument to create it. The schema and source tables must already exist and
+be accessible to your role.
+
+`SYSTEM$CREATE_SEMANTIC_VIEW_FROM_OSSIE_YAML` is a different procedure: in the
+tested Snowflake 10.44.109 it accepts Ossie `0.1.1`, while this repository uses
+`0.3.0.dev0`. For a current Ossie model,
+convert it with `ossie-to-snowflake` and use the native YAML procedure above.
+See the [dbt-to-Snowflake workflow](../dbt/README.md#publishing-to-a-snowflake-semantic-view)
+for a path tested with dbt v2's new Semantic Layer YAML and live Snowflake.
+
 ## Expression dialects
 
 The exporter prefers a `SNOWFLAKE` entry, top-level `sql`, then `ANSI_SQL`.
