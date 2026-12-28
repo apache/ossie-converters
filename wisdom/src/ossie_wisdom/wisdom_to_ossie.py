@@ -54,6 +54,15 @@ def quote_bigquery_identifier(name: str) -> str:
     return "`" + name.replace("\\", "\\\\").replace("`", "\\`") + "`"
 
 
+def has_quoted_names(source: str, dialect: OssieDialect) -> bool:
+    """Whether the source is a table reference with quotes around at least one name."""
+    quotes = set('"`[') & set(source)
+    # BigQuery quotes names with backticks only.
+    if not quotes or (dialect == OssieDialect.BIGQUERY and quotes != {"`"}):
+        return False
+    return _TABLE_REFERENCE.fullmatch(source) is not None
+
+
 _TIME_DATA_TYPES = {"DATE", "DATETIME", "TIMESTAMP"}
 
 _SIMPLE_IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
@@ -99,6 +108,19 @@ _COLUMN_KEYWORDS = {
         """.split()
     ),
 }
+
+# A table reference: names that are "quoted", `quoted`, [quoted] or unquoted, with dots between.
+SOURCE_NAME = re.compile(r'"(?:[^"]|"")+"|`(?:[^`]|``)+`|\[(?:[^\]]|\]\])+\]|[\w$#@-]+')
+_TABLE_REFERENCE = re.compile(rf"\s*(?:{SOURCE_NAME.pattern})(?:\s*\.\s*(?:{SOURCE_NAME.pattern}))*\s*")
+
+# A BigQuery path such as my-project.dataset.table, valid without quotes there.
+PROJECT_PATH = re.compile(r"\w+(?:-\w+)+(?:\.\w+){2,}", re.ASCII)
+
+# Text that can be a query, a function call or a URL instead of table names.
+NOT_TABLE_NAMES = re.compile(
+    r"\W|(?:select|with|values|table|from)\b|\w+://|.*(?:[(),;{]|\s(?:as|join|where)\s|\s\.|\.\s|\s$)",
+    re.IGNORECASE | re.DOTALL,
+)
 
 # Relationship `ai_context` notes for the Wisdom types Ossie direction can't express.
 # The type itself is kept in a WISDOM custom extension. ONE_TO_MANY's note is no longer
@@ -200,9 +222,9 @@ class WisdomToOssieConverter:
     def _convert_table(self, zsheet: dict, dialect: OssieDialect, issues: List[ConverterIssue]) -> OssieDataset:
         name = zsheet.get("ref", {}).get("name", "")
         location = zsheet.get("location", {})
-        source = ".".join(
-            part for part in (location.get("database"), location.get("schema"), location.get("dbTable")) if part
-        )
+        source = self.join_source([location.get(key) for key in ("database", "schema", "dbTable")], dialect)
+        if has_quoted_names(source, dialect):
+            issues.append(ConverterIssue(issue_type=ConverterIssueType.LOCATION_AMBIGUOUS, element_name=name))
 
         fields: List[OssieField] = []
         seen: Set[str] = set()
@@ -435,6 +457,27 @@ class WisdomToOssieConverter:
                 pairs.extend(child_pairs)
             return pairs or None
         return None
+
+    def join_source(self, names: List[Optional[str]], dialect: OssieDialect) -> str:
+        """Joins the names of a location, with quotes around the names that need them."""
+        names = [name for name in names if name]
+        source = ".".join(names)
+        # Earlier versions of the export kept the quotes in the location.
+        if not names or has_quoted_names(source, dialect) or NOT_TABLE_NAMES.match(source):
+            return source
+        if dialect == OssieDialect.BIGQUERY and source.upper() not in _COLUMN_KEYWORDS[dialect]:
+            # Quotes go around the whole path. Only its last name can't have a hyphen without them.
+            # A name with quotes in it is not valid there and stays as it is.
+            unchanged = re.search(r"[\"`\[]", source) or re.fullmatch(r"(?:[\w-]+\.)*\w+", source, re.ASCII)
+            return source if unchanged else f"`{source}`"
+        # ANSI_SQL also stands for portable expressions, so the source can be for BigQuery.
+        if dialect == OssieDialect.ANSI_SQL and PROJECT_PATH.fullmatch(source):
+            return source
+        quoted = [name if _SIMPLE_IDENTIFIER.fullmatch(name) else self._quote_identifier(name, dialect) for name in names]
+        # Keywords only need quotes as the table name, and Databricks accepts them there too.
+        if dialect != OssieDialect.DATABRICKS:
+            quoted[-1] = self._quote_identifier(names[-1], dialect)
+        return ".".join(quoted)
 
     def _quote_identifier(self, name: str, dialect: OssieDialect) -> str:
         """Quotes a column name for use as a SQL expression when it is not a plain identifier."""

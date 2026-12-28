@@ -142,6 +142,20 @@ are stable:
   a hand-edited note, is dropped with an `AI_CONTEXT_DROPPED` warning.
 - Metrics attach to the first dataset their expression references (a
   `METRIC_TABLE_UNRESOLVED` warning falls back to the first dataset).
+- `location` holds plain names, so the export removes the quotes around names in a dataset's
+  `source` (for BigQuery only backticks). The import quotes names by the same rule as for
+  column names, except that a keyword is only quoted as the last name (never for Databricks)
+  and BigQuery gets backticks around the whole path: `sales."order.items"` and
+  `sales."order"` come back unchanged, `sales."Orders"` comes back as `sales.Orders`. The
+  export reports a source that will come back differently as `SOURCE_NOT_PRESERVED`. The
+  import reports a table name with quotes as `LOCATION_AMBIGUOUS`, because the location does
+  not say whether the name was quoted.
+- The quotes stay in `location` where the import could not put them back: around names that
+  look like part of a query, such as `"orders (old)"`, and in models without a warehouse
+  dialect also for backticks and for paths such as `"my-db".sales.orders`.
+- Text that looks like a query, a function call or a URL is not quoted. A table name
+  followed by an alias (`sales.orders o`) is read as one table name, which can be another
+  existing table. So is one followed by a comment or a table modifier.
 - Connections are per-dialect placeholders (`et-connection-snowflake`, ...) expected to be
   remapped when the domain is imported; all IDs are derived deterministically from names,
   so re-runs produce identical output.

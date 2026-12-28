@@ -46,6 +46,8 @@ _ISSUE_REASON: dict[ConverterIssueType, str] = {
     ConverterIssueType.METRIC_TABLE_UNRESOLVED: "the metric expression references no known dataset; it was attached to the first dataset",
     ConverterIssueType.MISSING_DIALECT_EXPRESSION: "no expression was available in the dataset's dialect or ANSI_SQL; the first available dialect was used",
     ConverterIssueType.UNIQUE_KEYS_DROPPED: "wisdom has no unique-key construct",
+    ConverterIssueType.SOURCE_NOT_PRESERVED: "wisdom stores three plain names; converting back writes the source differently",
+    ConverterIssueType.LOCATION_AMBIGUOUS: "wisdom does not record which names are quoted; check the quotes in the source",
     ConverterIssueType.CUSTOM_EXTENSION_DROPPED: "wisdom cannot store Ossie custom extensions",
     ConverterIssueType.RELATIONSHIP_TYPE_UNRESOLVED: "its WISDOM custom extension is malformed or no longer matches its from/to; it was exported as MANY_TO_ONE",
 }
