@@ -47,8 +47,10 @@ default. Import uses the document's domain or `context_studio` by default.
 
 The converter selects explicit `TRINO` first, then portable SQL in the top-level
 `sql` field, then `ANSI_SQL`. It ignores `OSSIE_SQL_2026` entries in
-`nonportable_dialects`. For portable forms with different Trino
-semantics, such as division, supply a Trino alternative. Cross-dataset metrics,
+`nonportable_dialects`. On import, expressions with subscripts such as `tags[1]`
+are kept only in the `TRINO` entry because Ossie portable SQL does not support
+subscripts. For portable forms with different Trino semantics, such as
+division, supply a Trino alternative. Cross-dataset metrics,
 measure evaluation with `AGG`, and query-backed datasets fail export. Ossie
 primary and unique keys, datatypes, time-role overrides, and model-level AI
 context have no matching Starburst Context Studio declarations and produce warnings.
