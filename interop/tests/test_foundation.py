@@ -21,7 +21,7 @@ from copy import deepcopy
 from dataclasses import replace
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 import sys
 
 import pytest
@@ -30,9 +30,35 @@ import yaml
 from interop.checks import ContentError, Validator, compare_inventory, inventory, native_content
 from interop.execution import diagnostics, run_command
 from interop.manifest import Converter, Manifest, ManifestError, expand, load_manifest
-from interop.report import _link, write_report
+from interop.report import _link, _portable, write_report
 from interop.runner import Runner, _satisfies, exit_code
 from interop.__main__ import main
+
+
+@pytest.mark.parametrize(
+    "root",
+    [
+        PurePosixPath("/tmp/results"),
+        PureWindowsPath("C:/results"),
+        PureWindowsPath("//server/share/results"),
+    ],
+)
+def test_report_paths_are_relative_only_for_evidence_under_output(root, monkeypatch):
+    monkeypatch.setattr("interop.report.Path", type(root))
+    evidence = str(root / "case one" / "金額.yaml")
+    sibling = str(root.with_name("results-old") / "model.yaml")
+    outside = str(root / ".." / "external.yaml")
+    command = {"stdout": evidence, "stderr": sibling, "argv": [evidence]}
+    case = {"commands": [command], "input": outside, "output": evidence}
+
+    saved = _portable([case], root)[0]
+
+    assert saved["output"] == "case one/金額.yaml"
+    assert saved["commands"] == [
+        {"stdout": "case one/金額.yaml", "stderr": sibling, "argv": [evidence]}
+    ]
+    assert saved["input"] == outside
+    assert case["output"] == evidence
 
 
 def test_evidence_link_escapes_table_cell_and_markdown_delimiters(tmp_path):
@@ -384,7 +410,7 @@ def test_all_six_ordered_pairs_prepare_and_import_sources_once(matrix):
     assert saved["cases"][0]["commands"][0]["stdout"].startswith("cases/")
     assert saved["cases"][0]["commands"][0]["argv"][-1].startswith(str(runner.output))
     assert (runner.output / "cases" / pairs[0]["acceptance"] / "tier-B.json").is_file()
-    report_text = (runner.output / "report.md").read_text()
+    report_text = (runner.output / "report.md").read_text(encoding="utf-8")
     _, heading, remainder = report_text.partition("## Tier B ordered matrix")
     assert heading, "Missing Tier B ordered matrix heading"
     matrix, heading, _ = remainder.partition("## Case details")
