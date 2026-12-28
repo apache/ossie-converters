@@ -18,7 +18,7 @@
 from collections import defaultdict
 from dataclasses import dataclass
 from itertools import combinations
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
 
 import sqlglot
 from sqlglot import exp
@@ -44,6 +44,7 @@ from ossie_dbt.expression_utils import (
     ROW_COUNT_EXPR,
     postgres_date_part_sql,
     postgres_dateadd_sql,
+    postgres_date_key,
     _extract_agg_info,
     _contains_distinct_row_count,
     _get_dataset_qualifier,
@@ -634,7 +635,7 @@ class OssieToMSIConverter:
         dimensions: List[PydanticDimension] = []
         issues: List[ConverterIssue] = []
 
-        date_inputs = _date_sources(dataset)
+        date_inputs = _date_inputs((f.expression.sql, f.datatype) for f in dataset.fields or [])
         for field in dataset.fields or []:
             selected = self._get_dialect_expression(field.expression, date_inputs)
             if selected is None:
@@ -941,10 +942,11 @@ class OssieToMSIConverter:
         owners: Dict[str, str] = {}
         # Names of document metrics and of sub-metrics generated so far; generated names must not reuse them.
         taken_names: Set[str] = {metric.name for metric in ossie_sm.metrics or []}
-        date_inputs = frozenset(
-            f"{ds.name}.{f.name}" for ds in ossie_sm.datasets for f in ds.fields or []
-            if f.datatype == OssieDataType.DATE
+        date_inputs = _date_inputs(
+            (f"{ds.name}.{field.name}", field.datatype) for ds in ossie_sm.datasets for field in ds.fields or []
         )
+        if len(ossie_sm.datasets) == 1:
+            date_inputs |= _date_inputs((f.name, f.datatype) for f in ossie_sm.datasets[0].fields or [])
         for metric in ossie_sm.metrics or []:
             dialect_expr = self._get_dialect_expression(metric.expression, date_inputs)
             dialect = self._sql_dialect(dialect_expr.dialect) if dialect_expr is not None else None
@@ -1194,7 +1196,7 @@ class OssieToMSIConverter:
     def _expand_metric_fields(self, sql: str, dataset: OssieDataset, dialect: str) -> str:
         """Replace logical field names with source SQL before writing a dbt metric."""
         fields = {field.name: field for field in dataset.fields or []}
-        date_inputs = _date_sources(dataset)
+        date_inputs = _date_inputs((f.expression.sql, f.datatype) for f in dataset.fields or [])
         tree = sqlglot.parse_one(sql, read=dialect)
         changed = False
         renderer = dialect
@@ -1376,8 +1378,16 @@ class OssieToMSIConverter:
         return PydanticNodeRelation(alias=source, schema_name="")
 
 
-def _date_sources(dataset: OssieDataset) -> frozenset[str]:
-    return frozenset(
-        field.expression.sql.strip() for field in dataset.fields or []
-        if field.datatype == OssieDataType.DATE and field.expression.sql
-    )
+def _date_inputs(inputs: Iterable[tuple[str | None, OssieDataType | None]]) -> frozenset[str]:
+    """A shared source is a date only when all its declared types agree."""
+    dates: set[str] = set()
+    other: set[str] = set()
+    for sql, datatype in inputs:
+        if datatype is None or not sql:
+            continue
+        key = postgres_date_key(sql)
+        if datatype == OssieDataType.DATE:
+            dates.add(key)
+        else:
+            other.add(key)
+    return frozenset(dates - other)

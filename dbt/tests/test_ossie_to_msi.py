@@ -4126,3 +4126,42 @@ def test_postgres_dateadd_expands_a_calculated_metric_input():
     manifest = OssieToMSIConverter(dialect=OssieDialect.POSTGRES).convert(doc).output
     sql = manifest.metrics[0].type_params.expr
     assert "INTERVAL '1 MONTH'" in sql and " AS DATE)" in sql and "weekday" not in sql
+
+
+@pytest.mark.parametrize("other", ["DateTime", "DateTimeTz", "String", "Date", None])
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("spelling", ["created_at", "CREATED_AT", '"created_at"'])
+def test_postgres_dateadd_shared_source(other, reverse, spelling):
+    fields = [
+        {"name": "created_on", "datatype": "Date", "expression": {"sql": " created_at "}, "dimension": {}},
+        {"name": "created_ts", "datatype": other, "expression": {"sql": spelling}, "dimension": {}},
+        {"name": "next_ts", "datatype": "DateTime", "dimension": {},
+         "expression": {"sql": "DATEADD(day, 1, created_at)"}},
+    ]
+    doc = OssieSemanticModel.model_validate({
+        "version": "0.3.0.dev0", "name": "orders",
+        "datasets": [{"name": "events", "source": "public.events", "fields": fields[::-1] if reverse else fields}],
+        "metrics": [{"name": "latest", "expression": {"sql": "MAX(events.next_ts)"}}],
+    })
+    manifest = OssieToMSIConverter(dialect=OssieDialect.POSTGRES).convert(doc).output
+    dimension = next(d.expr for d in manifest.semantic_models[0].dimensions if d.name == "next_ts")
+    for sql in (dimension, manifest.metrics[0].type_params.expr):
+        assert "created_at" in sql and "INTERVAL '1 DAY'" in sql
+        assert (" AS DATE)" in sql) == (other in ("Date", None))
+
+
+def test_postgres_dateadd_preserves_quoted_case():
+    sql = 'DATEADD(day, 1, D) = DATEADD(day, 1, "D")'
+    result = _export_weekday_dimension({"sql": sql}, OssieDialect.POSTGRES)
+    left, right = result.split(" = ")
+    assert " AS DATE)" in left and " AS DATE)" not in right
+    assert '(D)' in left and '("D")' in right
+
+
+@pytest.mark.parametrize("operand", ["d", "D", "events.d", "events.D"])
+def test_postgres_dateadd_single_dataset_metric(operand):
+    doc = _weekday_document({"sql": "1"})
+    metric = OssieMetric(name="latest", expression=OssieExpression(sql=f"MAX(DATEADD(day, 1, {operand}))"))
+    doc = doc.model_copy(update={"metrics": [metric]})
+    result = OssieToMSIConverter(dialect=OssieDialect.POSTGRES).convert(doc)
+    assert " AS DATE)" in result.output.metrics[0].type_params.expr
