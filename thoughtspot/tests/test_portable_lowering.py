@@ -371,3 +371,41 @@ def test_a_placeholder_outside_quotes_and_any_brace_are_still_refused(expr):
     out, codes = _lower(expr)
     assert out is None
     assert codes == ["TS-EXPR-ANSI-UNSTRUCTURED"]
+
+
+@pytest.mark.parametrize("expr", [
+    "x IN (,1, 9)",
+    "x NOT IN (1,,9)",
+    "SUM(,x)",
+    "COUNT(DISTINCT ,x)",
+    "COALESCE(x,,,9)",
+    "SUM(x) OVER (PARTITION BY ,y)",
+    "ROW_NUMBER() OVER (ORDER BY x,,y)",
+    "PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY ,x)",
+    "CAST(x AS DECIMAL(,2))",
+    "ROUND(COALESCE(x, /* no value */ ,9), 2)",
+    "SUM(x) OVER (ORDER BY -- missing key\n ,y)",
+    "COUNT(DISTINCT /* no argument */ ,x)",
+])
+def test_missing_list_item_is_reported_before_lowering(expr):
+    log = IssueLog()
+    assert lower_portable(expr, lambda key: ("D", key), log, object_ref="metric:probe") is None
+    assert len(log.issues) == 1
+    issue = log.issues[0]
+    assert issue.code == "TS-EXPR-ANSI-UNSTRUCTURED"
+    assert issue.object_ref == "metric:probe"
+    assert "empty list item" in issue.message
+
+
+@pytest.mark.parametrize("expr", [
+    "SUM(/* , */ x)",
+    "COALESCE('a,,b', 'c')",
+    'COALESCE("a,,b", x)',
+    "x NOT IN (1, NULL, 9)",
+    "COUNT(DISTINCT x)",
+    "CURRENT_DATE()",
+])
+def test_list_check_keeps_existing_translations(expr):
+    formula, codes = _lower(expr)
+    assert formula is not None
+    assert "TS-EXPR-ANSI-UNSTRUCTURED" not in codes

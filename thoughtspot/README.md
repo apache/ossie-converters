@@ -210,6 +210,10 @@ over an aggregate is refused. `PERCENTILE_DISC` is refused: it returns a value o
 its sort key's own type, which the converter cannot see, so it cannot choose
 the pass-through's type.
 
+The converter reports a missing list item before a comma, as in
+`SUM(,x)` or `x NOT IN (1,,9)`, and omits that formula. An explicit `NULL`
+is a value and remains part of the expression.
+
 A construct is refused, and reported, when warehouses disagree on it and the
 specification does not settle it: `DATEDIFF` in hours or seconds, week
 numbering, whether `SECOND` keeps its fraction, casts to strings or timestamps,
