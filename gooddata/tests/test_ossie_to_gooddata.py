@@ -20,6 +20,7 @@
 from __future__ import annotations
 
 import warnings
+from copy import deepcopy
 
 import pytest
 
@@ -795,10 +796,47 @@ def test_target_without_primary_key_uses_the_joined_key_as_grain(recwarn):
     assert not [w for w in recwarn if "GoodData references" in str(w.message)]
 
 
-def test_one_to_many_target_is_not_made_a_grain():
-    with pytest.warns(UserWarning, match="GoodData references point at the grain of 'nation', which is empty"):
-        nation = ossie_to_gooddata(_keyless_target(cardinality="OneToMany")).ldm.datasets[1]
+def test_one_to_many_infers_only_the_one_side_grain(recwarn):
+    model = _keyless_target(cardinality="OneToMany")
+    original = deepcopy(model)
+    sales, nation = ossie_to_gooddata(model).ldm.datasets
+    assert model == original
+    assert [item.id for item in sales.grain] == ["attr.sales.nation_fk"]
+    assert not sales.references
     assert nation.grain == []
+    reference, = nation.references
+    assert reference.identifier.id == "sales"
+    assert [(s.column, s.target.id) for s in reference.sources] == [("nation_key", "attr.sales.nation_fk")]
+    assert not [w for w in recwarn if "GoodData references" in str(w.message)]
+
+
+@pytest.mark.parametrize("reverse_datasets", [False, True])
+def test_one_to_many_matches_inverse_composite_reference(reverse_datasets):
+    model = {
+        "name": "shop",
+        "datasets": [
+            {"name": "orders", "fields": [_direct_field("site"), {**_direct_field("cust_id"), "name": "buyer"}]},
+            {"name": "customers", "fields": [_direct_field("id"), _direct_field("region")],
+             "primary_key": ["id", "region"]},
+        ],
+        "relationships": [
+            {"name": "r", "from": "customers", "to": "orders", "cardinality": "OneToMany",
+             "from_columns": ["region", "id"], "to_columns": ["site", "buyer"]}
+        ],
+    }
+    if reverse_datasets:
+        model["datasets"].reverse()
+    result = ossie_to_gooddata(model)
+    model["relationships"] = [
+        {"name": "r", "from": "orders", "to": "customers", "cardinality": "ManyToOne",
+         "from_columns": ["site", "buyer"], "to_columns": ["region", "id"]}
+    ]
+    assert result == ossie_to_gooddata(model)
+    orders = next(ds for ds in result.ldm.datasets if ds.id == "orders")
+    assert [(s.column, s.target.id) for s in orders.references[0].sources] == [
+        ("site", "attr.customers.region"),
+        ("cust_id", "attr.customers.id"),
+    ]
 
 
 def test_target_joined_on_two_different_keys_gets_no_grain():
@@ -816,3 +854,22 @@ def test_reference_to_a_field_outside_the_grain_warns():
     model["datasets"][1]["primary_key"] = ["nation_key"]
     with pytest.warns(UserWarning, match=r"joins on \['attr.nation.name'\]"):
         ossie_to_gooddata(model)
+
+
+def test_one_to_many_from_date_instance_uses_date_target():
+    model = {
+        "name": "shop",
+        "datasets": [
+            {"name": "calendar", "fields": [_direct_field("day", dimension={"is_time": True})]},
+            {"name": "orders", "fields": [_direct_field("ordered_at")]},
+        ],
+        "relationships": [
+            {"name": "r", "from": "calendar", "to": "orders", "cardinality": "OneToMany",
+             "from_columns": ["day"], "to_columns": ["ordered_at"]}
+        ],
+    }
+    result = ossie_to_gooddata(model)
+    orders, = result.ldm.datasets
+    reference, = orders.references
+    source, = reference.sources
+    assert (source.column, source.target.type, source.target.id) == ("ordered_at", "date", "calendar")
