@@ -15,6 +15,8 @@
 # specific language governing permissions and limitations
 # under the License.
 
+import sqlite3
+
 import pytest
 
 from ossie_sigma.sigma_formula import (
@@ -49,11 +51,11 @@ from ossie_sigma.sigma_formula import (
         ("[Qty] * [Price] + 1", "T", '"Qty" * "Price" + 1'),
         ("([Qty] + 1) * [Price]", "T", '("Qty" + 1) * "Price"'),
         ("Median([Amount])", "T", 'PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY "Amount")'),
-        ('SumIf([Amount], [Status] = "won")', "T", "SUM(CASE WHEN \"Status\" = 'won' THEN \"Amount\" ELSE 0 END)"),
+        ('SumIf([Amount], [Status] = "won")', "T", "SUM(CASE WHEN \"Status\" = 'won' THEN \"Amount\" END)"),
         (
             'SumIf([Amount], [Status] = "won", [Qty] > 0)',
             "T",
-            "SUM(CASE WHEN \"Status\" = 'won' AND \"Qty\" > 0 THEN \"Amount\" ELSE 0 END)",
+            "SUM(CASE WHEN \"Status\" = 'won' AND \"Qty\" > 0 THEN \"Amount\" END)",
         ),
         ('AvgIf([Amount], [Status] = "won")', "T", "AVG(CASE WHEN \"Status\" = 'won' THEN \"Amount\" END)"),
         (
@@ -443,3 +445,14 @@ def test_reverse_translation_gives_up_on_count_star():
 
 def test_reverse_translation_gives_up_on_unparseable():
     assert sql_to_sigma_formula("not valid sql {{{") is None
+
+
+def test_sumif_with_no_matching_row_is_null():
+    sql = to_ansi_sql(parse_formula('SumIf([Amount], [Status] = "won")'), dataset_alias="T")
+    connection = sqlite3.connect(":memory:")
+    connection.execute('CREATE TABLE t ("Status" TEXT, "Amount" INTEGER)')
+    connection.executemany("INSERT INTO t VALUES (?, ?)", [("lost", 5), ("lost", 7)])
+    assert connection.execute(f"SELECT {sql} FROM t").fetchone() == (None,)
+
+    connection.execute("INSERT INTO t VALUES ('won', 3)")
+    assert connection.execute(f"SELECT {sql} FROM t").fetchone() == (3,)
