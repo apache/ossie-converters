@@ -2224,6 +2224,7 @@ def test_postgres_dateadd_dimension(part, interval, date_result):
     "custom.DATEADD(day, 1, d)", '"DATEADD"(day, 1, d)', "'DATEADD(day, 1, d)'",
     "DATEADD(unknown, 1, d)", "DATEADD('day', 1, d)", "DATEADD(day, 1)",
     "DATEADD(day, /* missing */ , d)", "DATEADD(day, 1, ())", "DATEADD(, 1, d)",
+    "DATEADD(hour, 1, )", "DATEADD(minute, 1, ())",
     "DATEADD(day, , d)", "DATEADD(day, 1, )", "DATEADD(day, 1, d, 2)",
 ])
 def test_postgres_dateadd_preserves_unrelated_sql(sql):
