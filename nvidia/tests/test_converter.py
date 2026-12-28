@@ -420,12 +420,17 @@ def test_a_physical_only_relationship_gains_no_join_or_semantic_fk() -> None:
 
 def test_relationship_records_survive_a_native_cycle_unchanged() -> None:
     native = yaml.safe_load(_auto_ontology_yaml())
-
-    restored = yaml.safe_load(
-        convert_ossie_to_auto_ontology(
-            convert_auto_ontology_to_ossie(_auto_ontology_yaml())
-        )
+    native["semantic_layer"]["semantic_fks"][0].update(
+        use_in_join_paths=False,
+        method="value_confirmed",
+        containment=0.99,
+        vector_distance=0.04,
+        join_verified=False,
+        rationale="Pending review",
     )
+
+    model = convert_auto_ontology_to_ossie(yaml.safe_dump(native))
+    restored = yaml.safe_load(convert_ossie_to_auto_ontology(model))
 
     assert restored["data_layer"]["joins"] == native["data_layer"]["joins"]
     assert (
