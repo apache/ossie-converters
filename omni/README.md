@@ -141,6 +141,10 @@ raw-SQL), and files with no Ossie form (query views, extends-only views,
 unrecognized files).
 
 **Expression dialects.** Omni runs SQL on the model's database connection.
+When placing measures and rewriting references, export skips SQL comments and
+quoted text. Backslash escapes in single-quoted warehouse strings follow the
+selected expression dialect, including when export falls back to ANSI SQL.
+
 Import emits `ANSI_SQL`. Export first uses an exact `--dialect` match (or
 top-level `expression.sql` when no target is specified), then `ANSI_SQL`.
 It can also translate top-level SQL, `DATABRICKS`, `SNOWFLAKE`, and `BIGQUERY`
