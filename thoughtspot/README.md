@@ -174,6 +174,11 @@ so colliding display names are allocated distinct names and formula ids, with a
 warning. Import continues to produce model-scoped Ossie metrics. Native
 `THOUGHTSPOT` expressions still take precedence and are preserved verbatim.
 
+Both `BETWEEN` and `NOT BETWEEN` require `AND` between the bounds. For example,
+`x BETWEEN 1 5` is reported and omitted even if another predicate follows.
+The lower bound in `x BETWEEN asymmetric + 1 AND 5` uses the field `asymmetric`.
+The portable grammar excludes modifiers such as `BETWEEN ASYMMETRIC 1 AND 5`.
+
 Portable expressions are parsed with sqlglot and lowered node by node:
 arithmetic and comparison operators with their precedence, `AND`/`OR`/`NOT`,
 `CASE` in both forms, `IN`, `BETWEEN`, `IS [NOT] NULL`, `IS [NOT] DISTINCT FROM`,
