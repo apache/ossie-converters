@@ -401,6 +401,13 @@ error. On export, normalized time spines are written to
   Parsing and rendering retain that dialect through ratio decomposition.
   The ANSI/portable core uses SQLGlot's Snowflake reader for its unit-first
   `DATEADD`/`DATEDIFF` syntax; this is syntax handling, not Snowflake execution.
+- With `--dialect POSTGRES`, portable `DATEADD(part, amount, value)` uses
+  PostgreSQL interval arithmetic. A quarter is three months and a week is
+  seven days. For example, January 31 plus one month lands on February 29
+  in 2024. For day or larger units, a known `DATE` input keeps its date type.
+  Hours, minutes and seconds retain the time of day. Timestamp inputs keep
+  their time and time zone behavior. Explicit PostgreSQL expressions take
+  precedence.
 - Standalone portable `DATEDIFF(part, start, end)` calls count calendar
   boundaries on PostgreSQL. For example, crossing midnight counts as one
   day even if the timestamps are only a second apart. The date part is

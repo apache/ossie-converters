@@ -43,6 +43,7 @@ from ossie_dbt.ratio_helpers import mark_ratio_helpers
 from ossie_dbt.expression_utils import (
     ROW_COUNT_EXPR,
     postgres_date_part_sql,
+    postgres_dateadd_sql,
     _extract_agg_info,
     _contains_distinct_row_count,
     _get_dataset_qualifier,
@@ -633,8 +634,9 @@ class OssieToMSIConverter:
         dimensions: List[PydanticDimension] = []
         issues: List[ConverterIssue] = []
 
+        date_inputs = _date_sources(dataset)
         for field in dataset.fields or []:
-            selected = self._get_dialect_expression(field.expression)
+            selected = self._get_dialect_expression(field.expression, date_inputs)
             if selected is None:
                 issues.append(ConverterIssue(ConverterIssueType.UNSUPPORTED_FIELD_EXPRESSION, field.name))
                 continue
@@ -939,8 +941,12 @@ class OssieToMSIConverter:
         owners: Dict[str, str] = {}
         # Names of document metrics and of sub-metrics generated so far; generated names must not reuse them.
         taken_names: Set[str] = {metric.name for metric in ossie_sm.metrics or []}
+        date_inputs = frozenset(
+            f"{ds.name}.{f.name}" for ds in ossie_sm.datasets for f in ds.fields or []
+            if f.datatype == OssieDataType.DATE
+        )
         for metric in ossie_sm.metrics or []:
-            dialect_expr = self._get_dialect_expression(metric.expression)
+            dialect_expr = self._get_dialect_expression(metric.expression, date_inputs)
             dialect = self._sql_dialect(dialect_expr.dialect) if dialect_expr is not None else None
             if dialect_expr is None or dialect is None:
                 issues.append(
@@ -1188,6 +1194,7 @@ class OssieToMSIConverter:
     def _expand_metric_fields(self, sql: str, dataset: OssieDataset, dialect: str) -> str:
         """Replace logical field names with source SQL before writing a dbt metric."""
         fields = {field.name: field for field in dataset.fields or []}
+        date_inputs = _date_sources(dataset)
         tree = sqlglot.parse_one(sql, read=dialect)
         changed = False
         renderer = dialect
@@ -1201,7 +1208,7 @@ class OssieToMSIConverter:
             if field is None:
                 # Earlier converters emitted source column names directly.
                 continue
-            expression = self._get_dialect_expression(field.expression)
+            expression = self._get_dialect_expression(field.expression, date_inputs)
             if expression is None:
                 raise _UnsupportedMetricExpression(f"Field {field.name!r} has no SQL expression")
             try:
@@ -1281,7 +1288,7 @@ class OssieToMSIConverter:
         )
 
     def _get_dialect_expression(
-        self, ossie_expr: OssieExpression
+        self, ossie_expr: OssieExpression, date_inputs: frozenset[str] = frozenset()
     ) -> Optional[OssieDialectExpression]:
         """Return the expression for the preferred dialect.
 
@@ -1314,18 +1321,17 @@ class OssieToMSIConverter:
                 return dialect_expr
 
         if ossie_sql_expr is not None and self._dialect == OssieDialect.POSTGRES:
-            sql = postgres_date_part_sql(ossie_sql_expr.expression)
-            if sql != ossie_sql_expr.expression:
-                ossie_sql_expr = OssieDialectExpression(dialect=OssieDialect.POSTGRES, expression=sql)
-            sql = postgres_datediff_sql(ossie_sql_expr.expression)
+            # Translate DATEADD before an enclosing extraction or DATEDIFF can
+            # render it as an untyped interval addition.
+            sql = postgres_dateadd_sql(ossie_sql_expr.expression, date_inputs)
+            sql = postgres_date_part_sql(sql)
+            sql = postgres_datediff_sql(sql)
+            sql = postgres_extraction_sql(sql, ossie_expr.sql)
             if sql != ossie_sql_expr.expression:
                 ossie_sql_expr = OssieDialectExpression(dialect=OssieDialect.POSTGRES, expression=sql)
 
         if ossie_sql_expr is not None:
             if self._dialect == OssieDialect.POSTGRES:
-                sql = postgres_extraction_sql(ossie_sql_expr.expression, ossie_expr.sql)
-                if sql != ossie_sql_expr.expression:
-                    ossie_sql_expr = OssieDialectExpression(dialect=OssieDialect.POSTGRES, expression=sql)
                 sql = postgres_comparison_sql(ossie_sql_expr.expression)
                 ossie_sql_expr = ossie_sql_expr.model_copy(update={"expression": sql})
                 sql = postgres_round_sql(ossie_sql_expr.expression)
@@ -1368,3 +1374,10 @@ class OssieToMSIConverter:
             schema, alias = parts
             return PydanticNodeRelation(alias=alias, schema_name=schema)
         return PydanticNodeRelation(alias=source, schema_name="")
+
+
+def _date_sources(dataset: OssieDataset) -> frozenset[str]:
+    return frozenset(
+        field.expression.sql.strip() for field in dataset.fields or []
+        if field.datatype == OssieDataType.DATE and field.expression.sql
+    )

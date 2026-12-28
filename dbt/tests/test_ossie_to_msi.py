@@ -251,8 +251,16 @@ def test_postgres_datediff_only_rewrites_portable_calls():
     assert _export_round({"sql": sql, "nonportable_dialects": [
         {"dialect": "POSTGRES", "expression": "b - a"},
     ]}) == "b - a"
-    for other in ["'DATEDIFF(day, a, b)'", "custom.datediff(day, a, b)", '"datediff"(day, a, b)', "DATEADD(day, 2, a)"]:
+    for other in ["'DATEDIFF(day, a, b)'", "custom.datediff(day, a, b)", '"datediff"(day, a, b)']:
         assert _export_round({"sql": other}) == other
+
+
+def test_postgres_dateadd_with_untyped_input_and_datediff():
+    assert _export_round({"sql": "DATEADD(day, 2, a)"}) == "((2) * INTERVAL '1 DAY' + (a))"
+    sql = "DATEADD(day, 1, d) + DATEDIFF(day, d, d)"
+    assert _export_weekday_dimension({"sql": sql}, OssieDialect.POSTGRES) == (
+        "CAST(((1) * INTERVAL '1 DAY' + (d)) AS DATE) + (CAST(d AS DATE) - CAST(d AS DATE))"
+    )
 
 
 def test_postgres_datediff_dimension_and_multiple_calls():
@@ -2746,7 +2754,7 @@ def _export_weekday_dimension(expression, dialect):
         ("YEAR(COALESCE(d, d)) + MONTH(d)", "EXTRACT(YEAR FROM COALESCE(d, d)) + EXTRACT(MONTH FROM d)"),
         ("SECOND(d) + EXTRACT(DAYOFWEEK FROM d)", "FLOOR(EXTRACT(SECOND FROM d)) + EXTRACT(ISODOW FROM d)"),
         ("EXTRACT(DAYOFWEEK FROM d) + DAYOFYEAR(DATEADD(day, 1, d))",
-         "EXTRACT(ISODOW FROM d) + EXTRACT(DOY FROM d + INTERVAL '1 DAY')"),
+         "EXTRACT(ISODOW FROM d) + EXTRACT(DOY FROM CAST(((1) * INTERVAL '1 DAY' + (d)) AS DATE))"),
         ("YEAR(/* keep */ d)", "EXTRACT(YEAR FROM /* keep */ d)"),
         ("vendor.year(d)", "vendor.year(d)"),
         ('"YEAR"(d)', '"YEAR"(d)'),
@@ -2771,7 +2779,7 @@ def test_postgres_direct_extraction_preserves_warehouse_sql(dialect):
 @pytest.mark.parametrize(("sql", "expected"), [
     ("MAX(SECOND(events.d))", "FLOOR(EXTRACT(SECOND FROM d))"),
     ("MIN(DAYOFYEAR(events.d))", "EXTRACT(DOY FROM d)"),
-    ("MAX(YEAR(DATEADD(day, 1, events.d)))", "EXTRACT(YEAR FROM d + INTERVAL '1 DAY')"),
+    ("MAX(YEAR(DATEADD(day, 1, events.d)))", "EXTRACT(YEAR FROM CAST(((1) * INTERVAL '1 DAY' + (d)) AS DATE))"),
 ])
 def test_postgres_direct_extraction_in_metric(sql, expected):
     metric = OssieMetric(name="date_part", expression=OssieExpression(sql=sql))
@@ -2781,7 +2789,7 @@ def test_postgres_direct_extraction_in_metric(sql, expected):
 
 
 @pytest.mark.parametrize(("condition", "expected"), [
-    ("d >= DATEADD(day, -30, d)", "d >= (d + INTERVAL '-30 DAY')"),
+    ("d >= DATEADD(day, -30, d)", "d >= ((-30) * INTERVAL '1 DAY' + (d))"),
     ("DATEDIFF(day, d, d) >= 0", "(CAST(d AS DATE) - CAST(d AS DATE)) >= 0"),
     ("ROUND(DATEDIFF(day, d, d), 1) >= 0", "ROUND(CAST((CAST(d AS DATE) - CAST(d AS DATE)) AS DECIMAL), 1) >= 0"),
 ])
@@ -3980,3 +3988,140 @@ class TestJoinedFilterConditions:
 
         assert metric is None
         assert ConverterIssue(ConverterIssueType.UNSUPPORTED_METRIC_EXPRESSION, "filtered_revenue") in result.issues
+
+
+@pytest.mark.parametrize(("part", "interval", "date_result"), [
+    ("year", "1 YEAR", True), ("quarter", "3 MONTH", True), ("month", "1 MONTH", True),
+    ("week", "7 DAY", True), ("day", "1 DAY", True), ("hour", "1 HOUR", False),
+    ("minute", "1 MINUTE", False), ("second", "1 SECOND", False),
+])
+def test_postgres_dateadd_dimension(part, interval, date_result):
+    result = _export_weekday_dimension({"sql": f"DateAdd({part}, -1, d)"}, OssieDialect.POSTGRES)
+    assert f"INTERVAL '{interval}'" in result
+    assert "-1" in result and "DATEADD" not in result.upper()
+    assert (" AS DATE" in result) == date_result
+
+
+@pytest.mark.parametrize("sql", [
+    "custom.DATEADD(day, 1, d)", '"DATEADD"(day, 1, d)', "'DATEADD(day, 1, d)'",
+    "DATEADD(unknown, 1, d)", "DATEADD('day', 1, d)", "DATEADD(day, 1)",
+    "DATEADD(day, /* missing */ , d)", "DATEADD(day, 1, ())", "DATEADD(, 1, d)",
+    "DATEADD(day, , d)", "DATEADD(day, 1, )", "DATEADD(day, 1, d, 2)",
+])
+def test_postgres_dateadd_preserves_unrelated_sql(sql):
+    assert _export_weekday_dimension({"sql": sql}, OssieDialect.POSTGRES) == sql
+
+
+def test_postgres_dateadd_preserves_explicit_sql():
+    portable = "DATEADD(day, 1, d)"
+    native = "DATEADD(day, 2, d)"
+    override = {"sql": portable, "nonportable_dialects": [{"dialect": "POSTGRES", "expression": native}]}
+    assert _export_weekday_dimension(override, OssieDialect.POSTGRES) == native
+    assert _export_weekday_dimension({"sql": portable}, OssieDialect.SNOWFLAKE) == portable
+    fallback = {"nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": native}]}
+    assert _export_weekday_dimension(fallback, OssieDialect.POSTGRES) == native
+
+
+def test_postgres_dateadd_nested_calls_preserve_operands():
+    sql = "DATEADD(hour, COALESCE(n, 0) + 1, DATEADD(quarter, -2, d))"
+    result = _export_weekday_dimension({"sql": sql}, OssieDialect.POSTGRES)
+    assert result.count("INTERVAL") == 2
+    assert "COALESCE(n, 0) + 1" in result and "-2" in result
+    assert result.count(" AS DATE") == 1
+
+
+@pytest.mark.parametrize("sql", [
+    "DATEADD(month, 1, DATE '2024-01-31')",
+    "DATEADD(week, n, CAST(d AS DATE))",
+    "DATEADD(day, 1, ((d)))",
+    "DATEADD(day, 1, CURRENT_DATE)",
+    "DATEADD(day, 1, (DATEADD(month, 1, d)))",
+    "DATEADD(day, 1, DATEADD(month, 1, d))",
+    "DATEADD(day, COALESCE(n, 0), /* input */ d)",
+])
+def test_postgres_dateadd_known_dates(sql):
+    result = _export_weekday_dimension({"sql": sql}, OssieDialect.POSTGRES)
+    assert result.startswith("CAST(") and result.endswith(" AS DATE)")
+    assert "DATEADD" not in result.upper()
+    if "DATEADD(month, 1, d)" in sql:
+        assert result.count(" AS DATE)") == 2
+
+
+@pytest.mark.parametrize("sql", [
+    "DATEADD(month, 1, TIMESTAMP '2024-01-31 12:34:56')",
+    "DATEADD(month, 1, unknown_column)",
+    "DATEADD(month, 1, CAST(d AS TIMESTAMP))",
+    "DATEADD(month, 1, DATEADD(hour, 1, d))",
+])
+def test_postgres_dateadd_never_truncates_an_unknown_input(sql):
+    result = _export_weekday_dimension({"sql": sql}, OssieDialect.POSTGRES)
+    assert " AS DATE)" not in result and "INTERVAL" in result
+
+
+@pytest.mark.parametrize("datatype", ["Date", "DateTime", "DateTimeTz"])
+def test_postgres_dateadd_qualified_metric_input(datatype):
+    metric = OssieMetric(name="latest", expression=OssieExpression(sql="MAX(DATEADD(quarter, 1, events.d))"))
+    doc = OssieSemanticModel.model_validate({
+        "version": "0.3.0.dev0", "name": "calendar",
+        "datasets": [
+            {"name": "other", "source": "public.other", "fields": [
+                {"name": "d", "datatype": "Date", "dimension": {}, "expression": {"sql": "d"}},
+            ]},
+            {"name": "events", "source": "public.events", "fields": [
+                {"name": "d", "datatype": datatype, "dimension": {}, "expression": {"sql": "d"}},
+            ]},
+        ],
+        "metrics": [metric],
+    })
+    result = OssieToMSIConverter(dialect=OssieDialect.POSTGRES).convert(doc)
+    sql = result.output.metrics[0].type_params.expr
+    assert "INTERVAL '3 MONTH'" in sql
+    assert (" AS DATE)" in sql) == (datatype == "Date")
+
+
+def test_postgres_dateadd_preserves_literals_comments_and_multiple_calls():
+    sql = (
+        "CASE WHEN status = 'it''s DATEADD(day, 1, d)' "
+        "THEN DATEADD(day, /* , ) */ n + 1, d) ELSE DATEADD(week, -1, d) END"
+    )
+    assert _export_weekday_dimension({"sql": sql}, OssieDialect.POSTGRES) == (
+        "CASE WHEN status = 'it''s DATEADD(day, 1, d)' "
+        "THEN CAST((( /* , ) */ n + 1) * INTERVAL '1 DAY' + (d)) AS DATE) "
+        "ELSE CAST(((-1) * INTERVAL '7 DAY' + (d)) AS DATE) END"
+    )
+
+
+def test_postgres_dateadd_with_extraction_keeps_the_date_result():
+    sql = "DATEADD(month, YEAR(d) - 2023, d)"
+    assert _export_weekday_dimension({"sql": sql}, OssieDialect.POSTGRES) == (
+        "CAST(((EXTRACT(YEAR FROM d) - 2023) * INTERVAL '1 MONTH' + (d)) AS DATE)"
+    )
+
+
+@pytest.mark.parametrize("datatype", ["Date", "DateTime", "DateTimeTz"])
+def test_postgres_dateadd_round_trip_uses_source_type(datatype):
+    doc = OssieSemanticModel.model_validate({
+        "version": "0.3.0.dev0",
+        "name": "calendar",
+        "datasets": [{"name": "events", "source": "public.events", "fields": [
+            {"name": "d", "datatype": datatype, "dimension": {}, "expression": {"sql": "raw_d"}},
+            {"name": "shifted", "datatype": datatype, "dimension": {},
+             "expression": {"sql": "DATEADD(month, 1, raw_d)"}},
+        ]}],
+    })
+    export = OssieToMSIConverter(dialect=OssieDialect.POSTGRES)
+    manifest = export.convert(doc).output
+    returned = MSIToOssieConverter(OssieDialect.POSTGRES).convert(manifest).output
+    for result in (manifest, export.convert(returned).output):
+        sql = next(d.expr for d in result.semantic_models[0].dimensions if d.name == "shifted")
+        assert "INTERVAL '1 MONTH'" in sql and "raw_d" in sql
+        assert (" AS DATE)" in sql) == (datatype == "Date")
+
+
+def test_postgres_dateadd_expands_a_calculated_metric_input():
+    doc = _weekday_document({"sql": "DATEADD(month, 1, d)"})
+    metric = OssieMetric(name="latest", expression=OssieExpression(sql="MAX(events.weekday)"))
+    doc = doc.model_copy(update={"metrics": [metric]})
+    manifest = OssieToMSIConverter(dialect=OssieDialect.POSTGRES).convert(doc).output
+    sql = manifest.metrics[0].type_params.expr
+    assert "INTERVAL '1 MONTH'" in sql and " AS DATE)" in sql and "weekday" not in sql
