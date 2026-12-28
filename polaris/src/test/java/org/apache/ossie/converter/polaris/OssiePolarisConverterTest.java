@@ -336,6 +336,41 @@ class OssiePolarisConverterTest {
     // -- Importer tests (Iceberg metadata parsing) --------------------------
 
     @Test
+    void importedColumnsStayIdentifiersThroughYaml() throws Exception {
+        ObjectMapper mapper = new ObjectMapper();
+        var metadata = mapper.createObjectNode();
+        var schema = metadata.putObject("metadata").put("current-schema-id", 1)
+                .putArray("schemas").addObject().put("schema-id", 1);
+        var fields = schema.putArray("fields");
+        List<String> names = List.of("id", "current_date", "order", "GrossWeight", "grossweight",
+                "gross.weight", "gross weight", "a\"b", "a\\b", "實際重量", "null", "a,b");
+        for (int i = 0; i < names.size(); i++) {
+            fields.addObject().put("id", i + 1).put("name", names.get(i))
+                    .put("type", "int").put("required", true);
+        }
+        schema.putArray("identifier-field-ids").add(11).add(12);
+
+        PolarisImporter importer = new PolarisImporter(new FakePolarisClient(metadata));
+        OssieModel model = importer.importCatalog().get(0);
+        model.getSemanticModel().getDatasets().get(0).setUniqueKeys(List.of(List.of("a,b", "gross.weight")));
+        String yaml = new OssieYamlGenerator().generate(model);
+        OssieModel parsed = new OssieModelParser().parse(
+                new ByteArrayInputStream(yaml.getBytes(StandardCharsets.UTF_8)));
+        Dataset table = parsed.getSemanticModel().getDatasets().get(0);
+        assertEquals(names, table.getFields().stream().map(Field::getName).toList());
+        assertFalse(table.getFields().stream().anyMatch(PolarisExporter::hasNonColumnExpression));
+        assertEquals(List.of("null", "a,b"), table.getPrimaryKey());
+        assertEquals(List.of(List.of("a,b", "gross.weight")), table.getUniqueKeys());
+        Field different = new Field();
+        different.setName("id");
+        different.setExpressions(List.of(new DialectExpression("ANSI_SQL", "\"other\"")));
+        assertTrue(PolarisExporter.hasNonColumnExpression(different));
+        assertEquals(List.of("\"id\"", "\"current_date\"", "\"order\"", "\"GrossWeight\"", "\"grossweight\"",
+                        "\"gross.weight\"", "\"gross weight\"", "\"a\"\"b\"", "\"a\\b\"", "\"實際重量\"", "\"null\"", "\"a,b\""),
+                table.getFields().stream().map(f -> f.getExpressions().get(0).getExpression()).toList());
+    }
+
+    @Test
     void testImporterMapTableToDataset() throws Exception {
         // Simulate Iceberg table metadata JSON
         String tableMetadataJson = "{\n"
