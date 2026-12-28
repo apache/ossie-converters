@@ -2789,7 +2789,7 @@ def test_postgres_direct_extraction_in_metric(sql, expected):
 
 
 @pytest.mark.parametrize(("condition", "expected"), [
-    ("d >= DATEADD(day, -30, d)", "d >= ((-30) * INTERVAL '1 DAY' + (d))"),
+    ("d >= DATEADD(day, -30, d)", "d >= CAST(((-30) * INTERVAL '1 DAY' + (d)) AS DATE)"),
     ("DATEDIFF(day, d, d) >= 0", "(CAST(d AS DATE) - CAST(d AS DATE)) >= 0"),
     ("ROUND(DATEDIFF(day, d, d), 1) >= 0", "ROUND(CAST((CAST(d AS DATE) - CAST(d AS DATE)) AS DECIMAL), 1) >= 0"),
 ])
