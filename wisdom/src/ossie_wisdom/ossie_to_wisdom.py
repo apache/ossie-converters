@@ -223,8 +223,10 @@ class OssieToWisdomConverter:
         ref_lite = {"uuid": ref["uuid"], "name": ref["name"]}
         if not isinstance(dataset.source, str):
             raise UnsupportedSourceError(f"Dataset {dataset.name!r} requires a source string for Wisdom export")
-        database, schema, table = self._split_source(dataset.source, dialect)
-        if WisdomToOssieConverter().join_source([database, schema, table], dialect) != dataset.source:
+        # Without fields, nothing shows which quotes the database uses, so they stay in the location.
+        source_dialect = dialect if dataset.fields else None
+        database, schema, table = self._split_source(dataset.source, source_dialect)
+        if WisdomToOssieConverter().join_source([database, schema, table], source_dialect) != dataset.source:
             issues.append(
                 ConverterIssue(issue_type=ConverterIssueType.SOURCE_NOT_PRESERVED, element_name=dataset.name)
             )
@@ -304,9 +306,9 @@ class OssieToWisdomConverter:
             return ai_context.instructions or ""
         return ai_context
 
-    def _split_source(self, source: str, dialect: OssieDialect) -> Tuple[str, str, str]:
+    def _split_source(self, source: str, dialect: Optional[OssieDialect]) -> Tuple[str, str, str]:
         parts = source.split(".")
-        if has_quoted_names(source, dialect):
+        if dialect and has_quoted_names(source, dialect):
             names = [
                 name[1:-1].replace(name[-1] * 2, name[-1]) if name[0] in '"`[' else name
                 for name in SOURCE_NAME.findall(source)

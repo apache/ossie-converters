@@ -286,3 +286,101 @@ def test_export_with_quotes_in_its_names_is_imported_as_before():
 def test_location_that_can_stand_for_two_tables_is_reported(dialect, source, reported):
     issues = WisdomToOssieConverter().convert(_export(dialect, source).output).issues
     assert [i.element_name for i in issues if i.issue_type.value == "LOCATION_AMBIGUOUS"] == reported
+
+
+@pytest.mark.parametrize("other_dialect", ["snowflake", "bigquery", "ansi"])
+@pytest.mark.parametrize(
+    ("dialect", "location"),
+    [
+        ("databricks", ("my-catalog", "sales", "my-orders")),
+        ("bigquery", ("my-project", "sales", "my-orders")),
+        ("snowflake", ("my-db", "sales", "orders")),
+        ("ansi", ("", "sales", "order items")),
+        ("ansi", ("", "sales", '"cube"')),
+    ],
+)
+def test_table_without_fields_keeps_its_location(dialect, location, other_dialect):
+    def table(name, names, connection_id, columns):
+        place = dict(zip(("database", "schema", "dbTable"), names), connectionId=connection_id)
+        return {"zsheet_json": {"ref": {"name": name}, "location": place, "columns": columns}}
+
+    export = {
+        "domain": {"zsheet_json": {"ref": {"name": "m"}}},
+        "connections": [{"connection_id": "c", "dialect": dialect}, {"connection_id": "o", "dialect": other_dialect}],
+        "tables": [table("t", location, "c", []), table("other", ("a", "b", "c"), "o", [{"name": "id"}])],
+    }
+    for _ in range(3):
+        export = OssieToWisdomConverter().convert(WisdomToOssieConverter().convert(export).output).output
+        assert _location(export) == location
+        assert export["tables"][0]["zsheet_json"]["location"]["connectionId"] == "et-connection-ansi"
+
+
+@pytest.mark.parametrize("source", ['sales."order.items"', "`p`.`s`.`t`", "sales.orders o", "sales.order", '"my-db".s.t'])
+def test_source_without_fields_is_unchanged_after_three_round_trips(source):
+    model = OssieSemanticModel(name="m", datasets=[OssieDataset(name="t", source=source)])
+    for _ in range(3):
+        export = OssieToWisdomConverter().convert(model)
+        assert export.issues == []
+        assert ".".join(name for name in _location(export.output) if name) == source
+        model = WisdomToOssieConverter().convert(export.output).output
+        assert model.datasets[0].source == source
+
+
+@pytest.mark.parametrize(
+    ("content", "source", "connection"),
+    [
+        # A formula becomes a field with an expression, which carries the dialect.
+        ({"formulas": [{"name": "total", "expression": "price * 2"}]}, "main.sales.`my-orders`", "databricks"),
+        ({"formulas": [{"name": "total", "expression": ""}]}, "main.sales.my-orders", "ansi"),
+        ({"measures": [{"name": "rows", "expression": "COUNT(*)"}]}, "main.sales.my-orders", "ansi"),
+    ],
+    ids=["formula", "empty-formula", "measure"],
+)
+def test_databricks_table_without_columns_keeps_its_location(content, source, connection):
+    place = {"database": "main", "schema": "sales", "dbTable": "my-orders", "connectionId": "c"}
+    export = {
+        "domain": {"zsheet_json": {"ref": {"name": "m"}}},
+        "connections": [{"connection_id": "c", "dialect": "databricks"}],
+        "tables": [{"zsheet_json": {"ref": {"name": "t"}, "location": place, "columns": [], **content}}],
+    }
+    for _ in range(3):
+        model = WisdomToOssieConverter().convert(export).output
+        assert model.datasets[0].source == source
+        export = OssieToWisdomConverter().convert(model).output
+        assert _location(export) == ("main", "sales", "my-orders")
+        assert export["tables"][0]["zsheet_json"]["location"]["connectionId"] == f"et-connection-{connection}"
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        # GoogleSQL rejects these without quotes: a digit or a keyword at the start of the path,
+        "`2024_data.sales`",
+        "`2024_data`",
+        "`order.items`",
+        "`graph_table`",
+        "`graph_table.orders`",
+        # a part after a hyphen that is neither a number nor a name,
+        "`acme-4f3a.sales.orders`",
+        # and a hyphen in a later name, or a digit or a keyword after a hyphen.
+        "`my-project.region-us.INFORMATION_SCHEMA.JOBS`",
+        "`my-project-123.2024_data.sales`",
+        "`new-project.sales.orders`",
+        "`my-group.sales.orders`",
+        "`graph_table-1.sales.orders`",
+        "`my-graph_table.sales.orders`",
+        # These work without quotes.
+        "my-project-123.sales.orders",
+        "project.2024_data.sales",
+        "sales.order",
+        "sales.graph_table",
+    ],
+)
+def test_bigquery_path_is_unchanged_after_three_round_trips(source):
+    returned = source
+    for _ in range(3):
+        result = _export("BIGQUERY", returned)
+        assert "`" not in "".join(_location(result.output))
+        assert not [i for i in result.issues if i.issue_type.value == "SOURCE_NOT_PRESERVED"]
+        returned = _import(result.output)
+        assert returned == source

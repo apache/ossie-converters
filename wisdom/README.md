@@ -143,19 +143,32 @@ are stable:
 - Metrics attach to the first dataset their expression references (a
   `METRIC_TABLE_UNRESOLVED` warning falls back to the first dataset).
 - `location` holds plain names, so the export removes the quotes around names in a dataset's
-  `source` (for BigQuery only backticks). The import quotes names by the same rule as for
-  column names, except that a keyword is only quoted as the last name (never for Databricks)
-  and BigQuery gets backticks around the whole path: `sales."order.items"` and
-  `sales."order"` come back unchanged, `sales."Orders"` comes back as `sales.Orders`. The
-  export reports a source that will come back differently as `SOURCE_NOT_PRESERVED`. The
-  import reports a table name with quotes as `LOCATION_AMBIGUOUS`, because the location does
-  not say whether the name was quoted.
-- The quotes stay in `location` where the import could not put them back: around names that
-  look like part of a query, such as `"orders (old)"`, and in models without a warehouse
-  dialect also for backticks and for paths such as `"my-db".sales.orders`.
+  `source` (for BigQuery only backticks). Outside BigQuery, the import quotes names by the same
+  rule as for column names, except that a name that is only a keyword can get quotes only as the
+  last name (never for Databricks). For BigQuery, any backticks added surround the whole table
+  path. For example, `sales.order` and `my-project.sales.orders` remain unquoted, and
+  `` `2024_data.sales` `` and `` `order.items` `` come back unchanged. Without a warehouse
+  dialect, a path such as `my-project.sales.orders` is not quoted either.
+- Some quotes are lost. In ANSI SQL, `sales."order.items"` and `sales."order"` come back
+  unchanged, `sales."Orders"` comes back as `sales.Orders`, and `"order".orders` comes back as
+  `order.orders`, which PostgreSQL, DuckDB and SQLite reject. Simple names that are not in the
+  converter's keyword list can lose their quotes too: `sales."transaction"` comes back as
+  `sales.transaction`, which SQLite rejects. The export reports a source that will come back
+  differently as `SOURCE_NOT_PRESERVED`. The import reports `LOCATION_AMBIGUOUS`
+  when it recognizes the source it writes as a table name with quotes (double quotes, backticks
+  or square brackets, but only backticks for BigQuery), because the location does not say
+  whether the name was quoted.
+- The quotes stay in `location` where the import might not put them back: around names that
+  look like part of a query, such as `"orders (old)"`, around names that would still
+  have quotes around them, such as `"[x]"`, and in datasets without a warehouse dialect also
+  for backticks and for paths such as `"my-db".sales.orders`.
+- In a dataset without fields, nothing shows which quotes the database uses, so its source is
+  split and joined on every dot, and quotes are kept: `sales."order.items"` is split inside the
+  quotes. An empty name can be left out: `a..b` comes back as `a.b`. A table with no columns
+  or valid formulas receives no additional identifier quotes.
 - Text that looks like a query, a function call or a URL is not quoted. A table name
-  followed by an alias (`sales.orders o`) is read as one table name, which can be another
-  existing table. So is one followed by a comment or a table modifier.
+  followed by an alias (`sales.orders o`) can be read as one table name, which can be another
+  existing table. So can one followed by a comment or a table modifier.
 - Connections are per-dialect placeholders (`et-connection-snowflake`, ...) expected to be
   remapped when the domain is imported; all IDs are derived deterministically from names,
   so re-runs produce identical output.

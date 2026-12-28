@@ -116,6 +116,10 @@ _TABLE_REFERENCE = re.compile(rf"\s*(?:{SOURCE_NAME.pattern})(?:\s*\.\s*(?:{SOUR
 # A BigQuery path such as my-project.dataset.table, valid without quotes there.
 PROJECT_PATH = re.compile(r"\w+(?:-\w+)+(?:\.\w+){2,}", re.ASCII)
 
+# A BigQuery path that needs no quotes, apart from keywords. It can't start with a digit. Only the first
+# name can have hyphens, and then no other part can start with a digit, except a number after a hyphen.
+_BIGQUERY_PATH = re.compile(r"(?!\d)\w+(?:(?:\.\w+)*|(?:-(?:\d+|(?!\d)\w+))+(?:\.(?!\d)\w+)*)", re.ASCII)
+
 # Text that can be a query, a function call or a URL instead of table names.
 NOT_TABLE_NAMES = re.compile(
     r"\W|(?:select|with|values|table|from)\b|\w+://|.*(?:[(),;{]|\s(?:as|join|where)\s|\s\.|\.\s|\s$)",
@@ -222,9 +226,6 @@ class WisdomToOssieConverter:
     def _convert_table(self, zsheet: dict, dialect: OssieDialect, issues: List[ConverterIssue]) -> OssieDataset:
         name = zsheet.get("ref", {}).get("name", "")
         location = zsheet.get("location", {})
-        source = self.join_source([location.get(key) for key in ("database", "schema", "dbTable")], dialect)
-        if has_quoted_names(source, dialect):
-            issues.append(ConverterIssue(issue_type=ConverterIssueType.LOCATION_AMBIGUOUS, element_name=name))
 
         fields: List[OssieField] = []
         seen: Set[str] = set()
@@ -252,6 +253,12 @@ class WisdomToOssieConverter:
                 continue
             seen.add(field.name)
             fields.append(field)
+
+        # The export reads the dialect from the fields. Without fields it could not remove the quotes again.
+        names = [location.get(key) for key in ("database", "schema", "dbTable")]
+        source = self.join_source(names, dialect if fields else None)
+        if has_quoted_names(source, dialect):
+            issues.append(ConverterIssue(issue_type=ConverterIssueType.LOCATION_AMBIGUOUS, element_name=name))
 
         return OssieDataset(
             name=name,
@@ -458,23 +465,26 @@ class WisdomToOssieConverter:
             return pairs or None
         return None
 
-    def join_source(self, names: List[Optional[str]], dialect: OssieDialect) -> str:
-        """Joins the names of a location, with quotes around the names that need them."""
+    def join_source(self, names: List[Optional[str]], dialect: Optional[OssieDialect]) -> str:
+        """Joins the names of a location, with quotes around the names that need them if the dialect is given."""
         names = [name for name in names if name]
         source = ".".join(names)
         # Earlier versions of the export kept the quotes in the location.
-        if not names or has_quoted_names(source, dialect) or NOT_TABLE_NAMES.match(source):
+        if not dialect or not names or has_quoted_names(source, dialect) or NOT_TABLE_NAMES.match(source):
             return source
-        if dialect == OssieDialect.BIGQUERY and source.upper() not in _COLUMN_KEYWORDS[dialect]:
-            # Quotes go around the whole path. Only its last name can't have a hyphen without them.
-            # A name with quotes in it is not valid there and stays as it is.
-            unchanged = re.search(r"[\"`\[]", source) or re.fullmatch(r"(?:[\w-]+\.)*\w+", source, re.ASCII)
+        if dialect == OssieDialect.BIGQUERY:
+            # Quotes go around the whole path. A name with quotes in it is not valid there and stays as it is.
+            # A keyword needs them as the first name, and can need them anywhere in a path with a hyphen.
+            parts = re.split(r"[-.]", source) if "-" in source else source.split(".")[:1]
+            keywords = _COLUMN_KEYWORDS[dialect] | {"GRAPH_TABLE"}
+            keyword = any(part.upper() in keywords for part in parts)
+            unchanged = re.search(r"[\"`\[]", source) or (_BIGQUERY_PATH.fullmatch(source) and not keyword)
             return source if unchanged else f"`{source}`"
         # ANSI_SQL also stands for portable expressions, so the source can be for BigQuery.
         if dialect == OssieDialect.ANSI_SQL and PROJECT_PATH.fullmatch(source):
             return source
         quoted = [name if _SIMPLE_IDENTIFIER.fullmatch(name) else self._quote_identifier(name, dialect) for name in names]
-        # Keywords only need quotes as the table name, and Databricks accepts them there too.
+        # A keyword gets quotes only as the table name, so "order".t loses them. Databricks needs none.
         if dialect != OssieDialect.DATABRICKS:
             quoted[-1] = self._quote_identifier(names[-1], dialect)
         return ".".join(quoted)
