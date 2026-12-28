@@ -26,6 +26,7 @@ import hashlib
 import json
 import re
 import xml.etree.ElementTree as ET
+from collections import Counter
 from dataclasses import dataclass, field
 
 import sqlglot
@@ -325,6 +326,20 @@ def write_tds(doc: OssieSemanticModel, conn: Connection) -> TdsResult:
     for ds in doc.datasets:
         for alias in _dataset_aliases(ds):
             table_to_ds.setdefault(alias, ds.name)
+    folded_names = Counter(ds.name.lower() for ds in doc.datasets)
+
+    def dataset_of(table: str, home: str | None = None) -> str:
+        """The dataset that `table` names: the exact name first, then `home`, then any other spelling or source table.
+
+        A name that fits several datasets only when case is ignored is returned as is, so it resolves to nothing.
+        """
+        if table in oid:
+            return table
+        if home is not None and table.lower() == home.lower():
+            return home
+        if folded_names[table.lower()] > 1:
+            return table
+        return table_to_ds.get(table.lower(), table)
 
     declared: dict[str, dict[str, OssieField]] = {}
     for ds in doc.datasets:
@@ -391,28 +406,27 @@ def write_tds(doc: OssieSemanticModel, conn: Connection) -> TdsResult:
 
     by_key: dict[tuple[str, str], _Col] = {}
     for c in cols:
-        by_key[(c.ds.lower(), c.name.lower())] = c
+        by_key[(c.ds, c.name.lower())] = c
         if c.remote:
-            by_key.setdefault((c.ds.lower(), c.remote.lower()), c)
+            by_key.setdefault((c.ds, c.remote.lower()), c)
 
     def lookup(ds_name: str | None, col: str) -> _Col | None:
         if ds_name:
-            resolved = table_to_ds.get(ds_name.lower(), ds_name)
-            return by_key.get((resolved.lower(), col.lower()))
+            return by_key.get((dataset_of(ds_name), col.lower()))
         hits = [c for (d, n), c in by_key.items() if n == col.lower()]
         return hits[0] if len(hits) == 1 else None
 
     metric_locals: dict[str, str] = {}
     ds_metric_locals: dict[tuple[str, str], str] = {}
     # (dataset, metric name) of a dataset's count metric -> its formula; Tableau rejects both a bare object-id column and `COUNT(*)`.
-    count_refs = {(d.lower(), m.name.lower()): f"COUNT({object_count_column(d)})" for d, m in object_metric.items()}
+    count_refs = {(d, m.name.lower()): f"COUNT({object_count_column(d)})" for d, m in object_metric.items()}
 
     def _quote_local(local: str) -> str:
         return "[" + local.replace("]", "]]") + "]"
 
     def count_ref(table: str | None, name: str) -> str | None:
         if table:
-            return count_refs.get((table_to_ds.get(table.lower(), table).lower(), name.lower()))
+            return count_refs.get((dataset_of(table), name.lower()))
         hits = [r for (_, n), r in count_refs.items() if n == name.lower()]
         return hits[0] if len(hits) == 1 else None
 
@@ -421,7 +435,7 @@ def write_tds(doc: OssieSemanticModel, conn: Connection) -> TdsResult:
         if cr is not None:
             return cr
         if table:
-            local = ds_metric_locals.get((table_to_ds.get(table.lower(), table).lower(), name.lower()))
+            local = ds_metric_locals.get((dataset_of(table), name.lower()))
             return _quote_local(local) if local else None
         hits = [loc for (_, n), loc in ds_metric_locals.items() if n == name.lower()]
         return _quote_local(hits[0]) if len(hits) == 1 else None
@@ -430,13 +444,13 @@ def write_tds(doc: OssieSemanticModel, conn: Connection) -> TdsResult:
         pass
 
     def _is_other_dataset(table: str, home: str) -> bool:
-        resolved = table_to_ds.get(table.lower(), table).lower()
-        return resolved != home.lower() and resolved != "source"
+        resolved = dataset_of(table, home)
+        return resolved != home and resolved.lower() != "source"
 
     def lookup_scoped(table: str | None, name: str, home: str) -> _Col | None:
         """A dataset-scoped metric's column. `source.x` is the source column `x`, even if a field is named `x` (spec.md, Metric Scoping, rule 2)."""
         if table and table.lower() == "source" and "source" not in table_to_ds:
-            return next((c for c in cols if c.ds.lower() == home.lower() and c.remote and c.remote.lower() == name.lower()), None)
+            return next((c for c in cols if c.ds == home and c.remote and c.remote.lower() == name.lower()), None)
         return lookup(home, name)
 
     def _metric_bracket(name: str, home: str | None = None, counts: bool = True, strict_home: bool = False) -> str | None:
@@ -449,7 +463,7 @@ def write_tds(doc: OssieSemanticModel, conn: Connection) -> TdsResult:
             cr = count_ref(home, name)
             if cr is not None:
                 return cr
-            local = ds_metric_locals.get((home.lower(), name.lower()))
+            local = ds_metric_locals.get((home, name.lower()))
             return _quote_local(local) if local else None
         local = metric_locals.get(name.lower())
         if not local:
@@ -737,7 +751,7 @@ def write_tds(doc: OssieSemanticModel, conn: Connection) -> TdsResult:
             for table, name in refs:
                 if table and home and _is_other_dataset(table, home):
                     continue
-                if lookup(table or home, name) or (not home and lookup(None, name) if not table else None):
+                if lookup(home or table, name) or (not home and lookup(None, name) if not table else None):
                     continue
                 hit = idx.get(name.lower())
                 if hit is not None and hit is not m:
@@ -787,7 +801,7 @@ def write_tds(doc: OssieSemanticModel, conn: Connection) -> TdsResult:
             local_restored = True
         used.add(local.lower())
         if ds is not None:
-            ds_metric_locals[(ds.name.lower(), m.name.lower())] = local
+            ds_metric_locals[(ds.name, m.name.lower())] = local
         else:
             metric_locals[m.name.lower()] = local
         mattrs = {"datatype": dt, "name": f"[{local}]", "role": "measure", "type": "quantitative"}

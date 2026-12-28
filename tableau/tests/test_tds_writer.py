@@ -741,6 +741,84 @@ def test_bigquery_date_diff_reads_part_last(fn):
     assert formulas["avg_days"] == "AVG(DATEDIFF('day', [order_date], [ship_date]))"
 
 
+def _same_column_doc(datasets, metrics=()):
+    """Datasets with one `amount` column each, as (name, table, metric name, metric SQL)."""
+    return OssieSemanticModel.model_validate({
+        "name": "shop",
+        "datasets": [
+            {"name": name, "source": f"DB.SCH.{table}", "fields": [{"name": "amount", "expression": {"sql": "amount"}, "datatype": "Integer"}],
+             "metrics": [{"name": metric, "expression": expression}]}
+            for name, table, metric, expression in datasets
+        ],
+        "metrics": [{"name": name, "expression": {"sql": sql}} for name, sql in metrics],
+    })
+
+
+def _column_tables(res):
+    """Local column name -> the dataset that its `<map>` entry reads."""
+    return {m.get("key"): m.get("value").split(".")[0].strip("[]") for m in ET.fromstring(res.xml).iter("map")}
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("swap", [False, True])
+@pytest.mark.parametrize("qualifier", ["", "own.", "SALES.", "source."])
+@pytest.mark.parametrize("dialect", ["sql", "TABLEAU"])
+def test_dataset_metrics_of_names_that_differ_only_in_case_read_their_own_table(tmp_path, swap, qualifier, dialect):
+    def metric(name, fn):
+        prefix = f"{name}." if qualifier == "own." else qualifier
+        if dialect == "sql":
+            return {"sql": f"{fn}({prefix}amount)"}
+        ref = f"[{prefix[:-1]}].[amount]" if prefix else "[amount]"
+        return _ex("TABLEAU", f"{fn}({ref})")
+
+    datasets = [("Sales", "T0", "revenue", metric("Sales", "SUM")), ("sales", "T1", "largest", metric("sales", "MAX"))]
+    res = write_tds(_same_column_doc(datasets[::-1] if swap else datasets), CONN)
+    assert not res.losses
+    tables, formulas = _column_tables(res), _formulas(res)
+    assert tables[formulas["revenue"][len("SUM("):-1]] == "Sales"
+    assert tables[formulas["largest"][len("MAX("):-1]] == "sales"
+
+    p = tmp_path / "shop.tds"
+    p.write_text(res.xml)
+    back = {d.source: d for d in convert_file(p)[0].document.datasets}
+    for table, name in (("T0", "revenue"), ("T1", "largest")):
+        d = back[f"DB.SCH.{table}"]
+        m, = (m for m in d.metrics if m.name == name)
+        tableau, sql = (e.expression for e in m.expression.nonportable_dialects)
+        assert f"[{d.name}].[amount]" in tableau
+        assert f'"{d.name}"."amount"' in sql or '("amount")' in sql
+
+
+@pytest.mark.unit
+def test_model_metric_with_an_ambiguous_dataset_name_is_a_loss():
+    datasets = [("Sales", "T0", "revenue", {"sql": "SUM(amount)"}), ("sales", "T1", "revenue", {"sql": "SUM(amount)"})]
+    res = write_tds(_same_column_doc(datasets, [
+        ("exact", "SUM(Sales.amount) - SUM(sales.amount)"),
+        ("exact_agg", "AGG(Sales.revenue) - AGG(sales.revenue)"),
+        ("ambiguous", "SUM(SALES.amount)"),
+        ("ambiguous_agg", "AGG(SALES.revenue)"),
+    ]), CONN)
+    assert {(l.kind, l.name) for l in res.losses} == {("untranslatable_expression", "ambiguous"), ("untranslatable_expression", "ambiguous_agg")}
+    tables, formulas = _column_tables(res), _formulas(res)
+    first, second = (part[len("SUM("):-1] for part in formulas["exact"].split(" - "))
+    assert (tables[first], tables[second]) == ("Sales", "sales")
+    first, second = formulas["exact_agg"].split(" - ")
+    assert first != second
+
+
+@pytest.mark.unit
+def test_dataset_named_like_the_table_of_another_dataset_keeps_its_own_columns():
+    res = write_tds(_same_column_doc([
+        ("archive", "orders", "archived", {"sql": "SUM(amount)"}),
+        ("orders", "live", "revenue", {"sql": "SUM(amount)"}),
+    ], [("total", "SUM(orders.amount)")]), CONN)
+    assert not res.losses
+    tables, formulas = _column_tables(res), _formulas(res)
+    assert tables[formulas["archived"][len("SUM("):-1]] == "archive"
+    assert tables[formulas["revenue"][len("SUM("):-1]] == "orders"
+    assert tables[formulas["total"][len("SUM("):-1]] == "orders"
+
+
 def _date_doc(dialect, avg, due):
     return OssieSemanticModel.model_validate({
         "name": "dates",

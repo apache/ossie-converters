@@ -1041,6 +1041,10 @@ def convert_datasource(ds: ET.Element, source_file: str = "", params: list[ET.El
             resolve.setdefault(remote, (t, remote))
             for label in {t.caption, t.caption.upper(), t.caption.lower(), t.name, t.name.upper()}:
                 resolve[f"{remote} ({label})"] = (t, remote)
+    # Captions may differ only in case, so the exact caption wins over another table's spelling.
+    for t in tables:
+        for remote, _ in t.columns:
+            resolve[f"{remote} ({t.caption})"] = (t, remote)
     meta_local: dict[tuple[int, str], str] = {}
     conn = _kid(ds, "connection")
     if conn is not None:
@@ -1049,10 +1053,10 @@ def convert_datasource(ds: ET.Element, source_file: str = "", params: list[ET.El
                 local = _strip(m.findtext("local-name") or "")
                 remote = m.findtext("remote-name") or local
                 parent = _strip(m.findtext("parent-name") or "")
-                for t in tables:
-                    if parent.lower() in (t.caption.lower(), t.name.lower()):
-                        resolve[local] = (t, remote)
-                        meta_local[(id(t), remote)] = local
+                exact = [t for t in tables if t.caption == parent]
+                for t in exact or [t for t in tables if parent.lower() in (t.caption.lower(), t.name.lower())]:
+                    resolve[local] = (t, remote)
+                    meta_local[(id(t), remote)] = local
 
     for c in _kids(ds, "column"):
         local = _strip(c.get("name", ""))
@@ -1669,7 +1673,8 @@ def convert_datasource(ds: ET.Element, source_file: str = "", params: list[ET.El
                     return f"[{t.name}].[{t.field_names[remote]}]"
 
                 def resolve_qualified(table: str, col: str) -> str | None:
-                    tmatch = next((x for x in tables if x.name.lower() == table.lower() or x.caption.lower() == table.lower()), None)
+                    tmatch = next((x for x in tables if x.caption == table), None) or next(
+                        (x for x in tables if table.lower() in (x.name.lower(), x.caption.lower())), None)
                     if tmatch is None:
                         reasons.append("unresolved_reference")
                         return None
