@@ -99,8 +99,13 @@ On export, an `ANSI_SQL` entry takes precedence over the portable `sql`.
 A bare name or one double-quoted identifier maps to a physical column.
 For example, `"gross.weight"` maps to the single column `gross.weight`.
 A calculation or qualified path raises an error that identifies the field.
-Without SQL, the field name is the fallback. Native imports retain the raw
-column name paired with a GoodData MAQL reference.
+Without SQL, the field name is the fallback.
+
+On import, each attribute or fact's `sourceColumn` becomes one double-quoted
+`ANSI_SQL` identifier. For example, `current_date` becomes `"current_date"`
+so the query reads the column. Embedded double quotes are doubled. Field
+names, keys, relationship endpoints and MAQL references keep their original
+spelling.
 
 ### Data Types
 

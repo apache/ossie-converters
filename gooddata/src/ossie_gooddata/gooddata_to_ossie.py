@@ -160,6 +160,11 @@ def _convert_date_instance(di: GdDateInstance) -> dict[str, Any]:
     return ossie_ds
 
 
+def _column_sql(name: str) -> str:
+    """A native sourceColumn is one physical identifier, even when it contains dots."""
+    return '"' + name.replace('"', '""') + '"'
+
+
 def _convert_attribute(attr: GdAttribute, dataset_id: str) -> dict[str, Any]:
     """Convert a GoodData attribute to an Ossie field."""
     datatype = gooddata_to_ossie_datatype(attr.source_column_data_type)
@@ -167,7 +172,7 @@ def _convert_attribute(attr: GdAttribute, dataset_id: str) -> dict[str, Any]:
         "name": attr.source_column,
         "expression": {
             "nonportable_dialects": [
-                {"dialect": "ANSI_SQL", "expression": attr.source_column},
+                {"dialect": "ANSI_SQL", "expression": _column_sql(attr.source_column)},
                 {"dialect": "MAQL", "expression": f"{{label/{dataset_id}.{attr.id}}}"},
             ],
         },
@@ -197,7 +202,7 @@ def _convert_fact(fact: GdFact, dataset_id: str) -> dict[str, Any]:
         "name": fact.source_column,
         "expression": {
             "nonportable_dialects": [
-                {"dialect": "ANSI_SQL", "expression": fact.source_column},
+                {"dialect": "ANSI_SQL", "expression": _column_sql(fact.source_column)},
                 {"dialect": "MAQL", "expression": f"{{fact/{dataset_id}.{fact.id}}}"},
             ],
         },
