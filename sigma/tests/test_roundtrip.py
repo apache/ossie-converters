@@ -273,3 +273,92 @@ def test_metric_renamed_says_when_an_unnamed_metric_id_clashes():
         "This unnamed metric's ID is also the name or ID of another metric. Imported as 'Orders_total' at model scope.",
         "Multiple metrics use this name. Imported as 'Orders_total_2' at model scope.",
     ]
+
+
+def _three_tables(orders_relationship: dict, returns_relationship: dict) -> dict:
+    """Orders and Returns, each with one relationship to Customers."""
+
+    def table(name: str, relationships: list[dict]) -> dict:
+        key = name.lower()
+        return {
+            "id": key,
+            "kind": "table",
+            "name": name,
+            "source": {"kind": "warehouse-table", "path": ["DB", "S", name.upper()]},
+            "columns": [{"id": f"{key}_id", "name": "Customer ID", "formula": f"[{name.upper()}/CUSTOMER_ID]"}],
+            **({"relationships": relationships} if relationships else {}),
+        }
+
+    def relationship(owner: str, extra: dict) -> dict:
+        keys = [{"sourceColumnId": f"{owner}_id", "targetColumnId": "customers_id"}]
+        return {"id": f"{owner}_rel", "targetElementId": "customers", "keys": keys, **extra}
+
+    return {
+        "kind": "data-model",
+        "name": "three_tables",
+        "schemaVersion": 1,
+        "pages": [
+            {
+                "id": "p1",
+                "name": "Page 1",
+                "elements": [
+                    table("Customers", []),
+                    table("Orders", [relationship("orders", orders_relationship)]),
+                    table("Returns", [relationship("returns", returns_relationship)]),
+                ],
+            }
+        ],
+    }
+
+
+def test_same_named_relationships_roundtrip_without_model_name_collisions():
+    spec = _three_tables({"name": "Customers"}, {"name": "Customers"})
+
+    result = SigmaToOssieConverter().convert(spec)
+    assert [(i.issue_type.value, i.element_name, i.detail) for i in result.issues] == [
+        (
+            "RELATIONSHIP_RENAMED",
+            f"{owner}.Customers",
+            f"Multiple relationships use this name. Imported as '{owner}_Customers' at model scope.",
+        )
+        for owner in ("Orders", "Returns")
+    ]
+    assert [r.name for r in result.output.relationships] == ["Orders_Customers", "Returns_Customers"]
+    serialized = yaml.safe_load(result.output.to_ossie_yaml())
+    reparsed = OssieSemanticModel.model_validate(serialized)
+    assert OssieToSigmaConverter().convert(reparsed).output == spec
+
+    serialized["relationships"][0]["name"] = "buyer"
+    edited = OssieSemanticModel.model_validate(serialized)
+    exported = OssieToSigmaConverter().convert(edited).output
+    spec["pages"][0]["elements"][1]["relationships"][0]["name"] = "buyer"
+    assert exported == spec
+
+
+def test_relationship_alias_skips_a_name_already_in_use():
+    spec = _three_tables({"name": "Customers"}, {"name": "Customers"})
+    relationships = spec["pages"][0]["elements"][1]["relationships"]
+    relationships.append({**relationships[0], "id": "taken", "name": "Orders_Customers"})
+
+    model = SigmaToOssieConverter().convert(spec).output
+    assert [r.name for r in model.relationships] == [
+        "Orders_Customers_2", "Orders_Customers", "Returns_Customers",
+    ]
+    assert OssieToSigmaConverter().convert(model).output == spec
+
+
+def test_unnamed_relationship_whose_id_clashes_stays_unnamed_on_export():
+    spec = _three_tables({}, {"name": "orders_rel"})
+
+    result = SigmaToOssieConverter().convert(spec)
+    assert [r.name for r in result.output.relationships] == ["Orders_orders_rel", "Returns_orders_rel"]
+    assert result.issues[0].detail.startswith("This unnamed relationship's ID is also the name or ID")
+    assert OssieToSigmaConverter().convert(result.output).output == spec
+
+
+def test_dropped_relationship_does_not_rename_a_unique_one():
+    spec = _three_tables({"name": "Customers", "keys": []}, {"name": "Customers"})
+
+    result = SigmaToOssieConverter().convert(spec)
+    assert [r.name for r in result.output.relationships] == ["Customers"]
+    assert [i.issue_type.value for i in result.issues] == ["RELATIONSHIP_DROPPED"]
