@@ -29,6 +29,10 @@ trip keeps its IDs, SQL and native metadata.
 Ossie documents hold one model at the root; legacy `semantic_model` wrappers
 are rejected.
 
+On import, the converter quotes physical column names that contain uppercase
+letters or punctuation, or match SQL keywords such as `order` and `current_date`.
+This also applies to fields added for keys.
+
 ## Setup
 
 Requires Python 3.11+ and [uv](https://docs.astral.sh/uv/).
