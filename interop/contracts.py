@@ -70,14 +70,31 @@ def _table(source):
     return tables[0]
 
 
+def _ossie_table_parts(source):
+    if not isinstance(source, dict):
+        return table_parts(source)
+    parts = source.get("identifier")
+    if (
+        set(source) != {"kind", "identifier"}
+        or source["kind"] != "table"
+        or not isinstance(parts, list)
+        or not parts
+        or not all(isinstance(part, str) and part for part in parts)
+    ):
+        raise ValueError("expected a table source with non-empty identifier parts")
+    # Each part is one name as stored. SQL parsing would split literal dots.
+    return parts
+
+
 def table_parts(source):
     table = _table(source)
     if (
         table.args.get("alias")
-        or len(table.parts) not in (2, 3)
-        or any(not isinstance(part, exp.Identifier) for part in table.parts)
+        or table.args.get("db") == ""
+        or len(table.parts) not in (1, 2, 3)
+        or any(not isinstance(part, exp.Identifier) or not part.name for part in table.parts)
     ):
-        raise ValueError("expected a two- or three-part physical table reference")
+        raise ValueError("expected a one-, two- or three-part physical table reference")
     return [
         part.name if part.args.get("quoted") else part.name.lower()
         for part in table.parts
@@ -121,7 +138,7 @@ def check_document(data, category, oracle, *, input_stage=False, native_dialect=
     if category == "sources":
         try:
             expected = sorted(table_parts(source) for source in oracle["sources"])
-            actual = sorted(table_parts(ds.get("source")) for ds in data["datasets"])
+            actual = sorted(_ossie_table_parts(ds.get("source")) for ds in data["datasets"])
             _check(checks, "datasets.sources", expected, actual)
         except (ValueError, SqlglotError) as error:
             _check(checks, "datasets.sources", oracle["sources"], None, str(error))
@@ -404,7 +421,7 @@ def check_native_sources(path: Path, native_format, oracle):
                 ]
             elif native_format == "ossie":
                 actual += [
-                    table_parts(dataset.get("source"))
+                    _ossie_table_parts(dataset.get("source"))
                     for dataset in data.get("datasets") or []
                 ]
             elif native_format == "databricks":
@@ -427,7 +444,7 @@ def check_native_sources(path: Path, native_format, oracle):
                     )
                     parts = table_parts(source)
                     actual.append(parts)
-                    expected_slots = ([None] if len(parts) == 2 else []) + parts
+                    expected_slots = [None] * (3 - len(parts)) + parts
                     for key, value, wanted in zip(
                         ("database", "schema_name", "alias"), raw, expected_slots
                     ):

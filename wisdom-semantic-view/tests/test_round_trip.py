@@ -52,6 +52,24 @@ def fixture_body(path: Path) -> str:
     return body
 
 
+@pytest.mark.parametrize("convert", [ossie_to_wisdom, ossie_to_semantic_view])
+@pytest.mark.parametrize("source", [
+    {"kind": "table", "identifier": ["orders"]},
+    {"kind": "table", "identifier": ["db", "public", "orders"]},
+    {"kind": "table", "identifier": ["db.sales.orders"]},
+    ["db.sales.orders"],
+    {},
+])
+def test_non_string_source_identifies_the_dataset(convert, source, capsys):
+    model = load_ossie(fixture_body(FINANCE / "ossie" / "cfo_cockpit.yaml"))
+    dataset = model["datasets"][-1]
+    dataset["source"] = source
+    with pytest.raises(SystemExit) as caught:
+        convert(model)
+    assert caught.value.code == 1
+    assert capsys.readouterr().err.strip() == f"Dataset '{dataset['name']}' requires a source string"
+
+
 def test_before_file_round_trips_without_enrichment():
     text = fixture_body(FINANCE / "snowflake" / "cfo_cockpit.before.yaml")
     view = load_semantic_view(text)

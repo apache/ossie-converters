@@ -99,7 +99,7 @@ split older multi-model files and flatten each model before exporting.
 | Namespace | Document root (`name`, `description`) |
 | Table | `dataset` (name) |
 | Table location (`catalog.namespace.table`) | `dataset.source` |
-| Schema fields | `field` with `ANSI_SQL` dialect expression and logical `datatype` |
+| Schema fields | `field` with a double-quoted `ANSI_SQL` column reference and logical `datatype` |
 | `identifier-field-ids` | `dataset.primary_key` |
 | Temporal types (`timestamp`, `timestamptz`, `date`, `time`) | `field.dimension.is_time: true` |
 | Exact Iceberg type JSON | `field.nonportable_extensions` (vendor: `POLARIS`) |

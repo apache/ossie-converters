@@ -134,6 +134,32 @@ def _extension(payload: dict) -> OssieNonportableExtension:
     return OssieNonportableExtension(vendor_name=VENDOR_NAME, data=payload)
 
 
+# Use the same ANSI keyword set as the Wisdom importer.
+_ANSI_KEYWORDS = frozenset(
+    """
+    ALL AND ANY ARRAY AS ASC ASYMMETRIC BETWEEN BOTH BY CASE CAST CHECK COLLATE COLUMN CONSTRAINT
+    CREATE CROSS CURRENT_CATALOG CURRENT_DATE CURRENT_ROLE CURRENT_SCHEMA CURRENT_TIME
+    CURRENT_TIMESTAMP CURRENT_USER DEFAULT DELETE DESC DISTINCT DROP ELSE END EXCEPT EXISTS FALSE
+    FETCH FOR FOREIGN FROM FULL GRANT GROUP HAVING IN INNER INSERT INTERSECT INTO IS JOIN LATERAL
+    LEADING LEFT LIKE LIMIT LOCALTIME LOCALTIMESTAMP NATURAL NOT NULL OFFSET ON ONLY OR ORDER OUTER
+    PRIMARY REFERENCES RIGHT SELECT SESSION_USER SET SOME SYMMETRIC SYSTEM_USER TABLE THEN TO
+    TRAILING TRUE UNION UNIQUE UPDATE USER USING VALUES WHEN WHERE WINDOW WITH
+    """.split()
+)
+
+
+def _column_expression(name: str) -> OssieExpression:
+    """Write a column name as portable ``sql``.
+
+    ``ossie_identifier`` leaves ``$`` and a few ANSI keywords, such as
+    ``values`` and ``window``, unquoted, so quote those here.
+    """
+    sql = ossie_identifier(name)
+    if sql == name and ("$" in name or name.upper() in _ANSI_KEYWORDS):
+        sql = f'"{name}"'
+    return OssieExpression(sql=sql)
+
+
 def _dimension(column: Column, table: Table) -> Optional[OssieDimension]:
     """Build the ``dimension`` block, matching semantido's own Ossie exporter.
 
@@ -186,7 +212,7 @@ def _column_to_field(column: Column, table: Table) -> OssieField:
 
     return OssieField(
         name=column.name,
-        expression=OssieExpression(sql=ossie_identifier(column.name)),
+        expression=_column_expression(column.name),
         dimension=_dimension(column, table),
         datatype=_ossie_datatype(column.data_type),
         description=column.description or None,

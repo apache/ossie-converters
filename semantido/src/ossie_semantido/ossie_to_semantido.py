@@ -33,6 +33,7 @@ carried to the database through ``Column("original", ...)``.
 import keyword
 import re
 from collections import defaultdict
+from collections.abc import Iterator
 from typing import List, Optional
 
 from ossie import (
@@ -42,10 +43,7 @@ from ossie import (
     OssieField,
     OssieSemanticModel,
 )
-from semantido.exporters.ossie_exporter import (
-    DEFAULT_AUDIT_PATTERN,
-    ossie_identifier,
-)
+from semantido.exporters.ossie_exporter import DEFAULT_AUDIT_PATTERN
 from semantido.generators.semantic_layer import PrivacyLevel, TimeGrain
 
 from ossie_semantido.constants import VENDOR_NAME
@@ -111,18 +109,40 @@ _SA_BASE_TYPES = [
     "Time",
 ]
 
+# SQLAlchemy constructors imported only when the generated body calls them.
+_SA_OPTIONAL_IMPORTS = ["ForeignKeyConstraint", "ForeignKey", "UniqueConstraint"]
+
 _PRIVACY_LEVELS = set(PrivacyLevel.__members__)
 _TIME_GRAINS = set(TimeGrain.__members__)
 # Ontology-mapping helpers semantido exposes and the generated module imports.
-_CONCEPT_HELPERS = {
+_CONCEPT_HELPERS = (
     "exact_match",
     "close_match",
     "narrow_match",
     "broad_match",
     "related_match",
-}
+)
+
+_SEMANTIDO_IMPORTS = ["SemanticDeclarativeBase", "semantic_table"]
+_SEMANTIC_LAYER_IMPORTS = ["PrivacyLevel", "TimeGrain"]
+# Imported only when the document carries a concept registry.
+_CONCEPTS_IMPORTS = ["ConceptRegistry", "OntologySource", *_CONCEPT_HELPERS]
+
+# Every name the generated module can import. Each class definition rebinds a
+# module global, so a generated class must not take any of these names.
+_IMPORTED_NAMES = frozenset(
+    {
+        *_SA_BASE_TYPES,
+        *_SA_OPTIONAL_IMPORTS,
+        *_SEMANTIDO_IMPORTS,
+        *_SEMANTIC_LAYER_IMPORTS,
+        *_CONCEPTS_IMPORTS,
+    }
+)
 
 _IDENT_SUB_RE = re.compile(r"[^0-9a-zA-Z_]")
+_IDENTIFIER = r'(?:[^\W\d][\w$]*|"(?:[^"]|"")+"|`(?:[^`]|``)+`)'
+_COLUMN_REFERENCE = re.compile(rf"(?:{_IDENTIFIER}\s*\.\s*)*({_IDENTIFIER})")
 
 
 def _safe_identifier(name: str) -> str:
@@ -133,6 +153,57 @@ def _safe_identifier(name: str) -> str:
     if keyword.iskeyword(ident) or keyword.issoftkeyword(ident):
         ident = ident + "_"
     return ident
+
+
+# Semantido reads these companion attributes by convention, even when the
+# corresponding field has no explicit metadata.
+_COLUMN_SUFFIXES = (
+    "_description",
+    "_synonyms",
+    "_concept",
+    "_application_rules",
+    "_privacy_level",
+    "_sample_values",
+    "_time_grain",
+    "_is_time_dimension",
+)
+
+
+def _column_attributes(fields: list[OssieField]) -> Iterator[tuple[OssieField, str]]:
+    """Allocate Python names within one class without changing physical names."""
+    original = {field.name for field in fields}
+    # An earlier column must not shadow a constructor needed later in the class.
+    used = {
+        *_SA_BASE_TYPES,
+        "ForeignKey",
+        "ForeignKeyConstraint",
+        "UniqueConstraint",
+        "PrivacyLevel",
+        "TimeGrain",
+        "metadata",
+        "registry",
+        "get_semantic_bridge",
+        "sync_semantic_layer",
+    }
+    next_suffix = {}
+    for field in fields:
+        base = _safe_identifier(field.name)
+        # Python mangles private names and SQLAlchemy skips dunder attributes.
+        if base.startswith("__"):
+            base = "field" + base
+        attr = base
+        suffix = next_suffix.get(base, 2)
+        while (
+            attr in used
+            or (attr != field.name and attr in original)
+            or any(attr + ending in used for ending in _COLUMN_SUFFIXES)
+        ):
+            attr = f"{base}_{suffix}"
+            suffix += 1
+        next_suffix[base] = suffix
+        used.add(attr)
+        used.update(attr + ending for ending in _COLUMN_SUFFIXES)
+        yield field, attr
 
 
 def _class_name(dataset_name: str, used: set) -> str:
@@ -181,9 +252,15 @@ def _is_plain_column_ref(field: OssieField) -> bool:
     )
     if expression is None:
         return False
-    token = expression.strip().split(".")[-1].strip().strip('"').strip("`")
-    # The split above cannot read a quoted name that holds a dot or a quote.
-    return token == field.name or expression.strip() == ossie_identifier(field.name)
+    # A dot inside a delimited identifier is part of the column name.
+    match = _COLUMN_REFERENCE.fullmatch(expression.strip())
+    if not match:
+        return False
+    token = match.group(1)
+    if token[0] in ('"', "`"):
+        quote = token[0]
+        token = token[1:-1].replace(quote * 2, quote)
+    return token == field.name
 
 
 def _vendor_payload(entity) -> dict:
@@ -273,10 +350,14 @@ def _emit_dataset(
         decorator_kwargs.append(f"    concept={payload['concept']!r},")
     if payload.get("sql_filters"):
         decorator_kwargs.append(f"    sql_filters={payload['sql_filters']!r},")
-    if payload.get("time_dimension"):
-        # The payload holds the database column name (semantido 0.7.0+), but
-        # semantic_table() looks the column up by its Python attribute.
-        time_attr = _safe_identifier(payload["time_dimension"])
+    field_list = list(dataset.fields or [])
+    columns = list(_column_attributes(field_list))
+    if time_dimension := payload.get("time_dimension"):
+        # Semantido looks up the time dimension by mapper attribute.
+        time_attr = next(
+            (attr for field, attr in columns if field.name == time_dimension),
+            time_dimension,
+        )
         decorator_kwargs.append(f"    time_dimension={time_attr!r},")
 
     table_name, schema = _parse_source(dataset.source)
@@ -286,7 +367,6 @@ def _emit_dataset(
     lines.append("")
 
     primary_keys = set(dataset.primary_key or [])
-    field_list = list(dataset.fields or [])
     if not primary_keys:
         # SQLAlchemy refuses to map a class with no primary key, so the
         # generated module would fail to import. Synthesize one on the first
@@ -304,12 +384,11 @@ def _emit_dataset(
                 ConverterIssue(ConverterIssueType.MISSING_PRIMARY_KEY, dataset.name)
             )
 
-    for field in field_list:
+    for field, attr in columns:
         field_payload = _vendor_payload(field)
         field_ctx = _ai(field)
         sa_type = _sqlalchemy_type(field, issues)
 
-        attr = _safe_identifier(field.name)
         if attr != field.name:
             issues.append(
                 ConverterIssue(
@@ -536,6 +615,10 @@ def _emit_registry(registry: dict, issues: List[ConverterIssue]) -> str:
     return "\n".join(lines)
 
 
+class UnsupportedSourceError(ValueError):
+    """The dataset source cannot be represented on export."""
+
+
 def _relationship_fks(document: OssieSemanticModel, issues: List[ConverterIssue]):
     """Index the document's relationships by the dataset that owns the FK.
 
@@ -554,7 +637,13 @@ def _relationship_fks(document: OssieSemanticModel, issues: List[ConverterIssue]
         table, schema = _parse_source(source)
         return f"{schema}.{table}" if schema else table
 
-    table_by_dataset = {ds.name: _qualified_table(ds.source) for ds in document.datasets}
+    table_by_dataset = {}
+    for ds in document.datasets:
+        if not isinstance(ds.source, str):
+            raise UnsupportedSourceError(
+                f"Dataset {ds.name!r} requires a source string for semantido export"
+            )
+        table_by_dataset[ds.name] = _qualified_table(ds.source)
     single: dict = defaultdict(dict)
     composite: dict = defaultdict(list)
     for rel in document.relationships or []:
@@ -593,7 +682,9 @@ def ossie_to_semantido_source(document: OssieSemanticModel) -> ConverterResult[s
     if model_payload.get("concept_registry"):
         registry_block = _emit_registry(model_payload["concept_registry"], issues)
 
-    class_names: set = set()
+    # Keep imported constructors and the base available to later classes and
+    # to build_registry().
+    class_names = set(_IMPORTED_NAMES)
     for dataset in document.datasets:
         for metric in dataset.metrics or []:
             issues.append(
@@ -624,26 +715,21 @@ def ossie_to_semantido_source(document: OssieSemanticModel) -> ConverterResult[s
         )
 
     body = "\n\n\n".join(blocks) + "\n"
-    sa_imports = list(_SA_BASE_TYPES)
-    if "ForeignKeyConstraint(" in body:
-        sa_imports.append("ForeignKeyConstraint")
-    if "ForeignKey(" in body:
-        sa_imports.append("ForeignKey")
-    if "UniqueConstraint(" in body:
-        sa_imports.append("UniqueConstraint")
+    sa_imports = _SA_BASE_TYPES + [
+        name for name in _SA_OPTIONAL_IMPORTS if f"{name}(" in body
+    ]
     header_lines = [
         '"""semantido models generated by ossie-semantido. Review before use."""',
         "",
         "from sqlalchemy import " + ", ".join(sorted(sa_imports)),
         "",
-        "from semantido import SemanticDeclarativeBase, semantic_table",
-        "from semantido.generators.semantic_layer import PrivacyLevel, TimeGrain",
+        "from semantido import " + ", ".join(_SEMANTIDO_IMPORTS),
+        "from semantido.generators.semantic_layer import "
+        + ", ".join(_SEMANTIC_LAYER_IMPORTS),
     ]
     if registry_block is not None:
         header_lines.append(
-            "from semantido.concepts import ("
-            "ConceptRegistry, OntologySource, "
-            "exact_match, close_match, narrow_match, broad_match, related_match)"
+            "from semantido.concepts import (" + ", ".join(_CONCEPTS_IMPORTS) + ")"
         )
     header = "\n".join(header_lines) + "\n\n\n"
     source = header + todo_block + body

@@ -30,6 +30,7 @@ from ossie_wisdom_semantic_view.model import (
     only_snowflake,
     require_keys,
     snowflake_expression,
+    split_source,
     SNOWFLAKE_TO_OSSIE,
     OSSIE_TO_SNOWFLAKE,
 )
@@ -266,10 +267,7 @@ def _import_synonyms(synonyms: object) -> list[str]:
 
 
 def _dataset_to_table(dataset: dict) -> dict:
-    parts = str(dataset["source"]).split(".")
-    if len(parts) != 3 or not all(parts):
-        die(str(dataset["source"]))
-    database, schema, table_name = parts
+    database, schema, table_name = split_source(dataset)
     dimensions: list[dict] = []
     time_dimensions: list[dict] = []
     facts: list[dict] = []
