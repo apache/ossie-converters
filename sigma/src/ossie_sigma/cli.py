@@ -33,6 +33,7 @@ import yaml
 
 from ossie import OssieSemanticModel
 from ossie._loading import UniqueKeyLoader
+from ossie_sigma.converter_issues import ConverterError
 from ossie_sigma.ossie_to_sigma import OssieToSigmaConverter
 from ossie_sigma.sigma_to_ossie import SigmaToOssieConverter
 
@@ -75,7 +76,11 @@ def _cmd_ossie_to_sigma(args: argparse.Namespace) -> None:
         print(f"Error: {input_path}: not valid Ossie YAML: {exc}", file=sys.stderr)
         raise SystemExit(1) from exc
     document = OssieSemanticModel.model_validate(raw, by_alias=True, by_name=False)
-    result = converter.convert(document)
+    try:
+        result = converter.convert(document)
+    except ConverterError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        raise SystemExit(1) from exc
 
     for issue in result.issues:
         print(f"[WARNING] {issue.issue_type.value}: {issue.element_name} — {issue.detail}", file=sys.stderr)
