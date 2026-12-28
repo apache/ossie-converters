@@ -24,7 +24,10 @@ import yaml
 from ossie import OssieSemanticModel
 
 from ossie_semantido.loaders import load_from_module
-from ossie_semantido.ossie_to_semantido import ossie_to_semantido_source
+from ossie_semantido.ossie_to_semantido import (
+    UnsupportedSourceError,
+    ossie_to_semantido_source,
+)
 from ossie_semantido.semantido_to_ossie import semantic_layer_to_ossie
 
 
@@ -108,7 +111,11 @@ def main() -> None:
     from_ossie.set_defaults(func=_cmd_ossie_to_semantido)
 
     args = parser.parse_args()
-    args.func(args)
+    try:
+        args.func(args)
+    except UnsupportedSourceError as error:
+        print(f"Error: {error}", file=sys.stderr)
+        raise SystemExit(2) from error
 
 
 if __name__ == "__main__":

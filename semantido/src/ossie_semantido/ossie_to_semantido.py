@@ -512,6 +512,10 @@ def _emit_registry(registry: dict, issues: List[ConverterIssue]) -> str:
     return "\n".join(lines)
 
 
+class UnsupportedSourceError(ValueError):
+    """The dataset source cannot be represented on export."""
+
+
 def _relationship_fks(document: OssieSemanticModel, issues: List[ConverterIssue]):
     """Index the document's relationships by the dataset that owns the FK.
 
@@ -530,7 +534,13 @@ def _relationship_fks(document: OssieSemanticModel, issues: List[ConverterIssue]
         table, schema = _parse_source(source)
         return f"{schema}.{table}" if schema else table
 
-    table_by_dataset = {ds.name: _qualified_table(ds.source) for ds in document.datasets}
+    table_by_dataset = {}
+    for ds in document.datasets:
+        if not isinstance(ds.source, str):
+            raise UnsupportedSourceError(
+                f"Dataset {ds.name!r} requires a source string for semantido export"
+            )
+        table_by_dataset[ds.name] = _qualified_table(ds.source)
     single: dict = defaultdict(dict)
     composite: dict = defaultdict(list)
     for rel in document.relationships or []:
