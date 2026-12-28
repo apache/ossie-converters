@@ -739,7 +739,10 @@ and [VAR.P](https://learn.microsoft.com/en-us/dax/var-p-function-dax)); the X-it
 a table named directly, whose row expression reads only that table's columns
 (`SUMX('Sales', 'Sales'[Qty] * 'Sales'[Price])` -> `SUM(Sales.Qty * Sales.Price)`; `STDEVX.P`
 and `VARX.P` are refused for the same reason, see [STDEVX.P](https://learn.microsoft.com/en-us/dax/stdevx-p-function-dax)
-and [VARX.P](https://learn.microsoft.com/en-us/dax/varx-p-function-dax)); filtered aggregates, where the filter only narrows the
+and [VARX.P](https://learn.microsoft.com/en-us/dax/varx-p-function-dax)); `PERCENTILE.INC` and
+`PERCENTILEX.INC` with a literal k above 0 and at most 1 (k = 0 is refused: the DAX reference
+gives both the smallest value and an error for it, and the result is not verified); filtered
+aggregates, where the filter only narrows the
 context: `CALCULATE(e, KEEPFILTERS(condition))`, `CALCULATE(e, FILTER('T', condition))` and
 the X-iterators over `FILTER('T', condition)` restrict every aggregate in `e` to the rows the
 condition keeps (`CALCULATE(SUM('Sales'[Qty]), KEEPFILTERS('Sales'[Region] = "EU"))` ->
