@@ -461,3 +461,24 @@ def test_unsupported_formula_reports_the_source_dialect(dialect, label):
     (issue,) = result.issues
     assert issue.issue_type is ConverterIssueType.EXPRESSION_NOT_TRANSLATABLE
     assert issue.detail.startswith(f"{label} expression ")
+
+
+@pytest.mark.parametrize("dialect", ["BIGQUERY", "DATABRICKS"])
+@pytest.mark.parametrize(
+    "expression,expected",
+    [
+        (
+            "IF(paid > 0, calendar_alias.paid, due)",
+            "If(([dim_date_vw/paid] > 0), [dim_date_vw/paid], [dim_date_vw/due])",
+        ),
+        ("IF(paid > 0, paid)", "If(([dim_date_vw/paid] > 0), [dim_date_vw/paid])"),
+    ],
+)
+def test_bare_if_qualifies_warehouse_columns(dialect, expression, expected):
+    element = _element(_export(_model(expression, dialect)))
+    assert element["columns"][0]["formula"] == expected
+
+
+def test_safe_divide_qualifies_warehouse_columns():
+    element = _element(_export(_model("SAFE_DIVIDE(paid, calendar_alias.due)", "BIGQUERY")))
+    assert element["columns"][0]["formula"] == "([dim_date_vw/paid] / [dim_date_vw/due])"
