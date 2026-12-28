@@ -82,6 +82,28 @@ def test_deploy_needs_overwrite_for_existing_files(tmp_path, capsys):
     assert main([*argv, "--overwrite"]) == 0
 
 
+def test_deploy_overwrite_preserves_files_on_unsupported_source(tmp_path, capsys):
+    source = tmp_path / "retail.yaml"
+    source.write_bytes((FIXTURES / "retail.ossie.yaml").read_bytes())
+    out = tmp_path / "deployment"
+    argv = ["deploy", str(source), "-o", str(out), "--catalog", "main", "--schema", "sales"]
+
+    def files():
+        return {p: p.read_bytes() for p in out.rglob("*") if p.is_file()}
+
+    assert main(argv) == 0
+    before = files()
+    model = yaml.safe_load(source.read_text())
+    # A partial deployment would change the orders view before customers fails.
+    model["datasets"][0]["source"] = "main.raw.new_orders"
+    model["datasets"][1]["source"] = {"kind": "table", "identifier": ["customers"]}
+    source.write_text(yaml.safe_dump(model))
+
+    assert main([*argv, "--overwrite"]) == 1
+    assert "Dataset 'customers' requires a source string" in capsys.readouterr().err
+    assert files() == before
+
+
 def test_error_exit_code(tmp_path, capsys):
     bad = tmp_path / "bad.yaml"
     bad.write_text("version: 0.3.0.dev0\nname: m\ndatasets: []\n")

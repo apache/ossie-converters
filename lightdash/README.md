@@ -137,7 +137,7 @@ format stores in the extension (`sql_filter`, `group_details`,
 | ----- | -------------------- |
 | `dataset` | dbt model. `name` is the unquoted table identifier of a simple `source`, otherwise a valid form of `dataset.name`. Collisions are rejected. |
 | `dataset.source` | Assembled on import from `--database`, `--schema`, and the model name. |
-| `dataset.primary_key` | Model `meta.primary_key`. A single key exports as a string, a composite key as a list. |
+| `dataset.primary_key` | Model `meta.primary_key`. A single key exports as a string, a composite key as a list. Names resolve to the first declaration ignoring case. An omitted component skips the entire key with a warning. |
 | `ai_context` on datasets, fields, and metrics | `ai_hint` on models, dimensions, and metrics. A multi-line instruction is a list of hints. On export, the synonyms and examples of the structured form become extra hints. |
 | `field` with `dimension` | A column. Every dbt column is a Lightdash dimension by default, so a dimension with no other attributes is a plain column entry with no `meta`. |
 | `field` without `dimension` (measure-only) | `columns[].meta.dimension.hidden: true`. A hidden column is the closest Lightdash equivalent of a field that is not for grouping. It keeps its `type`, `label`, and `ai_hint`. |
@@ -252,7 +252,7 @@ document won't see.
 
 **Column aggregates.** On export, a simple aggregate such as `SUM(orders.AMOUNT)`
 or the dataset-scoped `SUM(AMOUNT)` can bind to a field declared as `amount`.
-The exporter tries the exact name first, then a unique case-insensitive match.
+The exporter uses the first field declared under that case-insensitive name.
 An explicit `SUM(source.AMOUNT)` still reads the underlying column.
 On import, when a calculated dimension is also named `amount`, a model metric
 over `${TABLE}.amount` uses `source.amount` at dataset scope. For example,
@@ -455,8 +455,10 @@ the browser.
 ### Relationship cardinality
 
 When generating `sql_on`, the exporter resolves each key against the fields
-of its own dataset, ignoring case. The join uses the declared dimension
-names and retains any join alias.
+of its own dataset. As in the Ossie validator, the first field declared under
+a case-insensitive name wins. Export reports `FIELD_NAME_CASE_COLLISION` for a
+later spelling. If the first field was omitted, the whole join is skipped.
+The join uses the declared dimension names and retains any join alias.
 
 Direct joins import `many-to-one`, `one-to-many`, and `one-to-one` as Ossie
 `ManyToOne`, `OneToMany`, and `OneToOne`, with the declared endpoints and

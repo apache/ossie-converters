@@ -1,0 +1,263 @@
+{
+  "semantic_models": [
+    {
+      "name": "events",
+      "defaults": null,
+      "description": "",
+      "node_relation": {
+        "alias": "events",
+        "schema_name": "PUBLIC",
+        "database": "OSSIE_TEST",
+        "relation_name": "OSSIE_TEST.PUBLIC.events"
+      },
+      "primary_entity": null,
+      "entities": [
+        {
+          "name": "event",
+          "type": "primary",
+          "description": "",
+          "label": null,
+          "role": null,
+          "expr": "event_id",
+          "config": {
+            "meta": {}
+          },
+          "metadata": null
+        }
+      ],
+      "measures": [],
+      "dimensions": [
+        {
+          "name": "event_date",
+          "type": "time",
+          "description": null,
+          "label": null,
+          "is_partition": false,
+          "type_params": {
+            "time_granularity": "day",
+            "validity_params": null
+          },
+          "expr": "event_date",
+          "metadata": null,
+          "config": null
+        },
+        {
+          "name": "status",
+          "type": "categorical",
+          "description": null,
+          "label": null,
+          "is_partition": false,
+          "type_params": null,
+          "expr": "status",
+          "metadata": null,
+          "config": null
+        }
+      ],
+      "label": null,
+      "metadata": null,
+      "config": null
+    }
+  ],
+  "metrics": [
+    {
+      "name": "events_count",
+      "description": null,
+      "type": "simple",
+      "type_params": {
+        "measure": null,
+        "input_measures": [],
+        "numerator": null,
+        "denominator": null,
+        "expr": "event_id",
+        "window": null,
+        "grain_to_date": null,
+        "metrics": null,
+        "conversion_type_params": null,
+        "cumulative_type_params": null,
+        "join_to_timespine": false,
+        "fill_nulls_with": null,
+        "is_private": false,
+        "metric_aggregation_params": {
+          "semantic_model": "events",
+          "agg": "count",
+          "agg_params": {
+            "percentile": null,
+            "use_discrete_percentile": false,
+            "use_approximate_percentile": false
+          },
+          "agg_time_dimension": "event_date",
+          "non_additive_dimension": null,
+          "expr": "event_id"
+        }
+      },
+      "filter": null,
+      "metadata": null,
+      "label": "Events",
+      "config": null,
+      "time_granularity": null
+    },
+    {
+      "name": "paid_revenue",
+      "description": null,
+      "type": "simple",
+      "type_params": {
+        "measure": null,
+        "input_measures": [],
+        "numerator": null,
+        "denominator": null,
+        "expr": "CASE WHEN status = 'paid' THEN amount ELSE 0 END",
+        "window": null,
+        "grain_to_date": null,
+        "metrics": null,
+        "conversion_type_params": null,
+        "cumulative_type_params": null,
+        "join_to_timespine": false,
+        "fill_nulls_with": null,
+        "is_private": false,
+        "metric_aggregation_params": {
+          "semantic_model": "events",
+          "agg": "sum",
+          "agg_params": {
+            "percentile": null,
+            "use_discrete_percentile": false,
+            "use_approximate_percentile": false
+          },
+          "agg_time_dimension": "event_date",
+          "non_additive_dimension": null,
+          "expr": "CASE WHEN status = 'paid' THEN amount ELSE 0 END"
+        }
+      },
+      "filter": null,
+      "metadata": null,
+      "label": "Paid revenue",
+      "config": null,
+      "time_granularity": null
+    },
+    {
+      "name": "revenue_per_event",
+      "description": null,
+      "type": "derived",
+      "type_params": {
+        "measure": null,
+        "input_measures": [],
+        "numerator": null,
+        "denominator": null,
+        "expr": "total_revenue / NULLIF(events_count, 0)",
+        "window": null,
+        "grain_to_date": null,
+        "metrics": [
+          {
+            "name": "total_revenue",
+            "filter": null,
+            "alias": null,
+            "offset_window": null,
+            "offset_to_grain": null
+          },
+          {
+            "name": "events_count",
+            "filter": null,
+            "alias": null,
+            "offset_window": null,
+            "offset_to_grain": null
+          }
+        ],
+        "conversion_type_params": null,
+        "cumulative_type_params": null,
+        "join_to_timespine": false,
+        "fill_nulls_with": null,
+        "is_private": false,
+        "metric_aggregation_params": null
+      },
+      "filter": null,
+      "metadata": null,
+      "label": "Revenue per event",
+      "config": null,
+      "time_granularity": null
+    },
+    {
+      "name": "total_revenue",
+      "description": null,
+      "type": "simple",
+      "type_params": {
+        "measure": null,
+        "input_measures": [],
+        "numerator": null,
+        "denominator": null,
+        "expr": "amount",
+        "window": null,
+        "grain_to_date": null,
+        "metrics": null,
+        "conversion_type_params": null,
+        "cumulative_type_params": null,
+        "join_to_timespine": false,
+        "fill_nulls_with": null,
+        "is_private": false,
+        "metric_aggregation_params": {
+          "semantic_model": "events",
+          "agg": "sum",
+          "agg_params": {
+            "percentile": null,
+            "use_discrete_percentile": false,
+            "use_approximate_percentile": false
+          },
+          "agg_time_dimension": "event_date",
+          "non_additive_dimension": null,
+          "expr": "amount"
+        }
+      },
+      "filter": null,
+      "metadata": null,
+      "label": "Total revenue",
+      "config": null,
+      "time_granularity": null
+    },
+    {
+      "name": "users_count",
+      "description": null,
+      "type": "simple",
+      "type_params": {
+        "measure": null,
+        "input_measures": [],
+        "numerator": null,
+        "denominator": null,
+        "expr": "user_id",
+        "window": null,
+        "grain_to_date": null,
+        "metrics": null,
+        "conversion_type_params": null,
+        "cumulative_type_params": null,
+        "join_to_timespine": false,
+        "fill_nulls_with": null,
+        "is_private": false,
+        "metric_aggregation_params": {
+          "semantic_model": "events",
+          "agg": "count_distinct",
+          "agg_params": {
+            "percentile": null,
+            "use_discrete_percentile": false,
+            "use_approximate_percentile": false
+          },
+          "agg_time_dimension": "event_date",
+          "non_additive_dimension": null,
+          "expr": "user_id"
+        }
+      },
+      "filter": null,
+      "metadata": null,
+      "label": "Users",
+      "config": null,
+      "time_granularity": null
+    }
+  ],
+  "project_configuration": {
+    "time_spine_table_configurations": [],
+    "metadata": null,
+    "dsi_package_version": {
+      "major_version": "0",
+      "minor_version": "0",
+      "patch_version": "0"
+    },
+    "time_spines": []
+  },
+  "saved_queries": []
+}

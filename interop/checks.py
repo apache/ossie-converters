@@ -345,7 +345,11 @@ def compare_inventory(before, after):
         extensions(data, "model")
         for ds in data.get("datasets") or []:
             name = ds["name"]
-            result[("dataset", name, ds["source"])] += 1
+            source = ds["source"]
+            if isinstance(source, dict):
+                result[("dataset", name, source["kind"], *source["identifier"])] += 1
+            else:
+                result[("dataset", name, source)] += 1
             extensions(ds, "dataset", name)
             for field in ds.get("fields") or []:
                 result[("field", name, field["name"])] += 1

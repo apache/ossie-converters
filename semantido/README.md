@@ -52,12 +52,18 @@ ossie-semantido ossie-to-semantido \
     -i [model].ossie.yaml -o generated_model_[model name].py
 ```
 
+Use `from` for the source dataset of a relationship in Ossie YAML.
+`from_dataset` is the Python attribute. On invalid input, `ossie-to-semantido`
+reports the file and error on stderr and exits with status 2 before writing output.
+
 ## Mapping
+
+Generating a module requires a string `source` for each dataset. A structured table source stops generation before the output file is opened.
 
 | semantido                                 | Ossie                             | Notes                                                |
 |-------------------------------------------|-----------------------------------|------------------------------------------------------|
 | decorated table                           | `datasets[]`                      | `source` from schema-qualified table name; reverse re-parses `source` into table + schema |
-| column                                    | `fields[]`                        | expression emitted as `ANSI_SQL` column reference    |
+| column                                    | `fields[]`                        | simple lowercase names stay bare in `ANSI_SQL`. Keywords, case-sensitive names and special characters use double quotes    |
 | column SQL type                           | field `datatype` + `data_type` extension | portable logical type (`String`, `Integer`, …) set on `datatype`; exact SQL type kept in the extension for a lossless round-trip |
 | `description` / `<col>_description`       | `description`                     |                                                      |
 | `business_context`, `application_context` | dataset `ai_context.instructions` |                                                      |
@@ -92,9 +98,11 @@ module for review. The cases:
   (`UNMAPPED_DATA_TYPE`).
 - **Missing primary key** — SQLAlchemy requires one, so a primary key is
   synthesized on the first column (`MISSING_PRIMARY_KEY`).
-- **Awkward identifiers** — a column name that is not a valid Python identifier
-  is sanitized, with the real name carried via `Column("original", …)`
-  (`IDENTIFIER_SANITIZED`).
+- **Awkward identifiers** — each field gets a distinct Python attribute within
+  its table. When names collide, the converter skips suffixes already used by
+  other fields and avoids shadowing column metadata, constructors or base methods. It keeps
+  the physical name via `Column("original", …)` and reports the final attribute
+  in `IDENTIFIER_SANITIZED`.
 - **Unknown governance / registry values** — an unrecognized privacy level,
   time grain, concept-relation kind or mapping helper, or a relationship whose
   `from` dataset is absent, is reported and skipped rather than emitted as code

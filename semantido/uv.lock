@@ -40,6 +40,7 @@ version = "0.1.0.dev0"
 source = { editable = "." }
 dependencies = [
     { name = "apache-ossie" },
+    { name = "pydantic" },
     { name = "pyyaml" },
     { name = "semantido" },
     { name = "sqlalchemy" },
@@ -54,6 +55,7 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "apache-ossie", editable = "../ossie/python" },
+    { name = "pydantic", specifier = ">=2.11" },
     { name = "pyyaml", specifier = ">=6.0" },
     { name = "semantido", specifier = ">=0.6.0" },
     { name = "sqlalchemy", specifier = ">=2.0" },
