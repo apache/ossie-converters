@@ -116,6 +116,9 @@ The instance needs a connection for every database in the document.
 ## Limitations
 
 - Each Auto Ontology term must represent exactly one table.
+- A round trip keeps a term's `generation_status` and `generation_note`
+  when its description is unchanged. Editing the description drops the old
+  generation metadata so the new text is no longer marked as a fallback.
 - Unquoted field names in primary keys, unique keys and relationship columns
   match without regard to case. For example, if field `buyer` reads
   `customer_id`, a join on `BUYER` uses `customer_id`. Ambiguous matches
