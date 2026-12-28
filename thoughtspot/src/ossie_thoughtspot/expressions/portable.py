@@ -1380,6 +1380,11 @@ def _refuse_on_sight(expr: str) -> str | None:
                 return "an empty list item before a comma"
             if prior == TokenType.DISTINCT and i >= 2 and tokens[i - 2].token_type == TokenType.L_PAREN:
                 return "an empty list item before a comma"
+            # ROWS and RANGE may be field names. Leave frame parsing to SQLGlot.
+            if i + 1 == len(tokens) or tokens[i + 1].token_type in (
+                TokenType.R_PAREN, TokenType.ORDER_BY, TokenType.SEMICOLON,
+            ):
+                return "an empty list item after a comma"
     unquoted = _QUOTED.sub(_blank, expr)
     for pattern, reason in _REFUSE_ON_SIGHT:
         text = expr if pattern.pattern == r"\{" else unquoted

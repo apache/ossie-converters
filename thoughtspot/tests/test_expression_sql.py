@@ -289,6 +289,25 @@ class TestMetricsReadTheSqlLocationToo:
             i["code"] for i in result.issues.as_dicts()
         ]
 
+    @pytest.mark.parametrize("dataset_scope", [False, True])
+    @pytest.mark.parametrize("dialect", [None, "ANSI_SQL", "OSSIE_SQL_2026"])
+    def test_trailing_comma_omits_only_the_malformed_metric(self, dataset_scope, dialect):
+        document = _document([_field("amount", {"sql": "amount"})])
+        owner = document["datasets"][0] if dataset_scope else document
+        column = "amount" if dataset_scope else "orders.amount"
+        bad = f"SUM({column}, /* missing */ )"
+        expression = {"sql": bad} if dialect is None else {"nonportable_dialects": _dialects((dialect, bad))}
+        owner["metrics"] = [
+            {"name": "bad", "expression": expression},
+            {"name": "total", "expression": {"sql": f"SUM({column})"}},
+        ]
+        result = ossie_to_tml_convert(document)
+        formulas = {f["name"]: f["expr"] for f in result.documents.model.body["formulas"]}
+        assert formulas == {"total": "sum ( [orders::amount] )"}
+        issues = [i for i in result.issues.as_dicts() if i["code"] == "TS-EXPR-ANSI-UNSTRUCTURED"]
+        assert len(issues) == 1
+        assert issues[0]["object_ref"] == ("metric:orders.bad" if dataset_scope else "metric:bad")
+
     def test_a_dataset_scoped_metric_reads_sql_too(self):
         """The positive form of a gap this file used to pin.
 

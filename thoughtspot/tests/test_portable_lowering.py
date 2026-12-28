@@ -476,6 +476,20 @@ def test_a_placeholder_outside_quotes_and_any_brace_are_still_refused(expr):
 
 
 @pytest.mark.parametrize("expr", [
+    "SUM(x,)",
+    "COUNT(DISTINCT x,)",
+    "COALESCE(x, NULL, /* end */ )",
+    "x IN (1, 9,)",
+    "x NOT IN (1, NULL,)",
+    "MAX(x) OVER (PARTITION BY y,)",
+    "MAX(x) OVER (PARTITION BY y, ORDER BY x)",
+    "ROW_NUMBER() OVER (ORDER BY x DESC NULLS LAST,)",
+    "PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY x,)",
+    "CAST(x AS DECIMAL(10,))",
+    "TRY_CAST(x AS NUMERIC(10, 2,))",
+    "x,",
+    "x, /* gap */ ;",
+    "ROUND(COALESCE(x, 2, -- missing\n), 1)",
     "x IN (,1, 9)",
     "x NOT IN (1,,9)",
     "SUM(,x)",
@@ -501,6 +515,9 @@ def test_missing_list_item_is_reported_before_lowering(expr):
 
 @pytest.mark.parametrize("expr", [
     "SUM(/* , */ x)",
+    "COALESCE('x,)', \"a,b\", NULL)",
+    "COALESCE(x, -- ignored ,)\n NULL)",
+    "SUM(x) OVER (ORDER BY y, range ROWS CURRENT ROW)",
     "COALESCE('a,,b', 'c')",
     'COALESCE("a,,b", x)',
     "x NOT IN (1, NULL, 9)",
