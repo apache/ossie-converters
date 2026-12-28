@@ -37,9 +37,12 @@ def convert(name, direction, source, output):
             )
             output.write_text(yaml.safe_dump(result, sort_keys=False))
         else:
-            result = gd_model_to_dict(
-                ossie_to_gooddata(yaml.safe_load(source.read_text()))
-            )
+            model = yaml.safe_load(source.read_text())
+            try:
+                converted = ossie_to_gooddata(model)
+            except ValueError as exc:
+                raise SystemExit(f"Error: {exc}") from exc
+            result = gd_model_to_dict(converted)
             output.write_text(json.dumps(result, indent=2) + "\n")
     elif name == "thoughtspot":
         from ossie_thoughtspot.cli import main

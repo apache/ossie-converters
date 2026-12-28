@@ -114,3 +114,44 @@ def test_percent_of_total_composes():
     assert out == ("([D::x] / (group_aggregate ( sum ( [D::x] ) , {} , "
                    "query_filters ( ) ))) * 100")
     assert APPROXIMATE not in codes
+
+
+@pytest.mark.parametrize("frame", [
+    "ROWS",
+    "ROWS BETWEEN",
+    "ROWS BETWEEN AND CURRENT ROW",
+    "ROWS BETWEEN 1 PRECEDING",
+    "RANGE BETWEEN UNBOUNDED PRECEDING AND",
+    "ROWS 1 PRECEDING AND",
+    "ROWS 1 PRECEDING AND CURRENT ROW",
+    "ROWS BETWEEN CURRENT ROW /* AND CURRENT ROW */",
+    "ROWS BETWEEN 1 PRECEDING AND BETWEEN CURRENT ROW",
+])
+def test_incomplete_frame_does_not_invent_a_bound(frame):
+    log = IssueLog()
+    out = _translate_ansi_sql(f"SUM(x) OVER (ORDER BY d {frame})",
+                              lambda key: ("D", key), log, object_ref="metric:probe")
+    codes = [i.code for i in log.issues]
+    assert out is None
+    assert "incomplete window frame" in log.issues[0].message
+    assert "TS-EXPR-ANSI-UNSTRUCTURED" in codes
+    assert APPROXIMATE not in codes
+
+
+@pytest.mark.parametrize("frame", [
+    "ROWS 1 PRECEDING",
+    "ROWS /* BETWEEN */ 1 PRECEDING",
+    "ROWS BETWEEN 1 PRECEDING AND CURRENT ROW",
+])
+def test_only_a_single_bound_can_omit_the_end(frame):
+    out, codes = _translate(f"SUM(x) OVER (ORDER BY d {frame})")
+    assert out == "moving_sum ( [D::x] , 1 , 0 , [D::d] )"
+    assert APPROXIMATE in codes
+
+
+def test_an_unrelated_parse_error_is_not_a_frame_error():
+    log = IssueLog()
+    assert _translate_ansi_sql("SUM(", lambda key: ("D", key), log,
+                               object_ref="metric:probe") is None
+    assert "does not parse" in log.issues[0].message
+    assert "window frame" not in log.issues[0].message

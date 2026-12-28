@@ -420,12 +420,17 @@ def test_a_physical_only_relationship_gains_no_join_or_semantic_fk() -> None:
 
 def test_relationship_records_survive_a_native_cycle_unchanged() -> None:
     native = yaml.safe_load(_auto_ontology_yaml())
-
-    restored = yaml.safe_load(
-        convert_ossie_to_auto_ontology(
-            convert_auto_ontology_to_ossie(_auto_ontology_yaml())
-        )
+    native["semantic_layer"]["semantic_fks"][0].update(
+        use_in_join_paths=False,
+        method="value_confirmed",
+        containment=0.99,
+        vector_distance=0.04,
+        join_verified=False,
+        rationale="Pending review",
     )
+
+    model = convert_auto_ontology_to_ossie(yaml.safe_dump(native))
+    restored = yaml.safe_load(convert_ossie_to_auto_ontology(model))
 
     assert restored["data_layer"]["joins"] == native["data_layer"]["joins"]
     assert (
@@ -555,7 +560,9 @@ def test_foreign_keys_covering_a_composite_primary_key_stay_one_relationship() -
     }
 
 
-_QUOTED_WORDS = {"select", "from", "null", "true", "false"}
+_QUOTED_COLUMNS = {
+    "select", "from", "null", "true", "false", "current_date", "GrossWeight", "order", "current_user"
+}
 
 
 @pytest.mark.parametrize(
@@ -564,8 +571,9 @@ _QUOTED_WORDS = {"select", "from", "null", "true", "false"}
         (["Account Ref", "tenant.code"], ["Account Key", 'Tenant "Code"']),
         (["select", "source_scope"], ["from", "target_scope"]),
         (["null", "false"], ["true", "target_scope"]),
+        (["current_date", "GrossWeight"], ["order", "current_user"]),
     ],
-    ids=["spaces-dots-and-quotes", "reserved-identifiers", "literal-names"],
+    ids=["spaces-dots-and-quotes", "reserved-identifiers", "literal-names", "value-and-case"],
 )
 def test_relationship_fields_reference_quoted_physical_columns(
     source_columns: list[str], target_columns: list[str]
@@ -587,7 +595,7 @@ def test_relationship_fields_reference_quoted_physical_columns(
             assert field in fields
             expression = fields[field]["expression"]["nonportable_dialects"][0]["expression"]
             assert _simple_source_column(expression, ds["name"], "") == raw
-            if not raw.replace("_", "").isalnum() or raw in _QUOTED_WORDS:
+            if not raw.replace("_", "").isalnum() or raw in _QUOTED_COLUMNS:
                 assert expression == '"' + raw.replace('"', '""') + '"'
     assert datasets[relationship["to"]]["primary_key"] == relationship["to_columns"]
     restored = yaml.safe_load(convert_ossie_to_auto_ontology(exported))
@@ -629,6 +637,35 @@ def test_a_metric_keeps_the_quotes_of_a_quoted_source_column(
 
     [analysis] = native["semantic_layer"]["custom_analyses"]
     assert f"COUNT(DISTINCT {reference})" in analysis["sql"]
+
+
+@pytest.mark.parametrize(
+    ("column", "expected"),
+    [
+        ("current_date", '"current_date"'),
+        ("CURRENT_USER", '"CURRENT_USER"'),
+        ("current_timestamp", '"current_timestamp"'),
+        ("current_catalog", '"current_catalog"'),
+        ("user", '"user"'),
+        ("current_schema", '"current_schema"'),
+        ("order", '"order"'),
+        ("group", '"group"'),
+        ("GrossWeight", '"GrossWeight"'),
+        ("order_count", "order_count"),
+        ("current_date_id", "current_date_id"),
+    ],
+)
+def test_physical_column_expressions_read_the_named_column(column: str, expected: str) -> None:
+    native = yaml.safe_load(_auto_ontology_yaml())
+    database = native["data_layer"]["databases"][0]
+    orders = next(t for t in database["schemas"][0]["tables"] if t["name"] == "orders")
+    physical = next(c for c in orders["columns"] if c["name"] == "order_date")
+    physical["name"] = column
+
+    model = yaml.safe_load(convert_auto_ontology_to_ossie(yaml.safe_dump(native)))
+    dataset = next(d for d in model["datasets"] if d["name"] == "orders")
+    field = next(f for f in dataset["fields"] if f["name"] == "order_date")
+    assert field["expression"]["nonportable_dialects"][0]["expression"] == expected
 
 
 def test_a_relationship_named_by_a_sql_attribute_field_keeps_its_column() -> None:
@@ -1869,6 +1906,39 @@ def test_display_names_become_identifiers_and_come_back() -> None:
     restored = yaml.safe_load(convert_ossie_to_auto_ontology(ossie))
     assert restored["semantic_layer"] == native["semantic_layer"]
     assert restored["data_layer"] == native["data_layer"]
+
+
+def test_round_trip_keeps_term_generation_status_and_note() -> None:
+    native = yaml.safe_load(_auto_ontology_yaml())
+    _term(native, "orders").update(
+        generation_status="fallback",
+        generation_note="the model returned no structured result",
+    )
+    _term(native, "customers").update(generation_status="generated", generation_note=None)
+
+    model = convert_auto_ontology_to_ossie(yaml.safe_dump(native))
+    restored = yaml.safe_load(convert_ossie_to_auto_ontology(model))
+
+    for name in ("orders", "customers"):
+        assert _term(restored, name) == _term(native, name)
+
+
+@pytest.mark.parametrize("description", ["Completed purchases", ""])
+def test_edited_description_does_not_restore_a_placeholder_status(description: str) -> None:
+    native = yaml.safe_load(_auto_ontology_yaml())
+    _term(native, "orders").update(
+        generation_status="fallback", generation_note="no candidate columns"
+    )
+    model = yaml.safe_load(convert_auto_ontology_to_ossie(yaml.safe_dump(native)))
+    orders = next(item for item in model["datasets"] if item["name"] == "orders")
+    orders["description"] = description
+
+    restored = yaml.safe_load(convert_ossie_to_auto_ontology(yaml.safe_dump(model)))
+    term = _term(restored, "orders")
+
+    assert term["description"] == description
+    assert term.get("generation_status", "generated") == "generated"
+    assert term.get("generation_note") is None
 
 
 def test_keys_and_relationships_name_the_fields_that_read_them() -> None:

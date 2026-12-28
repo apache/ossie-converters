@@ -58,6 +58,12 @@ def _element(spec):
     return spec["pages"][0]["elements"][0]
 
 
+@pytest.mark.parametrize("dialect", ["sql", "ANSI_SQL", "SNOWFLAKE", "DATABRICKS"])
+def test_dateadd_qualifies_a_warehouse_column_named_like_its_part(dialect):
+    element = _element(_export(_model("DATEADD(day, 7, calendar_alias.day)", dialect)))
+    assert element["columns"][0]["formula"] == 'DateAdd("day", 7, [dim_date_vw/day])'
+
+
 def test_opaque_dialect_is_never_translated_as_portable_sql():
     model = _model("wrong_column", "OSSIE_SQL_2026")
     result = OssieToSigmaConverter().convert(OssieSemanticModel.model_validate(model))
@@ -461,3 +467,24 @@ def test_unsupported_formula_reports_the_source_dialect(dialect, label):
     (issue,) = result.issues
     assert issue.issue_type is ConverterIssueType.EXPRESSION_NOT_TRANSLATABLE
     assert issue.detail.startswith(f"{label} expression ")
+
+
+@pytest.mark.parametrize("dialect", ["BIGQUERY", "DATABRICKS"])
+@pytest.mark.parametrize(
+    "expression,expected",
+    [
+        (
+            "IF(paid > 0, calendar_alias.paid, due)",
+            "If(([dim_date_vw/paid] > 0), [dim_date_vw/paid], [dim_date_vw/due])",
+        ),
+        ("IF(paid > 0, paid)", "If(([dim_date_vw/paid] > 0), [dim_date_vw/paid])"),
+    ],
+)
+def test_bare_if_qualifies_warehouse_columns(dialect, expression, expected):
+    element = _element(_export(_model(expression, dialect)))
+    assert element["columns"][0]["formula"] == expected
+
+
+def test_safe_divide_qualifies_warehouse_columns():
+    element = _element(_export(_model("SAFE_DIVIDE(paid, calendar_alias.due)", "BIGQUERY")))
+    assert element["columns"][0]["formula"] == "([dim_date_vw/paid] / [dim_date_vw/due])"

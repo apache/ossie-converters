@@ -168,6 +168,11 @@ def test_export_resolves_aliases_and_calculated_fields():
     [
         ("SUM(orders.amount) + SUM(buyers.amount)", "exactly one identifiable dataset"),
         ("SUM(orders.amount) / 100", "explicit TRINO expression"),
+        ("SUM(orders.amount[1])", "subscripts need an explicit TRINO expression"),
+        (
+            "SUM(ELEMENT_AT(orders.amount, 1))",
+            "subscripts need an explicit TRINO expression",
+        ),
         ("AGG(orders.revenue)", "no Context Studio equivalent"),
     ],
 )
@@ -312,12 +317,19 @@ def test_import_metric_resolves_declared_columns_when_source_is_shadowed():
 
 
 @pytest.mark.parametrize(
-    ("target", "portable"), [("JSON", False), ("VARCHAR(10)", True)]
+    ("sql", "portable"),
+    [
+        ("CAST(payload AS JSON)", False),
+        ("CAST(payload AS VARCHAR(10))", True),
+        ("tags[1]", False),
+        ("ELEMENT_AT(tags, 1)", False),
+        ("UPPER(tags[1])", False),
+        ("UPPER('tags[1]')", True),
+    ],
 )
-def test_import_marks_only_supported_cast_targets_portable(target, portable):
+def test_import_marks_only_portable_dimension_expressions_as_sql(sql, portable):
     native = yaml.safe_load(FIXTURE.read_text())
-    dimension = native["semantics"]["dimensions"][0]
-    dimension["sql"] = f"CAST(payload AS {target})"
+    native["semantics"]["dimensions"][0]["sql"] = sql
     ossie = convert_starburst_to_ossie(yaml.safe_dump(native))
     fields = yaml.safe_load(ossie)["datasets"][0]["fields"]
     expression = next(
@@ -325,10 +337,10 @@ def test_import_marks_only_supported_cast_targets_portable(target, portable):
     )
     assert ("sql" in expression) == portable
     assert expression["nonportable_dialects"] == [
-        {"dialect": "TRINO", "expression": dimension["sql"]}
+        {"dialect": "TRINO", "expression": sql}
     ]
     restored = yaml.safe_load(convert_ossie_to_starburst(ossie))
-    assert restored["semantics"]["dimensions"][0]["sql"] == dimension["sql"]
+    assert restored["semantics"]["dimensions"][0]["sql"] == sql
 
 
 @pytest.mark.parametrize(
@@ -401,6 +413,39 @@ def test_export_supports_portable_case_with_logical_operators():
         "SUM(CASE WHEN status = 'completed' AND "
         "(channel = 'web' OR channel = 'store') THEN net_amount END)"
     )
+
+
+@pytest.mark.parametrize(
+    ("kind", "sql"),
+    [
+        ("fields", "tags[1]"),
+        ("fields", "UPPER(tags[1])"),
+        ("metrics", "SUM(source.amounts[1])"),
+    ],
+)
+def test_export_rejects_subscripts_in_ansi_sql_fallback(kind, sql):
+    model = yaml.safe_load(convert_starburst_to_ossie(FIXTURE.read_text()))
+    model["datasets"][0][kind][0]["expression"] = {
+        "nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": sql}]
+    }
+
+    with pytest.raises(
+        ConversionError, match="subscripts need an explicit TRINO expression"
+    ):
+        convert_ossie_to_starburst(yaml.safe_dump(model))
+
+
+def test_export_prefers_explicit_trino_subscript_over_ansi_sql():
+    model = yaml.safe_load(convert_starburst_to_ossie(FIXTURE.read_text()))
+    model["datasets"][0]["metrics"][0]["expression"] = {
+        "nonportable_dialects": [
+            {"dialect": "ANSI_SQL", "expression": "SUM(net_amount[2])"},
+            {"dialect": "TRINO", "expression": "SUM(net_amount[1])"},
+        ]
+    }
+
+    native = yaml.safe_load(convert_ossie_to_starburst(yaml.safe_dump(model)))
+    assert native["semantics"]["metrics"][0]["sql"] == "SUM(net_amount[1])"
 
 
 @pytest.mark.parametrize(
@@ -490,6 +535,16 @@ def test_cli_opaque_only_field_aborts_export_even_when_skipping_metrics(tmp_path
     captured = capsys.readouterr()
     assert "expression needs TRINO, top-level sql, or ANSI_SQL" in captured.err
     assert not captured.out
+
+
+@pytest.mark.parametrize("skip", [False, True])
+def test_unsupported_source_is_not_a_skippable_metric(skip):
+    model = yaml.safe_load(convert_starburst_to_ossie(FIXTURE.read_text()))
+    dataset = model["datasets"][-1]
+    dataset["source"] = {"kind": "table", "identifier": ["shop", "public", "sales.orders"]}
+    with pytest.raises(ConversionError) as error:
+        convert_ossie_to_starburst(yaml.safe_dump(model), skip_unsupported_metrics=skip)
+    assert str(error.value) == f"Dataset {dataset['name']!r} requires a source string for Starburst export"
 
 
 @pytest.mark.parametrize("column", ["current_date", "localtime", "skip", "order"])

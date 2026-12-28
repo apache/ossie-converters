@@ -284,7 +284,16 @@ used as SQL. A field whose expression has neither `sql` nor a dialect entry is o
 that says it has neither `sql` nor a dialect expression. A calculated
 Tableau expression follows the converter's existing calculated-dimension path.
 A calculation in any other dialect is not translated, so the field is omitted and
-a warning names the field, its dataset and the dialect it was written in.
+a warning names the field, its dataset and the dialect it was written in. A field
+with no `expression`, or with an expression entry that has no value, is not valid
+Ossie. Export rejects it in schema validation before the pipeline runs (exit code 4),
+and the error gives the JSON path, not the field and dataset names:
+`$.datasets[0].fields[0]: required property 'expression' not found`, or
+`$.datasets[0].fields[0].expression.nonportable_dialects[0]: required property 'expression' not found`
+for an entry without a value. `FieldMappingHandler` refuses such a field with an error
+that names the field and its dataset (`Field 'order_year' in dataset 'Orders' has no
+expression; the Ossie schema requires one`); that error is reached only when the handler
+is called directly, without the schema validation `convert()` runs first.
 
 On import, Salesforce `Date` and `DateTime` dimensions set `dimension.is_time` to
 `true`; other dimension types set it to `false`. On export, `dimension.is_time`
