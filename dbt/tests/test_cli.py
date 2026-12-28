@@ -33,6 +33,24 @@ def _run_cli(argv: list[str], monkeypatch: pytest.MonkeyPatch) -> None:
     cli.main()
 
 
+@pytest.mark.parametrize("parts", [["shop", "public", "orders"], ["public.orders"]])
+def test_export_rejects_structured_source(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], parts: list[str],
+) -> None:
+    model = _ossie_doc(datasets=[_ossie_dataset("users"), _ossie_dataset("orders")])
+    raw = model.model_dump(mode="json", by_alias=True, exclude_none=True)
+    raw["datasets"][1]["source"] = {"kind": "table", "identifier": parts}
+    path = tmp_path / "model.json"
+    path.write_text(json.dumps(raw))
+    output = tmp_path / "manifest.json"
+    with pytest.raises(SystemExit) as error:
+        _run_cli(["ossie-to-msi", "-i", str(path), "-o", str(output)], monkeypatch)
+    assert error.value.code == 1
+    message = capsys.readouterr().err
+    assert message.strip() == "Error: Dataset 'orders' requires a source string for dbt export"
+    assert not output.exists()
+
+
 def test_ossie_to_msi_writes_valid_manifest_json(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """ossie-to-msi must serialize the manifest to JSON without crashing.
 

@@ -31,7 +31,7 @@ import yaml
 
 from ossie import OssieSemanticModel
 from ossie_wisdom.converter_issues import ConverterIssueType
-from ossie_wisdom.ossie_to_wisdom import OssieToWisdomConverter
+from ossie_wisdom.ossie_to_wisdom import OssieToWisdomConverter, UnsupportedSourceError
 from ossie_wisdom.wisdom_to_ossie import WisdomToOssieConverter
 
 _ISSUE_REASON: dict[ConverterIssueType, str] = {
@@ -108,7 +108,11 @@ def main() -> None:
     if args.command == "wisdom-to-ossie":
         _cmd_wisdom_to_ossie(args)
     elif args.command == "ossie-to-wisdom":
-        _cmd_ossie_to_wisdom(args)
+        try:
+            _cmd_ossie_to_wisdom(args)
+        except UnsupportedSourceError as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            raise SystemExit(1) from exc
 
 
 if __name__ == "__main__":
