@@ -1365,6 +1365,37 @@ def _blank(match: re.Match) -> str:
     return " " if text.startswith(("--", "/*")) else "''"
 
 
+# Tokens that end a list item list: a comma right before one of these (or at
+# the end of the expression) is a missing item, which sqlglot drops on parse.
+_LIST_END_TOKENS = frozenset({
+    TokenType.R_PAREN,
+    TokenType.FROM,
+    TokenType.WHERE,
+    TokenType.GROUP_BY,
+    TokenType.HAVING,
+    TokenType.QUALIFY,
+    TokenType.ORDER_BY,
+    TokenType.PARTITION_BY,
+    TokenType.ROWS,
+    TokenType.RANGE,
+    TokenType.WINDOW,
+    TokenType.UNION,
+    TokenType.INTERSECT,
+    TokenType.EXCEPT,
+    TokenType.LIMIT,
+    TokenType.AND,
+    TokenType.OR,
+    TokenType.THEN,
+    TokenType.ELSE,
+    TokenType.END,
+    TokenType.WHEN,
+    TokenType.OVER,
+    TokenType.ASC,
+    TokenType.DESC,
+    TokenType.SEPARATOR,
+})
+
+
 def _refuse_on_sight(expr: str) -> str | None:
     """A reason to refuse before parsing, or None.
 
@@ -1389,6 +1420,9 @@ def _refuse_on_sight(expr: str) -> str | None:
                 return "an empty list item before a comma"
             if prior == TokenType.DISTINCT and i >= 2 and tokens[i - 2].token_type == TokenType.L_PAREN:
                 return "an empty list item before a comma"
+            after = tokens[i + 1].token_type if i + 1 < len(tokens) else None
+            if after is None or after in _LIST_END_TOKENS:
+                return "an empty list item after a comma"
     unquoted = _QUOTED.sub(_blank, expr)
     for pattern, reason in _REFUSE_ON_SIGHT:
         text = expr if pattern.pattern == r"\{" else unquoted

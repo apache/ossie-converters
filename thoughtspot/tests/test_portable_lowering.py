@@ -500,6 +500,23 @@ def test_missing_list_item_is_reported_before_lowering(expr):
 
 
 @pytest.mark.parametrize("expr", [
+    "SUM(x,)",
+    "x IN (1,)",
+    "ABS(x,)",
+    "SUM(x) OVER (ORDER BY a,)",
+    "SUM(x) OVER (PARTITION BY a, ORDER BY b)",
+])
+def test_trailing_list_item_is_reported_before_lowering(expr):
+    log = IssueLog()
+    assert lower_portable(expr, lambda key: ("D", key), log, object_ref="metric:probe") is None
+    assert len(log.issues) == 1
+    issue = log.issues[0]
+    assert issue.code == "TS-EXPR-ANSI-UNSTRUCTURED"
+    assert issue.object_ref == "metric:probe"
+    assert "empty list item" in issue.message
+
+
+@pytest.mark.parametrize("expr", [
     "SUM(/* , */ x)",
     "COALESCE('a,,b', 'c')",
     'COALESCE("a,,b", x)',
