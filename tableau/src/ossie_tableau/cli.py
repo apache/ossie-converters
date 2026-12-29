@@ -107,12 +107,24 @@ def main(argv: list[str] | None = None) -> int:
     _add_strict(t)
     args = ap.parse_args(argv)
     out = Path(args.out)
-    out.mkdir(parents=True, exist_ok=True)
     if args.cmd == "to-tds":
         import yaml
         from ossie.models import OssieSemanticModel
+        from pydantic import ValidationError
         from .tds_writer import UnsupportedSourceError, write_tds
-        doc = OssieSemanticModel.model_validate(yaml.safe_load(Path(args.ossie_yaml).read_text()))
+        source = Path(args.ossie_yaml)
+        try:
+            doc = OssieSemanticModel.model_validate(yaml.safe_load(source.read_text()))
+        except ValidationError as error:
+            first = error.errors()[0]
+            location = ".".join(str(part) for part in first["loc"]) or "document"
+            more = f" (and {error.error_count() - 1} more)" if error.error_count() > 1 else ""
+            print(
+                f"{source}: invalid Ossie document: {location}: {first['msg']}{more}",
+                file=sys.stderr,
+            )
+            return 1
+        out.mkdir(parents=True, exist_ok=True)
         wh = WAREHOUSES[args.warehouse_type]
         saved = _saved_connection(doc, wh)
         server = args.server or saved.get("server", "") or wh.default_server
@@ -138,6 +150,7 @@ def main(argv: list[str] | None = None) -> int:
         (out / f"{stem}.tds.loss.json").write_text(json.dumps([dataclasses.asdict(x) for x in res.losses], indent=2))
         print(f"OK   {stem}.tds losses={len(res.losses)}")
         return _strict_exit(res.losses, args)
+    out.mkdir(parents=True, exist_ok=True)
     rc = 0
     all_losses: list[Loss] = []
     used: dict[str, str] = {}

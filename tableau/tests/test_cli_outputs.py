@@ -126,3 +126,26 @@ def test_no_saved_username_is_empty(tmp_path):
     cli.main(["to-tds", str(_saved(tmp_path, "")), "-o", str(tmp_path / "o")])
     m = _user(tmp_path)
     assert m is None or (m.group(1) or m.group(2) or "") == ""
+
+
+def test_to_tds_invalid_document_names_field_and_leaves_output_untouched(tmp_path, capsys):
+    bad = tmp_path / "model.ossie.yaml"
+    bad.write_text(
+        "version: 0.3.0.dev0\n"
+        "name: sales\n"
+        "datasets:\n"
+        "- name: orders\n"
+        "  source: public.orders\n"
+        "  fields: [{name: id, datatype: Integer, expression: {sql: id}}]\n"
+        "- name: customers\n"
+        "  source: public.customers\n"
+        "  fields: [{name: id, datatype: Integer, expression: {sql: id}}]\n"
+        "relationships:\n"
+        "- {name: customer, from: orders, to: customers, from_columns: id, to_columns: [id]}\n"
+    )
+    out = tmp_path / "out"
+    assert cli.main(["to-tds", str(bad), "-o", str(out), "--server", "example.com"]) == 1
+    assert not out.exists()
+    err = capsys.readouterr().err
+    assert str(bad) in err
+    assert "relationships.0.from_columns" in err
