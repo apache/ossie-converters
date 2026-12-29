@@ -77,6 +77,15 @@ then refer to the underlying columns. The dataset metric needs top-level `sql`
 over declared fields. Unresolved references, source measures and compositions
 across datasets raise an error naming the model metric.
 
+For a portable model metric that combines aggregates from different datasets,
+the exporter evaluates each aggregate in a scalar subquery over its own source.
+For example, the employee count in `store_productivity` includes stores with
+no sales and counts each store once. This applies to `SUM`, `COUNT`, `AVG`,
+`MIN` and `MAX` when each aggregate reads one dataset and every column is
+inside an aggregate. Explicit native SQL keeps its existing handling.
+Import restores the portable expression only when regenerating it gives
+the same SQL.
+
 | Ossie | Auto Ontology |
 |---|---|
 | Dataset | Term representing one catalog table |

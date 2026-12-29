@@ -20,9 +20,11 @@
 from __future__ import annotations
 
 import json
+import sqlite3
 import subprocess
 import sys
 import warnings
+from contextlib import closing
 from copy import deepcopy
 from pathlib import Path
 from typing import Any
@@ -42,6 +44,7 @@ from ossie_nvidia_auto_ontology.native_converter import (
     _ossie_datatype,
     _parse_source,
     _reconcile_native_relationships,
+    _separate_aggregates,
     _simple_source_column,
 )
 
@@ -2387,8 +2390,15 @@ def test_a_plain_ossie_model_resolves_field_named_keys_to_columns() -> None:
     ]
 
 
+def _analysis_expression(sql: str, portable: bool) -> dict[str, Any]:
+    if portable:
+        return {"sql": sql}
+    return {"nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": sql}]}
+
+
 @pytest.mark.parametrize("left,right", [("BUYER", "id"), ("buyer", "ID"), ("Buyer", "Id")])
-def test_key_aliases_use_the_declared_column(left: str, right: str) -> None:
+@pytest.mark.parametrize("portable", [False, True])
+def test_key_aliases_use_the_declared_column(left: str, right: str, portable: bool) -> None:
     doc = yaml.safe_load(_ossie_yaml())
     orders, customers = doc["datasets"]
     for dataset, alias in ((orders, "buyer"), (customers, "id")):
@@ -2400,7 +2410,7 @@ def test_key_aliases_use_the_declared_column(left: str, right: str) -> None:
     doc["metrics"] = [
         {
             "name": "buyers",
-            "expression": {"sql": "COUNT(orders.buyer) + COUNT(customers.id)"},
+            "expression": _analysis_expression("COUNT(orders.buyer) + COUNT(customers.id)", portable),
         }
     ]
     result = yaml.safe_load(convert_ossie_to_auto_ontology(yaml.safe_dump(doc)))
@@ -2416,7 +2426,12 @@ def test_key_aliases_use_the_declared_column(left: str, right: str) -> None:
         {"source": "customer_id", "target": "customer_id"}
     ]
     sql = result["semantic_layer"]["custom_analyses"][0]["sql"]
-    assert '"orders"."customer_id" = "customers"."customer_id"' in sql
+    if portable:
+        assert " JOIN " not in sql
+        assert "COUNT(orders.customer_id)" in sql
+        assert "COUNT(customers.customer_id)" in sql
+    else:
+        assert '"orders"."customer_id" = "customers"."customer_id"' in sql
 
 
 def test_ambiguous_key_binding_does_not_guess() -> None:
@@ -3147,7 +3162,8 @@ def test_generated_analysis_uses_first_join_on_a_tie() -> None:
     assert len(result["data_layer"]["foreign_keys"]) == 2
 
 
-def test_datasets_on_one_table_each_keep_their_join() -> None:
+@pytest.mark.parametrize("portable", [False, True])
+def test_datasets_on_one_table_each_keep_their_join(portable: bool) -> None:
     doc = yaml.safe_load(_ossie_yaml())
     _add_field(doc, "orders", "payer")
     customers = next(d for d in doc["datasets"] if d["name"] == "customers")
@@ -3158,16 +3174,22 @@ def test_datasets_on_one_table_each_keep_their_join() -> None:
     doc["metrics"].append(
         {
             "name": "payer_count",
-            "expression": {"sql": "SUM(orders.amount) / COUNT(payers.customer_id)"},
+            "expression": _analysis_expression("SUM(orders.amount) / COUNT(payers.customer_id)", portable),
         }
     )
     result = yaml.safe_load(convert_ossie_to_auto_ontology(yaml.safe_dump(doc)))
     assert len(result["data_layer"]["joins"]) == 1
     sql = result["semantic_layer"]["custom_analyses"][-1]["sql"]
-    assert sql.split(" ON ")[1] == '"orders"."payer" = "payers"."customer_id"'
+    if portable:
+        assert " JOIN " not in sql
+        assert "COUNT(payers.customer_id)" in sql
+        assert 'AS "payers"' in sql
+    else:
+        assert sql.split(" ON ")[1] == '"orders"."payer" = "payers"."customer_id"'
 
 
-def test_wider_join_keeps_the_place_of_its_table_pair() -> None:
+@pytest.mark.parametrize("portable", [False, True])
+def test_wider_join_keeps_the_place_of_its_table_pair(portable: bool) -> None:
     doc = yaml.safe_load(_ossie_yaml())
     for table in ("orders", "customers"):
         _add_field(doc, table, "region")
@@ -3185,8 +3207,145 @@ def test_wider_join_keeps_the_place_of_its_table_pair() -> None:
         _relationship("wide", [("customer_id", "customer_id"), ("region", "region")]),
     ]
     expression = "SUM(orders.amount) / COUNT(customers.region) / COUNT(stores.store_id)"
-    doc["metrics"] = [{"name": "ratio", "expression": {"sql": expression}}]
+    doc["metrics"] = [{"name": "ratio", "expression": _analysis_expression(expression, portable)}]
     result = yaml.safe_load(convert_ossie_to_auto_ontology(yaml.safe_dump(doc)))
     sql = result["semantic_layer"]["custom_analyses"][0]["sql"]
-    assert '"orders"."customer_id" = "customers"."customer_id"' in sql
-    assert '"customers"."store_id"' not in sql
+    if portable:
+        assert " JOIN " not in sql
+        assert sql.count("(SELECT ") == 3
+        assert "COUNT(customers.region)" in sql
+        assert "COUNT(stores.store_id)" in sql
+    else:
+        assert '"orders"."customer_id" = "customers"."customer_id"' in sql
+        assert '"customers"."store_id"' not in sql
+
+
+def _tpcds() -> dict[str, Any]:
+    return yaml.safe_load((SCHEMA.parents[1] / "examples" / "tpcds_semantic_model.yaml").read_text())
+
+
+def _analysis(document: dict[str, Any], name: str) -> dict[str, Any]:
+    return next(a for a in document["semantic_layer"]["custom_analyses"] if a["name"] == name)
+
+
+@pytest.mark.parametrize("name", ["store_productivity", "customer_lifetime_value"])
+def test_portable_aggregates_keep_each_table_at_its_own_grain(name: str) -> None:
+    model = _tpcds()
+    native = yaml.safe_load(convert_ossie_to_auto_ontology(yaml.safe_dump(model)))
+    analysis = _analysis(native, name)
+    assert " JOIN " not in analysis["sql"]
+    assert analysis["sql"].count("(SELECT ") == 2
+    assert len(analysis["sql_column_is"]) == 2
+    restored = yaml.safe_load(convert_auto_ontology_to_ossie(yaml.safe_dump(native)))
+    expected = next(m for m in model["metrics"] if m["name"] == name)
+    recovered = next(m for m in restored["metrics"] if m["name"] == name)
+    assert recovered["expression"] == expected["expression"]
+    again = yaml.safe_load(convert_ossie_to_auto_ontology(yaml.safe_dump(restored)))
+    assert _analysis(again, name) == analysis
+    sales = next(d for d in restored["datasets"] if d["name"] == "store_sales")
+    sales["source"] = "tpcds.public.archive"
+    moved = yaml.safe_load(convert_ossie_to_auto_ontology(yaml.safe_dump(restored)))
+    assert '"tpcds"."public"."archive"' in _analysis(moved, name)["sql"]
+
+
+def test_keep_native_subquery_filter_on_import() -> None:
+    native = yaml.safe_load(convert_ossie_to_auto_ontology(yaml.safe_dump(_tpcds())))
+    analysis = _analysis(native, "store_productivity")
+    sql = analysis["sql"].replace('AS "store_sales")', 'AS "store_sales" WHERE ss_store_sk = 1)')
+    assert sql != analysis["sql"]
+    analysis["sql"] = sql
+    restored = convert_auto_ontology_to_ossie(yaml.safe_dump(native))
+    metric = next(m for m in yaml.safe_load(restored)["metrics"] if m["name"] == "store_productivity")
+    assert "WHERE" in metric["expression"]["nonportable_dialects"][0]["expression"]
+    assert _analysis(yaml.safe_load(convert_ossie_to_auto_ontology(restored)), "store_productivity")["sql"] == sql
+
+
+@pytest.mark.parametrize("sql", [
+    "SUM(orders.amount) / COUNT(DISTINCT customers.customer_id)",
+    "AVG(customers.customer_id) + MAX(orders.amount) - MIN(orders.amount)",
+    "SUM(orders.amount) + SUM(orders.amount) - COUNT(customers.customer_id)",
+])
+def test_independent_aggregates_are_stable_on_repeated_export(sql: str) -> None:
+    model = yaml.safe_load(_ossie_yaml())
+    model["datasets"][0]["fields"].append({"name": "amount", "expression": {"sql": "subtotal"}})
+    model["metrics"][0]["expression"] = {"sql": sql}
+    first = convert_ossie_to_auto_ontology(yaml.safe_dump(model))
+    analysis = _analysis(yaml.safe_load(first), "revenue_per_customer")
+    assert " JOIN " not in analysis["sql"]
+    assert "orders.subtotal" in analysis["sql"]
+    assert len(set(analysis["sql_column_is"])) == 2
+    restored = convert_auto_ontology_to_ossie(first)
+    assert yaml.safe_load(restored)["metrics"][0]["expression"] == {"sql": sql}
+    second = convert_ossie_to_auto_ontology(restored)
+    assert _analysis(yaml.safe_load(second), "revenue_per_customer") == analysis
+
+
+def test_explicit_ansi_metric_keeps_its_join_over_portable_sql() -> None:
+    model = yaml.safe_load(_ossie_yaml())
+    model["metrics"][0]["expression"]["sql"] = "SUM(orders.amount) / COUNT(customers.customer_id)"
+    native = yaml.safe_load(convert_ossie_to_auto_ontology(yaml.safe_dump(model)))
+    sql = _analysis(native, "revenue_per_customer")["sql"]
+    assert " JOIN " in sql
+    assert "COUNT(DISTINCT customers.customer_id)" in sql
+
+
+def test_tpcds_aggregates_count_idle_stores_and_customers() -> None:
+    native = yaml.safe_load(convert_ossie_to_auto_ontology(yaml.safe_dump(_tpcds())))
+
+    # SQLite takes two-part names. Attach the schema and leave the SQL intact otherwise.
+    def query(name: str) -> str:
+        return _analysis(native, name)["sql"].replace('"tpcds"."public".', '"public".')
+
+    productivity = query("store_productivity")
+    lifetime = query("customer_lifetime_value")
+    with closing(sqlite3.connect(":memory:")) as db:
+        db.executescript("""
+            ATTACH ':memory:' AS public;
+            CREATE TABLE public.store(s_store_sk INTEGER PRIMARY KEY, s_number_employees INT);
+            CREATE TABLE public.customer(c_customer_sk INTEGER PRIMARY KEY);
+            CREATE TABLE public.store_sales(ss_store_sk INT, ss_customer_sk INT, ss_ext_sales_price REAL);
+            INSERT INTO public.store VALUES (1, 10), (2, 10);
+            INSERT INTO public.customer VALUES (1), (2), (3);
+            INSERT INTO public.store_sales VALUES (1, 1, 200), (2, 2, 300);
+        """)
+        assert db.execute(productivity).fetchone() == (25,)
+        assert db.execute(lifetime).fetchone()[0] == pytest.approx(500 / 3)
+        db.execute("INSERT INTO public.store_sales VALUES (1, 1, 100)")
+        assert db.execute(productivity).fetchone() == (30,)
+        # With ten employees, missing the idle store and double counting store 1 cancel out.
+        db.execute("INSERT INTO public.store VALUES (3, 10)")
+        assert db.execute(productivity).fetchone() == (20,)
+        db.execute("UPDATE public.store SET s_number_employees = 5 WHERE s_store_sk = 3")
+        assert db.execute(productivity).fetchone() == (24,)
+        db.execute("DELETE FROM public.store_sales")
+        assert db.execute(productivity).fetchone() == (None,)
+
+
+def test_separate_aggregates_need_no_join_path() -> None:
+    model = _tpcds()
+    model["relationships"] = []
+    model["metrics"] = [m for m in model["metrics"] if m["name"] == "store_productivity"]
+    native = yaml.safe_load(convert_ossie_to_auto_ontology(yaml.safe_dump(model)))
+    assert _analysis(native, "store_productivity")["sql"].count("(SELECT ") == 2
+    restored = yaml.safe_load(convert_auto_ontology_to_ossie(yaml.safe_dump(native)))
+    assert restored["metrics"][0]["expression"] == model["metrics"][0]["expression"]
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SUM(a.x * b.y) + COUNT(b.y)",
+        "SUM(a.x) + COUNT(b.y) + a.x",
+        "SUM(a.x) + COUNT(b.y) + COUNT(*)",
+        "SUM(a.x) + COUNT(b.y) OVER ()",
+        "SUM(a.x) FILTER (WHERE a.x > 0) + COUNT(b.y)",
+        "SUM(a.x) FILTER (WHERE TRUE) + COUNT(b.y)",
+        "SUM(a.x) + AVG(MAX(b.y))",
+        "SUM(a.x) + MEDIAN(b.y)",
+        "SUM(a.x) + (SELECT COUNT(b.y) FROM b)",
+        "SUM(a.x) + COUNT(a.y)",
+    ],
+)
+def test_do_not_split_ambiguous_or_unsupported_aggregates(sql: str) -> None:
+    sources = {key: _parse_source(f"db.public.{key}", None) for key in ("a", "b")}
+    assert _separate_aggregates(sql, "metric", sources) is None
