@@ -545,3 +545,33 @@ def test_unsupported_source_is_not_a_skippable_metric(skip):
     with pytest.raises(ConversionError) as error:
         convert_ossie_to_starburst(yaml.safe_dump(model), skip_unsupported_metrics=skip)
     assert str(error.value) == f"Dataset {dataset['name']!r} requires a source string for Starburst export"
+
+
+@pytest.mark.parametrize("column", ["current_date", "localtime", "skip", "order"])
+def test_import_quotes_reserved_column_names(column):
+    """An unquoted CURRENT_DATE is the current date, not the column of that name."""
+    native = yaml.safe_load(FIXTURE.read_text())
+    columns = native["catalogs"][0]["schemas"][0]["tables"][0]["columns"]
+    columns.append({"name": column, "description": "A reserved word"})
+    ossie = convert_starburst_to_ossie(yaml.safe_dump(native))
+    fields = yaml.safe_load(ossie)["datasets"][0]["fields"]
+    [field] = [item for item in fields if item["name"] == column]
+    assert field["expression"] == {"sql": f'"{column}"'}
+    restored = yaml.safe_load(convert_ossie_to_starburst(ossie))
+    assert restored["catalogs"] == native["catalogs"]
+
+
+@pytest.mark.parametrize("relation", ["cube", "current_schema", "table"])
+def test_import_quotes_reserved_relation_names(relation):
+    native = yaml.safe_load(FIXTURE.read_text())
+    native["catalogs"][0]["schemas"][0]["tables"][0]["name"] = relation
+    for join in native["joins"]:
+        join["to"] = [item.replace(".orders.", f".{relation}.") for item in join["to"]]
+    for entry in (*native["semantics"]["metrics"], *native["semantics"]["dimensions"]):
+        entry["table"] = f"commerce.sales.{relation}"
+    ossie = convert_starburst_to_ossie(yaml.safe_dump(native))
+    dataset = yaml.safe_load(ossie)["datasets"][0]
+    assert dataset["source"] == f'commerce.sales."{relation}"'
+    restored = yaml.safe_load(convert_ossie_to_starburst(ossie))
+    assert restored["catalogs"] == native["catalogs"]
+    assert restored["joins"] == native["joins"]

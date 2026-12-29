@@ -64,6 +64,11 @@ For expressions with subscripts such as `tags[1]`, provide an explicit
 `TRINO` entry. Export rejects subscripts in the `ANSI_SQL` fallback to
 avoid changing the index when rendering Trino SQL.
 
+Import quotes catalog, schema, table, and column names that are
+[Trino reserved keywords](https://trino.io/docs/current/language/reserved.html),
+such as `current_date` or `cube`. Unquoted, Trino reads `current_date` as the
+`CURRENT_DATE` function rather than the column.
+
 The `STARBURST` nonportable extension carries native domain metadata,
 catalog and schema annotations, terms, rules, constraints, sample queries,
 business contexts, and any joins or semantic entries without an equivalent
