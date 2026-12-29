@@ -530,6 +530,8 @@ class _OssieSql(Dialect):
             if self._curr.token_type == TokenType.BETWEEN:
                 raise _Refused("unexpected BETWEEN before a bound")
             bound = super()._parse_window_spec()
+            if bound["value"] == "CURRENT ROW" and bound["side"] is not None:
+                raise _Refused("CURRENT ROW cannot take PRECEDING or FOLLOWING")
             if bound["value"] is None:
                 raise _Refused("expected a bound")
             if between != (self._curr.token_type == TokenType.AND):

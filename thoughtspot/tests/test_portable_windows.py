@@ -157,6 +157,26 @@ def test_percent_of_total_composes():
     assert APPROXIMATE not in codes
 
 
+@pytest.mark.parametrize("direction", ["PRECEDING", "following"])
+@pytest.mark.parametrize("frame", [
+    "ROWS CURRENT ROW {direction}",
+    "ROWS BETWEEN Current Row /* gap */ {direction} AND CURRENT ROW",
+    "ROWS BETWEEN 1 PRECEDING AND CURRENT ROW {direction}",
+    "RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW {direction}",
+])
+def test_current_row_does_not_take_a_direction(frame, direction):
+    sql = f"SUM(x) OVER (ORDER BY d {frame.format(direction=direction)})"
+    out, codes = _translate(sql)
+    assert out is None
+    assert codes == ["TS-EXPR-ANSI-UNSTRUCTURED"]
+
+
+def test_direction_in_comment_after_current_row_is_inert():
+    out, codes = _translate("SUM(x) OVER (ORDER BY d ROWS CURRENT ROW /* PRECEDING */)")
+    assert out == "moving_sum ( [D::x] , 0 , 0 , [D::d] )"
+    assert codes == [APPROXIMATE]
+
+
 @pytest.mark.parametrize("frame", [
     "ROWS",
     "ROWS BETWEEN",
