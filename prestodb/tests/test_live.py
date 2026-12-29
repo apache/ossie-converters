@@ -276,6 +276,28 @@ def test_read_only_tpcds_destination(database, tmp_path):
         query(ddl[0])
 
 
+def test_structured_table_parts_and_literal_dots_bind_different_tables(database, tmp_path):
+    query, schema = database
+    db = f"memory.{schema}"
+    query(f"CREATE TABLE {db}.customer AS SELECT DECIMAL '1.25' AS amount")
+    query(f"""CREATE TABLE {db}."{schema}.customer" AS SELECT DECIMAL '9.50' AS amount""")
+    fields = [{"name": "amount", "datatype": "Decimal", "expression": {"sql": "amount"}}]
+    model = {
+        "name": "shop",
+        "version": "0.3.0.dev0",
+        "datasets": [
+            {"name": name, "source": {"kind": "table", "identifier": parts}, "fields": fields}
+            for name, parts in [("qualified", [schema, "customer"]), ("dotted", [f"{schema}.customer"])]
+        ],
+    }
+    checks, _ = generate(tmp_path, model, schema, options=["--check-types"])
+    assert [query(check) for check in checks] == [[[True]], [[True]]]
+    deploy_model(query, tmp_path, model, schema)
+    assert query(f"SELECT q.amount, d.amount FROM {db}.qualified q CROSS JOIN {db}.dotted d") == [
+        ["1.25", "9.50"]
+    ]
+
+
 def test_source_binding_and_decimal_overflow(database, tmp_path):
     query, schema = database
     src = f"memory.{schema}.amounts"
@@ -423,7 +445,8 @@ def test_official_metric_queries_with_generated_views(database, tmp_path, record
     record_property(case_name, json.dumps(evidence))
 
 
-def test_self_join_uses_each_alias_key_and_logical_fields(database, tmp_path):
+@pytest.mark.parametrize("structured", [False, True])
+def test_self_join_uses_each_alias_key_and_logical_fields(database, tmp_path, structured):
     query, schema = database
     raw = f"memory.{schema}.staff"
     query(f"""CREATE TABLE {raw} AS SELECT * FROM (VALUES
@@ -434,7 +457,7 @@ def test_self_join_uses_each_alias_key_and_logical_fields(database, tmp_path):
         "_ossie_key_count": "amount", "_ossie_key_count_": "manager_id",
     }
     dataset = {
-        "source": raw,
+        "source": {"kind": "table", "identifier": ["memory", schema, "staff"]} if structured else raw,
         "name": "people",
         "primary_key": ["ID"],
         "fields": [{"name": name, "expression": {"sql": sql}} for name, sql in fields.items()],

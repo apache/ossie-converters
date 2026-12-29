@@ -185,6 +185,15 @@ def test_canonical_tpcds_and_diagnostics():
         ("orders", '"warehouse"."raw"."orders"'),
         ("sales.orders", '"warehouse"."sales"."orders"'),
         ('"odd.catalog" . "two""words".orders', '"odd.catalog"."two""words"."orders"'),
+        ({"kind": "table", "identifier": ["sales.orders"]}, '"warehouse"."raw"."sales.orders"'),
+        ({"kind": "table", "identifier": ["Sales", "Orders"]}, '"warehouse"."Sales"."Orders"'),
+        (
+            {"kind": "table", "identifier": ["lake.house", "raw data", 'Net "Pay"']},
+            '"lake.house"."raw data"."Net ""Pay"""',
+        ),
+        ({"kind": "table", "identifier": ['"Orders"']}, '"warehouse"."raw"."""Orders"""'),
+        ({"kind": "table", "identifier": ["`Orders`"]}, '"warehouse"."raw"."`Orders`"'),
+        ({"kind": "table", "identifier": [' x"; -- ']}, '"warehouse"."raw"." x""; -- "'),
     ],
 )
 def test_source_binding(source, expected):
@@ -414,16 +423,66 @@ def test_shared_converter_contracts(fixture, expected):
             assert expected in result.ddl or any(expected in note for note in result.diagnostics)
 
 
-def test_structured_source_preserves_existing_output(tmp_path, capsys):
+@pytest.mark.parametrize(
+    ("fixture", "expected"),
+    [
+        ("source-tag", '"memory"."published"."tag"'),
+        ("source-customer", '"memory"."schema_a"."customer"'),
+        ("source-table-parts", '"memory"."schema_a"."customer"'),
+        ("source-table-dot", '"memory"."published"."schema_a.customer"'),
+    ],
+)
+def test_shared_table_sources_in_views_and_type_checks(fixture, expected):
+    path = ROOT / "interop/fixtures/contracts" / fixture / "input.yaml"
+    model = OssieSemanticModel.from_ossie_yaml(path.read_text(encoding="utf-8"))
+    view = export_views(model, "memory", "published")
+    check = export_views(model, "memory", "published", check_types=True)
+    assert f"FROM {expected};" in view.ddl
+    assert f"FROM {expected} LIMIT 0" in check.ddl
+
+
+def test_structured_source_cannot_shadow_another_view():
     doc = _model()
-    doc["datasets"][0]["source"] = {"kind": "table", "identifier": ["raw", "orders"]}
+    orders = doc["datasets"][0]
+    doc["datasets"].append(
+        {**orders, "name": "other", "source": {"kind": "table", "identifier": ["PUBLISH", "Orders"]}}
+    )
+    with pytest.raises(ValueError, match="target view collides"):
+        project(doc)
+
+
+@pytest.mark.parametrize(
+    "invalid",
+    [
+        {"kind": "table", "identifier": ["a", "b", "c", "d"]},
+        {"kind": "table", "identifier": ["raw", " "]},
+        {"kind": "table", "identifier": ["raw\norders"]},
+        {"kind": "table", "identifier": []},
+        {"kind": "table", "identifier": [""]},
+        {"kind": "table", "identifier": "raw.orders"},
+        {"kind": "table", "identifier": ["orders"], "extra": "invalid"},
+        {"kind": "query", "identifier": ["orders"]},
+    ],
+)
+def test_invalid_structured_source_preserves_existing_output(tmp_path, capsys, invalid):
+    doc = _model()
+    later = {**doc["datasets"][0], "name": "later", "source": invalid}
+    doc["datasets"].append(later)
     source, dest = tmp_path / "model.yaml", tmp_path / "views.sql"
     source.write_text(yaml.safe_dump(doc), encoding="utf-8")
     dest.write_text("previous", encoding="utf-8")
+    args = ["-i", str(source), "-o", str(dest), "--catalog", "memory", "--schema", "publish"]
     with pytest.raises(SystemExit) as error:
-        main(["-i", str(source), "-o", str(dest), "--catalog", "memory", "--schema", "publish"])
+        main(args)
     assert error.value.code == 1
     message = capsys.readouterr().err
-    # Older SDKs reject the source during document validation.
-    assert "datasets.0.source" in message or "orders: structured table sources" in message
+    assert "datasets.1.source" in message or "later:" in message
+    assert "Traceback" not in message
     assert dest.read_text(encoding="utf-8") == "previous"
+
+    later["source"] = {"kind": "table", "identifier": ["raw", "orders"]}
+    source.write_text(yaml.safe_dump(doc), encoding="utf-8")
+    assert main(args) == 0
+    ddl = dest.read_text(encoding="utf-8")
+    assert 'FROM "db"."sch"."orders";' in ddl
+    assert 'FROM "memory"."raw"."orders";' in ddl

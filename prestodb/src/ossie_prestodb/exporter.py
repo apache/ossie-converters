@@ -21,7 +21,7 @@ import re
 from dataclasses import dataclass
 
 import sqlglot
-from ossie.models import OssieExpression, OssieSemanticModel
+from ossie.models import OssieExpression, OssieSemanticModel, OssieSource, OssieTableSource
 from sqlglot import exp
 from sqlglot.errors import ErrorLevel, SqlglotError
 
@@ -66,15 +66,23 @@ def model_name(name: str) -> str:
     return name
 
 
-def source_name(source: str, catalog: str, schema: str) -> tuple[str, ...]:
-    source = source.strip()
-    if not TABLE.fullmatch(source):
-        raise ValueError(f"expected a one- to three-part table name, got {source!r}")
-    # Some shared vendor fixtures delimit physical source parts with backticks.
-    parts = tuple(
-        part[1:-1].replace("``", "`") if part.startswith("`") else model_name(part)
-        for part in re.findall(PART, source)
-    )
+def source_name(source: OssieSource, catalog: str, schema: str) -> tuple[str, ...]:
+    if isinstance(source, str):
+        source = source.strip()
+        if not TABLE.fullmatch(source):
+            raise ValueError(f"expected a one- to three-part table name, got {source!r}")
+        # Some shared vendor fixtures delimit physical source parts with backticks.
+        parts = tuple(
+            part[1:-1].replace("``", "`") if part.startswith("`") else model_name(part)
+            for part in re.findall(PART, source)
+        )
+    elif isinstance(source, OssieTableSource):
+        # Stored names already have boundaries. Dots and quotes are literal.
+        parts = tuple(source.identifier)
+        if not 1 <= len(parts) <= 3:
+            raise ValueError("expected one to three table identifier parts")
+    else:
+        raise ValueError("expected a table source")
     return (catalog, schema)[: 3 - len(parts)] + parts
 
 
@@ -178,17 +186,15 @@ def export_views(
             raise ValueError(f"duplicate target view {name!r}")
         targets.add(target)
         try:
-            if not isinstance(dataset.source, str):
-                raise ValueError("structured table sources are unsupported; provide a table name as a string")
             parts = source_name(
                 dataset.source,
                 source_catalog if source_catalog is not None else catalog,
                 source_schema if source_schema is not None else schema,
             )
+            source = ".".join(map(quote, parts))
         except ValueError as error:
             raise ValueError(f"{dataset.name}: {error}") from error
         sources.add(tuple(part.lower() for part in parts))
-        source = ".".join(map(quote, parts))
         if not dataset.fields:
             raise ValueError(f"{dataset.name}: view needs at least one declared field")
         columns = []

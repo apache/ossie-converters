@@ -44,7 +44,7 @@ error and retains its definition.
 | Input | PrestoDB behavior |
 |---|---|
 | Dataset and field names | A qualified view name and explicit, quoted output aliases in model order. PrestoDB can expose mixed-case names in lowercase metadata. Names colliding after case normalization are rejected. |
-| Physical table name | One to three identifier parts. Double quotes delimit parts containing spaces, dots or a literal quote (escaped as `""`). Missing parts default to the destination catalog and schema. Override those defaults with `--source-catalog` and `--source-schema`. Fully qualified sources retain all three parts. Backtick-delimited source parts used by existing converter fixtures are accepted and rendered with double quotes. |
+| Physical table or view | `source` accepts a table name string or an Ossie `kind: table` object with one to three identifier parts. Both forms use the same catalog and schema defaults. |
 | Row expression | Fields and metrics use the portable `expression.sql` when present. Otherwise they require exactly one `ANSI_SQL` entry. An `OSSIE_SQL_2026` entry in `nonportable_dialects` is ignored. The initial subset covers unqualified physical columns, strings, numeric and boolean literals, NULL in typed expressions, parentheses, unary minus, addition, subtraction, multiplication, string concatenation, `UPPER` and `COALESCE`. The source engine determines physical types and validates operator arguments when deploying the view. |
 | Keys, relationships and metrics | Each primary key, unique key, named relationship, dataset metric and model metric omitted from the views is reported on stderr. Row projections preserve underlying types and guard the declared Decimal contract. |
 | Descriptive metadata | View export prints one warning on stderr per affected model, dataset or field. It lists omitted attribute names (`description`, `ai_context`, `nonportable_extensions` and, for fields, `dimension`, `label`, `display_name`, `extended_metadata`). The values stay out of the SQL and diagnostics. |
@@ -52,9 +52,40 @@ error and retains its definition.
 The CLI reports the expression source for every projected field. Unsupported
 expressions, datasets without fields, SQL-query sources, duplicate targets, and
 collisions between any generated view and any input table abort the export.
-A failed conversion preserves an existing output file. The exporter only writes
-DDL. Multiple statements deployed by a separate SQL client have the transaction
-behavior of that client and connector.
+A failed conversion preserves an existing output file. The CLI writes SQL
+to disk. Deployment and transaction behavior depend on the SQL client and
+connector that execute the statements.
+
+## Table sources
+
+For a string such as `schema_a.customer`, dots separate names. Use double
+quotes around a name containing spaces or dots, and double any embedded
+double quote. The exporter also accepts backtick-delimited names in strings.
+
+In a structured source, each item is the name as stored. List the outermost
+part first. Dots, double quotes and backticks inside an item are literal.
+The exporter quotes each part when generating SQL.
+
+```yaml
+source:
+  kind: table
+  identifier: [schema_a, customer]
+```
+
+With `--catalog memory --schema published`, the following bindings apply
+to both view export and `--check-types`.
+
+| Structured `identifier` | Physical source in SQL |
+|---|---|
+| `[tag]` | `"memory"."published"."tag"` |
+| `[schema_a, customer]` | `"memory"."schema_a"."customer"` |
+| `["schema_a.customer"]` | `"memory"."published"."schema_a.customer"` |
+| `[warehouse, raw, customer]` | `"warehouse"."raw"."customer"` |
+
+`--source-catalog` supplies the missing catalog for one- and two-part
+sources. `--source-schema` supplies the missing schema for one-part sources.
+Neither option overrides an explicit part. Unsupported kinds, blank names,
+control characters and paths longer than three parts abort the export.
 
 ## Tests
 
