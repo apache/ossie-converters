@@ -796,9 +796,39 @@ def test_target_without_primary_key_uses_the_joined_key_as_grain(recwarn):
 
 
 def test_one_to_many_target_is_not_made_a_grain():
-    with pytest.warns(UserWarning, match="GoodData references point at the grain of 'nation', which is empty"):
+    with pytest.warns(UserWarning, match="GoodData references point at the grain of 'sales', which is empty"):
         nation = ossie_to_gooddata(_keyless_target(cardinality="OneToMany")).ldm.datasets[1]
     assert nation.grain == []
+
+
+def test_one_to_many_exports_the_same_ldm_as_the_reversed_many_to_one():
+    """A OneToMany declared from the one side references the one side from the many side."""
+    datasets = [
+        {"name": "customers", "primary_key": ["id"], "fields": [_direct_field("id")]},
+        {"name": "orders", "primary_key": ["order_id"], "fields": [_direct_field("order_id"), _direct_field("customer_id")]},
+    ]
+    one_to_many = {
+        "name": "shop",
+        "datasets": datasets,
+        "relationships": [
+            {"name": "purchases", "from": "customers", "to": "orders",
+             "from_columns": ["id"], "to_columns": ["customer_id"], "cardinality": "OneToMany"}
+        ],
+    }
+    many_to_one = {
+        "name": "shop",
+        "datasets": datasets,
+        "relationships": [
+            {"name": "purchases", "from": "orders", "to": "customers",
+             "from_columns": ["customer_id"], "to_columns": ["id"], "cardinality": "ManyToOne"}
+        ],
+    }
+    ldm = ossie_to_gooddata(one_to_many).ldm
+    assert ldm == ossie_to_gooddata(many_to_one).ldm
+    orders = next(ds for ds in ldm.datasets if ds.id == "orders")
+    assert [(s.column, s.target.id) for s in orders.references[0].sources] == [
+        ("customer_id", "attr.customers.id")
+    ]
 
 
 def test_target_joined_on_two_different_keys_gets_no_grain():

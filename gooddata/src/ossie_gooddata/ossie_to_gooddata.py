@@ -73,9 +73,10 @@ def ossie_to_gooddata(
         raise ValueError("Ossie input requires name and datasets at the root")
 
     sm = ossie_model
-    relationship_map = _build_relationship_map(sm)
+    relationships = _directed_relationships(sm)
+    relationship_map = _build_relationship_map(relationships)
     # Index logical keys before emitting references to later datasets.
-    target_info = _build_target_info(sm)
+    target_info = _build_target_info(sm, relationships)
 
     for ds in sm.get("datasets", []):
         gd_ds, date_inst = _convert_ossie_dataset(
@@ -112,10 +113,12 @@ class _DatasetKeys:
         return self.by_column.get(name)
 
 
-def _build_target_info(sm: dict[str, Any]) -> dict[str, _DatasetKeys]:
+def _build_target_info(
+    sm: dict[str, Any], relationships: list[dict[str, Any]],
+) -> dict[str, _DatasetKeys]:
     targets: dict[str, set[str]] = {}
     target_keys: dict[str, list[list[str]]] = {}
-    for rel in sm.get("relationships", []):
+    for rel in relationships:
         to_columns = rel.get("to_columns", rel.get("from_columns", []))
         targets.setdefault(rel["to"], set()).update(to_columns)
         if rel.get("cardinality", "ManyToOne") in ("ManyToOne", "OneToOne"):
@@ -176,12 +179,37 @@ def _is_legacy_date_dataset(
     return bool(fields) and all(_has_explicit_time_role(f) for f in fields) and not gd_ext
 
 
+def _directed_relationships(sm: dict[str, Any]) -> list[dict[str, Any]]:
+    """Relationships, each written from the dataset that holds the reference.
+
+    A GoodData reference is a column on the many side that points at the one
+    side. ManyToOne is written that way already; OneToMany is declared from the
+    one side, so its endpoints and column lists are swapped.
+    """
+    directed = []
+    for rel in sm.get("relationships", []):
+        if rel.get("cardinality") == "OneToMany":
+            from_columns = rel.get("from_columns", [])
+            directed.append(
+                {
+                    **rel,
+                    "from": rel["to"],
+                    "to": rel["from"],
+                    "from_columns": rel.get("to_columns", from_columns),
+                    "to_columns": from_columns,
+                }
+            )
+        else:
+            directed.append(rel)
+    return directed
+
+
 def _build_relationship_map(
-    sm: dict[str, Any],
+    relationships: list[dict[str, Any]],
 ) -> dict[str, list[dict[str, Any]]]:
     """Build a map of from_dataset_name -> list of relationship dicts."""
     rel_map: dict[str, list[dict[str, Any]]] = {}
-    for rel in sm.get("relationships", []):
+    for rel in relationships:
         from_ds = rel["from"]
         rel_map.setdefault(from_ds, []).append(rel)
     return rel_map
