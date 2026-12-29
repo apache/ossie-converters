@@ -128,3 +128,80 @@ _SQLGLOT_DIALECT_MAP: Mapping[OssieDialectName, SQLGlotDialect] = {
     "TSQL": SQLGlotDialect.TSQL,
 }
 """Reader mappings for recognized identifiers; other identifiers use the base parser."""
+
+
+def validate_ossie_dataset_metric_dialect_expression(
+    ossie_dialect_expression: OssieDialectExpression,
+    *,
+    dataset_name: str,
+    ctx: ExportContext,
+) -> bool:
+    """Validate a dialect expression for a dataset-scoped metric.
+
+    The expression must parse and its references must resolve within the
+    dataset that declares the metric.
+    """
+    parsed = parse_ossie_dialect_expression(ossie_dialect_expression, ctx=ctx)
+    if parsed is None:
+        return False
+
+    valid = True
+    for column in parsed.expr.find_all(exp.Column):
+        name = resolve_dataset_metric_column(
+            column,
+            dataset_name=dataset_name,
+            dialect=ossie_dialect_expression.dialect,
+            ctx=ctx,
+        )
+        if name is None:
+            valid = False
+    return valid
+
+
+def resolve_dataset_metric_column(
+    column: exp.Column,
+    *,
+    dataset_name: str,
+    dialect: OssieDialectName,
+    ctx: ExportContext,
+) -> str | None:
+    """Resolve a column reference in a dataset-scoped metric.
+
+    Return the declared field name for an unqualified reference or the physical
+    column name for a source reference. Return None for an invalid reference.
+    """
+    try:
+        if column.table:
+            return _resolve_source_column(column, dataset_name=dataset_name, ctx=ctx)
+        field_name = ctx.ossie_namespace.resolve_local_field(
+            dataset_name, column, dialect=dialect
+        )
+    except AmbiguousReference as e:
+        ctx.error(str(e))
+        return None
+    if field_name is None:
+        ctx.error(f"Field '{column}' not declared in dataset '{dataset_name}'")
+    return field_name
+
+
+def _resolve_source_column(
+    column: exp.Column, *, dataset_name: str, ctx: ExportContext
+) -> str | None:
+    """Resolve a source column reference in a dataset-scoped metric."""
+    if column.db or column.catalog:
+        ctx.error(f"Reference '{column}' has too many parts")
+        return None
+    if column.table.casefold() != "source" or not isinstance(
+        column.this, exp.Identifier
+    ):
+        ctx.error(f"Reference '{column}' must be a field name or 'source.column'")
+        return None
+
+    # A field named source shadows the qualifier, even if it has no Hex ID.
+    if ctx.ossie_namespace.resolve_field_ref(dataset_name, "source") is not None:
+        ctx.error(
+            f"Source column '{column.name}' cannot be referenced because "
+            "the dataset declares a field named 'source'"
+        )
+        return None
+    return column.name

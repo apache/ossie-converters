@@ -476,3 +476,67 @@ def test_relationship_columns_with_different_case(
     relation = model.relations[0]
     assert relation.join_sql == snapshot("${customer_id} = ${order_customer.id}")
     assert not ctx.problems
+
+
+def test_dataset_and_assigned_metrics_use_final_dimension_id(
+    ctx: ExportContext,
+) -> None:
+    local_total = Quick.metric("total", "Integer", "SUM(AMOUNT)")
+    orders = Quick.dataset(
+        "orders",
+        "public.orders",
+        [("Amount", "Integer", "order_amount")],
+        metrics=[local_total],
+    )
+    amount = Quick.metric("amount", "Integer", "MAX(orders.Amount)")
+    sales = Quick.semantic_model("sales", [orders], [amount], [])
+
+    load_ossie_namespace(sales, ctx=ctx)
+    project = convert_ossie_semantic_model(sales, ctx=ctx)
+
+    model = _model_by_id(project.resources, "orders")
+    assert model is not None
+    assert model.dimensions[0].id == "amount_2"
+    assert [(m.id, m.func_sql) for m in model.measures] == [
+        ("total", "SUM(${amount_2})"),
+        ("amount", "MAX(${amount_2})"),
+    ]
+    assert [(p.code, p.cause_path) for p in ctx.problems] == [
+        ("identifier-collision", ["datasets", "orders", "fields", "Amount"]),
+    ]
+
+
+def test_converts_dataset_metric_alongside_model_metric(
+    ctx: ExportContext,
+    orders: OssieDataset,
+    customers: OssieDataset,
+    order_customer: OssieRelationship,
+    sales_per_customer: OssieMetric,
+) -> None:
+    total_amount = Quick.metric(
+        "total_amount",
+        "Decimal",
+        "SUM(amount) - SUM(source.discount)",
+    )
+    semantic_model = OssieSemanticModel(
+        name="sales",
+        datasets=[orders.model_copy(update={"metrics": [total_amount]}), customers],
+        relationships=[order_customer],
+        metrics=[sales_per_customer],
+    )
+
+    load_ossie_namespace(semantic_model, ctx=ctx)
+    result = convert_ossie_semantic_model(semantic_model, ctx=ctx)
+
+    orders_model = _model_by_id(result.resources, "orders")
+    assert orders_model is not None
+    assert [(m.id, m.func_sql) for m in orders_model.measures] == snapshot(
+        [
+            ("total_amount", "SUM(${amount}) - SUM(discount)"),
+            (
+                "sales_per_customer",
+                "SUM(${amount}) / COUNT(DISTINCT ${order_customer.id})",
+            ),
+        ]
+    )
+    assert not ctx.problems

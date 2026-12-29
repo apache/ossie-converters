@@ -17,10 +17,12 @@
 
 from inline_snapshot import snapshot
 
+from ossie_hex.hex import hex_dimension_ref
 from ossie_hex.ossie_to_hex.context import ExportContext
 from ossie_hex.ossie_to_hex.convert_ossie_dialect_expression import (
     convert_ossie_dialect_expression,
 )
+from ossie_hex.util.parse_sql import exp
 from tests.ossie_to_hex.utils import Quick
 
 
@@ -37,9 +39,9 @@ def test_converts_with_no_references() -> None:
     ctx = ExportContext()
     references: list[tuple[str, str]] = []
 
-    def resolve(dataset_name: str, field_name: str) -> tuple[str | None, str]:
-        references.append((dataset_name, field_name))
-        return dataset_name, field_name
+    def resolve(column: exp.Column) -> exp.Expression:
+        references.append((column.table, column.name))
+        return exp.Var(this=hex_dimension_ref(column.name, relation_id=column.table))
 
     result = convert_ossie_dialect_expression(
         dialect_expression,
@@ -59,9 +61,9 @@ def test_converts_with_one_qualified_reference() -> None:
     ctx = ExportContext()
     references: list[tuple[str, str]] = []
 
-    def resolve(dataset_name: str, field_name: str) -> tuple[str | None, str]:
-        references.append((dataset_name, field_name))
-        return dataset_name, field_name
+    def resolve(column: exp.Column) -> exp.Expression:
+        references.append((column.table, column.name))
+        return exp.Var(this=hex_dimension_ref(column.name, relation_id=column.table))
 
     result = convert_ossie_dialect_expression(
         dialect_expression,
@@ -82,9 +84,9 @@ def test_converts_with_many_qualified_references() -> None:
     ctx = ExportContext()
     references: list[tuple[str, str]] = []
 
-    def resolve(dataset_name: str, field_name: str) -> tuple[str | None, str]:
-        references.append((dataset_name, field_name))
-        return dataset_name, field_name
+    def resolve(column: exp.Column) -> exp.Expression:
+        references.append((column.table, column.name))
+        return exp.Var(this=hex_dimension_ref(column.name, relation_id=column.table))
 
     result = convert_ossie_dialect_expression(
         dialect_expression,
@@ -95,3 +97,32 @@ def test_converts_with_many_qualified_references() -> None:
     assert result == snapshot("SUM(${orders.amount}) + ${customers.id}")
     assert references == [("orders", "amount"), ("customers", "id")]
     assert not ctx.problems
+
+
+def test_resolver_receives_quoted_local_identifier() -> None:
+    ctx = ExportContext()
+    expression = Quick.dialect_expression("OSSIE_SQL_2026", 'SUM("Order Amount")')
+
+    def resolve(column: exp.Column) -> exp.Expression:
+        assert column.sql() == '"Order Amount"'
+        return exp.Var(this=hex_dimension_ref("amount_2"))
+
+    result = convert_ossie_dialect_expression(expression, resolve=resolve, ctx=ctx)
+
+    assert result == snapshot("SUM(${amount_2})")
+    assert not ctx.problems
+
+
+def test_checks_all_references_before_omitting_invalid_sql() -> None:
+    ctx = ExportContext()
+    expression = Quick.dialect_expression("OSSIE_SQL_2026", "SUM(amount) + SUM(tax)")
+    references: list[str] = []
+
+    def resolve(column: exp.Column) -> exp.Expression | None:
+        references.append(column.name)
+        return None
+
+    result = convert_ossie_dialect_expression(expression, resolve=resolve, ctx=ctx)
+
+    assert result is None
+    assert references == ["amount", "tax"]

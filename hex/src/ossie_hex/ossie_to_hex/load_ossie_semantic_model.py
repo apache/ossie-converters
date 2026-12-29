@@ -34,9 +34,10 @@ def load_ossie_semantic_model(
     """Load an Ossie semantic model
 
     Validates dataset fields and model-scoped metrics while preserving their expressions.
+    Loads dataset-scoped metrics with their parent datasets.
     Removes invalid relationships.
     """
-    # A field is still declared if loading drops it for lack of a usable expression.
+    # Keep declarations even when loading drops a field or metric with unusable SQL.
     load_ossie_namespace(semantic_model, ctx=ctx)
     datasets = _load_ossie_datasets(semantic_model.datasets, ctx=ctx)
 

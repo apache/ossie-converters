@@ -25,11 +25,11 @@ from ..util.parse_sql import SQLGlotDialect, exp
 from .context import ExportContext
 from .load_ossie_dialect_expression import parse_ossie_dialect_expression
 
-OssieRefResolver = Callable[[str, str], tuple[str | None, str]]
-"""A function that resolves components of an Ossie field expression (i.e. 
-reference) to components of a Hex semantic reference.
+OssieRefResolver = Callable[[exp.Column], exp.Expression | None]
+"""A function that resolves an Ossie column reference to a Hex SQL expression.
 
-In this case, only qualified field expressions (e.g. `dataset.field`) are supported.
+The metric's scope determines what the column refers to. The parsed column
+preserves the qualifier and the quoting of each identifier.
 """
 
 
@@ -66,18 +66,22 @@ def convert_parsed_ossie_dialect_expression(
     dialect: SQLGlotDialect | None,
     *,
     resolve: OssieRefResolver,
-) -> HexSql:
-    """Convert an already parsed Ossie expression to Hex SQL."""
+) -> HexSql | None:
+    """Convert an already parsed Ossie expression to Hex SQL.
+
+    Returns None if the resolver cannot resolve a reference.
+    """
+    valid = True
 
     def replace_reference(node: exp.Expression) -> exp.Expression:
-        if not isinstance(node, exp.Column) or not node.table:
+        nonlocal valid
+        if not isinstance(node, exp.Column):
             return node
-        hex_relation_id, hex_item_id = resolve(node.table, node.name)
-        if hex_relation_id is None:
-            replacement = f"${{{hex_item_id}}}"
-        else:
-            replacement = f"${{{hex_relation_id}.{hex_item_id}}}"
-        return exp.Var(this=replacement)
+        replacement = resolve(node)
+        if replacement is None:
+            valid = False
+            return node
+        return replacement
 
     transformed = expr.transform(replace_reference)
-    return transformed.sql(dialect=dialect)
+    return transformed.sql(dialect=dialect) if valid else None
