@@ -107,6 +107,20 @@ module for review. The cases:
   time grain, concept-relation kind or mapping helper, or a relationship whose
   `from` dataset is absent, is reported and skipped rather than emitted as code
   that would fail to import.
+- **Quoted sources** — the quotes around schema and table names (double quotes,
+  backticks or square brackets) are removed. Converting back adds double quotes where
+  a name is not a plain identifier or a table name is a keyword, and reports that
+  (`SOURCE_QUOTED`). So `sales."order.items"` comes back unchanged, and
+  `sales."Orders"` comes back as `sales.Orders`. The export reports a source that can
+  come back differently (`SOURCE_NOT_PRESERVED`), including a query that is cut at a
+  dot. A lost database name is not reported.
+- **Quotes that stay** — the quotes stay in all names of the document, as in earlier
+  versions, if a quoted schema or table name has other characters than letters, digits,
+  `_`, `$`, `#`, `@`, `-` and dots (`"order items"`), if a quoted table name starts or
+  ends with a dot or has two in a row, if a quoted schema has a dot, if two sources have
+  the same table name without the quotes (`a."orders"` next to `b.orders`), if a query
+  that is cut at a dot leaves a quoted name, or if a foreign key could then find another
+  table than before. That the quotes stay is not reported.
 
 Non-`SEMANTIDO` `custom_extensions` are preserved on import but cannot be
 regenerated into semantido code on export (semantido has no place to carry
