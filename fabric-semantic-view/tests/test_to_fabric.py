@@ -170,3 +170,65 @@ def test_display_names_and_extended_metadata_are_reported():
     where = f"dataset '{model['datasets'][0]['name']}' field '{field['name']}'"
     messages = [i.message for i in result.issues if i.where == where and i.code == "omitted"]
     assert messages and "display_name" in messages[0] and "extended_metadata" in messages[0]
+
+
+def _export_metric(sql, datatype, scope=None, column="paid", name="paid"):
+    model = orders_model()
+    orders = next(d for d in model["datasets"] if d["name"] == "orders")
+    field = {"name": name, "expression": {"sql": column}}
+    orders["fields"].append({**field, "datatype": datatype} if datatype else field)
+    metric = {"name": "m", "expression": {"sql": sql}}
+    (model if scope is None else orders).setdefault("metrics", []).append(metric)
+    result = ossie_to_fabric(model)
+    dax = [m["expression"]["dialects"][0]["expression"] for m in result.document["metrics"] if m["name"] == "m"]
+    return model, dax, [i.code for i in result.issues if i.where == "metric 'm'"]
+
+
+@pytest.mark.parametrize("datatype", ["Boolean", None, "Opaque"])
+def test_count_is_counta_unless_the_type_is_known_to_be_countable(datatype, ossie_validator):
+    model, dax, codes = _export_metric("COUNT(orders.paid)", datatype)
+    assert [e.message for e in ossie_validator.iter_errors(model)] == []
+    assert (dax, codes) == (["COUNTA('orders'[paid])"], [])
+
+
+@pytest.mark.parametrize("datatype", ["String", "Integer", "Decimal", "Float", "Date", "Time", "DateTime", "DateTimeTz"])
+def test_count_stays_count_for_a_countable_type(datatype):
+    assert _export_metric("COUNT(orders.paid)", datatype)[1:] == (["COUNT('orders'[paid])"], [])
+
+
+@pytest.mark.parametrize(("sql", "datatype"), [
+    ("MIN(orders.paid)", "Boolean"),
+    ("MAX(orders.paid)", "Boolean"),
+    ("SUM(orders.paid)", "Boolean"),
+    ("AVG(orders.paid)", "Boolean"),
+    ("SUM(orders.paid)", "String"),
+    ("AVG(orders.paid)", "Date"),
+])
+def test_an_aggregation_dax_lacks_for_the_type_is_reported_and_left_out(sql, datatype):
+    assert _export_metric(sql, datatype)[1:] == ([], ["unsupported_datatype"])
+
+
+@pytest.mark.parametrize(("sql", "datatype", "dax"), [
+    ("MAX(orders.paid)", "Date", "MAX('orders'[paid])"),
+    ("MIN(orders.paid)", "String", "MIN('orders'[paid])"),
+    ("SUM(orders.paid)", None, "SUM('orders'[paid])"),
+    ("COUNT(DISTINCT orders.paid)", "Boolean", "DISTINCTCOUNTNOBLANK('orders'[paid])"),
+])
+def test_other_aggregations_are_translated_as_before(sql, datatype, dax):
+    assert _export_metric(sql, datatype)[1:] == ([dax], [])
+
+
+@pytest.mark.parametrize("sql", ["COUNT(is_paid)", "COUNT(orders.is_paid)", "COUNT(source.paid_flag)"])
+def test_a_dataset_metric_uses_the_type_of_the_field_it_names(sql):
+    got = _export_metric(sql, "Boolean", scope="orders", column="paid_flag", name="is_paid")
+    assert got[1:] == (["COUNTA('orders'[paid_flag])"], [])
+
+
+def test_a_dax_entry_is_kept_whatever_the_type():
+    model = orders_model()
+    orders = next(d for d in model["datasets"] if d["name"] == "orders")
+    orders["fields"].append({"name": "paid", "expression": {"sql": "paid"}, "datatype": "Boolean"})
+    dax = "MAXA('orders'[paid])"
+    model["metrics"].append({"name": "m", "expression": {"sql": "MAX(orders.paid)", "nonportable_dialects": [{"dialect": "DAX", "expression": dax}]}})
+    metrics = {m["name"]: m["expression"]["dialects"][0]["expression"] for m in ossie_to_fabric(model).document["metrics"]}
+    assert metrics["m"] == dax

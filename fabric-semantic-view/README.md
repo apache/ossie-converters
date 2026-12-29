@@ -134,6 +134,7 @@ reported with a stable code:
 | `to_side_not_unique` | written, but its `to` field is not a declared single-column key (Fabric checks the values on publish) |
 | `one_to_one` | written from `from` to `to`, as Fabric relates many to one |
 | `no_dax` | a metric with neither a `DAX` dialect entry nor SQL this converter translates |
+| `unsupported_datatype` | a metric whose SQL aggregation has no DAX equivalent for the field's declared `datatype` |
 | `metric_name_clash` | a metric named like a dataset, or differing from another only in case |
 | `dataset_not_written` | a relationship or metric on a dataset that was left out |
 
@@ -151,13 +152,24 @@ agree on blanks and NULLs:
 | `SUM(x)` | `SUM('t'[x])` |
 | `AVG(x)` | `AVERAGE('t'[x])` |
 | `MIN(x)`, `MAX(x)` | `MIN('t'[x])`, `MAX('t'[x])` |
-| `COUNT(x)` | `COUNT('t'[x])` |
+| `COUNT(x)` | `COUNT('t'[x])` or `COUNTA('t'[x])`, by the field's `datatype` |
 | `COUNT(DISTINCT x)` | `DISTINCTCOUNTNOBLANK('t'[x])` |
 | `COUNT(*)` | `COUNTROWS('t')` |
 
 `DISTINCTCOUNT` counts a blank as a value and SQL's `COUNT(DISTINCT ...)` skips NULL, so it
 is kept as DAX only. Over no rows, counts are 0 in SQL and BLANK in DAX. A metric that
 already has a `DAX` dialect entry is exported with that expression unchanged.
+
+DAX aggregations depend on the column's data type, so export reads the field's `datatype`:
+
+- [`COUNT`](https://learn.microsoft.com/en-us/dax/count-function-dax) does not support
+  TRUE/FALSE. A Boolean field, or one with no declared type (or `Opaque`), is counted with
+  [`COUNTA`](https://learn.microsoft.com/en-us/dax/counta-function-dax), which counts the
+  values that are not blank.
+- `MIN` and `MAX` do not support TRUE/FALSE either, and `MINA` and `MAXA` return numbers, so a
+  Boolean field is reported (`unsupported_datatype`) and the metric is left out.
+- `SUM` and `AVG` of a field declared as anything but a number are reported the same way.
+- `MIN`, `MAX`, `SUM` and `AVG` of a field with no declared type are translated as they stand.
 
 ## Tests
 

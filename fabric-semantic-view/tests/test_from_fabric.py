@@ -280,3 +280,11 @@ def test_declared_field_dialects_are_written_under_nonportable_dialects(ossie_va
     field = next(f for f in document["datasets"][0]["fields"] if f["name"] == "region_code")
     assert field["expression"] == {"nonportable_dialects": [{"dialect": "DAX", "expression": "'x'[region_code]"}]}
     assert [e.message for e in ossie_validator.iter_errors(document)] == []
+
+
+def test_counta_is_read_as_sql_count_and_kept_as_dax():
+    dax = "COUNTA('orders'[paid])"
+    view = {"version": "0.2.0.dev0", "name": "v", "datasets": [{"name": "orders", "source": "dbo.orders"}],
+            "metrics": [{"name": "Paid Known", "expression": {"dialects": [{"dialect": "DAX", "expression": dax}]}}]}
+    metric = fabric_to_ossie(view).document["datasets"][0]["metrics"][0]
+    assert metric["expression"] == {"sql": "COUNT(paid)", "nonportable_dialects": [{"dialect": "DAX", "expression": dax}]}

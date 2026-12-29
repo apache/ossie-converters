@@ -210,15 +210,23 @@ def column_of_field(field: dict) -> str | None:
 #   SUM(x)                        SUM('t'[x])
 #   AVG(x)                        AVERAGE('t'[x])
 #   MIN(x) / MAX(x)               MIN('t'[x]) / MAX('t'[x])
-#   COUNT(x)                      COUNT('t'[x])
+#   COUNT(x)                      COUNT('t'[x]), or COUNTA('t'[x]) (see below)
 #   COUNT(DISTINCT x)             DISTINCTCOUNTNOBLANK('t'[x])
 #   COUNT(*)                      COUNTROWS('t')
 #
 # DAX's DISTINCTCOUNT counts BLANK as a value and SQL's COUNT(DISTINCT) does not, so it
 # is kept as DAX only. A count over no rows is 0 in SQL and BLANK in DAX.
+#
+# DAX aggregations depend on the column's data type, which only the Ossie field declares:
+# COUNT, MIN and MAX do not support TRUE/FALSE. COUNTA counts the values that are not blank
+# in a column of any type, so it is written unless the field declares a type COUNT supports.
+# MINA and MAXA return numbers, not TRUE/FALSE, so MIN and MAX of a Boolean have no DAX here.
+# SUM and AVERAGE need numbers. (learn.microsoft.com/dax: COUNT, COUNTA, MIN, MAX, AVERAGE)
 
 _SQL_TO_DAX = {"SUM": "SUM", "AVG": "AVERAGE", "MIN": "MIN", "MAX": "MAX", "COUNT": "COUNT"}
-_DAX_TO_SQL = {"SUM": "SUM", "AVERAGE": "AVG", "MIN": "MIN", "MAX": "MAX", "COUNT": "COUNT"}
+_NUMERIC = {"Integer", "Decimal", "Float"}
+_COUNTABLE = _NUMERIC | {"String", "Date", "Time", "DateTime", "DateTimeTz"}
+_DAX_TO_SQL = {"SUM": "SUM", "AVERAGE": "AVG", "MIN": "MIN", "MAX": "MAX", "COUNT": "COUNT", "COUNTA": "COUNT"}
 
 _SQL_AGG = re.compile(
     rf"^\s*(SUM|AVG|MIN|MAX|COUNT)\s*\(\s*(DISTINCT\s+)?"
@@ -230,7 +238,7 @@ _SQL_REF_PARTS = re.compile(_SQL_IDENT)
 _DAX_TABLE = r"'(?:[^']|'')+'|[A-Za-z_][A-Za-z0-9_]*"
 _DAX_COLUMN = r"\[(?:[^\]]|\]\])+\]"
 _DAX_AGG = re.compile(
-    rf"^\s*(SUM|AVERAGE|MIN|MAX|COUNT|DISTINCTCOUNTNOBLANK)\s*\(\s*({_DAX_TABLE})\s*({_DAX_COLUMN})\s*\)\s*$",
+    rf"^\s*(SUM|AVERAGE|MIN|MAX|COUNTA?|DISTINCTCOUNTNOBLANK)\s*\(\s*({_DAX_TABLE})\s*({_DAX_COLUMN})\s*\)\s*$",
     re.IGNORECASE,
 )
 _DAX_ROWS = re.compile(rf"^\s*COUNTROWS\s*\(\s*({_DAX_TABLE})\s*\)\s*$", re.IGNORECASE)
@@ -268,10 +276,19 @@ def sql_aggregate(sql: str) -> tuple[str, bool, list[str] | None] | None:
     return function, distinct, [_sql_name(p) for p in _SQL_REF_PARTS.findall(ref)]
 
 
-def dax_for(function: str, distinct: bool, table: str, column: str | None) -> str:
+def dax_supports(function: str, datatype: str | None) -> bool:
+    """Whether DAX has an equivalent of this SQL aggregation for a field of this declared type."""
+    if datatype not in DATATYPES or datatype == "Opaque" or function == "COUNT":
+        return True                           # not declared, so nothing to hold against it
+    return datatype in _NUMERIC if function in ("SUM", "AVG") else datatype != "Boolean"
+
+
+def dax_for(function: str, distinct: bool, table: str, column: str | None, datatype: str | None = None) -> str:
     if column is None:
         return f"COUNTROWS({dax_table(table)})"
     name = "DISTINCTCOUNTNOBLANK" if distinct else _SQL_TO_DAX[function]
+    if name == "COUNT" and datatype not in _COUNTABLE:
+        name = "COUNTA"
     return f"{name}({dax_table(table)}{dax_column(column)})"
 
 

@@ -36,6 +36,7 @@ from .model import (
     dax_column_references,
     dax_for,
     dax_of,
+    dax_supports,
     portable_sql,
     quoted,
     split_source,
@@ -270,7 +271,12 @@ def _metrics(document, datasets, columns, result):
         if key in taken:
             result.add("metric_name_clash", where, "differs only in case from another metric (or repeats it); Fabric refuses it, so it is left out")
             continue
-        dax = dax_of(metric.get("expression")) or _translate(metric.get("expression"), scope, datasets, columns)
+        dax, unsupported = dax_of(metric.get("expression")), None
+        if dax is None:
+            dax, unsupported = _translate(metric.get("expression"), scope, datasets, columns)
+        if unsupported:
+            result.add("unsupported_datatype", where, f"{unsupported}; left out")
+            continue
         if dax is None:
             result.add("no_dax", where,
                        "has no DAX expression and its SQL is not a single aggregation this converter translates; Fabric publishes "
@@ -286,29 +292,34 @@ def _metrics(document, datasets, columns, result):
     return out
 
 
-def _translate(expression, scope, datasets, columns) -> str | None:
+def _translate(expression, scope, datasets, columns) -> tuple[str | None, str | None]:
+    """(DAX, None), (None, why DAX has no equivalent for the field's data type) or (None, None)."""
     sql = portable_sql(expression)
-    if sql is None:
-        return None
-    parsed = sql_aggregate(sql)
+    parsed = sql_aggregate(sql) if sql is not None else None
     if parsed is None:
-        return None
+        return None, None
     function, distinct, parts = parsed
     if parts is None:                          # COUNT(*)
-        return dax_for(function, distinct, scope, None) if scope else None
-    if scope is not None:
-        if len(parts) == 1:
-            table, column = scope, columns[scope].get(parts[0])
-        elif parts[0] == "source":
-            table, column = scope, parts[1]
-        elif parts[0] == scope:
-            table, column = scope, columns[scope].get(parts[1])
-        else:
-            return None
-    else:
+        return (dax_for(function, distinct, scope, None) if scope else None), None
+    table, name = scope, parts[-1]
+    if scope is None:
         if len(parts) != 2 or parts[0] not in datasets:
-            return None
-        table, column = parts[0], columns[parts[0]].get(parts[1])
+            return None, None
+        table = parts[0]
+    elif len(parts) == 2 and parts[0] not in ("source", scope):
+        return None, None
+    physical = scope is not None and len(parts) == 2 and parts[0] == "source"
+    column = name if physical else columns[table].get(name)
     if column is None:
-        return None
-    return dax_for(function, distinct, table, column)
+        return None, None
+    datatype = _datatype(datasets[table], name, physical)
+    if not dax_supports(function, datatype):
+        return None, f"{function} of the {datatype} field '{name}' has no equivalent DAX aggregation"
+    return dax_for(function, distinct, table, column, datatype), None
+
+
+def _datatype(ds: dict, name: str, physical: bool) -> str | None:
+    """The data type declared for a field, or for the fields on a physical column when they agree."""
+    fields = [f for f in ds.get("fields") or [] if isinstance(f, dict)]
+    found = {f.get("datatype") for f in fields if (column_of_field(f) if physical else f.get("name")) == name}
+    return found.pop() if len(found) == 1 else None
