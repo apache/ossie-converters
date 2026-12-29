@@ -47,6 +47,21 @@ _MAQL_LABEL_RE = re.compile(r"\{label/([^.]+)\.([^}]+)\}")
 _MAQL_FACT_RE = re.compile(r"\{fact/([^.]+)\.([^}]+)\}")
 
 
+def _reference_direction(rel: dict[str, Any]) -> dict[str, Any]:
+    """GoodData stores a reference on the many side, pointing to the one side."""
+    if rel.get("cardinality") != "OneToMany":
+        return rel
+    columns = rel["from_columns"]
+    return {
+        **rel,
+        "from": rel["to"],
+        "to": rel["from"],
+        "from_columns": rel.get("to_columns", columns),
+        "to_columns": columns,
+        "cardinality": "ManyToOne",
+    }
+
+
 def ossie_to_gooddata(
     ossie_model: dict[str, Any],
     data_source_id: str = "default",
@@ -72,7 +87,8 @@ def ossie_to_gooddata(
     if not isinstance(ossie_model.get("name"), str) or not isinstance(ossie_model.get("datasets"), list):
         raise ValueError("Ossie input requires name and datasets at the root")
 
-    sm = ossie_model
+    # Both grain inference and reference emission need the same direction.
+    sm = {**ossie_model, "relationships": [_reference_direction(r) for r in ossie_model.get("relationships", [])]}
     relationship_map = _build_relationship_map(sm)
     # Index logical keys before emitting references to later datasets.
     target_info = _build_target_info(sm)

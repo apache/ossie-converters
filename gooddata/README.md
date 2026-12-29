@@ -42,8 +42,10 @@ for the target. Key and target fields become attributes even without a
 attribute uses that attribute. A declared field takes precedence over a legacy
 physical key.
 
-A GoodData reference points at the grain of the dataset it references. A
-dataset without `primary_key` takes as its grain the fields that its
+A GoodData reference points at the grain of the dataset it references.
+For `OneToMany`, the exporter reverses the endpoints and their paired fields
+so the many side references the one side, just as for the inverse `ManyToOne`.
+A dataset without `primary_key` takes as its grain the fields that its
 `ManyToOne` and `OneToOne` relationships join on, when they all join on the
 same fields. A relationship that joins on fields other than the grain is
 exported with a warning.
