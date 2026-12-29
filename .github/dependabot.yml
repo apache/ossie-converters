@@ -50,6 +50,7 @@ updates:
       - "/interop"
       - "/lightdash"
       - "/linkml"
+      - "/metabase"
       - "/microsoft"
       - "/nvidia"
       - "/omni"
