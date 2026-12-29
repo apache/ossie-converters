@@ -402,7 +402,10 @@ def test_export_rejects_case_distinct_dataset_identities(companions):
     }
     kwargs = {}
     if companions:
-        ontology, mapping = build_ontology_documents(model)
+        # Generate valid companions before a model edit introduces the collision.
+        original = deepcopy(model)
+        original["datasets"][1]["name"] = "returns"
+        ontology, mapping = build_ontology_documents(original)
         ontology["concepts"][0]["description"] = "EDITED"
         kwargs.update(ontology=ontology, mapping=mapping)
     with pytest.raises(ConversionError, match="Dataset identity collision"):
