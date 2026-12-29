@@ -112,6 +112,26 @@ def returned(manifest):
     return doc
 
 
+@pytest.mark.parametrize("input_stage", [True, False])
+@pytest.mark.parametrize(
+    "parts, grade",
+    [
+        (["shop", "public", "warehouse"], "OK"),
+        (["shop", "public", "Warehouse"], "FAIL"),
+        (["shop", "archive", "warehouse"], "FAIL"),
+        (["shop.public", "warehouse"], "FAIL"),
+        (["shop.public.warehouse"], "FAIL"),
+    ],
+)
+def test_structured_source_keeps_identifier_boundaries(manifest, returned, oracle, input_stage, parts, grade):
+    doc = returned
+    if input_stage:
+        doc = yaml.safe_load(manifest.document_regressions["bindings-distinct"].input.read_text())
+    doc["datasets"][0]["source"] = {"kind": "table", "identifier": parts}
+    result = check_document(doc, "bindings", oracle, input_stage=input_stage)
+    assert result["grade"] == grade
+
+
 def test_return_resolves_aliases_without_stashed_columns(returned, oracle):
     field = returned["datasets"][0]["fields"][-1]
     stash = field["nonportable_extensions"][0]["data"]

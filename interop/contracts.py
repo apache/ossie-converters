@@ -512,7 +512,7 @@ def check_sum_bindings(data, oracle, native_format=None):
     try:
         if native_format is None:
             source, bindings = sum_bindings.ossie(data)
-            parts = table_parts(source)
+            parts = _ossie_table_parts(source)
         elif native_format == "dbt":
             (manifest,) = _native_documents(data, native_format)
             model, bindings = sum_bindings.dbt(manifest)
