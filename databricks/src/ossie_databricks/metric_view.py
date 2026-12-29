@@ -191,8 +191,15 @@ def _item(obj: Mapping[str, Any], expr: str, path: str, result: Result) -> dict[
     item: dict[str, Any] = {"name": obj["name"], "expr": expr}
     if obj.get("description"):
         item["comment"] = obj["description"]
-    if obj.get("display_name"):
-        item["display_name"] = obj["display_name"][:_MAX_TEXT]
+    title = obj.get("display_name")
+    if title:
+        item["display_name"] = title[:_MAX_TEXT]
+        if len(title) > _MAX_TEXT:
+            result.warn(
+                WarningCode.DISPLAY_NAME_TRUNCATED,
+                path,
+                f"a metric view keeps only the first {_MAX_TEXT} characters of the display name",
+            )
     ai_context = obj.get("ai_context")
     synonyms = ai_context.get("synonyms") if isinstance(ai_context, dict) else None
     if synonyms:

@@ -211,6 +211,12 @@ the code, such as `E_NO_PATH`.
 Each verb takes YAML text (or a parsed mapping) and returns a `Result` with the output and a list
 of warnings. The CLI writes each warning to stderr as `[CODE] at <path>: <message>`.
 
+When writing a metric view, `deploy` and `compile-wide-table-query` keep the first
+[255 characters](https://docs.databricks.com/aws/en/uc-semantics/metric-views/yaml-reference)
+of each dimension or measure display name. A longer title produces a
+`DISPLAY_NAME_TRUNCATED` warning at the affected field or metric. The deployed
+Ossie model keeps the full title.
+
 - `compile-wide-table-query` returns its statements as a list, in the order to run them. The CLI
   writes them to one SQL file, each statement followed by `;`.
 - `deploy` returns `{relative path: YAML text}`: `metric_views/<dataset>.yaml` for the metric

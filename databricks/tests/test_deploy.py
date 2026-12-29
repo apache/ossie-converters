@@ -38,6 +38,65 @@ def test_retail():
     assert_golden("deploy_retail", {"files": result.value, "warnings": warnings_of(result)})
 
 
+@pytest.mark.parametrize("char", ["a", "金", "🛒"])
+@pytest.mark.parametrize("length", [254, 255, 256])
+def test_display_name_limit(char, length):
+    model = yaml.safe_load(fixture("retail.ossie.yaml"))
+    orders = model["datasets"][0]
+    title = char * length
+    orders["fields"][2]["display_name"] = title
+    orders["metrics"][0]["display_name"] = title
+    result = _deploy(model)
+    view = yaml.safe_load(result.value["metric_views/orders.yaml"])
+    assert view["dimensions"][2]["display_name"] == title[:255]
+    assert view["measures"][0]["display_name"] == title[:255]
+    stored = yaml.safe_load(result.value["retail.ossie.yaml"])["datasets"][0]
+    assert stored["fields"][2]["display_name"] == title
+    assert stored["metrics"][0]["display_name"] == title
+    warnings = [w for w in result.warnings if w.code == "DISPLAY_NAME_TRUNCATED"]
+    expected = ["datasets[orders].fields[Order Date]", "datasets[orders].metrics[revenue]"]
+    assert [w.path for w in warnings] == (expected if length > 255 else [])
+    for warning in warnings:
+        assert "255" in warning.message
+
+
+def test_truncated_titles_keep_distinct_members_and_independent_warnings():
+    model = yaml.safe_load(fixture("retail.ossie.yaml"))
+    orders = model["datasets"][0]
+    prefix = "x" * 255
+    orders["fields"][0]["display_name"] = prefix + "A"
+    orders["fields"][1]["display_name"] = prefix + "B"
+    orders["fields"][2]["label"] = prefix + "C"
+    orders["fields"][0]["ai_context"] = {"synonyms": [prefix + "D"]}
+    result = _deploy(model)
+    fields = yaml.safe_load(result.value["metric_views/orders.yaml"])["dimensions"]
+    assert [(f["name"], f["expr"], f.get("display_name")) for f in fields[:2]] == [
+        ("order_id", "o_orderkey", prefix),
+        ("customer_id", "o_custkey", prefix),
+    ]
+    assert "display_name" not in fields[2]
+    assert [
+        (w.path, w.code) for w in result.warnings if w.path.startswith("datasets[orders].fields")
+    ] == [
+        ("datasets[orders].fields[order_id]", "DISPLAY_NAME_TRUNCATED"),
+        ("datasets[orders].fields[order_id]", "SYNONYMS_TRUNCATED"),
+        ("datasets[orders].fields[customer_id]", "DISPLAY_NAME_TRUNCATED"),
+    ]
+
+
+def test_compiled_view_warns_only_for_members_of_the_query():
+    model = yaml.safe_load(fixture("retail.ossie.yaml"))
+    title = "x" * 256
+    model["datasets"][0]["metrics"][0]["display_name"] = title
+    model["datasets"][1]["fields"][0]["display_name"] = title
+    result = compile_ossie_wide_table_query(model, {"metrics": ["orders.revenue"]})
+    assert [w.path for w in result.warnings if w.code == "DISPLAY_NAME_TRUNCATED"] == [
+        "datasets[orders].metrics[revenue]"
+    ]
+    assert title[:255] in result.value[0]
+    assert title not in result.value[0]
+
+
 def test_query_source():
     result = _deploy(fixture("sources.ossie.yaml"))
     view = result.value["metric_views/customer_totals.yaml"]
