@@ -22,7 +22,10 @@ import pytest
 from inline_snapshot import snapshot
 
 from ossie_hex.ossie_to_hex.context import ExportContext
-from ossie_hex.ossie_to_hex.load_ossie_document import load_ossie_document
+from ossie_hex.ossie_to_hex.load_ossie_document import (
+    _validate_document_yaml,
+    load_ossie_document,
+)
 from tests.utils import problems_snapshot
 
 
@@ -54,6 +57,58 @@ def test_loads_valid_document(ctx: ExportContext, tmp_path: Path) -> None:
     assert result.datasets[0].name == "bar"
     assert result.datasets[0].source == "public.bar"
     assert not ctx.problems
+
+
+def _relationship_document(source: dict[str, str]) -> dict:
+    return {
+        "name": "shop",
+        "datasets": [
+            {"name": "orders", "source": "public.orders"},
+            {"name": "customers", "source": "public.customers"},
+        ],
+        "relationships": [
+            {
+                "name": "buyer",
+                **source,
+                "to": "customers",
+                "from_columns": ["customer_id"],
+                "to_columns": ["id"],
+            }
+        ],
+    }
+
+
+def test_relationship_uses_serialized_source(ctx: ExportContext) -> None:
+    data = _relationship_document({"from": "orders"})
+    document = _validate_document_yaml(data, ctx=ctx)
+    assert document is not None
+    assert document.relationships
+    assert document.relationships[0].from_dataset == "orders"
+    assert not ctx.problems
+
+
+def test_python_name_cannot_supply_missing_from(ctx: ExportContext) -> None:
+    data = _relationship_document({"from_dataset": "orders"})
+    assert _validate_document_yaml(data, ctx=ctx) is None
+    errors = problems_snapshot(ctx.problems).splitlines()
+    assert "relationships.0.from" in errors
+    assert "relationships.0.from_dataset" in errors
+
+
+def test_duplicate_relationship_source_is_rejected(ctx: ExportContext) -> None:
+    data = _relationship_document({"from": "orders", "from_dataset": "orders"})
+    assert _validate_document_yaml(data, ctx=ctx) is None
+    assert (
+        "relationships.0.from_dataset" in problems_snapshot(ctx.problems).splitlines()
+    )
+
+
+def test_conflicting_relationship_sources_are_rejected(ctx: ExportContext) -> None:
+    data = _relationship_document({"from": "orders", "from_dataset": "customers"})
+    assert _validate_document_yaml(data, ctx=ctx) is None
+    assert (
+        "relationships.0.from_dataset" in problems_snapshot(ctx.problems).splitlines()
+    )
 
 
 def test_missing_file(ctx: ExportContext, tmp_path: Path) -> None:
