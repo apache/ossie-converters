@@ -49,6 +49,13 @@ _DIALECT_MAP: Dict[str, OssieDialect] = {
 }
 
 
+def _source_identifier(name: str) -> str:
+    """Quote a source identifier when a bare name would not read back as one name."""
+    if _SIMPLE_IDENTIFIER.fullmatch(name):
+        return name
+    return '"' + name.replace('"', '""') + '"'
+
+
 def quote_bigquery_identifier(name: str) -> str:
     # GoogleSQL quoted identifiers use string escapes. Escape the backslash first.
     return "`" + name.replace("\\", "\\\\").replace("`", "\\`") + "`"
@@ -201,7 +208,9 @@ class WisdomToOssieConverter:
         name = zsheet.get("ref", {}).get("name", "")
         location = zsheet.get("location", {})
         source = ".".join(
-            part for part in (location.get("database"), location.get("schema"), location.get("dbTable")) if part
+            _source_identifier(part)
+            for part in (location.get("database"), location.get("schema"), location.get("dbTable"))
+            if part
         )
 
         fields: List[OssieField] = []

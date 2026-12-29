@@ -63,6 +63,43 @@ _WISDOM_DIALECT = {
 }
 
 
+def _split_source_parts(source: str) -> List[str]:
+    """Split a dotted source at the dots outside double-quoted identifiers.
+
+    A dot inside ``"..."`` belongs to the identifier: ``commerce.sales."order.items"``
+    has three parts, not four. A doubled ``""`` inside a quoted part is a literal quote.
+    """
+    parts: List[str] = []
+    current: List[str] = []
+    quoted = False
+    i = 0
+    while i < len(source):
+        char = source[i]
+        if char == '"':
+            if quoted and source[i + 1 : i + 2] == '"':
+                current.append('""')
+                i += 2
+                continue
+            quoted = not quoted
+            current.append(char)
+        elif char == "." and not quoted:
+            parts.append("".join(current))
+            current = []
+        else:
+            current.append(char)
+        i += 1
+    parts.append("".join(current))
+    return parts
+
+
+def _unquote_identifier(part: str) -> str:
+    """Strip the double quotes of a delimited identifier, keeping doubled quotes as one."""
+    part = part.strip()
+    if len(part) >= 2 and part.startswith('"') and part.endswith('"'):
+        return part[1:-1].replace('""', '"')
+    return part
+
+
 def _stable_id(prefix: str, value: str) -> str:
     # usedforsecurity=False: IDs only, and required for FIPS-enabled OpenSSL builds.
     return f"{prefix}_{hashlib.md5(value.encode('utf-8'), usedforsecurity=False).hexdigest()}"
@@ -296,12 +333,12 @@ class OssieToWisdomConverter:
         return ai_context
 
     def _split_source(self, source: str) -> Tuple[str, str, str]:
-        parts = source.split(".")
+        parts = [_unquote_identifier(part) for part in _split_source_parts(source)]
         if len(parts) >= 3:
             return parts[0], parts[1], ".".join(parts[2:])
         if len(parts) == 2:
             return "", parts[0], parts[1]
-        return "", "", source
+        return "", "", parts[0]
 
     def _has_dialects(self, expression: OssieExpression, element_name: str, issues: List[ConverterIssue]) -> bool:
         if expression.sql is not None or expression.nonportable_dialects:
