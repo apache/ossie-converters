@@ -33,8 +33,9 @@ from typing import Any
 from uuid import UUID, uuid5
 
 import yaml
-from sqlglot import exp, parse_one
+from sqlglot import exp, parse_one, tokenize
 from sqlglot.errors import ParseError, TokenError
+from sqlglot.tokens import TokenType
 
 OSSIE_VERSION = "0.3.0.dev0"
 # Any release in this major.minor series is accepted on input. The spec is
@@ -392,7 +393,10 @@ def convert_ossie_to_auto_ontology(
                 )
             field_names.add(field_name)
             expressions = _normalize_expressions(field.get("expression"), field_name)
-            selected = _pick_expression(expressions, field_name)["expression"]
+            preferred = _pick_expression(expressions, field_name)
+            selected = preferred["expression"]
+            if preferred["dialect"] == "OSSIE_SQL_2026":
+                selected = _portable_division(selected)
             field_sql[name][field_name] = selected
             source_column = _passthrough_source_column(
                 field, selected, name, str(context["source"]["table"])
@@ -427,6 +431,7 @@ def convert_ossie_to_auto_ontology(
         refs = _metric_table_refs(metric, selected, datasets)
         if preferred["dialect"] == "OSSIE_SQL_2026":
             selected = _expand_metric_agg(selected, name, refs, datasets)
+            selected = _portable_division(selected)
         physical = _substitute_field_refs(
             selected, None, refs, datasets, field_sql
         )
@@ -2550,6 +2555,26 @@ def _agg_calls(tree: exp.Expression) -> Iterator[exp.Func]:
                 yield node
         elif node.sql_name() == "AGG":
             yield node
+
+
+def _portable_division(sql: str) -> str:
+    """Promote each numerator before /, leaving quoted text and comments intact."""
+    if "/" not in sql:
+        return sql
+    try:
+        tokens = tokenize(sql)
+    except TokenError:
+        return sql
+    # * and / associate left to right. PostgreSQL reads 1e0 as numeric,
+    # SQLite as real (CAST(1 AS NUMERIC) would still be an integer there).
+    parts = []
+    cursor = 0
+    for token in tokens:
+        if token.token_type == TokenType.SLASH:
+            space = "" if sql[token.start - 1:token.start].isspace() else " "
+            parts.extend((sql[cursor:token.start], space, "* 1e0 /"))
+            cursor = token.end + 1
+    return "".join([*parts, sql[cursor:]])
 
 
 def _expand_metric_agg(
