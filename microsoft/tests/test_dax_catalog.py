@@ -126,7 +126,7 @@ def test_row_context_functions_say_they_need_an_outer_row_context(name, context)
 # no exact form for it: a missing function (SPEC-GAP), or a result that depends on a
 # convention, an error value, floating point, a locale, a time zone or a collation (REFUSE).
 RECLASSIFIED = {
-    "SPEC-GAP(hyperbolic-functions)": ["SINH", "COSH", "TANH", "ASINH", "ACOSH", "ATANH"],
+    "SPEC-GAP(hyperbolic-functions)": ["ASINH", "ACOSH", "ATANH"],
     "SPEC-GAP(rounding-to-significance)": ["CEILING", "FLOOR", "MROUND"],
     "SPEC-GAP(row-count-grain)": ["COUNTROWS", "COUNTBLANK"],
     "REFUSE": [
