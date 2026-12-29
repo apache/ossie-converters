@@ -43,6 +43,9 @@ statements:
   - name: visit_count
     expr: COUNT(*)
     comment: Number of visits
+  - name: reported_visits
+    expr: NULLIF(COUNT(*), 1)
+    comment: Number of visits, reported as NULL for a single visit
   $$
 - |-
   SELECT

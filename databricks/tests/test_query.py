@@ -121,6 +121,55 @@ def test_case(path):
     assert_golden(f"query/{path.stem}", golden)
 
 
+def _boolean_filter(text: str):
+    """The retail query of a filter, on a model whose `orders` has a Boolean field."""
+    model, _, _ = _case(CASES[0])
+    _orders(model)["fields"].append(
+        {"name": "is_large", "datatype": "Boolean", "expression": {"sql": "amount > 100"}}
+    )
+    query = {"metrics": ["orders.total_revenue"], "filters": [text]}
+    return compile_ossie_wide_table_query(model, query)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "orders.is_large",
+        "NOT (orders.is_large)",
+        "orders.is_large AND orders.amount > 5",
+        "CASE WHEN orders.is_large THEN orders.amount > 5 ELSE FALSE END",
+        "CASE orders.amount WHEN 1 THEN TRUE END",
+        "COALESCE(orders.is_large, FALSE)",
+        "NULLIF(orders.is_large, FALSE)",
+        "CAST(orders.amount AS BOOLEAN)",
+    ],
+)
+def test_a_boolean_filter_compiles(text):
+    assert _boolean_filter(text).value
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "orders.amount",
+        "(orders.amount)",
+        "NOT orders.amount",
+        "orders.is_large AND orders.amount",
+        "orders.amount + 1",
+        "ABS(orders.amount)",
+        "CASE WHEN orders.is_large THEN 1 ELSE 0 END",
+        "CASE WHEN orders.amount THEN TRUE END",
+        "COALESCE(orders.is_large, 0)",
+        "COALESCE(orders.amount, orders.amount)",
+        "NULLIF(orders.amount, 0)",
+    ],
+)
+def test_a_filter_that_is_not_boolean_is_invalid(text):
+    with pytest.raises(QueryError, match="filter is not a boolean expression") as error:
+        _boolean_filter(text)
+    assert error.value.code == "E_INVALID_QUERY"
+
+
 def test_query_text_is_json():
     model, query, _ = _case(CASES[0])
     compiled = compile_ossie_wide_table_query(model, json.dumps(query))

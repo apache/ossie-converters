@@ -174,9 +174,21 @@ def test_incomplete_frame_does_not_invent_a_bound(frame):
                               lambda key: ("D", key), log, object_ref="metric:probe")
     codes = [i.code for i in log.issues]
     assert out is None
-    assert "incomplete window frame" in log.issues[0].message
+    assert "incomplete or invalid window frame" in log.issues[0].message
     assert "TS-EXPR-ANSI-UNSTRUCTURED" in codes
     assert APPROXIMATE not in codes
+
+
+@pytest.mark.parametrize("frame", [
+    "ROWS CURRENT ROW PRECEDING",
+    "RANGE current row following",
+    "ROWS BETWEEN CURRENT ROW PRECEDING AND CURRENT ROW",
+    "ROWS BETWEEN 1 PRECEDING AND CURRENT ROW FOLLOWING",
+])
+def test_current_row_takes_no_direction(frame):
+    out, codes = _translate(f"SUM(x) OVER (ORDER BY d {frame})")
+    assert out is None
+    assert codes == ["TS-EXPR-ANSI-UNSTRUCTURED"]
 
 
 @pytest.mark.parametrize("frame", [

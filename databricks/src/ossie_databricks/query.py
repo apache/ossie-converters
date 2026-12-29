@@ -255,15 +255,69 @@ def _entries(query: Mapping[str, Any], part: str, key: str) -> list[dict[str, An
     return entries
 
 
-def _is_condition(node: exp.Expression) -> bool:
-    """Whether an expression can be a boolean condition, by its form."""
+# Functions that return a boolean, by the sqlglot class or by the name of a plain call.
+_BOOLEAN_FORMS = (exp.StartsWith, exp.EndsWith, exp.Contains)
+_BOOLEAN_CALLS = frozenset({"ISNULL", "ISNOTNULL"})
+
+
+def _unwrapped(node: exp.Expression) -> exp.Expression:
     while isinstance(node, exp.Paren):
         node = node.this
+    return node
+
+
+def _condition_parts(node: exp.Expression) -> list[exp.Expression | None] | None:
+    """The parts of an expression that are conditions if it is one, or None if it has no such part.
+
+    A part is None where the expression lacks a required one.
+    """
+    if isinstance(node, exp.Not):
+        return [node.this]
+    if isinstance(node, exp.Connector):
+        return [node.this, node.expression]
+    if isinstance(node, exp.Case):
+        branches = node.args.get("ifs") or []
+        parts = [branch.args.get("true") for branch in branches]
+        if node.this is None:
+            parts += [branch.this for branch in branches]
+        default = node.args.get("default")
+        return parts if default is None else [*parts, default]
+    if isinstance(node, exp.If):
+        return [node.this, node.args.get("true"), node.args.get("false")]
+    if isinstance(node, exp.Nvl2):
+        return [node.args.get("true"), node.args.get("false")]
+    if isinstance(node, exp.Coalesce):
+        return [node.this, *node.expressions]
+    if isinstance(node, exp.Nullif):
+        return [node.this]
+    return None
+
+
+def _is_condition(node: exp.Expression) -> bool:
+    """Whether an expression can be a boolean condition, by its form.
+
+    A column is a condition by its form; `_check_filter` checks the datatype of its field.
+    """
+    node = _unwrapped(node)
     if isinstance(node, exp.Cast):
         return node.to.is_type(exp.DataType.Type.BOOLEAN)
+    parts = _condition_parts(node)
+    if parts is not None:
+        return all(part is not None and _is_condition(part) for part in parts)
+    if isinstance(node, exp.Anonymous):
+        return node.name.upper() in _BOOLEAN_CALLS
     # A window is a condition by its form, so that Section 8, row 8, reports it.
-    forms = (exp.Predicate, exp.Connector, exp.Not, exp.Boolean, exp.Null, exp.Column, exp.Case)
-    return isinstance(node, (*forms, exp.Window, exp.Func))
+    forms = (exp.Predicate, exp.Boolean, exp.Null, exp.Column, exp.Window, *_BOOLEAN_FORMS)
+    return isinstance(node, forms)
+
+
+def _condition_columns(node: exp.Expression) -> list[exp.Column]:
+    """The columns that a condition uses as conditions, not as operands."""
+    node = _unwrapped(node)
+    if isinstance(node, exp.Column):
+        return [node]
+    parts = _condition_parts(node) or []
+    return [column for part in parts if part is not None for column in _condition_columns(part)]
 
 
 # The model.
@@ -552,6 +606,9 @@ def _check_filter(index: dict[str, Any], query: dict[str, Any], columns: list[di
             raise QueryError(
                 "E_AGGREGATE_IN_WHERE", f"filter references metric {_label(r)}: {text}"
             )
+    for column in _condition_columns(condition):
+        if _resolve(index, _column_key(column))["item"].get("datatype") != "Boolean":
+            raise _invalid(f"filter is not a boolean expression: {text}")
     if condition.find(exp.Window):
         raise QueryError("E_WINDOW_IN_WHERE", f"filter has a window function: {text}")
     datasets = list(dict.fromkeys(_dataset_key(r) for r in columns))
