@@ -71,6 +71,48 @@ uv run --project interop --locked python -m interop --strict
 `--timeout SECONDS` applies to each subprocess, including dependency preparation.
 Timed-out process groups are killed on POSIX systems. Logs go directly to files.
 
+## Inspect relationship paths
+
+Run the report separately from the matrix. It writes JSON to stdout.
+
+```sh
+uv run --project interop --locked python -m interop.join_paths --matrix
+uv run --project interop --locked python -m interop.join_paths --input interop/fixtures/ambiguous-path.yaml
+```
+
+`--matrix` reads the canonical inputs from `manifest.yaml`. `--input` accepts a
+model or an ontology with inline semantic models. Use validated inputs. This
+diagnostic inspects the graph and leaves validation and matrix grades unchanged.
+
+In the example, `orders` reaches `countries` through `shipping` or through
+`customer` and `buyer_country`. The report lists both paths under `ambiguous`.
+A query requiring that pair would encounter `E_AMBIGUOUS_PATH` under
+[wide-table semantics](../ossie/core-spec/wide_table_semantics.md#4-paths).
+`unique` lists the other reachable pairs. The empty path to self is omitted.
+Path counts can grow exponentially. Exceeding `--limit` (default 10,000
+nonempty paths per model) exits with status 2 and no partial output.
+Ambiguity alone exits successfully.
+
+To record the buyer role, save the following list as `choices.yaml` and add
+`--bindings choices.yaml` to the single-model command.
+
+```yaml
+- metric: orders.revenue
+  from: orders
+  to: countries
+  join_path: [customer, buyer_country]
+```
+
+Use the exact spelling in the report and one choice per metric and directed
+pair. The sidecar is local to this tool. It never suppresses an ambiguity or
+changes SQL. `impact` lists each relationship's `bound` metrics from these
+choices. `possible` lists metrics whose home could reach the edge on some
+simple path, including alternative paths. Dataset metrics use their declared
+home. Model metrics use explicit dataset qualifiers in `sql`, then tagged
+`OSSIE_SQL_2026` or `ANSI_SQL`. Missing or unsupported expressions and bare
+columns can leave `unresolved_metrics`. This heuristic does not follow metric
+references, infer actual queries, or check that stored SQL uses a binding.
+
 ## Registered adapters and capabilities
 
 | Converter(s) | Native path / limits |
