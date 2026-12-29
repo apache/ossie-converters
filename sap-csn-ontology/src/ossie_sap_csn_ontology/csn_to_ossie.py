@@ -66,9 +66,10 @@ class ConversionError(ValueError):
 
 @dataclass
 class ValueTypeSpec:
-    """A value-type concept, before curation renames are applied."""
+    """A value-type concept with its final name, indexed by the original domain."""
 
     derived_name: str
+    name: str
     extends: str
     description: str | None = None
     requires: list[str] = field(default_factory=list)
@@ -330,7 +331,8 @@ def _identifying_value_type(conversion: Conversion, definition: Definition) -> s
     if len(keys) != 1 or keys[0].is_association:
         return None
     derived = _scalar_domain(conversion.model, keys[0])
-    return conversion.curation.value_type_name(derived) if derived in conversion.value_types else None
+    spec = conversion.value_types.get(derived)
+    return spec.name if spec else None
 
 
 def _plan_entity(conversion: Conversion, definition: Definition) -> ConceptPlan:
@@ -479,11 +481,12 @@ def _plan_entity(conversion: Conversion, definition: Definition) -> ConceptPlan:
             source_element = element
         else:
             derived = _scalar_domain(model, element)
+            spec = conversion.value_types.get(derived)
             plan = RelationshipPlan(
                 kind=IDENTITY_SCALAR if element.is_key else ATTRIBUTE_SCALAR,
                 csn_element=element.name,
                 name=relationship_name(element.name, simple_name),
-                role_concept=curation.value_type_name(derived),
+                role_concept=spec.name if spec else curation.value_type_name(derived),
                 multiplicity="ManyToOne",
                 identifying=element.is_key,
             )
@@ -532,54 +535,50 @@ def _has_string_domain(source: Definition | Element) -> bool:
     return source.builtin == "String" and source.type not in CDS_WITHOUT_ONTOLOGY_BUILTIN
 
 
+def _value_type_names(conversion: Conversion, domains: set[str]) -> dict[str, str]:
+    """Reserve entity and requested names before assigning any generated suffix."""
+    entities: dict[str, str] = {}
+    for entity in conversion.model.entities():
+        name = entity.simple_name
+        if name in entities:
+            raise ConversionError(f"entities {entities[name]} and {entity.name} share the concept name {name!r}")
+        entities[name] = entity.name
+
+    names: dict[str, str] = {}
+    reserved = dict(entities)
+    for derived in sorted(domains):
+        overlay = conversion.curation.value_type(derived)
+        if derived in entities and "rename" not in overlay:
+            continue
+        name = overlay.get("rename", derived)
+        if not isinstance(name, str) or not name:
+            raise ConversionError(f"value_types.{derived}.rename must be a nonempty string")
+        if name in reserved:
+            raise ConversionError(
+                f"duplicate concept {name!r} for {reserved[name]} and value_types.{derived}. "
+                "Choose a distinct value type name in the curation overlay."
+            )
+        names[derived] = name
+        reserved[name] = f"value_types.{derived}"
+
+    for derived in sorted(domains - names.keys()):
+        name = f"{derived}Value"
+        suffix = 2
+        while name in reserved:
+            name = f"{derived}Value{suffix}"
+            suffix += 1
+        names[derived] = name
+        reserved[name] = f"value_types.{derived}"
+    return names
+
+
 def _collect_value_types(conversion: Conversion) -> None:
     """Build the value-type registry from CSN named types and element domains."""
     model, curation = conversion.model, conversion.curation
-    # Compare domains before curation. Keep fallback types distinct from
-    # actual strings and from each other even though they all extend String.
-    domains: dict[str, tuple[str | None, tuple[str, ...]]] = {}
-
-    def register(
-        derived: str, cds_type: str | None, extends: str, description: str | None, requires: list[str]
-    ) -> None:
-        fallback = cds_type in CDS_WITHOUT_ONTOLOGY_BUILTIN
-        domain = (cds_type if fallback else extends, tuple(requires))
-        if derived in domains:
-            if domains[derived] != domain:
-                conversion.warnings.append(
-                    f"value type {curation.value_type_name(derived)}: CSN elements sharing this "
-                    "domain name disagree on type or constraints; keeping the first definition"
-                )
-            return
-        domains[derived] = domain
-        if fallback:
-            conversion.warnings.append(
-                f"value type {curation.value_type_name(derived)}: Ossie has no built-in concept for "
-                f"{cds_type}. Using `extends: [{extends}]` loses the original type."
-            )
-        conversion.value_types[derived] = ValueTypeSpec(
-            derived_name=derived,
-            extends=extends,
-            description=curation.value_type_description(derived, description),
-            requires=curation.value_type_requires(derived, requires),
-        )
-
+    sources: list[tuple[str, Definition | Element]] = []
     for definition in model.definitions.values():
-        if definition.kind != "type" or not definition.builtin:
-            continue
-        derived = value_type_name(definition.label, definition.simple_name)
-        final = curation.value_type_name(derived)
-        requires: list[str] = []
-        description = _joined(definition.label, definition.comment)
-        if definition.enum:
-            requires.append(fixed_value_constraint(final, definition.enum))
-        elif definition.length is not None and _has_string_domain(definition):
-            description = _joined(description, length_note(definition.length))
-            requires.append(length_constraint(final, definition.length))
-            if requires[-1] in curation.value_type_requires(derived, requires):
-                conversion.warnings.append(length_warning(final))
-        register(derived, definition.type, definition.builtin, description, requires)
-
+        if definition.kind == "type" and definition.builtin:
+            sources.append((value_type_name(definition.label, definition.simple_name), definition))
     for definition in model.entities():
         for element in definition.elements.values():
             if element.is_association or element.builtin in (None, "Boolean"):
@@ -587,20 +586,48 @@ def _collect_value_types(conversion: Conversion) -> None:
             named_type = model.resolve(element.type)
             if named_type is not None and named_type.kind == "type":
                 continue  # already registered from the named type itself
-            derived = value_type_name(element.label, element.name)
-            final = curation.value_type_name(derived)
-            requires = []
-            description = _joined(element.label, element.comment)
-            if element.enum:
-                requires.append(fixed_value_constraint(final, element.enum))
-            elif element.length is not None and _has_string_domain(element):
-                description = _joined(description, length_note(element.length))
-                requires.append(length_constraint(final, element.length))
-                if derived not in conversion.value_types and requires[-1] in curation.value_type_requires(
-                    derived, requires
-                ):
-                    conversion.warnings.append(length_warning(final))
-            register(derived, element.type, element.builtin, description, requires)
+            sources.append((value_type_name(element.label, element.name), element))
+
+    names = _value_type_names(conversion, {derived for derived, _ in sources})
+    # Compare domains before curation. Keep fallback types distinct from
+    # actual strings and from each other even though they all extend String.
+    domains: dict[str, tuple[str | None, tuple[str, ...]]] = {}
+    for derived, source in sources:
+        final = names[derived]
+        extends = source.builtin
+        assert extends is not None  # Only scalar sources enter the registry.
+        requires: list[str] = []
+        description = _joined(source.label, source.comment)
+        if source.enum:
+            requires.append(fixed_value_constraint(final, source.enum))
+        elif source.length is not None and _has_string_domain(source):
+            description = _joined(description, length_note(source.length))
+            requires.append(length_constraint(final, source.length))
+            if derived not in domains and requires[-1] in curation.value_type_requires(derived, requires):
+                conversion.warnings.append(length_warning(final))
+
+        fallback = source.type in CDS_WITHOUT_ONTOLOGY_BUILTIN
+        domain = (source.type if fallback else extends, tuple(requires))
+        if derived in domains:
+            if domains[derived] != domain:
+                conversion.warnings.append(
+                    f"value type {final}: CSN elements sharing this "
+                    "domain name disagree on type or constraints; keeping the first definition"
+                )
+            continue
+        domains[derived] = domain
+        if fallback:
+            conversion.warnings.append(
+                f"value type {final}: Ossie has no built-in concept for "
+                f"{source.type}. Using `extends: [{extends}]` loses the original type."
+            )
+        conversion.value_types[derived] = ValueTypeSpec(
+            derived_name=derived,
+            name=final,
+            extends=extends,
+            description=curation.value_type_description(derived, description),
+            requires=curation.value_type_requires(derived, requires),
+        )
 
 
 #: The one CSN annotation this converter carries (as ``description``).
@@ -647,9 +674,9 @@ def convert(model: CsnModel, curation: Curation | None = None) -> Conversion:
 # ---------------------------------------------------------------------------
 
 
-def _render_value_type(conversion: Conversion, spec: ValueTypeSpec) -> dict[str, Any]:
+def _render_value_type(spec: ValueTypeSpec) -> dict[str, Any]:
     rendered: dict[str, Any] = {
-        "name": conversion.curation.value_type_name(spec.derived_name),
+        "name": spec.name,
         "type": "ValueType",
     }
     if spec.description:
@@ -710,7 +737,7 @@ def render(conversion: Conversion, *, name: str | None = None, description: str 
         document["description"] = model_description
 
     document["concepts"] = [
-        _render_value_type(conversion, spec) for spec in conversion.value_types.values()
+        _render_value_type(spec) for spec in conversion.value_types.values()
     ] + [_render_concept(plan) for plan in conversion.concepts]
 
     mappings = render_ontology_mappings(conversion)

@@ -172,6 +172,78 @@ class TestDomainsBecomeValueTypes:
         )
         assert [c["name"] for c in document["concepts"]].count("CustomerNumber") == 1
 
+    def test_entity_keeps_its_name_when_its_key_label_matches(self):
+        document = build(
+            {
+                "s.Airline": entity({"Id": string_element(3, key=True, label="Airline")}),
+                "s.Flight": entity(
+                    {
+                        "Carrier": {"type": "cds.Association", "target": "s.Airline"},
+                        "Code": string_element(3, label="Airline"),
+                    }
+                ),
+            }
+        )
+        assert [c["name"] for c in document["concepts"]] == ["AirlineValue", "Airline", "Flight"]
+        assert concept(document, "Airline")["identify_by"] == ["id"]
+        assert concept(document, "AirlineValue")["requires"] == ["LENGTH(AirlineValue) <= 3"]
+        key = relationship(document, "Airline", "id")
+        assert key["roles"] == relationship(document, "Flight", "code")["roles"] == [{"concept": "AirlineValue"}]
+        assert key["verbalizes"][0] == "{Airline} is identified by {AirlineValue}"
+        assert relationship(document, "Flight", "carrier")["roles"] == [{"concept": "Airline"}]
+
+    @pytest.mark.parametrize("reverse", [False, True])
+    def test_generated_suffix_respects_other_domains_and_curated_names(self, reverse):
+        definitions = {
+            "s.Airport": entity({"Airport": string_element(3, key=True)}),
+            "s.Other": entity({"AirportValue": string_element(5), "Code": string_element(6)}),
+        }
+        if reverse:
+            definitions = dict(reversed(definitions.items()))
+        document = build(definitions, {"value_types": {"Code": {"rename": "AirportValue2"}}})
+        assert relationship(document, "Airport", "airport")["roles"] == [{"concept": "AirportValue3"}]
+        assert concept(document, "AirportValue")["requires"] == ["LENGTH(AirportValue) <= 5"]
+        assert concept(document, "AirportValue2")["requires"] == ["LENGTH(AirportValue2) <= 6"]
+
+    def test_named_domain_in_back_reference_and_enum_keeps_its_literal(self):
+        document = build(
+            {
+                "s.Symbol": {
+                    "kind": "type",
+                    "type": "cds.String",
+                    "@EndUserText.label": "Carrier",
+                    "enum": {"Carrier": {}},
+                },
+                "s.Parent": entity(
+                    {
+                        "Id": string_element(key=True),
+                        "_Carrier": association("s.Carrier", join("_Carrier", "ParentId", "Id")),
+                    }
+                ),
+                "s.Carrier": entity({"Code": {"type": "s.Symbol", "key": True}, "ParentId": string_element()}),
+            }
+        )
+        assert concept(document, "CarrierValue")["requires"] == ["CarrierValue == 'Carrier'"]
+        assert relationship(document, "Parent", "carrier")["roles"] == [{"concept": "CarrierValue"}]
+
+    def test_explicit_rename_resolves_conflict_or_reports_duplicate(self):
+        definitions = {"s.Airport": entity({"Airport": string_element(3, key=True)})}
+        document = build(definitions, {"value_types": {"Airport": {"rename": "AirportCode"}}})
+        assert concept(document, "AirportCode")["requires"] == ["LENGTH(AirportCode) <= 3"]
+        with pytest.raises(ConversionError, match="Airport"):
+            build(definitions, {"value_types": {"Airport": {"rename": "Airport"}}})
+
+    def test_two_curated_domains_cannot_claim_the_same_name(self):
+        definitions = {"s.Flight": entity({"Id": string_element(key=True), "Code": string_element()})}
+        with pytest.raises(ConversionError, match="duplicate concept 'Shared'"):
+            build(definitions, {"value_types": {"Id": {"rename": "Shared"}, "Code": {"rename": "Shared"}}})
+
+    def test_ambiguous_entity_names_report_both_definitions(self):
+        with pytest.raises(ConversionError, match=r"a.Port.*b.Port"):
+            build(
+                {"a.Port": entity({"Id": string_element(key=True)}), "b.Port": entity({"Id": string_element(key=True)})}
+            )
+
     def test_disagreeing_domains_of_the_same_name_are_reported(self):
         from ossie_sap_csn_ontology import convert, parse_csn
 
@@ -887,6 +959,15 @@ class TestOntologyMappings:
                 }
             ]
         }
+
+    def test_binding_still_identifies_the_entity_when_the_domain_name_collides(self):
+        document = build({"s.Partner": entity({"Partner": string_element(10, key=True)})}, self._curation())
+        mapping = document["ontology_mappings"][0]["concept_mappings"][0]
+        assert mapping["concept"] == "Partner"
+        assert mapping["object_mappings"][0]["referent_mappings"] == [
+            {"relationship": "partner", "expression": "BP.BP_NUMBER"}
+        ]
+        assert relationship(document, "Partner", "partner")["roles"] == [{"concept": "PartnerValue"}]
 
     def test_bare_field_names_become_canonical_sql_expressions(self):
         document = build(self.MODEL, self._curation())

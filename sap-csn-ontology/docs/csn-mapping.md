@@ -79,6 +79,14 @@ Rules:
 
 - The value type is named from `@EndUserText.label` (pascal-cased), falling back
   to the element name. SAP labels carry the domain's business name.
+- Entity and value types share one namespace. If an entity and its scalar
+  key both derive the name `Airline`, the entity keeps `Airline` and the
+  key uses `AirlineValue`. The same rule applies to other scalar domains.
+  If that name is taken, the converter tries `AirlineValue2`, `AirlineValue3`,
+  and so on. It reserves all entity, domain and curated names first.
+  An overlay still addresses the original domain as `value_types.Airline`.
+  An explicit `rename` takes precedence over the generated suffix. Conflicting
+  explicit names or two entities with the same simple name stop conversion.
 - `enum` → one disjunction of equalities, values in CSN declaration order.
   String values are quoted; numeric values are not. The ontology expression
   language has comparison and boolean operators but no `IN`; the spec's own
