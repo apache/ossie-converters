@@ -691,8 +691,10 @@ def _dataset_metric_expression(expr, dims, scope, dialect):
         re.DOTALL)
     keywords = {"ALL", "AND", "AS", "BETWEEN", "CASE", "DISTINCT", "ELSE", "END",
                 "FALSE", "IN", "IS", "LIKE", "NOT", "NULL", "OR", "THEN", "TRUE", "WHEN"}
-    unquoted_fields = {name.lower(): dim for name, dim in dims["fields"].items()}
-    unquoted_declared = {name.lower() for name in dims["declared"]}
+    # Unquoted references fold to upper case, as SQL regular identifiers do;
+    # quoted names match exactly.
+    unquoted_fields = {name.upper(): dim for name, dim in dims["fields"].items()}
+    unquoted_declared = {name.upper() for name in dims["declared"]}
 
     def replace(match):
         name = match.group("name")
@@ -712,7 +714,7 @@ def _dataset_metric_expression(expr, dims, scope, dialect):
             name = name[1:-1].replace('""', '"')
         elif name.upper() in keywords:
             return name
-        key = name if quoted else name.lower()
+        key = name if quoted else name.upper()
         fields = dims["fields"] if quoted else unquoted_fields
         declared = dims["declared"] if quoted else unquoted_declared
         if key in fields:

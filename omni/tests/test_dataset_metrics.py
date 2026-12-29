@@ -195,3 +195,23 @@ def test_dataset_metric_omni_files_survive_import_export():
     imported = convert_omni_to_ossie(original)
     assert len(parse(imported)["metrics"]) == 2  # existing model-scoped import representation
     assert parse_files(convert_ossie_to_omni(imported)) == parse_files(original)
+
+
+def test_unquoted_dataset_metric_reference_matches_the_field_upper_cased():
+    """An unquoted reference folds to upper case and can match a non-ASCII field name."""
+    orders = {
+        "name": "orders",
+        "source": "sales.orders",
+        "fields": [
+            {"name": "straße", "expression": {"sql": "tax"}},
+            {"name": "tax", "expression": {"sql": "STRASSE"}},
+        ],
+        "metrics": [
+            {"name": "total", "expression": {"sql": "SUM(STRASSE)"}},
+            {"name": "quoted", "expression": {"sql": 'SUM("tax")'}},
+        ],
+    }
+    view = parse(export(orders)["views/orders.view.yaml"])
+    assert view["dimensions"]["stra_e"] == {"sql": "tax"}
+    assert view["measures"]["total"] == {"sql": "${stra_e}", "aggregate_type": "sum"}
+    assert view["measures"]["quoted"] == {"sql": "${tax}", "aggregate_type": "sum"}
