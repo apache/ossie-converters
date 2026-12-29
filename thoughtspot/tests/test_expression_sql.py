@@ -275,6 +275,25 @@ class TestASupersededSiblingIsNotAFallback:
         assert "qty" in table_columns
 
 
+@pytest.mark.parametrize("dataset_scope", [False, True])
+@pytest.mark.parametrize("dialect", [None, "ANSI_SQL", "OSSIE_SQL_2026"])
+def test_bad_decimal_omits_only_its_own_metric(dataset_scope, dialect):
+    document = _document([_field("amount", {"sql": "amount"})])
+    owner = document["datasets"][0] if dataset_scope else document
+    column = "amount" if dataset_scope else "orders.amount"
+    bad = f"CAST({column} AS DECIMAL(10 2, 1))"
+    expression = {"sql": bad} if dialect is None else {"nonportable_dialects": _dialects((dialect, bad))}
+    owner["metrics"] = [
+        {"name": "bad", "expression": expression},
+        {"name": "total", "expression": {"sql": f"SUM({column})"}},
+    ]
+    result = ossie_to_tml_convert(document)
+    formulas = {f["name"]: f["expr"] for f in result.documents.model.body["formulas"]}
+    assert formulas == {"total": "sum ( [orders::amount] )"}
+    issues = [i for i in result.issues.as_dicts() if i["code"] == "TS-EXPR-ANSI-UNSTRUCTURED"]
+    assert [i["object_ref"] for i in issues] == ["metric:orders.bad" if dataset_scope else "metric:bad"]
+
+
 class TestMetricsReadTheSqlLocationToo:
     """`_build_metric` has its own call site; fields passing proves nothing."""
 

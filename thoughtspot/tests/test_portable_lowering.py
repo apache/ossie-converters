@@ -35,6 +35,29 @@ def _lower(expr: str) -> tuple[str | None, list[str]]:
     return out, [i["code"] for i in log.as_dicts()]
 
 
+@pytest.mark.parametrize("cast", ["CAST", "TRY_CAST"])
+@pytest.mark.parametrize("target", [
+    "DECIMAL(10 2, 1)", "NUMERIC(10, 1 2)", "dec(10 /* , */ 2)",
+    '"NUMBER"(10 2)', "fixed(1 2)", "DECIMAL(10, x)", "DECIMAL(1 + 2)",
+    '"DECIMAL"(10 2)', "DECIMAL(10 .2)", "NUMERIC(1.2.3)", "DECIMAL(.5.3)",
+    "DECIMAL(1..3)", "DECIMAL(1.2e2.3)", "DECIMAL(. 5)", "DECIMAL(10, 2, 1)",
+])
+def test_cast_does_not_drop_or_join_type_parameters(cast, target):
+    out, codes = _lower(f"1 + {cast}(x AS {target})")
+    assert out is None
+    assert codes == ["TS-EXPR-ANSI-UNSTRUCTURED"]
+
+
+@pytest.mark.parametrize(("target", "parameters"), [
+    ("DECIMAL(10)", "10"), ("numeric(10, 2)", "10, 2"),
+    ('"DECIMAL"(12, 3)', "12, 3"), ("DECIMAL(.5, 1e2)", "0.5, 1e2"),
+])
+def test_cast_keeps_each_numeric_parameter(target, parameters):
+    out, codes = _lower(f"CAST(x AS {target})")
+    assert out == f'sql_double_op ( "CAST({{0}} AS DECIMAL({parameters}))" , [D::x] )'
+    assert codes == ["TS-EXPR-PASSTHROUGH"]
+
+
 @pytest.mark.parametrize("expr", [
     "CASE WHEN a b END",
     "CASE x WHEN 1 2 END",
@@ -67,6 +90,9 @@ def test_missing_sql_syntax_is_not_inferred(expr):
     'CASE WHEN "when" THEN "end" END',
     "CASE WHEN a THEN 'WHEN END' END",
     "CAST(x AS DECIMAL(10, 2))",
+    "TRY_CAST(x AS DECIMAL(10 /* , 3 */, 2))",
+    "CAST(CAST(x AS DECIMAL(10, 2)) AS NUMERIC(12, 3))",
+    "'AS DECIMAL(10 2)'",
     'CAST(")" AS INT)',
     'CAST("(" AS INT)',
     "TRY_CAST(x AS INTEGER /* ) */)",
