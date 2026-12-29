@@ -545,3 +545,34 @@ def test_unsupported_source_is_not_a_skippable_metric(skip):
     with pytest.raises(ConversionError) as error:
         convert_ossie_to_starburst(yaml.safe_dump(model), skip_unsupported_metrics=skip)
     assert str(error.value) == f"Dataset {dataset['name']!r} requires a source string for Starburst export"
+
+
+def test_reserved_column_name_is_quoted_and_round_trips():
+    native = yaml.safe_load(FIXTURE.read_text())
+    native["catalogs"][0]["schemas"][0]["tables"][0]["columns"].append({"name": "current_date"})
+    ossie = convert_starburst_to_ossie(yaml.safe_dump(native))
+    field = next(f for f in yaml.safe_load(ossie)["datasets"][0]["fields"] if f["name"] == "current_date")
+    assert field["expression"]["sql"] == '"current_date"'
+    restored = yaml.safe_load(convert_ossie_to_starburst(ossie))
+    columns = restored["catalogs"][0]["schemas"][0]["tables"][0]["columns"]
+    assert {"name": "current_date"} in columns
+
+
+def test_reserved_table_name_is_quoted_and_round_trips():
+    native = {
+        "apiVersion": "v1",
+        "kind": "SemanticModel",
+        "catalogs": [
+            {
+                "name": "commerce",
+                "schemas": [
+                    {"name": "sales", "tables": [{"name": "cube", "columns": [{"name": "amount"}]}]}
+                ],
+            }
+        ],
+    }
+    ossie = convert_starburst_to_ossie(yaml.safe_dump(native))
+    assert yaml.safe_load(ossie)["datasets"][0]["source"] == 'commerce.sales."cube"'
+    restored = yaml.safe_load(convert_ossie_to_starburst(ossie))
+    tables = restored["catalogs"][0]["schemas"][0]["tables"]
+    assert [table["name"] for table in tables] == ["cube"]

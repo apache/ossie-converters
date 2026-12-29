@@ -74,9 +74,20 @@ def source_sql(parts):
     return ".".join(identifier(part).sql(dialect="trino") for part in parts)
 
 
+# Trino's reserved keywords (docs: language/reserved.html). sqlglot's Trino
+# dialect does not quote every one of them when rendering an identifier.
+_TRINO_RESERVED = frozenset(
+    """
+    ALTER AND AS AUTO BETWEEN BY CASE CAST CONSTRAINT CREATE CROSS CUBE CURRENT_CATALOG CURRENT_DATE CURRENT_PATH CURRENT_ROLE CURRENT_SCHEMA CURRENT_TIME CURRENT_TIMESTAMP CURRENT_USER DEALLOCATE DELETE DESCRIBE DISTINCT DROP ELSE END ESCAPE EXCEPT EXISTS EXTRACT FALSE FOR FROM FULL GROUP GROUPING HAVING IN INNER INSERT INTERSECT INTO IS JOIN JSON_ARRAY JSON_EXISTS JSON_OBJECT JSON_QUERY JSON_SERIALIZE JSON_TABLE JSON_VALUE LEFT LIKE LISTAGG LOCALTIME LOCALTIMESTAMP NATURAL NORMALIZE NOT NULL ON OR ORDER OUTER OVERLAPS PREPARE RECURSIVE RIGHT ROLLUP SELECT SKIP TABLE THEN TRIM TRUE UESCAPE UNION UNNEST USING VALUES WHEN WHERE WITH
+    """.split()
+)
+
+
 def identifier(name):
     return exp.to_identifier(
-        name, quoted=re.fullmatch(r"[a-z_][a-z_0-9]*", name) is None
+        name,
+        quoted=re.fullmatch(r"[a-z_][a-z_0-9]*", name) is None
+        or name.upper() in _TRINO_RESERVED,
     )
 
 
