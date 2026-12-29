@@ -18,7 +18,7 @@
 from collections import defaultdict
 from dataclasses import dataclass
 from itertools import combinations
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
 
 import sqlglot
 from sqlglot import exp
@@ -198,6 +198,7 @@ class OssieToMSIConverter:
         )
         metrics, metric_issues, sub_metric_owners = self._convert_metrics(document, exported)
         issues.extend(metric_issues)
+        issues.extend(self._duplicate_labels("metric", metrics))
         issues.extend(self._missing_relationship_entity_issues(document, exported.entities))
 
         time_spines, spine_issues = self._time_spines_from_extensions(document.nonportable_extensions, document.name)
@@ -658,6 +659,8 @@ class OssieToMSIConverter:
         ):
             issues.append(ConverterIssue(ConverterIssueType.MISSING_PRIMARY_ENTITY, dataset.name))
 
+        issues.extend(self._duplicate_labels("dimension", dimensions, dataset.name))
+        issues.extend(self._duplicate_labels("entity", entities, dataset.name))
         config, config_issues = self._config_from_custom_extensions(dataset.nonportable_extensions, dataset.name)
         issues.extend(config_issues)
         return (
@@ -717,6 +720,25 @@ class OssieToMSIConverter:
         if restored is None:
             return None, issues
         return PydanticSemanticLayerElementConfig(meta=_with_ossie_datatype(restored, datatype)), issues
+
+    @staticmethod
+    def _duplicate_labels(
+        kind: str, items: Iterable[PydanticDimension | PydanticEntity | PydanticMetric], model: Optional[str] = None
+    ) -> List[ConverterIssue]:
+        """Report each repeated label once, using the exact strings written to MSI."""
+        by_label: Dict[str, List[str]] = defaultdict(list)
+        for item in items:
+            if item.label is not None:
+                by_label[item.label].append(item.name)
+
+        scope = f" in {model}" if model is not None else ""
+        return [
+            ConverterIssue(
+                ConverterIssueType.DUPLICATE_LABEL, f"{kind} label {label!r}{scope} ({', '.join(sorted(names))})"
+            )
+            for label, names in by_label.items()
+            if len(names) > 1
+        ]
 
     @staticmethod
     def _msi_label(display_name: Optional[str], label: Optional[str] = None) -> Optional[str]:

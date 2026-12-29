@@ -293,6 +293,11 @@ are mapped first-class rather than left only in that stash:
   `config.meta.ossie.label`, including when the two strings are equal, so
   Ossie → MSI → Ossie does not drop it (stripped from the stash only on fields
   that actually lifted it; semantic-model and metric `ossie.label` is left alone)
+- Ossie → MSI reports `DUPLICATE_LABEL` when dimensions in one model, entities
+  in one model, or metrics across the manifest share an exported label.
+  MetricFlow checks each group separately and compares labels exactly.
+  Set distinct `display_name` values to keep a shared category. The warning
+  leaves the labels in the manifest unchanged.
 - A non-string `group_label` alongside a valid `group_labels` list stays in the
   stash rather than being dropped
 - Vendor-specific keys such as `looker_group_label` and `value_format` stay in
