@@ -2307,6 +2307,39 @@ class TestOssieToMSIRoundTrip:
             canonical_expression = expression
             doc = backward.output
 
+    def test_filtered_ratio_round_trips_do_not_accumulate_generated_metrics(self) -> None:
+        """The filter loss is reported on the ratio, so it is no reason to keep the generated helpers."""
+        doc = _ossie_doc(
+            datasets=[
+                _ossie_dataset(
+                    "orders",
+                    fields=[_ossie_field("amount"), _ossie_field("order_id"), _ossie_field("customer_id")],
+                    primary_key=["order_id"],
+                ),
+                _ossie_dataset(
+                    "customers", fields=[_ossie_field("customer_id"), _ossie_field("region")], primary_key=["customer_id"]
+                ),
+            ],
+            relationships=[
+                _ossie_relationship("orders_to_customers", "orders", "customers", ["customer_id"], ["customer_id"])
+            ],
+            metrics=[
+                _ossie_metric(
+                    "avg",
+                    "SUM(CASE WHEN customers.region = 'EU' THEN orders.amount END) / COUNT(orders.order_id)",
+                )
+            ],
+        )
+
+        for _ in range(3):
+            forward = OssieToMSIConverter().convert(doc)
+            assert {m.name for m in forward.output.metrics} == {"avg", "avg_numerator", "avg_denominator"}
+
+            backward = MSIToOssieConverter().convert(forward.output)
+            assert [m.name for m in backward.output.metrics or []] == ["avg"]
+            assert backward.issues == [ConverterIssue(ConverterIssueType.FILTER_CASE_SEMANTICS_LOSS, "avg")]
+            doc = backward.output
+
     def test_ratio_helpers_do_not_hide_document_metrics_with_colliding_names(self) -> None:
         doc = _ossie_doc(
             datasets=[
