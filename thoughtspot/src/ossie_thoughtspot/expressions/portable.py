@@ -1365,6 +1365,27 @@ def _blank(match: re.Match) -> str:
     return " " if text.startswith(("--", "/*")) else "''"
 
 
+def _has_malformed_decimal_type(tree: exp.Expression) -> bool:
+    """Whether a DECIMAL parameter list lost something on the way through sqlglot.
+
+    sqlglot reads ``DECIMAL(10 2, 1)`` as two parameters whose first carries the
+    stray ``2`` as a Var, and renders it ``DECIMAL(10, 1)``. A precision and a
+    scale are one or two integer literals.
+    """
+    for dtype in tree.find_all(exp.DataType):
+        if dtype.this != exp.DataType.Type.DECIMAL:
+            continue
+        params = dtype.expressions
+        if len(params) > 2:
+            return True
+        for param in params:
+            if param.expression is not None or not isinstance(param.this, exp.Literal):
+                return True
+            if param.this.is_string:
+                return True
+    return False
+
+
 def _refuse_on_sight(expr: str) -> str | None:
     """A reason to refuse before parsing, or None.
 
@@ -1435,6 +1456,8 @@ def lower_portable(
     if tree is not None and any(not i.name for i in tree.find_all(exp.Identifier)):
         # sqlglot reads `""` as a column with an empty name; an ANSI quoted
         # identifier is non-empty.
+        tree = None
+    if tree is not None and _has_malformed_decimal_type(tree):
         tree = None
     if tree is None or isinstance(tree, exp.Star):
         log.add(
