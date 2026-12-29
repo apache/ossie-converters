@@ -26,7 +26,13 @@ from ossie_gooddata.models import (
     GdAttribute,
     GdDataset,
     GdDeclarativeModel,
+    GdFact,
+    GdGrain,
     GdLdm,
+    GdReference,
+    GdReferenceIdentifier,
+    GdReferenceSource,
+    GdReferenceTarget,
     gd_model_to_dict,
 )
 from ossie_gooddata.ossie_to_gooddata import ossie_to_gooddata
@@ -156,3 +162,66 @@ def test_roundtrip_preserves_fact_count(gooddata_tpcds_model: GdDeclarativeModel
         assert len(result_ds.facts) == len(orig_ds.facts), (
             f"Fact count mismatch for {orig_ds.id}: {len(result_ds.facts)} != {len(orig_ds.facts)}"
         )
+
+
+@pytest.mark.parametrize("name, sql", [
+    ("current_date", '"current_date"'),
+    ("order", '"order"'),
+    ("GrossWeight", '"GrossWeight"'),
+    ("Gross Weight", '"Gross Weight"'),
+    ("gross.weight", '"gross.weight"'),
+    ('a"b', '"a""b"'),
+    ('"quoted"', '"""quoted"""'),
+    ("金額", '"金額"'),
+    ("x + 1", '"x + 1"'),
+])
+@pytest.mark.parametrize("kind", ["attribute", "fact"])
+def test_native_column_is_one_sql_identifier_only_in_sql(name, sql, kind):
+    dataset = GdDataset(id="orders", title="Orders")
+    if kind == "attribute":
+        dataset.attributes = [GdAttribute(id="key", title="Key", source_column=name)]
+        dataset.grain = [GdGrain(id="key")]
+        maql = "{label/orders.key}"
+    else:
+        dataset.facts = [GdFact(id="amount", title="Amount", source_column=name)]
+        maql = "{fact/orders.amount}"
+
+    model = gooddata_to_ossie(GdDeclarativeModel(ldm=GdLdm(datasets=[dataset])))
+    imported = model["datasets"][0]
+    field, = imported["fields"]
+    assert field["name"] == name
+    assert {e["dialect"]: e["expression"] for e in field["expression"]["nonportable_dialects"]} == {
+        "ANSI_SQL": sql,
+        "MAQL": maql,
+    }
+
+    result, = ossie_to_gooddata(model).ldm.datasets
+    if kind == "attribute":
+        assert imported["primary_key"] == [name]
+        assert result.attributes[0].source_column == name
+        assert result.grain[0].id == result.attributes[0].id
+    else:
+        assert result.facts[0].source_column == name
+
+
+def test_quoted_sql_does_not_leak_into_reference_keys():
+    customers = GdDataset(
+        id="customers", title="Customers", grain=[GdGrain(id="pk")],
+        attributes=[GdAttribute(id="pk", title="Key", source_column="account.id")],
+    )
+    orders = GdDataset(
+        id="orders", title="Orders",
+        attributes=[GdAttribute(id="fk", title="Buyer", source_column='buyer"id')],
+        references=[GdReference(
+            identifier=GdReferenceIdentifier(id="customers"),
+            sources=[GdReferenceSource(column='buyer"id', target=GdReferenceTarget(id="pk"))],
+        )],
+    )
+    model = gooddata_to_ossie(GdDeclarativeModel(ldm=GdLdm(datasets=[orders, customers])))
+    relationship, = model["relationships"]
+    assert relationship["from_columns"] == ['buyer"id']
+    assert relationship["to_columns"] == ["account.id"]
+    sales, people = ossie_to_gooddata(model).ldm.datasets
+    source, = sales.references[0].sources
+    assert source.column == 'buyer"id'
+    assert source.target.id == people.grain[0].id == "attr.customers.account.id"

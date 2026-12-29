@@ -214,7 +214,7 @@ def test_maql_expressions(gooddata_tpcds_model: GdDeclarativeModel):
     assert len(dialects) == 2
 
     ansi = next(d for d in dialects if d["dialect"] == "ANSI_SQL")
-    assert ansi["expression"] == "ss_quantity"
+    assert ansi["expression"] == '"ss_quantity"'
 
     maql = next(d for d in dialects if d["dialect"] == "MAQL")
     assert maql["expression"] == "{fact/store_sales.fact.store_sales.ss_quantity}"
