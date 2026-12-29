@@ -203,6 +203,37 @@ def _strings(value, where, *, nonempty=True):
         raise ManifestError(f"{where}: expected distinct non-empty strings")
 
 
+def _binding_assertions(expectations, name):
+    metrics = expectations["metrics"]
+    if not isinstance(metrics, dict) or not metrics:
+        raise ManifestError(f"{name}: expected non-empty metric binding assertions")
+    for metric, bindings in metrics.items():
+        _name(metric)
+        if not isinstance(bindings, list) or not bindings:
+            raise ManifestError(f"{name}.{metric}: expected non-empty binding list")
+        for binding in bindings:
+            _keys(binding, {"function", "source", "column", "grain"}, set(), metric)
+            if any(
+                not isinstance(value, str) or not value
+                for value in binding.values()
+            ):
+                raise ManifestError(
+                    f"{metric}: binding values must be non-empty strings"
+                )
+            if binding["function"] not in {
+                "sum",
+                "avg",
+                "min",
+                "max",
+                "count",
+                "count_distinct",
+            }:
+                raise ManifestError(
+                    f"{metric}: unsupported binding aggregate function"
+                )
+    return metrics
+
+
 def _document_assertions(path, category):
     try:
         data = yaml.load(path.read_text(encoding="utf-8"), Loader=UniqueLoader)
@@ -210,6 +241,7 @@ def _document_assertions(path, category):
         raise ManifestError(str(error)) from error
     required = {
         "dialect": {"version", "dialect", "datasets", "metrics"},
+        "bindings": {"version", "metrics"},
         "keys": {"version", "datasets"},
         "sources": {"version", "sources"},
         "portable-sql": {"version", "input_form", "datasets", "metrics"},
@@ -217,7 +249,16 @@ def _document_assertions(path, category):
     _keys(data, required, set(), str(path))
     if type(data["version"]) is not int or data["version"] != 1:
         raise ManifestError("unsupported document expectations version")
-    if category == "portable-sql":
+    if category == "bindings":
+        metrics = _binding_assertions(data, str(path))
+        sources = set()
+        for name, bindings in metrics.items():
+            if len(bindings) != 1 or bindings[0]["function"] != "sum":
+                raise ManifestError(f"{name}: expected one SUM binding")
+            sources.update((bindings[0]["source"], bindings[0]["grain"]))
+        if len(sources) != 1:
+            raise ManifestError("SUM bindings require a single source and matching grain")
+    elif category == "portable-sql":
         _portable_sql_assertions(data)
     elif category == "sources":
         _strings(data["sources"], "sources")
@@ -469,33 +510,7 @@ def load_manifest(path: Path, root: Path) -> Manifest:
         _keys(expectations, {"version", "metrics"}, set(), str(path))
         if type(expectations["version"]) is not int or expectations["version"] != 1:
             raise ManifestError(f"{name}: unsupported binding expectations version")
-        metrics = expectations["metrics"]
-        if not isinstance(metrics, dict) or not metrics:
-            raise ManifestError(f"{name}: expected non-empty metric binding assertions")
-        for metric, bindings in metrics.items():
-            _name(metric)
-            if not isinstance(bindings, list) or not bindings:
-                raise ManifestError(f"{name}.{metric}: expected non-empty binding list")
-            for binding in bindings:
-                _keys(binding, {"function", "source", "column", "grain"}, set(), metric)
-                if any(
-                    not isinstance(value, str) or not value
-                    for value in binding.values()
-                ):
-                    raise ManifestError(
-                        f"{metric}: binding values must be non-empty strings"
-                    )
-                if binding["function"] not in {
-                    "sum",
-                    "avg",
-                    "min",
-                    "max",
-                    "count",
-                    "count_distinct",
-                }:
-                    raise ManifestError(
-                        f"{metric}: unsupported binding aggregate function"
-                    )
+        metrics = _binding_assertions(expectations, name)
         regressions[name] = BindingRegression(source, fixture, via, path, metrics)
     documents = {}
     entries = data.get("document_regressions", {})
@@ -504,11 +519,16 @@ def load_manifest(path: Path, root: Path) -> Manifest:
     for name, entry in entries.items():
         _name(name)
         _keys(entry, {"category", "input", "targets", "expectations"}, set(), name)
-        if entry["category"] not in ("dialect", "keys", "sources", "portable-sql"):
+        if entry["category"] not in ("dialect", "keys", "sources", "portable-sql", "bindings"):
             raise ManifestError(f"{name}: unsupported document regression category")
         _strings(entry["targets"], name)
         if set(entry["targets"]) - converters.keys():
             raise ManifestError(f"{name}: target converter is not registered")
+        if entry["category"] == "bindings" and any(
+            converters[target].native_format not in ("thoughtspot", "dbt")
+            for target in entry["targets"]
+        ):
+            raise ManifestError(f"{name}: bindings require ThoughtSpot or dbt targets")
         input_path, expectations = (
             _path(root, entry[key]) for key in ("input", "expectations")
         )

@@ -27,6 +27,7 @@ import yaml
 from sqlglot import exp
 from sqlglot.errors import SqlglotError
 
+from . import sum_bindings
 from .manifest import ManifestError, UniqueLoader
 
 _DIALECTS = {
@@ -130,6 +131,8 @@ def _expression(sql, dialect, dataset, metric, *, require_qualifier=False):
 
 
 def check_document(data, category, oracle, *, input_stage=False, native_dialect=None):
+    if category == "bindings":
+        return check_sum_bindings(data, oracle)
     if category == "portable-sql":
         return _check_portable_sql(
             data, oracle, input_stage=input_stage, native_dialect=native_dialect
@@ -409,6 +412,56 @@ def _native_documents(path, native_format):
         )
 
 
+def _dbt_relation_parts(model, checks):
+    relation = model["node_relation"]
+    raw = [
+        relation.get(key)
+        for key in ("database", "schema_name", "alias")
+    ]
+    source = relation.get("relation_name") or ".".join(
+        value for value in raw if value
+    )
+    parts = table_parts(source)
+    expected_slots = [None] * (3 - len(parts)) + parts
+    for key, value, wanted in zip(
+        ("database", "schema_name", "alias"), raw, expected_slots
+    ):
+        try:
+            if value is None or value == "":
+                atom = None
+            else:
+                table = _table(value)
+                if (
+                    table.args.get("alias")
+                    or len(table.parts) != 1
+                    or not isinstance(table.parts[0], exp.Identifier)
+                ):
+                    raise ValueError(
+                        "native catalog/schema/table slot is not one identifier"
+                    )
+                part = table.parts[0]
+                atom = (
+                    part.name
+                    if part.args.get("quoted")
+                    else part.name.lower()
+                )
+            _check(
+                checks,
+                f"semantic_models.{model['name']}.node_relation.{key}",
+                wanted,
+                atom,
+            )
+        except (ValueError, SqlglotError) as error:
+            _check(
+                checks,
+                f"semantic_models.{model['name']}.node_relation.{key}",
+                wanted,
+                value,
+                str(error),
+            )
+    return parts
+
+
 def check_native_sources(path: Path, native_format, oracle):
     checks, actual = [], []
     try:
@@ -434,53 +487,7 @@ def check_native_sources(path: Path, native_format, oracle):
                 actual += list(walk(data))
             elif native_format == "dbt":
                 for model in data.get("semantic_models") or []:
-                    relation = model["node_relation"]
-                    raw = [
-                        relation.get(key)
-                        for key in ("database", "schema_name", "alias")
-                    ]
-                    source = relation.get("relation_name") or ".".join(
-                        value for value in raw if value
-                    )
-                    parts = table_parts(source)
-                    actual.append(parts)
-                    expected_slots = [None] * (3 - len(parts)) + parts
-                    for key, value, wanted in zip(
-                        ("database", "schema_name", "alias"), raw, expected_slots
-                    ):
-                        try:
-                            if value is None or value == "":
-                                atom = None
-                            else:
-                                table = _table(value)
-                                if (
-                                    table.args.get("alias")
-                                    or len(table.parts) != 1
-                                    or not isinstance(table.parts[0], exp.Identifier)
-                                ):
-                                    raise ValueError(
-                                        "native catalog/schema/table slot is not one identifier"
-                                    )
-                                part = table.parts[0]
-                                atom = (
-                                    part.name
-                                    if part.args.get("quoted")
-                                    else part.name.lower()
-                                )
-                            _check(
-                                checks,
-                                f"semantic_models.{model['name']}.node_relation.{key}",
-                                wanted,
-                                atom,
-                            )
-                        except (ValueError, SqlglotError) as error:
-                            _check(
-                                checks,
-                                f"semantic_models.{model['name']}.node_relation.{key}",
-                                wanted,
-                                value,
-                                str(error),
-                            )
+                    actual.append(_dbt_relation_parts(model, checks))
             else:
                 raise ValueError(f"unsupported native source format: {native_format}")
         _check(checks, "native.sources", expected, sorted(actual))
@@ -495,4 +502,45 @@ def check_native_sources(path: Path, native_format, oracle):
         SqlglotError,
     ) as error:
         _check(checks, "native.sources", oracle["sources"], actual, str(error))
+    return _result(checks)
+
+
+def check_sum_bindings(data, oracle, native_format=None):
+    """Check each metric against the same oracle at all three stages."""
+    checks = []
+    expected = oracle["metrics"]
+    try:
+        if native_format is None:
+            source, bindings = sum_bindings.ossie(data)
+            parts = table_parts(source)
+        elif native_format == "dbt":
+            (manifest,) = _native_documents(data, native_format)
+            model, bindings = sum_bindings.dbt(manifest)
+            parts = _dbt_relation_parts(model, checks)
+        elif native_format == "thoughtspot":
+            parts, bindings = sum_bindings.thoughtspot(data)
+        else:
+            raise ValueError(f"unsupported binding format: {native_format}")
+        if any("." in part for part in parts):
+            raise ValueError("expected simple source identifiers")
+        source = ".".join(parts)
+        _check(checks, "metrics.names", sorted(expected), sorted(bindings))
+        for name, items in expected.items():
+            actual = []
+            if name in bindings:
+                function, column = bindings[name]
+                actual.append(
+                    {"function": function, "source": source, "column": column, "grain": source}
+                )
+            _check(checks, f"metrics.{name}.bindings", items, actual)
+    except (
+        OSError,
+        ValueError,
+        KeyError,
+        TypeError,
+        AttributeError,
+        yaml.YAMLError,
+        SqlglotError,
+    ) as error:
+        _check(checks, "metrics.bindings", expected, None, str(error))
     return _result(checks)

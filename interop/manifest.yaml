@@ -297,6 +297,26 @@ converters:
       finance: wisdom-semantic-view/tests/fixtures/finance/snowflake/cfo_cockpit.before.yaml
 regressions: {}
 document_regressions:
+  bindings-distinct:
+    category: bindings
+    input: interop/fixtures/contracts/bindings/distinct.yaml
+    targets: [thoughtspot, dbt]
+    expectations: interop/fixtures/contracts/bindings/expectations.yaml
+  bindings-shared-title:
+    category: bindings
+    input: interop/fixtures/contracts/bindings/shared-title.yaml
+    targets: [thoughtspot, dbt]
+    expectations: interop/fixtures/contracts/bindings/expectations.yaml
+  bindings-shared-label:
+    category: bindings
+    input: interop/fixtures/contracts/bindings/shared-label.yaml
+    targets: [thoughtspot, dbt]
+    expectations: interop/fixtures/contracts/bindings/expectations.yaml
+  bindings-reversed:
+    category: bindings
+    input: interop/fixtures/contracts/bindings/reversed.yaml
+    targets: [thoughtspot, dbt]
+    expectations: interop/fixtures/contracts/bindings/expectations.yaml
   dialect-databricks-only:
     category: dialect
     input: interop/fixtures/contracts/dialect-databricks-only/input.yaml
