@@ -369,18 +369,18 @@ class OssieToRelationalAIConverter:
         if om.referent_mappings:
             kwargs = OssieToRelationalAIConverter._build_entity_kwargs(om.referent_mappings, ontology)
         elif om.expression is not None:
-            scheme = reasoner.ref_scheme(osi_concept)
-            if not scheme:
+            identifiers = reasoner.identifiers(osi_concept)
+            if not identifiers:
                 raise ValueError(
                     f"Concept '{osi_concept.name}' has no reference scheme; "
                     "cannot map a bare expression without referent_mappings."
                 )
-            if len(scheme) != 1:
+            if len(identifiers) != 1 or identifiers[0].compound:
                 raise ValueError(
                     f"Concept '{osi_concept.name}' has a composite reference scheme; "
                     "use referent_mappings instead of a bare expression."
                 )
-            id_rel = scheme[0]
+            id_rel = identifiers[0].relationships[0]
             kwargs = {id_rel.name: OssieToRelationalAIConverter._render_expression(om.expression, ontology)}
         else:
             kwargs = {}
@@ -484,12 +484,12 @@ class OssieToRelationalAIConverter:
                 # For entity targets with a single-element ref scheme, build an
                 # explicit child binding so grandchildren are scoped to that entity.
                 target_osi = lm.relationship.last_role.player
-                scheme = reasoner.ref_scheme(target_osi)
-                if scheme and len(scheme) == 1:
+                identifiers = reasoner.identifiers(target_osi)
+                if len(identifiers) == 1 and not identifiers[0].compound:
                     target_pyrel = OssieToRelationalAIConverter._concept(ontology, target_osi.name)
                     stype = OssieToRelationalAIConverter._concept(ontology, om.concept.name) if om.concept is not None else None
                     key_value = OssieToRelationalAIConverter._render_expression(om.expression, ontology)
-                    child_binding = ontology.EntityBinding(target_pyrel, stype=stype, **{scheme[0].name: key_value})
+                    child_binding = ontology.EntityBinding(target_pyrel, stype=stype, **{identifiers[0].relationships[0].name: key_value})
                 else:
                     child_binding = entity_binding
             else:

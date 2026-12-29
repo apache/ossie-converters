@@ -31,6 +31,7 @@ from typing import Optional
 from relationalai.util.naming import NameCache
 import relationalai.semantics as pyrel
 from relationalai.semantics import not_
+from relationalai.semantics.std import math
 from relationalai.semantics.frontend.base import Ref, Concept as RAIConcept, CoreConcepts, Chain, \
     Relationship as RAIRelationship
 
@@ -51,6 +52,7 @@ from ossie.ontology.expr.formula.model import (
     ConceptRefHandle,
     RelationshipRefHandle,
     FactRef,
+    FunctionCall,
     LiteralHandle,
     Negation,
     AggExpr,
@@ -58,7 +60,7 @@ from ossie.ontology.expr.formula.model import (
 )
 from ossie.ontology.expr.formula.visitor import GenericFormulaConverter
 from ossie.ontology.expr import Node
-from ossie.ontology.expr.common import AggMethod as ModelAggMethod
+from ossie.ontology.expr.common import AggMethod as ModelAggMethod, ScalarFunction
 from ossie.ontology.expr.model import Expression, BinOp
 from ossie.ontology.model import OntologyComponent, Concept, Relationship, Role
 
@@ -73,6 +75,26 @@ SEMANTIC_MODEL_TO_PYREL_AGG = {
     ModelAggMethod.AVG: pyrel.avg,
     ModelAggMethod.COUNT: pyrel.count,
 }
+
+# The core spec's Basic Math functions, resolved the same way. MOD is
+# `remainder`, whose result takes the sign of the dividend as SQL's does;
+# `math.modulo` takes the sign of the divisor. TRUNC has no pyrel builtin.
+SCALAR_FUNCTION_TO_PYREL = {
+    ScalarFunction.ABS: math.abs,
+    ScalarFunction.CEIL: math.ceil,
+    ScalarFunction.FLOOR: math.floor,
+    ScalarFunction.MOD: math.remainder,
+    ScalarFunction.ROUND: math.round,
+    ScalarFunction.SIGN: math.sign,
+}
+
+
+def _apply_function(function: ScalarFunction, args: list):
+    pyrel_function = SCALAR_FUNCTION_TO_PYREL.get(function)
+    if pyrel_function is None:
+        raise NotImplementedError(f"{function.value} is not yet supported: PyRel has no equivalent")
+    return pyrel_function(*args)
+
 
 class FormulaConverter(GenericFormulaConverter):
     """FormulaConverter — generates PyRel rules from a Formula."""
@@ -122,13 +144,11 @@ class FormulaConverter(GenericFormulaConverter):
                 return pyrel_concept(subc)
             else:
                 identifiers = {}
-                # `ref_scheme` returns None for a concept with no identifier
-                # of its own and no supertype to inherit one from — which is
-                # exactly this branch, since `extends` was falsy above. The old
-                # guard re-tested `isinstance(..., Concept)`, already true here,
-                # so the None case reached `for ... in None`.
-                for idt in (self._reasoner.ref_scheme(formula_parent) or ()):
-                    identifiers[idt.name] = self._role_var(idt.last_role)
+                # `extends` was falsy above, so this is at most the concept's
+                # own identifier, and empty when it declares none.
+                for identifier in self._reasoner.identifiers(formula_parent):
+                    for rel in identifier.relationships:
+                        identifiers[rel.name] = self._role_var(rel.last_role)
                 return pyrel_concept.new(**identifiers)
         else:
             if isinstance(formula_parent, Relationship):
@@ -168,7 +188,7 @@ class FormulaConverter(GenericFormulaConverter):
 
     def visit_relationshiprefhandle(self, node: RelationshipRefHandle, parent: Optional[Node]):
         rel = node._relationship
-        if self._target_var and parent and isinstance(parent, Expression):
+        if self._target_var and parent and isinstance(parent, (Expression, FunctionCall)):
             rel_args = []
             for r in rel.roles[:-1]:
                 rel_args.append(self._role_var(r))
@@ -214,6 +234,10 @@ class FormulaConverter(GenericFormulaConverter):
         if target is pyrel_left or target is pyrel_right:
             return pyrel_expr
         return target == pyrel_expr
+
+    def visit_functioncall(self, node: FunctionCall, parent: Optional[Node]):
+        pyrel_expr = _apply_function(node.function(), [arg.accept(self, node) for arg in node.args()])
+        return self._target_var[0].accept(self) == pyrel_expr if self._target_var and not parent else pyrel_expr
 
     def visit_aggexpr(self, node: AggExpr, parent: Optional[Node]):
         pyrel_vars = [var.accept(self, node) for var in node._var_seq]
@@ -372,6 +396,9 @@ class MappingFormulaConverter(GenericFormulaConverter):
         right = node._args[1].accept(self, node)
         return self._apply_operator(left, node._op, right)
 
+    def visit_functioncall(self, node: FunctionCall, parent):
+        return _apply_function(node.function(), [arg.accept(self, node) for arg in node.args()])
+
     def visit_aggexpr(self, node: AggExpr, parent):
         pyrel_vars = [v.accept(self, node) for v in node._var_seq]
         pyrel_agg_fn = SEMANTIC_MODEL_TO_PYREL_AGG[ModelAggMethod(node._method._val)]
@@ -402,7 +429,7 @@ class MappingFormulaConverter(GenericFormulaConverter):
             concept = self._ontology.lookup_concept(name)
             assert concept is not None, f"Value type '{name}' has no concept in the converted ontology"
             return concept(node._args[0].accept(self, node))
-        raise ValueError("Function/apply expressions are not allowed in mapping expressions.")
+        raise ValueError("Relationship or concept applications are not allowed in mapping expressions.")
 
     def visit_negation(self, node: Negation, parent):
         return not_(node._arg.accept(self, parent))

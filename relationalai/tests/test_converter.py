@@ -270,7 +270,7 @@ def test_bare_expression_mappings_resolve_the_ref_scheme(behaviours_dir: Path):
 
     A mapping may give a bare `expression` instead of `referent_mappings`, and a
     derived concept may extend nothing. In both shapes the converter knows the
-    value but not what to call it, so it asks `ref_scheme` for the identifying
+    value but not what to call it, so it asks `identifiers` for the identifying
     relationship and uses its name as the keyword of `Concept.new(...)`:
 
       * `_build_entity_binding` — Store mapped by expression alone;
@@ -321,6 +321,74 @@ def test_bare_expression_mappings_resolve_the_ref_scheme(behaviours_dir: Path):
     assert any("LargeSale.new(nr=" in rule for rule in defined), (
         f"expected LargeSale to be created with its identifier, got: {defined}"
     )
+
+
+def test_a_bare_expression_cannot_key_an_entity_with_several_identifiers(behaviours_dir: Path, tmp_path: Path):
+    """An own key plus an inherited one needs two columns, so one is refused."""
+    text = (behaviours_dir / "ref_scheme.yaml").read_text()
+    store = "- name: Store\n  type: EntityType\n"
+    assert text.count(store) == 1
+    site = (
+        "- name: Site\n  type: EntityType\n  identify_by: [code]\n  relationships:\n"
+        "  - name: code\n    roles:\n    - concept: StoreNr\n"
+        "    verbalizes: ['{Site} has {StoreNr}']\n    multiplicity: OneToOne\n"
+    )
+    path = tmp_path / "two_identifiers.yaml"
+    path.write_text(text.replace(store, f"{site}{store}  extends: [Site]\n"))
+    pyrel.Model.all_models.clear()
+    ontology = OssieParser().parse(path)
+
+    with pytest.raises(ValueError, match="'Store' has a composite reference scheme"):
+        OssieToRelationalAIConverter.convert(ontology, table_provider=declared_table)
+
+
+# ---------------------------------------------------------------------------
+# Math functions
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize(
+    ("body", "expected"),
+    [
+        ("c == Code(ABS(x))", "abs("),
+        ("c == Code(CEILING(x))", "ceil("),
+        ("c == Code(FLOOR(x))", "floor("),
+        ("c == Code(MOD(x, 2))", "remainder("),
+        ("c == Code(ROUND(x, 0))", "_round_scale("),
+        ("c == Code(SIGN(x))", "sign("),
+    ],
+)
+def test_a_math_function_in_a_rule_becomes_its_pyrel_builtin(behaviours_dir: Path, tmp_path: Path, body, expected):
+    """MOD is `remainder`: like SQL's, it takes the sign of the dividend."""
+    path = _derived_identifier_with_body(behaviours_dir, tmp_path, f"Legacy.legacyCode(x) AND {body}")
+    pyrel.Model.all_models.clear()
+    om = OssieToRelationalAIConverter.convert(OssieParser().parse(path), table_provider=declared_table)
+
+    rule, = define_rules(to_pyrel(om.base_model().to_metamodel()))
+    assert expected in rule
+
+
+def test_trunc_is_rejected_rather_than_approximated(behaviours_dir: Path, tmp_path: Path):
+    path = _derived_identifier_with_body(
+        behaviours_dir, tmp_path, "Legacy.legacyCode(x) AND c == Code(TRUNC(x, 0))"
+    )
+    ontology = OssieParser().parse(path)
+    pyrel.Model.all_models.clear()
+
+    with pytest.raises(NotImplementedError, match="TRUNC is not yet supported"):
+        OssieToRelationalAIConverter.convert(ontology, table_provider=declared_table)
+
+
+def test_a_math_function_in_a_mapping_reads_its_column(behaviours_dir: Path, tmp_path: Path):
+    text = (behaviours_dir / "ref_scheme.yaml").read_text()
+    original = "expression: SALES.amount\n"
+    assert text.count(original) == 1
+    path = tmp_path / "mapping_function.yaml"
+    path.write_text(text.replace(original, "expression: ABS(SALES.amount)\n"))
+    pyrel.Model.all_models.clear()
+    om = OssieToRelationalAIConverter.convert(OssieParser().parse(path), table_provider=declared_table)
+
+    rules = define_rules(to_pyrel(om.base_model().to_metamodel()))
+    assert any("abs(" in rule and ".amount(" in rule for rule in rules), rules
 
 
 def test_a_value_type_wrapper_casts_the_column(behaviours_dir: Path):
