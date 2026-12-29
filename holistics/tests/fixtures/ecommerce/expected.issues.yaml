@@ -29,6 +29,22 @@
     tell it from a table reference
   object_ref: ecommerce_users
   remedy: materialise the query as a table in Holistics before converting
+- code: HOLISTICS_SIBLING_INLINED
+  severity: INFO
+  message: >-
+    the body references another dimension, which an Ossie field cannot, so that dimension's body is
+    inlined: 'extract(year from age({{ birth_date }}))' became 'extract(year from age(birth_date))'.
+    The AML body is stashed and written back while the expression is unchanged
+  object_ref: ecommerce_users.age
+  remedy: none needed; edit the referenced dimension in AML, not the inlined copy
+- code: HOLISTICS_SIBLING_INLINED
+  severity: INFO
+  message: >-
+    the body references another dimension, which an Ossie field cannot, so that dimension's body is
+    inlined: 'FLOOR({{ age }} / 10)' became 'FLOOR((extract(year from age(birth_date))) / 10)'. The
+    AML body is stashed and written back while the expression is unchanged
+  object_ref: ecommerce_users.age_bucket
+  remedy: none needed; edit the referenced dimension in AML, not the inlined copy
 - code: HOLISTICS_PARAM_DROPPED
   severity: WARNING
   message: >-

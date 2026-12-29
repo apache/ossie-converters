@@ -37,6 +37,7 @@ without it. CI installs it, so they do not skip there.
 """
 from __future__ import annotations
 
+import copy
 import json
 import re
 import shutil
@@ -113,8 +114,65 @@ def test_the_forward_direction_reports_the_losses_it_declares():
         aml_to_ossie.ISSUE_QUERY_SOURCE,
         aml_to_ossie.ISSUE_UNRESOLVED_QUERY,
         aml_to_ossie.ISSUE_RELATIONSHIP_FILTER,
+        aml_to_ossie.ISSUE_SIBLING_INLINED,
         aml_to_ossie.ISSUE_UNSUPPORTED_RELATIONSHIP,
     }
+
+
+def _field_body(model: dict, dataset: str, field: str) -> str:
+    fields = next(d for d in model["datasets"] if d["name"] == dataset)["fields"]
+    return next(f for f in fields if f["name"] == field)["expression"]["nonportable_dialects"][0]["expression"]
+
+
+def test_a_dimension_body_inlines_the_sibling_dimensions_it_references():
+    """An Ossie field cannot refer to another field (spec.md, Name Resolution).
+
+    Holistics compiles `{{ field }}` by pasting in that dimension's body, so the
+    forward path inlines it the same way, in parentheses when it is more than a
+    name. A measure body still references the field, since a metric refers to
+    fields.
+    """
+    _, result = snapshots.forward()
+    assert _field_body(result.model, "ecommerce_users", "age") == "extract(year from age(birth_date))"
+    assert _field_body(result.model, "ecommerce_users", "age_bucket") == (
+        "FLOOR((extract(year from age(birth_date))) / 10)"
+    )
+    metrics = {m["name"]: m["expression"]["nonportable_dialects"][0]["expression"] for m in result.model["metrics"]}
+    assert metrics["ecommerce_orders__last_created_at"] == "MAX(ecommerce_orders.created_at)"
+
+
+def test_no_field_expression_is_qualified_with_a_dataset():
+    """A field expression names its own source columns unqualified.
+
+    apache/ossie#877 reports a dataset name used as a qualifier in a field
+    expression, because the pair resolves in neither namespace (#459).
+    """
+    _, result = snapshots.forward()
+    datasets = {dataset["name"] for dataset in result.model["datasets"]}
+    qualified = [
+        f"{dataset['name']}.{field['name']}: {entry['expression']}"
+        for dataset in result.model["datasets"]
+        for field in dataset.get("fields") or []
+        for entry in field["expression"]["nonportable_dialects"]
+        if entry["dialect"] not in sqlrefs.NOT_SQL
+        and any(column.table in datasets for column in sqlrefs.columns(entry["expression"], entry["dialect"]))
+    ]
+    assert qualified == []
+
+
+def test_an_inlined_body_is_written_back_only_while_it_is_unchanged():
+    _, forward_result = snapshots.forward()
+    unchanged = dict(ossie_to_aml.convert(forward_result.model, snapshots.SQL_DIALECT).files)
+    assert "definition: @sql FLOOR({{ age }} / 10);;" in unchanged["ecommerce_users.model.aml"]
+
+    # An edit made in Ossie wins over the stashed AML body.
+    model = copy.deepcopy(forward_result.model)
+    users = next(d for d in model["datasets"] if d["name"] == "ecommerce_users")
+    bucket = next(f for f in users["fields"] if f["name"] == "age_bucket")
+    bucket["expression"]["nonportable_dialects"][0]["expression"] = "FLOOR((extract(year from age(birth_date))) / 5)"
+    edited = dict(ossie_to_aml.convert(model, snapshots.SQL_DIALECT).files)["ecommerce_users.model.aml"]
+    assert "{{ age }}" not in edited
+    assert "/ 5)" in edited
 
 
 def test_cli_reports_unresolved_ecommerce_query_as_an_error(tmp_path):
