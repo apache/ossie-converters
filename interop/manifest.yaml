@@ -19,6 +19,7 @@ version: 1
 canonical:
   tpcds: ossie/examples/tpcds_semantic_model.yaml
   flights: ossie/examples/flights.semantic_model.yaml
+  semantido-star: semantido/tests/fixtures/trading_star/trading_star.ossie.yaml
 converters:
   ataccama:
     cwd: ataccama

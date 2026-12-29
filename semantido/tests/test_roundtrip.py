@@ -140,7 +140,7 @@ def test_generated_module_executes_and_resyncs():
     assert layer.concept_registry.concepts["figi"].grain == "listing"
 
 
-def test_physical_column_names_survive_as_ansi_identifiers():
+def test_physical_column_names_survive_as_portable_sql():
     expected = {
         "id": "id",
         "order_count": "order_count",
@@ -151,6 +151,9 @@ def test_physical_column_names_survive_as_ansi_identifiers():
         "x$1": '"x$1"',
         "current_date": '"current_date"',
         "order": '"order"',
+        "values": '"values"',
+        "window": '"window"',
+        "qualify": '"qualify"',
         "GrossWeight": '"GrossWeight"',
         "grossweight": "grossweight",
         "gross.weight": '"gross.weight"',
@@ -168,7 +171,7 @@ def test_physical_column_names_survive_as_ansi_identifiers():
     layer = semantic_layer.SemanticLayer(tables={table.name: table})
     document = semantic_layer_to_ossie(layer, model_name="shipping").output
     fields = document.datasets[0].fields
-    assert {f.name: f.expression.nonportable_dialects[0].expression for f in fields} == expected
+    assert {f.name: f.expression.sql for f in fields} == expected
     result = ossie_to_semantido_source(document)
     assert not any(i.issue_type == ConverterIssueType.NON_ANSI_EXPRESSION_DROPPED for i in result.issues)
     namespace = {}

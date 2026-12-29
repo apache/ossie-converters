@@ -43,6 +43,7 @@ from ossie import (
     OssieField,
     OssieSemanticModel,
 )
+from semantido.exporters.ossie_exporter import DEFAULT_AUDIT_PATTERN
 from semantido.generators.semantic_layer import PrivacyLevel, TimeGrain
 
 from ossie_semantido.constants import VENDOR_NAME
@@ -69,6 +70,7 @@ _TYPE_MAP = {
     "TIME": "Time",
     "DATETIME": "DateTime",
     "TIMESTAMP": "DateTime",
+    "INTERVAL": "Interval",
     "BOOLEAN": "Boolean",
     "BOOL": "Boolean",
 }
@@ -100,6 +102,7 @@ _SA_BASE_TYPES = [
     "Double",
     "Float",
     "Integer",
+    "Interval",
     "Numeric",
     "SmallInteger",
     "String",
@@ -272,6 +275,9 @@ def _sqlalchemy_type(field: OssieField, issues: List[ConverterIssue]) -> str:
     # semantido -> Ossie -> semantido round-trip keeps the original type.
     data_type = _vendor_payload(field).get("data_type", "")
     base = data_type.split("(")[0].strip().upper()
+    if base == "DATETIME" and field.datatype is None:
+        # How semantido reports an Interval; its DateTime columns are TIMESTAMP.
+        return "Interval"
     if base in _TYPE_MAP:
         return _TYPE_MAP[base]
     # No usable vendor type: fall back to the portable Ossie datatype so a
@@ -434,6 +440,17 @@ def _emit_dataset(
             lines.append(
                 f"    {attr}_sample_values = {[str(e) for e in field_ctx.examples]!r}"
             )
+        if (
+            field.dimension
+            and field.dimension.is_time
+            and field.name != payload.get("time_dimension")
+            and (
+                sa_type not in ("Date", "DateTime")
+                or DEFAULT_AUDIT_PATTERN.search(field.name)
+            )
+        ):
+            # Written only where semantido would not infer the time role itself.
+            lines.append(f"    {attr}_is_time_dimension = True")
         if field_payload.get("time_grain"):
             grain = field_payload["time_grain"].upper()
             if grain in _TIME_GRAINS:

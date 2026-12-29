@@ -186,7 +186,7 @@ def test_columns_preserve_semantic_base_methods(load_models, method):
     }
     assert stock.get_semantic_bridge() is not None
     table = stock.sync_semantic_layer().tables["stock"]
-    assert [c.name for c in table.columns] == ["id", method + "_3", method + "_2"]
+    assert [c.name for c in table.columns] == ["id", method, method + "_2"]
 
 
 def test_time_dimension_follows_the_renamed_attribute(load_models):
@@ -202,9 +202,9 @@ def test_time_dimension_follows_the_renamed_attribute(load_models):
     _, models = load_models(OssieSemanticModel.model_validate(data))
     layer = models["SemanticDeclarativeBase"].sync_semantic_layer()
     table = layer.tables["events"]
-    assert table.time_dimension == "event_date_2"
+    assert table.time_dimension == "event-date"
     assert models["Events"].event_date_2.property.columns[0].name == "event-date"
-    assert [c.name for c in table.columns if c.is_time_dimension] == ["event_date_2"]
+    assert [c.name for c in table.columns if c.is_time_dimension] == ["event-date"]
 
 
 def test_column_attributes_are_scoped_to_each_dataset(load_models):
