@@ -15,10 +15,10 @@
 # specific language governing permissions and limitations
 # under the License.
 
-"""Exported metrics also carry ``OSSIE_SQL_2026`` where it has a form.
+"""Exported metrics also carry the portable ``sql`` (``OSSIE_SQL_2026``) where it has a form.
 
-Each Ossie metric keeps its ``ANSI_SQL`` expression and gains one in Apache
-Ossie's own expression language, rendered in that language's forms and checked
+Each Ossie metric keeps its ``ANSI_SQL`` expression and gains a top-level ``sql`` in
+Apache Ossie's own expression language, rendered in that language's forms and checked
 node by node against the subset ``core-spec/expression_language.md`` defines.
 A metric with no such form keeps ``ANSI_SQL`` only.
 """
@@ -82,50 +82,57 @@ _OBML: dict[str, Any] = {
 }
 
 
+def _forms(metric: dict[str, Any]) -> dict[str, str]:
+    """A metric's expression forms: each dialect entry by its tag, and the portable ``sql``."""
+    expression = metric["expression"]
+    forms = {d["dialect"]: d["expression"] for d in expression.get("nonportable_dialects") or []}
+    if "sql" in expression:
+        forms["sql"] = expression["sql"]
+    return forms
+
+
 def _dialects() -> dict[str, dict[str, str]]:
     ossie = conv.OBMLtoOssie(copy.deepcopy(_OBML), "sales").convert()
-    return {
-        m["name"]: {d["dialect"]: d["expression"] for d in m["expression"]["nonportable_dialects"]}
-        for m in ossie["metrics"]
-    }
+    return {m["name"]: _forms(m) for m in ossie["metrics"]}
 
 
 class TestBothDialects:
     def test_plain_measure_carries_both(self) -> None:
         revenue = _dialects()["Revenue"]
-        assert list(revenue) == ["ANSI_SQL", "OSSIE_SQL_2026"]
-        assert revenue["OSSIE_SQL_2026"] == revenue["ANSI_SQL"] == "SUM(Orders.Amount)"
+        # The portable form is the top-level `sql`, not an OSSIE_SQL_2026 entry.
+        assert list(revenue) == ["ANSI_SQL", "sql"]
+        assert revenue["sql"] == revenue["ANSI_SQL"] == "SUM(Orders.Amount)"
 
     def test_substring_filters_use_the_language_functions(self) -> None:
         d = _dialects()
         assert "ESCAPE" in d["Discounted"]["ANSI_SQL"]
-        assert d["Discounted"]["OSSIE_SQL_2026"] == (
+        assert d["Discounted"]["sql"] == (
             "SUM(CASE WHEN CONTAINS(Orders.Status, '50%') THEN Orders.Amount END)"
         )
-        assert "STARTSWITH(Orders.Status, 'web_')" in d["Prefixed"]["OSSIE_SQL_2026"]
-        assert "NOT CONTAINS(Orders.Status, 'void')" in d["Not Void"]["OSSIE_SQL_2026"]
+        assert "STARTSWITH(Orders.Status, 'web_')" in d["Prefixed"]["sql"]
+        assert "NOT CONTAINS(Orders.Status, 'void')" in d["Not Void"]["sql"]
 
     def test_like_is_kept(self) -> None:
         d = _dialects()["Pattern"]
-        assert d["ANSI_SQL"] == d["OSSIE_SQL_2026"]
-        assert "Orders.Status LIKE 'VOID%'" in d["OSSIE_SQL_2026"]
+        assert d["ANSI_SQL"] == d["sql"]
+        assert "Orders.Status LIKE 'VOID%'" in d["sql"]
 
     def test_timestamp_literal_is_a_cast(self) -> None:
         d = _dialects()["Since"]
         assert "TIMESTAMP '2024-01-01 00:00:00'" in d["ANSI_SQL"]
-        assert "CAST('2024-01-01 00:00:00' AS TIMESTAMP)" in d["OSSIE_SQL_2026"]
+        assert "CAST('2024-01-01 00:00:00' AS TIMESTAMP)" in d["sql"]
 
     def test_metric_over_measures_carries_both(self) -> None:
         share = _dialects()["Share"]
-        assert share["OSSIE_SQL_2026"] == (
+        assert share["sql"] == (
             "SUM(CASE WHEN CONTAINS(Orders.Status, '50%') THEN Orders.Amount END) "
             "/ SUM(Orders.Amount) * 100"
         )
 
     def test_every_ossie_expression_is_inside_the_subset(self) -> None:
         for name, dialects in _dialects().items():
-            if "OSSIE_SQL_2026" in dialects:
-                assert subset_violations(dialects["OSSIE_SQL_2026"]) == [], name
+            if "sql" in dialects:
+                assert subset_violations(dialects["sql"]) == [], name
 
 
 class TestAnsiOnly:
@@ -192,14 +199,9 @@ class TestRoundTrip:
         # ROUND is REQUIRED by the spec; dropping the tag would retag it again.
         doc = _hello_world("ROUND(SUM(sales.amount), 2)")
         back = conv.OBMLtoOssie(conv.OssietoOBML(doc).convert()).convert()
-        dialects = {
-            d["dialect"]: d["expression"]
-            for d in next(m for m in back["metrics"] if m["name"] == "total_amount")["expression"][
-                "nonportable_dialects"
-            ]
-        }
-        assert subset_violations(dialects["OSSIE_SQL_2026"]) == []
-        assert "ROUND(" in dialects["OSSIE_SQL_2026"]
+        dialects = _forms(next(m for m in back["metrics"] if m["name"] == "total_amount"))
+        assert subset_violations(dialects["sql"]) == []
+        assert "ROUND(" in dialects["sql"]
 
     @pytest.mark.parametrize(
         ("written", "exported"),
@@ -215,8 +217,7 @@ class TestRoundTrip:
     def test_imported_functions_keep_the_tag(self, written: str, exported: str | None) -> None:
         back = conv.OBMLtoOssie(conv.OssietoOBML(_hello_world(written)).convert()).convert()
         metric = next(m for m in back["metrics"] if m["name"] == "total_amount")
-        dialects = {d["dialect"]: d["expression"] for d in metric["expression"]["nonportable_dialects"]}
-        assert dialects["OSSIE_SQL_2026"] == (exported or written)
+        assert _forms(metric)["sql"] == (exported or written)
 
     @pytest.mark.parametrize(
         ("sql", "respelled"),
@@ -232,10 +233,15 @@ class TestRoundTrip:
     def test_ossie_first_metric_keeps_its_tag(self) -> None:
         doc = _hello_world("SUM(sales.amount)")
         back = conv.OBMLtoOssie(conv.OssietoOBML(doc).convert()).convert()
-        dialects = {
-            d["dialect"]: d["expression"] for d in back["metrics"][0]["expression"]["nonportable_dialects"]
-        }
-        assert dialects["OSSIE_SQL_2026"] == "SUM(sales.amount)"
+        assert _forms(back["metrics"][0])["sql"] == "SUM(sales.amount)"
+
+    def test_ossie_first_metric_written_as_sql_round_trips_to_sql(self) -> None:
+        doc = _hello_world("SUM(sales.amount)")
+        doc["metrics"][0]["expression"] = {"sql": "SUM(sales.amount)"}
+        back = conv.OBMLtoOssie(conv.OssietoOBML(doc).convert()).convert()
+        forms = _forms(back["metrics"][0])
+        assert forms["sql"] == "SUM(sales.amount)"
+        assert "OSSIE_SQL_2026" not in forms
 
 
 class TestSubsetChecker:

@@ -24,9 +24,8 @@ datasets:
   fields:
   - name: answer_date
     expression:
+      sql: ANSWERED_AT
       nonportable_dialects:
-      - dialect: OSSIE_SQL_2026
-        expression: ANSWERED_AT
       - dialect: ANSI_SQL
         expression: ANSWERED_AT
     dimension:
@@ -35,29 +34,26 @@ datasets:
     description: When the survey was answered.
   - name: score
     expression:
+      sql: SCORE
       nonportable_dialects:
-      - dialect: OSSIE_SQL_2026
-        expression: SCORE
       - dialect: ANSI_SQL
         expression: SCORE
   - name: channel
     expression:
+      sql: CHANNEL
       nonportable_dialects:
-      - dialect: OSSIE_SQL_2026
-        expression: CHANNEL
       - dialect: ANSI_SQL
         expression: CHANNEL
 metrics:
 - name: csat
   expression:
+    sql: ROUND(COUNT(CASE WHEN (customer_survey.score IN ('good', 'bad')) AND (customer_survey.answer_date
+      >= DATEADD(DAY, -30, CURRENT_TIMESTAMP())) AND (customer_survey.channel = 'store') THEN CASE WHEN
+      customer_survey.score = 'good' THEN 1 END END) * 100.0 / NULLIF(COUNT(CASE WHEN (customer_survey.score
+      IN ('good', 'bad')) AND (customer_survey.answer_date >= DATEADD(DAY, -30, CURRENT_TIMESTAMP()))
+      AND (customer_survey.channel = 'store') THEN CASE WHEN customer_survey.score IN ('good', 'bad')
+      THEN 1 END END), 0), 1)
     nonportable_dialects:
-    - dialect: OSSIE_SQL_2026
-      expression: ROUND(COUNT(CASE WHEN (customer_survey.score IN ('good', 'bad')) AND (customer_survey.answer_date
-        >= DATEADD(DAY, -30, CURRENT_TIMESTAMP())) AND (customer_survey.channel = 'store') THEN CASE WHEN
-        customer_survey.score = 'good' THEN 1 END END) * 100.0 / NULLIF(COUNT(CASE WHEN (customer_survey.score
-        IN ('good', 'bad')) AND (customer_survey.answer_date >= DATEADD(DAY, -30, CURRENT_TIMESTAMP()))
-        AND (customer_survey.channel = 'store') THEN CASE WHEN customer_survey.score IN ('good', 'bad')
-        THEN 1 END END), 0), 1)
     - dialect: ANSI_SQL
       expression: ROUND(COUNT(CASE WHEN (customer_survey.score IN ('good', 'bad')) AND (customer_survey.answer_date
         >= DATEADD(DAY, -30, CURRENT_TIMESTAMP())) AND (customer_survey.channel = 'store') THEN CASE WHEN

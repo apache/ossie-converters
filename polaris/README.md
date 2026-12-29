@@ -116,7 +116,7 @@ split older multi-model files and flatten each model before exporting.
 | `field.datatype` | Schema column type |
 | Untyped `field.dimension.is_time: true` | `timestamptz` fallback type |
 | `dataset.description` | Table property `comment` |
-| `metrics`, `relationships`, `ai_context`, computed `field.expression` | Not written (stderr warning) |
+| `metrics`, `relationships`, `ai_context`, computed `field.expression` (top-level `sql` or a dialect entry) | Not written (stderr warning) |
 
 ### Data Types
 

@@ -55,6 +55,23 @@ def _direct_field(name: str, **properties) -> dict:
     }
 
 
+@pytest.mark.parametrize("converter", [_convert_to_attribute, _convert_to_fact])
+def test_source_column_read_from_the_top_level_sql(converter):
+    """Verify a field written only as the portable sql keeps its source column."""
+    field = {"name": "store", "datatype": "String", "expression": {"sql": "SS_STORE_SL"}}
+
+    assert converter(field, "store_sales").source_column == "SS_STORE_SL"
+
+
+@pytest.mark.parametrize("converter", [_convert_to_attribute, _convert_to_fact])
+def test_ansi_sql_entry_wins_over_the_top_level_sql(converter):
+    """Verify the ANSI_SQL entry still names the source column when both are present."""
+    field = _direct_field("store", datatype="String")
+    field["expression"]["sql"] = "store_sales.store"
+
+    assert converter(field, "store_sales").source_column == "store"
+
+
 @pytest.mark.parametrize(
     ("ossie_type", "gooddata_type"),
     [

@@ -605,8 +605,8 @@ class OBMLtoOssie:
         or metric with no faithful expression is left out of the document and
         kept whole in ``self.unexported`` for the model-level extension; the
         reverse conversion restores it from there. Each expression is
-        ``ANSI_SQL``, and also ``OSSIE_SQL_2026`` where it has a form inside
-        that language (see :meth:`_add_ossie_dialect`).
+        ``ANSI_SQL``, and also the portable ``sql`` (``OSSIE_SQL_2026``) where it
+        has a form inside that language (see :meth:`_add_ossie_dialect`).
         """
         renderer = PortableRenderer(self.obml)
         ossie_renderer = PortableRenderer(self.obml, ossie=True)
@@ -644,9 +644,12 @@ class OBMLtoOssie:
         """Add the expression in ``OSSIE_SQL_2026`` when it has a form in that language.
 
         Rendered in the language's own forms, then checked node by node against
-        the subset the spec defines, so the tag is a claim another tool can rely
-        on. A measure using ``MODE``, ``LISTAGG``, an escaped pattern, or an
-        authored expression outside the subset keeps its ``ANSI_SQL`` form only.
+        the subset the spec defines, so the form is a claim another tool can rely
+        on. It is written to the expression's top-level ``sql``, the portable form
+        and the only place where the specification defines expression semantics;
+        the ``ANSI_SQL`` entry stays beside it. A measure using ``MODE``,
+        ``LISTAGG``, an escaped pattern, or an authored expression outside the
+        subset keeps its ``ANSI_SQL`` form only.
         """
         try:
             sql = render()
@@ -657,9 +660,7 @@ class OBMLtoOssie:
             # language's own may differ (STARTSWITH).
             sql = ossie_sql(sql)
         if not subset_violations(sql):
-            ossie_metric["expression"]["nonportable_dialects"].append(
-                {"dialect": "OSSIE_SQL_2026", "expression": sql}
-            )
+            ossie_metric["expression"]["sql"] = sql
 
     def _leave_out(self, kind: str, name: str, definition: dict, reason: str) -> None:
         """Keep a non-portable measure or metric for the model-level extension."""

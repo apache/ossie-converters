@@ -24,9 +24,8 @@ datasets:
   fields:
   - name: sr_returned_date
     expression:
+      sql: SR_RETURNED_DATE
       nonportable_dialects:
-      - dialect: OSSIE_SQL_2026
-        expression: SR_RETURNED_DATE
       - dialect: ANSI_SQL
         expression: SR_RETURNED_DATE
     dimension:
@@ -35,9 +34,8 @@ datasets:
     description: Day the return was filed.
   - name: store_name
     expression:
+      sql: STORE_NAME
       nonportable_dialects:
-      - dialect: OSSIE_SQL_2026
-        expression: STORE_NAME
       - dialect: ANSI_SQL
         expression: STORE_NAME
     dimension:
@@ -46,9 +44,8 @@ datasets:
     description: Store the return belongs to.
   - name: sr_return_status
     expression:
+      sql: SR_RETURN_STATUS
       nonportable_dialects:
-      - dialect: OSSIE_SQL_2026
-        expression: SR_RETURN_STATUS
       - dialect: ANSI_SQL
         expression: SR_RETURN_STATUS
     dimension:
@@ -57,18 +54,16 @@ datasets:
     description: open, closed or void.
   - name: sr_ticket_number
     expression:
+      sql: SR_TICKET_NUMBER
       nonportable_dialects:
-      - dialect: OSSIE_SQL_2026
-        expression: SR_TICKET_NUMBER
       - dialect: ANSI_SQL
         expression: SR_TICKET_NUMBER
 metrics:
 - name: open_returns
   expression:
+    sql: COUNT(DISTINCT CASE WHEN (store_returns.sr_return_status <> 'void') THEN store_returns.sr_ticket_number
+      END)
     nonportable_dialects:
-    - dialect: OSSIE_SQL_2026
-      expression: COUNT(DISTINCT CASE WHEN (store_returns.sr_return_status <> 'void') THEN store_returns.sr_ticket_number
-        END)
     - dialect: ANSI_SQL
       expression: COUNT(DISTINCT CASE WHEN (store_returns.sr_return_status <> 'void') THEN store_returns.sr_ticket_number
         END)

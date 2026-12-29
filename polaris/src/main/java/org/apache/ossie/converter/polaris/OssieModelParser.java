@@ -244,6 +244,11 @@ public class OssieModelParser {
         if (exprBlock == null) {
             return result;
         }
+        // The portable top-level sql is OSSIE_SQL_2026 by definition.
+        Object portable = exprBlock.get("sql");
+        if (portable != null) {
+            result.add(new DialectExpression("OSSIE_SQL_2026", portable.toString()));
+        }
         List<Map<String, Object>> dialects = (List<Map<String, Object>>) exprBlock.get("nonportable_dialects");
         if (dialects == null) {
             return result;

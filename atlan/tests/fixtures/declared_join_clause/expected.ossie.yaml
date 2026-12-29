@@ -24,16 +24,14 @@ datasets:
   fields:
   - name: ss_customer_sk
     expression:
+      sql: SS_CUSTOMER_SK
       nonportable_dialects:
-      - dialect: OSSIE_SQL_2026
-        expression: SS_CUSTOMER_SK
       - dialect: ANSI_SQL
         expression: SS_CUSTOMER_SK
   - name: ss_sold_date
     expression:
+      sql: SS_SOLD_DATE
       nonportable_dialects:
-      - dialect: OSSIE_SQL_2026
-        expression: SS_SOLD_DATE
       - dialect: ANSI_SQL
         expression: SS_SOLD_DATE
     dimension:
@@ -47,16 +45,14 @@ datasets:
   fields:
   - name: c_customer_sk
     expression:
+      sql: C_CUSTOMER_SK
       nonportable_dialects:
-      - dialect: OSSIE_SQL_2026
-        expression: C_CUSTOMER_SK
       - dialect: ANSI_SQL
         expression: C_CUSTOMER_SK
   - name: preferred
     expression:
+      sql: C_PREFERRED_CUST_FLAG
       nonportable_dialects:
-      - dialect: OSSIE_SQL_2026
-        expression: C_PREFERRED_CUST_FLAG
       - dialect: ANSI_SQL
         expression: C_PREFERRED_CUST_FLAG
     dimension:
@@ -65,9 +61,8 @@ datasets:
     description: Preferred customer flag.
   - name: birth_country
     expression:
+      sql: C_BIRTH_COUNTRY
       nonportable_dialects:
-      - dialect: OSSIE_SQL_2026
-        expression: C_BIRTH_COUNTRY
       - dialect: ANSI_SQL
         expression: C_BIRTH_COUNTRY
     dimension:
@@ -85,9 +80,8 @@ relationships:
 metrics:
 - name: sales_to_active_customers
   expression:
+    sql: COUNT(store_sales.*)
     nonportable_dialects:
-    - dialect: OSSIE_SQL_2026
-      expression: COUNT(store_sales.*)
     - dialect: ANSI_SQL
       expression: COUNT(store_sales.*)
   datatype: Integer

@@ -24,9 +24,8 @@ datasets:
   fields:
   - name: store
     expression:
+      sql: SR_STORE_SK
       nonportable_dialects:
-      - dialect: OSSIE_SQL_2026
-        expression: SR_STORE_SK
       - dialect: ANSI_SQL
         expression: SR_STORE_SK
     dimension:
@@ -35,9 +34,8 @@ datasets:
     description: The store the return is attributed to.
   - name: return_date
     expression:
+      sql: SR_RETURNED_DATE
       nonportable_dialects:
-      - dialect: OSSIE_SQL_2026
-        expression: SR_RETURNED_DATE
       - dialect: ANSI_SQL
         expression: SR_RETURNED_DATE
     dimension:
@@ -46,27 +44,24 @@ datasets:
     description: When the return was filed.
   - name: sr_resolved_at
     expression:
+      sql: SR_RESOLVED_AT
       nonportable_dialects:
-      - dialect: OSSIE_SQL_2026
-        expression: SR_RESOLVED_AT
       - dialect: ANSI_SQL
         expression: SR_RESOLVED_AT
   - name: sr_return_status
     expression:
+      sql: SR_RETURN_STATUS
       nonportable_dialects:
-      - dialect: OSSIE_SQL_2026
-        expression: SR_RETURN_STATUS
       - dialect: ANSI_SQL
         expression: SR_RETURN_STATUS
 metrics:
 - name: resolved_returns
   expression:
+    sql: COUNT_IF(CASE WHEN ((NOT store_returns.sr_resolved_at IS NULL OR LOWER(store_returns.sr_return_status)
+      IN ('resolved', 'closed'))) AND (COALESCE(store_returns.sr_resolved_at, store_returns.return_date)
+      >= DATEADD(DAY, -30, CURRENT_TIMESTAMP())) THEN (NOT store_returns.sr_resolved_at IS NULL OR LOWER(store_returns.sr_return_status)
+      IN ('resolved', 'closed')) END)
     nonportable_dialects:
-    - dialect: OSSIE_SQL_2026
-      expression: COUNT_IF(CASE WHEN ((NOT store_returns.sr_resolved_at IS NULL OR LOWER(store_returns.sr_return_status)
-        IN ('resolved', 'closed'))) AND (COALESCE(store_returns.sr_resolved_at, store_returns.return_date)
-        >= DATEADD(DAY, -30, CURRENT_TIMESTAMP())) THEN (NOT store_returns.sr_resolved_at IS NULL OR LOWER(store_returns.sr_return_status)
-        IN ('resolved', 'closed')) END)
     - dialect: ANSI_SQL
       expression: COUNT_IF(CASE WHEN ((NOT store_returns.sr_resolved_at IS NULL OR LOWER(store_returns.sr_return_status)
         IN ('resolved', 'closed'))) AND (COALESCE(store_returns.sr_resolved_at, store_returns.return_date)
