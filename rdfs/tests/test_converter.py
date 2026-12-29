@@ -32,8 +32,8 @@ import pytest
 from rdflib import OWL, RDF, RDFS, Graph, Namespace, URIRef
 
 from ossie.models import OssieOntologyModel
-from ossie_ontology.converter.ossie_to_spec.converter import OssieToSpecConverter
-from ossie_ontology.model import OssieOntology
+from ossie.ontology.converter.ossie_to_spec.converter import OssieToSpecConverter
+from ossie.ontology.model import OssieOntology
 
 from ossie_rdfs import OssieToRdfsConverter, RdfsToOssieConverter
 

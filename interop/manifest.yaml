@@ -166,9 +166,6 @@ converters:
     output: directory
     fixtures:
       tpcds: omni/tests/fixtures/tpcds_omni
-  ontology:
-    cwd: ontology
-    skip: Converts Ossie ontology documents rather than the core semantic-model schema; requires a separate ontology matrix.
   orionbelt:
     cwd: orionbelt
     toolchain: uv

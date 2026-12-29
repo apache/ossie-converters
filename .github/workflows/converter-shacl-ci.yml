@@ -24,16 +24,12 @@ on:
     branches: [ "main" ]
     paths:
       - 'shacl/**'
-      # Depends on ../ontology for its code and shared test specs.
-      - 'ontology/**'
       - 'ossie'
       - '.github/workflows/converter-shacl-ci.yml'
   pull_request:
     branches: [ "main" ]
     paths:
       - 'shacl/**'
-      # Depends on ../ontology for its code and shared test specs.
-      - 'ontology/**'
       - 'ossie'
       - '.github/workflows/converter-shacl-ci.yml'
 

@@ -19,7 +19,7 @@
 """OWL <-> Apache Ossie.
 
 `OssieToOwlConverter` turns an `OssieOntology` from the
-`apache-ossie-ontology` package into an OWL ontology, and
+`ossie.ontology` package of `apache-ossie` into an OWL ontology, and
 `OwlToOssieConverter` goes the other way. The translation itself is done by
 `ohi_linkml`, from the `neverblink-linkml` distribution, by way of LinkML.
 """

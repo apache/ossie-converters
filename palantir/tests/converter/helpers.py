@@ -31,7 +31,7 @@ from typing import Any, Iterable
 
 from ossie_palantir.palantir_to_ossie import PalantirToOssieConverter
 from ossie_palantir.parser import PalantirParser
-from ossie_ontology.model import ConceptMapping, DatasetField, OssieOntology
+from ossie.ontology.model import ConceptMapping, DatasetField, OssieOntology
 
 from tests.converter.builders import many_to_one, object_type, prop
 

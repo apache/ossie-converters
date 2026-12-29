@@ -39,9 +39,9 @@ keywords = [
     "Ontology",
     "RelationalAI",
 ]
-# The Ossie side (parser, formula grammar, reasoner) lives in ../ontology.
+# The Ossie side (parser, formula grammar, reasoner) is ossie.ontology in apache-ossie.
 dependencies = [
-    "apache-ossie-ontology",
+    "apache-ossie>=0.3.0.dev0",
 ]
 
 # Opt-in extra: `pip install "apache-ossie-relationalai[relationalai]"`.
@@ -62,7 +62,7 @@ repository = "https://github.com/apache/ossie-converters/"
 packages = ["src/ossie_relationalai"]
 
 [tool.uv.sources]
-apache-ossie-ontology = { path = "../ontology", editable = true }
+apache-ossie = { path = "../ossie/python", editable = true }
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
