@@ -31,6 +31,7 @@ from ossie_databricks.convert import (
     convert_ossie_model_to_databricks,
 )
 from ossie_databricks.deploy import deploy_ossie_model_to_databricks
+from ossie_databricks.flatten import flatten_ossie_dataset_to_metric_view
 from ossie_databricks.query import compile_ossie_wide_table_query
 from ossie_databricks.result import ConversionError, Result
 from ossie_databricks.wrap import wrap_metric_view_in_ossie_model
@@ -84,6 +85,12 @@ def _wrap(args: argparse.Namespace) -> Result:
     return result
 
 
+def _flatten(args: argparse.Namespace) -> Result:
+    result = flatten_ossie_dataset_to_metric_view(_read(args.input), root=args.root)
+    _write(args.output, result.value)
+    return result
+
+
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="ossie-databricks", description=__doc__.split("\n")[0])
     commands = parser.add_subparsers(dest="command", required=True)
@@ -127,6 +134,14 @@ def _parser() -> argparse.ArgumentParser:
         "Ossie model file",
     )
     sub.add_argument("--name", required=True, help="the metric view, catalog.schema.view")
+    sub = command(
+        "flatten",
+        _flatten,
+        "one metric view with many-to-one joins from a root dataset (lossy)",
+        "Ossie model file",
+        "metric view file",
+    )
+    sub.add_argument("--root", required=True, help="root dataset; fixes the grain of the view")
     sub = command(
         "compile-wide-table-query",
         _compile_wide_table_query,
