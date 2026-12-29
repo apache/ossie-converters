@@ -534,6 +534,10 @@ class _OssieSql(Dialect):
                 raise _Refused("expected a bound")
             if between != (self._curr.token_type == TokenType.AND):
                 raise _Refused("BETWEEN and AND must appear together")
+            if bound["value"] == "CURRENT ROW" and bound["side"] is not None:
+                # CURRENT ROW is the row itself; PRECEDING or FOLLOWING needs
+                # an offset before it.
+                raise _Refused("CURRENT ROW with a PRECEDING or FOLLOWING direction")
             return bound
 
         def _parse_paren(self) -> exp.Expression | None:
