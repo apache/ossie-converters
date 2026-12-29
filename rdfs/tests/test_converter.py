@@ -48,11 +48,11 @@ XSD_STRING = URIRef("http://www.w3.org/2001/XMLSchema#string")
 PEOPLE_OSSIE = """\
 version: 0.3.0.dev0
 name: People
-ontology:
-- concept: Name
+concepts:
+- name: Name
   type: ValueType
   extends: [String]
-- concept: Person
+- name: Person
   type: EntityType
   identify_by: [name]
   relationships:
@@ -63,7 +63,7 @@ ontology:
   - name: knows
     roles: [{concept: Person}]
     verbalizes: ['{Person} knows {Person}']
-- concept: Employee
+- name: Employee
   type: EntityType
   extends: [Person]
 """
@@ -142,13 +142,19 @@ def library_spec() -> OssieOntologyModel:
 
 def test_every_entity_type_becomes_a_class(flights_model: OssieOntology, flights_rdfs: Graph):
     entity_types = {
-        c.concept for c in OssieToSpecConverter.convert(flights_model).ontology
+        c.name for c in OssieToSpecConverter.convert(flights_model).concepts
         if c.type == "EntityType"
     }
     classes = set(flights_rdfs.subjects(RDF.type, RDFS.Class))
     # CancelationCode is a value type that lists its values, so it is a LinkML
-    # enum on the way: a class with the values as its instances.
-    assert classes == {FLIGHTS[name] for name in entity_types} | {FLIGHTS.CancelationCode}
+    # enum on the way: a class with the values as its instances. A relationship
+    # with several roles becomes a class of its own, named after its concept
+    # and itself.
+    assert classes == {FLIGHTS[name] for name in entity_types} | {
+        FLIGHTS.CancelationCode,
+        FLIGHTS.FlightRegistersLatitudeSeries,
+        FLIGHTS.FlightRegistersLongitudeSeries,
+    }
     assert len(set(flights_rdfs.subjects(RDF.type, FLIGHTS.CancelationCode))) == 4
 
 
@@ -224,7 +230,7 @@ def test_convert_and_convert_spec_agree(flights_model: OssieOntology):
 
 
 def _concept(spec: OssieOntologyModel, name: str):
-    return next(c for c in spec.ontology if c.concept == name)
+    return next(c for c in spec.concepts if c.name == name)
 
 
 def _relationships(spec: OssieOntologyModel, concept: str) -> dict:
@@ -232,8 +238,9 @@ def _relationships(spec: OssieOntologyModel, concept: str) -> dict:
 
 
 def test_classes_become_entity_types(library_spec: OssieOntologyModel):
-    assert {c.concept for c in library_spec.ontology} == {"Agent", "Person", "Book"}
-    assert all(c.type == "EntityType" for c in library_spec.ontology)
+    # Thing holds the property without a domain; see below.
+    assert {c.name for c in library_spec.concepts} == {"Thing", "Agent", "Person", "Book"}
+    assert all(c.type == "EntityType" for c in library_spec.concepts)
     assert _concept(library_spec, "Person").extends == ["Agent"]
     assert _concept(library_spec, "Agent").description == "Someone who can write a book."
     assert _concept(library_spec, "Book").iri == "lib:Book"
@@ -258,11 +265,25 @@ def test_properties_become_relationships_of_their_domain(library_spec: OssieOnto
     assert all(rel.multiplicity is None for rel in book.values())
 
 
-def test_property_without_a_domain_is_dropped(library_spec: OssieOntologyModel):
-    # An Ossie relationship belongs to a concept, so `lib:related` has nowhere
-    # to go.
-    names = {r.name for c in library_spec.ontology for r in c.relationships or ()}
-    assert "related" not in names
+def test_property_without_a_domain_goes_to_thing(library_spec: OssieOntologyModel):
+    # An Ossie relationship belongs to a concept, so `lib:related`, which can be
+    # used on anything, goes to an extra entity type for `owl:Thing`. Every
+    # class without a superclass of its own then extends it.
+    thing = _concept(library_spec, "Thing")
+    assert (thing.type, thing.iri) == ("EntityType", "http://www.w3.org/2002/07/owl#Thing")
+    related = _relationships(library_spec, "Thing")["related"]
+    assert [r.concept for r in related.roles] == ["Any"]
+    assert _concept(library_spec, "Agent").extends == ["Thing"]
+    assert _concept(library_spec, "Book").extends == ["Thing"]
+    assert _concept(library_spec, "Person").extends == ["Agent"]
+
+
+def test_no_thing_without_a_property_that_needs_it():
+    without_related = LIBRARY_RDFS.replace("lib:related a rdf:Property .\n", "")
+    assert without_related != LIBRARY_RDFS
+    spec = _no_warnings(RdfsToOssieConverter().convert_to_spec, without_related)
+    assert "Thing" not in {c.name for c in spec.concepts}
+    assert _concept(spec, "Agent").extends is None
 
 
 def test_what_ossie_cannot_hold_is_warned_about():
@@ -286,7 +307,7 @@ def test_spec_then_model(library_spec: OssieOntologyModel):
     # The same model as `convert`, built in two steps.
     model = RdfsToOssieConverter().to_model(library_spec)
     assert {c.name for c in model.ontology.concepts() if not c.is_builtin} == {
-        "Agent", "Person", "Book",
+        "Thing", "Agent", "Person", "Book",
     }
 
 
@@ -310,7 +331,7 @@ def test_labels_in_another_language_are_kept():
 def test_n_triples_input(library_spec: OssieOntologyModel):
     n_triples = Graph().parse(data=LIBRARY_RDFS, format="turtle").serialize(format="nt")
     from_nt = _no_warnings(RdfsToOssieConverter().convert_to_spec, n_triples)
-    assert {c.concept for c in from_nt.ontology} == {c.concept for c in library_spec.ontology}
+    assert {c.name for c in from_nt.concepts} == {c.name for c in library_spec.concepts}
 
 
 def test_ontology_name():
@@ -330,14 +351,14 @@ def test_round_trip_keeps_classes_subtypes_and_properties():
         schema_id="https://example.org/people",
     )
     back = _no_warnings(RdfsToOssieConverter().convert_to_spec, rdfs)
-    assert {c.concept for c in back.ontology} == {"Person", "Employee"}
+    assert {c.name for c in back.concepts} == {"Person", "Employee"}
     assert _concept(back, "Employee").extends == ["Person"]
     person = _relationships(back, "Person")
-    # Value types come back as the built-in they were built on, and the
-    # names are made from the property IRIs, which carry the concept.
+    # Value types come back as the built-in they were built on, as RDFS has
+    # no datatypes of its own; relationships keep their names.
     assert {name: [r.concept for r in rel.roles] for name, rel in person.items()} == {
-        "person_name": ["String"],
-        "person_knows": ["Person"],
+        "name": ["String"],
+        "knows": ["Person"],
     }
     # RDFS has no counts or keys, so none come back.
     assert all(rel.multiplicity is None for rel in person.values())

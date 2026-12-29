@@ -183,6 +183,21 @@ def test_an_expression_with_only_sql_is_rendered_from_its_sql():
     assert "measure total" in "".join(t for _, t in result.files)
 
 
+def test_opaque_sql_entry_cannot_be_rendered_into_aml():
+    entries = [{"dialect": "OSSIE_SQL_2026", "expression": "wrong_column"}]
+    payload = document(datasets=[{"name": "orders", "source": "db.orders", "fields": [
+        {"name": "amount", "expression": {"nonportable_dialects": entries}},
+    ]}])
+    with pytest.raises(ConversionError, match="no usable expression"):
+        ossie_to_aml.convert(payload, "BIGQUERY", data_source_name="probe")
+
+    entries.append({"dialect": "BIGQUERY", "expression": "price * 2"})
+    result = ossie_to_aml.convert(payload, "BIGQUERY", data_source_name="probe")
+    text = next(t for name, t in result.files if name.endswith("orders.model.aml"))
+    assert "* 2" in text
+    assert "wrong_column" not in text
+
+
 def test_sql_wins_over_an_ossie_sql_2026_entry():
     payload = document(
         datasets=[{"name": "orders", "source": "db.orders", "fields": [{
@@ -230,3 +245,18 @@ def test_an_aggregation_that_does_not_wrap_the_whole_expression_is_kept_whole():
     text = next(t for name, t in result.files if name.endswith("orders.model.aml"))
     assert "aggregation_type: 'custom'" in text
     assert "SUM({{ a }}) + SUM({{ b }})" in text
+
+
+@pytest.mark.parametrize("aml_type", [None, "TableModel", "QueryModel"])
+def test_structured_source_cannot_fall_back_to_the_saved_table_name(aml_type):
+    payload = document()
+    dataset = payload["datasets"][0]
+    dataset["name"] = "orders"
+    dataset["source"] = {"kind": "table", "identifier": ["shop", "new.orders"]}
+    if aml_type:
+        dataset["nonportable_extensions"] = [{
+            "vendor_name": "HOLISTICS",
+            "data": {"_v": 1, "aml_type": aml_type, "table_name": "old_orders"},
+        }]
+    with pytest.raises(ConversionError, match="^Dataset 'orders' requires a source string for Holistics export$"):
+        ossie_to_aml.convert(payload, "ANSI_SQL", data_source_name="probe")

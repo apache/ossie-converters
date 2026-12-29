@@ -72,6 +72,8 @@ def flatten(fqn: str) -> str:
 
 
 def _expression(expression: str, dialect: str) -> dict[str, Any]:
+    if dialect == "OSSIE_SQL_2026":
+        return {"sql": expression}
     return {"nonportable_dialects": [{"dialect": dialect, "expression": expression}]}
 
 
@@ -220,7 +222,7 @@ class _Converter:
     def sql_body(self, model_fqn: str, body: str, scope: str) -> str:
         """A `@sql` body as an Ossie expression, with its references resolved.
 
-        Every `@sql` body is tagged `--sql-dialect`, including one that is a
+        Every `@sql` body uses the selected dialect, including one that is a
         bare reference. Holistics SQL is warehouse SQL throughout, so
         one dialect describes the whole document and a reader needs no rule for
         which fields carry which tag.

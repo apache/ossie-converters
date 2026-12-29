@@ -45,15 +45,39 @@ uv run ossie-snowflake ossie-to-snowflake -i semantic_model.yaml -o cortex_analy
 
 The original bare `-i` / `-o` form remains an alias for `ossie-to-snowflake`.
 
+### Creating a Snowflake semantic view
+
+The output of `ossie-to-snowflake` is Snowflake-native YAML. It can be loaded by
+[`SYSTEM$CREATE_SEMANTIC_VIEW_FROM_YAML`](https://docs.snowflake.com/en/sql-reference/stored-procedures/system_create_semantic_view_from_yaml)
+to create a semantic view over existing source tables:
+
+```sql
+CALL SYSTEM$CREATE_SEMANTIC_VIEW_FROM_YAML(
+  'MY_DB.MY_SCHEMA',
+  $$
+  # Paste the generated Snowflake YAML here.
+  $$,
+  TRUE
+);
+```
+
+With `TRUE`, the procedure verifies the YAML without creating the view. Omit
+that argument to create it. The schema and source tables must already exist and
+be accessible to your role.
+
+`SYSTEM$CREATE_SEMANTIC_VIEW_FROM_OSSIE_YAML` is a different procedure: in the
+tested Snowflake 10.44.109 it accepts Ossie `0.1.1`, while this repository uses
+`0.3.0.dev0`. For a current Ossie model,
+convert it with `ossie-to-snowflake` and use the native YAML procedure above.
+See the [dbt-to-Snowflake workflow](../dbt/README.md#publishing-to-a-snowflake-semantic-view)
+for a path tested with dbt v2's new Semantic Layer YAML and live Snowflake.
+
 ## Expression dialects
 
-The exporter prefers a `SNOWFLAKE` entry, the portable `sql`, an `ANSI_SQL`
-entry, and a tagged `OSSIE_SQL_2026` entry, in that order. The portable `sql`
-is the `OSSIE_SQL_2026` expression: it may stand alone, with no dialect
-entries, and it wins over the legacy `ANSI_SQL` and `OSSIE_SQL_2026` entries.
-The exporter then translates supported `BIGQUERY` field and metric expressions
-to Snowflake SQL using SQLGlot. Untranslatable expressions are skipped with a
-warning.
+The exporter prefers a `SNOWFLAKE` entry, top-level `sql`, then `ANSI_SQL`.
+It ignores opaque `OSSIE_SQL_2026` entries in `nonportable_dialects`. If none
+of the preferred forms is available, it translates supported `BIGQUERY` SQL
+with SQLGlot. Fields and metrics without usable SQL are skipped with a warning.
 
 ## Data Type Mapping
 
@@ -82,10 +106,13 @@ type is preserved in the Ossie document but is not restored by a round trip.
 
 ## Import mapping
 
-Snowflake `tables[].base_table` becomes `datasets[].source`; dimensions,
-time dimensions, and facts become fields; table metrics are lifted to the
-model-level metrics list. Synonyms and custom instructions become `ai_context`,
-and column uniqueness becomes a dataset `unique_keys` entry. Selected
+When exporting to Snowflake, supply a string source. Structured table sources are unsupported.
+
+Snowflake `tables[].base_table` becomes `datasets[].source`. Dimensions,
+time dimensions, and facts become fields. Most table metrics move to the
+model level. Counts such as `COUNT(*)` stay on the dataset when possible.
+Synonyms and custom instructions become `ai_context`, and column
+uniqueness becomes a dataset `unique_keys` entry. Selected
 Snowflake-only properties (`sample_values`, `cortex_search_service`, `is_enum`,
 `filters`, `verified_queries`, and `module_custom_instructions`) are retained in
 `nonportable_extensions`; known unsupported properties such as `tags`, `labels`,
@@ -125,14 +152,26 @@ declare a column as `PRIMARY KEY` or `UNIQUE`, not both.
 Successful BigQuery-to-Snowflake expression translations emit a warning for each
 field or metric. A translation that parses successfully can still change results,
 including failed-cast behavior and NULL handling; review the generated SQL before use.
-Existing Snowflake, ANSI_SQL and OSSIE_SQL_2026 alternatives retain their precedence
+Snowflake, top-level `sql` and ANSI_SQL expressions retain their precedence
 and do not produce this translation warning.
 
-On import, table-scoped metrics are lifted to model scope and their column
-references are qualified with the source table name. Metrics with duplicate
-names after lifting produce a warning. Legacy Snowflake `join_type` and
-`relationship_type` annotations are currently dropped with a warning; the
-importer does not translate them into Ossie cardinality.
+On import, most table-level metrics move to model scope with their column
+references qualified by the table name. A count whose arguments read no
+column, such as `COUNT(*)` or `COUNT(1)`, needs its table to determine which
+rows to count. The importer keeps the whole metric on that dataset, including
+expressions such as `SUM(amount) / NULLIF(COUNT(*), 0)`. Query it as
+`customers.customer_count` in a wide table query. A `COUNT(customer_id)`
+still moves to model scope and counts only non-NULL values.
+
+If the count conflicts with a field name, is used by a sibling metric, or
+cannot be expressed using local fields alone, the importer warns and keeps
+the previous model-level output. Such a count still lacks a home dataset
+for wide table queries. Counts inside a subquery or window do not by
+themselves change the scope. Duplicate names after lifting produce a warning.
+
+Legacy Snowflake `join_type` and `relationship_type` annotations are currently
+dropped with a warning. The importer does not translate them into Ossie
+cardinality.
 
 ### Relationship cardinality
 

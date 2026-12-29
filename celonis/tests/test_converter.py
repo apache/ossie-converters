@@ -192,6 +192,19 @@ def test_authoritative_sql_export(pig, with_dialects):
     assert "wrong_expression" not in sql
 
 
+def test_opaque_dialect_cannot_supply_binding_sql(pig):
+    model = convert(pig)
+    entries = [{"dialect": "OSSIE_SQL_2026", "expression": "wrong_column"}]
+    model["datasets"][0]["fields"][0]["expression"] = {"nonportable_dialects": entries}
+    with pytest.raises(ConversionError, match="sql or ANSI_SQL"):
+        ossie_to_celonis(model)
+
+    entries.append({"dialect": "ANSI_SQL", "expression": "customer_id"})
+    sql = ossie_to_celonis(model)["dataBindings"][0]["sql"]
+    assert 'customer_id AS "ID"' in sql
+    assert "wrong_column" not in sql
+
+
 @pytest.mark.parametrize("edit", ["source", "expression"])
 def test_regenerated_binding_preserves_legacy_key(pig, edit):
     pig["objects"][0]["primaryKeys"] = []
@@ -390,7 +403,7 @@ def test_export_rejects_case_distinct_dataset_identities(companions):
     kwargs = {}
     if companions:
         ontology, mapping = build_ontology_documents(model)
-        ontology["ontology"][0]["description"] = "EDITED"
+        ontology["concepts"][0]["description"] = "EDITED"
         kwargs.update(ontology=ontology, mapping=mapping)
     with pytest.raises(ConversionError, match="Dataset identity collision"):
         ossie_to_celonis(model, **kwargs)
@@ -603,3 +616,16 @@ def test_duplicate_json_keys_rejected_before_writing(tmp_path):
         main(["celonis-to-ossie", "-i", str(source), "-o", str(destination)])
     assert exc.value.code == 2
     assert not destination.exists()
+
+
+@pytest.mark.parametrize("parts", [["public.orders"], ["db", "public", "orders"]])
+def test_structured_source_cannot_reuse_native_bindings(pig, parts):
+    model = convert(pig)
+    dataset = model["datasets"][-1]
+    dataset["source"] = {"kind": "table", "identifier": parts}
+    with pytest.raises(ConversionError) as error:
+        ossie_to_celonis(model)
+    assert (
+        str(error.value)
+        == f"Dataset {dataset['name']!r} requires a source string for Celonis export"
+    )

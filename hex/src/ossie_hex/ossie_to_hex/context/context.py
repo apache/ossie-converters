@@ -24,6 +24,7 @@ from contextlib import contextmanager
 from ossie_hex.ossie import OssieDialectName
 
 from ...hex import HexDialect, HexDialectName, HexEntityId, HexModel
+from ...ossie.namespace import OssieNamespace
 from ...util.context import Context
 from ..problem_code import ExportProblemCode
 from .analysis import ExportAnalysis
@@ -41,18 +42,20 @@ class ExportContext(Context[ExportProblemCode]):
     hex_dialect: HexDialect
 
     # conversion state
+    _ossie_namespace: OssieNamespace
     _hex_ids: ExportHexIds
     _analysis: ExportAnalysis
     _assignment: ExportAssignment
     _hex_models: dict[HexEntityId, HexModel]
 
     # fields scope
-    _unique_field_names: set[str] | None
+    _unique_dimension_ids: set[HexEntityId] | None
     _dataset_name: str | None
 
     def __init__(self) -> None:
         super().__init__(logger=logger)
-        self._hex_ids = ExportHexIds()
+        self._ossie_namespace = OssieNamespace()
+        self._hex_ids = ExportHexIds(ossie_namespace=self._ossie_namespace)
         self._analysis = ExportAnalysis()
         self._assignment = ExportAssignment()
         self._hex_models = {}
@@ -72,6 +75,10 @@ class ExportContext(Context[ExportProblemCode]):
         """Convenience method for tests to set the dialects."""
         self.ossie_dialect = ossie_dialect
         self.hex_dialect = HexDialect(hex_dialect)
+
+    @property
+    def ossie_namespace(self) -> OssieNamespace:
+        return self._ossie_namespace
 
     @property
     def hex_ids(self) -> ExportHexIds:
@@ -100,22 +107,22 @@ class ExportContext(Context[ExportProblemCode]):
     def fields_scope(
         self,
         *,
-        unique_field_names: set[str],
+        unique_dimension_ids: set[HexEntityId],
         dataset_name: str,
     ) -> Iterator[None]:
-        self._unique_field_names = unique_field_names
+        self._unique_dimension_ids = unique_dimension_ids
         self._dataset_name = dataset_name
         try:
             with self.problem_scope("fields"):
                 yield
         finally:
-            self._unique_field_names = None
+            self._unique_dimension_ids = None
             self._dataset_name = None
 
-    def is_unique_field(self, field_name: str) -> bool:
-        if self._unique_field_names is None:
+    def is_unique_dimension(self, dimension_id: HexEntityId) -> bool:
+        if self._unique_dimension_ids is None:
             raise _ExportFieldsScopeNotSetError
-        return field_name in self._unique_field_names
+        return dimension_id in self._unique_dimension_ids
 
     @property
     def dataset_name(self) -> str:

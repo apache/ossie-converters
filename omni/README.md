@@ -108,7 +108,7 @@ specific to **export** (Ossie -> Omni) or **import** (Omni -> Ossie).
 | `name` | topic file name | Import: the mapped topic's name (override with `--name`). |
 | `model.description` / `ai_context.instructions` | topic `description` / `ai_context` | Import: taken from the sole topic, or `--topic`. |
 | dataset | `views/<name>.view.yaml` | Import: a stashed original path (`DELIGHTED/response.view`) is restored on export. |
-| `dataset.source` `catalog.schema.table` / `schema.table` | view `catalog` + `schema` + `table_name` | `table_name` left implicit when it matches the file name; a part that is not a plain identifier is double-quoted (`"Omni Views".upload`). |
+| `dataset.source` `catalog.schema.table` / `schema.table` | view `catalog` + `schema` + `table_name` | Export requires a string source. `table_name` left implicit when it matches the file name; a part that is not a plain identifier is double-quoted (`"Omni Views".upload`). |
 | `dataset.source` `SELECT ...` | view `sql:` | A SQL-defined view. |
 | `dataset.description` / `ai_context.instructions` | view `description` / `ai_context` | |
 | `dataset.primary_key` (single) | `primary_key: true` on the matching dimension | Export: a key column no field covers becomes a hidden dimension. |
@@ -140,17 +140,38 @@ non-reconstructible measures (filtered, `percentile`/`list`/`*_distinct_on`,
 raw-SQL), and files with no Ossie form (query views, extends-only views,
 unrecognized files).
 
+Keys and join endpoints refer to declared fields. When several names fold to
+the same spelling, an exact match wins. A reference that still matches more
+than one field raises an error. Unused names do not block export.
+
+A simple aggregate over a qualified field uses its dimension even when another dimension reads a physical
+column with that name. For legacy keys and aggregates, a physical column alone
+selects a dimension only when the match is unique. Import keeps a bare column
+distinct from a dimension reference. If a dimension shadows the column and
+there is no unique matching field, import warns and preserves the original
+measure for re-export.
+
 **Expression dialects.** Omni runs SQL on the model's database connection.
-Import emits `ANSI_SQL`. Export first uses an exact `--dialect` match, then
-`ANSI_SQL`, preserving either verbatim. It can also translate
-`OSSIE_SQL_2026`, `DATABRICKS`, `SNOWFLAKE`, and `BIGQUERY` expressions into
-the selected warehouse dialect or SQLGlot's generic SQL. The top-level
-`expression.sql` takes precedence over a sibling `OSSIE_SQL_2026` entry.
+When placing measures and rewriting references, export skips SQL comments and
+quoted text. Backslash escapes in single-quoted warehouse strings follow the
+selected expression dialect, including when export falls back to ANSI SQL.
+
+Import emits `ANSI_SQL`. Export first uses an exact `--dialect` match (or
+top-level `expression.sql` when no target is specified), then `ANSI_SQL`.
+It can also translate top-level SQL, `DATABRICKS`, `SNOWFLAKE`, and `BIGQUERY`
+expressions into the selected warehouse dialect or SQLGlot's generic SQL.
+An `OSSIE_SQL_2026` entry in `nonportable_dialects` is opaque and is ignored
+even when `--dialect OSSIE_SQL_2026` is selected.
 Export warns when it translates warehouse SQL to generic SQL without a
 warehouse target. This includes exports with no `--dialect` and exports
 with `--dialect ANSI_SQL` or `--dialect OSSIE_SQL_2026`. Pass `--dialect`
 for the Omni connection to get SQL for that warehouse.
 A field or metric with no usable expression is dropped with a warning.
+
+Import records the key fields and join endpoints with the original compound
+key and join SQL. Export preserves the original spelling while those values
+match. Editing the columns or removing the key overrides the saved form.
+For older files, export recovers the original values from the saved key and join SQL.
 
 ## Requirements
 

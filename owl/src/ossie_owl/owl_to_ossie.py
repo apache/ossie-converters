@@ -141,4 +141,6 @@ class OwlToOssieConverter:
                 pruning_mode="schema",
                 format="yaml",
                 metadata_language=metadata_language,
+                # The concepts under `concepts`, each named by `name` (apache/ossie#850).
+                ossie_version="v0_3_0_dev0_2",
             ))

@@ -60,7 +60,7 @@ def export(b, **kwargs):
 
 
 def concepts(b):
-    return {c["concept"]: c for c in b["ontology"]["ontology"]}
+    return {c["name"]: c for c in b["ontology"]["concepts"]}
 
 
 def mapping_metadata(b):
@@ -271,7 +271,7 @@ def test_case_distinct_core_datasets_keep_concepts_and_row_mappings():
         ],
     }
     ontology, mapping = build_ontology_documents(model)
-    components = {c["concept"]: c for c in ontology["ontology"]}
+    components = {c["name"]: c for c in ontology["concepts"]}
     records = mapping["nonportable_extensions"][0]["data"]["concepts"]
     by_dataset = {r["dataset"]: r["concept"] for r in records}
     assert set(by_dataset) == {"Orders", "orders"}
@@ -376,8 +376,8 @@ def test_type_edge_edit_delete_and_add(context_pig):
             "semantic_model_ref",
         ),
         (
-            lambda b: b["ontology"]["ontology"].append(
-                deepcopy(b["ontology"]["ontology"][0])
+            lambda b: b["ontology"]["concepts"].append(
+                deepcopy(b["ontology"]["concepts"][0])
             ),
             "Duplicate",
         ),
@@ -452,8 +452,8 @@ def test_new_core_model_can_be_enriched():
         ],
     }
     ontology, mapping = build_ontology_documents(model)
-    assert ontology["ontology"][0]["identify_by"] == ["field_ID"]
-    ontology["ontology"][0]["description"] = "New order concept"
+    assert ontology["concepts"][0]["identify_by"] == ["field_ID"]
+    ontology["concepts"][0]["description"] = "New order concept"
     native = ossie_to_celonis(
         model, ontology=ontology, mapping=mapping, namespace="custom"
     )

@@ -41,20 +41,20 @@
 #     retail.yaml covers.
 version: 0.3.0.dev0
 name: KeyColumnBothWays
-ontology:
-- concept: StoreNr
+concepts:
+- name: StoreNr
   type: ValueType
   extends: [Integer]
-- concept: Region
+- name: Region
   type: ValueType
   extends: [String]
-- concept: SaleNr
+- name: SaleNr
   type: ValueType
   extends: [Integer]
-- concept: Amount
+- name: Amount
   type: ValueType
   extends: [Decimal]
-- concept: Store
+- name: Store
   type: EntityType
   identify_by: [nr]
   relationships:
@@ -70,7 +70,7 @@ ontology:
       name: r
     verbalizes: ['{Store} is in {Region:r}']
     multiplicity: ManyToOne
-- concept: Sale
+- name: Sale
   type: EntityType
   identify_by: [nr]
   relationships:
@@ -92,7 +92,7 @@ ontology:
       name: a
     verbalizes: ['{Sale} totals {Amount:a}']
     multiplicity: ManyToOne
-- concept: LargeSale
+- name: LargeSale
   type: EntityType
   identify_by: [nr]
   derived_by: ['Sale.nr(n) AND Sale.amount(a) AND a > 1000']

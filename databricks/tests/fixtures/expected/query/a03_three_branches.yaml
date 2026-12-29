@@ -45,6 +45,9 @@ statements:
   - name: total_revenue
     expr: SUM(amount)
     comment: Total order amount
+  - name: total_amount
+    expr: SUM(amount)
+    comment: Total order amount, named as in returns
   $$
 - |-
   CREATE OR REPLACE TEMPORARY VIEW retail_model__returns WITH METRICS LANGUAGE YAML AS $$
@@ -61,6 +64,9 @@ statements:
   - name: total_returns
     expr: SUM(amount)
     comment: Total return amount
+  - name: total_amount
+    expr: SUM(amount)
+    comment: Total return amount, named as in orders
   - name: return_count
     expr: COUNT(*)
     comment: Number of returns

@@ -35,6 +35,50 @@ def _lower(expr: str) -> tuple[str | None, list[str]]:
     return out, [i["code"] for i in log.as_dicts()]
 
 
+@pytest.mark.parametrize("expr", [
+    "CASE WHEN a b END",
+    "CASE x WHEN 1 2 END",
+    "CASE WHEN a THEN 1 WHEN b 2 ELSE 3 END",
+    "CASE WHEN CASE WHEN a THEN b END 2 END",
+    "CASE WHEN a /* THEN */ b END",
+    "CASE WHEN a 1 WHEN b THEN 2 END",
+    "CASE WHEN a THEN CASE WHEN b 2 END ELSE 3 END",
+    "CAST(x AS INT",
+    "CAST(x AS DECIMAL(10, 2)",
+    "TRY_CAST(x AS INTEGER /* ) */",
+    'CAST(")" AS INT',
+    "SUM(amount) FILTER (amount > 0)",
+    "COUNT(*) FILTER (/* WHERE */ x > 0)",
+    "SUM(x) FILTER (WHERE x > 0) + MAX(y) FILTER (y > 0)",
+    'COUNT(DISTINCT x) FILTER ("where" > 0)',
+])
+def test_missing_sql_syntax_is_not_inferred(expr):
+    log = IssueLog()
+    assert lower_portable(expr, lambda key: ("D", key), log, object_ref="metric:probe") is None
+    assert [(issue.code, issue.object_ref) for issue in log.issues] == [
+        ("TS-EXPR-ANSI-UNSTRUCTURED", "metric:probe"),
+    ]
+
+
+@pytest.mark.parametrize("expr", [
+    "CASE WHEN a THEN CASE WHEN b THEN x END ELSE 0 END",
+    "CASE WHEN CASE WHEN a THEN b END THEN x END",
+    "CASE x WHEN 1 THEN 2 WHEN 3 THEN 4 END",
+    'CASE WHEN "when" THEN "end" END',
+    "CASE WHEN a THEN 'WHEN END' END",
+    "CAST(x AS DECIMAL(10, 2))",
+    'CAST(")" AS INT)',
+    'CAST("(" AS INT)',
+    "TRY_CAST(x AS INTEGER /* ) */)",
+    "SUM(amount) FILTER (WHERE amount > 0)",
+    "COALESCE('FILTER (x)', 'PARTITION BY )')",
+])
+def test_complete_clauses_keep_their_formulas(expr):
+    formula, codes = _lower(expr)
+    assert formula is not None
+    assert "TS-EXPR-ANSI-UNSTRUCTURED" not in codes
+
+
 @pytest.mark.parametrize(
     "expr",
     [
@@ -60,6 +104,62 @@ def test_a_simple_case_compares_its_subject_in_every_branch():
     # Emitted `( if ( 1 ) then 'a' else null )`: the subject was dropped.
     out, _ = _lower("CASE x WHEN 1 THEN 'a' WHEN 2 THEN 'b' END")
     assert out == "( if ( [D::x] = 1 ) then 'a' else if ( [D::x] = 2 ) then 'b' else null )"
+
+
+@pytest.mark.parametrize("expr", [
+    "x BETWEEN 1 5",
+    "x BETWEEN SYMMETRIC 1 5",
+    "x BETWEEN ASYMMETRIC 1 5",
+    "x NOT BETWEEN AsYmMeTrIc /* lower */ 1 5 AND flag",
+    "x BETWEEN asymmetric + 1 5 AND flag",
+    'x NOT BETWEEN "symmetric" 5 AND flag',
+    "x BETWEEN t.asymmetric 5 AND flag",
+    "x NOT BETWEEN 1 5",
+    "x between 1 /* AND */ 5",
+    "x BETWEEN 1 5 AND y > 0",
+    "x BETWEEN 1 AND 5 OR y NOT BETWEEN 2 9",
+    "x BETWEEN CASE WHEN a AND b THEN 1 ELSE 0 END 5",
+    'x BETWEEN 1 5 OR "AND"(a, b)',
+    "CASE WHEN x BETWEEN 1 5 THEN 1 ELSE 0 END",
+])
+def test_between_requires_its_own_separator(expr):
+    log = IssueLog()
+    assert lower_portable(expr, lambda key: ("D", key), log, object_ref="metric:probe") is None
+    assert [(issue.code, issue.object_ref) for issue in log.issues] == [
+        ("TS-EXPR-ANSI-UNSTRUCTURED", "metric:probe"),
+    ]
+
+
+@pytest.mark.parametrize("expr, expected", [
+    ("x BETWEEN asymmetric AND 5", "[D::x] between [D::asymmetric] and 5"),
+    ("x BETWEEN asymmetric + 1 AND 5", "[D::x] between ([D::asymmetric] + 1) and 5"),
+    ("x NOT BETWEEN SyMmEtRiC - 1 AND 5", "not ( [D::x] between ([D::SyMmEtRiC] - 1) and 5 )"),
+    ("x BETWEEN symmetric.low AND t.high", "[D::x] between [D::symmetric.low] and [D::t.high]"),
+    ('x BETWEEN "asymmetric" AND 5', '[D::x] between [D::"asymmetric"] and 5'),
+    ("x BETWEEN 'asymmetric' AND 'z'", "[D::x] between 'asymmetric' and 'z'"),
+    ("x BETWEEN 1 AND 5", "[D::x] between 1 and 5"),
+    ("x NOT BETWEEN 1 AND 5", "not ( [D::x] between 1 and 5 )"),
+    ("x between -2 /* lower */ and 1 + 3", "[D::x] between (- 2) and (1 + 3)"),
+    ('x BETWEEN "AND" AND y', '[D::x] between [D::"AND"] and [D::y]'),
+    ("x BETWEEN 1 AND 5 AND y > 0", "([D::x] between 1 and 5) and ([D::y] > 0)"),
+    ("x BETWEEN CASE WHEN a AND b THEN 1 ELSE 0 END AND 5",
+     "[D::x] between ( if ( [D::a] and [D::b] ) then 1 else 0 ) and 5"),
+])
+def test_between_keeps_each_bound_and_the_outer_predicate(expr, expected):
+    assert _lower(expr) == (expected, [])
+
+
+def test_between_does_not_discard_an_unresolved_lower_bound():
+    log = IssueLog()
+    out = lower_portable(
+        "x BETWEEN asymmetric + 1 AND 5",
+        lambda key: ("D", key) if key == "x" else None,
+        log, object_ref="metric:probe",
+    )
+    assert out is None
+    assert [(issue.code, issue.object_ref) for issue in log.issues] == [
+        ("TS-EXPR-ANSI-UNRESOLVED", "metric:probe"),
+    ]
 
 
 def test_a_vendor_function_is_looked_up_by_its_own_name():
@@ -275,6 +375,8 @@ def test_datediff_reads_its_dates_in_the_specifications_order():
         "SUM(AGG(s.m))",
         # An argument the specification does not have is refused, not dropped.
         "x BETWEEN SYMMETRIC 5 AND 1",
+        "x BETWEEN ASYMMETRIC 1 AND 5",
+        "x NOT BETWEEN aSyMmEtRiC /* gap */ NULL AND 5",
         "LENGTH(s, 'bytes')",
         "CONTAINS(s, 'a', 'b')",
         "LEFT(s, 2, 3)",
@@ -313,7 +415,7 @@ def test_datediff_reads_its_dates_in_the_specifications_order():
         # Rendering of dates, decimals and time zones differs by warehouse.
         "CAST(a AS VARCHAR)",
         "CAST(a AS TIMESTAMP)",
-        "TRY_CAST(a AS INT)",
+        "TRY_CAST(a AS VARCHAR)",
         # A pattern that is not a literal cannot be checked or bound.
         "s LIKE t",
         # SQL warehouses disagree on a start below 1 and a negative length.
@@ -371,3 +473,41 @@ def test_a_placeholder_outside_quotes_and_any_brace_are_still_refused(expr):
     out, codes = _lower(expr)
     assert out is None
     assert codes == ["TS-EXPR-ANSI-UNSTRUCTURED"]
+
+
+@pytest.mark.parametrize("expr", [
+    "x IN (,1, 9)",
+    "x NOT IN (1,,9)",
+    "SUM(,x)",
+    "COUNT(DISTINCT ,x)",
+    "COALESCE(x,,,9)",
+    "SUM(x) OVER (PARTITION BY ,y)",
+    "ROW_NUMBER() OVER (ORDER BY x,,y)",
+    "PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY ,x)",
+    "CAST(x AS DECIMAL(,2))",
+    "ROUND(COALESCE(x, /* no value */ ,9), 2)",
+    "SUM(x) OVER (ORDER BY -- missing key\n ,y)",
+    "COUNT(DISTINCT /* no argument */ ,x)",
+])
+def test_missing_list_item_is_reported_before_lowering(expr):
+    log = IssueLog()
+    assert lower_portable(expr, lambda key: ("D", key), log, object_ref="metric:probe") is None
+    assert len(log.issues) == 1
+    issue = log.issues[0]
+    assert issue.code == "TS-EXPR-ANSI-UNSTRUCTURED"
+    assert issue.object_ref == "metric:probe"
+    assert "empty list item" in issue.message
+
+
+@pytest.mark.parametrize("expr", [
+    "SUM(/* , */ x)",
+    "COALESCE('a,,b', 'c')",
+    'COALESCE("a,,b", x)',
+    "x NOT IN (1, NULL, 9)",
+    "COUNT(DISTINCT x)",
+    "CURRENT_DATE()",
+])
+def test_list_check_keeps_existing_translations(expr):
+    formula, codes = _lower(expr)
+    assert formula is not None
+    assert "TS-EXPR-ANSI-UNSTRUCTURED" not in codes

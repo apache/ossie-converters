@@ -37,6 +37,7 @@ from .native_converter import (
     OSSIE_VERSION,
     _dump_yaml,
     _field_columns,
+    _field_expression_sql,
     _is_plain_name,
     _keys_as_columns,
     _relationship_as_columns,
@@ -170,7 +171,7 @@ def build_ontology_documents(
         "version": OSSIE_VERSION,
         "name": f"{model_name}_ontology",
         "description": f"Business concepts of the {model_name} semantic model",
-        "ontology": [_ontology_component(concept) for concept in concepts.values()],
+        "concepts": [_ontology_component(concept) for concept in concepts.values()],
     }
     concept_mappings = [
         mapping
@@ -230,43 +231,46 @@ def _read_concepts(
                 else " ".join(relationship["from_columns"])
             )
             concept.links.append((_unique(_snake_case(basis), names), relationship))
+        dataset = concept.dataset
+        key = dataset.get("primary_key") or next(iter(dataset.get("unique_keys") or []), [])
+        # A self-link may share a key column with the row it references.
+        # Keep that column as a value so the row can be identified on its own.
         linked_columns = {
             column
             for relationship in outgoing
             for column in relationship["from_columns"]
+            if relationship["to"] != dataset["name"] or column not in key
         }
         for item in concept.dataset.get("fields") or []:
             value_type = _VALUE_TYPE_BY_DATATYPE.get(str(item.get("datatype")))
-            # A foreign-key column is the link to another concept, not a value.
             if not value_type or _field_column(concept.dataset, item) in linked_columns:
                 continue
             concept.attributes[str(item["name"])] = (
                 _unique(_snake_case(str(item["name"])), names),
                 value_type,
             )
-        concept.identity = _identity(concept)
+        concept.identity = _identity(concept, key)
 
     for concept in concepts.values():
         concept.relationships = _relationships(concept, concepts)
     return concepts
 
 
-def _identity(concept: _Concept) -> list[tuple[str, Any]] | None:
+def _identity(concept: _Concept, key: list[str]) -> list[tuple[str, Any]] | None:
     """Return the relationships that identify *concept*, or ``None``.
 
     The dataset's primary key identifies it, or failing that its first unique
     key. Each key column must be a field kept as an attribute or a column of a
     link to another concept; otherwise the concept cannot be referenced.
     """
-    dataset = concept.dataset
-    key = dataset.get("primary_key") or next(iter(dataset.get("unique_keys") or []), [])
     identity: list[tuple[str, Any]] = []
     for column in key:
         link = next(
             (
                 relationship
                 for _, relationship in concept.links
-                if column in relationship["from_columns"]
+                if relationship["to"] != concept.dataset["name"]
+                and column in relationship["from_columns"]
             ),
             None,
         )
@@ -322,7 +326,7 @@ def _relationships(
 
 
 def _ontology_component(concept: _Concept) -> dict[str, Any]:
-    component: dict[str, Any] = {"concept": concept.name, "type": "EntityType"}
+    component: dict[str, Any] = {"name": concept.name, "type": "EntityType"}
     if concept.dataset.get("description"):
         component["description"] = str(concept.dataset["description"])
     if concept.identity:
@@ -465,12 +469,10 @@ def _field(concept: _Concept, field_name: str) -> dict[str, Any]:
 
 def _field_column(dataset: dict[str, Any], item: dict[str, Any]) -> str | None:
     """Return the source column a field passes through, if it is one."""
-    dialects = (item.get("expression") or {}).get("nonportable_dialects") or []
-    if not dialects:
+    sql = _field_expression_sql(item)
+    if sql is None:
         return None
-    return _simple_source_column(
-        str(dialects[0].get("expression") or ""), str(dataset["name"]), ""
-    )
+    return _simple_source_column(sql, str(dataset["name"]), "")
 
 
 def _field_expression(dataset: dict[str, Any], item: dict[str, Any]) -> str:

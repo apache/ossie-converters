@@ -34,7 +34,7 @@ def resolve(table, column):
         ("Sales", "Clock"): ("Sales", "Clock", "Time"),
         ("Sales", "Paid"): ("Sales", "Paid", "Boolean"),
         ("Sales", "Note"): ("Sales", "Note", None),
-        ("Order Lines", "Qty"): ("Order Lines", "Qty", "Integer"),  # needs SQL quoting
+        ("Order Lines", "Qty"): ("Order Lines", "Qty", "Integer"),
     }
     return model.get((table, column))
 
@@ -66,6 +66,7 @@ def _parses_everywhere(sql):
             "+ MAX(CASE WHEN Sales.Clock IS NULL THEN 1 ELSE 0 END))",
         ),
         ("MEDIAN('Sales'[Amount])", "MEDIAN(Sales.Amount)"),
+        ("MEDIAN('Order Lines'[Qty])", 'MEDIAN("Order Lines".Qty)'),
         ("PERCENTILE.INC('Sales'[Amount], 0.9)",
          "PERCENTILE_CONT(0.9) WITHIN GROUP (ORDER BY Sales.Amount)"),
         ("PERCENTILE.INC('Sales'[Amount], 1)",
@@ -147,7 +148,6 @@ def test_the_distinctcount_rule_counts_blank_once(values, distinct):
         ("MEDIAN('Sales'[Amount], 1)", "one fully qualified column"),
         ("MEDIAN(SUM('Sales'[Amount]))", "one fully qualified column"),
         ("COUNT('Sales'[Missing])", "does not resolve"),
-        ("MEDIAN('Order Lines'[Qty])", "needing SQL quoting"),
         ("PERCENTILE.INC('Sales'[Amount], 1.5)", "between 0 and 1"),
         ("PERCENTILE.INC('Sales'[Amount], [Total])", "between 0 and 1"),
         ("PERCENTILE.INC('Sales'[Customer], 0.5)", "over a text column"),
@@ -167,6 +167,45 @@ def test_aggregate_refusals(dax, reason):
     sql, why = translate_measure(dax, resolve)
     assert sql is None
     assert reason in why, why
+
+
+_K_ZERO = (
+    "PERCENTILE.INC with k = 0 is not translated: the DAX reference gives both the smallest "
+    "value and an error for k = 0, and the result is not verified (k above 0 and at most 1 is "
+    "translated)"
+)
+_K_RANGE = (
+    "PERCENTILE.INC is translated only with a literal k between 0 and 1 (DAX raises an error "
+    "outside that range)"
+)
+
+
+# PERCENTILE.INC(col, 0) did not return in the Power BI service (DAX query view, 2026-12-18;
+# cancelled after 2.5 minutes), and the DAX reference gives both the smallest value and an
+# error for k = 0, so PERCENTILE_CONT(0) is not emitted.
+@pytest.mark.parametrize(
+    ("dax", "reason"),
+    [
+        ("PERCENTILE.INC('Sales'[Amount], 0)", _K_ZERO),
+        ("PERCENTILE.INC('Sales'[Amount], 0.0)", _K_ZERO),
+        ("PERCENTILE.INC('Sales'[Amount], 0e0)", _K_ZERO),
+        ("CALCULATE(PERCENTILE.INC('Sales'[Amount], 0), KEEPFILTERS('Sales'[Amount] > 1))",
+         "the expression in CALCULATE is not translated: " + _K_ZERO),
+        # Not a literal: refused by the literal rule, so no PERCENTILE_CONT(0) either.
+        ("PERCENTILE.INC('Sales'[Amount], -0)", _K_RANGE),
+        ("PERCENTILE.INC('Sales'[Amount], 1 - 1)", _K_RANGE),
+    ],
+)
+def test_percentile_inc_k_zero_is_refused(dax, reason):
+    sql, why = translate_measure(dax, resolve)
+    assert sql is None
+    assert why == reason
+
+
+def test_percentile_inc_k_above_zero_still_translates():
+    sql, why = translate_measure("PERCENTILE.INC('Sales'[Amount], 0.5)", resolve)
+    assert why is None
+    assert sql == "PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY Sales.Amount)"
 
 
 def test_aggregates_are_refused_in_calculated_columns():

@@ -21,8 +21,8 @@ language for Looker (Google Cloud's semantic layer over BigQuery). Pure offline
 conversion: no BigQuery or Looker connection required.
 
 The converter prefers BIGQUERY-dialect expressions, then ANSI_SQL, then
-OSSIE_SQL_2026. The primary expression.sql supplies the authoritative
-OSSIE_SQL_2026 expression. Expressions are parsed with sqlglot so that every column
+top-level expression.sql. Only that last form carries portable SQL semantics.
+Expressions are parsed with sqlglot so that every column
 reference can be rewritten to the LookML substitution operator (`${TABLE}.col`
 inside a view, `${view.field}` across views) and so that aggregate metrics can
 be typed as native LookML measures.
@@ -47,15 +47,38 @@ from sqlglot import exp
 
 SUPPORTED_VERSION = "0.3.0.dev0"
 
-# Dialects the converter can emit, in order of preference.
-_DIALECT_PREFERENCE = ("BIGQUERY", "ANSI_SQL", "OSSIE_SQL_2026")
+# Only these named alternatives can override the top-level portable SQL.
+_DIALECT_PREFERENCE = ("BIGQUERY", "ANSI_SQL")
 
-# How sqlglot reads each dialect. ANSI_SQL and OSSIE_SQL_2026 use sqlglot's
-# default (ANSI-style) dialect and are transpiled to BigQuery on output, since
-# the two disagree on quoting ("x" is an identifier in ANSI, a string literal
-# in BigQuery) and on argument order (DATE_TRUNC, DATEADD, DATEDIFF). Same
-# mapping as interop/contracts.py and the orionbelt converter.
-_SQLGLOT_DIALECTS = {"BIGQUERY": "bigquery", "ANSI_SQL": None, "OSSIE_SQL_2026": None}
+class _OssieSQL(sqlglot.Dialect):
+    class Parser(sqlglot.Dialect.parser_class):
+        # Preserve the three authored operands until the column types are known.
+        # In particular, an end column named day is still an expression.
+        FUNCTIONS = {
+            **sqlglot.Dialect.parser_class.FUNCTIONS,
+            "DATEDIFF": lambda args: exp.Anonymous(this="DATEDIFF", expressions=args),
+        }
+
+
+def _quoted_column(arg):
+    return isinstance(arg, exp.Column) and isinstance(arg.this, exp.Identifier) and arg.this.quoted
+
+
+def _ansi_datediff(args):
+    # Keep the original end operand when only the first argument can be
+    # the unit. The default builder would turn the end into an uppercase unit.
+    if len(args) == 3 and _interval_part_name(args[0]):
+        if _quoted_column(args[2]) or (_quoted_column(args[0]) and not _interval_part_name(args[2])):
+            return exp.Anonymous(this="DATEDIFF", expressions=args)
+    return sqlglot.Dialect.parser_class.FUNCTIONS["DATEDIFF"](args)
+
+
+class _AnsiSQL(sqlglot.Dialect):
+    class Parser(sqlglot.Dialect.parser_class):
+        FUNCTIONS = {**sqlglot.Dialect.parser_class.FUNCTIONS, "DATEDIFF": _ansi_datediff}
+
+
+_SQLGLOT_DIALECTS = {"BIGQUERY": "bigquery", "ANSI_SQL": _AnsiSQL, "OSSIE_SQL_2026": _OssieSQL}
 
 # Ossie DATEADD/DATEDIFF take a unit as the first argument. sqlglot's default
 # reader treats that unit as a column, so _qualify would emit ${TABLE}.day and
@@ -447,11 +470,31 @@ def _plan_dataset(dataset):
 
     # Pick each field's expression first: a field with no usable dialect is
     # skipped and must not reserve names in the view.
-    extracted = {}
+    selected = {}
     for field in fields:
         context = f"Field '{plan.name}.{field['name']}'"
         _warn_ai_context(field, context, used=("synonyms", "instructions"))
-        extracted[field["name"]] = _extract_expression(field.get("expression"), context)
+        selected[field["name"]] = _extract_expression(field.get("expression"), context)
+
+    # Like _Dataset.resolve, match a field name or the bare column it selects.
+    # Only inspect source columns if a quoted DATEDIFF argument needs them.
+    def has_field(column):
+        key = column.upper()
+        if key not in field_names and not source_names:
+            for expr, dialect in selected.values():
+                source = _bare_column(expr, dialect)
+                if source:
+                    source_names.add(source.upper())
+        return key in field_names or key in source_names
+
+    field_names = {name.upper() for name, (expr, _) in selected.items() if expr is not None}
+    source_names = set()
+    extracted = {}
+    for field in fields:
+        name = field["name"]
+        extracted[name] = _check_datediff(
+            selected[name], field["expression"], f"Field '{plan.name}.{name}'", has_field
+        )
     emitted = {name for name, (expr, _) in extracted.items() if expr is not None}
 
     # Known before any field is qualified, so that typing an operand does not
@@ -719,11 +762,47 @@ def _convert_source(source, dataset_name):
 # Expressions
 # ---------------------------------------------------------------------------
 
+def _ambiguous_ansi_datediff(sql, has_field):
+    """Check the original arguments before the default parser chooses a unit."""
+    if "DATEDIFF" not in sql.upper():
+        return False
+    try:
+        tree = sqlglot.parse_one(sql, read=_OssieSQL)
+    except sqlglot.errors.SqlglotError:
+        # Leave malformed SQL and BigQuery fallback to _parse.
+        return False
+    for call in tree.find_all(exp.Anonymous):
+        if call.name.upper() != "DATEDIFF" or isinstance(call.parent, exp.Dot):
+            continue
+        args = call.expressions
+        if len(args) == 3 and _interval_part_name(args[0]) and _interval_part_name(args[2]):
+            # A quoted first argument can disambiguate a unit-last call
+            # only when it names a field in scope.
+            if _quoted_column(args[0]) and has_field is not None and not has_field(args[0].name):
+                return True
+            if _quoted_column(args[0]) == _quoted_column(args[2]):
+                return True
+    return False
+
+
+def _check_datediff(selected, expression, context, has_field):
+    value, dialect = selected
+    if dialect == "ANSI_SQL" and _ambiguous_ansi_datediff(value, has_field):
+        reason = "ANSI_SQL does not define the argument order of DATEDIFF"
+        portable_sql = expression.get("sql")
+        if isinstance(portable_sql, str) and portable_sql.strip():
+            warnings.warn(f"{context}: {reason}, using top-level sql")
+            return portable_sql, "OSSIE_SQL_2026"
+        warnings.warn(f"Skipping {context}: {reason}")
+        return None, None
+    return value, dialect
+
+
 def _extract_expression(expression, context):
     """Selects the best dialect expression for BigQuery/LookML.
 
-    Prefers BIGQUERY, then ANSI_SQL, then OSSIE_SQL_2026, where primary sql
-    supersedes a tagged OSSIE_SQL_2026 entry. Returns
+    Prefer BIGQUERY, then ANSI_SQL, then top-level sql. The OSSIE_SQL_2026
+    label identifies top-level sql internally. A tagged entry is opaque. Return
     (expression, dialect), or (None, None) if only unsupported or blank
     dialect entries are present (the caller skips the entry). Raises OssieConversionError if the
     expression block is missing or malformed.
@@ -732,15 +811,6 @@ def _extract_expression(expression, context):
         raise OssieConversionError(f"Missing or malformed expression for {context}")
 
     dialects = _require_list(expression, "nonportable_dialects", context)
-    # The top-level sql is the authoritative OSSIE_SQL_2026 expression.
-    portable_sql = expression.get("sql")
-    if not isinstance(portable_sql, str) or not portable_sql.strip():
-        portable_sql = None
-    if not dialects:
-        if portable_sql is not None:
-            return portable_sql, "OSSIE_SQL_2026"
-        raise OssieConversionError(f"Missing expression for {context}")
-
     available = {}
     for index, d in enumerate(dialects, 1):
         _require_mapping(d, f"{context}: dialect #{index}")
@@ -760,18 +830,26 @@ def _extract_expression(expression, context):
             continue
         available.setdefault(dialect_name.upper(), value)
 
-    if portable_sql is not None:
-        available["OSSIE_SQL_2026"] = portable_sql
+    portable_sql = expression.get("sql")
+    if not isinstance(portable_sql, str) or not portable_sql.strip():
+        portable_sql = None
 
     for dialect_name in _DIALECT_PREFERENCE:
-        if dialect_name in available:
-            return available[dialect_name], dialect_name
+        if dialect_name not in available:
+            continue
+        value = available[dialect_name]
+        return value, dialect_name
+
+    if portable_sql is not None:
+        return portable_sql, "OSSIE_SQL_2026"
+    if not dialects:
+        raise OssieConversionError(f"Missing expression for {context}")
 
     dialect_names = [str(d.get("dialect", "")) for d in dialects]
     warnings.warn(
         f"Skipping {context}: no usable BigQuery-compatible expression "
-        f"(has nonportable_dialects: {', '.join(dialect_names)}; requires one of "
-        f"{', '.join(_DIALECT_PREFERENCE)})"
+        f"(has nonportable_dialects: {', '.join(dialect_names)}; requires top-level sql "
+        f"or one of {', '.join(_DIALECT_PREFERENCE)})"
     )
     return None, None
 
@@ -854,6 +932,8 @@ def _normalize_ossie_date_function(node, original, dialect):
         # Default reader: DATEDIFF(day, start, end) has this=day (a column)
         # and unit=END_DATE. Skip on BIGQUERY so DATE_DIFF(day, first_day,
         # ISOWEEK) stays a column named day.
+        if dialect == "ANSI_SQL" and _quoted_column(node.this):
+            return node
         part = _interval_part_name(node.this)
         if part and not _date_part_name(node.args.get("unit")):
             end = _end_from_unit(
@@ -895,6 +975,15 @@ def _rewrite_ossie_date_functions(tree, dialect, context, home, types):
 def _rewrite_ossie_date_function(node, dialect, context, home, types):
     """DATE_TRUNC('week', d) -> DATE_TRUNC(d, WEEK(MONDAY));
     DATEADD/DATEDIFF -> DATE_/DATETIME_/TIMESTAMP_ ADD or DIFF."""
+    if dialect == "OSSIE_SQL_2026":
+        if isinstance(node, exp.Extract) and node.name.upper() == "DAYOFWEEK":
+            return exp.DayOfWeekIso(this=node.expression)
+        if isinstance(node, exp.Anonymous) and node.name.upper() == "DATE_PART" and not isinstance(node.parent, exp.Dot):
+            args = node.expressions
+            if len(args) == 2:
+                part, value = args
+                if isinstance(part, exp.Literal) and part.is_string and part.name.upper() == "DAYOFWEEK":
+                    return exp.DayOfWeekIso(this=value)
     if isinstance(node, exp.Anonymous):
         name = str(node.this).upper()
         args = list(node.expressions)
@@ -1327,7 +1416,14 @@ def _plan_metric(metric, plans, scope=None):
     name = _metric_name(metric)
     context = f"Metric '{scope.name}.{name}'" if scope else f"Metric '{name}'"
 
-    expr, dialect = _extract_expression(metric.get("expression"), context)
+    def has_field(column):
+        candidates = [scope] if scope is not None else plans.values()
+        return sum(plan.resolve(column) is not None for plan in candidates) == 1
+
+    expression = metric.get("expression")
+    expr, dialect = _check_datediff(
+        _extract_expression(expression, context), expression, context, has_field
+    )
     if expr is None:
         return
     if not plans:

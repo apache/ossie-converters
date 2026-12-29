@@ -40,8 +40,6 @@ STASH_VERSION = 1
 
 DIALECT_SNOWFLAKE = "SNOWFLAKE"
 DIALECT_ANSI = "ANSI_SQL"
-# OSSIE_SQL_2026 is ANSI-SQL-compatible; both directions treat it as an ANSI fallback.
-DIALECT_OSSIE_SQL = "OSSIE_SQL_2026"
 
 TIME_DATATYPES = frozenset({"Date", "Time", "DateTime", "DateTimeTz"})
 

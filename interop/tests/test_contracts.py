@@ -27,7 +27,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from interop.checks import Validator
+from interop.checks import Validator, compare_inventory
 from interop.contracts import (
     _DIALECTS,
     check_document,
@@ -94,6 +94,12 @@ def test_independent_inputs_pass_core_validation_and_their_oracles(name):
     # converter does not claim.
     portable_only = {"thoughtspot"} if name == "dialect-ossie-sql-2026-only" else set()
     assert set(contract.targets) == base_targets | dialect_targets | portable_only
+
+
+def test_portable_dialect_contract_supplies_top_level_sql():
+    data = document("dialect-ossie-sql-2026-only")
+    for member in data["datasets"][0]["fields"] + data["metrics"]:
+        assert set(member["expression"]) == {"sql"}
 
 
 @pytest.mark.parametrize("name", ["portable-sql-only", "portable-sql-precedence"])
@@ -450,6 +456,86 @@ def test_missing_or_changed_source_qualification_fails(source):
     )
 
 
+@pytest.mark.parametrize(
+    ("name", "parts"),
+    [
+        ("source-tag", ["tag"]),
+        ("source-customer", ["schema_a", "customer"]),
+        ("source-table-parts", ["schema_a", "customer"]),
+        ("source-table-dot", ["schema_a.customer"]),
+    ],
+)
+def test_producer_sources_keep_their_identifier_boundaries(tmp_path, name, parts):
+    contract = regression(name)
+    data, validation = Validator(ROOT).validate(contract.input)
+    assert not validation["errors"], validation
+    assert table_parts(contract.assertions["sources"][0]) == parts
+    assert check_document(data, "sources", contract.assertions)["grade"] == "OK"
+    assert check_native_sources(contract.input, "ossie", contract.assertions)["grade"] == "OK"
+    unchanged = compare_inventory(data, deepcopy(data))
+    assert not unchanged["added"] and not unchanged["removed"]
+
+    # Splitting a literal dot or flattening a qualified name changes identity.
+    changed = deepcopy(data)
+    wrong = ["schema_a.customer"] if len(parts) == 2 else ["schema_a", "customer"]
+    changed["datasets"][0]["source"] = {"kind": "table", "identifier": wrong}
+    path = tmp_path / "changed.yaml"
+    path.write_text(yaml.safe_dump(changed), encoding="utf-8")
+    assert check_document(changed, "sources", contract.assertions)["grade"] == "FAIL"
+    assert check_native_sources(path, "ossie", contract.assertions)["grade"] == "FAIL"
+    changes = compare_inventory(data, changed)
+    assert changes["added"] and changes["removed"]
+
+
+@pytest.mark.parametrize("parts", [[], [""], [None], "tag", ["Schema_A", "customer"]])
+def test_structured_source_rejects_invalid_or_changed_parts(parts):
+    data = document("source-table-parts")
+    data["datasets"][0]["source"]["identifier"] = parts
+    oracle = regression("source-table-parts").assertions
+    assert check_document(data, "sources", oracle)["grade"] == "FAIL"
+
+
+@pytest.mark.parametrize(
+    ("expected", "actual", "grade"),
+    [
+        ("Schema_A.customer", ["schema_a", "customer"], "OK"),
+        ("Schema_A.customer", ["Schema_A", "customer"], "FAIL"),
+        ('"Schema_A".customer', ["Schema_A", "customer"], "OK"),
+        ('"Schema_A".customer', ["schema_a", "customer"], "FAIL"),
+        ('"Schema_A".customer', "Schema_A.customer", "FAIL"),
+        ('"Schema_A".customer', '"Schema_A".CUSTOMER', "OK"),
+    ],
+)
+def test_source_case_depends_on_the_identifier_representation(tmp_path, expected, actual, grade):
+    data = document("source-table-parts")
+    data["datasets"][0]["source"] = (
+        {"kind": "table", "identifier": actual} if isinstance(actual, list) else actual
+    )
+    oracle = {"sources": [expected]}
+    path = tmp_path / "returned.yaml"
+    path.write_text(yaml.safe_dump(data), encoding="utf-8")
+    assert check_document(data, "sources", oracle)["grade"] == grade
+    assert check_native_sources(path, "ossie", oracle)["grade"] == grade
+
+
+@pytest.mark.parametrize("source", ["``", "schema..orders", "tag alias", "tag; other"])
+def test_invalid_table_references_fail(source):
+    data = document("source-tag")
+    data["datasets"][0]["source"] = source
+    assert check_document(data, "sources", {"sources": ["tag"]})["grade"] == "FAIL"
+
+
+@pytest.mark.parametrize("wrong_slot", [None, "database", "schema_name", "alias"])
+def test_one_part_dbt_source_uses_only_the_alias_slot(tmp_path, wrong_slot):
+    relation = {"relation_name": "tag", "alias": "tag"}
+    if wrong_slot:
+        relation[wrong_slot] = "other"
+    path = tmp_path / "manifest.json"
+    path.write_text(json.dumps({"semantic_models": [{"name": "orders", "node_relation": relation}]}))
+    result = check_native_sources(path, "dbt", {"sources": ["tag"]})
+    assert result["grade"] == ("FAIL" if wrong_slot else "OK")
+
+
 def test_quoted_dots_are_identifier_content_not_extra_qualifiers():
     assert table_parts("`analytics.prod`.`sales.area`.`Orders`") == [
         "analytics.prod",
@@ -673,6 +759,71 @@ def test_document_runner_retains_failures_snapshots_and_strict_status(
     assert exit_code(runner.report, strict=True) == (0 if expected == "OK" else 1)
 
 
+@pytest.mark.integration
+@pytest.mark.skipif(
+    os.environ.get("OSSIE_INTEROP_INTEGRATION") != "1",
+    reason="set OSSIE_INTEROP_INTEGRATION=1 with BigQuery prepared",
+)
+@pytest.mark.parametrize("name", ["source-table-parts", "source-table-dot"])
+def test_lookml_rejects_unsupported_table_sources_before_writing(tmp_path, name):
+    manifest = load_manifest(ROOT / "interop/manifest.yaml", ROOT)
+    converter = manifest.converters["bigquery"]
+    runner = _prepared_runner(tmp_path, converter)
+    contract = manifest.document_regressions[name]
+    source = {"id": name, "ossie": str(contract.input)}
+    result = runner.acceptance(source, document(name), converter)
+    assert result["grade"] == "FAIL"
+    [export] = result["commands"]
+    assert export["returncode"] == 1
+    stderr = Path(export["stderr"]).read_text(encoding="utf-8")
+    assert "Dataset 'orders': 'source' must be a string" in stderr
+    assert "Traceback" not in stderr
+    assert not Path(result["output"]).exists()
+
+
+@pytest.mark.integration
+@pytest.mark.skipif(
+    os.environ.get("OSSIE_INTEROP_INTEGRATION") != "1",
+    reason="set OSSIE_INTEROP_INTEGRATION=1 with prepared converters",
+)
+@pytest.mark.parametrize("name", ["keys-composite", "keys-unique-only"])
+def test_cube_preserves_keys_with_expected_export_warnings(tmp_path, name):
+    manifest = load_manifest(ROOT / "interop/manifest.yaml", ROOT)
+    contract = manifest.document_regressions[name]
+    cube = manifest.converters["cube"]
+    runner = Runner(ROOT, Manifest({"cube": cube}, {}), tmp_path, prepare=False)
+    runner.report["preparations"]["cube"] = runner.prepare(cube)
+    result = runner.document_regression(name, contract, "cube")
+
+    assert result["grade"] == "LOSSY", json.dumps(result, indent=2)
+    assert result["input_assertions"]["grade"] == "OK"
+    assert result["assertions"]["grade"] == "OK"
+    assert not result["inventory_changes"]["removed"]
+    assert not result["inventory_changes"]["added"]
+    for stage in ("input_validation", "validation"):
+        assert result[stage] == {"errors": [], "warnings": []}
+
+    keys = contract.assertions["datasets"]["orders"]
+    promoted = not keys["primary_key"]
+    codes = ["APPROXIMATED", "PARKED_IN_META"] if promoted else ["PARKED_IN_META"]
+    assert sorted(d["code"] for d in result["diagnostics"]) == codes
+    for diagnostic in result["diagnostics"]:
+        assert diagnostic["converter"] == "cube"
+        assert diagnostic["severity"] == "WARNING"
+        assert diagnostic["stage"].endswith("/conversion/export")
+        assert "dataset 'orders'" in diagnostic["message"]
+        assert "unique_keys" in diagnostic["message"]
+
+    # A successful round trip alone would miss incorrect native key flags.
+    path = Path(result["native_output"]) / "model/cubes/orders.yml"
+    [orders] = yaml.safe_load(path.read_text())["cubes"]
+    meta = orders["meta"]["ossie"]
+    assert meta["unique_keys"] == keys["unique_keys"]
+    assert meta.get("key_from_unique_keys", False) is promoted
+    primary = [d["name"] for d in orders["dimensions"] if d.get("primary_key")]
+    assert sorted(primary) == sorted(keys["primary_key"] or keys["unique_keys"][0])
+
+
 def test_converter_subset_filters_document_targets(tmp_path, monkeypatch):
     from interop.__main__ import main
 
@@ -688,6 +839,48 @@ def test_converter_subset_filters_document_targets(tmp_path, monkeypatch):
     assert (
         main(["--converters", "cube,dbt", "--output", str(tmp_path / "results")]) == 0
     )
+
+
+def _prepared_runner(tmp_path, converter):
+    target = converter.name
+    runner = Runner(ROOT, Manifest({target: converter}, {}), tmp_path, prepare=False)
+    runner.report["preparations"][target] = runner.prepare(converter)
+    return runner
+
+
+@pytest.mark.integration
+@pytest.mark.skipif(
+    os.environ.get("OSSIE_INTEROP_INTEGRATION") != "1",
+    reason="set OSSIE_INTEROP_INTEGRATION=1 with prepared converters and Java 21+",
+)
+@pytest.mark.parametrize("name", ["dialect-databricks-only", "dialect-snowflake-only"])
+def test_cube_reports_warehouse_fallback_for_every_expression(tmp_path, name):
+    manifest = load_manifest(ROOT / "interop/manifest.yaml", ROOT)
+    contract = manifest.document_regressions[name]
+    runner = _prepared_runner(tmp_path, manifest.converters["cube"])
+    result = runner.document_regression(name, contract, "cube")
+
+    assert result["grade"] == "LOSSY", json.dumps(result, indent=2)
+    assert result["input_assertions"]["grade"] == "OK"
+    assert result["assertions"]["grade"] == "OK"
+    assert not result["inventory_changes"]["removed"]
+    assert not result["inventory_changes"]["added"]
+    for stage in ("input_validation", "validation"):
+        assert result[stage] == {"errors": [], "warnings": []}
+
+    oracle = contract.assertions
+    expected = [f"{ds}.{field}" for ds, fields in oracle["datasets"].items() for field in fields]
+    expected.extend(f"metric '{metric}'" for metric in oracle["metrics"])
+    scopes = []
+    for diagnostic in result["diagnostics"]:
+        assert diagnostic["converter"] == "cube"
+        assert diagnostic["severity"] == "WARNING"
+        assert diagnostic["code"] == "APPROXIMATED"
+        assert diagnostic["stage"].endswith("/conversion/export")
+        message = diagnostic["message"]
+        assert f"--dialect {oracle['dialect']}" in message
+        scopes.append(message.removeprefix("[APPROXIMATED] ").split(":", 1)[0])
+    assert sorted(scopes) == sorted(expected)
 
 
 @pytest.mark.integration
@@ -707,9 +900,11 @@ def test_converter_subset_filters_document_targets(tmp_path, monkeypatch):
         ("dialect-ossie-sql-2026-only", "dbt"),
         ("keys-single", "dbt"),
         ("keys-single", "databricks"),
-        ("keys-composite", "cube"),
-        ("keys-unique-only", "cube"),
         ("keys-joined", "dbt"),
+        ("source-tag", "databricks"),
+        ("source-customer", "databricks"),
+        ("source-table-parts", "databricks"),
+        ("source-table-dot", "databricks"),
         ("source-two-part", "dbt"),
         ("source-three-part", "databricks"),
         ("source-quoted-parts", "cube"),
@@ -717,16 +912,90 @@ def test_converter_subset_filters_document_targets(tmp_path, monkeypatch):
 )
 def test_real_converter_preserves_declared_document_contracts(tmp_path, name, target):
     manifest = load_manifest(ROOT / "interop/manifest.yaml", ROOT)
-    runner = Runner(
-        ROOT,
-        Manifest({target: manifest.converters[target]}, {}),
-        tmp_path,
-        prepare=False,
-    )
-    runner.report["preparations"][target] = runner.prepare(manifest.converters[target])
+    converter = manifest.converters[target]
+    if target == "cube" and name in {"dialect-databricks-only", "dialect-snowflake-only"}:
+        dialect = manifest.document_regressions[name].assertions["dialect"]
+        converter = replace(
+            converter, export_command=[*converter.export_command, "--dialect", dialect]
+        )
+    runner = _prepared_runner(tmp_path, converter)
     result = runner.document_regression(
         name, manifest.document_regressions[name], target
     )
-    assert result["grade"] == "OK", json.dumps(result, indent=2)
+    if target == "dbt" and name in {
+        "dialect-databricks-only",
+        "dialect-ossie-sql-2026-only",
+        "keys-single",
+        "keys-joined",
+        "source-two-part",
+    }:
+        _assert_dbt_export(result, loses_join=name == "keys-joined")
+        if name == "source-two-part":
+            assert result["native_assertions"]["grade"] == "OK"
+    else:
+        assert result["grade"] == "OK", json.dumps(result, indent=2)
     assert result["input_assertions"]["grade"] == "OK"
     assert result["assertions"]["grade"] == "OK"
+
+
+def _assert_dbt_export(result, *, loses_join=False):
+    # These fixtures omit MetricFlow time bindings. Only keys-joined also
+    # exports the two ends of the join under different entity names.
+    assert result["grade"] == "LOSSY", json.dumps(result, indent=2)
+    expected = ["AGG_TIME_DIMENSION_LOSS", "TIME_SPINE_LOSS"]
+    removed = []
+    if loses_join:
+        expected.append("RELATIONSHIP_ENTITY_MISMATCH")
+        removed.append(
+            [
+                "relationship",
+                "orders",
+                "customer",
+                "order_customer_id=customer_id",
+                "ManyToOne",
+            ]
+        )
+    diagnostics = result["diagnostics"]
+    assert sorted(d["code"] for d in diagnostics) == sorted(expected)
+    for diagnostic in diagnostics:
+        assert diagnostic["converter"] == "dbt"
+        assert diagnostic["severity"] == "WARNING"
+        assert diagnostic["stage"].endswith("/conversion/export")
+        if diagnostic["code"] == "RELATIONSHIP_ENTITY_MISMATCH":
+            assert diagnostic["message"].startswith(
+                "[WARNING] RELATIONSHIP_ENTITY_MISMATCH: orders_to_customer "
+            )
+    for stage in ("input_validation", "validation"):
+        assert result[stage] == {"errors": [], "warnings": []}
+    assert result["inventory_changes"]["removed"] == removed
+    assert not result["inventory_changes"]["added"]
+
+
+@pytest.mark.integration
+@pytest.mark.skipif(
+    os.environ.get("OSSIE_INTEROP_INTEGRATION") != "1",
+    reason="set OSSIE_INTEROP_INTEGRATION=1 with prepared converters",
+)
+def test_dbt_keeps_join_when_entity_names_match(tmp_path):
+    # Change only the logical foreign key. Its physical column stays order_customer_id.
+    manifest = load_manifest(ROOT / "interop/manifest.yaml", ROOT)
+    contract = manifest.document_regressions["keys-joined"]
+    data = yaml.safe_load(contract.input.read_text())
+    orders = next(ds for ds in data["datasets"] if ds["name"] == "orders")
+    key = next(f for f in orders["fields"] if f["name"] == "order_customer_id")
+    key["name"] = "customer_id"
+    data["relationships"][0]["from_columns"] = ["customer_id"]
+    source = tmp_path / "matching-entities.yaml"
+    source.write_text(yaml.safe_dump(data))
+
+    runner = _prepared_runner(tmp_path, manifest.converters["dbt"])
+    result = runner.document_regression(
+        "keys-joined", replace(contract, input=source), "dbt"
+    )
+    _assert_dbt_export(result)
+    assert result["input_assertions"]["grade"] == "OK"
+    assert result["assertions"]["grade"] == "OK"
+    returned = yaml.safe_load(Path(result["output"]).read_text())
+    orders = next(ds for ds in returned["datasets"] if ds["name"] == "orders")
+    key = next(f for f in orders["fields"] if f["name"] == "customer_id")
+    assert key["expression"]["sql"] == "order_customer_id"

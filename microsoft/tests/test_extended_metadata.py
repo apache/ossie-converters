@@ -537,6 +537,230 @@ def test_a_stashed_value_still_exports_when_extended_metadata_is_absent():
     assert column["summarizeBy"] == "count"
 
 
+def _annotation_map(obj):
+    return {
+        annotation["name"]: annotation["value"]
+        for annotation in obj.get("annotations") or []
+        if isinstance(annotation, dict) and annotation.get("name")
+    }
+
+
+def _presentation_model():
+    """The reviewer's example: a field granularity and a metric direction."""
+    return {
+        "name": "m",
+        "datasets": [
+            {
+                "name": "Orders",
+                "source": "dbo.orders",
+                "fields": [
+                    {
+                        "name": "OrderDate",
+                        "datatype": "String",
+                        "expression": make_expression("order_date", "ANSI_SQL"),
+                        "extended_metadata": {"default_time_granularity": "month"},
+                    },
+                    {
+                        "name": "Amount",
+                        "datatype": "Integer",
+                        "expression": make_expression("amount", "ANSI_SQL"),
+                    },
+                ],
+            }
+        ],
+        "metrics": [
+            {
+                "name": "Total",
+                "expression": make_expression("SUM(Orders[Amount])", "DAX"),
+                "extended_metadata": {"desired_direction": "higher_is_better"},
+            },
+            {
+                "name": "Other",
+                "expression": make_expression("1", "DAX"),
+            },
+        ],
+    }
+
+
+def test_export_writes_time_granularity_and_desired_direction_annotations():
+    exported, caught = _export(_presentation_model())
+
+    # Model-level metrics have no recorded home table. That notice is unrelated.
+    assert caught
+    assert all("no home table recorded" in str(item.message) for item in caught)
+    order_date = _column(exported, "Orders", "OrderDate")
+    assert _annotation_map(order_date)["default_time_granularity"] == "month"
+    assert "default_time_granularity" not in _annotation_map(
+        _column(exported, "Orders", "Amount")
+    )
+    assert _annotation_map(_measure(exported, "Orders", "Total"))["desired_direction"] == (
+        "higher_is_better"
+    )
+    assert "desired_direction" not in _annotation_map(_measure(exported, "Orders", "Other"))
+
+
+def test_import_lifts_time_granularity_and_desired_direction():
+    bim = _bim(
+        [
+            _data_column(
+                "OrderDate",
+                annotations=[
+                    {"name": "default_time_granularity", "value": "month"},
+                    {"name": "PBI_FormatHint", "value": "keep-me"},
+                ],
+            )
+        ],
+        measures=[
+            {
+                "name": "Total",
+                "expression": "SUM(Orders[OrderDate])",
+                "annotations": [
+                    {"name": "desired_direction", "value": "higher_is_better"},
+                    {"name": "PBI_FormatHint", "value": "keep-me"},
+                ],
+            }
+        ],
+    )
+
+    document, caught = _import(bim)
+
+    assert _messages(caught) == []
+    field = _field(document, "Orders", "OrderDate")
+    assert field["extended_metadata"]["default_time_granularity"] == "month"
+    field_annotations = read_stash(field).get("annotations") or []
+    assert [item.get("name") for item in field_annotations] == ["PBI_FormatHint"]
+    metric = document["metrics"][0]
+    assert metric["extended_metadata"]["desired_direction"] == "higher_is_better"
+    metric_annotations = read_stash(metric).get("annotations") or []
+    assert [item.get("name") for item in metric_annotations] == ["PBI_FormatHint"]
+    _assert_valid(document)
+
+
+def test_time_granularity_and_desired_direction_round_trip_through_bim():
+    exported, export_warnings = _export(_presentation_model())
+    assert all("no home table recorded" in str(item.message) for item in export_warnings)
+
+    document, import_warnings = _import(exported)
+
+    # Export creates a shared Direct Lake expression. Import preserves it and reports it.
+    assert _messages(import_warnings) == [
+        "[model] shared Power Query expressions and parameters ('expressions') has no "
+        "Apache Ossie counterpart; preserved in the Power BI stash for round trip, but "
+        "not represented in the Apache Ossie document"
+    ]
+    field = _field(document, "Orders", "OrderDate")
+    assert field["extended_metadata"]["default_time_granularity"] == "month"
+    assert "default_time_granularity" not in {
+        item.get("name") for item in read_stash(field).get("annotations") or []
+    }
+    metric = next(item for item in document["metrics"] if item["name"] == "Total")
+    assert metric["extended_metadata"]["desired_direction"] == "higher_is_better"
+    assert "desired_direction" not in {
+        item.get("name") for item in read_stash(metric).get("annotations") or []
+    }
+    other = next(item for item in document["metrics"] if item["name"] == "Other")
+    assert "desired_direction" not in other.get("extended_metadata", {})
+
+    model = {key: value for key, value in document.items() if key != "version"}
+    again, again_warnings = _export(model)
+    assert _messages(again_warnings) == []
+    assert (
+        _annotation_map(_column(again, "Orders", "OrderDate"))["default_time_granularity"]
+        == "month"
+    )
+    assert (
+        _annotation_map(_measure(again, "Orders", "Total"))["desired_direction"]
+        == "higher_is_better"
+    )
+
+
+def test_invalid_annotation_values_are_warned_and_stashed():
+    bim = _bim(
+        [
+            _data_column(
+                "OrderDate",
+                annotations=[{"name": "default_time_granularity", "value": "fortnight"}],
+            ),
+            _data_column(
+                "Amount",
+                annotations=[{"name": "default_time_granularity", "value": 12}],
+            ),
+        ],
+        measures=[
+            {
+                "name": "Total",
+                "expression": "1",
+                "annotations": [{"name": "desired_direction", "value": "sideways"}],
+            },
+            {
+                "name": "Other",
+                "expression": "2",
+                "annotations": [{"name": "desired_direction", "value": ["higher_is_better"]}],
+            },
+        ],
+    )
+
+    document, caught = _import(bim)
+
+    text = " ".join(_messages(caught))
+    assert "default_time_granularity 'fortnight' is not an Ossie time granularity" in text
+    assert "default_time_granularity 12 is not an Ossie time granularity" in text
+    assert "desired_direction 'sideways' is not an Ossie desired direction" in text
+    assert "desired_direction ['higher_is_better'] is not an Ossie desired direction" in text
+    order_date = _field(document, "Orders", "OrderDate")
+    assert "extended_metadata" not in order_date
+    assert read_stash(order_date)["annotations"] == [
+        {"name": "default_time_granularity", "value": "fortnight"}
+    ]
+    amount = _field(document, "Orders", "Amount")
+    assert "extended_metadata" not in amount
+    assert read_stash(amount)["annotations"] == [
+        {"name": "default_time_granularity", "value": 12}
+    ]
+    total = next(item for item in document["metrics"] if item["name"] == "Total")
+    assert "extended_metadata" not in total
+    assert read_stash(total)["annotations"] == [
+        {"name": "desired_direction", "value": "sideways"}
+    ]
+    other = next(item for item in document["metrics"] if item["name"] == "Other")
+    assert "extended_metadata" not in other
+    assert read_stash(other)["annotations"] == [
+        {"name": "desired_direction", "value": ["higher_is_better"]}
+    ]
+
+
+def test_invalid_extended_metadata_enums_omit_the_annotation():
+    model = _presentation_model()
+    model["datasets"][0]["fields"][0]["extended_metadata"] = {
+        "default_time_granularity": "fortnight"
+    }
+    model["metrics"][0]["extended_metadata"] = {"desired_direction": ["higher_is_better"]}
+    write_stash(
+        model["datasets"][0]["fields"][0],
+        {"annotations": [{"name": "default_time_granularity", "value": "month"}]},
+    )
+    write_stash(
+        model["metrics"][0],
+        {"annotations": [{"name": "desired_direction", "value": "higher_is_better"}]},
+    )
+
+    exported, caught = _export(model)
+
+    text = " ".join(_messages(caught))
+    assert (
+        "extended_metadata.default_time_granularity 'fortnight' is not an Ossie "
+        "time granularity; annotation omitted"
+    ) in text
+    assert (
+        "extended_metadata.desired_direction ['higher_is_better'] is not an Ossie "
+        "desired direction; annotation omitted"
+    ) in text
+    assert "default_time_granularity" not in _annotation_map(
+        _column(exported, "Orders", "OrderDate")
+    )
+    assert "desired_direction" not in _annotation_map(_measure(exported, "Orders", "Total"))
+
+
 def _assert_valid(document):
     jsonschema = pytest.importorskip("jsonschema")
     schema = json.loads(SCHEMA_PATH.read_text(encoding="utf-8"))

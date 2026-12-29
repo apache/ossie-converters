@@ -76,7 +76,7 @@ class MetricExportIntegrationTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"SNOWFLAKE", "ANSI_SQL", "OSSIE_SQL_2026"})
+    @ValueSource(strings = {"SNOWFLAKE", "ANSI_SQL", "top-level sql"})
     void translatesComposedMetricsThroughStringApi(String dialect) throws Exception {
         Map<String, Object> output = convertOne(model("sales", List.of(
                 metric("margin", dialect, "SUM(orders.profit) / NULLIF(SUM(orders.revenue), 0)"),
@@ -311,7 +311,7 @@ class MetricExportIntegrationTest {
                 metric("margin", "SNOWFLAKE", "SUM(orders.profit) / NULLIF(SUM(orders.revenue), 0)"),
                 metric("customers", "ANSI_SQL", "COUNT(DISTINCT orders.customer_id)"),
                 metric("rounding", "ANSI_SQL", "ROUND(AVG(ABS(orders.profit)), 2) + CEIL(1.2) - FLOOR(1.2)"),
-                metric("portable", "OSSIE_SQL_2026",
+                metric("portable", "top-level sql",
                         "SUM(\"ORDERS\".\"PROFIT\") / NULLIF(SUM(\"ORDERS\".\"REVENUE\"), 0)"))));
         SchemaValidator validator = new SchemaValidator(JSON, SchemaValidator.SALESFORCE_SCHEMA_PATH);
 
@@ -365,6 +365,76 @@ class MetricExportIntegrationTest {
         assertTrue(measurements(convertOne(source)).get(0).get("expression").toString().contains("[returns].[profit]"));
     }
 
+    @Test
+    void opaqueOssieEntryIsRefusedAsAMetricInsteadOfExported() throws Exception {
+        String input = document(List.of(model("sales", List.of(
+                metric("opaque", "OSSIE_SQL_2026", "SUM(orders.profit)")))));
+
+        ConversionException error = assertThrows(ConversionException.class, () -> converter.convert(input));
+
+        assertEquals("Metric 'opaque': no supported dialect; its OSSIE_SQL_2026 entry is opaque per the spec "
+                + "(apache/ossie#868) and is not used as SQL; provide one of "
+                + "top-level sql, TABLEAU, SNOWFLAKE, ANSI_SQL", error.getMessage());
+    }
+
+    @Test
+    void topLevelSqlWinsOverAConflictingOpaqueEntryAndAnsiSql() throws Exception {
+        Map<String, Object> conflicting = new LinkedHashMap<>();
+        conflicting.put("name", "conflicting");
+        conflicting.put("datatype", "Decimal");
+        conflicting.put("expression", Map.of("sql", "SUM(orders.revenue)", "nonportable_dialects", List.of(
+                dialect("OSSIE_SQL_2026", "SUM(orders.profit)"), dialect("ANSI_SQL", "SUM(orders.quantity)"))));
+
+        Map<String, Object> output = convertOne(model("sales", List.of(conflicting)));
+
+        assertEquals("SUM([orders].[revenue])", measurements(output).get(0).get("expression"));
+    }
+
+    @Test
+    void fieldWithOnlyAnOpaqueEntryIsOmittedRatherThanExportedAsItsColumn() throws Exception {
+        Map<String, Object> source = model("sales", List.of());
+        Map<String, Object> opaque = field("opaque_plain", "Decimal");
+        opaque.put("expression", Map.of("nonportable_dialects", List.of(dialect("OSSIE_SQL_2026", "profit__c"))));
+        items(source, "datasets").get(0).put("fields", List.of(field("profit", "Decimal"), opaque));
+
+        Map<String, Object> output = convertOne(source);
+
+        assertEquals(List.of("profit"), items(items(output, "semanticDataObjects").get(0),
+                "semanticMeasurements").stream().map(item -> item.get("apiName")).toList());
+    }
+
+    @Test
+    void fieldReadsItsFirstNonOpaqueEntryWhicheverOrderTheEntriesAreIn() throws Exception {
+        for (boolean opaqueFirst : List.of(true, false)) {
+            Map<String, Object> opaque = dialect("OSSIE_SQL_2026", "profit__c");
+            Map<String, Object> ansi = dialect("ANSI_SQL", "revenue__c");
+            Map<String, Object> picked = field("picked", "Decimal");
+            picked.put("expression", Map.of("nonportable_dialects",
+                    opaqueFirst ? List.of(opaque, ansi) : List.of(ansi, opaque)));
+            Map<String, Object> source = model("sales", List.of());
+            items(source, "datasets").get(0).put("fields", List.of(picked));
+
+            Map<String, Object> output = convertOne(source);
+
+            assertEquals("revenue__c", items(items(output, "semanticDataObjects").get(0),
+                    "semanticMeasurements").get(0).get("dataObjectFieldName"), "opaqueFirst=" + opaqueFirst);
+        }
+    }
+
+    @Test
+    void fieldTopLevelSqlWinsOverAConflictingOpaqueEntry() throws Exception {
+        Map<String, Object> portable = field("portable", "Decimal");
+        portable.put("expression", Map.of("sql", "revenue__c",
+                "nonportable_dialects", List.of(dialect("OSSIE_SQL_2026", "profit__c"))));
+        Map<String, Object> source = model("sales", List.of());
+        items(source, "datasets").get(0).put("fields", List.of(portable));
+
+        Map<String, Object> output = convertOne(source);
+
+        assertEquals("revenue__c", items(items(output, "semanticDataObjects").get(0),
+                "semanticMeasurements").get(0).get("dataObjectFieldName"));
+    }
+
     private Map<String, Object> convertOne(Map<String, Object> model) throws IOException {
         List<String> outputs = converter.convert(document(List.of(model)));
         assertEquals(1, outputs.size());
@@ -415,11 +485,16 @@ class MetricExportIntegrationTest {
         return field;
     }
 
+    /** Stands for the top-level sql, the portable form. An OSSIE_SQL_2026 entry is opaque and is not read. */
+    private static final String TOP_LEVEL = "top-level sql";
+
     private static Map<String, Object> metric(String name, String dialect, String expression) {
         Map<String, Object> metric = new LinkedHashMap<>();
         metric.put("name", name);
         metric.put("datatype", "Decimal");
-        metric.put("expression", Map.of("nonportable_dialects", List.of(dialect(dialect, expression))));
+        metric.put("expression", TOP_LEVEL.equals(dialect)
+                ? Map.<String, Object>of("sql", expression)
+                : Map.<String, Object>of("nonportable_dialects", List.of(dialect(dialect, expression))));
         return metric;
     }
 

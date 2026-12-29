@@ -174,6 +174,11 @@ so colliding display names are allocated distinct names and formula ids, with a
 warning. Import continues to produce model-scoped Ossie metrics. Native
 `THOUGHTSPOT` expressions still take precedence and are preserved verbatim.
 
+Both `BETWEEN` and `NOT BETWEEN` require `AND` between the bounds. For example,
+`x BETWEEN 1 5` is reported and omitted even if another predicate follows.
+The lower bound in `x BETWEEN asymmetric + 1 AND 5` uses the field `asymmetric`.
+The portable grammar excludes modifiers such as `BETWEEN ASYMMETRIC 1 AND 5`.
+
 Portable expressions are parsed with sqlglot and lowered node by node:
 arithmetic and comparison operators with their precedence, `AND`/`OR`/`NOT`,
 `CASE` in both forms, `IN`, `BETWEEN`, `IS [NOT] NULL`, `IS [NOT] DISTINCT FROM`,
@@ -196,21 +201,50 @@ is NULL, tested explicitly, since Databricks's own functions skip a NULL.
 `AGG(dataset.metric)` becomes a reference to that dataset metric's formula,
 or to its pre-aggregated column when the metric is `AGG(source.measure)`;
 ThoughtSpot evaluates either in the query's context.
+
+Each `WHEN` in portable SQL needs a `THEN`. Parentheses must balance, including
+in `CAST` and `TRY_CAST`. An aggregate filter must use `FILTER (WHERE ...)`.
+The converter reports an incomplete expression and omits its formula.
+
 Some constructs go through the warehouse as a `sql_*_op` pass-through, where
 ThoughtSpot has no native function or its native one differs. Among them:
 `LIKE` and `ILIKE` (ThoughtSpot's string matching ignores case), `MOD` over a
 non-integer operand, `SUM(DISTINCT)`, `TRIM`, `REPLACE`, `SUBSTRING` with a
 non-literal start, `EXTRACT(MINUTE ...)`, `STDDEV_POP`, `VAR_POP`,
-`APPROX_COUNT_DISTINCT`, and casts to `BIGINT` or `DECIMAL(p, s)`. A
+`APPROX_COUNT_DISTINCT`, `PERCENTILE_CONT`, `POSITION`
+(ThoughtSpot's `strpos` ignores case), `TRY_CAST` (ThoughtSpot's conversions
+fail the query on a bad value rather than returning NULL), a `TIMESTAMP_NTZ`
+literal, and casts to `BIGINT` or `DECIMAL(p, s)`. A
 pass-through evaluated per row cannot wrap an aggregate, so such a construct
-over an aggregate is refused.
+over an aggregate is refused. `PERCENTILE_DISC` is refused: it returns a value of
+its sort key's own type, which the converter cannot see, so it cannot choose
+the pass-through's type.
+
+The converter reports a missing list item before a comma, as in
+`SUM(,x)` or `x NOT IN (1,,9)`, and omits that formula. An explicit `NULL`
+is a value and remains part of the expression.
 
 A construct is refused, and reported, when warehouses disagree on it and the
 specification does not settle it: `DATEDIFF` in hours or seconds, week
 numbering, whether `SECOND` keeps its fraction, casts to strings or timestamps,
-and `DATE_TRUNC` below a day. Windows, `WITHIN GROUP`,
-`POSITION`, and a dataset metric that combines `AGG(source.measure)` with other
-terms are not translated yet. One difference is accepted rather than refused:
+and `DATE_TRUNC` below a day. A `TIME` literal is refused because ThoughtSpot
+has no TIME type. A dataset metric that combines `AGG(source.measure)` with
+other terms is not translated yet.
+
+A window with no `ORDER BY` is a fixed partition total, and becomes an exact
+`group_aggregate`. I.e. `amount / SUM(amount) OVER (PARTITION BY region)` is
+`[amount] / group_aggregate ( sum ( [amount] ) , { [region] } , query_filters ( ) )`.
+Frame keywords are case-insensitive. An explicit `PARTITION BY` needs at least
+one key. An empty clause is refused even when followed by `ORDER BY`.
+A window with an `ORDER BY` becomes `cumulative_*` or `moving_*`, with the
+warning `TS-EXPR-WINDOW-APPROXIMATE`. ThoughtSpot partitions these by the
+search's other columns and counts the query's result rows, not dates, so they
+match SQL only when the search groups by the `ORDER BY` columns alone. An
+ordered window is refused when it also has a `PARTITION BY`, orders `DESC` or
+by an expression, or has a frame that leaves out the current row. A single
+frame bound implies an end at the current row. A BETWEEN frame requires both
+bounds and the separating AND. `ROW_NUMBER`,
+`RANK`, `NTILE`, `LAG` and `LEAD` are refused. One difference is accepted rather than refused:
 ThoughtSpot compares strings without regard to case, so `=`, `IN`, simple
 `CASE`, `NULLIF`, `IS [NOT] DISTINCT FROM`, `CONTAINS`, `STARTSWITH` and
 `ENDSWITH` over strings match more rows than a case-sensitive warehouse would,

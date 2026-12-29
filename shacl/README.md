@@ -31,17 +31,10 @@ and resolves from `../ontology`.
 
 The conversion goes through [LinkML](https://linkml.io/): Ossie → LinkML → SHACL. Both steps are done by the natively-compiled [ohi LinkML](https://linkml.ohi.dev/) library, through the [`neverblink-linkml`](https://pypi.org/project/neverblink-linkml/) package. This package only provides a wrapper – please file any issues [here](https://github.com/NeverBlink-OSS/ohi/issues).
 
-Since [apache/ossie#850](https://github.com/apache/ossie/pull/850), an Ossie
-ontology lists its concepts under `concepts` and names each one in `name`. The
-converter reads whichever shape the `ossie` package it is installed with reads.
-The `ossie` submodule pinned in this repository predates #850, so for now that
-is `ontology` and `concept`. The new keys are read once the submodule moves past
-#850 and `apache-ossie-ontology` follows. Either way, LinkML receives
-`ontology` and `concept`, the only shape `neverblink-linkml` reads up to 0.19.0.
-
 The mapping and its limitations are documented in the ohi LinkML docs, separately for [Ossie to LinkML](https://linkml.ohi.dev/docs/importers/ossie/) and [LinkML to SHACL](https://linkml.ohi.dev/docs/generators/shacl/). In short:
 
 - Each entity type becomes a `sh:NodeShape` that targets the class of the same IRI. Each of its relationships becomes a property shape with counts and range derived from the multiplicity, `requires`, and the role's concept.
+- A relationship with several roles, such as `{Flight} at {DateTime} registers {DegreesLatitude}`, becomes a class of its own, named after its concept and the relationship (`FlightRegistersLatitudeSeries`), with a shape whose property shapes are its roles.
 - `ontology_mappings` (datasets, join paths, metrics), `derived_by` rules and expressions LinkML cannot express are dropped. Each kind of dropped item is reported once with `warnings.warn`.
 - Subtypes are not linked with `rdfs:subClassOf`. Instead, a subtype's shape repeats its supertypes' property shapes.
 - Shapes are open by default: data may include properties the ontology does not declare. Pass `closed=True` to reject them. Shapes of concepts that have subtypes stay open even when `closed=True` is specified, since a subtype adds properties of its own.

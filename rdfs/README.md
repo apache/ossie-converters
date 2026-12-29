@@ -38,6 +38,7 @@ The mapping and its limitations are documented in the ohi LinkML docs: [Ossie to
 
 - Each entity type becomes an `rdfs:Class`, with `rdfs:subClassOf` for the concepts it extends. A value type that lists its allowed values also becomes a class, with the values as its instances (an enumeration).
 - Each relationship becomes an `rdf:Property` with `rdfs:domain` and `rdfs:range`. A relationship to a value type gets the XSD datatype that value type is built on.
+- A relationship with several roles, such as `{Flight} at {DateTime} registers {DegreesLatitude}`, becomes a class of its own, named after its concept and the relationship (`FlightRegistersLatitudeSeries`), with a property for each role.
 - Multiplicities, `requires`, `derived_by` rules and `ontology_mappings` (datasets, join paths, metrics) are dropped.
 
 **RDFS → Ossie**
@@ -45,7 +46,7 @@ The mapping and its limitations are documented in the ohi LinkML docs: [Ossie to
 - Each `rdfs:Class` becomes an entity type, with `extends` from `rdfs:subClassOf`.
 - Each `rdf:Property` becomes a relationship of the concept in its `rdfs:domain`. Its `rdfs:range` gives the role's concept: a built-in value type for an XSD datatype, the entity type for a class, and `Any` when the range says nothing (`rdfs:Literal`, or no range).
 - `rdfs:label` fills the verbalization and `rdfs:comment` the description.
-- A property with no `rdfs:domain` is dropped, since an Ossie relationship belongs to a concept. Things the import does not read, such as individuals, are reported once per kind with `warnings.warn`.
+- A property with no `rdfs:domain` can be used on anything, but an Ossie relationship belongs to a concept, so it goes to an extra entity type, `Thing`, for `owl:Thing`. Every class without a superclass then extends `Thing`. Things the import does not read, such as individuals, are reported once per kind with `warnings.warn`.
 - The same importer can also read OWL ontologies, but this package is not tested with them.
 
 ## Prerequisites
@@ -93,7 +94,7 @@ print(OssieToRdfsConverter.convert(ontology, schema_id="https://example.org/my-o
 
 `RdfsToOssieConverter` reads Turtle or N-Triples, from a string (`convert`) or a file (`convert_file`). `name` names the ontology; by default it is the vocabulary's `rdfs:label` if that is a usable name, else the prefix of most of its terms. `metadata_language` picks the language of labels and comments in vocabularies that contain multilingual strings; where there is no text in that language, text in another language or without a language tag is used instead. `convert_to_spec` stops at the Ossie document, and `to_model` builds the runtime model from it later.
 
-A round trip, Ossie → RDFS → Ossie, does not give back the same document. Relationship names are rebuilt from the property IRIs, so `name` on `Person` comes back as `person_name`. Value types come back as the built-in they are built on, and multiplicities, `requires` and `identify_by` are gone.
+A round trip, Ossie → RDFS → Ossie, does not give back the same document. Concepts and relationship names come back, but value types come back as the built-in they are built on, and multiplicities, `requires` and `identify_by` are gone. The role of a relationship from a concept to itself gets a name, so `{Person} knows {Person}` comes back as `{Person} knows {Person:knows}`.
 
 ## Scripts
 

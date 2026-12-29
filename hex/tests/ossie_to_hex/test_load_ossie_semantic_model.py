@@ -89,7 +89,7 @@ Cause: ['relationships', 'bad', 'to']\
     )
 
 
-def test_invalid_metric_expression(ctx: ExportContext) -> None:
+def test_invalid_model_metric_expression(ctx: ExportContext) -> None:
     datasets = [orders, customers]
     metrics = [total_amount]
     relationships = []
@@ -108,3 +108,21 @@ def test_invalid_metric_expression(ctx: ExportContext) -> None:
 Cause: ['metrics', 'bad', 'expression', 'nonportable_dialects', 'ANSI_SQL']\
 """
     )
+
+
+def test_dropped_field_remains_declared(ctx: ExportContext) -> None:
+    dataset = Quick.dataset(
+        "orders",
+        "public.orders",
+        [("amount", "Integer", [("OSSIE_SQL_2026", "amount")])],
+    )
+    sales = Quick.semantic_model("sales", [dataset], [total_amount], [])
+
+    result = load_ossie_semantic_model(sales, ctx=ctx)
+
+    assert result.datasets[0].fields == []
+    assert ctx.ossie_namespace.has_field("orders", "amount")
+    assert problems_snapshot(ctx.problems, include_causes=True) == snapshot("""\
+[ERROR] No usable expression: an OSSIE_SQL_2026 entry in nonportable_dialects is opaque, so the portable form must be the top-level sql
+Cause: ['datasets', 'orders', 'fields', 'amount', 'expression', 'nonportable_dialects']\
+""")

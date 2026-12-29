@@ -19,7 +19,8 @@ from typing import Any
 
 from ossie import OssieDataset
 
-from ..hex import HexModel
+from ..hex import HexEntityId, HexModel
+from ..ossie.namespace import AmbiguousReference
 from ..util.database_table import is_table_name
 from .context import ExportContext
 from .convert_ossie_field import convert_ossie_field
@@ -40,20 +41,32 @@ def convert_ossie_dataset(
             spec["description"] = ossie_dataset.description
 
         with ctx.problem_scope("source"):
-            stripped = ossie_dataset.source.strip()
+            source = ossie_dataset.source
+            if not isinstance(source, str):
+                # A structured source (apache/ossie#704) names a table by its
+                # parts, each one name as stored. Hex takes the table as text, and
+                # writing the parts as text needs the quoting rules of the target
+                # warehouse, which this converter does not apply yet.
+                ctx.error(
+                    "A structured dataset source is not supported; "
+                    "write the source as a string",
+                    code="structured-source",
+                )
+                return None
+            stripped = source.strip()
             if not stripped:
                 ctx.warn("Dataset source is empty")
-                spec["base_sql_query"] = ossie_dataset.source
+                spec["base_sql_query"] = source
             elif is_table_name(stripped):
-                spec["base_sql_table"] = ossie_dataset.source
+                spec["base_sql_table"] = source
             else:
-                spec["base_sql_query"] = ossie_dataset.source
+                spec["base_sql_query"] = source
 
         # ASSUMPTION: It's not clear whether values of `primary_key` and `unique_keys`
         # are physical or logical columns, or both. For now, I'm assuming they are
         # logical columns (i.e. field names). So we'll collect them here to use when
         # assembling a HexDimension to mark it as `unique: true`.
-        unique_field_names = set[str]()
+        unique_dimension_ids = set[HexEntityId]()
 
         with ctx.problem_scope("primary_key"):
             if ossie_dataset.primary_key:
@@ -63,7 +76,12 @@ def convert_ossie_dataset(
                         code="composite-primary-key",
                     )
                 else:
-                    unique_field_names.add(ossie_dataset.primary_key[0])
+                    _add_unique_dimension(
+                        unique_dimension_ids,
+                        ossie_dataset.name,
+                        ossie_dataset.primary_key[0],
+                        ctx=ctx,
+                    )
 
         with ctx.problem_scope("unique_keys"):
             for key in ossie_dataset.unique_keys or []:
@@ -71,7 +89,9 @@ def convert_ossie_dataset(
                     # load phase should drop this case
                     continue
                 elif len(key) == 1:
-                    unique_field_names.add(key[0])
+                    _add_unique_dimension(
+                        unique_dimension_ids, ossie_dataset.name, key[0], ctx=ctx
+                    )
                 else:
                     ctx.warn(
                         f"Composite unique key is not supported: {key}",
@@ -79,7 +99,7 @@ def convert_ossie_dataset(
                     )
 
         with ctx.fields_scope(
-            unique_field_names=unique_field_names,
+            unique_dimension_ids=unique_dimension_ids,
             dataset_name=ossie_dataset.name,
         ):
             if ossie_dataset.fields:
@@ -109,3 +129,19 @@ def convert_ossie_dataset(
         spec["relations"] = []
 
         return HexModel(**spec)
+
+
+def _add_unique_dimension(
+    unique_dimension_ids: set[HexEntityId],
+    dataset_name: str,
+    field_name: str,
+    *,
+    ctx: ExportContext,
+) -> None:
+    try:
+        dimension_id = ctx.hex_ids.resolve_field_ref(dataset_name, field_name)
+    except AmbiguousReference as e:
+        ctx.error(str(e))
+        return
+    if dimension_id is not None:
+        unique_dimension_ids.add(dimension_id)

@@ -21,9 +21,9 @@ These are the portability measurements apache/ossie#576 proposes, as the
 M0-M3 fixtures of apache/ossie#596: one dataset and one SUM (M0), plus a
 scalar calculated column (M1), the core aggregates (M2), and a conditional
 aggregate (M3). Each metric must come back (nothing dropped, silently or
-otherwise), with its expression intact, and tagged with a dialect the next
-tool can read: ``ANSI_SQL`` by default, or ``OSSIE_SQL_2026`` when the
-import is told that is what the Lightdash SQL is written in.
+otherwise), with its expression intact, in a form the next tool can read:
+an ``ANSI_SQL`` entry by default, or the top-level ``sql`` when the import is
+told that the Lightdash SQL is written in ``OSSIE_SQL_2026``.
 """
 
 import pytest
@@ -35,15 +35,17 @@ from ossie_lightdash.datatype_utils import datatype_to_lightdash_type
 from ossie_lightdash.dbt_project import model_file_to_dbt_model
 
 
-def _expression(sql: str, dialect: str = "OSSIE_SQL_2026"):
+def _expression(sql: str, dialect: str | None = None):
+    if dialect is None:
+        return {"sql": sql}
     return {"nonportable_dialects": [{"dialect": dialect, "expression": sql}]}
 
 
-def _field(name: str, sql: str, datatype: str = "Decimal", dialect: str = "OSSIE_SQL_2026"):
+def _field(name: str, sql: str, datatype: str = "Decimal", dialect: str | None = None):
     return {"name": name, "datatype": datatype, "expression": _expression(sql, dialect), "dimension": {}}
 
 
-def _metric(name: str, sql: str, dialect: str = "OSSIE_SQL_2026"):
+def _metric(name: str, sql: str, dialect: str | None = None):
     return {"name": name, "expression": _expression(sql, dialect)}
 
 
@@ -89,6 +91,10 @@ M3 = _model(
 FIXTURES = {"M0": M0_QUALIFIED, "M0-ansi": M0_ANSI, "M1": M1, "M2": M2, "M3": M3}
 
 
+def _text(expression):
+    return expression.sql if expression.sql is not None else expression.nonportable_dialects[0].expression
+
+
 def _round_trip(document: OssieSemanticModel, import_dialect=OssieDialect.ANSI_SQL):
     exported = OssieToLightdashConverter().convert_models(document)
     assert exported.issues == [], exported.issues
@@ -119,39 +125,32 @@ def test_every_metric_survives_with_its_expression(fixture, assert_valid_ossie):
     assert set(by_name) == {metric.name for metric in original.metrics}
     for metric in original.metrics:
         assert by_name[metric.name].name == f"orders_{metric.name}"
-        assert by_name[metric.name].expression.nonportable_dialects[0].expression == metric.expression.nonportable_dialects[0].expression
+        assert by_name[metric.name].expression.nonportable_dialects[0].expression == _text(metric.expression)
 
     fields = {field.name: field for field in returned.datasets[0].fields}
     for field in original.datasets[0].fields:
         assert field.name in fields
-        assert fields[field.name].expression.nonportable_dialects[0].expression == field.expression.nonportable_dialects[0].expression
+        assert fields[field.name].expression.nonportable_dialects[0].expression == _text(field.expression)
         # Lightdash's `number` covers Integer, Decimal and Float, so a datatype
         # round-trips by category (see "Types" in the README), not by member.
         assert datatype_to_lightdash_type(fields[field.name].datatype) == datatype_to_lightdash_type(field.datatype)
 
 
 @pytest.mark.parametrize("fixture", sorted(FIXTURES))
-def test_expressions_come_back_portable(fixture):
-    """Tagged `ANSI_SQL` unless told otherwise: Lightdash records which
-    warehouse a project runs on, not which SQL subset an expression uses."""
-    returned = _round_trip(FIXTURES[fixture])
-    tags = {
-        dialect.dialect
-        for element in [*returned.metrics, *returned.datasets[0].fields]
-        for dialect in element.expression.nonportable_dialects
-    }
-    assert tags == {OssieDialect.ANSI_SQL}
+@pytest.mark.parametrize("dialect", [OssieDialect.ANSI_SQL, OssieDialect.SNOWFLAKE])
+def test_import_labels_expressions_with_the_selected_warehouse(fixture, dialect):
+    returned = _round_trip(FIXTURES[fixture], import_dialect=dialect)
+    for element in [*returned.metrics, *returned.datasets[0].fields]:
+        (entry,) = element.expression.nonportable_dialects
+        assert entry.dialect == dialect
 
 
 @pytest.mark.parametrize("fixture", ["M0", "M1", "M2", "M3"])
-def test_the_portable_tag_is_kept_when_the_import_is_told_the_sql_is_portable(fixture):
-    returned = _round_trip(FIXTURES[fixture], import_dialect=OssieDialect.OSSIE_SQL_2026)
-    tags = {
-        dialect.dialect
-        for element in [*returned.metrics, *returned.datasets[0].fields]
-        for dialect in element.expression.nonportable_dialects
-    }
-    assert tags == {OssieDialect.OSSIE_SQL_2026}
+def test_the_sql_is_portable_when_the_import_is_told_so(fixture):
+    returned = _round_trip(FIXTURES[fixture], import_dialect="OSSIE_SQL_2026")
+    elements = [*returned.metrics, *returned.datasets[0].fields]
+    assert all(element.expression.sql is not None for element in elements)
+    assert all(not element.expression.nonportable_dialects for element in elements)
 
 
 def test_a_bare_column_reference_is_qualified_on_the_way_back():

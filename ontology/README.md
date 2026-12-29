@@ -89,6 +89,11 @@ an AST by default. To keep formulas as raw text instead, pass the plain
 `FormulaFactory` and `MappingFormulaFactory` from `ossie_ontology.model`.
 `SpecToOssieConverter` takes the same argument and defaults the same way.
 
+When reading a field expression, the SQL parser skips `OSSIE_SQL_2026` entries
+in `nonportable_dialects`. If only opaque entries are present, it reports the
+field name and a missing usable SQL expression. An empty expression retains the
+existing fallback to the field's own column name.
+
 ## Running the tests
 
 ```bash

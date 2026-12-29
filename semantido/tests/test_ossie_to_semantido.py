@@ -15,6 +15,10 @@
 # specific language governing permissions and limitations
 # under the License.
 
+import pytest
+import yaml
+
+from ossie_semantido.cli import main
 from ossie_semantido.ossie_to_semantido import ossie_to_semantido_source
 from ossie_semantido.semantido_to_ossie import semantic_layer_to_ossie
 from tests.helpers import load_emir_layer
@@ -38,3 +42,33 @@ def test_roundtrip_preserves_governance_annotations():
         or "time_dimension='reporting_date'" in source
     )
     assert "TimeGrain.DAY" in source
+
+
+@pytest.mark.parametrize("parts", [["public.orders"], ["db", "public", "orders"]])
+def test_structured_source_does_not_overwrite_module(
+    tmp_path, monkeypatch, capsys, parts
+):
+    model = {
+        "version": "0.3.0.dev0",
+        "name": "shop",
+        "datasets": [
+            {"name": "users", "source": "public.users"},
+            {"name": "orders", "source": {"kind": "table", "identifier": parts}},
+        ],
+    }
+    path = tmp_path / "shop.yaml"
+    path.write_text(yaml.safe_dump(model))
+    output = tmp_path / "models.py"
+    output.write_text("original")
+    monkeypatch.setattr(
+        "sys.argv",
+        ["ossie-semantido", "ossie-to-semantido", "-i", str(path), "-o", str(output)],
+    )
+    with pytest.raises(SystemExit) as error:
+        main()
+    assert error.value.code == 2
+    assert (
+        "Dataset 'orders' requires a source string for semantido export"
+        in capsys.readouterr().err
+    )
+    assert output.read_text() == "original"

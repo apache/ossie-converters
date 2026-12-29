@@ -21,8 +21,10 @@ Concepts that exist in both formats are mapped to the Apache Ossie core: model n
 description, tables -> datasets, columns -> fields, measures -> metrics, relationships ->
 relationships, and ``OssieAIContext`` annotations -> AI context.
 
-``isHidden`` and ``displayFolder`` on columns and measures, and a ``summarizeBy``
-value Ossie can represent, are written to ``extended_metadata``. Other Power BI
+``isHidden`` and ``displayFolder`` on columns and measures, a
+``summarizeBy`` value Ossie can represent, and the ``default_time_granularity``
+and ``desired_direction`` annotations are written to ``extended_metadata``.
+Other Power BI
 constructs with no Apache Ossie counterpart -- format strings, perspectives,
 row-level security, KPIs, hierarchies, partitions, calculation groups, cross-filter
 direction and so on -- are not discarded. They are preserved verbatim in a
@@ -32,6 +34,7 @@ guidance in the repository ``README.md``. Anything that genuinely cannot be repr
 reported through :func:`ossie_microsoft._common.warn`.
 """
 
+import copy
 import json
 import re
 
@@ -39,10 +42,8 @@ import yaml
 
 from ._common import (
     AUTO_DATE_TABLE_RE,
-    DIALECT_ANSI,
     DIALECT_DAX,
     DIALECT_OSSIE_SQL,
-    IDENTIFIER_RE,
     OSSIE_TO_TMSL_DATATYPE,
     OSSIE_VERSION,
     RELATIONSHIP_ENDPOINT_METADATA,
@@ -56,6 +57,7 @@ from ._common import (
     is_date_only_format,
     lift_extended_metadata,
     make_expression,
+    make_translated_expression,
     read_stash,
     sql_identifier,
     text,
@@ -226,6 +228,11 @@ def build_ossie_document(bim_file, translate_dax=False):
         metric_tables, translate_dax=translate_dax, resolve_field=resolve_field
     )
     excluded_tables = _strip_converted_measures(excluded_tables, metrics)
+    if translate_dax:
+        metrics = _scope_metrics_to_their_table(
+            metrics, semantic_model["datasets"], resolve_field,
+            _measure_bodies(table for _, table in metric_tables),
+        )
     if metrics:
         semantic_model["metrics"] = metrics
 
@@ -522,7 +529,6 @@ def _convert_column(column, table_scope, table_name=None, row_columns=None):
     warn_unsupported(scope, column, TMSL_UNSUPPORTED_COLUMN, "Apache Ossie", _PRESERVED)
 
     reason = detail = None
-    source_column = None
     if column.get("type") == "calculated":
         # A calculated column is DAX. It is carried across as DAX rather than rewritten
         # into SQL, so no expression semantics are invented, unless translation is on
@@ -532,7 +538,7 @@ def _convert_column(column, table_scope, table_name=None, row_columns=None):
         )
     else:
         source_column = column.get("sourceColumn") or name
-        expression = make_expression(sql_identifier(source_column), DIALECT_ANSI)
+        expression = {"sql": sql_identifier(source_column)}
 
     field = {"name": name, "expression": expression}
 
@@ -555,12 +561,6 @@ def _convert_column(column, table_scope, table_name=None, row_columns=None):
     if column.get("type") == "calculated":
         # `type` is implied by the DAX expression on the way back out.
         stash.pop("type", None)
-    elif not IDENTIFIER_RE.match(source_column):
-        # A TMSL `sourceColumn` may hold anything the source query exposes,
-        # including spaces or a leading digit. Preserve the undecorated name in the
-        # stash alongside the quoted SQL expression so export replays it directly
-        # while the expression remains unedited.
-        stash["sourceColumn"] = source_column
     if not _is_reversible_datatype(column.get("dataType"), datatype):
         # The portable type does not map back to this exact TMSL type, so keep the
         # original rather than let the export guess.
@@ -726,12 +726,7 @@ def _calculated_column_expression(dax_expression, scope, table_name, row_columns
             f"DAX calculated column kept as-is; not translated to OSSIE_SQL_2026 ({reason})",
         )
         return make_expression(dax_expression, DIALECT_DAX), "dax_translation_refused", reason
-    return {
-        "nonportable_dialects": [
-            {"dialect": DIALECT_OSSIE_SQL, "expression": sql},
-            {"dialect": DIALECT_DAX, "expression": dax_expression},
-        ]
-    }, None, None
+    return make_translated_expression(sql, dax_expression), None, None
 
 
 def _measure_expression(dax_expression, scope, translate_dax, resolve_field, measures=None):
@@ -739,8 +734,9 @@ def _measure_expression(dax_expression, scope, translate_dax, resolve_field, mea
 
     By default, and whenever a measure cannot be translated safely, the DAX is kept
     verbatim as the sole dialect. When translation is on and succeeds, the metric
-    carries ``OSSIE_SQL_2026`` as the primary dialect with the original DAX kept as a
-    fallback, so no information is lost and a reader that trusts only DAX still has it.
+    carries the translation as its portable ``sql`` with the original DAX kept as a
+    ``nonportable_dialects`` entry, so no information is lost and a reader that trusts
+    only DAX still has it.
     ``measures`` maps the model's measure names to their DAX, so a reference to another
     measure can be expanded. Return the expression plus a retained-DAX reason code
     and refusal detail for the CLI report.
@@ -756,12 +752,7 @@ def _measure_expression(dax_expression, scope, translate_dax, resolve_field, mea
         warn(scope, f"DAX measure kept as-is; not translated to OSSIE_SQL_2026 ({reason})")
         return make_expression(dax_expression, DIALECT_DAX), "dax_translation_refused", reason
 
-    return {
-        "nonportable_dialects": [
-            {"dialect": DIALECT_OSSIE_SQL, "expression": sql},
-            {"dialect": DIALECT_DAX, "expression": dax_expression},
-        ]
-    }, None, None
+    return make_translated_expression(sql, dax_expression), None, None
 
 
 def _measure_bodies(tables):
@@ -842,9 +833,13 @@ def _convert_metrics(tables, translate_dax=False, resolve_field=None):
             if extended:
                 metric["extended_metadata"] = extended
             # Power BI measures belong to a table. The home table is recorded so an
-            # export can put the measure back. This import writes model-level metrics;
-            # dataset-scoped metrics are accepted on export.
+            # export can put the measure back. Metrics are model-level here; with
+            # --translate-dax, _scope_metrics_to_their_table moves the dataset-scoped ones.
             stash["table"] = table["name"]
+            if translate_dax:
+                # Dataset-scoped metrics are exported apart from model-level ones, so the
+                # measure's place among its table's measures is kept to put it back.
+                stash["tableIndex"] = index
             if name != measure["name"]:
                 stash["name"] = measure["name"]
             write_stash(metric, stash)
@@ -857,6 +852,64 @@ def _convert_metrics(tables, translate_dax=False, resolve_field=None):
                 vendor="POWER_BI", metadata_properties=sorted(stash),
             )
     return metrics, excluded
+
+
+def _scope_metrics_to_their_table(metrics, datasets, resolve_field, measures):
+    """Move a translated measure that reads only its own table into that dataset.
+
+    A Power BI measure belongs to a table, and one that aggregates only that table's
+    columns (``SUM(Sales[Amount])`` on ``Sales``) aggregates the rows of that table,
+    which is what a dataset-scoped metric means. Written there, it reaches every target
+    that carries a dataset's metrics with the dataset, such as a metric view. The SQL
+    names the fields by single-part name, as the spec requires of a dataset-scoped
+    metric, and a metric's expression is an aggregate over the dataset, so a measure that
+    aggregates no field of its table (a constant, with or without a filter on the table)
+    stays too. A measure that reads another table, sits on a table that is not a dataset
+    (a measure table), was not translated, reads a field whose name needs quotes (a reserved
+    word, or spaces), or whose name is also a field name of the table, stays a model-level
+    metric, with its OSSIE_SQL_2026 translation beside the DAX. Return the model-level
+    metrics left. This holds for the aggregate and for a filter condition alike: a
+    dataset-scoped metric writes its fields bare.
+    """
+    by_name = {dataset["name"]: dataset for dataset in datasets}
+    remaining = []
+    for metric in metrics:
+        dataset = by_name.get(read_stash(metric).get("table"))
+        scoped = _dataset_scoped_expression(metric, dataset, resolve_field, measures)
+        if scoped is None:
+            remaining.append(metric)
+            continue
+        # The stash keeps the home table, which is now also the declaring dataset.
+        moved = {key: scoped if key == "expression" else value for key, value in metric.items()}
+        dataset.setdefault("metrics", []).append(moved)
+    return remaining
+
+
+def _dataset_scoped_expression(metric, dataset, resolve_field, measures):
+    """The metric's expression as a metric of ``dataset``, or None if it is not one."""
+    if dataset is None:
+        return None
+    fields = {field["name"] for field in dataset.get("fields") or []}
+    if metric["name"] in fields:
+        return None  # fields and dataset-scoped metrics share one namespace
+    entries = metric["expression"].get("nonportable_dialects") or []
+    by_dialect = {entry.get("dialect"): entry.get("expression") for entry in entries}
+    portable = metric["expression"].get("sql") or by_dialect.get(DIALECT_OSSIE_SQL)
+    dax = by_dialect.get(DIALECT_DAX)
+    if portable is None or dax is None:
+        return None  # not translated: the DAX alone says nothing about what it reads
+    # Refused when it reads another table or a field whose name needs quotes; the
+    # translator decides this from the DAX column references it resolves.
+    sql, _ = translate_measure(dax, resolve_field, measures, dataset=dataset["name"])
+    if sql is None:
+        return None
+    expression = copy.deepcopy(metric["expression"])
+    if "sql" in expression:
+        expression["sql"] = sql
+    for entry in expression.get("nonportable_dialects") or []:
+        if entry.get("dialect") == DIALECT_OSSIE_SQL:
+            entry["expression"] = sql
+    return expression
 
 
 def _strip_converted_measures(excluded_tables, metrics):
@@ -953,7 +1006,7 @@ def _convert_relationships(relationships, exported_names):
         from_cardinality = str(relationship.get("fromCardinality", "many")).lower()
         to_cardinality = str(relationship.get("toCardinality", "one")).lower()
         if from_cardinality == "many" and to_cardinality == "many":
-            # Apache Ossie relationships are many-to-one or one-to-one only.
+            # Apache Ossie has no many-to-many cardinality.
             warn(scope, "many-to-many relationships have no Apache Ossie counterpart; skipped")
             excluded.append(relationship)
             record(

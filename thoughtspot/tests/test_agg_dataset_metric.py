@@ -140,7 +140,7 @@ def test_agg_of_a_metric_that_did_not_build_is_refused():
     _, _, issues = _convert(
         [{"name": "m", "expression": _expr("AGG(sales.broken)"), "datatype": "Decimal"}],
         dataset_metrics=[
-            {"name": "broken", "expression": _expr("SUM(amount) OVER ()"),
+            {"name": "broken", "expression": _expr("ROW_NUMBER() OVER (ORDER BY amount)"),
              "datatype": "Decimal"},
         ],
     )

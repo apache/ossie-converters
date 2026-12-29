@@ -119,6 +119,10 @@ the metric.
 
 ## What the converter refuses
 
+On export and write-back, the base and joined datasets need string table names.
+A metric that uses a structured table source cannot be represented in the registry.
+Other metrics in the same export can still convert.
+
 Each of these would convert to a metric that returns a different number, or to nothing a
 consumer could run, so the record becomes an issue instead:
 
@@ -147,6 +151,13 @@ consumer could run, so the record becomes an issue instead:
   argument would leave the ranking column unfiltered)
 
 ## Conversion issues
+
+On export, fields and metrics use top-level `sql`, then `ANSI_SQL`, then the first
+entry in another SQL dialect (`SNOWFLAKE`, `BIGQUERY`, `DATABRICKS` and the others the
+importer accepts). An `OSSIE_SQL_2026` entry in `nonportable_dialects` is opaque, and an
+entry in another tool's own language (`DAX`, `TABLEAU`, ...) is not SQL. A metric with
+neither is reported as `METRIC_NOT_CONVERTIBLE` (`expression has no usable SQL`), and so
+is a metric that reads a field with neither (`field <dataset>.<field>: ...`).
 
 `convert_registry_to_ossie` returns an `IssueLog`:
 

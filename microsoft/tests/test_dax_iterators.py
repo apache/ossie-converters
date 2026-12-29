@@ -51,6 +51,7 @@ def _parses_everywhere(sql):
     [
         ("SUMX('Sales', 'Sales'[Qty] * 'Sales'[Price])", "SUM(Sales.Qty * Sales.Price)"),
         ("SUMX(Sales, Sales[Qty])", "SUM(Sales.Qty)"),
+        ("SUMX('Order Lines', 'Order Lines'[Qty])", 'SUM("Order Lines".Qty)'),
         ("AVERAGEX('Sales', 'Sales'[Qty] * 'Sales'[Price])", "AVG(Sales.Qty * Sales.Price)"),
         ("MINX('Sales', 'Sales'[Price])", "MIN(Sales.Price)"),
         ("MAXX('Sales', 'Sales'[Shipped])", "MAX(Sales.Shipped)"),
@@ -94,6 +95,35 @@ def test_sumx_follows_dax_blank_rules_on_sqlite():
 
 
 @pytest.mark.parametrize(
+    ("dax", "sql"),
+    [
+        # The folded test drops its column, but the other column still reads the dataset.
+        ("SUMX('Sales', IF(ISNUMBER('Sales'[Customer]), 1, 'Sales'[Qty]))",
+         "SUM(CASE WHEN FALSE THEN 1 ELSE Sales.Qty END)"),
+        ("SUMX('Sales', 'Sales'[Qty] * IF(ISNUMBER('Sales'[Customer]), 1, 0))",
+         "SUM(Sales.Qty * CASE WHEN FALSE THEN 1 ELSE 0 END)"),
+        # A type test that does not fold keeps its column in the SQL, so it still reads.
+        ("SUMX('Sales', IF(ISTEXT('Sales'[Customer]), 1, 0))",
+         "SUM(CASE WHEN Sales.Customer IS NOT NULL THEN 1 ELSE 0 END)"),
+    ],
+)
+def test_a_row_expression_that_still_reads_a_column_translates(dax, sql):
+    assert translate_measure(dax, resolve) == (sql, None)
+    _parses_everywhere(sql)
+
+
+def test_a_mixed_row_expression_sums_the_column_that_remains_on_sqlite():
+    # DAX: ISNUMBER of text is FALSE, so each row contributes its Qty.
+    sql, _ = translate_measure(
+        "SUMX('Sales', IF(ISNUMBER('Sales'[Customer]), 1, 'Sales'[Qty]))", resolve
+    )
+    connection = sqlite3.connect(":memory:")
+    connection.execute("CREATE TABLE Sales (Qty INTEGER, Customer TEXT)")
+    connection.executemany("INSERT INTO Sales VALUES (?, ?)", [(3, "a"), (4, None)])
+    assert connection.execute(f"SELECT {sql} FROM Sales").fetchone()[0] == 7
+
+
+@pytest.mark.parametrize(
     ("dax", "reason"),
     [
         ("SUMX('Sales', 'Product'[Cost])", "needs RELATED"),
@@ -101,13 +131,23 @@ def test_sumx_follows_dax_blank_rules_on_sqlite():
         ("SUMX('Sales', SUM('Sales'[Qty]))", "nested aggregation"),
         ("SUMX('Sales', SUMX('Sales', 'Sales'[Qty]))", "nested aggregation"),
         ("SUMX('Sales', 1)", "reads no column"),
-        ("SUMX(FILTER('Sales', 'Sales'[Qty] > 1), 'Sales'[Qty])", "table named directly"),
+        ("SUMX(VALUES('Sales'[Qty]), 'Sales'[Qty])", "table named directly"),
+        # A type test that folds to a constant drops its column out of the SQL, so the
+        # aggregate reads no dataset, as with SUMX('Sales', 1).
+        ("COUNTAX('Sales', ISNUMBER('Sales'[Customer]))", "reads no column"),
+        ("SUMX('Sales', IF(ISNUMBER('Sales'[Customer]), 1, 0))", "reads no column"),
+        ("SUMX('Sales', IF(ISTEXT('Sales'[Qty]), 1, 0))", "reads no column"),
+        ("SUMX('Sales', IF(ISNONTEXT('Sales'[Qty]), 1, 0))", "reads no column"),
+        ("SUMX('Sales', IF(ISLOGICAL('Sales'[Qty]), 1, 0))", "reads no column"),
+        ("SUMX('Sales', IF(ISBOOLEAN('Sales'[Qty]), 1, 0))", "reads no column"),
+        ("SUMX('Sales', IF(ISNUMERIC('Sales'[Paid]), 1, 0))", "reads no column"),
+        ("SUMX('Sales', IF(ISSTRING('Sales'[Qty]), 1, 0))", "reads no column"),
+        ("SUMX('Sales', IF(ISNUMBER(ISTEXT('Sales'[Customer])), 1, 0))", "reads no column"),
         ("SUMX('Sales', 'Sales'[Customer])", "SUMX of a text row expression"),
         ("COUNTX('Sales', 'Sales'[Paid])", "COUNTX of a boolean row expression"),
         ("SUMX('Sales')", "takes 2 arguments"),
         ("PERCENTILEX.INC('Sales', 'Sales'[Price], 2)", "between 0 and 1"),
         ("SUMX('Sales', 'Sales'[Missing])", "does not resolve"),
-        ("SUMX('Order Lines', 'Order Lines'[Qty])", "needing SQL quoting"),
         ("PERCENTILEX.EXC('Sales', 'Sales'[Price], 0.5)", "PERCENTILEX.EXC"),
         # DAX errors below two non-blank values; SQL's population forms give 0 for one row.
         ("STDEVX.P('Sales', 'Sales'[Price])", "STDEVX.P raises an error below two non-blank rows"),
@@ -118,6 +158,50 @@ def test_iterator_refusals(dax, reason):
     sql, why = translate_measure(dax, resolve)
     assert sql is None
     assert reason in why, why
+
+
+_K_ZERO = (
+    "PERCENTILEX.INC with k = 0 is not translated: the DAX reference gives both the smallest "
+    "value and an error for k = 0, and the result is not verified (k above 0 and at most 1 is "
+    "translated)"
+)
+_K_RANGE = (
+    "PERCENTILEX.INC is translated only with a literal k between 0 and 1 (DAX raises an error "
+    "outside that range)"
+)
+
+
+# PERCENTILEX.INC(T, T[Val], 0) did not return in the Power BI service (DAX query view,
+# 2026-12-18; cancelled after 2.5 minutes), and the DAX reference gives both the smallest
+# value and an error for k = 0, so PERCENTILE_CONT(0) is not emitted.
+@pytest.mark.parametrize(
+    ("dax", "reason"),
+    [
+        ("PERCENTILEX.INC('Sales', 'Sales'[Price], 0)", _K_ZERO),
+        ("PERCENTILEX.INC('Sales', 'Sales'[Price], 0.0)", _K_ZERO),
+        ("PERCENTILEX.INC('Sales', 'Sales'[Price], 0e0)", _K_ZERO),
+        ("PERCENTILEX.INC(FILTER('Sales', 'Sales'[Qty] > 1), 'Sales'[Price], 0)", _K_ZERO),
+        # Not a literal: refused by the literal rule, so no PERCENTILE_CONT(0) either.
+        ("PERCENTILEX.INC('Sales', 'Sales'[Price], -0)", _K_RANGE),
+        ("PERCENTILEX.INC('Sales', 'Sales'[Price], 1 - 1)", _K_RANGE),
+    ],
+)
+def test_percentilex_inc_k_zero_is_refused(dax, reason):
+    sql, why = translate_measure(dax, resolve)
+    assert sql is None
+    assert why == reason
+
+
+def test_percentilex_inc_k_above_zero_still_translates():
+    sql, why = translate_measure("PERCENTILEX.INC('Sales', 'Sales'[Price], 0.5)", resolve)
+    assert why is None
+    assert sql == "PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY Sales.Price)"
+
+
+def test_percentilex_exc_is_refused_at_k_zero_too():
+    sql, why = translate_measure("PERCENTILEX.EXC('Sales', 'Sales'[Price], 0)", resolve)
+    assert sql is None
+    assert why == "PERCENTILEX.EXC has no faithful OSSIE_SQL_2026 equivalent"
 
 
 def test_a_variable_is_not_a_table():

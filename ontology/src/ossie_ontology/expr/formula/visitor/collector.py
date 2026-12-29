@@ -120,9 +120,9 @@ class FormulaCollector(Visitor):
                 return self._resolve_from_args(node, parent._handle, parent._args)
             if isinstance(parent._handle, DotJoinHandle) and isinstance(parent._handle._handle2, RelationshipRefHandle):
                 rel_ref = parent._handle._handle2
-                args = parent._args if len(parent._args) == rel_ref._relationship.arity else [
-                    parent._handle._handle1, *parent._args
-                ]
+                args = parent._args
+                if len(args) < rel_ref._relationship.arity:
+                    args = [parent._handle._handle1, *args]
                 return self._resolve_from_args(node, rel_ref, args)
         elif isinstance(parent, Expression) and parent._op in BinOp.comparison_ops:
             left, right = parent._args
@@ -132,9 +132,10 @@ class FormulaCollector(Visitor):
         return None
 
     def _resolve_from_args(self, var: VarHandle, rel: RelationshipRefHandle, args) -> Optional[Concept]:
-        for i, arg in enumerate(args):
+        # An extra argument has no role to infer from. The validator reports it.
+        for arg, role in zip(args, rel._relationship.roles):
             if arg == var:
-                return rel._relationship._roles[i]._player
+                return role.player
         return None
 
     def _resolve_from_first(self, node: RelationshipRefHandle) -> Optional[Concept]:

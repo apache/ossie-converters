@@ -905,14 +905,23 @@ def test_a_portable_body_with_an_aql_form_is_kept_on_every_target(dialect):
     assert "windowed_rank" in _dropped(result)
 
 
-def _with_metric(name: str, dialect: str, body: str) -> dict:
+def test_portable_import_writes_sql_that_can_be_read_back():
+    payload = json.loads(snapshots.ECOMMERCE_COMPILED.read_text(encoding="utf-8"))
+    forward = aml_to_ossie.convert(payload, sql_dialect="OSSIE_SQL_2026")
+    fields = [field for ds in forward.model["datasets"] for field in ds.get("fields", [])]
+    assert any("sql" in f["expression"] for f in fields)
+    reverse = ossie_to_aml.convert(forward.model, "OSSIE_SQL_2026")
+    assert not any(i.code == ossie_to_aml.ISSUE_NO_USABLE_DIALECT for i in reverse.issues.issues)
+
+
+def _with_metric(name: str, body: str) -> dict:
     """The AQL translation fixture with one more dataset-level metric."""
     document = _yaml.load(snapshots.AQL_TRANSLATION.read_text(encoding="utf-8"))
     document["metrics"].append(
         {
             "name": name,
             "datatype": "Decimal",
-            "expression": {"nonportable_dialects": [{"dialect": dialect, "expression": body}]},
+            "expression": {"sql": body},
         }
     )
     return document
@@ -928,7 +937,7 @@ def test_a_portable_body_that_needs_the_passthrough_is_not_written_for_another_w
     ERROR when the files are written, as it was before the fallback.
     """
     document = _with_metric(
-        "median_per_customer", "OSSIE_SQL_2026", "MEDIAN(items.quantity) / COUNT(users.id)"
+        "median_per_customer", "MEDIAN(items.quantity) / COUNT(users.id)"
     )
     result = ossie_to_aml.convert(document, dialect, data_source_name="warehouse")
 
@@ -936,7 +945,7 @@ def test_a_portable_body_that_needs_the_passthrough_is_not_written_for_another_w
     assert "median_per_customer" not in _aql_definitions(result)
     assert "sql_number('MEDIAN'" not in "".join(text for _, text in result.files)
     # The plain division beside it still takes the fallback.
-    plain = _with_metric("plain_ratio", "OSSIE_SQL_2026", "SUM(items.quantity) / COUNT(users.id)")
+    plain = _with_metric("plain_ratio", "SUM(items.quantity) / COUNT(users.id)")
     kept = ossie_to_aml.convert(plain, dialect, data_source_name="warehouse")
     assert _aql_definitions(kept)["plain_ratio"] == "sum(items.quantity) / count(users.id)"
 

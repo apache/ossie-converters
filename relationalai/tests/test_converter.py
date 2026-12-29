@@ -442,12 +442,12 @@ def _dataset_field(name: str) -> dict:
 _RESERVED_NAME_SPEC = {
     "version": "0.3.0.dev0",
     "name": "Reserved",
-    "ontology": [
-        {"concept": "GadgetId", "type": "ValueType", "extends": ["Integer"]},
-        {"concept": "Label", "type": "ValueType", "extends": ["String"]},
-        {"concept": "GizmoId", "type": "ValueType", "extends": ["Integer"]},
+    "concepts": [
+        {"name": "GadgetId", "type": "ValueType", "extends": ["Integer"]},
+        {"name": "Label", "type": "ValueType", "extends": ["String"]},
+        {"name": "GizmoId", "type": "ValueType", "extends": ["Integer"]},
         {
-            "concept": "Gadget",
+            "name": "Gadget",
             "type": "EntityType",
             "identify_by": ["id"],
             "relationships": [
@@ -460,7 +460,7 @@ _RESERVED_NAME_SPEC = {
             ],
         },
         {
-            "concept": "Gizmo",
+            "name": "Gizmo",
             "type": "EntityType",
             "identify_by": ["ref"],
             "relationships": [
@@ -551,10 +551,10 @@ def test_mappings_over_a_reserved_relationship_are_skipped_with_a_warning(tmp_pa
 _NESTED_REFERENTS_SPEC = {
     "version": "0.3.0.dev0",
     "name": "Nested",
-    "ontology": [
-        {"concept": "EmpNr", "type": "ValueType", "extends": ["Integer"]},
+    "concepts": [
+        {"name": "EmpNr", "type": "ValueType", "extends": ["Integer"]},
         {
-            "concept": "Employee",
+            "name": "Employee",
             "type": "EntityType",
             "identify_by": ["nr"],
             "relationships": [
@@ -563,7 +563,7 @@ _NESTED_REFERENTS_SPEC = {
             ],
         },
         {
-            "concept": "Desk",
+            "name": "Desk",
             "type": "EntityType",
             "identify_by": ["owner"],
             "relationships": [

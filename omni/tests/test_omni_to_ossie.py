@@ -141,11 +141,13 @@ def test_omni_only_dimension_params_stash():
                            "group_label": "Money"}
 
 
-def test_compound_primary_key_resolves_to_columns():
+def test_compound_primary_key_references_declared_fields():
     files = minimal_files(
         custom_compound_primary_key_sql=["id", "line"],
         dimensions={"id": {}, "line": {"sql": "line_no"}})
-    assert dataset(imp(files), "orders")["primary_key"] == ["id", "line_no"]
+    orders = dataset(imp(files), "orders")
+    assert orders["primary_key"] == ["id", "line"]
+    assert expr_of(field(orders, "line")) == "line_no"
 
 
 def test_view_extras_stash():
@@ -255,7 +257,7 @@ def test_composite_on_sql_decomposes_in_order():
     assert rel["to_columns"] == ["b", "d"]
 
 
-def test_field_reference_in_on_sql_resolves_to_column():
+def test_field_reference_in_on_sql_keeps_the_declared_field():
     files = {
         "views/orders.view.yaml": dump_yaml(
             {"schema": "s",
@@ -267,8 +269,9 @@ def test_field_reference_in_on_sql_resolves_to_column():
              "on_sql": "${orders.user_key} = ${users.id}",
              "relationship_type": "many_to_one"}]),
     }
-    rel = imp(files)["relationships"][0]
-    assert rel["from_columns"] == ["user_id_raw"]
+    model = imp(files)
+    assert model["relationships"][0]["from_columns"] == ["user_key"]
+    assert expr_of(field(dataset(model, "orders"), "user_key")) == "user_id_raw"
 
 
 def test_non_equi_join_is_stashed_not_converted():
@@ -444,3 +447,54 @@ def test_relationships_must_be_a_list():
     files["relationships.yaml"] = dump_yaml({"not": "a list"})
     with pytest.raises(ConversionError, match="top-level YAML list"):
         imp(files)
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_swapped_columns_do_not_rename_keys_or_join_endpoints(reverse):
+    dims = {"amount": {"sql": "tax"}, "tax": {"sql": "amount"}}
+    if reverse:
+        dims = dict(reversed(dims.items()))
+    files = minimal_files(dimensions=dims, custom_compound_primary_key_sql=[
+        "${orders.amount}", "${tax}"])
+    files["views/users.view.yaml"] = dump_yaml({"schema": "sch", "dimensions": {
+        "uid": {"sql": "raw_id", "primary_key": True}}})
+    left, right = "${orders.amount}", "${users.uid}"
+    if reverse:
+        left, right = right, left
+    files["relationships.yaml"] = dump_yaml([{
+        "join_from_view": "orders", "join_to_view": "users", "on_sql": f"{left} = {right}"}])
+    model = imp(files)
+    assert dataset(model, "orders")["primary_key"] == ["amount", "tax"]
+    assert dataset(model, "users")["primary_key"] == ["uid"]
+    rel = model["relationships"][0]
+    assert rel["from_columns"] == ["amount"]
+    assert rel["to_columns"] == ["uid"]
+
+
+def test_compound_key_can_use_an_unambiguous_legacy_column():
+    files = minimal_files(custom_compound_primary_key_sql=["id", "line_no"],
+                          dimensions={"id": {}, "line": {"sql": "line_no"}})
+    model = imp(files)
+    assert dataset(model, "orders")["primary_key"] == ["id", "line"]
+    restored = convert_ossie_to_omni(dump_yaml(model))
+    assert parse(restored["views/orders.view.yaml"])["custom_compound_primary_key_sql"] == [
+        "id", "line_no"]
+
+
+@pytest.mark.parametrize("operand,field", [("amount", "tax"), ("${amount}", "amount")])
+def test_raw_column_and_field_reference_are_distinct_operands(operand, field):
+    files = minimal_files(dimensions={"amount": {"sql": "tax"}, "tax": {"sql": "amount"}},
+                          measures={"total": {"aggregate_type": "sum", "sql": operand}})
+    model = imp(files)
+    assert expr_of(model["metrics"][0]) == f"SUM(orders.{field})"
+    restored = convert_ossie_to_omni(dump_yaml(model))
+    assert parse(restored["views/orders.view.yaml"])["measures"]["total"]["sql"] == operand
+
+
+def test_raw_column_shadowed_by_a_computed_dimension_stays_raw():
+    files = minimal_files(dimensions={"d0": {}, "d2": {"sql": "${d0} + 1"}},
+                          measures={"m0": {"aggregate_type": "min", "sql": "d2"}})
+    with pytest.warns(UserWarning, match="shadowed by a dimension"):
+        model = convert_omni_to_ossie(files)
+    restored = convert_ossie_to_omni(model)
+    assert parse(restored["views/orders.view.yaml"])["measures"]["m0"]["sql"] == "d2"

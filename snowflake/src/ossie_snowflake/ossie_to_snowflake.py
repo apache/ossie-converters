@@ -187,7 +187,7 @@ def _convert_dataset(dataset):
 
     # source -> base_table
     source = dataset.get("source")
-    base_table = _parse_source(source)
+    base_table = _parse_source(source, name)
     if base_table is not None:
         result["base_table"] = base_table
 
@@ -385,7 +385,7 @@ def _local_table_aliases(dataset_name, source):
     aliases = set()
     if dataset_name:
         aliases.add(str(dataset_name))
-    parsed = _parse_source(source) if source else None
+    parsed = _parse_source(source, dataset_name)
     if isinstance(parsed, dict) and parsed.get("table"):
         aliases.add(str(parsed["table"]).strip('"'))
     return {alias.lower() for alias in aliases}
@@ -577,11 +577,8 @@ def _convert_relationship(rel):
 def _extract_expression(expression, field_name):
     """Selects the best expression for Snowflake.
 
-    Prefer a SNOWFLAKE entry, the portable ``sql``, an ANSI_SQL entry, and a
-    tagged OSSIE_SQL_2026 entry in that order, then translate a BIGQUERY
-    alternative. The portable ``sql`` is the authoritative OSSIE_SQL_2026
-    expression: it may stand alone, with no dialect entries, and it wins over
-    the legacy portable entries. Return None when no usable expression exists.
+    Prefer a SNOWFLAKE entry, portable ``sql``, then ANSI_SQL. Translate BIGQUERY
+    as a last resort. A tagged OSSIE_SQL_2026 entry is opaque.
     """
     if expression is None or not isinstance(expression, dict):
         raise OssieConversionError(
@@ -597,8 +594,6 @@ def _extract_expression(expression, field_name):
 
     snowflake_expr = None
     ansi_expr = None
-    # OSSIE_SQL_2026 is ANSI-SQL-compatible; treated as an ANSI_SQL-equivalent fallback.
-    ossie_sql_expr = None
     bigquery_expr = None
 
     for d in dialects:
@@ -607,8 +602,6 @@ def _extract_expression(expression, field_name):
             snowflake_expr = d.get("expression")
         elif dialect_name == "ANSI_SQL":
             ansi_expr = d.get("expression")
-        elif dialect_name == "OSSIE_SQL_2026":
-            ossie_sql_expr = d.get("expression")
         elif dialect_name == "BIGQUERY":
             bigquery_expr = d.get("expression")
 
@@ -618,8 +611,6 @@ def _extract_expression(expression, field_name):
         return portable_sql
     if ansi_expr is not None:
         return ansi_expr
-    if ossie_sql_expr is not None:
-        return ossie_sql_expr
     if bigquery_expr is not None:
         try:
             translated = _translate_bigquery_expression(bigquery_expr)
@@ -643,7 +634,7 @@ def _extract_expression(expression, field_name):
     warnings.warn(
         f"Skipping field/metric '{field_name}': no Snowflake-compatible expression "
         f"(has nonportable_dialects: {', '.join(dialect_names)}; requires the portable sql, "
-        f"SNOWFLAKE, ANSI_SQL, OSSIE_SQL_2026, or translatable BIGQUERY SQL)",
+        f"SNOWFLAKE, ANSI_SQL, or translatable BIGQUERY SQL)",
         stacklevel=2,
     )
     return None
@@ -727,16 +718,20 @@ def _try_parse_source_relation(source_stripped):
     return None
 
 
-def _parse_source(source):
+def _parse_source(source, dataset_name=None):
     """Parses an Ossie dataset source string into a Snowflake base_table dict.
 
     Returns None if source is empty/None. Returns {"definition": source} for
     subqueries. Otherwise splits into 3-part db.schema.table.
     """
-    if not source:
+    if source is None:
         return None
+    if not isinstance(source, str):
+        raise OssieConversionError(
+            f"Dataset '{dataset_name}' requires a source string for Snowflake export"
+        )
 
-    source_stripped = str(source).strip()
+    source_stripped = source.strip()
     if not source_stripped:
         return None
 

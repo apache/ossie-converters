@@ -98,6 +98,39 @@ def _vendor_ext(data: dict[str, Any]) -> OssieNonportableExtension:
     return OssieNonportableExtension(vendor_name=OssieVendor.SIGMA.value, data=data)
 
 
+def _rename_duplicate_relationships(
+    relationships: list[OssieRelationship], issues: list[ConverterIssue]
+) -> list[OssieRelationship]:
+    """Give same-named relationships unique model-level names.
+
+    Runs on the emitted relationships only, so a dropped one never renames another.
+    """
+    counts = Counter(rel.name for rel in relationships)
+    reserved_names = set(counts)
+    renamed: list[OssieRelationship] = []
+    for rel in relationships:
+        name = rel.name
+        if counts[name] == 1:
+            renamed.append(rel)
+            continue
+        alias = _unique_alias(f"{rel.from_dataset}_{name}", reserved_names)
+        ext = {**rel.nonportable_extensions[0].data, "imported_name": alias}
+        if ext.get("explicit_name"):
+            ext["original_name"] = name
+            clash = "Multiple relationships use this name."
+        else:
+            clash = "This unnamed relationship's ID is also the name or ID of another relationship."
+        renamed.append(rel.model_copy(update={"name": alias, "nonportable_extensions": [_vendor_ext(ext)]}))
+        issues.append(
+            ConverterIssue(
+                ConverterIssueType.RELATIONSHIP_RENAMED,
+                f"{rel.from_dataset}.{name}",
+                f"{clash} Imported as '{alias}' at model scope.",
+            )
+        )
+    return renamed
+
+
 def _require_id(obj: dict[str, Any], kind: str, dataset_name: str, issues: list[ConverterIssue]) -> Optional[str]:
     """Return ``obj["id"]``, or ``None`` and record a :class:`ConverterIssue` if absent.
 
@@ -192,6 +225,17 @@ class _ElementIndex:
         return column_ref_id, False
 
 
+def _unique_alias(base: str, reserved_names: set[str]) -> str:
+    """Return *base*, or *base* with the first free ``_2``, ``_3``, ... suffix, and reserve it."""
+    alias = base
+    suffix = 2
+    while alias in reserved_names:
+        alias = f"{base}_{suffix}"
+        suffix += 1
+    reserved_names.add(alias)
+    return alias
+
+
 class SigmaToOssieConverter:
     """Converts a Sigma data model spec (as parsed JSON) into an :class:`OssieSemanticModel`."""
 
@@ -207,7 +251,7 @@ class SigmaToOssieConverter:
         other_elements = [(p, e) for p, e in elements if e.get("kind") != "table"]
 
         # Elements with no id are dropped up front: every id lookup below
-        # (element_by_id, index_by_id, relationship targets) assumes it can key on
+        # (dataset_name_by_id, index_by_id, relationship targets) assumes it can key on
         # e["id"], so an id-less element must not reach any of them.
         table_elements = []
         for p, e in all_table_elements:
@@ -217,7 +261,6 @@ class SigmaToOssieConverter:
         if not table_elements:
             raise ValueError("Spec contains no table elements; an Ossie semantic model requires at least one dataset.")
 
-        element_by_id = {e["id"]: e for _, e in table_elements}
         index_by_id = {e["id"]: _ElementIndex(e) for _, e in table_elements}
 
         datasets: list[OssieDataset] = []
@@ -233,8 +276,30 @@ class SigmaToOssieConverter:
         )
         reserved_names = set(metric_counts)
 
+        # Sigma lets elements share a name; Ossie dataset names must be unique. The first
+        # element keeps the name and every later one gets a suffix that no element uses.
+        dataset_name_by_id: dict[str, str] = {}
+        element_names = [e.get("name", e["id"]) for _, e in table_elements]
+        reserved_dataset_names = set(element_names)
+        seen_names: set[str] = set()
+        for (_, element), name in zip(table_elements, element_names):
+            dataset_name_by_id[element["id"]] = (
+                _unique_alias(name, reserved_dataset_names) if name in seen_names else name
+            )
+            seen_names.add(name)
+
         for page, element in table_elements:
-            dataset_name = element.get("name", element["id"])
+            element_name = element.get("name", element["id"])
+            dataset_name = dataset_name_by_id[element["id"]]
+            if dataset_name != element_name:
+                issues.append(
+                    ConverterIssue(
+                        ConverterIssueType.DATASET_RENAMED,
+                        element_name,
+                        f"Another table element uses this name. Element {element['id']!r} was "
+                        f"imported as '{dataset_name}'.",
+                    )
+                )
             source = element.get("source") or {}
 
             source_kind = source.get("kind")
@@ -268,7 +333,7 @@ class SigmaToOssieConverter:
                 formula = column.get("formula", "")
                 field_name = _column_display_name(column)
                 expression = build_expression(
-                    formula, dataset_alias=dataset_name, field_sources=field_sources,
+                    formula, dataset_alias=element_name, field_sources=field_sources,
                     field_name=field_name,
                     source_alias=(source.get("path") or [None])[-1] if source_kind == "warehouse-table" else None,
                 )
@@ -324,6 +389,10 @@ class SigmaToOssieConverter:
                 "page_id": page.get("id"),
                 "page_name": page.get("name"),
             }
+            if dataset_name != element_name:
+                dataset_ext["imported_name"] = dataset_name
+                if element.get("name"):
+                    dataset_ext["original_name"] = element_name
             if source:
                 dataset_ext["source"] = source
             native = _native_residue(element, _MAPPED_ELEMENT_KEYS)
@@ -369,6 +438,9 @@ class SigmaToOssieConverter:
                 # can restore the exact original list rather than re-deriving it from
                 # the internal column ids that `unique_keys` resolves to.
                 dataset_ext["unique_keys_raw"] = raw_unique_keys
+                # Keep the imported projection separate from the editable list.
+                # An unresolved composite key has an empty projection.
+                dataset_ext["imported_primary_key"] = list(unique_keys)
 
             datasets.append(
                 OssieDataset(
@@ -388,7 +460,7 @@ class SigmaToOssieConverter:
                 formula = metric.get("formula", "")
                 metric_name = metric.get("name") or metric_id
                 try:
-                    node = qualify(parse_formula(formula), dataset_name)
+                    node = qualify(parse_formula(formula), dataset_name, element_name)
                     sql = to_ansi_sql(node, dataset_alias=None)
                 except FormulaParseError:
                     sql = None
@@ -409,13 +481,7 @@ class SigmaToOssieConverter:
                 if metric.get("name"):
                     metric_ext["explicit_name"] = True
                 if metric_counts[metric_name] > 1:
-                    base = f"{dataset_name}_{metric_name}"
-                    alias = base
-                    suffix = 2
-                    while alias in reserved_names:
-                        alias = f"{base}_{suffix}"
-                        suffix += 1
-                    reserved_names.add(alias)
+                    alias = _unique_alias(f"{dataset_name}_{metric_name}", reserved_names)
                     metric_ext["imported_name"] = alias
                     if metric.get("name"):
                         metric_ext["original_name"] = metric_name
@@ -460,8 +526,7 @@ class SigmaToOssieConverter:
                     ))
                     continue
                 target_id = rel.get("targetElementId")
-                target_element = element_by_id.get(target_id)
-                target_name = target_element.get("name", target_id) if target_element else target_id
+                target_name = dataset_name_by_id.get(target_id, target_id)
                 from_index = index_by_id[element["id"]]
                 to_index = index_by_id.get(target_id)
 
@@ -505,6 +570,8 @@ class SigmaToOssieConverter:
                     "id": rel_id,
                     "element_id": element["id"],
                     "raw_keys": rel.get("keys"),
+                    "imported_from": [dataset_name, list(from_columns)],
+                    "imported_to": [target_name, list(to_columns)],
                 }
                 if rel.get("name"):
                     rel_ext["explicit_name"] = True
@@ -525,6 +592,8 @@ class SigmaToOssieConverter:
                         nonportable_extensions=[_vendor_ext(rel_ext)],
                     )
                 )
+
+        relationships = _rename_duplicate_relationships(relationships, issues)
 
         model_ext: dict[str, Any] = {k: spec[k] for k in _MODEL_LEVEL_SPEC_KEYS if k in spec}
         native = _native_residue(spec, _MAPPED_MODEL_KEYS | frozenset(_MODEL_LEVEL_SPEC_KEYS))
