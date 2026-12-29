@@ -214,7 +214,7 @@ def test_maql_expressions(gooddata_tpcds_model: GdDeclarativeModel):
     assert len(dialects) == 2
 
     ansi = next(d for d in dialects if d["dialect"] == "ANSI_SQL")
-    assert ansi["expression"] == "ss_quantity"
+    assert ansi["expression"] == '"ss_quantity"'
 
     maql = next(d for d in dialects if d["dialect"] == "MAQL")
     assert maql["expression"] == "{fact/store_sales.fact.store_sales.ss_quantity}"
@@ -277,3 +277,16 @@ def test_data_source_id_extension(gooddata_tpcds_model: GdDeclarativeModel):
 
     ext_data = sm["nonportable_extensions"][0]["data"]
     assert ext_data["data_source_id"] == "my_pg"
+
+
+@pytest.mark.parametrize("name", ["current_date", "gross.weight", 'gross"weight'])
+def test_source_column_is_emitted_as_a_delimited_identifier(name):
+    """A physical column is one ANSI identifier, not a keyword or a qualified name."""
+    attribute = GdAttribute(id="attr.orders.col", title="Col", source_column=name, source_column_data_type="INT")
+    fact = GdFact(id="fact.orders.col", title="Col", source_column=name, source_column_data_type="INT")
+    quoted = '"' + name.replace('"', '""') + '"'
+    for field in (_convert_attribute(attribute, "orders"), _convert_fact(fact, "orders")):
+        assert field["name"] == name
+        dialects = field["expression"]["nonportable_dialects"]
+        ansi = next(d for d in dialects if d["dialect"] == "ANSI_SQL")
+        assert ansi["expression"] == quoted
