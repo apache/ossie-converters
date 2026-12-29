@@ -70,7 +70,7 @@ def wrap_metric_view_in_ossie_model(
                 "expand wildcards into named dimensions before wrapping"
             )
     fields = [
-        _ossie_item(dimension, {"sql": identifier(dimension["name"], OSSIE)}, is_field=True)
+        _ossie_item(dimension, {"sql": identifier(dimension["name"], OSSIE)})
         for dimension in dimensions
     ]
     rename = _measure_inputs(dimensions, view)
@@ -87,7 +87,7 @@ def wrap_metric_view_in_ossie_model(
             result.warn(WarningCode.METRIC_NOT_PORTABLE, item_path, message)
         evaluate = measure_reference(measure["name"], DATABRICKS)
         expression["nonportable_dialects"] = [{"dialect": DATABRICKS, "expression": evaluate}]
-        metrics.append(_ossie_item(measure, expression, is_field=False))
+        metrics.append(_ossie_item(measure, expression))
 
     dataset: dict[str, Any] = {"name": name, "source": metric_view_name}
     if view.get("comment"):
@@ -102,13 +102,10 @@ def wrap_metric_view_in_ossie_model(
     return result
 
 
-def _ossie_item(
-    item: Mapping[str, Any], expression: dict[str, Any], *, is_field: bool
-) -> dict[str, Any]:
+def _ossie_item(item: Mapping[str, Any], expression: dict[str, Any]) -> dict[str, Any]:
     out: dict[str, Any] = {"name": item["name"], "expression": expression}
-    # An Ossie metric has no label; the display name stays in the metric view.
-    if is_field and item.get("display_name"):
-        out["label"] = item["display_name"]
+    if item.get("display_name"):
+        out["display_name"] = item["display_name"]
     if item.get("comment"):
         out["description"] = item["comment"]
     if item.get("synonyms"):

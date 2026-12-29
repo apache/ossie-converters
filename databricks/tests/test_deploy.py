@@ -578,6 +578,34 @@ def test_source_qualifier_stays_a_source_column_when_dataset_is_named_source(dat
     assert measures == {"net": "SUM(amount)", "gross": f"SUM({dataset_name}.amount)"}
 
 
+@pytest.mark.parametrize(
+    "label, title",
+    [(None, None), ("Category", None), (None, "Title"), ("Category", "Title"), ("Title", "Title")],
+)
+def test_deploy_display_names_are_independent_of_labels(label, title):
+    model = yaml.safe_load(fixture("retail.ossie.yaml"))
+    dataset = model["datasets"][0]
+    field = dataset["fields"][2]
+    field.pop("label")
+    if label:
+        field["label"] = label
+    if title:
+        field["display_name"] = title
+        dataset["metrics"][0]["display_name"] = title
+
+    files = _deploy(model).value
+    view = yaml.safe_load(files["metric_views/orders.yaml"])
+    dimension = view["dimensions"][2]
+    measure = view["measures"][0]
+    assert dimension.get("display_name") == measure.get("display_name") == title
+    assert dimension["expr"] == "CAST(o_orderdate AS DATE)"
+    assert measure["expr"] == "SUM(amount)"
+    stored = yaml.safe_load(files["retail.ossie.yaml"])["datasets"][0]
+    assert stored["fields"][2].get("label") == label
+    assert stored["fields"][2].get("display_name") == title
+    assert stored["metrics"][0].get("display_name") == title
+
+
 @pytest.mark.parametrize("parts", [["public.orders"], ["db", "public", "orders"]])
 def test_structured_source_is_rejected_when_read(parts):
     model = {

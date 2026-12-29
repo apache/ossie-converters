@@ -147,7 +147,15 @@ To run the SQL:
 | Model-scoped metric | A measure for each aggregate of the metric, in the view of the home dataset of the aggregate. The query combines the measure values. |
 | Relationship | Input to the plan of each query: the home dataset of each aggregate, the path to the dataset of each dimension and of the filter, and the join keys. This version writes each step of a path as a `LEFT JOIN`. |
 | `AGG(m)` | `MEASURE(m)`, evaluated at the grouping of the generated query |
-| `description`, `label`, `ai_context.synonyms` | `comment`, `display_name`, `synonyms` of the dimension or measure |
+| `description`, `display_name`, `ai_context.synonyms` | `comment`, `display_name`, `synonyms` of the dimension or measure |
+
+`deploy` and `wrap` use `display_name` for both dimensions and measures.
+Earlier versions used a field's `label` as its display name. If you used
+`label` as a title, copy it to `display_name` before redeploying. Keep any
+existing `display_name` and leave category labels in `label`. The deployed
+Ossie document retains `label`, but a field with only a label no longer
+sets a title in the metric view. When reading newly wrapped views, read
+titles from `display_name`.
 
 ### Which expression the package reads
 

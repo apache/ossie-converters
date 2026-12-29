@@ -28,7 +28,6 @@ files:
       expr: o_custkey
     - name: Order Date
       expr: CAST(o_orderdate AS DATE)
-      display_name: Order date
       synonyms:
       - purchase date
     - name: region
