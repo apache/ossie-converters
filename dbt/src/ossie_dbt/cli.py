@@ -81,6 +81,10 @@ _ISSUE_REASON: dict[ConverterIssueType, str] = {
         "an input metric is listed more than once under one reference with differing filters, "
         "so the expression reference is ambiguous; give each occurrence a distinct alias"
     ),
+    ConverterIssueType.DUPLICATE_PRIMARY_ENTITY_DIMENSION: (
+        "MetricFlow requires each primary entity and dimension pair to be unique across semantic models. "
+        "Use distinct dimension names or correct the primary entity"
+    ),
     ConverterIssueType.MISSING_PRIMARY_ENTITY: (
         "the declared primary key was not exported and the remaining dimensions need a primary entity. "
         "MetricFlow may fail to load the manifest even for queries on other datasets"

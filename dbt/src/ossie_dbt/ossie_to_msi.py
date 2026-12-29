@@ -204,6 +204,7 @@ class OssieToMSIConverter:
         issues.extend(spine_issues)
         issues.extend(self._relationship_issues(document, semantic_models))
         issues.extend(self._implicit_relationship_issues(document, semantic_models))
+        issues.extend(self._primary_dimension_issues(semantic_models))
         issues.extend(self._time_binding_issues(document, semantic_models, metrics, time_spines, sub_metric_owners))
         issues.extend(self._foreign_pair_issues(document, semantic_models))
 
@@ -215,6 +216,30 @@ class OssieToMSIConverter:
             ),
             issues=issues,
         )
+
+    @staticmethod
+    def _primary_dimension_issues(models: List[PydanticSemanticModel]) -> List[ConverterIssue]:
+        """Match MetricFlow's PrimaryEntityDimensionPairs after its name transformation."""
+        owners: Dict[Tuple[str, str], Set[str]] = defaultdict(set)
+        for model in models:
+            # MetricFlow lowercases entity and dimension names, but leaves an
+            # explicit primary_entity as written. UNIQUE is not a primary entity.
+            primary = model.primary_entity
+            if primary is None:
+                primary = next((e.name.lower() for e in model.entities if e.type == EntityType.PRIMARY), None)
+            if primary is None:
+                continue
+            for dimension in model.dimensions:
+                owners[primary, dimension.name.lower()].add(model.name)
+
+        return [
+            ConverterIssue(
+                ConverterIssueType.DUPLICATE_PRIMARY_ENTITY_DIMENSION,
+                f"{primary}.{dimension} ({', '.join(sorted(names))})",
+            )
+            for (primary, dimension), names in owners.items()
+            if len(names) > 1
+        ]
 
     @staticmethod
     def _relationship_issues(
