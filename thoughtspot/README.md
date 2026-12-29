@@ -243,7 +243,9 @@ match SQL only when the search groups by the `ORDER BY` columns alone. An
 ordered window is refused when it also has a `PARTITION BY`, orders `DESC` or
 by an expression, or has a frame that leaves out the current row. A single
 frame bound implies an end at the current row. A BETWEEN frame requires both
-bounds and the separating AND. `ROW_NUMBER`,
+bounds and the separating AND. `CURRENT ROW` is a complete bound. Adding
+`PRECEDING` or `FOLLOWING` to it causes the converter to omit the formula
+and report the invalid frame. `ROW_NUMBER`,
 `RANK`, `NTILE`, `LAG` and `LEAD` are refused. One difference is accepted rather than refused:
 ThoughtSpot compares strings without regard to case, so `=`, `IN`, simple
 `CASE`, `NULLIF`, `IS [NOT] DISTINCT FROM`, `CONTAINS`, `STARTSWITH` and

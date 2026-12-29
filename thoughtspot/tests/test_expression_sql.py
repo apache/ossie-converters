@@ -371,6 +371,26 @@ def test_a_sql_only_field_survives_end_to_end():
     assert {"amount", "region"} <= table_columns
 
 
+@pytest.mark.parametrize("dataset_scope", [False, True])
+@pytest.mark.parametrize("dialect", [None, "ANSI_SQL", "OSSIE_SQL_2026"])
+def test_bad_frame_omits_only_its_own_metric(dataset_scope, dialect):
+    document = _document([_field("amount", {"sql": "amount"})])
+    owner = document["datasets"][0] if dataset_scope else document
+    column = "amount" if dataset_scope else "orders.amount"
+    window = f"SUM({column}) OVER (ORDER BY {column} ROWS CURRENT ROW"
+    bad = f"{window} FOLLOWING)"
+    expression = {"sql": bad} if dialect is None else {"nonportable_dialects": _dialects((dialect, bad))}
+    owner["metrics"] = [
+        {"name": "bad", "expression": expression},
+        {"name": "current", "expression": {"sql": f"{window})"}},
+    ]
+    result = ossie_to_tml_convert(document)
+    formulas = {f["name"]: f["expr"] for f in result.documents.model.body["formulas"]}
+    assert formulas == {"current": "moving_sum ( [orders::amount] , 0 , 0 , [orders::amount] )"}
+    issues = [i for i in result.issues.as_dicts() if i["code"] == "TS-EXPR-ANSI-UNSTRUCTURED"]
+    assert [i["object_ref"] for i in issues] == ["metric:orders.bad" if dataset_scope else "metric:bad"]
+
+
 class TestTheWriterNowEmitsBoth:
     """Stage 2. The reader above came first and is unchanged by this.
 
