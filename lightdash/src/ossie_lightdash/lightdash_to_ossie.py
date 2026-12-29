@@ -58,6 +58,7 @@ from ossie_lightdash.datatype_utils import (
 from ossie_lightdash.expression_utils import (
     AGGREGATE_TYPES,
     build_aggregation,
+    expand_references,
     has_non_portable_reference,
     lightdash_sql_to_ossie,
     qualify_bare_columns,
@@ -219,6 +220,33 @@ def lightdash_meta(node: Dict[str, Any]) -> Dict[str, Any]:
     return _merge_meta(meta, _mapping(config.get("meta"), f"config.meta of {what}"))
 
 
+def _columns(model: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """Returns the model's columns, each checked to be a named mapping."""
+    name = model["name"]
+    return [
+        _named(column, f"column #{index + 1} of model {name}")
+        for index, column in enumerate(_sequence(model.get("columns"), f"columns of model {name}"))
+    ]
+
+
+def _additional_dimensions(model: Dict[str, Any]) -> Dict[str, Optional[str]]:
+    """Gets the SQL of each ``additional_dimensions`` entry of a model.
+
+    An entry with a column's name is left out, because a reference to that
+    name resolves to the column's field.
+    """
+    columns = _columns(model)
+    dimensions: Dict[str, Optional[str]] = {}
+    for column in columns:
+        what = f"additional_dimensions of column {column['name']} of model {model['name']}"
+        entries = _mapping(lightdash_meta(column).get("additional_dimensions"), what)
+        for name, definition in entries.items():
+            dimensions[name] = _mapping(definition, f"{name} in {what}").get("sql")
+    for column in columns:
+        dimensions.pop(column["name"], None)
+    return dimensions
+
+
 def _unique_name(base: str, used: Set[str]) -> str:
     name = base
     suffix = 2
@@ -240,12 +268,15 @@ class _ModelContext:
         definitions: Dict[str, Tuple[Dict[str, Any], Optional[str]]],
         issues: List[ConverterIssue],
         dialect: OssieDialect,
+        additional_dimensions: Dict[str, Dict[str, Optional[str]]],
     ) -> None:
         self.dataset_name = dataset_name
         self.aliases = aliases
         self.definitions = definitions
         self.issues = issues
         self.dialect = dialect
+        # The SQL of every model's additional dimensions, by model name.
+        self.additional_dimensions = additional_dimensions
         self.column_types: Dict[str, str] = {}
         self.column_names: List[str] = []
         # Datatypes from --catalog, used when a column has no authored type.
@@ -263,6 +294,17 @@ class _ModelContext:
             The expression, or None with an issue when its references cannot
             be preserved.
         """
+        inlined_dimensions: List[str] = []
+        expanded = self._inline_additional_dimensions(sql, inlined_dimensions)
+        if expanded is None:
+            self.issues.append(
+                ConverterIssue(
+                    issue_type=ConverterIssueType.ADDITIONAL_DIMENSION_UNSUPPORTED,
+                    element_name=element_name,
+                )
+            )
+            return None
+        sql = expanded
         if has_non_portable_reference(sql):
             self.issues.append(
                 ConverterIssue(
@@ -271,6 +313,13 @@ class _ModelContext:
                 )
             )
             return None
+        for _ in inlined_dimensions:
+            self.issues.append(
+                ConverterIssue(
+                    issue_type=ConverterIssueType.ADDITIONAL_DIMENSION_INLINED,
+                    element_name=element_name,
+                )
+            )
 
         dialect = getattr(self.dialect, "value", self.dialect)
         if model_metric:
@@ -334,6 +383,48 @@ class _ModelContext:
                 )
             )
         return result.expression
+
+    def _inline_additional_dimensions(
+        self, sql: str, inlined: List[str], resolving: Tuple[str, ...] = ()
+    ) -> Optional[str]:
+        """Replaces references to additional dimensions with their SQL.
+
+        An additional dimension has no Ossie field, so a reference to it would
+        name a field that the document does not contain. The SQL stays
+        Lightdash SQL, and ``rewrite`` converts it with the rest.
+
+        Returns:
+            The expanded SQL, or None when a referenced dimension has no SQL,
+            depends on itself, or belongs to a joined model.
+        """
+        own = self.additional_dimensions.get(self.dataset_name, {})
+        supported = True
+
+        def expand(reference: str) -> Optional[str]:
+            nonlocal supported
+            table, _, name = reference.rpartition(".")
+            if table and table != self.dataset_name:
+                # The SQL of another model's dimension resolves in that model.
+                joined = self.additional_dimensions.get(self.aliases.get(table, table), {})
+                supported = supported and name not in joined
+                return None
+            if name not in own or (not table and name in self.definitions):
+                return None
+            dimension_sql = own[name]
+            if not dimension_sql or name in resolving:
+                supported = False
+                return None
+            expanded = self._inline_additional_dimensions(
+                dimension_sql, [], (*resolving, name)
+            )
+            if expanded is None:
+                supported = False
+                return None
+            inlined.append(name)
+            return f"({expanded})"
+
+        result = expand_references(sql, expand)
+        return result if supported else None
 
     def _skip_source_metric(
         self, name: str, issue: ConverterIssueType = ConverterIssueType.SOURCE_METRIC_UNSUPPORTED
@@ -419,13 +510,16 @@ class LightdashToOssieConverter:
             *_sequence(schema_yml.get("models"), "models"),
             *_sequence(schema_yml.get("seeds"), "seeds"),
         ]
-        for index, model in enumerate(nodes):
+        nodes = [_named(model, f"model #{index + 1}") for index, model in enumerate(nodes)]
+        additional_dimensions = {model["name"]: _additional_dimensions(model) for model in nodes}
+        for model in nodes:
             dataset, model_metrics, model_direct, model_derived = self._convert_model(
-                _named(model, f"model #{index + 1}"),
+                model,
                 database=database,
                 schema=schema,
                 issues=issues,
                 metric_names=metric_names,
+                additional_dimensions=additional_dimensions,
                 catalog=catalog,
             )
             datasets.append(dataset)
@@ -491,6 +585,7 @@ class LightdashToOssieConverter:
         schema: Optional[str],
         issues: List[ConverterIssue],
         metric_names: Set[str],
+        additional_dimensions: Dict[str, Dict[str, Optional[str]]],
         catalog: Optional[Catalog] = None,
     ) -> Tuple[OssieDataset, List[OssieMetric], List[_Edge], List[_Edge]]:
         name = model["name"]
@@ -519,10 +614,7 @@ class LightdashToOssieConverter:
             for join in joins
             if join.get("alias") and join.get("join")
         }
-        columns = [
-            _named(column, f"column #{index + 1} of model {name}")
-            for index, column in enumerate(_sequence(model.get("columns"), f"columns of model {name}"))
-        ]
+        columns = _columns(model)
         model["columns"] = columns
 
         # Metric definitions are collected before any SQL is rewritten, so
@@ -545,7 +637,9 @@ class LightdashToOssieConverter:
                 None,
             )
 
-        context = _ModelContext(name, aliases, definitions, issues, self._dialect)
+        context = _ModelContext(
+            name, aliases, definitions, issues, self._dialect, additional_dimensions
+        )
         context.column_names = [column["name"] for column in model.get("columns") or []]
         if catalog is not None:
             if name in catalog:
