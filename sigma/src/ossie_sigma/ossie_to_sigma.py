@@ -20,7 +20,7 @@
 from __future__ import annotations
 
 import re
-from typing import Any, Optional, Union
+from typing import Any, Callable, Optional, Union
 from uuid import NAMESPACE_URL, uuid5
 
 import sqlglot
@@ -34,7 +34,7 @@ from ossie import (
     OssieVendor,
 )
 
-from ossie_sigma.converter_issues import ConverterIssue, ConverterIssueType, ConverterResult
+from ossie_sigma.converter_issues import ConverterError, ConverterIssue, ConverterIssueType, ConverterResult
 from ossie_sigma.expression_utils import (
     SQL_DIALECT_READERS,
     infer_single_dataset_qualifier,
@@ -142,6 +142,23 @@ def _export_name(name: Optional[str], ext: dict[str, Any]) -> Optional[str]:
     return None if ext.get("id") and name == ext["id"] else name
 
 
+def _original_columns(raw_ids: list[str], ids: dict[str, str]) -> list[str] | None:
+    """Recover an older import's projection only if every id is still known."""
+    by_id = {value: name for name, value in ids.items()}
+    if not all(value in by_id for value in raw_ids):
+        return None
+    return [by_id[value] for value in raw_ids]
+
+
+def _keep_endpoint(
+    imported: Any, dataset: str, columns: list[str], raw_ids: list[str], ids: dict[str, str],
+) -> bool:
+    if imported is not None:
+        return imported == [dataset, columns]
+    original = _original_columns(raw_ids, ids)
+    return original is None or original == columns
+
+
 def _dataset_metric_issue(metric: OssieMetric, dataset_name: str) -> ConverterIssue | None:
     """Check the SQL fallback only when no native Sigma formula takes precedence."""
     native = (_sigma_ext(metric) or {}).get("native") or {}
@@ -182,6 +199,7 @@ def _resolve_formula(
     expression, dataset_alias: str, element_name: str, issues: list[ConverterIssue],
     *, source_alias: Optional[str] = None, modeled_fields: Optional[set[str]] = None,
     modeled_dependencies: Optional[set[str]] = None,
+    metric_field: Optional[Callable[[str], Optional[str]]] = None,
 ) -> Optional[str]:
     """Prefer native Sigma formula text, then translate the preferred SQL dialect.
 
@@ -200,7 +218,7 @@ def _resolve_formula(
         translated = sql_to_sigma_formula(
             sql.expression, dataset_alias=dataset_alias, dialect=SQL_DIALECT_READERS[sql.dialect],
             source_alias=source_alias, modeled_fields=modeled_fields,
-            modeled_dependencies=modeled_dependencies,
+            modeled_dependencies=modeled_dependencies, metric_field=metric_field,
         )
         if translated is not None:
             return translated
@@ -219,6 +237,26 @@ def _resolve_formula(
         )
     )
     return None
+
+
+def _declared_field(
+    matches: list[str], entry: str, element_name: str, issues: list[ConverterIssue],
+) -> str | None:
+    """Return the field a key, join or metric names, before checking it survived export.
+
+    `matches` holds the declared field names equal to the entry ignoring case, in
+    declaration order. Ossie identifiers are case insensitive, so those names
+    declare one field and the entry names the first of them, as the reference
+    validator resolves it. Callers never fall back to another spelling.
+    """
+    if len(matches) > 1:
+        issues.append(ConverterIssue(
+            ConverterIssueType.FIELD_NAME_CASE_COLLISION,
+            element_name,
+            f"{entry} matches fields {matches!r} ignoring case. It names the first "
+            f"declared, '{matches[0]}', as Ossie resolves it.",
+        ))
+    return matches[0] if matches else None
 
 
 class OssieToSigmaConverter:
@@ -328,7 +366,11 @@ class OssieToSigmaConverter:
         relationships_by_element: dict[str, list[OssieRelationship]] = {}
         for rel in model.relationships or []:
             ext = _sigma_ext(rel) or {}
-            element_id = ext.get("element_id") or dataset_element_id.get(rel.from_dataset, "")
+            element_id = ext.get("element_id")
+            imported_from = ext.get("imported_from")
+            if not element_id or (isinstance(imported_from, list) and imported_from
+                                  and imported_from[0] != rel.from_dataset):
+                element_id = dataset_element_id.get(rel.from_dataset, "")
             if missing_owner(element_id, "Relationship", f"{rel.from_dataset}.{rel.name}"):
                 continue
             relationships_by_element.setdefault(element_id, []).append(rel)
@@ -340,22 +382,21 @@ class OssieToSigmaConverter:
         # name a field's expression instead of the field. None means ambiguous.
         expr_ids_by_dataset: dict[str, dict[str, Optional[str]]] = {}
         built_elements: list[tuple[OssieDataset, dict[str, Any]]] = []
-        for dataset in model.datasets:
-            element = self._build_element(
-                dataset, dataset_element_id, metrics_by_element, field_ids_by_dataset,
-                expr_ids_by_dataset, issues
-            )
-            built_elements.append((dataset, element))
-            ext = _sigma_ext(dataset) or {}
-            page = _page(ext.get("page_id"), ext.get("page_name"))
-            page["elements"].append(element)
-
         declared_fields: dict[str, dict[str, list[str]]] = {}
         for dataset in model.datasets:
             names: dict[str, list[str]] = {}
             for field in dataset.fields or []:
                 names.setdefault(field.name.casefold(), []).append(field.name)
             declared_fields[dataset.name] = names
+            element = self._build_element(
+                dataset, dataset_element_id, metrics_by_element, field_ids_by_dataset,
+                expr_ids_by_dataset, names, issues
+            )
+            built_elements.append((dataset, element))
+            ext = _sigma_ext(dataset) or {}
+            page = _page(ext.get("page_id"), ext.get("page_name"))
+            page["elements"].append(element)
+
         for dataset, element in built_elements:
             relationships = relationships_by_element.get(dataset_element_id[dataset.name], [])
             built = [
@@ -384,15 +425,21 @@ class OssieToSigmaConverter:
         metrics_by_element: dict[str, list[OssieMetric]],
         field_ids_by_dataset: dict[str, dict[str, str]],
         expr_ids_by_dataset: dict[str, dict[str, Optional[str]]],
+        declared: dict[str, list[str]],
         issues: list[ConverterIssue],
     ) -> dict[str, Any]:
         ext = _sigma_ext(dataset) or {}
         element_id = dataset_element_id[dataset.name]
+        # An unedited import alias goes back to the name native formulas refer to.
+        element_name = _export_name(dataset.name, ext) if "imported_name" in ext else dataset.name
+        own_names = (None, dataset.name, element_name)
 
         # A round-tripped element carries its whole native `source` block, so every
         # source kind (`sql`, `join`, `union`, `data-model`, ...) is reproduced exactly.
         # Only a document that never came from Sigma has to synthesise one, and the
         # only kind derivable from a `database.schema.table` string is warehouse-table.
+        if not isinstance(dataset.source, str):
+            raise ConverterError(f"Dataset {dataset.name!r} requires a source string for Sigma export")
         source: dict[str, Any] = dict(ext.get("source") or {"kind": "warehouse-table"})
         if source.get("kind") == "warehouse-table":
             # `path` is re-derived rather than replayed, so an edit to the Ossie
@@ -433,7 +480,7 @@ class OssieToSigmaConverter:
                 for ref in native_refs:
                     if source.get("kind") == "warehouse-table" and ref.table == source["path"][-1]:
                         continue
-                    if ref.table not in (None, dataset.name):
+                    if ref.table not in own_names:
                         continue
                     for sibling in dataset.fields or []:
                         if sibling.name.casefold() == ref.column.casefold():
@@ -475,21 +522,34 @@ class OssieToSigmaConverter:
         element: dict[str, Any] = {
             "id": element_id,
             "kind": "table",
-            "name": dataset.name,
+            "name": element_name,
             "source": source,
             "columns": columns,
         }
+        if element_name is None:
+            del element["name"]
         if dataset.description:
             element["description"] = dataset.description
-        if "unique_keys_raw" in ext:
+        original_key = ext.get("imported_primary_key")
+        if original_key is None and "unique_keys_raw" in ext:
+            original_key = _original_columns(ext["unique_keys_raw"], field_ids)
+        if "unique_keys_raw" in ext and (original_key is None or original_key == (dataset.primary_key or [])):
             # Preserved verbatim from the Sigma -> Ossie direction: it may contain
             # entries that never resolved to a modeled field (kept only in Ossie's
             # nonportable_extensions, not in primary_key) or raw warehouse column
             # references, neither of which `field_ids` can reconstruct.
             element["uniqueKeys"] = ext["unique_keys_raw"]
         elif dataset.primary_key:
-            ids_by_name = {name.casefold(): col_id for name, col_id in field_ids.items()}
-            missing = [name for name in dataset.primary_key if name.casefold() not in ids_by_name]
+            missing = []
+            key_ids = []
+            for name in dataset.primary_key:
+                field = _declared_field(
+                    declared.get(name.casefold(), []), f"Primary key entry '{name}'", dataset.name, issues,
+                )
+                if field is None or field not in field_ids:
+                    missing.append(name)
+                else:
+                    key_ids.append(field_ids[field])
             if missing:
                 issues.append(ConverterIssue(
                     ConverterIssueType.UNIQUE_KEY_COLUMN_UNRESOLVED,
@@ -498,10 +558,13 @@ class OssieToSigmaConverter:
                     "The entire key was omitted because a subset need not be unique.",
                 ))
             else:
-                element["uniqueKeys"] = [ids_by_name[name.casefold()] for name in dataset.primary_key]
+                element["uniqueKeys"] = key_ids
         element.update(ext.get("native") or {})
 
-        metrics = [self._build_metric(m, dataset.name, issues) for m in metrics_by_element.get(element_id, [])]
+        metrics = [
+            self._build_metric(m, dataset.name, declared, issues)
+            for m in metrics_by_element.get(element_id, [])
+        ]
         metrics = [m for m in metrics if m is not None]
         if omitted_fields:
             omitted_names = {name.casefold() for name in omitted_fields}
@@ -510,9 +573,9 @@ class OssieToSigmaConverter:
                 try:
                     references = column_references(metric["formula"])
                     missing = any(
-                        ref.table in (None, dataset.name)
+                        ref.table in own_names
                         and ref.column.casefold() in omitted_names
-                        for ref in references
+                        for ref in references if ref.column not in field_ids
                     )
                 except FormulaParseError:
                     missing = True  # Cannot verify it after removing modeled columns.
@@ -608,10 +671,18 @@ class OssieToSigmaConverter:
         return column
 
     def _build_metric(
-        self, metric: OssieMetric, dataset_name: str, issues: list[ConverterIssue]
+        self, metric: OssieMetric, dataset_name: str, declared: dict[str, list[str]],
+        issues: list[ConverterIssue],
     ) -> Optional[dict[str, Any]]:
         ext = _sigma_ext(metric) or {}
-        formula = _resolve_formula(metric.expression, dataset_name, f"{dataset_name}.{metric.name}", issues)
+        label = f"{dataset_name}.{metric.name}"
+
+        def metric_field(name: str) -> Optional[str]:
+            return _declared_field(
+                declared.get(name.casefold(), []), f"Metric operand '{name}'", label, issues,
+            )
+
+        formula = _resolve_formula(metric.expression, dataset_name, label, issues, metric_field=metric_field)
         if formula is None:
             return None
 
@@ -661,7 +732,18 @@ class OssieToSigmaConverter:
             result["description"] = ext["description"]
 
         raw_keys = ext.get("raw_keys")
-        if raw_keys is not None:
+        # An untouched endpoint can be an inode reference with no modeled
+        # column. Rebuilding both ends after a one-sided edit would lose it.
+        pairs = [k for k in raw_keys or [] if k.get("sourceColumnId") and k.get("targetColumnId")]
+        keep_source = _keep_endpoint(
+            ext.get("imported_from"), rel.from_dataset, rel.from_columns,
+            [key["sourceColumnId"] for key in pairs], source_ids,
+        )
+        keep_target = _keep_endpoint(
+            ext.get("imported_to"), rel.to, rel.to_columns,
+            [key["targetColumnId"] for key in pairs], target_ids,
+        )
+        if raw_keys is not None and keep_source and keep_target:
             result["keys"] = raw_keys
         else:
             if len(rel.from_columns) != len(rel.to_columns):
@@ -683,16 +765,15 @@ class OssieToSigmaConverter:
                 names = declared_fields.get(side, {}).get(column.casefold(), [])
                 if names:
                     # An omitted field still owns its name. Never substitute an expression.
-                    if len(names) == 1 or names.count(column) == 1:
-                        field = names[0] if len(names) == 1 else column
-                        if field in ids:
-                            return ids[field]
-                        reason = "was omitted from the Sigma output (no usable expression)"
-                    else:
-                        reason = "is ambiguous because multiple fields match ignoring case"
+                    field = _declared_field(
+                        names, f"Join column '{column}' of dataset '{side}'", f"{dataset_name}.{rel.name}", issues,
+                    )
+                    if field in ids:
+                        return ids[field]
+                    named = "" if field == column else f" names field '{field}', which"
                     detail = (
-                        f"Join column '{column}' of dataset '{side}' {reason}, "
-                        "so the relationship was dropped."
+                        f"Join column '{column}' of dataset '{side}'{named} was omitted from the "
+                        "Sigma output (no usable expression), so the relationship was dropped."
                     )
                 else:
                     expression_id = expr_ids_by_dataset.get(side, {}).get(column)
@@ -712,9 +793,12 @@ class OssieToSigmaConverter:
                 )
                 return None if names else column
 
-            for from_col, to_col in zip(rel.from_columns, rel.to_columns):
-                source_id = resolved(dataset_name, from_col, source_ids)
-                target_id = resolved(rel.to, to_col, target_ids)
+            for i, (from_col, to_col) in enumerate(zip(rel.from_columns, rel.to_columns)):
+                original = pairs[i] if i < len(pairs) else {}
+                source_id = original.get("sourceColumnId") if keep_source else None
+                target_id = original.get("targetColumnId") if keep_target else None
+                source_id = source_id or resolved(dataset_name, from_col, source_ids)
+                target_id = target_id or resolved(rel.to, to_col, target_ids)
                 if source_id is None or target_id is None:
                     omitted = True
                     continue

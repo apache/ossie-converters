@@ -50,6 +50,166 @@ def _field(name, expr=None, dialect="ANSI_SQL", **extra):
     return f
 
 
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("ref", ["amount", "AMOUNT"])
+def test_declared_field_wins_over_another_dimensions_column(reverse, ref):
+    fields = [_field("amount", "tax"), _field("tax", "amount")]
+    if reverse:
+        fields.reverse()
+    files = export(minimal(datasets=[{
+        "name": "orders", "source": "sch.orders", "fields": fields, "primary_key": ["amount"],
+    }], metrics=[{"name": "total", "expression": {"sql": f"SUM(orders.{ref})"}}]))
+    view = parse(files["views/orders.view.yaml"])
+    assert view["measures"]["total"] == {"sql": "${amount}", "aggregate_type": "sum"}
+    assert view["dimensions"]["amount"] == {"sql": "tax", "primary_key": True}
+    assert view["dimensions"]["tax"] == {"sql": "amount"}
+
+
+@pytest.mark.parametrize("field,ref,expected", [
+    ("straße", "STRASSE", "stra_e"),
+    ("straße", "straße", "stra_e"),
+    ("amount", '"AMOUNT"', "amount"),
+    ("Net.Amount", '"Net.Amount"', "net_amount"),
+    ('order"id', '"order""id"', "order_id"),
+])
+def test_aggregate_resolves_sql_identifiers_before_sanitizing(field, ref, expected):
+    files = export(minimal(datasets=[{
+        "name": "orders", "source": "sch.orders",
+        "fields": [_field(field, "tax"), _field("tax", "STRASSE")],
+    }], metrics=[{"name": "total", "expression": {"sql": f"SUM(orders.{ref})"}}]))
+    view = parse(files["views/orders.view.yaml"])
+    assert view["measures"]["total"]["sql"] == "${" + expected + "}"
+    assert view["dimensions"][expected]["sql"] == "tax"
+
+
+def test_quoted_lowercase_name_does_not_bind_to_a_regular_field():
+    files = export(minimal(metrics=[{
+        "name": "total", "expression": {"sql": 'SUM(orders."amount")'}}]))
+    assert parse(files["views/orders.view.yaml"])["measures"]["total"]["sql"] == 'orders."amount"'
+
+
+def test_primary_key_matches_the_declared_field_case_insensitively():
+    files = export(minimal(datasets=[{
+        "name": "orders", "source": "sch.orders", "primary_key": ["AMOUNT"],
+        "fields": [_field("amount", "tax"), _field("tax", "AMOUNT")],
+    }]))
+    dims = parse(files["views/orders.view.yaml"])["dimensions"]
+    assert dims["amount"]["primary_key"]
+    assert "primary_key" not in dims["tax"]
+
+
+def test_join_uses_case_insensitive_field_names_on_both_sides():
+    files = export(minimal(datasets=[
+        {"name": "orders", "source": "sch.orders", "fields": [_field("amount", "tax")]},
+        {"name": "users", "source": "sch.users", "fields": [_field("id", "raw_id")]},
+    ], relationships=[{"name": "buyer", "from": "orders", "to": "users",
+                       "from_columns": ["AMOUNT"], "to_columns": ["ID"]}]))
+    assert parse(files["relationships.yaml"])[0]["on_sql"] == "${orders.amount} = ${users.id}"
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("ref,expected", [("masse", "masse"), ("maße", "ma_e")])
+def test_exact_reference_wins_over_folded_collisions(reverse, ref, expected):
+    fields = [_field("masse", "price"), _field("maße", "tax")]
+    if reverse:
+        fields.reverse()
+    files = export(minimal(datasets=[
+        {"name": "orders", "source": "sch.orders", "fields": fields, "primary_key": [ref]},
+        {"name": "items", "source": "sch.items", "fields": [_field("id")]},
+    ], metrics=[{"name": "total", "expression": {"sql": f"SUM(orders.{ref})"}}],
+        relationships=[{"name": "buyer", "from": "orders", "to": "items",
+                        "from_columns": [ref], "to_columns": ["id"]}]), base_view="orders")
+    view = parse(files["views/orders.view.yaml"])
+    assert view["dimensions"][expected]["primary_key"] is True
+    assert view["measures"]["total"]["sql"] == "${" + expected + "}"
+    assert parse(files["relationships.yaml"])[0]["on_sql"] == "${orders." + expected + "} = ${items.id}"
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("reference", ["key", "metric", "join"])
+def test_casefold_collision_cannot_pick_a_field_by_declaration_order(reverse, reference):
+    fields = [_field("straße", "tax"), _field("strasse", "amount")]
+    if reverse:
+        fields.reverse()
+    orders = {"name": "orders", "source": "sch.orders", "fields": fields}
+    model = {"datasets": [orders]}
+    if reference == "key":
+        orders["primary_key"] = ["STRASSE"]
+    elif reference == "metric":
+        model["metrics"] = [{"name": "total", "expression": {"sql": "SUM(orders.STRASSE)"}}]
+    else:
+        model["datasets"].append({"name": "items", "source": "sch.items", "fields": [_field("id")]})
+        model["relationships"] = [{"name": "buyer", "from": "orders", "to": "items",
+                                   "from_columns": ["STRASSE"], "to_columns": ["id"]}]
+    with pytest.raises(ConversionError, match="ambiguous field name 'STRASSE'"):
+        export(minimal(**model), base_view="orders")
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("ref", ['"MASSE"', "MASSE"])
+def test_sql_collision_prefers_the_declared_uppercase_spelling(reverse, ref):
+    fields = [_field("MASSE", "price"), _field("maße", "tax")]
+    if reverse:
+        fields.reverse()
+    files = export(minimal(
+        datasets=[{"name": "orders", "source": "sch.orders", "fields": fields}],
+        metrics=[{"name": "total", "expression": {"sql": f"SUM(orders.{ref})"}}],
+    ))
+    view = parse(files["views/orders.view.yaml"])
+    assert view["measures"]["total"]["sql"] == "${MASSE}"
+    assert view["dimensions"]["MASSE"]["sql"] == "price"
+
+
+def test_unused_folded_collision_does_not_block_export():
+    fields = [_field("masse", "price"), _field("maße", "tax")]
+    files = export(minimal(datasets=[{"name": "orders", "source": "sch.orders", "fields": fields}]))
+    assert set(parse(files["views/orders.view.yaml"])["dimensions"]) == {"masse", "ma_e"}
+
+
+def test_case_variant_of_a_primary_key_is_not_an_extra_unique_key():
+    model = minimal(datasets=[{
+        "name": "orders", "source": "sch.orders", "fields": [_field("amount")],
+        "primary_key": ["AMOUNT"], "unique_keys": [["Amount"]],
+    }])
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        convert_ossie_to_omni(model)
+
+
+def test_legacy_column_fallback_requires_a_unique_dimension():
+    fields = [_field("first", "raw"), _field("second", "raw"), _field("third", "other")]
+    files = export(minimal(datasets=[{
+        "name": "orders", "source": "sch.orders", "fields": fields, "primary_key": ["raw"],
+    }], metrics=[{"name": ref, "expression": {"sql": f"SUM(orders.{ref})"}}
+                 for ref in ("raw", "other")]))
+    view = parse(files["views/orders.view.yaml"])
+    assert view["measures"]["raw"]["sql"] == "${raw}"
+    assert view["measures"]["other"]["sql"] == "${third}"
+    assert view["dimensions"]["raw"] == {"hidden": True, "primary_key": True}
+
+
+def test_relationship_and_key_use_the_sanitized_field_name():
+    files = export(minimal(datasets=[
+        {"name": "orders", "source": "sch.orders", "fields": [_field("user key", "fk")]},
+        {"name": "users", "source": "sch.users", "fields": [_field("user id", "pk")],
+         "primary_key": ["user id"]},
+    ], relationships=[{"name": "buyer", "from": "orders", "to": "users",
+                       "from_columns": ["user key"], "to_columns": ["user id"]}]))
+    assert parse(files["relationships.yaml"])[0]["on_sql"] == "${orders.user_key} = ${users.user_id}"
+    assert parse(files["views/users.view.yaml"])["dimensions"]["user_id"]["primary_key"]
+
+
+@pytest.mark.parametrize("key", [True, False])
+def test_dropped_field_cannot_silently_bind_to_a_physical_column(key):
+    files = minimal(datasets=[{
+        "name": "orders", "source": "sch.orders",
+        "fields": [_field("amount", dialect="UNKNOWN"), _field("tax", "amount")],
+        "primary_key": ["amount"] if key else [],
+    }], metrics=[] if key else [{"name": "total", "expression": {"sql": "SUM(orders.amount)"}}])
+    with pytest.raises(ConversionError, match="field 'amount' has no usable expression"):
+        export(files)
+
+
 # --- fixtures ---------------------------------------------------------------
 
 def test_fixtureA_export_matches_expected():
@@ -83,6 +243,19 @@ def test_subquery_source_becomes_sql_view():
     files = export(minimal(datasets=[
         {"name": "orders", "source": "SELECT * FROM t"}]))
     assert parse(files["views/orders.view.yaml"])["sql"] == "SELECT * FROM t"
+
+
+@pytest.mark.parametrize("source", [
+    {"kind": "table", "identifier": ["orders"]},
+    {"kind": "table", "identifier": ["db", "public", "orders"]},
+    {"kind": "table", "identifier": ["db.sales.orders"]},
+    ["db.sales.orders"],
+    {},
+])
+def test_non_string_source_names_the_dataset_without_dumping_the_source(source):
+    with pytest.raises(ConversionError) as error:
+        export(minimal(datasets=[{"name": "line_items", "source": source, "fields": [_field("id")]}]))
+    assert str(error.value) == "Dataset 'line_items' requires a source string for Omni export"
 
 
 def test_one_part_source_rejected():
@@ -340,6 +513,23 @@ def test_multiple_roots_require_base_view():
                             {"name": "b", "source": "db.s.b"}])
     with pytest.raises(ConversionError, match="--base-view"):
         export(ossie)
+
+
+@pytest.mark.parametrize("literal", [
+    "orders.amount", "orders.unknown", "Joe''s orders.amount", "orders.amount)",
+    "users.id", "example.com",
+])
+def test_dotted_literal_does_not_choose_a_view_or_become_a_reference(literal):
+    sql = f"SUM(CASE WHEN users.code = '{literal}' THEN users.id ELSE 0 END)"
+    files = export(minimal(datasets=[
+        {"name": "orders", "source": "sch.orders", "fields": [_field("amount")]},
+        {"name": "users", "source": "sch.users", "fields": [_field("id"), _field("code")]},
+    ], metrics=[{"name": "total", "expression": {"sql": sql}}]), base_view="orders")
+    assert "measures" not in parse(files["views/orders.view.yaml"])
+    assert parse(files["views/users.view.yaml"])["measures"]["total"] == {
+        "sql": "CASE WHEN ${users.code} = '" + literal + "' THEN ${users.id} ELSE 0 END",
+        "aggregate_type": "sum",
+    }
 
 
 def test_metric_aggregate_becomes_structured_measure():
@@ -683,3 +873,36 @@ def test_stashed_null_path_falls_back_to_canonical(where):
         text = dump_yaml(document)
         expected = "views/orders.view.yaml"
     assert expected in export(text)
+
+
+@pytest.mark.parametrize("dialect,literal", [
+    ("SNOWFLAKE", r"Joe\'s orders.amount)"),
+    ("BIGQUERY", r"Joe\'s orders.amount"),
+    ("DATABRICKS", r"Joe\'s orders.amount"),
+    ("SNOWFLAKE", r"orders.amount\\"),
+    ("ANSI_SQL", "orders.amount\\"),
+])
+def test_measure_uses_selected_expression_escapes(dialect, literal):
+    sql = f"SUM(CASE WHEN '{literal}' = users.code THEN users.id ELSE 0 END)"
+    expression = {"nonportable_dialects": [{"dialect": dialect, "expression": sql}]}
+    files = export(minimal(datasets=[
+        {"name": "orders", "source": "sch.orders", "fields": [_field("amount")]},
+        {"name": "users", "source": "sch.users", "fields": [_field("id"), _field("code")]},
+    ], metrics=[{"name": "total", "expression": expression}]), base_view="orders",
+        dialect="SNOWFLAKE" if dialect == "ANSI_SQL" else dialect)
+    assert "measures" not in parse(files["views/orders.view.yaml"])
+    assert parse(files["views/users.view.yaml"])["measures"]["total"] == {
+        "sql": f"CASE WHEN '{literal}' = ${{users.code}} THEN ${{users.id}} ELSE 0 END",
+        "aggregate_type": "sum",
+    }
+
+
+def test_dataset_metric_preserves_escaped_literal():
+    sql = r"SUM(CASE WHEN 'Joe\'s orders.amount' = code THEN amount ELSE 0 END)"
+    files = export(minimal(datasets=[{
+        "name": "orders", "source": "sch.orders", "fields": [_field("amount"), _field("code")],
+        "metrics": [{"name": "total", "expression": {"nonportable_dialects": [
+            {"dialect": "SNOWFLAKE", "expression": sql}]}}],
+    }]), dialect="SNOWFLAKE")
+    assert parse(files["views/orders.view.yaml"])["measures"]["total"]["sql"] == (
+        r"CASE WHEN 'Joe\'s orders.amount' = ${code} THEN ${amount} ELSE 0 END")

@@ -464,6 +464,10 @@ def ossie_to_celonis(
         pig.setdefault(bucket, [])
     identities = {}
     for dataset in model["datasets"]:
+        if not isinstance(dataset["source"], str):
+            raise ConversionError(
+                f"Dataset {dataset['name']!r} requires a source string for Celonis export"
+            )
         native = _metadata(dataset, "dataset")
         if native and _core(dataset) == native["projection"]:
             entity, bindings = deepcopy(native["entity"]), deepcopy(native["bindings"])
