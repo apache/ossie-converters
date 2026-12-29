@@ -71,6 +71,13 @@ Field and metric export skips opaque `OSSIE_SQL_2026` entries in
 `nonportable_dialects`. When one is the only entry and there is no top-level
 `sql`, export reports an error naming the field or metric.
 
+In portable field and metric expressions, `/` keeps the fractional part
+even when both operands are integers. For example, the exporter writes
+`x * 1e0 / y` so three orders divided by two customers yields 1.5 on
+PostgreSQL and SQLite. Engines that treat `1e0` as floating point can lose
+precision on large integers. Explicit dialect expressions and stored
+native SQL keep their original division behavior.
+
 For a model metric over one dataset, the exporter expands `AGG(dataset.metric)`
 in top-level `sql` before resolving fields. The analysis SQL and column links
 then refer to the underlying columns. The dataset metric needs top-level `sql`

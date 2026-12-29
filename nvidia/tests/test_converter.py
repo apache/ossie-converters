@@ -20,9 +20,11 @@
 from __future__ import annotations
 
 import json
+import sqlite3
 import subprocess
 import sys
 import warnings
+from contextlib import closing
 from copy import deepcopy
 from pathlib import Path
 from typing import Any
@@ -2013,7 +2015,7 @@ def test_m5_agg_and_inline_metrics_use_the_same_sql_and_columns() -> None:
     sql, catalog, linked = _m5_export(_m5_model())
     assert (sql, catalog, linked) == _m5_export(_m5_model("metric"))
     assert catalog == linked == {"amount", "order_id"}
-    assert "SUM(sales.amount) / NULLIF(COUNT(sales.order_id), 0)" in sql
+    assert "SUM(sales.amount) * 1e0 / NULLIF(COUNT(sales.order_id), 0)" in sql
 
 
 def test_agg_resolves_renamed_fields_and_preserves_grouping() -> None:
@@ -2077,6 +2079,60 @@ def test_quoted_agg_text_is_not_a_metric_reference() -> None:
     model["metrics"][0]["expression"]["sql"] = "MAX('AGG(sales.amount)')"
     sql, _, _ = _m5_export(model)
     assert "MAX('AGG(sales.amount)')" in sql
+
+
+@pytest.mark.parametrize(
+    ("expression", "expected"),
+    [
+        ("COUNT(sales.order_id) / COUNT(DISTINCT sales.amount)", 1.5),
+        ("(COUNT(sales.order_id)+2)/2/2", 1.25),
+        ("COUNT(sales.order_id) / (COUNT(sales.order_id) / 2)", 2),
+        ("AGG(sales.order_count) / NULLIF(2, 0)", 1.5),
+        ("COUNT(sales.order_id) / NULLIF(2, 2)", None),
+    ],
+)
+def test_portable_division_keeps_fractions_on_integer_inputs(
+    expression: str, expected: float | None
+) -> None:
+    model = _m5_model()
+    model["metrics"][0]["expression"]["sql"] = expression
+    sql, _, _ = _m5_export(model)
+    with closing(sqlite3.connect(":memory:")) as db:
+        db.execute("ATTACH DATABASE ':memory:' AS sales")
+        db.execute("CREATE TABLE sales.orders(order_id INTEGER, amount INTEGER)")
+        db.execute("INSERT INTO sales.orders VALUES (1, 10), (2, 10), (3, 20)")
+        # SQLite accepts a schema and table, without the catalog prefix.
+        assert db.execute(sql.replace('"samples"."sales".', '"sales".')).fetchone() == (expected,)
+
+
+def test_portable_division_in_a_field_reaches_the_inlined_metric_once() -> None:
+    model = _m5_model()
+    model["datasets"][0]["fields"][0]["expression"]["sql"] = "cents / units"
+    model["metrics"][0]["expression"]["sql"] = "SUM(sales.amount)"
+    native = yaml.safe_load(convert_ossie_to_auto_ontology(yaml.safe_dump(model)))
+    field = _manual_sql(native, "amount")
+    metric = native["semantic_layer"]["custom_analyses"][0]["sql"]
+    assert "cents * 1e0 / units" in field
+    assert "sales.cents * 1e0 / sales.units" in metric
+
+
+def test_portable_division_leaves_quotes_and_preferred_dialects_alone() -> None:
+    model = _m5_model()
+    expression = model["metrics"][0]["expression"]
+    expression["sql"] = """MAX('km/h') || MAX(sales."a/b") /* leave / alone */"""
+    assert expression["sql"] in _m5_export(model)[0]
+    override = "COUNT(sales.order_id) / 2"
+    expression["sql"] = override
+    expression["nonportable_dialects"] = [{"dialect": "ANSI_SQL", "expression": override}]
+    assert override in _m5_export(model)[0]
+
+
+def test_division_in_stored_analysis_sql_survives_a_round_trip() -> None:
+    model = _m5_model()
+    native = convert_ossie_to_auto_ontology(yaml.safe_dump(model))
+    original = yaml.safe_load(native)["semantic_layer"]["custom_analyses"][0]["sql"]
+    restored = convert_ossie_to_auto_ontology(convert_auto_ontology_to_ossie(native))
+    assert yaml.safe_load(restored)["semantic_layer"]["custom_analyses"][0]["sql"] == original
 
 
 def test_metric_field_refs_become_source_columns_on_export() -> None:
