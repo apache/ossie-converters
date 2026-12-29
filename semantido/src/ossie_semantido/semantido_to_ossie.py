@@ -196,6 +196,16 @@ def _column_to_field(column: Column) -> OssieField:
     )
 
 
+_SOURCE_IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_$]*")
+
+
+def _source_identifier(name: str) -> str:
+    """Quote a source identifier when a bare name would not read back as one name."""
+    if _SOURCE_IDENTIFIER.fullmatch(name):
+        return name
+    return '"' + name.replace('"', '""') + '"'
+
+
 def _table_to_dataset(table: Table) -> OssieDataset:
     instructions_parts = [
         p for p in (table.business_context, table.application_context) if p
@@ -226,7 +236,11 @@ def _table_to_dataset(table: Table) -> OssieDataset:
 
     return OssieDataset(
         name=table.name,
-        source=f"{table.schema}.{table.name}" if table.schema else table.name,
+        source=(
+            f"{_source_identifier(table.schema)}.{_source_identifier(table.name)}"
+            if table.schema
+            else _source_identifier(table.name)
+        ),
         primary_key=table.primary_key if table.primary_key else None,
         description=table.description or None,
         ai_context=OssieAIContextObject(**ai_kwargs) if ai_kwargs else None,

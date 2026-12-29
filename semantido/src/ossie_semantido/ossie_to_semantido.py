@@ -223,9 +223,50 @@ def _class_name(dataset_name: str, used: set) -> str:
     return name
 
 
+def _split_source(source: str) -> list[str]:
+    """Split a dotted source at the dots outside double-quoted identifiers.
+
+    A dot inside ``"..."`` belongs to the identifier: ``commerce.sales."order.items"``
+    has three parts, not four. A doubled ``""`` inside a quoted part is a literal quote.
+    """
+    parts: list[str] = []
+    current: list[str] = []
+    quoted = False
+    i = 0
+    while i < len(source):
+        char = source[i]
+        if char == '"':
+            if quoted and source[i + 1 : i + 2] == '"':
+                current.append('""')
+                i += 2
+                continue
+            quoted = not quoted
+            current.append(char)
+        elif char == "." and not quoted:
+            parts.append("".join(current))
+            current = []
+        else:
+            current.append(char)
+        i += 1
+    parts.append("".join(current))
+    return parts
+
+
+def _unquote_identifier(part: str) -> str:
+    """Strip the double quotes of a delimited identifier, keeping doubled quotes as one."""
+    part = part.strip()
+    if len(part) >= 2 and part.startswith('"') and part.endswith('"'):
+        return part[1:-1].replace('""', '"')
+    return part
+
+
 def _parse_source(source: str) -> tuple[str, Optional[str]]:
-    """Split an Ossie ``source`` (``[database.]schema.table``) into (table, schema)."""
-    parts = source.split(".")
+    """Split an Ossie ``source`` (``[database.]schema.table``) into (table, schema).
+
+    A quoted identifier keeps any dot and its quotes are removed:
+    ``commerce.sales."order.items"`` is table ``order.items`` in schema ``sales``.
+    """
+    parts = [_unquote_identifier(part) for part in _split_source(source)]
     table = parts[-1]
     schema = parts[-2] if len(parts) >= 2 else None
     return table, schema
