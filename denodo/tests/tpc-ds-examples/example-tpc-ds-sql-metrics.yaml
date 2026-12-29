@@ -1,0 +1,105 @@
+# Licensed to the Apache Software Foundation (ASF) under one
+# or more contributor license agreements.  See the NOTICE file
+# distributed with this work for additional information
+# regarding copyright ownership.  The ASF licenses this file
+# to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance
+# with the License.  You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+
+# Reduced TPC-DS model used to test how metric expressions are resolved:
+#   expression.sql, OSSIE_SQL_2026 dialect, and their precedence.
+
+version: "0.3.0.dev0"
+
+name: tpcds_sql_metrics_model
+description: TPC-DS model with metrics defined through sql and OSSIE_SQL_2026
+
+datasets:
+  - name: store_sales
+    source: tpcds.public.store_sales
+    primary_key: [ss_item_sk, ss_ticket_number]
+    fields:
+      - name: ss_item_sk
+        expression:
+          sql: ss_item_sk
+        datatype: Integer
+      - name: ss_ticket_number
+        expression:
+          sql: ss_ticket_number
+        datatype: Integer
+      - name: ss_customer_sk
+        expression:
+          sql: ss_customer_sk
+        datatype: Integer
+      - name: ss_ext_sales_price
+        expression:
+          sql: ss_ext_sales_price
+        datatype: Decimal
+      - name: ss_net_profit
+        expression:
+          sql: ss_net_profit
+        datatype: Decimal
+
+  - name: customer
+    source: tpcds.public.customer
+    primary_key: [c_customer_sk]
+    fields:
+      - name: c_customer_sk
+        expression:
+          sql: c_customer_sk
+        datatype: Integer
+
+relationships:
+  - name: store_sales_to_customer
+    from: store_sales
+    to: customer
+    from_columns: [ss_customer_sk]
+    to_columns: [c_customer_sk]
+
+metrics:
+  # Only expression.sql
+  - name: total_sales_sql
+    expression:
+      sql: SUM(store_sales.ss_ext_sales_price)
+    description: Metric defined only with sql
+    datatype: Decimal
+
+  # Only OSSIE_SQL_2026 dialect
+  - name: total_profit_ossie
+    expression:
+      sql: SUM(store_sales.ss_net_profit)
+    description: Metric defined only with the OSSIE_SQL_2026 dialect
+    datatype: Decimal
+
+  # sql wins over OSSIE_SQL_2026 and ANSI_SQL
+  - name: avg_sales_sql_precedence
+    expression:
+      sql: AVG(store_sales.ss_ext_sales_price)
+    description: sql must take precedence over OSSIE_SQL_2026 and ANSI_SQL
+    datatype: Decimal
+
+  # OSSIE_SQL_2026 wins over ANSI_SQL
+  - name: max_profit_ossie_precedence
+    expression:
+      sql: MAX(store_sales.ss_net_profit)
+    description: OSSIE_SQL_2026 must take precedence over ANSI_SQL
+    datatype: Decimal
+
+  # DENODO dialect wins over sql
+  - name: customer_count_denodo_precedence
+    expression:
+      sql: COUNT(customer.c_customer_sk)
+      nonportable_dialects:
+        - dialect: DENODO
+          expression: COUNT(DISTINCT customer.c_customer_sk)
+    description: DENODO dialect must take precedence over sql
+    datatype: Integer
