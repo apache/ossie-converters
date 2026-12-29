@@ -28,7 +28,9 @@ Power BI evaluates DAX. An expression that cannot be translated is emitted as
 dialect and expression are stored as annotations on that object.
 
 The ``source`` argument configures generated Direct Lake partitions. Per-dataset
-``source_bindings`` generate Snowflake Import partitions instead.
+``source_bindings`` generate Snowflake Import partitions instead. A dataset ``source`` is a
+string, or a ``kind: table`` object with one to three name parts, which maps to the same
+partition as the equivalent dotted string. Any other shape is refused.
 
 The ``ai_context`` values are saved as annotations on the semantic model object. Relationships which
 depend on multiple columns are not supported in Power BI and are skipped. The ``primary_key`` and
@@ -443,6 +445,14 @@ def _convert_datasets(datasets, source_bindings, require_source_bindings):
 def _convert_dataset(dataset, source_path, source_bindings, require_source_bindings):
     name = dataset["name"]
     scope = f"dataset '{name}'"
+    # A source that is neither a string nor a valid `kind: table` object is refused even when a
+    # binding or preserved partitions would replace it, so a malformed source is never ignored.
+    source = dataset.get("source")
+    if not (source is None or isinstance(source, str) or _structured_source_parts(source)):
+        raise ConversionError(
+            f"Dataset {name!r} has an unsupported source for Power BI export: use a string, "
+            "or kind: table with an identifier of one to three names"
+        )
     stash = read_stash(dataset)
     partitions = stash.get("partitions")
     binding = source_bindings.get(name) if source_bindings is not None else None
@@ -533,9 +543,31 @@ def _snowflake_import_partition(table_name, binding):
     }
 
 
+def _structured_source_parts(source):
+    """Return the name parts of a valid ``kind: table`` source, or None.
+
+    Each part is one name as stored, so a dot or a delimiter inside a part is literal and
+    nothing is split again. Direct Lake holds at most a schema and an entity, so a longer
+    identifier has no partition; the caller refuses it instead of emitting it as a query.
+    """
+    if not isinstance(source, dict) or set(source) != {"kind", "identifier"}:
+        return None
+    if source["kind"] != "table":
+        return None
+    parts = source["identifier"]
+    if not isinstance(parts, list) or not 1 <= len(parts) <= 3:
+        return None
+    if not all(isinstance(part, str) and part.strip() for part in parts):
+        return None
+    return list(parts)
+
+
 def _convert_partition(table_name, source):
-    source = str(source).strip()
-    parts = _table_reference_parts(source)
+    if isinstance(source, dict):
+        parts = _structured_source_parts(source)
+    else:
+        source = str(source).strip()
+        parts = _table_reference_parts(source)
     if parts is None:
         warn(
             f"dataset '{table_name}'",

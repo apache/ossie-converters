@@ -2743,3 +2743,251 @@ def test_current_ai_context_replaces_a_stashed_annotation():
 def test_non_mapping_relationship_entries_are_ignored():
     semantic_model = _minimal(relationships=[None, "not a relationship"])
     assert "relationships" not in _convert(semantic_model)["model"]
+
+
+# A source that is neither a string nor a valid `kind: table` reference cannot name a table,
+# so every export path stops with the dataset name instead of writing the value as a query.
+# Valid `kind: table` sources are mapped to partitions; see the tests further down.
+_INVALID_SOURCES = {
+    "view-kind": {"kind": "view", "identifier": ["sales", "orders_v"]},
+    "empty-mapping": {},
+    "list": ["sales", "orders"],
+    "integer": 7,
+    "table-four-parts": {"kind": "table", "identifier": ["a", "b", "c", "d"]},
+    "table-empty-identifier": {"kind": "table", "identifier": []},
+    "table-blank-part": {"kind": "table", "identifier": ["sales", " "]},
+    "table-integer-part": {"kind": "table", "identifier": ["sales", 1]},
+    "table-string-identifier": {"kind": "table", "identifier": "orders"},
+    "table-missing-identifier": {"kind": "table"},
+    "table-extra-key": {"kind": "table", "identifier": ["orders"], "database": "x"},
+}
+_STRUCTURED_PARAMS = [pytest.param(source, id=name) for name, source in _INVALID_SOURCES.items()]
+_SOURCE_ERROR = (
+    "Dataset 'orders' has an unsupported source for Power BI export: use a string, "
+    "or kind: table with an identifier of one to three names"
+)
+
+
+def _source_model(source, **dataset_overrides):
+    dataset = {
+        "name": "orders",
+        "source": source,
+        "fields": [{"name": "id", "expression": make_expression("id", "ANSI_SQL")}],
+        **dataset_overrides,
+    }
+    return {
+        "version": OSSIE_VERSION,
+        "name": "m",
+        "datasets": [_minimal()["datasets"][0], dataset],
+    }
+
+
+def _never_serialized(*_args, **_kwargs):
+    raise AssertionError("a refused source must stop before TOM serialization")
+
+
+def _export_library(model, _tmp_path, monkeypatch, *, output_format="TMSL", **options):
+    monkeypatch.setattr("ossie_microsoft.tom.serialize_tmdl", _never_serialized)
+    return convert_ossie_to_semantic_model(model, output_format=output_format, **options)
+
+
+def _export_pbip(model, tmp_path, monkeypatch):
+    from ossie_microsoft import export_powerbi_project
+
+    monkeypatch.setattr("ossie_microsoft.pbip_export.serialize_tmdl_folder", _never_serialized)
+    export_powerbi_project(model, tmp_path / "out")
+
+
+_EXPORT_PATHS = {
+    "tmsl": _export_library,
+    "tmdl": lambda model, tmp_path, monkeypatch: _export_library(
+        model, tmp_path, monkeypatch, output_format="TMDL"
+    ),
+    "snowflake-binding": lambda model, tmp_path, monkeypatch: _export_library(
+        model, tmp_path, monkeypatch, source_bindings={"orders": {
+            "server": "s", "warehouse": "w", "database": "d", "schema": "p", "table": "t",
+        }},
+    ),
+    "pbip": _export_pbip,
+}
+
+
+@pytest.mark.parametrize("path", list(_EXPORT_PATHS))
+@pytest.mark.parametrize("source", _STRUCTURED_PARAMS)
+def test_export_refuses_a_structured_source(source, path, tmp_path, monkeypatch):
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        with pytest.raises(ConversionError) as error:
+            _EXPORT_PATHS[path](_source_model(source), tmp_path, monkeypatch)
+    assert str(error.value) == _SOURCE_ERROR
+    assert not (tmp_path / "out").exists()
+
+
+@pytest.mark.parametrize("source", _STRUCTURED_PARAMS)
+def test_preserved_partitions_do_not_hide_a_structured_source(source):
+    partition = {"name": "orders", "mode": "import", "source": {"type": "m", "expression": "x"}}
+    model = _source_model(source)
+    write_stash(model["datasets"][1], {"partitions": [partition]})
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        with pytest.raises(ConversionError) as error:
+            convert_ossie_to_semantic_model(model)
+    assert str(error.value) == _SOURCE_ERROR
+
+
+@pytest.mark.parametrize("option", ["-o", "--pbip"])
+@pytest.mark.parametrize("source", _STRUCTURED_PARAMS)
+def test_cli_export_refuses_a_structured_source(source, option, tmp_path, monkeypatch, capsys):
+    from ossie_microsoft.cli import main
+
+    monkeypatch.setattr("ossie_microsoft.pbip_export.serialize_tmdl_folder", _never_serialized)
+    path = tmp_path / "model.yaml"
+    path.write_text(yaml.safe_dump(_source_model(source)), encoding="utf-8")
+    target = tmp_path / ("model.bim" if option == "-o" else "out")
+    if option == "-o":
+        target.write_text("previous\n", encoding="utf-8")
+    assert main(["export", "-i", str(path), option, str(target), "--quiet"]) == 1
+    assert capsys.readouterr().err == f"Error: {_SOURCE_ERROR}\n"
+    if option == "-o":
+        assert target.read_text(encoding="utf-8") == "previous\n"
+    else:
+        assert not target.exists()
+
+
+_DIRECT_LAKE = {"type": "entity", "expressionSource": "DatabaseQuery"}
+
+
+@pytest.mark.parametrize(
+    ("source", "mode", "expected"),
+    [
+        ("orders", "directLake", {**_DIRECT_LAKE, "entityName": "orders"}),
+        (
+            "sales.public.orders",
+            "directLake",
+            {**_DIRECT_LAKE, "entityName": "orders", "schemaName": "public"},
+        ),
+        (None, "directLake", {**_DIRECT_LAKE, "entityName": "orders"}),
+        (
+            "(SELECT 1 AS id)",
+            "import",
+            {
+                "type": "m",
+                "expression": [
+                    "let",
+                    '    Source = Sql.Database("localhost", "database", '
+                    '[Query="(SELECT 1 AS id)"])',
+                    "in",
+                    "    Source",
+                ],
+            },
+        ),
+    ],
+    ids=["table-name", "dotted-name", "null", "query"],
+)
+def test_string_and_absent_sources_keep_their_partitions(source, mode, expected):
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        bim = convert_ossie_to_semantic_model(_source_model(source))
+    assert _table(bim, "orders")["partitions"] == [
+        {"name": "orders", "mode": mode, "source": expected}
+    ]
+
+
+def _partitions_for(source, source_bindings=None):
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        bim = convert_ossie_to_semantic_model(
+            _source_model(source), source_bindings=source_bindings
+        )
+    return _table(bim, "orders")["partitions"]
+
+
+_TABLE_SOURCE_PARTITIONS = [
+    pytest.param(
+        ["orders"],
+        {"entityName": "orders"},
+        id="one-part",
+    ),
+    pytest.param(
+        ["sales", "orders"],
+        {"entityName": "orders", "schemaName": "sales"},
+        id="two-parts",
+    ),
+    pytest.param(
+        ["warehouse", "sales", "orders"],
+        {"entityName": "orders", "schemaName": "sales"},
+        id="three-parts-drop-the-outermost",
+    ),
+    pytest.param(
+        ["sales", "public.orders"],
+        {"entityName": "public.orders", "schemaName": "sales"},
+        id="part-with-dot-is-one-name",
+    ),
+    pytest.param(
+        ["sales", "[orders]"],
+        {"entityName": "[orders]", "schemaName": "sales"},
+        id="part-is-kept-as-stored",
+    ),
+    pytest.param(
+        ["my schema", "my table"],
+        {"entityName": "my table", "schemaName": "my schema"},
+        id="part-with-space",
+    ),
+]
+
+
+@pytest.mark.parametrize(("identifier", "expected"), _TABLE_SOURCE_PARTITIONS)
+def test_a_table_identifier_maps_to_a_direct_lake_partition(identifier, expected):
+    source = {"kind": "table", "identifier": identifier}
+
+    assert _partitions_for(source) == [
+        {
+            "name": "orders",
+            "mode": "directLake",
+            "source": {**_DIRECT_LAKE, **expected},
+        }
+    ]
+
+
+@pytest.mark.parametrize(
+    ("identifier", "dotted"),
+    [
+        (["orders"], "orders"),
+        (["sales", "orders"], "sales.orders"),
+        (["warehouse", "sales", "orders"], "warehouse.sales.orders"),
+        (["sales", "public.orders"], 'sales."public.orders"'),
+        (["my schema", "my table"], '"my schema"."my table"'),
+    ],
+)
+def test_a_table_identifier_maps_like_its_dotted_string(identifier, dotted):
+    structured = {"kind": "table", "identifier": identifier}
+
+    assert _partitions_for(structured) == _partitions_for(dotted)
+
+
+def test_a_table_identifier_is_overridden_by_a_snowflake_binding_like_a_string():
+    binding = {
+        "server": "s", "warehouse": "w", "database": "d", "schema": "p", "table": "t",
+    }
+    structured = {"kind": "table", "identifier": ["sales", "orders"]}
+
+    assert _partitions_for(structured, {"orders": binding}) == _partitions_for(
+        "sales.orders", {"orders": binding}
+    )
+
+
+def test_a_table_identifier_export_writes_the_direct_lake_partition(tmp_path):
+    from ossie_microsoft.cli import main
+
+    path = tmp_path / "model.yaml"
+    path.write_text(
+        yaml.safe_dump(_source_model({"kind": "table", "identifier": ["sales", "orders"]})),
+        encoding="utf-8",
+    )
+    target = tmp_path / "model.bim"
+    assert main(["export", "-i", str(path), "-o", str(target), "--quiet"]) == 0
+
+    bim = json.loads(target.read_text(encoding="utf-8"))
+    partition = _table(bim, "orders")["partitions"][0]
+    assert partition["source"]["entityName"] == "orders"
+    assert partition["source"]["schemaName"] == "sales"
