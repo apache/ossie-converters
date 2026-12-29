@@ -63,6 +63,13 @@ class ConverterIssueType(Enum):
     # Import: a `${metric}` reference is replaced by that metric's expression,
     # because Ossie metrics can't reference each other.
     METRIC_REFERENCE_INLINED = "METRIC_REFERENCE_INLINED"
+    # Import: a reference to one of the model's `additional_dimensions` is
+    # replaced by that dimension's SQL, because it has no Ossie field.
+    ADDITIONAL_DIMENSION_INLINED = "ADDITIONAL_DIMENSION_INLINED"
+    # Import: a referenced additional dimension has no SQL, depends on itself,
+    # or belongs to a joined model, so it can't be inlined. The element is
+    # skipped.
+    ADDITIONAL_DIMENSION_UNSUPPORTED = "ADDITIONAL_DIMENSION_UNSUPPORTED"
     # Import: a `${alias.column}` reference to an aliased join is rewritten to
     # the joined dataset. Ossie has no join aliases, so the join path is lost.
     ALIAS_REFERENCE_FLATTENED = "ALIAS_REFERENCE_FLATTENED"
@@ -130,6 +137,8 @@ ISSUE_EXPLANATIONS = {
     ConverterIssueType.FOREIGN_EXTENSION_IGNORED: "another vendor's extension; left untouched in the Ossie document",
     ConverterIssueType.EXPRESSION_NOT_PORTABLE: "SQL uses parameters, user attributes or Liquid, which only Lightdash can evaluate; skipped",
     ConverterIssueType.METRIC_REFERENCE_INLINED: "${metric} reference replaced by that metric's expression",
+    ConverterIssueType.ADDITIONAL_DIMENSION_INLINED: "reference to an additional dimension replaced by that dimension's SQL",
+    ConverterIssueType.ADDITIONAL_DIMENSION_UNSUPPORTED: "references an additional dimension that has no sql, depends on itself or belongs to a joined model; skipped",
     ConverterIssueType.ALIAS_REFERENCE_FLATTENED: "${alias.column} now points at the joined model; which join was meant is lost",
     ConverterIssueType.DIALECT_UNAVAILABLE: "no preferred dialect, portable SQL or ANSI_SQL, using the first remaining dialect",
     ConverterIssueType.FIELD_OMITTED: "key, join or metric skipped because it references an omitted field",

@@ -304,6 +304,12 @@ reported, rather than exported as SQL that doesn't run. Metric-to-metric
 references are inlined for the same reason: Ossie metrics can't reference each
 other.
 
+**Additional dimensions.** A column's `additional_dimensions` have no Ossie
+field. A dimension or metric that references one gets that dimension's SQL in
+place of the reference (`ADDITIONAL_DIMENSION_INLINED`). If the SQL can't be
+inlined, because it is missing, depends on itself or belongs to a joined model,
+the dimension or metric is skipped (`ADDITIONAL_DIMENSION_UNSUPPORTED`).
+
 **Types.** Lightdash's `number` covers Ossie's `Integer`, `Decimal`, and
 `Float`, and its `timestamp` covers `DateTime` and `DateTimeTz`, so a datatype
 authored in YAML round-trips by category rather than by exact member. A column
@@ -378,7 +384,8 @@ whatever was lost or approximated is reported as a `ConverterIssue`.
 On import: `JOIN_STASHED` and `JOIN_SQL_UNPARSED` (a join kept for Lightdash
 only), `JOIN_TARGET_UNKNOWN`, `METRIC_FILTER_NOT_PORTABLE`,
 `ROW_FILTER_NOT_PORTABLE`, `EXPRESSION_NOT_PORTABLE`,
-`METRIC_REFERENCE_INLINED`, `ALIAS_REFERENCE_FLATTENED`,
+`METRIC_REFERENCE_INLINED`, `ADDITIONAL_DIMENSION_INLINED`,
+`ADDITIONAL_DIMENSION_UNSUPPORTED`, `ALIAS_REFERENCE_FLATTENED`,
 `METRIC_NAME_COLLISION`, `SOURCE_UNQUALIFIED`, `METRIC_SQL_MISSING`,
 `COLUMN_QUALIFICATION_SKIPPED`.
 

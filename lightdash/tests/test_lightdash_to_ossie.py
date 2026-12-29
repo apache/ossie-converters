@@ -1310,3 +1310,129 @@ def test_unsupported_cardinality_keeps_chained_pairs_in_its_own_condition(cardin
     restored = OssieToLightdashConverter().convert(result.output).output
     users = next(m for m in restored["models"] if m["name"] == "users")
     assert users["meta"]["joins"] == [roles_join, warehouses_join]
+
+
+class TestAdditionalDimensionReferences:
+    """An additional dimension has no Ossie field, so references to it are inlined."""
+
+    @staticmethod
+    def _convert(additional_dimensions, *, metrics=None, columns=(), joins=None, other_models=()):
+        orders = {
+            "name": "orders",
+            "meta": {"metrics": metrics or {}, "joins": joins or []},
+            "columns": [
+                {"name": "discount"},
+                {"name": "amount", "meta": {"additional_dimensions": additional_dimensions}},
+                *columns,
+            ],
+        }
+        return LightdashToOssieConverter().convert(
+            {"models": [orders, *other_models]}, schema="marts"
+        )
+
+    @staticmethod
+    def _sql(element):
+        return element.expression.nonportable_dialects[0].expression
+
+    @staticmethod
+    def _issues(result):
+        return [(issue.issue_type, issue.element_name) for issue in result.issues]
+
+    def test_references_from_metrics_and_dimensions_are_inlined(self):
+        additional = {"net_amount": {"type": "number", "sql": "${amount} - ${discount}"}}
+        result = self._convert(
+            additional,
+            metrics={"total_net": {"type": "sum", "sql": "${net_amount}"}},
+            columns=[
+                {
+                    "name": "net_doubled",
+                    "meta": {
+                        "dimension": {"sql": "${orders.net_amount} * 2"},
+                        "metrics": {"avg_net": {"type": "average", "sql": "${net_amount}"}},
+                    },
+                }
+            ],
+        )
+        dataset = result.output.datasets[0]
+        assert [field.name for field in dataset.fields] == ["discount", "amount", "net_doubled"]
+        assert self._sql(dataset.fields[2]) == "(orders.amount - orders.discount) * 2"
+        assert {metric.name: self._sql(metric) for metric in result.output.metrics} == {
+            "orders_avg_net": "AVG((orders.amount - orders.discount))",
+            "orders_total_net": "SUM((orders.amount - orders.discount))",
+        }
+        assert self._issues(result) == [
+            (ConverterIssueType.ADDITIONAL_DIMENSION_INLINED, name)
+            for name in ("net_doubled", "avg_net", "total_net")
+        ]
+        # The definition itself is still kept for the export.
+        assert _lightdash_data(dataset.fields[1])["column_meta"] == {
+            "additional_dimensions": additional
+        }
+
+    @pytest.mark.parametrize(("sql", "expected"), [
+        ("${TABLE}.amount - ${TABLE}.discount", "SUM((orders.amount - orders.discount))"),
+        ("amount - discount", "SUM((orders.amount - orders.discount))"),
+        ("${half} * 3", "SUM(((orders.amount / 2) * 3))"),
+    ])
+    def test_inlined_sql_is_rewritten_like_the_rest(self, sql, expected):
+        result = self._convert(
+            {"half": {"sql": "${amount} / 2"}, "net": {"sql": sql}},
+            metrics={"total": {"type": "sum", "sql": "${net}"}},
+        )
+        assert self._sql(result.output.metrics[0]) == expected
+
+    def test_a_column_or_metric_with_the_same_name_wins(self):
+        result = self._convert(
+            {"discount": {"sql": "0"}, "revenue": {"sql": "0"}},
+            metrics={
+                "revenue": {"type": "sum", "sql": "${amount}"},
+                "discounts": {"type": "sum", "sql": "${discount}"},
+                "doubled": {"type": "number", "sql": "${revenue} * 2"},
+            },
+        )
+        assert [self._sql(metric) for metric in result.output.metrics] == [
+            "SUM(orders.amount)", "SUM(orders.discount)", "(SUM(orders.amount)) * 2",
+        ]
+
+    @pytest.mark.parametrize("additional", [
+        {"net": {"type": "number"}},
+        {"net": {"sql": "${net} + 1"}},
+        {"net": {"sql": "${gross}"}, "gross": {"sql": "${net}"}},
+    ], ids=["no sql", "references itself", "cycle"])
+    def test_unresolvable_dimension_skips_the_element(self, additional):
+        result = self._convert(additional, metrics={"total": {"type": "sum", "sql": "${net}"}})
+        assert result.output.metrics is None
+        assert self._issues(result) == [
+            (ConverterIssueType.ADDITIONAL_DIMENSION_UNSUPPORTED, "total")
+        ]
+
+    def test_dimension_with_query_time_sql_is_not_portable(self):
+        result = self._convert(
+            {"net": {"sql": "${amount} * ${lightdash.parameters.rate}"}},
+            metrics={"total": {"type": "sum", "sql": "${net}"}},
+        )
+        assert result.output.metrics is None
+        assert self._issues(result) == [(ConverterIssueType.EXPRESSION_NOT_PORTABLE, "total")]
+
+    @pytest.mark.parametrize("reference", ["customers", "buyer"])
+    def test_dimension_of_a_joined_model_skips_the_element(self, reference):
+        join = {"join": "customers", "sql_on": "${orders.customer_id} = ${%s.id}" % reference}
+        if reference != "customers":
+            join["alias"] = reference
+        customers = {
+            "name": "customers",
+            "columns": [
+                {"name": "id", "meta": {"additional_dimensions": {"bucket": {"sql": "${id} % 10"}}}}
+            ],
+        }
+        result = self._convert(
+            {},
+            metrics={"buckets": {"type": "count_distinct", "sql": "${%s.bucket}" % reference}},
+            columns=[{"name": "customer_id"}],
+            joins=[join],
+            other_models=[customers],
+        )
+        assert result.output.metrics is None
+        assert self._issues(result) == [
+            (ConverterIssueType.ADDITIONAL_DIMENSION_UNSUPPORTED, "buckets")
+        ]

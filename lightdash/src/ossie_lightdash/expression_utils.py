@@ -546,6 +546,16 @@ class RewriteResult:
     flattened_aliases: List[str] = field(default_factory=list)
 
 
+def expand_references(sql: str, expand: Callable[[str], Optional[str]]) -> str:
+    """Replaces each ``${reference}`` for which ``expand`` returns SQL. The rest stay as written."""
+
+    def replace(match: "re.Match[str]") -> str:
+        expanded = expand(match.group(1))
+        return match.group(0) if expanded is None else expanded
+
+    return _REFERENCE_RE.sub(replace, sql)
+
+
 def lightdash_sql_to_ossie(
     sql: str,
     dataset: str,
