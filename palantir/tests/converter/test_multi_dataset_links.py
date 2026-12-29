@@ -24,7 +24,7 @@ from typing import Any
 
 import pytest
 
-from ossie_ontology.model import DatasetField, OssieOntology
+from ossie.ontology.model import DatasetField, OssieOntology
 
 from tests.converter.builders import (
     dataset,

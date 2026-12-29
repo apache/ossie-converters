@@ -38,6 +38,8 @@ _SQLGLOT_DIALECTS = {
     "DATABRICKS": "databricks",
 }
 
+_POSTGRES_DATE_PARTS = {"DAYOFWEEK": "ISODOW", "DAYOFYEAR": "DOY"}
+
 _REFERENCE_RE = re.compile(r"\$\{([^}]+)\}")
 _NON_PORTABLE_REFERENCE_RE = re.compile(r"\$\{(?:lightdash|ld)\.[^}]*\}")
 # Lightdash evaluates Liquid tags, and the bare `ld.parameters.x`,
@@ -118,15 +120,18 @@ def postgres_date_part_sql(sql: str) -> str:
     edits = _extraction_call_edits(sql, tokens)
     for i in range(len(tokens) - 3):
         call, left, part, separator = tokens[i : i + 4]
-        if left.token_type != TokenType.L_PAREN or part.text.upper() != "DAYOFWEEK":
+        if left.token_type != TokenType.L_PAREN:
+            continue
+        unit = _POSTGRES_DATE_PARTS.get(part.text.upper())
+        if unit is None:
             continue
         if i and tokens[i - 1].token_type == TokenType.DOT:
             continue
         name = sql[call.start : call.end + 1].upper()
         if name == "EXTRACT" and part.token_type == TokenType.VAR and separator.token_type == TokenType.FROM:
-            replacement = "ISODOW"
+            replacement = unit
         elif name == "DATE_PART" and part.token_type == TokenType.STRING and separator.token_type == TokenType.COMMA:
-            replacement = "'isodow'"
+            replacement = f"'{unit.lower()}'"
         else:
             continue
         edits[i + 2] = replacement
@@ -583,6 +588,25 @@ def lightdash_sql_to_ossie(
 
     result.expression = _REFERENCE_RE.sub(replace, sql)
     return result
+
+
+def references_omitted_field(
+    sql: str, dataset: str, is_omitted: Callable[[str, str], bool], dialect: str, *, source_columns: bool
+) -> bool:
+    """Avoid silently rebinding a missing dimension to a physical column."""
+    try:
+        tree = sqlglot.parse_one(sql, read=_SQLGLOT_DIALECTS.get(dialect))
+    except sqlglot.errors.SqlglotError:
+        # Preserve the existing pass-through for unfamiliar warehouse syntax.
+        return False
+    for column in tree.find_all(exp.Column):
+        if column.db or column.find_ancestor(exp.Query):
+            continue
+        if source_columns and column.table.casefold() == "source":
+            continue
+        if is_omitted(column.table or dataset, column.name):
+            return True
+    return False
 
 
 def qualify_bare_columns(sql: str, dataset: str, columns, *, dialect: str = "ANSI_SQL") -> str:

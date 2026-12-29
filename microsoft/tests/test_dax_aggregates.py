@@ -169,6 +169,45 @@ def test_aggregate_refusals(dax, reason):
     assert reason in why, why
 
 
+_K_ZERO = (
+    "PERCENTILE.INC with k = 0 is not translated: the DAX reference gives both the smallest "
+    "value and an error for k = 0, and the result is not verified (k above 0 and at most 1 is "
+    "translated)"
+)
+_K_RANGE = (
+    "PERCENTILE.INC is translated only with a literal k between 0 and 1 (DAX raises an error "
+    "outside that range)"
+)
+
+
+# PERCENTILE.INC(col, 0) did not return in the Power BI service (DAX query view, 2026-12-18;
+# cancelled after 2.5 minutes), and the DAX reference gives both the smallest value and an
+# error for k = 0, so PERCENTILE_CONT(0) is not emitted.
+@pytest.mark.parametrize(
+    ("dax", "reason"),
+    [
+        ("PERCENTILE.INC('Sales'[Amount], 0)", _K_ZERO),
+        ("PERCENTILE.INC('Sales'[Amount], 0.0)", _K_ZERO),
+        ("PERCENTILE.INC('Sales'[Amount], 0e0)", _K_ZERO),
+        ("CALCULATE(PERCENTILE.INC('Sales'[Amount], 0), KEEPFILTERS('Sales'[Amount] > 1))",
+         "the expression in CALCULATE is not translated: " + _K_ZERO),
+        # Not a literal: refused by the literal rule, so no PERCENTILE_CONT(0) either.
+        ("PERCENTILE.INC('Sales'[Amount], -0)", _K_RANGE),
+        ("PERCENTILE.INC('Sales'[Amount], 1 - 1)", _K_RANGE),
+    ],
+)
+def test_percentile_inc_k_zero_is_refused(dax, reason):
+    sql, why = translate_measure(dax, resolve)
+    assert sql is None
+    assert why == reason
+
+
+def test_percentile_inc_k_above_zero_still_translates():
+    sql, why = translate_measure("PERCENTILE.INC('Sales'[Amount], 0.5)", resolve)
+    assert why is None
+    assert sql == "PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY Sales.Amount)"
+
+
 def test_aggregates_are_refused_in_calculated_columns():
     columns = {"Amount": RowColumn("amount", None, "number")}
     sql, why = translate_column("MEDIAN('Orders'[Amount])", "Orders", columns)

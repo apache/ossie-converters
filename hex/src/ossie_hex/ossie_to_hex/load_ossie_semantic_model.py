@@ -21,7 +21,8 @@ from ossie import OssieDataset, OssieMetric, OssieRelationship, OssieSemanticMod
 
 from .context import ExportContext
 from .load_ossie_dataset import load_ossie_dataset
-from .load_ossie_metric import load_ossie_metric
+from .load_ossie_model_metric import load_ossie_model_metric
+from .load_ossie_namespace import load_ossie_namespace
 from .load_ossie_relationship import validate_ossie_relationship
 
 
@@ -32,32 +33,26 @@ def load_ossie_semantic_model(
 ) -> OssieSemanticModel:
     """Load an Ossie semantic model
 
-    Validates dataset fields and metrics while preserving their expressions.
+    Validates dataset fields and model-scoped metrics while preserving their expressions.
     Removes invalid relationships.
     """
+    # A field is still declared if loading drops it for lack of a usable expression.
+    load_ossie_namespace(semantic_model, ctx=ctx)
     datasets = _load_ossie_datasets(semantic_model.datasets, ctx=ctx)
 
     relationships: list[OssieRelationship] | None = None
     if semantic_model.relationships:
-        dataset_names = set[str](d.name for d in datasets)
-        relationships = _load_ossie_relationships(
-            semantic_model.relationships, dataset_names=dataset_names, ctx=ctx
-        )
+        relationships = _load_ossie_relationships(semantic_model.relationships, ctx=ctx)
 
-    metrics: list[OssieMetric] | None = None
+    model_metrics: list[OssieMetric] | None = None
     if semantic_model.metrics:
-        field_names = list[tuple[str, str]](
-            (d.name, f.name) for d in datasets for f in (d.fields or [])
-        )
-        metrics = _load_ossie_metrics(
-            semantic_model.metrics, field_names=field_names, ctx=ctx
-        )
+        model_metrics = _load_ossie_model_metrics(semantic_model.metrics, ctx=ctx)
 
     semantic_model = semantic_model.model_copy(
         update={
             "datasets": datasets,
             "relationships": relationships,
-            "metrics": metrics,
+            "metrics": model_metrics,
         }
     )
     return semantic_model
@@ -79,30 +74,24 @@ def _load_ossie_datasets(
 def _load_ossie_relationships(
     relationships: list[OssieRelationship],
     *,
-    dataset_names: set[str],
     ctx: ExportContext,
 ) -> list[OssieRelationship]:
     result = list[OssieRelationship]()
     with ctx.problem_scope("relationships"):
         for relationship in relationships:
-            if validate_ossie_relationship(
-                relationship,
-                dataset_names=dataset_names,
-                ctx=ctx,
-            ):
+            if validate_ossie_relationship(relationship, ctx=ctx):
                 result.append(relationship)
     return result
 
 
-def _load_ossie_metrics(
-    metrics: list[OssieMetric],
+def _load_ossie_model_metrics(
+    model_metrics: list[OssieMetric],
     *,
-    field_names: list[tuple[str, str]],
     ctx: ExportContext,
 ) -> list[OssieMetric]:
     result = list[OssieMetric]()
     with ctx.problem_scope("metrics"):
-        for metric in metrics:
-            if metric := load_ossie_metric(metric, field_names=field_names, ctx=ctx):
-                result.append(metric)
+        for model_metric in model_metrics:
+            if model_metric := load_ossie_model_metric(model_metric, ctx=ctx):
+                result.append(model_metric)
     return result

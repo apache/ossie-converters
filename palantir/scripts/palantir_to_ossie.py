@@ -46,7 +46,7 @@ import os
 import sys
 from pathlib import Path
 
-from ossie_ontology.converter.ossie_to_spec.converter import OssieToSpecConverter
+from ossie.ontology.converter.ossie_to_spec.converter import OssieToSpecConverter
 
 from ossie_palantir import PalantirParser, PalantirToOssieConverter
 

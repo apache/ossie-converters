@@ -146,7 +146,7 @@ class MetricExpressionSemanticsTest {
             "-4 | NOT IN | 10, NULL    | -1", "10 | IN     | NULL     | -1"})
     void membershipPreservesTrueFalseAndUnknown(Double amount, String operator, String values, double expected) {
         String predicate = "orders.amount " + operator + " (" + values + ")";
-        for (String dialect : List.of("SNOWFLAKE", "ANSI_SQL", "OSSIE_SQL_2026")) {
+        for (String dialect : List.of("SNOWFLAKE", "ANSI_SQL", TOP_LEVEL)) {
             assertValue(dialect, "SUM(CASE WHEN " + predicate + " THEN 1 WHEN NOT (" + predicate
                     + ") THEN 0 ELSE -1 END)", List.of(row(amount, null, null)), expected);
         }
@@ -284,12 +284,19 @@ class MetricExpressionSemanticsTest {
                 "SUM(CASE WHEN NOT NOT NOT NOT orders.flag THEN orders.amount ELSE 0 END)", orders, 3.0);
     }
 
+    /** Stands for the top-level sql, the portable form. An OSSIE_SQL_2026 entry is opaque and is not read. */
+    private static final String TOP_LEVEL = "top-level sql";
+
     private static void assertValue(
             String dialect, String sql, List<Map<String, Object>> rows, Double expected) {
+        Map<String, Object> expression = TOP_LEVEL.equals(dialect)
+                ? Map.<String, Object>of("sql", sql)
+                : Map.<String, Object>of("nonportable_dialects",
+                        List.of(Map.of("dialect", dialect, "expression", sql)));
         Map<String, Object> metric = Map.of(
                 "name", "fixture_metric",
                 "datatype", "Decimal",
-                "expression", Map.of("nonportable_dialects", List.of(Map.of("dialect", dialect, "expression", sql))));
+                "expression", expression);
         Map<String, Object> source = Map.of("datasets", List.of(Map.of(
                 "name", "orders",
                 "fields", List.of(

@@ -53,7 +53,7 @@ def model(osi):
 
 @pytest.fixture
 def tpcds_osi():
-    # The shared example stays on 0.2 until the other converters migrate.
+    # Pin the version to the converter's OSSIE_VERSION, whatever the submodule's example carries.
     path = REPO_ROOT / "examples" / "tpcds_semantic_model.yaml"
     document = yaml.safe_load(path.read_text(encoding="utf-8"))
     document["version"] = OSSIE_VERSION

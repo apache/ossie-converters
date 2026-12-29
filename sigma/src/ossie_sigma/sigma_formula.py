@@ -42,7 +42,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from typing import Optional, Union
+from typing import Callable, Optional, Union
 
 import sqlglot
 from sqlglot import Dialect, expressions as exp
@@ -333,6 +333,38 @@ def column_references(formula: str) -> list[ColumnRef]:
 # SQL rendering (Sigma AST -> sqlglot AST -> SQL text)
 # --------------------------------------------------------------------------
 
+# The units of Sigma's DateAdd(), which are also parts of the spec's DATEADD.
+_DATE_ADD_UNITS = frozenset({"year", "quarter", "month", "week", "day", "hour", "minute", "second"})
+
+
+def _build_portable_dateadd(args: list[exp.Expression]) -> exp.Expression:
+    part = args[0] if len(args) == 3 else None
+    if (
+        isinstance(part, exp.Column)
+        and len(part.parts) == 1
+        and not part.this.args.get("quoted")
+        and part.name.lower() in _DATE_ADD_UNITS
+    ):
+        return exp.DateAdd(this=args[2], expression=args[1], unit=exp.var(part.name.upper()))
+    return exp.Anonymous(this="DATEADD", expressions=args)
+
+
+class PortableSQL(Dialect):
+    """SQLGlot's generic grammar with the spec's ``DATEADD(part, amount, date)``.
+
+    The generic reader leaves DATEADD unparsed, and the generic writer emits
+    ``DATE_ADD(date, amount, 'PART')``.
+    """
+
+    class Parser(sqlglot.Parser):
+        FUNCTIONS = {**sqlglot.Parser.FUNCTIONS, "DATEADD": _build_portable_dateadd}
+
+    class Generator(sqlglot.Generator):
+        TRANSFORMS = {
+            **sqlglot.Generator.TRANSFORMS,
+            exp.DateAdd: lambda self, e: self.func("DATEADD", e.args.get("unit"), e.expression, e.this),
+        }
+
 
 class _NotTranslatable(Exception):
     pass
@@ -403,7 +435,7 @@ _PRECEDENCE: tuple[tuple[tuple[type, ...], int], ...] = (
     ((exp.Or,), 1),
     ((exp.And,), 2),
     ((exp.Not,), 3),
-    ((exp.EQ, exp.NEQ, exp.LT, exp.LTE, exp.GT, exp.GTE, exp.Is, exp.Like, exp.In), 4),
+    ((exp.EQ, exp.NEQ, exp.LT, exp.LTE, exp.GT, exp.GTE, exp.Is, exp.Like, exp.Escape, exp.In), 4),
     ((exp.DPipe,), 5),
     ((exp.Add, exp.Sub), 6),
     ((exp.Mul, exp.Div, exp.Mod), 7),
@@ -439,6 +471,43 @@ def _concat(*parts: exp.Expression) -> exp.Expression:
 
 def _case(cond: exp.Expression, then: exp.Expression, otherwise: Optional[exp.Expression]) -> exp.Case:
     return exp.Case(ifs=[exp.If(this=cond, true=then)], default=otherwise)
+
+
+_LIKE_ESCAPE = "!"
+
+
+def _text_search(
+    text: exp.Expression, search: exp.Expression, *, prefix: str = "", suffix: str = ""
+) -> exp.Expression:
+    """Build ``text LIKE prefix || search || suffix`` with *search* matched literally.
+
+    Sigma's Contains(), StartsWith(), and EndsWith() look for the exact text, and only
+    its Like() reads ``%`` and ``_`` as wildcards, so both are escaped here. A literal
+    with a backslash also needs the ESCAPE clause, because some engines (PostgreSQL)
+    otherwise escape with a backslash. Other literals need no ESCAPE clause. A column
+    is escaped when the SQL runs.
+    """
+    if isinstance(search, exp.Literal):
+        value = search.this
+        if any(char in value for char in ("%", "_", "\\")):
+            for char in (_LIKE_ESCAPE, "%", "_"):
+                value = value.replace(char, _LIKE_ESCAPE + char)
+            # One literal, so that sqlglot can also render it for BigQuery, which has no ESCAPE.
+            like = exp.Like(this=text, expression=exp.Literal.string(prefix + value + suffix))
+            return exp.Escape(this=like, expression=exp.Literal.string(_LIKE_ESCAPE))
+        escaped = False
+    else:
+        for char in (_LIKE_ESCAPE, "%", "_"):
+            search = exp.func(
+                "REPLACE", search, exp.Literal.string(char), exp.Literal.string(_LIKE_ESCAPE + char)
+            )
+        escaped = True
+    parts = [exp.Literal.string(prefix)] if prefix else []
+    parts.append(search)
+    if suffix:
+        parts.append(exp.Literal.string(suffix))
+    like = exp.Like(this=text, expression=_concat(*parts))
+    return exp.Escape(this=like, expression=exp.Literal.string(_LIKE_ESCAPE)) if escaped else like
 
 
 def _within_group(
@@ -520,18 +589,22 @@ def _build_string_slice(
     raise _NotTranslatable(f"Unsupported arity for {name}: {len(args)} args")
 
 
-_DATE_PART_UNITS = frozenset(
-    {"year", "quarter", "month", "week", "day", "hour", "minute", "second", "millisecond"}
-)
+def _is_whole_number(node: exp.Expression) -> bool:
+    """Whether *node* is an integer literal, optionally negated.
 
-
-def _date_part_unit(node: FormulaNode) -> exp.Expression:
-    """Turn Sigma's trailing ``"day"``-style date-part argument into a SQL unit keyword."""
-    if isinstance(node, Literal) and node.kind == "string":
-        unit = str(node.value).lower().rstrip("s")
-        if unit in _DATE_PART_UNITS:
-            return exp.var(unit.upper())
-    raise _NotTranslatable(f"Unsupported date part: {node!r}")
+    Sigma truncates a decimal DateAdd() amount, while engines may round it, so
+    an amount whose value is not known here is not translated.
+    """
+    negated = isinstance(node, exp.Neg)
+    if negated:
+        node = node.this
+    if not isinstance(node, exp.Literal):
+        return False
+    digits = node.this
+    if node.is_string and not negated:
+        # BigQuery's INTERVAL -7 DAY is parsed with its amount as the string '-7'.
+        digits = digits.removeprefix("-")
+    return digits.isascii() and digits.isdigit()
 
 
 def _build_call(node: FuncCall, dataset_alias: Optional[str]) -> exp.Expression:
@@ -596,7 +669,8 @@ def _build_call(node: FuncCall, dataset_alias: Optional[str]) -> exp.Expression:
         return exp.Not(this=exp.Is(this=built[0], expression=exp.Null()))
 
     if name == "sumif" and len(args) >= 2:
-        return exp.Sum(this=_case(exp.and_(*built[1:]), built[0], exp.Literal.number(0)))
+        # No ELSE: a group with no matching row sums to NULL, not 0.
+        return exp.Sum(this=_case(exp.and_(*built[1:]), built[0], None))
     if name == "countif" and len(args) >= 1:
         return exp.Count(this=_case(exp.and_(*built), exp.Literal.number(1), None))
     if name == "countdistinctif" and len(args) >= 2:
@@ -613,12 +687,11 @@ def _build_call(node: FuncCall, dataset_alias: Optional[str]) -> exp.Expression:
         return _concat(*built)
 
     if name == "contains" and len(args) == 2:
-        pattern = _concat(exp.Literal.string("%"), built[1], exp.Literal.string("%"))
-        return exp.Like(this=built[0], expression=pattern)
+        return _text_search(built[0], built[1], prefix="%", suffix="%")
     if name == "startswith" and len(args) == 2:
-        return exp.Like(this=built[0], expression=_concat(built[1], exp.Literal.string("%")))
+        return _text_search(built[0], built[1], suffix="%")
     if name == "endswith" and len(args) == 2:
-        return exp.Like(this=built[0], expression=_concat(exp.Literal.string("%"), built[1]))
+        return _text_search(built[0], built[1], prefix="%")
     if name == "replace" and len(args) == 3:
         return exp.func("REPLACE", *built)
 
@@ -631,13 +704,18 @@ def _build_call(node: FuncCall, dataset_alias: Optional[str]) -> exp.Expression:
     if name in _EXTRACT_PARTS and len(args) == 1:
         return exp.Extract(this=exp.var(_EXTRACT_PARTS[name]), expression=built[0])
 
-    # Sigma passes the date part as a trailing string literal: DateAdd(d, n, "day"),
-    # DateDiff(start, end, "day"). SQL wants it as an unquoted unit keyword.
-    if name in ("dateadd", "datediff") and len(args) == 3:
-        unit = _date_part_unit(args[2])
-        if name == "dateadd":
-            return exp.DateAdd(this=built[0], expression=built[1], unit=unit)
-        return exp.DateDiff(this=built[1], expression=built[0], unit=unit)
+    if name == "dateadd" and len(args) == 3:
+        # DateAdd("day", 7, [Date]): the unit is a string literal and comes first.
+        unit = args[0]
+        if not (
+            isinstance(unit, Literal)
+            and unit.kind == "string"
+            and str(unit.value).lower() in _DATE_ADD_UNITS
+        ):
+            raise _NotTranslatable(f"Unsupported DateAdd() unit: {unit!r}")
+        if not _is_whole_number(built[1]):
+            raise _NotTranslatable("DateAdd() amount must be a whole-number literal")
+        return exp.DateAdd(this=built[2], expression=built[1], unit=exp.var(str(unit.value).upper()))
 
     if name in _DIRECT_FUNCTIONS:
         return exp.func(_DIRECT_FUNCTIONS[name], *built)
@@ -665,10 +743,11 @@ _REVERSE_EXTRACT_PARTS = {v: k.capitalize() for k, v in _EXTRACT_PARTS.items()}
 
 
 def sql_to_sigma_formula(
-    sql: str, dataset_alias: Optional[str] = None, *, dialect: str | type[Dialect] | None = Dialect,
+    sql: str, dataset_alias: Optional[str] = None, *, dialect: str | type[Dialect] | None = PortableSQL,
     source_alias: Optional[str] = None,
     modeled_fields: Optional[set[str]] = None,
     modeled_dependencies: Optional[set[str]] = None,
+    metric_field: Optional[Callable[[str], Optional[str]]] = None,
 ) -> Optional[str]:
     """Best-effort translation from the given SQL dialect into Sigma formula syntax.
 
@@ -681,6 +760,17 @@ def sql_to_sigma_formula(
         tree = sqlglot.parse_one(sql, read=dialect)
     except Exception:  # noqa: BLE001 - sqlglot raises several internal error types
         return None
+
+    if metric_field is not None:
+        # Only metric operands name declared fields. A field's own SQL
+        # reads physical columns, and quoted names keep their spelling.
+        for column in tree.find_all(exp.Column):
+            if column.db or (column.table and column.table != dataset_alias):
+                continue
+            if isinstance(column.this, exp.Identifier) and not column.this.quoted:
+                resolved = metric_field(column.name)
+                if resolved is not None:
+                    column.meta["sigma_modeled_field"] = resolved
 
     if source_alias and modeled_fields:
         # Explicit dataset.field dependencies name modeled siblings. Bare field
@@ -848,19 +938,19 @@ def _render_sql_node(
         # parses to exp.If rather than exp.Case. Sigma's If() is variadic and
         # returns Null when the else argument is omitted.
         parts = [
-            _render_sql_node(node.this, dataset_alias),
-            _render_sql_node(node.args["true"], dataset_alias),
+            _render_sql_node(node.this, dataset_alias, source_alias),
+            _render_sql_node(node.args["true"], dataset_alias, source_alias),
         ]
         false_branch = node.args.get("false")
         if false_branch is not None:
-            parts.append(_render_sql_node(false_branch, dataset_alias))
+            parts.append(_render_sql_node(false_branch, dataset_alias, source_alias))
         return f"If({', '.join(parts)})"
 
     if isinstance(node, exp.SafeDivide):
         # BigQuery SAFE_DIVIDE returns NULL on a zero or null denominator, which
         # is also what Sigma's division operator does.
-        left = _render_sql_node(node.this, dataset_alias)
-        right = _render_sql_node(node.expression, dataset_alias)
+        left = _render_sql_node(node.this, dataset_alias, source_alias)
+        right = _render_sql_node(node.expression, dataset_alias, source_alias)
         return f"({left} / {right})"
 
     if isinstance(node, exp.Nullif):
@@ -880,6 +970,16 @@ def _render_sql_node(
         # round to a scale (DECIMAL and NUMBER default to scale 0), so they are not.
         if node.to.is_type(*exp.DataType.FLOAT_TYPES) and not node.to.expressions:
             return f"Number({_render_sql_node(node.this, dataset_alias, source_alias)})"
+
+    # Databricks DATEADD is parsed as exp.TimestampAdd.
+    if isinstance(node, (exp.DateAdd, exp.TimestampAdd)):
+        unit, amount = node.args.get("unit"), node.expression
+        if not isinstance(unit, exp.Var) or unit.name.lower() not in _DATE_ADD_UNITS:
+            raise _NotTranslatable("Unsupported DATEADD part")
+        if not _is_whole_number(amount):
+            raise _NotTranslatable("DATEADD amount must be a whole-number literal")
+        count = f"-{amount.this.this}" if isinstance(amount, exp.Neg) else amount.this
+        return f'DateAdd("{unit.name.lower()}", {count}, {_render_sql_node(node.this, dataset_alias, source_alias)})'
 
     if isinstance(node, exp.CurrentDate):
         return "Today()"
@@ -914,8 +1014,10 @@ def to_sqlglot(node: FormulaNode, dataset_alias: Optional[str] = None) -> Option
         return None
 
 
-def to_sql(node: FormulaNode, dataset_alias: Optional[str] = None, dialect: str = "") -> Optional[str]:
-    """Render *node* as SQL in *dialect* (sqlglot's ANSI-closest generator by default),
+def to_sql(
+    node: FormulaNode, dataset_alias: Optional[str] = None, dialect: str | type[Dialect] = PortableSQL
+) -> Optional[str]:
+    """Render *node* as SQL in *dialect* (:class:`PortableSQL` by default),
     or return ``None`` if it uses a construct with no portable SQL equivalent (e.g. a
     table-calculation function like ``RunningSum`` that depends on UI-configured
     partition/order context Sigma does not pass as formula arguments).

@@ -616,3 +616,16 @@ def test_duplicate_json_keys_rejected_before_writing(tmp_path):
         main(["celonis-to-ossie", "-i", str(source), "-o", str(destination)])
     assert exc.value.code == 2
     assert not destination.exists()
+
+
+@pytest.mark.parametrize("parts", [["public.orders"], ["db", "public", "orders"]])
+def test_structured_source_cannot_reuse_native_bindings(pig, parts):
+    model = convert(pig)
+    dataset = model["datasets"][-1]
+    dataset["source"] = {"kind": "table", "identifier": parts}
+    with pytest.raises(ConversionError) as error:
+        ossie_to_celonis(model)
+    assert (
+        str(error.value)
+        == f"Dataset {dataset['name']!r} requires a source string for Celonis export"
+    )

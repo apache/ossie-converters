@@ -35,8 +35,8 @@ def ctx() -> ExportContext:
 def test_warns_about_invalid_from(ctx: ExportContext) -> None:
     from_dataset = "bar"
     foo = Quick.relationship("foo", from_dataset, "baz", ["qux"], ["qoz"])
-    dataset_names = set[str](["baz"])
-    result = validate_ossie_relationship(foo, dataset_names=dataset_names, ctx=ctx)
+    ctx.ossie_namespace.add_dataset("baz")
+    result = validate_ossie_relationship(foo, ctx=ctx)
     assert result is False
     assert problems_snapshot(ctx.problems) == snapshot(
         "[ERROR] Could not resolve dataset name: 'bar'."
@@ -46,8 +46,8 @@ def test_warns_about_invalid_from(ctx: ExportContext) -> None:
 def test_warns_about_invalid_to(ctx: ExportContext) -> None:
     to_dataset = "baz"
     foo = Quick.relationship("foo", "bar", to_dataset, ["qux"], ["qoz"])
-    dataset_names = set[str](["bar"])
-    result = validate_ossie_relationship(foo, dataset_names=dataset_names, ctx=ctx)
+    ctx.ossie_namespace.add_dataset("bar")
+    result = validate_ossie_relationship(foo, ctx=ctx)
     assert result is False
     assert problems_snapshot(ctx.problems) == snapshot(
         "[ERROR] Could not resolve dataset name: 'baz'."
@@ -62,8 +62,9 @@ def test_warns_about_mismatched_columns(ctx: ExportContext) -> None:
         from_columns=["qux", "quux"],
         to_columns=["qoz"],
     )
-    dataset_names = set[str](["bar", "baz"])
-    result = validate_ossie_relationship(foo, dataset_names=dataset_names, ctx=ctx)
+    ctx.ossie_namespace.add_dataset("bar")
+    ctx.ossie_namespace.add_dataset("baz")
+    result = validate_ossie_relationship(foo, ctx=ctx)
     assert result is False
     assert problems_snapshot(ctx.problems) == snapshot(
         "[ERROR] from_columns and to_columns must have equal length: 2 != 1"

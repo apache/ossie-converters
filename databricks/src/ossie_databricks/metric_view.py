@@ -105,6 +105,10 @@ def from_dataset(dataset: Mapping[str, Any], result: Result) -> dict[str, Any]:
     source column of the same name, and a name of a dimension that is also another member is
     written `source.<column>`.
     """
+    if not isinstance(dataset["source"], str):
+        raise ConversionError(
+            f"Dataset {dataset['name']!r} requires a source string for Databricks export"
+        )
     view: dict[str, Any] = {
         "version": VERSION,
         "source": dataset["source"].strip().removesuffix(";").rstrip(),
@@ -133,7 +137,10 @@ def from_dataset(dataset: Mapping[str, Any], result: Result) -> dict[str, Any]:
     def measure_input(column: exp.Column) -> exp.Expression | None:
         # Inside a metric view the dataset is implicit. An unqualified name of a dataset
         # metric is a field of the dataset, which the Ossie validator checks. A measure reads
-        # the name in the same way, because each field is a dimension of the view.
+        # the name in the same way, because each field is a dimension of the view. The `source`
+        # qualifier is a source column even when the dataset is named `source` (spec rule 2).
+        if column.table.lower() == _SOURCE:
+            return None
         return exp.column(column.name) if column.table == dataset["name"] else None
 
     def expr(obj: Mapping[str, Any], kind: str, rename: Rename) -> str | None:

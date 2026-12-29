@@ -45,7 +45,7 @@
 import argparse
 from pathlib import Path
 
-from ossie_ontology.parser import OssieParser
+from ossie.ontology.parser import OssieParser
 
 from ossie_shacl import OssieToShaclConverter
 

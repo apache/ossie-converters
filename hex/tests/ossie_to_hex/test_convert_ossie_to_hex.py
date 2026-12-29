@@ -236,19 +236,19 @@ resources:
   - id: store_sales_to_date
     target: date_dim
     type: many_to_one
-    join_sql: ss_sold_date_sk = ${store_sales_to_date}.d_date_sk
+    join_sql: ${ss_sold_date_sk} = ${store_sales_to_date.d_date_sk}
   - id: store_sales_to_customer
     target: customer
     type: many_to_one
-    join_sql: ss_customer_sk = ${store_sales_to_customer}.c_customer_sk
+    join_sql: ${ss_customer_sk} = ${store_sales_to_customer.c_customer_sk}
   - id: store_sales_to_item
     target: item
     type: many_to_one
-    join_sql: ss_item_sk = ${store_sales_to_item}.i_item_sk
+    join_sql: ${ss_item_sk} = ${store_sales_to_item.i_item_sk}
   - id: store_sales_to_store
     target: store
     type: many_to_one
-    join_sql: ss_store_sk = ${store_sales_to_store}.s_store_sk
+    join_sql: ${ss_store_sk} = ${store_sales_to_store.s_store_sk}
 - id: date_dim
   description: Date dimension with calendar attributes
   base_sql_table: tpcds.public.date_dim
@@ -778,4 +778,29 @@ resources:
     func_sql: SUM(${refund_amount})
     visibility: internal
 """)
+    assert problems_snapshot(problems, include_causes=True) == snapshot("")
+
+
+def test_metric_reference_with_different_case(tmp_path: Path) -> None:
+    orders = Quick.dataset("orders", "public.orders", [("amount", "Integer", "amount")])
+    metrics = [
+        Quick.metric("uppercase_dataset", "Integer", "SUM(ORDERS.amount)"),
+        Quick.metric("uppercase_field", "Integer", "SUM(orders.AMOUNT)"),
+        Quick.metric("quoted", "Integer", 'SUM("ORDERS"."AMOUNT")'),
+    ]
+    sales = Quick.semantic_model("sales", [orders], metrics, [])
+    source = tmp_path / "model.yml"
+    data = sales.model_dump(mode="json", exclude_none=True)
+    source.write_text(dump_yaml(data), encoding="utf-8")
+
+    project, problems = convert_ossie_to_hex(source)
+
+    assert project is not None
+    model = project.resources[0]
+    assert isinstance(model, HexModel)
+    assert {measure.id: measure.func_sql for measure in model.measures} == {
+        "uppercase_dataset": "SUM(${amount})",
+        "uppercase_field": "SUM(${amount})",
+        "quoted": "SUM(${amount})",
+    }
     assert problems_snapshot(problems, include_causes=True) == snapshot("")

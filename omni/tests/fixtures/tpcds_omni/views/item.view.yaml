@@ -46,5 +46,5 @@ dimensions:
   i_current_price:
     description: Current price of the item
     synonyms:
-    - price
+    - current price
     - list price

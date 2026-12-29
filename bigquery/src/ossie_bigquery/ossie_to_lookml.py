@@ -65,9 +65,11 @@ def _quoted_column(arg):
 
 
 def _ansi_datediff(args):
-    # The default DateDiff builder turns a quoted end column into an uppercase unit.
-    if len(args) == 3 and _quoted_column(args[2]) and _interval_part_name(args[0]):
-        return exp.Anonymous(this="DATEDIFF", expressions=args)
+    # Keep the original end operand when only the first argument can be
+    # the unit. The default builder would turn the end into an uppercase unit.
+    if len(args) == 3 and _interval_part_name(args[0]):
+        if _quoted_column(args[2]) or (_quoted_column(args[0]) and not _interval_part_name(args[2])):
+            return exp.Anonymous(this="DATEDIFF", expressions=args)
     return sqlglot.Dialect.parser_class.FUNCTIONS["DATEDIFF"](args)
 
 
@@ -468,11 +470,31 @@ def _plan_dataset(dataset):
 
     # Pick each field's expression first: a field with no usable dialect is
     # skipped and must not reserve names in the view.
-    extracted = {}
+    selected = {}
     for field in fields:
         context = f"Field '{plan.name}.{field['name']}'"
         _warn_ai_context(field, context, used=("synonyms", "instructions"))
-        extracted[field["name"]] = _extract_expression(field.get("expression"), context)
+        selected[field["name"]] = _extract_expression(field.get("expression"), context)
+
+    # Like _Dataset.resolve, match a field name or the bare column it selects.
+    # Only inspect source columns if a quoted DATEDIFF argument needs them.
+    def has_field(column):
+        key = column.upper()
+        if key not in field_names and not source_names:
+            for expr, dialect in selected.values():
+                source = _bare_column(expr, dialect)
+                if source:
+                    source_names.add(source.upper())
+        return key in field_names or key in source_names
+
+    field_names = {name.upper() for name, (expr, _) in selected.items() if expr is not None}
+    source_names = set()
+    extracted = {}
+    for field in fields:
+        name = field["name"]
+        extracted[name] = _check_datediff(
+            selected[name], field["expression"], f"Field '{plan.name}.{name}'", has_field
+        )
     emitted = {name for name, (expr, _) in extracted.items() if expr is not None}
 
     # Known before any field is qualified, so that typing an operand does not
@@ -740,7 +762,7 @@ def _convert_source(source, dataset_name):
 # Expressions
 # ---------------------------------------------------------------------------
 
-def _ambiguous_ansi_datediff(sql):
+def _ambiguous_ansi_datediff(sql, has_field):
     """Check the original arguments before the default parser chooses a unit."""
     if "DATEDIFF" not in sql.upper():
         return False
@@ -754,10 +776,26 @@ def _ambiguous_ansi_datediff(sql):
             continue
         args = call.expressions
         if len(args) == 3 and _interval_part_name(args[0]) and _interval_part_name(args[2]):
-            # Exactly one quoted identifier leaves only one possible unit.
+            # A quoted first argument can disambiguate a unit-last call
+            # only when it names a field in scope.
+            if _quoted_column(args[0]) and has_field is not None and not has_field(args[0].name):
+                return True
             if _quoted_column(args[0]) == _quoted_column(args[2]):
                 return True
     return False
+
+
+def _check_datediff(selected, expression, context, has_field):
+    value, dialect = selected
+    if dialect == "ANSI_SQL" and _ambiguous_ansi_datediff(value, has_field):
+        reason = "ANSI_SQL does not define the argument order of DATEDIFF"
+        portable_sql = expression.get("sql")
+        if isinstance(portable_sql, str) and portable_sql.strip():
+            warnings.warn(f"{context}: {reason}, using top-level sql")
+            return portable_sql, "OSSIE_SQL_2026"
+        warnings.warn(f"Skipping {context}: {reason}")
+        return None, None
+    return value, dialect
 
 
 def _extract_expression(expression, context):
@@ -800,13 +838,6 @@ def _extract_expression(expression, context):
         if dialect_name not in available:
             continue
         value = available[dialect_name]
-        if dialect_name == "ANSI_SQL" and _ambiguous_ansi_datediff(value):
-            reason = "ANSI_SQL does not define the argument order of DATEDIFF"
-            if portable_sql is not None:
-                warnings.warn(f"{context}: {reason}, using top-level sql")
-                return portable_sql, "OSSIE_SQL_2026"
-            warnings.warn(f"Skipping {context}: {reason}")
-            return None, None
         return value, dialect_name
 
     if portable_sql is not None:
@@ -1385,7 +1416,14 @@ def _plan_metric(metric, plans, scope=None):
     name = _metric_name(metric)
     context = f"Metric '{scope.name}.{name}'" if scope else f"Metric '{name}'"
 
-    expr, dialect = _extract_expression(metric.get("expression"), context)
+    def has_field(column):
+        candidates = [scope] if scope is not None else plans.values()
+        return sum(plan.resolve(column) is not None for plan in candidates) == 1
+
+    expression = metric.get("expression")
+    expr, dialect = _check_datediff(
+        _extract_expression(expression, context), expression, context, has_field
+    )
     if expr is None:
         return
     if not plans:

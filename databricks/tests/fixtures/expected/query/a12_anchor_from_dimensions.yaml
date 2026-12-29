@@ -45,6 +45,9 @@ statements:
   - name: total_revenue
     expr: SUM(amount)
     comment: Total order amount
+  - name: total_amount
+    expr: SUM(amount)
+    comment: Total order amount, named as in returns
   $$
 - |-
   SELECT

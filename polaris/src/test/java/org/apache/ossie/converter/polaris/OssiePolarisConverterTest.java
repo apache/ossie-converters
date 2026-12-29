@@ -23,6 +23,9 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.yaml.snakeyaml.Yaml;
 import org.apache.ossie.converter.polaris.model.OssieModel;
 import org.apache.ossie.converter.polaris.model.OssieModel.*;
 
@@ -108,6 +111,36 @@ class OssiePolarisConverterTest {
             + "    description: Total revenue across all orders\n";
 
     // -- Parser tests -------------------------------------------------------
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+        "NULL", "true", "OFF", "123", "1e3", "2026-01-02", "SUM(a)\n+ 1", "SUM(a)\r\n+ 2",
+        "MAX(\"a\\b\")", "  SUM(重量)  ", "SUM(a) # comment", "COUNT(*)"
+    })
+    void testMetricExpressionRemainsTextAcrossTwoRoundTrips(String expression) {
+        OssieModelParser parser = new OssieModelParser();
+        OssieModel model = parser.parse(new ByteArrayInputStream(MINIMAL_MODEL.getBytes(StandardCharsets.UTF_8)));
+        model.getSemanticModel().getMetrics().get(0).setExpressions(List.of(
+                new DialectExpression("ANSI_SQL", expression),
+                new DialectExpression("POSTGRES", "SUM(orders.total_amount)")));
+
+        for (int round = 0; round < 2; round++) {
+            String yaml = new OssieYamlGenerator().generate(model);
+            Object document = new Yaml().load(yaml);
+            JsonNode value = new ObjectMapper().valueToTree(document)
+                    .at("/metrics/0/expression/nonportable_dialects/0/expression");
+            assertTrue(value.isTextual());
+            assertEquals(expression, value.textValue());
+
+            model = parser.parse(new ByteArrayInputStream(yaml.getBytes(StandardCharsets.UTF_8)));
+            List<DialectExpression> expressions = model.getSemanticModel().getMetrics().get(0).getExpressions();
+            assertEquals(2, expressions.size());
+            assertEquals("ANSI_SQL", expressions.get(0).getDialect());
+            assertEquals(expression, expressions.get(0).getExpression());
+            assertEquals("POSTGRES", expressions.get(1).getDialect());
+            assertEquals("SUM(orders.total_amount)", expressions.get(1).getExpression());
+        }
+    }
 
     @Test
     void testParseMinimalModel() {
@@ -334,6 +367,41 @@ class OssiePolarisConverterTest {
     }
 
     // -- Importer tests (Iceberg metadata parsing) --------------------------
+
+    @Test
+    void importedColumnsStayIdentifiersThroughYaml() throws Exception {
+        ObjectMapper mapper = new ObjectMapper();
+        var metadata = mapper.createObjectNode();
+        var schema = metadata.putObject("metadata").put("current-schema-id", 1)
+                .putArray("schemas").addObject().put("schema-id", 1);
+        var fields = schema.putArray("fields");
+        List<String> names = List.of("id", "current_date", "order", "GrossWeight", "grossweight",
+                "gross.weight", "gross weight", "a\"b", "a\\b", "實際重量", "null", "a,b");
+        for (int i = 0; i < names.size(); i++) {
+            fields.addObject().put("id", i + 1).put("name", names.get(i))
+                    .put("type", "int").put("required", true);
+        }
+        schema.putArray("identifier-field-ids").add(11).add(12);
+
+        PolarisImporter importer = new PolarisImporter(new FakePolarisClient(metadata));
+        OssieModel model = importer.importCatalog().get(0);
+        model.getSemanticModel().getDatasets().get(0).setUniqueKeys(List.of(List.of("a,b", "gross.weight")));
+        String yaml = new OssieYamlGenerator().generate(model);
+        OssieModel parsed = new OssieModelParser().parse(
+                new ByteArrayInputStream(yaml.getBytes(StandardCharsets.UTF_8)));
+        Dataset table = parsed.getSemanticModel().getDatasets().get(0);
+        assertEquals(names, table.getFields().stream().map(Field::getName).toList());
+        assertFalse(table.getFields().stream().anyMatch(PolarisExporter::hasNonColumnExpression));
+        assertEquals(List.of("null", "a,b"), table.getPrimaryKey());
+        assertEquals(List.of(List.of("a,b", "gross.weight")), table.getUniqueKeys());
+        Field different = new Field();
+        different.setName("id");
+        different.setExpressions(List.of(new DialectExpression("ANSI_SQL", "\"other\"")));
+        assertTrue(PolarisExporter.hasNonColumnExpression(different));
+        assertEquals(List.of("\"id\"", "\"current_date\"", "\"order\"", "\"GrossWeight\"", "\"grossweight\"",
+                        "\"gross.weight\"", "\"gross weight\"", "\"a\"\"b\"", "\"a\\b\"", "\"實際重量\"", "\"null\"", "\"a,b\""),
+                table.getFields().stream().map(f -> f.getExpressions().get(0).getExpression()).toList());
+    }
 
     @Test
     void testImporterMapTableToDataset() throws Exception {

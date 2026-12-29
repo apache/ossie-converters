@@ -90,7 +90,7 @@ def test_cli_matrix_and_nested_mapping(capsys):
         main(
             [
                 "--input",
-                str(ROOT / "ontology/tests/fixtures/specs/AutoOntologyTPCH.yaml"),
+                str(ROOT / "ossie/python/tests/ontology/fixtures/specs/AutoOntologyTPCH.yaml"),
             ]
         )
         == 0

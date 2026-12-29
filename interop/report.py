@@ -61,9 +61,13 @@ def _portable(value, output, key=None):
             "native_output",
         }
         and isinstance(value, str)
-        and value.startswith(str(output) + "/")
     ):
-        return str(Path(value).relative_to(output))
+        try:
+            relative = Path(value).relative_to(output)
+        except ValueError:
+            return value
+        if relative.parts and ".." not in relative.parts:
+            return relative.as_posix()
     return value
 
 

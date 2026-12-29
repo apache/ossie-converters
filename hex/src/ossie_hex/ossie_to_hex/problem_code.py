@@ -23,12 +23,17 @@ ExportProblemCode = Literal[
     "composite-primary-key",
     "composite-unique-key",
     "custom-extensions",
+    "default-aggregation",
+    "default-time-granularity",
+    "desired-direction",
     "duplicate-name",
+    "group-labels",
     "identifier-allocation-failed",
     "identifier-collision",
     "is-time",
     "missing-datatype",
     "project-description",
+    "structured-source",
 ]
 """Codes for problems reported while converting Ossie to Hex."""
 
@@ -44,6 +49,12 @@ EXPORT_PROBLEM_SUMMARIES: dict[ExportProblemCode, str] = {
     "custom-extensions": (
         "Custom extensions are not preserved in Hex and were dropped."
     ),
+    "default-aggregation": "Default aggregation is not supported in Hex and was dropped.",
+    "default-time-granularity": (
+        "Default time granularity is not supported in Hex and was dropped."
+    ),
+    "desired-direction": "Desired direction is not supported in Hex and was dropped.",
+    "group-labels": "Group labels are not supported in Hex and were dropped.",
     "identifier-collision": (
         "Names normalize to the same Hex ID; a unique ID was assigned."
     ),
@@ -55,5 +66,8 @@ EXPORT_PROBLEM_SUMMARIES: dict[ExportProblemCode, str] = {
     "missing-datatype": "A datatype is required in Hex; a default was used.",
     "project-description": (
         "Project descriptions are not supported in Hex and were dropped."
+    ),
+    "structured-source": (
+        "Structured dataset sources are not supported in Hex; the dataset was omitted."
     ),
 }
