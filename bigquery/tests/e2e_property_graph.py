@@ -34,6 +34,11 @@ import uuid
 import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
+STRUCTURED_TABLE_NAMES = {
+    "Customers": "顧客",
+    "Sales": "Sales 2026",
+    "LineItems": "GROUP",
+}
 
 
 def _run(command, text=None):
@@ -442,6 +447,80 @@ def _check_review_cases(prefix, dataset_id, report, query, cli, bq):
     (report / "review_cases.json").write_text(json.dumps(results, indent=2))
 
 
+def _check_structured_table_sources(
+    prefix, model, selections, expected, report, query, cli
+):
+    results = []
+    for width in (1, 2, 3):
+        structured = deepcopy(model)
+        for dataset in structured["datasets"]:
+            dataset["source"] = {
+                "kind": "table",
+                "identifier": (
+                    prefix.split(".") + [STRUCTURED_TABLE_NAMES[dataset["name"]]]
+                )[-width:],
+            }
+        name = f"StructuredGraph{width}"
+        source = report / (name + ".yaml")
+        source.write_text(yaml.safe_dump(structured, sort_keys=False))
+        graph = report / (name + ".sql")
+        cli(
+            "ossie-to-bigquery",
+            "-i",
+            source,
+            "-o",
+            graph,
+            "--graph-name",
+            prefix + "." + name,
+        )
+        query(graph.read_text())
+        actual = json.loads(
+            query(f"SELECT {selections} FROM GRAPH_EXPAND('{prefix}.{name}')")
+        )[0]
+        for metric, value in expected.items():
+            assert math.isclose(float(actual[metric]), value, rel_tol=1e-12), actual
+        pairs = json.loads(
+            query(f"""SELECT * FROM GRAPH_TABLE(
+            `{prefix}.{name}`
+            MATCH (s:Sales)-[:SalesCustomer]->(c:Customers)
+            RETURN s.sale_key AS sale_id, c.customer_id AS customer_id
+        ) ORDER BY sale_id""")
+        )
+        assert [(int(row["sale_id"]), int(row["customer_id"])) for row in pairs] == [
+            (1, 1),
+            (2, 1),
+            (3, 2),
+        ], pairs
+        canonical = json.loads(
+            query(
+                f"SELECT ddl FROM `{prefix}.INFORMATION_SCHEMA.PROPERTY_GRAPHS` "
+                f"WHERE property_graph_name = '{name}'"
+            )
+        )[0]["ddl"]
+        canonical_file = report / (name + "_canonical.sql")
+        canonical_file.write_text(canonical)
+        imported = report / (name + "_imported.yaml")
+        cli("bigquery-to-ossie", "-i", canonical_file, "-o", imported)
+        result = yaml.safe_load(imported.read_text())
+        for dataset in result["datasets"]:
+            assert dataset["source"].replace("`", "") == (
+                prefix + "." + STRUCTURED_TABLE_NAMES[dataset["name"]]
+            )
+        validation = _run(
+            [
+                sys.executable,
+                str(ROOT.parent / "ossie/validation/validate.py"),
+                str(imported),
+            ]
+        )
+        assert (
+            "Validation PASSED" in validation and "skipping" not in validation.lower()
+        ), validation
+        (report / (name + "_validation.txt")).write_text(validation)
+        results.append({"parts": width, "aggregates": actual, "directed_pairs": pairs})
+    (report / "structured_sources.json").write_text(json.dumps(results, indent=2))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--project", required=True)
@@ -459,6 +538,7 @@ def main():
         return _run(
             bq
             + [
+                "--dataset_id=" + dataset_id,
                 "query",
                 "--use_legacy_sql=false",
                 "--use_cache=false",
@@ -499,6 +579,8 @@ def main():
                 "1,1,1,10\n2,1,1,20\n",
             ),
         }
+        for logical, physical in STRUCTURED_TABLE_NAMES.items():
+            schemas[physical] = schemas[logical]
         query(
             ";\n".join(
                 f"CREATE TABLE `{prefix}.{name}` ({schema})"
@@ -657,13 +739,16 @@ def main():
                     second = next_graph.read_text().splitlines()[1:]
                     assert first == second, "DDL changed after initial normalization"
                 query(next_graph.read_text())
+        _check_structured_table_sources(
+            prefix, model, selections, expected, report, query, cli
+        )
         _check_key_round_trips(prefix, report, query, cli)
         _check_review_cases(prefix, dataset_id, report, query, cli, bq)
         summary = {
             "project": args.project,
             "dataset": dataset,
-            "aggregate_assertions": 76,
-            "directed_query_assertions": 6,
+            "aggregate_assertions": 124,
+            "directed_query_assertions": 9,
             "ddl_fixed_point": "passed",
             "results": results,
             "metadata": "passed",
@@ -673,7 +758,7 @@ def main():
         }
         (report / "results.json").write_text(json.dumps(summary, indent=2))
         print(
-            "PASS: 76 live aggregate assertions, 6 directed graph queries, stable repeated DDL, self/composite-key round-trips, metadata and pinned validation"
+            "PASS: 124 live aggregate assertions, 9 directed graph queries, structured table sources, stable repeated DDL, self/composite-key round-trips, metadata and pinned validation"
         )
     finally:
         _run(bq + ["rm", "-r", "-f", "-d", dataset_id])

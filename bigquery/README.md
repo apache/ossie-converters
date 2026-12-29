@@ -118,9 +118,27 @@ relationships as edge tables with `NO PROPERTIES`, and dataset-scoped metrics as
 `MEASURE` properties. Each dataset needs an explicit `primary_key` over fields
 that select physical columns. Keys and relationship columns are resolved through
 field expressions rather than assuming that a field name is a physical column.
-Sources can be one-, two-, or three-part table names. Dataset, field, metric and
-relationship names must be simple SQL identifiers. Query sources and computed
-keys are rejected. BigQuery resource-name sources such as
+Sources can be one-, two-, or three-part table names, either as strings or as
+structured table sources:
+
+```yaml
+source:
+  kind: table
+  identifier: [my-project, retail, Sales]
+```
+
+Each identifier part is a stored name, not SQL. Parts are quoted for BigQuery
+without trimming spaces or changing case. To avoid changing table identity, the
+exporter rejects literal dots inside a part and identifiers with more than three
+parts. Unsupported source kinds and malformed table sources are also rejected.
+Reimporting graph DDL returns a quoted string source; the structured YAML spelling
+is not retained.
+
+One-part table names require a default dataset in the BigQuery job that executes
+the DDL; the exporter does not invent a dataset or project.
+
+Dataset, field, metric and relationship names must be simple SQL identifiers.
+Query sources and computed keys are rejected. BigQuery resource-name sources like
 `bigquery.googleapis.com/projects/p/datasets/d/tables/t` are normalized to
 `p.d.t` (also accepting `//` and `https://` prefixes). STRUCT paths such as
 `address.city` and `source.address.city` are supported in field expressions;
@@ -215,8 +233,11 @@ collisions across metrics, resource-name sources, root-metric placement,
 metadata and replacement of existing graphs.
 They check aggregates and directed `GRAPH_TABLE` results before and after a
 canonical-DDL round trip for `ManyToOne`, `OneToMany`, and `OneToOne`. Both self
-graphs are queried with `GRAPH_EXPAND`. There are 76 aggregate assertions and
-six directed-query assertions in total. The temporary dataset is removed in
+graphs are queried with `GRAPH_EXPAND`. Structured sources with one, two and
+three name parts, including spaces, Unicode and reserved words in table names,
+are also exported through the CLI, executed, queried, and reimported from
+canonical DDL with table identity checked. There are 124 aggregate assertions and
+nine directed-query assertions in total. The temporary dataset is removed in
 `finally` and its absence is verified.
 No live BigQuery check runs in CI.
 
@@ -232,11 +253,12 @@ not change the converter dependencies.
 
 ### Property-based validation
 
-The optional Hypothesis runner generates 300 examples for each of five
+The optional Hypothesis runner generates 300 examples for each of six
 properties: stable input names through repeated round trips, metadata escaping,
-relationship direction, graph-wide measure-name uniqueness, and root-metric
-ownership. It runs without credentials and installs its pinned test tool only
-for this command; it does not add a project dependency or skipped pytest tests.
+relationship direction, graph-wide measure-name uniqueness, root-metric
+ownership, and structured table-source identity. It runs without credentials and
+installs its pinned test tool only for this command; it does not add a project
+dependency or skipped pytest tests.
 
 ```bash
 uv run --with hypothesis==6.177.3 python tests/property_graph_properties.py
