@@ -408,9 +408,7 @@ def convert_ossie_to_auto_ontology(
                 context["computed_fields"].append((field, expressions, selected, refs))
                 _collect_expression_columns(selected, name, refs, datasets, preserved)
 
-    metrics: list[
-        tuple[dict[str, Any], list[dict[str, str]], str, str, list[str]]
-    ] = []
+    metrics: list[tuple[dict[str, Any], str, str, str, list[str]]] = []
     metric_names: set[str] = set()
     for metric in model.get("metrics") or []:
         if not isinstance(metric, dict) or not metric.get("name"):
@@ -431,7 +429,7 @@ def convert_ossie_to_auto_ontology(
             selected, None, refs, datasets, field_sql
         )
         _collect_expression_columns(physical, None, refs, datasets, preserved)
-        metrics.append((metric, expressions, selected, physical, refs))
+        metrics.append((metric, preferred["dialect"], selected, physical, refs))
 
     databases, table_ids, column_ids = _build_catalog(datasets, preserved)
     if native:
@@ -609,7 +607,7 @@ def convert_ossie_to_auto_ontology(
             )
 
     custom_analyses: list[dict[str, Any]] = []
-    for metric, _, selected, physical, refs in metrics:
+    for metric, dialect, selected, physical, refs in metrics:
         name = str(metric["name"])
         extension = _auto_ontology_extension_data(metric)
         preserved_analysis = preserved["custom_analyses"].get(name, {})
@@ -635,11 +633,14 @@ def convert_ossie_to_auto_ontology(
             # substitution cannot tell whether the stored SQL is stale.
             physical_unchanged = True
         reuse_sql = expression_unchanged and physical_unchanged
-        full_sql = (
-            str(stored_sql)
-            if reuse_sql
-            else _wrap_expression(physical, name, refs, datasets, relationships)
-        )
+        if reuse_sql:
+            full_sql = str(stored_sql)
+        else:
+            separate = None
+            if dialect == "OSSIE_SQL_2026" and len(refs) > 1:
+                sources = {ref: datasets[ref]["source"] for ref in refs}
+                separate = _separate_aggregates(physical, name, sources)
+            full_sql = separate or _wrap_expression(physical, name, refs, datasets, relationships)
         if reuse_sql and native_relationships and len(refs) == 2:
             previous = native_relationships.previous_metric_join(
                 refs, table_ids, relationships
@@ -929,13 +930,15 @@ def convert_auto_ontology_to_ossie(
             analysis.get("sql_column_is") or [],
             catalog,
         )
-        ossie_expression = _requalified(_expression_from_sql(sql), dataset_by_alias)
+        generated = _generated_aggregate_expression(sql, name, datasets)
+        ossie_expression = _requalified(generated or _expression_from_sql(sql), dataset_by_alias)
         ossie_expression = _substitute_columns_with_fields(ossie_expression, datasets)
         metric: dict[str, Any] = {
             "name": names["metrics"][analysis_id],
-            "expression": _ossie_expression(
-                ossie_expression,
-                _ossie_dialect(dialects, sql_databases),
+            "expression": (
+                {"sql": ossie_expression}
+                if generated
+                else _ossie_expression(ossie_expression, _ossie_dialect(dialects, sql_databases))
             ),
             "nonportable_extensions": [
                 _auto_ontology_extension(
@@ -2862,6 +2865,61 @@ def _first_resolvable_column_ids(
             if column_id:
                 return [column_id]
     return []
+
+
+def _separate_aggregates(
+    expression: str, name: str, sources: Mapping[str, Mapping[str, Any]]
+) -> str | None:
+    """Compute each component on its own rows (wide table semantics, Section 5.2)."""
+    tree = _parse_sql(expression)
+    if tree is None or tree.find(exp.Query, exp.Window, exp.Filter):
+        return None
+    aggregates = list(tree.find_all(exp.AggFunc))
+    if len(aggregates) < 2:
+        return None
+    homes: set[str] = set()
+    for agg in aggregates:
+        if not isinstance(agg, (exp.Sum, exp.Count, exp.Avg, exp.Min, exp.Max)):
+            return None
+        if agg.find_ancestor(exp.AggFunc):
+            return None
+        tables = {c.table for c in agg.find_all(exp.Column) if not _is_date_part_unit(c)}
+        if len(tables) != 1:
+            return None
+        home = tables.pop()
+        if home not in sources:
+            return None
+        homes.add(home)
+        table = _qualified_table(sources[home])
+        query = exp.select(agg.copy()).from_(f"{table} AS {_quote_identifier(home)}")
+        agg.replace(exp.Subquery(this=query))
+    if len(homes) < 2 or any(not c.find_ancestor(exp.Subquery) for c in tree.find_all(exp.Column)):
+        return None
+    return f"SELECT {tree.sql()} AS {_quote_identifier(name)}"
+
+
+def _generated_aggregate_expression(
+    sql: str, name: str, datasets: list[dict[str, Any]]
+) -> str | None:
+    """Recover only exact generated SQL. Keep native filters and custom queries intact."""
+    if "(SELECT " not in sql:
+        return None
+    expression = _parse_sql(_expression_from_sql(sql))
+    if expression is None:
+        return None
+    parts = list(expression.find_all(exp.Subquery))
+    if len(parts) < 2:
+        return None
+    for part in parts:
+        if not isinstance(part.this, exp.Select):
+            return None
+        outputs = part.this.expressions
+        if len(outputs) != 1 or not isinstance(outputs[0], exp.AggFunc):
+            return None
+        part.replace(outputs[0].copy())
+    sources = {ds["name"]: _parse_source(ds["source"], None) for ds in datasets}
+    candidate = expression.sql()
+    return candidate if _separate_aggregates(candidate, name, sources) == sql else None
 
 
 def _wrap_expression(
