@@ -315,6 +315,12 @@ error. On export, normalized time spines are written to
 
 **Ossie → MSI** reconstructs a best-effort MSI manifest from Ossie's simpler schema. Nothing is dropped for supported inputs apart from the `nonportable_extensions` noted below, but Ossie carries less structural information than MSI, so the converter makes the following choices:
 
+- `DUPLICATE_PRIMARY_ENTITY_DIMENSION` lists models that expose the same
+  dimension name under the same primary entity. MetricFlow rejects this pair
+  even when the models have an explicit `OneToOne` join. An explicit dbt
+  `primary_entity` takes precedence over a PRIMARY entity. The warning leaves
+  the manifest unchanged. Give the dimensions distinct logical names if they
+  represent different attributes.
 - When a single-column join survives export but its entity types imply a different
   cardinality on reimport, the converter reports `RELATIONSHIP_CARDINALITY_CHANGED`.
   Two PRIMARY or UNIQUE endpoints imply `OneToOne`. A FOREIGN endpoint is the many
