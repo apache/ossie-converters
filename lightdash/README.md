@@ -208,6 +208,14 @@ With `export --dialect POSTGRES`, portable `ROUND(x, d)` casts the value to
 unbounded `NUMERIC` because PostgreSQL has no two-argument floating-point
 overload. One-argument calls and explicit PostgreSQL expressions are unchanged.
 
+With `--dialect POSTGRES`, portable `DATEADD(part, amount, value)` uses
+PostgreSQL interval arithmetic. A quarter is three months and a week is
+seven days. For example, January 31 plus one month lands on February 29
+in 2024. For day or larger units, a known `DATE` input keeps its date type.
+Hours, minutes and seconds retain the time of day. Timestamp inputs keep
+their time and time zone behavior. Explicit PostgreSQL expressions take
+precedence.
+
 For PostgreSQL, portable `GREATEST` and `LEAST` return NULL when any input
 is NULL. Explicit PostgreSQL expressions keep native behavior. Calls with
 random values or unknown functions are left alone to avoid evaluating them twice.

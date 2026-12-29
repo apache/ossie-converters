@@ -2206,3 +2206,185 @@ def test_structured_source_is_rejected_in_both_export_formats(method):
     document = OssieSemanticModel.model_validate(raw)
     with pytest.raises(ValueError, match="^Dataset 'orders' requires a source string for Lightdash export$"):
         getattr(OssieToLightdashConverter(), method)(document)
+
+
+@pytest.mark.parametrize(("part", "interval", "date_result"), [
+    ("year", "1 YEAR", True), ("quarter", "3 MONTH", True), ("month", "1 MONTH", True),
+    ("week", "7 DAY", True), ("day", "1 DAY", True), ("hour", "1 HOUR", False),
+    ("minute", "1 MINUTE", False), ("second", "1 SECOND", False),
+])
+def test_postgres_dateadd_dimension(part, interval, date_result):
+    result = _export_date_part_dimension({"sql": f"DateAdd({part}, -1, d)"}, OssieDialect.POSTGRES)
+    assert f"INTERVAL '{interval}'" in result
+    assert "-1" in result and "DATEADD" not in result.upper()
+    assert (" AS DATE" in result) == date_result
+
+
+@pytest.mark.parametrize("sql", [
+    "custom.DATEADD(day, 1, d)", '"DATEADD"(day, 1, d)', "'DATEADD(day, 1, d)'",
+    "DATEADD(unknown, 1, d)", "DATEADD('day', 1, d)", "DATEADD(day, 1)",
+    "DATEADD(day, /* missing */ , d)", "DATEADD(day, 1, ())", "DATEADD(, 1, d)",
+    "DATEADD(hour, 1, )", "DATEADD(minute, 1, ())",
+    "DATEADD(day, , d)", "DATEADD(day, 1, )", "DATEADD(day, 1, d, 2)",
+])
+def test_postgres_dateadd_preserves_unrelated_sql(sql):
+    assert _export_date_part_dimension({"sql": sql}, OssieDialect.POSTGRES) == sql
+
+
+def test_postgres_dateadd_preserves_explicit_sql():
+    portable = "DATEADD(day, 1, d)"
+    native = "DATEADD(day, 2, d)"
+    override = {"sql": portable, "nonportable_dialects": [{"dialect": "POSTGRES", "expression": native}]}
+    assert _export_date_part_dimension(override, OssieDialect.POSTGRES) == native
+    assert _export_date_part_dimension({"sql": portable}, OssieDialect.SNOWFLAKE) == portable
+    fallback = {"nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": native}]}
+    assert _export_date_part_dimension(fallback, OssieDialect.POSTGRES) == native
+
+
+def test_postgres_dateadd_nested_calls_preserve_operands():
+    sql = "DATEADD(hour, COALESCE(n, 0) + 1, DATEADD(quarter, -2, d))"
+    result = _export_date_part_dimension({"sql": sql}, OssieDialect.POSTGRES)
+    assert result.count("INTERVAL") == 2
+    assert "COALESCE(n, 0) + 1" in result and "-2" in result
+    assert result.count(" AS DATE") == 1
+
+
+@pytest.mark.parametrize("sql", [
+    "DATEADD(month, 1, DATE '2024-01-31')",
+    "DATEADD(week, n, CAST(d AS DATE))",
+    "DATEADD(day, 1, ((d)))",
+    "DATEADD(day, 1, CURRENT_DATE)",
+    "DATEADD(day, 1, (DATEADD(month, 1, d)))",
+    "DATEADD(day, 1, DATEADD(month, 1, d))",
+    "DATEADD(day, COALESCE(n, 0), /* input */ d)",
+])
+def test_postgres_dateadd_known_dates(sql):
+    result = _export_date_part_dimension({"sql": sql}, OssieDialect.POSTGRES)
+    assert result.startswith("CAST(") and result.endswith(" AS DATE)")
+    assert "DATEADD" not in result.upper()
+    if "DATEADD(month, 1, d)" in sql:
+        assert result.count(" AS DATE)") == 2
+
+
+@pytest.mark.parametrize("sql", [
+    "DATEADD(month, 1, TIMESTAMP '2024-01-31 12:34:56')",
+    "DATEADD(month, 1, unknown_column)",
+    "DATEADD(month, 1, CAST(d AS TIMESTAMP))",
+    "DATEADD(month, 1, DATEADD(hour, 1, d))",
+])
+def test_postgres_dateadd_never_truncates_an_unknown_input(sql):
+    result = _export_date_part_dimension({"sql": sql}, OssieDialect.POSTGRES)
+    assert " AS DATE)" not in result and "INTERVAL" in result
+
+
+@pytest.mark.parametrize("datatype", ["Date", "DateTime", "DateTimeTz"])
+def test_postgres_dateadd_qualified_metric_input(datatype):
+    metric = OssieMetric(name="latest", expression=OssieExpression(sql="MAX(DATEADD(quarter, 1, events.d))"))
+    doc = OssieSemanticModel.model_validate({
+        "version": "0.3.0.dev0", "name": "calendar",
+        "datasets": [
+            {"name": "other", "source": "public.other", "fields": [
+                {"name": "d", "datatype": "Date", "dimension": {}, "expression": {"sql": "d"}},
+            ]},
+            {"name": "events", "source": "public.events", "fields": [
+                {"name": "d", "datatype": datatype, "dimension": {}, "expression": {"sql": "d"}},
+            ]},
+        ],
+        "metrics": [metric],
+    })
+    models = OssieToLightdashConverter(OssieDialect.POSTGRES).convert_models(doc).output
+    sql = next(m for m in models if m["name"] == "events")["metrics"]["latest"]["sql"]
+    assert "INTERVAL '3 MONTH'" in sql
+    assert (" AS DATE)" in sql) == (datatype == "Date")
+
+
+def test_postgres_dateadd_preserves_literals_comments_and_multiple_calls():
+    sql = (
+        "CASE WHEN status = 'it''s DATEADD(day, 1, d)' "
+        "THEN DATEADD(day, /* , ) */ n + 1, d) ELSE DATEADD(week, -1, d) END"
+    )
+    assert _export_date_part_dimension({"sql": sql}, OssieDialect.POSTGRES) == (
+        "CASE WHEN status = 'it''s DATEADD(day, 1, d)' "
+        "THEN CAST((( /* , ) */ n + 1) * INTERVAL '1 DAY' + (d)) AS DATE) "
+        "ELSE CAST(((-1) * INTERVAL '7 DAY' + (d)) AS DATE) END"
+    )
+
+
+def test_postgres_dateadd_with_extraction_keeps_the_date_result():
+    sql = "DATEADD(month, YEAR(d) - 2023, d)"
+    assert _export_date_part_dimension({"sql": sql}, OssieDialect.POSTGRES) == (
+        "CAST(((EXTRACT(YEAR FROM d) - 2023) * INTERVAL '1 MONTH' + (d)) AS DATE)"
+    )
+
+
+@pytest.mark.parametrize("datatype", ["Date", "DateTime", "DateTimeTz"])
+def test_postgres_dateadd_round_trip_uses_source_type(datatype):
+    doc = OssieSemanticModel.model_validate({
+        "version": "0.3.0.dev0",
+        "name": "calendar",
+        "datasets": [{"name": "events", "source": "public.events", "fields": [
+            {"name": "d", "datatype": datatype, "dimension": {}, "expression": {"sql": "raw_d"}},
+            {"name": "shifted", "datatype": datatype, "dimension": {},
+             "expression": {"sql": "DATEADD(month, 1, raw_d)"}},
+        ]}],
+    })
+    export = OssieToLightdashConverter(OssieDialect.POSTGRES)
+    project = export.convert(doc).output
+    returned = LightdashToOssieConverter(OssieDialect.POSTGRES).convert(project, schema="public").output
+    for result in (project, export.convert(returned).output):
+        sql = _column(result["models"][0], "shifted")["meta"]["dimension"]["sql"]
+        assert "INTERVAL '1 MONTH'" in sql and "raw_d" in sql
+        assert (" AS DATE)" in sql) == (datatype == "Date")
+
+
+def test_postgres_dateadd_dataset_scoped_metric_uses_local_field_type():
+    doc = _date_part_document({"sql": "d"})
+    metric = OssieMetric(name="latest", expression=OssieExpression(sql="MAX(DATEADD(month, 1, d))"))
+    dataset = doc.datasets[0].model_copy(update={"metrics": [metric]})
+    doc = doc.model_copy(update={"datasets": [dataset]})
+    model = OssieToLightdashConverter(OssieDialect.POSTGRES).convert_models(doc).output[0]
+    sql = model["metrics"]["latest"]["sql"]
+    assert "INTERVAL '1 MONTH'" in sql and " AS DATE)" in sql
+
+
+@pytest.mark.parametrize("other", ["DateTime", "DateTimeTz", "String", "Date", None])
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("spelling", ["created_at", "CREATED_AT", '"created_at"'])
+def test_postgres_dateadd_shared_source(other, reverse, spelling):
+    fields = [
+        {"name": "created_on", "datatype": "Date", "expression": {"sql": " created_at "}, "dimension": {}},
+        {"name": "created_ts", "datatype": other, "expression": {"sql": spelling}, "dimension": {}},
+        {"name": "next_ts", "datatype": "DateTime", "dimension": {},
+         "expression": {"sql": "DATEADD(day, 1, created_at)"}},
+    ]
+    doc = OssieSemanticModel.model_validate({
+        "version": "0.3.0.dev0", "name": "orders",
+        "datasets": [{"name": "events", "source": "public.events", "fields": fields[::-1] if reverse else fields}],
+        "metrics": [{"name": "latest", "expression": {"sql": "MAX(events.next_ts)"}}],
+    })
+    export = OssieToLightdashConverter(OssieDialect.POSTGRES)
+    model = export.convert_models(doc).output[0]
+    dbt = export.convert(doc).output["models"][0]
+    for sql in (
+        next(d["sql"] for d in model["dimensions"] if d["name"] == "next_ts"),
+        _column(dbt, "next_ts")["meta"]["dimension"]["sql"],
+    ):
+        assert "created_at" in sql and "INTERVAL '1 DAY'" in sql
+        assert (" AS DATE)" in sql) == (other in ("Date", None))
+
+
+def test_postgres_dateadd_preserves_quoted_case():
+    sql = 'DATEADD(day, 1, D) = DATEADD(day, 1, "D")'
+    result = _export_date_part_dimension({"sql": sql}, OssieDialect.POSTGRES)
+    left, right = result.split(" = ")
+    assert " AS DATE)" in left and " AS DATE)" not in right
+    assert '(D)' in left and '("D")' in right
+
+
+@pytest.mark.parametrize("operand", ["d", "D", "events.d", "events.D"])
+def test_postgres_dateadd_single_dataset_metric(operand):
+    doc = _date_part_document({"sql": "1"})
+    metric = OssieMetric(name="latest", expression=OssieExpression(sql=f"MAX(DATEADD(day, 1, {operand}))"))
+    doc = doc.model_copy(update={"metrics": [metric]})
+    model = OssieToLightdashConverter(OssieDialect.POSTGRES).convert_models(doc).output[0]
+    assert " AS DATE)" in model["metrics"]["latest"]["sql"]

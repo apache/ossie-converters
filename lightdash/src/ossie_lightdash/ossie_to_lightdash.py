@@ -30,12 +30,13 @@ definition derived from Ossie.
 """
 
 import re
-from typing import Any, Callable, Dict, List, Optional, Set, Tuple
+from typing import Any, Callable, Dict, Iterable, List, Optional, Set, Tuple
 
 from sqlglot.errors import SqlglotError
 
 from ossie import (
     OssieDataset,
+    OssieDataType,
     OssieDialect,
     OssieExpression,
     OssieMetric,
@@ -54,6 +55,8 @@ from ossie_lightdash.expression_utils import (
     ossie_sql_to_lightdash,
     parse_aggregation,
     postgres_date_part_sql,
+    postgres_dateadd_sql,
+    postgres_date_key,
     qualifier_of,
     qualify_bare_columns,
     postgres_division_sql,
@@ -278,7 +281,8 @@ class OssieToLightdashConverter:
         return ConverterResult(output=models, issues=issues)
 
     def _pick_expression(
-        self, expression: OssieExpression, element_name: str, issues: List[ConverterIssue]
+        self, expression: OssieExpression, element_name: str, issues: List[ConverterIssue],
+        date_inputs: frozenset[str] = frozenset(),
     ) -> str | None:
         # SDKs before apache/ossie#868 still define this entry as portable.
         legacy = getattr(OssieDialect, "OSSIE_SQL_2026", None)
@@ -299,7 +303,8 @@ class OssieToLightdashConverter:
             if self._dialect == OssieDialect.POSTGRES and "/" in expression.sql:
                 expression = expression.model_copy(update={"sql": postgres_division_sql(expression.sql)})
             if self._dialect == OssieDialect.POSTGRES:
-                return postgres_round_sql(postgres_date_part_sql(expression.sql))
+                sql = postgres_date_part_sql(expression.sql)
+                return postgres_round_sql(postgres_dateadd_sql(sql, date_inputs))
             return expression.sql
         if legacy is not None and legacy in by_dialect:
             return by_dialect[legacy]
@@ -333,10 +338,13 @@ class OssieToLightdashConverter:
             dataset_by_model_name[name.casefold()] = dataset.name
             model_name_by_dataset[dataset.name] = name
 
+        date_sources = {
+            ds.name: _date_inputs((f.expression.sql, f.datatype) for f in ds.fields or []) for ds in datasets
+        }
         # An omitted dimension cannot be referenced by a generated join or key.
         field_sql = {
             dataset.name: {
-                field.name: self._pick_expression(field.expression, field.name, issues)
+                field.name: self._pick_expression(field.expression, field.name, issues, date_sources[dataset.name])
                 for field in dataset.fields or []
             }
             for dataset in datasets
@@ -435,6 +443,11 @@ class OssieToLightdashConverter:
             models_by_dataset[dataset.name] = model
             columns_by_dataset[dataset.name] = columns
 
+        model_dates = _date_inputs(
+            (f"{ds.name}.{field.name}", field.datatype) for ds in datasets for field in ds.fields or []
+        )
+        if len(datasets) == 1:
+            model_dates |= _date_inputs((f.name, f.datatype) for f in datasets[0].fields or [])
         for metric in semantic_model.metrics or []:
             self._convert_metric(
                 metric,
@@ -445,10 +458,12 @@ class OssieToLightdashConverter:
                 check_metric,
                 resolve,
                 issues,
+                date_inputs=model_dates,
             )
         # A dataset-scoped metric (`datasets[].metrics`) belongs to its
         # dataset and names that dataset's fields unqualified.
         for dataset in datasets:
+            local_dates = _date_inputs((f.name, f.datatype) for f in dataset.fields or [])
             for metric in dataset.metrics or []:
                 self._convert_metric(
                     metric,
@@ -460,6 +475,7 @@ class OssieToLightdashConverter:
                     resolve,
                     issues,
                     scope_dataset=dataset.name,
+                    date_inputs=local_dates,
                 )
 
         for dataset_name, joins in joins_by_dataset.items():
@@ -685,6 +701,7 @@ class OssieToLightdashConverter:
         resolve: Callable[[str, str], str],
         issues: List[ConverterIssue],
         scope_dataset: Optional[str] = None,
+        date_inputs: frozenset[str] = frozenset(),
     ) -> None:
         """Converts one metric into a Lightdash metric on the model that holds it.
 
@@ -694,7 +711,7 @@ class OssieToLightdashConverter:
         A model-scoped metric names fields as ``dataset.field`` and goes on
         the model ``_resolve_target_dataset`` selects.
         """
-        expression = self._pick_expression(metric.expression, metric.name, issues)
+        expression = self._pick_expression(metric.expression, metric.name, issues, date_inputs)
         if expression is None:
             return
         extension_data = _lightdash_extension_data(metric, issues)
@@ -885,3 +902,18 @@ class OssieToLightdashConverter:
             ):
                 return name
         return None
+
+
+def _date_inputs(inputs: Iterable[tuple[str | None, OssieDataType | None]]) -> frozenset[str]:
+    """A shared source is a date only when all its declared types agree."""
+    dates: set[str] = set()
+    other: set[str] = set()
+    for sql, datatype in inputs:
+        if datatype is None or not sql:
+            continue
+        key = postgres_date_key(sql)
+        if datatype == OssieDataType.DATE:
+            dates.add(key)
+        else:
+            other.add(key)
+    return frozenset(dates - other)
