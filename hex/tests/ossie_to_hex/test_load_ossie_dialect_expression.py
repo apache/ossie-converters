@@ -62,21 +62,17 @@ def test_parses_valid_expression(ctx: ExportContext) -> None:
 
 
 def test_valid_model_metric_expression(ctx: ExportContext) -> None:
-    field_names = [("foo", "bar")]
+    ctx.ossie_namespace.add_field("foo", "bar")
     expression = Quick.dialect_expression("OSSIE_SQL_2026", "SUM(foo.bar)")
-    result = validate_ossie_model_metric_dialect_expression(
-        expression, field_names=field_names, ctx=ctx
-    )
+    result = validate_ossie_model_metric_dialect_expression(expression, ctx=ctx)
     assert result is True
     assert not ctx.problems
 
 
 def test_warns_about_unknown_field_reference(ctx: ExportContext) -> None:
-    field_names = [("other", "bar")]
+    ctx.ossie_namespace.add_field("other", "bar")
     expression = Quick.dialect_expression("OSSIE_SQL_2026", "foo.bar")
-    result = validate_ossie_model_metric_dialect_expression(
-        expression, field_names=field_names, ctx=ctx
-    )
+    result = validate_ossie_model_metric_dialect_expression(expression, ctx=ctx)
     assert result is False
     assert problems_snapshot(ctx.problems) == snapshot(
         "[ERROR] Field expression references field not in semantic model: foo.bar"
@@ -85,9 +81,7 @@ def test_warns_about_unknown_field_reference(ctx: ExportContext) -> None:
 
 def test_invalid_model_metric_expression(ctx: ExportContext) -> None:
     expression = Quick.dialect_expression("OSSIE_SQL_2026", "SELECT FROM")
-    result = validate_ossie_model_metric_dialect_expression(
-        expression, field_names=[], ctx=ctx
-    )
+    result = validate_ossie_model_metric_dialect_expression(expression, ctx=ctx)
     assert result is False
     assert problems_snapshot(ctx.problems) == snapshot(
         """\
@@ -133,3 +127,38 @@ def test_uses_generic_reader_for_unmapped_dialect(ctx: ExportContext) -> None:
     assert result.dialect is None
     assert expression.dialect == "CUSTOM_DIALECT"
     assert not ctx.problems
+
+
+def test_preserves_quotes_in_unresolved_reference(ctx: ExportContext) -> None:
+    ctx.ossie_namespace.add_field("foo", "bar")
+    expression = Quick.dialect_expression("OSSIE_SQL_2026", 'SUM(foo."bar")')
+
+    result = validate_ossie_model_metric_dialect_expression(expression, ctx=ctx)
+
+    assert result is False
+    assert problems_snapshot(ctx.problems) == snapshot(
+        '[ERROR] Field expression references field not in semantic model: foo."bar"'
+    )
+
+
+def test_nonportable_dialect_uses_case_insensitive_matching(ctx: ExportContext) -> None:
+    ctx.ossie_namespace.add_field("foo", "bar")
+    expression = Quick.dialect_expression("SNOWFLAKE", 'SUM(FOO."bar")')
+
+    result = validate_ossie_model_metric_dialect_expression(expression, ctx=ctx)
+
+    assert result is True
+    assert not ctx.problems
+
+
+def test_ambiguous_dataset_qualifier(ctx: ExportContext) -> None:
+    ctx.ossie_namespace.add_field("foo", "bar")
+    ctx.ossie_namespace.add_field("Foo", "baz")
+    expression = Quick.dialect_expression("OSSIE_SQL_2026", "SUM(FOO.bar)")
+
+    result = validate_ossie_model_metric_dialect_expression(expression, ctx=ctx)
+
+    assert result is False
+    assert problems_snapshot(ctx.problems) == snapshot(
+        "[ERROR] Ambiguous field reference: FOO.bar"
+    )

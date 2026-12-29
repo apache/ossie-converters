@@ -28,6 +28,7 @@ from pathlib import Path
 from typing import Sequence
 
 import yaml
+from pydantic import ValidationError
 
 from ossie import OssieDialect, OssieSemanticModel
 from ossie._loading import UniqueKeyLoader
@@ -45,6 +46,9 @@ _ISSUE_REASON: dict[ConverterIssueType, str] = {
         "so the relationship cannot be reconstructed on import"
     ),
     ConverterIssueType.NATURAL_ENTITY_DROPPED: "Ossie has no natural-key entity type",
+    ConverterIssueType.RELATIONSHIP_CARDINALITY_CHANGED: (
+        "the exported entity types imply a different join cardinality on reimport, which can change query paths"
+    ),
     ConverterIssueType.RELATIONSHIP_ENTITY_MISMATCH: (
         "the two fields export under different entity names, so MetricFlow cannot join them by name"
     ),
@@ -64,6 +68,9 @@ _ISSUE_REASON: dict[ConverterIssueType, str] = {
     ConverterIssueType.CONSTANT_METRIC_SEMANTIC_MODEL_LOSS: (
         "its expression is a constant such as SUM(1), which has no column to say which semantic model it "
         "counts; with more than one dataset, converting it back to dbt will refuse it"
+    ),
+    ConverterIssueType.COMPOSITE_RELATIONSHIP_LOSS: (
+        "exporting columns as separate entities cannot preserve a multi-column join as one relationship"
     ),
     ConverterIssueType.ROW_COUNT_METRIC_DROPPED: (
         "a row count or constant aggregate (COUNT(*), SUM(1), ...) did not identify exactly one dataset "
@@ -91,6 +98,10 @@ _ISSUE_REASON: dict[ConverterIssueType, str] = {
         "more than one DBT nonportable_extensions entry carried meta, so only the first "
         "was restored to config.meta"
     ),
+    ConverterIssueType.IMPLICIT_ENTITY_RELATIONSHIP: (
+        "reimport infers single-column joins that the Ossie model does not declare. "
+        "Give unrelated keys distinct logical names to prevent extra joins"
+    ),
     ConverterIssueType.TIME_SPINE_LOSS: (
         "the Ossie model carries no DBT time spine, so the manifest has none and MetricFlow cannot load it; "
         "add a time spine to the project configuration"
@@ -98,6 +109,10 @@ _ISSUE_REASON: dict[ConverterIssueType, str] = {
     ConverterIssueType.AGG_TIME_DIMENSION_LOSS: (
         "no single aggregation time dimension could be carried across, and the converter does not guess one, "
         "so MetricFlow cannot tell which time dimension the metric aggregates on"
+    ),
+    ConverterIssueType.FILTER_DIMENSION_NAME_CONFLICT: (
+        "MetricFlow reads a dimension name in the filter as a time grain. "
+        "Use a distinct dimension name such as fiscal_year instead of year"
     ),
     ConverterIssueType.FILTER_GROUP_SEMANTICS_LOSS: (
         "a CASE condition on a related dataset became a MetricFlow filter, which is applied before aggregation: "
@@ -111,6 +126,7 @@ _DROPPED_ISSUE_TYPES = {
     ConverterIssueType.PRIVATE_METRIC_DROPPED,
     ConverterIssueType.NATURAL_ENTITY_DROPPED,
     ConverterIssueType.ROW_COUNT_METRIC_DROPPED,
+    ConverterIssueType.FILTER_DIMENSION_NAME_CONFLICT,
     ConverterIssueType.AMBIGUOUS_REFERENCE_METRIC_DROPPED,
     ConverterIssueType.UNSUPPORTED_FIELD_EXPRESSION,
     ConverterIssueType.UNSUPPORTED_METRIC_EXPRESSION,
@@ -144,12 +160,29 @@ def _cmd_ossie_to_msi(args: argparse.Namespace) -> None:
 
     try:
         raw = yaml.load(input_path.read_text(encoding="utf-8-sig"), Loader=UniqueKeyLoader)
-    except yaml.YAMLError as exc:
+    except (OSError, UnicodeError) as exc:
+        print(f"Error: cannot read {input_path}: {exc}", file=sys.stderr)
+        raise SystemExit(1) from exc
+    except (KeyError, AttributeError, IndexError) as exc:
+        # PyYAML can raise these for malformed boolean, timestamp, or numeric tags.
+        print(f"Error: {input_path}: not valid Ossie YAML: invalid tagged scalar", file=sys.stderr)
+        raise SystemExit(1) from exc
+    except (yaml.YAMLError, ValueError) as exc:
         print(f"Error: {input_path}: not valid Ossie YAML: {exc}", file=sys.stderr)
         raise SystemExit(1) from exc
     document = OssieSemanticModel.model_validate(raw, by_alias=True, by_name=False)
-    result = OssieToMSIConverter(dialect=OssieDialect(args.dialect)).convert(document)
+    try:
+        result = OssieToMSIConverter(dialect=OssieDialect(args.dialect)).convert(document)
+    except ValueError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        raise SystemExit(1) from exc
     _print_issues(result.issues)
+
+    if args.strict_primary_entity and any(
+        issue.issue_type == ConverterIssueType.MISSING_PRIMARY_ENTITY for issue in result.issues
+    ):
+        print("Error: --strict-primary-entity prevented writing the manifest.", file=sys.stderr)
+        raise SystemExit(1)
 
     # PydanticSemanticManifest subclasses pydantic.v1.BaseModel, whose JSON
     # serializer is .json(), not the pydantic v2 .model_dump_json().
@@ -182,11 +215,34 @@ def main() -> None:
         help="preferred expression dialect for the target warehouse (default: ANSI_SQL)",
     )
 
+    ossie_to_msi.add_argument(
+        "--strict-primary-entity", action="store_true",
+        help="exit with status 1 before writing the manifest on MISSING_PRIMARY_ENTITY",
+    )
+
     args = parser.parse_args()
     if args.command == "msi-to-ossie":
         _cmd_msi_to_ossie(args)
     elif args.command == "ossie-to-msi":
-        _cmd_ossie_to_msi(args)
+        try:
+            _cmd_ossie_to_msi(args)
+        except ValidationError as exc:
+            if exc.title != OssieSemanticModel.__name__:
+                raise
+            errors = exc.errors(include_input=False, include_url=False)
+            loc, message = errors[0]["loc"], errors[0]["msg"]
+            # A source union error includes a Pydantic branch name, not a document key.
+            if len(loc) > 3 and loc[0] == "datasets" and loc[2] == "source":
+                for error in errors:
+                    detail = error["loc"]
+                    if detail[:3] == loc[:3] and len(detail) > 4:
+                        loc, message = loc[:3] + detail[4:], error["msg"]
+                        break
+                else:
+                    loc, message = loc[:3], "expected a non-empty string or a table source"
+            path = ".".join(map(str, loc)) or "document"
+            print(f"Error: {args.input}: {path}: {message}", file=sys.stderr)
+            raise SystemExit(1) from exc
 
 
 if __name__ == "__main__":

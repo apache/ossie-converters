@@ -37,6 +37,8 @@ from tests.utils import problems_snapshot
 def ctx() -> ExportContext:
     ctx = ExportContext()
     ctx._set_dialects(None, "duckdb")
+    ctx.ossie_namespace.add_field("bar", "qux")
+    ctx.ossie_namespace.add_field("baz", "qoz")
     ctx.hex_ids.set_for_dataset("bar", "bar")
     ctx.hex_ids.set_for_dataset("baz", "baz")
     ctx.hex_ids.set_for_field("bar", "qux", "qux_id")
@@ -105,6 +107,8 @@ def test_analysis(ctx: ExportContext) -> None:
 def test_converts_unused_relationship_once() -> None:
     ctx = ExportContext()
     ctx._set_dialects(None, "duckdb")
+    ctx.ossie_namespace.add_field("bar", "qux")
+    ctx.ossie_namespace.add_field("baz", "qoz")
     ctx.hex_ids.set_for_dataset("bar", "bar")
     ctx.hex_ids.set_for_dataset("baz", "baz")
     ctx.hex_ids.set_for_field("bar", "qux", "qux")
@@ -231,6 +235,8 @@ def test_reports_missing_target_model(ctx: ExportContext) -> None:
 
 
 def test_composite_join(ctx: ExportContext) -> None:
+    ctx.ossie_namespace.add_field("bar", "tenant")
+    ctx.ossie_namespace.add_field("baz", "tenant")
     ctx.hex_ids.set_for_field("bar", "tenant", "tenant_id")
     ctx.hex_ids.set_for_field("baz", "tenant", "account_id")
     foo = Quick.relationship("foo", "bar", "baz", ["qux", "tenant"], ["qoz", "tenant"])
@@ -240,4 +246,16 @@ def test_composite_join(ctx: ExportContext) -> None:
     assert result is not None
     assert result[0][0].join_sql == snapshot(
         "${qux_id} = ${foo.qoz_id} AND ${tenant_id} = ${foo.account_id}"
+    )
+
+
+def test_ambiguous_join_field(ctx: ExportContext) -> None:
+    ctx.ossie_namespace.add_field("baz", "Qoz")
+    foo = Quick.relationship("foo", "bar", "baz", ["qux"], ["QOZ"])
+
+    analysis = analyze_ossie_relationship(foo, ctx=ctx)
+
+    assert analysis is None
+    assert problems_snapshot(ctx.problems) == snapshot(
+        "[ERROR] Ambiguous field reference: baz.QOZ"
     )

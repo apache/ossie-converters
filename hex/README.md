@@ -172,7 +172,7 @@ export.
 | ------------------------- | ---------------------------------------------- | ------------------------------------------------------------------------ |
 | Container                 | Semantic model                                 | Semantic project                                                         |
 | Logical entity            | Dataset                                        | Model                                                                    |
-| Data source               | Dataset `source`                               | Model `base_sql_table` or `base_sql_query`                               |
+| Data source               | Dataset `source` (string; _object form not supported, dataset omitted_) | Model `base_sql_table` or `base_sql_query`              |
 | Primary key               | Dataset `primary_key` (simple, composite)      | _Not supported; translated to Dimension `unique: true`; drops composite_ |
 | Unique key                | Dataset `unique_keys` (simple, composite)      | Dimension `unique: true` (simple); _Composite not supported_             |
 | Row-level attribute       | Field                                          | Dimension                                                                |
@@ -185,6 +185,7 @@ export.
 | Display metadata          | Field / Metric `display_name`, `description`   | Model / Dimension / Measure / Relation `name`, `description`             |
 | Categorization            | Field `label`                                  | _Not supported._                                                         |
 | AI context                | `ai_context`                                   | _Not supported._                                                         |
+| Extended metadata         | `extended_metadata` (excluding `hidden`)       | _Not supported._                                                         |
 | Custom extension          | `nonportable_extensions`                            | _Not supported._                                                         |
 | Cross-dataset reference   | `dataset.field` qualifier                      | `${relation.dimension}` qualifier                                        |
 | Time role                 | Dimension `is_time`, temporal `datatype`       | Temporal `type`; _Additional time metadata not supported._               |

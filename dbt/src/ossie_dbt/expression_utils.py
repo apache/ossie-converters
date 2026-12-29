@@ -109,38 +109,90 @@ def replace_columns_in_sql(sql: str, replacements: dict[tuple[int, int], str]) -
     return "".join(segments)
 
 
-def postgres_weekday_sql(sql: str) -> str:
-    """Use PostgreSQL's ISO weekday part, including in portable date arithmetic."""
-    if "dayofweek" not in sql.lower():
+_POSTGRES_DATE_PARTS = {"DAYOFWEEK": "ISODOW", "DAYOFYEAR": "DOY"}
+
+
+def postgres_date_part_sql(sql: str) -> str:
+    """Translate portable date parts, including in portable date arithmetic."""
+    if "dayof" not in sql.lower():
         return sql
     try:
         tokens = sqlglot.tokenize(sql)
     except sqlglot.errors.TokenError:
         return sql
-    original = sql
     # Work backwards so that replacing a later part preserves earlier source positions.
     for i in reversed(range(len(tokens) - 3)):
         call, left, part, separator = tokens[i : i + 4]
-        if left.token_type != TokenType.L_PAREN or part.text.upper() != "DAYOFWEEK":
+        if left.token_type != TokenType.L_PAREN:
+            continue
+        unit = _POSTGRES_DATE_PARTS.get(part.text.upper())
+        if unit is None:
             continue
         if i and tokens[i - 1].token_type == TokenType.DOT:
             continue
         name = sql[call.start : call.end + 1].upper()
         if name == "EXTRACT" and part.token_type == TokenType.VAR and separator.token_type == TokenType.FROM:
-            replacement = "ISODOW"
+            replacement = unit
         elif name == "DATE_PART" and part.token_type == TokenType.STRING and separator.token_type == TokenType.COMMA:
-            replacement = "'isodow'"
+            replacement = f"'{unit.lower()}'"
         else:
             continue
         sql = sql[:part.start] + replacement + sql[part.end + 1:]
-    if sql != original and any(
-        original[sql_token.start:sql_token.end + 1].upper() in ("DATEADD", "DATEDIFF") and next_token.token_type == TokenType.L_PAREN
+    return sql
+
+
+_POSTGRES_EXTRACTION_CALLS = {"YEAR", "QUARTER", "MONTH", "DAY", "DAYOFYEAR", "HOUR", "MINUTE", "SECOND"}
+
+
+def postgres_extraction_sql(sql: str, original: str) -> str:
+    """Translate unqualified, single-argument extraction calls in portable SQL."""
+    if "(" not in sql:
+        return sql
+    try:
+        tokens = sqlglot.tokenize(sql)
+    except sqlglot.errors.TokenError:
+        return sql
+
+    # A comma in a nested call such as YEAR(COALESCE(d, fallback)) belongs
+    # to the inner call. Keep the original spelling outside the edited tokens.
+    stack: list[int | None] = []
+    edits = {}
+    for i, token in enumerate(tokens):
+        if token.token_type == TokenType.L_PAREN:
+            stack.append(i)
+        elif token.token_type == TokenType.COMMA and stack:
+            stack[-1] = None
+        elif token.token_type == TokenType.R_PAREN and stack:
+            left = stack.pop()
+            if not left or i == left + 1:
+                continue
+            if left >= 2 and tokens[left - 2].token_type == TokenType.DOT:
+                continue
+            call = tokens[left - 1]
+            name = sql[call.start:call.end + 1].upper()
+            if name not in _POSTGRES_EXTRACTION_CALLS:
+                continue
+            part = "DOY" if name == "DAYOFYEAR" else name
+            edits[call.start, call.end + 1] = "EXTRACT"
+            edits[tokens[left].start, tokens[left].end + 1] = f"({part} FROM "
+            if name == "SECOND":
+                # EXTRACT includes the fraction. An integer cast would round up.
+                edits[call.start, call.end + 1] = "FLOOR(EXTRACT"
+                edits[token.start, token.end + 1] = "))"
+
+    # Render unit-first arithmetic only after both date parts and direct
+    # calls are translated. Rendering first can turn DAYOFYEAR into DAY_OF_YEAR.
+    if not edits and sql == original:
+        return sql
+    rewritten = replace_columns_in_sql(sql, edits)
+    if any(
+        sql[sql_token.start:sql_token.end + 1].upper() in ("DATEADD", "DATEDIFF") and next_token.token_type == TokenType.L_PAREN
         for sql_token, next_token in zip(tokens, tokens[1:])
     ):
         # Parse unit-first date arithmetic with the portable reader before
         # the metric is read as PostgreSQL, where the unit looks like a column.
         try:
-            tree = sqlglot.parse_one(sql, read="snowflake")
+            tree = sqlglot.parse_one(rewritten, read="snowflake")
             for diff in reversed(list(tree.find_all(exp.DateDiff))):
                 replacement = _postgres_calendar_diff(diff)
                 if replacement is not diff:
@@ -151,7 +203,7 @@ def postgres_weekday_sql(sql: str) -> str:
             return tree.sql(dialect="postgres")
         except sqlglot.errors.SqlglotError:
             return original
-    return sql
+    return rewritten
 
 
 def _postgres_calendar_diff(diff: exp.DateDiff) -> exp.Expression:
@@ -416,6 +468,61 @@ def _is_scalar_expression(node: exp.Expression) -> bool:
 # SQLGlot's Snowflake reader understands Ossie's unit-first DATEADD and DATEDIFF.
 PORTABLE_SQL_READER = "snowflake"
 
+
+def postgres_datediff_sql(sql: str) -> str:
+    """Render portable DATEDIFF before the PostgreSQL reader can treat its unit as a column."""
+    if "datediff" not in sql.lower():
+        return sql
+    try:
+        tokens = sqlglot.tokenize(sql, read=PORTABLE_SQL_READER)
+    except sqlglot.errors.TokenError:
+        return sql
+
+    # Rewrite just the calls. Re-rendering the entire expression also changes
+    # surrounding divisions, quoted function names and unrelated date parts.
+    stack: list[list[int]] = []
+    spans = []
+    for i, token in enumerate(tokens):
+        if token.token_type == TokenType.L_PAREN:
+            stack.append([i])
+        elif token.token_type == TokenType.COMMA and stack:
+            stack[-1].append(i)
+        elif token.token_type == TokenType.R_PAREN and stack:
+            args = stack.pop()
+            if len(args) != 3:
+                continue
+            left, comma, _ = args
+            if not left or comma != left + 2 or (left >= 2 and tokens[left - 2].token_type == TokenType.DOT):
+                continue
+            name, unit = tokens[left - 1], tokens[left + 1]
+            if sql[name.start:name.end + 1].upper() != "DATEDIFF":
+                continue
+            if sql[unit.start:unit.end + 1].upper() not in {
+                "YEAR", "QUARTER", "MONTH", "WEEK", "DAY", "HOUR", "MINUTE", "SECOND"
+            }:
+                continue
+            spans.append((name.start, token.end + 1))
+
+    # An outer call includes its nested calls. Render it once, inside out.
+    replacements = {}
+    cursor = 0
+    for start, end in sorted(spans):
+        if start < cursor:
+            continue
+        try:
+            tree = sqlglot.parse_one(sql[start:end], read=PORTABLE_SQL_READER)
+        except sqlglot.errors.SqlglotError:
+            continue
+        if not isinstance(tree, exp.DateDiff):
+            continue
+        for diff in reversed(list(tree.find_all(exp.DateDiff))):
+            if diff is not tree:
+                diff.replace(_postgres_calendar_diff(diff))
+        replacements[start, end] = _postgres_calendar_diff(tree).sql(dialect="postgres")
+        cursor = end
+    return replace_columns_in_sql(sql, replacements)
+
+
 def _portable_tokens(sql: str) -> list[tuple[TokenType, str]]:
     tokens = sqlglot.tokenize(sql, read=PORTABLE_SQL_READER)
     parts = []
@@ -571,6 +678,11 @@ def _extract_agg_info(
     try:
         tree = sqlglot.parse_one(expression.strip(), read=dialect)
     except sqlglot.errors.SqlglotError:
+        return None
+
+    # A three-argument vendor DATEDIFF is ambiguous. Rendering PostgreSQL
+    # would silently use the end column as the unit and drop it from the SQL.
+    if dialect == "postgres" and any(diff.args.get("unit") is not None for diff in tree.find_all(exp.DateDiff)):
         return None
 
     if isinstance(tree, exp.Count):

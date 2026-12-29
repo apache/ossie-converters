@@ -128,7 +128,11 @@ public class PolarisExporter {
             if (expression.getExpression() == null) {
                 continue;
             }
-            if (!expression.getExpression().trim().equals(field.getName())) {
+            String sql = expression.getExpression().trim();
+            if ("ANSI_SQL".equals(expression.getDialect()) && sql.equals(PolarisImporter.quotedColumn(field.getName()))) {
+                continue;
+            }
+            if (!sql.equals(field.getName())) {
                 return true;
             }
         }

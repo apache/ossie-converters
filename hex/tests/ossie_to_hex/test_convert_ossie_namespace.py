@@ -26,8 +26,8 @@ from ossie_hex.ossie_to_hex.context import (
     RelationshipAssignment,
 )
 from ossie_hex.ossie_to_hex.convert_ossie_namespace import (
-    finalize_ossie_namespace,
-    initialize_ossie_namespace,
+    finalize_hex_namespace,
+    initialize_hex_namespace,
 )
 from tests.ossie_to_hex.utils import Quick
 
@@ -56,7 +56,7 @@ def test_initialize_disambiguates_dataset_ids_and_reports_collision(
         ],
     )
 
-    initialize_ossie_namespace(source, ctx=ctx)
+    initialize_hex_namespace(source, ctx=ctx)
 
     assert ctx.hex_ids.datasets == {"Sales": "sales_2", "sales": "sales"}
     assert [(p.code, p.severity, p.cause_path) for p in ctx.problems] == [
@@ -79,7 +79,7 @@ def test_initialize_stores_provisional_member_ids(ctx: ExportContext) -> None:
         relationships=[ORDERS_CUSTOMERS.model_copy(update={"name": "Amount"})],
     )
 
-    initialize_ossie_namespace(source, ctx=ctx)
+    initialize_hex_namespace(source, ctx=ctx)
 
     assert (
         ctx.hex_ids.fields[("orders", "amount")]
@@ -106,7 +106,7 @@ def test_initialize_reserves_suffixes_regardless_of_input_order(
         datasets=[ORDERS.model_copy(update={"name": name}) for name in names],
     )
 
-    initialize_ossie_namespace(source, ctx=ctx)
+    initialize_hex_namespace(source, ctx=ctx)
 
     assert ctx.hex_ids.datasets == {
         "Order ID": "order_id_3",
@@ -129,9 +129,9 @@ def test_finalize_skips_occupied_suffixes(ctx: ExportContext) -> None:
             )
         ],
     )
-    initialize_ossie_namespace(source, ctx=ctx)
+    initialize_hex_namespace(source, ctx=ctx)
 
-    finalize_ossie_namespace(source, ctx=ctx)
+    finalize_hex_namespace(source, ctx=ctx)
 
     assert ctx.hex_ids.for_field("orders", "Order ID") == "order_id_5"
     assert len(ctx.hex_ids.fields) == len(names)
@@ -154,9 +154,9 @@ def test_finalize_truncates_long_ids_to_make_room_for_suffix(
             )
         ],
     )
-    initialize_ossie_namespace(source, ctx=ctx)
+    initialize_hex_namespace(source, ctx=ctx)
 
-    finalize_ossie_namespace(source, ctx=ctx)
+    finalize_hex_namespace(source, ctx=ctx)
 
     assert ctx.hex_ids.fields == {
         ("orders", base): base,
@@ -176,13 +176,13 @@ def test_finalize_resolves_collisions_across_member_groups(ctx: ExportContext) -
         metrics=[TOTAL.model_copy(update={"name": "amount"})],
         relationships=[ORDERS_CUSTOMERS.model_copy(update={"name": "Amount"})],
     )
-    initialize_ossie_namespace(source, ctx=ctx)
+    initialize_hex_namespace(source, ctx=ctx)
     ctx.assignment.set_for_model_metric(ModelMetricAssignment("amount", "orders", None))
     ctx.assignment.set_for_relationship(
         RelationshipAssignment("Amount", "from_to", "orders", "customers")
     )
 
-    finalize_ossie_namespace(source, ctx=ctx)
+    finalize_hex_namespace(source, ctx=ctx)
 
     assert ctx.hex_ids.for_model_metric("amount") == "amount"
     assert ctx.hex_ids.for_field("orders", "Amount") == "amount_2"
@@ -195,13 +195,13 @@ def test_finalize_allows_same_member_id_in_different_models(ctx: ExportContext) 
         datasets=[ORDERS, CUSTOMERS],
         metrics=[TOTAL.model_copy(update={"name": "Total"}), TOTAL],
     )
-    initialize_ossie_namespace(source, ctx=ctx)
+    initialize_hex_namespace(source, ctx=ctx)
     ctx.assignment.set_for_model_metric(ModelMetricAssignment("Total", "orders", None))
     ctx.assignment.set_for_model_metric(
         ModelMetricAssignment("total", "customers", None)
     )
 
-    finalize_ossie_namespace(source, ctx=ctx)
+    finalize_hex_namespace(source, ctx=ctx)
 
     assert ctx.hex_ids.model_metrics == {"Total": "total", "total": "total"}
 
@@ -221,7 +221,7 @@ def test_finalize_avoids_collisions_in_every_relationship_placement(
         ],
         relationships=[ORDERS_CUSTOMERS.model_copy(update={"name": "shared"})],
     )
-    initialize_ossie_namespace(source, ctx=ctx)
+    initialize_hex_namespace(source, ctx=ctx)
     ctx.assignment.set_for_relationship(
         RelationshipAssignment("shared", "from_to", "orders", "customers")
     )
@@ -229,7 +229,7 @@ def test_finalize_avoids_collisions_in_every_relationship_placement(
         RelationshipAssignment("shared", "to_from", "customers", "orders")
     )
 
-    finalize_ossie_namespace(source, ctx=ctx)
+    finalize_hex_namespace(source, ctx=ctx)
 
     assert ctx.hex_ids.for_relationship("shared") == "shared_3"
 
@@ -241,9 +241,9 @@ def test_finalize_retains_ids_for_unassigned_members(ctx: ExportContext) -> None
         metrics=[TOTAL.model_copy(update={"name": "amount"})],
         relationships=[ORDERS_CUSTOMERS.model_copy(update={"name": "amount"})],
     )
-    initialize_ossie_namespace(source, ctx=ctx)
+    initialize_hex_namespace(source, ctx=ctx)
 
-    finalize_ossie_namespace(source, ctx=ctx)
+    finalize_hex_namespace(source, ctx=ctx)
 
     assert ctx.hex_ids.model_metrics == {"amount": "amount"}
     assert ctx.hex_ids.relationships == {"amount": "amount"}
@@ -255,8 +255,8 @@ def test_namespace_handles_absent_member_collections(ctx: ExportContext) -> None
         datasets=[ORDERS.model_copy(update={"fields": None})],
     )
 
-    initialize_ossie_namespace(source, ctx=ctx)
-    finalize_ossie_namespace(source, ctx=ctx)
+    initialize_hex_namespace(source, ctx=ctx)
+    finalize_hex_namespace(source, ctx=ctx)
 
     assert ctx.hex_ids.datasets == {"orders": "orders"}
     assert not ctx.problems
@@ -278,8 +278,8 @@ def test_namespace_preserves_source_keys_and_metadata(ctx: ExportContext) -> Non
     )
     before = source.model_dump()
 
-    initialize_ossie_namespace(source, ctx=ctx)
-    finalize_ossie_namespace(source, ctx=ctx)
+    initialize_hex_namespace(source, ctx=ctx)
+    finalize_hex_namespace(source, ctx=ctx)
 
     assert source.model_dump() == before
 
@@ -301,7 +301,7 @@ def test_initialize_reports_parent_and_child_name_errors_and_continues(
     )
     before = source.model_dump()
 
-    initialize_ossie_namespace(source, ctx=ctx)
+    initialize_hex_namespace(source, ctx=ctx)
 
     assert ctx.hex_ids.datasets == {"orders": "orders"}
     assert [p.cause_path for p in ctx.problems if p.severity == "error"] == [
@@ -331,7 +331,7 @@ def test_initialize_reports_duplicates_and_keeps_their_mappings(
     )
     before = source.model_dump()
 
-    initialize_ossie_namespace(source, ctx=ctx)
+    initialize_hex_namespace(source, ctx=ctx)
 
     assert (
         ctx.hex_ids.for_dataset("dupe"),
@@ -351,9 +351,9 @@ def test_finalize_assigns_one_suffixed_mapping_for_duplicate_names(
         name="sales",
         datasets=[ORDERS.model_copy(update={"fields": [duplicate, duplicate, AMOUNT]})],
     )
-    initialize_ossie_namespace(source, ctx=ctx)
+    initialize_hex_namespace(source, ctx=ctx)
 
-    finalize_ossie_namespace(source, ctx=ctx)
+    finalize_hex_namespace(source, ctx=ctx)
 
     assert ctx.hex_ids.fields == {
         ("orders", "Amount"): "amount_2",
@@ -377,11 +377,11 @@ def test_finalize_reports_allocation_failure_and_preserves_source(
         ],
     )
     before = source.model_dump()
-    initialize_ossie_namespace(source, ctx=ctx)
+    initialize_hex_namespace(source, ctx=ctx)
     module = importlib.import_module("ossie_hex.ossie_to_hex.convert_ossie_namespace")
     monkeypatch.setattr(module, "convert_ossie_name", lambda name, *, ctx: None)
 
-    finalize_ossie_namespace(source, ctx=ctx)
+    finalize_hex_namespace(source, ctx=ctx)
 
     assert ctx.hex_ids.fields == {("orders", "amount"): "amount"}
     assert [(p.code, p.severity, p.cause_path) for p in ctx.problems] == [

@@ -116,6 +116,132 @@ def test_emitted_sql_matches_dax_results(dax, value, expected):
         connection.close()
 
 
+# --- & and CONCATENATE over text that may be BLANK ----------------------------
+#
+# DAX reads a BLANK operand as "", and the result is BLANK only when every operand is:
+# Power BI (2026-12-18) gives BLANK() & "x" = "x", CONCATENATE(BLANK(), "x") = "x" and
+# BLANK() & BLANK() = BLANK (ISBLANK True, not ""). The expected values below are DAX's
+# results for the rows of the two nullable columns; None is BLANK.
+
+NULLABLE_PAIR = {
+    "Left": RowColumn("l", None, "text"),
+    "Right": RowColumn("r", None, "text"),
+    "Day": RowColumn("d", None, "date", nullable=False),
+}
+PAIR_ROWS = [("a", None), (None, "b"), (None, None), ("", None), ("a", "b")]
+
+
+def _pair_values(sql):
+    """Run a translated expression over the PAIR_ROWS table in SQLite, in row order."""
+    connection = sqlite3.connect(":memory:")
+    try:
+        connection.execute("CREATE TABLE Pairs (l TEXT, r TEXT)")
+        connection.executemany("INSERT INTO Pairs VALUES (?, ?)", PAIR_ROWS)
+        result = connection.execute(f"SELECT {sql} FROM Pairs ORDER BY rowid")
+        return [row[0] for row in result]
+    finally:
+        connection.close()
+
+
+@pytest.mark.parametrize(
+    ("dax", "sql"),
+    [
+        ('[Left] & " x"', "CONCAT(COALESCE(l, ''), ' x')"),
+        ('CONCATENATE([Left], "!")', "CONCAT(COALESCE(l, ''), '!')"),
+        ("[First] & [Last]", "CONCAT(first_name, COALESCE(last_name, ''))"),
+        ("[Left] & [Right]",
+         "CASE WHEN l IS NULL AND r IS NULL THEN NULL "
+         "ELSE CONCAT(COALESCE(l, ''), COALESCE(r, '')) END"),
+        ("[Left] & BLANK()", "CASE WHEN l IS NULL THEN NULL ELSE CONCAT(COALESCE(l, ''), '') END"),
+        ('BLANK() & "x"', "CONCAT('', 'x')"),
+        ("BLANK() & BLANK()", "NULL"),
+        # A chain: the inner CONCAT is never BLANK, so the outer one needs no guard.
+        ('[Left] & "-" & [Right]',
+         "CONCAT(CONCAT(COALESCE(l, ''), '-'), COALESCE(r, ''))"),
+        ("[Left] & [Right] & [Left]",
+         "CASE WHEN CASE WHEN l IS NULL AND r IS NULL THEN NULL "
+         "ELSE CONCAT(COALESCE(l, ''), COALESCE(r, '')) END IS NULL AND l IS NULL "
+         "THEN NULL ELSE CONCAT(COALESCE(CASE WHEN l IS NULL AND r IS NULL THEN NULL "
+         "ELSE CONCAT(COALESCE(l, ''), COALESCE(r, '')) END, ''), COALESCE(l, '')) END"),
+    ],
+)
+def test_nullable_concatenation_translations(dax, sql):
+    columns = {**COLUMNS, **NULLABLE_PAIR}
+    assert column(dax, columns) == (sql, None)
+    for dialect in (None, "databricks", "snowflake", "bigquery", "postgres", "duckdb"):
+        sqlglot.parse_one(sql, read=dialect)
+
+
+@pytest.mark.parametrize(
+    ("dax", "expected"),
+    [
+        ("[Left] & [Right]", ["a", "b", None, "", "ab"]),
+        ("CONCATENATE([Left], [Right])", ["a", "b", None, "", "ab"]),
+        ("[Left] & BLANK()", ["a", None, None, "", "a"]),
+        ("BLANK() & [Right]", [None, "b", None, None, "b"]),
+        ('[Left] & "-" & [Right]', ["a-", "-b", "-", "-", "a-b"]),
+        # Left to right: ((Left & Right) & Left).
+        ("[Left] & [Right] & [Left]", ["aa", "b", None, "", "aba"]),
+        ("[Left] & BLANK() & BLANK()", ["a", None, None, "", "a"]),
+        # DAX: (BLANK & BLANK) & "x" is BLANK & "x", which is "x".
+        ("BLANK() & BLANK() & [Right]", [None, "b", None, None, "b"]),
+    ],
+)
+def test_nullable_concatenation_matches_dax_in_sqlite(dax, expected):
+    sql, reason = translate_column(dax, "Pairs", NULLABLE_PAIR)
+    assert reason is None, reason
+    assert _pair_values(sql) == expected
+
+
+def test_a_blank_and_a_text_literal_concatenate_to_the_literal():
+    sql, reason = translate_column('(BLANK() & BLANK()) & "x"', "Pairs", NULLABLE_PAIR)
+    assert reason is None, reason
+    assert _pair_values(sql) == ["x"] * len(PAIR_ROWS)
+
+
+def test_nullable_concatenation_matches_dax_in_duckdb():
+    # DuckDB is not a dependency of the converter: the check runs where it is installed.
+    duckdb = pytest.importorskip("duckdb")
+    sql, reason = translate_column("[Left] & [Right] & [Left]", "Pairs", NULLABLE_PAIR)
+    assert reason is None, reason
+    connection = duckdb.connect()
+    try:
+        connection.execute("CREATE TABLE Pairs (l VARCHAR, r VARCHAR)")
+        connection.executemany("INSERT INTO Pairs VALUES (?, ?)", PAIR_ROWS)
+        result = connection.execute(f"SELECT {sql} FROM Pairs ORDER BY rowid").fetchall()
+    finally:
+        connection.close()
+    assert [row[0] for row in result] == ["aa", "b", None, "", "aba"]
+
+
+@pytest.mark.parametrize(
+    ("dax", "reason"),
+    [
+        ('[Visits] & "x"', "& of a number value is a later tier"),
+        ('CONCATENATE([Visits], "x")', "CONCATENATE of a number value is a later tier"),
+        ('[Day] & "x"', "& of a date value is a later tier"),
+    ],
+)
+def test_concatenation_of_numbers_and_dates_stays_refused(dax, reason):
+    sql, why = column(dax, {**COLUMNS, **NULLABLE_PAIR})
+    assert sql is None
+    assert reason in why, why
+
+
+def test_a_long_nullable_concatenation_is_refused_by_size_not_by_crashing():
+    # Each guard repeats its nullable operands, so the SQL doubles with every operand;
+    # past the size limit the expression is refused, and the whole import is not lost.
+    sql, reason = translate_column(" & ".join(["[Left]"] * 30), "Pairs", NULLABLE_PAIR)
+    assert sql is None
+    assert "too large" in reason
+
+
+def test_a_long_non_nullable_concatenation_translates():
+    sql, reason = column(" & ".join(["[First]"] * 30))
+    assert reason is None, reason
+    assert sql.count("first_name") == 30
+
+
 # A reserved source column is quoted, then SQLite reads the column. Unquoted, `Null`
 # is the NULL literal (`COALESCE(Null, 0) + 1` is 1, not 11), `Current_Date` is today's
 # date, and `select` is a syntax error. `row` is a grammar non-reserved word SQLite
@@ -151,6 +277,51 @@ def test_calculated_column_reserved_names_evaluate_as_the_column(
         connection.close()
 
 
+# --- source columns whose names need quotes ----------------------------------------
+
+# The source name is quoted by sql_identifier, as a measure's field is, so the expression
+# reads the physical column under its exact spelling. Each row is a name the quoting must
+# get right: spaces, a case-only difference from the DAX reference, a source that differs
+# from the column name, and a double quote inside the name.
+@pytest.mark.parametrize(
+    ("name", "source", "dax", "sql", "stored", "expected"),
+    [
+        ("Net Amount", "Net Amount", "[Net Amount] * 2", '"Net Amount" * 2', 10, 20),
+        ("Net Amount", "Net Amount", "[NET AMOUNT] * 2", '"Net Amount" * 2', 10, 20),
+        ("Net Amount", "net amt", "[Net Amount] * 2", '"net amt" * 2', 10, 20),
+        ('Net "Amount"', 'Net "Amount"', '[Net "Amount"] * 2', '"Net ""Amount""" * 2', 10, 20),
+        ("order date", "order date", "[order date]", '"order date"', 10, 10),
+    ],
+    ids=["spaces", "case-only", "source-differs", "double-quote", "order-date"],
+)
+def test_a_source_column_whose_name_needs_quotes_is_quoted(
+    name, source, dax, sql, stored, expected
+):
+    columns = {name: RowColumn(source, None, "number")}
+    translated, reason = translate_column(dax, "Sales", columns)
+    assert reason is None, reason
+    assert translated == sql
+    physical = '"' + source.replace('"', '""') + '"'
+    connection = sqlite3.connect(":memory:")
+    try:
+        connection.execute(f'CREATE TABLE "Sales" ({physical} INTEGER)')
+        connection.execute(f'INSERT INTO "Sales" ({physical}) VALUES (?)', (stored,))
+        value = connection.execute(f'SELECT {translated} FROM "Sales"').fetchone()[0]
+        assert value == expected
+    finally:
+        connection.close()
+
+
+# A source name that SQL text cannot carry is refused, each condition on its own: an empty
+# name is no column at all, and a NUL character ends the SQL text in every engine's driver.
+@pytest.mark.parametrize("source", ["", "Net\x00Amount"], ids=["empty", "nul-character"])
+def test_a_source_name_sql_text_cannot_carry_is_refused(source):
+    columns = {"Net Amount": RowColumn(source, None, "number")}
+    sql, reason = translate_column("[Net Amount] * 2", "Sales", columns)
+    assert sql is None
+    assert "SQL text cannot carry" in reason
+
+
 # --- refusals -------------------------------------------------------------------
 
 
@@ -158,7 +329,6 @@ def test_calculated_column_reserved_names_evaluate_as_the_column(
     ("dax", "reason"),
     [
         ("LEFT([Last], 2)", "LEFT of a value that may be BLANK"),
-        ('[First] & [Last]', "& of a value that may be BLANK"),
         ("LEFT([Visits], 2)", "LEFT of a number value is a later tier"),
         ("LEFT([First], -1)", "integer literal counts and positions (at least 0)"),
         ("LEFT([First], [Visits])", "integer literal counts and positions"),
@@ -167,7 +337,6 @@ def test_calculated_column_reserved_names_evaluate_as_the_column(
         ("SUM(Customers[Visits])", "SUM in a calculated column ranges over the whole table"),
         ("Orders[Amount]", "column of another table"),
         ("[Joined]", "has a type that is a later tier"),
-        ("[Odd Name]", "needs SQL quoting"),
         ("[Nope]", "[Nope] is not a column of 'Customers'"),
         ("TRIM([First])", "DAX TRIM also collapses inner runs of spaces"),
         ('EXACT([First], "a")', "DAX EXACT is case-sensitive"),
@@ -307,6 +476,7 @@ def _build(bim, translate_dax):
 def _field(document, dataset, name):
     table = next(d for d in document["datasets"] if d["name"] == dataset)
     return next(f for f in table["fields"] if f["name"] == name)
+
 
 
 def _dialects(element):
@@ -484,6 +654,49 @@ def test_round_trip_with_translation_is_unchanged(bim):
         {"name": "CodeStart", "type": "calculated", "dataType": "string",
          "expression": "LEFT([Code], 2)"},
     )
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        plain = convert_ossie_to_semantic_model(dump_yaml(build_ossie_document(model)))
+        translated = convert_ossie_to_semantic_model(
+            dump_yaml(build_ossie_document(model, translate_dax=True))
+        )
+    assert translated == plain
+
+
+def _with_spaced_column(bim):
+    """Sales with a data column whose source name has a space, and a calculated column on it."""
+    return _with_columns(
+        bim,
+        {"name": "Net Amount", "dataType": "double", "sourceColumn": "net amt"},
+        {"name": "Double Net", "type": "calculated", "dataType": "double",
+         "expression": "[Net Amount] * 2"},
+    )
+
+
+def test_a_spaced_source_column_translates_through_the_import(bim):
+    document = _build(_with_spaced_column(bim), translate_dax=True)
+    assert _sql(_field(document, "Sales", "Double Net")) == '"net amt" * 2'
+    assert _sql(_field(document, "Sales", "Net Amount")) == '"net amt"'
+
+
+def test_a_measure_and_a_calculated_column_quote_the_same_spaced_name():
+    # A measure reads the field by its model name, as a calculated column reads its source
+    # column. Where the metric sits (model level or dataset-scoped) is not decided here.
+    fields = {"Net Amount", "Double Net"}
+
+    def resolve(table, column):
+        return ("Sales", column, "double") if table == "Sales" and column in fields else None
+
+    assert translate_measure("SUM('Sales'[Net Amount])", resolve) == (
+        'SUM(Sales."Net Amount")', None)
+    assert translate_measure("SUM('Sales'[Double Net])", resolve) == (
+        'SUM(Sales."Double Net")', None)
+
+
+def test_round_trip_with_a_spaced_source_column_is_unchanged(bim):
+    # Calculated columns only: export may place a measure elsewhere in the table when it
+    # is translated (dataset-scoped metrics), which is not what this test is about.
+    model = _with_spaced_column(bim)
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         plain = convert_ossie_to_semantic_model(dump_yaml(build_ossie_document(model)))

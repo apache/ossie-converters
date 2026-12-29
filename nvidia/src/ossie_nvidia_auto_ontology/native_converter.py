@@ -106,6 +106,19 @@ _SQL_RESERVED_NAMES = frozenset(
         "with",
     }
 )
+# Physical names come from the catalog. Quoting them must not change the
+# separate rules for generating logical field and dataset names.
+_COLUMN_KEYWORDS = _SQL_RESERVED_NAMES | _SQL_LITERAL_NAMES | frozenset(
+    """
+    all array asc asymmetric both by cast check collate column constraint
+    current_catalog current_date current_role current_schema current_time
+    current_timestamp current_user default delete end exists foreign full
+    group is lateral leading left limit localtime localtimestamp natural
+    offset only order primary references right session_user some symmetric
+    system_user table to trailing unique user values window
+    """.split()
+)
+
 # sqlglot's default parser first, since it is closest to ANSI, then the
 # dialects Auto Ontology connections commonly report.
 _SQL_DIALECTS = (
@@ -379,7 +392,7 @@ def convert_ossie_to_auto_ontology(
                 )
             field_names.add(field_name)
             expressions = _normalize_expressions(field.get("expression"), field_name)
-            selected = _pick_expression(expressions, field_name)
+            selected = _pick_expression(expressions, field_name)["expression"]
             field_sql[name][field_name] = selected
             source_column = _passthrough_source_column(
                 field, selected, name, str(context["source"]["table"])
@@ -409,8 +422,11 @@ def convert_ossie_to_auto_ontology(
             raise AutoOntologyConversionError(f"Duplicate metric name {name!r}")
         metric_names.add(name)
         expressions = _normalize_expressions(metric.get("expression"), name)
-        selected = _pick_expression(expressions, name)
+        preferred = _pick_expression(expressions, name)
+        selected = preferred["expression"]
         refs = _metric_table_refs(metric, selected, datasets)
+        if preferred["dialect"] == "OSSIE_SQL_2026":
+            selected = _expand_metric_agg(selected, name, refs, datasets)
         physical = _substitute_field_refs(
             selected, None, refs, datasets, field_sql
         )
@@ -443,6 +459,11 @@ def convert_ossie_to_auto_ontology(
             "represents": [table_ids[name]],
             "columns_attributes": [],
         }
+        # Auto Ontology clears fallback status when a description is edited.
+        if term["description"] == (preserved_term.get("description") or ""):
+            for key in ("generation_status", "generation_note"):
+                if key in preserved_term:
+                    term[key] = preserved_term[key]
         for field, source_column in context["simple_fields"]:
             field_name = str(field["name"])
             preserved_attr = preserved["column_attributes"].get(
@@ -521,6 +542,19 @@ def convert_ossie_to_auto_ontology(
                         "column_id": column_ids[(from_name, source_name)],
                     }
                 )
+
+    if not native:
+        # On a fresh export each relationship produced one join, in order.
+        # Generate SQL from the same choices as the catalog, keeping all FKs.
+        # SQL joins datasets, so two that read one table each keep their own.
+        # A pair keeps the place it was first declared in: SQL generation uses
+        # the first relationship that links a dataset.
+        dataset_pairs = [(str(r["from"]), str(r["to"])) for r in relationships]
+        relationships = [
+            relationships[i] for i in _join_indices(joins, dataset_pairs)
+        ]
+    catalog_joins = _join_indices(joins, map(_join_table_pair, joins))
+    joins = [joins[i] for i in sorted(catalog_joins)]
 
     sql_groups: dict[str, list[dict[str, Any]]] = {key: [] for key in _SQL_GROUPS}
     for name, context in datasets.items():
@@ -647,7 +681,6 @@ def convert_ossie_to_auto_ontology(
             }
         )
 
-    joins = _one_join_per_table_pair(joins)
     if native:
         foreign_keys, joins, semantic_fks = _reconcile_native_relationships(
             native,
@@ -2188,7 +2221,7 @@ def _field_columns(
         try:
             expression = _pick_expression(
                 _normalize_expressions(field.get("expression"), name), name
-            )
+            )["expression"]
         except AutoOntologyConversionError:
             continue
         # Keys and relationships name a column, so an SQL attribute that
@@ -2334,12 +2367,12 @@ def _normalize_expressions(value: Any, name: str) -> list[dict[str, str]]:
     return result
 
 
-def _pick_expression(expressions: list[dict[str, str]], name: str) -> str:
+def _pick_expression(expressions: list[dict[str, str]], name: str) -> dict[str, str]:
     for expression in expressions:
         if expression["dialect"].upper() == "ANSI_SQL":
-            return expression["expression"]
+            return expression
     if expressions:
-        return expressions[0]["expression"]
+        return expressions[0]
     raise AutoOntologyConversionError(f"{name!r} has no usable expression")
 
 
@@ -2507,6 +2540,71 @@ def _field_table_refs(
         sql=reference_sql,
     )
     return result
+
+
+def _agg_calls(tree: exp.Expression) -> Iterator[exp.Func]:
+    # Older SQLGlot versions parse AGG as an anonymous function.
+    for node in tree.find_all(exp.Func):
+        if isinstance(node, exp.Anonymous):
+            if node.name.upper() == "AGG" and not isinstance(node.parent, exp.Dot):
+                yield node
+        elif node.sql_name() == "AGG":
+            yield node
+
+
+def _expand_metric_agg(
+    sql: str, name: str, refs: list[str], datasets: Mapping[str, Any]
+) -> str:
+    """Resolve portable AGG calls before looking up fields and catalog columns."""
+    if "AGG" not in sql.upper():
+        return sql
+    tree = _parse_sql(sql)
+    if tree is None:
+        return sql
+    calls = list(_agg_calls(tree))
+    if not calls:
+        return sql
+    if len(refs) != 1:
+        raise AutoOntologyConversionError(
+            f"Metric {name!r} cannot expand AGG across multiple datasets"
+        )
+    owner = refs[0]
+    dataset = datasets[owner]["original"]
+    fields = {field["name"] for field in dataset.get("fields") or []}
+    for call in calls:
+        error = f"Metric {name!r} cannot expand {call.sql()}"
+        args = call.expressions if isinstance(call, exp.Anonymous) else [call.this]
+        if (
+            len(args) != 1
+            or not isinstance(args[0], exp.Column)
+            or args[0].table != owner
+            or args[0].db
+            or isinstance(call.parent, exp.Filter)
+        ):
+            raise AutoOntologyConversionError(error)
+        ref = args[0].name
+        matches = [
+            metric for metric in dataset.get("metrics") or []
+            if isinstance(metric, dict) and metric.get("name") == ref
+        ]
+        if len(matches) != 1 or ref in fields:
+            raise AutoOntologyConversionError(error)
+        expression = matches[0].get("expression")
+        body = expression.get("sql") if isinstance(expression, dict) else None
+        parsed = _parse_sql(body) if isinstance(body, str) else None
+        if parsed is None or parsed.find(exp.Query) or any(_agg_calls(parsed)):
+            raise AutoOntologyConversionError(error)
+        for column in parsed.find_all(exp.Column):
+            if _is_date_part_unit(column):
+                continue
+            if column.table or column.name not in fields:
+                raise AutoOntologyConversionError(error)
+            column.set("table", exp.to_identifier(owner))
+        if call is tree:
+            return parsed.sql()
+        # A metric may itself be an arithmetic expression.
+        call.replace(parsed if isinstance(parsed, exp.Func) else exp.Paren(this=parsed))
+    return tree.sql()
 
 
 def _metric_table_refs(
@@ -3039,8 +3137,8 @@ def _ossie_column_expression(column: str) -> dict[str, Any]:
     """Render one physical identifier, not a SQL expression or a name path."""
     if (
         not re.fullmatch(_BARE_COLUMN, column)
-        or column.casefold() in _SQL_RESERVED_NAMES
-        or column.casefold() in _SQL_LITERAL_NAMES
+        or column != column.lower()
+        or column in _COLUMN_KEYWORDS
     ):
         column = exp.to_identifier(column, quoted=True).sql()
     return _ossie_expression(column)
@@ -3359,8 +3457,13 @@ def _join_table_pair(join: Mapping[str, Any]) -> tuple[str, str]:
     )
 
 
-def _one_join_per_table_pair(joins: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Keep one generated join per source and target table.
+def _join_indices(
+    joins: list[dict[str, Any]], pairs: Iterable[tuple[str, str]]
+) -> list[int]:
+    """Select one generated join per pair of source and target.
+
+    *pairs* names the source and target of each join, and the result lists the
+    pairs in order of first appearance.
 
     Auto Ontology stores one join per pair of tables. Merging the columns of
     two relationships between the same tables would make one join that needs
@@ -3372,14 +3475,12 @@ def _one_join_per_table_pair(joins: list[dict[str, Any]]) -> list[dict[str, Any]
     ``_reconcile_native_relationships``.
     """
     best: dict[tuple[str, str], int] = {}
-    for index, join in enumerate(joins):
-        pair = _join_table_pair(join)
+    for index, (join, pair) in enumerate(zip(joins, pairs, strict=True)):
         if pair not in best or len(join["join_columns"]) > len(
             joins[best[pair]]["join_columns"]
         ):
             best[pair] = index
-    kept = set(best.values())
-    return [join for index, join in enumerate(joins) if index in kept]
+    return list(best.values())
 
 
 def _reconcile_native_relationships(

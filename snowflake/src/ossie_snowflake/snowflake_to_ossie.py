@@ -39,7 +39,7 @@ Usage:
 import warnings
 
 import yaml
-from sqlglot import exp, parse_one
+from sqlglot import exp, parse_one, tokenize
 from sqlglot.errors import ParseError, TokenError
 
 from ._common import (
@@ -172,8 +172,6 @@ def _convert_model(snowflake):
     used_metric_names = {m["name"] for m in metrics}
 
     datasets = []
-    # Snowflake scopes metrics to a table as well as to the model; Ossie has only
-    # model-level metrics, so a table's own metrics are lifted here.
     lifted_metrics = []
     for table in tables:
         dataset, table_metrics = _convert_table(table, used_metric_names)
@@ -206,6 +204,99 @@ def _convert_model(snowflake):
     return result
 
 
+def _split_table_counts(entries, table, fields):
+    """Keep counts whose arguments cannot identify their table at model scope."""
+    if not any("count" in str(entry.get("expr")).lower() for entry in entries):
+        return [], entries
+
+    # Collect sibling uses before splitting, regardless of declaration order.
+    counts = {}
+    referenced_by = {}
+    for entry in entries:
+        name = entry.get("name")
+        expr = entry.get("expr")
+        if not isinstance(name, str) or _is_blank(name) or not isinstance(expr, str) or not expr.strip():
+            continue
+        try:
+            tree = parse_one(expr, read="snowflake")
+        except (ParseError, TokenError, RecursionError):
+            continue  # The normal lifting path reports unparseable SQL.
+        for column in tree.find_all(exp.Column):
+            if (not column.table or column.table.upper() == table.upper()) and column.name.upper() != name.upper():
+                referenced_by[column.name.upper()] = name
+        # Each aggregate needs its own home dataset (Wide Table Section 5.2).
+        # A field in a FILTER or another aggregate cannot supply it.
+        if any(
+            count.find(exp.Column) is None and not count.find_ancestor(exp.Query, exp.Window)
+            for count in tree.find_all(exp.Count)
+        ):
+            counts[name] = tree
+
+    local, lifted = [], []
+    field_names = {str(field["name"]).upper() for field in fields}
+    for entry in entries:
+        name = entry.get("name")
+        if name not in counts:
+            lifted.append(entry)
+            continue
+
+        tree = counts[name]
+        reason = _count_scope_conflict(tree, name, table, field_names, referenced_by)
+        if reason:
+            warnings.warn(
+                f"[metric '{name}' on table '{table}'] keeping the metric at model scope because {reason}. "
+                "The count has no home dataset for wide table queries."
+            )
+            lifted.append(entry)
+            continue
+
+        # Rendering the tree can turn COUNT(*) FILTER into COUNT_IF and
+        # move the metric out of this dataset on the next import.
+        qualified = [col for col in tree.find_all(exp.Column) if col.table]
+        if qualified:
+            expr = _remove_count_qualifiers(entry["expr"], qualified)
+            if expr is None:
+                warnings.warn(f"[metric '{name}' on table '{table}'] cannot locate the table qualifier; keeping model scope")
+                lifted.append(entry)
+                continue
+            entry = {**entry, "expr": expr}
+        local.append(_convert_named_expr(entry, "metric"))
+    return local, lifted
+
+
+def _remove_count_qualifiers(expr, columns):
+    """Remove only the table and dot tokens, preserving literals, comments and spacing."""
+    starts = {col.this.meta.get("start") for col in columns}
+    tokens = tokenize(expr, read="snowflake")
+    pieces = []
+    offset = 0
+    for table, dot, field in zip(tokens, tokens[1:], tokens[2:]):
+        if field.start in starts and dot.text == ".":
+            pieces.extend((expr[offset:table.start], expr[table.end + 1:dot.start]))
+            offset = dot.end + 1
+            starts.remove(field.start)
+    if starts:
+        return None
+    pieces.append(expr[offset:])
+    return "".join(pieces)
+
+
+def _count_scope_conflict(tree, name, table, field_names, referenced_by):
+    """Explain why moving this count would break a name or a reference."""
+    if name.upper() in field_names:
+        return "the name conflicts with a field"
+    if name.upper() in referenced_by:
+        return f"metric '{referenced_by[name.upper()]}' references it"
+    if tree.find(exp.Query, exp.Window):
+        return "the expression also contains a query or window"
+    for column in tree.find_all(exp.Column):
+        if column.db or (column.table and column.table.upper() != table.upper()):
+            return f"'{column.sql()}' references another table"
+        if column.name.upper() not in field_names:
+            return f"'{column.sql()}' is not a declared field"
+    return None
+
+
 def _convert_table(table, used_metric_names=None):
     """Converts a Snowflake table dict to an Ossie dataset dict.
 
@@ -216,8 +307,7 @@ def _convert_table(table, used_metric_names=None):
             theirs. A name already in use is renamed, with the table name as a
             prefix, rather than left to collide once lifted.
 
-    Returns ``(dataset, table_metrics)``, where ``table_metrics`` are the table's
-    own metrics for the caller to lift to the model level.
+    Returns the dataset and the metrics still to lift to model scope.
     """
     if used_metric_names is None:
         used_metric_names = set()
@@ -289,6 +379,10 @@ def _convert_table(table, used_metric_names=None):
             f"Table '{name}': duplicate metric name(s): "
             f"{', '.join(sorted(duplicate_metric_names))}"
         )
+
+    local_metrics, metric_entries = _split_table_counts(metric_entries, name, fields)
+    if local_metrics:
+        result["metrics"] = local_metrics
 
     # Decided before qualification, because a sibling metric's own bare
     # self-references (see `_qualify_columns`) need the final name, not whatever
@@ -539,12 +633,11 @@ def _qualify_columns(expr, dataset, metric_name, sibling_renames=None):
     """Qualifies the bare column references in a lifted metric expression.
 
     A Snowflake table-level metric resolves against its own table, so ``SUM(amount)``
-    is unambiguous there. Ossie has only model-level metrics, where that same
-    expression names no table at all: it becomes ambiguous as soon as two datasets
-    share a column name, and it no longer records which dataset the metric came
-    from. The spec's reference form is ``dataset.field``
-    (``core-spec/expression_language.md``), so lifting a metric carries its table
-    into the expression.
+    is unambiguous there. At model scope the same expression names no table
+    at all. It becomes ambiguous as soon as two datasets share a column name,
+    and it no longer records which dataset the metric came from. The spec's
+    reference form is ``dataset.field`` (``core-spec/expression_language.md``),
+    so lifting a metric carries its table into the expression.
 
     A bare reference to another metric on the same table is different: once
     lifted, that name is a model-level metric, not a dataset field, so it is left

@@ -21,6 +21,7 @@ from ossie import OssieDialectExpression
 
 from ossie_hex.ossie import PORTABLE_OSSIE_DIALECT, OssieDialectName
 
+from ..ossie.namespace import AmbiguousReference
 from ..util.parse_sql import ParsedExpr, SQLGlotDialect, exp, parse_one
 from .context import ExportContext
 from .pick_ossie_dialect_expression import is_top_level_sql
@@ -44,7 +45,6 @@ def validate_ossie_field_dialect_expression(
 def validate_ossie_model_metric_dialect_expression(
     ossie_dialect_expression: OssieDialectExpression,
     *,
-    field_names: list[tuple[str, str]],
     ctx: ExportContext,
 ) -> bool:
     """Validate a dialect expression for a model-scoped metric.
@@ -55,18 +55,26 @@ def validate_ossie_model_metric_dialect_expression(
 
     Returns whether the expression is valid.
     """
-    valid = True
     parsed = parse_ossie_dialect_expression(ossie_dialect_expression, ctx=ctx)
-    if not parsed:
-        valid = False
-    else:
-        for identifier in parsed.expr.find_all(exp.Column):
-            pair = (identifier.table, identifier.name)
-            if pair not in field_names:
-                ctx.error(
-                    f"Field expression references field not in semantic model: {pair[0]}.{pair[1]}"
-                )
-                valid = False
+    if parsed is None:
+        return False
+
+    valid = True
+    for column in parsed.expr.find_all(exp.Column):
+        try:
+            pair = ctx.ossie_namespace.resolve_column(
+                column, dialect=ossie_dialect_expression.dialect
+            )
+        except AmbiguousReference as e:
+            ctx.error(str(e))
+            valid = False
+            continue
+        if pair is None:
+            reference = column.sql(dialect=parsed.dialect)
+            ctx.error(
+                f"Field expression references field not in semantic model: {reference}"
+            )
+            valid = False
     return valid
 
 

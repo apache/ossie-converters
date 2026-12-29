@@ -1186,6 +1186,8 @@ def _reverse_parts(doc: dict, m: dict, aliases: dict[str, str] | None = None,
     for n in reached | used:
         if not ds[n].get("source"):
             raise NotConvertible(f"dataset {n!r} has no source table")
+        if not isinstance(ds[n]["source"], str):
+            raise NotConvertible(f"Dataset {n!r} requires a source string for Atlan export")
     aliases = aliases or {}
     alias = {base: aliases.get(base, "m")}
     for i, r in enumerate(rels):

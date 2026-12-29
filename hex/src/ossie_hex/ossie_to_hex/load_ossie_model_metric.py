@@ -25,13 +25,12 @@ from .load_ossie_expression import load_ossie_model_metric_expression
 def load_ossie_model_metric(
     model_metric: OssieMetric,
     *,
-    field_names: list[tuple[str, str]],
     ctx: ExportContext,
 ) -> OssieMetric | None:
     with ctx.problem_scope(model_metric.name):
         with ctx.problem_scope("expression"):
             expression = load_ossie_model_metric_expression(
-                model_metric.expression, field_names=field_names, ctx=ctx
+                model_metric.expression, ctx=ctx
             )
         with ctx.problem_scope("datatype"):
             datatype = load_ossie_datatype(
