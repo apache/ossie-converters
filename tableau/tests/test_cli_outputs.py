@@ -126,3 +126,51 @@ def test_no_saved_username_is_empty(tmp_path):
     cli.main(["to-tds", str(_saved(tmp_path, "")), "-o", str(tmp_path / "o")])
     m = _user(tmp_path)
     assert m is None or (m.group(1) or m.group(2) or "") == ""
+
+
+@pytest.mark.parametrize("content, detail", [
+    (b"name: [", "YAML"),
+    (b"\xff", "utf-8"),
+    (b"", "model"),
+    (b"[]", "model"),
+    (b"version: 0.3.0.dev0\nname: sales\ndatasets: invalid", "datasets"),
+])
+def test_invalid_ossie_input_does_not_create_output(tmp_path, capsys, content, detail):
+    path = tmp_path / "model.yaml"
+    path.write_bytes(content)
+    out = tmp_path / "out"
+    with pytest.raises(SystemExit) as exc:
+        cli.main(["to-tds", str(path), "-o", str(out)])
+    assert exc.value.code == 2
+    error = capsys.readouterr().err
+    assert str(path) in error and detail in error
+    assert "Traceback" not in error
+    assert not out.exists()
+
+
+def test_invalid_relationship_reports_location_and_preserves_outputs(tmp_path, capsys):
+    path = _saved(tmp_path, "alice")
+    model = yaml.safe_load(path.read_text())
+    model["relationships"] = [{"name": "r", "from": "a", "to": "b", "from_columns": "id", "to_columns": ["id"]}]
+    path.write_text(yaml.safe_dump(model))
+    out = tmp_path / "out"
+    out.mkdir()
+    for name in ("m.tds", "m.tds.loss.json"):
+        (out / name).write_text("saved")
+    with pytest.raises(SystemExit) as exc:
+        cli.main(["to-tds", str(path), "-o", str(out)])
+    assert exc.value.code == 2
+    error = capsys.readouterr().err
+    assert str(path) in error and "relationships.0.from_columns" in error
+    assert "Traceback" not in error
+    assert {f.name: f.read_text() for f in out.iterdir()} == {"m.tds": "saved", "m.tds.loss.json": "saved"}
+
+
+def test_missing_ossie_input_reports_file_error(tmp_path, capsys):
+    path = tmp_path / "missing.yaml"
+    out = tmp_path / "out"
+    with pytest.raises(SystemExit) as exc:
+        cli.main(["to-tds", str(path), "-o", str(out)])
+    assert exc.value.code == 2
+    assert str(path) in capsys.readouterr().err
+    assert not out.exists()

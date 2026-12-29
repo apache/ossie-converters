@@ -52,6 +52,10 @@ uv run ossie-tableau to-tds model.ossie.yaml [--warehouse-type snowflake] \
 
 Add `--strict` (exit 1 on any `error`-severity loss) or `--strict-kinds k1,k2` (exit 1 on the listed kinds) to either command. The full list of kinds, categories, severities and remedies is in [docs/loss-catalog.md](docs/loss-catalog.md).
 
+If the Ossie file cannot be read or fails YAML or model validation, `to-tds`
+exits with status 2 before writing output. For model errors it reports the
+first failing path, such as `relationships.0.from_columns`.
+
 `convert` writes `<file>__<datasource>.ossie.yaml` plus a `.loss.json` per datasource (each loss has `kind`, `name`, `detail`, `category`, `severity`, `remedy`). `to-tds` writes `<model>.tds` plus `<model>.tds.loss.json`. The TDS contains no credentials; supply them when publishing.
 
 ## What converts

@@ -107,12 +107,25 @@ def main(argv: list[str] | None = None) -> int:
     _add_strict(t)
     args = ap.parse_args(argv)
     out = Path(args.out)
-    out.mkdir(parents=True, exist_ok=True)
     if args.cmd == "to-tds":
         import yaml
         from ossie.models import OssieSemanticModel
+        from pydantic import ValidationError
         from .tds_writer import UnsupportedSourceError, write_tds
-        doc = OssieSemanticModel.model_validate(yaml.safe_load(Path(args.ossie_yaml).read_text()))
+
+        path = Path(args.ossie_yaml)
+        try:
+            data = yaml.safe_load(path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeError) as error:
+            ap.error(f"{path}: {error}")
+        except yaml.YAMLError as error:
+            ap.error(f"{path}: invalid YAML: {error}")
+        try:
+            doc = OssieSemanticModel.model_validate(data)
+        except ValidationError as error:
+            first = error.errors(include_input=False, include_url=False)[0]
+            location = ".".join(map(str, first["loc"])) or "model"
+            ap.error(f"{path}: {location}: {first['msg']}")
         wh = WAREHOUSES[args.warehouse_type]
         saved = _saved_connection(doc, wh)
         server = args.server or saved.get("server", "") or wh.default_server
@@ -133,11 +146,13 @@ def main(argv: list[str] | None = None) -> int:
             res = write_tds(doc, conn)
         except UnsupportedSourceError as error:
             ap.error(str(error))
-        stem = _tds_stem(Path(args.ossie_yaml).name)
+        out.mkdir(parents=True, exist_ok=True)
+        stem = _tds_stem(path.name)
         (out / f"{stem}.tds").write_text(res.xml)
         (out / f"{stem}.tds.loss.json").write_text(json.dumps([dataclasses.asdict(x) for x in res.losses], indent=2))
         print(f"OK   {stem}.tds losses={len(res.losses)}")
         return _strict_exit(res.losses, args)
+    out.mkdir(parents=True, exist_ok=True)
     rc = 0
     all_losses: list[Loss] = []
     used: dict[str, str] = {}
