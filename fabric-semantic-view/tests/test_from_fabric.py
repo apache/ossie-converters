@@ -27,7 +27,9 @@ from ossie_fabric_semantic_view import (
     dump_yaml,
     fabric_to_ossie,
     load_yaml,
+    ossie_to_fabric,
 )
+from ossie_fabric_semantic_view.model import sql_references
 
 RETAIL = FIXTURES / "retail"
 
@@ -158,17 +160,102 @@ def test_dialect_entries_are_written_under_nonportable_dialects():
     assert not any(line.strip() == "dialects:" for line in text.splitlines())
 
 
-def test_a_tagged_ossie_sql_entry_becomes_the_portable_sql():
-    view = retail_view()
-    view["metrics"] = [{"name": "Rows", "expression": {"dialects": [
-        {"dialect": "OSSIE_SQL_2026", "expression": "COUNT(*)"},
-        {"dialect": "DAX", "expression": "COUNTROWS(sales)"},
-    ]}}]
-    metric = fabric_to_ossie(view).document["metrics"][0]
-    assert metric["expression"] == {
-        "sql": "COUNT(*)",
-        "nonportable_dialects": [{"dialect": "DAX", "expression": "COUNTROWS(sales)"}],
+def sql_view(sql, dax=None, name="Paid"):
+    entries = [{"dialect": "OSSIE_SQL_2026", "expression": sql}]
+    if dax:
+        entries.append({"dialect": "DAX", "expression": dax})
+    return {
+        "version": "0.2.0.dev0",
+        "name": "v",
+        "datasets": [{"name": "orders", "source": "dbo.orders"}, {"name": "customers", "source": "dbo.customers"}],
+        "metrics": [{"name": name, "expression": {"dialects": entries}}],
     }
+
+
+PAID_SQL = "SUM(amount) FILTER (WHERE status = 'paid')"
+PAID_DAX = "CALCULATE(SUM('orders'[amount]), 'orders'[status] = \"paid\")"
+
+
+@pytest.mark.parametrize("sql, dax", [
+    (PAID_SQL, PAID_DAX),
+    ("SUM(Amount)", "SUM(orders[amount])"),
+    ("COUNT(*)", "COUNTROWS(orders)"),
+])
+def test_unqualified_ossie_sql_becomes_a_metric_of_the_one_dataset_its_dax_reads(sql, dax, ossie_validator):
+    result = fabric_to_ossie(sql_view(sql, dax))
+    assert result.issues == []
+    assert "metrics" not in result.document
+    (metric,) = result.document["datasets"][0]["metrics"]
+    assert metric["expression"] == {"sql": sql, "nonportable_dialects": [{"dialect": "DAX", "expression": dax}]}
+    assert [e.message for e in ossie_validator.iter_errors(result.document)] == []
+    # The way back keeps the metric.
+    back = ossie_to_fabric(result.document)
+    assert back.document["metrics"][0]["expression"]["dialects"][0]["expression"] == dax
+
+
+@pytest.mark.parametrize("dax", [None, "SUM('orders'[amount])"])
+def test_qualified_ossie_sql_stays_at_the_root_and_its_columns_become_fields(dax):
+    sql = "SUM(orders.amount) FILTER (WHERE Orders.\"order status\" = 'paid')"
+    result = fabric_to_ossie(sql_view(sql, dax))
+    assert result.codes == ([] if dax else ["metric_without_dax"])
+    (metric,) = result.document["metrics"]
+    assert metric["expression"]["sql"] == sql
+    fields = {f["name"]: f["expression"]["sql"] for f in result.document["datasets"][0]["fields"]}
+    assert fields == {"amount": "amount", "order status": '"order status"'}
+
+
+@pytest.mark.parametrize("sql, dax", [
+    (PAID_SQL, None),                                                    # nothing says which dataset
+    ("COUNT(*)", None),
+    ("SUM(amount)", "SUM('orders'[amount]) / COUNTROWS('customers')"),   # two datasets
+    ("SUM(amount)", "SUM('orders'[amount]) + SUMX(customers, 1)"),
+    ("SUM(amount)", "SUM('orders'[amount]) + [Other Measure]"),          # a measure may read any table
+    ("SUM(net)", "SUM('orders'[amount])"),                               # a name the dataset does not have
+    ("SUM(orders.amount) FILTER (WHERE status = 'paid')", PAID_DAX),     # half qualified
+    ("SUM(sales.amount)", "SUM('orders'[amount])"),                      # an unknown dataset
+    ("SUM(source.amount)", "SUM('orders'[amount])"),
+    ("AGG(orders.total)", "SUM('orders'[amount])"),
+    ("SUM(amount) @ 1", "SUM('orders'[amount])"),                        # not readable
+])
+def test_ossie_sql_without_a_scope_is_reported_and_not_called_portable(sql, dax, ossie_validator):
+    result = fabric_to_ossie(sql_view(sql, dax))
+    assert "sql_not_portable" in result.codes
+    (metric,) = result.document["metrics"]
+    assert "sql" not in metric["expression"]
+    assert {"dialect": "OSSIE_SQL_2026", "expression": sql} in metric["expression"]["nonportable_dialects"]
+    assert [e.message for e in ossie_validator.iter_errors(result.document)] == []
+
+
+def test_ossie_sql_stays_out_of_a_dataset_that_already_has_the_name():
+    result = fabric_to_ossie(sql_view("SUM(amount)", "SUM('orders'[amount])", name="amount"))
+    assert result.codes == ["sql_not_portable"]
+    assert [m["name"] for m in result.document["metrics"]] == ["amount"]
+
+
+@pytest.mark.parametrize("sql, names", [
+    ("SUM(CASE WHEN status = 'it''s' THEN amount ELSE 0 END)", ["status", "amount"]),
+    ("SUM(CAST(amount AS DECIMAL(10, 2)))", ["amount"]),
+    ("COUNT(*) FILTER (WHERE created >= DATE '2026-01-01' AND EXTRACT(YEAR FROM shipped) = 2026)", ["created", "shipped"]),
+    ("AVG(DATEDIFF(day, ordered, shipped))", ["ordered", "shipped"]),
+    ("PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY amount DESC NULLS LAST)", ["amount"]),
+    ("SUM(SUM(amount)) OVER (PARTITION BY region ORDER BY day ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)", ["amount", "region", "day"]),
+    ("MAX(date) - MIN(range) + SUM(first)", ["date", "range", "first"]),    # keywords only in their own place
+    ("SUM(value) /* not_a_name */ -- nor_this", ["value"]),
+    ('SUM("order date".x)', ["order date.x"]),
+    ("COUNT(DISTINCT customer) IS NOT NULL", ["customer"]),
+])
+def test_names_in_ossie_sql_are_told_from_keywords(sql, names):
+    assert [".".join(p.text for p in r) for r in sql_references(sql)] == names
+
+
+def test_a_conflicting_ai_context_in_a_second_file_is_reported():
+    view = retail_view() | {"ai_context": {"instructions": "first"}}
+    base = {"version": view["version"], "name": "part"}
+    same, other = base | {"ai_context": {"instructions": "first"}}, base | {"ai_context": {"instructions": "second"}}
+    assert fabric_to_ossie([view, same, base]).issues == []
+    result = fabric_to_ossie([view, same, other])
+    assert result.document["ai_context"] == {"instructions": "first"}
+    assert [(i.code, i.where) for i in result.issues] == [("conflicting_ai_context", "file 3")]
 
 
 @pytest.mark.parametrize(

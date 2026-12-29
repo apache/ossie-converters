@@ -20,6 +20,8 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Iterable
+from dataclasses import dataclass
 from typing import Any
 
 import yaml
@@ -304,3 +306,125 @@ def dax_table_references(dax: str) -> list[str]:
     """Tables a DAX expression names without a column (COUNTROWS('t') and the like)."""
     text = _DAX_STRING.sub('""', dax)
     return [_dax_table_name(t) for t in _DAX_TABLE_ARG.findall(text)]
+
+
+# ---------------------------------------------------------------- names in OSSIE_SQL_2026
+#
+# Enough of core-spec/grammar/OssieExpression.g4 to tell names from keywords, functions,
+# types and literals. A word that is only a keyword in one place counts as a name elsewhere.
+
+_SQL_TOKEN = re.compile(
+    r"""(?P<skip>\s+|--[^\r\n]*|/\*.*?\*/)
+    |(?P<string>'(?:[^']|'')*')
+    |(?P<number>(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?)
+    |(?P<quoted>"(?:[^"]|"")+")
+    |(?P<word>[^\W\d][\w$]*)
+    |(?P<op><>|!=|<=|>=|\|\||[=<>+\-*/%(),.])""",
+    re.VERBOSE | re.DOTALL,
+)
+_SQL_KEYWORDS = {
+    "AND", "AS", "BETWEEN", "BY", "CASE", "CAST", "CURRENT_DATE", "CURRENT_TIME", "CURRENT_TIMESTAMP", "DISTINCT",
+    "ELSE", "END", "EXTRACT", "FALSE", "FROM", "ILIKE", "IN", "IS", "LIKE", "NOT", "NULL", "OR", "ORDER", "THEN",
+    "TRUE", "TRY_CAST", "WHEN", "WHERE",
+}
+_OPERAND_ENDS = {"END", "NULL", "TRUE", "FALSE", "CURRENT_DATE", "CURRENT_TIME", "CURRENT_TIMESTAMP"}
+
+
+@dataclass(frozen=True)
+class SqlName:
+    """One part of a name: a regular identifier ignores case, a quoted one does not."""
+
+    text: str
+    quoted: bool
+
+    def matches(self, name: str) -> bool:
+        return self.text == name if self.quoted else self.text.casefold() == name.casefold()
+
+
+def sql_references(sql: str) -> list[tuple[SqlName, ...]] | None:
+    """Every name an OSSIE_SQL_2026 expression refers to, one tuple of parts per reference.
+
+    None when the text cannot be read, or calls AGG or METRIC: a view has no
+    dataset-scoped metric for AGG to evaluate, and no metric may call METRIC.
+    """
+    tokens: list[tuple[str, str]] = []
+    pos = 0
+    while pos < len(sql):
+        match = _SQL_TOKEN.match(sql, pos)
+        if not match:
+            return None
+        if match.lastgroup != "skip":
+            tokens.append((str(match.lastgroup), match.group(0)))
+        pos = match.end()
+
+    def upper(index: int) -> str:
+        return tokens[index][1].upper() if 0 <= index < len(tokens) and tokens[index][0] in ("word", "op") else ""
+
+    references: list[tuple[SqlName, ...]] = []
+    i = 0
+    while i < len(tokens):
+        kind, text = tokens[i]
+        if kind not in ("word", "quoted") or (kind == "word" and text.upper() in _SQL_KEYWORDS):
+            i += 1
+            continue
+        start, parts = i, [SqlName(_sql_name(text), kind == "quoted")]
+        while upper(i + 1) == "." and i + 2 < len(tokens) and tokens[i + 2][0] in ("word", "quoted"):
+            kind, text = tokens[i + 2]
+            parts.append(SqlName(_sql_name(text), kind == "quoted"))
+            i += 2
+        i += 1
+        if len(parts) == 1 and upper(i) == "(":
+            if parts[0].text.upper() in ("AGG", "METRIC"):
+                return None
+            # DATEADD and DATEDIFF take their date part as a bare word.
+            if parts[0].text.upper() in ("DATEADD", "DATEDIFF") and i + 1 < len(tokens) and tokens[i + 1][0] == "word" and upper(i + 2) == ",":
+                i += 2
+            continue
+        if len(parts) == 1 and tokens[start][0] == "word" and _is_syntax(tokens, start, upper):
+            continue
+        references.append(tuple(parts))
+    return references
+
+
+def _is_syntax(tokens: list[tuple[str, str]], i: int, upper) -> bool:
+    """Whether the word at ``i`` is a keyword here, though it may name a column elsewhere."""
+    before, word, after = upper(i - 1), upper(i), upper(i + 1)
+    if before == "AS":                                              # CAST(x AS type)
+        return True
+    if before == "(" and upper(i - 2) == "EXTRACT":                 # EXTRACT(part FROM x)
+        return True
+    if word in ("DATE", "TIME", "TIMESTAMP", "TIMESTAMP_NTZ"):      # DATE '2026-01-01'
+        return i + 1 < len(tokens) and tokens[i + 1][0] == "string"
+    # The rest follow an operand or another such word, where no name can stand.
+    follows_operand = i > 0 and (
+        tokens[i - 1][0] in ("string", "number", "quoted")
+        or before == ")"
+        or (tokens[i - 1][0] == "word" and (before not in _SQL_KEYWORDS or before in _OPERAND_ENDS))
+    )
+    if word in ("ASC", "DESC", "NULLS", "FIRST", "LAST", "PRECEDING", "FOLLOWING", "ROW", "GROUP", "WITHIN"):
+        return follows_operand
+    if word == "PARTITION":
+        return after == "BY"
+    if word in ("ROWS", "RANGE"):
+        return follows_operand or (before == "(" and after in ("BETWEEN", "UNBOUNDED", "CURRENT"))
+    if word in ("UNBOUNDED", "CURRENT"):
+        return after in ("PRECEDING", "FOLLOWING", "ROW")
+    return False
+
+
+_DAX_BARE_COLUMN = re.compile(rf"({_DAX_TABLE})?\s*({_DAX_COLUMN})")
+_DAX_WORD = re.compile(r"'(?:[^']|'')+'|\b[A-Za-z_][A-Za-z0-9_]*\b(?!\s*\()")
+
+
+def dax_only_table(dax: str, tables: Iterable[str]) -> str | None:
+    """The one of ``tables`` a DAX expression reads, or None when it reads several or may.
+
+    A `[name]` without a table can be another measure, which may read any table.
+    """
+    text = _DAX_STRING.sub('""', dax)
+    if any(not table for table, _ in _DAX_BARE_COLUMN.findall(text)):
+        return None
+    known = {t.casefold(): t for t in tables}
+    without_columns = re.sub(_DAX_COLUMN, "", text)
+    named = {_dax_table_name(w).casefold() for w in _DAX_WORD.findall(without_columns)} & set(known)
+    return known[named.pop()] if len(named) == 1 else None

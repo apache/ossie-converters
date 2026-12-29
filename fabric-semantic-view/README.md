@@ -83,7 +83,8 @@ for issue in result.issues:
 
 - `version` becomes `0.3.0.dev0`; `name`, `description` and `ai_context` are kept. Files of
   a split view are merged; different top-level descriptions are refused, as Fabric refuses
-  to publish them.
+  to publish them. When their top-level `ai_context` differs, the first is kept and the
+  other is reported (`conflicting_ai_context`).
 - Each dataset keeps `name`, `source` and `description`. A table that a relationship or a
   metric names without declaring it is read as `dbo.<name>`, as Fabric resolves it, and
   reported (`dataset_inferred`).
@@ -99,7 +100,11 @@ for issue in result.issues:
   `nonportable_dialects` entry. Any other metric stays at the model root with its DAX only.
 - Fabric writes dialect entries under `dialects` (its `0.2.0.dev0` dialect); the Ossie
   document holds them under `nonportable_dialects`. An `OSSIE_SQL_2026` entry becomes the
-  portable `sql`, since Ossie `0.3.0.dev0` writes the portable form only there.
+  portable `sql`, since Ossie `0.3.0.dev0` writes the portable form only there, and the
+  metric goes where its names resolve: at the model root when every name is written
+  `dataset.field`, or in the one dataset its DAX reads when its names are unqualified fields
+  of that dataset. When neither holds, the text stays an opaque `OSSIE_SQL_2026` entry under
+  `nonportable_dialects` and is reported (`sql_not_portable`).
 - `fields`, `primary_key`, `unique_keys` and `ai_context` written in the view (Fabric omits
   them on publish, but they may be in the file) are kept. `custom_extensions`, whose `data`
   is a JSON string in Fabric's dialect, become `nonportable_extensions` with object `data`.

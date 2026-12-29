@@ -35,14 +35,17 @@ from .model import (
     DATATYPES,
     DIALECTS_KEY,
     FABRIC_VERSION,
+    OSSIE_SQL,
     OSSIE_VERSION,
     dax_aggregate,
     dax_column_references,
     dax_of,
+    dax_only_table,
     dax_table_references,
     expression_entries,
     sql_for,
     sql_identifier,
+    sql_references,
 )
 
 _ROOT = {"version", "name", "description", "ai_context", "datasets", "relationships", "metrics", "custom_extensions", "nonportable_extensions"}
@@ -141,7 +144,10 @@ def fabric_to_ossie(documents: dict | Iterable[dict], name: str | None = None) -
 
     model_metrics = []
     for metric, dax in metrics:
-        home = None if dax is None else _dataset_scope(metric, dax, datasets, dialects_key)
+        if "sql" in metric["expression"]:
+            home = _sql_scope(metric, dax, datasets, dialects_key, result)
+        else:
+            home = None if dax is None else _dataset_scope(metric, dax, datasets, dialects_key)
         if home is None:
             model_metrics.append(metric)
         else:
@@ -188,8 +194,10 @@ def _merge(docs: list[dict], result: ConversionResult) -> dict:
             if "description" in merged and merged["description"] != doc["description"]:
                 raise ConversionError("the files have different top-level descriptions; Fabric refuses to publish such a view")
             merged["description"] = doc["description"]
-        if doc.get("ai_context") is not None:
-            merged.setdefault("ai_context", doc["ai_context"])
+        context = doc.get("ai_context")
+        if context is not None and merged.setdefault("ai_context", context) != context:
+            result.add("conflicting_ai_context", where,
+                       "its top-level ai_context differs from that of an earlier file; the first one is kept, this one is not converted")
         merged["extensions"].extend(_extensions(doc, where, result))
         for key in ("datasets", "relationships", "metrics"):
             items = doc.get(key)
@@ -333,18 +341,55 @@ def _metric(raw: Any, result: ConversionResult, key: str) -> dict | None:
     return metric
 
 
+def _name_taken(metric: dict, ds: dict) -> bool:
+    return metric["name"] in {f["name"] for f in ds.get("fields") or []} | {m["name"] for m in ds.get("metrics") or []}
+
+
+def _sql_scope(metric: dict, dax: str | None, datasets: dict[str, dict], key: str, result: ConversionResult) -> str | None:
+    """Place a metric that carries OSSIE_SQL_2026 where its names resolve.
+
+    A view keeps every metric at its root, but Ossie wants `dataset.field` there and reads
+    unqualified names only in a dataset's own metrics. Qualified SQL stays at the root.
+    Unqualified SQL moves into the one dataset its DAX reads, when that dataset has all the
+    fields it names. Otherwise no scope is right: the text is kept as an opaque dialect
+    entry, not as portable `sql`, and reported. Returns the dataset's name, or None for the root.
+    """
+    expression = metric["expression"]
+    references = sql_references(expression["sql"])
+    if references and all(len(r) == 2 for r in references):
+        targets = [(next((n for n in datasets if r[0].matches(n)), None), r[1]) for r in references]
+        if all(name is not None for name, _ in targets):
+            for name, column in targets:
+                if not any(column.matches(f["name"]) for f in datasets[name].get("fields") or []):
+                    _field(datasets[name], column.text)
+            return None
+    elif references is not None and all(len(r) == 1 for r in references):
+        home = None if dax is None else dax_only_table(dax, datasets)
+        if home is not None and not _name_taken(metric, datasets[home]):
+            fields = [f["name"] for f in datasets[home].get("fields") or []]
+            if all(any(r[0].matches(f) for f in fields) for r in references):
+                return home
+    entry = {"dialect": OSSIE_SQL, "expression": expression.pop("sql")}
+    entries = expression.setdefault(key, [])
+    if entry not in entries:
+        entries.append(entry)
+    result.add("sql_not_portable", f"metric '{metric['name']}'",
+               "its OSSIE_SQL_2026 expression does not name every column as dataset.field, and no single dataset it belongs to "
+               "can be told from its DAX; kept as an opaque dialect entry, not as portable sql")
+    return None
+
+
 def _dataset_scope(metric: dict, dax: str, datasets: dict[str, dict], key: str) -> str | None:
     """Move a single-table aggregation into its dataset, with the portable SQL beside the DAX.
 
     Returns the dataset's name, or None to keep the metric at the model root.
     """
     parsed = dax_aggregate(dax)
-    if parsed is None or "sql" in metric["expression"]:
+    if parsed is None:
         return None
     function, distinct, table, column = parsed
     ds = datasets[table]
-    taken = {f["name"] for f in ds.get("fields") or []} | {m["name"] for m in ds.get("metrics") or []}
-    if metric["name"] in taken:
+    if _name_taken(metric, ds):
         return None
     reference = None if column is None else sql_identifier(column)
     expression = {"sql": sql_for(function, distinct, reference)}
