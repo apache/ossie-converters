@@ -94,6 +94,10 @@ _ISSUE_REASON: dict[ConverterIssueType, str] = {
         "its DBT nonportable_extensions data is not a JSON object, or its meta is not an object, "
         "so config.meta could not be restored"
     ),
+    ConverterIssueType.DUPLICATE_LABEL: (
+        "MetricFlow requires distinct labels for dimensions and for entities within each model, "
+        "and for metrics across the manifest. Give the listed items distinct display names"
+    ),
     ConverterIssueType.DUPLICATE_DBT_CUSTOM_EXTENSION: (
         "more than one DBT nonportable_extensions entry carried meta, so only the first "
         "was restored to config.meta"
