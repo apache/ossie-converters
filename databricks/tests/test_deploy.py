@@ -38,6 +38,65 @@ def test_retail():
     assert_golden("deploy_retail", {"files": result.value, "warnings": warnings_of(result)})
 
 
+@pytest.mark.parametrize("char", ["a", "金", "🛒"])
+@pytest.mark.parametrize("length", [254, 255, 256])
+def test_display_name_limit(char, length):
+    model = yaml.safe_load(fixture("retail.ossie.yaml"))
+    orders = model["datasets"][0]
+    title = char * length
+    orders["fields"][2]["display_name"] = title
+    orders["metrics"][0]["display_name"] = title
+    result = _deploy(model)
+    view = yaml.safe_load(result.value["metric_views/orders.yaml"])
+    assert view["dimensions"][2]["display_name"] == title[:255]
+    assert view["measures"][0]["display_name"] == title[:255]
+    stored = yaml.safe_load(result.value["retail.ossie.yaml"])["datasets"][0]
+    assert stored["fields"][2]["display_name"] == title
+    assert stored["metrics"][0]["display_name"] == title
+    warnings = [w for w in result.warnings if w.code == "DISPLAY_NAME_TRUNCATED"]
+    expected = ["datasets[orders].fields[Order Date]", "datasets[orders].metrics[revenue]"]
+    assert [w.path for w in warnings] == (expected if length > 255 else [])
+    for warning in warnings:
+        assert "255" in warning.message
+
+
+def test_truncated_titles_keep_distinct_members_and_independent_warnings():
+    model = yaml.safe_load(fixture("retail.ossie.yaml"))
+    orders = model["datasets"][0]
+    prefix = "x" * 255
+    orders["fields"][0]["display_name"] = prefix + "A"
+    orders["fields"][1]["display_name"] = prefix + "B"
+    orders["fields"][2]["label"] = prefix + "C"
+    orders["fields"][0]["ai_context"] = {"synonyms": [prefix + "D"]}
+    result = _deploy(model)
+    fields = yaml.safe_load(result.value["metric_views/orders.yaml"])["dimensions"]
+    assert [(f["name"], f["expr"], f.get("display_name")) for f in fields[:2]] == [
+        ("order_id", "o_orderkey", prefix),
+        ("customer_id", "o_custkey", prefix),
+    ]
+    assert "display_name" not in fields[2]
+    assert [
+        (w.path, w.code) for w in result.warnings if w.path.startswith("datasets[orders].fields")
+    ] == [
+        ("datasets[orders].fields[order_id]", "DISPLAY_NAME_TRUNCATED"),
+        ("datasets[orders].fields[order_id]", "SYNONYMS_TRUNCATED"),
+        ("datasets[orders].fields[customer_id]", "DISPLAY_NAME_TRUNCATED"),
+    ]
+
+
+def test_compiled_view_warns_only_for_members_of_the_query():
+    model = yaml.safe_load(fixture("retail.ossie.yaml"))
+    title = "x" * 256
+    model["datasets"][0]["metrics"][0]["display_name"] = title
+    model["datasets"][1]["fields"][0]["display_name"] = title
+    result = compile_ossie_wide_table_query(model, {"metrics": ["orders.revenue"]})
+    assert [w.path for w in result.warnings if w.code == "DISPLAY_NAME_TRUNCATED"] == [
+        "datasets[orders].metrics[revenue]"
+    ]
+    assert title[:255] in result.value[0]
+    assert title not in result.value[0]
+
+
 def test_query_source():
     result = _deploy(fixture("sources.ossie.yaml"))
     view = result.value["metric_views/customer_totals.yaml"]
@@ -576,6 +635,34 @@ def test_source_qualifier_stays_a_source_column_when_dataset_is_named_source(dat
     view = yaml.safe_load(result.value[f"metric_views/{dataset_name}.yaml"])
     measures = {measure["name"]: measure["expr"] for measure in view["measures"]}
     assert measures == {"net": "SUM(amount)", "gross": f"SUM({dataset_name}.amount)"}
+
+
+@pytest.mark.parametrize(
+    "label, title",
+    [(None, None), ("Category", None), (None, "Title"), ("Category", "Title"), ("Title", "Title")],
+)
+def test_deploy_display_names_are_independent_of_labels(label, title):
+    model = yaml.safe_load(fixture("retail.ossie.yaml"))
+    dataset = model["datasets"][0]
+    field = dataset["fields"][2]
+    field.pop("label")
+    if label:
+        field["label"] = label
+    if title:
+        field["display_name"] = title
+        dataset["metrics"][0]["display_name"] = title
+
+    files = _deploy(model).value
+    view = yaml.safe_load(files["metric_views/orders.yaml"])
+    dimension = view["dimensions"][2]
+    measure = view["measures"][0]
+    assert dimension.get("display_name") == measure.get("display_name") == title
+    assert dimension["expr"] == "CAST(o_orderdate AS DATE)"
+    assert measure["expr"] == "SUM(amount)"
+    stored = yaml.safe_load(files["retail.ossie.yaml"])["datasets"][0]
+    assert stored["fields"][2].get("label") == label
+    assert stored["fields"][2].get("display_name") == title
+    assert stored["metrics"][0].get("display_name") == title
 
 
 @pytest.mark.parametrize("parts", [["public.orders"], ["db", "public", "orders"]])

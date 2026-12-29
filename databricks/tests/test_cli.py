@@ -41,6 +41,22 @@ def test_from_databricks(tmp_path, capsys):
     assert "[PORTABLE_EXPRESSION_MISSING] at datasets[orders].metrics[big_orders]: " in stderr
 
 
+def test_deploy_reports_truncated_display_name(tmp_path, capsys):
+    model = yaml.safe_load((FIXTURES / "retail.ossie.yaml").read_text())
+    model["datasets"][0]["metrics"][0]["display_name"] = "x" * 256
+    source = tmp_path / "retail.ossie.yaml"
+    source.write_text(yaml.safe_dump(model))
+    folder = tmp_path / "deployment"
+    assert (
+        main(["deploy", str(source), "-o", str(folder), "--catalog", "main", "--schema", "sales"])
+        == 0
+    )
+    message = capsys.readouterr().err
+    assert message.count("[DISPLAY_NAME_TRUNCATED]") == 1
+    assert "[DISPLAY_NAME_TRUNCATED] at datasets[orders].metrics[revenue]:" in message
+    assert (folder / "metric_views/orders.yaml").is_file()
+
+
 def test_deploy_and_wrap(tmp_path):
     folder = tmp_path / "deployment"
     argv = ["deploy", str(FIXTURES / "retail.ossie.yaml"), "-o", str(folder)]

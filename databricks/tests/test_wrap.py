@@ -48,3 +48,18 @@ def test_wrap_rejects_nameless_dimension(key):
     }
     with pytest.raises(ConversionError, match=rf"metric_views\[orders\]\.{key}\[1\].*named"):
         wrap_metric_view_in_ossie_model("main.sales.orders", view)
+
+
+@pytest.mark.parametrize("key", ["dimensions", "fields"])
+def test_wrap_preserves_display_names_without_setting_labels(key):
+    view = yaml.safe_load(fixture("orders.metric_view.yaml"))
+    view[key] = view.pop("dimensions")
+    view["measures"][0]["display_name"] = "Total sales"
+    result = wrap_metric_view_in_ossie_model("main.sales.orders", view)
+    dataset = yaml.safe_load(result.value)["datasets"][0]
+    field, metric = dataset["fields"][0], dataset["metrics"][0]
+    assert field["display_name"] == "Order date"
+    assert metric["display_name"] == "Total sales"
+    assert "label" not in field and "label" not in metric
+    assert field["expression"]["sql"] == "order_date"
+    assert metric["expression"]["sql"] == "SUM(amount)"
