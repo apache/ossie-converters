@@ -532,9 +532,21 @@ class _OssieSql(Dialect):
             bound = super()._parse_window_spec()
             if bound["value"] is None:
                 raise _Refused("expected a bound")
+            if bound["value"] == "CURRENT ROW" and bound["side"]:
+                raise _Refused("CURRENT ROW takes no direction")
             if between != (self._curr.token_type == TokenType.AND):
                 raise _Refused("BETWEEN and AND must appear together")
             return bound
+
+        def _parse_type_size(self):
+            # SQLGlot reads several tokens as one type parameter, then drops
+            # or joins them: (10 2, 1) became (10, 1), and (10 .2) became
+            # (10.2). A portable parameter is one token, between commas.
+            start = self._index
+            size = super()._parse_type_size()
+            if self._index - start > 1:
+                raise sqlglot.errors.ParseError("type parameters need a comma between them")
+            return size
 
         def _parse_paren(self) -> exp.Expression | None:
             # SQLGlot also inserts Paren nodes around IS predicates.
@@ -1426,7 +1438,7 @@ def lower_portable(
         log.add(
             code="TS-EXPR-ANSI-UNSTRUCTURED",
             severity=Severity.WARNING,
-            message=f"portable expression {expr!r} has an incomplete window frame ({refused.reason})",
+            message=f"portable expression {expr!r} has an incomplete or invalid window frame ({refused.reason})",
             object_ref=object_ref,
         )
         return None

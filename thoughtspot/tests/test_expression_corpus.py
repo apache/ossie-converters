@@ -282,6 +282,13 @@ def test_an_operator_before_not_is_refused_only_outside_quotes(expr, expected):
     assert _translate(expr) == expected
 
 
+@pytest.mark.parametrize("function", ["CAST", "TRY_CAST"])
+@pytest.mark.parametrize("size", ["10 2, 1", "10 .2", "1.2.3", ".5.3"])
+def test_type_parameters_need_a_comma(function, size):
+    assert _translate(f"{function}(x AS DECIMAL({size}))") is None
+    assert _translate(f"{function}(x AS DECIMAL(10, 2))") is not None
+
+
 def test_the_corpus_is_present_and_the_expected_size():
     """Guards every test below, which iterate over the corpus and would pass
     vacuously against an empty or missing one."""
@@ -295,6 +302,7 @@ def test_the_corpus_is_present_and_the_expected_size():
         (94, 67, 13),  # apache/ossie@7a4b084
         (95, 75, 13),  # Window frame bounds in apache/ossie#1154
         (95, 88, 13),  # apache/ossie@8a02c2f (#1168, #1170, #1174)
+        (98, 106, 13),  # apache/ossie@f2a17c8
     }
 
 
