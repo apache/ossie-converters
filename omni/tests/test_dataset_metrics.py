@@ -195,3 +195,118 @@ def test_dataset_metric_omni_files_survive_import_export():
     imported = convert_omni_to_ossie(original)
     assert len(parse(imported)["metrics"]) == 2  # existing model-scoped import representation
     assert parse_files(convert_ossie_to_omni(imported)) == parse_files(original)
+
+
+def _street_dataset(expression):
+    ds = dataset("orders", [metric("total", expression)])
+    ds["fields"] = [
+        {"name": "straße", "expression": {"sql": "tax"}},
+        {"name": "tax", "expression": {"sql": "STRASSE"}},
+    ]
+    return ds
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("ref,expected", [
+    ("STRASSE", "${stra_e}"),
+    ("strasse", "${stra_e}"),
+    ("straße", "${stra_e}"),
+    ('"straße"', "${stra_e}"),
+    ('"STRASSE"', '"STRASSE"'),
+    ("TAX", "${tax}"),
+])
+def test_dataset_metric_matches_the_declared_name_before_a_physical_column(reverse, ref, expected):
+    ds = _street_dataset(f"SUM({ref})")
+    if reverse:
+        ds["fields"].reverse()
+    view = parse(export(ds)["views/orders.view.yaml"])
+    assert view["dimensions"]["stra_e"]["sql"] == "tax"
+    assert view["dimensions"]["tax"]["sql"] == "STRASSE"
+    assert view["measures"]["total"] == {"sql": expected, "aggregate_type": "sum"}
+
+
+def test_dataset_metric_does_not_rewrite_text_or_comments_with_the_same_name():
+    ds = _street_dataset("SUM(CASE WHEN 'STRASSE' = 'STRASSE' THEN STRASSE /* STRASSE */ END)")
+    view = parse(export(ds)["views/orders.view.yaml"])
+    assert view["measures"]["total"]["sql"] == "CASE WHEN 'STRASSE' = 'STRASSE' THEN ${stra_e} /* STRASSE */ END"
+
+
+def test_dropped_unicode_field_cannot_fall_through_to_a_source_column():
+    ds = _street_dataset("SUM(STRASSE)")
+    ds["fields"][0]["expression"] = {"nonportable_dialects": [{"dialect": "MDX", "expression": "tax"}]}
+    with pytest.warns(UserWarning, match="dropping field"):
+        with pytest.raises(ConversionError, match="STRASSE.*no usable expression"):
+            export(ds)
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_ambiguous_dataset_field_is_not_chosen_by_order(reverse):
+    ds = _street_dataset("SUM(STRASSE)")
+    ds["fields"][1]["name"] = "strasse"
+    if reverse:
+        ds["fields"].reverse()
+    with pytest.raises(ConversionError, match="ambiguous field name"):
+        export(ds)
+
+
+def test_window_and_measure_use_the_same_unquoted_field_binding():
+    ds = _street_dataset("RANK() OVER (PARTITION BY STRASSE ORDER BY strasse DESC)")
+    view = parse(export(ds)["views/orders.view.yaml"])
+    assert view["measures"]["total"]["window"] == {
+        "partition_by": ["orders.stra_e"],
+        "order_by": [{"field": "orders.stra_e", "desc": True}],
+    }
+
+
+def _colliding_fields(expression, names=("masse", "maße")):
+    ds = dataset("orders", [metric("total", expression)])
+    ds["fields"] = [{"name": name, "expression": {"sql": column}}
+                    for name, column in zip(names, ("price", "tax"))]
+    return ds
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("names,ref,expected", [
+    (("masse", "maße"), "masse", "${masse}"),
+    (("masse", "maße"), "maße", "${ma_e}"),
+    (("masse", "maße"), '"MASSE"', '"MASSE"'),
+    (("id", "ıd"), "id", "${id}"),
+    (("MASSE", "maße"), "MASSE", "${MASSE}"),
+])
+def test_exact_spelling_wins_over_an_uppercase_collision(reverse, names, ref, expected):
+    ds = _colliding_fields(f"SUM({ref})", names)
+    if reverse:
+        ds["fields"].reverse()
+    view = parse(export(ds)["views/orders.view.yaml"])
+    assert view["measures"]["total"]["sql"] == expected
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_window_resolves_each_exact_spelling_before_folding(reverse):
+    ds = _colliding_fields("RANK() OVER (PARTITION BY masse ORDER BY maße DESC)")
+    if reverse:
+        ds["fields"].reverse()
+    view = parse(export(ds)["views/orders.view.yaml"])
+    assert view["measures"]["total"]["window"] == {
+        "partition_by": ["orders.masse"],
+        "order_by": [{"field": "orders.ma_e", "desc": True}],
+    }
+
+
+@pytest.mark.parametrize("expression", [
+    "SUM(MASSE)",
+    "RANK() OVER (PARTITION BY MASSE ORDER BY masse)",
+    "RANK() OVER (ORDER BY MASSE)",
+])
+def test_no_exact_spelling_leaves_the_collision_ambiguous(expression):
+    with pytest.raises(ConversionError, match="ambiguous field name 'MASSE'"):
+        export(_colliding_fields(expression))
+
+
+@pytest.mark.parametrize("expression", ["COUNT(masse)", "RANK() OVER (ORDER BY masse)"])
+def test_dropped_exact_field_cannot_bind_to_a_case_variant(expression):
+    ds = _colliding_fields(expression)
+    ds["fields"][0]["expression"] = {"nonportable_dialects": [{"dialect": "MDX", "expression": "price"}]}
+    with pytest.warns(UserWarning, match="dropping field"):
+        with pytest.raises(ConversionError, match="field 'masse' has no usable expression"):
+            export(ds)
