@@ -499,7 +499,7 @@ def referenced_datasets(expression, dialect, datasets, fields=None, scope=None):
 
 
 def referenced_fields(expression, dialect, datasets, fields=None, scope=None):
-    """Return the (dataset, field) pairs, lower-cased, a metric expression reads:
+    """Return the (dataset, field) pairs, with case-folded fields, a metric expression reads:
     `dataset.field`, the head of a path into a field (`orders.customer.id`), and, in a
     metric scoped to the dataset `scope`, a bare name of one of its fields. Arguments
     are as for referenced_datasets; an expression that does not parse reads none.
@@ -508,12 +508,18 @@ def referenced_fields(expression, dialect, datasets, fields=None, scope=None):
     if tree is None:
         return set()
     known = {d.lower() for d in datasets}
-    owned = {d.lower(): {n.lower() for n in names} for d, names in (fields or {}).items()}
+    owned = {d.lower(): {n.casefold() for n in names} for d, names in (fields or {}).items()}
     local = owned.get(scope.lower(), set()) if scope else set()
-    pairs = set(_qualified_columns(tree, known, owned, local))
-    if scope:
-        pairs |= {(scope.lower(), path[0]) for path in map(_path, tree.find_all(exp.Column))
-                  if path[0] in local}
+    pairs = set()
+    for column in tree.find_all(exp.Column):
+        path = _path(column)
+        head = path[0].casefold()
+        if head in local:
+            pairs.add((scope.lower(), head))
+        elif len(path) >= 2 and path[0] in known:
+            field = path[1].casefold()
+            if len(path) == 2 or field in owned.get(path[0], ()):
+                pairs.add((path[0], field))
     return pairs
 
 
@@ -523,7 +529,7 @@ RENAMED = "renamed"
 def rename_fields(expression, dialect, renames, scope=None):
     """Rewrite references to fields that are aliases for another column.
 
-    `renames` maps a lower-cased dataset name to {lower-cased field name: the SQL text
+    `renames` maps a dataset name to {case-folded field name: the SQL text
     of the column it reads}. A reference is `dataset.field`, or, in a metric scoped to
     the dataset `scope`, the bare `field` (or the head of a path into it). Solid names a
     column by its catalog name, so `orders.cust` over `customer_id` must read
@@ -536,8 +542,7 @@ def rename_fields(expression, dialect, renames, scope=None):
     """
     if not expression or not expression.strip() or not renames:
         return expression, UNCHANGED
-    renames = {d.lower(): {f.lower(): text for f, text in fields.items()}
-               for d, fields in renames.items() if fields}
+    renames = {d.lower(): fields for d, fields in renames.items() if fields}
     local = renames.get(scope.lower(), {}) if scope else {}
     if not renames:
         return expression, UNCHANGED
@@ -549,7 +554,8 @@ def rename_fields(expression, dialect, renames, scope=None):
     expected = 0
     for column in tree.find_all(exp.Column):
         path = _path(column)
-        if path[0] in local or (len(path) > 1 and path[1] in renames.get(path[0], {})):
+        if (path[0].casefold() in local
+                or (len(path) > 1 and path[1].casefold() in renames.get(path[0], {}))):
             expected += 1
     if not expected:
         return expression, UNCHANGED
@@ -563,7 +569,7 @@ def rename_fields(expression, dialect, renames, scope=None):
     for index, token in enumerate(tokens):
         if not _is_name_token(token):
             continue
-        name = _unquote(token.text).lower()
+        name = _unquote(token.text).casefold()
         if kind(index - 1) is TokenType.DOT:
             # `dataset.field`, not a later part of a longer path.
             if kind(index - 3) is TokenType.DOT or not _is_name_token(tokens[index - 2]):
