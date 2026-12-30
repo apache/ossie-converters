@@ -320,6 +320,8 @@ validate metric views beyond their version.
   does not run them.
 - `compile-wide-table-query` raises the error of Section 8 for each query that the
   specification rejects, also when Databricks could answer the query (Section 9).
+  Filters must be Boolean. For example, use `orders.amount > 0` for an Integer field.
+  If a field has no declared datatype, the compiler leaves its type check to Databricks.
 - The compiler knows an aggregate of a model-scoped metric by its function name. A user-defined
   aggregate function there raises `E_UNAGGREGATED_FINER_GRAIN_REFERENCE`. Make the function a
   dataset metric, and evaluate it with `AGG(dataset.metric)` in the model-scoped metric.

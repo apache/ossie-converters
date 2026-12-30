@@ -42,6 +42,7 @@ from conftest import (
     needs_json_names,
     warnings_of,
     wide_table_case,
+    wide_table_cases,
 )
 from sqlglot import exp
 from sqlglot.executor import execute
@@ -67,11 +68,11 @@ def _case(path: Path) -> tuple[dict[str, Any], dict[str, Any], str | None]:
     return case.model, case.query, case.error
 
 
-def _case_param(path: Path):
+def _case_param(case: WideTableCase):
     """A case of the suite, which is skipped with its reason if `needs_json_names`."""
-    if needs_json_names(wide_table_case(path)):
-        return pytest.param(path, id=path.stem, marks=pytest.mark.skip(reason=JSON_BINDING_SKIP))
-    return pytest.param(path, id=path.stem)
+    if needs_json_names(case):
+        return pytest.param(case, id=case.name, marks=pytest.mark.skip(reason=JSON_BINDING_SKIP))
+    return pytest.param(case, id=case.name)
 
 
 @pytest.mark.parametrize(
@@ -105,9 +106,11 @@ def test_json_names_rule(binding, error, skipped):
     assert needs_json_names(case) is skipped
 
 
-@pytest.mark.parametrize("path", [_case_param(path) for path in CASES])
-def test_case(path):
-    model, query, code = _case(path)
+@pytest.mark.parametrize(
+    "case", [_case_param(case) for path in CASES for case in wide_table_cases(path)]
+)
+def test_case(case):
+    model, query, code = case.model, case.query, case.error
     models = (model, databricks_only(model, model_metrics=False))
     if code:
         for each in models:
@@ -118,7 +121,129 @@ def test_case(path):
     portable, databricks = (compile_ossie_wide_table_query(m, query) for m in models)
     assert databricks.value == portable.value
     golden = {"statements": portable.value, "warnings": warnings_of(portable)}
-    assert_golden(f"query/{path.stem}", golden)
+    assert_golden(f"query/{case.name}", golden)
+
+
+@pytest.mark.parametrize(
+    "expression",
+    [
+        "orders.amount",
+        "NOT (orders.amount)",
+        "orders.amount AND TRUE",
+        "CASE WHEN orders.amount > 100 THEN 1 ELSE 0 END",
+        "CASE WHEN TRUE THEN TRUE ELSE orders.amount END",
+        "CASE WHEN TRUE THEN orders.amount ELSE FALSE END",
+        "TRUE AND orders.amount",
+        "COALESCE(FALSE, orders.amount)",
+        "IF(TRUE, FALSE, orders.amount)",
+        "CASE WHEN orders.amount THEN TRUE END",
+        "COALESCE(orders.amount, FALSE)",
+        "IF(TRUE, orders.amount, FALSE)",
+        "ABS(orders.amount)",
+        "CASE WHEN orders.amount THEN 1 ELSE 0 END = 1",
+        "IF(orders.amount, 1, 0) = 1",
+        "CASE WHEN orders.amount + 1 THEN 1 ELSE 0 END = 1",
+        "CASE WHEN orders.amount > 0 THEN TRUE WHEN orders.amount THEN TRUE END",
+        "(orders.amount AND TRUE) = TRUE",
+        "(NOT orders.amount) = FALSE",
+        "NULLIF(orders.amount, 0)",
+        "CAST(orders.amount AS STRING)",
+        "LOWER(orders.customer_id)",
+    ],
+)
+def test_nonboolean_filter(expression):
+    model, _, _ = _case(CASES[0])
+    query = {"metrics": ["orders.total_revenue"], "filters": [expression]}
+    with pytest.raises(QueryError, match="filter is not a boolean expression") as error:
+        compile_ossie_wide_table_query(model, query)
+    assert error.value.code == "E_INVALID_QUERY"
+
+
+@pytest.mark.parametrize(
+    "expression",
+    [
+        "ISNAN(orders.amount)",
+        "NOT IS_NAN(orders.amount)",
+        "TRUE AND ISNAN(orders.amount)",
+        "CASE WHEN ISNAN(orders.amount) THEN TRUE ELSE FALSE END",
+        "COALESCE(ISNAN(orders.amount), FALSE)",
+    ],
+)
+def test_unsupported_boolean_function_reaches_translation(expression):
+    model, _, _ = _case(CASES[0])
+    with pytest.raises(ConversionError, match="no verified translation for IS_NAN"):
+        compile_ossie_wide_table_query(model, {**REVENUE_BY_REGION, "filters": [expression]})
+
+
+@pytest.mark.parametrize(
+    "expression",
+    [
+        "orders.enabled",
+        "orders.implicit_flag",
+        "CASE WHEN orders.implicit_flag THEN TRUE ELSE FALSE END",
+        "CASE WHEN orders.enabled THEN 1 ELSE 0 END = 1",
+        "IF(orders.enabled, 1, 0) = 1",
+        "CASE orders.amount WHEN 100 THEN 1 ELSE 0 END = 1",
+        "CASE orders.amount WHEN IF(orders.enabled, 1, 2) THEN TRUE ELSE FALSE END",
+        "NULLIF(orders.enabled, FALSE)",
+        "orders.customer_id LIKE 'C%'",
+        "orders.amount BETWEEN 1 AND 100",
+        "NOT orders.enabled",
+        "orders.enabled AND orders.amount > 1",
+        "CASE WHEN orders.amount > 100 THEN TRUE ELSE FALSE END",
+        "CASE orders.amount WHEN 0 THEN FALSE ELSE orders.enabled END",
+        "COALESCE(orders.enabled, FALSE)",
+        "orders.amount IS NOT NULL",
+        "CAST(orders.amount AS BOOLEAN)",
+        "TRUE",
+    ],
+)
+def test_boolean_filter(expression):
+    model, _, _ = _case(CASES[0])
+    _orders(model)["fields"].append(
+        {"name": "enabled", "datatype": "Boolean", "expression": {"sql": "amount > 0"}}
+    )
+    _orders(model)["fields"].append({"name": "implicit_flag", "expression": {"sql": "amount > 0"}})
+    query = {"metrics": ["orders.total_revenue"], "filters": [expression]}
+    assert compile_ossie_wide_table_query(model, query).value
+
+
+@pytest.mark.parametrize(
+    ("expression", "code"),
+    [
+        ("SUM(orders.amount)", "E_AGGREGATE_IN_WHERE"),
+        ("COUNT(*)", "E_AGGREGATE_IN_WHERE"),
+        ("SUM(orders.amount) > 0", "E_AGGREGATE_IN_WHERE"),
+        ("orders.total_revenue", "E_AGGREGATE_IN_WHERE"),
+        ("ROW_NUMBER() OVER ()", "E_WINDOW_IN_WHERE"),
+        ("orders.missing", "E_NAME_NOT_FOUND"),
+    ],
+)
+def test_boolean_filter_preserves_specific_errors(expression, code):
+    model, _, _ = _case(CASES[0])
+    query = {"metrics": ["orders.total_revenue"], "filters": [expression]}
+    with pytest.raises(QueryError) as error:
+        compile_ossie_wide_table_query(model, query)
+    assert error.value.code == code
+
+
+def test_consecutive_filter_examples(tmp_path):
+    first = next(path for path in CASES if path.name.startswith("a01_"))
+    text = first.read_text(encoding="utf-8").split('executeLower("')[0]
+    path = tmp_path / "filters.ost"
+    text = text.replace(
+        "retail/retail_model.ossie.yaml", str(WIDE_TABLE / "retail/retail_model.ossie.yaml")
+    )
+    for expression in ("orders.amount", "NOT orders.amount"):
+        query = {"metrics": ["orders.total_revenue"], "filters": [expression]}
+        text += f'executeLower("retail_model", {json.dumps(query)});\n'
+        text += f"> error: E_INVALID_QUERY: filter is not a boolean expression: {expression}\n"
+    path.write_text(text, encoding="utf-8")
+    cases = wide_table_cases(path)
+    assert [(case.query["filters"], case.error) for case in cases] == [
+        (["orders.amount"], "E_INVALID_QUERY"),
+        (["NOT orders.amount"], "E_INVALID_QUERY"),
+    ]
 
 
 def test_query_text_is_json():

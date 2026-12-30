@@ -255,15 +255,70 @@ def _entries(query: Mapping[str, Any], part: str, key: str) -> list[dict[str, An
     return entries
 
 
-def _is_condition(node: exp.Expression) -> bool:
-    """Whether an expression can be a boolean condition, by its form."""
-    while isinstance(node, exp.Paren):
-        node = node.this
-    if isinstance(node, exp.Cast):
-        return node.to.is_type(exp.DataType.Type.BOOLEAN)
-    # A window is a condition by its form, so that Section 8, row 8, reports it.
-    forms = (exp.Predicate, exp.Connector, exp.Not, exp.Boolean, exp.Null, exp.Column, exp.Case)
-    return isinstance(node, (*forms, exp.Window, exp.Func))
+def _is_condition(node: exp.Expression, index: dict[str, Any] | None = None) -> bool:
+    """Check predicate positions, leaving value operands to their own operators.
+
+    The initial syntax check defers field types until name resolution. In
+    particular, a simple CASE compares its input to values, while a searched
+    CASE tests predicates. Both forms must return booleans in a filter.
+    """
+    # A comparison can hide a condition in a value operand, for example
+    # IF(amount, 1, 0) = 1. SQLGlot also represents each WHEN as an If.
+    pending = [node]
+    for child in node.walk():
+        if isinstance(child, exp.If):
+            if child.arg_key == "ifs" and child.parent.this is not None:
+                continue  # Simple CASE compares values.
+            pending.append(child.this)
+        elif isinstance(child, (exp.Not, exp.Connector)):
+            pending.append(child)
+    seen = set()
+    while pending:
+        part = pending.pop()
+        if id(part) in seen:
+            continue
+        seen.add(id(part))
+        if isinstance(part, exp.Column):
+            if index is not None:
+                ref = _resolve(index, _column_key(part))
+                if ref and ref["item"].get("datatype") not in (None, "Boolean"):
+                    return False
+        elif _is_aggregate_call(part):
+            # Let _check_filter report E_AGGREGATE_IN_WHERE as before.
+            continue
+        elif isinstance(part, exp.Cast):
+            if not part.to.is_type(exp.DataType.Type.BOOLEAN):
+                return False
+        elif isinstance(part, (exp.Paren, exp.Not, exp.Nullif)):
+            pending.append(part.this)
+        elif isinstance(part, exp.Connector):
+            pending.extend((part.this, part.expression))
+        elif isinstance(part, exp.Case):
+            for branch in part.args["ifs"]:
+                pending.append(branch.args["true"])
+            if part.args.get("default") is not None:
+                pending.append(part.args["default"])
+        elif isinstance(part, (exp.If, exp.Nvl2)):
+            pending.extend((part.args.get("true"), part.args.get("false")))
+        elif isinstance(part, exp.Coalesce):
+            pending.extend([part.this, *part.expressions])
+        elif isinstance(part, exp.Anonymous) and part.name.upper() in ("ISNULL", "ISNOTNULL"):
+            continue
+        elif not isinstance(
+            part,
+            (
+                exp.Predicate,
+                exp.Boolean,
+                exp.Null,
+                exp.Window,
+                exp.IsNan,
+                exp.StartsWith,
+                exp.EndsWith,
+                exp.Contains,
+            ),
+        ):
+            return False
+    return True
 
 
 # The model.
@@ -552,6 +607,8 @@ def _check_filter(index: dict[str, Any], query: dict[str, Any], columns: list[di
             raise QueryError(
                 "E_AGGREGATE_IN_WHERE", f"filter references metric {_label(r)}: {text}"
             )
+    if not _is_condition(condition, index):
+        raise _invalid(f"filter is not a boolean expression: {text}")
     if condition.find(exp.Window):
         raise QueryError("E_WINDOW_IN_WHERE", f"filter has a window function: {text}")
     datasets = list(dict.fromkeys(_dataset_key(r) for r in columns))

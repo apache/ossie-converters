@@ -99,11 +99,27 @@ def needs_json_names(case: WideTableCase) -> bool:
 
 
 def wide_table_case(path: Path) -> WideTableCase:
+    return wide_table_cases(path)[0]
+
+
+def wide_table_cases(path: Path) -> list[WideTableCase]:
+    """Read every execution, including consecutive error cases without a blank line."""
     text = path.read_text(encoding="utf-8")
     model_path = re.search(r'modelFile\("[^"]*", "([^"]+)"\);', text).group(1)
-    binding, query, expected = re.search(
-        r'(executeLower|executeJson)\("[^"]*", (\{.*?\})\);\n(.*?)\n\n', text, re.DOTALL
-    ).groups()
+    runs = re.findall(
+        r'(executeLower|executeJson)\("[^"]*", (\{.*?\})\);\n(.*?)'
+        r"(?=\n(?:\n|executeLower|executeJson)|\Z)",
+        text,
+        re.DOTALL,
+    )
+    assert runs, path
+    return [
+        _read_case(path, text, model_path, binding, query, expected, index)
+        for index, (binding, query, expected) in enumerate(runs)
+    ]
+
+
+def _read_case(path, text, model_path, binding, query, expected, index):
     error = re.match(r"> error: (E_[A-Z_]+):", expected)
     code = "E_NAME_COLLISION" if path.stem in NAME_COLLISION_CASES else error and error.group(1)
     returns_table = code is None and binding != JSON_BINDING
@@ -114,7 +130,7 @@ def wide_table_case(path: Path) -> WideTableCase:
     ]
     comment = re.search(r"# -{70,}\n((?:#.*\n)+?)# -{70,}\n", text).group(1)
     return WideTableCase(
-        name=path.stem,
+        name=path.stem if index == 0 else f"{path.stem}_{index + 1}",
         comment=[line.removeprefix("#").removeprefix(" ") for line in comment.splitlines()],
         data=re.search(r'connect\("([^"]+)"\);', text).group(1),
         model_path=model_path,
