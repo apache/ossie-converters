@@ -254,7 +254,7 @@ class _Refused(Exception):
 
 
 class _Unresolved(Exception):
-    """A reference that names nothing in the expression's namespace.
+    """A reference that cannot be bound to one name in the expression's namespace.
 
     Distinct from `_Refused`: the construct is supported and the name is the
     problem, so it keeps its own diagnostic code, `TS-EXPR-ANSI-UNRESOLVED`.
@@ -263,6 +263,10 @@ class _Unresolved(Exception):
     def __init__(self, reference: str) -> None:
         super().__init__(reference)
         self.reference = reference
+
+
+class AmbiguousReference(_Unresolved):
+    """More than one declaration matches the same unquoted reference."""
 
 
 def _reference_part(identifier: exp.Identifier) -> str:
@@ -1470,12 +1474,16 @@ def lower_portable(
                       resolve_reference=resolve_reference,
                       resolve_metric=resolve_metric)
     except _Unresolved as unresolved:
+        reason = (
+            "is ambiguous because multiple declared fields match the name"
+            if isinstance(unresolved, AmbiguousReference)
+            else "does not resolve in this expression's namespace to an emitted field or source column"
+        )
         log.add(
             code="TS-EXPR-ANSI-UNRESOLVED",
             severity=Severity.WARNING,
-            message=(f"reference {unresolved.reference!r} in {expr!r} does not resolve "
-                     "in this expression's namespace to an emitted field or source "
-                     "column; no ThoughtSpot expression is produced"),
+            message=(f"reference {unresolved.reference!r} in {expr!r} {reason}; "
+                     "no ThoughtSpot expression is produced"),
             object_ref=object_ref,
         )
         return None

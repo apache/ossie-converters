@@ -158,7 +158,7 @@ def _issue_refs(issues, code: str) -> set[str]:
 def _columns_by_name(body: dict) -> dict[str, dict]:
     """A Table/SQL-View document's physical columns, keyed by `name` --
     order-insensitive, content-exact (`description` included: a physical
-    column reaching `_physical_table_column`/`_physical_sql_view_column` is
+    column reaching `_merge_physical_column` is
     always Model-surfaced, so it never carries one -- see
     `test_a_model_surfaced_fields_description_is_never_duplicated_onto_its_
     physical_column` below).
@@ -411,8 +411,8 @@ def test_a_model_surfaced_fields_description_is_never_duplicated_onto_its_physic
     """tpcds's `store.on` field carries a `description` on the Model's own
     `columns[]` entry; the Table's own `on` column never has one. That
     description must survive on the Model side and must NOT be invented on
-    the Table side -- `_physical_table_column`/`_physical_sql_view_column`
-    never read a field's `description` at all, so the only place a
+    the Table side -- `_merge_physical_column`
+    never reads a field's `description` at all, so the only place a
     Model-surfaced field's description can end up is the one place the
     mapping rule puts it.
     """

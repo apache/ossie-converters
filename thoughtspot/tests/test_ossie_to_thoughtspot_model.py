@@ -407,10 +407,9 @@ class TestAmbiguousColumnReferenceInModel:
     column part, so `identifiers.split_column_ref` refuses to guess which
     "::" is the real delimiter. `build_table` (see
     test_ossie_to_thoughtspot_tables.py's own TestAmbiguousColumnReference)
-    reports this once and omits the physical column; `build_model` reaches
-    the same ambiguous reference through a second, unlogging call
-    (`_field_physical_display_name`, to avoid a duplicate report under a
-    second object_ref) and must not raise either -- the field is emitted as
+    reports this once and omits the physical column. The Model uses
+    the `_PhysicalField` binding from `_physical_fields` without reporting
+    the ambiguity again. It must still emit the field as
     a formula carrying the ambiguous text verbatim, which will fail to
     import until the ambiguity is fixed, exactly as any other unresolvable
     THOUGHTSPOT-only construct already is.

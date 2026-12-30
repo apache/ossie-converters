@@ -171,7 +171,15 @@ normalized name exactly, following the core spec.
 
 Both metric scopes produce Model measures. ThoughtSpot has a model-wide namespace,
 so colliding display names are allocated distinct names and formula ids, with a
-warning. Import continues to produce model-scoped Ossie metrics. Native
+warning. When fields share a label but refer to different source columns, the
+Table or SQL View gives those columns distinct names across all its aliases.
+Unquoted identifiers match ignoring case. Quoted identifiers retain their spelling.
+An unquoted metric operand must match exactly one declared field in its dataset.
+If several names match, export reports `TS-EXPR-ANSI-UNRESOLVED` and omits
+the formula, even if only one of those fields could be exported.
+Model references and formulas use the same names, including when another alias
+lists the fields in a different order. Import continues to produce model-scoped
+Ossie metrics. Native
 `THOUGHTSPOT` expressions still take precedence and are preserved verbatim.
 
 Both `BETWEEN` and `NOT BETWEEN` require `AND` between the bounds. For example,
