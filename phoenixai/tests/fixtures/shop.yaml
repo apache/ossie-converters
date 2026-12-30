@@ -1,0 +1,62 @@
+# Licensed to the Apache Software Foundation (ASF) under one
+# or more contributor license agreements.  See the NOTICE file
+# distributed with this work for additional information
+# regarding copyright ownership.  The ASF licenses this file
+# to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance
+# with the License.  You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+
+# The running example of the README: the tables sales.orders and sales.customers, related by
+# orders.customer_id, with a dataset-scoped metric on each side and one model-scoped metric that
+# combines them. tests/test_readme_examples.py checks that the DDL the README quotes is the
+# output of this model and of small variants of it.
+version: "0.3.0.dev0"
+name: shop
+datasets:
+  - name: orders
+    source: sales.orders
+    primary_key: [order_id]
+    fields:
+      - name: order_id
+        expression:
+          sql: order_id
+      - name: customer_id
+        expression:
+          sql: customer_id
+    metrics:
+      - name: revenue
+        expression:
+          sql: SUM(source.amount)
+  - name: customers
+    source: sales.customers
+    primary_key: [customer_id]
+    fields:
+      - name: customer_id
+        expression:
+          sql: customer_id
+      - name: region
+        expression:
+          sql: region
+    metrics:
+      - name: customer_count
+        expression:
+          sql: COUNT(*)
+relationships:
+  - name: orders_customer
+    from: orders
+    to: customers
+    from_columns: [customer_id]
+    to_columns: [customer_id]
+metrics:
+  - name: revenue_per_customer
+    expression:
+      sql: AGG(orders.revenue) / AGG(customers.customer_count)

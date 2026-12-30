@@ -1,0 +1,81 @@
+# Licensed to the Apache Software Foundation (ASF) under one
+# or more contributor license agreements.  See the NOTICE file
+# distributed with this work for additional information
+# regarding copyright ownership.  The ASF licenses this file
+# to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance
+# with the License.  You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+
+# A dataset without a key: its base view's grain is all its fields, declared as one UNIQUE
+# entity, and it can only be the many side of a relationship. 0.3 changes from the 0.1.1 case:
+# the relationship column customer_id and the inputs qty and rate are fields; single-dataset
+# metrics are dataset-scoped; the field sales.customer_region (customers.region read from
+# sales) has no 0.3 form.
+version: "0.3.0.dev0"
+name: shop
+datasets:
+  - name: sales
+    source: shop.sales
+    description: Sale lines without a key; a line may repeat
+    fields:
+      - name: sale_day
+        expression:
+          sql: sale_day
+      - name: channel
+        expression:
+          sql: channel
+      - name: customer_id
+        expression:
+          sql: customer_id
+      - name: qty
+        expression:
+          sql: qty
+    metrics:
+      - name: revenue
+        expression:
+          sql: SUM(source.amount)
+      - name: line_count
+        expression:
+          sql: COUNT(sale_day)
+  - name: customers
+    source: shop.customers
+    primary_key: [customer_id]
+    fields:
+      - name: customer_id
+        expression:
+          sql: customer_id
+      - name: name
+        expression:
+          sql: name
+      - name: region
+        expression:
+          sql: region
+      - name: rate
+        expression:
+          sql: rate
+    metrics:
+      - name: customer_count
+        expression:
+          sql: COUNT(customer_id)
+relationships:
+  - name: sales_customer
+    from: sales
+    to: customers
+    from_columns: [customer_id]
+    to_columns: [customer_id]
+metrics:
+  - name: weighted_qty
+    expression:
+      sql: SUM(sales.qty * customers.rate)
+  - name: revenue_per_customer
+    expression:
+      sql: AGG(sales.revenue) / AGG(customers.customer_count)

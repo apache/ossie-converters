@@ -1,0 +1,87 @@
+# Licensed to the Apache Software Foundation (ASF) under one
+# or more contributor license agreements.  See the NOTICE file
+# distributed with this work for additional information
+# regarding copyright ownership.  The ASF licenses this file
+# to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance
+# with the License.  You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+
+# Composite and unique-only keys across three datasets. In 0.3 every key and relationship
+# column is a field, so order_id, line_number and tenant_id are declared as fields.
+version: "0.3.0.dev0"
+name: erp
+datasets:
+  - name: order_items
+    source: erp.order_items
+    unique_keys:
+      - [order_id, line_number]
+    fields:
+      - name: sku
+        expression:
+          sql: sku
+      - name: order_id
+        expression:
+          sql: order_id
+      - name: line_number
+        expression:
+          sql: line_number
+      - name: tenant_id
+        expression:
+          sql: tenant_id
+    metrics:
+      - name: quantity
+        expression:
+          sql: SUM(source.qty)
+  - name: orders
+    source: erp.orders
+    unique_keys:
+      - [tenant_id, order_id]
+      - [order_no]
+    fields:
+      - name: order_no
+        expression:
+          sql: order_no
+      - name: order_id
+        expression:
+          sql: order_id
+      - name: tenant_id
+        expression:
+          sql: tenant_id
+  - name: tenants
+    source: erp.tenants
+    primary_key: [tenant_id]
+    fields:
+      - name: tenant_name
+        expression:
+          sql: name
+      - name: tenant_id
+        expression:
+          sql: tenant_id
+    metrics:
+      - name: tenant_count
+        expression:
+          sql: COUNT(tenant_id)
+relationships:
+  - name: item_order
+    from: order_items
+    to: orders
+    from_columns: [tenant_id, order_id]
+    to_columns: [tenant_id, order_id]
+  - name: order_tenant
+    from: orders
+    to: tenants
+    from_columns: [tenant_id]
+    to_columns: [tenant_id]
+metrics:
+  - name: quantity_per_tenant
+    expression:
+      sql: AGG(order_items.quantity) / AGG(tenants.tenant_count)

@@ -1,0 +1,103 @@
+#
+# Licensed to the Apache Software Foundation (ASF) under one
+# or more contributor license agreements.  See the NOTICE file
+# distributed with this work for additional information
+# regarding copyright ownership.  The ASF licenses this file
+# to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance
+# with the License.  You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+#
+
+name: Converters PhoenixAI CI
+
+on:
+  push:
+    branches: [ "main" ]
+    paths:
+      - 'phoenixai/**'
+      - 'test_support/**'
+      - 'ossie'
+      - '.github/workflows/converter-phoenixai-ci.yml'
+  pull_request:
+    branches: [ "main" ]
+    paths:
+      - 'phoenixai/**'
+      - 'test_support/**'
+      - 'ossie'
+      - '.github/workflows/converter-phoenixai-ci.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.12", "3.13", "3.14"]
+
+    steps:
+      - name: Checkout project
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: true
+
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.12.19"
+
+      - name: Sync dependencies
+        working-directory: phoenixai
+        run: |
+          uv sync
+
+      - name: Lint
+        working-directory: phoenixai
+        run: |
+          uv run ruff check
+          uv run ruff format --check
+
+      - name: Unit Tests
+        working-directory: phoenixai
+        run: |
+          uv run pytest
+
+      - name: Smoke-test installed wheel
+        working-directory: phoenixai
+        run: |
+          uv build --out-dir "$RUNNER_TEMP/phoenixai-dist"
+          uv venv "$RUNNER_TEMP/phoenixai-wheel"
+          uv pip install --python "$RUNNER_TEMP/phoenixai-wheel/bin/python" "$RUNNER_TEMP"/phoenixai-dist/*.whl
+          cd "$RUNNER_TEMP"
+          env -u OSSIE_REPO phoenixai-wheel/bin/python -c "
+          from ossie_phoenixai import convert_ossie_to_phoenixai
+          result = convert_ossie_to_phoenixai(
+              'version: 0.3.0.dev0\n'
+              'name: m\n'
+              'datasets:\n'
+              '  - name: t\n'
+              '    source: db.t\n'
+              '    fields:\n'
+              '      - name: a\n'
+              '        expression:\n'
+              '          sql: a\n'
+          )
+          assert 'CREATE SEMANTIC VIEW' in result.sql, result.sql
+          assert result.warnings == [], result.warnings
+          "
