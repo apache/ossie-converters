@@ -320,6 +320,16 @@ def test_orionbelt_registration_enables_native_semantic_validation():
     )
 
 
+def test_prestodb_preserves_target_name_boundaries(tmp_path):
+    path = tmp_path / "views.sql"
+    path.write_text(
+        'CREATE VIEW "sales.orders" AS SELECT id FROM raw_orders;\n'
+        'CREATE VIEW sales.orders AS SELECT id FROM other_orders;',
+        encoding="utf-8",
+    )
+    assert native_content(path, "prestodb-sql", "file")["members"] == 2
+
+
 def test_prestodb_native_content_counts_view_projections(tmp_path):
     path = tmp_path / "views.sql"
     path.write_text(

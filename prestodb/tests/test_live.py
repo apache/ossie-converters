@@ -276,7 +276,8 @@ def test_read_only_tpcds_destination(database, tmp_path):
         query(ddl[0])
 
 
-def test_structured_table_parts_and_literal_dots_bind_different_tables(database, tmp_path):
+@pytest.mark.parametrize("extra_qualifier", [False, True])
+def test_structured_table_parts_and_literal_dots_bind_different_tables(database, tmp_path, extra_qualifier):
     query, schema = database
     db = f"memory.{schema}"
     query(f"CREATE TABLE {db}.customer AS SELECT DECIMAL '1.25' AS amount")
@@ -287,7 +288,10 @@ def test_structured_table_parts_and_literal_dots_bind_different_tables(database,
         "version": "0.3.0.dev0",
         "datasets": [
             {"name": name, "source": {"kind": "table", "identifier": parts}, "fields": fields}
-            for name, parts in [("qualified", [schema, "customer"]), ("dotted", [f"{schema}.customer"])]
+            for name, parts in [
+                ("qualified", ["memory", schema, "customer"] if extra_qualifier else [schema, "customer"]),
+                ("dotted", [schema, f"{schema}.customer"] if extra_qualifier else [f"{schema}.customer"]),
+            ]
         ],
     }
     checks, _ = generate(tmp_path, model, schema, options=["--check-types"])

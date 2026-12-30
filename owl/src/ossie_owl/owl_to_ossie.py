@@ -21,7 +21,7 @@
 `ohi_linkml` – the `neverblink-linkml` distribution – reads the ontology into
 a LinkML schema (`load_owl`) and emits an Ossie document from that
 (`Schema.ossie`). This module feeds the document through the existing
-spec -> model conversion from `apache-ossie-ontology`, so the result is the
+spec -> model conversion from `ossie.ontology`, so the result is the
 same OssieOntology every other Ossie converter produces.
 
 Pairs with ossie_to_owl.OssieToOwlConverter for the other direction."""
@@ -34,8 +34,8 @@ from pathlib import Path
 import ohi_linkml
 
 from ossie.models import OssieOntologyModel
-from ossie_ontology.converter.spec_to_ossie.converter import SpecToOssieConverter
-from ossie_ontology.model import FormulaFactory, MappingFormulaFactory, OssieOntology
+from ossie.ontology.converter.spec_to_ossie.converter import SpecToOssieConverter
+from ossie.ontology.model import FormulaFactory, MappingFormulaFactory, OssieOntology
 
 
 class OwlToOssieConverter:

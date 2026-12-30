@@ -37,7 +37,7 @@ from pathlib import Path
 
 import pytest
 
-from ossie_ontology.parser import OssieParser
+from ossie.ontology.parser import OssieParser
 
 pyrel = pytest.importorskip(
     "relationalai.semantics",

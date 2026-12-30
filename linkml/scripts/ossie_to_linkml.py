@@ -42,7 +42,7 @@
 import sys
 from pathlib import Path
 
-from ossie_ontology.parser import OssieParser
+from ossie.ontology.parser import OssieParser
 
 from ossie_linkml import OssieToLinkmlConverter
 
