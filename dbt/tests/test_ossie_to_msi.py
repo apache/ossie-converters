@@ -2779,6 +2779,8 @@ def test_postgres_direct_extraction_preserves_warehouse_sql(dialect):
 @pytest.mark.parametrize(("sql", "expected"), [
     ("MAX(SECOND(events.d))", "FLOOR(EXTRACT(SECOND FROM d))"),
     ("MIN(DAYOFYEAR(events.d))", "EXTRACT(DOY FROM d)"),
+    ("MAX(YEAR(DATEADD('month', 1, events.d)))", "EXTRACT(YEAR FROM d + INTERVAL '1 MONTH')"),
+    ("MIN(MONTH(DATEADD(months, 2, events.d)))", "EXTRACT(MONTH FROM d + INTERVAL '2 MONTH')"),
     ("MAX(YEAR(DATEADD(day, 1, events.d)))", "EXTRACT(YEAR FROM CAST(((1) * INTERVAL '1 DAY' + (d)) AS DATE))"),
 ])
 def test_postgres_direct_extraction_in_metric(sql, expected):
@@ -4090,6 +4092,18 @@ def test_postgres_dateadd_preserves_literals_comments_and_multiple_calls():
         "THEN CAST((( /* , ) */ n + 1) * INTERVAL '1 DAY' + (d)) AS DATE) "
         "ELSE CAST(((-1) * INTERVAL '7 DAY' + (d)) AS DATE) END"
     )
+
+
+@pytest.mark.parametrize(("sql", "expected"), [
+    ("YEAR(DATEADD('month', 1, d))", "EXTRACT(YEAR FROM d + INTERVAL '1 MONTH')"),
+    ("MONTH(DATEADD(months, 2, ts))", "EXTRACT(MONTH FROM ts + INTERVAL '2 MONTH')"),
+    ("DAY(DateAdd(dd, 1, d))", "EXTRACT(DAY FROM d + INTERVAL '1 DAY')"),
+    ("YEAR(DATEADD(qtr, 1, d))", "EXTRACT(YEAR FROM d + INTERVAL '3 MONTH')"),
+    ("YEAR(d) + DATEDIFF('day', d, ts)", "EXTRACT(YEAR FROM d) + (CAST(ts AS DATE) - CAST(d AS DATE))"),
+])
+def test_postgres_extraction_preserves_date_arithmetic_fallback(sql, expected):
+    # These spellings still need the existing SQLGlot rendering pass.
+    assert _export_weekday_dimension({"sql": sql}, OssieDialect.POSTGRES) == expected
 
 
 def test_postgres_dateadd_with_extraction_keeps_the_date_result():

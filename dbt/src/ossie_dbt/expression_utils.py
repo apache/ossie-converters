@@ -276,7 +276,7 @@ def postgres_extraction_sql(sql: str, original: str) -> str:
         return sql
     rewritten = replace_columns_in_sql(sql, edits)
     if any(
-        sql[sql_token.start:sql_token.end + 1].upper() == "DATEDIFF" and next_token.token_type == TokenType.L_PAREN
+        sql[sql_token.start:sql_token.end + 1].upper() in ("DATEADD", "DATEDIFF") and next_token.token_type == TokenType.L_PAREN
         for sql_token, next_token in zip(tokens, tokens[1:])
     ):
         # Parse unit-first date arithmetic with the portable reader before
