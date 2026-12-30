@@ -255,6 +255,23 @@ def write_report(report, output):
                 f"| {regression['id']} | {regression['category']} | {regression['target']} | {regression['grade']} "
                 f"| {regression['native_gate']['grade']} | {_cell(regression['reason'])} {evidence} |"
             )
+        bindings = [
+            row for row in report["document_regressions"] if row["category"] == "bindings"
+        ]
+        if bindings:
+            lines += [
+                "",
+                "### Single-table SUM bindings",
+                "",
+                "Field labels and display names are recorded separately in each result's `field_titles`.",
+                "",
+                "| Regression | Native | Returned |",
+                "|---|---|---|",
+            ]
+            for row in bindings:
+                native = row.get("native_assertions", {}).get("grade", "—")
+                returned = row.get("assertions", {}).get("grade", "—")
+                lines.append(f"| {row['id']} | {native} | {returned} |")
         failed = [
             (regression["id"], stage, check)
             for regression in report["document_regressions"]

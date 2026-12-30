@@ -830,7 +830,7 @@ def test_converter_subset_filters_document_targets(tmp_path, monkeypatch):
     def inspect(self):
         assert self.manifest.document_regressions
         assert all(
-            contract.targets == ["cube", "dbt"]
+            contract.targets == (["dbt"] if contract.category == "bindings" else ["cube", "dbt"])
             for contract in self.manifest.document_regressions.values()
         )
         return self.report

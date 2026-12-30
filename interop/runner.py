@@ -37,7 +37,12 @@ from .checks import (
     meaningful_ossie,
     native_content,
 )
-from .contracts import check_document, check_lookml_portable_sql, check_native_sources
+from .contracts import (
+    check_document,
+    check_lookml_portable_sql,
+    check_native_sources,
+    check_sum_bindings,
+)
 from .execution import diagnostics, has_degradation, run_command, succeeded
 from .manifest import Manifest, expand
 from . import portability_execution
@@ -60,6 +65,14 @@ def _skip(result, reason, *, declared=False, because=None):
         ),
     )
     return result
+
+
+def _field_titles(data):
+    return {
+        field["name"]: {key: field.get(key) for key in ("label", "display_name")}
+        for dataset in data["datasets"]
+        for field in dataset.get("fields") or []
+    }
 
 
 def _import_unavailable(converter):
@@ -747,6 +760,10 @@ class Runner:
             else:
                 result.update(grade=accepted["grade"], reason=accepted["reason"])
             return result
+        if regression.category == "bindings":
+            result["native_assertions"] = check_sum_bindings(
+                Path(accepted["output"]), regression.assertions, converter.native_format
+            )
         if regression.category == "sources":
             result["native_assertions"] = check_native_sources(
                 Path(accepted["output"]), converter.native_format, regression.assertions
@@ -765,6 +782,11 @@ class Runner:
         after = self.validator.module.load_yaml_named(
             Path(result["output"]).read_text(encoding="utf-8"), result["output"]
         )
+        if regression.category == "bindings":
+            result["field_titles"] = {
+                "input": _field_titles(data),
+                "returned": _field_titles(after),
+            }
         result["assertions"] = check_document(
             after,
             regression.category,

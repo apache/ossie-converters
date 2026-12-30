@@ -218,6 +218,27 @@ expression is reported as a failure.
 | `portable-sql` | Primary SQL alone and primary SQL with conflicting tagged OSSIE_SQL_2026 | Field and metric expressions, metric dataset binding, and each dataset's physical table survive |
 | `keys` | Single primary/alternate keys, composite primary key, composite unique-only key, joined fact/dimension keys | Key declarations, their roles, compound grouping, and exposed key fields survive |
 | `sources` | One to three parts, quoted dots, structured table identifiers | Physical table identity survives in both native metadata and returned Ossie |
+| `bindings` | Distinct labels and titles, shared title, shared label in both field orders | Each SUM reads its expected physical column on the same table at export and after reimport |
+
+The four single-table fixtures send the same two metrics to ThoughtSpot and dbt.
+The input and returned Ossie checks follow each metric's qualified field reference
+through the field SQL to the physical column. The native checks follow the TML
+formula and Table column or the dbt simple metric and semantic model relation.
+They ignore saved Ossie metadata. The shared [expectations](fixtures/contracts/bindings/expectations.yaml)
+use the Cube binding format, with one direct sum per metric and `grain` equal to
+`source`. Joins, general expressions and query execution are outside this check.
+
+The report shows native and returned binding results separately. Input and
+returned field labels and display names are recorded in `field_titles` in the
+JSON evidence without affecting binding checks. A correct binding can still
+have a `LOSSY` conversion grade. As with other document regressions, failed
+assertions are reported by default and affect the exit status under `--strict`.
+
+With ThoughtSpot versions before [#806](https://github.com/apache/ossie-converters/pull/806),
+`bindings-shared-label` and `bindings-reversed` fail at both stages. Both
+sums read `weight` in the first case and `cost` in the second. The expected
+columns remain `weight` for `total_mass` and `cost` for `total_price`.
+These failures count under `--strict` like any other binding failure.
 
 Dialect fixtures have one dataset, a computed discount field, a computed uppercase
 field, and an aggregate metric. Expression assertions compare SQLGlot-normalized
