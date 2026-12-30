@@ -977,9 +977,9 @@ def test_recorded_sql_view_alias_beats_a_case_variant_fallback(reverse):
 
 @pytest.mark.parametrize("view", [False, True])
 @pytest.mark.parametrize("reverse", [False, True])
-@pytest.mark.parametrize("names", [("maße", "masse"), ("cust", "Cust")])
+@pytest.mark.parametrize("names", [("maße", "masse"), ("cust", "Cust"), ("Amount", "amount")])
 @pytest.mark.parametrize("shared_label", [False, True])
-def test_metric_scopes_bind_the_first_field_before_allocating_labels(view, reverse, names, shared_label):
+def test_metric_scopes_reject_ambiguous_names_independently_of_labels(view, reverse, names, shared_label):
     source = "SELECT weight, cost FROM warehouse" if view else "shop.public.warehouse"
     fields = [_physical(name, raw, label="Amount" if shared_label else raw)
               for name, raw in zip(names, ("weight", "cost"))]
@@ -995,21 +995,23 @@ def test_metric_scopes_bind_the_first_field_before_allocating_labels(view, rever
     columns = docs.tables[0].body["sql_view_columns" if view else "columns"]
     physical = {c["sql_output_column" if view else "db_column_name"]: c["name"] for c in columns}
     assert len(set(physical.values())) == 2
-    expected = physical["cost" if reverse else "weight"]
-    formulas = docs.model.body["formulas"]
-    assert len(formulas) == 2
-    assert all(f"[a::{expected}]" in f["expr"] for f in formulas)
+    assert not docs.model.body.get("formulas")
+    codes = [issue["code"] for issue in result.issues.as_dicts()]
+    assert codes.count("TS-EXPR-ANSI-UNRESOLVED") == 2
 
 
-def test_metric_cannot_use_a_later_spelling_when_the_first_field_was_dropped():
+@pytest.mark.parametrize("reverse", [False, True])
+def test_metric_still_rejects_ambiguous_names_when_one_field_was_dropped(reverse):
     fields = [_field("maße", [{"dialect": "ANSI_SQL", "expression": "MISSING_FUNC(cost)"}]), _physical("masse", "cost")]
+    if reverse:
+        fields.reverse()
     ds = _dataset("a", "shop.public.warehouse", fields)
     ds["metrics"] = [{"name": "local", "expression": {"sql": "SUM(masse)"}}]
     result = to_tml({"name": "shop", "datasets": [ds], "metrics": [
         {"name": "total", "expression": {"sql": "SUM(a.masse)"}},
     ]})
     assert not result.documents.model.body.get("formulas")
-    assert "TS-EXPR-ANSI-UNRESOLVED" in [i["code"] for i in result.issues.as_dicts()]
+    assert [i["code"] for i in result.issues.as_dicts()].count("TS-EXPR-ANSI-UNRESOLVED") == 2
 
 
 def test_quoted_metric_operands_keep_their_own_binding():
@@ -1026,7 +1028,7 @@ def test_metric_binding_is_local_to_each_dataset(reverse_datasets):
     fields = [_physical("maße", "weight"), _physical("masse", "cost")]
     datasets = [
         _dataset("a", "shop.public.orders", fields),
-        _dataset("b", "shop.public.items", fields[::-1]),
+        _dataset("b", "shop.public.items", [_physical("masse", "cost")]),
     ]
     result = to_tml({
         "name": "shop", "datasets": datasets[::-1] if reverse_datasets else datasets,
@@ -1036,5 +1038,32 @@ def test_metric_binding_is_local_to_each_dataset(reverse_datasets):
         ],
     })
     formulas = {f["name"]: f["expr"] for f in result.documents.model.body["formulas"]}
-    assert "[a::maße]" in formulas["quantity"]
+    assert "quantity" not in formulas
+    assert [i["code"] for i in result.issues.as_dicts()].count("TS-EXPR-ANSI-UNRESOLVED") == 1
     assert "[b::masse]" in formulas["price"]
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_ambiguous_operand_cannot_be_hidden_by_a_neighbouring_field(reverse):
+    fields = [_physical("Amount", "weight"), _physical("amount", "cost"), _physical("fee", "tax")]
+    if reverse:
+        fields.reverse()
+    ds = _dataset("a", "shop.public.warehouse", fields)
+    ds["metrics"] = [
+        {"name": "bad", "expression": {"sql": "SUM(fee + AMOUNT)"}},
+        {"name": "good", "expression": {"sql": "SUM(FEE)"}},
+    ]
+    result = to_tml({"name": "shop", "datasets": [ds]})
+    formulas = result.documents.model.body["formulas"]
+    assert len(formulas) == 1
+    assert "[a::fee]" in formulas[0]["expr"]
+    assert [i["code"] for i in result.issues.as_dicts()].count("TS-EXPR-ANSI-UNRESOLVED") == 1
+
+
+def test_third_spelling_does_not_restore_an_ambiguous_metric_binding():
+    fields = [_physical("Amount", "weight"), _physical("amount", "cost"), _physical("AMOUNT", "tax")]
+    ds = _dataset("a", "shop.public.warehouse", fields)
+    ds["metrics"] = [{"name": "total", "expression": {"sql": "SUM(amount)"}}]
+    result = to_tml({"name": "shop", "datasets": [ds]})
+    assert not result.documents.model.body.get("formulas")
+    assert [i["code"] for i in result.issues.as_dicts()].count("TS-EXPR-ANSI-UNRESOLVED") == 1

@@ -1378,7 +1378,7 @@ def _scoped_reference_resolver(
     table_doc: TmlDocument | None = None,
     *,
     field_expression: bool = False,
-    declared_fields: dict[tuple[str, str], str] | None = None,
+    declared_fields: dict[tuple[str, str], str | None] | None = None,
     on_undeclared_source_column: Callable[[str], None] | None = None,
 ) -> _ReferenceResolver:
     """Resolve source-first field inputs and emitted metric operands."""
@@ -2984,15 +2984,16 @@ def build_model(
             else:
                 field_bindings[(dataset_name, field_name)] = f"[{columns_entry['column_id']}]"
 
-    # Field bindings are built in physical/formula order. Resolve unquoted
-    # metric operands in declaration order, even if the first field was dropped.
-    declared_fields = {}
+    # Count declarations before looking at emitted bindings. Dropping a field
+    # must not make an ambiguous unquoted reference resolve to its namesake.
+    declared_fields: dict[tuple[str, str], str | None] = {}
     for dataset in datasets:
         owner = _declared_name(dataset)
         if owner is not None:
             for field in dataset.get("fields") or []:
                 if (name := _declared_name(field)) is not None:
-                    declared_fields.setdefault((owner, name.casefold()), name)
+                    key = (owner, name.casefold())
+                    declared_fields[key] = None if key in declared_fields else name
 
     for dataset in datasets:
         dataset_metrics = dataset.get("metrics") or []
