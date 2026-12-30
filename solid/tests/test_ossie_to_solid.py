@@ -1874,3 +1874,42 @@ def test_a_primary_key_listing_an_alias_and_its_column_is_deduplicated():
     }
     model, _ = _export(ossie)
     assert model["tables"][0]["primary_key"] == "customer_id"
+
+
+@pytest.mark.parametrize("names", [("maße", "masse"), ("Cust", "cust")])
+@pytest.mark.parametrize("reverse", [True, False])
+def test_warning_names_dropped_declaration_on_both_join_sides(names, reverse):
+    first, ref = names
+    doc = _keyed_model(primary_key=["id", ref], from_columns=[ref])
+    doc["relationships"][0]["to_columns"] = [ref]
+    fields = [{"name": first, "datatype": "Integer", "expression": _ansi("price * 2")},
+              {"name": ref, "datatype": "Integer", "expression": _ansi("price")}]
+    doc["datasets"][0]["fields"].extend(fields[::-1] if reverse else fields)
+    model, messages = _export(doc)
+    if reverse:
+        assert model["tables"][0]["primary_key"] == "id, price"
+        assert model["relationships"][0]["join_keys"] == {"left": ["price"], "right": ["price"]}
+    else:
+        assert "primary_key" not in model["tables"][0]
+        assert "relationships" not in model
+        assert any(f"primary_key names {first}, which was dropped" in w for w in messages)
+        assert any(w.count(f"employees.{first}, which was dropped") == 2 for w in messages)
+
+
+def test_join_warning_uses_each_tables_dropped_spelling():
+    doc = _keyed_model(from_columns=["MASSE"])
+    doc["datasets"][0]["fields"].append(
+        {"name": "maße", "datatype": "Integer", "expression": _ansi("tax * 2")}
+    )
+    doc["datasets"].append({
+        "name": "departments", "source": "db.s.departments",
+        "fields": [
+            {"name": "id", "datatype": "Integer", "expression": _ansi("id")},
+            {"name": "Masse", "datatype": "Integer", "expression": _ansi("price * 2")},
+        ],
+    })
+    doc["relationships"][0].update({"to": "departments", "to_columns": ["masse"]})
+    model, messages = _export(doc)
+    assert "relationships" not in model
+    assert any("employees.maße, which was dropped" in w and "departments.Masse, which was dropped" in w
+               for w in messages)

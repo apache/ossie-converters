@@ -650,7 +650,7 @@ def _resolve_columns(names, declared, aliases, unreadable, prefix=""):
         if key not in declared:
             undeclared.append(prefix + name)
         elif key in unreadable:
-            dropped.append(prefix + name)
+            dropped.append(prefix + unreadable[key])
         else:
             columns.append(aliases[key][0] if key in aliases else name)
 
