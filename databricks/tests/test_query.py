@@ -162,6 +162,22 @@ def test_nonboolean_filter(expression):
 @pytest.mark.parametrize(
     "expression",
     [
+        "ISNAN(orders.amount)",
+        "NOT IS_NAN(orders.amount)",
+        "TRUE AND ISNAN(orders.amount)",
+        "CASE WHEN ISNAN(orders.amount) THEN TRUE ELSE FALSE END",
+        "COALESCE(ISNAN(orders.amount), FALSE)",
+    ],
+)
+def test_unsupported_boolean_function_reaches_translation(expression):
+    model, _, _ = _case(CASES[0])
+    with pytest.raises(ConversionError, match="no verified translation for IS_NAN"):
+        compile_ossie_wide_table_query(model, {**REVENUE_BY_REGION, "filters": [expression]})
+
+
+@pytest.mark.parametrize(
+    "expression",
+    [
         "orders.enabled",
         "orders.implicit_flag",
         "CASE WHEN orders.implicit_flag THEN TRUE ELSE FALSE END",

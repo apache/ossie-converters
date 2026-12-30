@@ -311,6 +311,7 @@ def _is_condition(node: exp.Expression, index: dict[str, Any] | None = None) -> 
                 exp.Boolean,
                 exp.Null,
                 exp.Window,
+                exp.IsNan,
                 exp.StartsWith,
                 exp.EndsWith,
                 exp.Contains,
