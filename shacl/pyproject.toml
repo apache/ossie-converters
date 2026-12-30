@@ -44,7 +44,7 @@ keywords = [
     "RDF"
 ]
 dependencies = [
-    "apache-ossie-ontology",
+    "apache-ossie>=0.3.0.dev0",
     "neverblink-linkml~=0.19.1",
 ]
 
@@ -68,7 +68,7 @@ default-groups = [
     "dev"
 ]
 
-# apache-ossie-ontology is not published to PyPI; resolve it from the in-repo
-# package. Remove this block once it is published.
+# apache-ossie is not yet published to PyPI; resolve it from the in-repo
+# package for now. Remove this block once apache-ossie is published to PyPI.
 [tool.uv.sources]
-apache-ossie-ontology = { path = "../ontology", editable = true }
+apache-ossie = { path = "../ossie/python", editable = true }

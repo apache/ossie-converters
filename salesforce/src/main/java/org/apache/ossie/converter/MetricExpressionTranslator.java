@@ -79,8 +79,7 @@ final class MetricExpressionTranslator {
                 }
             }
             String selected = PREFERENCE.stream().filter(candidates::containsKey).findFirst()
-                    .orElseThrow(() -> new IllegalArgumentException(
-                            "no supported dialect; provide one of " + SUPPORTED));
+                    .orElseThrow(() -> new IllegalArgumentException(noSupportedDialectMessage(dialects)));
             boolean topLevel = selected.equals(TOP_LEVEL_SQL);
             String authored = topLevel ? "OSSIE_SQL_2026" : selected;
             String text = candidates.get(selected);
@@ -113,6 +112,18 @@ final class MetricExpressionTranslator {
         } catch (IllegalArgumentException e) {
             throw new ConversionException("Metric '" + name + "': " + e.getMessage(), e);
         }
+    }
+
+    /**
+     * Names the opaque OSSIE_SQL_2026 entry when one is among the entries that left no supported dialect, so the
+     * author of that entry can tell why the metric was refused (apache/ossie#868).
+     */
+    private static String noSupportedDialectMessage(List<Object> dialects) {
+        boolean opaque = dialects != null && dialects.stream()
+                .anyMatch(entry -> "OSSIE_SQL_2026".equals(getString(asMap(entry), "dialect")));
+        return "no supported dialect; " + (opaque
+                ? "its OSSIE_SQL_2026 entry is opaque per the spec (apache/ossie#868) and is not used as SQL; "
+                : "") + "provide one of " + SUPPORTED;
     }
 
     /** Checks the complete tree before any target text is emitted. */

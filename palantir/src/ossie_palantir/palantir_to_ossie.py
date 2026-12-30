@@ -22,8 +22,8 @@ from __future__ import annotations
 import re
 import warnings
 
-from ossie_ontology.common.graph import topological_sort_break_cycles
-from ossie_ontology.common.utils import to_pascal_case, to_verbalization_string
+from ossie.ontology.common.graph import topological_sort_break_cycles
+from ossie.ontology.common.utils import to_pascal_case, to_verbalization_string
 from ossie_palantir.model import (
     ArrayDataType,
     DataSet as PalantirDataSet,
@@ -39,7 +39,7 @@ from ossie_palantir.model import (
     Resource,
     Status,
 )
-from ossie_ontology.model import (
+from ossie.ontology.model import (
     BUILTIN_CONCEPTS,
     sanitize_identifier,
     Concept,
@@ -140,7 +140,7 @@ class PalantirToOssieConverter:
 
     def __init__(self, formula_factory: FormulaFactory | None = None):
         # See OssieParser: parsing is the default, the raw factory is the opt-out.
-        from ossie_ontology.expr.factory import FormulaParserFactory
+        from ossie.ontology.expr.factory import FormulaParserFactory
 
         self._formula_factory = formula_factory or FormulaParserFactory()
 

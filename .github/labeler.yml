@@ -80,10 +80,6 @@ converter/omni:
   - changed-files:
       - any-glob-to-any-file: 'omni/**'
 
-converter/ontology:
-  - changed-files:
-      - any-glob-to-any-file: 'ontology/**'
-
 converter/orionbelt:
   - changed-files:
       - any-glob-to-any-file: 'orionbelt/**'

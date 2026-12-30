@@ -56,7 +56,7 @@ and, each by a rule that makes it exact:
   result is NULL, as DAX's BLANK.
 * ``MEDIAN``, ``STDEV.S`` (-> ``STDDEV_SAMP``) and ``VAR.S`` (-> ``VAR_SAMP``) over a
   numeric column, and ``PERCENTILE.INC(col, k)`` -> ``PERCENTILE_CONT(k) WITHIN GROUP
-  (ORDER BY col)`` for a literal ``k`` between 0 and 1 (both interpolate at position
+  (ORDER BY col)`` for a literal ``k`` above 0 and at most 1 (both interpolate at position
   ``k * (n - 1) + 1``). Where DAX raises an error for too few values (one value for
   ``STDEV.S`` and ``VAR.S``), SQL's sample forms return NULL: neither side produces a
   number. ``STDEV.P`` and ``VAR.P`` are refused, because SQL's population forms return 0
@@ -65,7 +65,8 @@ and, each by a rule that makes it exact:
 and the X-iterators over a table named directly: ``SUMX(T, e)`` -> ``SUM(e)``, likewise
 ``AVERAGEX`` (``AVG``), ``MINX`` / ``MAXX``, ``COUNTX`` (``COUNT``, not over TRUE/FALSE),
 ``COUNTAX`` (``COUNT``, TRUE/FALSE included, as ``COUNTA`` counts them), ``MEDIANX``,
-``PERCENTILEX.INC`` (``PERCENTILE_CONT ... WITHIN GROUP``), ``STDEVX.S`` and ``VARX.S``.
+``PERCENTILEX.INC`` (``PERCENTILE_CONT ... WITHIN GROUP``, with the same rule for ``k``),
+``STDEVX.S`` and ``VARX.S``.
 ``STDEVX.P`` and ``VARX.P`` are refused for the same reason as ``STDEV.P``.
 The row expression ``e`` is translated in the row context of ``T``:
 ``T[col]`` is the column's value on the row, and the BLANK rules above apply per row. DAX
@@ -107,13 +108,20 @@ and logic and conditionals, again matching DAX's documented BLANK rules:
   filter as well as inside one.
 * Strict ``==``, which does not coerce (``BLANK == 0`` is FALSE, ``BLANK == BLANK`` is
   TRUE): ``a IS NOT DISTINCT FROM b``.
+* ``=`` and ``<>`` of a boolean against ``TRUE``, ``FALSE``, ``BLANK()`` or another boolean.
+  A BLANK boolean reads as FALSE here (checked in Power BI, 18 December 2026), so a nullable
+  operand becomes ``COALESCE(x, FALSE)`` and the comparison is plain SQL:
+  ``B[Flag] = TRUE()`` -> ``COALESCE(b.flag, FALSE) = TRUE``. Ordering booleans and comparing
+  one with a number are refused.
 * ``IF(test, a[, b])`` and ``IF.EAGER`` -> ``CASE WHEN test THEN a [ELSE b] END``; without
   a value if false both return BLANK / NULL. A numeric test is TRUE when non-zero, and
-  BLANK counts as 0, so it becomes ``COALESCE(x, 0) <> 0``.
+  BLANK counts as 0, so it becomes ``COALESCE(x, 0) <> 0``. A boolean test reads a BLANK
+  boolean as FALSE (``COALESCE(x, FALSE)``).
 * ``SWITCH(TRUE, test, result, ..., [else])`` -> ``CASE WHEN ... END`` (BLANK when nothing
   matches and there is no else).
 * ``COALESCE``, ``BLANK()``, ``ISBLANK(x)`` (``x IS NULL``), ``TRUE`` / ``FALSE``,
-  ``AND`` / ``OR`` / ``NOT`` and ``&&`` / ``||``, and text literals as results.
+  ``AND`` / ``OR`` / ``NOT`` and ``&&`` / ``||`` (a BLANK operand reads as FALSE), and text
+  literals as results.
 
 An aggregate is a number for arithmetic, comparisons and conditions only when it is known
 to be one: ``COUNTA`` and ``DISTINCTCOUNTNOBLANK`` always are, while ``SUM``, ``AVERAGE``,
@@ -128,12 +136,14 @@ they return for BLANK: ``ABS``, ``SIGN``, ``SQRT``, ``POWER``, ``EXP``, ``LN``, 
 number)`` (base 10 when omitted, ``LOG10``); ``INT`` -> ``FLOOR``; ``TRUNC`` and ``ROUNDDOWN``
 -> ``TRUNC(x, d)``; ``QUOTIENT`` -> ``TRUNC(CAST(n AS DOUBLE) / d, 0)``; and ``MOD``, whose
 result takes the sign of the divisor, -> ``n - d * FLOOR(CAST(n AS DOUBLE) / d)`` (the
-documented identity; SQL ``MOD`` takes the sign of the dividend); ``EVEN``, which rounds
-away from zero to an even integer, -> ``2 * SIGN(x) * CEIL(CAST(ABS(x) AS DOUBLE) / 2)``;
-``ODD``, which rounds away from zero to an odd integer, -> the odd integer above
-``CEIL(ABS(x))`` times a sign factor ``CASE WHEN x < 0 THEN -1 ELSE 1 END``; a BLANK argument
-reads as 0 (``COALESCE(x, 0)``; Power BI gives ``ODD(BLANK())`` = 1), so a nullable argument
-is translated too;
+documented identity; SQL ``MOD`` takes the sign of the dividend); ``ODD``, which rounds
+away from zero to an odd integer, -> the odd integer above ``CEIL(ABS(x))`` times a sign
+factor ``CASE WHEN x < 0 THEN -1 ELSE 1 END``; a BLANK argument reads as 0
+(``COALESCE(x, 0)``; Power BI gives ``ODD(BLANK())`` = 1), so a nullable argument is
+translated too; ``EVEN``, which rounds away from zero to an even integer, ->
+``2 * SIGN(x) * CEIL(CAST(ABS(x) AS DOUBLE) / 2)``, is translated for a nullable argument as
+well, because Power BI gives ``EVEN(BLANK())`` = BLANK: the formula maps NULL to NULL and the
+result is nullable;
 ``ISO.CEILING(x)``, and ``ISO.CEILING(x, 1)``, -> ``CEIL(x)``; and ``SQRTPI(x)`` ->
 ``SQRT(x * PI())``. ``MOD``, ``QUOTIENT`` and ``EVEN`` force true division so an engine
 that truncates integer division gives the same result. ``MOD`` and ``QUOTIENT`` are
@@ -251,8 +261,10 @@ What is refused (and why, so the refusal is defensible)
   tiers.
 * ``SWITCH`` matching a value (``SWITCH(x, 1, "a", ...)``): how BLANK matches a value is
   not documented, so only the ``SWITCH(TRUE, ...)`` form is translated.
-* Logical operators over a boolean that may be BLANK: DAX's logic with BLANK
-  (``TRUE AND BLANK`` is FALSE, ``BLANK OR BLANK`` is BLANK) is not SQL's NULL logic.
+* ``PERCENTILE.INC`` and ``PERCENTILEX.INC`` with a literal ``k`` of 0: the DAX reference
+  gives both the smallest value and an error for ``k = 0``, and the result is not verified,
+  so ``PERCENTILE_CONT(0)`` is not known to match. A ``k`` that is not a literal (``-0``,
+  ``1 - 1``, a measure) is refused too: only a literal ``k`` is translated.
 * Comparisons of text other than ``=`` and ``<>`` against a text literal (``<``, ``>``, or
   two text values), and results that mix types (text in one branch, a number in
   another): later tiers. This includes ``SUM``, ``AVERAGE``, ``MIN`` and ``MAX`` over a
@@ -274,7 +286,8 @@ What is refused (and why, so the refusal is defensible)
   or a timestamp with a time zone, and a date that may be BLANK.
 * ``ROUND``: DAX breaks ties half away from zero, and the spec's ``ROUND`` does not say how
   ties are broken. ``CEILING`` / ``FLOOR`` (rounding to a multiple of a significance) and
-  ``ROUNDUP``: later tiers. A math function over a value that may be BLANK.
+  ``ROUNDUP``: later tiers. A math function over a value that may be BLANK, except
+  ``EVEN`` and ``ODD``, which are translated for one (see above).
 * Every other function, with the reason ``_dax_catalog`` records for it (a later
   tier of this converter, a feature the specification does not define yet, or no
   portable form at all), unless a refusal table here gives it a more specific one:
@@ -283,7 +296,8 @@ What is refused (and why, so the refusal is defensible)
 * A column that is not fully qualified as ``Table[Column]``, a column that does not
   resolve to exactly one dataset field, and a calculated column reading a source
   column whose name SQL text cannot carry (empty, or with a NUL character). A name
-  that needs quotes, with spaces or a reserved word, is quoted, as a measure's is.
+  that needs quotes, with spaces or a reserved word, is quoted, as a model-level
+  measure's field is.
 
 One reading is shared with ``_sql_to_dax`` rather than settled by the specification:
 ``OSSIE_SQL_2026`` division is taken to be true division, as DAX division is.
@@ -404,6 +418,19 @@ TRANSLATED_FUNCTIONS = frozenset(_AGGREGATES) | frozenset(
     frozenset(("ISEVEN", "ISODD", "ISNUMBER", "ISNUMERIC", "ISTEXT", "ISSTRING", "ISNONTEXT",
                "ISLOGICAL", "ISBOOLEAN")))
 
+
+def _refuse_percentile_k_zero(name, k):
+    """Refuse PERCENTILE.INC / PERCENTILEX.INC with a literal ``k`` of 0 (``0``, ``0.0``,
+    ``0e0``). The DAX reference gives both the smallest value and an error for ``k = 0``, and
+    the result is not verified, so ``PERCENTILE_CONT(0)`` is not known to match."""
+    if float(k.text) == 0:
+        raise _RefusedError(
+            f"{name} with k = 0 is not translated: the DAX reference gives both the smallest "
+            "value and an error for k = 0, and the result is not verified (k above 0 and at "
+            "most 1 is translated)"
+        )
+
+
 _EXPONENT = re.compile(r"([^eE]*)(.*)")
 _INTEGER = re.compile(r"\d+")
 
@@ -471,14 +498,20 @@ class _Sql:
             )
 
 
-def translate_measure(expression, resolve, measures=None):
+def translate_measure(expression, resolve, measures=None, dataset=None):
     """Translate a DAX measure to an OSSIE_SQL expression.
 
     ``resolve`` maps a DAX ``(table, column)`` to the Ossie ``(dataset, field,
     datatype)``, or returns None when the column does not resolve to exactly one field.
     ``datatype`` is the field's Ossie datatype, or None when the model gives none.
     ``measures`` maps measure names to their DAX, for expanding measure references;
-    without it a measure reference is refused.
+    without it a measure reference is refused. With ``dataset``, the measure is
+    translated as a metric of that dataset: its fields are written by single-part name,
+    as a dataset-scoped metric writes them. A column of any other dataset, or a field
+    whose name needs quotes (a reserved word, or spaces), is refused: such a measure stays
+    model-level. A measure that aggregates no field of the dataset is refused too: a
+    constant is not an aggregate over it, with or without a filter. The columns of a filter
+    condition do not count, since a filter only restricts an aggregate.
 
     Returns ``(sql, None)`` on success or ``(None, reason)`` on refusal. The
     caller keeps the original DAX and attaches ``reason`` as a diagnostic when a
@@ -494,13 +527,24 @@ def translate_measure(expression, resolve, measures=None):
         return None, f"the DAX could not be parsed ({error})"
     except RecursionError:
         return None, too_deep
-    translator = _Translator(resolve, measures)
+    translator = _Translator(resolve, measures, home_dataset=dataset)
     try:
-        return translator.translate(tree, {}).text, None
+        text = translator.translate(tree, {}).text
     except _RefusedError as refusal:
         return None, str(refusal)
     except RecursionError:
         return None, too_deep
+    if dataset is not None and not translator.home_fields:
+        # Every field a translation reads sits inside an aggregate (a bare column is refused),
+        # so a measure that reads one field of the dataset is an aggregate expression over it
+        # (relational_semantics.md 5.1 and 5.2). One that reads none is a constant or a
+        # row-level expression, and stays a model-level metric. ``home_fields`` leaves out the
+        # columns of filter conditions, so a constant under a filter reads none either.
+        return None, (
+            "the measure aggregates no field of its table, so it is not an aggregate over the "
+            "dataset (a constant or a row-level expression stays a model-level metric)"
+        )
+    return text, None
 
 
 @dataclass(frozen=True)
@@ -554,8 +598,16 @@ def translate_column(expression, table, columns, kind=None, number=None):
 
 
 class _Translator:
-    def __init__(self, resolve, measures, row_table=None, row_columns=None, iter_table=None):
+    def __init__(
+        self, resolve, measures, row_table=None, row_columns=None, iter_table=None,
+        home_dataset=None,
+    ):
         self.resolve = resolve
+        # The dataset a dataset-scoped metric belongs to: its fields are single-part.
+        self.home_dataset = home_dataset
+        # The fields of ``home_dataset`` the translation reads, as written in the metric, not
+        # counting the columns of filter conditions (see ``filter_condition``).
+        self.home_fields = set()
         # Iterator row context: set while translating the row expression of SUMX and the
         # other X-iterators over ``iter_table``; ``reads`` counts the columns it reads.
         self.iter_table = iter_table
@@ -568,6 +620,31 @@ class _Translator:
         # Row context: set when translating a calculated column of ``row_table``.
         self.row_table = row_table
         self.row_columns = {name.upper(): (name, c) for name, c in (row_columns or {}).items()}
+
+    def field_ref(self, dataset, field):
+        """A field as the metric's SQL names it: ``dataset.field``, or ``field`` alone in a
+        metric of ``home_dataset``, which may not read another dataset. A name that needs
+        quotes (spaces, reserved words) is quoted in the qualified form; in a metric of
+        ``home_dataset`` it is refused, so that measure stays model-level. Every field the
+        translation reads goes through here, so the DAX column references decide, not a
+        re-parse of the SQL."""
+        if self.home_dataset is None:
+            return f"{sql_identifier(dataset)}.{sql_identifier(field)}"
+        if dataset != self.home_dataset:
+            raise _RefusedError(
+                f"the measure reads '{dataset}', not only its own table "
+                f"'{self.home_dataset}'"
+            )
+        # A dataset-scoped metric writes its fields bare. A quoted single-part name does not
+        # validate (the spec's scope check reads it as undeclared), so the measure stays at
+        # model level, where the qualified, quoted reference does.
+        if sql_identifier(field) != field:
+            raise _RefusedError(
+                f"the measure reads '{field}', a field whose name needs quotes (a reserved "
+                "word or spaces), and a dataset-scoped metric cannot write it bare"
+            )
+        self.home_fields.add(field)
+        return field
 
     def translate(self, node, variables):
         if isinstance(node, Number):
@@ -711,7 +788,7 @@ class _Translator:
                 "dataset field"
             )
         dataset, field, datatype = resolved
-        return f"{sql_identifier(dataset)}.{sql_identifier(field)}", _column_kind(datatype)
+        return self.field_ref(dataset, field), _column_kind(datatype)
 
     def column_aggregate(self, node):
         template, accepted, result = _COLUMN_AGGREGATES[node.name]
@@ -730,7 +807,7 @@ class _Translator:
 
         Both interpolate linearly between the values at position k * (n - 1) + 1 (the
         inclusive definition). ``k`` must be a literal between 0 and 1: DAX raises an error
-        outside that range.
+        outside that range. ``k = 0`` is refused (see ``_refuse_percentile_k_zero``).
         """
         if len(node.args) != 2:
             raise _RefusedError("PERCENTILE.INC takes 2 arguments")
@@ -743,6 +820,7 @@ class _Translator:
                 "PERCENTILE.INC is translated only with a literal k between 0 and 1 (DAX "
                 "raises an error outside that range)"
             )
+        _refuse_percentile_k_zero("PERCENTILE.INC", k)
         text = f"PERCENTILE_CONT({k.text}) WITHIN GROUP (ORDER BY {field})"
         return _Sql(self.filtered(text, node.args[0].table, "PERCENTILE.INC"), _ATOM, True)
 
@@ -777,8 +855,11 @@ class _Translator:
                 "FILTER(table, condition); another table expression (VALUES, ALL, ...) is "
                 "a later tier"
             )
-        inner = _Translator(self.resolve, None, iter_table=table_name)
+        inner = _Translator(
+            self.resolve, None, iter_table=table_name, home_dataset=self.home_dataset
+        )
         value = inner.translate(node.args[1], {})
+        self.home_fields |= inner.home_fields
         if inner.reads == 0:
             raise _RefusedError(
                 f"the row expression of {node.name} reads no column of '{table_name}', so "
@@ -795,6 +876,7 @@ class _Translator:
                     "PERCENTILEX.INC is translated only with a literal k between 0 and 1 "
                     "(DAX raises an error outside that range)"
                 )
+            _refuse_percentile_k_zero("PERCENTILEX.INC", k)
             text = f"PERCENTILE_CONT({k.text}) WITHIN GROUP (ORDER BY {value.text})"
         else:
             text = template.format(value.text)
@@ -888,37 +970,28 @@ class _Translator:
 
     def number(self, node, variables):
         """Translate an operand of arithmetic or a comparison, which must be numeric."""
-        fragment = self.translate(node, variables)
-        if fragment.kind == _UNTYPED:
-            raise _RefusedError(
-                "arithmetic or comparison on an aggregate whose column has no numeric "
-                "datatype in the model is not translated"
-            )
-        if fragment.kind not in (_NUM, _BLANK):
-            raise _RefusedError(
-                f"arithmetic or comparison on a {fragment.kind} value is a later tier"
-            )
-        return fragment
+        return _numeric(self.translate(node, variables))
 
     def boolean(self, node, variables):
-        """Translate an operand of AND / OR / NOT, which must be a never-BLANK boolean.
+        """Translate an operand of AND / OR / NOT, as a boolean that is never BLANK.
 
-        DAX's three-valued logic with BLANK (TRUE AND BLANK is FALSE, BLANK OR BLANK is
-        BLANK) does not match SQL NULL logic, so a boolean that may be BLANK is refused.
+        A BLANK boolean reads as FALSE in these operators (see ``_never_blank``), so they
+        are translated as plain SQL logic over the non-NULL values.
         """
         fragment = self.translate(node, variables)
-        if fragment.kind != _BOOL or fragment.nullable:
+        if fragment.kind not in (_BOOL, _BLANK):
             raise _RefusedError("a logical operand must be a comparison or TRUE / FALSE")
-        return fragment
+        return _never_blank(fragment)
 
     def condition(self, node, variables):
-        """Translate the test of IF or SWITCH(TRUE, ...) to a SQL condition.
+        """Translate the test of IF, SWITCH(TRUE, ...) or a filter to a SQL condition.
 
-        A numeric test is TRUE when it is non-zero; BLANK counts as 0, so it is FALSE.
+        A boolean test is taken as FALSE when it is BLANK. A numeric test is TRUE when it is
+        non-zero; BLANK counts as 0, so it is FALSE.
         """
         fragment = self.translate(node, variables)
-        if fragment.kind == _BOOL and not fragment.nullable:
-            return fragment
+        if fragment.kind == _BOOL:
+            return _never_blank(fragment)
         if fragment.kind in (_NUM, _BLANK):
             return _Sql(f"{_blank_as_zero(fragment)} <> 0", _CMP, False, _BOOL)
         raise _RefusedError(f"a {fragment.kind} value is not a condition")
@@ -927,11 +1000,38 @@ class _Translator:
         if node.op in ("=", "<>") and (isinstance(node.left, String)
                                         or isinstance(node.right, String)):
             return self.text_equality(node, variables)
+        left = self.translate(node.left, variables)
+        right = self.translate(node.right, variables)
+        if left.kind == _BOOL or right.kind == _BOOL:
+            return self.boolean_comparison(node.op, left, right)
         # DAX compares a BLANK number as 0 (BLANK = 0 is TRUE); SQL would give NULL.
-        left = self.number(node.left, variables)
-        right = self.number(node.right, variables)
+        left, right = _numeric(left), _numeric(right)
         text = f"{_blank_as_zero(left)} {_COMPARISONS[node.op]} {_blank_as_zero(right)}"
         return _Sql(text, _CMP, False, _BOOL)
+
+    def boolean_comparison(self, op, left, right):
+        """``=`` and ``<>`` between a boolean and TRUE, FALSE, BLANK() or another boolean.
+
+        Checked in Power BI (18 December 2026): a BLANK boolean compares as FALSE, so each
+        operand is taken through ``_never_blank`` and the comparison is plain SQL. Ordering
+        booleans and comparing one with a number are not in the verified set, so they stay
+        refused.
+        """
+        if op not in ("=", "<>"):
+            raise _RefusedError(
+                f"the {op} comparison of a boolean is not translated (only = and <> are "
+                "verified in Power BI)"
+            )
+        for fragment in (left, right):
+            if fragment.kind not in (_BOOL, _BLANK):
+                raise _RefusedError(
+                    f"comparing a boolean with a {fragment.kind} value is not translated "
+                    "(only TRUE, FALSE, BLANK() and booleans are verified)"
+                )
+        operands = [
+            _wrap(_never_blank(fragment), _CMP, strict=True) for fragment in (left, right)
+        ]
+        return _Sql(f"{operands[0]} {_COMPARISONS[op]} {operands[1]}", _CMP, False, _BOOL)
 
     def text_equality(self, node, variables):
         """``text = "literal"`` and ``<>``: DAX compares text without regard to case, and a
@@ -1143,13 +1243,16 @@ class _Translator:
     # --- math ------------------------------------------------------------------
 
     def math(self, node, variables):
-        """Translate a math function whose arguments can never be BLANK.
+        """Translate a math function whose arguments can never be BLANK, or whose BLANK case
+        is known.
 
         Microsoft does not document what the math functions return for a BLANK argument,
         so a translation for a possibly-BLANK argument would be a guess. With a never-BLANK
         argument (a literal, COALESCE(..., 0), a variable holding one) the result is plain
-        math and the translation is exact. The exception is _BLANK_AS_ZERO, where Power BI
-        reads BLANK as 0: the argument is wrapped in COALESCE(x, 0) instead.
+        math and the translation is exact. Two functions are checked in Power BI for a BLANK
+        argument: _BLANK_AS_ZERO reads BLANK as 0, so the argument is wrapped in
+        COALESCE(x, 0); _BLANK_IN_BLANK_OUT gives BLANK, which the formula does by itself, so
+        the argument is kept and the result is nullable.
         """
         arities, render = _MATH_FUNCTIONS[node.name]
         if len(node.args) not in arities:
@@ -1183,20 +1286,20 @@ class _Translator:
             )
         args = [self.number(arg, variables) for arg in node.args]
         texts = [arg.text for arg in args]
-        if any(arg.nullable for arg in args):
-            if node.name not in _BLANK_AS_ZERO:
-                raise _RefusedError(
-                    f"{node.name} of a value that may be BLANK: its BLANK behaviour is not "
-                    "documented (wrap the argument in COALESCE(x, 0) to translate it)"
-                )
-            texts = [
-                f"COALESCE({arg.text}, 0)" if arg.nullable else arg.text for arg in args
-            ]
+        nullable = any(arg.nullable for arg in args)
+        if nullable and node.name in _BLANK_AS_ZERO:
+            texts = [f"COALESCE({arg.text}, 0)" if arg.nullable else arg.text for arg in args]
+            nullable = False
+        elif nullable and node.name not in _BLANK_IN_BLANK_OUT:
+            raise _RefusedError(
+                f"{node.name} of a value that may be BLANK: its BLANK behaviour is not "
+                "documented (wrap the argument in COALESCE(x, 0) to translate it)"
+            )
         domain = _domain_refusal(node, variables)
         if domain is not None:
             raise _RefusedError(domain)
         text, precedence = render(texts, args)
-        return _Sql(text, precedence, False)
+        return _Sql(text, precedence, nullable)
 
     # --- text -------------------------------------------------------------------
 
@@ -1600,7 +1703,13 @@ class _Translator:
 
     def filter_condition(self, table, node, function):
         """A row condition on ``table``'s own columns, translated in its row context."""
-        inner = _Translator(self.resolve, None, iter_table=table)
+        # The condition is translated in the same dataset as the measure, so in a
+        # dataset-scoped metric its columns are written by single-part name too. Its
+        # columns are not fields the measure reads: a filter only restricts an aggregate,
+        # which reads its own columns, so they stay out of ``home_fields``.
+        inner = _Translator(
+            self.resolve, None, iter_table=table, home_dataset=self.home_dataset
+        )
         condition = inner.condition(node, {})
         if inner.reads == 0:
             raise _RefusedError(f"the {function} condition reads no column of '{table}'")
@@ -1754,6 +1863,11 @@ _MATH_FUNCTIONS = {
 #: COALESCE(x, 0) rather than refused: Power BI gives ODD(BLANK()) = 1, checked in its DAX
 #: query view.
 _BLANK_AS_ZERO = frozenset(("ODD",))
+
+#: Math functions whose BLANK argument gives BLANK, as Power BI gives EVEN(BLANK()) = BLANK
+#: (ISBLANK True). The formula maps NULL to NULL, so a nullable argument is not wrapped, and
+#: the result is nullable. Not in _BLANK_AS_ZERO: EVEN(BLANK()) is not 0.
+_BLANK_IN_BLANK_OUT = frozenset(("EVEN",))
 
 #: Math functions refused for a semantic reason more specific than "not yet".
 _MATH_REFUSED = {
@@ -2258,6 +2372,36 @@ def _blank_as_zero(fragment, strict=False):
     if fragment.nullable:
         return f"COALESCE({fragment.text}, 0)"
     return _wrap(fragment, _ADD, strict=strict)
+
+
+def _never_blank(fragment):
+    """A boolean fragment as the SQL boolean that its operator reads: never NULL.
+
+    Power BI reads a BLANK boolean as FALSE in comparisons, NOT, AND, OR and conditions
+    (checked in the Power BI service, 18 December 2026), so a nullable boolean becomes
+    ``COALESCE(x, FALSE)`` and ``BLANK()`` becomes ``FALSE``. A boolean that cannot be BLANK
+    is returned unchanged, so the SQL for it does not change.
+    """
+    if fragment.kind == _BLANK:
+        return _Sql("FALSE", _ATOM, False, _BOOL)
+    if fragment.nullable:
+        return _Sql(f"COALESCE({fragment.text}, FALSE)", _ATOM, False, _BOOL)
+    return fragment
+
+
+def _numeric(fragment):
+    """A fragment that is a number, or BLANK (which DAX reads as 0 in arithmetic and
+    comparisons); any other kind is refused."""
+    if fragment.kind == _UNTYPED:
+        raise _RefusedError(
+            "arithmetic or comparison on an aggregate whose column has no numeric "
+            "datatype in the model is not translated"
+        )
+    if fragment.kind not in (_NUM, _BLANK):
+        raise _RefusedError(
+            f"arithmetic or comparison on a {fragment.kind} value is a later tier"
+        )
+    return fragment
 
 
 def _concatenation(operands):

@@ -42,6 +42,8 @@ class ConverterIssueType(Enum):
     # Export: the relationship's `from_columns` and `to_columns` differ in
     # length, so no correct `sql_on` exists.
     RELATIONSHIP_COLUMNS_MISMATCHED = "RELATIONSHIP_COLUMNS_MISMATCHED"
+    # Export: the first declaration owns this case-insensitive name.
+    FIELD_NAME_CASE_COLLISION = "FIELD_NAME_CASE_COLLISION"
     # Import: the model-level metric has no `sql`, so it has no Ossie
     # expression. The metric is skipped.
     METRIC_SQL_MISSING = "METRIC_SQL_MISSING"
@@ -113,6 +115,9 @@ ISSUE_EXPLANATIONS = {
     ConverterIssueType.JOIN_SQL_UNPARSED: "no column pair in sql_on; kept for Lightdash only, no relationship",
     ConverterIssueType.JOIN_STASHED: "chained join, expression join or extra conditions; kept verbatim for Lightdash, relationships derived from the column pairs",
     ConverterIssueType.CROSS_DATASET_METRIC_DROPPED: "no single model joins every dataset the expression references",
+    ConverterIssueType.FIELD_NAME_CASE_COLLISION: (
+        "field name matches an earlier field ignoring case, references use the first declaration"
+    ),
     ConverterIssueType.RELATIONSHIP_COLUMNS_MISMATCHED: "from_columns and to_columns differ in length; skipped",
     ConverterIssueType.SOURCE_FIELD_COLLISION: (
         "a field named 'source' hides the raw column qualifier; skipped"

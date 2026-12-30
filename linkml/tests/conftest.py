@@ -23,13 +23,13 @@ from pathlib import Path
 
 import pytest
 
-from ossie_ontology.model import OssieOntology
-from ossie_ontology.parser import OssieParser
+from ossie.ontology.model import OssieOntology
+from ossie.ontology.parser import OssieParser
 
 # The flights ontology is not copied here. It is read from the one copy under
-# ontology/tests/fixtures/specs/ (this package already depends on ../ontology),
+# ossie/python/tests/ontology/fixtures/specs/ (this package already depends on apache-ossie),
 # like relationalai/'s suite does.
-_SPECS_DIR = Path(__file__).resolve().parents[2] / "ontology" / "tests" / "fixtures" / "specs"
+_SPECS_DIR = Path(__file__).resolve().parents[2] / "ossie" / "python" / "tests" / "ontology" / "fixtures" / "specs"
 
 
 @pytest.fixture(scope="session")

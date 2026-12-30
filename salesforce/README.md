@@ -279,10 +279,21 @@ field is exported to `semanticDimensions` or `semanticMeasurements`. A field rea
 its `TABLEAU` entry, then the top-level `sql` (portable `OSSIE_SQL_2026`), then its
 first dialect entry that is not `OSSIE_SQL_2026`. An `OSSIE_SQL_2026` entry is opaque
 (apache/ossie#868): a field whose only expression is one has no usable expression and
-is omitted with a warning. A calculated
+is omitted with a warning that says it has only an `OSSIE_SQL_2026` entry, which is not
+used as SQL. A field whose expression has neither `sql` nor a dialect entry is omitted with a warning
+that says it has neither `sql` nor a dialect expression. A calculated
 Tableau expression follows the converter's existing calculated-dimension path.
 A calculation in any other dialect is not translated, so the field is omitted and
-a warning names the field, its dataset and the dialect it was written in.
+a warning names the field, its dataset and the dialect it was written in. A field
+with no `expression`, or with an expression entry that has no value, is not valid
+Ossie. Export rejects it in schema validation before the pipeline runs (exit code 4),
+and the error gives the JSON path, not the field and dataset names:
+`$.datasets[0].fields[0]: required property 'expression' not found`, or
+`$.datasets[0].fields[0].expression.nonportable_dialects[0]: required property 'expression' not found`
+for an entry without a value. `FieldMappingHandler` refuses such a field with an error
+that names the field and its dataset (`Field 'order_year' in dataset 'Orders' has no
+expression; the Ossie schema requires one`); that error is reached only when the handler
+is called directly, without the schema validation `convert()` runs first.
 
 On import, Salesforce `Date` and `DateTime` dimensions set `dimension.is_time` to
 `true`; other dimension types set it to `false`. On export, `dimension.is_time`
@@ -312,7 +323,8 @@ nothing, so the conversion fails instead of producing that model.
 Metrics select `TABLEAU`, then the top-level `sql` (the portable form, parsed as
 `OSSIE_SQL_2026`), then `SNOWFLAKE`, then `ANSI_SQL`, independent of entry order. An
 `OSSIE_SQL_2026` entry in `nonportable_dialects` is opaque and is never read, so a
-metric whose only expression is one fails with "no supported dialect". The selected
+metric whose only expression is one fails with "no supported dialect", and the message
+says that its `OSSIE_SQL_2026` entry is opaque and is not used as SQL. The selected
 expression is parsed and validated; an invalid preferred expression fails rather than
 falling back to another dialect. Duplicate selected dialect entries are errors.
 Successful conversion exports every declared metric.

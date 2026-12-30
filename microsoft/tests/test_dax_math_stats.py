@@ -254,10 +254,13 @@ def test_iso_ceiling_with_a_significance_other_than_1_is_refused(dax):
     assert "significance other than 1" in reason
 
 
-def test_even_of_a_nullable_argument_is_refused():
+def test_even_of_a_nullable_aggregate_is_blank_over_no_rows():
+    # SUM over no rows is BLANK, and EVEN(BLANK) is BLANK (Power BI, see EVEN_BLANK below).
     sql, reason = translate_measure("EVEN(SUM('Sales'[Qty]))", resolve)
-    assert sql is None
-    assert "may be BLANK" in reason
+    assert reason is None
+    connection = sqlite3.connect(":memory:")
+    connection.execute("CREATE TABLE Sales (Qty INTEGER)")
+    assert connection.execute(f"SELECT {sql} FROM Sales").fetchone()[0] is None
 
 
 def test_countax_over_a_table_expression_is_refused():
@@ -303,8 +306,39 @@ def test_even_executes_to_the_documented_values_on_integers():
     assert connection.execute(f"SELECT {measure}").fetchone()[0] == 4
 
 
-#: ODD of each value as Power BI returns it (DAX query view, 2026-12-18; log in
-#: msft/catalog/verified_in_power_bi.md). BLANK counts as 0, so ODD(BLANK()) is 1, not BLANK.
+def test_even_of_blank_is_blank():
+    # Power BI (DAX query view, 2026-12-18): EVEN(BLANK()) is BLANK, ISBLANK True. The BLANK
+    # argument is kept, not read as 0 as ODD does, so the formula gives NULL.
+    sql, reason = translate_measure("EVEN(BLANK())", resolve)
+    assert reason is None
+    assert sql == "2 * SIGN(NULL) * CEIL(CAST(ABS(NULL) AS DOUBLE) / 2)"
+    connection = sqlite3.connect(":memory:")
+    assert connection.execute(f"SELECT {sql}").fetchone()[0] is None
+
+
+def test_even_of_blank_is_nullable_in_arithmetic():
+    # The result is nullable, so the + rule reads it as 0: BLANK + 5 is 5 (the existing
+    # rule in test_dax_to_sql.py). Composed from EVEN(BLANK()) = BLANK and that rule; the
+    # combined expression was not queried in Power BI.
+    sql, reason = translate_measure("EVEN(BLANK()) + 5", resolve)
+    assert reason is None
+    connection = sqlite3.connect(":memory:")
+    assert connection.execute(f"SELECT {sql}").fetchone()[0] == 5
+
+
+def test_even_over_a_nullable_column_keeps_a_blank_row_blank():
+    # Derived, not queried in Power BI: the same NULL-in, NULL-out formula as EVEN(BLANK()).
+    sql, reason = translate_column("EVEN([Amount])", "Orders", COLUMNS)
+    assert reason is None
+    assert sql == "2 * SIGN(amount) * CEIL(CAST(ABS(amount) AS DOUBLE) / 2)"
+    connection = sqlite3.connect(":memory:")
+    connection.execute("CREATE TABLE Orders (amount REAL)")
+    connection.executemany("INSERT INTO Orders VALUES (?)", [(1.5,), (None,), (-2.5,)])
+    assert [r[0] for r in connection.execute(f"SELECT {sql} FROM Orders")] == [2, None, -4]
+
+
+#: ODD of each value as Power BI returns it (verified in the Power BI service, DAX query view,
+#: 2026-12-18). BLANK counts as 0, so ODD(BLANK()) is 1, not BLANK.
 ODD_POWER_BI = [
     (0, 1), (0.4, 1), (1, 1), (-1, -1), (2, 3), (-2, -3), (3, 3), (1.0000001, 3),
     (2.5, 3), (-0.4, -1), (-1.5, -3), (None, 1),

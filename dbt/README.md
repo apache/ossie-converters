@@ -33,37 +33,45 @@ Both conversion directions are supported:
 
 ## Installation
 
-```bash
-pip install apache-ossie-dbt
-```
-
-Or with uv:
+The converter and its pinned `apache-ossie` dependency are not yet published to
+PyPI. Install from a checkout with the Ossie submodule initialized:
 
 ```bash
-uv add apache-ossie-dbt
+git clone --recurse-submodules https://github.com/apache/ossie-converters.git
+cd ossie-converters/dbt
+uv sync
 ```
+
+Run the CLI with `uv run ossie-dbt ...` from this directory. The source override
+in `pyproject.toml` resolves `apache-ossie` from `../ossie/python`.
 
 ## CLI usage
 
 ### dbt → Apache Ossie
 
-Generate `semantic_manifest.json` from your dbt project first:
+Run this in your dbt project first, using your dbt CLI:
 
 ```bash
 dbt parse
 # output: target/semantic_manifest.json
 ```
 
-Then convert to Ossie YAML:
+Check `dbt --version` to identify the runtime. The dbt platform CLI has its own
+version numbering; that number does not identify a local dbt v2 engine.
+
+Then, from this converter's `dbt/` directory, convert the generated artifact to
+Ossie YAML:
 
 ```bash
-ossie-dbt msi-to-ossie -i target/semantic_manifest.json -o semantic_model.yaml
+uv run ossie-dbt msi-to-ossie \
+  -i /path/to/dbt/project/target/semantic_manifest.json -o semantic_model.yaml
 ```
 
 By default the Ossie semantic model is named `semantic_model`. Override it with `--model-name`:
 
 ```bash
-ossie-dbt msi-to-ossie -i target/semantic_manifest.json -o semantic_model.yaml --model-name my_project
+uv run ossie-dbt msi-to-ossie \
+  -i /path/to/dbt/project/target/semantic_manifest.json -o semantic_model.yaml --model-name my_project
 ```
 
 The Ossie output contains one model at the document root (`name`, `datasets`,
@@ -74,20 +82,80 @@ model becomes an Ossie dataset; dbt manifests can still contain multiple
 
 Conversion issues (e.g. dropped CONVERSION or PRIVATE metrics) are printed as warnings to stderr. The output file is still written.
 
+### Publishing to a Snowflake semantic view
+
+The converter emits the current Ossie development format, `0.3.0.dev0`.
+Snowflake's `SYSTEM$CREATE_SEMANTIC_VIEW_FROM_OSSIE_YAML` currently accepts
+`0.1.1`, so passing this output directly to that procedure raises an unsupported
+version error. Changing only the version string is insufficient: the expression
+and extension formats also differ.
+
+Use the existing Snowflake converter to produce Snowflake-native YAML. From the
+repository root, with your dbt project's `semantic_manifest.json` already generated:
+
+```bash
+uv run --project dbt ossie-dbt msi-to-ossie \
+  -i /path/to/dbt/project/target/semantic_manifest.json -o model.ossie.yaml
+uv run --project snowflake ossie-snowflake ossie-to-snowflake \
+  -i model.ossie.yaml -o model.snowflake.yaml
+```
+
+Load the contents of `model.snowflake.yaml` with
+`SYSTEM$CREATE_SEMANTIC_VIEW_FROM_YAML`, which accepts Snowflake-native YAML:
+
+```sql
+CALL SYSTEM$CREATE_SEMANTIC_VIEW_FROM_YAML(
+  'MY_DB.MY_SCHEMA',
+  $$
+  # Paste the contents of model.snowflake.yaml here.
+  $$,
+  TRUE
+);
+```
+
+The `TRUE` argument verifies the specification without creating an object. Run
+the call without that argument to create the semantic view. The target schema
+and referenced source tables must exist, with the required privileges.
+
+This path was exercised with **dbt v2.0.20** and **Snowflake 10.44.109** using
+the [dbt v2 fixture](tests/fixtures/dbt_v2). It covers the new model-embedded
+Semantic Layer YAML format, metric-only source columns, a renamed primary entity,
+distinct counts, conditional sums and a derived metric. The converter consumes
+the generated `semantic_manifest.json`, not the authoring YAML. dbt's own
+`osi_document.json` is a separate artifact and is not the output of this converter.
+
+Review conversion warnings: features and metadata unsupported by the destination
+can be omitted. This route does not promise lossless interchange of all dbt
+Semantic Layer features.
+
+References: [dbt versions](https://docs.getdbt.com/docs/dbt-versions),
+[new Semantic Layer YAML](https://docs.getdbt.com/docs/build/latest-metrics-spec),
+[Snowflake Ossie loader](https://docs.snowflake.com/en/sql-reference/stored-procedures/system_create_semantic_view_from_ossie_yaml),
+[Snowflake native YAML loader](https://docs.snowflake.com/en/sql-reference/stored-procedures/system_create_semantic_view_from_yaml).
+
 ### Apache Ossie → dbt
 
 ```bash
-ossie-dbt ossie-to-msi -i semantic_model.yaml -o semantic_manifest.json
+uv run ossie-dbt ossie-to-msi -i semantic_model.yaml -o semantic_manifest.json
 ```
 
-Produces a `semantic_manifest.json` that metricflow can load.
+If the Ossie input fails validation, the command reports the file and the
+first error on stderr and exits with status 1 without writing the output.
+
+By default, the exporter writes the full manifest even when it warns that a
+model lost its primary entity. MetricFlow may then reject the whole manifest.
+
+Use `ossie-dbt ossie-to-msi --strict-primary-entity -i semantic_model.yaml -o semantic_manifest.json`
+to exit with status 1 on `MISSING_PRIMARY_ENTITY` without creating or overwriting
+the output file. Other warnings still allow export. This check does not validate
+the entire manifest or change the Python API.
 
 ### Help
 
 ```bash
-ossie-dbt --help
-ossie-dbt msi-to-ossie --help
-ossie-dbt ossie-to-msi --help
+uv run ossie-dbt --help
+uv run ossie-dbt msi-to-ossie --help
+uv run ossie-dbt ossie-to-msi --help
 ```
 
 ## Python API
@@ -125,6 +193,9 @@ unless a DBT extension supplies `primary_entity`. A UNIQUE entity alone does
 not satisfy this requirement. The exporter keeps the model, but MetricFlow
 may fail to load the manifest even for queries on other datasets.
 
+A model that only names `primary_entity` can qualify its local dimensions,
+but it supplies no key column for another model to join through.
+
 If either field of a single-column relationship is missing from its dataset's
 exported entities, the converter reports `MISSING_RELATIONSHIP_ENTITY` with
 the relationship name. It does not infer a key.
@@ -136,14 +207,30 @@ dataset keys. On conversion back to Ossie, a shared entity that is PRIMARY or
 UNIQUE in both datasets produces `OneToOne`. A FOREIGN-to-PRIMARY/UNIQUE pair
 uses the default `ManyToOne` direction.
 
+Ossie → MSI reports `IMPLICIT_ENTITY_RELATIONSHIP` once per shared entity
+name that would introduce extra single-column joins on reimport. Each warning
+lists up to three pairs and counts any others. A matching column pair in a
+multi-column join is already covered by `COMPOSITE_RELATIONSHIP_LOSS`. A
+link to a third dataset sharing that name still triggers the warning.
+Give unrelated keys distinct logical names while retaining their physical
+column expressions.
+
 A metric filter that reaches another semantic model through an entity, such as
 `{{ Dimension('customer_id__region') }}`, resolves to that model's dataset
-(`customers.region`) when exactly one other semantic model has the entity as its
-primary, unique or natural key, the metric's model reaches that model through no other
+(`customers.region`) when that model is the only other semantic model that has the entity
+as its primary, unique or natural key and declares the dimension (in MetricFlow's
+lowercase spelling), the metric's model reaches that model through no other
 entity (`pages.is_homepage` would not say whether `page__is_homepage` or
 `previous_page__is_homepage` was meant), and the metric aggregates a column rather than a
 constant (`SUM(1)` names no column of its own dataset, so it would count the related
-one's rows); otherwise it is left as written.
+one's rows); otherwise it is left as written. Several models can therefore share an
+entity, as `customers` and `customer_segments` share `customer_id`, as long as each
+dimension name belongs to one of them; MetricFlow cannot resolve a name that two of them
+declare, so the export leaves it as written. This includes the metric's own model
+when it holds the same key and the other model is reachable through that key.
+For example, if both declare `region`, `customer_id__region` stays unresolved.
+If the metric's model holds a foreign key instead, the reference still resolves
+to `customers.region`. An unqualified `region` still refers to the local field.
 `{{ TimeDimension('metric_time', 'day') }}` resolves to the metric's aggregation time
 dimension, and a time dimension referenced at its own granularity to its field; a date
 part (`.date_part('day')`) is left as written. A
@@ -228,6 +315,11 @@ error. On export, normalized time spines are written to
 
 **Ossie → MSI** reconstructs a best-effort MSI manifest from Ossie's simpler schema. Nothing is dropped for supported inputs apart from the `nonportable_extensions` noted below, but Ossie carries less structural information than MSI, so the converter makes the following choices:
 
+- When a single-column join survives export but its entity types imply a different
+  cardinality on reimport, the converter reports `RELATIONSHIP_CARDINALITY_CHANGED`.
+  Two PRIMARY or UNIQUE endpoints imply `OneToOne`. A FOREIGN endpoint is the many
+  side. An omitted cardinality defaults to `ManyToOne`. The warning leaves the
+  manifest unchanged.
 - A single-column relationship whose fields export under different entity names reports `RELATIONSHIP_ENTITY_MISMATCH`. The fields keep their names and expressions, so the importer cannot reconstruct that join by name.
 - Composite primary and unique keys are rejected because MSI entities cannot preserve grouped key semantics
 - A declared single-column relationship between two FOREIGN entities with matching
@@ -239,6 +331,10 @@ error. On export, normalized time spines are written to
   uses a numeric factor so that `5 / 2` gives `2.5`. MetricFlow still computes
   ratios between metrics. Explicit PostgreSQL expressions take precedence.
 - Single aggregations (`SUM(col)`, `COUNT(DISTINCT col)`, etc.) → SIMPLE metric with `metric_aggregation_params`
+- Standalone `COUNT` metrics use `fill_nulls_with: 0` so that an empty input returns
+  zero when MetricFlow renders the count as a sum. This leaves `COUNT(DISTINCT ...)`
+  and generated ratio inputs unchanged. The reverse conversion reports
+  `TIMESPINE_SEMANTICS_LOSS` because it cannot preserve the fill setting.
 - `COUNT(*)` / `COUNT(<dataset>.*)` → `count` SIMPLE metric with `expr: '1'`, because MetricFlow cannot render a bare `*` inside a count. The counted dataset comes from the qualifier, so with more than one dataset write `COUNT(orders.*)`; a bare `COUNT(*)`, or a qualifier that matches no dataset, is skipped with a `ROW_COUNT_METRIC_DROPPED` warning
 - `SUM(<constant>)` (e.g. `SUM(1)`) keeps its constant, but has no column to place it in a dataset: with more than one dataset it is skipped with `ROW_COUNT_METRIC_DROPPED`
 - `COUNT(DISTINCT *)`, `COUNT(DISTINCT 1)` and the like, anywhere in an expression, are skipped with `ROW_COUNT_METRIC_DROPPED`: they count whether any row exists, not how many
@@ -269,7 +365,7 @@ error. On export, normalized time spines are written to
   the dependent metric is skipped with an `UNSUPPORTED_METRIC_EXPRESSION` warning.
   The join must use one column with the same name on both sides, the related dataset's primary or
   unique key (key columns match field names case-insensitively, as for entities), and
-  no other dataset keys on that entity, e.g.
+  no other dataset keyed on that entity may have a dimension of the same name, e.g.
   `customers.region = 'EMEA'` becomes `{{ Dimension('customer_id__region') }} = 'EMEA'`.
   MetricFlow applies the filter in `WHERE`. If the condition contains an aggregate
   or window function at that query level, the converter skips the metric with
@@ -282,24 +378,40 @@ error. On export, normalized time spines are written to
   returned with 0 (`COUNT`) or NULL; every other group and the total are unchanged. Each such
   metric is reported with `FILTER_GROUP_SEMANTICS_LOSS`. MetricFlow lowercases entity
   names when loading a manifest. Join fields that differ only in case must each
-  resolve to one field. A third dataset keyed on `CUSTOMER_ID` makes a filter
-  through `customer_id` ambiguous. Entity and dimension names in these filters use
+  resolve to one field. A third dataset keyed on `CUSTOMER_ID` with a `region` field makes a
+  filter on `region` through `customer_id` ambiguous. Entity and dimension names in these filters use
   MetricFlow's lowercase spelling. A filter is skipped with its metric if two
   fields would give it the same entity or dimension name, even on an exact match.
+  MetricFlow interprets a trailing time grain in a filter reference such as
+  `customer__year` as a grain on `customer`. If a filter needs such a reference,
+  the converter skips the metric with `FILTER_DIMENSION_NAME_CONFLICT`. Use a
+  dimension name like `fiscal_year` to keep the filter. Conditions that stay in
+  local SQL and references to `metric_time` are unaffected.
   A sole unknown qualifier is accepted as an alias only in a single-dataset
   document. Multiple unknown qualifiers are never collapsed.
 - Field and metric selection prefers the configured dialect, then top-level
   `sql`, then the first eligible entry. Both require SQLGlot-readable SQL.
   An `OSSIE_SQL_2026` entry in `nonportable_dialects` is opaque. A field or
   metric with only opaque or non-SQL entries is omitted with a warning.
-  With `ossie-to-msi --dialect POSTGRES`, weekday extraction in top-level
-  `sql` uses `ISODOW` for both `EXTRACT` and `DATE_PART`. When the same
+  With `ossie-to-msi --dialect POSTGRES`, `EXTRACT` and `DATE_PART` in top-level
+  `sql` use `ISODOW` for `DAYOFWEEK` and `DOY` for `DAYOFYEAR`. When the same
   expression contains unit-first `DATEADD` or `DATEDIFF`, the converter reads
   those calls in the portable dialect before rendering PostgreSQL. An explicit
-  PostgreSQL expression still takes precedence.
+  PostgreSQL expression still takes precedence. In that dialect, a column such as
+  `customers.doy` in `DATE_PART(customers.doy, ts)` supplies the unit for each row.
+  Only a literal such as `'doy'` specifies a fixed unit.
   Parsing and rendering retain that dialect through ratio decomposition.
   The ANSI/portable core uses SQLGlot's Snowflake reader for its unit-first
   `DATEADD`/`DATEDIFF` syntax; this is syntax handling, not Snowflake execution.
+- Standalone portable `DATEDIFF(part, start, end)` calls count calendar
+  boundaries on PostgreSQL. For example, crossing midnight counts as one
+  day even if the timestamps are only a second apart. The date part is
+  never a column. A metric with an ambiguous three-argument `DATEDIFF`
+  in an explicit PostgreSQL expression is reported as unsupported.
+- With `ossie-to-msi --dialect POSTGRES`, portable `YEAR`, `QUARTER`, `MONTH`,
+  `DAY`, `DAYOFYEAR`, `HOUR`, `MINUTE` and `SECOND` calls use `EXTRACT` in
+  dimensions and metric inputs. `DAYOFYEAR` uses `DOY`. `SECOND` uses
+  `FLOOR(EXTRACT(SECOND FROM ...))` to discard fractional seconds without rounding.
 - With `OssieToMSIConverter(dialect=OssieDialect.POSTGRES)`, portable
   `GREATEST` and `LEAST` return NULL when any input
   is NULL. Explicit PostgreSQL expressions keep native behavior. Calls with

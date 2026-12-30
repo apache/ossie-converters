@@ -442,7 +442,7 @@ including failed output writes, produce an `Error: ...` diagnostic and exit 1.
 | `column.summarizeBy` | field `extended_metadata.default_aggregation` only (not metrics): `sum`, `average`→`avg`, `min`, `max`, `count`, `distinctCount`→`count_distinct`, `none`→`none`. `default` and unknown values are omitted, with a warning, and kept in the stash. On export, `median`, `stddev`, and `variance` have no `summarizeBy` and are omitted with a warning. |
 | column annotation `default_time_granularity` | field `extended_metadata.default_time_granularity`: `day`, `week`, `month`, `quarter`, `year`, `auto`. Written only when present, as `annotation default_time_granularity = month`. A value outside the enum stays in the stash and is reported. |
 | measure annotation `desired_direction` | metric `extended_metadata.desired_direction` (model-level `metrics[]` or dataset-scoped `datasets[].metrics`): `higher_is_better`, `lower_is_better`, `neutral`. Written only when present. A value outside the enum stays in the stash and is reported. |
-| `table.measures[]` | `datasets[].metrics` when the measure aggregates one dataset; otherwise model-root `metrics[]` (`DAX` dialect). Export places each dataset-scoped metric on its declaring table and resolves unqualified SQL names there. Measure names are unique model-wide in Power BI; export renames collisions `_2`, `_3`, … |
+| `table.measures[]` | With `--translate-dax`, a measure whose translation reads only fields of its own table, and aggregates at least one of them, becomes a metric of that dataset (`datasets[].metrics`, fields by single-part name), so targets that carry a dataset's metrics with it, such as a Databricks metric view, receive it. A metric's expression must be an aggregate over the dataset (`relational_semantics.md` 5.1), so a measure that aggregates no field of its table stays in model-root `metrics[]`: a constant such as `Target = 1000000`, and a constant under a filter on its table such as `East Target = CALCULATE(1000000, KEEPFILTERS(Sales[Region] = "East"))`. The columns of a filter condition do not count as fields the measure reads. A translated measure that reads another table, sits on a measure-only table, is named like a field of its table, or reads a field whose name needs quotes in the aggregate or in a filter condition (a reserved word such as `Order`, `Current_Date`, `Null`, compared case-insensitively, or a name with spaces) stays in model-root `metrics[]`, with its `OSSIE_SQL_2026` expression beside the DAX. Such a field is written qualified and quoted there (`Sales."Order"`). A measure that is not translated stays in model-root `metrics[]` with its DAX only (`DAX` dialect). Export places each dataset-scoped metric on its declaring table and resolves unqualified SQL names there. Measure names are unique model-wide in Power BI; export renames collisions `_2`, `_3`, … |
 | `model.relationships[]` | `relationships[]` |
 | `fromCardinality: one` + `toCardinality: one` | `relationships[].cardinality: OneToOne` (other pairs stay in the stash) |
 | everything else | `nonportable_extensions` (vendor `POWER_BI`, object-valued `data`) |
@@ -739,7 +739,10 @@ and [VAR.P](https://learn.microsoft.com/en-us/dax/var-p-function-dax)); the X-it
 a table named directly, whose row expression reads only that table's columns
 (`SUMX('Sales', 'Sales'[Qty] * 'Sales'[Price])` -> `SUM(Sales.Qty * Sales.Price)`; `STDEVX.P`
 and `VARX.P` are refused for the same reason, see [STDEVX.P](https://learn.microsoft.com/en-us/dax/stdevx-p-function-dax)
-and [VARX.P](https://learn.microsoft.com/en-us/dax/varx-p-function-dax)); filtered aggregates, where the filter only narrows the
+and [VARX.P](https://learn.microsoft.com/en-us/dax/varx-p-function-dax)); `PERCENTILE.INC` and
+`PERCENTILEX.INC` with a literal k above 0 and at most 1 (k = 0 is refused: the DAX reference
+gives both the smallest value and an error for it, and the result is not verified); filtered
+aggregates, where the filter only narrows the
 context: `CALCULATE(e, KEEPFILTERS(condition))`, `CALCULATE(e, FILTER('T', condition))` and
 the X-iterators over `FILTER('T', condition)` restrict every aggregate in `e` to the rows the
 condition keeps (`CALCULATE(SUM('Sales'[Qty]), KEEPFILTERS('Sales'[Region] = "EU"))` ->
@@ -748,11 +751,17 @@ on the aggregated table's own columns; `DIVIDE(a, b)`; `+`, `-` and `*` between 
 `BLANK + 5` is 5, `BLANK + BLANK` is BLANK); `/` by a non-zero literal; references to
 other measures; `VAR` / `RETURN`; and logic: `IF`, `SWITCH(TRUE, ...)`, `COALESCE`,
 `BLANK()`, `ISBLANK`, `TRUE` / `FALSE`, `AND` / `OR` / `NOT`, and comparisons (DAX
-compares a BLANK number as 0, so `BLANK = 0` is TRUE; strict `==` does not); and math
+compares a BLANK number as 0, so `BLANK = 0` is TRUE; strict `==` does not). A boolean that
+may be BLANK reads as FALSE in comparisons, `NOT`, `AND` / `OR` and conditions, as checked in
+Power BI: `Sales[Flag] = TRUE()` is `COALESCE(Sales.Flag, FALSE) = TRUE`, and a bare `Sales[Flag]` in
+`FILTER` is `COALESCE(Sales.Flag, FALSE)`. A boolean is compared with `=` and `<>` only, and
+only with TRUE, FALSE, `BLANK()` or another boolean; `<`, `>` and a comparison with a number
+stay DAX; and math
 functions (`ABS`, `SQRT`, `POWER`, `LOG`, `INT`, `TRUNC`, `ROUND`, `MOD`, `QUOTIENT`,
 trigonometry, ...) when their argument can never be BLANK, for example `ABS(COALESCE([Sales], 0))`,
-since what they return for BLANK is not documented. Their domains are checked as well:
-`SQRT` and `SQRTPI` need an argument known not to be negative (DAX returns an error for a negative number),
+since what they return for BLANK is not documented (`EVEN` and `ODD` are the exceptions, below).
+Their domains are checked as well: `SQRT` and `SQRTPI` need an argument known not to be negative
+(DAX returns an error for a negative number),
 `LN`, `LOG` and `LOG10` a positive one, and `POWER` a positive base or a positive whole-number
 exponent, because DAX documents no result for a negative base with a fractional exponent.
 "Known" means the sign follows from the expression: a literal, `ABS(...)`, or a variable bound
@@ -766,7 +775,7 @@ literal, `COALESCE(x, "")`, or, in a calculated column, a column the model decla
 (`BLANK() & BLANK()` is BLANK, not `""`), so a nullable operand is wrapped in
 `COALESCE(x, '')` and the result is guarded only when every operand may be BLANK. Numbers
 and dates stay refused, because DAX converts them to text by locale.
-Arithmetic and conditions take only numbers. A comparison takes numbers, or, for `=` and `<>`
+Arithmetic takes only numbers. A comparison takes numbers, booleans (see above), or, for `=` and `<>`
 only, text against a text literal: `IF(MAX('Customer'[Country]) = "DE", 1, 0)` is translated
 outside filters too, as `COALESCE(MAX(Customer.Country), '') ILIKE 'DE'`, case-insensitively as
 DAX compares text. `<`, `>` and comparisons of two text values stay DAX. `SUM`, `AVERAGE`, `MIN` and
@@ -781,7 +790,9 @@ the engine's collation, which the spec does not fix.
 More numeric functions: `EVEN` rounds away from zero to the nearest even integer, as DAX
 documents, as `2 * SIGN(x) * CEIL(CAST(ABS(x) AS DOUBLE) / 2)`; the division is forced to be
 true division, as for `MOD`, so an engine that truncates integer division does not give
-`EVEN(3)` = 2. `ODD(x)` rounds away from zero to the nearest odd integer, as DAX documents:
+`EVEN(3)` = 2. Power BI gives `EVEN(BLANK())` = BLANK, so a nullable argument is translated as
+it is: the formula maps NULL to NULL, and the result is nullable. `ODD(x)` rounds away from zero
+to the nearest odd integer, as DAX documents:
 `(CASE WHEN MOD(c, 2) = 1 THEN c ELSE c + 1 END) * CASE WHEN x < 0 THEN -1 ELSE 1 END` with
 `c = CEIL(ABS(x))`, so `ODD(0)` is 1 and `ODD(-0.4)` is -1. Power BI gives `ODD(BLANK())` = 1,
 since BLANK counts as 0, so a nullable argument is wrapped in `COALESCE(x, 0)` and translated. The

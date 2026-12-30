@@ -45,7 +45,11 @@ from ossie import (
     OssieVendor,
 )
 from ossie_wisdom.converter_issues import ConverterIssue, ConverterIssueType, ConverterResult
-from ossie_wisdom.wisdom_to_ossie import RELATIONSHIP_TYPE_NOTES, decode_extension_data
+from ossie_wisdom.wisdom_to_ossie import (
+    RELATIONSHIP_TYPE_NOTES,
+    decode_extension_data,
+    quote_bigquery_identifier,
+)
 
 _NOTE_RELATIONSHIP_TYPES = {note: relationship_type for relationship_type, note in RELATIONSHIP_TYPE_NOTES.items()}
 
@@ -62,6 +66,10 @@ _WISDOM_DIALECT = {
 def _stable_id(prefix: str, value: str) -> str:
     # usedforsecurity=False: IDs only, and required for FIPS-enabled OpenSSL builds.
     return f"{prefix}_{hashlib.md5(value.encode('utf-8'), usedforsecurity=False).hexdigest()}"
+
+
+class UnsupportedSourceError(ValueError):
+    """A dataset source cannot be represented in a Wisdom export."""
 
 
 class OssieToWisdomConverter:
@@ -208,6 +216,8 @@ class OssieToWisdomConverter:
     ) -> dict:
         ref = zsheet_refs[dataset.name]
         ref_lite = {"uuid": ref["uuid"], "name": ref["name"]}
+        if not isinstance(dataset.source, str):
+            raise UnsupportedSourceError(f"Dataset {dataset.name!r} requires a source string for Wisdom export")
         database, schema, table = self._split_source(dataset.source)
 
         columns: List[dict] = []
@@ -227,7 +237,9 @@ class OssieToWisdomConverter:
                 properties["displayName"] = field.label
             if field.dimension and field.dimension.is_time:
                 properties["dataType"] = "TIMESTAMP"
-            if self._is_bare_column(expression, field.name):
+            if self._is_bare_column(expression, field.name) or (
+                dialect == OssieDialect.BIGQUERY and expression == quote_bigquery_identifier(field.name)
+            ):
                 column: dict = {"name": field.name}
                 if field.description:
                     column["description"] = field.description
@@ -317,7 +329,11 @@ class OssieToWisdomConverter:
         return expression.nonportable_dialects[0].expression
 
     def _is_bare_column(self, expression: str, name: str) -> bool:
-        return expression in (name, f'"{name}"', f"`{name}`")
+        return expression in (
+            name,
+            '"' + name.replace('"', '""') + '"',
+            "`" + name.replace("`", "``") + "`",
+        )
 
     def _assign_metrics(
         self, model: OssieSemanticModel, dataset_dialects: Dict[str, OssieDialect], issues: List[ConverterIssue]
