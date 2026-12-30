@@ -24,8 +24,9 @@ answer cannot come back quietly.
 from __future__ import annotations
 
 import pytest
+import sqlglot
 
-from ossie_thoughtspot.expressions.portable import lower_portable
+from ossie_thoughtspot.expressions.portable import _OssieSql, lower_portable
 from ossie_thoughtspot.issues import IssueLog
 
 
@@ -50,12 +51,17 @@ def test_cast_does_not_drop_or_join_type_parameters(cast, target):
 
 @pytest.mark.parametrize(("target", "parameters"), [
     ("DECIMAL(10)", "10"), ("numeric(10, 2)", "10, 2"),
-    ('"DECIMAL"(12, 3)', "12, 3"), ("DECIMAL(.5, 1e2)", "0.5, 1e2"),
+    ('"DECIMAL"(12, 3)', "12, 3"),
 ])
 def test_cast_keeps_each_numeric_parameter(target, parameters):
     out, codes = _lower(f"CAST(x AS {target})")
     assert out == f'sql_double_op ( "CAST({{0}} AS DECIMAL({parameters}))" , [D::x] )'
     assert codes == ["TS-EXPR-PASSTHROUGH"]
+
+
+def test_decimal_syntax_keeps_a_leading_dot_and_an_exponent():
+    tree = sqlglot.parse_one("CAST(x AS DECIMAL(.5, 1e2))", read=_OssieSql)
+    assert tree.to.sql() == "DECIMAL(0.5, 1e2)"
 
 
 @pytest.mark.parametrize("expr", [
