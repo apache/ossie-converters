@@ -1468,7 +1468,10 @@ def _scoped_reference_resolver(
 
         written = parts[-1]
         if declared_fields is not None and not written.startswith('"'):
-            name = declared_fields.get((owner, written.casefold()))
+            key = (owner, written.casefold())
+            if key in declared_fields and declared_fields[key] is None:
+                raise portable.AmbiguousReference(".".join(parts))
+            name = declared_fields.get(key)
             return field_bindings.get((owner, name)) if name is not None else None
         candidates = [
             value for (ds, name), value in field_bindings.items()

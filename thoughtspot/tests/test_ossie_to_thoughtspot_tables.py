@@ -977,7 +977,7 @@ def test_recorded_sql_view_alias_beats_a_case_variant_fallback(reverse):
 
 @pytest.mark.parametrize("view", [False, True])
 @pytest.mark.parametrize("reverse", [False, True])
-@pytest.mark.parametrize("names", [("maße", "masse"), ("cust", "Cust"), ("Amount", "amount")])
+@pytest.mark.parametrize("names", [("maße", "masse"), ("masse", "maße"), ("cust", "Cust"), ("Amount", "amount")])
 @pytest.mark.parametrize("shared_label", [False, True])
 def test_metric_scopes_reject_ambiguous_names_independently_of_labels(view, reverse, names, shared_label):
     source = "SELECT weight, cost FROM warehouse" if view else "shop.public.warehouse"
@@ -996,8 +996,24 @@ def test_metric_scopes_reject_ambiguous_names_independently_of_labels(view, reve
     physical = {c["sql_output_column" if view else "db_column_name"]: c["name"] for c in columns}
     assert len(set(physical.values())) == 2
     assert not docs.model.body.get("formulas")
-    codes = [issue["code"] for issue in result.issues.as_dicts()]
-    assert codes.count("TS-EXPR-ANSI-UNRESOLVED") == 2
+    warnings = [i for i in result.issues.as_dicts() if i["code"] == "TS-EXPR-ANSI-UNRESOLVED"]
+    assert len(warnings) == 2
+    assert all("is ambiguous" in i["message"] for i in warnings)
+    for operand in (names[1], f"a.{names[0].upper()}"):
+        assert any(f"reference {operand!r} in" in i["message"] for i in warnings)
+
+
+@pytest.mark.parametrize("operand", ["absent", "unavailable"])
+def test_unavailable_metric_operand_is_not_ambiguous(operand):
+    ds = _dataset("a", "shop.public.warehouse", [
+        _physical("id", "id"),
+        _field("unavailable", [{"dialect": "ANSI_SQL", "expression": "MISSING_FUNC(cost)"}]),
+    ])
+    ds["metrics"] = [{"name": "local", "expression": {"sql": f"SUM({operand})"}}]
+    result = to_tml({"name": "shop", "datasets": [ds]})
+    warnings = [i for i in result.issues.as_dicts() if i["code"] == "TS-EXPR-ANSI-UNRESOLVED"]
+    assert len(warnings) == 1
+    assert "does not resolve" in warnings[0]["message"]
 
 
 @pytest.mark.parametrize("reverse", [False, True])
@@ -1011,7 +1027,9 @@ def test_metric_still_rejects_ambiguous_names_when_one_field_was_dropped(reverse
         {"name": "total", "expression": {"sql": "SUM(a.masse)"}},
     ]})
     assert not result.documents.model.body.get("formulas")
-    assert [i["code"] for i in result.issues.as_dicts()].count("TS-EXPR-ANSI-UNRESOLVED") == 2
+    warnings = [i for i in result.issues.as_dicts() if i["code"] == "TS-EXPR-ANSI-UNRESOLVED"]
+    assert len(warnings) == 2
+    assert all("is ambiguous" in i["message"] for i in warnings)
 
 
 def test_quoted_metric_operands_keep_their_own_binding():
