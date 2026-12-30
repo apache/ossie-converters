@@ -75,13 +75,18 @@ _SQL_TEXT = re.compile(
 )
 
 
-def _normalize_escaped_quotes(expr: str, dialect: str) -> str:
+def _normalize_escaped_quotes(expr: str, dialect: str) -> str | None:
     """Express backslash-escaped apostrophes using OBML's doubled quotes."""
-    if dialect not in ("CLICKHOUSE", "DATABRICKS", "REDSHIFT", "SNOWFLAKE") or "\\'" not in expr:
+    if "\\'" not in expr:
         return expr
+    read = _OSSIE_DIALECT_TO_SQLGLOT[dialect]
+    if dialect not in ("CLICKHOUSE", "DATABRICKS", "REDSHIFT", "SNOWFLAKE"):
+        # A backslash may end a valid literal here. Check the entire expression
+        # before a misplaced quote can hide the boundary between aggregates.
+        return expr if parse_expression(expr, read) is not None else None
     pieces = []
     start = 0
-    for token in tokenize(expr, read=_OSSIE_DIALECT_TO_SQLGLOT[dialect]):
+    for token in tokenize(expr, read=read):
         if token.token_type != TokenType.STRING or "\\'" not in expr[token.start : token.end]:
             continue
         pieces.extend((expr[start : token.start], "'" + token.text.replace("'", "''") + "'"))
@@ -1043,9 +1048,15 @@ class OssietoOBML:
                 continue
 
             try:
-                expr_text = _normalize_escaped_quotes(expr_text, _expr_dialect)
+                normalized = _normalize_escaped_quotes(expr_text, _expr_dialect)
             except TokenError:
                 self._preserve_unconverted_metric(m, "cannot tokenize escaped string literals")
+                continue
+
+            if normalized is None:
+                self._preserve_unconverted_metric(
+                    m, f"cannot parse string literals in {_expr_dialect}"
+                )
                 continue
 
             # Resolve `dataset.column` references to canonical Ossie names
@@ -1054,7 +1065,7 @@ class OssietoOBML:
             # when a reference cannot be mapped to exactly one field the metric
             # is preserved rather than emitted dangling or on the wrong column.
             resolved_expr, problem = self._resolve_column_refs(
-                expr_text, datasets, fields, field_codes
+                normalized, datasets, fields, field_codes
             )
             if resolved_expr is None:
                 self._preserve_unconverted_metric(m, problem)

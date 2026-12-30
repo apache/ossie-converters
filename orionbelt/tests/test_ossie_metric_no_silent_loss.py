@@ -219,6 +219,33 @@ class TestDialectCatching:
         assert obml["metrics"]["Total"]["expression"] == f"{{[{left}]}} + {{[{right}]}}"
         assert conv.validate_obml(obml).valid
 
+    @pytest.mark.parametrize("dialect", ["ANSI_SQL", "OSSIE_SQL_2026", "POSTGRES", "TRINO"])
+    @pytest.mark.parametrize("both", [False, True])
+    def test_invalid_apostrophe_cannot_merge_aggregates(self, dialect: str, both: bool) -> None:
+        second = r"'that\'s'" if both else "'x'"
+        sql = (
+            r"SUM(CASE WHEN Orders.place = 'it\'s' THEN Orders.amount END) + "
+            f"SUM(CASE WHEN Orders.place = {second} THEN Orders.id END)"
+        )
+        metric = _metric("Total", dialect, sql)
+        model = _ossie_model([metric, _metric("Count", dialect, "COUNT(Orders.id)")])
+        model["datasets"][0]["fields"].append({"name": "place", "datatype": "String"})
+        converter = conv.OssietoOBML(model)
+        obml = converter.convert()
+
+        assert list(obml["measures"]) == ["Count"]
+        assert "Total" not in obml.get("metrics", {})
+        assert _unconverted_stash(obml)[0]["expression"] == metric["expression"]
+        assert any("Total" in warning and "literal" in warning for warning in converter.warnings)
+
+    @pytest.mark.parametrize("dialect", conv._SQL_PARSEABLE_DIALECTS)
+    def test_backslash_in_comment_does_not_hide_measures(self, dialect: str) -> None:
+        sql = r"SUM(Orders.amount) /* it\'s SUM(Orders.ghost) */ + SUM(Orders.id)"
+        converter = conv.OssietoOBML(_ossie_model([_metric("Total", dialect, sql)]))
+        obml = converter.convert()
+        assert len(obml["measures"]) == 2
+        assert not converter.warnings
+
     def test_unterminated_escaped_string_preserves_the_metric(self) -> None:
         metric = _metric(
             "Total", "DATABRICKS", r"SUM(CASE WHEN Orders.id = 'it\'s THEN Orders.amount END)"
