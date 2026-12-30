@@ -42,9 +42,10 @@ Each dataset becomes a base Semantic View `M__X`, which reads the dataset's `sou
 |---|---|
 | `db.table` | `` `default_catalog`.`db`.`table` `` |
 | `catalog.db.table` | `` `catalog`.`db`.`table` `` |
+| `{kind: table, identifier: [...]}` | The table those parts name, as in the two rows above; a `.` within a part is part of the name |
 | A query | The helper view `M__X__src` (see [Helper views](README.md#helper-views)) |
 
-A `source` is a query when its first token after any comments is `SELECT`, `WITH` or `(`. In
+A string `source` is a query when its first token after any comments is `SELECT`, `WITH` or `(`. In
 the helper view, each two-part table name in the query is written as `default_catalog.db.table`,
 and CTE names are left as written. When the query ends in a comment, the statement's `;` goes
 on a new line so that the comment does not hide it. Other sources are left out (see

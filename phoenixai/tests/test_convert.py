@@ -1175,6 +1175,9 @@ def test_the_portable_sql_is_read_before_an_ansi_sql_entry_and_ansi_warns_once()
         ("db.t", "`default_catalog`.`db`.`t`"),
         ("cat.db.t", "`cat`.`db`.`t`"),
         ('`my db`."T"', "`default_catalog`.`my db`.`T`"),
+        ({"kind": "table", "identifier": ["db", "t"]}, "`default_catalog`.`db`.`t`"),
+        ({"kind": "table", "identifier": ["cat", "my db", "a.b"]}, "`cat`.`my db`.`a.b`"),
+        ({"kind": "table", "identifier": ["db", "SELECT 1"]}, "`default_catalog`.`db`.`SELECT 1`"),
     ],
 )
 @pytest.mark.rule("source.table", "conv.defaults")
@@ -1183,7 +1186,16 @@ def test_a_table_source_is_named_in_full(source, relation):
     assert f"FROM {relation} AS `t`" in ddl
 
 
-@pytest.mark.parametrize("source", ["t", "a.b.c.d", "not a name"])
+@pytest.mark.parametrize(
+    "source",
+    [
+        "t",
+        "a.b.c.d",
+        "not a name",
+        {"kind": "table", "identifier": ["db.t"]},
+        {"kind": "table", "identifier": ["a", "b", "c", "d"]},
+    ],
+)
 @pytest.mark.rule("source.unsupported", "deps.left-out")
 def test_a_source_that_names_no_database_is_left_out(source):
     document = model([dataset("t", [field("a")], source=source), dataset("u", [field("a")])])

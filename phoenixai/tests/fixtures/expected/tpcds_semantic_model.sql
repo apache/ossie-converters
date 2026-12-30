@@ -55,7 +55,7 @@ CREATE SEMANTIC VIEW `default_catalog`.`osi_base`.`tpcds_retail_model__date_dim`
   entities:
     `d_date_sk` PRIMARY
   dimensions:
-    `d_date` description: 'Actual date value\nossie.datatype: "Date"\nossie.ai_context.synonyms: ["date","calendar date"]',
+    `d_date` description: 'Actual date value\nossie.datatype: "Date"\nossie.ai_context.synonyms: ["date","calendar date","sale date","transaction date"]',
     `d_date_sk` description: 'Surrogate key for date\nossie.dimension.is_time: false\nossie.datatype: "Integer"',
     `d_moy` description: 'Month of year (1-12)\nossie.dimension.is_time: true\nossie.ai_context.synonyms: ["month"]',
     `d_quarter_name` description: 'Quarter name (e.g., 2024Q1)\nossie.dimension.is_time: true\nossie.ai_context.synonyms: ["quarter","fiscal quarter"]',
@@ -80,7 +80,7 @@ CREATE SEMANTIC VIEW `default_catalog`.`osi_base`.`tpcds_retail_model__item` (
   dimensions:
     `i_brand` description: 'Brand name\nossie.dimension.is_time: false\nossie.datatype: "String"\nossie.ai_context.synonyms: ["brand","manufacturer"]',
     `i_category` description: 'Item category\nossie.dimension.is_time: false\nossie.datatype: "String"\nossie.ai_context.synonyms: ["product category","department"]',
-    `i_current_price` description: 'Current price of the item\nossie.dimension.is_time: false\nossie.datatype: "Decimal"\nossie.ai_context.synonyms: ["price","list price"]',
+    `i_current_price` description: 'Current price of the item\nossie.dimension.is_time: false\nossie.datatype: "Decimal"\nossie.ai_context.synonyms: ["current price","list price"]',
     `i_item_desc` description: 'Item description\nossie.dimension.is_time: false\nossie.datatype: "String"\nossie.ai_context.synonyms: ["product description","item name"]',
     `i_item_id` description: 'Business key for item\nossie.dimension.is_time: false\nossie.datatype: "String"\nossie.ai_context.synonyms: ["item ID","product ID","SKU"]',
     `i_item_sk` description: 'Surrogate key for item\nossie.dimension.is_time: false\nossie.datatype: "Integer"'
@@ -103,7 +103,7 @@ CREATE SEMANTIC VIEW `default_catalog`.`osi_base`.`tpcds_retail_model__store` (
   entities:
     `s_store_sk` PRIMARY
   dimensions:
-    `s_city` description: 'City where store is located\nossie.dimension.is_time: false\nossie.datatype: "String"\nossie.ai_context.synonyms: ["city","location"]',
+    `s_city` description: 'City where store is located\nossie.dimension.is_time: false\nossie.datatype: "String"\nossie.ai_context.synonyms: ["city","store location"]',
     `s_number_employees` description: 'Number of employees at the store\nossie.datatype: "Integer"\nossie.ai_context.synonyms: ["employee count","staff size"]',
     `s_state` description: 'State where store is located\nossie.dimension.is_time: false\nossie.datatype: "String"\nossie.ai_context.synonyms: ["state","region"]',
     `s_store_id` description: 'Business key for store\nossie.dimension.is_time: false\nossie.datatype: "String"\nossie.ai_context.synonyms: ["store ID","store number"]',
@@ -135,18 +135,18 @@ CREATE SEMANTIC VIEW `default_catalog`.`osi_base`.`tpcds_retail_model__store_sal
     `ss_item_sk` FOREIGN REFERENCES `default_catalog`.`osi_base`.`tpcds_retail_model__item`.[`i_item_sk`],
     `ss_store_sk` FOREIGN REFERENCES `default_catalog`.`osi_base`.`tpcds_retail_model__store`.[`s_store_sk`]
   dimensions:
-    `ss_customer_sk` description: 'Foreign key to customer dimension\nossie.dimension.is_time: false\nossie.datatype: "Integer"\nossie.ai_context.synonyms: ["customer","buyer"]',
+    `ss_customer_sk` description: 'Foreign key to customer dimension\nossie.dimension.is_time: false\nossie.datatype: "Integer"\nossie.ai_context.synonyms: ["customer key"]',
     `ss_ext_sales_price` description: 'Extended sales price (quantity * price)\nossie.datatype: "Decimal"\nossie.ai_context.synonyms: ["total price","line total"]',
-    `ss_item_sk` description: 'Foreign key to item dimension\nossie.dimension.is_time: false\nossie.datatype: "Integer"\nossie.ai_context.synonyms: ["product","item"]',
-    `ss_net_profit` description: 'Net profit from the sale\nossie.datatype: "Decimal"\nossie.ai_context.synonyms: ["profit","margin"]',
+    `ss_item_sk` description: 'Foreign key to item dimension\nossie.dimension.is_time: false\nossie.datatype: "Integer"\nossie.ai_context.synonyms: ["item key","product key"]',
+    `ss_net_profit` description: 'Net profit from the sale\nossie.datatype: "Decimal"\nossie.ai_context.synonyms: ["profit per sale","margin"]',
     `ss_quantity` description: 'Quantity of items sold\nossie.datatype: "Integer"\nossie.ai_context.synonyms: ["units sold","quantity"]',
-    `ss_sales_price` description: 'Sales price per unit\nossie.datatype: "Decimal"\nossie.ai_context.synonyms: ["unit price","price"]',
-    `ss_sold_date_sk` description: 'Foreign key to date dimension\nossie.dimension.is_time: false\nossie.datatype: "Integer"\nossie.ai_context.synonyms: ["sale date","transaction date"]',
-    `ss_store_sk` description: 'Foreign key to store dimension\nossie.dimension.is_time: false\nossie.datatype: "Integer"\nossie.ai_context.synonyms: ["store","location"]',
+    `ss_sales_price` description: 'Sales price per unit\nossie.datatype: "Decimal"\nossie.ai_context.synonyms: ["unit price","sales price"]',
+    `ss_sold_date_sk` description: 'Foreign key to date dimension\nossie.dimension.is_time: false\nossie.datatype: "Integer"\nossie.ai_context.synonyms: ["sale date key"]',
+    `ss_store_sk` description: 'Foreign key to store dimension\nossie.dimension.is_time: false\nossie.datatype: "Integer"\nossie.ai_context.synonyms: ["store key"]',
     `ss_ticket_number` description: 'Ticket number identifying the sales transaction\nossie.dimension.is_time: false\nossie.datatype: "Integer"'
   metrics:
     `sales_by_brand` description: 'Total sales by brand (requires grouping by item.i_brand)\nossie.datatype: "Decimal"\nossie.ai_context.synonyms: ["brand sales","brand performance","brand revenue"]',
-    `total_profit` description: 'Total net profit from store sales\nossie.datatype: "Decimal"\nossie.ai_context.synonyms: ["net profit","total earnings","profit"]',
+    `total_profit` description: 'Total net profit from store sales\nossie.datatype: "Decimal"\nossie.ai_context.synonyms: ["net profit","total earnings"]',
     `total_quantity` description: 'Total quantity sold across all store sales\nossie.datatype: "Integer"',
     `total_sales` description: 'Total sales revenue across all transactions\nossie.datatype: "Decimal"\nossie.ai_context.synonyms: ["total revenue","gross sales","sales amount"]',
     `customer_lifetime_value__part1` description: 'Ossie helper: aggregate 1 of metric \'customer_lifetime_value\', SUM(store_sales.ss_ext_sales_price)',
@@ -185,37 +185,37 @@ CREATE SEMANTIC VIEW `default_catalog`.`osi_base`.`tpcds_retail_model` (
     `c_first_name` description: 'Customer first name\nossie.dimension.is_time: false\nossie.datatype: "String"',
     `c_last_name` description: 'Customer last name\nossie.dimension.is_time: false\nossie.datatype: "String"',
     `customer_full_name` description: 'Customer full name (computed field)\nossie.dimension.is_time: false\nossie.datatype: "String"\nossie.ai_context.synonyms: ["full name","customer name"]',
-    `d_date` description: 'Actual date value\nossie.datatype: "Date"\nossie.ai_context.synonyms: ["date","calendar date"]',
+    `d_date` description: 'Actual date value\nossie.datatype: "Date"\nossie.ai_context.synonyms: ["date","calendar date","sale date","transaction date"]',
     `d_date_sk` description: 'Surrogate key for date\nossie.dimension.is_time: false\nossie.datatype: "Integer"',
     `d_moy` description: 'Month of year (1-12)\nossie.dimension.is_time: true\nossie.ai_context.synonyms: ["month"]',
     `d_quarter_name` description: 'Quarter name (e.g., 2024Q1)\nossie.dimension.is_time: true\nossie.ai_context.synonyms: ["quarter","fiscal quarter"]',
     `d_year` description: 'Year\nossie.dimension.is_time: true\nossie.datatype: "Integer"\nossie.ai_context.synonyms: ["year"]',
     `i_brand` description: 'Brand name\nossie.dimension.is_time: false\nossie.datatype: "String"\nossie.ai_context.synonyms: ["brand","manufacturer"]',
     `i_category` description: 'Item category\nossie.dimension.is_time: false\nossie.datatype: "String"\nossie.ai_context.synonyms: ["product category","department"]',
-    `i_current_price` description: 'Current price of the item\nossie.dimension.is_time: false\nossie.datatype: "Decimal"\nossie.ai_context.synonyms: ["price","list price"]',
+    `i_current_price` description: 'Current price of the item\nossie.dimension.is_time: false\nossie.datatype: "Decimal"\nossie.ai_context.synonyms: ["current price","list price"]',
     `i_item_desc` description: 'Item description\nossie.dimension.is_time: false\nossie.datatype: "String"\nossie.ai_context.synonyms: ["product description","item name"]',
     `i_item_id` description: 'Business key for item\nossie.dimension.is_time: false\nossie.datatype: "String"\nossie.ai_context.synonyms: ["item ID","product ID","SKU"]',
     `i_item_sk` description: 'Surrogate key for item\nossie.dimension.is_time: false\nossie.datatype: "Integer"',
-    `s_city` description: 'City where store is located\nossie.dimension.is_time: false\nossie.datatype: "String"\nossie.ai_context.synonyms: ["city","location"]',
+    `s_city` description: 'City where store is located\nossie.dimension.is_time: false\nossie.datatype: "String"\nossie.ai_context.synonyms: ["city","store location"]',
     `s_number_employees` description: 'Number of employees at the store\nossie.datatype: "Integer"\nossie.ai_context.synonyms: ["employee count","staff size"]',
     `s_state` description: 'State where store is located\nossie.dimension.is_time: false\nossie.datatype: "String"\nossie.ai_context.synonyms: ["state","region"]',
     `s_store_id` description: 'Business key for store\nossie.dimension.is_time: false\nossie.datatype: "String"\nossie.ai_context.synonyms: ["store ID","store number"]',
     `s_store_name` description: 'Store name\nossie.dimension.is_time: false\nossie.datatype: "String"\nossie.ai_context.synonyms: ["store name","location name"]',
     `s_store_sk` description: 'Surrogate key for store\nossie.dimension.is_time: false\nossie.datatype: "Integer"',
-    `ss_customer_sk` description: 'Foreign key to customer dimension\nossie.dimension.is_time: false\nossie.datatype: "Integer"\nossie.ai_context.synonyms: ["customer","buyer"]',
+    `ss_customer_sk` description: 'Foreign key to customer dimension\nossie.dimension.is_time: false\nossie.datatype: "Integer"\nossie.ai_context.synonyms: ["customer key"]',
     `ss_ext_sales_price` description: 'Extended sales price (quantity * price)\nossie.datatype: "Decimal"\nossie.ai_context.synonyms: ["total price","line total"]',
-    `ss_item_sk` description: 'Foreign key to item dimension\nossie.dimension.is_time: false\nossie.datatype: "Integer"\nossie.ai_context.synonyms: ["product","item"]',
-    `ss_net_profit` description: 'Net profit from the sale\nossie.datatype: "Decimal"\nossie.ai_context.synonyms: ["profit","margin"]',
+    `ss_item_sk` description: 'Foreign key to item dimension\nossie.dimension.is_time: false\nossie.datatype: "Integer"\nossie.ai_context.synonyms: ["item key","product key"]',
+    `ss_net_profit` description: 'Net profit from the sale\nossie.datatype: "Decimal"\nossie.ai_context.synonyms: ["profit per sale","margin"]',
     `ss_quantity` description: 'Quantity of items sold\nossie.datatype: "Integer"\nossie.ai_context.synonyms: ["units sold","quantity"]',
-    `ss_sales_price` description: 'Sales price per unit\nossie.datatype: "Decimal"\nossie.ai_context.synonyms: ["unit price","price"]',
-    `ss_sold_date_sk` description: 'Foreign key to date dimension\nossie.dimension.is_time: false\nossie.datatype: "Integer"\nossie.ai_context.synonyms: ["sale date","transaction date"]',
-    `ss_store_sk` description: 'Foreign key to store dimension\nossie.dimension.is_time: false\nossie.datatype: "Integer"\nossie.ai_context.synonyms: ["store","location"]',
+    `ss_sales_price` description: 'Sales price per unit\nossie.datatype: "Decimal"\nossie.ai_context.synonyms: ["unit price","sales price"]',
+    `ss_sold_date_sk` description: 'Foreign key to date dimension\nossie.dimension.is_time: false\nossie.datatype: "Integer"\nossie.ai_context.synonyms: ["sale date key"]',
+    `ss_store_sk` description: 'Foreign key to store dimension\nossie.dimension.is_time: false\nossie.datatype: "Integer"\nossie.ai_context.synonyms: ["store key"]',
     `ss_ticket_number` description: 'Ticket number identifying the sales transaction\nossie.dimension.is_time: false\nossie.datatype: "Integer"'
   metrics:
     `customer_lifetime_value` description: 'Average lifetime sales value per customer\nossie.datatype: "Decimal"\nossie.ai_context.synonyms: ["CLV","LTV","customer value","lifetime revenue"]',
     `sales_by_brand` description: 'Total sales by brand (requires grouping by item.i_brand)\nossie.datatype: "Decimal"\nossie.ai_context.synonyms: ["brand sales","brand performance","brand revenue"]',
     `store_productivity` description: 'Sales per employee across stores\nossie.datatype: "Decimal"\nossie.ai_context.synonyms: ["sales per employee","employee productivity","revenue per employee"]',
-    `total_profit` description: 'Total net profit from store sales\nossie.datatype: "Decimal"\nossie.ai_context.synonyms: ["net profit","total earnings","profit"]',
+    `total_profit` description: 'Total net profit from store sales\nossie.datatype: "Decimal"\nossie.ai_context.synonyms: ["net profit","total earnings"]',
     `total_quantity` description: 'Total quantity sold across all store sales\nossie.datatype: "Integer"',
     `total_sales` description: 'Total sales revenue across all transactions\nossie.datatype: "Decimal"\nossie.ai_context.synonyms: ["total revenue","gross sales","sales amount"]'
 ) AS

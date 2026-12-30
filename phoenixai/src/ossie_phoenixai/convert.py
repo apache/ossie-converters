@@ -232,9 +232,15 @@ class _Converter:
                 )
 
     def _read_source(self, dataset: Dataset) -> Source | None:
-        text = dataset.spec["source"].strip()
+        source = dataset.spec["source"]
         path = f"{dataset.path}.source"
-        parts = _qualified_name(text)
+        if isinstance(source, dict):
+            # The only kind the validator accepts is `table`: each part is one name as stored.
+            parts = source["identifier"]
+            text = qualified(*parts)
+        else:
+            text = source.strip()
+            parts = _qualified_name(text)
         if parts is not None:
             if len(parts) == 1 or len(parts) > 3:
                 self.warn(

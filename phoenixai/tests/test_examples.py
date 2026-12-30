@@ -54,6 +54,8 @@ EXPECTED = {
     "compliance/portability/m6/m6_date_scalars.ossie.yaml": [],
     "compliance/portability/m7/m7_window_order.ossie.yaml": [WINDOW_FIELD] * 3,
     "compliance/portability/m8/m8_ratio_to_total.ossie.yaml": [WINDOW_FIELD] * 2,
+    # The source of `refunds` is one name, without a database.
+    "examples/dataset_sources.yaml": ["SOURCE_UNSUPPORTED"],
     "examples/flights.mapping.yaml": NOT_A_SEMANTIC_MODEL,
     "examples/flights.ontology.yaml": NOT_A_SEMANTIC_MODEL,
     "examples/flights.semantic_model.yaml": [],
