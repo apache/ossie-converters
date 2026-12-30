@@ -204,7 +204,9 @@ ThoughtSpot evaluates either in the query's context.
 
 Each `WHEN` in portable SQL needs a `THEN`. Parentheses must balance, including
 in `CAST` and `TRY_CAST`. An aggregate filter must use `FILTER (WHERE ...)`.
-The converter reports an incomplete expression and omits its formula.
+For `DECIMAL` and `NUMERIC`, separate precision and scale with a comma.
+The converter reports malformed expressions such as `CAST(x AS DECIMAL(10 2))`
+and omits the formula.
 
 Some constructs go through the warehouse as a `sql_*_op` pass-through, where
 ThoughtSpot has no native function or its native one differs. Among them:

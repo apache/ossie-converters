@@ -477,6 +477,24 @@ def _build_date_trunc(args):
     return exp.Anonymous(this="DATE_TRUNC", expressions=args)
 
 
+def _check_decimal_parameters(tokens, i: int) -> None:
+    """Check NUMBER (COMMA NUMBER)? before SQLGlot can discard a second number."""
+    for parameter in range(2):
+        # SQLGlot splits .5 into DOT and NUMBER, but .5.3 into DOT and NUMBER("5.3").
+        if i + 1 < len(tokens) and tokens[i].token_type == TokenType.DOT:
+            if tokens[i].end + 1 != tokens[i + 1].start or "." in tokens[i + 1].text:
+                raise sqlglot.errors.ParseError("invalid fractional type parameter")
+            i += 1
+        if i >= len(tokens) or tokens[i].token_type != TokenType.NUMBER:
+            raise sqlglot.errors.ParseError("expected a numeric type parameter")
+        i += 1
+        if i < len(tokens) and tokens[i].token_type == TokenType.R_PAREN:
+            return
+        if parameter or i >= len(tokens) or tokens[i].token_type != TokenType.COMMA:
+            raise sqlglot.errors.ParseError("expected a comma or closing parenthesis")
+        i += 1
+
+
 def _check_source_tokens(tokens) -> None:
     """Reject missing syntax that SQLGlot fills in or drops from the tree."""
     depth = 0
@@ -486,6 +504,11 @@ def _check_source_tokens(tokens) -> None:
         kind = token.token_type
         if kind == TokenType.L_PAREN:
             depth += 1
+            if i >= 2 and tokens[i - 2].token_type == TokenType.ALIAS:
+                # Use the same aliases for bare and quoted type names.
+                type_name = tokens[i - 1].text.upper()
+                if _OssieSql.tokenizer_class.KEYWORDS.get(type_name) == TokenType.DECIMAL:
+                    _check_decimal_parameters(tokens, i + 1)
         elif kind == TokenType.R_PAREN:
             depth -= 1
             if depth < 0:
