@@ -653,9 +653,10 @@ class OssieToMSIConverter:
             )
 
         primary_entity = self._primary_entity_from_extensions(dataset.nonportable_extensions)
-        if key_sets.primary and dimensions and not primary_entity and not any(
-            entity.type is EntityType.PRIMARY for entity in entities
-        ):
+        has_primary = any(entity.type is EntityType.PRIMARY for entity in entities)
+        if primary_entity and has_primary:
+            issues.append(ConverterIssue(ConverterIssueType.CONFLICTING_PRIMARY_ENTITY, dataset.name))
+        if key_sets.primary and dimensions and not primary_entity and not has_primary:
             issues.append(ConverterIssue(ConverterIssueType.MISSING_PRIMARY_ENTITY, dataset.name))
 
         config, config_issues = self._config_from_custom_extensions(dataset.nonportable_extensions, dataset.name)

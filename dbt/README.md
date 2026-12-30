@@ -193,6 +193,12 @@ unless a DBT extension supplies `primary_entity`. A UNIQUE entity alone does
 not satisfy this requirement. The exporter keeps the model, but MetricFlow
 may fail to load the manifest even for queries on other datasets.
 
+If a DBT extension supplies `primary_entity` and the same model also exports
+a PRIMARY entity, MetricFlow rejects the model even when the names match.
+The exporter reports `CONFLICTING_PRIMARY_ENTITY` for that dataset and keeps
+both declarations. Remove one before loading the manifest. The
+`--strict-primary-entity` flag still applies only to `MISSING_PRIMARY_ENTITY`.
+
 A model that only names `primary_entity` can qualify its local dimensions,
 but it supplies no key column for another model to join through.
 

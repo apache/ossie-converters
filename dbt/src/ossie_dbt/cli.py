@@ -85,6 +85,10 @@ _ISSUE_REASON: dict[ConverterIssueType, str] = {
         "the declared primary key was not exported and the remaining dimensions need a primary entity. "
         "MetricFlow may fail to load the manifest even for queries on other datasets"
     ),
+    ConverterIssueType.CONFLICTING_PRIMARY_ENTITY: (
+        "MetricFlow rejects a model with both an explicit primary_entity and a PRIMARY entity. "
+        "Keep only one primary declaration"
+    ),
     ConverterIssueType.UNSUPPORTED_FIELD_EXPRESSION: "the field has no usable expression",
     ConverterIssueType.UNSUPPORTED_METRIC_EXPRESSION: (
         "MetricFlow SIMPLE metrics require one supported aggregation over a safe scalar expression "
@@ -136,9 +140,13 @@ _DROPPED_ISSUE_TYPES = {
 
 def _print_issues(issues: Sequence[ConverterIssue]) -> None:
     for issue in issues:
-        verb = "was dropped" if issue.issue_type in _DROPPED_ISSUE_TYPES else "was converted with loss"
         reason = _ISSUE_REASON[issue.issue_type]
-        print(f"[WARNING] {issue.issue_type.value}: {issue.element_name} {verb} during conversion because {reason}", file=sys.stderr)
+        if issue.issue_type == ConverterIssueType.CONFLICTING_PRIMARY_ENTITY:
+            detail = f"retains both declarations. {reason}"
+        else:
+            verb = "was dropped" if issue.issue_type in _DROPPED_ISSUE_TYPES else "was converted with loss"
+            detail = f"{verb} during conversion because {reason}"
+        print(f"[WARNING] {issue.issue_type.value}: {issue.element_name} {detail}", file=sys.stderr)
 
 
 def _cmd_msi_to_ossie(args: argparse.Namespace) -> None:
