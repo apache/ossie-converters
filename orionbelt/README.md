@@ -176,6 +176,8 @@ OBML, but are not interpreted by other Ossie consumers:
   pair of objects are an OBML-specific topology feature.
 - **Measures / metrics and column-level value concepts in the ontology layer** -
   not represented in the Ossie ontology export.
+- When exporting a metric, only column references in SQL code become OBML
+  references. A string such as 'orders.amount' or 'example.com' stays literal.
 - **Ossie metrics with no OBML representation** - a metric whose only expression is
   in a non-SQL dialect (`MDX`, `TABLEAU`, `MAQL`), or whose SQL expression cannot
   be decomposed into OBML measures/metrics, is **not** dropped: the original Ossie
@@ -184,7 +186,9 @@ OBML, but are not interpreted by other Ossie consumers:
   to Ossie roundtrip stays lossless. A `LOSSY:` warning is raised for each such
   metric because it is **not queryable through OBML**. SQL expressions in the
   `ANSI_SQL`, `OSSIE_SQL_2026`, `SNOWFLAKE`, `DATABRICKS`, `CLICKHOUSE`, `POSTGRES`, `REDSHIFT`, and `TRINO`
-  dialects are all read on import. The portable top-level `sql` is read first: a metric
+  dialects are all read on import. Backslash-escaped apostrophes in ClickHouse,
+  Databricks, Redshift and Snowflake strings become doubled apostrophes in OBML.
+  The portable top-level `sql` is read first: a metric
   or field that has one uses it, as `OSSIE_SQL_2026`, even when an `ANSI_SQL` copy sits
   beside it. A field's column code comes from `sql`, else from its `ANSI_SQL` entry, else
   from its first dialect entry. A document without a top-level `sql` is read as before.
