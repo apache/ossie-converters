@@ -693,6 +693,13 @@ def _lower_like(node: exp.Like | exp.ILike, negate: bool, operand, log: IssueLog
                         object_ref=object_ref)
 
 
+def _check_decimal_literals(target: exp.DataType) -> None:
+    """The grammar accepts NUMBER, but precision and scale need integer literals."""
+    for param in target.expressions:
+        if not isinstance(param.this, exp.Literal) or not param.this.is_int:
+            raise _Refused("DECIMAL precision and scale must be integer literals")
+
+
 def _lower_cast(node: exp.Cast, operand, log: IssueLog, *, object_ref: str) -> str:
     """CAST, per target type.
 
@@ -729,6 +736,7 @@ def _lower_cast(node: exp.Cast, operand, log: IssueLog, *, object_ref: str) -> s
             # The default precision and scale differ: (38, 0) on Snowflake,
             # (10, 0) on Databricks, (38, 9) on BigQuery.
             raise _Refused("CAST to DECIMAL with no precision and scale")
+        _check_decimal_literals(node.to)
         _row_level(value)
         type_text = node.to.sql()
         if any(c in type_text for c in '{}"'):
@@ -772,6 +780,7 @@ def _lower_try_cast(node: exp.TryCast, operand, log: IssueLog, *, object_ref: st
     if kind == exp.DataType.Type.DECIMAL:
         if not node.to.expressions:
             raise _Refused("TRY_CAST to DECIMAL with no precision and scale")
+        _check_decimal_literals(node.to)
         type_text, variant = node.to.sql(), Variant.DOUBLE
         if any(c in type_text for c in '{}"'):
             raise _Refused(f"TRY_CAST to {type_text}")

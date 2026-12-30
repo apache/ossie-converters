@@ -202,6 +202,11 @@ is NULL, tested explicitly, since Databricks's own functions skip a NULL.
 or to its pre-aggregated column when the metric is `AGG(source.measure)`;
 ThoughtSpot evaluates either in the query's context.
 
+For `CAST` and `TRY_CAST` to `DECIMAL`, precision and scale must be integer
+literals. The converter omits the formula and reports `TS-EXPR-ANSI-UNMATCHED`
+for decimal points or exponents, even in `10.0` or `1e0`. The warehouse
+determines the allowed range.
+
 Each `WHEN` in portable SQL needs a `THEN`. Parentheses must balance, including
 in `CAST` and `TRY_CAST`. An aggregate filter must use `FILTER (WHERE ...)`.
 The converter reports an incomplete expression and omits its formula.

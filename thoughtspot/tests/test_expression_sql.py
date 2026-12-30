@@ -417,3 +417,23 @@ class TestTheWriterNowEmitsBoth:
         for field in fields:
             assert "nonportable_dialects" in field["expression"]
             assert field["expression"]["sql"] == "O_AMOUNT"
+
+
+@pytest.mark.parametrize("dataset_scope", [False, True])
+@pytest.mark.parametrize("dialect", [None, "ANSI_SQL", "OSSIE_SQL_2026"])
+@pytest.mark.parametrize(("cast", "params"), [("CAST", "1.5, 2"), ("TRY_CAST", "10, 1e0")])
+def test_non_integer_decimal_omits_only_its_own_metric(dataset_scope, dialect, cast, params):
+    document = _document([_field("amount", {"sql": "amount"})])
+    owner = document["datasets"][0] if dataset_scope else document
+    column = "amount" if dataset_scope else "orders.amount"
+    bad = f"{cast}({column} AS DECIMAL({params}))"
+    expression = {"sql": bad} if dialect is None else {"nonportable_dialects": _dialects((dialect, bad))}
+    owner["metrics"] = [
+        {"name": "bad", "expression": expression},
+        {"name": "total", "expression": {"sql": f"SUM({column})"}},
+    ]
+    result = ossie_to_tml_convert(document)
+    formulas = {f["name"]: f["expr"] for f in result.documents.model.body["formulas"]}
+    assert formulas == {"total": "sum ( [orders::amount] )"}
+    issues = [i for i in result.issues.as_dicts() if i["code"] == "TS-EXPR-ANSI-UNMATCHED"]
+    assert [i["object_ref"] for i in issues] == ["metric:orders.bad" if dataset_scope else "metric:bad"]
