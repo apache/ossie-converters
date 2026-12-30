@@ -511,3 +511,26 @@ def test_list_check_keeps_existing_translations(expr):
     formula, codes = _lower(expr)
     assert formula is not None
     assert "TS-EXPR-ANSI-UNSTRUCTURED" not in codes
+
+
+@pytest.mark.parametrize("cast", ["CAST", "TRY_CAST"])
+@pytest.mark.parametrize("target", [
+    "DECIMAL(1.5, 2)", "NUMERIC(8, 1.2)", "DECIMAL(.5, 1e2)", "DECIMAL(10, .2)",
+    "DECIMAL(2e1, 1)", "DECIMAL(10, 1e0)", "DECIMAL(10.0, 2)", "DECIMAL(1.5)",
+    '"DECIMAL"(10, 2.0)', "NUMBER(1., 0)", "DEC(8, 0.0)", "fixed(1e2)",
+])
+def test_decimal_parameter_must_be_an_integer_literal(cast, target):
+    out, codes = _lower(f"{cast}(x AS {target})")
+    assert out is None
+    assert codes == ["TS-EXPR-ANSI-UNMATCHED"]
+
+
+@pytest.mark.parametrize("cast", ["CAST", "TRY_CAST"])
+@pytest.mark.parametrize(("target", "parameters"), [
+    ("DECIMAL(10)", "10"), ("NUMERIC(10, 0)", "10, 0"), ("DECIMAL(10 /* p */, 2)", "10 /* p */, 2"),
+])
+def test_decimal_integer_parameters_are_preserved(cast, target, parameters):
+    out, codes = _lower(f"{cast}(x AS {target})")
+    assert out is not None
+    assert out == f'sql_double_op ( "{cast}({{0}} AS DECIMAL({parameters}))" , [D::x] )'
+    assert codes == ["TS-EXPR-PASSTHROUGH"]
