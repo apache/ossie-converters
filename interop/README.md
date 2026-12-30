@@ -234,6 +234,12 @@ JSON evidence without affecting binding checks. A correct binding can still
 have a `LOSSY` conversion grade. As with other document regressions, failed
 assertions are reported by default and affect the exit status under `--strict`.
 
+With ThoughtSpot versions before [#806](https://github.com/apache/ossie-converters/pull/806),
+`bindings-shared-label` and `bindings-reversed` fail at both stages. Both
+sums read `weight` in the first case and `cost` in the second. The expected
+columns remain `weight` for `total_mass` and `cost` for `total_price`.
+These failures count under `--strict` like any other binding failure.
+
 Dialect fixtures have one dataset, a computed discount field, a computed uppercase
 field, and an aggregate metric. Expression assertions compare SQLGlot-normalized
 syntax trees through a common rendering, allowing the dialect label to change

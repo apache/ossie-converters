@@ -270,6 +270,8 @@ def test_wrong_dbt_reference(tmp_path, oracle, dbt, change):
     [
         "valid",
         "swapped",
+        "weight-twice",
+        "cost-twice",
         "formula",
         "owner",
         "source",
@@ -313,6 +315,10 @@ def test_tml_follows_formula_and_table_references(tmp_path, oracle, change):
     price, mass = model["formulas"]
     if change == "swapped":
         mass["expr"], price["expr"] = price["expr"], mass["expr"]
+    elif change == "weight-twice":
+        price["expr"] = mass["expr"]
+    elif change == "cost-twice":
+        mass["expr"] = price["expr"]
     elif change == "formula":
         model["columns"][0]["formula_id"] = "f2"
     elif change == "owner":
@@ -347,6 +353,11 @@ def test_tml_follows_formula_and_table_references(tmp_path, oracle, change):
     (tmp_path / "a.model.tml").write_text(yaml.safe_dump({"model": model}))
     result = check_sum_bindings(tmp_path, oracle, "thoughtspot")
     assert result["grade"] == ("OK" if change == "valid" else "FAIL")
+    if change in ("weight-twice", "cost-twice"):
+        failed = [c for c in result["checks"] if c["grade"] == "FAIL"]
+        metric = "total_price" if change == "weight-twice" else "total_mass"
+        assert [c["path"] for c in failed] == [f"metrics.{metric}.bindings"]
+        assert failed[0]["actual"][0]["column"] == change.split("-")[0]
     if change == "swapped":
         assert [
             c["actual"][0]["column"] for c in result["checks"] if c["grade"] == "FAIL"
