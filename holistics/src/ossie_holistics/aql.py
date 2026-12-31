@@ -218,7 +218,7 @@ def _translate(expression: str, dialect: str, reference) -> tuple[str, _Context]
     if not sqlrefs.AVAILABLE:
         raise Untranslatable("sqlglot is not installed")
     try:
-        tree = sqlglot.parse_one(expression, read=sqlrefs.SQLGLOT_DIALECT.get(dialect))
+        tree = sqlglot.parse_one(expression, read=sqlrefs.reader(dialect))
     except Exception as exc:  # noqa: BLE001 - sqlglot raises several error types
         raise Untranslatable(f"sqlglot cannot read it as {dialect}. {exc}") from exc
     context = _Context(

@@ -85,6 +85,12 @@ Options:
     is written as it stands. An `ANSI_SQL` entry or top-level `sql` can be rendered into it, with a WARNING
     showing both texts. The converter ignores `OSSIE_SQL_2026` entries in `nonportable_dialects` and
     rejects an expression that offers only such entries.
+  - In top-level `sql`, `DATEDIFF(part, start, end)` counts calendar boundaries. The part is
+    an unquoted unit, so only the date operands contribute field references. For example,
+    Sunday to Monday crosses one week boundary. Provide a warehouse expression for
+    `BIGQUERY` or `ANSI_SQL`, for `week` on `SNOWFLAKE` or `REDSHIFT`, or for a nested
+    `DATEADD`. Without one the converter reports an ERROR and exits 1. A body already
+    written for the target warehouse keeps that warehouse's syntax.
 - `--data-source-name NAME`, on `to-aml`. The Holistics connection the models read from. AML requires it on a
   dataset and Ossie has no field for it. Required when the Ossie document carries no `HOLISTICS` entry in
   `nonportable_extensions`.
