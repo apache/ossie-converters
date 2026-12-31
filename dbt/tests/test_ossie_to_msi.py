@@ -222,6 +222,34 @@ def test_postgres_datediff_round_trip_keeps_end_date(day):
     assert {f.name for f in restored.datasets[0].fields} == {f.name for f in doc.datasets[0].fields}
 
 
+def _assert_postgres_week_diff(sql, start, end, *other_ends):
+    # SQLGlot can also truncate to the week outside the timestamp casts.
+    # Both sides of end - start must independently land on a Monday.
+    division = sqlglot.parse_one(sql, read="postgres").find(sqlglot.exp.Div)
+    assert division is not None and division.expression == sqlglot.exp.Literal.number(7)
+    days = division.this
+    if isinstance(days, sqlglot.exp.Mul):
+        assert days.expression == sqlglot.parse_one("CAST(1 AS NUMERIC)", read="postgres")
+        days = days.this
+    assert isinstance(days, sqlglot.exp.Extract) and days.text("this") in ("DAY", "DAYS")
+    difference = days.expression.unnest()
+    assert isinstance(difference, sqlglot.exp.Sub)
+    for operand, expected in (
+        (difference.this, (end, *other_ends)),
+        (difference.expression, (start,)),
+    ):
+        aligned = False
+        while isinstance(operand, (sqlglot.exp.Cast, sqlglot.exp.TimestampTrunc)):
+            if isinstance(operand, sqlglot.exp.TimestampTrunc):
+                assert operand.text("unit") == "WEEK"
+                aligned = True
+            elif not operand.to.is_type("TIMESTAMP"):
+                break
+            operand = operand.this
+        assert aligned
+        assert any(operand == sqlglot.parse_one(value, read="postgres") for value in expected)
+
+
 @pytest.mark.parametrize("unit", ["year", "quarter", "month", "week", "day", "hour", "minute", "second"])
 def test_postgres_datediff_counts_boundaries(unit):
     doc = _datediff_doc(f"DATEDIFF({unit}, orders.a, orders.b)")
@@ -233,8 +261,16 @@ def test_postgres_datediff_counts_boundaries(unit):
         assert sql.count(f"EXTRACT({unit.upper()} FROM") == 2
     elif unit == "day":
         assert sql == "(CAST(b AS DATE) - CAST(a AS DATE))"
+    elif unit == "week":
+        _assert_postgres_week_diff(sql, "a", "b")
     else:
         assert sql.count(f"DATE_TRUNC('{unit.upper()}',") == 2
+
+
+def test_postgres_week_diff_keeps_reversed_and_nested_operands():
+    doc = _datediff_doc("DATEDIFF(week, orders.b, COALESCE(orders.a, orders.b))")
+    result = OssieToMSIConverter(dialect=OssieDialect.POSTGRES).convert(doc)
+    _assert_postgres_week_diff(result.output.metrics[0].type_params.expr, "b", "COALESCE(a, b)")
 
 
 def test_postgres_datediff_preserves_field_mapping_and_real_day_column():
@@ -2813,7 +2849,10 @@ def test_date_part_with_calendar_difference_keeps_the_metric(unit, part, expecte
     condition = result.output.metrics[0].type_params.expr
     assert f"EXTRACT({expected} FROM d)" in condition
     if unit == "week":
-        assert condition.count("DATE_TRUNC('WEEK',") == 2
+        # DATEADD can lower to interval addition or preserve the input DATE with a cast.
+        _assert_postgres_week_diff(
+            condition, "d", "d + INTERVAL '1 DAY'", "CAST(((1) * INTERVAL '1 DAY' + (d)) AS DATE)"
+        )
     if unit in ("year", "quarter", "month"):
         assert condition.count(f"EXTRACT({unit.upper()} FROM") == 2
 
