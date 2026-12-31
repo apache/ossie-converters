@@ -19,7 +19,7 @@
 
 `PalantirParser` reads an export (a `.zip` or an extracted folder) into the
 Palantir model in `ossie_palantir.model`, and `PalantirToOssieConverter` turns
-that into an `OssieOntology` from the `apache-ossie-ontology` package.
+that into an `OssieOntology` from the `ossie.ontology` package of `apache-ossie`.
 """
 
 from ossie_palantir.palantir_to_ossie import PalantirToOssieConverter

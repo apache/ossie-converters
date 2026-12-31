@@ -69,6 +69,8 @@ Add `--strict` (exit 1 on any `error`-severity loss) or `--strict-kinds k1,k2` (
 
 ### Ossie to Tableau
 
+`to-tds` requires a string `source` for each dataset. It rejects structured table sources before writing the TDS or its loss report.
+
 - One federated connection (class and attributes from the warehouse descriptor), one relation per dataset (`text` relation for subquery sources), the object graph with relationships, one column per field and one measure calculation per model metric.
 - A dataset's first metric that is exactly `COUNT(*)` gets no calculation: the metric is the table's count column, which Tableau creates for every logical table. When the metric's name differs from Tableau's name as an identifier (`<table>_Count`), the column carries `user:ossie-name='<name>'`, and `convert` uses that name. Its description and `ai_context` are written on the column. Expressions that reference the metric are written as `COUNT([__tableau_internal_object_id__].[<object>])`, because Tableau rejects both a bare object-id column and `COUNT(*)` in a formula. A model metric references it as `AGG(dataset.name)` (the spec's form), `dataset.name` or `[dataset].[name]`, or by bare name (`name`, `[name]`) when only one dataset has a count metric of that name. A field expression never resolves a bare name to a count: there it is a source column. Other dataset-scoped metrics (`datasets[].metrics`) are not written (`dataset_metric`).
 - Structured `ai_context` is written as `<user:ossie-ai-context>` on the datasource, object or column. Non-`TABLEAU` extensions are written as `<user:ossie-foreign-extensions>`. Unknown datasource children are replayed from the `unmodeled_xml` stash.

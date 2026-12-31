@@ -35,9 +35,9 @@ import pytest
 import yaml
 
 from ossie.models import OssieOntologyModel
-from ossie_ontology.converter.spec_to_ossie.converter import SpecToOssieConverter
-from ossie_ontology.expr.formula.model import Formula as ParsedFormula
-from ossie_ontology.model import OssieOntology
+from ossie.ontology.converter.spec_to_ossie.converter import SpecToOssieConverter
+from ossie.ontology.expr.formula.model import Formula as ParsedFormula
+from ossie.ontology.model import OssieOntology
 
 from ossie_linkml import LinkmlToOssieConverter, OssieToLinkmlConverter
 

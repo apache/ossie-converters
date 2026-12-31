@@ -29,6 +29,10 @@ trip keeps its IDs, SQL and native metadata.
 Ossie documents hold one model at the root; legacy `semantic_model` wrappers
 are rejected.
 
+On import, the converter quotes physical column names that contain uppercase
+letters or punctuation, or match SQL keywords such as `order` and `current_date`.
+This also applies to fields added for keys.
+
 ## Setup
 
 Requires Python 3.11+ and [uv](https://docs.astral.sh/uv/).
@@ -67,6 +71,12 @@ Field and metric export skips opaque `OSSIE_SQL_2026` entries in
 `nonportable_dialects`. When one is the only entry and there is no top-level
 `sql`, export reports an error naming the field or metric.
 
+For a model metric over one dataset, the exporter expands `AGG(dataset.metric)`
+in top-level `sql` before resolving fields. The analysis SQL and column links
+then refer to the underlying columns. The dataset metric needs top-level `sql`
+over declared fields. Unresolved references, source measures and compositions
+across datasets raise an error naming the model metric.
+
 | Ossie | Auto Ontology |
 |---|---|
 | Dataset | Term representing one catalog table |
@@ -75,6 +85,10 @@ Field and metric export skips opaque `OSSIE_SQL_2026` entries in
 | Computed field | SQL attribute |
 | Metric | Custom analysis |
 | Relationship | Join and foreign keys, from the many side; one join per pair of tables |
+
+When a table references itself, its own key identifies each object in the
+ontology. For example, a hierarchy can use `(tenant_id, node_id)` for the node
+and `(tenant_id, parent_id)` for the parent link. Both use the same tenant.
 
 When you change the single join key between two datasets on a round trip,
 the converter updates the metric join if the stored SQL matches the query
@@ -110,6 +124,9 @@ The instance needs a connection for every database in the document.
 ## Limitations
 
 - Each Auto Ontology term must represent exactly one table.
+- A round trip keeps a term's `generation_status` and `generation_note`
+  when its description is unchanged. Editing the description drops the old
+  generation metadata so the new text is no longer marked as a fallback.
 - Unquoted field names in primary keys, unique keys and relationship columns
   match without regard to case. For example, if field `buyer` reads
   `customer_id`, a join on `BUYER` uses `customer_id`. Ambiguous matches

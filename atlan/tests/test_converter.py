@@ -429,6 +429,26 @@ def test_expression_edit_on_a_row_set_or_whole_query_record_moves_the_source_too
     assert [d["sql"] for d in patch["dimensions"]] == ["s.C_BIRTH_COUNTRY"] and patch["source.alias"] == "s"
 
 
+@pytest.mark.parametrize("table", ["STORE_SALES", "CUSTOMER"])
+def test_reverse_refuses_structured_sources_on_either_side_of_a_join(table):
+    rec = _rec("COUNT(DISTINCT c.C_CUSTOMER_SK)", joins=[{
+        "name": "c", "to": TABLE, "cardinality": "many_to_one",
+        "sql": "c.C_CUSTOMER_SK = m.SS_CUSTOMER_SK",
+    }])
+    sales = "TPCDS.PUBLIC.STORE_SALES"
+    rec["metadata"]["definition"]["source"].update(table=sales, entity=sales)
+    doc = _doc(rec)
+    ds = next(d for d in doc["datasets"] if d["source"].endswith(table))
+    ds["source"] = {"kind": "table", "identifier": ["TPCDS", "PUBLIC", table]}
+    with pytest.raises(A.NotConvertible) as error:
+        convert_ossie_to_registry(doc, rec["name"])
+    expected = f"Dataset {ds['name']!r} requires a source string for Atlan export"
+    assert str(error.value) == expected
+    with pytest.raises(A.NotConvertible) as error:
+        write_back(doc, doc["metrics"][0]["name"], rec)
+    assert str(error.value) == expected
+
+
 def test_deleting_the_datatype_in_ossie_is_no_patch():
     rec = _rec("COUNT(*)")
     doc = _doc(rec)

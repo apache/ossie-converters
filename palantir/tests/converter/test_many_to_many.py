@@ -24,7 +24,7 @@ from typing import Any, Iterable
 
 import pytest
 
-from ossie_ontology.model import OssieOntology
+from ossie.ontology.model import OssieOntology
 
 from tests.converter.builders import (
     intermediary,

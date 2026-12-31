@@ -442,6 +442,8 @@ class OssietoOBML:
         name = ds["name"]
 
         source = ds.get("source", name)
+        if not isinstance(source, str):
+            raise ValueError(f"Dataset {name!r} requires a source string for OrionBelt export")
         database, schema, table = self._parse_source(source)
 
         do: dict[str, Any] = {
