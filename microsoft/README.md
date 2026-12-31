@@ -790,13 +790,8 @@ DAX compares text. `<`, `>` and comparisons of two text values stay DAX. `SUM`, 
 `MAX('Sales'[ShipDate]) > MAX('Sales'[OrderDate])` (dates) or a column without a datatype
 stays DAX. `ROUND(x, d)` is translated as is, since DAX and the spec both round ties half
 away from zero, for a literal `d` of at least 0 (the spec defines `d` as decimal places;
-DAX also accepts a negative `d`). `ROUNDUP(x, d)` is translated for a fixed decimal `x` (a
-`decimal` column) and a literal `d` from 0 to 4, as `CEIL` of the scaled value with a `CASE` for
-the sign: `ROUNDUP([Price], 2)` -> `(CASE WHEN price < 0 THEN -CEIL((0 - CAST(price AS DECIMAL(38, 4)))
-* 100) ELSE CEIL(CAST(price AS DECIMAL(38, 4)) * 100) END) * CAST(0.01 AS DECIMAL(38, 2))`, the operand
-cast to `DECIMAL(38, 4)` so that scaling a `DECIMAL(18, 4)` value does not overflow, and the scaled
-value multiplied back by an exact factor rather than divided (DuckDB divides in DOUBLE). A whole
-number or a double is refused, since the reference does not settle how DAX rounds a double. `SUBSTITUTE` and `EXACT` are not translated:
+DAX also accepts a negative `d`). `ROUNDUP(x, d)` is translated for a fixed decimal `x` (a `decimal` column) and a literal `d` from 0 to 4, as `TRUNC(x, d)` moved one step of `10 ** -d` away from zero when `x` is above it (positive `x`) or below it (negative `x`): `ROUNDUP([Price], 2)` -> `CASE WHEN price > TRUNC(price, 2) THEN TRUNC(price, 2) + CAST(0.01 AS DECIMAL(38, 2)) WHEN price < TRUNC(price, 2) THEN TRUNC(price, 2) - CAST(0.01 AS DECIMAL(38, 2)) ELSE TRUNC(price, 2) END`. Nothing is scaled, so the operand's scale does not limit the result: a `DECIMAL(18, 5)` value of 1.00001 rounds up to 1.01 at two places. A whole number or a double is refused, since the reference does not settle how DAX rounds a double.
+`SUBSTITUTE` and `EXACT` are not translated:
 both are case-sensitive in DAX, and whether `REPLACE` or a text comparison is depends on
 the engine's collation, which the spec does not fix.
 

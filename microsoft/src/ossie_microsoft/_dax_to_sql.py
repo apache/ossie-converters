@@ -165,16 +165,16 @@ a literal, ``ABS(...)``, or a variable bound to one. Anything else is refused.
 
 ``ROUNDUP(x, d)`` rounds away from zero to ``d`` decimal places. It is translated only for a
 fixed decimal ``x`` (a ``decimal`` column, or an expression typed as one) and an integer
-literal ``d`` from 0 to 4, since a fixed decimal has four places. The result is ``CEIL`` of the
-scaled value, mirrored for a negative ``x``; a ``CASE`` picks the branch, since the spec does
-not fix the type ``SIGN`` returns. ``ROUNDUP(x, 2)`` is ``(CASE WHEN x < 0 THEN -CEIL((0 - CAST(x
-AS DECIMAL(38, 4))) * 100) ELSE CEIL(CAST(x AS DECIMAL(38, 4)) * 100) END) * CAST(0.01 AS
-DECIMAL(38, 2))``: the cast keeps the scaling from overflowing a narrow decimal, and the scaled
-value is brought back by multiplying with the exact factor ``10 ** -d`` rather than dividing by
-``10 ** d``, which DuckDB evaluates in DOUBLE. A double or whole-number operand is refused:
-the reference does not settle how DAX rounds a double (``x * 100`` in binary floating point
-gives 110.00000000000001 for 1.1), and a whole number is kept to one type. A negative ``d``
-(rounding left of the decimal point) is refused, as ``ROUND`` refuses it.
+literal ``d`` from 0 to 4. The result is ``TRUNC(x, d)`` (toward zero) moved one step of
+``10 ** -d`` away from zero when ``x`` is above it (positive ``x``) or below it (negative
+``x``): ``ROUNDUP(x, 2)`` is ``CASE WHEN x > TRUNC(x, 2) THEN TRUNC(x, 2) + CAST(0.01 AS
+DECIMAL(38, 2)) WHEN x < TRUNC(x, 2) THEN TRUNC(x, 2) - CAST(0.01 AS DECIMAL(38, 2)) ELSE
+TRUNC(x, 2) END``. Nothing is scaled, so the operand's own scale does not limit the result:
+no cast can round a fifth place away, and no product can overflow a narrow decimal. A double
+or whole-number operand is refused: the reference does not settle how DAX rounds a double
+(``x * 100`` in binary floating point gives 110.00000000000001 for 1.1), and a whole number is
+kept to one type. A negative ``d`` (rounding left of the decimal point) is refused, as ``ROUND``
+refuses it.
 
 and text functions, again only for arguments that can never be BLANK (a text literal,
 ``COALESCE(x, "")``, a column that is not nullable), for the same reason: ``LEFT`` /
@@ -1340,8 +1340,8 @@ class _Translator:
                 )
         if node.name == "ROUNDUP":
             # The places must be a literal from 0 to _ROUNDUP_MAX_DIGITS: a negative d rounds
-            # left of the decimal point (refused, as for ROUND), and a fixed decimal has four
-            # places, so no larger scale is needed (see _roundup).
+            # left of the decimal point (refused, as for ROUND), and DAX names four places for
+            # a fixed decimal. The operand's own scale does not limit the result (see _roundup).
             digits = node.args[1]
             if not (isinstance(digits, Number) and _INTEGER.fullmatch(digits.text)
                     and int(digits.text) <= _ROUNDUP_MAX_DIGITS):
@@ -1857,33 +1857,28 @@ def _round(texts, args):
     return f"ROUND({texts[0]}, {texts[1]})", _ATOM
 
 
-#: The most decimal places ROUNDUP translates: a fixed decimal has four.
+#: The most decimal places ROUNDUP translates: DAX's fixed decimal has four.
 _ROUNDUP_MAX_DIGITS = 4
 
 
 def _roundup(texts, args):
-    # DAX ROUNDUP rounds away from zero. For a fixed decimal x the scaled value x * 10 ** d is
-    # exact, so CEIL of it is exact: a positive x rounds up by CEIL, and a negative one by the
-    # mirror image, -CEIL(0 - x * 10 ** d). The sign is a CASE, not SIGN, whose result type
-    # the spec does not fix. The scaled value is brought back by multiplying with 10 ** -d as
-    # a DECIMAL literal, not by dividing with 10 ** d: DuckDB divides a DECIMAL by an integer
-    # in DOUBLE, which loses digits above 2^53. The factor is cast, so the product does not
-    # depend on how an engine types a bare decimal literal. The operand is cast to
-    # DECIMAL(38, 4) before it is scaled: DECIMAL(18, 4) times 10000 overflows in DuckDB for
-    # 10000000000.0001. A fixed decimal has 19 digits, so 38 holds every scaled value. Inside
-    # the cast the operand needs no parentheses; a d of 0 is not scaled.
+    # DAX ROUNDUP rounds away from zero. TRUNC(x, d) is x rounded toward zero, so the result is
+    # the truncated value, moved one step of 10 ** -d further from zero when x is not already on
+    # a step: up for a positive x above it, down for a negative x below it. TRUNC is a
+    # REQUIRED function of the spec and returns a decimal for a fixed decimal at any scale, so
+    # the operand is not scaled. Scaling was exact only for a scale the cast could hold: a
+    # DECIMAL(18, 5) operand lost its fifth place in a cast to DECIMAL(38, 4), and a wider cast
+    # or a product with 10 ** d overflows a narrow or near-full decimal on DuckDB. The step is a
+    # DECIMAL literal cast to the place count, so the sum stays decimal on every engine, and
+    # the comparisons need no sign test (a positive x is never below its truncation).
     digits = int(texts[1])
     condition = _wrap(args[0], _CMP)
-    if digits == 0:
-        negated = _wrap(args[0], _ADD, strict=True)
-        return (f"CASE WHEN {condition} < 0 THEN -CEIL(0 - {negated}) "
-                f"ELSE CEIL({texts[0]}) END", _ATOM)
-    scale = 10**digits
-    wide = f"CAST({texts[0]} AS DECIMAL(38, 4))"
-    factor = f"0.{'0' * (digits - 1)}1"
+    trunc = f"TRUNC({texts[0]}, {digits})"
+    factor = "1" if digits == 0 else f"0.{'0' * (digits - 1)}1"
+    step = f"CAST({factor} AS DECIMAL(38, {digits}))"
     return (
-        f"(CASE WHEN {condition} < 0 THEN -CEIL((0 - {wide}) * {scale}) "
-        f"ELSE CEIL({wide} * {scale}) END) * CAST({factor} AS DECIMAL(38, {digits}))",
+        f"CASE WHEN {condition} > {trunc} THEN {trunc} + {step} "
+        f"WHEN {condition} < {trunc} THEN {trunc} - {step} ELSE {trunc} END",
         _ATOM,
     )
 

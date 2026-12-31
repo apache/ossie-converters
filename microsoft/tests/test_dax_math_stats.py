@@ -24,7 +24,7 @@ SQLite has the function, the SQL is executed on rows.
 
 import math
 import sqlite3
-from decimal import ROUND_UP, Decimal
+from decimal import ROUND_UP, Decimal, localcontext
 
 import pytest
 import sqlglot
@@ -474,7 +474,8 @@ def test_mod_by_a_nonzero_literal_translates_and_matches_dax():
 
 # DAX ROUNDUP rounds away from zero. It is translated only for a fixed decimal (a decimal
 # column, whose value is exact in DECIMAL arithmetic), with a literal number of places from 0
-# to 4. Every other operand is refused, and the reason names the argument.
+# to 4. Every other operand is refused, and the reason names the argument. The operand keeps its
+# own scale: the translation truncates it rather than scaling it (see _roundup).
 ROUNDUP_COLUMNS = {
     "Price": RowColumn("price", None, "number", nullable=False, number="fixed decimal"),
     "Cost": RowColumn("cost", None, "number", nullable=False, number="fixed decimal"),
@@ -488,34 +489,52 @@ ROUNDUP_COLUMNS = {
 @pytest.mark.parametrize(
     ("dax", "sql"),
     [
-        ("ROUNDUP([Price], 0)", "CASE WHEN price < 0 THEN -CEIL(0 - price) ELSE CEIL(price) END"),
+        (
+            "ROUNDUP([Price], 0)",
+            "CASE WHEN price > TRUNC(price, 0) THEN TRUNC(price, 0) + CAST(1 AS DECIMAL(38, 0)) "
+            "WHEN price < TRUNC(price, 0) THEN TRUNC(price, 0) - CAST(1 AS DECIMAL(38, 0)) "
+            "ELSE TRUNC(price, 0) END",
+        ),
         (
             "ROUNDUP([Price], 2)",
-            "(CASE WHEN price < 0 THEN -CEIL((0 - CAST(price AS DECIMAL(38, 4))) * 100) "
-            "ELSE CEIL(CAST(price AS DECIMAL(38, 4)) * 100) END) * CAST(0.01 AS DECIMAL(38, 2))",
+            "CASE WHEN price > TRUNC(price, 2) THEN TRUNC(price, 2) + CAST(0.01 AS DECIMAL(38, 2)) "
+            "WHEN price < TRUNC(price, 2) THEN TRUNC(price, 2) - CAST(0.01 AS DECIMAL(38, 2)) "
+            "ELSE TRUNC(price, 2) END",
         ),
         (
             "ROUNDUP([Price], 4)",
-            "(CASE WHEN price < 0 THEN -CEIL((0 - CAST(price AS DECIMAL(38, 4))) * 10000) "
-            "ELSE CEIL(CAST(price AS DECIMAL(38, 4)) * 10000) END) "
-            "* CAST(0.0001 AS DECIMAL(38, 4))",
+            "CASE WHEN price > TRUNC(price, 4) "
+            "THEN TRUNC(price, 4) + CAST(0.0001 AS DECIMAL(38, 4)) "
+            "WHEN price < TRUNC(price, 4) "
+            "THEN TRUNC(price, 4) - CAST(0.0001 AS DECIMAL(38, 4)) "
+            "ELSE TRUNC(price, 4) END",
         ),
-        # The operand is cast whole, so a difference needs no parentheses inside the cast.
+        # The operand appears three times, so a difference needs no parentheses: the
+        # comparison and TRUNC bind it as a whole.
         (
             "ROUNDUP([Price] - [Cost], 1)",
-            "(CASE WHEN price - cost < 0 "
-            "THEN -CEIL((0 - CAST(price - cost AS DECIMAL(38, 4))) * 10) "
-            "ELSE CEIL(CAST(price - cost AS DECIMAL(38, 4)) * 10) END) "
-            "* CAST(0.1 AS DECIMAL(38, 1))",
+            "CASE WHEN price - cost > TRUNC(price - cost, 1) "
+            "THEN TRUNC(price - cost, 1) + CAST(0.1 AS DECIMAL(38, 1)) "
+            "WHEN price - cost < TRUNC(price - cost, 1) "
+            "THEN TRUNC(price - cost, 1) - CAST(0.1 AS DECIMAL(38, 1)) "
+            "ELSE TRUNC(price - cost, 1) END",
         ),
-        # A product binds tighter than the operators around it, so it is not parenthesised.
-        ("ROUNDUP([Price] * 2, 0)", "CASE WHEN price * 2 < 0 THEN -CEIL(0 - price * 2) "
-                                    "ELSE CEIL(price * 2) END"),
+        # A product binds tighter than the comparison around it, so it is not parenthesised.
+        (
+            "ROUNDUP([Price] * 2, 0)",
+            "CASE WHEN price * 2 > TRUNC(price * 2, 0) "
+            "THEN TRUNC(price * 2, 0) + CAST(1 AS DECIMAL(38, 0)) "
+            "WHEN price * 2 < TRUNC(price * 2, 0) "
+            "THEN TRUNC(price * 2, 0) - CAST(1 AS DECIMAL(38, 0)) "
+            "ELSE TRUNC(price * 2, 0) END",
+        ),
         (
             "ROUNDUP([Price] * 2, 2)",
-            "(CASE WHEN price * 2 < 0 THEN -CEIL((0 - CAST(price * 2 AS DECIMAL(38, 4))) * 100) "
-            "ELSE CEIL(CAST(price * 2 AS DECIMAL(38, 4)) * 100) END) "
-            "* CAST(0.01 AS DECIMAL(38, 2))",
+            "CASE WHEN price * 2 > TRUNC(price * 2, 2) "
+            "THEN TRUNC(price * 2, 2) + CAST(0.01 AS DECIMAL(38, 2)) "
+            "WHEN price * 2 < TRUNC(price * 2, 2) "
+            "THEN TRUNC(price * 2, 2) - CAST(0.01 AS DECIMAL(38, 2)) "
+            "ELSE TRUNC(price * 2, 2) END",
         ),
     ],
 )
@@ -543,20 +562,26 @@ def test_roundup_of_a_fixed_decimal_is_translated(dax, sql):
     ],
 )
 def test_roundup_of_a_fixed_decimal_matches_dax_on_exact_values(dax, rows, expected):
-    # The values are exact in binary, so SQLite's double arithmetic is exact here too; the
-    # DECIMAL arithmetic the translation relies on is not run, as SQLite has no DECIMAL type.
+    # Run on DuckDB with DECIMAL(18, 4) columns, as a fixed decimal is: TRUNC takes the places
+    # as a second argument, which SQLite's one-argument TRUNC does not.
+    duckdb = pytest.importorskip(
+        "duckdb", reason="duckdb is not a converter dependency; runs where it is installed"
+    )
     sql, reason = translate_column(dax, "Orders", ROUNDUP_COLUMNS)
     assert reason is None, reason
-    connection = sqlite3.connect(":memory:")
-    connection.execute("CREATE TABLE Orders (price REAL, cost REAL)")
-    connection.executemany("INSERT INTO Orders VALUES (?, ?)", rows)
-    assert [r[0] for r in connection.execute(f"SELECT {sql} FROM Orders")] == expected
+    connection = duckdb.connect()
+    connection.execute("CREATE TABLE Orders (price DECIMAL(18, 4), cost DECIMAL(18, 4))")
+    connection.executemany(
+        "INSERT INTO Orders VALUES (?, ?)", [(Decimal(str(p)), Decimal(str(c))) for p, c in rows]
+    )
+    got = [r[0] for r in connection.execute(f"SELECT {sql} FROM Orders").fetchall()]
+    assert got == [Decimal(str(e)) for e in expected]
 
 
-# A DECIMAL(18, 4) value: 10000000000.0001 scaled by 10000 overflowed DuckDB's DECIMAL(18) before
-# the operand was cast to DECIMAL(38, 4), so the probe value is the first one here. The values
-# from 900719925474.0993 on are above 2^53 once scaled for some d in 0 to 4 (900719925474.0993
-# for d = 4, the 14-digit ones for d = 2 to 4); the old division returned a neighbouring double.
+# The first value is the DECIMAL(18, 4) overflow edge: scaled by 10000 it needs 19 digits, which
+# DuckDB's DECIMAL(18) product overflowed. The values from 900719925474.0993 on are above 2^53
+# once scaled for some d in 0 to 4; a translation that divides or multiplies in DOUBLE returns a
+# neighbouring double for them, so they stay as the boundary.
 ROUNDUP_FIXED_VALUES = [
     "10000000000.0001", "-10000000000.0001", "99999999999999.9999", "-99999999999999.9999",
     "0.0001", "-0.0001", "2.5", "-2.5", "1.1", "-1.1", "0", "7",
@@ -584,6 +609,76 @@ def test_roundup_of_a_fixed_decimal_executes_to_python_round_up_on_duckdb(digits
     quantum = Decimal(1).scaleb(-digits)
     expected = [Decimal(v).quantize(quantum, rounding=ROUND_UP) for v in ROUNDUP_FIXED_VALUES]
     assert [r[0] for r in rows] == expected
+
+
+# Operands with more places than DAX's four: the old translation cast them to DECIMAL(38, 4)
+# first and lost the fifth place (DECIMAL(18, 5) 1.00001 gave 1.00 at two places and 1.0000 at
+# four). Each scale gets its own column, DECIMAL(38, s), so the width is the widest a fixed
+# decimal has. The values are the smallest step, a step above a whole number, a step above a
+# multiple of 10 ** -d, and the overflow edge at a wider scale; each is checked at d = 0 to 4.
+ROUNDUP_WIDE_SCALES = [5, 6, 7, 8, 9, 10, 38]
+
+
+def _roundup_wide_values(scale):
+    # Built in a wide context: the largest value of a DECIMAL(38, scale) has 38 digits.
+    with localcontext() as ctx:
+        ctx.prec = 80
+        step = Decimal(1).scaleb(-scale)
+        top = Decimal("9" * (38 - scale) + ("." + "9" * scale if scale else ""))
+        values = [
+            Decimal(0), step, -step, 1 + step, -(1 + step), Decimal("1.0001") + step,
+            Decimal("2.5") + step, Decimal("-2.5") - step, Decimal(10**10) + step,
+            Decimal(-(10**10)) - step, Decimal("0.00001") * 3, Decimal("-0.00001") * 3,
+            top, -top,
+        ]
+        fits = Decimal(10) ** (38 - scale)
+        return [v.quantize(step) for v in values if abs(v) < fits]
+
+
+@pytest.mark.parametrize("scale", ROUNDUP_WIDE_SCALES)
+@pytest.mark.parametrize("digits", [0, 1, 2, 3, 4])
+def test_roundup_of_a_wide_scale_executes_to_python_round_up_on_duckdb(scale, digits):
+    duckdb = pytest.importorskip(
+        "duckdb", reason="duckdb is not a converter dependency; runs where it is installed"
+    )
+    sql, reason = translate_column(f"ROUNDUP([Price], {digits})", "Orders", ROUNDUP_COLUMNS)
+    assert reason is None, reason
+    values = _roundup_wide_values(scale)
+    connection = duckdb.connect()
+    connection.execute(f"CREATE TABLE Orders (id INTEGER, price DECIMAL(38, {scale}))")
+    connection.executemany(
+        "INSERT INTO Orders VALUES (?, ?)", [(i, v) for i, v in enumerate(values + [None])]
+    )
+    rows = connection.execute(f"SELECT {sql} FROM Orders ORDER BY id").fetchall()
+    with localcontext() as ctx:
+        ctx.prec = 80
+        quantum = Decimal(1).scaleb(-digits)
+        expected = [v.quantize(quantum, rounding=ROUND_UP) for v in values] + [None]
+    assert [r[0] for r in rows] == expected
+
+
+def test_roundup_of_the_decimal_18_4_overflow_edge_executes_on_duckdb():
+    # 10000000000.0001 is DECIMAL(18, 4) and needs 19 digits once scaled by 10000: it overflowed
+    # the scaled product before the operand was cast, and must stay exact at every place count.
+    duckdb = pytest.importorskip(
+        "duckdb", reason="duckdb is not a converter dependency; runs where it is installed"
+    )
+    connection = duckdb.connect()
+    connection.execute(
+        "CREATE TABLE Orders (id INTEGER, price DECIMAL(18, 4), cost DECIMAL(18, 4))"
+    )
+    edge = Decimal("10000000000.0001")
+    connection.executemany(
+        "INSERT INTO Orders VALUES (?, ?, 0)", [(0, edge), (1, -edge)]
+    )
+    for digits in range(5):
+        sql, reason = translate_column(f"ROUNDUP([Price], {digits})", "Orders", ROUNDUP_COLUMNS)
+        assert reason is None, reason
+        quantum = Decimal(1).scaleb(-digits)
+        expected = [edge.quantize(quantum, rounding=ROUND_UP),
+                    (-edge).quantize(quantum, rounding=ROUND_UP)]
+        rows = connection.execute(f"SELECT {sql} FROM Orders ORDER BY id").fetchall()
+        assert [r[0] for r in rows] == expected
 
 
 _ROUNDUP_FIXED = (
@@ -650,4 +745,4 @@ def test_roundup_result_is_not_a_fixed_decimal_so_a_decimal_column_refuses_it():
         "ROUNDUP([Price], 2)", "Orders", ROUNDUP_COLUMNS, "number", None
     )
     assert reason is None, reason
-    assert undeclared.startswith("(CASE WHEN price < 0")
+    assert undeclared.startswith("CASE WHEN price > TRUNC(price, 2)")
