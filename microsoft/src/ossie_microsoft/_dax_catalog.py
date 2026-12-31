@@ -52,8 +52,8 @@ emits it yet; the functions emitted today are listed in ``_dax_to_sql``. Verdict
 design classification checked against ``core-spec/expression_language.md``; a function
 is only translated once it has golden tests, and where a function's DAX semantics
 differ from SQL, or the reference does not settle them, the translator refuses it
-whatever its verdict here, with a reason of its own (``AVERAGEA``, ``COUNTROWS``,
-``STDEV.P``, ``REPLACE`` and ``TODAY`` are examples). The keys of the refusal
+whatever its verdict here, with a reason of its own (``AVERAGEA``, ``STDEV.P``, ``REPLACE``
+and ``TODAY`` are examples). The keys of the refusal
 tables in ``_dax_to_sql`` are the full list: ``_SEMANTIC_MISMATCH``, ``_MATH_REFUSED``,
 ``_LONG_TAIL_REFUSED``, ``_TEXT_REFUSED``, ``_DATE_REFUSED`` and ``_CONTEXT_REFUSED``.
 """
@@ -131,7 +131,7 @@ CATALOG = {
     "COUNTA": ("T1", "PORTABLE+RULE"),
     "COUNTAX": ("T1", "PORTABLE"),
     "COUNTBLANK": ("T1", "SPEC-GAP(row-count-grain)"),
-    "COUNTROWS": ("T1", "SPEC-GAP(row-count-grain)"),
+    "COUNTROWS": ("T1", "PORTABLE+RULE"),
     "COUNTX": ("T1", "PORTABLE"),
     "COUPDAYBS": ("T0", "REFUSE"),
     "COUPDAYS": ("T0", "REFUSE"),

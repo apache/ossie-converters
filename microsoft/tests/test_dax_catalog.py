@@ -128,7 +128,7 @@ def test_row_context_functions_say_they_need_an_outer_row_context(name, context)
 RECLASSIFIED = {
     "SPEC-GAP(hyperbolic-functions)": ["SINH", "COSH", "TANH", "ASINH", "ACOSH", "ATANH"],
     "SPEC-GAP(rounding-to-significance)": ["CEILING", "FLOOR", "MROUND"],
-    "SPEC-GAP(row-count-grain)": ["COUNTROWS", "COUNTBLANK"],
+    "SPEC-GAP(row-count-grain)": ["COUNTBLANK"],
     "REFUSE": [
         "COT", "COTH", "ACOT", "ACOTH",
         "FV", "PV", "PMT", "PPMT", "IPMT", "ISPMT", "NPER", "RRI", "SLN", "SYD", "PDURATION",

@@ -36,6 +36,7 @@ from columns and string literals. Concretely::
     SUM(amount)            ->  SUM('Sales'[Amount])
     COUNT(DISTINCT cust)   ->  DISTINCTCOUNTNOBLANK('Sales'[Customer])
     COUNT(*)               ->  COUNTROWS('Sales')
+    NULLIF(COUNT(*), 0)    ->  COUNTROWS('Sales')
     SUM(s.sales) / COUNT(*) -> DIVIDE(SUM('s'[sales]), COUNTROWS('s'))
     first || ' ' || last   ->  'Customer'[First] & " " & 'Customer'[Last]
 
@@ -59,9 +60,13 @@ Differences that are left in place
 Two divergences from SQL are deliberate, because both fail *visibly* rather than
 returning a quietly wrong number:
 
-* SQL `COUNT` returns 0 over an empty set, whereas the DAX count functions return
-  BLANK. Coercing to 0 would need a wrapper on every measure and would defeat Power
-  BI's convention of hiding empty rows in a visual, so BLANK is kept.
+* SQL `COUNT(*)` returns 0 over an empty set, whereas DAX `COUNTROWS` returns BLANK
+  (Microsoft Learn and dax.guide: "If the table has no rows, COUNTROWS returns BLANK, not
+  0"; from the docs, not run). A plain `COUNT(*)` exported as `COUNTROWS` therefore reads
+  BLANK where SQL reads 0. Coercing to 0 would need a wrapper on every measure and would
+  defeat Power BI's convention of hiding empty rows in a visual, so BLANK is kept.
+  `NULLIF(COUNT(*), 0)`, the form the DAX-to-SQL direction writes for `COUNTROWS`, is the
+  exact inverse: it is NULL where no row exists, and maps back to `COUNTROWS`.
 * DAX `STDEV.S`, `STDEV.P`, `VAR.S` and `VAR.P` raise an error when fewer than two
   non-blank rows remain, where SQL yields NULL (sample) or 0 (population). That
   surfaces as a visible error rather than a plausible wrong figure.
@@ -224,6 +229,25 @@ def _translate_aggregate(tree, resolve_column, resolve_table):
     return f"{dax_function}({quote_table(table)}{quote_column(column)})", None
 
 
+def _translate_nullif(tree, resolve_column, resolve_table):
+    """``NULLIF(COUNT(*), 0)`` as ``COUNTROWS``: both are BLANK (NULL) where no row exists.
+
+    This is the form the DAX-to-SQL direction writes for a row count. Any other NULLIF
+    outside a division is refused, since only this one has a DAX form that means the same.
+    """
+    count, zero = tree.this, tree.expression
+    is_row_count = (
+        isinstance(count, exp.Count)
+        and isinstance(count.this, exp.Star)
+        and isinstance(zero, exp.Literal)
+        and not zero.is_string
+        and zero.this == "0"
+    )
+    if not is_row_count:
+        return None, "only NULLIF(COUNT(*), 0) is translated outside a division"
+    return _translate_aggregate(count, resolve_column, resolve_table)
+
+
 def _translate_division(tree, resolve_column, resolve_table):
     denominator = tree.expression
     if isinstance(denominator, exp.Nullif):
@@ -264,6 +288,9 @@ def translate(expression, dialect, resolve_column, resolve_table):
 
     if isinstance(tree, exp.Div):
         return _translate_division(tree, resolve_column, resolve_table)
+
+    if isinstance(tree, exp.Nullif):
+        return _translate_nullif(tree, resolve_column, resolve_table)
 
     if type(tree) not in _AGGREGATES:
         return None, (

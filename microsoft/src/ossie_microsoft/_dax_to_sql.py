@@ -248,9 +248,11 @@ What is refused (and why, so the refusal is defensible)
 * ``COUNT`` over a boolean column or a column the model gives no type for, and the
   statistics over a column that is not numeric. As ``_sql_to_dax`` notes, a DAX count
   over an empty set is BLANK where SQL gives 0; that convention is accepted in both
-  directions (``COUNTA``, ``COUNT``).
-* ``COUNTROWS`` and ``COUNTBLANK``: both need ``COUNT(*)``, which reads no dataset, and a
-  model-scoped metric whose aggregate reads no dataset has no defined grain in the spec.
+  directions (``COUNTA``, ``COUNT``, ``COUNTROWS``).
+* ``COUNTBLANK``, and ``COUNTROWS`` outside a dataset-scoped metric of its own table: both
+  need ``COUNT(*)``, which reads no dataset, and a model-scoped metric whose aggregate reads
+  no dataset has no defined grain in the spec. ``COUNTROWS`` of the measure's own table is
+  translated in its dataset (see ``count_rows``).
   ``PERCENTILE.EXC`` (it interpolates at ``k * (n + 1)``; the spec has no exclusive
   form), and ``AVERAGEA`` / ``MINA`` / ``MAXA`` (text counts as 0, ``TRUE`` as 1).
 * The ``/`` operator over anything but a non-zero literal: DAX returns Infinity or
@@ -311,7 +313,7 @@ from __future__ import annotations
 
 import datetime
 import re
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, fields, is_dataclass, replace
 
 from ._common import sql_identifier
 from ._dax_catalog import refusal_reason
@@ -370,12 +372,17 @@ _COLUMN_AGGREGATES = {
     "VAR.S": ("VAR_SAMP({c})", _NUMERIC_KINDS, "number"),
 }
 
+#: COUNTROWS outside a dataset-scoped metric of its own table: COUNT(*) reads no dataset, so
+#: a model-scoped metric built on it has no defined grain in the spec (apache/ossie#1047).
+_COUNTROWS_MODEL_LEVEL = (
+    "COUNTROWS becomes COUNT(*), which reads no dataset: a model-scoped metric whose aggregate "
+    "reads no dataset has no defined grain in the spec (COUNTA over a key column is the "
+    "portable form)"
+)
+
 #: Functions whose DAX semantics differ from the SQL function of the same name, so a
 #: generic catalog reason would understate why they are refused.
 _SEMANTIC_MISMATCH = {
-    "COUNTROWS": "COUNTROWS becomes COUNT(*), which reads no dataset: a model-scoped metric "
-    "whose aggregate reads no dataset has no defined grain in the spec (COUNTA over a key "
-    "column is the portable form)",
     "COUNTBLANK": "COUNTBLANK needs COUNT(*) minus COUNT(x), and COUNT(*) reads no dataset, "
     "so the metric has no defined grain in the spec",
     "PERCENTILE.EXC": "DAX PERCENTILE.EXC interpolates at position k * (n + 1); the spec's "
@@ -411,7 +418,8 @@ TRANSLATED_FUNCTIONS = frozenset(_AGGREGATES) | frozenset(
     "LEFT", "RIGHT", "MID", "LEN", "UPPER", "LOWER", "CONCATENATE",
     "YEAR", "QUARTER", "MONTH", "DAY", "HOUR", "MINUTE", "SECOND", "DATE", "EDATE",
     "EOMONTH", "DATEDIFF", "WEEKDAY",
-} | frozenset(("COUNT", "DISTINCTCOUNT", "MEDIAN", "PERCENTILE.INC", "STDEV.S", "VAR.S")) | (
+} | frozenset(("COUNT", "COUNTROWS", "DISTINCTCOUNT", "MEDIAN", "PERCENTILE.INC", "STDEV.S",
+                "VAR.S")) | (
     frozenset(("SUMX", "AVERAGEX", "MINX", "MAXX", "COUNTX", "MEDIANX", "PERCENTILEX.INC",
                "STDEVX.S", "VARX.S"))) | frozenset(
         ("EVEN", "ODD", "ISO.CEILING", "SQRTPI", "COUNTAX")) | (
@@ -509,9 +517,9 @@ def translate_measure(expression, resolve, measures=None, dataset=None):
     translated as a metric of that dataset: its fields are written by single-part name,
     as a dataset-scoped metric writes them. A column of any other dataset, or a field
     whose name needs quotes (a reserved word, or spaces), is refused: such a measure stays
-    model-level. A measure that aggregates no field of the dataset is refused too: a
-    constant is not an aggregate over it, with or without a filter. The columns of a filter
-    condition do not count, since a filter only restricts an aggregate.
+    model-level. A measure that aggregates neither a field nor the rows of the dataset is
+    refused too: a constant is not an aggregate over it, with or without a filter. The
+    columns of a filter condition do not count, since a filter only restricts an aggregate.
 
     Returns ``(sql, None)`` on success or ``(None, reason)`` on refusal. The
     caller keeps the original DAX and attaches ``reason`` as a diagnostic when a
@@ -534,17 +542,59 @@ def translate_measure(expression, resolve, measures=None, dataset=None):
         return None, str(refusal)
     except RecursionError:
         return None, too_deep
-    if dataset is not None and not translator.home_fields:
+    if dataset is not None and not translator.home_fields and not translator.home_rows:
         # Every field a translation reads sits inside an aggregate (a bare column is refused),
         # so a measure that reads one field of the dataset is an aggregate expression over it
-        # (relational_semantics.md 5.1 and 5.2). One that reads none is a constant or a
-        # row-level expression, and stays a model-level metric. ``home_fields`` leaves out the
-        # columns of filter conditions, so a constant under a filter reads none either.
+        # (relational_semantics.md 5.1 and 5.2). A row count of the dataset is one too. One
+        # that reads neither is a constant or a row-level expression, and stays a model-level
+        # metric. ``home_fields`` leaves out the columns of filter conditions, so a constant
+        # under a filter reads none either.
         return None, (
-            "the measure aggregates no field of its table, so it is not an aggregate over the "
-            "dataset (a constant or a row-level expression stays a model-level metric)"
+            "the measure aggregates neither a field nor the rows of its table, so it is not an "
+            "aggregate over the dataset (a constant or a row-level expression stays a "
+            "model-level metric)"
         )
     return text, None
+
+
+def counts_rows(expression, measures=None):
+    """True when a DAX measure body counts rows with COUNTROWS, inline or by reference.
+
+    A reference ``[Name]`` to a measure of ``measures`` (name to DAX, as ``translate_measure``
+    takes) counts as its body does, which the translator expands in the same way. This is the
+    one measure form whose translation is a dataset metric only (see ``count_rows``): COUNTROWS
+    has no model-level form, so such a measure cannot pass the model-level translation that the
+    dataset scoping otherwise requires. A body that does not parse counts no rows.
+    """
+    bodies = {name.upper(): body for name, body in (measures or {}).items()}
+    expanded = set()
+
+    def body_counts(text):
+        try:
+            tree = parse_dax(text)
+        except (DaxParseError, RecursionError):
+            return False
+        return node_counts(tree)
+
+    def node_counts(node):
+        if isinstance(node, Call) and node.name.upper() == "COUNTROWS":
+            return True
+        if isinstance(node, Bracket):
+            key = node.name.upper()
+            if key not in bodies or key in expanded:
+                return False
+            expanded.add(key)
+            return body_counts(bodies[key])
+        if is_dataclass(node):
+            return any(node_counts(getattr(node, field.name)) for field in fields(node))
+        if isinstance(node, (tuple, list)):
+            return any(node_counts(item) for item in node)
+        return False
+
+    try:
+        return body_counts(expression)
+    except RecursionError:
+        return False
 
 
 @dataclass(frozen=True)
@@ -608,6 +658,9 @@ class _Translator:
         # The fields of ``home_dataset`` the translation reads, as written in the metric, not
         # counting the columns of filter conditions (see ``filter_condition``).
         self.home_fields = set()
+        # Set when the translation counts the rows of ``home_dataset`` (see ``count_rows``): a
+        # row count is an aggregate over the dataset, as a field aggregate is.
+        self.home_rows = False
         # Iterator row context: set while translating the row expression of SUMX and the
         # other X-iterators over ``iter_table``; ``reads`` counts the columns it reads.
         self.iter_table = iter_table
@@ -698,7 +751,7 @@ class _Translator:
     def call(self, node, variables):
         if self.iter_table is not None and (
             node.name in _AGGREGATES or node.name in _COLUMN_AGGREGATES
-            or node.name in _ITERATORS or node.name == "PERCENTILE.INC"
+            or node.name in _ITERATORS or node.name in ("PERCENTILE.INC", "COUNTROWS")
         ):
             raise _RefusedError(
                 f"{node.name} inside an iterator's row expression is a nested aggregation, "
@@ -727,6 +780,8 @@ class _Translator:
             if node.name == "PERCENTILE.INC":
                 return self.percentile(node, variables)
             return self.column_aggregate(node)
+        if node.name == "COUNTROWS":
+            return self.count_rows(node, variables)
         if node.name == "CALCULATE":
             return self.calculate(node, variables)
         if node.name == "DIVIDE":
@@ -769,6 +824,47 @@ class _Translator:
         text = self.filtered(_AGGREGATES[node.name].format(field), column.table,
                              node.name)
         return _Sql(text, _ATOM, nullable=True, kind=kind)
+
+    def count_rows(self, node, variables):
+        """COUNTROWS(table) or COUNTROWS(FILTER(table, condition)): the rows of the table.
+
+        Translated only in a dataset-scoped metric of that table, where COUNT(*) counts the
+        rows of its own dataset. Elsewhere it has no grain (``_COUNTROWS_MODEL_LEVEL``), and
+        a row count of another table would read that table's rows. The count is restricted
+        by the filter and by an enclosing CALCULATE, as the other aggregates are. Where no row
+        matches DAX returns BLANK, not 0 (checked in Power BI on 2026-12-18), so the count is
+        wrapped in NULLIF(..., 0): the NULL reads as BLANK.
+        """
+        if self.row_table is not None:
+            raise _RefusedError(
+                "COUNTROWS in a calculated column ranges over the whole table, "
+                "which a field expression cannot express"
+            )
+        if self.home_dataset is None:
+            raise _RefusedError(_COUNTROWS_MODEL_LEVEL)
+        if len(node.args) != 1:
+            raise _RefusedError(
+                "COUNTROWS takes one table: a table named directly, or FILTER(table, condition)"
+            )
+        argument = node.args[0]
+        filtered_by = argument if isinstance(argument, Call) and argument.name == "FILTER" else None
+        source = filtered_by.args[0] if filtered_by is not None and filtered_by.args else argument
+        if not isinstance(source, (Table, Name)) or (
+            isinstance(source, Name) and source.name.upper() in variables
+        ):
+            raise _RefusedError(
+                "COUNTROWS is translated only over a table named directly or FILTER(table, "
+                "condition); another table expression (ALL, VALUES, ...) is a later tier"
+            )
+        if source.name.upper() != self.home_dataset.upper():
+            raise _RefusedError(
+                f"COUNTROWS counts the rows of '{source.name}', not only its own table "
+                f"'{self.home_dataset}'"
+            )
+        row_filter = [self.filter_table(filtered_by)] if filtered_by is not None else []
+        text = self.filtered("COUNT(*)", source.name, "COUNTROWS", row_filter)
+        self.home_rows = True
+        return _Sql(f"NULLIF({text}, 0)", _ATOM, nullable=True, kind=_NUM)
 
     def column_field(self, node, function):
         """Resolve the one ``Table[Column]`` argument of an aggregate to (sql, kind)."""
