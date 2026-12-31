@@ -443,6 +443,42 @@ class TestAssociations:
         assert customer["roles"] == [{"concept": "CustomerNumber"}]
         assert customer["multiplicity"] == "ManyToOne"
 
+    def test_self_reference_distinguishes_target_in_both_directions(self):
+        document = build(
+            {
+                "s.Partner": entity(
+                    {
+                        "ID": string_element(key=True),
+                        "ParentID": string_element(),
+                        "_Parent": association("s.Partner", join("_Parent", "ID", "ParentID")),
+                        "_Children": association("s.Partner", join("_Children", "ParentID", "ID"), to_many=True),
+                    }
+                )
+            }
+        )
+        parent = relationship(document, "Partner", "parent_id")
+        assert parent["roles"] == [{"concept": "Partner", "name": "target"}]
+        assert parent["verbalizes"] == [
+            "{Partner} references {Partner:target}",
+            "{Partner:target} is referenced by {Partner}",
+            "{Partner:target} has many {Partner}",
+        ]
+
+    def test_managed_self_reference_keeps_role_distinct_even_for_an_entity_named_target(self):
+        document = build(
+            {
+                "s.target": entity(
+                    {
+                        "ID": string_element(key=True),
+                        "peer": {"type": "cds.Association", "target": "s.target"},
+                    }
+                )
+            }
+        )
+        peer = relationship(document, "target", "peer")
+        assert peer["roles"] == [{"concept": "target", "name": "target_role"}]
+        assert peer["verbalizes"][0] == "{target} references {target:target_role}"
+
     def test_a_managed_association_references_the_target_entity(self):
         """CAP generates a managed association's foreign key from the target's key."""
         document = build(

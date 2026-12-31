@@ -88,6 +88,11 @@ class RelationshipPlan:
     identifying: bool = False
     description: str | None = None
     verbalizes: list[str] = field(default_factory=list)
+    role_name: str | None = None
+
+    def role_placeholder(self) -> str:
+        suffix = f":{self.role_name}" if self.role_name else ""
+        return f"{{{self.role_concept}{suffix}}}"
 
 
 @dataclass
@@ -225,7 +230,7 @@ def _default_verbalizations(plan: RelationshipPlan, concept_name: str, element: 
     subject = f"{{{concept_name}}}"
     if plan.kind == FLAG:
         return [f"{subject} is flagged {element.label or element.name}"]
-    role = f"{{{plan.role_concept}}}"
+    role = plan.role_placeholder()
     if plan.identifying and plan.multiplicity == "OneToOne":
         return [f"{subject} is identified by {role}", f"{role} identifies {subject}"]
     if plan.kind == COLLECTION_ASSOCIATION:
@@ -510,6 +515,9 @@ def _plan_entity(conversion: Conversion, definition: Definition) -> ConceptPlan:
         concept.requires = [mandatory_constraint(concept.name, r.name) for r in identifying]
 
     for plan in concept.relationships:
+        # The declaring concept already names the implicit first role.
+        if plan.role_concept == concept.name:
+            plan.role_name = "target" if concept.name != "target" else "target_role"
         overlay = curation.relationship(simple_name, plan.csn_element)
         plan.verbalizes = list(overlay.get("verbalizes") or []) or _default_verbalizations(
             plan, concept.name, definition.elements[plan.csn_element]
@@ -522,8 +530,9 @@ def _plan_entity(conversion: Conversion, definition: Definition) -> ConceptPlan:
         if plan is None:
             continue
         overlay = curation.relationship(source.simple_name, source_element)
+        subject = plan.role_placeholder() if plan.role_name else f"{{{source.simple_name}}}"
         reverse = list(overlay.get("verbalizes") or []) or [
-            f"{{{source.simple_name}}} has many {{{concept.name}}}",
+            f"{subject} has many {{{concept.name}}}",
         ]
         plan.verbalizes.extend(v for v in reverse if v not in plan.verbalizes)
 
@@ -692,7 +701,10 @@ def _render_relationship(plan: RelationshipPlan) -> dict[str, Any]:
     if plan.description:
         rendered["description"] = plan.description
     if plan.role_concept is not None:
-        rendered["roles"] = [{"concept": plan.role_concept}]
+        role = {"concept": plan.role_concept}
+        if plan.role_name:
+            role["name"] = plan.role_name
+        rendered["roles"] = [role]
     if plan.multiplicity is not None:
         rendered["multiplicity"] = plan.multiplicity
     rendered["verbalizes"] = list(plan.verbalizes)

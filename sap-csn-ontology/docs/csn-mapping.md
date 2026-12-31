@@ -267,6 +267,11 @@ at least one sentence. Derived templates:
 | unary flag | `{E} is flagged <label>` |
 | inverse to-many (joins the FK relationship) | `{E} has many {T}` |
 
+For a self-association the declaring concept already names the first role.
+The converter names the second role `target` (`target_role` if the concept
+itself is named `target`). For example, `{Partner} references {Partner:target}`
+distinguishes the two partners. Use the same role name in curated readings.
+
 These are placeholders. A curated model replaces them with the language its
 agents should read — that replacement is the overlay's main job, and the reason
 the derived and curated halves are kept apart.
