@@ -50,8 +50,11 @@ from ossie_wisdom.wisdom_to_ossie import (
     PROJECT_PATH,
     RELATIONSHIP_TYPE_NOTES,
     SOURCE_NAME,
+    TABLE_KEYWORDS,
     WisdomToOssieConverter,
+    changes_case,
     decode_extension_data,
+    has_other_syntax,
     has_quoted_names,
     quote_bigquery_identifier,
 )
@@ -308,18 +311,20 @@ class OssieToWisdomConverter:
 
     def _split_source(self, source: str, dialect: Optional[OssieDialect]) -> Tuple[str, str, str]:
         parts = source.split(".")
-        if dialect and has_quoted_names(source, dialect):
+        if dialect and has_quoted_names(source, dialect) and not has_other_syntax(source, dialect):
             names = [
                 name[1:-1].replace(name[-1] * 2, name[-1]) if name[0] in '"`[' else name
                 for name in SOURCE_NAME.findall(source)
             ]
             path = ".".join(names)
             # Where the import could not put needed quotes back, they stay in the location as before:
-            # around a name that contains quotes itself or looks like part of a query, and with
-            # ANSI_SQL, which also stands for portable expressions, backticks and "my-db".s.t.
+            # around a name that contains quotes itself or looks like part of a query, or that needs
+            # them for its case or as a keyword, and with ANSI_SQL, which also stands for portable
+            # expressions, backticks and "my-db".s.t.
             portable = dialect == OssieDialect.ANSI_SQL and ("`" in source or PROJECT_PATH.fullmatch(path))
-            if not (portable or has_quoted_names(path, dialect) or NOT_TABLE_NAMES.match(path)):
-                parts = names
+            unclear = has_quoted_names(path, dialect) or NOT_TABLE_NAMES.match(path) or has_other_syntax(path, dialect)
+            if not (portable or unclear):
+                parts = SOURCE_NAME.findall(source) if self._loses_needed_quotes(source, names, dialect) else names
             if dialect == OssieDialect.BIGQUERY:
                 # A dot separates names there even inside backticks: `project.dataset.table`.
                 parts = ".".join(parts).split(".")
@@ -328,6 +333,19 @@ class OssieToWisdomConverter:
         if len(parts) == 2:
             return "", parts[0], parts[1]
         return "", "", parts[0]
+
+    def _loses_needed_quotes(self, source: str, names: List[str], dialect: OssieDialect) -> bool:
+        """Whether a name needs quotes for its case or as a keyword, and the import would not add them."""
+        if dialect not in (OssieDialect.ANSI_SQL, OssieDialect.SNOWFLAKE):
+            return False
+        returned = SOURCE_NAME.findall(WisdomToOssieConverter().join_source(names, dialect))
+        for original, name, after in zip(SOURCE_NAME.findall(source), names, returned):
+            if original != name and after == name:
+                # Brackets are from SQL Server, which does not change the case.
+                changed = changes_case(name, dialect) and original[0] != "["
+                if changed or name.upper() in TABLE_KEYWORDS[dialect]:
+                    return True
+        return False
 
     def _has_dialects(self, expression: OssieExpression, element_name: str, issues: List[ConverterIssue]) -> bool:
         if expression.sql is not None or expression.nonportable_dialects:

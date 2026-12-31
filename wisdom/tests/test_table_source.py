@@ -55,7 +55,9 @@ def _import(export):
     ("dialect", "source", "location", "imported"),
     [
         ("ANSI_SQL", 'commerce.sales."cube"', ("commerce", "sales", "cube"), "commerce.sales.cube"),
-        ("SNOWFLAKE", 'db.s."Orders"', ("db", "s", "Orders"), "db.s.Orders"),
+        ("SNOWFLAKE", 'db.s."ORDERS"', ("db", "s", "ORDERS"), "db.s.ORDERS"),
+        ("DATABRICKS", "c.s.`Orders`", ("c", "s", "Orders"), "c.s.Orders"),
+        ("ANSI_SQL", "[dbo].[Orders]", ("", "dbo", "Orders"), "dbo.Orders"),
         ("ANSI_SQL", "[db].[dbo].[order items]", ("db", "dbo", "order items"), 'db.dbo."order items"'),
         ("ANSI_SQL", '"my db".s."order.items"', ("my db", "s", "order.items"), '"my db".s."order.items"'),
         # Wisdom has three levels, so the last two names become one.
@@ -98,6 +100,15 @@ def test_names_are_unchanged_after_three_round_trips(dialect, source, location, 
         ("ANSI_SQL", '"select"."order.items"', ('"select"', '"order', 'items"')),
         ("ANSI_SQL", '"SELECT x.y"', ("", '"SELECT x', 'y"')),
         ("ANSI_SQL", 's."orders (old)"', ("", "s", '"orders (old)"')),
+        # Without quotes, PostgreSQL reads a name as lower case and Snowflake as upper case.
+        ("ANSI_SQL", 'sales."Orders"', ("", "sales", '"Orders"')),
+        ("ANSI_SQL", '"Sales"."order.items"', ("", '"Sales"', '"order.items"')),
+        ("SNOWFLAKE", 'db.s."Orders"', ("db", "s", '"Orders"')),
+        ("SNOWFLAKE", 'db.s."orders"', ("db", "s", '"orders"')),
+        # Some databases reject these keywords without quotes, and the import does not add them.
+        ("ANSI_SQL", 'sales."index"', ("", "sales", '"index"')),
+        ("ANSI_SQL", '"order".orders', ("", '"order"', "orders")),
+        ("SNOWFLAKE", '"ORDER".PUBLIC.ORDERS', ('"ORDER"', "PUBLIC", "ORDERS")),
         # The table name needs its quotes.
         ("ANSI_SQL", 'sales."orders archived"', ("", "sales", "orders archived")),
         ("ANSI_SQL", 's."Orders for 2024"', ("", "s", "Orders for 2024")),
@@ -115,6 +126,34 @@ def test_names_are_unchanged_after_three_round_trips(dialect, source, location, 
         ("DATABRICKS", "delta.`s3://bucket/orders.v1`", ("", "delta", "s3://bucket/orders.v1")),
         # These work without quotes.
         ("SNOWFLAKE", "db.s.user", ("db", "s", "user")),
+        ("SNOWFLAKE", "db.s.Orders", ("db", "s", "Orders")),
+        ("ANSI_SQL", "sales.index", ("", "sales", "index")),
+        # Quotes would change the case that PostgreSQL or Snowflake reads.
+        ("ANSI_SQL", "sales.ORDER", ("", "sales", "ORDER")),
+        ("ANSI_SQL", 'sales."ORDER"', ("", "sales", '"ORDER"')),
+        ("ANSI_SQL", "Sales$1.orders", ("", "Sales$1", "orders")),
+        ("SNOWFLAKE", "db.s.a$b", ("db", "s", "a$b")),
+        # The accent is a character of its own here.
+        ("ANSI_SQL", "sales.A\u0301", ("", "sales", "A\u0301")),
+        ("ANSI_SQL", 'sales."A\u0301"', ("", "sales", '"A\u0301"')),
+        ("ANSI_SQL", 'A\u0301."Orders"', ("", "A\u0301", '"Orders"')),
+        ("ANSI_SQL", "A\u0301.a$b", ("", "A\u0301", "a$b")),
+        ("ANSI_SQL", '"s".a\u00a0', ("", '"s"', "a\u00a0")),
+        # PostgreSQL allows a digit outside ASCII as the first character.
+        ("ANSI_SQL", "sales.\u0661A", ("", "sales", "\u0661A")),
+        ("ANSI_SQL", 'sales."\u0661A"', ("", "sales", '"\u0661A"')),
+        ("ANSI_SQL", 'sales."1A"', ("", "sales", "1A")),
+        ("SNOWFLAKE", 'db.s."a\u0301"', ("db", "s", "a\u0301")),
+        # Quotes would change what these mean in PostgreSQL, SQLite, Oracle or Databricks.
+        ("ANSI_SQL", 's.U&"x"', ("", "s", 'U&"x"')),
+        ("ANSI_SQL", "sales.'order.items'", ("sales", "'order", "items'")),
+        ("ANSI_SQL", """sales."'x'\"""", ("", "sales", """"'x'\"""")),
+        ("ANSI_SQL", "sales.a$b", ("", "sales", "a$b")),
+        ("ANSI_SQL", 'sales."a$b"', ("", "sales", '"a$b"')),
+        ("ANSI_SQL", "sales.orders@remote", ("", "sales", "orders@remote")),
+        ("DATABRICKS", "sales.orders@v3", ("", "sales", "orders@v3")),
+        ("DATABRICKS", "sales.`orders@v3`", ("", "sales", "`orders@v3`")),
+        ("DATABRICKS", "sales.`user@home`", ("", "sales", "user@home")),
         ("ANSI_SQL", "db.default.orders", ("db", "default", "orders")),
         ("DATABRICKS", "main.default.order", ("main", "default", "order")),
         ("BIGQUERY", "p.s.order", ("p", "s", "order")),
@@ -193,7 +232,9 @@ def test_hyphens_and_portable_sources_are_unchanged(dialect, source, location):
 @pytest.mark.parametrize(
     ("dialect", "source", "reported"),
     [
-        ("SNOWFLAKE", 'db.s."Orders"', ["t"]),
+        ("SNOWFLAKE", 'db.s."ORDERS"', ["t"]),
+        ("SNOWFLAKE", 'db.s."Orders"', []),
+        ("ANSI_SQL", 'sales."index"', []),
         ("ANSI_SQL", '"my db".s."order.items"', []),
         ("BIGQUERY", "`my-proj.s.t`", ["t"]),
         ("ANSI_SQL", "sales.orders archived", ["t"]),
@@ -219,7 +260,7 @@ def test_query_still_runs_after_a_round_trip():
         assert connection.execute(returned).fetchall() == [(pytest.approx(value),)]
 
 
-@pytest.mark.parametrize("table", ["orders archived", "order", 'a"b', "order.items", "2024", "a-b", "cube"])
+@pytest.mark.parametrize("table", ["orders archived", "order", 'a"b', "order.items", "2024", "a-b", "cube", "index"])
 def test_source_still_names_the_same_table(table):
     connection = sqlite3.connect(":memory:")
     connection.execute("ATTACH DATABASE ':memory:' AS sales")
@@ -228,6 +269,16 @@ def test_source_still_names_the_same_table(table):
     connection.execute(f"CREATE TABLE {source} AS SELECT 42 AS id")
     returned = _import(_export("ANSI_SQL", source).output)
     assert connection.execute(f"SELECT id FROM {returned}").fetchall() == [(42,)]
+
+
+def test_sqlite_name_in_single_quotes_is_unchanged():
+    connection = sqlite3.connect(":memory:")
+    connection.execute("ATTACH DATABASE ':memory:' AS sales")
+    source = "sales.'index'"
+    connection.execute(f"CREATE TABLE {source} AS SELECT 42 AS id")
+    for _ in range(3):
+        source = _import(_export("ANSI_SQL", source).output)
+        assert connection.execute(f"SELECT id FROM {source}").fetchall() == [(42,)]
 
 
 def test_empty_name_is_left_out_as_before():

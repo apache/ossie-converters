@@ -54,6 +54,22 @@ def quote_bigquery_identifier(name: str) -> str:
     return "`" + name.replace("\\", "\\\\").replace("`", "\\`") + "`"
 
 
+def changes_case(name: str, dialect: OssieDialect) -> bool:
+    """Whether the case can change without quotes: to upper in Snowflake and Oracle, to lower in PostgreSQL."""
+    if dialect == OssieDialect.SNOWFLAKE:
+        return name != name.upper()
+    # A plain name in lower case, such as orders, counts as unchanged: ANSI_SQL doesn't say which database it is for.
+    return dialect == OssieDialect.ANSI_SQL and (name != name.lower() or not _SIMPLE_IDENTIFIER.fullmatch(name))
+
+
+def has_other_syntax(source: str, dialect: OssieDialect) -> bool:
+    """Whether quotes could change what the text means, so it has to stay as it is."""
+    if dialect == OssieDialect.DATABRICKS:
+        # orders@v3 or orders@20240101000000000 is a version of a table.
+        return re.search(r"@(?:v\d+|\d{17})\s*$", source, re.IGNORECASE) is not None
+    return dialect == OssieDialect.ANSI_SQL and _OTHER_SYNTAX.search(source) is not None
+
+
 def has_quoted_names(source: str, dialect: OssieDialect) -> bool:
     """Whether the source is a table reference with quotes around at least one name."""
     quotes = set('"`[') & set(source)
@@ -109,9 +125,30 @@ _COLUMN_KEYWORDS = {
     ),
 }
 
+# Keywords that can need quotes as a table or schema name. For ANSI_SQL that includes words that only SQLite,
+# PostgreSQL or DuckDB reject. The import does not add quotes to those, because other databases allow them.
+TABLE_KEYWORDS = {
+    OssieDialect.SNOWFLAKE: _COLUMN_KEYWORDS[OssieDialect.SNOWFLAKE],
+    OssieDialect.ANSI_SQL: _ANSI_KEYWORDS | frozenset(
+        """
+        ADD ALTER ANALYSE ANALYZE ANTI ASOF AT AUTHORIZATION AUTOINCREMENT BINARY COLLATION COMMIT
+        CONCURRENTLY DEFERRABLE DESCRIBE DO ESCAPE FREEZE GLOB ILIKE INDEX INITIALLY ISNULL LAMBDA
+        NOTHING NOTNULL OVERLAPS PIVOT PIVOT_LONGER PIVOT_WIDER PLACING POSITIONAL QUALIFY RETURNING
+        SEMI SHOW SIMILAR SUMMARIZE TABLESAMPLE TRANSACTION UNPACK UNPIVOT VARIADIC VERBOSE
+        """.split()
+    ),
+}
+
+# A name that some databases accept without quotes, unless it is a keyword.
+_VALID_WITHOUT_QUOTES = re.compile(r"[^\W0-9][\w$#]*")
+
 # A table reference: names that are "quoted", `quoted`, [quoted] or unquoted, with dots between.
 SOURCE_NAME = re.compile(r'"(?:[^"]|"")+"|`(?:[^`]|``)+`|\[(?:[^\]]|\]\])+\]|[\w$#@-]+')
 _TABLE_REFERENCE = re.compile(rf"\s*(?:{SOURCE_NAME.pattern})(?:\s*\.\s*(?:{SOURCE_NAME.pattern}))*\s*")
+
+# What the names above don't cover: U&"x" in PostgreSQL, 'x' in SQLite, x@link in Oracle, and non-ASCII
+# characters outside \w. PostgreSQL allows those without quotes, such as an accent of its own.
+_OTHER_SYNTAX = re.compile(r"""(?:^|\.)\s*(?:U&"|')|@|[^\x00-\x7f\w]""", re.IGNORECASE)
 
 # A BigQuery path such as my-project.dataset.table, valid without quotes there.
 PROJECT_PATH = re.compile(r"\w+(?:-\w+)+(?:\.\w+){2,}", re.ASCII)
@@ -472,6 +509,8 @@ class WisdomToOssieConverter:
         # Earlier versions of the export kept the quotes in the location.
         if not dialect or not names or has_quoted_names(source, dialect) or NOT_TABLE_NAMES.match(source):
             return source
+        if has_other_syntax(source, dialect):
+            return source
         if dialect == OssieDialect.BIGQUERY:
             # Quotes go around the whole path. A name with quotes in it is not valid there and stays as it is.
             # A keyword needs them as the first name, and can need them anywhere in a path with a hyphen.
@@ -484,10 +523,14 @@ class WisdomToOssieConverter:
         if dialect == OssieDialect.ANSI_SQL and PROJECT_PATH.fullmatch(source):
             return source
         quoted = [name if _SIMPLE_IDENTIFIER.fullmatch(name) else self._quote_identifier(name, dialect) for name in names]
-        # A keyword gets quotes only as the table name, so "order".t loses them. Databricks needs none.
+        # A keyword gets quotes only as the table name: default.t can be portable. Databricks needs none.
         if dialect != OssieDialect.DATABRICKS:
             quoted[-1] = self._quote_identifier(names[-1], dialect)
-        return ".".join(quoted)
+        # Quotes around ORDER or A$b could name another table. The location does not say if it had them.
+        return ".".join(
+            name if _VALID_WITHOUT_QUOTES.fullmatch(name) and changes_case(name, dialect) else after
+            for name, after in zip(names, quoted)
+        )
 
     def _quote_identifier(self, name: str, dialect: OssieDialect) -> str:
         """Quotes a column name for use as a SQL expression when it is not a plain identifier."""
