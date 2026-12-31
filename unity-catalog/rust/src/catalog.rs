@@ -21,7 +21,8 @@ use serde_json::{json, Map, Value};
 
 use crate::error::{ConversionError, Warnings};
 use crate::names::{
-    column_type, qualify_source, source_text, spark_expression, synonyms_of, type_json, uc_ident,
+    column_type, is_three_part_name, qualified_table_name, qualify_source, source_text,
+    spark_expression, synonyms_of, type_json, uc_ident,
 };
 use crate::options::ConvertOptions;
 use crate::yaml_emit::dump_yaml;
@@ -41,12 +42,14 @@ pub fn build_catalog(
     let mut tables = Vec::new();
     let mut metric_views = Vec::new();
     let mut dataset_tables = Map::new();
+    let mut dataset_dependencies = BTreeMap::new();
     for dataset in model["datasets"].as_array().cloned().unwrap_or_default() {
         reject_column_collisions(&dataset)?;
-        let (table, view, mapped) =
+        let (table, view, mapped, dependency) =
             dataset_objects(&dataset, &catalog_name, &schema_name, options, warnings)?;
         let dataset_name = dataset["name"].as_str().unwrap_or("").to_string();
-        dataset_tables.insert(dataset_name, json!(mapped));
+        dataset_tables.insert(dataset_name.clone(), json!(mapped));
+        dataset_dependencies.insert(dataset_name, dependency);
         if let Some(table) = table {
             tables.push(table);
         }
@@ -57,7 +60,14 @@ pub fn build_catalog(
     }
     if let Some(metrics) = model.get("metrics").and_then(Value::as_array) {
         if !metrics.is_empty() {
-            let view = model_metric_view(model, metrics, &catalog_name, &schema_name, warnings)?;
+            let view = model_metric_view(
+                model,
+                metrics,
+                &catalog_name,
+                &schema_name,
+                &dataset_dependencies,
+                warnings,
+            )?;
             tables.push(view["table"].clone());
             metric_views.push(view);
         }
@@ -105,7 +115,7 @@ fn dataset_objects(
     schema_name: &str,
     options: &ConvertOptions,
     warnings: &mut Warnings,
-) -> Result<(Option<Value>, Option<Value>, String), ConversionError> {
+) -> Result<(Option<Value>, Option<Value>, String, String), ConversionError> {
     let dataset_name = dataset["name"].as_str().unwrap_or("");
     let source = source_text(&dataset["source"])?;
     let (src_catalog, src_schema, src_table, is_sql) =
@@ -146,16 +156,18 @@ fn dataset_objects(
         table["table_type"] = json!("EXTERNAL");
         table["data_source_format"] = json!("PARQUET");
         mapped = format!("{catalog_name}.{schema_name}.{table_name}");
-        if let Some(location) = &options.storage_location {
-            table["storage_location"] =
-                json!(format!("{}/{}", location.trim_end_matches('/'), table_name));
-        } else {
-            warnings.warn(
-                "STORAGE_LOCATION",
-                "EXTERNAL table payload has no storage_location; set one before creating the table",
-                &format!("datasets[{dataset_name}]"),
-            );
-        }
+        let Some(location) = options
+            .storage_location
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+        else {
+            return Err(ConversionError(format!(
+                "dataset {dataset_name:?}: Unity Catalog OSS EXTERNAL tables require --storage-location"
+            )));
+        };
+        table["storage_location"] =
+            json!(format!("{}/{}", location.trim_end_matches('/'), table_name));
         if (
             src_catalog.as_str(),
             src_schema.as_str(),
@@ -182,18 +194,29 @@ fn dataset_objects(
         .and_then(Value::as_array)
         .map(|v| !v.is_empty())
         .unwrap_or(false);
+    let dependency = if is_sql {
+        format!("{catalog_name}.{schema_name}.{table_name}")
+    } else {
+        qualified_table_name(&source, catalog_name, schema_name)?
+    };
+    if !is_three_part_name(&dependency) {
+        return Err(ConversionError(format!(
+            "dataset {dataset_name:?} source {source:?} cannot be resolved to a catalog.schema.table dependency"
+        )));
+    }
     let view = if fields || metrics {
         Some(dataset_metric_view(
             dataset,
             &table_name,
             catalog_name,
             schema_name,
+            &dependency,
             warnings,
         )?)
     } else {
         None
     };
-    Ok((emit_table.then_some(table), view, mapped))
+    Ok((emit_table.then_some(table), view, mapped, dependency))
 }
 
 fn reject_column_collisions(dataset: &Value) -> Result<(), ConversionError> {
@@ -380,12 +403,14 @@ fn dataset_metric_view(
     table_name: &str,
     catalog_name: &str,
     schema_name: &str,
+    dependency: &str,
     warnings: &mut Warnings,
 ) -> Result<Value, ConversionError> {
     let dataset_name = dataset["name"].as_str().unwrap_or("");
     let source = source_text(&dataset["source"])?;
     let mut dimensions = Vec::new();
     let mut comments = BTreeMap::new();
+    let mut datatypes = BTreeMap::new();
     for field in dataset
         .get("fields")
         .and_then(Value::as_array)
@@ -406,8 +431,15 @@ fn dataset_metric_view(
         let name = field["name"].as_str().unwrap_or("").to_string();
         dimensions.push(json!({"name": name, "expr": expr}));
         if let Some(description) = field.get("description").and_then(Value::as_str) {
-            comments.insert(name, description.to_string());
+            comments.insert(name.clone(), description.to_string());
         }
+        datatypes.insert(
+            name,
+            field
+                .get("datatype")
+                .and_then(Value::as_str)
+                .map(str::to_string),
+        );
     }
     let mut measures = Vec::new();
     for metric in dataset
@@ -430,8 +462,15 @@ fn dataset_metric_view(
         let name = metric["name"].as_str().unwrap_or("").to_string();
         measures.push(json!({"name": name, "expr": expr}));
         if let Some(description) = metric.get("description").and_then(Value::as_str) {
-            comments.insert(name, description.to_string());
+            comments.insert(name.clone(), description.to_string());
         }
+        datatypes.insert(
+            name,
+            metric
+                .get("datatype")
+                .and_then(Value::as_str)
+                .map(str::to_string),
+        );
     }
     let yaml_body = json!({
         "version": "0.1",
@@ -459,7 +498,9 @@ fn dataset_metric_view(
         yaml_body,
         Value::Object(properties),
         &comments,
-        std::slice::from_ref(&source),
+        &datatypes,
+        &[dependency.to_string()],
+        warnings,
     )
 }
 
@@ -468,6 +509,7 @@ fn model_metric_view(
     metrics: &[Value],
     catalog_name: &str,
     schema_name: &str,
+    dataset_dependencies: &BTreeMap<String, String>,
     warnings: &mut Warnings,
 ) -> Result<Value, ConversionError> {
     let datasets = model
@@ -485,6 +527,7 @@ fn model_metric_view(
     let mut referenced = Vec::new();
     let mut measures = Vec::new();
     let mut comments = BTreeMap::new();
+    let mut datatypes = BTreeMap::new();
     for metric in metrics {
         let Some((expr, _)) = spark_expression(metric) else {
             warnings.warn(
@@ -500,8 +543,15 @@ fn model_metric_view(
         let name = metric["name"].as_str().unwrap_or("").to_string();
         measures.push(json!({"name": name, "expr": expr}));
         if let Some(description) = metric.get("description").and_then(Value::as_str) {
-            comments.insert(name, description.to_string());
+            comments.insert(name.clone(), description.to_string());
         }
+        datatypes.insert(
+            name,
+            metric
+                .get("datatype")
+                .and_then(Value::as_str)
+                .map(str::to_string),
+        );
         for dataset_name in sources.keys() {
             if !referenced.contains(dataset_name) && expr.contains(&format!("{dataset_name}.")) {
                 referenced.push(dataset_name.clone());
@@ -518,11 +568,31 @@ fn model_metric_view(
             );
         }
     }
-    let dependency_sources: Vec<String> = referenced
-        .iter()
-        .filter_map(|name| sources.get(name).cloned())
-        .collect();
-    let source = dependency_sources.first().cloned().unwrap_or_default();
+    let source = referenced
+        .first()
+        .and_then(|name| sources.get(name).cloned())
+        .unwrap_or_default();
+    let mut deps = Vec::new();
+    for name in &referenced {
+        let Some(dependency) = dataset_dependencies.get(name) else {
+            return Err(ConversionError(format!(
+                "model metric view cannot resolve dataset {name:?} to a catalog.schema.table dependency"
+            )));
+        };
+        if !is_three_part_name(dependency) {
+            return Err(ConversionError(format!(
+                "model metric view dependency {dependency:?} must be a three-part catalog.schema.table name"
+            )));
+        }
+        if !deps.contains(dependency) {
+            deps.push(dependency.clone());
+        }
+    }
+    if deps.is_empty() {
+        return Err(ConversionError(
+            "model metric view needs at least one catalog.schema.table dependency".into(),
+        ));
+    }
     let model_name = model["name"].as_str().unwrap_or("model");
     let yaml_body = json!({
         "version": "0.1",
@@ -530,11 +600,6 @@ fn model_metric_view(
         "dimensions": [],
         "measures": measures,
     });
-    let deps = if dependency_sources.is_empty() {
-        vec![source.clone()]
-    } else {
-        dependency_sources
-    };
     metric_view_payload(
         &format!("{}_metrics", uc_ident(model_name)?),
         catalog_name,
@@ -546,7 +611,9 @@ fn model_metric_view(
             "ossie.metrics": compact_sorted(&Value::Array(metric_records(metrics))),
         }),
         &comments,
+        &datatypes,
         &deps,
+        warnings,
     )
 }
 
@@ -559,8 +626,22 @@ fn metric_view_payload(
     yaml_body: Value,
     properties: Value,
     comments: &BTreeMap<String, String>,
+    datatypes: &BTreeMap<String, Option<String>>,
     dependencies: &[String],
+    warnings: &mut Warnings,
 ) -> Result<Value, ConversionError> {
+    if dependencies.is_empty() {
+        return Err(ConversionError(format!(
+            "metric view {view_name:?} needs at least one catalog.schema.table dependency"
+        )));
+    }
+    for dependency in dependencies {
+        if !is_three_part_name(dependency) {
+            return Err(ConversionError(format!(
+                "metric view {view_name:?} dependency {dependency:?} must be a three-part catalog.schema.table name"
+            )));
+        }
+    }
     let definition = dump_yaml(&yaml_body);
     let mut columns = Vec::new();
     let dimensions = yaml_body["dimensions"]
@@ -574,15 +655,35 @@ fn metric_view_payload(
     for (index, item) in dimensions.iter().chain(measures.iter()).enumerate() {
         let name = item["name"].as_str().unwrap_or("");
         let column_name = uc_ident(name)?;
-        columns.push(json!({
+        let datatype = datatypes.get(name).and_then(|value| value.as_deref());
+        let (type_name, type_text, precision, scale) = column_type(datatype);
+        if datatype.is_none() {
+            warnings.warn(
+                "UNKNOWN_TYPE",
+                "metric view member has no datatype; column emitted as STRING",
+                &format!("metric_views[{view_name}].columns[{name}]"),
+            );
+        } else if datatype == Some("Time") {
+            warnings.warn(
+                "TIME_AS_STRING",
+                "Ossie Time has no Unity Catalog column type; emitted as STRING",
+                &format!("metric_views[{view_name}].columns[{name}]"),
+            );
+        }
+        let mut column = json!({
             "name": column_name,
-            "type_name": "STRING",
-            "type_text": "string",
-            "type_json": type_json(&column_name, "STRING", "string"),
+            "type_name": type_name,
+            "type_text": type_text,
+            "type_json": type_json(&column_name, type_name, type_text),
             "position": index,
             "nullable": true,
             "comment": comments.get(name).map(String::as_str).unwrap_or(name),
-        }));
+        });
+        if let (Some(precision), Some(scale)) = (precision, scale) {
+            column["type_precision"] = json!(precision);
+            column["type_scale"] = json!(scale);
+        }
+        columns.push(column);
     }
     let table = json!({
         "name": view_name,

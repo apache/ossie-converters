@@ -58,10 +58,10 @@ handles CLI presentation.
 | Ossie | Unity Catalog OSS | Notes |
 |---|---|---|
 | Semantic model | Catalog + schema | Model name and version stay on catalog properties. Relationships stay on `ossie.relationships`. |
-| Dataset | Metric view source | The metric view reads the dataset `source` directly. A string source or a `kind: table` source is accepted; other source kinds are rejected. An `EXTERNAL` table is created only with `--include-dataset-tables`. A SQL `source` becomes a `VIEW`. |
-| Field | Metric-view dimension | Spark `version: "0.1"` members contain only `name` and `expr`. Descriptions stay on the metric-view columns. `display_name` and `extended_metadata` stay on the `ossie.fields` records and round-trip. |
-| Dataset metric | Metric view measure | Metric-view YAML uses Unity Catalog OSS / Spark `version: "0.1"`. |
-| Model metric | Model metric view | The view source and `view_dependencies` come from the datasets named in the metric expressions. |
+| Dataset | Metric view source | The metric view reads the dataset `source` directly. A string source or a `kind: table` source is accepted; other source kinds are rejected. An `EXTERNAL` table is created only with `--include-dataset-tables`, and that flag requires `--storage-location`. A SQL `source` becomes a `VIEW`. |
+| Field | Metric-view dimension | Spark `version: "0.1"` members contain only `name` and `expr`. Column `type_name`, `type_text`, and `type_json` follow the Ossie field datatype when it is known. Descriptions stay on the metric-view columns. `display_name` and `extended_metadata` stay on the `ossie.fields` records and round-trip. |
+| Dataset metric | Metric view measure | Metric-view YAML uses Unity Catalog OSS / Spark `version: "0.1"`. Measure columns use the Ossie metric datatype when it is known. |
+| Model metric | Model metric view | The view source comes from the datasets named in the metric expressions. `view_dependencies` lists those sources as three-part `catalog.schema.table` names. |
 | Semantic relationship | Catalog property `ossie.relationships` | Join columns stay structured so names that contain `=` or `,` round-trip. |
 
 ## Open source today and Databricks managed features
@@ -125,7 +125,12 @@ choice the Databricks converter makes. Field expressions name columns of that
 source, including renamed columns such as `sql: o_id` for a field named
 `order_id`. The view therefore reads the table that already holds those
 columns. Model-scoped metrics use the source of each dataset named in the
-expression, and `view_dependencies` lists those same sources.
+expression. `view_dependencies` lists those sources as Unity Catalog
+three-part names: a 1-part or 2-part source is qualified with the target
+catalog and schema, a 3-part source is kept, and a SQL source depends on the
+`VIEW` this converter emits. Conversion fails when a source cannot be resolved
+to a `catalog.schema.table` name, and deploy rejects a metric view whose
+dependencies are missing or not three-part.
 
 Spark 4.2.0 reads metric-view `version: "0.1"` members with only `name` and
 `expr`. The converter writes that shape. Descriptions are stored on the
@@ -136,9 +141,13 @@ source field does not set them. Synonyms stay on dataset table properties.
 
 Every table column, including metric-view columns, carries a Spark
 `StructField` in `type_json`: `name`, `type`, `nullable`, and `metadata`.
-Metric-view payloads include at least one `view_dependencies` entry. If a
-table create fails, deploy deletes the catalog and schema that this deploy
-created, so the next run does not stop on a leftover catalog.
+When the Ossie field or metric declares a datatype, the metric-view column
+uses the matching Unity Catalog type. Unknown datatypes fall back to
+`STRING`. Metric-view payloads include at least one `view_dependencies`
+entry. If a table create fails, deploy deletes every table this deploy
+created, in reverse order, then the schema, then the catalog, so the next
+run does not stop on a leftover catalog. The returned error keeps the
+original create failure and adds rollback details when cleanup also fails.
 
 ## Dataset tables
 
@@ -149,9 +158,13 @@ the names the Ossie model uses, and the metric views read those tables.
 Pass `--include-dataset-tables` when those tables do not exist yet, for example
 in a sandbox, a demo, or an offline round trip. The flag is a fallback: it
 stubs an `EXTERNAL` table per dataset so deploy has a table payload to create.
-`--storage-location` applies only to those stub tables. Reverse conversion
-does not need the stubs, because dataset fields, sources, and keys are also
-stored on the metric-view properties.
+Unity Catalog OSS rejects an `EXTERNAL` table without `storage_location`, so
+`--include-dataset-tables` requires `--storage-location`. Conversion fails
+with that requirement when the flag is set and the location is missing.
+Offline conversion without `--include-dataset-tables` can omit
+`--storage-location`. Reverse conversion does not need the stubs, because
+dataset fields, sources, and keys are also stored on the metric-view
+properties.
 
 ## Reverse source modes
 
@@ -232,7 +245,8 @@ export UC_TOKEN=...   # omit when the server runs without authorization
 uv run ossie-unity-catalog deploy -i /tmp/retail-uc --uri http://localhost:8080
 ```
 
-`deploy` creates the catalog, schema, and tables.
+`deploy` creates the catalog, schema, and tables. A failed create rolls back
+tables first, then the schema and catalog.
 
 ## Python
 
@@ -257,5 +271,8 @@ cargo test --manifest-path ../rust/Cargo.toml --locked
 
 The suite converts the shared fixtures in `unity-catalog/fixtures/`, round-trips
 Ossie → Unity Catalog → Ossie, and validates payloads against the vendored
-Unity Catalog OSS `v0.8.0` `api/all.yaml`. Conversion validates those payloads
+Unity Catalog OSS `v0.8.0` `api/all.yaml` in `unity-catalog/rust/openapi/`.
+That file is the copy from tag `v0.8.0` at commit
+`9b024ca1ec65aaedbc49d3d6df4db7e57d1c00d7`; `openapi/PROVENANCE` records the
+SHA-256 checksum that the tests verify. Conversion validates those payloads
 in the shared Rust export path.

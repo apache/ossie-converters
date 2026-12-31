@@ -31,7 +31,10 @@ Metric views read each dataset `source` directly. A string source or a
 `kind: table` source is accepted; other source kinds are rejected. The source
 tables are assumed to already exist in Unity Catalog. `--include-dataset-tables` is off
 by default and stubs `EXTERNAL` tables only when those sources do not exist
-yet, such as in a sandbox, a demo, or an offline round trip.
+yet, such as in a sandbox, a demo, or an offline round trip. That flag
+requires `--storage-location`. Metric-view columns keep known Ossie
+datatypes, and `view_dependencies` uses three-part `catalog.schema.table`
+names.
 
 Metric-view `version: "0.1"` members contain only `name` and `expr`. Export
 uses portable SQL or a Spark-runnable dialect (`DATABRICKS`, `ANSI_SQL`) and

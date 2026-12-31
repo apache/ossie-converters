@@ -298,7 +298,9 @@ fn respond(method: &str, path: &str, body: &Value) -> (u16, Vec<u8>, &'static st
             }));
         }
     }
-    if method == "DELETE" && (path.contains("/schemas/") || path.contains("/catalogs/")) {
+    if method == "DELETE"
+        && (path.contains("/schemas/") || path.contains("/catalogs/") || path.contains("/tables/"))
+    {
         return json_response(serde_json::json!({"ok": true}));
     }
     if body.is_null() {
@@ -341,6 +343,31 @@ fn table_problem(payload: &Value) -> Option<String> {
         if dependencies == 0 {
             return Some("metric view is missing view_dependencies".into());
         }
+        for dependency in payload
+            .pointer("/view_dependencies/dependencies")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default()
+        {
+            let full_name = dependency
+                .pointer("/table/table_full_name")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            if full_name.split('.').count() != 3 {
+                return Some(format!(
+                    "metric view dependency {full_name:?} is not a catalog.schema.table name"
+                ));
+            }
+        }
+    }
+    if payload.get("table_type").and_then(Value::as_str) == Some("EXTERNAL")
+        && payload
+            .get("storage_location")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .is_empty()
+    {
+        return Some("EXTERNAL table is missing storage_location".into());
     }
     None
 }

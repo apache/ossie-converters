@@ -171,6 +171,25 @@ pub fn qualify_source(
     }
 }
 
+pub fn qualified_table_name(
+    source: &str,
+    catalog: &str,
+    schema: &str,
+) -> Result<String, ConversionError> {
+    let (src_catalog, src_schema, src_table, is_sql) = qualify_source(source, catalog, schema)?;
+    if is_sql || src_table.is_empty() {
+        return Err(ConversionError(format!(
+            "source {source:?} cannot be resolved to a catalog.schema.table name"
+        )));
+    }
+    Ok(format!("{src_catalog}.{src_schema}.{src_table}"))
+}
+
+pub fn is_three_part_name(name: &str) -> bool {
+    let parts: Vec<&str> = name.split('.').collect();
+    parts.len() == 3 && parts.iter().all(|part| !part.is_empty())
+}
+
 pub fn synonyms_of(owner: &Value) -> Vec<String> {
     let Some(context) = owner.get("ai_context").and_then(Value::as_object) else {
         return Vec::new();

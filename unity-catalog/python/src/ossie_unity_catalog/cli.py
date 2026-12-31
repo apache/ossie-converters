@@ -100,7 +100,9 @@ def _add_convert_options(parser: argparse.ArgumentParser) -> None:
         action="store_true",
         help=(
             "Stub EXTERNAL Parquet tables for dataset sources. Off by default: "
-            "metric views read the dataset source tables already in Unity Catalog."
+            "metric views read the dataset source tables already in Unity Catalog. "
+            "Requires --storage-location because Unity Catalog OSS EXTERNAL tables "
+            "need storage_location."
         ),
     )
 

@@ -17,8 +17,8 @@
 
 //! In-house OpenAPI checks for the payloads this converter emits.
 //!
-//! The Unity Catalog OSS `v0.8.0` document is compiled into the crate from the
-//! shared fixture copy. Validation covers `CreateCatalog`, `CreateSchema`, and
+//! The Unity Catalog OSS `v0.8.0` document is compiled into the crate from
+//! `openapi/all.yaml`. Validation covers `CreateCatalog`, `CreateSchema`, and
 //! `CreateTable` with the same `$ref` / `allOf` resolution the previous Python
 //! checker used.
 
@@ -28,8 +28,8 @@ use serde_json::{Map, Value};
 
 use crate::error::ConversionError;
 
-// The shared fixture copy is the documented spec. The crate also carries the
-// same document so a Python sdist can compile without the fixtures tree.
+// The crate carries the Unity Catalog OSS v0.8.0 OpenAPI document so a Python
+// sdist can compile without a second vendored copy.
 const OPENAPI_SPEC: &str = include_str!("../openapi/all.yaml");
 const SCHEMA_REF_PREFIX: &str = "#/components/schemas/";
 

@@ -25,7 +25,7 @@ ROOT = Path(__file__).resolve().parents[3]
 OSSIE = ROOT / "ossie"
 FIXTURES = Path(__file__).resolve().parents[2] / "fixtures"
 INPUTS = FIXTURES / "inputs"
-VENDOR = FIXTURES / "vendor" / "unitycatalog"
+OPENAPI = Path(__file__).resolve().parents[2] / "rust" / "openapi"
 
 
 @pytest.fixture(scope="session")
@@ -47,4 +47,4 @@ def flights_model() -> Path:
 
 @pytest.fixture(scope="session")
 def openapi_path() -> Path:
-    return VENDOR / "all.yaml"
+    return OPENAPI / "all.yaml"

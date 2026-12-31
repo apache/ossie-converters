@@ -21,8 +21,9 @@
 
 `inputs/` holds the Ossie documents the converter reads.
 `cases.yaml` lists the CLI commands the Rust fixture regression test runs.
-`vendor/unitycatalog/` holds the Unity Catalog OSS `v0.8.0` OpenAPI document
-used to check emitted payloads. `/knowledge` fixtures will follow once Unity
+The Unity Catalog OSS `v0.8.0` OpenAPI document used to check emitted
+payloads lives once, in `../rust/openapi/all.yaml`, with provenance in
+`../rust/openapi/PROVENANCE`. `/knowledge` fixtures will follow once Unity
 Catalog releases those APIs.
 
 The shared cases convert with the default settings: metric views read each

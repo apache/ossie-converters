@@ -45,10 +45,18 @@ fn table_payloads_meet_the_server_create_rules() {
             assert_eq!(field["metadata"], json!({}));
         }
         if table["table_type"] == "METRIC_VIEW" {
-            assert!(!table["view_dependencies"]["dependencies"]
+            let dependencies = table["view_dependencies"]["dependencies"]
                 .as_array()
-                .unwrap()
-                .is_empty());
+                .unwrap();
+            assert!(!dependencies.is_empty());
+            for dependency in dependencies {
+                let full_name = dependency["table"]["table_full_name"].as_str().unwrap();
+                assert_eq!(
+                    full_name.split('.').count(),
+                    3,
+                    "{full_name} is not a catalog.schema.table name"
+                );
+            }
         }
     }
 }
@@ -139,6 +147,7 @@ fn metric_view_reads_the_dataset_source() {
         &path,
         &ConvertOptions {
             include_dataset_tables: true,
+            storage_location: Some("file:///tmp/ossie".into()),
             ..ConvertOptions::default()
         },
     )

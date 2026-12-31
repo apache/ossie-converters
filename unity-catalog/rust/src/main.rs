@@ -47,7 +47,10 @@ enum Command {
         schema: Option<String>,
         #[arg(long = "storage-location")]
         storage_location: Option<String>,
-        #[arg(long = "include-dataset-tables")]
+        #[arg(
+            long = "include-dataset-tables",
+            help = "Stub EXTERNAL dataset tables; requires --storage-location"
+        )]
         include_dataset_tables: bool,
     },
     FromUnityCatalog {
