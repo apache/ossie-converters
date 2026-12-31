@@ -1,0 +1,325 @@
+{
+  "version": "1.0",
+  "export_metadata": {
+    "exported_at": "2026-12-28T05:32:01.351091+00:00",
+    "source_domain_id": "ET_DOMAIN_fb54f3c5992b96d001bb16e8e92d968d",
+    "domain_name": "shop"
+  },
+  "domain": {
+    "zsheet_json": {
+      "ref": {
+        "uuid": "ET_DOMAIN_fb54f3c5992b96d001bb16e8e92d968d",
+        "name": "shop",
+        "version": "1"
+      },
+      "zsheetType": "DOMAIN",
+      "relationshipGraph": {
+        "zsheets": [
+          {
+            "uuid": "ET_ZSHEET_83f1535f99ab0bf4e9d02dfd85d3e3f7",
+            "name": "t1",
+            "version": "1"
+          },
+          {
+            "uuid": "ET_ZSHEET_0f826a89cf68c399c5f4cf320c1a5842",
+            "name": "t2",
+            "version": "1"
+          },
+          {
+            "uuid": "ET_ZSHEET_0b8854ad38f0a6c65807928d28195609",
+            "name": "t3",
+            "version": "1"
+          },
+          {
+            "uuid": "ET_ZSHEET_1051527638b9da6fe99e4242795a10ea",
+            "name": "t4",
+            "version": "1"
+          },
+          {
+            "uuid": "ET_ZSHEET_df2184f4b46de3ddf02f74fb03810020",
+            "name": "t5",
+            "version": "1"
+          },
+          {
+            "uuid": "ET_ZSHEET_a77cca9bd375665b36f4239eeda0c996",
+            "name": "t6",
+            "version": "1"
+          }
+        ],
+        "relationships": []
+      }
+    }
+  },
+  "tables": [
+    {
+      "zsheet_uuid": "ET_ZSHEET_83f1535f99ab0bf4e9d02dfd85d3e3f7",
+      "zsheet_json": {
+        "ref": {
+          "uuid": "ET_ZSHEET_83f1535f99ab0bf4e9d02dfd85d3e3f7",
+          "name": "t1",
+          "version": "1"
+        },
+        "location": {
+          "database": "",
+          "schema": "sales",
+          "dbTable": "\"cube\"",
+          "connectionId": "et-connection-ansi"
+        },
+        "source": {
+          "alias": "t1",
+          "zsheet": {
+            "uuid": "ET_ZSHEET_83f1535f99ab0bf4e9d02dfd85d3e3f7",
+            "name": "t1"
+          }
+        },
+        "columns": [
+          {
+            "name": "id",
+            "location": {
+              "name": "id",
+              "zsheetRef": {
+                "uuid": "ET_ZSHEET_83f1535f99ab0bf4e9d02dfd85d3e3f7",
+                "name": "t1"
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "zsheet_uuid": "ET_ZSHEET_0f826a89cf68c399c5f4cf320c1a5842",
+      "zsheet_json": {
+        "ref": {
+          "uuid": "ET_ZSHEET_0f826a89cf68c399c5f4cf320c1a5842",
+          "name": "t2",
+          "version": "1"
+        },
+        "location": {
+          "database": "sales",
+          "schema": "\"order",
+          "dbTable": "items\"",
+          "connectionId": "et-connection-ansi"
+        },
+        "source": {
+          "alias": "t2",
+          "zsheet": {
+            "uuid": "ET_ZSHEET_0f826a89cf68c399c5f4cf320c1a5842",
+            "name": "t2"
+          }
+        },
+        "columns": [
+          {
+            "name": "id",
+            "location": {
+              "name": "id",
+              "zsheetRef": {
+                "uuid": "ET_ZSHEET_0f826a89cf68c399c5f4cf320c1a5842",
+                "name": "t2"
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "zsheet_uuid": "ET_ZSHEET_0b8854ad38f0a6c65807928d28195609",
+      "zsheet_json": {
+        "ref": {
+          "uuid": "ET_ZSHEET_0b8854ad38f0a6c65807928d28195609",
+          "name": "t3",
+          "version": "1"
+        },
+        "location": {
+          "database": "",
+          "schema": "\"sales\"",
+          "dbTable": "\"cube\"",
+          "connectionId": "et-connection-ansi"
+        },
+        "source": {
+          "alias": "t3",
+          "zsheet": {
+            "uuid": "ET_ZSHEET_0b8854ad38f0a6c65807928d28195609",
+            "name": "t3"
+          }
+        },
+        "columns": [
+          {
+            "name": "id",
+            "location": {
+              "name": "id",
+              "zsheetRef": {
+                "uuid": "ET_ZSHEET_0b8854ad38f0a6c65807928d28195609",
+                "name": "t3"
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "zsheet_uuid": "ET_ZSHEET_1051527638b9da6fe99e4242795a10ea",
+      "zsheet_json": {
+        "ref": {
+          "uuid": "ET_ZSHEET_1051527638b9da6fe99e4242795a10ea",
+          "name": "t4",
+          "version": "1"
+        },
+        "location": {
+          "database": "",
+          "schema": "sales",
+          "dbTable": "[cube]",
+          "connectionId": "et-connection-ansi"
+        },
+        "source": {
+          "alias": "t4",
+          "zsheet": {
+            "uuid": "ET_ZSHEET_1051527638b9da6fe99e4242795a10ea",
+            "name": "t4"
+          }
+        },
+        "columns": [
+          {
+            "name": "id",
+            "location": {
+              "name": "id",
+              "zsheetRef": {
+                "uuid": "ET_ZSHEET_1051527638b9da6fe99e4242795a10ea",
+                "name": "t4"
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "zsheet_uuid": "ET_ZSHEET_df2184f4b46de3ddf02f74fb03810020",
+      "zsheet_json": {
+        "ref": {
+          "uuid": "ET_ZSHEET_df2184f4b46de3ddf02f74fb03810020",
+          "name": "t5",
+          "version": "1"
+        },
+        "location": {
+          "database": "",
+          "schema": "sales",
+          "dbTable": "`cube`",
+          "connectionId": "et-connection-ansi"
+        },
+        "source": {
+          "alias": "t5",
+          "zsheet": {
+            "uuid": "ET_ZSHEET_df2184f4b46de3ddf02f74fb03810020",
+            "name": "t5"
+          }
+        },
+        "columns": [
+          {
+            "name": "id",
+            "location": {
+              "name": "id",
+              "zsheetRef": {
+                "uuid": "ET_ZSHEET_df2184f4b46de3ddf02f74fb03810020",
+                "name": "t5"
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "zsheet_uuid": "ET_ZSHEET_a77cca9bd375665b36f4239eeda0c996",
+      "zsheet_json": {
+        "ref": {
+          "uuid": "ET_ZSHEET_a77cca9bd375665b36f4239eeda0c996",
+          "name": "t6",
+          "version": "1"
+        },
+        "location": {
+          "database": "commerce",
+          "schema": "sales",
+          "dbTable": "\"order.items\"",
+          "connectionId": "et-connection-ansi"
+        },
+        "source": {
+          "alias": "t6",
+          "zsheet": {
+            "uuid": "ET_ZSHEET_a77cca9bd375665b36f4239eeda0c996",
+            "name": "t6"
+          }
+        },
+        "columns": [
+          {
+            "name": "id",
+            "location": {
+              "name": "id",
+              "zsheetRef": {
+                "uuid": "ET_ZSHEET_a77cca9bd375665b36f4239eeda0c996",
+                "name": "t6"
+              }
+            }
+          }
+        ]
+      }
+    }
+  ],
+  "connections": [
+    {
+      "connection_id": "et-connection-ansi",
+      "dialect": "ansi",
+      "name": "ansi"
+    }
+  ],
+  "reviewed_queries": {
+    "ref": null,
+    "items_json": "{}"
+  },
+  "synonym_sets": {
+    "ref": null,
+    "items_json": "{}"
+  },
+  "table_metadata": [
+    {
+      "zsheet_uuid": "ET_ZSHEET_83f1535f99ab0bf4e9d02dfd85d3e3f7",
+      "connection_id": "et-connection-ansi",
+      "database": "",
+      "schema": "sales",
+      "table_name": "\"cube\""
+    },
+    {
+      "zsheet_uuid": "ET_ZSHEET_0f826a89cf68c399c5f4cf320c1a5842",
+      "connection_id": "et-connection-ansi",
+      "database": "sales",
+      "schema": "\"order",
+      "table_name": "items\""
+    },
+    {
+      "zsheet_uuid": "ET_ZSHEET_0b8854ad38f0a6c65807928d28195609",
+      "connection_id": "et-connection-ansi",
+      "database": "",
+      "schema": "\"sales\"",
+      "table_name": "\"cube\""
+    },
+    {
+      "zsheet_uuid": "ET_ZSHEET_1051527638b9da6fe99e4242795a10ea",
+      "connection_id": "et-connection-ansi",
+      "database": "",
+      "schema": "sales",
+      "table_name": "[cube]"
+    },
+    {
+      "zsheet_uuid": "ET_ZSHEET_df2184f4b46de3ddf02f74fb03810020",
+      "connection_id": "et-connection-ansi",
+      "database": "",
+      "schema": "sales",
+      "table_name": "`cube`"
+    },
+    {
+      "zsheet_uuid": "ET_ZSHEET_a77cca9bd375665b36f4239eeda0c996",
+      "connection_id": "et-connection-ansi",
+      "database": "commerce",
+      "schema": "sales",
+      "table_name": "\"order.items\""
+    }
+  ],
+  "recommended_questions": []
+}

@@ -142,6 +142,43 @@ are stable:
   a hand-edited note, is dropped with an `AI_CONTEXT_DROPPED` warning.
 - Metrics attach to the first dataset their expression references (a
   `METRIC_TABLE_UNRESOLVED` warning falls back to the first dataset).
+- `location` holds plain names, so the export removes the quotes around names in a dataset's
+  `source` (for BigQuery only backticks). Outside BigQuery, the import quotes names by the same
+  rule as for column names, except that a name that is only a keyword can get quotes only as the
+  last name (never for Databricks). For BigQuery, any backticks added surround the whole table
+  path. For example, `sales.order` and `my-project.sales.orders` remain unquoted, and
+  `` `2024_data.sales` `` and `` `order.items` `` come back unchanged. Without a warehouse
+  dialect, a path such as `my-project.sales.orders` is not quoted either. In ANSI SQL and
+  Snowflake, the import avoids adding quotes to names it recognizes as valid unquoted identifiers
+  when quoting could change their case. For example, `sales.ORDER` comes back unchanged in ANSI
+  SQL, because `sales."ORDER"` can refer to another table on PostgreSQL.
+- Some quotes are lost, because the location has no place for them. In ANSI SQL,
+  `sales."order.items"` and `sales."order"` come back unchanged, but `sales."orders"` comes back
+  as `sales.orders`, and `commerce.sales."cube"` as `commerce.sales.cube`, which Trino rejects.
+  The export reports a source that will come back differently as `SOURCE_NOT_PRESERVED`. The
+  import reports `LOCATION_AMBIGUOUS` when it recognizes the source it writes as a table name
+  with quotes (double quotes, backticks or square brackets, but only backticks for BigQuery),
+  because the location does not say whether the name was quoted.
+- The quotes stay in `location` where the import might not put them back: around names that
+  look like part of a query, such as `"orders (old)"`, around names that would still
+  have quotes around them, such as `"[x]"`, and in datasets without a warehouse dialect also
+  for backticks and for paths such as `"my-db".sales.orders`.
+- In ANSI SQL and Snowflake, the quotes also stay when a name needs them for its case or as a
+  keyword and the import would not add them. PostgreSQL reads names without quotes as lower
+  case and Snowflake as upper case, so `sales."Orders"` keeps its quotes in both, and
+  `sales."orders"` in Snowflake. `sales."a$b"` keeps them in ANSI SQL, because Oracle reads `a$b`
+  as upper case. `sales."index"` and `"order".orders` keep them in ANSI SQL.
+- In a dataset without fields, nothing shows which quotes the database uses, so its source is
+  split and joined on every dot, and quotes are kept: `sales."order.items"` is split inside the
+  quotes. An empty name can be left out: `a..b` comes back as `a.b`. A table with no columns
+  or valid formulas receives no additional identifier quotes.
+- In ANSI SQL, a source with `U&"x"`, a name in single quotes, an `@`, or a non-ASCII character
+  that Python does not classify as alphanumeric (such as an accent stored as its own character) is
+  split and joined on every dot, and its quotes are kept, because other quotes could change its
+  meaning. The same is true of a version of a Databricks table, such as `sales.orders@v3`.
+- Text that looks like a query, a function call or a URL is not quoted. A table name
+  followed by an alias (`sales.orders o`) can be read as one table name, which can be another
+  existing table. So can one with a comment or a table modifier next to it.
 - Connections are per-dialect placeholders (`et-connection-snowflake`, ...) expected to be
   remapped when the domain is imported; all IDs are derived deterministically from names,
   so re-runs produce identical output.
