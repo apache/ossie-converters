@@ -316,6 +316,46 @@ def test_a_datediff_that_reads_only_its_table_is_a_metric_of_that_dataset():
     assert sql.startswith("DATEDIFF(day, COALESCE(MIN(OrderDate)")
 
 
+@pytest.mark.parametrize(
+    ("dax", "sql"),
+    [
+        ("[Orders]", "NULLIF(COUNT(*), 0)"),
+        ("[Orders] * 2", "NULLIF(COUNT(*), 0) * 2"),
+        (
+            "SUM(Sales[Amount]) + [Orders]",
+            "CASE WHEN SUM(Amount) IS NULL AND NULLIF(COUNT(*), 0) IS NULL THEN NULL ELSE "
+            "COALESCE(SUM(Amount), 0) + COALESCE(NULLIF(COUNT(*), 0), 0) END",
+        ),
+    ],
+)
+def test_a_measure_that_reads_a_row_count_by_reference_is_scoped_like_the_inline_row_count(
+    dax, sql
+):
+    # [Orders] is COUNTROWS of Sales. A measure that reads it by reference counts the rows of
+    # its own table through the translator's expansion, so it is scoped like the inline form,
+    # as [Rows] * 2 is in test_a_row_count_of_its_table_is_a_metric_of_that_dataset. The gate
+    # still holds for every other measure.
+    model = _model([_measure("Orders", "COUNTROWS(Sales)"), _measure("M", dax)])
+    document = _build(model)
+    assert _model_metric_names(document) == []
+    assert _sql(_dataset_metric(document, "Sales", "M")) == sql
+    assert _dialects(_dataset_metric(document, "Sales", "M")) == {"DAX": dax}
+
+
+def test_a_reference_to_a_row_count_of_another_table_stays_at_model_level():
+    # The row count is of Customer, so the measure reads another table: the gate and the
+    # translation both refuse it, and it stays a model-level metric as DAX.
+    model = _model([
+        _measure("Customers", "COUNTROWS(Customer)"),
+        _measure("M", "[Customers] * SUM(Sales[Amount])"),
+    ])
+    document = _build(model)
+    assert "M" in _model_metric_names(document)
+    assert _dialects(next(m for m in document["metrics"] if m["name"] == "M")) == {
+        "DAX": "[Customers] * SUM(Sales[Amount])"
+    }
+
+
 def test_round_trip_puts_the_measure_back_on_its_table_unchanged():
     model = _model([
         _measure("Revenue", "SUM(Sales[Amount])"),

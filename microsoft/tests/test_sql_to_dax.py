@@ -140,6 +140,28 @@ def test_anything_outside_the_curated_set_is_refused(sql):
     assert reason
 
 
+def test_a_nullif_row_count_is_the_row_count_that_is_blank_on_an_empty_table():
+    # The DAX-to-SQL form of COUNTROWS: NULL where no row exists, as DAX returns BLANK.
+    assert _translate("NULLIF(COUNT(*), 0)") == ("COUNTROWS('Sales')", None)
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "NULLIF(COUNT(*), 1)",
+        "NULLIF(COUNT(amount), 0)",
+        "NULLIF(COUNT(DISTINCT cust), 0)",
+        "NULLIF(SUM(amount), 0)",
+        "NULLIF(COUNT(*) FILTER (WHERE amount > 1), 0)",
+        "NULLIF(COUNT(*), NULL)",
+    ],
+)
+def test_a_nullif_outside_a_division_is_refused_unless_it_is_a_row_count(sql):
+    dax, reason = _translate(sql)
+    assert dax is None
+    assert reason
+
+
 def test_count_star_needs_an_unambiguous_table():
     assert _translate("COUNT(*)", table=None) == (
         None,

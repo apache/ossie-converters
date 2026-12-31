@@ -66,7 +66,7 @@ from ._common import (
     warn_unsupported,
     write_stash,
 )
-from ._dax_to_sql import RowColumn, translate_column, translate_measure
+from ._dax_to_sql import RowColumn, counts_rows, translate_column, translate_measure
 from ._report import record, record_items
 
 # What happens to a TMSL construct Apache Ossie cannot express: it survives a round trip
@@ -811,9 +811,9 @@ def _convert_metrics(tables, translate_dax=False, resolve_field=None, datasets=(
                 warn(scope, f"duplicate measure name; renamed to '{name}'")
             seen.add(name)
 
-            # A measure its own dataset can translate (a row count has no model-level form)
-            # is converted as that dataset's metric, which _scope_metrics_to_their_table then
-            # places there. Only a measure that is not dataset-scoped is kept at model level.
+            # A measure its own dataset can translate is converted as that dataset's metric,
+            # which _scope_metrics_to_their_table then places there. Without a model-level
+            # translation only a row count gets this far (see _dataset_scoped_expression).
             converted_expression = None
             if translate_dax and table["name"] in datasets_by_name:
                 converted_expression = _dataset_scoped_expression(
@@ -908,13 +908,17 @@ def _dataset_scoped_expression(metric, dataset, resolve_field, measures):
         return None  # fields and dataset-scoped metrics share one namespace
     entries = metric["expression"].get("nonportable_dialects") or []
     by_dialect = {entry.get("dialect"): entry.get("expression") for entry in entries}
+    portable = metric["expression"].get("sql") or by_dialect.get(DIALECT_OSSIE_SQL)
     dax = by_dialect.get(DIALECT_DAX)
-    if dax is None:
-        return None
+    # #456's gate: the DAX alone says nothing about what a measure reads, so a measure is
+    # scoped only once its model-level translation exists. The one exception is a row count:
+    # COUNTROWS has no model-level form (COUNT(*) reads no dataset), so a measure that counts
+    # rows of its own table, inline or through a reference to such a measure, is translated
+    # here alone. Every other measure keeps the gate and stays model-level as on main.
+    if dax is None or (portable is None and not counts_rows(dax, measures)):
+        return None  # not translated: the DAX alone says nothing about what it reads
     # Refused when it reads another table or a field whose name needs quotes; the
-    # translator decides this from the DAX column references it resolves. A model-level
-    # translation is not needed first: a row count (COUNTROWS) has none, and is translated
-    # only here.
+    # translator decides this from the DAX column references it resolves.
     sql, _ = translate_measure(dax, resolve_field, measures, dataset=dataset["name"])
     if sql is None:
         return None

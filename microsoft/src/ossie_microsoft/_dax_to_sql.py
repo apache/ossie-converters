@@ -313,7 +313,7 @@ from __future__ import annotations
 
 import datetime
 import re
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, fields, is_dataclass, replace
 
 from ._common import sql_identifier
 from ._dax_catalog import refusal_reason
@@ -555,6 +555,46 @@ def translate_measure(expression, resolve, measures=None, dataset=None):
             "model-level metric)"
         )
     return text, None
+
+
+def counts_rows(expression, measures=None):
+    """True when a DAX measure body counts rows with COUNTROWS, inline or by reference.
+
+    A reference ``[Name]`` to a measure of ``measures`` (name to DAX, as ``translate_measure``
+    takes) counts as its body does, which the translator expands in the same way. This is the
+    one measure form whose translation is a dataset metric only (see ``count_rows``): COUNTROWS
+    has no model-level form, so such a measure cannot pass the model-level translation that the
+    dataset scoping otherwise requires. A body that does not parse counts no rows.
+    """
+    bodies = {name.upper(): body for name, body in (measures or {}).items()}
+    expanded = set()
+
+    def body_counts(text):
+        try:
+            tree = parse_dax(text)
+        except (DaxParseError, RecursionError):
+            return False
+        return node_counts(tree)
+
+    def node_counts(node):
+        if isinstance(node, Call) and node.name.upper() == "COUNTROWS":
+            return True
+        if isinstance(node, Bracket):
+            key = node.name.upper()
+            if key not in bodies or key in expanded:
+                return False
+            expanded.add(key)
+            return body_counts(bodies[key])
+        if is_dataclass(node):
+            return any(node_counts(getattr(node, field.name)) for field in fields(node))
+        if isinstance(node, (tuple, list)):
+            return any(node_counts(item) for item in node)
+        return False
+
+    try:
+        return body_counts(expression)
+    except RecursionError:
+        return False
 
 
 @dataclass(frozen=True)

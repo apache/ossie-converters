@@ -29,7 +29,13 @@ import sqlite3
 import pytest
 import sqlglot
 
-from ossie_microsoft._dax_to_sql import RowColumn, translate_column, translate_measure
+from ossie_microsoft._dax_to_sql import (
+    RowColumn,
+    counts_rows,
+    translate_column,
+    translate_measure,
+)
+from ossie_microsoft._sql_to_dax import translate as translate_sql_to_dax
 
 HOME = "Sales"
 
@@ -189,9 +195,8 @@ def test_countrows_executes_to_blank_where_no_row_matches(dax, where, expected):
 
 
 def test_countrows_of_an_empty_table_is_blank():
-    # Unverified in Power BI: the 2026-12-18 check covers COUNTROWS(FILTER(...)) with no
-    # matching row. This is the unfiltered form on a table with no rows, which the translation
-    # also makes NULL, so it needs a Power BI check before it is relied on.
+    # From the docs, not run: Microsoft Learn and dax.guide both say a table with no rows gives
+    # BLANK for COUNTROWS. The translation makes it NULL, which reads as BLANK.
     sql, reason = translate_measure("COUNTROWS('Sales')", resolve, dataset=HOME)
     assert reason is None
     connection = sqlite3.connect(":memory:")
@@ -201,3 +206,57 @@ def test_countrows_of_an_empty_table_is_blank():
     finally:
         connection.close()
     assert value is None
+
+
+_ROW_COUNT_MEASURES = {"Orders": "COUNTROWS(Sales)", "Revenue": "SUM(Sales[Amount])"}
+
+
+@pytest.mark.parametrize(
+    ("dax", "expected"),
+    [
+        ("COUNTROWS(Sales)", True),
+        ("VAR n = COUNTROWS(Sales) RETURN n", True),
+        ("SUM(Sales[Amount]) + COUNTROWS(Sales)", True),
+        ("SWITCH(TRUE(), COUNTROWS(Sales) > 1, 5, 0)", True),
+        # A reference to a measure whose body counts rows counts rows: the translator expands
+        # it, so the measure's translation is a row count of its own table.
+        ("[Orders]", True),
+        ("[Orders] * 2", True),
+        ("SUM(Sales[Amount]) + [Orders]", True),
+        # A reference to a measure without a row count, and a column named like one, do not.
+        ("[Revenue] * 2", False),
+        ("SUM(Sales[COUNTROWS])", False),
+        ("SUM(Sales[Amount]", False),
+    ],
+)
+def test_counts_rows_sees_a_row_count_inline_or_by_reference(dax, expected):
+    assert counts_rows(dax, _ROW_COUNT_MEASURES) is expected
+
+
+def test_counts_rows_without_the_measures_sees_only_the_inline_form():
+    assert counts_rows("[Orders]") is False
+    assert counts_rows("COUNTROWS(Sales)") is True
+
+
+def test_counts_rows_finds_a_row_count_inside_a_cycle_of_measure_references():
+    # A and B reference each other; A also counts rows. The walk must stop at the repeated
+    # reference and still see the row count, rather than recursing until it gives up.
+    cycle = {"A": "[B] + COUNTROWS(Sales)", "B": "[A] * 2"}
+    assert counts_rows("[A]", cycle) is True
+    assert counts_rows("[B]", {"A": "[B] + 1", "B": "[A] * 2"}) is False
+
+
+@pytest.mark.parametrize(
+    "dax", ["COUNTROWS(Sales)", "COUNTROWS(FILTER(Sales, Sales[Quantity] > 1))"]
+)
+def test_a_row_count_round_trips_to_the_same_blank_on_an_empty_table(dax):
+    # DAX -> SQL -> DAX: the translation is NULL where no row matches, and the reverse
+    # translation maps that NULLIF(COUNT(*), 0) back to COUNTROWS, which is BLANK there.
+    sql, reason = translate_measure(dax, resolve, dataset=HOME)
+    assert reason is None
+    back, why = translate_sql_to_dax(sql, "OSSIE_SQL_2026", lambda name: None, lambda: "Sales")
+    if "FILTER" in dax:
+        # The filter condition is not translated back: the DAX stays the source of truth.
+        assert back is None and why
+    else:
+        assert back == "COUNTROWS('Sales')"
