@@ -61,8 +61,8 @@ script.
 | Semantic model | Catalog + schema | Model name and version stay on catalog properties. Relationships stay on `ossie.relationships`. |
 | Dataset | Metric view source | The metric view reads the dataset `source` directly. A string source or a `kind: table` source is accepted; other source kinds are rejected. An `EXTERNAL` table is created only with `--include-dataset-tables`, and that flag requires `--storage-location`. When that stub is emitted, the metric view `source` and `view_dependencies` use the stub's `catalog.schema.table` name. A SQL `source` becomes a `VIEW`. |
 | Field | Metric-view dimension | Spark `version: "0.1"` members contain only `name` and `expr`. Column `type_name`, `type_text`, and `type_json` follow the Ossie field datatype when it is known. Descriptions stay on the metric-view columns. `display_name` and `extended_metadata` stay on the `ossie.fields` records and round-trip. |
-| Dataset metric | Metric view measure | Metric-view YAML uses Unity Catalog OSS / Spark `version: "0.1"`. Measure columns use the Ossie metric datatype when it is known. |
-| Model metric | Model metric view | Spark 4.2 metric views use `version: "0.1"` and reject `joins`. A model metric that reads one dataset is emitted on that dataset source. Cross-dataset metrics are omitted with `CROSS_DATASET_METRIC` and deferred to a follow-up. `view_dependencies` lists the source as a three-part `catalog.schema.table` name. |
+| Dataset metric | Metric view measure | Metric-view YAML uses Unity Catalog OSS / Spark `version: "0.1"`. Measure columns use the Ossie metric datatype when it is known. Measures that are not aggregate expressions, that name a column outside every aggregate, or that use a window function are omitted with `UNSUPPORTED_MEASURE`. |
+| Model metric | Model metric view | Spark 4.2 metric views use `version: "0.1"` and reject `joins`. A model metric that reads one dataset is emitted on that dataset source. Cross-dataset metrics are omitted with `CROSS_DATASET_METRIC` and deferred to a follow-up. Model metrics that name no dataset, use a window function, or leave a column outside every aggregate are omitted with `UNSUPPORTED_MEASURE`. `view_dependencies` lists the source as a three-part `catalog.schema.table` name. |
 | Semantic relationship | Catalog property `ossie.relationships` | Join columns stay structured so names that contain `=` or `,` round-trip. |
 
 ## Open source today and Databricks managed features
@@ -143,7 +143,10 @@ table this converter emits in the target catalog and schema, and
 `view_dependencies` names that same stub. Model-scoped metrics that read one
 dataset use that dataset source. A measure column of the source dataset is
 rewritten to the metric-view `source` alias. Cross-dataset model metrics are
-omitted with `CROSS_DATASET_METRIC`. `view_dependencies` lists the source as a
+omitted with `CROSS_DATASET_METRIC`. Measures that Spark 4.2 cannot query,
+including window functions, a column outside every aggregate, and a
+model-scoped `COUNT(*)` that names no dataset, are omitted with
+`UNSUPPORTED_MEASURE`. `view_dependencies` lists the source as a
 Unity Catalog three-part name: a 1-part or 2-part source is qualified with the
 target catalog and schema, a 3-part source is kept, a SQL source depends on the
 `VIEW` this converter emits, and a stubbed dataset depends on the stub.

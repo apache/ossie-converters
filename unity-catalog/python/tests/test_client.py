@@ -298,11 +298,23 @@ def test_retail_cross_dataset_model_metrics_are_unsupported(retail_model):
     view = next(item for item in bundle["metric_views"] if item["name"] == "retail_model_metrics")
     assert view["yaml"]["version"] == "0.1"
     assert "joins" not in view["yaml"]
-    assert view["yaml"]["source"] == "retail.orders"
     measure_names = {measure["name"] for measure in view["yaml"]["measures"]}
-    assert "revenue_per_customer" not in measure_names
-    assert "order_less_return" not in measure_names
+    assert measure_names.isdisjoint(
+        {
+            "revenue_per_customer",
+            "order_less_return",
+            "amount_less_order",
+            "running_revenue",
+            "row_count",
+        }
+    )
     assert any(warning.code == "CROSS_DATASET_METRIC" for warning in result.warnings)
+    rejected = {
+        warning.path for warning in result.warnings if warning.code == "UNSUPPORTED_MEASURE"
+    }
+    assert "metrics[amount_less_order]" in rejected
+    assert "metrics[running_revenue]" in rejected
+    assert "metrics[row_count]" in rejected
     restored = convert_unity_catalog_to_ossie(
         bundle, source_mode="bypass-metric-view-governance"
     ).value

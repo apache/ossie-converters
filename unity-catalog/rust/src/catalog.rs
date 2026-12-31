@@ -21,8 +21,8 @@ use serde_json::{json, Map, Value};
 
 use crate::error::{ConversionError, Warnings};
 use crate::names::{
-    column_type, is_three_part_name, qualified_table_name, qualify_source, source_text,
-    spark_expression, synonyms_of, type_json, uc_ident,
+    column_type, is_three_part_name, metric_view_measure_problem, qualified_table_name,
+    qualify_source, source_text, spark_expression, synonyms_of, type_json, uc_ident,
 };
 use crate::options::ConvertOptions;
 use crate::yaml_emit::dump_yaml;
@@ -474,6 +474,14 @@ fn dataset_metric_view(
             continue;
         };
         let name = metric["name"].as_str().unwrap_or("").to_string();
+        if let Some(reason) = metric_view_measure_problem(&expr) {
+            warnings.warn(
+                "UNSUPPORTED_MEASURE",
+                reason,
+                &format!("datasets[{dataset_name}].metrics[{name}]"),
+            );
+            continue;
+        }
         measures.push(json!({"name": name, "expr": expr}));
         if let Some(description) = metric.get("description").and_then(Value::as_str) {
             comments.insert(name.clone(), description.to_string());
@@ -558,6 +566,18 @@ fn model_metric_view(
             );
             continue;
         }
+        if refs.is_empty() {
+            warnings.warn(
+                "UNSUPPORTED_MEASURE",
+                "model metric names no dataset, so it cannot be placed on a Spark 4.2 metric view",
+                &format!("metrics[{name}]"),
+            );
+            continue;
+        }
+        if let Some(reason) = metric_view_measure_problem(&expr) {
+            warnings.warn("UNSUPPORTED_MEASURE", reason, &format!("metrics[{name}]"));
+            continue;
+        }
         measures.push(json!({"name": name, "expr": expr}));
         if let Some(description) = metric.get("description").and_then(Value::as_str) {
             comments.insert(name.clone(), description.to_string());
@@ -578,11 +598,13 @@ fn model_metric_view(
     if referenced.is_empty() {
         if let Some(first) = datasets.first() {
             referenced.push(first["name"].as_str().unwrap_or("").to_string());
-            warnings.warn(
-                "MODEL_METRIC_SOURCE",
-                "model metrics name no dataset; the view reads the first dataset source",
-                "metrics",
-            );
+            if !measures.is_empty() {
+                warnings.warn(
+                    "MODEL_METRIC_SOURCE",
+                    "model metrics name no dataset; the view reads the first dataset source",
+                    "metrics",
+                );
+            }
         }
     }
     let source_dataset = referenced.first().cloned().unwrap_or_default();

@@ -936,16 +936,11 @@ fn governed_mode_references_the_model_metric_view_and_its_filter() {
         model_view["source"],
         "ossie.retail_model.retail_model_metrics"
     );
-    assert!(model_view["metrics"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .any(
-            |metric| metric["expression"]["nonportable_dialects"][0]["expression"]
-                .as_str()
-                .unwrap()
-                .starts_with("MEASURE(source.")
-        ));
+    assert!(model_view
+        .get("metrics")
+        .and_then(Value::as_array)
+        .map(|metrics| metrics.is_empty())
+        .unwrap_or(true));
     let (bypass, warnings) =
         convert_unity_catalog_to_ossie(&out, "bypass-metric-view-governance").unwrap();
     assert!(bypass["metrics"]

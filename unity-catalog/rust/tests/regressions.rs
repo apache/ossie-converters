@@ -604,16 +604,30 @@ fn cross_dataset_model_metrics_are_reported_unsupported() {
         .unwrap();
     assert_eq!(view["yaml"]["version"], "0.1");
     assert!(view["yaml"].get("joins").is_none());
-    assert_eq!(view["yaml"]["source"], "retail.orders");
     let measures = view["yaml"]["measures"].as_array().unwrap();
-    assert!(measures
-        .iter()
-        .all(|measure| measure["name"] != "revenue_per_customer"));
-    assert!(measures
-        .iter()
-        .all(|measure| measure["name"] != "order_less_return"));
+    for rejected in [
+        "revenue_per_customer",
+        "order_less_return",
+        "amount_less_order",
+        "running_revenue",
+        "row_count",
+    ] {
+        assert!(
+            measures.iter().all(|measure| measure["name"] != rejected),
+            "{rejected} should be omitted from the model metric view"
+        );
+    }
     assert!(warnings.0.iter().any(|warning| {
         warning.code == "CROSS_DATASET_METRIC" && warning.path.contains("revenue_per_customer")
+    }));
+    assert!(warnings.0.iter().any(|warning| {
+        warning.code == "UNSUPPORTED_MEASURE" && warning.path.contains("amount_less_order")
+    }));
+    assert!(warnings.0.iter().any(|warning| {
+        warning.code == "UNSUPPORTED_MEASURE" && warning.path.contains("running_revenue")
+    }));
+    assert!(warnings.0.iter().any(|warning| {
+        warning.code == "UNSUPPORTED_MEASURE" && warning.path.contains("row_count")
     }));
     let restored = convert_unity_catalog_to_ossie(
         &{
@@ -654,6 +668,33 @@ fn cross_dataset_model_metrics_are_reported_unsupported() {
         model_view["source"],
         "ossie.retail_model.retail_model_metrics"
     );
+}
+
+#[test]
+fn valid_single_dataset_model_metric_is_emitted() {
+    let dir = temp("valid-model-metric");
+    let input = write(
+        &dir,
+        "model.yaml",
+        "version: 0.3.0.dev0\nname: shop\ndatasets:\n  - name: orders\n    source: retail.orders\n    fields:\n      - name: amount\n        datatype: Integer\n        expression:\n          sql: amount\nmetrics:\n  - name: total_revenue\n    datatype: Integer\n    expression:\n      sql: SUM(orders.amount)\n  - name: amount_less_order\n    datatype: Integer\n    expression:\n      sql: SUM(orders.amount) - orders.amount\n",
+    );
+    let (bundle, warnings) =
+        convert_ossie_to_unity_catalog(&input, &ConvertOptions::default()).unwrap();
+    let view = bundle["metric_views"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|view| view["name"] == "shop_metrics")
+        .unwrap();
+    assert_eq!(view["yaml"]["source"], "retail.orders");
+    let measures = view["yaml"]["measures"].as_array().unwrap();
+    assert_eq!(measures.len(), 1);
+    assert_eq!(measures[0]["name"], "total_revenue");
+    assert_eq!(measures[0]["expr"], "SUM(source.amount)");
+    assert!(warnings.0.iter().any(|warning| {
+        warning.code == "UNSUPPORTED_MEASURE" && warning.path.contains("amount_less_order")
+    }));
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]

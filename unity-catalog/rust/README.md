@@ -45,6 +45,8 @@ need `storage_location`. When stubs are emitted, metric-view `source` and
 `view_dependencies` use the stub `catalog.schema.table` names. Model-scoped
 metric views stay on Spark `version: "0.1"` and do not emit `joins`.
 Cross-dataset model metrics are omitted with `CROSS_DATASET_METRIC`.
+Measures that are not valid Spark 4.2 aggregates are omitted with
+`UNSUPPORTED_MEASURE`.
 Metric-view columns keep the Ossie field or metric datatype when it is known,
 and `view_dependencies` uses three-part `catalog.schema.table` names.
 

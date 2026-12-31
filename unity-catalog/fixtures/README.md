@@ -29,7 +29,10 @@ Catalog releases those APIs.
 
 The shared cases convert with the default settings: metric views read each
 dataset `source`, and `EXTERNAL` dataset tables are omitted unless a case
-passes `--include-dataset-tables`. `inputs/field_metadata.ossie.yaml` checks
+passes `--include-dataset-tables`. The retail model keeps its rejected
+query metrics in the Ossie document; conversion omits those measures from
+the Spark metric view and warns `UNSUPPORTED_MEASURE` or
+`CROSS_DATASET_METRIC`. `inputs/field_metadata.ossie.yaml` checks
 that field `display_name` and `extended_metadata` survive the round trip.
 `inputs/composite_keys.ossie.yaml` checks that fields with no
 description, including `buyer=key` and `acct,id`, stay without a description.

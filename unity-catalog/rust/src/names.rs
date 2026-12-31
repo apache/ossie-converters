@@ -19,6 +19,93 @@ use serde_json::Value;
 
 use crate::error::ConversionError;
 
+const AGGREGATE_FUNCTIONS: &[&str] = &[
+    "AGG",
+    "ANY_VALUE",
+    "APPROX_COUNT_DISTINCT",
+    "AVG",
+    "BIT_AND",
+    "BIT_OR",
+    "BIT_XOR",
+    "BOOL_AND",
+    "BOOL_OR",
+    "COLLECT_LIST",
+    "COLLECT_SET",
+    "COUNT",
+    "COUNT_IF",
+    "FIRST",
+    "LAST",
+    "MAX",
+    "MEDIAN",
+    "MIN",
+    "PERCENTILE",
+    "STDDEV",
+    "STDDEV_POP",
+    "STDDEV_SAMP",
+    "SUM",
+    "VAR_POP",
+    "VAR_SAMP",
+    "VARIANCE",
+];
+
+const SQL_KEYWORDS: &[&str] = &[
+    "ALL",
+    "AND",
+    "AS",
+    "ASC",
+    "BETWEEN",
+    "BIGINT",
+    "BOOLEAN",
+    "BY",
+    "CASE",
+    "CAST",
+    "DATE",
+    "DAY",
+    "DECIMAL",
+    "DESC",
+    "DISTINCT",
+    "DOUBLE",
+    "ELSE",
+    "END",
+    "ESCAPE",
+    "EXISTS",
+    "FALSE",
+    "FILTER",
+    "FIRST",
+    "FLOAT",
+    "FOR",
+    "FROM",
+    "HOUR",
+    "IGNORE",
+    "IN",
+    "INT",
+    "INTEGER",
+    "INTERVAL",
+    "IS",
+    "LAST",
+    "LIKE",
+    "MINUTE",
+    "MONTH",
+    "NOT",
+    "NULL",
+    "NULLS",
+    "OR",
+    "ORDER",
+    "OVER",
+    "PARTITION",
+    "RANGE",
+    "RESPECT",
+    "ROWS",
+    "SECOND",
+    "STRING",
+    "THEN",
+    "TIMESTAMP",
+    "TRUE",
+    "WHEN",
+    "WHERE",
+    "YEAR",
+];
+
 pub fn uc_ident(name: &str) -> Result<String, ConversionError> {
     // Match Python's re.sub(r"[^A-Za-z0-9_]+", "_", name): a run of invalid
     // characters becomes one underscore, and original underscores are kept.
@@ -217,6 +304,29 @@ pub fn synonyms_of(owner: &Value) -> Vec<String> {
     result
 }
 
+/// Why a SQL expression cannot be a Spark 4.2 metric-view measure.
+///
+/// Metric-view `expr` values must be aggregate expressions. Window functions
+/// belong on the separate `window:` key, which this converter does not emit
+/// for Ossie SQL, and a bare column outside every aggregate fails when the
+/// view is queried with `GROUP BY`.
+pub fn metric_view_measure_problem(expr: &str) -> Option<&'static str> {
+    let tokens = sql_tokens(expr);
+    if tokens.is_empty() {
+        return Some("measure expression is empty");
+    }
+    if has_window_over(&tokens) {
+        return Some("window functions are not valid Spark 4.2 metric view measures");
+    }
+    if has_unaggregated_column(&tokens) {
+        return Some("measure references a column outside every aggregate");
+    }
+    if !has_aggregate_call(&tokens) {
+        return Some("measure is not an aggregate expression");
+    }
+    None
+}
+
 pub fn spark_expression(owner: &Value) -> Option<(String, Option<String>)> {
     let expression = owner.get("expression")?;
     if let Some(sql) = expression.get("sql").and_then(Value::as_str) {
@@ -269,5 +379,212 @@ pub fn column_type(
         "DateTime" => ("TIMESTAMP_NTZ", "timestamp_ntz", None, None),
         "DateTimeTz" => ("TIMESTAMP", "timestamp", None, None),
         _ => ("STRING", "string", None, None),
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum SqlToken {
+    Ident(String),
+    Number,
+    LParen,
+    RParen,
+    Other,
+}
+
+fn sql_tokens(expr: &str) -> Vec<SqlToken> {
+    let chars: Vec<char> = expr.chars().collect();
+    let mut tokens = Vec::new();
+    let mut i = 0;
+    while i < chars.len() {
+        let ch = chars[i];
+        if ch.is_whitespace() {
+            i += 1;
+            continue;
+        }
+        if ch == '-' && chars.get(i + 1) == Some(&'-') {
+            i += 2;
+            while i < chars.len() && chars[i] != '\n' {
+                i += 1;
+            }
+            continue;
+        }
+        if ch == '/' && chars.get(i + 1) == Some(&'*') {
+            i += 2;
+            while i + 1 < chars.len() && !(chars[i] == '*' && chars[i + 1] == '/') {
+                i += 1;
+            }
+            i = (i + 2).min(chars.len());
+            continue;
+        }
+        if ch == '\'' || ch == '"' || ch == '`' {
+            i = skip_quoted(&chars, i, ch);
+            if ch != '\'' {
+                tokens.push(SqlToken::Ident(String::new()));
+            }
+            continue;
+        }
+        if ch == '(' {
+            tokens.push(SqlToken::LParen);
+            i += 1;
+            continue;
+        }
+        if ch == ')' {
+            tokens.push(SqlToken::RParen);
+            i += 1;
+            continue;
+        }
+        if ch.is_ascii_digit()
+            || (ch == '.' && chars.get(i + 1).is_some_and(|next| next.is_ascii_digit()))
+        {
+            i += 1;
+            while i < chars.len() && (chars[i].is_ascii_digit() || chars[i] == '.') {
+                i += 1;
+            }
+            tokens.push(SqlToken::Number);
+            continue;
+        }
+        if ch.is_ascii_alphabetic() || ch == '_' {
+            let start = i;
+            i += 1;
+            while i < chars.len() && (chars[i].is_ascii_alphanumeric() || chars[i] == '_') {
+                i += 1;
+            }
+            tokens.push(SqlToken::Ident(chars[start..i].iter().collect()));
+            continue;
+        }
+        tokens.push(SqlToken::Other);
+        i += 1;
+    }
+    tokens
+}
+
+fn skip_quoted(chars: &[char], start: usize, quote: char) -> usize {
+    let mut i = start + 1;
+    while i < chars.len() {
+        if chars[i] == quote {
+            if chars.get(i + 1) == Some(&quote) {
+                i += 2;
+                continue;
+            }
+            return i + 1;
+        }
+        i += 1;
+    }
+    chars.len()
+}
+
+fn has_window_over(tokens: &[SqlToken]) -> bool {
+    tokens.windows(2).any(|pair| {
+        matches!(&pair[0], SqlToken::Ident(name) if name.eq_ignore_ascii_case("OVER"))
+            && pair[1] == SqlToken::LParen
+    })
+}
+
+fn has_aggregate_call(tokens: &[SqlToken]) -> bool {
+    tokens.windows(2).any(|pair| {
+        matches!(&pair[0], SqlToken::Ident(name) if is_aggregate(name))
+            && pair[1] == SqlToken::LParen
+    })
+}
+
+fn has_unaggregated_column(tokens: &[SqlToken]) -> bool {
+    let mut aggregate_depth = 0usize;
+    let mut i = 0;
+    while i < tokens.len() {
+        match &tokens[i] {
+            SqlToken::Ident(name)
+                if is_aggregate(name) && tokens.get(i + 1) == Some(&SqlToken::LParen) =>
+            {
+                aggregate_depth += 1;
+                i += 2;
+                let mut depth = 1usize;
+                while i < tokens.len() && depth > 0 {
+                    match tokens[i] {
+                        SqlToken::LParen => depth += 1,
+                        SqlToken::RParen => depth -= 1,
+                        _ => {}
+                    }
+                    i += 1;
+                }
+                if tokens.get(i).is_some_and(|token| matches!(token, SqlToken::Ident(word) if word.eq_ignore_ascii_case("FILTER")))
+                    && tokens.get(i + 1) == Some(&SqlToken::LParen)
+                {
+                    i += 2;
+                    let mut filter_depth = 1usize;
+                    while i < tokens.len() && filter_depth > 0 {
+                        match tokens[i] {
+                            SqlToken::LParen => filter_depth += 1,
+                            SqlToken::RParen => filter_depth -= 1,
+                            _ => {}
+                        }
+                        i += 1;
+                    }
+                }
+                aggregate_depth = aggregate_depth.saturating_sub(1);
+            }
+            SqlToken::Ident(name)
+                if aggregate_depth == 0
+                    && !is_keyword(name)
+                    && tokens.get(i + 1) != Some(&SqlToken::LParen) =>
+            {
+                return true;
+            }
+            _ => i += 1,
+        }
+    }
+    false
+}
+
+fn is_aggregate(name: &str) -> bool {
+    AGGREGATE_FUNCTIONS
+        .iter()
+        .any(|candidate| name.eq_ignore_ascii_case(candidate))
+}
+
+fn is_keyword(name: &str) -> bool {
+    SQL_KEYWORDS
+        .iter()
+        .any(|candidate| name.eq_ignore_ascii_case(candidate))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::metric_view_measure_problem;
+
+    #[test]
+    fn accepts_aggregate_measures() {
+        for expr in [
+            "SUM(amount)",
+            "COUNT(*)",
+            "COUNT(1)",
+            "COUNT(DISTINCT customer_id)",
+            "SUM(source.amount)",
+            "CAST(SUM(orders.amount) AS DOUBLE) / COUNT(DISTINCT customers.customer_id)",
+            "ROUND(SUM(amount) / COUNT(DISTINCT customer), 2)",
+            "SUM(amount) FILTER (WHERE amount > 0)",
+            "AGG(sales.total_amount) / NULLIF(AGG(sales.order_count), 0)",
+        ] {
+            assert_eq!(metric_view_measure_problem(expr), None, "{expr}");
+        }
+    }
+
+    #[test]
+    fn rejects_invalid_metric_view_measures() {
+        assert_eq!(
+            metric_view_measure_problem("SUM(orders.amount) - orders.amount"),
+            Some("measure references a column outside every aggregate")
+        );
+        assert_eq!(
+            metric_view_measure_problem("SUM(SUM(orders.amount)) OVER ()"),
+            Some("window functions are not valid Spark 4.2 metric view measures")
+        );
+        assert_eq!(
+            metric_view_measure_problem("amount * 1.2"),
+            Some("measure references a column outside every aggregate")
+        );
+        assert_eq!(
+            metric_view_measure_problem("1 + 2"),
+            Some("measure is not an aggregate expression")
+        );
     }
 }
