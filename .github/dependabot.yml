@@ -67,6 +67,7 @@ updates:
       - "/starburst"
       - "/tableau"
       - "/thoughtspot"
+      - "/unity-catalog"
       - "/wisdom"
     schedule:
       interval: "weekly"

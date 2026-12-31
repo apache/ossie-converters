@@ -109,6 +109,7 @@ Read an Ossie semantic model and produce the equivalent vendor-specific represen
 - Ossie → dbt `semantic_models` YAML
 - Ossie → Tableau data source / Salesforce semantic layer
 - Ossie → Databricks Unity Catalog metric views
+- Ossie → Unity Catalog Open Source catalogs, metric views, and Unity Ontology
 - Ossie → LookML (Looker / BigQuery)
 
 ### Import (Vendor → Apache Ossie)
@@ -138,6 +139,8 @@ The Ossie specification currently defines extensions for the following vendors:
 | `LIGHTDASH` | Lightdash semantic layer (model files, or dbt `meta`) |
 | `ATACCAMA` | Ataccama ONE catalog metadata |
 | `SOLID` | Solid semantic model |
+
+The [`unity-catalog`](unity-catalog/README.md) converter maps Ossie semantic models and ontologies onto Unity Catalog Open Source catalogs, metric views, domains, pages, snippets, and Turtle. It is separate from the Databricks metric-view converter.
 
 [`wisdom-semantic-view`](wisdom-semantic-view/README.md) is a separate, fixture-scoped bridge. It reads Snowflake semantic-view YAML, writes one Ossie document and a Wisdom domain-export JSON (format `1.0`), and reverses that path. It keeps metric synonyms and `module_custom_instructions.sql_generation`. The general-purpose [`snowflake`](snowflake/README.md) converter handles Cortex Analyst YAML ↔ Ossie; the Wisdom bridge adds its fixture-specific mapping and enrichment workflow. The [`wisdom`](wisdom/README.md) spoke converts domain-export JSON but drops synonyms and field or metric `ai_context`.
 
