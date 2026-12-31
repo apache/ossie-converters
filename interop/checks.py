@@ -319,14 +319,14 @@ def _additional_members(data, native_format):
             (data.get("table") or data.get("sql_view") or {}).get("columns") or []
         ) + len((data.get("model") or {}).get("formulas") or [])
     if native_format == "unity-catalog":
-        # A conversion bundle is one JSON document: table columns, metric-view
-        # measures, and ontology pages are the native members.
+        # A conversion bundle is one JSON document: table columns and metric-view
+        # measures are the native members.
         columns = sum(len(table.get("columns") or []) for table in data.get("tables") or [])
         measures = sum(
             len((view.get("yaml") or {}).get("measures") or [])
             for view in data.get("metric_views") or []
         )
-        return columns + measures + len(data.get("pages") or [])
+        return columns + measures
     if native_format == "wisdom":
         return sum(
             sum(

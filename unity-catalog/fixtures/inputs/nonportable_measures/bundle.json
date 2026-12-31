@@ -1,0 +1,184 @@
+{
+  "catalog": {
+    "comment": "Ossie model window_orders",
+    "name": "ossie",
+    "properties": {
+      "ossie.model": "window_orders",
+      "ossie.version": "0.3.0.dev0"
+    }
+  },
+  "format": "ossie-unity-catalog",
+  "format_version": "1",
+  "metric_views": [
+    {
+      "full_name": "ossie.window_orders.orders_metrics",
+      "name": "orders_metrics",
+      "table": {
+        "catalog_name": "ossie",
+        "columns": [
+          {
+            "comment": "amount",
+            "name": "amount",
+            "nullable": true,
+            "position": 0,
+            "type_json": "{\"metadata\":{},\"name\":\"amount\",\"nullable\":true,\"type\":\"string\"}",
+            "type_name": "STRING",
+            "type_text": "string"
+          },
+          {
+            "comment": "order_date",
+            "name": "order_date",
+            "nullable": true,
+            "position": 1,
+            "type_json": "{\"metadata\":{},\"name\":\"order_date\",\"nullable\":true,\"type\":\"string\"}",
+            "type_name": "STRING",
+            "type_text": "string"
+          },
+          {
+            "comment": "big_orders",
+            "name": "big_orders",
+            "nullable": true,
+            "position": 2,
+            "type_json": "{\"metadata\":{},\"name\":\"big_orders\",\"nullable\":true,\"type\":\"string\"}",
+            "type_name": "STRING",
+            "type_text": "string"
+          },
+          {
+            "comment": "trailing_amount",
+            "name": "trailing_amount",
+            "nullable": true,
+            "position": 3,
+            "type_json": "{\"metadata\":{},\"name\":\"trailing_amount\",\"nullable\":true,\"type\":\"string\"}",
+            "type_name": "STRING",
+            "type_text": "string"
+          }
+        ],
+        "comment": "Metric view for Ossie dataset orders",
+        "name": "orders_metrics",
+        "properties": {
+          "ossie.dataset": "orders",
+          "ossie.fields": "[{\"datatype\":\"Decimal\",\"expression\":{\"sql\":\"amount\"},\"name\":\"amount\"},{\"datatype\":\"Date\",\"expression\":{\"sql\":\"order_date\"},\"name\":\"order_date\"}]",
+          "ossie.metric_view": "dataset",
+          "ossie.metrics": "[{\"expression\":{\"sql\":\"COUNT_IF(amount > 100)\"},\"name\":\"big_orders\"},{\"expression\":{\"sql\":\"SUM(amount)\"},\"name\":\"trailing_amount\"}]",
+          "ossie.source": "retail.orders"
+        },
+        "schema_name": "window_orders",
+        "table_type": "METRIC_VIEW",
+        "view_definition": "dimensions:\n  - expr: amount\n    name: amount\n  - expr: order_date\n    name: order_date\nmeasures:\n  - expr: COUNT_IF(amount > 100)\n    name: big_orders\n  - expr: SUM(amount)\n    name: trailing_amount\n    window:\n      - order: order_date\n        range: trailing 7 day\nsource: retail.orders\nversion: \"0.1\"\n",
+        "view_dependencies": {
+          "dependencies": [
+            {
+              "table": {
+                "table_full_name": "retail.orders"
+              }
+            }
+          ]
+        }
+      },
+      "yaml": {
+        "dimensions": [
+          {
+            "expr": "amount",
+            "name": "amount"
+          },
+          {
+            "expr": "order_date",
+            "name": "order_date"
+          }
+        ],
+        "measures": [
+          {
+            "expr": "COUNT_IF(amount > 100)",
+            "name": "big_orders"
+          },
+          {
+            "expr": "SUM(amount)",
+            "name": "trailing_amount",
+            "window": [
+              {
+                "order": "order_date",
+                "range": "trailing 7 day"
+              }
+            ]
+          }
+        ],
+        "source": "retail.orders",
+        "version": "0.1"
+      }
+    }
+  ],
+  "schema": {
+    "catalog_name": "ossie",
+    "comment": "Ossie model window_orders",
+    "name": "window_orders",
+    "properties": {
+      "ossie.model": "window_orders"
+    }
+  },
+  "source_kind": "semantic_model",
+  "tables": [
+    {
+      "catalog_name": "ossie",
+      "columns": [
+        {
+          "comment": "amount",
+          "name": "amount",
+          "nullable": true,
+          "position": 0,
+          "type_json": "{\"metadata\":{},\"name\":\"amount\",\"nullable\":true,\"type\":\"string\"}",
+          "type_name": "STRING",
+          "type_text": "string"
+        },
+        {
+          "comment": "order_date",
+          "name": "order_date",
+          "nullable": true,
+          "position": 1,
+          "type_json": "{\"metadata\":{},\"name\":\"order_date\",\"nullable\":true,\"type\":\"string\"}",
+          "type_name": "STRING",
+          "type_text": "string"
+        },
+        {
+          "comment": "big_orders",
+          "name": "big_orders",
+          "nullable": true,
+          "position": 2,
+          "type_json": "{\"metadata\":{},\"name\":\"big_orders\",\"nullable\":true,\"type\":\"string\"}",
+          "type_name": "STRING",
+          "type_text": "string"
+        },
+        {
+          "comment": "trailing_amount",
+          "name": "trailing_amount",
+          "nullable": true,
+          "position": 3,
+          "type_json": "{\"metadata\":{},\"name\":\"trailing_amount\",\"nullable\":true,\"type\":\"string\"}",
+          "type_name": "STRING",
+          "type_text": "string"
+        }
+      ],
+      "comment": "Metric view for Ossie dataset orders",
+      "name": "orders_metrics",
+      "properties": {
+        "ossie.dataset": "orders",
+        "ossie.fields": "[{\"datatype\":\"Decimal\",\"expression\":{\"sql\":\"amount\"},\"name\":\"amount\"},{\"datatype\":\"Date\",\"expression\":{\"sql\":\"order_date\"},\"name\":\"order_date\"}]",
+        "ossie.metric_view": "dataset",
+        "ossie.metrics": "[{\"expression\":{\"sql\":\"COUNT_IF(amount > 100)\"},\"name\":\"big_orders\"},{\"expression\":{\"sql\":\"SUM(amount)\"},\"name\":\"trailing_amount\"}]",
+        "ossie.source": "retail.orders"
+      },
+      "schema_name": "window_orders",
+      "table_type": "METRIC_VIEW",
+      "view_definition": "dimensions:\n  - expr: amount\n    name: amount\n  - expr: order_date\n    name: order_date\nmeasures:\n  - expr: COUNT_IF(amount > 100)\n    name: big_orders\n  - expr: SUM(amount)\n    name: trailing_amount\n    window:\n      - order: order_date\n        range: trailing 7 day\nsource: retail.orders\nversion: \"0.1\"\n",
+      "view_dependencies": {
+        "dependencies": [
+          {
+            "table": {
+              "table_full_name": "retail.orders"
+            }
+          }
+        ]
+      }
+    }
+  ],
+  "warnings": []
+}

@@ -1,0 +1,158 @@
+{
+  "catalog": {
+    "comment": "Ossie model dialect_orders",
+    "name": "ossie",
+    "properties": {
+      "ossie.model": "dialect_orders",
+      "ossie.version": "0.3.0.dev0"
+    }
+  },
+  "format": "ossie-unity-catalog",
+  "format_version": "1",
+  "metric_views": [
+    {
+      "full_name": "ossie.dialect_orders.orders_metrics",
+      "name": "orders_metrics",
+      "table": {
+        "catalog_name": "ossie",
+        "columns": [
+          {
+            "comment": "amount",
+            "name": "amount",
+            "nullable": true,
+            "position": 0,
+            "type_json": "{\"metadata\":{},\"name\":\"amount\",\"nullable\":true,\"type\":\"string\"}",
+            "type_name": "STRING",
+            "type_text": "string"
+          },
+          {
+            "comment": "order_date",
+            "name": "order_date",
+            "nullable": true,
+            "position": 1,
+            "type_json": "{\"metadata\":{},\"name\":\"order_date\",\"nullable\":true,\"type\":\"string\"}",
+            "type_name": "STRING",
+            "type_text": "string"
+          },
+          {
+            "comment": "total_amount",
+            "name": "total_amount",
+            "nullable": true,
+            "position": 2,
+            "type_json": "{\"metadata\":{},\"name\":\"total_amount\",\"nullable\":true,\"type\":\"string\"}",
+            "type_name": "STRING",
+            "type_text": "string"
+          }
+        ],
+        "comment": "Metric view for Ossie dataset orders",
+        "name": "orders_metrics",
+        "properties": {
+          "ossie.dataset": "orders",
+          "ossie.fields": "[{\"datatype\":\"Decimal\",\"expression\":{\"sql\":\"amount\"},\"name\":\"amount\"},{\"datatype\":\"Date\",\"expression\":{\"sql\":\"order_date\"},\"name\":\"order_date\"},{\"datatype\":\"Date\",\"expression\":{\"nonportable_dialects\":[{\"dialect\":\"SNOWFLAKE\",\"expression\":\"DATE_TRUNC('WEEK', order_date)\"}]},\"name\":\"order_week\"}]",
+          "ossie.metric_view": "dataset",
+          "ossie.metrics": "[{\"expression\":{\"sql\":\"SUM(amount)\"},\"name\":\"total_amount\"}]",
+          "ossie.source": "retail.orders"
+        },
+        "schema_name": "dialect_orders",
+        "table_type": "METRIC_VIEW",
+        "view_definition": "dimensions:\n  - expr: amount\n    name: amount\n  - expr: order_date\n    name: order_date\nmeasures:\n  - expr: SUM(amount)\n    name: total_amount\nsource: retail.orders\nversion: \"0.1\"\n",
+        "view_dependencies": {
+          "dependencies": [
+            {
+              "table": {
+                "table_full_name": "retail.orders"
+              }
+            }
+          ]
+        }
+      },
+      "yaml": {
+        "dimensions": [
+          {
+            "expr": "amount",
+            "name": "amount"
+          },
+          {
+            "expr": "order_date",
+            "name": "order_date"
+          }
+        ],
+        "measures": [
+          {
+            "expr": "SUM(amount)",
+            "name": "total_amount"
+          }
+        ],
+        "source": "retail.orders",
+        "version": "0.1"
+      }
+    }
+  ],
+  "schema": {
+    "catalog_name": "ossie",
+    "comment": "Ossie model dialect_orders",
+    "name": "dialect_orders",
+    "properties": {
+      "ossie.model": "dialect_orders"
+    }
+  },
+  "source_kind": "semantic_model",
+  "tables": [
+    {
+      "catalog_name": "ossie",
+      "columns": [
+        {
+          "comment": "amount",
+          "name": "amount",
+          "nullable": true,
+          "position": 0,
+          "type_json": "{\"metadata\":{},\"name\":\"amount\",\"nullable\":true,\"type\":\"string\"}",
+          "type_name": "STRING",
+          "type_text": "string"
+        },
+        {
+          "comment": "order_date",
+          "name": "order_date",
+          "nullable": true,
+          "position": 1,
+          "type_json": "{\"metadata\":{},\"name\":\"order_date\",\"nullable\":true,\"type\":\"string\"}",
+          "type_name": "STRING",
+          "type_text": "string"
+        },
+        {
+          "comment": "total_amount",
+          "name": "total_amount",
+          "nullable": true,
+          "position": 2,
+          "type_json": "{\"metadata\":{},\"name\":\"total_amount\",\"nullable\":true,\"type\":\"string\"}",
+          "type_name": "STRING",
+          "type_text": "string"
+        }
+      ],
+      "comment": "Metric view for Ossie dataset orders",
+      "name": "orders_metrics",
+      "properties": {
+        "ossie.dataset": "orders",
+        "ossie.fields": "[{\"datatype\":\"Decimal\",\"expression\":{\"sql\":\"amount\"},\"name\":\"amount\"},{\"datatype\":\"Date\",\"expression\":{\"sql\":\"order_date\"},\"name\":\"order_date\"},{\"datatype\":\"Date\",\"expression\":{\"nonportable_dialects\":[{\"dialect\":\"SNOWFLAKE\",\"expression\":\"DATE_TRUNC('WEEK', order_date)\"}]},\"name\":\"order_week\"}]",
+        "ossie.metric_view": "dataset",
+        "ossie.metrics": "[{\"expression\":{\"sql\":\"SUM(amount)\"},\"name\":\"total_amount\"}]",
+        "ossie.source": "retail.orders"
+      },
+      "schema_name": "dialect_orders",
+      "table_type": "METRIC_VIEW",
+      "view_definition": "dimensions:\n  - expr: amount\n    name: amount\n  - expr: order_date\n    name: order_date\nmeasures:\n  - expr: SUM(amount)\n    name: total_amount\nsource: retail.orders\nversion: \"0.1\"\n",
+      "view_dependencies": {
+        "dependencies": [
+          {
+            "table": {
+              "table_full_name": "retail.orders"
+            }
+          }
+        ]
+      }
+    }
+  ],
+  "warnings": [
+    "NONPORTABLE_EXPRESSION: datasets[orders].fields[order_week]: field has no SQL or Spark-runnable dialect; omitted from the metric view"
+  ]
+}

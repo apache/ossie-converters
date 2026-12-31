@@ -37,6 +37,15 @@ description, including `buyer=key` and `acct,id`, stay without a description.
 restores the predicate on the dataset source.
 `inputs/unexposed_metric_view/bundle.json` exposes `region` and keeps
 `secret_total` over the unexposed `secret_amount` column, so governed reverse
-emits `MEASURE()` without leaking that column. Spec validation of restored
+emits `MEASURE()` without leaking that column.
+`inputs/dialect_only_field/bundle.json` keeps a `SNOWFLAKE`-only `order_week`
+field that the metric view does not expose. Governed reverse restores that
+dialect expression and does not invent `sql: order_week`.
+`inputs/qualified_measure/bundle.json` measures `SUM(source.amount)` over an
+exposed `amount` dimension, so governed reverse writes portable
+`SUM(amount)` and does not warn `METRIC_UNEXPOSED_INPUTS`.
+`inputs/nonportable_measures/bundle.json` has a `window:` measure and a
+`count_if(...)` measure. Governed reverse keeps `MEASURE()` only and warns
+`METRIC_NOT_PORTABLE`. Spec validation of restored
 Ossie documents uses the pinned `ossie` submodule, not a second copy of those
 schemas. Reverse cases in `cases.yaml` cover both source modes.

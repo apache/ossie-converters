@@ -103,6 +103,58 @@ def test_governed_mode_hides_unexposed_metric_inputs(tmp_path: Path):
     _validate_ossie(output)
 
 
+def test_governed_mode_keeps_dialect_only_fields_without_fake_sql(tmp_path: Path):
+    fixture = FIXTURES / "dialect_only_field"
+    restored = convert_unity_catalog_to_ossie(fixture)
+    dataset = restored.value["datasets"][0]
+    fields = {field["name"]: field for field in dataset["fields"]}
+    assert fields["amount"]["expression"]["sql"] == "amount"
+    week = fields["order_week"]["expression"]
+    assert "sql" not in week
+    assert week["nonportable_dialects"] == [
+        {"dialect": "SNOWFLAKE", "expression": "DATE_TRUNC('WEEK', order_date)"}
+    ]
+    dumped = dump_yaml(restored.value)
+    assert "sql: order_week" not in dumped
+    assert any("FIELD_UNEXPOSED" in str(warning) for warning in restored.warnings)
+    output = tmp_path / "dialect-only.yaml"
+    output.write_text(dumped, encoding="utf-8")
+    _validate_ossie(output)
+
+
+def test_governed_mode_emits_portable_sql_for_qualified_measure(tmp_path: Path):
+    fixture = FIXTURES / "qualified_measure"
+    restored = convert_unity_catalog_to_ossie(fixture)
+    metric = restored.value["datasets"][0]["metrics"][0]
+    assert metric["expression"]["sql"] == "SUM(amount)"
+    assert metric["expression"]["nonportable_dialects"] == [
+        {"dialect": "DATABRICKS", "expression": "MEASURE(source.total_amount)"}
+    ]
+    assert restored.warnings == []
+    output = tmp_path / "qualified.yaml"
+    output.write_text(dump_yaml(restored.value), encoding="utf-8")
+    _validate_ossie(output)
+
+
+def test_governed_mode_keeps_window_and_count_if_nonportable(tmp_path: Path):
+    fixture = FIXTURES / "nonportable_measures"
+    restored = convert_unity_catalog_to_ossie(fixture)
+    metrics = {metric["name"]: metric for metric in restored.value["datasets"][0]["metrics"]}
+    for name in ("big_orders", "trailing_amount"):
+        expression = metrics[name]["expression"]
+        assert "sql" not in expression
+        assert expression["nonportable_dialects"] == [
+            {"dialect": "DATABRICKS", "expression": f"MEASURE(source.{name})"}
+        ]
+    warnings = [str(warning) for warning in restored.warnings]
+    assert any("METRIC_NOT_PORTABLE" in warning and "COUNT_IF" in warning for warning in warnings)
+    assert any("METRIC_NOT_PORTABLE" in warning and "window" in warning for warning in warnings)
+    assert not any("METRIC_UNEXPOSED_INPUTS" in warning for warning in warnings)
+    output = tmp_path / "nonportable.yaml"
+    output.write_text(dump_yaml(restored.value), encoding="utf-8")
+    _validate_ossie(output)
+
+
 def test_unpacked_mode_restores_underlying_source_and_filter(tmp_path: Path):
     fixture = FIXTURES / "filtered_metric_view"
     restored = convert_unity_catalog_to_ossie(fixture, source_mode="unpacked")

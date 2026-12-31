@@ -75,6 +75,18 @@ cases:
     command: from-unity-catalog
     input: inputs/unexposed_metric_view
     output_kind: file
+  - id: dialect-only-field-reverse
+    command: from-unity-catalog
+    input: inputs/dialect_only_field
+    output_kind: file
+  - id: qualified-measure-reverse
+    command: from-unity-catalog
+    input: inputs/qualified_measure
+    output_kind: file
+  - id: nonportable-measures-reverse
+    command: from-unity-catalog
+    input: inputs/nonportable_measures
+    output_kind: file
   - id: retail-unpacked
     command: from-unity-catalog
     input_from: retail-convert
