@@ -25,6 +25,7 @@ pub struct ConvertOptions {
     pub metastore_id: String,
     pub publish: bool,
     pub storage_location: Option<String>,
+    pub include_dataset_tables: bool,
 }
 
 impl Default for ConvertOptions {
@@ -36,6 +37,7 @@ impl Default for ConvertOptions {
             metastore_id: DEFAULT_METASTORE_ID.into(),
             publish: false,
             storage_location: None,
+            include_dataset_tables: false,
         }
     }
 }

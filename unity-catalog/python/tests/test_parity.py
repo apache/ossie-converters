@@ -221,6 +221,18 @@ class _MockServer:
     def _respond(self, method: str, path: str, body: dict | None) -> tuple[int, object, str]:
         if path.endswith("/metastore_summary"):
             return 200, {"metastore_id": "meta-1"}, "application/json"
+        if path.endswith("/tables") and method == "POST":
+            problem = _table_problem(body or {})
+            if problem:
+                return (
+                    400,
+                    {"error_code": "INVALID_PARAMETER_VALUE", "message": problem},
+                    "application/json",
+                )
+        if method == "DELETE" and (
+            "/schemas/" in path or path.rstrip("/").endswith("/catalogs") or "/catalogs/" in path
+        ):
+            return 200, {"ok": True}, "application/json"
         if path.endswith("/knowledge/export"):
             turtle = "@prefix uc: <https://unitycatalog.io/ns/knowledge#> .\n[] a uc:ExportPage .\n"
             return 200, turtle.encode("utf-8"), "text/turtle"
@@ -242,3 +254,23 @@ class _MockServer:
                 "application/json",
             )
         return 200, body or {"ok": True}, "application/json"
+
+
+def _table_problem(payload: dict) -> str | None:
+    for column in payload.get("columns") or []:
+        try:
+            field = json.loads(column.get("type_json") or "")
+        except json.JSONDecodeError:
+            return f"invalid type_json for {column.get('name')}"
+        if (
+            field.get("name") != column.get("name")
+            or field.get("nullable") != column.get("nullable")
+            or field.get("metadata") != {}
+            or "type" not in field
+        ):
+            return f"invalid type_json for {column.get('name')}"
+    if payload.get("table_type") == "METRIC_VIEW":
+        dependencies = (payload.get("view_dependencies") or {}).get("dependencies") or []
+        if not dependencies:
+            return "metric view is missing view_dependencies"
+    return None

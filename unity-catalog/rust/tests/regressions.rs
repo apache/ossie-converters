@@ -163,6 +163,29 @@ fn flights_mapping_grounds_properties_to_real_columns() {
                 .collect(),
         );
     }
+    for view in bundle["metric_views"].as_array().unwrap() {
+        let properties = &view["table"]["properties"];
+        let Some(source) = properties["ossie.source"].as_str() else {
+            continue;
+        };
+        let fields: Value =
+            serde_json::from_str(properties["ossie.fields"].as_str().unwrap_or("[]")).unwrap();
+        let mut names = BTreeSet::new();
+        for field in fields.as_array().unwrap() {
+            names.insert(
+                ossie_unity_catalog::names::uc_ident(field["name"].as_str().unwrap()).unwrap(),
+            );
+            if let Some(sql) = field.pointer("/expression/sql").and_then(Value::as_str) {
+                if sql
+                    .chars()
+                    .all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+                {
+                    names.insert(sql.to_string());
+                }
+            }
+        }
+        columns.insert(source.to_string(), names);
+    }
     let mut grounded: BTreeMap<String, BTreeSet<Option<String>>> = BTreeMap::new();
     for page in bundle["pages"].as_array().unwrap() {
         if page["page_type"] != "PROPERTY" {

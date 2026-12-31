@@ -91,6 +91,12 @@ class UnityCatalogClient:
     def create_table(self, payload: Mapping[str, Any]) -> Any:
         return self.request("POST", "/tables", body=payload)
 
+    def delete_schema(self, catalog: str, schema: str) -> Any:
+        return self.request("DELETE", f"/schemas/{_segment(catalog)}.{_segment(schema)}")
+
+    def delete_catalog(self, catalog: str) -> Any:
+        return self.request("DELETE", f"/catalogs/{_segment(catalog)}")
+
     def set_tag(
         self, securable: str, full_name: str, tag_key: str, tag_value: str | None = None
     ) -> Any:
@@ -210,11 +216,19 @@ def deploy_bundle(
     """Create catalog objects, domain, pages, links, and snippets from a bundle."""
     created: dict[str, Any] = {"pages": {}}
     metastore_id = client.metastore_id()
-    if bundle.get("catalog"):
-        created["catalog"] = client.create_catalog(bundle["catalog"])
-    if bundle.get("schema"):
-        created["schema"] = client.create_schema(bundle["schema"])
-    created["tables"] = [client.create_table(table) for table in bundle.get("tables") or []]
+    catalog_created = False
+    schema_created = False
+    try:
+        if bundle.get("catalog"):
+            created["catalog"] = client.create_catalog(bundle["catalog"])
+            catalog_created = True
+        if bundle.get("schema"):
+            created["schema"] = client.create_schema(bundle["schema"])
+            schema_created = True
+        created["tables"] = [client.create_table(table) for table in bundle.get("tables") or []]
+    except UnityCatalogApiError:
+        _rollback_catalog(client, bundle, catalog_created, schema_created)
+        raise
     for tag in bundle.get("tags") or []:
         client.set_tag(
             tag["securable_type"], tag["full_name"], tag["tag_key"], tag.get("tag_value")
@@ -290,6 +304,35 @@ def deploy_bundle(
     created["source"] = source
     created["run"] = client.finish_run(source_id, run_id)
     return created
+
+
+def _rollback_catalog(
+    client: UnityCatalogClient,
+    bundle: Mapping[str, Any],
+    catalog_created: bool,
+    schema_created: bool,
+) -> None:
+    """Drop a catalog or schema this deploy created before a table create failed."""
+    schema = bundle.get("schema") or {}
+    catalog = bundle.get("catalog") or {}
+    if schema_created and schema.get("catalog_name") and schema.get("name"):
+        try:
+            client.delete_schema(str(schema["catalog_name"]), str(schema["name"]))
+        except UnityCatalogApiError as error:
+            raise UnityCatalogApiError(
+                error.status,
+                error.error_code,
+                f"table create failed and schema rollback failed: {error.message}",
+            ) from error
+    if catalog_created and catalog.get("name"):
+        try:
+            client.delete_catalog(str(catalog["name"]))
+        except UnityCatalogApiError as error:
+            raise UnityCatalogApiError(
+                error.status,
+                error.error_code,
+                f"table create failed and catalog rollback failed: {error.message}",
+            ) from error
 
 
 def pull_knowledge(client: UnityCatalogClient, domain_id: str | None = None) -> dict[str, Any]:

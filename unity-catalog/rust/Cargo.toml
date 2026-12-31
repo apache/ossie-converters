@@ -36,4 +36,6 @@ serde_json = { version = "1.0.135", features = ["preserve_order"] }
 serde_yaml_ng = "0.10.0"
 ureq = { version = "2.12.1", features = ["json"] }
 percent-encoding = "2.3.2"
+# rand 0.8 keeps getrandom on the 0.2 line, which does not pull r-efi.
+rand = "=0.8.5"
 uuid = { version = "1.11.0", features = ["v5"] }

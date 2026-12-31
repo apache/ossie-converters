@@ -99,6 +99,34 @@ pub fn uc_ident(name: &str) -> Result<String, ConversionError> {
     Ok(ident)
 }
 
+fn split_source_parts(source: &str) -> Vec<String> {
+    let mut parts = Vec::new();
+    let mut current = String::new();
+    let mut quote = None;
+    for ch in source.chars() {
+        if let Some(mark) = quote {
+            if ch == mark {
+                quote = None;
+            } else {
+                current.push(ch);
+            }
+            continue;
+        }
+        if ch == '`' || ch == '"' {
+            quote = Some(ch);
+            continue;
+        }
+        if ch == '.' {
+            parts.push(current.trim().to_string());
+            current.clear();
+            continue;
+        }
+        current.push(ch);
+    }
+    parts.push(current.trim().to_string());
+    parts
+}
+
 fn looks_like_sql(source: &str) -> bool {
     let trimmed = source.trim();
     let head = trimmed
@@ -121,10 +149,7 @@ pub fn qualify_source(
     if looks_like_sql(text) {
         return Ok((catalog.into(), schema.into(), String::new(), true));
     }
-    let parts: Vec<String> = text
-        .split('.')
-        .map(|part| part.trim_matches(|ch| ch == '`' || ch == '"').to_string())
-        .collect();
+    let parts = split_source_parts(text);
     match parts.len() {
         1 => Ok((catalog.into(), schema.into(), uc_ident(&parts[0])?, false)),
         2 => Ok((
@@ -192,6 +217,44 @@ pub fn expression_sql(owner: &Value) -> Option<String> {
         }
     }
     None
+}
+
+pub fn spark_expression(owner: &Value) -> Option<(String, Option<String>)> {
+    let expression = owner.get("expression")?;
+    if let Some(sql) = expression.get("sql").and_then(Value::as_str) {
+        if !sql.trim().is_empty() {
+            return Some((sql.trim().to_string(), None));
+        }
+    }
+    let entries = expression
+        .get("nonportable_dialects")
+        .and_then(Value::as_array)?;
+    for dialect in ["DATABRICKS", "ANSI_SQL"] {
+        for entry in entries {
+            if entry.get("dialect").and_then(Value::as_str) != Some(dialect) {
+                continue;
+            }
+            if let Some(text) = entry.get("expression").and_then(Value::as_str) {
+                if !text.trim().is_empty() {
+                    return Some((text.trim().to_string(), Some(dialect.to_string())));
+                }
+            }
+        }
+    }
+    None
+}
+
+pub fn type_json(name: &str, type_name: &str, type_text: &str) -> String {
+    let spark_type = if type_name == "LONG" {
+        "long"
+    } else {
+        type_text
+    };
+    format!(
+        "{{\"metadata\":{{}},\"name\":{},\"nullable\":true,\"type\":{}}}",
+        serde_json::to_string(name).unwrap_or_else(|_| "\"\"".into()),
+        serde_json::to_string(spark_type).unwrap_or_else(|_| "\"string\"".into())
+    )
 }
 
 pub fn column_type(

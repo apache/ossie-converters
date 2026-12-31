@@ -34,6 +34,7 @@ from ossie_unity_catalog import ConvertOptions, convert_ossie_to_unity_catalog
 from ossie_unity_catalog.client import UnityCatalogClient, deploy_bundle
 from ossie_unity_catalog.errors import UnityCatalogApiError
 from ossie_unity_catalog.knowledge import clip_utf8_bytes
+from ossie_unity_catalog.names import uc_ident
 from ossie_unity_catalog.reverse import bundle_to_ossie
 from ossie_unity_catalog.turtle import UC, export_turtle, import_turtle
 from ossie_unity_catalog.yaml_emit import dump_yaml
@@ -139,6 +140,18 @@ def test_flights_mapping_grounds_properties_to_real_columns():
         if table.get("table_type") != "METRIC_VIEW":
             full = f"{table['catalog_name']}.{table['schema_name']}.{table['name']}"
             columns[full] = {column["name"] for column in table["columns"]}
+    for view in bundle["metric_views"]:
+        properties = (view.get("table") or {}).get("properties") or {}
+        source = properties.get("ossie.source")
+        if not source:
+            continue
+        fields = json.loads(properties.get("ossie.fields") or "[]")
+        columns[source] = {uc_ident(field["name"]) for field in fields}
+        # Mapped expressions name the source column, which may differ from the field name.
+        for field in fields:
+            expression = (field.get("expression") or {}).get("sql")
+            if isinstance(expression, str) and expression.isidentifier():
+                columns[source].add(expression)
     grounded = {}
     for page in bundle["pages"]:
         if page["page_type"] != "PROPERTY":
@@ -179,7 +192,10 @@ def test_snippet_bodies_are_clipped_on_utf8_byte_boundary():
 
 def test_runs_of_invalid_identifier_characters_collapse(tmp_path: Path):
     model = _write(tmp_path / "spaced.yaml", SPACED_MODEL)
-    bundle = convert_ossie_to_unity_catalog(model, options=STORAGE).value
+    bundle = convert_ossie_to_unity_catalog(
+        model,
+        options=ConvertOptions(storage_location="file:///tmp/ossie", include_dataset_tables=True),
+    ).value
     assert bundle["schema"]["name"] == "Sales_Model"
     assert [
         table["name"] for table in bundle["tables"] if table["table_type"] != "METRIC_VIEW"

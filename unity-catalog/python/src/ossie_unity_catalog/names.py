@@ -118,7 +118,26 @@ def split_source(source: str) -> list[str]:
         raise ConversionError("dataset source is empty")
     if _looks_like_sql(text):
         return [text]
-    return [part.strip('`"') for part in text.split(".")]
+    parts: list[str] = []
+    current: list[str] = []
+    quote = ""
+    for char in text:
+        if quote:
+            if char == quote:
+                quote = ""
+            else:
+                current.append(char)
+            continue
+        if char in {'`', '"'}:
+            quote = char
+            continue
+        if char == ".":
+            parts.append("".join(current).strip())
+            current = []
+            continue
+        current.append(char)
+    parts.append("".join(current).strip())
+    return parts
 
 
 def _looks_like_sql(source: str) -> bool:
@@ -163,8 +182,11 @@ def synonyms_of(owner: Mapping[str, Any] | None) -> list[str]:
     return sorted(result)[:50]
 
 
+SPARK_DIALECTS = ("DATABRICKS", "ANSI_SQL")
+
+
 def expression_sql(owner: Mapping[str, Any]) -> str | None:
-    """The portable SQL of a field or metric, or the first dialect expression."""
+    """Any expression text, used for display in pages and snippets."""
     expression = owner.get("expression")
     if not isinstance(expression, Mapping):
         return None
@@ -177,6 +199,40 @@ def expression_sql(owner: Mapping[str, Any]) -> str | None:
             if isinstance(text, str) and text.strip():
                 return text.strip()
     return None
+
+
+def spark_expression(owner: Mapping[str, Any]) -> tuple[str, str | None] | None:
+    """Portable SQL, or a Spark-runnable dialect. Other dialects are omitted.
+
+    The second value is the dialect name when the expression is not portable SQL.
+    """
+    expression = owner.get("expression")
+    if not isinstance(expression, Mapping):
+        return None
+    sql = expression.get("sql")
+    if isinstance(sql, str) and sql.strip():
+        return sql.strip(), None
+    for dialect in SPARK_DIALECTS:
+        for entry in expression.get("nonportable_dialects") or []:
+            if not isinstance(entry, Mapping) or entry.get("dialect") != dialect:
+                continue
+            text = entry.get("expression")
+            if isinstance(text, str) and text.strip():
+                return text.strip(), dialect
+    return None
+
+
+def type_json(name: str, type_name: str, type_text: str) -> str:
+    """Spark StructField JSON accepted by Unity Catalog column validation."""
+    import json
+
+    field = {
+        "metadata": {},
+        "name": name,
+        "nullable": True,
+        "type": "long" if type_name == "LONG" else type_text,
+    }
+    return json.dumps(field, separators=(",", ":"))
 
 
 def column_type(datatype: str | None) -> tuple[str, str, int | None, int | None]:

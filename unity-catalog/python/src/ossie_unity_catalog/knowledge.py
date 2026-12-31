@@ -697,6 +697,18 @@ def _relationship_body(relationship: Mapping[str, Any]) -> str:
     ]
     if cols:
         parts.append(f"Join: {cols}")
+        import json
+
+        parts.append(
+            "Join-Keys: "
+            + json.dumps(
+                {
+                    "from": list(relationship.get("from_columns") or []),
+                    "to": list(relationship.get("to_columns") or []),
+                },
+                separators=(",", ":"),
+            )
+        )
     if relationship.get("cardinality"):
         parts.append(f"Cardinality: {relationship['cardinality']}")
     if relationship.get("description"):
@@ -729,6 +741,9 @@ def _ontology_rel_body(owner: str, relationship: Mapping[str, Any]) -> str:
         )
     if relationship.get("multiplicity"):
         parts.append(f"Multiplicity: {relationship['multiplicity']}")
+    derived = relationship.get("derived_by") or []
+    if derived:
+        parts.append(f"Derived by: {derived[0]}")
     return "\n\n".join(parts)
 
 

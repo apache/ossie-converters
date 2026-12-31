@@ -427,6 +427,17 @@ fn respond(
     if path.ends_with("/metastore_summary") {
         return json_response(serde_json::json!({"metastore_id": "meta-1"}));
     }
+    if path.ends_with("/tables") && method == "POST" {
+        if let Some(problem) = table_problem(body) {
+            return json_response(serde_json::json!({
+                "error_code": "INVALID_PARAMETER_VALUE",
+                "message": problem,
+            }));
+        }
+    }
+    if method == "DELETE" && (path.contains("/schemas/") || path.contains("/catalogs/")) {
+        return json_response(serde_json::json!({"ok": true}));
+    }
     if path.ends_with("/knowledge/export") {
         let turtle =
             "@prefix uc: <https://unitycatalog.io/ns/knowledge#> .\n[] a uc:ExportPage .\n";
@@ -467,4 +478,37 @@ fn respond(
 
 fn json_response(value: Value) -> (u16, Vec<u8>, &'static str) {
     (200, serde_json::to_vec(&value).unwrap(), "application/json")
+}
+
+fn table_problem(payload: &Value) -> Option<String> {
+    for column in payload
+        .get("columns")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default()
+    {
+        let parsed: Value =
+            serde_json::from_str(column["type_json"].as_str().unwrap_or("")).unwrap_or(Value::Null);
+        if parsed.get("name") != column.get("name")
+            || parsed.get("nullable") != column.get("nullable")
+            || parsed.get("metadata") != Some(&serde_json::json!({}))
+            || parsed.get("type").is_none()
+        {
+            return Some(format!(
+                "invalid type_json for {}",
+                column["name"].as_str().unwrap_or("")
+            ));
+        }
+    }
+    if payload.get("table_type").and_then(Value::as_str) == Some("METRIC_VIEW") {
+        let dependencies = payload
+            .pointer("/view_dependencies/dependencies")
+            .and_then(Value::as_array)
+            .map(Vec::len)
+            .unwrap_or(0);
+        if dependencies == 0 {
+            return Some("metric view is missing view_dependencies".into());
+        }
+    }
+    None
 }

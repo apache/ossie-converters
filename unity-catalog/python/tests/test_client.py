@@ -56,6 +56,11 @@ class FakeTransport:
             return 200, {}, json.dumps({"run_id": "1"}).encode()
         if path.endswith("/knowledge/sources") and method == "POST":
             return 200, {}, json.dumps({"name": "sources/src-1"}).encode()
+        if path.endswith("/tables") and method == "POST":
+            _validate_table(payload)
+            return 200, {}, json.dumps(payload).encode()
+        if method == "DELETE" and ("/schemas/" in path or "/catalogs/" in path):
+            return 200, {}, b"{}"
         if path.endswith("/merge"):
             return (
                 200,
@@ -69,6 +74,22 @@ class FakeTransport:
                 ).encode(),
             )
         return 200, {}, json.dumps(payload or {"ok": True}).encode()
+
+
+def _validate_table(payload: dict) -> None:
+    for column in payload.get("columns") or []:
+        field = json.loads(column["type_json"])
+        if (
+            field.get("name") != column["name"]
+            or field.get("nullable") != column["nullable"]
+            or field.get("metadata") != {}
+            or "type" not in field
+        ):
+            raise AssertionError(f"invalid type_json for {column['name']}")
+    if payload.get("table_type") == "METRIC_VIEW":
+        dependencies = (payload.get("view_dependencies") or {}).get("dependencies") or []
+        if not dependencies:
+            raise AssertionError("metric view is missing view_dependencies")
 
 
 def test_deploy_bundle_posts_catalog_domain_pages_and_snippets(retail_model):

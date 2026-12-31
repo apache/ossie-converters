@@ -90,6 +90,72 @@ def _dataset_tables(bundle: Mapping[str, Any]) -> list[dict[str, Any]]:
     return tables
 
 
+def _dataset_sources(bundle: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """Dataset tables when present, otherwise the dataset metric views."""
+    tables = _dataset_tables(bundle)
+    if tables:
+        return tables
+    views = []
+    seen: set[str] = set()
+    for view in bundle.get("metric_views") or []:
+        table = view.get("table") or {}
+        properties = table.get("properties") or {}
+        name = properties.get("ossie.dataset")
+        if properties.get("ossie.metric_view") == "dataset" and name and name not in seen:
+            seen.add(name)
+            views.append(table)
+    return views
+
+
+def _json_list(raw: Any) -> list[dict[str, Any]]:
+    if not raw:
+        return []
+    if isinstance(raw, list):
+        return [item for item in raw if isinstance(item, Mapping)]
+    try:
+        import json
+
+        loaded = json.loads(raw)
+    except (TypeError, ValueError):
+        return []
+    if isinstance(loaded, list):
+        return [item for item in loaded if isinstance(item, Mapping)]
+    return []
+
+
+def _primary_key(raw: Any) -> list[str]:
+    if not raw:
+        return []
+    if isinstance(raw, list):
+        return [str(item) for item in raw]
+    text = str(raw)
+    if text.startswith("["):
+        try:
+            import json
+
+            loaded = json.loads(text)
+        except ValueError:
+            loaded = None
+        if isinstance(loaded, list):
+            return [str(item) for item in loaded]
+    return text.split(",")
+
+
+def _view_comments(bundle: Mapping[str, Any], dataset_name: str) -> dict[str, str]:
+    comments: dict[str, str] = {}
+    for view in bundle.get("metric_views") or []:
+        table = view.get("table") or {}
+        properties = table.get("properties") or {}
+        if properties.get("ossie.dataset") != dataset_name:
+            continue
+        for column in table.get("columns") or []:
+            comment = column.get("comment")
+            if comment and comment != column.get("name"):
+                comments[str(column["name"])] = str(comment)
+                comments[str(comment)] = str(comment)
+    return comments
+
+
 def _semantic_from_bundle(bundle: Mapping[str, Any], result: Result[Any]) -> dict[str, Any]:
     catalog = bundle.get("catalog") or {}
     model_name = (
@@ -100,36 +166,56 @@ def _semantic_from_bundle(bundle: Mapping[str, Any], result: Result[Any]) -> dic
     datasets = []
     dataset_by_class = {}
     pages = {page["name"]: page for page in bundle.get("pages") or []}
-    for table in _dataset_tables(bundle):
-        dataset_name = table["properties"]["ossie.dataset"]
-        dimensions = _dataset_dimensions(bundle, dataset_name)
+    for table in _dataset_sources(bundle):
+        properties = table.get("properties") or {}
+        dataset_name = properties["ossie.dataset"]
+        records = _json_list(properties.get("ossie.fields"))
+        comments = _view_comments(bundle, dataset_name)
         fields = []
-        for column in table.get("columns") or []:
-            dimension = dimensions.get(column["name"])
-            field_name = dimension["name"] if dimension else column["name"]
-            expression = dimension["expr"] if dimension else column["name"]
-            field: dict[str, Any] = {
-                "name": field_name,
-                "expression": {"sql": expression},
-            }
-            datatype = COLUMN_TO_OSSIE.get(column.get("type_name") or "")
-            if datatype:
-                field["datatype"] = datatype
-            comment = column.get("comment")
-            if comment and comment != column["name"] and comment != field_name:
-                field["description"] = comment.split(" Expression: ")[0]
-            fields.append(field)
+        if records:
+            for record in records:
+                field: dict[str, Any] = {"name": record["name"]}
+                if record.get("expression"):
+                    field["expression"] = record["expression"]
+                else:
+                    field["expression"] = {"sql": record["name"]}
+                if record.get("datatype"):
+                    field["datatype"] = record["datatype"]
+                description = record.get("description") or comments.get(record["name"])
+                if description:
+                    field["description"] = description
+                fields.append(field)
+        else:
+            dimensions = _dataset_dimensions(bundle, dataset_name)
+            for column in table.get("columns") or []:
+                dimension = dimensions.get(column["name"])
+                field_name = dimension["name"] if dimension else column["name"]
+                expression = dimension["expr"] if dimension else column["name"]
+                field = {
+                    "name": field_name,
+                    "expression": {"sql": expression},
+                }
+                datatype = COLUMN_TO_OSSIE.get(column.get("type_name") or "")
+                if datatype:
+                    field["datatype"] = datatype
+                comment = column.get("comment")
+                if comment and comment != column["name"] and comment != field_name:
+                    field["description"] = comment.split(" Expression: ")[0]
+                fields.append(field)
         dataset: dict[str, Any] = {
             "name": dataset_name,
-            "source": table["properties"].get("ossie.source")
+            "source": properties.get("ossie.source")
             or f"{table['catalog_name']}.{table['schema_name']}.{table['name']}",
             "fields": fields,
         }
-        if table.get("comment") and table["comment"] != dataset_name:
+        description = properties.get("ossie.description")
+        if description:
+            dataset["description"] = description
+        elif table.get("comment") and table["comment"] != dataset_name:
             dataset["description"] = table["comment"]
-        primary = table["properties"].get("ossie.primary_key")
+        primary = _primary_key(properties.get("ossie.primary_key"))
         if primary:
-            dataset["primary_key"] = primary.split(",")
+            dataset["primary_key"] = primary
         metrics = _dataset_metrics(bundle, dataset_name)
         if metrics:
             dataset["metrics"] = metrics
@@ -243,13 +329,30 @@ def _dataset_metrics(bundle: Mapping[str, Any], dataset_name: str) -> list[dict[
         properties = table.get("properties") or {}
         if properties.get("ossie.dataset") != dataset_name:
             continue
+        records = _json_list(properties.get("ossie.metrics"))
+        comments = {
+            column["name"]: column.get("comment")
+            for column in table.get("columns") or []
+            if column.get("comment")
+        }
+        if records:
+            for record in records:
+                metric: dict[str, Any] = {"name": record["name"]}
+                if record.get("expression"):
+                    metric["expression"] = record["expression"]
+                description = record.get("description") or comments.get(record["name"])
+                if description and description != record["name"]:
+                    metric["description"] = description
+                metrics.append(metric)
+            return metrics
         for measure in (view.get("yaml") or {}).get("measures") or []:
-            metric: dict[str, Any] = {
+            metric = {
                 "name": measure["name"],
                 "expression": {"sql": measure["expr"]},
             }
-            if measure.get("comment"):
-                metric["description"] = measure["comment"]
+            description = measure.get("comment") or comments.get(measure["name"])
+            if description:
+                metric["description"] = description
             metrics.append(metric)
     return metrics
 
@@ -258,21 +361,49 @@ def _model_metrics(bundle: Mapping[str, Any]) -> list[dict[str, Any]]:
     metrics = []
     for view in bundle.get("metric_views") or []:
         table = view.get("table") or {}
-        if (table.get("properties") or {}).get("ossie.metric_view") != "model":
+        properties = table.get("properties") or {}
+        if properties.get("ossie.metric_view") != "model":
             continue
+        records = _json_list(properties.get("ossie.metrics"))
+        comments = {
+            column["name"]: column.get("comment")
+            for column in table.get("columns") or []
+            if column.get("comment")
+        }
+        if records:
+            for record in records:
+                metric: dict[str, Any] = {"name": record["name"]}
+                if record.get("expression"):
+                    metric["expression"] = record["expression"]
+                description = record.get("description") or comments.get(record["name"])
+                if description and description != record["name"]:
+                    metric["description"] = description
+                metrics.append(metric)
+            return metrics
         for measure in (view.get("yaml") or {}).get("measures") or []:
-            metric: dict[str, Any] = {
+            metric = {
                 "name": measure["name"],
                 "expression": {"sql": measure["expr"]},
             }
-            if measure.get("comment"):
-                metric["description"] = measure["comment"]
+            description = measure.get("comment") or comments.get(measure["name"])
+            if description:
+                metric["description"] = description
             metrics.append(metric)
     return metrics
 
 
 def _join_columns(page: Mapping[str, Any], side: str) -> list[str]:
     body = page.get("body") or ""
+    for line in body.splitlines():
+        if line.startswith("Join-Keys: "):
+            try:
+                import json
+
+                loaded = json.loads(line[len("Join-Keys: ") :])
+            except ValueError:
+                loaded = None
+            if isinstance(loaded, Mapping) and isinstance(loaded.get(side), list):
+                return [str(item) for item in loaded[side]]
     for line in body.splitlines():
         if line.startswith("Join: "):
             pairs = [part.strip() for part in line[6:].split(",")]
@@ -309,6 +440,11 @@ def _ontology_from_bundle(bundle: Mapping[str, Any], result: Result[Any]) -> dic
             and page["description"] != f"Ossie entity type {page['display_name']}"
         ):
             concept["description"] = page["description"]
+        identified = _body_value(page, "Identified by: ")
+        if identified:
+            concept["identify_by"] = [
+                part.strip() for part in identified.split(",") if part.strip()
+            ]
         parents = []
         for parent_id in children.get(page["name"], []):
             parent = by_name.get(parent_id)
@@ -320,13 +456,21 @@ def _ontology_from_bundle(bundle: Mapping[str, Any], result: Result[Any]) -> dic
         for prop in pages:
             if prop.get("page_type") == "PROPERTY" and prop.get("applies_to") == page["name"]:
                 value_name = PROPERTY_TO_OSSIE.get(prop.get("datatype") or "STRING", "String")
-                relationships.append(
-                    {
-                        "name": prop["display_name"],
-                        "roles": [{"concept": value_name}],
-                        "multiplicity": "ManyToOne",
-                    }
-                )
+                item = {
+                    "name": prop["display_name"],
+                    "roles": [{"concept": value_name}],
+                    "multiplicity": "ManyToOne",
+                    "verbalizes": [
+                        _verbalizes(
+                            prop,
+                            f"{{{page['display_name']}}} has {{{prop['display_name']}}}",
+                        )
+                    ],
+                }
+                derived = _body_value(prop, "Derived by: ")
+                if derived:
+                    item["derived_by"] = [derived]
+                relationships.append(item)
         for rel in pages:
             if rel.get("page_type") == "RELATIONSHIP" and rel.get("origin") == page["name"]:
                 destination = by_name.get(rel.get("destination") or "")
@@ -340,14 +484,46 @@ def _ontology_from_bundle(bundle: Mapping[str, Any], result: Result[Any]) -> dic
                 item: dict[str, Any] = {
                     "name": rel["display_name"],
                     "roles": [{"concept": destination["display_name"]}],
+                    "verbalizes": [
+                        _verbalizes(
+                            rel,
+                            f"{{{page['display_name']}}} has {{{destination['display_name']}}}",
+                        )
+                    ],
                 }
                 cardinality = CARDINALITY_FROM_UC.get(rel.get("cardinality") or "")
                 if cardinality in {"ManyToOne", "OneToOne"}:
                     item["multiplicity"] = cardinality
+                derived = _body_value(rel, "Derived by: ")
+                if derived:
+                    item["derived_by"] = [derived]
                 relationships.append(item)
+        for rule in pages:
+            if rule.get("page_type") != "DEFAULT":
+                continue
+            display = str(rule.get("display_name") or "")
+            prefix = f"{page['display_name']}."
+            if display.startswith(prefix) and display[len(prefix) :]:
+                relationships.append(
+                    {
+                        "name": display[len(prefix) :],
+                        "verbalizes": [
+                            _verbalizes(rule, f"{{{page['display_name']}}} has {display}")
+                        ],
+                    }
+                )
         if relationships:
             concept["relationships"] = relationships
         concepts.append(concept)
+
+    for snippet in bundle.get("snippets") or []:
+        external = str(snippet.get("external_id") or "")
+        if external.startswith("valuetype:"):
+            result.warn(
+                "VALUE_TYPE",
+                "value types are not restored as ontology concepts",
+                external,
+            )
 
     domain = bundle.get("domain") or {}
     name = (domain.get("create") or {}).get("subtitle") or domain.get("domain_id") or "ontology"
@@ -359,12 +535,48 @@ def _ontology_from_bundle(bundle: Mapping[str, Any], result: Result[Any]) -> dic
     description = (domain.get("create") or {}).get("description")
     if description:
         document["description"] = description
-    rules = [
-        page.get("body") or page.get("description")
-        for page in pages
-        if page.get("page_type") == "DEFAULT" and (page.get("body") or page.get("description"))
-    ]
+    unary_names = {
+        f"{concept['name']}.{rel['name']}"
+        for concept in concepts
+        for rel in concept.get("relationships") or []
+        if not rel.get("roles")
+    }
+    rules = []
+    for page in pages:
+        if page.get("page_type") != "DEFAULT":
+            continue
+        display = str(page.get("display_name") or "")
+        if display in unary_names:
+            continue
+        if display.endswith(" constraint"):
+            result.warn(
+                "CONCEPT_REQUIRES",
+                "concept-level constraints are restored on the ontology",
+                display,
+            )
+        body = page.get("body") or page.get("description")
+        if body:
+            rules.append(str(body))
     if rules:
-        document["requires"] = [str(rule) for rule in rules]
+        document["requires"] = rules
     document["annotations"] = {"unity_catalog": {"domain_id": domain.get("domain_id")}}
     return document
+
+
+def _body_value(page: Mapping[str, Any], prefix: str) -> str:
+    for line in str(page.get("body") or "").splitlines():
+        if line.startswith(prefix):
+            return line[len(prefix) :].strip()
+    return ""
+
+
+def _verbalizes(page: Mapping[str, Any], fallback: str) -> str:
+    body = str(page.get("body") or "")
+    lines = [line.strip() for line in body.splitlines() if line.strip()]
+    if len(lines) == 1 and not lines[0].startswith("Relationship "):
+        return lines[0]
+    for line in lines[1:]:
+        if line.startswith(("Roles:", "Multiplicity:", "Derived by:", "Join:", "Join-Keys:")):
+            continue
+        return line
+    return fallback
