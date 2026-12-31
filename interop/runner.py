@@ -106,6 +106,26 @@ def _uv_version(executable):
     return match.group(1), None
 
 
+def _cargo_release_dir(converter):
+    return converter.cwd / "target" / "release"
+
+
+def _cargo_binary(converter):
+    return _cargo_release_dir(converter) / "ossie-unity-catalog"
+
+
+def _needed_executables(converter, *, prepare_enabled):
+    if converter.toolchain == "uv":
+        return ["uv"]
+    if converter.toolchain == "maven":
+        return ["java"] if not prepare_enabled else ["mvn", "java"]
+    if converter.toolchain == "cargo":
+        if shutil.which("ossie-unity-catalog") or _cargo_binary(converter).is_file():
+            return []
+        return ["ossie-unity-catalog"]
+    return []
+
+
 def _required_uv_version(converter):
     """Read tool.uv.required-version from the converter's pyproject, if declared."""
     pyproject = converter.cwd / "pyproject.toml"
@@ -191,7 +211,13 @@ class Runner:
 
     def command(self, result, command, cwd, evidence, converter):
         print(f"  {evidence.relative_to(self.output)}", flush=True)
-        stage = run_command(command, cwd, evidence, self.timeout)
+        extra_path = None
+        registered = self.manifest.converters.get(converter)
+        if registered is not None and registered.toolchain == "cargo":
+            extra_path = str(_cargo_release_dir(registered))
+        stage = run_command(
+            command, cwd, evidence, self.timeout, extra_path=extra_path
+        )
         result["commands"].append(stage)
         for diagnostic in diagnostics(stage, converter):
             result["diagnostics"].append(
@@ -203,10 +229,19 @@ class Runner:
         result = _result()
         if converter.skip:
             return _skip(result, converter.skip, declared=True)
-        needed = ["uv"] if converter.toolchain == "uv" else ["mvn", "java"]
-        if not self.prepare_enabled and converter.toolchain == "maven":
-            needed = ["java"]
-        missing = [name for name in needed if not shutil.which(name)]
+        needed = _needed_executables(
+            converter, prepare_enabled=self.prepare_enabled
+        )
+        missing = [
+            name
+            for name in needed
+            if not shutil.which(name)
+            and not (
+                converter.toolchain == "cargo"
+                and name == "ossie-unity-catalog"
+                and _cargo_binary(converter).is_file()
+            )
+        ]
         if missing:
             result.update(
                 grade="SKIP",
@@ -269,6 +304,7 @@ class Runner:
                     grade="FAIL",
                     reason=stage["error"] or "dependency preparation failed; see logs",
                 )
+                return result
         return result
 
     def validate(self, result, path):

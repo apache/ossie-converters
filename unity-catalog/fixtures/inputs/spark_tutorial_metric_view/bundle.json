@@ -1,0 +1,242 @@
+{
+  "catalog": {
+    "comment": "Unity Catalog OSS tutorial catalog",
+    "name": "unity",
+    "properties": {}
+  },
+  "format": "ossie-unity-catalog",
+  "format_version": "1",
+  "metric_views": [
+    {
+      "full_name": "unity.shop.orders_metrics",
+      "name": "orders_metrics",
+      "table": {
+        "catalog_name": "unity",
+        "columns": [
+          {
+            "comment": "Order Month",
+            "name": "Order Month",
+            "nullable": true,
+            "position": 0,
+            "type_json": "{\"metadata\":{},\"name\":\"Order Month\",\"nullable\":true,\"type\":\"timestamp\"}",
+            "type_name": "TIMESTAMP",
+            "type_text": "timestamp"
+          },
+          {
+            "comment": "Order Status",
+            "name": "Order Status",
+            "nullable": true,
+            "position": 1,
+            "type_json": "{\"metadata\":{},\"name\":\"Order Status\",\"nullable\":true,\"type\":\"string\"}",
+            "type_name": "STRING",
+            "type_text": "string"
+          },
+          {
+            "comment": "Order Count",
+            "name": "Order Count",
+            "nullable": true,
+            "position": 2,
+            "type_json": "{\"metadata\":{},\"name\":\"Order Count\",\"nullable\":true,\"type\":\"long\"}",
+            "type_name": "LONG",
+            "type_text": "bigint"
+          },
+          {
+            "comment": "Total Revenue",
+            "name": "Total Revenue",
+            "nullable": true,
+            "position": 3,
+            "type_json": "{\"metadata\":{},\"name\":\"Total Revenue\",\"nullable\":true,\"type\":\"decimal(20,2)\"}",
+            "type_name": "DECIMAL",
+            "type_precision": 20,
+            "type_scale": 2,
+            "type_text": "decimal(20,2)"
+          },
+          {
+            "comment": "Revenue per Customer",
+            "name": "Revenue per Customer",
+            "nullable": true,
+            "position": 4,
+            "type_json": "{\"metadata\":{},\"name\":\"Revenue per Customer\",\"nullable\":true,\"type\":\"decimal(21,2)\"}",
+            "type_name": "DECIMAL",
+            "type_precision": 21,
+            "type_scale": 2,
+            "type_text": "decimal(21,2)"
+          }
+        ],
+        "comment": "Order KPIs from the Unity Catalog OSS tutorial",
+        "name": "orders_metrics",
+        "properties": {},
+        "schema_name": "shop",
+        "table_type": "METRIC_VIEW",
+        "view_definition": "version: \"0.1\"\nsource: unity.shop.orders\ndimensions:\n  - name: Order Month\n    expr: DATE_TRUNC('MONTH', order_date)\n  - name: Order Status\n    expr: |-\n      CASE status\n        WHEN 'O' THEN 'Open'\n        WHEN 'P' THEN 'Processing'\n        WHEN 'F' THEN 'Fulfilled'\n      END\nmeasures:\n  - name: Order Count\n    expr: COUNT(1)\n  - name: Total Revenue\n    expr: SUM(amount)\n  - name: Revenue per Customer\n    expr: ROUND(SUM(amount) / COUNT(DISTINCT customer), 2)\n",
+        "view_dependencies": {
+          "dependencies": [
+            {
+              "table": {
+                "table_full_name": "unity.shop.orders"
+              }
+            }
+          ]
+        }
+      },
+      "yaml": {
+        "dimensions": [
+          {
+            "expr": "DATE_TRUNC('MONTH', order_date)",
+            "name": "Order Month"
+          },
+          {
+            "expr": "CASE status\n  WHEN 'O' THEN 'Open'\n  WHEN 'P' THEN 'Processing'\n  WHEN 'F' THEN 'Fulfilled'\nEND",
+            "name": "Order Status"
+          }
+        ],
+        "measures": [
+          {
+            "expr": "COUNT(1)",
+            "name": "Order Count"
+          },
+          {
+            "expr": "SUM(amount)",
+            "name": "Total Revenue"
+          },
+          {
+            "expr": "ROUND(SUM(amount) / COUNT(DISTINCT customer), 2)",
+            "name": "Revenue per Customer"
+          }
+        ],
+        "source": "unity.shop.orders",
+        "version": "0.1"
+      }
+    }
+  ],
+  "schema": {
+    "catalog_name": "unity",
+    "comment": "Unity Catalog OSS tutorial schema",
+    "name": "shop",
+    "properties": {}
+  },
+  "source_kind": "metric_view",
+  "tables": [
+    {
+      "catalog_name": "unity",
+      "columns": [
+        {
+          "name": "order_id",
+          "nullable": true,
+          "position": 0,
+          "type_json": "{\"metadata\":{},\"name\":\"order_id\",\"nullable\":true,\"type\":\"long\"}",
+          "type_name": "LONG",
+          "type_text": "bigint"
+        },
+        {
+          "name": "customer",
+          "nullable": true,
+          "position": 1,
+          "type_json": "{\"metadata\":{},\"name\":\"customer\",\"nullable\":true,\"type\":\"string\"}",
+          "type_name": "STRING",
+          "type_text": "string"
+        },
+        {
+          "name": "status",
+          "nullable": true,
+          "position": 2,
+          "type_json": "{\"metadata\":{},\"name\":\"status\",\"nullable\":true,\"type\":\"string\"}",
+          "type_name": "STRING",
+          "type_text": "string"
+        },
+        {
+          "name": "order_date",
+          "nullable": true,
+          "position": 3,
+          "type_json": "{\"metadata\":{},\"name\":\"order_date\",\"nullable\":true,\"type\":\"date\"}",
+          "type_name": "DATE",
+          "type_text": "date"
+        },
+        {
+          "name": "amount",
+          "nullable": true,
+          "position": 4,
+          "type_json": "{\"metadata\":{},\"name\":\"amount\",\"nullable\":true,\"type\":\"decimal(10,2)\"}",
+          "type_name": "DECIMAL",
+          "type_precision": 10,
+          "type_scale": 2,
+          "type_text": "decimal(10,2)"
+        }
+      ],
+      "comment": "Tutorial orders table",
+      "name": "orders",
+      "schema_name": "shop",
+      "table_type": "EXTERNAL"
+    },
+    {
+      "catalog_name": "unity",
+      "columns": [
+        {
+          "comment": "Order Month",
+          "name": "Order Month",
+          "nullable": true,
+          "position": 0,
+          "type_json": "{\"metadata\":{},\"name\":\"Order Month\",\"nullable\":true,\"type\":\"timestamp\"}",
+          "type_name": "TIMESTAMP",
+          "type_text": "timestamp"
+        },
+        {
+          "comment": "Order Status",
+          "name": "Order Status",
+          "nullable": true,
+          "position": 1,
+          "type_json": "{\"metadata\":{},\"name\":\"Order Status\",\"nullable\":true,\"type\":\"string\"}",
+          "type_name": "STRING",
+          "type_text": "string"
+        },
+        {
+          "comment": "Order Count",
+          "name": "Order Count",
+          "nullable": true,
+          "position": 2,
+          "type_json": "{\"metadata\":{},\"name\":\"Order Count\",\"nullable\":true,\"type\":\"long\"}",
+          "type_name": "LONG",
+          "type_text": "bigint"
+        },
+        {
+          "comment": "Total Revenue",
+          "name": "Total Revenue",
+          "nullable": true,
+          "position": 3,
+          "type_json": "{\"metadata\":{},\"name\":\"Total Revenue\",\"nullable\":true,\"type\":\"decimal(20,2)\"}",
+          "type_name": "DECIMAL",
+          "type_precision": 20,
+          "type_scale": 2,
+          "type_text": "decimal(20,2)"
+        },
+        {
+          "comment": "Revenue per Customer",
+          "name": "Revenue per Customer",
+          "nullable": true,
+          "position": 4,
+          "type_json": "{\"metadata\":{},\"name\":\"Revenue per Customer\",\"nullable\":true,\"type\":\"decimal(21,2)\"}",
+          "type_name": "DECIMAL",
+          "type_precision": 21,
+          "type_scale": 2,
+          "type_text": "decimal(21,2)"
+        }
+      ],
+      "comment": "Order KPIs from the Unity Catalog OSS tutorial",
+      "name": "orders_metrics",
+      "properties": {},
+      "schema_name": "shop",
+      "table_type": "METRIC_VIEW",
+      "view_definition": "version: \"0.1\"\nsource: unity.shop.orders\ndimensions:\n  - name: Order Month\n    expr: DATE_TRUNC('MONTH', order_date)\n  - name: Order Status\n    expr: |-\n      CASE status\n        WHEN 'O' THEN 'Open'\n        WHEN 'P' THEN 'Processing'\n        WHEN 'F' THEN 'Fulfilled'\n      END\nmeasures:\n  - name: Order Count\n    expr: COUNT(1)\n  - name: Total Revenue\n    expr: SUM(amount)\n  - name: Revenue per Customer\n    expr: ROUND(SUM(amount) / COUNT(DISTINCT customer), 2)\n",
+      "view_dependencies": {
+        "dependencies": [
+          {
+            "table": {
+              "table_full_name": "unity.shop.orders"
+            }
+          }
+        ]
+      }
+    }
+  ],
+  "warnings": []
+}

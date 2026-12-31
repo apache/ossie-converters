@@ -113,7 +113,16 @@ class Manifest:
 # Format names describe exported artifacts, independently of the converter name.
 NATIVE_SHAPES = {
     **dict.fromkeys(
-        ("cube", "hex", "honeydew", "lightdash", "omni", "holistics", "thoughtspot"),
+        (
+            "cube",
+            "hex",
+            "honeydew",
+            "lightdash",
+            "omni",
+            "holistics",
+            "thoughtspot",
+            "unity-catalog",
+        ),
         "directory",
     ),
     **dict.fromkeys(
@@ -371,6 +380,7 @@ def load_manifest(path: Path, root: Path) -> Manifest:
         if not isinstance(entry["toolchain"], str) or entry["toolchain"] not in (
             "uv",
             "maven",
+            "cargo",
         ):
             raise ManifestError(f"{name}: unsupported toolchain")
         if (

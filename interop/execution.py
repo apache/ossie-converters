@@ -26,7 +26,14 @@ import subprocess
 import time
 
 
-def run_command(argv: list[str], cwd: Path, evidence: Path, timeout: float) -> dict:
+def run_command(
+    argv: list[str],
+    cwd: Path,
+    evidence: Path,
+    timeout: float,
+    *,
+    extra_path: str | None = None,
+) -> dict:
     evidence.mkdir(parents=True, exist_ok=False)
     started = time.monotonic()
     result = {
@@ -49,6 +56,8 @@ def run_command(argv: list[str], cwd: Path, evidence: Path, timeout: float) -> d
             # UV_PROJECT_ENVIRONMENT can even select the wrong dependency set.
             for name in ("VIRTUAL_ENV", "UV_PROJECT_ENVIRONMENT"):
                 environment.pop(name, None)
+            if extra_path:
+                environment["PATH"] = extra_path + os.pathsep + environment.get("PATH", "")
             # Adapters run as scripts under interop/, whose module names (checks,
             # report, manifest, ...) must not shadow a converter's dependencies.
             environment["PYTHONSAFEPATH"] = "1"

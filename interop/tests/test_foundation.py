@@ -22,6 +22,7 @@ from dataclasses import replace
 import json
 import os
 from pathlib import Path, PurePosixPath, PureWindowsPath
+import shutil
 import sys
 
 import pytest
@@ -92,11 +93,17 @@ MODEL = {
 def test_committed_manifest_registers_all_converter_projects():
     manifest = load_manifest(ROOT / "interop/manifest.yaml", ROOT)
     # polaris and salesforce are Maven projects with no pyproject.toml.
-    assert set(manifest.converters) == {
+    # unity-catalog keeps its importable Python API in a language subfolder.
+    project_dirs = {
         p.parent.name
         for p in ROOT.glob("*/pyproject.toml")
         if p.parent.name != "interop"
-    } | {"polaris", "salesforce"}
+    } | {
+        p.parent.parent.name
+            for p in ROOT.glob("*/python/pyproject.toml")
+            if p.parent.parent.name != "ossie"
+        }
+    assert set(manifest.converters) == project_dirs | {"polaris", "salesforce"}
     assert sum(a != b for a in manifest.converters for b in manifest.converters) == len(
         manifest.converters
     ) * (len(manifest.converters) - 1)
@@ -477,6 +484,23 @@ def test_missing_toolchain_is_explicit_and_never_satisfies_strict(matrix, monkey
     assert all(case["grade"] == "SKIP" for case in report["cases"])
     assert exit_code(report) == 0
     assert exit_code(report, strict=True) == 1
+
+
+def test_missing_native_unity_catalog_binary_skips_only_that_converter(matrix, monkeypatch):
+    converter, run, _ = matrix
+    original_which = shutil.which
+
+    def which(executable):
+        if executable == "ossie-unity-catalog":
+            return None
+        return original_which(executable)
+
+    monkeypatch.setattr("interop.runner.shutil.which", which)
+    _, report = run([converter("unity-catalog", toolchain="cargo"), converter("beta")])
+    assert report["preparations"]["unity-catalog"]["grade"] == "SKIP"
+    assert "ossie-unity-catalog" in report["preparations"]["unity-catalog"]["reason"]
+    assert report["preparations"]["beta"]["grade"] == "OK"
+    assert exit_code(report) == 0
 
 
 def _uv_stub(tmp_path, monkeypatch, version_text, *, exit_code=0):

@@ -107,9 +107,13 @@ def native_content(path, native_format, output_shape):
                 if native_format == "thoughtspot"
                 else {".aml"}
                 if native_format == "holistics"
+                else {".json"}
+                if native_format == "unity-catalog"
                 else {".yaml", ".yml"}
             )
         )
+        if native_format == "unity-catalog":
+            paths = [p for p in paths if p.name == "bundle.json"]
     else:
         paths = [path] if path.is_file() and path.stat().st_size else []
     if native_format == "omni":
@@ -144,7 +148,16 @@ def native_content(path, native_format, output_shape):
             data = (
                 json.loads(item.read_text(encoding="utf-8"))
                 if native_format
-                in ("atlan", "dbt", "gooddata", "microsoft", "sigma", "wisdom", "salesforce")
+                in (
+                    "atlan",
+                    "dbt",
+                    "gooddata",
+                    "microsoft",
+                    "sigma",
+                    "wisdom",
+                    "salesforce",
+                    "unity-catalog",
+                )
                 else yaml.safe_load(item.read_text(encoding="utf-8"))
             )
             if not isinstance(data, dict):
@@ -305,6 +318,15 @@ def _additional_members(data, native_format):
         return len(
             (data.get("table") or data.get("sql_view") or {}).get("columns") or []
         ) + len((data.get("model") or {}).get("formulas") or [])
+    if native_format == "unity-catalog":
+        # A conversion bundle is one JSON document: table columns and metric-view
+        # measures are the native members.
+        columns = sum(len(table.get("columns") or []) for table in data.get("tables") or [])
+        measures = sum(
+            len((view.get("yaml") or {}).get("measures") or [])
+            for view in data.get("metric_views") or []
+        )
+        return columns + measures
     if native_format == "wisdom":
         return sum(
             sum(
