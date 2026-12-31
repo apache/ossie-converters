@@ -412,9 +412,9 @@ comparing the trees again.
 
 | Outcome | Meaning |
 |---|---|
-| `SAME_ON_TEST_DATA` | Equal results on every test group and on an empty table. Evidence, not proof |
+| `SAME_ON_TEST_DATA` | At least one non-empty group compared successfully and no differences were found |
 | `DIFFERENT` | The results differ, or exactly one side fails. The finding carries the smallest row set found that shows it and both results on it |
-| `NOT_RUN` | The check could not run, with the reason (for example a vendor-only dialect) |
+| `NOT_RUN` | No comparison was possible on non-empty input, with the reason |
 
 The portability step (`Runner.portability_case`) calls
 `check(input_document, returned_document, converter=..., graded=report)` right
@@ -443,8 +443,14 @@ a Sunday four days before New Year's Day to cross both week and year boundaries,
 two timestamps one second apart across midnight, values next to every literal in
 either expression, and an empty table. Each side
 is evaluated on its own: exactly one side failing, or not returning a single row,
-is a difference; both sides failing on the same rows counts as agreeing. A
-counterexample is shrunk greedily until no single row can be dropped.
+is a difference. A counterexample is shrunk greedily until no single row can be dropped.
+
+When both sides fail on the same input, there is no result to compare. If every
+non-empty group fails on both sides, matching results on the empty table alone
+give `NOT_RUN`. A difference on any input, including the empty table, still
+gives `DIFFERENT`. Otherwise the report counts the groups that matched and notes
+shared failures, including a failure on the empty table. Two successful queries
+that return NULL count as a match.
 
 **Date differences.** In top-level `sql`, `DATEDIFF(part, start_date, end_date)`
 counts year, quarter, month, week, day, hour, minute or second boundaries from

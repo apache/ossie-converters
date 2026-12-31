@@ -23,7 +23,7 @@ only flag the rewrite for review: it cannot tell a benign rewrite from a change 
 meaning. This check runs the authored expression and the returned expression in
 DuckDB on the same small edge-case data and compares the results:
 
-* SAME_ON_TEST_DATA  equal results on every test group and on an empty table.
+* SAME_ON_TEST_DATA  at least one non-empty group compared and no differences.
                      This is evidence, not proof: other data can still tell the
                      two expressions apart
 * DIFFERENT          the results differ, or exactly one side fails. The finding
@@ -543,7 +543,7 @@ def _same(left, right):
 
 def _agree(pair):
     """True if both sides give the same result, False if they differ or exactly
-    one side fails, None if both fail (which counts as agreeing, like two NULLs)."""
+    one side fails, None if both fail (no result to compare)."""
     (left, left_error), (right, right_error) = pair
     if left_error or right_error:
         return None if left_error and right_error else False
@@ -657,32 +657,38 @@ def _describe(pair, row_ids):
 
 
 def _one_pass(name, runner, columns, groups):
-    """The verdict: the empty table first, then each group. NOT_RUN only if both
-    sides fail everywhere."""
+    """Keep any difference, but require a comparison on non-empty input for a match."""
     row_ids = []
     pair = runner.pair(row_ids)
-    if _agree(pair) is not False:
+    empty = _agree(pair)
+    empty_note = "; both sides fail on the empty table" if empty is None else ""
+    if empty is not False:
         verdicts = [_agree(runner.pair(group)) for group in groups]
         differing = [
             group for group, verdict in zip(groups, verdicts) if verdict is False
         ]
-        failing = verdicts.count(None)
-        if not differing and failing == len(groups) and _agree(pair) is None:
-            raise NotRunnable(f"both sides fail on all test data: {pair[0][1]}")
         if not differing:
-            note = f"; both sides fail on {failing} of the groups" if failing else ""
-            return Check(
-                name,
-                SAME_ON_TEST_DATA,
-                f"same result on {len(groups)} test groups and an empty table{note}",
-            )
+            failing = verdicts.count(None)
+            if failing == len(groups):
+                if empty is None:
+                    raise NotRunnable(f"both sides fail on all test data: {pair[0][1]}")
+                raise NotRunnable(
+                    "both sides fail on every non-empty group and agree only on the empty table"
+                )
+            count = f"{len(groups) - failing} of {len(groups)}" if failing else str(len(groups))
+            detail = f"same result on {count} test groups"
+            if empty is True:
+                detail += " and an empty table"
+            if failing:
+                detail += f"; both sides fail on {failing} of the groups"
+            return Check(name, SAME_ON_TEST_DATA, detail + empty_note)
         row_ids = _shrink(runner, min(differing, key=len))
         pair = runner.pair(row_ids)
     (left, _), (right, _) = pair
     return Check(
         name,
         DIFFERENT,
-        _describe(pair, row_ids),
+        _describe(pair, row_ids) + empty_note,
         list(columns),
         runner.stored(row_ids),
         left,
