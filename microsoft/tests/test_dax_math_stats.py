@@ -24,6 +24,7 @@ SQLite has the function, the SQL is executed on rows.
 
 import math
 import sqlite3
+from decimal import ROUND_UP, Decimal, localcontext
 
 import pytest
 import sqlglot
@@ -467,3 +468,281 @@ def test_mod_by_a_nonzero_literal_translates_and_matches_dax():
     assert [r[0] for r in connection.execute(f"SELECT {quotient} FROM Orders")] == [
         2, 1, 0, -1, -2,
     ]
+
+
+# --- ROUNDUP of a fixed decimal -------------------------------------------------------
+
+# DAX ROUNDUP rounds away from zero. It is translated only for a fixed decimal (a decimal
+# column, whose value is exact in DECIMAL arithmetic), with a literal number of places from 0
+# to 4. Every other operand is refused, and the reason names the argument. The operand keeps its
+# own scale: the translation truncates it rather than scaling it (see _roundup).
+ROUNDUP_COLUMNS = {
+    "Price": RowColumn("price", None, "number", nullable=False, number="fixed decimal"),
+    "Cost": RowColumn("cost", None, "number", nullable=False, number="fixed decimal"),
+    "Fee": RowColumn("fee", None, "number", number="fixed decimal"),
+    "Qty": RowColumn("qty", None, "number", nullable=False, number="whole number"),
+    "Weight": RowColumn("weight", None, "number", nullable=False),
+    "Code": RowColumn("code", None, "text", nullable=False),
+}
+
+
+@pytest.mark.parametrize(
+    ("dax", "sql"),
+    [
+        (
+            "ROUNDUP([Price], 0)",
+            "CASE WHEN price > TRUNC(price, 0) THEN TRUNC(price, 0) + CAST(1 AS DECIMAL(38, 0)) "
+            "WHEN price < TRUNC(price, 0) THEN TRUNC(price, 0) - CAST(1 AS DECIMAL(38, 0)) "
+            "ELSE TRUNC(price, 0) END",
+        ),
+        (
+            "ROUNDUP([Price], 2)",
+            "CASE WHEN price > TRUNC(price, 2) THEN TRUNC(price, 2) + CAST(0.01 AS DECIMAL(38, 2)) "
+            "WHEN price < TRUNC(price, 2) THEN TRUNC(price, 2) - CAST(0.01 AS DECIMAL(38, 2)) "
+            "ELSE TRUNC(price, 2) END",
+        ),
+        (
+            "ROUNDUP([Price], 4)",
+            "CASE WHEN price > TRUNC(price, 4) "
+            "THEN TRUNC(price, 4) + CAST(0.0001 AS DECIMAL(38, 4)) "
+            "WHEN price < TRUNC(price, 4) "
+            "THEN TRUNC(price, 4) - CAST(0.0001 AS DECIMAL(38, 4)) "
+            "ELSE TRUNC(price, 4) END",
+        ),
+        # The operand appears three times, so a difference needs no parentheses: the
+        # comparison and TRUNC bind it as a whole.
+        (
+            "ROUNDUP([Price] - [Cost], 1)",
+            "CASE WHEN price - cost > TRUNC(price - cost, 1) "
+            "THEN TRUNC(price - cost, 1) + CAST(0.1 AS DECIMAL(38, 1)) "
+            "WHEN price - cost < TRUNC(price - cost, 1) "
+            "THEN TRUNC(price - cost, 1) - CAST(0.1 AS DECIMAL(38, 1)) "
+            "ELSE TRUNC(price - cost, 1) END",
+        ),
+        # A product binds tighter than the comparison around it, so it is not parenthesised.
+        (
+            "ROUNDUP([Price] * 2, 0)",
+            "CASE WHEN price * 2 > TRUNC(price * 2, 0) "
+            "THEN TRUNC(price * 2, 0) + CAST(1 AS DECIMAL(38, 0)) "
+            "WHEN price * 2 < TRUNC(price * 2, 0) "
+            "THEN TRUNC(price * 2, 0) - CAST(1 AS DECIMAL(38, 0)) "
+            "ELSE TRUNC(price * 2, 0) END",
+        ),
+        (
+            "ROUNDUP([Price] * 2, 2)",
+            "CASE WHEN price * 2 > TRUNC(price * 2, 2) "
+            "THEN TRUNC(price * 2, 2) + CAST(0.01 AS DECIMAL(38, 2)) "
+            "WHEN price * 2 < TRUNC(price * 2, 2) "
+            "THEN TRUNC(price * 2, 2) - CAST(0.01 AS DECIMAL(38, 2)) "
+            "ELSE TRUNC(price * 2, 2) END",
+        ),
+    ],
+)
+def test_roundup_of_a_fixed_decimal_is_translated(dax, sql):
+    translated, reason = translate_column(dax, "Orders", ROUNDUP_COLUMNS)
+    assert reason is None, reason
+    assert translated == sql
+    _parses_everywhere(translated)
+
+
+@pytest.mark.parametrize(
+    ("dax", "rows", "expected"),
+    [
+        # Away from zero: 2.5 -> 3, -1.5 -> -2, 0.25 -> 1, -0.25 -> -1, and 0 stays 0.
+        ("ROUNDUP([Price], 0)", [(2.5, 0), (-1.5, 0), (0.25, 0), (-0.25, 0), (0.0, 0)],
+         [3, -2, 1, -1, 0]),
+        # 0.125 -> 0.13 and -0.125 -> -0.13: the rounding is away from zero, not toward +inf.
+        ("ROUNDUP([Price], 2)", [(1.25, 0), (-1.25, 0), (0.125, 0), (-0.125, 0)],
+         [1.25, -1.25, 0.13, -0.13]),
+        # The sign of the difference decides the branch: 1.0 - 2.25 = -1.25 -> -1.3, and the
+        # other way round 1.25 -> 1.3. A missing pair of brackets gives 0 - 1.0 - 2.25 instead.
+        ("ROUNDUP([Price] - [Cost], 1)", [(1.0, 2.25), (2.25, 1.0)], [-1.3, 1.3]),
+        ("ROUNDUP([Price] * 2, 0)", [(-1.5, 0), (1.5, 0)], [-3, 3]),
+        ("ROUNDUP([Price] * 2, 1)", [(-0.75, 0), (0.25, 0)], [-1.5, 0.5]),
+    ],
+)
+def test_roundup_of_a_fixed_decimal_matches_dax_on_exact_values(dax, rows, expected):
+    # Run on DuckDB with DECIMAL(18, 4) columns, as a fixed decimal is: TRUNC takes the places
+    # as a second argument, which SQLite's one-argument TRUNC does not.
+    duckdb = pytest.importorskip(
+        "duckdb", reason="duckdb is not a converter dependency; runs where it is installed"
+    )
+    sql, reason = translate_column(dax, "Orders", ROUNDUP_COLUMNS)
+    assert reason is None, reason
+    connection = duckdb.connect()
+    connection.execute("CREATE TABLE Orders (price DECIMAL(18, 4), cost DECIMAL(18, 4))")
+    connection.executemany(
+        "INSERT INTO Orders VALUES (?, ?)", [(Decimal(str(p)), Decimal(str(c))) for p, c in rows]
+    )
+    got = [r[0] for r in connection.execute(f"SELECT {sql} FROM Orders").fetchall()]
+    assert got == [Decimal(str(e)) for e in expected]
+
+
+# The first value is the DECIMAL(18, 4) overflow edge: scaled by 10000 it needs 19 digits, which
+# DuckDB's DECIMAL(18) product overflowed. The values from 900719925474.0993 on are above 2^53
+# once scaled for some d in 0 to 4; a translation that divides or multiplies in DOUBLE returns a
+# neighbouring double for them, so they stay as the boundary.
+ROUNDUP_FIXED_VALUES = [
+    "10000000000.0001", "-10000000000.0001", "99999999999999.9999", "-99999999999999.9999",
+    "0.0001", "-0.0001", "2.5", "-2.5", "1.1", "-1.1", "0", "7",
+    "900719925474.0992", "900719925474.0993", "-900719925474.0993",
+    "94438549498426.8253", "-94070717424837.8645", "-36380235550547.3134", "-6878961806309.3421",
+]
+
+
+@pytest.mark.parametrize("digits", [0, 1, 2, 3, 4])
+def test_roundup_of_a_fixed_decimal_executes_to_python_round_up_on_duckdb(digits):
+    duckdb = pytest.importorskip(
+        "duckdb", reason="duckdb is not a converter dependency; runs where it is installed"
+    )
+    sql, reason = translate_column(f"ROUNDUP([Price], {digits})", "Orders", ROUNDUP_COLUMNS)
+    assert reason is None, reason
+    connection = duckdb.connect()
+    connection.execute(
+        "CREATE TABLE Orders (id INTEGER, price DECIMAL(18, 4), cost DECIMAL(18, 4))"
+    )
+    connection.executemany(
+        "INSERT INTO Orders VALUES (?, ?, 0)",
+        [(i, Decimal(v)) for i, v in enumerate(ROUNDUP_FIXED_VALUES)],
+    )
+    rows = connection.execute(f"SELECT {sql} FROM Orders ORDER BY id").fetchall()
+    quantum = Decimal(1).scaleb(-digits)
+    expected = [Decimal(v).quantize(quantum, rounding=ROUND_UP) for v in ROUNDUP_FIXED_VALUES]
+    assert [r[0] for r in rows] == expected
+
+
+# Operands with more places than DAX's four: the old translation cast them to DECIMAL(38, 4)
+# first and lost the fifth place (DECIMAL(18, 5) 1.00001 gave 1.00 at two places and 1.0000 at
+# four). Each scale gets its own column, DECIMAL(38, s), so the width is the widest a fixed
+# decimal has. The values are the smallest step, a step above a whole number, a step above a
+# multiple of 10 ** -d, and the overflow edge at a wider scale; each is checked at d = 0 to 4.
+ROUNDUP_WIDE_SCALES = [5, 6, 7, 8, 9, 10, 38]
+
+
+def _roundup_wide_values(scale):
+    # Built in a wide context: the largest value of a DECIMAL(38, scale) has 38 digits.
+    with localcontext() as ctx:
+        ctx.prec = 80
+        step = Decimal(1).scaleb(-scale)
+        top = Decimal("9" * (38 - scale) + ("." + "9" * scale if scale else ""))
+        values = [
+            Decimal(0), step, -step, 1 + step, -(1 + step), Decimal("1.0001") + step,
+            Decimal("2.5") + step, Decimal("-2.5") - step, Decimal(10**10) + step,
+            Decimal(-(10**10)) - step, Decimal("0.00001") * 3, Decimal("-0.00001") * 3,
+            top, -top,
+        ]
+        fits = Decimal(10) ** (38 - scale)
+        return [v.quantize(step) for v in values if abs(v) < fits]
+
+
+@pytest.mark.parametrize("scale", ROUNDUP_WIDE_SCALES)
+@pytest.mark.parametrize("digits", [0, 1, 2, 3, 4])
+def test_roundup_of_a_wide_scale_executes_to_python_round_up_on_duckdb(scale, digits):
+    duckdb = pytest.importorskip(
+        "duckdb", reason="duckdb is not a converter dependency; runs where it is installed"
+    )
+    sql, reason = translate_column(f"ROUNDUP([Price], {digits})", "Orders", ROUNDUP_COLUMNS)
+    assert reason is None, reason
+    values = _roundup_wide_values(scale)
+    connection = duckdb.connect()
+    connection.execute(f"CREATE TABLE Orders (id INTEGER, price DECIMAL(38, {scale}))")
+    connection.executemany(
+        "INSERT INTO Orders VALUES (?, ?)", [(i, v) for i, v in enumerate(values + [None])]
+    )
+    rows = connection.execute(f"SELECT {sql} FROM Orders ORDER BY id").fetchall()
+    with localcontext() as ctx:
+        ctx.prec = 80
+        quantum = Decimal(1).scaleb(-digits)
+        expected = [v.quantize(quantum, rounding=ROUND_UP) for v in values] + [None]
+    assert [r[0] for r in rows] == expected
+
+
+def test_roundup_of_the_decimal_18_4_overflow_edge_executes_on_duckdb():
+    # 10000000000.0001 is DECIMAL(18, 4) and needs 19 digits once scaled by 10000: it overflowed
+    # the scaled product before the operand was cast, and must stay exact at every place count.
+    duckdb = pytest.importorskip(
+        "duckdb", reason="duckdb is not a converter dependency; runs where it is installed"
+    )
+    connection = duckdb.connect()
+    connection.execute(
+        "CREATE TABLE Orders (id INTEGER, price DECIMAL(18, 4), cost DECIMAL(18, 4))"
+    )
+    edge = Decimal("10000000000.0001")
+    connection.executemany(
+        "INSERT INTO Orders VALUES (?, ?, 0)", [(0, edge), (1, -edge)]
+    )
+    for digits in range(5):
+        sql, reason = translate_column(f"ROUNDUP([Price], {digits})", "Orders", ROUNDUP_COLUMNS)
+        assert reason is None, reason
+        quantum = Decimal(1).scaleb(-digits)
+        expected = [edge.quantize(quantum, rounding=ROUND_UP),
+                    (-edge).quantize(quantum, rounding=ROUND_UP)]
+        rows = connection.execute(f"SELECT {sql} FROM Orders ORDER BY id").fetchall()
+        assert [r[0] for r in rows] == expected
+
+
+_ROUNDUP_FIXED = (
+    "ROUNDUP is translated only for a fixed decimal (a decimal column, or an expression typed as "
+    "one): the reference does not settle how a double is rounded (x * 100 in binary floating point "
+    "gives 110.00000000000001 for 1.1)"
+)
+_ROUNDUP_DIGITS = (
+    "ROUNDUP is translated only with an integer literal number of decimal places from 0 to 4 "
+    "(a fixed decimal has four)"
+)
+
+
+@pytest.mark.parametrize(
+    ("dax", "reason"),
+    [
+        # Whole numbers and doubles are refused: the operand must be a fixed decimal.
+        ("ROUNDUP([Qty], 0)", _ROUNDUP_FIXED),
+        ("ROUNDUP([Weight], 0)", _ROUNDUP_FIXED),
+        ("ROUNDUP([Price] / 3, 2)", _ROUNDUP_FIXED),
+        ("ROUNDUP(1.1, 0)", _ROUNDUP_FIXED),
+        # A text operand is refused by the arithmetic rule the other functions share.
+        ("ROUNDUP([Code], 0)", "arithmetic or comparison on a text value is a later tier"),
+        # A value that may be BLANK is refused by the rule every math function has.
+        (
+            "ROUNDUP([Fee], 0)",
+            "ROUNDUP of a value that may be BLANK: its BLANK behaviour is not documented (wrap the "
+            "argument in COALESCE(x, 0) to translate it)",
+        ),
+        # The places must be a literal from 0 to 4: a negative, fractional, larger or computed
+        # count is refused with the reason that names it.
+        ("ROUNDUP([Price], -1)", _ROUNDUP_DIGITS),
+        ("ROUNDUP([Price], 0.5)", _ROUNDUP_DIGITS),
+        ("ROUNDUP([Price], 5)", _ROUNDUP_DIGITS),
+        ("ROUNDUP([Price], [Qty])", _ROUNDUP_DIGITS),
+        ("ROUNDUP([Price])", "ROUNDUP takes 2 argument(s)"),
+    ],
+)
+def test_roundup_refusals_carry_a_reason(dax, reason):
+    sql, why = translate_column(dax, "Orders", ROUNDUP_COLUMNS)
+    assert sql is None
+    assert why == reason
+
+
+def test_roundup_of_an_aggregate_is_refused_in_a_measure():
+    # A measure's aggregate carries no declared type here, so it is not a fixed decimal.
+    sql, reason = translate_measure("ROUNDUP(COALESCE(SUM('Sales'[Amount]), 0), 0)", resolve)
+    assert sql is None
+    assert reason == _ROUNDUP_FIXED
+
+
+def test_roundup_result_is_not_a_fixed_decimal_so_a_decimal_column_refuses_it():
+    # ROUNDUP returns a decimal number (a double in DAX), so a column declared decimal would
+    # convert it on storing: that conversion is not translated. Undeclared, it is translated.
+    declared, reason = translate_column(
+        "ROUNDUP([Price], 2)", "Orders", ROUNDUP_COLUMNS, "number", "fixed decimal"
+    )
+    assert declared is None
+    assert reason == (
+        "the column is declared as a fixed decimal and its expression is not known to be one: DAX "
+        "converts the value to the declared type, which is not translated"
+    )
+    undeclared, reason = translate_column(
+        "ROUNDUP([Price], 2)", "Orders", ROUNDUP_COLUMNS, "number", None
+    )
+    assert reason is None, reason
+    assert undeclared.startswith("CASE WHEN price > TRUNC(price, 2)")
