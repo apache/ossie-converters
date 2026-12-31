@@ -310,7 +310,9 @@ Following MetricFlow's precedence rules, modern time spines take precedence over
 legacy entries of the same granularity, and the first legacy entry is retained
 for each remaining granularity. Legacy relation names use MetricFlow's native
 relation parsing rules. Unsupported active legacy relation names raise a parsing
-error. On export, normalized time spines are written to
+error. In that case, `msi-to-ossie` reports the zero-based entry index and the
+expected location format (`schema.table` or `db.schema.table`) and exits without
+writing the output file. On export, normalized time spines are written to
 `project_configuration.time_spines`, not the deprecated field.
 
 **Ossie → MSI** reconstructs a best-effort MSI manifest from Ossie's simpler schema. Nothing is dropped for supported inputs apart from the `nonportable_extensions` noted below, but Ossie carries less structural information than MSI, so the converter makes the following choices:

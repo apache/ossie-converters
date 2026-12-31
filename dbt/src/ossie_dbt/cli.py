@@ -33,7 +33,7 @@ from pydantic import ValidationError
 from ossie import OssieDialect, OssieSemanticModel
 from ossie._loading import UniqueKeyLoader
 from ossie_dbt.converter_issues import ConverterIssue, ConverterIssueType
-from ossie_dbt.msi_to_ossie import MSIToOssieConverter
+from ossie_dbt.msi_to_ossie import InvalidTimeSpineLocationError, MSIToOssieConverter
 from ossie_dbt.ossie_to_msi import OssieToMSIConverter
 
 from metricflow_semantics.model.dbt_manifest_parser import parse_manifest_from_dbt_generated_manifest
@@ -146,7 +146,15 @@ def _cmd_msi_to_ossie(args: argparse.Namespace) -> None:
     output_path = Path(args.output)
 
     manifest = parse_manifest_from_dbt_generated_manifest(input_path.read_text(encoding="utf-8-sig"))
-    result = MSIToOssieConverter().convert(manifest, ossie_model_name=args.model_name)
+    try:
+        result = MSIToOssieConverter().convert(manifest, ossie_model_name=args.model_name)
+    except InvalidTimeSpineLocationError as exc:
+        print(
+            f"Error: {input_path}: project_configuration.time_spine_table_configurations[{exc.index}].location: "
+            "expected schema.table or db.schema.table",
+            file=sys.stderr,
+        )
+        raise SystemExit(1) from exc
 
     _print_issues(result.issues)
 

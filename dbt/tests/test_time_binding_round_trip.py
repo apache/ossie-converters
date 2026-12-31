@@ -19,6 +19,7 @@
 
 import copy
 import json
+import sys
 from typing import Any, Dict, List, Optional
 
 import pytest
@@ -26,6 +27,7 @@ import yaml
 from metricflow_semantics.model.dbt_manifest_parser import parse_manifest_from_dbt_generated_manifest
 from metricflow_semantics.time.time_spine_source import TimeSpineSource
 from ossie import OssieNonportableExtension, OssieSemanticModel, OssieVendor
+from ossie_dbt import cli
 from ossie_dbt.converter_issues import ConverterIssueType
 from ossie_dbt.msi_to_ossie import MSIToOssieConverter
 from ossie_dbt.ossie_to_msi import OssieToMSIConverter
@@ -359,6 +361,67 @@ class TestLegacyTimeSpineRoundTrip:
             MSIToOssieConverter().convert(original)
 
         assert str(native_error.value) == str(converter_error.value)
+
+    @pytest.fixture
+    def import_paths(self, tmp_path, monkeypatch):
+        source = tmp_path / "manifest.json"
+        output = tmp_path / "model.yaml"
+        monkeypatch.setattr(sys, "argv", ["ossie-dbt", "msi-to-ossie", "-i", str(source), "-o", str(output)])
+        return source, output
+
+    @pytest.mark.parametrize("location", ["calendar", "", "a.b.c.d", '"my.schema"."my.calendar"'])
+    def test_cli_reports_active_legacy_location(self, import_paths, capsys, location):
+        manifest = self._manifest_with_legacy([self._legacy_spine(location)])
+        source, output = import_paths
+        source.write_text(json.dumps(manifest), encoding="utf-8")
+
+        with pytest.raises(SystemExit) as error:
+            cli.main()
+
+        assert error.value.code == 1
+        captured = capsys.readouterr()
+        assert not captured.out
+        assert captured.err == (
+            f"Error: {source}: project_configuration.time_spine_table_configurations[0].location: "
+            "expected schema.table or db.schema.table\n"
+        )
+        assert not output.exists()
+
+    def test_cli_counts_shadowed_entries_and_recovers_after_correction(self, import_paths, capsys):
+        legacy = [
+            self._legacy_spine("ignored"),
+            self._legacy_spine("scott.hours", "ts", "hour"),
+            self._legacy_spine("ignored", "ts", "hour"),
+            self._legacy_spine("bad", "ts", "minute"),
+        ]
+        manifest = self._manifest_with_legacy(legacy, modern=[SPINE])
+        source, output = import_paths
+        source.write_text(json.dumps(manifest), encoding="utf-8")
+        output.write_text("previous output", encoding="utf-8")
+
+        with pytest.raises(SystemExit) as error:
+            cli.main()
+
+        assert error.value.code == 1
+        assert "time_spine_table_configurations[3].location" in capsys.readouterr().err
+        assert output.read_text(encoding="utf-8") == "previous output"
+
+        legacy[3]["location"] = "warehouse.scott.minutes"
+        source.write_text(json.dumps(manifest), encoding="utf-8")
+        cli.main()
+        model = yaml.safe_load(output.read_text(encoding="utf-8"))
+        spines = next(e["data"]["time_spines"] for e in model["nonportable_extensions"] if "time_spines" in e["data"])
+        assert [s["node_relation"]["alias"] for s in spines] == ["calendar", "hours", "minutes"]
+
+    def test_cli_does_not_relabel_unrelated_runtime_errors(self, import_paths, monkeypatch):
+        def fail(*args, **kwargs):
+            raise RuntimeError("unrelated conversion failure")
+
+        source, _ = import_paths
+        source.write_text(json.dumps(self._manifest_with_legacy([self._legacy_spine()])), encoding="utf-8")
+        monkeypatch.setattr(MSIToOssieConverter, "convert", fail)
+        with pytest.raises(RuntimeError, match="unrelated conversion failure"):
+            cli.main()
 
     def test_repeated_round_trip_is_stable(self):
         manifest = self._manifest_with_legacy(

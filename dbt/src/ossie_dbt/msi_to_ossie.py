@@ -189,6 +189,12 @@ class AmbiguousDerivedReferenceError(Exception):
     """
 
 
+class InvalidTimeSpineLocationError(RuntimeError):
+    """Keep MetricFlow's error message and the index in the original legacy list."""
+
+    index: int
+
+
 class MSIToOssieConverter:
     """Converts an MSI SemanticManifest into an Ossie Document.
 
@@ -640,13 +646,20 @@ class MSIToOssieConverter:
             project_configuration, "time_spine_table_configurations", None
         ) or []
 
-        for legacy in legacy_spines:
+        for index, legacy in enumerate(legacy_spines):
             if legacy.grain in configured_grains:
                 continue
 
+            try:
+                relation = PydanticNodeRelation.from_string(legacy.location)
+            except RuntimeError as exc:
+                error = InvalidTimeSpineLocationError(str(exc))
+                error.index = index
+                raise error from exc
+
             spines.append(
                 PydanticTimeSpine(
-                    node_relation=PydanticNodeRelation.from_string(legacy.location),
+                    node_relation=relation,
                     primary_column=PydanticTimeSpinePrimaryColumn(
                         name=legacy.column_name,
                         time_granularity=legacy.grain,
