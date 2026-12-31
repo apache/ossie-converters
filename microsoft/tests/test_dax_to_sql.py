@@ -969,4 +969,6 @@ def test_averagea_over_a_number_translates_whatever_the_model_declares(bim, null
                 column["isNullable"] = nullable
     document = build_ossie_document(model, translate_dax=True)
     metric = _metric(document, "Average Amount")
-    assert _sql(metric) == "AVG(Sales.Amount)"
+    # A measure that reads only its own table is a metric of that dataset, with single-part
+    # field names (#456), so the expression is AVG(Amount), not AVG(Sales.Amount).
+    assert _sql(metric) == "AVG(Amount)"
