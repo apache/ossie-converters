@@ -24,6 +24,7 @@ SQLite has the function, the SQL is executed on rows.
 
 import math
 import sqlite3
+from decimal import ROUND_UP, Decimal
 
 import pytest
 import sqlglot
@@ -490,21 +491,23 @@ ROUNDUP_COLUMNS = {
         ("ROUNDUP([Price], 0)", "CASE WHEN price < 0 THEN -CEIL(0 - price) ELSE CEIL(price) END"),
         (
             "ROUNDUP([Price], 2)",
-            "(CASE WHEN price < 0 THEN -CEIL((0 - price) * 100) ELSE CEIL(price * 100) END) / 100",
+            "(CASE WHEN price < 0 THEN -CEIL((0 - CAST(price AS DECIMAL(38, 4))) * 100) "
+            "ELSE CEIL(CAST(price AS DECIMAL(38, 4)) * 100) END) / 100",
         ),
-        # A difference is parenthesised where the operator needs it: 0 - (a - b), (a - b) * 10.
+        # The operand is cast whole, so a difference needs no parentheses inside the cast.
         (
             "ROUNDUP([Price] - [Cost], 1)",
-            "(CASE WHEN price - cost < 0 THEN -CEIL((0 - (price - cost)) * 10) "
-            "ELSE CEIL((price - cost) * 10) END) / 10",
+            "(CASE WHEN price - cost < 0 "
+            "THEN -CEIL((0 - CAST(price - cost AS DECIMAL(38, 4))) * 10) "
+            "ELSE CEIL(CAST(price - cost AS DECIMAL(38, 4)) * 10) END) / 10",
         ),
         # A product binds tighter than the operators around it, so it is not parenthesised.
         ("ROUNDUP([Price] * 2, 0)", "CASE WHEN price * 2 < 0 THEN -CEIL(0 - price * 2) "
                                     "ELSE CEIL(price * 2) END"),
         (
             "ROUNDUP([Price] * 2, 2)",
-            "(CASE WHEN price * 2 < 0 THEN -CEIL((0 - price * 2) * 100) "
-            "ELSE CEIL(price * 2 * 100) END) / 100",
+            "(CASE WHEN price * 2 < 0 THEN -CEIL((0 - CAST(price * 2 AS DECIMAL(38, 4))) * 100) "
+            "ELSE CEIL(CAST(price * 2 AS DECIMAL(38, 4)) * 100) END) / 100",
         ),
     ],
 )
@@ -540,6 +543,37 @@ def test_roundup_of_a_fixed_decimal_matches_dax_on_exact_values(dax, rows, expec
     connection.execute("CREATE TABLE Orders (price REAL, cost REAL)")
     connection.executemany("INSERT INTO Orders VALUES (?, ?)", rows)
     assert [r[0] for r in connection.execute(f"SELECT {sql} FROM Orders")] == expected
+
+
+# A DECIMAL(18, 4) value: 10000000000.0001 scaled by 10000 overflowed DuckDB's DECIMAL(18) before
+# the operand was cast to DECIMAL(38, 4), so the probe value is the first one here.
+ROUNDUP_FIXED_VALUES = [
+    "10000000000.0001", "-10000000000.0001", "99999999999999.9999", "-99999999999999.9999",
+    "0.0001", "-0.0001", "2.5", "-2.5", "1.1", "-1.1", "0", "7",
+]
+
+
+@pytest.mark.parametrize("digits", [0, 1, 2, 3, 4])
+def test_roundup_of_a_fixed_decimal_executes_to_python_round_up_on_duckdb(digits):
+    duckdb = pytest.importorskip(
+        "duckdb", reason="duckdb is not a converter dependency; runs where it is installed"
+    )
+    sql, reason = translate_column(f"ROUNDUP([Price], {digits})", "Orders", ROUNDUP_COLUMNS)
+    assert reason is None, reason
+    connection = duckdb.connect()
+    connection.execute(
+        "CREATE TABLE Orders (id INTEGER, price DECIMAL(18, 4), cost DECIMAL(18, 4))"
+    )
+    connection.executemany(
+        "INSERT INTO Orders VALUES (?, ?, 0)",
+        [(i, Decimal(v)) for i, v in enumerate(ROUNDUP_FIXED_VALUES)],
+    )
+    rows = connection.execute(f"SELECT {sql} FROM Orders ORDER BY id").fetchall()
+    quantum = Decimal(1).scaleb(-digits)
+    expected = [
+        float(Decimal(v).quantize(quantum, rounding=ROUND_UP)) for v in ROUNDUP_FIXED_VALUES
+    ]
+    assert [r[0] for r in rows] == expected
 
 
 _ROUNDUP_FIXED = (

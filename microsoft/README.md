@@ -789,8 +789,9 @@ stays DAX. `ROUND(x, d)` is translated as is, since DAX and the spec both round 
 away from zero, for a literal `d` of at least 0 (the spec defines `d` as decimal places;
 DAX also accepts a negative `d`). `ROUNDUP(x, d)` is translated for a fixed decimal `x` (a
 `decimal` column) and a literal `d` from 0 to 4, as `CEIL` of the scaled value with a `CASE` for
-the sign: `ROUNDUP([Price], 2)` -> `(CASE WHEN price < 0 THEN -CEIL((0 - price) * 100) ELSE
-CEIL(price * 100) END) / 100`. A whole number or a double is refused, since the reference does
+the sign: `ROUNDUP([Price], 2)` -> `(CASE WHEN price < 0 THEN -CEIL((0 - CAST(price AS DECIMAL(38, 4)))
+* 100) ELSE CEIL(CAST(price AS DECIMAL(38, 4)) * 100) END) / 100`, the operand cast to
+`DECIMAL(38, 4)` so that scaling a `DECIMAL(18, 4)` value does not overflow. A whole number or a double is refused, since the reference does
 not settle how DAX rounds a double. `SUBSTITUTE` and `EXACT` are not translated:
 both are case-sensitive in DAX, and whether `REPLACE` or a text comparison is depends on
 the engine's collation, which the spec does not fix.
