@@ -17,12 +17,11 @@
 
 """Payloads match Unity Catalog OSS v0.8.0 OpenAPI schemas."""
 
-from ossie_unity_catalog import ConvertOptions, convert_ossie_to_unity_catalog
-from ossie_unity_catalog.validate import load_openapi, validate_bundle
+from ossie_unity_catalog import ConvertOptions, convert_ossie_to_unity_catalog, validate_bundle
 
 
-def test_retail_bundle_matches_openapi(retail_model, openapi_path):
+def test_retail_bundle_matches_openapi(retail_model):
     bundle = convert_ossie_to_unity_catalog(
         retail_model, options=ConvertOptions(storage_location="file:///tmp/ossie")
     ).value
-    validate_bundle(bundle, load_openapi(openapi_path))
+    validate_bundle(bundle)

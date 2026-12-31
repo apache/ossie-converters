@@ -38,7 +38,7 @@ releases those APIs.
 Ossie semantic model
          │
          ▼
-ossie_unity_catalog.convert
+Rust converter library
          │
          ▼
 catalog payloads
@@ -47,6 +47,11 @@ catalogs, schemas, tables, METRIC_VIEW YAML
          ▼
 offline bundle  or  REST deploy
 ```
+
+The Rust crate is the single converter implementation. The Python package and
+both CLIs call that library for parsing, conversion, validation, serialization,
+and deployment. Python translates arguments, results, warnings, and errors, and
+handles CLI presentation.
 
 ## Mapping
 
@@ -68,23 +73,21 @@ offline bundle  or  REST deploy
 | Query compiler / wide-table SQL | Not in this package | `databricks/` |
 | Domains, pages, snippets, Turtle | Not in `v0.8.0` | Unity Ontology |
 
-## Dual-language layout
+## Layout
 
-Python stays the reference implementation. Rust implements the same conversion
-contract. Both languages read one fixture suite. The Rust crate is
-self-contained in `unity-catalog/rust/`.
+The Rust crate is self-contained in `unity-catalog/rust/`. The Python package is
+a PyO3/maturin binding over that crate.
 
 ```text
 unity-catalog/
 ├── README.md
-├── python/          # pyproject.toml, src/, tests/, uv.lock
+├── python/          # pyproject.toml, thin binding, tests/, uv.lock
 ├── rust/            # Cargo.toml, Cargo.lock, src/, tests/
 └── fixtures/        # shared inputs and case descriptors
 ```
 
-Parity means both CLIs, given the same fixture and flags, produce the same exit
-code, the same output file tree, and canonically equal JSON and YAML.
-`unity-catalog/python/tests/test_parity.py` runs that comparison.
+`unity-catalog/rust/tests/fixtures.rs` runs every case in `fixtures/cases.yaml`
+against the Rust CLI.
 
 ## Setup
 
@@ -92,8 +95,9 @@ code, the same output file tree, and canonically equal JSON and YAML.
 git submodule update --init
 cd unity-catalog/python
 uv sync
-cargo build --manifest-path ../rust/Cargo.toml --locked
 ```
+
+Building the package compiles the Rust crate. A Rust toolchain is required.
 
 ## Convert offline
 
@@ -207,11 +211,11 @@ round-trip unchanged.
 
 `tests/test_spec_round_trip.py` converts every semantic model in this
 repository that currently passes the pinned `ossie/validation/validate.py`
-check, reverses the bundle with both the Python and Rust converters in
-governed and unpacked mode, and runs `validate.py` again on each restored
-document. Unpacked reverse of the shared fixtures also checks that dataset
-sources and expressions round-trip. CI fails if either port emits an Ossie
-document the pinned spec rejects.
+check, reverses the bundle through the Python binding in governed and unpacked
+mode, and runs `validate.py` again on each restored document. Unpacked reverse
+of the shared fixtures also checks that dataset sources and expressions
+round-trip. CI fails if the converter emits an Ossie document the pinned spec
+rejects.
 
 ```bash
 uv run ossie-unity-catalog to-unity-catalog \
@@ -246,10 +250,12 @@ unpacked = convert_unity_catalog_to_ossie(bundle, source_mode="unpacked").value
 uv run ruff check
 uv run ruff format --check
 uv run pytest
+cargo fmt --manifest-path ../rust/Cargo.toml --check
+cargo clippy --manifest-path ../rust/Cargo.toml --all-targets --locked -- -D warnings
 cargo test --manifest-path ../rust/Cargo.toml --locked
 ```
 
 The suite converts the shared fixtures in `unity-catalog/fixtures/`, round-trips
 Ossie → Unity Catalog → Ossie, and validates payloads against the vendored
-Unity Catalog OSS `v0.8.0` `api/all.yaml`. `tests/test_parity.py` and
-`rust/tests/parity.rs` compare both CLIs on every case in `fixtures/cases.yaml`.
+Unity Catalog OSS `v0.8.0` `api/all.yaml`. Conversion validates those payloads
+in the shared Rust export path.

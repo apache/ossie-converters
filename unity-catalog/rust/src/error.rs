@@ -17,6 +17,8 @@
 
 use std::fmt;
 
+use serde_json::Value;
+
 #[derive(Debug)]
 pub struct ConversionError(pub String);
 
@@ -33,6 +35,58 @@ impl From<std::io::Error> for ConversionError {
         Self(value.to_string())
     }
 }
+
+impl From<UnityCatalogApiError> for ConversionError {
+    fn from(value: UnityCatalogApiError) -> Self {
+        Self(value.to_string())
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct UnityCatalogApiError {
+    pub status: u16,
+    pub error_code: String,
+    pub message: String,
+}
+
+impl UnityCatalogApiError {
+    pub fn new(status: u16, error_code: impl Into<String>, message: impl Into<String>) -> Self {
+        Self {
+            status,
+            error_code: error_code.into(),
+            message: message.into(),
+        }
+    }
+
+    pub fn from_response(status: u16, raw: &[u8]) -> Self {
+        let parsed = serde_json::from_slice::<Value>(raw).ok();
+        let error_code = parsed
+            .as_ref()
+            .and_then(|body| body.get("error_code"))
+            .and_then(Value::as_str)
+            .unwrap_or("UNKNOWN")
+            .to_string();
+        let message = parsed
+            .as_ref()
+            .and_then(|body| body.get("message"))
+            .and_then(Value::as_str)
+            .map(str::to_string)
+            .unwrap_or_else(|| String::from_utf8_lossy(raw).into_owned());
+        Self {
+            status,
+            error_code,
+            message,
+        }
+    }
+}
+
+impl fmt::Display for UnityCatalogApiError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} {}: {}", self.status, self.error_code, self.message)
+    }
+}
+
+impl std::error::Error for UnityCatalogApiError {}
 
 #[derive(Debug, Clone)]
 pub struct Warning {

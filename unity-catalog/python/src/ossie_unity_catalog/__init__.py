@@ -17,11 +17,15 @@
 
 """Apache Ossie converter for Unity Catalog Open Source."""
 
+from __future__ import annotations
+
+import json
+from collections.abc import Mapping
+from pathlib import Path
+from typing import Any
+
+from ossie_unity_catalog import _ossie_unity_catalog as native
 from ossie_unity_catalog.client import UnityCatalogClient, deploy_bundle
-from ossie_unity_catalog.convert import (
-    convert_ossie_to_unity_catalog,
-    convert_unity_catalog_to_ossie,
-)
 from ossie_unity_catalog.errors import (
     ConversionError,
     ConversionWarning,
@@ -29,7 +33,9 @@ from ossie_unity_catalog.errors import (
     UnityCatalogApiError,
 )
 from ossie_unity_catalog.options import ConvertOptions
-from ossie_unity_catalog.reverse import DEFAULT_SOURCE_MODE, SOURCE_MODES
+
+SOURCE_MODES = ("governed", "unpacked")
+DEFAULT_SOURCE_MODE = "governed"
 
 __all__ = [
     "ConversionError",
@@ -44,3 +50,86 @@ __all__ = [
     "convert_unity_catalog_to_ossie",
     "deploy_bundle",
 ]
+
+
+def convert_ossie_to_unity_catalog(
+    source: str | Path | Mapping[str, Any],
+    *,
+    options: ConvertOptions | None = None,
+) -> Result[dict[str, Any]]:
+    """Convert an Ossie semantic model into a deterministic Unity Catalog bundle."""
+    resolved = options or ConvertOptions()
+    kind, payload = encode_source(source)
+    try:
+        raw = native.to_unity_catalog(
+            payload,
+            catalog=resolved.catalog,
+            schema=resolved.schema,
+            storage_location=resolved.storage_location,
+            include_dataset_tables=resolved.include_dataset_tables,
+            source_kind=kind,
+        )
+    except native.ConversionError as error:
+        raise ConversionError(str(error)) from error
+    return result_from_json(raw)
+
+
+def convert_unity_catalog_to_ossie(
+    source: str | Path | Mapping[str, Any],
+    *,
+    source_mode: str = DEFAULT_SOURCE_MODE,
+) -> Result[dict[str, Any]]:
+    """Convert a Unity Catalog bundle back to Ossie."""
+    kind, payload = encode_source(source)
+    try:
+        raw = native.from_unity_catalog(payload, source_mode=source_mode, source_kind=kind)
+    except native.ConversionError as error:
+        raise ConversionError(str(error)) from error
+    return result_from_json(raw)
+
+
+def encode_source(source: str | Path | Mapping[str, Any]) -> tuple[str, Any]:
+    if isinstance(source, Mapping):
+        return "json", json.dumps(source)
+    path = Path(source)
+    if path.exists():
+        return "path", str(path)
+    return "text", str(source)
+
+
+def result_from_json(raw: str) -> Result[dict[str, Any]]:
+    payload = json.loads(raw)
+    warnings = [
+        ConversionWarning(item["code"], item["message"], item.get("path") or "")
+        for item in payload.get("warnings") or []
+    ]
+    return Result(payload["value"], warnings)
+
+
+def dump_yaml(value: Mapping[str, Any] | list[Any]) -> str:
+    """Serialize a mapping with the converter's deterministic YAML emitter."""
+    try:
+        return native.dump_yaml_json(json.dumps(value))
+    except native.ConversionError as error:
+        raise ConversionError(str(error)) from error
+
+
+def write_bundle(bundle: Mapping[str, Any], output: Path) -> None:
+    try:
+        native.write_bundle_dir(json.dumps(bundle), str(output))
+    except native.ConversionError as error:
+        raise ConversionError(str(error)) from error
+
+
+def read_bundle(path: Path) -> dict[str, Any]:
+    try:
+        return json.loads(native.read_bundle_json(str(path)))
+    except native.ConversionError as error:
+        raise ConversionError(str(error)) from error
+
+
+def validate_bundle(bundle: Mapping[str, Any]) -> None:
+    try:
+        native.validate_bundle_json(json.dumps(bundle))
+    except native.ConversionError as error:
+        raise ConversionError(str(error)) from error

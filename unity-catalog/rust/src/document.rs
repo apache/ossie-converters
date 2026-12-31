@@ -30,7 +30,11 @@ pub struct OssieDocument {
 
 pub fn load_document(path: &Path) -> Result<Value, ConversionError> {
     let text = std::fs::read_to_string(path)?;
-    let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
+    load_document_text(&text)
+}
+
+pub fn load_document_text(text: &str) -> Result<Value, ConversionError> {
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let value: Value = if text.trim_start().starts_with('{') {
         serde_json::from_str(text)
             .map_err(|error| ConversionError(format!("invalid document: {error}")))?
@@ -65,7 +69,14 @@ pub fn classify(data: &Value) -> Result<&'static str, ConversionError> {
 }
 
 pub fn parse_ossie(source: &Path) -> Result<OssieDocument, ConversionError> {
-    let data = load_document(source)?;
+    parse_ossie_value(load_document(source)?)
+}
+
+pub fn parse_ossie_text(text: &str) -> Result<OssieDocument, ConversionError> {
+    parse_ossie_value(load_document_text(text)?)
+}
+
+pub fn parse_ossie_value(data: Value) -> Result<OssieDocument, ConversionError> {
     let kind = classify(&data)?.to_string();
     if kind == "bundle" {
         return Ok(OssieDocument {

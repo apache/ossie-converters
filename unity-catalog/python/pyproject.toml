@@ -16,13 +16,14 @@
 # under the License.
 
 [build-system]
-requires = ["hatchling"]
-build-backend = "hatchling.build"
+requires = ["maturin>=1.9.4,<2"]
+build-backend = "maturin"
 
 [dependency-groups]
 dev = [
     "pytest==9.2.0",
     "ruff>=0.11.5",
+    "PyYAML>=6.0.3",
 ]
 
 [project]
@@ -38,10 +39,7 @@ keywords = [
     "Ossie",
     "Unity Catalog",
 ]
-dependencies = [
-    "jsonschema>=4.26.0",
-    "PyYAML>=6.0.3",
-]
+dependencies = []
 
 [project.scripts]
 ossie-unity-catalog = "ossie_unity_catalog.cli:main"
@@ -50,8 +48,11 @@ ossie-unity-catalog = "ossie_unity_catalog.cli:main"
 homepage = "https://ossie.apache.org/"
 repository = "https://github.com/apache/ossie-converters/"
 
-[tool.hatch.build.targets.wheel]
-packages = ["src/ossie_unity_catalog"]
+[tool.maturin]
+manifest-path = "../rust/Cargo.toml"
+features = ["python"]
+module-name = "ossie_unity_catalog._ossie_unity_catalog"
+python-source = "src"
 
 [tool.ruff]
 line-length = 100

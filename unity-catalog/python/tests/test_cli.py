@@ -47,3 +47,5 @@ def test_cli_round_trip(retail_model, tmp_path: Path):
     document = yaml.safe_load(restored.read_text(encoding="utf-8"))
     assert document["name"] == "retail_model"
     assert document["datasets"]
+    orders = next(dataset for dataset in document["datasets"] if dataset["name"] == "orders")
+    assert orders["source"] == "ossie.retail_model.orders_metrics"

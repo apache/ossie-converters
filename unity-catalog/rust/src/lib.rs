@@ -23,9 +23,17 @@ pub mod document;
 pub mod error;
 pub mod names;
 pub mod options;
+#[cfg(feature = "python")]
+pub mod python;
 pub mod reverse;
+pub mod validate;
 pub mod yaml_emit;
 
-pub use convert::{convert_ossie_to_unity_catalog, convert_unity_catalog_to_ossie};
+pub use convert::{
+    convert_ossie_to_unity_catalog, convert_ossie_to_unity_catalog_text,
+    convert_ossie_to_unity_catalog_value, convert_unity_catalog_to_ossie,
+    convert_unity_catalog_to_ossie_text, convert_unity_catalog_to_ossie_value,
+};
 pub use options::ConvertOptions;
-pub use reverse::{parse_source_mode, DEFAULT_SOURCE_MODE};
+pub use reverse::{parse_source_mode, DEFAULT_SOURCE_MODE, SOURCE_MODES};
+pub use validate::validate_bundle;

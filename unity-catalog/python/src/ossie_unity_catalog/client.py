@@ -17,8 +17,8 @@
 
 """REST client for a Unity Catalog OSS server.
 
-The client uses the standard library so conversion stays offline-testable.
-A transport can be injected for tests.
+Conversion, HTTP, and rollback live in the Rust library. This module translates
+arguments, results, and errors, and forwards an optional Python transport.
 """
 
 from __future__ import annotations
@@ -26,13 +26,9 @@ from __future__ import annotations
 import json
 from collections.abc import Callable, Mapping
 from typing import Any
-from urllib.error import HTTPError, URLError
-from urllib.parse import quote, urlencode
-from urllib.request import Request, urlopen
 
+from ossie_unity_catalog import _ossie_unity_catalog as native
 from ossie_unity_catalog.errors import UnityCatalogApiError
-
-BASE_PATH = "/api/2.1/unity-catalog"
 
 Transport = Callable[[str, str, dict[str, str], bytes | None], tuple[int, dict[str, str], bytes]]
 
@@ -48,7 +44,8 @@ class UnityCatalogClient:
     ) -> None:
         self.uri = uri.rstrip("/")
         self.token = token
-        self._transport = transport or _urllib_transport
+        self._transport = transport
+        self._native = native.UnityCatalogClient(self.uri, token=token, transport=transport)
 
     def request(
         self,
@@ -58,25 +55,21 @@ class UnityCatalogClient:
         params: Mapping[str, Any] | None = None,
         body: Any = None,
     ) -> Any:
-        query = f"?{urlencode(params)}" if params else ""
-        url = f"{self.uri}{BASE_PATH}{path}{query}"
-        headers = {"Accept": "application/json"}
-        payload = None
-        if body is not None:
-            payload = json.dumps(body).encode("utf-8")
-            headers["Content-Type"] = "application/json"
-        if self.token:
-            headers["Authorization"] = f"Bearer {self.token}"
-        status, _, raw = self._transport(method, url, headers, payload)
-        if status >= 400:
-            raise _api_error(status, raw)
-        if not raw:
+        try:
+            raw = self._native.request(
+                method, path, params=dict(params) if params else None, body=body
+            )
+        except native.UnityCatalogApiError as error:
+            raise _api_error(error) from error
+        if raw in {"", "null"}:
             return None
-        return json.loads(raw.decode("utf-8"))
+        return json.loads(raw)
 
     def metastore_id(self) -> str:
-        summary = self.request("GET", "/metastore_summary")
-        return str(summary["metastore_id"])
+        try:
+            return str(self._native.metastore_id())
+        except native.UnityCatalogApiError as error:
+            raise _api_error(error) from error
 
     def create_catalog(self, payload: Mapping[str, Any]) -> Any:
         return self.request("POST", "/catalogs", body=payload)
@@ -88,86 +81,27 @@ class UnityCatalogClient:
         return self.request("POST", "/tables", body=payload)
 
     def delete_schema(self, catalog: str, schema: str) -> Any:
-        return self.request("DELETE", f"/schemas/{_segment(catalog)}.{_segment(schema)}")
+        return self.request("DELETE", f"/schemas/{catalog}.{schema}")
 
     def delete_catalog(self, catalog: str) -> Any:
-        return self.request("DELETE", f"/catalogs/{_segment(catalog)}")
+        return self.request("DELETE", f"/catalogs/{catalog}")
 
 
 def deploy_bundle(client: UnityCatalogClient, bundle: Mapping[str, Any]) -> dict[str, Any]:
     """Create catalog, schema, and table objects from a bundle."""
-    created: dict[str, Any] = {}
-    catalog_created = False
-    schema_created = False
     try:
-        if bundle.get("catalog"):
-            created["catalog"] = client.create_catalog(bundle["catalog"])
-            catalog_created = True
-        if bundle.get("schema"):
-            created["schema"] = client.create_schema(bundle["schema"])
-            schema_created = True
-        created["tables"] = [client.create_table(table) for table in bundle.get("tables") or []]
-    except UnityCatalogApiError:
-        _rollback_catalog(client, bundle, catalog_created, schema_created)
-        raise
+        raw = client._native.deploy_bundle(json.dumps(bundle))
+    except native.UnityCatalogApiError as error:
+        raise _api_error(error) from error
+    created = json.loads(raw)
+    if not isinstance(created, dict):
+        raise UnityCatalogApiError(0, "UNKNOWN", "deploy did not return an object")
     return created
 
 
-def _rollback_catalog(
-    client: UnityCatalogClient,
-    bundle: Mapping[str, Any],
-    catalog_created: bool,
-    schema_created: bool,
-) -> None:
-    """Drop a catalog or schema this deploy created before a table create failed."""
-    schema = bundle.get("schema") or {}
-    catalog = bundle.get("catalog") or {}
-    if schema_created and schema.get("catalog_name") and schema.get("name"):
-        try:
-            client.delete_schema(str(schema["catalog_name"]), str(schema["name"]))
-        except UnityCatalogApiError as error:
-            raise UnityCatalogApiError(
-                error.status,
-                error.error_code,
-                f"table create failed and schema rollback failed: {error.message}",
-            ) from error
-    if catalog_created and catalog.get("name"):
-        try:
-            client.delete_catalog(str(catalog["name"]))
-        except UnityCatalogApiError as error:
-            raise UnityCatalogApiError(
-                error.status,
-                error.error_code,
-                f"table create failed and catalog rollback failed: {error.message}",
-            ) from error
-
-
-def _segment(value: str) -> str:
-    if not value or value in {".", ".."}:
-        raise ValueError("path segment must not be empty, . or ..")
-    return quote(value, safe="")
-
-
-def _urllib_transport(
-    method: str, url: str, headers: dict[str, str], body: bytes | None
-) -> tuple[int, dict[str, str], bytes]:
-    request = Request(url, data=body, headers=headers, method=method)
-    try:
-        with urlopen(request) as response:
-            return response.status, dict(response.headers), response.read()
-    except HTTPError as error:
-        return error.code, dict(error.headers or {}), error.read()
-    except URLError as error:
-        raise UnityCatalogApiError(0, "UNAVAILABLE", str(error.reason)) from error
-
-
-def _api_error(status: int, raw: bytes) -> UnityCatalogApiError:
-    try:
-        body = json.loads(raw.decode("utf-8"))
-    except (ValueError, UnicodeDecodeError):
-        body = {}
+def _api_error(error: BaseException) -> UnityCatalogApiError:
     return UnityCatalogApiError(
-        status,
-        str(body.get("error_code") or "UNKNOWN"),
-        str(body.get("message") or raw.decode("utf-8", errors="replace")),
+        int(getattr(error, "status", 0) or 0),
+        str(getattr(error, "error_code", "UNKNOWN") or "UNKNOWN"),
+        str(getattr(error, "message", error)),
     )

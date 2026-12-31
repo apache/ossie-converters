@@ -24,52 +24,64 @@ use std::process::Command;
 use std::sync::{Arc, Mutex};
 use std::thread;
 
+use ossie_unity_catalog::validate::validate_bundle;
 use serde_json::Value;
 
 fn fixtures() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../fixtures")
 }
 
-fn repo() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
-}
-
 #[test]
-fn python_and_rust_match_every_shared_case() {
-    let python = python_binary();
+fn shared_cases_convert_reverse_and_deploy() {
     let rust = rust_binary();
     let cases = load_cases();
     let server = MockServer::start();
-    let root = std::env::temp_dir().join(format!("ossie-uc-parity-{}", std::process::id()));
+    let root = std::env::temp_dir().join(format!("ossie-uc-fixtures-{}", std::process::id()));
     let _ = fs::remove_dir_all(&root);
     fs::create_dir_all(&root).unwrap();
-    let mut outputs: BTreeMap<String, BTreeMap<String, PathBuf>> = BTreeMap::new();
-    outputs.insert("python".into(), BTreeMap::new());
-    outputs.insert("rust".into(), BTreeMap::new());
+    let mut outputs: BTreeMap<String, PathBuf> = BTreeMap::new();
 
     for case in &cases {
-        for (language, binary) in [("python", &python), ("rust", &rust)] {
-            let work = root.join(language).join(case.id.as_str());
-            fs::create_dir_all(&work).unwrap();
-            server.set_language(language);
-            let (code, output) = run_case(binary, case, &work, &outputs[language], &server);
-            let expected = case.exit_code.unwrap_or(0);
-            assert_eq!(code, expected, "{language} {} exited {code}", case.id);
-            if let Some(output) = output {
-                outputs
-                    .get_mut(language)
-                    .unwrap()
-                    .insert(case.id.clone(), output);
+        let work = root.join(case.id.as_str());
+        fs::create_dir_all(&work).unwrap();
+        let (code, output) = run_case(&rust, case, &work, &outputs, &server);
+        let expected = case.exit_code.unwrap_or(0);
+        assert_eq!(code, expected, "{} exited {code}", case.id);
+        if expected == 0 {
+            if let Some(output) = output.clone() {
+                if case.command == "to-unity-catalog" {
+                    let bundle: Value = serde_json::from_str(
+                        &fs::read_to_string(output.join("bundle.json")).unwrap(),
+                    )
+                    .unwrap();
+                    validate_bundle(&bundle).unwrap();
+                    assert!(output.join("catalog.json").is_file(), "{}", case.id);
+                    assert!(output.join("schema.json").is_file(), "{}", case.id);
+                }
+                if case.command == "from-unity-catalog" {
+                    let text = fs::read_to_string(&output).unwrap();
+                    assert!(!text.trim().is_empty(), "{}", case.id);
+                    let document: Value = serde_yaml_ng::from_str(&text).unwrap();
+                    assert!(document.get("datasets").is_some(), "{}", case.id);
+                }
+                outputs.insert(case.id.clone(), output);
             }
-        }
-        assert_same(
-            case,
-            outputs["python"].get(&case.id),
-            outputs["rust"].get(&case.id),
-        );
-        if case.command == "deploy" {
-            assert_eq!(server.python_log(), server.rust_log(), "{}", case.id);
-            server.clear_logs();
+            if case.command == "deploy" {
+                let log = server.log();
+                assert!(
+                    log.iter()
+                        .any(|entry| entry["path"].as_str().unwrap_or("").ends_with("/catalogs")),
+                    "{}",
+                    case.id
+                );
+                assert!(
+                    log.iter()
+                        .any(|entry| entry["path"].as_str().unwrap_or("").ends_with("/tables")),
+                    "{}",
+                    case.id
+                );
+                server.clear_log();
+            }
         }
     }
     let _ = fs::remove_dir_all(&root);
@@ -176,68 +188,6 @@ fn input_path(case: &Case, previous: &BTreeMap<String, PathBuf>) -> Option<PathB
     None
 }
 
-fn assert_same(case: &Case, python_out: Option<&PathBuf>, rust_out: Option<&PathBuf>) {
-    if case.exit_code.unwrap_or(0) != 0 || case.command == "deploy" {
-        return;
-    }
-    let python_out = python_out.unwrap();
-    let rust_out = rust_out.unwrap();
-    if case.output_kind.as_deref() == Some("directory") {
-        let python_files = tree(python_out);
-        let rust_files = tree(rust_out);
-        assert_eq!(python_files, rust_files, "{}", case.id);
-        for relative in python_files {
-            let left = fs::read(python_out.join(&relative)).unwrap();
-            let right = fs::read(rust_out.join(&relative)).unwrap();
-            assert_eq!(left, right, "{} differs at {relative}", case.id);
-        }
-    } else {
-        assert_eq!(
-            fs::read(python_out).unwrap(),
-            fs::read(rust_out).unwrap(),
-            "{}",
-            case.id
-        );
-    }
-}
-
-fn tree(root: &Path) -> Vec<String> {
-    let mut files = Vec::new();
-    collect(root, root, &mut files);
-    files.sort();
-    files
-}
-
-fn collect(root: &Path, current: &Path, files: &mut Vec<String>) {
-    for entry in fs::read_dir(current).unwrap() {
-        let path = entry.unwrap().path();
-        if path.is_dir() {
-            collect(root, &path, files);
-        } else {
-            files.push(
-                path.strip_prefix(root)
-                    .unwrap()
-                    .to_string_lossy()
-                    .into_owned(),
-            );
-        }
-    }
-}
-
-fn python_binary() -> PathBuf {
-    if let Ok(configured) = std::env::var("OSSIE_UNITY_CATALOG_PY") {
-        return PathBuf::from(configured);
-    }
-    let local = repo().join("unity-catalog/python/.venv/bin/ossie-unity-catalog");
-    if local.is_file() {
-        return local;
-    }
-    if let Ok(path) = which("ossie-unity-catalog") {
-        return path;
-    }
-    panic!("ossie-unity-catalog is not installed");
-}
-
 fn rust_binary() -> PathBuf {
     if let Ok(configured) = std::env::var("OSSIE_UNITY_CATALOG_RS") {
         let path = PathBuf::from(configured);
@@ -245,42 +195,20 @@ fn rust_binary() -> PathBuf {
             return path;
         }
     }
-    let debug =
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/debug/ossie-unity-catalog-rs");
-    if debug.is_file() {
-        return debug;
-    }
     PathBuf::from(env!("CARGO_BIN_EXE_ossie-unity-catalog-rs"))
-}
-
-fn which(name: &str) -> Result<PathBuf, ()> {
-    let path = std::env::var_os("PATH").ok_or(())?;
-    for dir in std::env::split_paths(&path) {
-        let candidate = dir.join(name);
-        if candidate.is_file() {
-            return Ok(candidate);
-        }
-    }
-    Err(())
 }
 
 struct MockServer {
     uri: String,
-    language: Arc<Mutex<String>>,
-    python_log: Arc<Mutex<Vec<Value>>>,
-    rust_log: Arc<Mutex<Vec<Value>>>,
+    log: Arc<Mutex<Vec<Value>>>,
 }
 
 impl MockServer {
     fn start() -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let uri = format!("http://{}", listener.local_addr().unwrap());
-        let language = Arc::new(Mutex::new("python".to_string()));
-        let python_log = Arc::new(Mutex::new(Vec::new()));
-        let rust_log = Arc::new(Mutex::new(Vec::new()));
-        let language_thread = language.clone();
-        let python_thread = python_log.clone();
-        let rust_thread = rust_log.clone();
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let log_thread = log.clone();
         thread::spawn(move || {
             for stream in listener.incoming() {
                 let mut stream = stream.unwrap();
@@ -327,17 +255,12 @@ impl MockServer {
                     serde_json::from_slice(&body).unwrap_or(Value::Null)
                 };
                 let (path, query) = target.split_once('?').unwrap_or((target.as_str(), ""));
-                let record = serde_json::json!({
+                log_thread.lock().unwrap().push(serde_json::json!({
                     "method": method,
                     "path": path,
                     "query": query,
                     "body": parsed_body,
-                });
-                if language_thread.lock().unwrap().as_str() == "rust" {
-                    rust_thread.lock().unwrap().push(record);
-                } else {
-                    python_thread.lock().unwrap().push(record);
-                }
+                }));
                 let (status, payload, content_type) = respond(&method, path, &parsed_body);
                 let response = format!(
                     "HTTP/1.1 {status} OK\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
@@ -347,33 +270,19 @@ impl MockServer {
                 let _ = stream.write_all(&payload);
             }
         });
-        Self {
-            uri,
-            language,
-            python_log,
-            rust_log,
-        }
+        Self { uri, log }
     }
 
     fn uri(&self) -> &str {
         &self.uri
     }
 
-    fn set_language(&self, language: &str) {
-        *self.language.lock().unwrap() = language.to_string();
+    fn log(&self) -> Vec<Value> {
+        self.log.lock().unwrap().clone()
     }
 
-    fn python_log(&self) -> Vec<Value> {
-        self.python_log.lock().unwrap().clone()
-    }
-
-    fn rust_log(&self) -> Vec<Value> {
-        self.rust_log.lock().unwrap().clone()
-    }
-
-    fn clear_logs(&self) {
-        self.python_log.lock().unwrap().clear();
-        self.rust_log.lock().unwrap().clear();
+    fn clear_log(&self) {
+        self.log.lock().unwrap().clear();
     }
 }
 

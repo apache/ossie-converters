@@ -20,7 +20,7 @@ use std::io::Read;
 use percent_encoding::{utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
 use serde_json::Value;
 
-use crate::error::ConversionError;
+use crate::error::UnityCatalogApiError;
 
 const PATH_SEGMENT: &AsciiSet = &NON_ALPHANUMERIC
     .remove(b'_')
@@ -37,7 +37,7 @@ pub trait Transport {
         url: &str,
         headers: &[(String, String)],
         body: Option<&[u8]>,
-    ) -> Result<(u16, Vec<u8>), ConversionError>;
+    ) -> Result<(u16, Vec<u8>), UnityCatalogApiError>;
 }
 
 pub struct UreqTransport;
@@ -49,7 +49,7 @@ impl Transport for UreqTransport {
         url: &str,
         headers: &[(String, String)],
         body: Option<&[u8]>,
-    ) -> Result<(u16, Vec<u8>), ConversionError> {
+    ) -> Result<(u16, Vec<u8>), UnityCatalogApiError> {
         let mut request = ureq::request(method, url);
         for (key, value) in headers {
             request = request.set(key, value);
@@ -65,7 +65,9 @@ impl Transport for UreqTransport {
                 response
                     .into_reader()
                     .read_to_end(&mut bytes)
-                    .map_err(|error| ConversionError(error.to_string()))?;
+                    .map_err(|error| {
+                        UnityCatalogApiError::new(0, "UNAVAILABLE", error.to_string())
+                    })?;
                 Ok((status, bytes))
             }
             Err(ureq::Error::Status(status, response)) => {
@@ -73,7 +75,11 @@ impl Transport for UreqTransport {
                 let _ = response.into_reader().read_to_end(&mut bytes);
                 Ok((status, bytes))
             }
-            Err(error) => Err(ConversionError(error.to_string())),
+            Err(error) => Err(UnityCatalogApiError::new(
+                0,
+                "UNAVAILABLE",
+                error.to_string(),
+            )),
         }
     }
 }
@@ -110,7 +116,7 @@ impl<T: Transport> UnityCatalogClient<T> {
         params: &[(&str, &str)],
         body: Option<&Value>,
         accept: &str,
-    ) -> Result<Value, ConversionError> {
+    ) -> Result<Value, UnityCatalogApiError> {
         let query = if params.is_empty() {
             String::new()
         } else {
@@ -136,46 +142,96 @@ impl<T: Transport> UnityCatalogClient<T> {
             .transport
             .request(method, &url, &headers, payload.as_deref())?;
         if status >= 400 {
-            return Err(ConversionError(format!("{status} request failed")));
+            return Err(UnityCatalogApiError::from_response(status, &raw));
         }
         if raw.is_empty() {
             return Ok(Value::Null);
         }
-        serde_json::from_slice(&raw).map_err(|error| ConversionError(error.to_string()))
+        serde_json::from_slice(&raw)
+            .map_err(|error| UnityCatalogApiError::new(status, "UNKNOWN", error.to_string()))
+    }
+
+    pub fn metastore_id(&self) -> Result<String, UnityCatalogApiError> {
+        let summary = self.request("GET", "/metastore_summary", &[], None, "application/json")?;
+        Ok(summary
+            .get("metastore_id")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string())
+    }
+
+    pub fn create_catalog(&self, payload: &Value) -> Result<Value, UnityCatalogApiError> {
+        self.request("POST", "/catalogs", &[], Some(payload), "application/json")
+    }
+
+    pub fn create_schema(&self, payload: &Value) -> Result<Value, UnityCatalogApiError> {
+        self.request("POST", "/schemas", &[], Some(payload), "application/json")
+    }
+
+    pub fn create_table(&self, payload: &Value) -> Result<Value, UnityCatalogApiError> {
+        self.request("POST", "/tables", &[], Some(payload), "application/json")
+    }
+
+    pub fn delete_schema(
+        &self,
+        catalog: &str,
+        schema: &str,
+    ) -> Result<Value, UnityCatalogApiError> {
+        self.request(
+            "DELETE",
+            &format!("/schemas/{catalog}.{schema}"),
+            &[],
+            None,
+            "application/json",
+        )
+    }
+
+    pub fn delete_catalog(&self, catalog: &str) -> Result<Value, UnityCatalogApiError> {
+        self.request(
+            "DELETE",
+            &format!("/catalogs/{catalog}"),
+            &[],
+            None,
+            "application/json",
+        )
     }
 }
 
 pub fn deploy_bundle<T: Transport>(
     client: &UnityCatalogClient<T>,
     bundle: &Value,
-) -> Result<(), ConversionError> {
+) -> Result<Value, UnityCatalogApiError> {
+    let mut created = serde_json::Map::new();
     let mut catalog_created = false;
     let mut schema_created = false;
-    let created = (|| {
-        if let Some(catalog) = bundle.get("catalog") {
-            client.request("POST", "/catalogs", &[], Some(catalog), "application/json")?;
+    let outcome = (|| {
+        if let Some(catalog) = bundle.get("catalog").filter(|value| !value.is_null()) {
+            created.insert("catalog".into(), client.create_catalog(catalog)?);
             catalog_created = true;
         }
-        if let Some(schema) = bundle.get("schema") {
-            client.request("POST", "/schemas", &[], Some(schema), "application/json")?;
+        if let Some(schema) = bundle.get("schema").filter(|value| !value.is_null()) {
+            created.insert("schema".into(), client.create_schema(schema)?);
             schema_created = true;
         }
+        let mut tables = Vec::new();
         for table in bundle
             .get("tables")
             .and_then(Value::as_array)
             .cloned()
             .unwrap_or_default()
         {
-            client.request("POST", "/tables", &[], Some(&table), "application/json")?;
+            tables.push(client.create_table(&table)?);
         }
-        Ok::<(), ConversionError>(())
+        created.insert("tables".into(), Value::Array(tables));
+        Ok::<(), UnityCatalogApiError>(())
     })();
-    if let Err(error) = created {
-        rollback_catalog(client, bundle, catalog_created, schema_created)?;
+    if let Err(error) = outcome {
+        rollback_catalog(client, bundle, catalog_created, schema_created, &error)?;
         return Err(error);
     }
-    Ok(())
+    Ok(Value::Object(created))
 }
+
 fn segment(value: &str) -> String {
     utf8_percent_encode(value, PATH_SEGMENT).to_string()
 }
@@ -204,7 +260,8 @@ fn rollback_catalog<T: Transport>(
     bundle: &Value,
     catalog_created: bool,
     schema_created: bool,
-) -> Result<(), ConversionError> {
+    original: &UnityCatalogApiError,
+) -> Result<(), UnityCatalogApiError> {
     if schema_created {
         let catalog = bundle
             .pointer("/schema/catalog_name")
@@ -215,13 +272,16 @@ fn rollback_catalog<T: Transport>(
             .and_then(Value::as_str)
             .unwrap_or("");
         if !catalog.is_empty() && !schema.is_empty() {
-            client.request(
-                "DELETE",
-                &format!("/schemas/{catalog}.{schema}"),
-                &[],
-                None,
-                "application/json",
-            )?;
+            if let Err(error) = client.delete_schema(catalog, schema) {
+                return Err(UnityCatalogApiError::new(
+                    error.status,
+                    error.error_code,
+                    format!(
+                        "table create failed and schema rollback failed: {}",
+                        error.message
+                    ),
+                ));
+            }
         }
     }
     if catalog_created {
@@ -230,14 +290,18 @@ fn rollback_catalog<T: Transport>(
             .and_then(Value::as_str)
             .unwrap_or("");
         if !catalog.is_empty() {
-            client.request(
-                "DELETE",
-                &format!("/catalogs/{catalog}"),
-                &[],
-                None,
-                "application/json",
-            )?;
+            if let Err(error) = client.delete_catalog(catalog) {
+                return Err(UnityCatalogApiError::new(
+                    error.status,
+                    error.error_code,
+                    format!(
+                        "table create failed and catalog rollback failed: {}",
+                        error.message
+                    ),
+                ));
+            }
         }
     }
+    let _ = original;
     Ok(())
 }

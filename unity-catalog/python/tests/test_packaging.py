@@ -17,10 +17,68 @@
 
 """The installed package exposes the converter entry points."""
 
+from __future__ import annotations
+
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+
 import ossie_unity_catalog as package
+
+PYTHON_ROOT = Path(__file__).resolve().parents[1]
 
 
 def test_public_api():
     assert callable(package.convert_ossie_to_unity_catalog)
     assert callable(package.convert_unity_catalog_to_ossie)
     assert callable(package.deploy_bundle)
+    assert package.SOURCE_MODES == ("governed", "unpacked")
+    assert package.DEFAULT_SOURCE_MODE == "governed"
+
+
+def test_installed_wheel_cli_converts_outside_the_checkout(tmp_path: Path, retail_model):
+    _smoke_install(tmp_path, retail_model, artifact="wheel")
+
+
+def test_installed_sdist_cli_converts_outside_the_checkout(tmp_path: Path, retail_model):
+    _smoke_install(tmp_path, retail_model, artifact="sdist")
+
+
+def _smoke_install(tmp_path: Path, retail_model: Path, artifact: str) -> None:
+    uv = shutil.which("uv")
+    if uv is None:
+        pytest.skip("uv is not installed")
+    dist = tmp_path / "dist"
+    command = [uv, "build", "--out-dir", str(dist)]
+    if artifact == "wheel":
+        command.append("--wheel")
+    else:
+        command.append("--sdist")
+    subprocess.run(command, cwd=PYTHON_ROOT, check=True, capture_output=True)
+    built = next(dist.glob("*.whl" if artifact == "wheel" else "*.tar.gz"))
+    venv = tmp_path / "venv"
+    subprocess.run([uv, "venv", str(venv)], check=True, capture_output=True)
+    python = venv / "bin" / "python"
+    subprocess.run(
+        [uv, "pip", "install", "--python", str(python), str(built)], check=True, capture_output=True
+    )
+    completed = subprocess.run(
+        [
+            str(venv / "bin" / "ossie-unity-catalog"),
+            "to-unity-catalog",
+            "-i",
+            str(retail_model),
+            "-o",
+            str(tmp_path / "out"),
+            "--storage-location",
+            "file:///tmp/ossie",
+        ],
+        cwd=tmp_path,
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    assert completed.returncode == 0, completed.stderr
+    assert (tmp_path / "out" / "bundle.json").is_file()

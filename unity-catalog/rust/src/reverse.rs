@@ -23,6 +23,7 @@ use crate::error::{ConversionError, Warnings};
 use crate::names::looks_like_sql;
 
 pub const DEFAULT_SOURCE_MODE: &str = "governed";
+pub const SOURCE_MODES: [&str; 2] = ["governed", "unpacked"];
 const MEASURE_DIALECT: &str = "DATABRICKS";
 
 const SQL_WORDS: &[&str] = &[
