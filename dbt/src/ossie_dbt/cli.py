@@ -77,6 +77,9 @@ _ISSUE_REASON: dict[ConverterIssueType, str] = {
         "(qualify a COUNT(*) as COUNT(<dataset>.*)), or has no sensible translation at all, such as "
         "COUNT(DISTINCT *)"
     ),
+    ConverterIssueType.ONE_TO_MANY_FILTER_METRIC_DROPPED: (
+        "a filter dimension is reachable only through a one-to-many join that could repeat the metric's rows"
+    ),
     ConverterIssueType.AMBIGUOUS_REFERENCE_METRIC_DROPPED: (
         "an input metric is listed more than once under one reference with differing filters, "
         "so the expression reference is ambiguous; give each occurrence a distinct alias"
@@ -127,6 +130,7 @@ _DROPPED_ISSUE_TYPES = {
     ConverterIssueType.NATURAL_ENTITY_DROPPED,
     ConverterIssueType.ROW_COUNT_METRIC_DROPPED,
     ConverterIssueType.FILTER_DIMENSION_NAME_CONFLICT,
+    ConverterIssueType.ONE_TO_MANY_FILTER_METRIC_DROPPED,
     ConverterIssueType.AMBIGUOUS_REFERENCE_METRIC_DROPPED,
     ConverterIssueType.UNSUPPORTED_FIELD_EXPRESSION,
     ConverterIssueType.UNSUPPORTED_METRIC_EXPRESSION,

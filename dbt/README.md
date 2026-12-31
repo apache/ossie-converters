@@ -215,6 +215,11 @@ link to a third dataset sharing that name still triggers the warning.
 Give unrelated keys distinct logical names while retaining their physical
 column expressions.
 
+A metric filter that needs a one-to-many join, such as counting customers
+filtered by `customer_id__channel` on orders, could repeat rows. When only
+the foreign side declares that dimension, the converter skips the metric
+with `ONE_TO_MANY_FILTER_METRIC_DROPPED`.
+
 A metric filter that reaches another semantic model through an entity, such as
 `{{ Dimension('customer_id__region') }}`, resolves to that model's dataset
 (`customers.region`) when that model is the only other semantic model that has the entity
@@ -256,6 +261,7 @@ neither portable Ossie SQL nor read under a given `dialect`.
 | `NATURAL_ENTITY_DROPPED` | Ossie has no natural-key entity type |
 | `CUMULATIVE_SEMANTICS_LOSS` | Window/grain semantics cannot be expressed in an Ossie expression string; the base aggregation is preserved |
 | `NON_PORTABLE_METRIC_SEMANTICS` | A metric uses window, grain, offset, time-spine, non-additive dimension, or conversion semantics that Ossie cannot represent; the metric is dropped |
+| `ONE_TO_MANY_FILTER_METRIC_DROPPED` | The filter dimension is available only through a one-to-many join. The converter skips the metric because joining could count the same row more than once. |
 | `AMBIGUOUS_REFERENCE_METRIC_DROPPED` | An input metric is listed more than once under one reference with differing filters, so the expression reference is ambiguous; give each occurrence a distinct alias |
 | `CONSTANT_METRIC_SEMANTIC_MODEL_LOSS` | A metric over a constant, such as a row count (`SUM(1)`), has no column to carry its semantic model; recorded when the manifest has more than one, since converting it back will refuse it |
 | `AGG_TIME_DIMENSION_LOSS` | A derived or ratio metric is built from simple metrics with different aggregation time dimensions, and one Ossie metric can carry only one; none is written rather than guessing |

@@ -54,7 +54,7 @@ from ossie_dbt.expression_utils import (
     is_portable_sql,
     replace_columns_in_sql,
 )
-from ossie_dbt.filter_utils import _collect_filter_templates, _render_metric_filter
+from ossie_dbt.filter_utils import OneToManyFilterError, _collect_filter_templates, _render_metric_filter
 from ossie_dbt.ratio_helpers import unchanged_ratio_helpers
 
 from metricflow_semantic_interfaces.enum_extension import assert_values_exhausted
@@ -264,6 +264,9 @@ class MSIToOssieConverter:
                 )
             try:
                 expr = self._resolve_metric_expression(metric, metric_index, expression_cache, dataset_index, fields_by_dataset, semantic_model_index)
+            except OneToManyFilterError:
+                issues.append(ConverterIssue(ConverterIssueType.ONE_TO_MANY_FILTER_METRIC_DROPPED, metric.name))
+                continue
             except AmbiguousDerivedReferenceError:
                 # Every other unsupported shape drops one metric and records an issue;
                 # an ambiguous reference is no reason to fail the whole conversion.
@@ -783,8 +786,9 @@ class MSIToOssieConverter:
         filter_sql = _render_metric_filter(
             filter_templates,
             semantic_model_index.get(agg_params_obj.semantic_model),
-            None if _is_constant_expr(col) else semantic_model_index,
+            semantic_model_index,
             agg_params_obj.agg_time_dimension,
+            resolve_joined=not _is_constant_expr(col),
         )
         dataset = dataset_index[agg_params_obj.semantic_model]
         measure = metric.type_params.measure
