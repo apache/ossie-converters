@@ -17,9 +17,17 @@
 
 """Server create rules, metric-view sources, and round-trip fidelity."""
 
+from __future__ import annotations
+
 import json
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
 
 import pytest
+import yaml
 
 from ossie_unity_catalog import (
     ConvertOptions,
@@ -27,6 +35,10 @@ from ossie_unity_catalog import (
     convert_unity_catalog_to_ossie,
 )
 from ossie_unity_catalog.errors import ConversionError
+from ossie_unity_catalog.yaml_emit import dump_yaml
+
+FIXTURES = Path(__file__).resolve().parents[2] / "fixtures" / "inputs"
+REPO = Path(__file__).resolve().parents[3]
 
 
 def test_table_payloads_meet_the_server_create_rules(retail_model):
@@ -149,3 +161,118 @@ def test_delimited_keys_round_trip():
     relationship = restored["relationships"][0]
     assert relationship["from_columns"] == ["id", "store"]
     assert relationship["to_columns"] == ["buyer=key", "site"]
+
+
+def _validate_ossie(path: Path) -> None:
+    validator = REPO / "ossie" / "validation" / "validate.py"
+    if not validator.is_file():
+        pytest.skip("ossie submodule is not initialized")
+    uv = shutil.which("uv")
+    if uv:
+        command = [uv, "run", str(validator), str(path)]
+    else:
+        command = [sys.executable, str(validator), str(path)]
+    completed = subprocess.run(command, check=False, capture_output=True, text=True)
+    assert completed.returncode == 0, completed.stdout + completed.stderr
+
+
+def _add_filter(bundle: dict, predicate: str = "amount > 100") -> dict:
+    view = next(item for item in bundle["metric_views"] if item["name"] == "orders_metrics")
+    view["yaml"]["filter"] = predicate
+    definition = dump_yaml(view["yaml"])
+    view["table"]["view_definition"] = definition
+    for table in bundle["tables"]:
+        if table["name"] == "orders_metrics":
+            table["view_definition"] = definition
+    return bundle
+
+
+def test_metric_view_filter_is_wrapped_into_dataset_source(tmp_path: Path):
+    model_path = FIXTURES / "filtered_orders.ossie.yaml"
+    bundle = convert_ossie_to_unity_catalog(model_path).value
+    plain = convert_unity_catalog_to_ossie(bundle)
+    filtered = convert_unity_catalog_to_ossie(_add_filter(bundle))
+    assert plain.value["datasets"][0]["source"] == "retail.orders"
+    assert filtered.value["datasets"][0]["source"] == (
+        "SELECT * FROM retail.orders WHERE amount > 100"
+    )
+    assert filtered.value != plain.value
+    assert [str(warning) for warning in filtered.warnings] == [
+        "METRIC_VIEW_FILTER: datasets[orders]: metric view filter "
+        '"amount > 100" was applied via a SELECT * ... WHERE source wrapper'
+    ]
+    output = tmp_path / "filtered.yaml"
+    output.write_text(dump_yaml(filtered.value), encoding="utf-8")
+    _validate_ossie(output)
+
+
+def test_metric_view_filter_wraps_an_existing_sql_source():
+    model = {
+        "version": "0.3.0.dev0",
+        "name": "filtered_orders",
+        "datasets": [
+            {
+                "name": "orders",
+                "source": "SELECT amount FROM retail.orders",
+                "fields": [
+                    {
+                        "name": "amount",
+                        "datatype": "Integer",
+                        "expression": {"sql": "amount"},
+                    }
+                ],
+            }
+        ],
+    }
+    bundle = convert_ossie_to_unity_catalog(model).value
+    restored = convert_unity_catalog_to_ossie(_add_filter(bundle)).value
+    assert restored["datasets"][0]["source"] == (
+        "SELECT * FROM (SELECT amount FROM retail.orders) AS _mv WHERE amount > 100"
+    )
+
+
+def test_shared_filtered_metric_view_fixture_matches_python_and_rust(tmp_path: Path):
+    fixture = FIXTURES / "filtered_metric_view"
+    python_out = tmp_path / "python.yaml"
+    rust_out = tmp_path / "rust.yaml"
+    python = shutil.which("ossie-unity-catalog") or str(
+        Path(__file__).resolve().parents[1] / ".venv" / "bin" / "ossie-unity-catalog"
+    )
+    rust = _rust_binary()
+    python_run = subprocess.run(
+        [python, "from-unity-catalog", "-i", str(fixture), "-o", str(python_out)],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    rust_run = subprocess.run(
+        [str(rust), "from-unity-catalog", "-i", str(fixture), "-o", str(rust_out)],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    assert python_run.returncode == 0, python_run.stderr
+    assert rust_run.returncode == 0, rust_run.stderr
+    assert python_out.read_bytes() == rust_out.read_bytes()
+    assert python_run.stderr == rust_run.stderr
+    restored = yaml.safe_load(python_out.read_text(encoding="utf-8"))
+    assert restored["datasets"][0]["source"] == "SELECT * FROM retail.orders WHERE amount > 100"
+    assert "amount > 100" in python_run.stderr
+    _validate_ossie(python_out)
+    _validate_ossie(rust_out)
+
+
+def _rust_binary() -> Path:
+    configured = os.environ.get("OSSIE_UNITY_CATALOG_RS")
+    candidates = [
+        Path(configured) if configured else None,
+        REPO / "target" / "debug" / "ossie-unity-catalog-rs",
+        REPO / "target" / "release" / "ossie-unity-catalog-rs",
+    ]
+    for candidate in candidates:
+        if candidate and candidate.is_file():
+            return candidate
+    which = shutil.which("ossie-unity-catalog-rs")
+    if which:
+        return Path(which)
+    pytest.skip("build the Rust converter to compare filtered metric-view reverse output")

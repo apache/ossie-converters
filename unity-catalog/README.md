@@ -175,6 +175,17 @@ stubs an `EXTERNAL` table per dataset so deploy has a table payload to create.
 does not need the stubs, because dataset fields, sources, and keys are also
 stored on the metric-view properties.
 
+A metric-view `filter` is not an Ossie field. On import, a dataset metric-view
+filter is applied by rewriting the dataset `source` to
+`SELECT * FROM <source> WHERE <filter>`, or
+`SELECT * FROM (<source>) AS _mv WHERE <filter>` when the source is already a
+SQL query. The converter warns that the filter was applied through that
+`SELECT * ... WHERE` wrapper. Ossie `dataset.source` accepts a table name or a
+query, and the pinned validator accepts both forms. Re-export treats the
+wrapped `SELECT` as a SQL dataset source and emits a `VIEW`; it does not
+reconstruct metric-view `filter`. A model-scoped metric-view filter has no
+dataset source to wrap, so import warns and leaves the model metrics unchanged.
+
 ## Dialects, names, and keys
 
 At export, a metric-view expression uses portable `sql`, or a Spark-runnable

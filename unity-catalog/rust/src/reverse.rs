@@ -20,7 +20,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde_json::{json, Value};
 
 use crate::error::{ConversionError, Warnings};
-use crate::names::cardinality_from_uc;
+use crate::names::{cardinality_from_uc, looks_like_sql};
 
 pub fn bundle_to_ossie(bundle: &Value, warnings: &mut Warnings) -> Result<Value, ConversionError> {
     let kind = bundle
@@ -157,11 +157,34 @@ fn semantic_from_bundle(bundle: &Value, warnings: &mut Warnings) -> Value {
                 fields.push(field);
             }
         }
+        let source = table
+            .pointer("/properties/ossie.source")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+            .unwrap_or_else(|| {
+                format!(
+                    "{}.{}.{}",
+                    table["catalog_name"].as_str().unwrap_or(""),
+                    table["schema_name"].as_str().unwrap_or(""),
+                    table["name"].as_str().unwrap_or("")
+                )
+            });
         let mut dataset = json!({
             "name": dataset_name,
-            "source": table.pointer("/properties/ossie.source").and_then(Value::as_str).map(str::to_string).unwrap_or_else(|| format!("{}.{}.{}", table["catalog_name"].as_str().unwrap_or(""), table["schema_name"].as_str().unwrap_or(""), table["name"].as_str().unwrap_or(""))),
+            "source": source,
             "fields": fields,
         });
+        let predicate = dataset_metric_view_filter(bundle, dataset_name);
+        if !predicate.is_empty() {
+            dataset["source"] = json!(source_with_filter(&source, &predicate));
+            warnings.warn(
+                "METRIC_VIEW_FILTER",
+                &format!(
+                    "metric view filter \"{predicate}\" was applied via a SELECT * ... WHERE source wrapper"
+                ),
+                &format!("datasets[{dataset_name}]"),
+            );
+        }
         if let Some(description) = table
             .pointer("/properties/ossie.description")
             .and_then(Value::as_str)
@@ -247,6 +270,7 @@ fn semantic_from_bundle(bundle: &Value, warnings: &mut Warnings) -> Value {
         }
         relationships.push(rel);
     }
+    warn_model_metric_view_filters(bundle, warnings);
     let model_metrics = model_metrics(bundle);
     let mut document = json!({
         "version": "0.3.0.dev0",
@@ -274,6 +298,123 @@ fn semantic_from_bundle(bundle: &Value, warnings: &mut Warnings) -> Value {
         }
     }]);
     document
+}
+
+fn metric_view_yaml(view: &Value) -> Value {
+    match view.get("yaml") {
+        Some(Value::String(text)) => serde_yaml_ng::from_str::<Value>(text).unwrap_or(Value::Null),
+        Some(value) if value.is_object() => value.clone(),
+        _ => {
+            let definition = view
+                .pointer("/table/view_definition")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            if definition.trim().is_empty() {
+                Value::Null
+            } else {
+                serde_yaml_ng::from_str::<Value>(definition).unwrap_or(Value::Null)
+            }
+        }
+    }
+}
+
+fn metric_view_filter(view: &Value) -> String {
+    metric_view_yaml(view)
+        .get("filter")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("")
+        .to_string()
+}
+
+fn dataset_metric_view_filter(bundle: &Value, dataset_name: &str) -> String {
+    for view in bundle
+        .get("metric_views")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default()
+    {
+        if view
+            .pointer("/table/properties/ossie.dataset")
+            .and_then(Value::as_str)
+            != Some(dataset_name)
+            || view
+                .pointer("/table/properties/ossie.metric_view")
+                .and_then(Value::as_str)
+                != Some("dataset")
+        {
+            continue;
+        }
+        let predicate = metric_view_filter(&view);
+        if !predicate.is_empty() {
+            return predicate;
+        }
+        if let Some(definition) = view
+            .pointer("/table/view_definition")
+            .and_then(Value::as_str)
+        {
+            if let Ok(loaded) = serde_yaml_ng::from_str::<Value>(definition) {
+                if let Some(filter) = loaded.get("filter").and_then(Value::as_str) {
+                    let trimmed = filter.trim();
+                    if !trimmed.is_empty() {
+                        return trimmed.to_string();
+                    }
+                }
+            }
+        }
+    }
+    String::new()
+}
+
+fn source_with_filter(source: &str, predicate: &str) -> String {
+    let text = source.trim();
+    if looks_like_sql(text) {
+        format!("SELECT * FROM ({text}) AS _mv WHERE {predicate}")
+    } else {
+        format!("SELECT * FROM {text} WHERE {predicate}")
+    }
+}
+
+fn warn_model_metric_view_filters(bundle: &Value, warnings: &mut Warnings) {
+    for view in bundle
+        .get("metric_views")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default()
+    {
+        if view
+            .pointer("/table/properties/ossie.metric_view")
+            .and_then(Value::as_str)
+            != Some("model")
+        {
+            continue;
+        }
+        let mut predicate = metric_view_filter(&view);
+        if predicate.is_empty() {
+            if let Some(definition) = view
+                .pointer("/table/view_definition")
+                .and_then(Value::as_str)
+            {
+                if let Ok(loaded) = serde_yaml_ng::from_str::<Value>(definition) {
+                    if let Some(filter) = loaded.get("filter").and_then(Value::as_str) {
+                        predicate = filter.trim().to_string();
+                    }
+                }
+            }
+        }
+        if !predicate.is_empty() {
+            warnings.warn(
+                "METRIC_VIEW_FILTER",
+                &format!(
+                    "model metric view filter \"{predicate}\" has no Ossie dataset source to wrap"
+                ),
+                &format!(
+                    "metric_views[{}]",
+                    view.get("name").and_then(Value::as_str).unwrap_or("")
+                ),
+            );
+        }
+    }
 }
 
 /// Field name and expression per metric-view dimension, keyed by column name.

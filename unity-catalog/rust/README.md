@@ -36,7 +36,9 @@ warns when it omits any other dialect. Import restores those dialects under
 `nonportable_dialects`. Field names that normalize to the same Unity Catalog
 column are rejected. Composite keys are stored as structured data so names
 containing `=` or `,` round-trip. Field `display_name` and `extended_metadata`
-round-trip through the `ossie.fields` records. Ontology import restores
+round-trip through the `ossie.fields` records. A dataset metric-view `filter`
+is restored as a `SELECT * ... WHERE` dataset source, with a warning that the
+SQL was rewritten. Ontology import restores
 `verbalizes` and unary relationships, and warns for constructs it cannot
 restore.
 

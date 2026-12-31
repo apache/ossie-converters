@@ -1,0 +1,292 @@
+{
+  "catalog": {
+    "comment": "Ossie model filtered_orders",
+    "name": "ossie",
+    "properties": {
+      "ossie.model": "filtered_orders",
+      "ossie.version": "0.3.0.dev0"
+    }
+  },
+  "domain": {
+    "create": {
+      "description": "Ossie knowledge for filtered_orders",
+      "draft": false,
+      "subtitle": "filtered_orders",
+      "tag_key": "filtered-orders"
+    },
+    "domain_id": "filtered-orders"
+  },
+  "format": "ossie-unity-catalog",
+  "format_version": "1",
+  "metastore_id": "00000000-0000-4000-8000-000000000001",
+  "metric_views": [
+    {
+      "full_name": "ossie.filtered_orders.orders_metrics",
+      "name": "orders_metrics",
+      "table": {
+        "catalog_name": "ossie",
+        "columns": [
+          {
+            "comment": "amount",
+            "name": "amount",
+            "nullable": true,
+            "position": 0,
+            "type_json": "{\"metadata\":{},\"name\":\"amount\",\"nullable\":true,\"type\":\"string\"}",
+            "type_name": "STRING",
+            "type_text": "string"
+          },
+          {
+            "comment": "Total order amount",
+            "name": "total_revenue",
+            "nullable": true,
+            "position": 1,
+            "type_json": "{\"metadata\":{},\"name\":\"total_revenue\",\"nullable\":true,\"type\":\"string\"}",
+            "type_name": "STRING",
+            "type_text": "string"
+          }
+        ],
+        "comment": "Metric view for Ossie dataset orders",
+        "name": "orders_metrics",
+        "properties": {
+          "ossie.dataset": "orders",
+          "ossie.fields": "[{\"datatype\":\"Integer\",\"expression\":{\"sql\":\"amount\"},\"name\":\"amount\"}]",
+          "ossie.metric_view": "dataset",
+          "ossie.metrics": "[{\"description\":\"Total order amount\",\"expression\":{\"sql\":\"SUM(amount)\"},\"name\":\"total_revenue\"}]",
+          "ossie.source": "retail.orders"
+        },
+        "schema_name": "filtered_orders",
+        "table_type": "METRIC_VIEW",
+        "view_definition": "dimensions:\n  - expr: amount\n    name: amount\nfilter: amount > 100\nmeasures:\n  - expr: SUM(amount)\n    name: total_revenue\nsource: retail.orders\nversion: \"0.1\"\n",
+        "view_dependencies": {
+          "dependencies": [
+            {
+              "table": {
+                "table_full_name": "retail.orders"
+              }
+            }
+          ]
+        }
+      },
+      "yaml": {
+        "dimensions": [
+          {
+            "expr": "amount",
+            "name": "amount"
+          }
+        ],
+        "filter": "amount > 100",
+        "measures": [
+          {
+            "expr": "SUM(amount)",
+            "name": "total_revenue"
+          }
+        ],
+        "source": "retail.orders",
+        "version": "0.1"
+      }
+    }
+  ],
+  "page_links": [
+    {
+      "asset_id": "retail.orders",
+      "asset_type": "ASSET_TYPE_UC_TABLE",
+      "category": "DATA_MAPPING",
+      "page": "pages/7623ca93-be3f-54b4-96c5-20c2b76c9b7d"
+    },
+    {
+      "asset_id": "retail.orders",
+      "asset_type": "ASSET_TYPE_UC_TABLE",
+      "category": "RELATED_ASSETS",
+      "page": "pages/7623ca93-be3f-54b4-96c5-20c2b76c9b7d"
+    },
+    {
+      "asset_id": "retail.orders",
+      "asset_type": "ASSET_TYPE_UC_TABLE",
+      "category": "RELATED_ASSETS",
+      "page": "pages/7b4e51d7-f39a-5f4b-8c72-80add0c4959e"
+    },
+    {
+      "asset_id": "retail.orders",
+      "asset_type": "ASSET_TYPE_UC_TABLE",
+      "category": "RELATED_ASSETS",
+      "page": "pages/ec4c3e33-c69a-5619-8655-ee7b251ff805"
+    }
+  ],
+  "pages": [
+    {
+      "body": "Semantic model",
+      "description": "Ossie semantic model filtered_orders",
+      "display_name": "filtered_orders",
+      "domain": "domains/filtered-orders",
+      "name": "pages/ca763a7b-a06e-52b4-87ca-27374f841991",
+      "page_type": "CLASS",
+      "state": "DRAFT",
+      "synonyms": []
+    },
+    {
+      "body": "Dataset orders",
+      "description": "Ossie dataset orders",
+      "display_name": "orders",
+      "domain": "domains/filtered-orders",
+      "name": "pages/7623ca93-be3f-54b4-96c5-20c2b76c9b7d",
+      "page_type": "CLASS",
+      "state": "DRAFT",
+      "synonyms": []
+    },
+    {
+      "applies_to": "pages/7623ca93-be3f-54b4-96c5-20c2b76c9b7d",
+      "body": "Field orders.amount\n\nExpression: `amount`",
+      "column": "amount",
+      "data_mapping": {
+        "asset_id": "retail.orders",
+        "asset_type": "ASSET_TYPE_UC_TABLE"
+      },
+      "datatype": "INT",
+      "description": "Field orders.amount\n\nExpression: `amount`",
+      "display_name": "amount",
+      "domain": "domains/filtered-orders",
+      "name": "pages/ec4c3e33-c69a-5619-8655-ee7b251ff805",
+      "page_type": "PROPERTY",
+      "state": "DRAFT",
+      "synonyms": []
+    },
+    {
+      "applies_to": "pages/7623ca93-be3f-54b4-96c5-20c2b76c9b7d",
+      "body": "Metric orders.total_revenue\n\nTotal order amount\n\nExpression: `SUM(amount)`",
+      "datatype": "INT",
+      "description": "Total order amount",
+      "display_name": "total_revenue",
+      "domain": "domains/filtered-orders",
+      "name": "pages/7b4e51d7-f39a-5f4b-8c72-80add0c4959e",
+      "page_type": "PROPERTY",
+      "state": "DRAFT",
+      "synonyms": []
+    }
+  ],
+  "schema": {
+    "catalog_name": "ossie",
+    "comment": "Ossie model filtered_orders",
+    "name": "filtered_orders",
+    "properties": {
+      "ossie.model": "filtered_orders"
+    }
+  },
+  "snippets": [
+    {
+      "external_id": "model:filtered_orders",
+      "snippet": {
+        "body": "Semantic model",
+        "display_name": "filtered_orders"
+      }
+    },
+    {
+      "external_id": "dataset:orders",
+      "snippet": {
+        "asset_links": [
+          {
+            "asset_id": "retail.orders",
+            "asset_type": "ASSET_TYPE_UC_TABLE",
+            "category": "RELATED_ASSETS"
+          }
+        ],
+        "body": "Dataset orders",
+        "display_name": "orders"
+      }
+    },
+    {
+      "external_id": "prop:dataset:orders:amount",
+      "snippet": {
+        "asset_links": [
+          {
+            "asset_id": "retail.orders",
+            "asset_type": "ASSET_TYPE_UC_TABLE",
+            "category": "RELATED_ASSETS"
+          }
+        ],
+        "body": "Field orders.amount\n\nExpression: `amount`",
+        "display_name": "amount"
+      }
+    },
+    {
+      "external_id": "prop:dataset-metric:orders:total_revenue",
+      "snippet": {
+        "asset_links": [
+          {
+            "asset_id": "retail.orders",
+            "asset_type": "ASSET_TYPE_UC_TABLE",
+            "category": "RELATED_ASSETS"
+          }
+        ],
+        "body": "Metric orders.total_revenue\n\nTotal order amount\n\nExpression: `SUM(amount)`",
+        "display_name": "total_revenue"
+      }
+    }
+  ],
+  "source": {
+    "description": "Ossie knowledge for filtered_orders",
+    "display_name": "Ossie filtered_orders"
+  },
+  "source_kind": "semantic_model",
+  "tables": [
+    {
+      "catalog_name": "ossie",
+      "columns": [
+        {
+          "comment": "amount",
+          "name": "amount",
+          "nullable": true,
+          "position": 0,
+          "type_json": "{\"metadata\":{},\"name\":\"amount\",\"nullable\":true,\"type\":\"string\"}",
+          "type_name": "STRING",
+          "type_text": "string"
+        },
+        {
+          "comment": "Total order amount",
+          "name": "total_revenue",
+          "nullable": true,
+          "position": 1,
+          "type_json": "{\"metadata\":{},\"name\":\"total_revenue\",\"nullable\":true,\"type\":\"string\"}",
+          "type_name": "STRING",
+          "type_text": "string"
+        }
+      ],
+      "comment": "Metric view for Ossie dataset orders",
+      "name": "orders_metrics",
+      "properties": {
+        "ossie.dataset": "orders",
+        "ossie.fields": "[{\"datatype\":\"Integer\",\"expression\":{\"sql\":\"amount\"},\"name\":\"amount\"}]",
+        "ossie.metric_view": "dataset",
+        "ossie.metrics": "[{\"description\":\"Total order amount\",\"expression\":{\"sql\":\"SUM(amount)\"},\"name\":\"total_revenue\"}]",
+        "ossie.source": "retail.orders"
+      },
+      "schema_name": "filtered_orders",
+      "table_type": "METRIC_VIEW",
+      "view_definition": "dimensions:\n  - expr: amount\n    name: amount\nfilter: amount > 100\nmeasures:\n  - expr: SUM(amount)\n    name: total_revenue\nsource: retail.orders\nversion: \"0.1\"\n",
+      "view_dependencies": {
+        "dependencies": [
+          {
+            "table": {
+              "table_full_name": "retail.orders"
+            }
+          }
+        ]
+      }
+    }
+  ],
+  "tags": [
+    {
+      "full_name": "ossie.filtered_orders",
+      "securable_type": "schema",
+      "tag_key": "filtered-orders",
+      "tag_value": "filtered_orders"
+    },
+    {
+      "full_name": "ossie.filtered_orders.orders_metrics",
+      "securable_type": "table",
+      "tag_key": "filtered-orders",
+      "tag_value": "filtered_orders"
+    }
+  ],
+  "turtle": "@prefix uc: <https://unitycatalog.io/ns/knowledge#> .\n@prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .\n@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .\n@prefix owl: <http://www.w3.org/2002/07/owl#> .\n@prefix skos: <http://www.w3.org/2004/02/skos/core#> .\n@prefix dcterms: <http://purl.org/dc/terms/> .\n@prefix dcat: <http://www.w3.org/ns/dcat#> .\n@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .\n\n<urn:unitycatalog:00000000-0000-4000-8000-000000000001:domains/filtered-orders>\n  a skos:ConceptScheme ;\n  a uc:Domain ;\n  rdfs:comment \"Ossie knowledge for filtered_orders\" ;\n  skos:prefLabel \"filtered-orders\" ;\n  uc:draft false ;\n  uc:subtitle \"filtered_orders\" ;\n  uc:tagKey \"filtered-orders\" .\n\n<urn:unitycatalog:00000000-0000-4000-8000-000000000001:pages/7623ca93-be3f-54b4-96c5-20c2b76c9b7d>\n  a owl:Class ;\n  a skos:Concept ;\n  a uc:Page ;\n  rdfs:comment \"Ossie dataset orders\" ;\n  rdfs:label \"orders\" ;\n  skos:definition \"Ossie dataset orders\" ;\n  skos:inScheme <urn:unitycatalog:00000000-0000-4000-8000-000000000001:domains/filtered-orders> ;\n  skos:prefLabel \"orders\" ;\n  skos:scopeNote \"Dataset orders\" ;\n  uc:assetLink _:b25e366e3a2345b9181e8796fd3347888 ;\n  uc:assetLink _:b2d2f15f08afc5b4881cd01f14ec4a231 ;\n  uc:mapsTo <urn:unitycatalog:00000000-0000-4000-8000-000000000001:tables/bcfa3203-e2ce-5e50-adb4-8f5fa04dcd0c> ;\n  uc:pageType uc:ClassPage ;\n  uc:state uc:DraftState .\n\n<urn:unitycatalog:00000000-0000-4000-8000-000000000001:pages/7b4e51d7-f39a-5f4b-8c72-80add0c4959e>\n  a owl:DatatypeProperty ;\n  a skos:Concept ;\n  a uc:Page ;\n  rdfs:comment \"Total order amount\" ;\n  rdfs:domain <urn:unitycatalog:00000000-0000-4000-8000-000000000001:pages/7623ca93-be3f-54b4-96c5-20c2b76c9b7d> ;\n  rdfs:label \"total_revenue\" ;\n  rdfs:range xsd:integer ;\n  skos:definition \"Total order amount\" ;\n  skos:inScheme <urn:unitycatalog:00000000-0000-4000-8000-000000000001:domains/filtered-orders> ;\n  skos:prefLabel \"total_revenue\" ;\n  skos:scopeNote \"Metric orders.total_revenue\\n\\nTotal order amount\\n\\nExpression: `SUM(amount)`\" ;\n  uc:assetLink _:bdbc526b81b3d53f397ad4e1ce1a6f6fe ;\n  uc:pageType uc:PropertyPage ;\n  uc:state uc:DraftState .\n\n<urn:unitycatalog:00000000-0000-4000-8000-000000000001:pages/ca763a7b-a06e-52b4-87ca-27374f841991>\n  a owl:Class ;\n  a skos:Concept ;\n  a uc:Page ;\n  rdfs:comment \"Ossie semantic model filtered_orders\" ;\n  rdfs:label \"filtered_orders\" ;\n  skos:definition \"Ossie semantic model filtered_orders\" ;\n  skos:inScheme <urn:unitycatalog:00000000-0000-4000-8000-000000000001:domains/filtered-orders> ;\n  skos:prefLabel \"filtered_orders\" ;\n  skos:scopeNote \"Semantic model\" ;\n  uc:pageType uc:ClassPage ;\n  uc:state uc:DraftState .\n\n<urn:unitycatalog:00000000-0000-4000-8000-000000000001:pages/ec4c3e33-c69a-5619-8655-ee7b251ff805>\n  a owl:DatatypeProperty ;\n  a skos:Concept ;\n  a uc:Page ;\n  rdfs:comment \"Field orders.amount\\n\\nExpression: `amount`\" ;\n  rdfs:domain <urn:unitycatalog:00000000-0000-4000-8000-000000000001:pages/7623ca93-be3f-54b4-96c5-20c2b76c9b7d> ;\n  rdfs:label \"amount\" ;\n  rdfs:range xsd:integer ;\n  skos:definition \"Field orders.amount\\n\\nExpression: `amount`\" ;\n  skos:inScheme <urn:unitycatalog:00000000-0000-4000-8000-000000000001:domains/filtered-orders> ;\n  skos:prefLabel \"amount\" ;\n  skos:scopeNote \"Field orders.amount\\n\\nExpression: `amount`\" ;\n  uc:assetLink _:b3c144b2586545b0493f650bb45836089 ;\n  uc:mapsTo <urn:unitycatalog:00000000-0000-4000-8000-000000000001:tables/bcfa3203-e2ce-5e50-adb4-8f5fa04dcd0c> ;\n  uc:mapsToColumn <urn:unitycatalog:00000000-0000-4000-8000-000000000001:tables/bcfa3203-e2ce-5e50-adb4-8f5fa04dcd0c/columns/amount> ;\n  uc:pageType uc:PropertyPage ;\n  uc:state uc:DraftState .\n\n<urn:unitycatalog:00000000-0000-4000-8000-000000000001:tables/bcfa3203-e2ce-5e50-adb4-8f5fa04dcd0c>\n  a dcat:Dataset ;\n  a uc:Table ;\n  rdfs:label \"retail.orders\" ;\n  uc:fullName \"retail.orders\" .\n\n_:b25e366e3a2345b9181e8796fd3347888\n  uc:asset <urn:unitycatalog:00000000-0000-4000-8000-000000000001:tables/bcfa3203-e2ce-5e50-adb4-8f5fa04dcd0c> ;\n  uc:assetScopeId \"00000000-0000-4000-8000-000000000001\" ;\n  uc:assetType uc:UcTable ;\n  uc:category uc:DataMapping .\n\n_:b2d2f15f08afc5b4881cd01f14ec4a231\n  uc:asset <urn:unitycatalog:00000000-0000-4000-8000-000000000001:tables/bcfa3203-e2ce-5e50-adb4-8f5fa04dcd0c> ;\n  uc:assetScopeId \"00000000-0000-4000-8000-000000000001\" ;\n  uc:assetType uc:UcTable ;\n  uc:category uc:RelatedAssets .\n\n_:b3c144b2586545b0493f650bb45836089\n  uc:asset <urn:unitycatalog:00000000-0000-4000-8000-000000000001:tables/bcfa3203-e2ce-5e50-adb4-8f5fa04dcd0c> ;\n  uc:assetScopeId \"00000000-0000-4000-8000-000000000001\" ;\n  uc:assetType uc:UcTable ;\n  uc:category uc:RelatedAssets .\n\n_:bdbc526b81b3d53f397ad4e1ce1a6f6fe\n  uc:asset <urn:unitycatalog:00000000-0000-4000-8000-000000000001:tables/bcfa3203-e2ce-5e50-adb4-8f5fa04dcd0c> ;\n  uc:assetScopeId \"00000000-0000-4000-8000-000000000001\" ;\n  uc:assetType uc:UcTable ;\n  uc:category uc:RelatedAssets .\n\n[] a uc:ExportPage .\n",
+  "warnings": []
+}

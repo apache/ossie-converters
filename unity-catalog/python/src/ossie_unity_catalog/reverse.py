@@ -23,7 +23,7 @@ from collections.abc import Mapping
 from typing import Any
 
 from ossie_unity_catalog.errors import ConversionError, Result
-from ossie_unity_catalog.names import CARDINALITY_FROM_UC
+from ossie_unity_catalog.names import CARDINALITY_FROM_UC, _looks_like_sql
 
 OSSIE_VERSION = "0.3.0.dev0"
 
@@ -206,12 +206,23 @@ def _semantic_from_bundle(bundle: Mapping[str, Any], result: Result[Any]) -> dic
                 if comment and comment != column["name"] and comment != field_name:
                     field["description"] = comment.split(" Expression: ")[0]
                 fields.append(field)
+        source = properties.get("ossie.source") or (
+            f"{table['catalog_name']}.{table['schema_name']}.{table['name']}"
+        )
         dataset: dict[str, Any] = {
             "name": dataset_name,
-            "source": properties.get("ossie.source")
-            or f"{table['catalog_name']}.{table['schema_name']}.{table['name']}",
+            "source": source,
             "fields": fields,
         }
+        predicate = _dataset_metric_view_filter(bundle, dataset_name)
+        if predicate:
+            dataset["source"] = _source_with_filter(str(source), predicate)
+            result.warn(
+                "METRIC_VIEW_FILTER",
+                "metric view filter "
+                f'"{predicate}" was applied via a SELECT * ... WHERE source wrapper',
+                f"datasets[{dataset_name}]",
+            )
         description = properties.get("ossie.description")
         if description:
             dataset["description"] = description
@@ -255,6 +266,7 @@ def _semantic_from_bundle(bundle: Mapping[str, Any], result: Result[Any]) -> dic
             rel["cardinality"] = cardinality
         relationships.append(rel)
 
+    _warn_model_metric_view_filters(bundle, result)
     model_metrics = _model_metrics(bundle)
     document: dict[str, Any] = {
         "version": OSSIE_VERSION,
@@ -286,6 +298,82 @@ def _semantic_from_bundle(bundle: Mapping[str, Any], result: Result[Any]) -> dic
     ]
     del dataset_by_class, pages
     return document
+
+
+def _metric_view_yaml(view: Mapping[str, Any]) -> Mapping[str, Any]:
+    yaml_body = view.get("yaml")
+    if isinstance(yaml_body, str):
+        import yaml
+
+        yaml_body = yaml.safe_load(yaml_body)
+    if isinstance(yaml_body, Mapping):
+        return yaml_body
+    definition = (view.get("table") or {}).get("view_definition")
+    if isinstance(definition, str) and definition.strip():
+        import yaml
+
+        loaded = yaml.safe_load(definition)
+        if isinstance(loaded, Mapping):
+            return loaded
+    return {}
+
+
+def _metric_view_filter(view: Mapping[str, Any] | None) -> str:
+    if not view:
+        return ""
+    raw = _metric_view_yaml(view).get("filter")
+    if isinstance(raw, str):
+        return raw.strip()
+    return ""
+
+
+def _dataset_metric_view_filter(bundle: Mapping[str, Any], dataset_name: str) -> str:
+    for view in bundle.get("metric_views") or []:
+        properties = (view.get("table") or {}).get("properties") or {}
+        if properties.get("ossie.dataset") != dataset_name:
+            continue
+        if properties.get("ossie.metric_view") != "dataset":
+            continue
+        predicate = _metric_view_filter(view)
+        if predicate:
+            return predicate
+        definition = (view.get("table") or {}).get("view_definition")
+        if isinstance(definition, str) and definition.strip():
+            import yaml
+
+            loaded = yaml.safe_load(definition)
+            if isinstance(loaded, Mapping) and isinstance(loaded.get("filter"), str):
+                return loaded["filter"].strip()
+    return ""
+
+
+def _source_with_filter(source: str, predicate: str) -> str:
+    text = source.strip()
+    if _looks_like_sql(text):
+        return f"SELECT * FROM ({text}) AS _mv WHERE {predicate}"
+    return f"SELECT * FROM {text} WHERE {predicate}"
+
+
+def _warn_model_metric_view_filters(bundle: Mapping[str, Any], result: Result[Any]) -> None:
+    for view in bundle.get("metric_views") or []:
+        properties = (view.get("table") or {}).get("properties") or {}
+        if properties.get("ossie.metric_view") != "model":
+            continue
+        predicate = _metric_view_filter(view)
+        if not predicate:
+            definition = (view.get("table") or {}).get("view_definition")
+            if isinstance(definition, str) and definition.strip():
+                import yaml
+
+                loaded = yaml.safe_load(definition)
+                if isinstance(loaded, Mapping) and isinstance(loaded.get("filter"), str):
+                    predicate = loaded["filter"].strip()
+        if predicate:
+            result.warn(
+                "METRIC_VIEW_FILTER",
+                f'model metric view filter "{predicate}" has no Ossie dataset source to wrap',
+                f"metric_views[{view.get('name')}]",
+            )
 
 
 def _dataset_dimensions(bundle: Mapping[str, Any], dataset_name: str) -> dict[str, dict[str, str]]:

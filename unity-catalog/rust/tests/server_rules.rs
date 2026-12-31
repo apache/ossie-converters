@@ -423,3 +423,101 @@ fn field_display_name_and_extended_metadata_round_trip_together() {
     validate_ossie(&output);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+fn add_filter(bundle: &mut Value, predicate: &str) {
+    let view = bundle["metric_views"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|view| view["name"] == "orders_metrics")
+        .unwrap();
+    view["yaml"]["filter"] = json!(predicate);
+    let definition = ossie_unity_catalog::yaml_emit::dump_yaml(&view["yaml"]);
+    view["table"]["view_definition"] = json!(definition.clone());
+    for table in bundle["tables"].as_array_mut().unwrap() {
+        if table["name"] == "orders_metrics" {
+            table["view_definition"] = json!(definition.clone());
+        }
+    }
+}
+
+#[test]
+fn metric_view_filter_is_wrapped_into_dataset_source() {
+    let dir = std::env::temp_dir().join("ossie-uc-metric-view-filter");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let bundle = convert(&fixtures().join("filtered_orders.ossie.yaml"));
+    let plain_dir = dir.join("plain");
+    ossie_unity_catalog::bundle::write_bundle(&bundle, &plain_dir).unwrap();
+    let (plain, plain_warnings) = convert_unity_catalog_to_ossie(&plain_dir).unwrap();
+    let mut filtered_bundle = bundle.clone();
+    add_filter(&mut filtered_bundle, "amount > 100");
+    let filtered_dir = dir.join("filtered");
+    ossie_unity_catalog::bundle::write_bundle(&filtered_bundle, &filtered_dir).unwrap();
+    let (filtered, warnings) = convert_unity_catalog_to_ossie(&filtered_dir).unwrap();
+    assert_eq!(plain["datasets"][0]["source"], "retail.orders");
+    assert_eq!(
+        filtered["datasets"][0]["source"],
+        "SELECT * FROM retail.orders WHERE amount > 100"
+    );
+    assert_ne!(filtered, plain);
+    assert!(plain_warnings.0.is_empty());
+    assert_eq!(warnings.0.len(), 1);
+    assert_eq!(
+        warnings.0[0].to_string(),
+        "METRIC_VIEW_FILTER: datasets[orders]: metric view filter \"amount > 100\" was applied via a SELECT * ... WHERE source wrapper"
+    );
+    let output = dir.join("filtered.yaml");
+    std::fs::write(
+        &output,
+        ossie_unity_catalog::yaml_emit::dump_yaml(&filtered),
+    )
+    .unwrap();
+    validate_ossie(&output);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn metric_view_filter_wraps_an_existing_sql_source() {
+    let dir = std::env::temp_dir().join("ossie-uc-metric-view-filter-sql");
+    let _ = std::fs::remove_dir_all(&dir);
+    let path = write_model(
+        &dir,
+        "sql.yaml",
+        "version: 0.3.0.dev0\nname: filtered_orders\ndatasets:\n  - name: orders\n    source: SELECT amount FROM retail.orders\n    fields:\n      - name: amount\n        datatype: Integer\n        expression:\n          sql: amount\n",
+    );
+    let mut bundle = convert(&path);
+    add_filter(&mut bundle, "amount > 100");
+    let restored = restore_bundle(&bundle, &dir);
+    assert_eq!(
+        restored["datasets"][0]["source"],
+        "SELECT * FROM (SELECT amount FROM retail.orders) AS _mv WHERE amount > 100"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn shared_filtered_metric_view_fixture_restores_the_filter() {
+    let dir = std::env::temp_dir().join("ossie-uc-filtered-fixture");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let fixture =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../fixtures/inputs/filtered_metric_view");
+    let (restored, warnings) = convert_unity_catalog_to_ossie(&fixture).unwrap();
+    assert_eq!(
+        restored["datasets"][0]["source"],
+        "SELECT * FROM retail.orders WHERE amount > 100"
+    );
+    assert_eq!(
+        warnings.0[0].to_string(),
+        "METRIC_VIEW_FILTER: datasets[orders]: metric view filter \"amount > 100\" was applied via a SELECT * ... WHERE source wrapper"
+    );
+    let output = dir.join("fixture.yaml");
+    std::fs::write(
+        &output,
+        ossie_unity_catalog::yaml_emit::dump_yaml(&restored),
+    )
+    .unwrap();
+    validate_ossie(&output);
+    let _ = std::fs::remove_dir_all(&dir);
+}
