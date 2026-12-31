@@ -59,10 +59,10 @@ script.
 | Ossie | Unity Catalog OSS | Notes |
 |---|---|---|
 | Semantic model | Catalog + schema | Model name and version stay on catalog properties. Relationships stay on `ossie.relationships`. |
-| Dataset | Metric view source | The metric view reads the dataset `source` directly. A string source or a `kind: table` source is accepted; other source kinds are rejected. An `EXTERNAL` table is created only with `--include-dataset-tables`, and that flag requires `--storage-location`. A SQL `source` becomes a `VIEW`. |
+| Dataset | Metric view source | The metric view reads the dataset `source` directly. A string source or a `kind: table` source is accepted; other source kinds are rejected. An `EXTERNAL` table is created only with `--include-dataset-tables`, and that flag requires `--storage-location`. When that stub is emitted, the metric view `source` and `view_dependencies` use the stub's `catalog.schema.table` name. A SQL `source` becomes a `VIEW`. |
 | Field | Metric-view dimension | Spark `version: "0.1"` members contain only `name` and `expr`. Column `type_name`, `type_text`, and `type_json` follow the Ossie field datatype when it is known. Descriptions stay on the metric-view columns. `display_name` and `extended_metadata` stay on the `ossie.fields` records and round-trip. |
 | Dataset metric | Metric view measure | Metric-view YAML uses Unity Catalog OSS / Spark `version: "0.1"`. Measure columns use the Ossie metric datatype when it is known. |
-| Model metric | Model metric view | The view source comes from the datasets named in the metric expressions. `view_dependencies` lists those sources as three-part `catalog.schema.table` names. |
+| Model metric | Model metric view | The view source comes from the datasets named in the metric expressions. Other referenced datasets become metric-view `joins` along the Ossie relationships, named with the dataset aliases the measures use. `view_dependencies` lists those sources as three-part `catalog.schema.table` names. |
 | Semantic relationship | Catalog property `ossie.relationships` | Join columns stay structured so names that contain `=` or `,` round-trip. |
 
 ## Open source today and Databricks managed features
@@ -136,13 +136,20 @@ Each dataset metric view sets `source` to the Ossie dataset `source`, the same
 choice the Databricks converter makes. Field expressions name columns of that
 source, including renamed columns such as `sql: o_id` for a field named
 `order_id`. The view therefore reads the table that already holds those
-columns. Model-scoped metrics use the source of each dataset named in the
-expression. `view_dependencies` lists those sources as Unity Catalog
+columns. With `--include-dataset-tables`, the metric view reads the stub
+table this converter emits in the target catalog and schema, and
+`view_dependencies` names that same stub. Model-scoped metrics use the source
+of the first dataset named in the expressions and emit `joins` for every other
+dataset those measures read, following the Ossie relationships. Join `name`
+values match the dataset aliases in the measures (`orders`, `returns`). A
+measure column of the source dataset is rewritten to the metric-view `source`
+alias. `view_dependencies` lists those sources as Unity Catalog
 three-part names: a 1-part or 2-part source is qualified with the target
-catalog and schema, a 3-part source is kept, and a SQL source depends on the
-`VIEW` this converter emits. Conversion fails when a source cannot be resolved
-to a `catalog.schema.table` name, and deploy rejects a metric view whose
-dependencies are missing or not three-part.
+catalog and schema, a 3-part source is kept, a SQL source depends on the
+`VIEW` this converter emits, and a stubbed dataset depends on the stub.
+Conversion fails when a source cannot be resolved to a `catalog.schema.table`
+name, and deploy rejects a metric view whose dependencies are missing or not
+three-part.
 
 Spark 4.2.0 reads metric-view `version: "0.1"` members with only `name` and
 `expr`. The converter writes that shape. Descriptions are stored on the
@@ -170,6 +177,10 @@ the names the Ossie model uses, and the metric views read those tables.
 Pass `--include-dataset-tables` when those tables do not exist yet, for example
 in a sandbox, a demo, or an offline round trip. The flag is a fallback: it
 stubs an `EXTERNAL` table per dataset so deploy has a table payload to create.
+Those stubs land in the target catalog and schema, including when `--schema`
+is omitted and the schema defaults to the model name. Metric-view `source`
+and `view_dependencies` use the stub names so deploy can resolve every
+dependency.
 Unity Catalog OSS rejects an `EXTERNAL` table without `storage_location`, so
 `--include-dataset-tables` requires `--storage-location`. Conversion fails
 with that requirement when the flag is set and the location is missing.

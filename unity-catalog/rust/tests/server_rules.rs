@@ -158,6 +158,19 @@ fn metric_view_reads_the_dataset_source() {
         .unwrap()
         .iter()
         .any(|table| table["table_type"] == "EXTERNAL"));
+    assert_eq!(
+        stubbed["metric_views"][0]["yaml"]["source"],
+        "ossie.shop.orders"
+    );
+    assert_eq!(
+        stubbed["tables"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|table| table["name"] == "orders_metrics")
+            .unwrap()["view_dependencies"]["dependencies"][0]["table"]["table_full_name"],
+        "ossie.shop.orders"
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -165,7 +178,16 @@ fn metric_view_reads_the_dataset_source() {
 fn metric_view_members_fit_version_0_1() {
     let bundle = convert(&fixtures().join("retail_model.ossie.yaml"));
     for view in bundle["metric_views"].as_array().unwrap() {
-        assert_eq!(view["yaml"]["version"], "0.1");
+        let joins = view["yaml"]
+            .get("joins")
+            .and_then(Value::as_array)
+            .map(Vec::len)
+            .unwrap_or(0);
+        if joins == 0 {
+            assert_eq!(view["yaml"]["version"], "0.1");
+        } else {
+            assert_eq!(view["yaml"]["version"], "1.1");
+        }
         for member in view["yaml"]["dimensions"]
             .as_array()
             .unwrap()

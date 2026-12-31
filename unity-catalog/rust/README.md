@@ -41,9 +41,11 @@ tables are assumed to already exist in Unity Catalog. `--include-dataset-tables`
 by default and stubs `EXTERNAL` tables only when those sources do not exist
 yet, such as in a sandbox, a demo, or an offline round trip. That flag
 requires `--storage-location`, because Unity Catalog OSS `EXTERNAL` tables
-need `storage_location`. Metric-view columns keep the Ossie field or metric
-datatype when it is known, and `view_dependencies` uses three-part
-`catalog.schema.table` names.
+need `storage_location`. When stubs are emitted, metric-view `source` and
+`view_dependencies` use the stub `catalog.schema.table` names. Model-scoped
+metric views emit `joins` for cross-dataset measures. Metric-view columns
+keep the Ossie field or metric datatype when it is known, and
+`view_dependencies` uses three-part `catalog.schema.table` names.
 
 Metric-view `version: "0.1"` members contain only `name` and `expr`. Export
 uses portable SQL or a Spark-runnable dialect (`DATABRICKS`, `ANSI_SQL`) and

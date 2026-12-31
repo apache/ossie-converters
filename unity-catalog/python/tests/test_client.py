@@ -22,7 +22,11 @@ from urllib.parse import urlparse
 
 import pytest
 
-from ossie_unity_catalog import ConvertOptions, convert_ossie_to_unity_catalog
+from ossie_unity_catalog import (
+    ConvertOptions,
+    convert_ossie_to_unity_catalog,
+    convert_unity_catalog_to_ossie,
+)
 from ossie_unity_catalog.client import UnityCatalogClient, deploy_bundle
 from ossie_unity_catalog.errors import ConversionError, UnityCatalogApiError
 
@@ -206,3 +210,131 @@ def test_external_tables_require_storage_location():
     convert_ossie_to_unity_catalog(model)
     with pytest.raises(ConversionError, match="require --storage-location"):
         convert_ossie_to_unity_catalog(model, options=ConvertOptions(include_dataset_tables=True))
+
+
+def _table_full_name(payload: dict) -> str:
+    return f"{payload['catalog_name']}.{payload['schema_name']}.{payload['name']}"
+
+
+class ResolvingTransport(FakeTransport):
+    def __init__(self) -> None:
+        super().__init__()
+        self.tables: dict[str, dict] = {}
+
+    def __call__(self, method, url, headers, body):
+        parsed = urlparse(url)
+        path = parsed.path
+        payload = json.loads(body.decode("utf-8")) if body else {}
+        if path.endswith("/tables") and method == "POST":
+            self.calls.append((method, path))
+            _validate_table(payload)
+            if payload.get("table_type") == "METRIC_VIEW":
+                for dependency in (payload.get("view_dependencies") or {}).get(
+                    "dependencies"
+                ) or []:
+                    full_name = ((dependency.get("table") or {}).get("table_full_name")) or ""
+                    if full_name not in self.tables:
+                        return (
+                            400,
+                            {},
+                            json.dumps(
+                                {
+                                    "error_code": "INVALID_PARAMETER_VALUE",
+                                    "message": (
+                                        f"dependency {full_name} of {_table_full_name(payload)} "
+                                        "does not resolve"
+                                    ),
+                                }
+                            ).encode(),
+                        )
+            self.tables[_table_full_name(payload)] = payload
+            return 200, {}, json.dumps(payload).encode()
+        if method == "DELETE" and "/tables/" in path:
+            self.calls.append((method, path))
+            self.tables.pop(path.rsplit("/tables/", 1)[-1], None)
+            return 200, {}, b"{}"
+        return super().__call__(method, url, headers, body)
+
+
+def _stub_names(bundle: dict) -> dict[str, str]:
+    names = {}
+    for table in bundle["tables"]:
+        if table.get("table_type") in {"EXTERNAL", "VIEW"}:
+            dataset = (table.get("properties") or {}).get("ossie.dataset")
+            names[dataset] = _table_full_name(table)
+    return names
+
+
+@pytest.mark.parametrize("schema", [None, "sandbox"])
+@pytest.mark.parametrize("fixture_name", ["retail_model", "flights_model"])
+def test_include_dataset_tables_deploy_resolves_stub_dependencies(request, fixture_name, schema):
+    model = request.getfixturevalue(fixture_name)
+    bundle = convert_ossie_to_unity_catalog(
+        model,
+        options=ConvertOptions(
+            schema=schema,
+            include_dataset_tables=True,
+            storage_location="file:///tmp/ossie",
+        ),
+    ).value
+    stubs = _stub_names(bundle)
+    assert stubs
+    for view in bundle["metric_views"]:
+        for dependency in view["table"]["view_dependencies"]["dependencies"]:
+            assert dependency["table"]["table_full_name"] in stubs.values()
+        if view["table"]["properties"].get("ossie.metric_view") == "dataset":
+            dataset = view["table"]["properties"]["ossie.dataset"]
+            assert view["yaml"]["source"] == stubs[dataset]
+    transport = ResolvingTransport()
+    client = UnityCatalogClient("http://localhost:8080", transport=transport)
+    created = deploy_bundle(client, bundle)
+    assert created["tables"]
+
+
+def _join_aliases(joins: list[dict], aliases: set[str]) -> None:
+    for join in joins:
+        aliases.add(join["name"])
+        _join_aliases(join.get("joins") or [], aliases)
+
+
+def test_retail_model_metrics_joins_cover_measure_aliases(retail_model):
+    bundle = convert_ossie_to_unity_catalog(retail_model).value
+    view = next(item for item in bundle["metric_views"] if item["name"] == "retail_model_metrics")
+    aliases = {"source", "customers"}
+    _join_aliases(view["yaml"].get("joins") or [], aliases)
+    assert {"orders", "returns"} <= aliases
+    for measure in view["yaml"]["measures"]:
+        for token in measure["expr"].replace("(", " ").replace(")", " ").replace(",", " ").split():
+            if "." in token:
+                alias = token.split(".", 1)[0]
+                if alias.isidentifier():
+                    assert alias in aliases, measure
+    restored = convert_unity_catalog_to_ossie(bundle, source_mode="unpacked").value
+    metric = next(item for item in restored["metrics"] if item["name"] == "revenue_per_customer")
+    assert "orders.amount" in metric["expression"]["sql"]
+
+
+def test_retail_model_metrics_resolve_on_sqlite(retail_model):
+    import sqlite3
+
+    bundle = convert_ossie_to_unity_catalog(retail_model).value
+    view = next(item for item in bundle["metric_views"] if item["name"] == "retail_model_metrics")
+    connection = sqlite3.connect(":memory:")
+    connection.executescript(
+        """
+        CREATE TABLE customers (customer_id TEXT, region TEXT);
+        CREATE TABLE orders (order_id TEXT, customer_id TEXT, amount INTEGER);
+        CREATE TABLE returns (return_id TEXT, customer_id TEXT, amount INTEGER);
+        INSERT INTO customers VALUES ('c1', 'EAST'), ('c2', 'WEST');
+        INSERT INTO orders VALUES ('o1', 'c1', 10), ('o2', 'c1', 5);
+        INSERT INTO returns VALUES ('r1', 'c1', 2);
+        """
+    )
+    joins = []
+    for join in view["yaml"].get("joins") or []:
+        on_clause = join["on"].replace("source.", "customers.")
+        joins.append(f"LEFT JOIN {join['name']} AS {join['name']} ON {on_clause}")
+    sql_from = "customers AS customers " + " ".join(joins)
+    for measure in view["yaml"]["measures"]:
+        expr = measure["expr"].replace("source.", "customers.")
+        connection.execute(f"SELECT {expr} FROM {sql_from}").fetchone()

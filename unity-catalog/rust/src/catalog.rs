@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use serde_json::{json, Map, Value};
 
@@ -42,13 +42,15 @@ pub fn build_catalog(
     let mut tables = Vec::new();
     let mut metric_views = Vec::new();
     let mut dataset_tables = Map::new();
+    let mut dataset_sources = BTreeMap::new();
     let mut dataset_dependencies = BTreeMap::new();
     for dataset in model["datasets"].as_array().cloned().unwrap_or_default() {
         reject_column_collisions(&dataset)?;
         let (table, view, mapped, dependency) =
             dataset_objects(&dataset, &catalog_name, &schema_name, options, warnings)?;
         let dataset_name = dataset["name"].as_str().unwrap_or("").to_string();
-        dataset_tables.insert(dataset_name.clone(), json!(mapped));
+        dataset_tables.insert(dataset_name.clone(), json!(mapped.clone()));
+        dataset_sources.insert(dataset_name.clone(), mapped);
         dataset_dependencies.insert(dataset_name, dependency);
         if let Some(table) = table {
             tables.push(table);
@@ -65,6 +67,7 @@ pub fn build_catalog(
                 metrics,
                 &catalog_name,
                 &schema_name,
+                &dataset_sources,
                 &dataset_dependencies,
                 warnings,
             )?;
@@ -142,10 +145,11 @@ fn dataset_objects(
         "properties": properties,
     });
     let mut mapped = source.clone();
+    let stub_name = format!("{catalog_name}.{schema_name}.{table_name}");
     let emit_table = if is_sql {
         table["table_type"] = json!("VIEW");
         table["view_definition"] = json!(source.clone());
-        mapped = format!("{catalog_name}.{schema_name}.{table_name}");
+        mapped = stub_name.clone();
         warnings.warn(
             "VIEW_SOURCE",
             "dataset source is a SQL query; emitted as a VIEW payload",
@@ -155,7 +159,7 @@ fn dataset_objects(
     } else if options.include_dataset_tables {
         table["table_type"] = json!("EXTERNAL");
         table["data_source_format"] = json!("PARQUET");
-        mapped = format!("{catalog_name}.{schema_name}.{table_name}");
+        mapped = stub_name.clone();
         let Some(location) = options
             .storage_location
             .as_deref()
@@ -194,8 +198,11 @@ fn dataset_objects(
         .and_then(Value::as_array)
         .map(|v| !v.is_empty())
         .unwrap_or(false);
-    let dependency = if is_sql {
-        format!("{catalog_name}.{schema_name}.{table_name}")
+    // When this converter emits the dataset table (SQL VIEW or EXTERNAL stub),
+    // metric views must read and depend on that table. Qualifying the original
+    // Ossie source would point at a different schema than the stub.
+    let dependency = if is_sql || options.include_dataset_tables {
+        stub_name
     } else {
         qualified_table_name(&source, catalog_name, schema_name)?
     };
@@ -204,12 +211,18 @@ fn dataset_objects(
             "dataset {dataset_name:?} source {source:?} cannot be resolved to a catalog.schema.table dependency"
         )));
     }
+    let view_source = if options.include_dataset_tables && !is_sql {
+        mapped.clone()
+    } else {
+        source.clone()
+    };
     let view = if fields || metrics {
         Some(dataset_metric_view(
             dataset,
             &table_name,
             catalog_name,
             schema_name,
+            &view_source,
             &dependency,
             warnings,
         )?)
@@ -403,6 +416,7 @@ fn dataset_metric_view(
     table_name: &str,
     catalog_name: &str,
     schema_name: &str,
+    view_source: &str,
     dependency: &str,
     warnings: &mut Warnings,
 ) -> Result<Value, ConversionError> {
@@ -474,7 +488,7 @@ fn dataset_metric_view(
     }
     let yaml_body = json!({
         "version": "0.1",
-        "source": source.clone(),
+        "source": view_source,
         "dimensions": dimensions,
         "measures": measures,
     });
@@ -509,6 +523,7 @@ fn model_metric_view(
     metrics: &[Value],
     catalog_name: &str,
     schema_name: &str,
+    dataset_sources: &BTreeMap<String, String>,
     dataset_dependencies: &BTreeMap<String, String>,
     warnings: &mut Warnings,
 ) -> Result<Value, ConversionError> {
@@ -517,13 +532,6 @@ fn model_metric_view(
         .and_then(Value::as_array)
         .cloned()
         .unwrap_or_default();
-    let mut sources = BTreeMap::new();
-    for dataset in &datasets {
-        sources.insert(
-            dataset["name"].as_str().unwrap_or("").to_string(),
-            source_text(&dataset["source"])?,
-        );
-    }
     let mut referenced = Vec::new();
     let mut measures = Vec::new();
     let mut comments = BTreeMap::new();
@@ -552,7 +560,7 @@ fn model_metric_view(
                 .and_then(Value::as_str)
                 .map(str::to_string),
         );
-        for dataset_name in sources.keys() {
+        for dataset_name in dataset_sources.keys() {
             if !referenced.contains(dataset_name) && expr.contains(&format!("{dataset_name}.")) {
                 referenced.push(dataset_name.clone());
             }
@@ -568,12 +576,22 @@ fn model_metric_view(
             );
         }
     }
-    let source = referenced
-        .first()
-        .and_then(|name| sources.get(name).cloned())
+    let source_dataset = referenced.first().cloned().unwrap_or_default();
+    let source = dataset_sources
+        .get(&source_dataset)
+        .cloned()
         .unwrap_or_default();
+    let relationships = parse_relationships(model)?;
+    let joins = model_metric_joins(
+        &source_dataset,
+        &referenced,
+        &relationships,
+        dataset_sources,
+    )?;
+    let mut needed = referenced.clone();
+    collect_join_datasets(&joins, &mut needed);
     let mut deps = Vec::new();
-    for name in &referenced {
+    for name in &needed {
         let Some(dependency) = dataset_dependencies.get(name) else {
             return Err(ConversionError(format!(
                 "model metric view cannot resolve dataset {name:?} to a catalog.schema.table dependency"
@@ -593,13 +611,23 @@ fn model_metric_view(
             "model metric view needs at least one catalog.schema.table dependency".into(),
         ));
     }
+    if !source_dataset.is_empty() {
+        for measure in &mut measures {
+            if let Some(expr) = measure.get("expr").and_then(Value::as_str) {
+                measure["expr"] = json!(rewrite_source_alias(expr, &source_dataset));
+            }
+        }
+    }
     let model_name = model["name"].as_str().unwrap_or("model");
-    let yaml_body = json!({
-        "version": "0.1",
+    let mut yaml_body = json!({
+        "version": if joins.is_empty() { "0.1" } else { "1.1" },
         "source": source,
         "dimensions": [],
         "measures": measures,
     });
+    if !joins.is_empty() {
+        yaml_body["joins"] = json!(joins);
+    }
     metric_view_payload(
         &format!("{}_metrics", uc_ident(model_name)?),
         catalog_name,
@@ -615,6 +643,260 @@ fn model_metric_view(
         &deps,
         warnings,
     )
+}
+
+#[derive(Clone)]
+struct Relationship {
+    from: String,
+    to: String,
+    from_columns: Vec<String>,
+    to_columns: Vec<String>,
+    cardinality: String,
+}
+
+fn parse_relationships(model: &Value) -> Result<Vec<Relationship>, ConversionError> {
+    let mut relationships = Vec::new();
+    for item in model
+        .get("relationships")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default()
+    {
+        let from = item
+            .get("from")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let to = item
+            .get("to")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        if from.is_empty() || to.is_empty() {
+            return Err(ConversionError(
+                "relationship needs non-empty from and to dataset names".into(),
+            ));
+        }
+        let from_columns = string_list(item.get("from_columns"));
+        let to_columns = string_list(item.get("to_columns"));
+        if from_columns.is_empty() || from_columns.len() != to_columns.len() {
+            return Err(ConversionError(format!(
+                "relationship {} needs aligned from_columns and to_columns",
+                item.get("name").and_then(Value::as_str).unwrap_or("")
+            )));
+        }
+        relationships.push(Relationship {
+            from,
+            to,
+            from_columns,
+            to_columns,
+            cardinality: item
+                .get("cardinality")
+                .and_then(Value::as_str)
+                .unwrap_or("ManyToOne")
+                .to_string(),
+        });
+    }
+    Ok(relationships)
+}
+
+fn string_list(value: Option<&Value>) -> Vec<String> {
+    value
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|item| item.as_str().map(str::to_string))
+        .filter(|item| !item.is_empty())
+        .collect()
+}
+
+fn model_metric_joins(
+    source_dataset: &str,
+    referenced: &[String],
+    relationships: &[Relationship],
+    dataset_sources: &BTreeMap<String, String>,
+) -> Result<Vec<Value>, ConversionError> {
+    if source_dataset.is_empty() {
+        return Ok(Vec::new());
+    }
+    let needed: BTreeSet<String> = referenced.iter().cloned().collect();
+    if needed.iter().all(|name| name == source_dataset) {
+        return Ok(Vec::new());
+    }
+    let parents = join_parents(source_dataset, relationships);
+    for name in &needed {
+        if name != source_dataset && !parents.contains_key(name) {
+            return Err(ConversionError(format!(
+                "model metric view cannot join dataset {name:?} from source {source_dataset:?}"
+            )));
+        }
+    }
+    let mut children: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for name in &needed {
+        if name == source_dataset {
+            continue;
+        }
+        let mut current = name.clone();
+        while current != source_dataset {
+            let Some((parent, _)) = parents.get(&current) else {
+                return Err(ConversionError(format!(
+                    "model metric view cannot join dataset {name:?} from source {source_dataset:?}"
+                )));
+            };
+            let siblings = children.entry(parent.clone()).or_default();
+            if !siblings.contains(&current) {
+                siblings.push(current.clone());
+            }
+            current = parent.clone();
+        }
+    }
+    build_join_nodes(
+        source_dataset,
+        source_dataset,
+        &children,
+        &parents,
+        dataset_sources,
+    )
+}
+
+fn join_parents(
+    source_dataset: &str,
+    relationships: &[Relationship],
+) -> BTreeMap<String, (String, Relationship)> {
+    let mut adjacency: BTreeMap<String, Vec<(String, Relationship)>> = BTreeMap::new();
+    for relationship in relationships {
+        adjacency
+            .entry(relationship.from.clone())
+            .or_default()
+            .push((relationship.to.clone(), relationship.clone()));
+        adjacency
+            .entry(relationship.to.clone())
+            .or_default()
+            .push((relationship.from.clone(), relationship.clone()));
+    }
+    let mut parents = BTreeMap::new();
+    let mut queue = VecDeque::new();
+    let mut seen = BTreeSet::new();
+    seen.insert(source_dataset.to_string());
+    queue.push_back(source_dataset.to_string());
+    while let Some(current) = queue.pop_front() {
+        for (neighbor, relationship) in adjacency.get(&current).cloned().unwrap_or_default() {
+            if !seen.insert(neighbor.clone()) {
+                continue;
+            }
+            parents.insert(neighbor.clone(), (current.clone(), relationship));
+            queue.push_back(neighbor);
+        }
+    }
+    parents
+}
+
+fn build_join_nodes(
+    parent_dataset: &str,
+    source_dataset: &str,
+    children: &BTreeMap<String, Vec<String>>,
+    parents: &BTreeMap<String, (String, Relationship)>,
+    dataset_sources: &BTreeMap<String, String>,
+) -> Result<Vec<Value>, ConversionError> {
+    let mut joins = Vec::new();
+    for child in children.get(parent_dataset).cloned().unwrap_or_default() {
+        let Some((_, relationship)) = parents.get(&child) else {
+            return Err(ConversionError(format!(
+                "model metric view is missing a relationship for join {child:?}"
+            )));
+        };
+        let Some(join_source) = dataset_sources.get(&child) else {
+            return Err(ConversionError(format!(
+                "model metric view cannot resolve join source for dataset {child:?}"
+            )));
+        };
+        let parent_alias = if parent_dataset == source_dataset {
+            "source"
+        } else {
+            parent_dataset
+        };
+        let mut join = json!({
+            "name": child,
+            "source": join_source,
+            "on": join_predicate(parent_dataset, parent_alias, &child, relationship),
+        });
+        if join_cardinality(parent_dataset, &child, relationship) == "one_to_many" {
+            join["cardinality"] = json!("one_to_many");
+        }
+        let nested = build_join_nodes(&child, source_dataset, children, parents, dataset_sources)?;
+        if !nested.is_empty() {
+            join["joins"] = json!(nested);
+        }
+        joins.push(join);
+    }
+    Ok(joins)
+}
+
+fn join_predicate(
+    parent_dataset: &str,
+    parent_alias: &str,
+    child_dataset: &str,
+    relationship: &Relationship,
+) -> String {
+    let (parent_columns, child_columns) =
+        if relationship.from == parent_dataset && relationship.to == child_dataset {
+            (&relationship.from_columns, &relationship.to_columns)
+        } else {
+            (&relationship.to_columns, &relationship.from_columns)
+        };
+    parent_columns
+        .iter()
+        .zip(child_columns.iter())
+        .map(|(parent_column, child_column)| {
+            format!("{parent_alias}.{parent_column} = {child_dataset}.{child_column}")
+        })
+        .collect::<Vec<_>>()
+        .join(" AND ")
+}
+
+fn join_cardinality(
+    parent_dataset: &str,
+    child_dataset: &str,
+    relationship: &Relationship,
+) -> &'static str {
+    let from_parent = relationship.from == parent_dataset && relationship.to == child_dataset;
+    match relationship.cardinality.as_str() {
+        "OneToMany" => {
+            if from_parent {
+                "one_to_many"
+            } else {
+                "many_to_one"
+            }
+        }
+        "OneToOne" => "many_to_one",
+        "ManyToMany" => "one_to_many",
+        _ => {
+            // Default Ossie ManyToOne: from many, to one.
+            if from_parent {
+                "many_to_one"
+            } else {
+                "one_to_many"
+            }
+        }
+    }
+}
+
+fn collect_join_datasets(joins: &[Value], needed: &mut Vec<String>) {
+    for join in joins {
+        if let Some(name) = join.get("name").and_then(Value::as_str) {
+            if !needed.iter().any(|item| item == name) {
+                needed.push(name.to_string());
+            }
+        }
+        if let Some(nested) = join.get("joins").and_then(Value::as_array) {
+            collect_join_datasets(nested, needed);
+        }
+    }
+}
+
+fn rewrite_source_alias(expr: &str, source_dataset: &str) -> String {
+    expr.replace(&format!("{source_dataset}."), "source.")
 }
 
 #[allow(clippy::too_many_arguments)]

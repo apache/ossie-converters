@@ -366,3 +366,340 @@ fn invalid_metric_view_dependencies_are_rejected_before_deploy() {
         error.message
     );
 }
+
+fn fixtures() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../fixtures/inputs")
+}
+
+fn stub_options(schema: Option<&str>) -> ConvertOptions {
+    ConvertOptions {
+        schema: schema.map(str::to_string),
+        storage_location: Some("file:///tmp/ossie".into()),
+        include_dataset_tables: true,
+        ..ConvertOptions::default()
+    }
+}
+
+fn table_full_name(table: &Value) -> String {
+    format!(
+        "{}.{}.{}",
+        table["catalog_name"].as_str().unwrap_or(""),
+        table["schema_name"].as_str().unwrap_or(""),
+        table["name"].as_str().unwrap_or("")
+    )
+}
+
+fn stub_names(bundle: &Value) -> BTreeMap<String, String> {
+    bundle["tables"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|table| table["table_type"] == "EXTERNAL" || table["table_type"] == "VIEW")
+        .map(|table| {
+            (
+                table["properties"]["ossie.dataset"]
+                    .as_str()
+                    .unwrap_or("")
+                    .to_string(),
+                table_full_name(table),
+            )
+        })
+        .collect()
+}
+
+fn assert_stub_dependencies_match(bundle: &Value) {
+    let stubs = stub_names(bundle);
+    assert!(!stubs.is_empty(), "expected stub dataset tables");
+    for view in bundle["metric_views"].as_array().unwrap() {
+        let source = view["yaml"]["source"].as_str().unwrap();
+        if view["table"]["properties"]["ossie.metric_view"] == "dataset" {
+            let dataset = view["table"]["properties"]["ossie.dataset"]
+                .as_str()
+                .unwrap();
+            assert_eq!(source, stubs[dataset], "{}", view["name"]);
+        }
+        for dependency in view["table"]["view_dependencies"]["dependencies"]
+            .as_array()
+            .unwrap()
+        {
+            let full_name = dependency["table"]["table_full_name"].as_str().unwrap();
+            assert!(
+                stubs.values().any(|name| name == full_name),
+                "{} depends on {full_name}, which is not a stub table",
+                view["name"]
+            );
+        }
+        if let Some(joins) = view["yaml"].get("joins").and_then(Value::as_array) {
+            assert_join_sources_are_stubs(joins, &stubs);
+        }
+    }
+}
+
+fn assert_join_sources_are_stubs(joins: &[Value], stubs: &BTreeMap<String, String>) {
+    for join in joins {
+        let source = join["source"].as_str().unwrap();
+        assert!(
+            stubs.values().any(|name| name == source),
+            "join source {source} is not a stub table"
+        );
+        if let Some(nested) = join.get("joins").and_then(Value::as_array) {
+            assert_join_sources_are_stubs(nested, stubs);
+        }
+    }
+}
+
+#[derive(Clone)]
+struct ResolvingTransport {
+    tables: std::sync::Arc<std::sync::Mutex<BTreeMap<String, Value>>>,
+    calls: std::sync::Arc<std::sync::Mutex<Vec<(String, String)>>>,
+    fail_table: Option<String>,
+}
+
+impl ossie_unity_catalog::client::Transport for ResolvingTransport {
+    fn request(
+        &self,
+        method: &str,
+        url: &str,
+        _headers: &[(String, String)],
+        body: Option<&[u8]>,
+    ) -> Result<(u16, Vec<u8>), ossie_unity_catalog::error::UnityCatalogApiError> {
+        let path = url
+            .split("/api/2.1/unity-catalog")
+            .nth(1)
+            .unwrap_or(url)
+            .to_string();
+        self.calls
+            .lock()
+            .unwrap()
+            .push((method.to_string(), path.clone()));
+        if method == "POST" && path.ends_with("/tables") {
+            let payload: Value = serde_json::from_slice(body.unwrap_or(b"{}")).unwrap();
+            let name = payload["name"].as_str().unwrap_or("");
+            if self.fail_table.as_deref() == Some(name) {
+                return Ok((
+                    400,
+                    serde_json::to_vec(&json!({
+                        "error_code": "INVALID_PARAMETER_VALUE",
+                        "message": format!("cannot create table {name}"),
+                    }))
+                    .unwrap(),
+                ));
+            }
+            if payload["table_type"] == "METRIC_VIEW" {
+                for dependency in payload["view_dependencies"]["dependencies"]
+                    .as_array()
+                    .cloned()
+                    .unwrap_or_default()
+                {
+                    let full_name = dependency["table"]["table_full_name"]
+                        .as_str()
+                        .unwrap_or("");
+                    if !self.tables.lock().unwrap().contains_key(full_name) {
+                        return Ok((
+                            400,
+                            serde_json::to_vec(&json!({
+                                "error_code": "INVALID_PARAMETER_VALUE",
+                                "message": format!(
+                                    "dependency {full_name} of {} does not resolve",
+                                    table_full_name(&payload)
+                                ),
+                            }))
+                            .unwrap(),
+                        ));
+                    }
+                }
+            }
+            self.tables
+                .lock()
+                .unwrap()
+                .insert(table_full_name(&payload), payload.clone());
+            return Ok((200, serde_json::to_vec(&payload).unwrap()));
+        }
+        if method == "DELETE" {
+            if let Some(full_name) = path.strip_prefix("/tables/") {
+                self.tables.lock().unwrap().remove(full_name);
+            }
+            return Ok((200, b"{}".to_vec()));
+        }
+        if body.is_none() {
+            return Ok((200, b"{}".to_vec()));
+        }
+        Ok((200, body.unwrap_or(b"{}").to_vec()))
+    }
+}
+
+fn resolving_client(
+    fail_table: Option<String>,
+) -> (
+    ossie_unity_catalog::client::UnityCatalogClient<ResolvingTransport>,
+    ResolvingTransport,
+) {
+    let transport = ResolvingTransport {
+        tables: std::sync::Arc::new(std::sync::Mutex::new(BTreeMap::new())),
+        calls: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
+        fail_table,
+    };
+    let client = ossie_unity_catalog::client::UnityCatalogClient::with_transport(
+        "http://localhost:8080",
+        None,
+        transport.clone(),
+    );
+    (client, transport)
+}
+
+#[test]
+fn include_dataset_tables_align_stub_names_with_metric_view_dependencies() {
+    for (fixture, schema) in [
+        ("retail_model.ossie.yaml", None),
+        ("flights.semantic_model.yaml", None),
+        ("retail_model.ossie.yaml", Some("sandbox")),
+        ("flights.semantic_model.yaml", Some("sandbox")),
+    ] {
+        let (bundle, _) =
+            convert_ossie_to_unity_catalog(&fixtures().join(fixture), &stub_options(schema))
+                .unwrap();
+        assert_stub_dependencies_match(&bundle);
+        let (client, _) = resolving_client(None);
+        ossie_unity_catalog::client::deploy_bundle(&client, &bundle).unwrap();
+    }
+}
+
+#[test]
+fn stub_deploy_rolls_back_created_tables_in_reverse_when_a_metric_view_fails() {
+    let (bundle, _) = convert_ossie_to_unity_catalog(
+        &fixtures().join("retail_model.ossie.yaml"),
+        &stub_options(None),
+    )
+    .unwrap();
+    let (client, transport) = resolving_client(Some("customers_metrics".into()));
+    let error = ossie_unity_catalog::client::deploy_bundle(&client, &bundle).unwrap_err();
+    assert!(
+        error
+            .message
+            .contains("cannot create table customers_metrics"),
+        "{}",
+        error.message
+    );
+    let deletes: Vec<String> = transport
+        .calls
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(method, _)| method == "DELETE")
+        .map(|(_, path)| path.clone())
+        .collect();
+    assert_eq!(
+        deletes,
+        vec![
+            "/tables/ossie.retail_model.customers".to_string(),
+            "/schemas/ossie.retail_model".to_string(),
+            "/catalogs/ossie".to_string(),
+        ]
+    );
+}
+
+fn join_aliases(joins: &[Value], names: &mut BTreeMap<String, ()>) {
+    for join in joins {
+        if let Some(name) = join["name"].as_str() {
+            names.insert(name.to_string(), ());
+        }
+        if let Some(nested) = join.get("joins").and_then(Value::as_array) {
+            join_aliases(nested, names);
+        }
+    }
+}
+
+fn measure_aliases(expr: &str) -> Vec<String> {
+    let mut aliases = Vec::new();
+    let chars: Vec<char> = expr.chars().collect();
+    let mut index = 0;
+    while index < chars.len() {
+        if chars[index].is_ascii_alphabetic() || chars[index] == '_' {
+            let start = index;
+            index += 1;
+            while index < chars.len()
+                && (chars[index].is_ascii_alphanumeric() || chars[index] == '_')
+            {
+                index += 1;
+            }
+            if index < chars.len() && chars[index] == '.' {
+                aliases.push(chars[start..index].iter().collect());
+            }
+        } else {
+            index += 1;
+        }
+    }
+    aliases
+}
+
+#[test]
+fn model_metric_view_joins_cover_cross_dataset_measure_aliases() {
+    let (bundle, _) = convert_ossie_to_unity_catalog(
+        &fixtures().join("retail_model.ossie.yaml"),
+        &ConvertOptions::default(),
+    )
+    .unwrap();
+    let view = bundle["metric_views"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|view| view["name"] == "retail_model_metrics")
+        .unwrap();
+    assert_eq!(view["yaml"]["source"], "retail.customers");
+    let joins = view["yaml"]["joins"].as_array().expect("model joins");
+    let mut aliases = BTreeMap::new();
+    aliases.insert("source".into(), ());
+    aliases.insert("customers".into(), ());
+    join_aliases(joins, &mut aliases);
+    assert!(aliases.contains_key("orders"), "{joins:?}");
+    assert!(aliases.contains_key("returns"), "{joins:?}");
+    for measure in view["yaml"]["measures"].as_array().unwrap() {
+        let expr = measure["expr"].as_str().unwrap();
+        for alias in measure_aliases(expr) {
+            assert!(
+                aliases.contains_key(&alias),
+                "measure {} references {alias}, which is not the source or a join",
+                measure["name"]
+            );
+        }
+    }
+    let orders = joins
+        .iter()
+        .find(|join| join["name"] == "orders")
+        .expect("orders join");
+    assert_eq!(orders["source"], "retail.orders");
+    assert_eq!(orders["on"], "source.customer_id = orders.customer_id");
+    assert_eq!(orders["cardinality"], "one_to_many");
+    let restored = convert_unity_catalog_to_ossie(
+        &{
+            let dir = temp("model-joins");
+            ossie_unity_catalog::bundle::write_bundle(&bundle, &dir).unwrap();
+            dir
+        },
+        "unpacked",
+    )
+    .unwrap()
+    .0;
+    let metrics = restored["metrics"].as_array().unwrap();
+    assert!(metrics
+        .iter()
+        .any(|metric| metric["name"] == "revenue_per_customer"
+            && metric["expression"]["sql"]
+                .as_str()
+                .unwrap()
+                .contains("orders.amount")));
+}
+
+#[test]
+fn flights_fixture_has_no_model_metric_view() {
+    let (bundle, _) = convert_ossie_to_unity_catalog(
+        &fixtures().join("flights.semantic_model.yaml"),
+        &ConvertOptions::default(),
+    )
+    .unwrap();
+    assert!(bundle["metric_views"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|view| view["table"]["properties"]["ossie.metric_view"] != "model"));
+}
