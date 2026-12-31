@@ -628,8 +628,68 @@ def test_both_sides_failing_on_the_same_rows_counts_as_agreeing():
         finding = _run(fields, authored, returned)
         assert finding.outcome == execute.SAME_ON_TEST_DATA, finding
         assert "both sides fail on" in finding.detail
+        assert "and an empty table" in finding.detail
+        assert "fail on the empty table" not in finding.detail
     finding = _run([("x", "Decimal")], "SUM(LN(x))", "SUM(LN(x)) * 2")
     assert finding.outcome == execute.DIFFERENT
+
+
+@requires_engine
+def test_empty_table_agreement_cannot_hide_failure_on_every_group():
+    # Even the group of NULLs fails. Only an empty SUM avoids evaluating the argument.
+    value = "-1 - ABS(COALESCE(x, 0))"
+    finding = _run([("x", "Integer")], f"SUM(SQRT({value}))", f"SUM(LN({value}))")
+    assert finding.outcome == execute.NOT_RUN
+    assert "both sides fail on every non-empty group" in finding.detail
+    assert "empty table" in finding.detail
+
+
+@requires_engine
+def test_both_sides_fail_even_on_the_empty_table():
+    value = "-1 - ABS(COALESCE(SUM(x), 0))"
+    finding = _run([("x", "Integer")], f"SQRT({value})", f"LN({value})")
+    assert finding.outcome == execute.NOT_RUN
+    assert "both sides fail on all test data" in finding.detail
+
+
+@requires_engine
+def test_shared_empty_table_failure_is_reported():
+    value = "CASE WHEN COUNT(*) = 0 THEN -1 ELSE 1 END"
+    finding = _run([("x", "Integer")], f"SQRT({value})", f"LN({value}) + 1")
+    assert finding.outcome == execute.SAME_ON_TEST_DATA
+    assert "both sides fail on the empty table" in finding.detail
+    assert "and an empty table" not in finding.detail
+
+
+@requires_engine
+def test_shared_failures_are_not_counted_as_matching_results(monkeypatch):
+    # One valid result (NULL), one domain error, and a shared empty-table error.
+    monkeypatch.setattr(execute, "_test_groups", lambda pools: [[(None,)], [(-1,)]])
+    value = "CASE WHEN COUNT(*) = 0 THEN -1 ELSE SUM(x) END"
+    finding = _run([("x", "Integer")], f"SQRT({value})", f"SQRT({value}) + 0")
+    assert finding.outcome == execute.SAME_ON_TEST_DATA
+    assert "same result on 1 of 2 test groups" in finding.detail
+    assert "both sides fail on 1 of the groups" in finding.detail
+    assert "both sides fail on the empty table" in finding.detail
+
+
+@requires_engine
+def test_difference_on_empty_table_wins_even_if_every_group_fails():
+    metric = "SUM(SQRT(-1 - ABS(COALESCE(x, 0))))"
+    finding = _run([("x", "Integer")], metric, f"COALESCE({metric}, 0)")
+    assert finding.outcome == execute.DIFFERENT
+    assert "empty table" in finding.detail
+    assert (finding.authored_result, finding.returned_result) == (None, 0)
+
+
+@requires_engine
+def test_difference_survives_shared_empty_table_failure():
+    value = "CASE WHEN COUNT(*) = 0 THEN -1 ELSE 1 END"
+    finding = _run([("x", "Integer")], f"SQRT({value})", f"LN({value})")
+    assert finding.outcome == execute.DIFFERENT
+    assert len(finding.rows) == 1
+    assert (finding.authored_result, finding.returned_result) == (1, 0)
+    assert "both sides fail on the empty table" in finding.detail
 
 
 @requires_engine
