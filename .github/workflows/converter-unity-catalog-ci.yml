@@ -24,12 +24,16 @@ on:
     branches: [ "main" ]
     paths:
       - 'unity-catalog/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
       - 'ossie'
       - '.github/workflows/converter-unity-catalog-ci.yml'
   pull_request:
     branches: [ "main" ]
     paths:
       - 'unity-catalog/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
       - 'ossie'
       - '.github/workflows/converter-unity-catalog-ci.yml'
 
@@ -61,23 +65,23 @@ jobs:
           version: "0.12.19"
 
       - name: Sync dependencies
-        working-directory: unity-catalog
+        working-directory: unity-catalog/python
         run: |
           uv sync
 
       - name: Lint
-        working-directory: unity-catalog
+        working-directory: unity-catalog/python
         run: |
           uv run ruff check
           uv run ruff format --check
 
       - name: Unit Tests
-        working-directory: unity-catalog
+        working-directory: unity-catalog/python
         run: |
-          uv run pytest
+          uv run pytest --ignore=tests/test_parity.py
 
       - name: Smoke-test installed wheel
-        working-directory: unity-catalog
+        working-directory: unity-catalog/python
         run: |
           uv build --out-dir "$RUNNER_TEMP/unity-catalog-dist"
           uv venv "$RUNNER_TEMP/unity-catalog-wheel"
@@ -97,3 +101,76 @@ jobs:
           bundle = convert_ossie_to_unity_catalog(model).value
           assert bundle['tables']
           "
+
+  rust:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout project
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: true
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.12.19"
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Sync Python converter
+        working-directory: unity-catalog/python
+        run: uv sync
+
+      - name: Format
+        run: cargo fmt --all --check
+
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Test
+        env:
+          OSSIE_UNITY_CATALOG_PY: ${{ github.workspace }}/unity-catalog/python/.venv/bin/ossie-unity-catalog
+        run: cargo test --workspace
+
+  parity:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout project
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: true
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.12.19"
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+
+      - name: Build Rust converter
+        run: cargo build --workspace --locked
+
+      - name: Sync Python converter
+        working-directory: unity-catalog/python
+        run: uv sync
+
+      - name: Python versus Rust parity
+        working-directory: unity-catalog/python
+        env:
+          REQUIRE_PARITY: "1"
+          OSSIE_UNITY_CATALOG_RS: ${{ github.workspace }}/target/debug/ossie-unity-catalog-rs
+        run: uv run pytest tests/test_parity.py

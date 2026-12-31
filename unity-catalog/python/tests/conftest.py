@@ -21,9 +21,11 @@ from pathlib import Path
 
 import pytest
 
-ROOT = Path(__file__).resolve().parents[2]
+ROOT = Path(__file__).resolve().parents[3]
 OSSIE = ROOT / "ossie"
-VENDOR = Path(__file__).parent / "vendor" / "unitycatalog"
+FIXTURES = Path(__file__).resolve().parents[2] / "fixtures"
+INPUTS = FIXTURES / "inputs"
+VENDOR = FIXTURES / "vendor" / "unitycatalog"
 
 
 @pytest.fixture(scope="session")
@@ -34,23 +36,23 @@ def ossie_root() -> Path:
 
 
 @pytest.fixture(scope="session")
-def retail_model(ossie_root: Path) -> Path:
-    return ossie_root / "compliance" / "wide_table" / "retail" / "retail_model.ossie.yaml"
+def retail_model() -> Path:
+    return INPUTS / "retail_model.ossie.yaml"
 
 
 @pytest.fixture(scope="session")
-def flights_ontology(ossie_root: Path) -> Path:
-    return ossie_root / "examples" / "flights.ontology.yaml"
+def flights_ontology() -> Path:
+    return INPUTS / "flights.ontology.yaml"
 
 
 @pytest.fixture(scope="session")
-def flights_model(ossie_root: Path) -> Path:
-    return ossie_root / "examples" / "flights.semantic_model.yaml"
+def flights_model() -> Path:
+    return INPUTS / "flights.semantic_model.yaml"
 
 
 @pytest.fixture(scope="session")
-def flights_mapping(ossie_root: Path) -> Path:
-    return ossie_root / "examples" / "flights.mapping.yaml"
+def flights_mapping() -> Path:
+    return INPUTS / "flights.mapping.yaml"
 
 
 @pytest.fixture(scope="session")

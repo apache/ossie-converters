@@ -22,8 +22,6 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
-import yaml
-
 from ossie_unity_catalog.errors import Result
 from ossie_unity_catalog.names import (
     column_type,
@@ -34,6 +32,7 @@ from ossie_unity_catalog.names import (
     uc_ident,
 )
 from ossie_unity_catalog.options import ConvertOptions
+from ossie_unity_catalog.yaml_emit import dump_yaml
 
 # Unity Catalog OSS metric views use Spark's YAML dialect, version 0.1.
 # Databricks managed metric views use a different YAML version; that mapping
@@ -235,7 +234,7 @@ def _dataset_metric_view(
         "measures": measures,
     }
     view_name = f"{table['name']}_metrics"
-    definition = yaml.safe_dump(yaml_body, sort_keys=False, allow_unicode=True)
+    definition = dump_yaml(yaml_body)
     columns = [
         {
             "name": uc_ident(item["name"]),
@@ -302,7 +301,7 @@ def _model_metric_view(
         "measures": measures,
     }
     view_name = f"{uc_ident(str(model['name']))}_metrics"
-    definition = yaml.safe_dump(yaml_body, sort_keys=False, allow_unicode=True)
+    definition = dump_yaml(yaml_body)
     columns = [
         {
             "name": uc_ident(item["name"]),

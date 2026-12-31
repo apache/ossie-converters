@@ -206,10 +206,66 @@ def export_turtle(bundle: Mapping[str, Any], metastore_id: str | None = None) ->
         elif category == "EQUIVALENT_RELATIONSHIP":
             graph.add((iri, OWL.equivalentProperty, asset))
 
-    turtle = graph.serialize(format="turtle")
-    if "uc:ExportPage" not in turtle:
-        turtle = turtle.rstrip() + "\n\n[] a uc:ExportPage .\n"
-    return turtle
+    return serialize_graph(graph)
+
+
+_PREFIXES = (
+    ("uc", "https://unitycatalog.io/ns/knowledge#"),
+    ("rdf", "http://www.w3.org/1999/02/22-rdf-syntax-ns#"),
+    ("rdfs", "http://www.w3.org/2000/01/rdf-schema#"),
+    ("owl", "http://www.w3.org/2002/07/owl#"),
+    ("skos", "http://www.w3.org/2004/02/skos/core#"),
+    ("dcterms", "http://purl.org/dc/terms/"),
+    ("dcat", "http://www.w3.org/ns/dcat#"),
+    ("xsd", "http://www.w3.org/2001/XMLSchema#"),
+)
+
+
+def serialize_graph(graph: Graph) -> str:
+    """Write a deterministic Turtle document both language ports can match."""
+    lines = [f"@prefix {prefix}: <{iri}> ." for prefix, iri in _PREFIXES]
+    lines.append("")
+    grouped: dict[str, list[tuple[str, str]]] = {}
+    for subject, predicate, obj in graph:
+        grouped.setdefault(_term(subject), []).append((_term(predicate), _term(obj)))
+    for subject in sorted(grouped):
+        pairs = sorted(set(grouped[subject]))
+        lines.append(f"{subject}")
+        for index, (predicate, obj) in enumerate(pairs):
+            ending = " ." if index == len(pairs) - 1 else " ;"
+            lines.append(f"  {predicate} {obj}{ending}")
+        lines.append("")
+    lines.append("[] a uc:ExportPage .")
+    lines.append("")
+    return "\n".join(lines)
+
+
+def _term(node: Any) -> str:
+    if isinstance(node, BNode):
+        label = "".join(ch for ch in str(node) if ch.isalnum())
+        return f"_:b{label}"
+    if isinstance(node, URIRef):
+        text = str(node)
+        if text == str(RDF.type):
+            return "a"
+        for prefix, iri in _PREFIXES:
+            if text.startswith(iri):
+                local = text[len(iri) :]
+                if local and all(ch.isalnum() or ch in "_-" for ch in local):
+                    return f"{prefix}:{local}"
+        return f"<{text}>"
+    if isinstance(node, Literal):
+        if node.datatype == XSD.boolean:
+            return "true" if bool(node) else "false"
+        escaped = (
+            str(node)
+            .replace("\\", "\\\\")
+            .replace('"', '\\"')
+            .replace("\n", "\\n")
+            .replace("\r", "\\r")
+        )
+        return f'"{escaped}"'
+    return f'"{node}"'
 
 
 def import_turtle(text: str) -> dict[str, Any]:

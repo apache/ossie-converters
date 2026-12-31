@@ -83,19 +83,38 @@ Unity Catalog `main` does not yet expose the ontology APIs. Use the
 `ontology` branch of `unitycatalog/unitycatalog` for domains, pages, snippets,
 and Turtle export.
 
+## Dual-language layout
+
+This converter is the reference proposal for a dual-language port. Python stays
+the reference implementation. Rust implements the same conversion contract.
+Both languages read one fixture suite.
+
+```text
+unity-catalog/
+├── README.md
+├── python/          # pyproject.toml, src/, tests/, uv.lock
+├── rust/            # Cargo.toml, src/, tests/; member of the root Cargo workspace
+└── fixtures/        # shared inputs and case descriptors
+```
+
+Parity means both CLIs, given the same fixture and flags, produce the same exit
+code, the same output file tree, and canonically equal JSON, YAML, and Turtle.
+`unity-catalog/python/tests/test_parity.py` runs that comparison.
+
 ## Setup
 
 ```bash
 git submodule update --init
-cd unity-catalog
+cd unity-catalog/python
 uv sync
+cargo build --manifest-path ../../Cargo.toml
 ```
 
 ## Convert offline
 
 ```bash
 uv run ossie-unity-catalog to-unity-catalog \
-  -i ../ossie/compliance/wide_table/retail/retail_model.ossie.yaml \
+  -i ../../ossie/compliance/wide_table/retail/retail_model.ossie.yaml \
   -o /tmp/retail-uc \
   --storage-location file:///tmp/ossie
 
@@ -104,7 +123,7 @@ uv run ossie-unity-catalog from-unity-catalog \
   -o /tmp/retail.ossie.yaml
 
 uv run ossie-unity-catalog export-turtle \
-  -i ../ossie/examples/flights.ontology.yaml \
+  -i ../../ossie/examples/flights.ontology.yaml \
   -o /tmp/flights.ttl
 ```
 
@@ -112,9 +131,9 @@ A mapping document can be converted with its companions:
 
 ```bash
 uv run ossie-unity-catalog to-unity-catalog \
-  -i ../ossie/examples/flights.mapping.yaml \
-  --model ../ossie/examples/flights.semantic_model.yaml \
-  --ontology ../ossie/examples/flights.ontology.yaml \
+  -i ../../ossie/examples/flights.mapping.yaml \
+  --model ../../ossie/examples/flights.semantic_model.yaml \
+  --ontology ../../ossie/examples/flights.ontology.yaml \
   -o /tmp/flights-uc
 ```
 
@@ -147,9 +166,11 @@ model = convert_unity_catalog_to_ossie(bundle).value
 uv run ruff check
 uv run ruff format --check
 uv run pytest
+cargo test --workspace
 ```
 
-The suite converts the Ossie `retail_model` compliance fixture and ontology
-examples, round-trips Ossie → Unity Catalog → Ossie, checks Turtle against
-`api/knowledge-vocabulary.ttl`, and validates payloads against a vendored copy
-of the ontology-branch `api/all.yaml`.
+The suite converts the shared fixtures in `unity-catalog/fixtures/`, round-trips
+Ossie → Unity Catalog → Ossie, checks Turtle against the vendored knowledge
+vocabulary, and validates payloads against the vendored ontology-branch
+`api/all.yaml`. `tests/test_parity.py` and `rust/tests/parity.rs` compare both
+CLIs on every case in `fixtures/cases.yaml`.

@@ -25,7 +25,7 @@ import sys
 from pathlib import Path
 
 from ossie_unity_catalog.bundle import read_bundle, write_bundle
-from ossie_unity_catalog.client import UnityCatalogClient, deploy_bundle, pull_knowledge
+from ossie_unity_catalog.client import UnityCatalogClient, deploy_bundle
 from ossie_unity_catalog.convert import (
     convert_ossie_to_turtle,
     convert_ossie_to_unity_catalog,
@@ -115,9 +115,10 @@ def _run(args: argparse.Namespace) -> int:
         return 0
     if args.command == "pull":
         client = UnityCatalogClient(args.uri, token=args.token or os.environ.get("UC_TOKEN"))
-        knowledge = pull_knowledge(client, args.domain)
+        filter_expr = f'domain = "domains/{args.domain}"' if args.domain else None
+        turtle = client.export_turtle(filter_expr)
         args.output.parent.mkdir(parents=True, exist_ok=True)
-        args.output.write_text(knowledge["turtle"], encoding="utf-8")
+        args.output.write_text(turtle, encoding="utf-8")
         return 0
     raise ConversionError(f"unknown command {args.command}")
 

@@ -1,0 +1,97 @@
+# Licensed to the Apache Software Foundation (ASF) under one
+# or more contributor license agreements.  See the NOTICE file
+# distributed with this work for additional information
+# regarding copyright ownership.  The ASF licenses this file
+# to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance
+# with the License.  You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+
+# Shared CLI cases for the Python and Rust Unity Catalog converters.
+# Paths are relative to this fixtures directory. `input_from` names an
+# earlier case whose output is the input of this case.
+
+cases:
+  - id: retail-convert
+    command: to-unity-catalog
+    input: inputs/retail_model.ossie.yaml
+    output_kind: directory
+    storage_location: file:///tmp/ossie
+  - id: retail-reverse
+    command: from-unity-catalog
+    input_from: retail-convert
+    output_kind: file
+  - id: flights-model-convert
+    command: to-unity-catalog
+    input: inputs/flights.semantic_model.yaml
+    output_kind: directory
+    storage_location: file:///tmp/ossie
+  - id: flights-model-reverse
+    command: from-unity-catalog
+    input_from: flights-model-convert
+    output_kind: file
+  - id: flights-ontology-convert
+    command: to-unity-catalog
+    input: inputs/flights.ontology.yaml
+    output_kind: directory
+  - id: flights-ontology-reverse
+    command: from-unity-catalog
+    input_from: flights-ontology-convert
+    output_kind: file
+  - id: flights-mapping-convert
+    command: to-unity-catalog
+    input: inputs/flights.mapping.yaml
+    model: inputs/flights.semantic_model.yaml
+    ontology: inputs/flights.ontology.yaml
+    output_kind: directory
+    storage_location: file:///tmp/ossie
+  - id: flights-mapping-reverse
+    command: from-unity-catalog
+    input_from: flights-mapping-convert
+    output_kind: file
+  - id: flights-ontology-turtle
+    command: export-turtle
+    input: inputs/flights.ontology.yaml
+    output_kind: file
+  - id: flights-turtle-reverse
+    command: from-unity-catalog
+    input_from: flights-ontology-turtle
+    output_kind: file
+  - id: retail-turtle
+    command: export-turtle
+    input: inputs/retail_model.ossie.yaml
+    output_kind: file
+    storage_location: file:///tmp/ossie
+  - id: retail-deploy
+    command: deploy
+    input_from: retail-convert
+  - id: retail-deploy-publish
+    command: deploy
+    input_from: retail-convert
+    publish: true
+  - id: pull-turtle
+    command: pull
+    output_kind: file
+  - id: pull-domain-turtle
+    command: pull
+    output_kind: file
+    domain: retail_model
+  - id: missing-input
+    command: to-unity-catalog
+    input: inputs/does-not-exist.yaml
+    output_kind: directory
+    exit_code: 1
+  - id: bundle-as-model
+    command: to-unity-catalog
+    input_from: retail-convert
+    input_file: bundle.json
+    output_kind: directory
+    exit_code: 1
