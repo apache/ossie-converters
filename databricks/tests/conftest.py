@@ -51,9 +51,12 @@ class WideTableCase(NamedTuple):
     model_path: str
     model: dict[str, Any]
     query: dict[str, Any]
+    # The call that runs the case: `executeLower` (SQL result binding) or `executeJson`.
+    binding: str
     # The code that the case raises, or None for a case that returns rows.
     error: str | None
-    # The header and the rows of the expected result; a NULL is None.
+    # The header and the rows of the expected result; a NULL is None. Empty for a case with
+    # the JSON result binding, whose expected result is JSON, which this reader does not parse.
     columns: list[str]
     rows: list[tuple[str | None, ...]]
 
@@ -68,15 +71,42 @@ NAME_COLLISION_CASES = frozenset(
     {"a25_duplicate_output_names", "a26_duplicate_names_across_branches"}
 )
 
+# apache/ossie#778 added the cases with `executeJson`: the JSON result binding (spec 3.8.2),
+# where a column is named by its reference. The spec does not require engines to support both
+# name bindings (Chris, ossie-converters#481), so this converter skips the cases that depend on
+# JSON names.
+JSON_BINDING = "executeJson"
+JSON_BINDING_SKIP = (
+    "depends on the column names of the JSON result binding (apache/ossie#778, spec 3.8.2): the "
+    "spec does not require engines to support it, so this converter skips it "
+    "(ossie-converters#481)"
+)
+# The error that the JSON result binding raises for equal names (spec 3.8.2). It is not an error
+# of Section 8.
+JSON_NAME_COLLISION = "E_NAME_COLLISION"
+
+
+def needs_json_names(case: WideTableCase) -> bool:
+    """Whether a case depends on the column names of the JSON result binding.
+
+    Those are the `executeJson` cases that return rows (a27, a28) or raise the binding's
+    `E_NAME_COLLISION` (e29, e30). The compiler raises that code for e29 and e30 only because it
+    still rejects equal SQL output names (see `NAME_COLLISION_CASES`), so they would pass for the
+    wrong reason. The other `executeJson` cases raise an error of Section 8, which does not depend
+    on the binding (e31), so they run.
+    """
+    return case.binding == JSON_BINDING and case.error in (None, JSON_NAME_COLLISION)
+
 
 def wide_table_case(path: Path) -> WideTableCase:
     text = path.read_text(encoding="utf-8")
     model_path = re.search(r'modelFile\("[^"]*", "([^"]+)"\);', text).group(1)
-    query, expected = re.search(
-        r'executeLower\("[^"]*", (\{.*?\})\);\n(.*?)\n\n', text, re.DOTALL
+    binding, query, expected = re.search(
+        r'(executeLower|executeJson)\("[^"]*", (\{.*?\})\);\n(.*?)\n\n', text, re.DOTALL
     ).groups()
     error = re.match(r"> error: (E_[A-Z_]+):", expected)
     code = "E_NAME_COLLISION" if path.stem in NAME_COLLISION_CASES else error and error.group(1)
+    returns_table = code is None and binding != JSON_BINDING
     table = [
         [cell.strip() or None for cell in line.strip("|").split("|")]
         for line in expected.splitlines()
@@ -90,9 +120,10 @@ def wide_table_case(path: Path) -> WideTableCase:
         model_path=model_path,
         model=yaml.safe_load((path.parent / model_path).read_text(encoding="utf-8")),
         query=json.loads(query),
+        binding=binding,
         error=code,
-        columns=[] if code else table[0],
-        rows=[] if code else [tuple(row) for row in table[1:]],
+        columns=table[0] if returns_table else [],
+        rows=[tuple(row) for row in table[1:]] if returns_table else [],
     )
 
 

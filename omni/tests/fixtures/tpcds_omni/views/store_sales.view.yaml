@@ -25,25 +25,22 @@ dimensions:
   ss_sold_date_sk:
     description: Foreign key to date dimension
     synonyms:
-    - sale date
-    - transaction date
+    - sale date key
   ss_item_sk:
     description: Foreign key to item dimension
     synonyms:
-    - product
-    - item
+    - item key
+    - product key
   ss_ticket_number:
     description: Ticket number identifying the sales transaction
   ss_customer_sk:
     description: Foreign key to customer dimension
     synonyms:
-    - customer
-    - buyer
+    - customer key
   ss_store_sk:
     description: Foreign key to store dimension
     synonyms:
-    - store
-    - location
+    - store key
   ss_quantity:
     description: Quantity of items sold
     synonyms:
@@ -53,7 +50,7 @@ dimensions:
     description: Sales price per unit
     synonyms:
     - unit price
-    - price
+    - sales price
   ss_ext_sales_price:
     description: Extended sales price (quantity * price)
     synonyms:
@@ -62,7 +59,7 @@ dimensions:
   ss_net_profit:
     description: Net profit from the sale
     synonyms:
-    - profit
+    - profit per sale
     - margin
 measures:
   total_quantity:
@@ -84,7 +81,6 @@ measures:
     synonyms:
     - net profit
     - total earnings
-    - profit
   customer_lifetime_value:
     sql: SUM(${store_sales.ss_ext_sales_price}) / COUNT(DISTINCT ${customer.c_customer_sk})
     description: Average lifetime sales value per customer

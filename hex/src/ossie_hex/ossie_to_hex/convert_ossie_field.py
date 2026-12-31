@@ -72,8 +72,18 @@ def convert_ossie_field(
             # describe it, so no action is needed
 
         with ctx.problem_scope("extended_metadata"):
-            if ossie_field.extended_metadata and ossie_field.extended_metadata.hidden:
-                spec["visibility"] = HexVisibility.INTERNAL
+            if metadata := ossie_field.extended_metadata:
+                if metadata.hidden:
+                    spec["visibility"] = HexVisibility.INTERNAL
+                with ctx.problem_scope("group_labels"):
+                    if metadata.group_labels is not None:
+                        ctx.warn("Not supported", code="group-labels")
+                with ctx.problem_scope("default_aggregation"):
+                    if metadata.default_aggregation is not None:
+                        ctx.warn("Not supported", code="default-aggregation")
+                with ctx.problem_scope("default_time_granularity"):
+                    if metadata.default_time_granularity is not None:
+                        ctx.warn("Not supported", code="default-time-granularity")
 
         with ctx.problem_scope("ai_context"):
             if ossie_field.ai_context is not None:
@@ -83,10 +93,10 @@ def convert_ossie_field(
             if ossie_field.nonportable_extensions is not None:
                 ctx.warn("Not supported", code="custom-extensions")
 
-        spec["unique"] = ctx.is_unique_field(ossie_field.name)
-
         if spec["id"] is None:
             return None
+
+        spec["unique"] = ctx.is_unique_dimension(spec["id"])
 
         # Attributes not set:
         # - HexDimension.expr_calc: Ossie does not express Hex calculation language

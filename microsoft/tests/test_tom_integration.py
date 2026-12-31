@@ -76,12 +76,16 @@ def test_a_split_pbip_imports_an_inline_table(input_path, translate_dax, tmp_pat
         },
     }
     if translate_dax:
-        expected["Total IDs"]["sql"] = "SUM(Orders.id)"
-        expected["ID Ccount"]["sql"] = "COUNT(Orders.id)"
-    metrics = {
-        metric["name"]: metric["expression"]
-        for metric in document["metrics"]
-    }
+        # Both measures read only their own table, so the translation writes
+        # them as dataset metrics of Orders and the model has no root metrics.
+        expected["Total IDs"]["sql"] = "SUM(id)"
+        expected["ID Ccount"]["sql"] = "COUNT(id)"
+        assert "metrics" not in document
+        written = document["datasets"][0]["metrics"]
+    else:
+        assert "metrics" not in document["datasets"][0]
+        written = document["metrics"]
+    metrics = {metric["name"]: metric["expression"] for metric in written}
     assert metrics == expected
 
     output = tmp_path / "model.yaml"

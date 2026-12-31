@@ -129,6 +129,17 @@ because it rounds to a scale (`DECIMAL` and `NUMBER` default to scale 0). `Int(x
 translates to `FLOOR(x)`: Sigma's `Int()` rounds down (`Int(-3.2)` is `-4`), which is not
 what `CAST(x AS INT)` does. Date casts are not mapped yet.
 
+`DateAdd("day", 7, d)` translates to `DATEADD(DAY, 7, d)` and back, for the units `year`,
+`quarter`, `month`, `week`, `day`, `hour`, `minute` and `second`. The amount must be a
+whole-number literal: Sigma truncates a decimal amount and an engine may round it, so a
+column or calculated amount is not mapped. Subtraction functions such as BigQuery's
+`DATE_SUB` are not mapped either; use a negative amount instead. See Sigma's
+[DateAdd](https://help.sigmacomputing.com/docs/dateadd) reference.
+
+`DateDiff("month", a, b)` is not mapped. The spec's `DATEDIFF` counts the boundaries
+crossed, and Sigma's [DateDiff](https://help.sigmacomputing.com/docs/datediff) reference
+does not say whether it does the same.
+
 ### Median and percentile limits
 
 `Median(x)` emits `PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY x)`.
@@ -196,6 +207,18 @@ References from outside the document (controls, other data models,
 materializations) cannot be updated from the Ossie file; see
 [Stable ids](README.md#stable-ids).
 
+## Same-named table elements are renamed
+
+Sigma identifies elements by ID, so two of them can share a name, for example on
+different pages. Ossie dataset names must be unique. The first element in the spec keeps
+the name; each later one is imported as `<name>_2`, `<name>_3` and so on, skipping names
+that other elements use, with a `DATASET_RENAMED` issue. Reordering the elements in Sigma
+can therefore change which dataset has the suffix on the next import. Ossie → Sigma
+restores the original element name unless the dataset was renamed in Ossie. Names are
+compared exactly, so `Orders` and `orders` are both kept. The generated SQL quotes dataset
+names, which makes them case-sensitive in PostgreSQL, for example. DuckDB and SQLite ignore
+case even in quoted names, so a query that uses both names without a schema fails there.
+
 ## Same-named metrics are renamed at model scope
 
 A Sigma metric belongs to one element, but Sigma → Ossie puts every metric at model
@@ -208,6 +231,10 @@ Only clashing names are renamed, so adding a metric that shares a name with one 
 another element renames the existing metric on the next import. When two clashing
 metrics belong to the same element, their order in the spec decides which one gets the
 higher suffix.
+
+Relationships follow the same rules, with the source dataset as the prefix and a
+`RELATIONSHIP_RENAMED` issue. A relationship that is dropped on import does not cause
+another one to be renamed.
 
 ## Column formats carry only a coarse datatype
 

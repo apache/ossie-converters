@@ -23,18 +23,17 @@ from .context import ExportContext
 def validate_ossie_relationship(
     ossie_relationship: OssieRelationship,
     *,
-    dataset_names: set[str],
     ctx: ExportContext,
 ) -> bool:
     r = ossie_relationship
     valid = True
     with ctx.problem_scope(ossie_relationship.name):
         with ctx.problem_scope("from"):
-            if r.from_dataset not in dataset_names:
+            if not ctx.ossie_namespace.has_dataset(r.from_dataset):
                 ctx.error(f"Could not resolve dataset name: '{r.from_dataset}'.")
                 valid = False
         with ctx.problem_scope("to"):
-            if r.to not in dataset_names:
+            if not ctx.ossie_namespace.has_dataset(r.to):
                 ctx.error(f"Could not resolve dataset name: '{r.to}'.")
                 valid = False
 

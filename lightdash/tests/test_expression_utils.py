@@ -80,6 +80,12 @@ def test_ossie_sql_to_lightdash_rewrites_only_dataset_references(expression, exp
     assert ossie_sql_to_lightdash(expression, "orders", {"customers": "customers"}) == expected
 
 
+@pytest.mark.parametrize("part", ["DAYOFWEEK", "DAYOFYEAR"])
+def test_postgres_date_part_keeps_sql_that_cannot_be_tokenized(part):
+    sql = f"EXTRACT({part} FROM d) || 'unterminated"
+    assert postgres_date_part_sql(sql) == sql
+
+
 @pytest.mark.parametrize(
     "expression,expected",
     [

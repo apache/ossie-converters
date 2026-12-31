@@ -26,12 +26,17 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from conftest import WIDE_TABLE_CASES, wide_table_case
+from conftest import WIDE_TABLE_CASES, needs_json_names, wide_table_case
 from wide_table_notebook import notebook
 
 from ossie_databricks import compile_ossie_wide_table_query
 
-CASES = [case for case in map(wide_table_case, WIDE_TABLE_CASES) if case.error is None]
+# The cases that return rows and are not skipped for JSON names (test_query).
+CASES = [
+    case
+    for case in map(wide_table_case, WIDE_TABLE_CASES)
+    if case.error is None and not needs_json_names(case)
+]
 
 
 def _typed(cell: str | None) -> Any:

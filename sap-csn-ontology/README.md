@@ -145,7 +145,8 @@ containment, and minimum cardinality can be lost without a warning.
 ## Parser acceptance
 
 The shipped Business Partner fixture passes the pinned Ossie validator.
-The [reference parser](../ontology) accepts the qualified nested referent
+The `ossie.ontology` parser in the [Ossie Python SDK](../ossie/python/README.md)
+accepts the qualified nested referent
 `BusinessPartner.nr` since [#452](https://github.com/apache/ossie-converters/pull/452)
 fixed [#129](https://github.com/apache/ossie-converters/issues/129). It still rejects
 the six `LENGTH(x) <= n` constraints in `requires`.
@@ -162,7 +163,7 @@ which expression language `requires` uses. Each emitted length is reported as a
 warning and kept in the description too.
 
 Two earlier parser findings (`datatype` on dataset fields; reverse-direction
-verbalizations) are fixed on the current `ontology` converter.
+verbalizations) are fixed in the pinned Python SDK.
 
 ## Deliberately out of v1
 

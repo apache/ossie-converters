@@ -1,0 +1,145 @@
+# Licensed to the Apache Software Foundation (ASF) under one
+# or more contributor license agreements.  See the NOTICE file
+# distributed with this work for additional information
+# regarding copyright ownership.  The ASF licenses this file
+# to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance
+# with the License.  You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+
+version: 0.3.0.dev0
+name: SalesGraph
+datasets:
+- name: Customers
+  source: retail.Customers
+  primary_key:
+  - customer_id
+  fields:
+  - name: customer_id
+    expression:
+      sql: source.customer_id
+  - name: name
+    expression:
+      sql: source.name
+  - name: score
+    expression:
+      sql: source.score
+  metrics:
+  - name: customer_count
+    expression:
+      sql: COUNT(*)
+  - name: average_score
+    expression:
+      sql: AVG(COALESCE(score, 0))
+- name: Sales
+  source: retail.Sales
+  primary_key:
+  - sale_id
+  fields:
+  - name: sale_id
+    expression:
+      sql: source.sale_id
+  - name: customer_id
+    expression:
+      sql: source.customer_id
+  - name: amount
+    expression:
+      sql: source.amount
+    description: Sales amount
+    nonportable_extensions:
+    - vendor_name: BIGQUERY
+      data:
+        extensions:
+        - key: unit
+          value: JPY
+  metrics:
+  - name: total_revenue
+    expression:
+      sql: SUM(amount)
+    description: 売上合計 owner's total
+    ai_context:
+      synonyms:
+      - 売上
+      - revenue
+    nonportable_extensions:
+    - vendor_name: BIGQUERY
+      data:
+        extensions:
+        - key: unit
+          value: JPY
+  - name: sale_count
+    expression:
+      sql: COUNT(*)
+  - name: average_amount
+    expression:
+      sql: AVG(COALESCE(amount, 0))
+  - name: positive_revenue
+    expression:
+      sql: SUM(amount) FILTER (WHERE amount > 5)
+  - name: revenue_per_sale
+    expression:
+      sql: SUM(amount) / NULLIF(COUNT(*), 0)
+  - name: paying_customers
+    expression:
+      sql: COUNT(DISTINCT customer_id) FILTER (WHERE amount > 0)
+  - name: minimum_amount
+    expression:
+      sql: MIN(amount)
+  - name: maximum_amount
+    expression:
+      sql: MAX(amount)
+  - name: average_nonnull
+    expression:
+      sql: AVG(amount)
+  - name: nonnull_count
+    expression:
+      sql: COUNT(amount)
+  - name: distinct_revenue
+    expression:
+      sql: SUM(DISTINCT amount)
+  - name: positive_count
+    expression:
+      sql: COUNT(*) FILTER (WHERE amount > 0)
+  - name: raw_revenue
+    expression:
+      sql: SUM(source.amount)
+- name: LineItems
+  source: retail.LineItems
+  primary_key:
+  - line_id
+  fields:
+  - name: line_id
+    expression:
+      sql: source.line_id
+  - name: sale_id
+    expression:
+      sql: source.sale_id
+  metrics:
+  - name: line_count
+    expression:
+      sql: COUNT(*)
+relationships:
+- name: SalesCustomer
+  from: Sales
+  to: Customers
+  from_columns:
+  - customer_id
+  to_columns:
+  - customer_id
+  cardinality: ManyToOne
+- name: LineSale
+  from: LineItems
+  to: Sales
+  from_columns:
+  - sale_id
+  to_columns:
+  - sale_id
+  cardinality: ManyToOne

@@ -36,7 +36,7 @@ dimensions:
     description: City where store is located
     synonyms:
     - city
-    - location
+    - store location
   s_state:
     description: State where store is located
     synonyms:
