@@ -121,6 +121,21 @@ class TestNormalizeIdentifier:
 # _parse_source
 # ---------------------------------------------------------------------------
 
+@pytest.mark.parametrize("source", [
+    {"kind": "table", "identifier": ["orders"]},
+    {"kind": "table", "identifier": ["db", "public", "orders"]},
+    {"kind": "table", "identifier": ["db.sales.orders"]},
+    ["db.sales.orders"],
+    {},
+])
+def test_non_string_source_names_the_dataset_without_dumping_the_source(source):
+    model = _minimal_model()
+    model["datasets"][0]["source"] = source
+    with pytest.raises(OssieConversionError) as error:
+        convert_ossie_to_snowflake(_wrap_ossie(model))
+    assert str(error.value) == "Dataset 'my_table' requires a source string for Snowflake export"
+
+
 class TestParseSource:
     def test_three_part_name(self):
         result = _parse_source("db.schema.table")

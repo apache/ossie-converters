@@ -104,6 +104,39 @@ def test_tables_and_locations(export):
     assert metadata[orders["ref"]["uuid"]]["table_name"] == "orders"
 
 
+@pytest.mark.parametrize(
+    ("dialect", "name", "expression"),
+    [
+        ("ansi", 'a"b', '"a""b"'),
+        ("snowflake", 'a."b"', '"a.""b"""'),
+        ("bigquery", "a`b", None),
+        ("databricks", "a.`b`", "`a.``b```"),
+    ],
+)
+def test_escaped_column_stays_a_column_on_repeated_round_trips(dialect, name, expression):
+    export = json.loads(FIXTURE.read_text())
+    export["connections"][0]["dialect"] = dialect
+    table = _table(export, "orders")
+    table["columns"].append({"name": name, "description": "physical"})
+    # Verify column identity independently of the BigQuery writer's escape style.
+    formula = (expression or "amount") + " + 1"
+    table["formulas"].append({"name": "adjusted", "expression": formula})
+
+    for _ in range(2):
+        model = WisdomToOssieConverter().convert(export).output
+        field = next(f for f in model.datasets[0].fields if f.name == name)
+        if expression is not None:
+            assert field.expression.nonportable_dialects[0].expression == expression
+        export = OssieToWisdomConverter().convert(model).output
+        table = _table(export, "orders")
+        columns = {c["name"]: c for c in table["columns"]}
+        formulas = {f["name"]: f["expression"] for f in table["formulas"]}
+        assert name in columns
+        assert columns[name]["description"] == "physical"
+        assert name not in formulas
+        assert formulas["adjusted"] == formula
+
+
 def test_fields_split_into_columns_and_formulas(export):
     orders = _table(export, "orders")
     column_names = [column["name"] for column in orders["columns"]]
@@ -724,3 +757,32 @@ def test_unusable_dialect_still_reports_missing_expression():
     assert [issue.element_name for issue in _issues_of(result, ConverterIssueType.MISSING_DIALECT_EXPRESSION)] == [
         "row_count"
     ]
+
+
+@pytest.mark.parametrize("parts", [["shop", "public", "orders"], ["public.orders"]])
+def test_export_rejects_structured_source(ossie_document, parts):
+    raw = ossie_document.model_dump(mode="json", by_alias=True, exclude_none=True)
+    raw["datasets"][-1]["source"] = {"kind": "table", "identifier": parts}
+    document = OssieSemanticModel.model_validate(raw)
+    with pytest.raises(ValueError) as error:
+        OssieToWisdomConverter().convert(document)
+    assert str(error.value) == f"Dataset {document.datasets[-1].name!r} requires a source string for Wisdom export"
+
+
+def test_cli_reports_structured_source_before_writing(ossie_document, tmp_path, monkeypatch, capsys):
+    from ossie_wisdom.cli import main
+
+    raw = ossie_document.model_dump(mode="json", by_alias=True, exclude_none=True)
+    dataset = raw["datasets"][-1]
+    dataset["source"] = {"kind": "table", "identifier": ["public", "orders"]}
+    src = tmp_path / "model.yaml"
+    src.write_text(json.dumps(raw), encoding="utf-8")
+    out = tmp_path / "domain.json"
+    out.write_text("original", encoding="utf-8")
+    monkeypatch.setattr("sys.argv", ["ossie-wisdom", "ossie-to-wisdom", "-i", str(src), "-o", str(out)])
+
+    with pytest.raises(SystemExit) as error:
+        main()
+    assert error.value.code == 1
+    assert f"Dataset {dataset['name']!r} requires a source string for Wisdom export" in capsys.readouterr().err
+    assert out.read_text(encoding="utf-8") == "original"

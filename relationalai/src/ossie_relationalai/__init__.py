@@ -19,7 +19,7 @@
 
 Importing anything from this package imports `relationalai`, which ships as the
 optional `relationalai` extra. The Ossie side (parsing, the formula grammar, the
-reasoner) comes from `ossie_ontology`, which does not need the SDK.
+reasoner) comes from `ossie.ontology`, which does not need the SDK.
 
 The modules split the same way the converter does:
 

@@ -420,12 +420,17 @@ def test_a_physical_only_relationship_gains_no_join_or_semantic_fk() -> None:
 
 def test_relationship_records_survive_a_native_cycle_unchanged() -> None:
     native = yaml.safe_load(_auto_ontology_yaml())
-
-    restored = yaml.safe_load(
-        convert_ossie_to_auto_ontology(
-            convert_auto_ontology_to_ossie(_auto_ontology_yaml())
-        )
+    native["semantic_layer"]["semantic_fks"][0].update(
+        use_in_join_paths=False,
+        method="value_confirmed",
+        containment=0.99,
+        vector_distance=0.04,
+        join_verified=False,
+        rationale="Pending review",
     )
+
+    model = convert_auto_ontology_to_ossie(yaml.safe_dump(native))
+    restored = yaml.safe_load(convert_ossie_to_auto_ontology(model))
 
     assert restored["data_layer"]["joins"] == native["data_layer"]["joins"]
     assert (
@@ -555,7 +560,9 @@ def test_foreign_keys_covering_a_composite_primary_key_stay_one_relationship() -
     }
 
 
-_QUOTED_WORDS = {"select", "from", "null", "true", "false"}
+_QUOTED_COLUMNS = {
+    "select", "from", "null", "true", "false", "current_date", "GrossWeight", "order", "current_user"
+}
 
 
 @pytest.mark.parametrize(
@@ -564,8 +571,9 @@ _QUOTED_WORDS = {"select", "from", "null", "true", "false"}
         (["Account Ref", "tenant.code"], ["Account Key", 'Tenant "Code"']),
         (["select", "source_scope"], ["from", "target_scope"]),
         (["null", "false"], ["true", "target_scope"]),
+        (["current_date", "GrossWeight"], ["order", "current_user"]),
     ],
-    ids=["spaces-dots-and-quotes", "reserved-identifiers", "literal-names"],
+    ids=["spaces-dots-and-quotes", "reserved-identifiers", "literal-names", "value-and-case"],
 )
 def test_relationship_fields_reference_quoted_physical_columns(
     source_columns: list[str], target_columns: list[str]
@@ -587,7 +595,7 @@ def test_relationship_fields_reference_quoted_physical_columns(
             assert field in fields
             expression = fields[field]["expression"]["nonportable_dialects"][0]["expression"]
             assert _simple_source_column(expression, ds["name"], "") == raw
-            if not raw.replace("_", "").isalnum() or raw in _QUOTED_WORDS:
+            if not raw.replace("_", "").isalnum() or raw in _QUOTED_COLUMNS:
                 assert expression == '"' + raw.replace('"', '""') + '"'
     assert datasets[relationship["to"]]["primary_key"] == relationship["to_columns"]
     restored = yaml.safe_load(convert_ossie_to_auto_ontology(exported))
@@ -629,6 +637,35 @@ def test_a_metric_keeps_the_quotes_of_a_quoted_source_column(
 
     [analysis] = native["semantic_layer"]["custom_analyses"]
     assert f"COUNT(DISTINCT {reference})" in analysis["sql"]
+
+
+@pytest.mark.parametrize(
+    ("column", "expected"),
+    [
+        ("current_date", '"current_date"'),
+        ("CURRENT_USER", '"CURRENT_USER"'),
+        ("current_timestamp", '"current_timestamp"'),
+        ("current_catalog", '"current_catalog"'),
+        ("user", '"user"'),
+        ("current_schema", '"current_schema"'),
+        ("order", '"order"'),
+        ("group", '"group"'),
+        ("GrossWeight", '"GrossWeight"'),
+        ("order_count", "order_count"),
+        ("current_date_id", "current_date_id"),
+    ],
+)
+def test_physical_column_expressions_read_the_named_column(column: str, expected: str) -> None:
+    native = yaml.safe_load(_auto_ontology_yaml())
+    database = native["data_layer"]["databases"][0]
+    orders = next(t for t in database["schemas"][0]["tables"] if t["name"] == "orders")
+    physical = next(c for c in orders["columns"] if c["name"] == "order_date")
+    physical["name"] = column
+
+    model = yaml.safe_load(convert_auto_ontology_to_ossie(yaml.safe_dump(native)))
+    dataset = next(d for d in model["datasets"] if d["name"] == "orders")
+    field = next(f for f in dataset["fields"] if f["name"] == "order_date")
+    assert field["expression"]["nonportable_dialects"][0]["expression"] == expected
 
 
 def test_a_relationship_named_by_a_sql_attribute_field_keeps_its_column() -> None:
@@ -1871,6 +1908,39 @@ def test_display_names_become_identifiers_and_come_back() -> None:
     assert restored["data_layer"] == native["data_layer"]
 
 
+def test_round_trip_keeps_term_generation_status_and_note() -> None:
+    native = yaml.safe_load(_auto_ontology_yaml())
+    _term(native, "orders").update(
+        generation_status="fallback",
+        generation_note="the model returned no structured result",
+    )
+    _term(native, "customers").update(generation_status="generated", generation_note=None)
+
+    model = convert_auto_ontology_to_ossie(yaml.safe_dump(native))
+    restored = yaml.safe_load(convert_ossie_to_auto_ontology(model))
+
+    for name in ("orders", "customers"):
+        assert _term(restored, name) == _term(native, name)
+
+
+@pytest.mark.parametrize("description", ["Completed purchases", ""])
+def test_edited_description_does_not_restore_a_placeholder_status(description: str) -> None:
+    native = yaml.safe_load(_auto_ontology_yaml())
+    _term(native, "orders").update(
+        generation_status="fallback", generation_note="no candidate columns"
+    )
+    model = yaml.safe_load(convert_auto_ontology_to_ossie(yaml.safe_dump(native)))
+    orders = next(item for item in model["datasets"] if item["name"] == "orders")
+    orders["description"] = description
+
+    restored = yaml.safe_load(convert_ossie_to_auto_ontology(yaml.safe_dump(model)))
+    term = _term(restored, "orders")
+
+    assert term["description"] == description
+    assert term.get("generation_status", "generated") == "generated"
+    assert term.get("generation_note") is None
+
+
 def test_keys_and_relationships_name_the_fields_that_read_them() -> None:
     model = yaml.safe_load(
         convert_auto_ontology_to_ossie(yaml.safe_dump(_display_named_native()))
@@ -1922,6 +1992,91 @@ def _orders_table(native: dict[str, Any]) -> dict[str, Any]:
         for table in schema["tables"]
         if table["name"] == "orders"
     )
+
+
+def _m5_model(variant: str = "agg") -> dict[str, Any]:
+    path = SCHEMA.parents[1] / "compliance" / "portability" / "m5" / f"m5_{variant}_ref.ossie.yaml"
+    return yaml.safe_load(path.read_text(encoding="utf-8"))
+
+
+def _m5_export(model: dict[str, Any]) -> tuple[str, set[str], set[str]]:
+    native = yaml.safe_load(convert_ossie_to_auto_ontology(yaml.safe_dump(model)))
+    table = native["data_layer"]["databases"][0]["schemas"][0]["tables"][0]
+    columns = {c["id"]: c["name"] for c in table["columns"]}
+    analysis = next(
+        a for a in native["semantic_layer"]["custom_analyses"] if a["name"] == "avg_order_value"
+    )
+    return analysis["sql"], set(columns.values()), {columns[i] for i in analysis["sql_column_is"]}
+
+
+def test_m5_agg_and_inline_metrics_use_the_same_sql_and_columns() -> None:
+    sql, catalog, linked = _m5_export(_m5_model())
+    assert (sql, catalog, linked) == _m5_export(_m5_model("metric"))
+    assert catalog == linked == {"amount", "order_id"}
+    assert "SUM(sales.amount) / NULLIF(COUNT(sales.order_id), 0)" in sql
+
+
+def test_agg_resolves_renamed_fields_and_preserves_grouping() -> None:
+    model = _m5_model()
+    sales = model["datasets"][0]
+    sales["fields"][0]["expression"]["sql"] = "net_amount"
+    sales["metrics"][0]["expression"]["sql"] = "SUM(amount) - MIN(amount)"
+    model["metrics"][0]["expression"]["sql"] = "2 * agg(sales.total_amount)"
+    sql, catalog, linked = _m5_export(model)
+    assert "2 * (SUM(sales.net_amount) - MIN(sales.net_amount))" in sql
+    assert catalog == {"net_amount", "order_id"}
+    assert linked == {"net_amount"}
+
+
+@pytest.mark.parametrize("ref", ["sales.amount", "sales.missing", "total_amount", "other.total_amount"])
+def test_unresolved_agg_names_the_model_metric(ref: str) -> None:
+    model = _m5_model()
+    model["metrics"][0]["expression"]["sql"] = f"AGG({ref})"
+    with pytest.raises(AutoOntologyConversionError, match="avg_order_value.*AGG"):
+        _m5_export(model)
+
+
+def test_agg_does_not_inline_a_source_measure() -> None:
+    model = _m5_model()
+    model["datasets"][0]["metrics"][0]["expression"]["sql"] = "AGG(source.revenue)"
+    with pytest.raises(AutoOntologyConversionError, match="avg_order_value.*AGG"):
+        _m5_export(model)
+
+
+def test_agg_as_the_entire_metric_expands_a_calculated_field() -> None:
+    model = _m5_model()
+    model["datasets"][0]["fields"][0]["expression"]["sql"] = "price * units"
+    model["metrics"][0]["expression"]["sql"] = "AGG(sales.total_amount)"
+    sql, _, linked = _m5_export(model)
+    assert "SUM((sales.price * sales.units))" in sql
+    assert linked == {"price", "units"}
+
+
+def test_agg_does_not_override_a_preferred_ansi_expression() -> None:
+    model = _m5_model()
+    model["metrics"][0]["expression"]["nonportable_dialects"] = [
+        {"dialect": "ANSI_SQL", "expression": "MAX(sales.amount)"}
+    ]
+    sql, _, linked = _m5_export(model)
+    assert "MAX(sales.amount)" in sql
+    assert linked == {"amount"}
+
+
+def test_agg_does_not_flatten_metrics_across_datasets() -> None:
+    model = _m5_model()
+    other = deepcopy(model["datasets"][0])
+    other.update(name="returns", source="samples.sales.returns")
+    model["datasets"].append(other)
+    model["metrics"][0]["expression"]["sql"] = "AGG(sales.total_amount) - AGG(returns.total_amount)"
+    with pytest.raises(AutoOntologyConversionError, match="avg_order_value.*AGG"):
+        _m5_export(model)
+
+
+def test_quoted_agg_text_is_not_a_metric_reference() -> None:
+    model = _m5_model()
+    model["metrics"][0]["expression"]["sql"] = "MAX('AGG(sales.amount)')"
+    sql, _, _ = _m5_export(model)
+    assert "MAX('AGG(sales.amount)')" in sql
 
 
 def test_metric_field_refs_become_source_columns_on_export() -> None:

@@ -15,7 +15,9 @@
 # specific language governing permissions and limitations
 # under the License.
 
+from collections import defaultdict
 from dataclasses import dataclass
+from itertools import combinations
 from typing import Any, Dict, List, Optional, Set, Tuple
 
 import sqlglot
@@ -50,6 +52,7 @@ from ossie_dbt.expression_utils import (
     postgres_round_sql,
     _strip_qualifier,
     _try_parse_ratio,
+    postgres_datediff_sql,
     postgres_division_sql,
 )
 
@@ -97,6 +100,7 @@ from metricflow_semantic_interfaces.type_enums import (
 
 # The language of the top-level `sql`; the label this converter gives that expression.
 _PORTABLE_SQL = "OSSIE_SQL_2026"
+_FILTER_TIME_GRAINS = frozenset(grain.value for grain in TimeGranularity)
 
 
 @dataclass(frozen=True)
@@ -140,6 +144,10 @@ class _UnresolvedRowCountDataset(Exception):
     more than one dataset, or a qualifier matching none or several), or it is a form with no sensible
     translation at all, such as ``COUNT(DISTINCT *)``.
     """
+
+
+class _FilterDimensionNameConflict(Exception):
+    """MetricFlow would parse the dimension in an entity reference as a time grain."""
 
 
 class _UnsupportedMetricExpression(Exception):
@@ -195,6 +203,7 @@ class OssieToMSIConverter:
         time_spines, spine_issues = self._time_spines_from_extensions(document.nonportable_extensions, document.name)
         issues.extend(spine_issues)
         issues.extend(self._relationship_issues(document, semantic_models))
+        issues.extend(self._implicit_relationship_issues(document, semantic_models))
         issues.extend(self._time_binding_issues(document, semantic_models, metrics, time_spines, sub_metric_owners))
         issues.extend(self._foreign_pair_issues(document, semantic_models))
 
@@ -240,6 +249,49 @@ class OssieToMSIConverter:
                 inferred = OssieCardinality.ONE_TO_ONE
             if inferred != (rel.cardinality or OssieCardinality.MANY_TO_ONE):
                 issues.append(ConverterIssue(ConverterIssueType.RELATIONSHIP_CARDINALITY_CHANGED, rel.name))
+        return issues
+
+    @staticmethod
+    def _implicit_relationship_issues(
+        document: OssieSemanticModel, models: List[PydanticSemanticModel]
+    ) -> List[ConverterIssue]:
+        """Report extra joins implied by the entities actually written to the manifest."""
+        # Composite loss is reported separately. Suppress only the paired
+        # endpoints, so a third dataset with the same entity still warns.
+        declared = {
+            frozenset({
+                (r.from_dataset.lower(), left.lower()),
+                (r.to.lower(), right.lower()),
+            })
+            for r in document.relationships or []
+            for left, right in zip(r.from_columns, r.to_columns)
+        }
+        by_name: Dict[str, List[Tuple[str, PydanticEntity]]] = defaultdict(list)
+        for model in models:
+            for entity in model.entities:
+                by_name[entity.name.lower()].append((model.name, entity))
+
+        issues = []
+        for name, entries in by_name.items():
+            # A common key such as "id" can imply hundreds of extra pairs.
+            examples = []
+            count = 0
+            for (left, a), (right, b) in combinations(entries, 2):
+                if left == right or a.type == b.type == EntityType.FOREIGN:
+                    continue
+                if frozenset({(left.lower(), name), (right.lower(), name)}) in declared:
+                    continue
+                count += 1
+                if len(examples) < 3:
+                    first, second = sorted((f"{left}.{a.name}", f"{right}.{b.name}"))
+                    examples.append(f"{first} = {second}")
+            if count:
+                if count > len(examples):
+                    examples.append(f"and {count - len(examples)} more")
+                issues.append(ConverterIssue(
+                    ConverterIssueType.IMPLICIT_ENTITY_RELATIONSHIP,
+                    f"entity '{name}' ({', '.join(examples)})",
+                ))
         return issues
 
     # ------------------------------------------------------------------
@@ -361,13 +413,11 @@ class OssieToMSIConverter:
             return matches[0] if len(matches) == 1 else None
 
         def key_entities(dataset: OssieDataset) -> Set[str]:
-            # The entities a dataset declares as its primary or unique key (or its stored primary entity).
+            # A stored primary_entity qualifies local dimensions but does not create a join key.
             keys = set(folded(dataset.primary_key))
             for unique_key in dataset.unique_keys or []:
                 keys.update(folded(unique_key))
-            names = {f.name.lower() for f in dataset.fields or [] if f.name.casefold() in keys}
-            stored = self._primary_entity_from_extensions(dataset.nonportable_extensions)
-            return names | ({stored.lower()} if stored else set())
+            return {f.name.lower() for f in dataset.fields or [] if f.name.casefold() in keys}
 
         primary_entity = self._primary_entity_from_extensions(main_dataset.nonportable_extensions) or (
             field_named(main_dataset, main_dataset.primary_key[0])
@@ -475,8 +525,9 @@ class OssieToMSIConverter:
                 matches = [f for f in dataset.fields or [] if f.name.lower() == dimension]
                 if len(matches) != 1 or matches[0].name != column.name:
                     return None
+                is_metric_time = column.table == main and column.name == agg_time
                 if column.table == main:
-                    if agg_time and column.name == agg_time:
+                    if is_metric_time:
                         reference = "{{ TimeDimension('metric_time', 'day') }}"
                     elif primary_entity:
                         reference = "{{ Dimension('%s__%s') }}" % (primary_entity.lower(), dimension)
@@ -498,6 +549,10 @@ class OssieToMSIConverter:
                     )
                 else:
                     return None
+                # In customer__year, MetricFlow reads year as a grain on customer.
+                # The metric_time reference has no entity prefix and stays valid.
+                if not is_metric_time and dimension in _FILTER_TIME_GRAINS:
+                    raise _FilterDimensionNameConflict
                 # Only replace column nodes. Placeholder text can also appear
                 # in literals or as the prefix of another placeholder. Keep a column
                 # node: SQLGlot quotes a Var used as a date unit.
@@ -570,6 +625,8 @@ class OssieToMSIConverter:
         dataset: OssieDataset,
         ossie_sm: OssieSemanticModel,
     ) -> Tuple[PydanticSemanticModel, List[ConverterIssue]]:
+        if not isinstance(dataset.source, str):
+            raise ValueError(f"Dataset {dataset.name!r} requires a source string for dbt export")
         key_sets = self._build_key_sets(dataset, ossie_sm)
 
         entities: List[PydanticEntity] = []
@@ -924,6 +981,8 @@ class OssieToMSIConverter:
                 issues.append(
                     ConverterIssue(issue_type=ConverterIssueType.ROW_COUNT_METRIC_DROPPED, element_name=metric.name)
                 )
+            except _FilterDimensionNameConflict:
+                issues.append(ConverterIssue(ConverterIssueType.FILTER_DIMENSION_NAME_CONFLICT, metric.name))
             except _UnsupportedMetricExpression:
                 issues.append(
                     ConverterIssue(ConverterIssueType.UNSUPPORTED_METRIC_EXPRESSION, metric.name)
@@ -945,6 +1004,7 @@ class OssieToMSIConverter:
         taken_names: Optional[Set[str]] = None,
         config: Optional[PydanticSemanticLayerElementConfig] = None,
         label: Optional[str] = None,
+        is_ratio_input: bool = False,
         agg_time_dimension: Optional[str] = None,
     ) -> List[PydanticMetric]:
         """Return one or more PydanticMetric objects for the given Ossie expression.
@@ -995,6 +1055,9 @@ class OssieToMSIConverter:
                     type=MetricType.SIMPLE,
                     type_params=PydanticMetricTypeParams(
                         expr=col,
+                        # MetricFlow lowers COUNT to SUM of row indicators, which is NULL on empty input.
+                        # Keep generated ratio inputs unchanged so filling cannot alter the quotient.
+                        fill_nulls_with=0 if agg is AggregationType.COUNT and not is_ratio_input else None,
                         metric_aggregation_params=PydanticMetricAggregationParams(
                             semantic_model=semantic_model_name,
                             agg=agg,
@@ -1026,11 +1089,13 @@ class OssieToMSIConverter:
                 exported,
                 num_name, num_expr, None, datasets, dialect,
                 portable_postgres=portable_postgres, taken_names=taken_names, agg_time_dimension=agg_time_dimension,
+                is_ratio_input=True,
             )
             den_metrics = self._convert_metric(
                 exported,
                 den_name, den_expr, None, datasets, dialect,
                 portable_postgres=portable_postgres, taken_names=taken_names, agg_time_dimension=agg_time_dimension,
+                is_ratio_input=True,
             )
             ratio_metric = PydanticMetric(
                 name=name,
@@ -1125,6 +1190,7 @@ class OssieToMSIConverter:
         fields = {field.name: field for field in dataset.fields or []}
         tree = sqlglot.parse_one(sql, read=dialect)
         changed = False
+        renderer = dialect
         for column in list(tree.find_all(exp.Column)):
             field = fields.get(column.name)
             if field is None and not column.this.quoted:
@@ -1143,9 +1209,15 @@ class OssieToMSIConverter:
                 source = sqlglot.parse_one(self._field_sql(field.expression, expression), read=reader)
             except sqlglot.errors.SqlglotError as exc:
                 raise _UnsupportedMetricExpression(f"Cannot parse source SQL for {field.name!r}") from exc
+            if reader == "postgres" and any(diff.args.get("unit") is not None for diff in source.find_all(exp.DateDiff)):
+                raise _UnsupportedMetricExpression(f"Ambiguous PostgreSQL DATEDIFF in {field.name!r}")
             if source == column:
                 continue
             if self._dialect == OssieDialect.POSTGRES and reader == "postgres" and dialect == "snowflake":
+                # The Snowflake renderer writes EXTRACT as DATE_PART with an
+                # unquoted unit, which PostgreSQL interprets as a column.
+                if source.find(exp.Extract) is not None:
+                    renderer = "postgres"
                 # A portable metric uses the Snowflake renderer. Keep PostgreSQL
                 # function names instead of emitting GREATEST_IGNORE_NULLS or LEAST_IGNORE_NULLS.
                 for comparison in source.find_all(exp.Greatest, exp.Least):
@@ -1163,7 +1235,7 @@ class OssieToMSIConverter:
             else:
                 column.replace(source)
             changed = True
-        return tree.sql(dialect=dialect) if changed else sql
+        return tree.sql(dialect=renderer) if changed else sql
 
     def _field_matches_column(self, field: OssieField, column: exp.Column) -> bool:
         if field.name == column.name:
@@ -1243,6 +1315,9 @@ class OssieToMSIConverter:
 
         if ossie_sql_expr is not None and self._dialect == OssieDialect.POSTGRES:
             sql = postgres_date_part_sql(ossie_sql_expr.expression)
+            if sql != ossie_sql_expr.expression:
+                ossie_sql_expr = OssieDialectExpression(dialect=OssieDialect.POSTGRES, expression=sql)
+            sql = postgres_datediff_sql(ossie_sql_expr.expression)
             if sql != ossie_sql_expr.expression:
                 ossie_sql_expr = OssieDialectExpression(dialect=OssieDialect.POSTGRES, expression=sql)
 

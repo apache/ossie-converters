@@ -49,6 +49,7 @@ import sqlglot
 from sqlglot import expressions as exp
 from sqlglot import parser as sqlglot_parser
 from sqlglot.dialects.dialect import Dialect
+from sqlglot.tokens import TokenType
 
 from .. import identifiers
 from ..issues import IssueLog, Severity
@@ -445,6 +446,25 @@ def _part_first(node_type: type, name: str):
     return build
 
 
+def _parse_between_predicate(parser, this):
+    # Parse a value first. SQLGlot otherwise consumes the column in
+    # "BETWEEN asymmetric + 1 AND 5" as a modifier and drops the reference.
+    low = parser._parse_bitwise()
+    symmetric = None
+    if (isinstance(low, exp.Column) and not low.table and not low.this.quoted
+            and low.name.upper() in {"SYMMETRIC", "ASYMMETRIC"}
+            and parser._curr.token_type != TokenType.AND):
+        # Preserve an actual modifier for the unsupported-argument diagnostic.
+        symmetric = low.name.upper() == "SYMMETRIC"
+        low = parser._parse_bitwise()
+    # SQLGlot can supply a missing AND. Require it at the bound itself.
+    if not parser._match(TokenType.AND):
+        raise sqlglot.errors.ParseError("BETWEEN needs AND between its bounds")
+    return parser.expression(exp.Between(
+        this=this, low=low, high=parser._parse_bitwise(), symmetric=symmetric,
+    ))
+
+
 def _build_date_trunc(args):
     """`DATE_TRUNC(part, d)`, the part named in full and written first.
 
@@ -457,6 +477,42 @@ def _build_date_trunc(args):
     return exp.Anonymous(this="DATE_TRUNC", expressions=args)
 
 
+def _check_source_tokens(tokens) -> None:
+    """Reject missing syntax that SQLGlot fills in or drops from the tree."""
+    depth = 0
+    # Each nested CASE tracks whether its current WHEN still needs THEN.
+    pending_then: list[bool] = []
+    for i, token in enumerate(tokens):
+        kind = token.token_type
+        if kind == TokenType.L_PAREN:
+            depth += 1
+        elif kind == TokenType.R_PAREN:
+            depth -= 1
+            if depth < 0:
+                raise sqlglot.errors.ParseError("unexpected closing parenthesis")
+        elif kind == TokenType.CASE:
+            pending_then.append(False)
+        elif pending_then and kind in (TokenType.WHEN, TokenType.END, TokenType.ELSE):
+            if pending_then[-1]:
+                raise sqlglot.errors.ParseError("WHEN needs THEN")
+            if kind == TokenType.END:
+                pending_then.pop()
+            elif kind == TokenType.WHEN:
+                pending_then[-1] = True
+        elif pending_then and kind == TokenType.THEN:
+            pending_then[-1] = False
+        elif kind == TokenType.FILTER and i and i + 2 < len(tokens):
+            # A postfix FILTER follows the aggregate's closing parenthesis.
+            if (
+                tokens[i - 1].token_type == TokenType.R_PAREN
+                and tokens[i + 1].token_type == TokenType.L_PAREN
+                and tokens[i + 2].token_type != TokenType.WHERE
+            ):
+                raise sqlglot.errors.ParseError("FILTER needs WHERE")
+    if depth:
+        raise sqlglot.errors.ParseError("missing closing parenthesis")
+
+
 class _OssieSql(Dialect):
     """sqlglot's default reader, with DATEDIFF, DATEADD and DATE_TRUNC read in
     the specification's order, and BigQuery's part-last DATE_DIFF and DATE_ADD
@@ -467,6 +523,19 @@ class _OssieSql(Dialect):
     NULL_ORDERING = "nulls_are_large"
 
     class Parser(sqlglot_parser.Parser):
+        def _parse_window_spec(self):
+            # SQLGlot calls this once per bound. Its AST loses the distinction
+            # between a single bound and a BETWEEN with a missing end.
+            between = self._prev.token_type == TokenType.BETWEEN
+            if self._curr.token_type == TokenType.BETWEEN:
+                raise _Refused("unexpected BETWEEN before a bound")
+            bound = super()._parse_window_spec()
+            if bound["value"] is None:
+                raise _Refused("expected a bound")
+            if between != (self._curr.token_type == TokenType.AND):
+                raise _Refused("BETWEEN and AND must appear together")
+            return bound
+
         def _parse_paren(self) -> exp.Expression | None:
             # SQLGlot also inserts Paren nodes around IS predicates.
             # Only parentheses present in the input allow another comparison.
@@ -474,6 +543,14 @@ class _OssieSql(Dialect):
             if isinstance(node, exp.Paren):
                 node.meta["explicit_parentheses"] = True
             return node
+
+        def _parse_partition_by(self):
+            # An absent clause is valid. SQLGlot also returns [] for an empty one.
+            present = self._curr.token_type == TokenType.PARTITION_BY
+            keys = super()._parse_partition_by()
+            if present and not keys:
+                raise sqlglot.errors.ParseError("PARTITION BY needs a key")
+            return keys
 
         FUNCTIONS = {
             **sqlglot_parser.Parser.FUNCTIONS,
@@ -485,6 +562,14 @@ class _OssieSql(Dialect):
             "DATE_DIFF": lambda args: exp.Anonymous(this="DATE_DIFF", expressions=args),
             "DATE_ADD": lambda args: exp.Anonymous(this="DATE_ADD", expressions=args),
         }
+        RANGE_PARSERS = {
+            **sqlglot_parser.Parser.RANGE_PARSERS,
+            TokenType.BETWEEN: _parse_between_predicate,
+        }
+
+        def parse(self, raw_tokens, sql):
+            _check_source_tokens(raw_tokens)
+            return super().parse(raw_tokens, sql)
 
 
 def _check_predicate_operands(tree: exp.Expression) -> None:
@@ -792,6 +877,7 @@ def _frame_offset(bound, side) -> float:
     """A frame bound as a row offset from the current row: preceding is negative."""
     if bound in (None, "CURRENT ROW"):
         return 0
+    side = side.upper() if side else side
     if side not in ("PRECEDING", "FOLLOWING"):
         # sqlglot reads `ROWS BETWEEN 1 PRECEDING AND 2` and `ROWS UNBOUNDED`
         # without a side; the grammar requires one after an offset.
@@ -857,7 +943,7 @@ def _lower_window(node: exp.Window, recur, log: IssueLog, *, object_ref: str) ->
         if spec.args.get("exclude") is not None:
             raise _Refused("a window frame EXCLUDE clause; a portable frame ends at its "
                            "last bound")
-        kind = spec.args.get("kind")
+        kind = spec.text("kind").upper()
         start = _frame_offset(spec.args.get("start"), spec.args.get("start_side"))
         end = _frame_offset(spec.args.get("end"), spec.args.get("end_side"))
     if start == float("-inf") and end == 0:
@@ -1209,6 +1295,9 @@ def _lower(node: exp.Expression, resolve: Resolver, log: IssueLog, *, object_ref
         return render("str1 || str2", [node.left, node.right])
 
     if isinstance(node, exp.Between):
+        # ASYMMETRIC is stored as False, which the generic argument check skips.
+        if node.args.get("symmetric") is not None:
+            raise _Refused("BETWEEN modifiers are outside the portable grammar")
         return render("BETWEEN", [node.this, node.args["low"], node.args["high"]])
 
     if isinstance(node, exp.In):
@@ -1284,6 +1373,22 @@ def _refuse_on_sight(expr: str) -> str | None:
     taken for a placeholder. The brace check reads the text as written: a brace
     is refused wherever it appears.
     """
+    if "," in expr:
+        # SQLGlot drops empty list items while parsing. Check the original
+        # tokens so commas inside comments, strings and quoted names are inert.
+        try:
+            tokens = _OssieSql().tokenize(expr)
+        except sqlglot.errors.TokenError:
+            # Leave malformed quoting to the normal parse diagnostic.
+            tokens = []
+        for i, token in enumerate(tokens):
+            if token.token_type != TokenType.COMMA or i == 0:
+                continue
+            prior = tokens[i - 1].token_type
+            if prior in (TokenType.L_PAREN, TokenType.COMMA, TokenType.PARTITION_BY, TokenType.ORDER_BY):
+                return "an empty list item before a comma"
+            if prior == TokenType.DISTINCT and i >= 2 and tokens[i - 2].token_type == TokenType.L_PAREN:
+                return "an empty list item before a comma"
     unquoted = _QUOTED.sub(_blank, expr)
     for pattern, reason in _REFUSE_ON_SIGHT:
         text = expr if pattern.pattern == r"\{" else unquoted
@@ -1317,6 +1422,14 @@ def lower_portable(
         return None
     try:
         tree = sqlglot.parse_one(expr, read=_OssieSql)
+    except _Refused as refused:
+        log.add(
+            code="TS-EXPR-ANSI-UNSTRUCTURED",
+            severity=Severity.WARNING,
+            message=f"portable expression {expr!r} has an incomplete window frame ({refused.reason})",
+            object_ref=object_ref,
+        )
+        return None
     except Exception:
         tree = None
     if tree is not None and any(not i.name for i in tree.find_all(exp.Identifier)):

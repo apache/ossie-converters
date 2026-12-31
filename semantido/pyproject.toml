@@ -30,6 +30,7 @@ classifiers = [
 ]
 dependencies = [
     "apache-ossie>=0.3.0.dev0",
+    "pydantic>=2.11",
     "semantido>=0.6.0",
     "SQLAlchemy>=2.0",
     "PyYAML>=6.0",

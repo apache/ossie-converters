@@ -20,6 +20,8 @@
 from __future__ import annotations
 
 import re
+import warnings
+from dataclasses import dataclass
 from typing import Any
 
 from ossie_gooddata.datatype_mapping import ossie_to_gooddata_datatype
@@ -72,9 +74,7 @@ def ossie_to_gooddata(
 
     sm = ossie_model
     relationship_map = _build_relationship_map(sm)
-    # Pre-pass: for each Ossie dataset, record whether it is a date instance
-    # and map its physical source columns to the attribute ids that will
-    # be generated. Reference target columns resolve via this map.
+    # Index logical keys before emitting references to later datasets.
     target_info = _build_target_info(sm)
 
     for ds in sm.get("datasets", []):
@@ -89,24 +89,74 @@ def ossie_to_gooddata(
     return GdDeclarativeModel(ldm=GdLdm(datasets=datasets, date_instances=date_instances))
 
 
-def _build_target_info(sm: dict[str, Any]) -> dict[str, dict[str, Any]]:
-    """For each dataset: {is_date: bool, col_to_attr_id: {source_col -> attr id}}."""
-    info: dict[str, dict[str, Any]] = {}
+@dataclass
+class _DatasetKeys:
+    is_date: bool
+    columns: dict[str, str]
+    attributes: dict[str, str]
+    by_column: dict[str, str]
+    grain: list[str]
+
+    def field_name(self, key: str) -> str:
+        # As in Ossie's validator, the first declaration owns the folded
+        # name. Only undeclared references can fall back to physical keys.
+        folded = key.casefold()
+        return next((name for name in self.columns if name.casefold() == folded), key)
+
+    def attribute(self, name: str) -> str | None:
+        name = self.field_name(name)
+        # Older exports used physical keys. Never let a source column
+        # on another field shadow a declared field with the same name.
+        if name in self.columns:
+            return self.attributes.get(name)
+        return self.by_column.get(name)
+
+
+def _build_target_info(sm: dict[str, Any]) -> dict[str, _DatasetKeys]:
+    targets: dict[str, set[str]] = {}
+    target_keys: dict[str, list[list[str]]] = {}
+    for rel in sm.get("relationships", []):
+        to_columns = rel.get("to_columns", rel.get("from_columns", []))
+        targets.setdefault(rel["to"], set()).update(to_columns)
+        if rel.get("cardinality", "ManyToOne") in ("ManyToOne", "OneToOne"):
+            target_keys.setdefault(rel["to"], []).append(to_columns)
+
+    info = {}
     for ds in sm.get("datasets", []):
         ds_name = ds["name"]
-        is_date = _is_date_dataset(ds)
-        col_to_attr: dict[str, str] = {}
-        if not is_date:
-            for f in ds.get("fields", []):
-                if f.get("dimension") is None and _detect_type_from_maql(f) != "attribute":
-                    continue
-                src = _get_source_column(f)
-                if src in col_to_attr:
+        if _is_date_dataset(ds):
+            info[ds_name] = _DatasetKeys(True, {}, {}, {}, [])
+            continue
+        fields = ds.get("fields", [])
+        columns = {field["name"]: _get_source_column(field) for field in fields}
+        keys = _DatasetKeys(False, columns, {}, {}, [])
+        info[ds_name] = keys
+        required = {keys.field_name(k) for k in targets.get(ds_name, set()).union(ds.get("primary_key", []))}
+        for field in fields:
+            name = field["name"]
+            keys.columns[name] = _physical_column(field, keys.columns[name])
+            src = keys.columns[name]
+            if field.get("dimension") is not None or _detect_type_from_maql(field) == "attribute":
+                if src in keys.by_column:
                     raise ValueError(
                         f"Dataset '{ds_name}': source column '{src}' maps to multiple attributes."
                     )
-                col_to_attr[src] = f"attr.{ds_name}.{f['name']}"
-        info[ds_name] = {"is_date": is_date, "col_to_attr": col_to_attr}
+                keys.attributes[name] = keys.by_column[src] = f"attr.{ds_name}.{name}"
+        # GoodData references and grain both require attributes. A key field
+        # over a column that already has an attribute uses that attribute.
+        for name in keys.columns:
+            if name in required and name not in keys.attributes:
+                src = keys.columns[name]
+                keys.attributes[name] = keys.by_column.setdefault(src, f"attr.{ds_name}.{name}")
+        grain_key = ds.get("primary_key") or []
+        if not grain_key:
+            # A many-to-one or one-to-one relationship joins on fields that
+            # are unique in its target, so one such key can be the grain.
+            candidates = {frozenset(map(keys.field_name, key)) for key in target_keys.get(ds_name, [])}
+            if len(candidates) == 1:
+                grain_key = target_keys[ds_name][0]
+        grain = (keys.attribute(key) for key in grain_key)
+        keys.grain = list(dict.fromkeys(attribute for attribute in grain if attribute is not None))
     return info
 
 
@@ -140,12 +190,14 @@ def _build_relationship_map(
 def _convert_ossie_dataset(
     ds: dict[str, Any],
     relationship_map: dict[str, list[dict[str, Any]]],
-    target_info: dict[str, dict[str, Any]],
+    target_info: dict[str, _DatasetKeys],
     data_source_id: str,
 ) -> tuple[GdDataset, GdDateInstance | None]:
     """Convert an Ossie dataset to a GoodData dataset or date instance."""
     ds_name = ds["name"]
     source = ds.get("source", ds_name)
+    if not isinstance(source, str):
+        raise ValueError(f"Dataset {ds_name!r} requires a source string for GoodData export")
 
     # Check if this is a date dimension via nonportable_extensions
     gd_ext = _get_gooddata_extension(ds)
@@ -163,27 +215,14 @@ def _convert_ossie_dataset(
     attributes: list[GdAttribute] = []
     facts: list[GdFact] = []
 
+    keys = target_info[ds_name]
     for field_def in fields:
-        is_dimension = field_def.get("dimension") is not None
-
-        if is_dimension:
-            attr = _convert_to_attribute(field_def, ds_name)
-            attributes.append(attr)
+        if keys.attributes.get(field_def["name"]) == f"attr.{ds_name}.{field_def['name']}":
+            attributes.append(_convert_to_attribute(field_def, ds_name))
         else:
-            # Check MAQL expression to determine if fact or attribute
-            maql_type = _detect_type_from_maql(field_def)
-            if maql_type == "attribute":
-                attr = _convert_to_attribute(field_def, ds_name)
-                attributes.append(attr)
-            else:
-                facts.append(_convert_to_fact(field_def, ds_name))
+            facts.append(_convert_to_fact(field_def, ds_name))
 
-    attribute_ids_by_column = {attr.source_column: attr.id for attr in attributes}
-    grain = [
-        GdGrain(id=attribute_ids_by_column[column], type="attribute")
-        for column in dict.fromkeys(ds.get("primary_key", []))
-        if column in attribute_ids_by_column
-    ]
+    grain = [GdGrain(id=attribute, type="attribute") for attribute in keys.grain]
 
     # Convert relationships from this dataset to GoodData references
     references = []
@@ -233,7 +272,7 @@ def _convert_to_date_instance_from_fields(ds: dict[str, Any]) -> GdDateInstance:
 def _convert_to_attribute(field_def: dict[str, Any], dataset_id: str) -> GdAttribute:
     """Convert an Ossie field (dimension) to a GoodData attribute."""
     field_name = field_def["name"]
-    source_col = _get_source_column(field_def)
+    source_col = _physical_column(field_def, _get_source_column(field_def))
     attr_id = f"attr.{dataset_id}.{field_name}"
 
     # Check for label info in nonportable_extensions
@@ -270,7 +309,7 @@ def _convert_to_attribute(field_def: dict[str, Any], dataset_id: str) -> GdAttri
 def _convert_to_fact(field_def: dict[str, Any], dataset_id: str) -> GdFact:
     """Convert an Ossie field (non-dimension) to a GoodData fact."""
     field_name = field_def["name"]
-    source_col = _get_source_column(field_def)
+    source_col = _physical_column(field_def, _get_source_column(field_def))
     gd_ext = _get_gooddata_extension(field_def)
 
     return GdFact(
@@ -288,11 +327,48 @@ def _convert_to_fact(field_def: dict[str, Any], dataset_id: str) -> GdFact:
 
 
 def _get_source_column(field_def: dict[str, Any]) -> str:
-    """Extract the source column name from an Ossie field's ANSI_SQL expression."""
-    for dialect_expr in field_def.get("expression", {}).get("nonportable_dialects", []):
+    """Extract the source column name from an Ossie field's expression.
+
+    The ANSI_SQL entry wins, then the portable top-level ``sql`` (OSSIE_SQL_2026).
+    """
+    expression = field_def.get("expression", {})
+    for dialect_expr in expression.get("nonportable_dialects", []):
         if dialect_expr.get("dialect") == "ANSI_SQL":
             return dialect_expr["expression"]
+    portable = expression.get("sql")
+    if isinstance(portable, str) and portable:
+        return portable
     return field_def["name"]
+
+
+def _physical_column(field_def: dict[str, Any], sql: str) -> str:
+    """Validate SQL but preserve native names and the no-SQL fallback."""
+    if sql == field_def["name"]:
+        expression = field_def.get("expression", {})
+        dialects = expression.get("nonportable_dialects", [])
+        if any(d.get("dialect") == "ANSI_SQL" for d in dialects):
+            # Native GoodData names are stored verbatim beside a MAQL reference.
+            if any(
+                d.get("dialect") == "MAQL"
+                and (_MAQL_LABEL_RE.fullmatch(d["expression"]) or _MAQL_FACT_RE.fullmatch(d["expression"]))
+                for d in dialects
+            ):
+                return sql
+        elif not isinstance(expression.get("sql"), str) or not expression["sql"]:
+            return sql
+
+    text = sql.strip()
+    if re.fullmatch(r'"(?:[^"]|"")+"', text):
+        return text[1:-1].replace('""', '"')
+    if re.fullmatch(r"[^\W\d][\w$]*", text) and text.upper() not in {
+        "NULL", "TRUE", "FALSE", "CURRENT_DATE", "CURRENT_TIME", "CURRENT_TIMESTAMP",
+        "CURRENT_USER", "CURRENT_CATALOG", "CURRENT_SCHEMA", "SESSION_USER", "SYSTEM_USER",
+        "LOCALTIME", "LOCALTIMESTAMP", "USER",
+    }:
+        return text
+    raise ValueError(
+        f"Field '{field_def['name']}': GoodData sourceColumn requires a single column identifier, got {sql!r}"
+    )
 
 
 def _detect_type_from_maql(field_def: dict[str, Any]) -> str:
@@ -332,26 +408,36 @@ def _has_explicit_time_role(field_def: dict[str, Any]) -> bool:
 
 def _convert_relationship(
     rel: dict[str, Any],
-    target_info: dict[str, dict[str, Any]],
+    target_info: dict[str, _DatasetKeys],
 ) -> GdReference:
     to_ds = rel["to"]
     from_columns: list[str] = rel.get("from_columns", [])
     to_columns: list[str] = rel.get("to_columns", from_columns)
 
-    target_meta = target_info.get(to_ds, {"is_date": False, "col_to_attr": {}})
+    target_meta = target_info.get(to_ds)
+    source = target_info[rel["from"]]
     sources: list[GdReferenceSource] = []
     for from_col, to_col in zip(from_columns, to_columns):
-        if target_meta["is_date"]:
+        if target_meta and target_meta.is_date:
             target = GdReferenceTarget(id=to_ds, type="date")
         else:
-            attr_id = target_meta["col_to_attr"].get(to_col)
+            attr_id = target_meta.attribute(to_col) if target_meta else None
             if attr_id is None:
                 raise ValueError(
                     f"Relationship '{rel.get('name', from_col)}': target column "
                     f"'{to_col}' not found as a field of dataset '{to_ds}'."
                 )
             target = GdReferenceTarget(id=attr_id, type="attribute")
-        sources.append(GdReferenceSource(column=from_col, target=target))
+        column = source.columns.get(source.field_name(from_col), from_col)
+        sources.append(GdReferenceSource(column=column, target=target))
+
+    targets = [item.target.id for item in sources if item.target.type == "attribute"]
+    if targets and set(targets) != set(target_meta.grain):
+        warnings.warn(
+            f"Relationship '{rel.get('name', to_ds)}' joins on {targets}, but GoodData references "
+            f"point at the grain of '{to_ds}', which is {target_meta.grain or 'empty'}.",
+            stacklevel=2,
+        )
 
     return GdReference(
         identifier=GdReferenceIdentifier(id=to_ds, type="dataset"),

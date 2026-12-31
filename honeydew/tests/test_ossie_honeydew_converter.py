@@ -1736,3 +1736,17 @@ def test_export_rejects_unrepresentable_relationship_cardinality(cardinality):
                                 "cardinality": cardinality}]}
     with pytest.raises(HoneydewConversionError, match="Relationship 'r'.*cardinality"):
         convert_ossie_to_honeydew(_ossie(model))
+
+
+@pytest.mark.parametrize("parts", [["public.orders"], ["db", "public", "orders"]])
+def test_structured_source_is_rejected(parts):
+    model = _ossie({
+        "name": "shop",
+        "datasets": [
+            {"name": "users", "source": "public.users"},
+            {"name": "orders", "source": {"kind": "table", "identifier": parts}},
+        ],
+    })
+    with pytest.raises(HoneydewConversionError) as error:
+        convert_ossie_to_honeydew(model)
+    assert str(error.value) == "Dataset 'orders' requires a source string for Honeydew export"
