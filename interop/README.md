@@ -37,10 +37,14 @@ The runner needs Python 3.11+ and uv. A uv older than a converter's
 `tool.uv.required-version` is reported as a `SKIP` naming the resolved executable, its
 version and the requirement, because uv refuses both `uv sync` and `uv run` in that case
 and every converter would otherwise fail identically. Salesforce additionally needs Maven
-and Java 21+ on `PATH` (and a matching `JAVA_HOME` for Maven). Missing prerequisites
+and Java 21+ on `PATH` (and a matching `JAVA_HOME` for Maven). Unity Catalog needs the
+native `ossie-unity-catalog` binary on `PATH`, or a previously built
+`unity-catalog/rust/target/release/ossie-unity-catalog`. Missing prerequisites
 appear as `SKIP`; a preparation command that actually fails appears as `FAIL`.
-Dependencies are prepared once per converter: `uv sync --locked --no-dev` for
+`uv sync --project interop` installs only the harness and does not compile Rust
+or require maturin. Dependencies are prepared once per converter: `uv sync --locked --no-dev` for
 Python converters with lockfiles and `mvn -B -DskipTests package` for Java converters.
+Unity Catalog preparation runs `ossie-unity-catalog --help` and does not invoke Cargo.
 Wisdom has no checked-in lockfile, so it uses an isolated `uv run --no-project
 --with-editable .` environment; dependency resolution there is not locked. These commands
 build the tools; converter unit tests remain in their existing suites.
@@ -81,7 +85,7 @@ Timed-out process groups are killed on POSIX systems. Logs go directly to files.
 | SLayer | Ossie-native: `slayer ossie-roundtrip` (from the pinned `motley-slayer` package) imports an Ossie model into a temporary SLayer store and exports it; it serves as both import and export (`native_format: ossie`) |
 | Atlan, Honeydew, Lightdash, Microsoft, NVIDIA, Omni, OrionBelt, Sigma, Wisdom | File/directory CLI import and export |
 | ThoughtSpot | CLI export; adapter expands a directory into the complete sorted TML input set |
-| Unity Catalog | Directory bundle of catalog payloads and metric views; import rebuilds an Ossie document. The Python CLI binds the Rust converter. |
+| Unity Catalog | Directory bundle of catalog payloads and metric views; import rebuilds an Ossie document. The harness invokes the native `ossie-unity-catalog` binary. A missing binary is a `SKIP` and does not stop other converters. |
 | Salesforce | Java CLI in a temporary staging directory; collects exactly one generated output without modifying source fixtures. Import requires its separately obtained Salesforce JSON schema |
 | Wisdom Semantic View | API adapter for its native Snowflake semantic-view boundary and the intermediate core Ossie model |
 | BigQuery, Hex | Export only; native-to-Ossie import is not implemented |
@@ -520,7 +524,15 @@ uses the full matrix for relevant PRs, covering each changed converter as both
 source and target. Changed-converter selection can reduce that cost later.
 
 The Ubuntu job sets up Python 3.12, uv, Java 21, and Maven dependency caching,
-runs the harness tests, then runs:
+runs the harness tests, then runs. Rust is installed and `unity-catalog/rust`
+is built only when the matrix needs this converter: on `push` to `main`,
+`workflow_dispatch`, or a pull request whose changed files touch
+`unity-catalog/**`, `interop/**`, `ossie`, `.gitmodules`, or
+`.github/workflows/interop-ci.yml`. A pull request that only changes another
+converter, such as `dbt/**`, skips the Rust install and the Cargo build. When
+the native binary is built, its directory is added to `PATH` so
+`python -m interop --native` can run Unity Catalog. When the binary is absent,
+Unity Catalog is reported as `SKIP` and the rest of the matrix continues.
 
 ```sh
 uv run --project interop --locked python -m interop --native --output interop/.runs/ci

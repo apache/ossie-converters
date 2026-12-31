@@ -189,13 +189,13 @@ fn input_path(case: &Case, previous: &BTreeMap<String, PathBuf>) -> Option<PathB
 }
 
 fn rust_binary() -> PathBuf {
-    if let Ok(configured) = std::env::var("OSSIE_UNITY_CATALOG_RS") {
+    if let Ok(configured) = std::env::var("OSSIE_UNITY_CATALOG") {
         let path = PathBuf::from(configured);
         if path.is_file() {
             return path;
         }
     }
-    PathBuf::from(env!("CARGO_BIN_EXE_ossie-unity-catalog-rs"))
+    PathBuf::from(env!("CARGO_BIN_EXE_ossie-unity-catalog"))
 }
 
 struct MockServer {

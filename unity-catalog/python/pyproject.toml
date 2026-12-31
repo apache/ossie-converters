@@ -41,9 +41,6 @@ keywords = [
 ]
 dependencies = []
 
-[project.scripts]
-ossie-unity-catalog = "ossie_unity_catalog.cli:main"
-
 [project.urls]
 homepage = "https://ossie.apache.org/"
 repository = "https://github.com/apache/ossie-converters/"

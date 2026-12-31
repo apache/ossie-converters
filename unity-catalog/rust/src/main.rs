@@ -28,7 +28,7 @@ use ossie_unity_catalog::options::ConvertOptions;
 use ossie_unity_catalog::yaml_emit::dump_yaml;
 
 #[derive(Parser)]
-#[command(name = "ossie-unity-catalog-rs")]
+#[command(name = "ossie-unity-catalog")]
 struct Cli {
     #[command(subcommand)]
     command: Command,

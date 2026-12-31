@@ -19,10 +19,19 @@
 
 # Apache Ossie Unity Catalog converter (Rust)
 
-Rust is the single converter implementation. The binary is
-`ossie-unity-catalog-rs`. The Python package binds this crate through PyO3.
+Rust is the single converter implementation. The supported CLI is the native
+binary `ossie-unity-catalog`. The Python package binds this crate through PyO3
+as an importable API and does not install a console script.
 Setup, conversion commands, and the converter layout are documented in
 [`../README.md`](../README.md).
+
+```bash
+cargo build --release --locked
+export PATH="$PWD/target/release:$PATH"
+ossie-unity-catalog to-unity-catalog \
+  -i ../fixtures/inputs/retail_model.ossie.yaml \
+  -o /tmp/retail-uc
+```
 
 ## Converter behavior
 
@@ -65,4 +74,6 @@ binding and revalidates them with the pinned `ossie/validation/validate.py`.
 cargo fmt --check
 cargo clippy --all-targets --locked -- -D warnings
 cargo test --locked
+cargo check --features python --locked
+cargo build --release --locked
 ```

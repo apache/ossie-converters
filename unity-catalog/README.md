@@ -48,10 +48,11 @@ catalogs, schemas, tables, METRIC_VIEW YAML
 offline bundle  or  REST deploy
 ```
 
-The Rust crate is the single converter implementation. The Python package and
-both CLIs call that library for parsing, conversion, validation, serialization,
-and deployment. Python translates arguments, results, warnings, and errors, and
-handles CLI presentation.
+The Rust crate is the single converter implementation. The native
+`ossie-unity-catalog` CLI is the supported command-line surface. The Python
+package is an importable PyO3/maturin API over that library: it translates
+arguments, results, warnings, and errors, and it does not install a console
+script.
 
 ## Mapping
 
@@ -81,33 +82,44 @@ a PyO3/maturin binding over that crate.
 ```text
 unity-catalog/
 ├── README.md
-├── python/          # pyproject.toml, thin binding, tests/, uv.lock
+├── python/          # pyproject.toml, importable API, tests/, uv.lock
 ├── rust/            # Cargo.toml, Cargo.lock, src/, tests/
 └── fixtures/        # shared inputs and case descriptors
 ```
 
 `unity-catalog/rust/tests/fixtures.rs` runs every case in `fixtures/cases.yaml`
-against the Rust CLI.
+against the native `ossie-unity-catalog` CLI.
 
 ## Setup
 
+Build the native CLI:
+
 ```bash
 git submodule update --init
+cd unity-catalog/rust
+cargo build --release --locked
+export PATH="$PWD/target/release:$PATH"
+```
+
+A Rust toolchain is required to build the CLI. Install `ossie-unity-catalog` on
+`PATH` before running conversion commands or the interop harness.
+
+The Python package is the importable API. Building it also compiles the Rust
+crate:
+
+```bash
 cd unity-catalog/python
 uv sync
 ```
 
-Building the package compiles the Rust crate. A Rust toolchain is required.
-
 ## Convert offline
 
 ```bash
-uv run ossie-unity-catalog to-unity-catalog \
+ossie-unity-catalog to-unity-catalog \
   -i ../../ossie/compliance/wide_table/retail/retail_model.ossie.yaml \
-  -o /tmp/retail-uc \
-  --storage-location file:///tmp/ossie
+  -o /tmp/retail-uc
 
-uv run ossie-unity-catalog from-unity-catalog \
+ossie-unity-catalog from-unity-catalog \
   -i /tmp/retail-uc \
   -o /tmp/retail.ossie.yaml
 ```
@@ -231,7 +243,7 @@ round-trip. CI fails if the converter emits an Ossie document the pinned spec
 rejects.
 
 ```bash
-uv run ossie-unity-catalog to-unity-catalog \
+ossie-unity-catalog to-unity-catalog \
   -i ../../ossie/compliance/wide_table/retail/retail_model.ossie.yaml \
   -o /tmp/retail-uc \
   --include-dataset-tables \
@@ -242,13 +254,13 @@ uv run ossie-unity-catalog to-unity-catalog \
 
 ```bash
 export UC_TOKEN=...   # omit when the server runs without authorization
-uv run ossie-unity-catalog deploy -i /tmp/retail-uc --uri http://localhost:8080
+ossie-unity-catalog deploy -i /tmp/retail-uc --uri http://localhost:8080
 ```
 
 `deploy` creates the catalog, schema, and tables. A failed create rolls back
 tables first, then the schema and catalog.
 
-## Python
+## Python API
 
 ```python
 from ossie_unity_catalog import convert_ossie_to_unity_catalog, convert_unity_catalog_to_ossie
@@ -258,21 +270,27 @@ model = convert_unity_catalog_to_ossie(bundle, source_mode="governed").value
 unpacked = convert_unity_catalog_to_ossie(bundle, source_mode="unpacked").value
 ```
 
+The library reverse functions take the same `source_mode` argument as the CLI.
+`--include-dataset-tables` maps to `ConvertOptions.include_dataset_tables` and
+still requires `storage_location`.
+
 ## Tests
 
 ```bash
+cd unity-catalog/python
 uv run ruff check
 uv run ruff format --check
 uv run pytest
 cargo fmt --manifest-path ../rust/Cargo.toml --check
 cargo clippy --manifest-path ../rust/Cargo.toml --all-targets --locked -- -D warnings
 cargo test --manifest-path ../rust/Cargo.toml --locked
+cargo build --release --locked --manifest-path ../rust/Cargo.toml
 ```
 
 The suite converts the shared fixtures in `unity-catalog/fixtures/`, round-trips
 Ossie → Unity Catalog → Ossie, and validates payloads against the vendored
 Unity Catalog OSS `v0.8.0` `api/all.yaml` in `unity-catalog/rust/openapi/`.
-That file is the copy from tag `v0.8.0` at commit
+That file is the single vendored copy from tag `v0.8.0` at commit
 `9b024ca1ec65aaedbc49d3d6df4db7e57d1c00d7`; `openapi/PROVENANCE` records the
 SHA-256 checksum that the tests verify. Conversion validates those payloads
 in the shared Rust export path.

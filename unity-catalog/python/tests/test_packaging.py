@@ -15,7 +15,7 @@
 # specific language governing permissions and limitations
 # under the License.
 
-"""The installed package exposes the converter entry points."""
+"""The installed package exposes the converter API and no console script."""
 
 from __future__ import annotations
 
@@ -38,11 +38,11 @@ def test_public_api():
     assert package.DEFAULT_SOURCE_MODE == "governed"
 
 
-def test_installed_wheel_cli_converts_outside_the_checkout(tmp_path: Path, retail_model):
+def test_installed_wheel_api_without_console_script(tmp_path: Path, retail_model):
     _smoke_install(tmp_path, retail_model, artifact="wheel")
 
 
-def test_installed_sdist_cli_converts_outside_the_checkout(tmp_path: Path, retail_model):
+def test_installed_sdist_api_without_console_script(tmp_path: Path, retail_model):
     _smoke_install(tmp_path, retail_model, artifact="sdist")
 
 
@@ -64,16 +64,19 @@ def _smoke_install(tmp_path: Path, retail_model: Path, artifact: str) -> None:
     subprocess.run(
         [uv, "pip", "install", "--python", str(python), str(built)], check=True, capture_output=True
     )
+    assert not (venv / "bin" / "ossie-unity-catalog").exists()
     completed = subprocess.run(
         [
-            str(venv / "bin" / "ossie-unity-catalog"),
-            "to-unity-catalog",
-            "-i",
-            str(retail_model),
-            "-o",
-            str(tmp_path / "out"),
-            "--storage-location",
-            "file:///tmp/ossie",
+            str(python),
+            "-c",
+            (
+                "from ossie_unity_catalog import convert_ossie_to_unity_catalog, "
+                "convert_unity_catalog_to_ossie\n"
+                f"bundle = convert_ossie_to_unity_catalog({str(retail_model)!r}).value\n"
+                "assert bundle['tables']\n"
+                "restored = convert_unity_catalog_to_ossie(bundle).value\n"
+                "assert restored['name'] == 'retail_model'\n"
+            ),
         ],
         cwd=tmp_path,
         check=False,
@@ -81,4 +84,3 @@ def _smoke_install(tmp_path: Path, retail_model: Path, artifact: str) -> None:
         text=True,
     )
     assert completed.returncode == 0, completed.stderr
-    assert (tmp_path / "out" / "bundle.json").is_file()

@@ -380,6 +380,7 @@ def load_manifest(path: Path, root: Path) -> Manifest:
         if not isinstance(entry["toolchain"], str) or entry["toolchain"] not in (
             "uv",
             "maven",
+            "cargo",
         ):
             raise ManifestError(f"{name}: unsupported toolchain")
         if (

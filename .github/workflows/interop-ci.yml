@@ -126,6 +126,7 @@ jobs:
         with:
           submodules: true
           persist-credentials: false
+          fetch-depth: 0
 
       - name: Set up Python 3.12
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -148,11 +149,39 @@ jobs:
           enable-cache: true
           cache-dependency-glob: '**/uv.lock'
 
-      # The Unity Catalog Python package compiles its Rust crate during uv sync.
+      - name: Detect whether Unity Catalog needs a Rust build
+        id: unity-catalog-rust
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          needed=false
+          if [ "$EVENT_NAME" != "pull_request" ]; then
+            needed=true
+          else
+            git fetch --no-tags origin "$BASE_SHA"
+            changed="$(git diff --name-only "$BASE_SHA"...HEAD)"
+            if printf '%s\n' "$changed" | grep -Eq '^(unity-catalog/|interop/|ossie$|\.gitmodules$|\.github/workflows/interop-ci\.yml$)'; then
+              needed=true
+            fi
+          fi
+          echo "needed=$needed" >> "$GITHUB_OUTPUT"
+
       - name: Install Rust
+        if: steps.unity-catalog-rust.outputs.needed == 'true'
         run: |
           rustup toolchain install stable --profile minimal
           rustup default stable
+
+      - name: Build Unity Catalog converter
+        if: steps.unity-catalog-rust.outputs.needed == 'true'
+        working-directory: unity-catalog/rust
+        run: cargo build --release --locked
+
+      - name: Add Unity Catalog converter to PATH
+        if: steps.unity-catalog-rust.outputs.needed == 'true'
+        run: echo "$GITHUB_WORKSPACE/unity-catalog/rust/target/release" >> "$GITHUB_PATH"
 
       - name: Install harness dependencies
         run: uv sync --project interop --locked --group execution

@@ -108,12 +108,11 @@ jobs:
           }
           bundle = convert_ossie_to_unity_catalog(model).value
           assert bundle['tables']
+          from ossie_unity_catalog import convert_unity_catalog_to_ossie
+          restored = convert_unity_catalog_to_ossie(bundle).value
+          assert restored['datasets']
           "
-          cp "$GITHUB_WORKSPACE/unity-catalog/fixtures/inputs/retail_model.ossie.yaml" "$RUNNER_TEMP/retail.yaml"
-          unity-catalog-wheel/bin/ossie-unity-catalog to-unity-catalog -i retail.yaml -o wheel-out --storage-location file:///tmp/ossie
-          test -s wheel-out/bundle.json
-          unity-catalog-wheel/bin/ossie-unity-catalog from-unity-catalog -i wheel-out -o wheel-round-trip.yaml
-          test -s wheel-round-trip.yaml
+          test ! -e unity-catalog-wheel/bin/ossie-unity-catalog
 
       - name: Smoke-test installed sdist
         working-directory: unity-catalog/python
@@ -134,6 +133,7 @@ jobs:
           }).value
           assert bundle['tables']
           "
+          test ! -e "$RUNNER_TEMP/unity-catalog-sdist-venv/bin/ossie-unity-catalog"
 
   rust:
     runs-on: ubuntu-latest
@@ -162,4 +162,7 @@ jobs:
 
       - name: Build Rust converter
         working-directory: unity-catalog/rust
-        run: cargo build --locked
+        run: |
+          cargo build --release --locked
+          test -x target/release/ossie-unity-catalog
+          target/release/ossie-unity-catalog --help

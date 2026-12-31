@@ -28,7 +28,7 @@ name = "ossie_unity_catalog"
 crate-type = ["lib", "cdylib"]
 
 [[bin]]
-name = "ossie-unity-catalog-rs"
+name = "ossie-unity-catalog"
 path = "src/main.rs"
 
 [dependencies]
