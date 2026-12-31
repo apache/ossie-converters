@@ -48,6 +48,15 @@ def main(argv: list[str] | None = None) -> int:
     from_uc = sub.add_parser("from-unity-catalog", help="Convert a Unity Catalog bundle to Ossie")
     from_uc.add_argument("-i", "--input", required=True, type=Path)
     from_uc.add_argument("-o", "--output", required=True, type=Path)
+    from_uc.add_argument(
+        "--source-mode",
+        choices=("governed", "unpacked"),
+        default="governed",
+        help=(
+            "governed (default) reads the metric view itself; unpacked restores "
+            "the underlying tables and expressions for migration"
+        ),
+    )
 
     deploy = sub.add_parser("deploy", help="Push a bundle to a Unity Catalog server")
     deploy.add_argument("-i", "--input", required=True, type=Path)
@@ -70,7 +79,7 @@ def _run(args: argparse.Namespace) -> int:
         _print_warnings(result)
         return 0
     if args.command == "from-unity-catalog":
-        result = convert_unity_catalog_to_ossie(args.input)
+        result = convert_unity_catalog_to_ossie(args.input, source_mode=args.source_mode)
         args.output.parent.mkdir(parents=True, exist_ok=True)
         args.output.write_text(dump_yaml(result.value), encoding="utf-8")
         _print_warnings(result)

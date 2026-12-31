@@ -88,7 +88,7 @@ def test_vendor_expression_is_not_made_portable():
     bundle = convert_ossie_to_unity_catalog(model).value
     dimensions = bundle["metric_views"][0]["yaml"]["dimensions"]
     assert dax["expression"] not in [item["expr"] for item in dimensions]
-    restored = convert_unity_catalog_to_ossie(bundle).value
+    restored = convert_unity_catalog_to_ossie(bundle, source_mode="unpacked").value
     for item in restored["datasets"][0]["fields"]:
         assert item["expression"].get("sql") != dax["expression"]
         assert item["expression"]["nonportable_dialects"] == [dax]
@@ -178,8 +178,8 @@ def _add_filter(bundle: dict, predicate: str = "amount > 100") -> dict:
 def test_metric_view_filter_is_wrapped_into_dataset_source(tmp_path: Path):
     model_path = FIXTURES / "filtered_orders.ossie.yaml"
     bundle = convert_ossie_to_unity_catalog(model_path).value
-    plain = convert_unity_catalog_to_ossie(bundle)
-    filtered = convert_unity_catalog_to_ossie(_add_filter(bundle))
+    plain = convert_unity_catalog_to_ossie(bundle, source_mode="unpacked")
+    filtered = convert_unity_catalog_to_ossie(_add_filter(bundle), source_mode="unpacked")
     assert plain.value["datasets"][0]["source"] == "retail.orders"
     assert filtered.value["datasets"][0]["source"] == (
         "SELECT * FROM retail.orders WHERE amount > 100"
@@ -213,7 +213,7 @@ def test_metric_view_filter_wraps_an_existing_sql_source():
         ],
     }
     bundle = convert_ossie_to_unity_catalog(model).value
-    restored = convert_unity_catalog_to_ossie(_add_filter(bundle)).value
+    restored = convert_unity_catalog_to_ossie(_add_filter(bundle), source_mode="unpacked").value
     assert restored["datasets"][0]["source"] == (
         "SELECT * FROM (SELECT amount FROM retail.orders) AS _mv WHERE amount > 100"
     )
@@ -228,13 +228,31 @@ def test_shared_filtered_metric_view_fixture_matches_python_and_rust(tmp_path: P
     )
     rust = _rust_binary()
     python_run = subprocess.run(
-        [python, "from-unity-catalog", "-i", str(fixture), "-o", str(python_out)],
+        [
+            python,
+            "from-unity-catalog",
+            "-i",
+            str(fixture),
+            "-o",
+            str(python_out),
+            "--source-mode",
+            "unpacked",
+        ],
         check=False,
         capture_output=True,
         text=True,
     )
     rust_run = subprocess.run(
-        [str(rust), "from-unity-catalog", "-i", str(fixture), "-o", str(rust_out)],
+        [
+            str(rust),
+            "from-unity-catalog",
+            "-i",
+            str(fixture),
+            "-o",
+            str(rust_out),
+            "--source-mode",
+            "unpacked",
+        ],
         check=False,
         capture_output=True,
         text=True,

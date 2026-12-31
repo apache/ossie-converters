@@ -27,7 +27,7 @@ from ossie_unity_catalog.catalog import build_catalog
 from ossie_unity_catalog.document import OssieDocument, parse_ossie
 from ossie_unity_catalog.errors import ConversionError, Result
 from ossie_unity_catalog.options import ConvertOptions
-from ossie_unity_catalog.reverse import bundle_to_ossie
+from ossie_unity_catalog.reverse import DEFAULT_SOURCE_MODE, bundle_to_ossie
 
 
 def convert_ossie_to_unity_catalog(
@@ -64,12 +64,14 @@ def document_to_bundle(document: OssieDocument, options: ConvertOptions) -> Resu
 
 def convert_unity_catalog_to_ossie(
     source: str | Path | Mapping[str, Any],
+    *,
+    source_mode: str = DEFAULT_SOURCE_MODE,
 ) -> Result[dict[str, Any]]:
     """Convert a Unity Catalog bundle back to Ossie."""
     if isinstance(source, Mapping):
         data = dict(source)
         if _is_bundle(data):
-            return bundle_to_ossie(data)
+            return bundle_to_ossie(data, source_mode=source_mode)
         raise ConversionError("mapping is not a Unity Catalog bundle")
     path = Path(source)
     if path.is_dir():
@@ -78,12 +80,12 @@ def convert_unity_catalog_to_ossie(
             raise ConversionError(f"{path} has no bundle.json")
         from ossie_unity_catalog.document import load_document
 
-        return bundle_to_ossie(load_document(bundle_path))
+        return bundle_to_ossie(load_document(bundle_path), source_mode=source_mode)
     from ossie_unity_catalog.document import load_document
 
     data = load_document(path if path.exists() else str(source))
     if _is_bundle(data):
-        return bundle_to_ossie(data)
+        return bundle_to_ossie(data, source_mode=source_mode)
     raise ConversionError("input is not a Unity Catalog bundle")
 
 

@@ -108,6 +108,9 @@ uv run ossie-unity-catalog from-unity-catalog \
   -o /tmp/retail.ossie.yaml
 ```
 
+`from-unity-catalog` defaults to `--source-mode governed`. Pass
+`--source-mode unpacked` to restore the underlying tables and expressions.
+
 The output directory contains `bundle.json`, OpenAPI payloads, and metric-view
 YAML.
 
@@ -146,16 +149,34 @@ stubs an `EXTERNAL` table per dataset so deploy has a table payload to create.
 does not need the stubs, because dataset fields, sources, and keys are also
 stored on the metric-view properties.
 
-A metric-view `filter` is not an Ossie field. On import, a dataset metric-view
-filter is applied by rewriting the dataset `source` to
-`SELECT * FROM <source> WHERE <filter>`, or
+## Reverse source modes
+
+`from-unity-catalog --source-mode governed` is the default. The restored
+dataset `source` is the metric view itself
+(`<catalog>.<schema>.<metric_view_name>`), so Unity Catalog permissions,
+exposed columns, and the metric-view `filter` stay in force. Dimensions become
+identifier references to the exposed metric-view columns. Each metric always
+gets a `DATABRICKS` `MEASURE(source.<measure>)` entry, matching the
+`databricks/` converter and the Ossie dialect catalog. When the measure reads
+only exposed dimensions, the converter also writes portable `sql` in terms of
+those dimension names. When a measure reads a column that is not exposed, the
+converter omits portable `sql`, keeps `MEASURE()`, and warns
+`METRIC_UNEXPOSED_INPUTS`. Governed mode does not wrap the source in
+`SELECT * ... WHERE`.
+
+`from-unity-catalog --source-mode unpacked` restores the underlying table or
+SQL for migration. A dataset metric-view `filter` is applied by rewriting the
+dataset `source` to `SELECT * FROM <source> WHERE <filter>`, or
 `SELECT * FROM (<source>) AS _mv WHERE <filter>` when the source is already a
 SQL query. The converter warns that the filter was applied through that
 `SELECT * ... WHERE` wrapper. Ossie `dataset.source` accepts a table name or a
 query, and the pinned validator accepts both forms. Re-export treats the
 wrapped `SELECT` as a SQL dataset source and emits a `VIEW`; it does not
 reconstruct metric-view `filter`. A model-scoped metric-view filter has no
-dataset source to wrap, so import warns and leaves the model metrics unchanged.
+dataset source to wrap, so unpacked import warns and leaves the model metrics
+unchanged.
+
+The library reverse functions take the same `source_mode` argument.
 
 ## Dialects, names, and keys
 
@@ -179,9 +200,11 @@ round-trip unchanged.
 
 `tests/test_spec_round_trip.py` converts every semantic model in this
 repository that currently passes the pinned `ossie/validation/validate.py`
-check, reverses the bundle with both the Python and Rust converters, and runs
-`validate.py` again on each restored document. CI fails if either port emits
-an Ossie document the pinned spec rejects.
+check, reverses the bundle with both the Python and Rust converters in
+governed and unpacked mode, and runs `validate.py` again on each restored
+document. Unpacked reverse of the shared fixtures also checks that dataset
+sources and expressions round-trip. CI fails if either port emits an Ossie
+document the pinned spec rejects.
 
 ```bash
 uv run ossie-unity-catalog to-unity-catalog \
@@ -206,7 +229,8 @@ uv run ossie-unity-catalog deploy -i /tmp/retail-uc --uri http://localhost:8080
 from ossie_unity_catalog import convert_ossie_to_unity_catalog, convert_unity_catalog_to_ossie
 
 bundle = convert_ossie_to_unity_catalog("retail_model.ossie.yaml").value
-model = convert_unity_catalog_to_ossie(bundle).value
+model = convert_unity_catalog_to_ossie(bundle, source_mode="governed").value
+unpacked = convert_unity_catalog_to_ossie(bundle, source_mode="unpacked").value
 ```
 
 ## Tests

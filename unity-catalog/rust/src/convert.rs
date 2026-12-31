@@ -58,7 +58,10 @@ pub fn convert_ossie_to_unity_catalog(
     Ok((bundle, warnings))
 }
 
-pub fn convert_unity_catalog_to_ossie(source: &Path) -> Result<(Value, Warnings), ConversionError> {
+pub fn convert_unity_catalog_to_ossie(
+    source: &Path,
+    source_mode: &str,
+) -> Result<(Value, Warnings), ConversionError> {
     let mut warnings = Warnings::default();
     if source.is_dir() {
         let bundle_path = source.join("bundle.json");
@@ -69,11 +72,17 @@ pub fn convert_unity_catalog_to_ossie(source: &Path) -> Result<(Value, Warnings)
             )));
         }
         let bundle = load_document(&bundle_path)?;
-        return Ok((bundle_to_ossie(&bundle, &mut warnings)?, warnings));
+        return Ok((
+            bundle_to_ossie(&bundle, &mut warnings, source_mode)?,
+            warnings,
+        ));
     }
     let data = load_document(source)?;
     if is_bundle(&data) {
-        return Ok((bundle_to_ossie(&data, &mut warnings)?, warnings));
+        return Ok((
+            bundle_to_ossie(&data, &mut warnings, source_mode)?,
+            warnings,
+        ));
     }
     Err(ConversionError(
         "input is not a Unity Catalog bundle".into(),

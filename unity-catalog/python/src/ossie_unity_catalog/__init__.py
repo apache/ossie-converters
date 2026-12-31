@@ -29,12 +29,15 @@ from ossie_unity_catalog.errors import (
     UnityCatalogApiError,
 )
 from ossie_unity_catalog.options import ConvertOptions
+from ossie_unity_catalog.reverse import DEFAULT_SOURCE_MODE, SOURCE_MODES
 
 __all__ = [
     "ConversionError",
     "ConversionWarning",
     "ConvertOptions",
+    "DEFAULT_SOURCE_MODE",
     "Result",
+    "SOURCE_MODES",
     "UnityCatalogApiError",
     "UnityCatalogClient",
     "convert_ossie_to_unity_catalog",

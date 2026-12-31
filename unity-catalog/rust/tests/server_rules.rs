@@ -132,7 +132,7 @@ fn vendor_expression_is_not_made_portable() {
         .all(|item| item["expr"] != "SUM('Sales'[Amount])"));
     let out = dir.join("bundle");
     ossie_unity_catalog::bundle::write_bundle(&bundle, &out).unwrap();
-    let restored = convert_unity_catalog_to_ossie(&out).unwrap().0;
+    let restored = convert_unity_catalog_to_ossie(&out, "unpacked").unwrap().0;
     let expression = &restored["datasets"][0]["fields"][0]["expression"];
     assert_ne!(expression["sql"], "SUM('Sales'[Amount])");
     assert_eq!(expression["nonportable_dialects"][0]["dialect"], "DAX");
@@ -152,7 +152,7 @@ fn delimited_keys_round_trip() {
     let bundle = convert(&path);
     let out = dir.join("bundle");
     ossie_unity_catalog::bundle::write_bundle(&bundle, &out).unwrap();
-    let restored = convert_unity_catalog_to_ossie(&out).unwrap().0;
+    let restored = convert_unity_catalog_to_ossie(&out, "governed").unwrap().0;
     let buyers = restored["datasets"]
         .as_array()
         .unwrap()
@@ -229,9 +229,13 @@ fn write_model(dir: &Path, name: &str, body: &str) -> PathBuf {
 }
 
 fn restore_bundle(bundle: &Value, dir: &Path) -> Value {
+    restore_bundle_mode(bundle, dir, "governed")
+}
+
+fn restore_bundle_mode(bundle: &Value, dir: &Path, source_mode: &str) -> Value {
     let out = dir.join("bundle");
     ossie_unity_catalog::bundle::write_bundle(bundle, &out).unwrap();
-    convert_unity_catalog_to_ossie(&out).unwrap().0
+    convert_unity_catalog_to_ossie(&out, source_mode).unwrap().0
 }
 
 #[test]
@@ -419,12 +423,12 @@ fn metric_view_filter_is_wrapped_into_dataset_source() {
     let bundle = convert(&fixtures().join("filtered_orders.ossie.yaml"));
     let plain_dir = dir.join("plain");
     ossie_unity_catalog::bundle::write_bundle(&bundle, &plain_dir).unwrap();
-    let (plain, plain_warnings) = convert_unity_catalog_to_ossie(&plain_dir).unwrap();
+    let (plain, plain_warnings) = convert_unity_catalog_to_ossie(&plain_dir, "unpacked").unwrap();
     let mut filtered_bundle = bundle.clone();
     add_filter(&mut filtered_bundle, "amount > 100");
     let filtered_dir = dir.join("filtered");
     ossie_unity_catalog::bundle::write_bundle(&filtered_bundle, &filtered_dir).unwrap();
-    let (filtered, warnings) = convert_unity_catalog_to_ossie(&filtered_dir).unwrap();
+    let (filtered, warnings) = convert_unity_catalog_to_ossie(&filtered_dir, "unpacked").unwrap();
     assert_eq!(plain["datasets"][0]["source"], "retail.orders");
     assert_eq!(
         filtered["datasets"][0]["source"],
@@ -458,7 +462,7 @@ fn metric_view_filter_wraps_an_existing_sql_source() {
     );
     let mut bundle = convert(&path);
     add_filter(&mut bundle, "amount > 100");
-    let restored = restore_bundle(&bundle, &dir);
+    let restored = restore_bundle_mode(&bundle, &dir, "unpacked");
     assert_eq!(
         restored["datasets"][0]["source"],
         "SELECT * FROM (SELECT amount FROM retail.orders) AS _mv WHERE amount > 100"
@@ -473,7 +477,7 @@ fn shared_filtered_metric_view_fixture_restores_the_filter() {
     std::fs::create_dir_all(&dir).unwrap();
     let fixture =
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../fixtures/inputs/filtered_metric_view");
-    let (restored, warnings) = convert_unity_catalog_to_ossie(&fixture).unwrap();
+    let (restored, warnings) = convert_unity_catalog_to_ossie(&fixture, "unpacked").unwrap();
     assert_eq!(
         restored["datasets"][0]["source"],
         "SELECT * FROM retail.orders WHERE amount > 100"
@@ -488,6 +492,107 @@ fn shared_filtered_metric_view_fixture_restores_the_filter() {
         ossie_unity_catalog::yaml_emit::dump_yaml(&restored),
     )
     .unwrap();
+    validate_ossie(&output);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn missing_field_descriptions_stay_unset() {
+    let dir = std::env::temp_dir().join("ossie-uc-missing-descriptions");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let bundle = convert(&fixtures().join("composite_keys.ossie.yaml"));
+    let out = dir.join("bundle");
+    ossie_unity_catalog::bundle::write_bundle(&bundle, &out).unwrap();
+    for mode in ["governed", "unpacked"] {
+        let restored = convert_unity_catalog_to_ossie(&out, mode).unwrap().0;
+        let fields = restored["datasets"][0]["fields"].as_array().unwrap();
+        for field in fields {
+            let name = field["name"].as_str().unwrap();
+            if name == "site" {
+                assert_eq!(field["description"], "Site code");
+            } else {
+                assert!(field.get("description").is_none(), "{mode} {name}");
+            }
+        }
+        let output = dir.join(format!("composite-{mode}.yaml"));
+        std::fs::write(
+            &output,
+            ossie_unity_catalog::yaml_emit::dump_yaml(&restored),
+        )
+        .unwrap();
+        validate_ossie(&output);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn governed_mode_reads_the_metric_view() {
+    let dir = std::env::temp_dir().join("ossie-uc-governed-filter");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let fixture =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../fixtures/inputs/filtered_metric_view");
+    let (restored, warnings) = convert_unity_catalog_to_ossie(&fixture, "governed").unwrap();
+    assert_eq!(
+        restored["datasets"][0]["source"],
+        "ossie.filtered_orders.orders_metrics"
+    );
+    assert_eq!(
+        restored["datasets"][0]["fields"][0]["expression"]["sql"],
+        "amount"
+    );
+    assert_eq!(
+        restored["datasets"][0]["metrics"][0]["expression"]["sql"],
+        "SUM(amount)"
+    );
+    assert_eq!(
+        restored["datasets"][0]["metrics"][0]["expression"]["nonportable_dialects"][0]
+            ["expression"],
+        "MEASURE(source.total_revenue)"
+    );
+    assert!(warnings.0.is_empty());
+    let output = dir.join("governed.yaml");
+    std::fs::write(
+        &output,
+        ossie_unity_catalog::yaml_emit::dump_yaml(&restored),
+    )
+    .unwrap();
+    validate_ossie(&output);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn governed_mode_hides_unexposed_metric_inputs() {
+    let dir = std::env::temp_dir().join("ossie-uc-unexposed-metric");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let fixture =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../fixtures/inputs/unexposed_metric_view");
+    let (restored, warnings) = convert_unity_catalog_to_ossie(&fixture, "governed").unwrap();
+    assert_eq!(
+        restored["datasets"][0]["source"],
+        "ossie.governed_orders.orders_metrics"
+    );
+    assert_eq!(restored["datasets"][0]["fields"][0]["name"], "region");
+    let metrics = restored["datasets"][0]["metrics"].as_array().unwrap();
+    let secret = metrics
+        .iter()
+        .find(|metric| metric["name"] == "secret_total")
+        .unwrap();
+    assert!(secret["expression"].get("sql").is_none());
+    assert_eq!(
+        secret["expression"]["nonportable_dialects"][0]["expression"],
+        "MEASURE(source.secret_total)"
+    );
+    let dumped = ossie_unity_catalog::yaml_emit::dump_yaml(&restored);
+    assert!(!dumped.contains("secret_amount"));
+    assert_eq!(
+        warnings.0[0].to_string(),
+        "METRIC_UNEXPOSED_INPUTS: datasets[orders].metrics[secret_total]: metric uses unexposed inputs; only the Spark SQL MEASURE() expression was emitted"
+    );
+    let output = dir.join("unexposed.yaml");
+    std::fs::write(&output, dumped).unwrap();
     validate_ossie(&output);
     let _ = std::fs::remove_dir_all(&dir);
 }

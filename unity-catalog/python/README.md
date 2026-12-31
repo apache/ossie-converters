@@ -36,11 +36,14 @@ warns when it omits any other dialect. Import restores those dialects under
 `nonportable_dialects`. Field names that normalize to the same Unity Catalog
 column are rejected. Composite keys are stored as structured data so names
 containing `=` or `,` round-trip. Field `display_name` and `extended_metadata`
-round-trip through the `ossie.fields` records. A dataset metric-view `filter`
-is restored as a `SELECT * ... WHERE` dataset source, with a warning that the
-SQL was rewritten. Conversion targets Unity Catalog OSS `v0.8.0` catalogs,
-schemas, tables, and metric views. `/knowledge` conversion will follow once
-Unity Catalog releases those APIs.
+round-trip through the `ossie.fields` records. A field with no description
+stays without a description. `from-unity-catalog --source-mode governed` is
+the default and reads the metric view itself. `--source-mode unpacked`
+restores underlying tables and wraps a dataset metric-view `filter` as a
+`SELECT * ... WHERE` dataset source, with a warning that the SQL was
+rewritten. Conversion targets Unity Catalog OSS `v0.8.0` catalogs, schemas,
+tables, and metric views. `/knowledge` conversion will follow once Unity
+Catalog releases those APIs.
 
 `tests/test_server_rules.py` covers the server create rules, dataset sources,
 the `0.1` member shape, dialect handling, column collisions, and delimited

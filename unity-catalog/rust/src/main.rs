@@ -55,6 +55,8 @@ enum Command {
         input: PathBuf,
         #[arg(short = 'o', long = "output")]
         output: PathBuf,
+        #[arg(long = "source-mode", default_value = "governed")]
+        source_mode: String,
     },
     Deploy {
         #[arg(short = 'i', long = "input")]
@@ -101,9 +103,13 @@ fn run(cli: Cli) -> Result<(), String> {
             }
             Ok(())
         }
-        Command::FromUnityCatalog { input, output } => {
-            let (document, warnings) =
-                convert_unity_catalog_to_ossie(&input).map_err(|error| error.to_string())?;
+        Command::FromUnityCatalog {
+            input,
+            output,
+            source_mode,
+        } => {
+            let (document, warnings) = convert_unity_catalog_to_ossie(&input, &source_mode)
+                .map_err(|error| error.to_string())?;
             if let Some(parent) = output.parent() {
                 std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
             }
