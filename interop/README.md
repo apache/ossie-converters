@@ -20,7 +20,7 @@
 # Cross-converter interoperability
 
 Repository-owned acceptance and pairwise checks for [issue #41](https://github.com/apache/ossie-converters/issues/41).
-The registry includes **all 34 converter projects**, with explicit capability skips.
+The registry includes **all 35 converter projects**, with explicit capability skips.
 The agreed design and remaining milestones are in [the implementation plan](../docs/plans/issue-41-interop-matrix.md).
 
 ## Run
@@ -82,6 +82,7 @@ Timed-out process groups are killed on POSIX systems. Logs go directly to files.
 | Atlan, Honeydew, Lightdash, Microsoft, NVIDIA, Omni, OrionBelt, Sigma, Wisdom | File/directory CLI import and export |
 | ThoughtSpot | CLI export; adapter expands a directory into the complete sorted TML input set |
 | Salesforce | Java CLI in a temporary staging directory; collects exactly one generated output without modifying source fixtures. Import requires its separately obtained Salesforce JSON schema |
+| Fabric Semantic View | File CLI import and export of one Microsoft Fabric semantic view YAML file (`native_format: fabric-semantic-view`, counting datasets, relationships and metrics, since a view declares no columns) |
 | Wisdom Semantic View | API adapter for its native Snowflake semantic-view boundary and the intermediate core Ossie model |
 | BigQuery, Hex | Export only; native-to-Ossie import is not implemented |
 | Snowflake | Cortex Analyst YAML import and Ossie YAML export |

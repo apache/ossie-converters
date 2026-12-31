@@ -1,0 +1,165 @@
+# Licensed to the Apache Software Foundation (ASF) under one
+# or more contributor license agreements.  See the NOTICE file
+# distributed with this work for additional information
+# regarding copyright ownership.  The ASF licenses this file
+# to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance
+# with the License.  You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+
+# Synthetic example: an order model on invented tables that uses Ossie constructs a
+# Fabric semantic view cannot hold, to show what the export leaves out and reports.
+version: 0.3.0.dev0
+name: orders
+description: Orders, their lines, customers, products and shipments.
+ai_context:
+  synonyms:
+  - order book
+datasets:
+- name: order_lines
+  source: lakehouse.sales.order_lines
+  primary_key: [order_id, line_no]
+  description: One row per order line.
+  fields:
+  - name: order_id
+    expression:
+      sql: order_id
+  - name: line_no
+    expression:
+      sql: line_no
+  - name: product_id
+    expression:
+      sql: product_id
+  - name: customer_id
+    expression:
+      sql: customer_id
+  - name: amount
+    expression:
+      sql: amount
+    datatype: Decimal
+  - name: quantity
+    expression:
+      sql: quantity
+    description: Units on the line.
+  - name: net_amount
+    expression:
+      sql: amount - discount
+  metrics:
+  - name: revenue
+    expression:
+      sql: SUM(amount)
+    datatype: Decimal
+  - name: line_count
+    expression:
+      sql: COUNT(*)
+  - name: average_quantity
+    expression:
+      sql: AVG(source.quantity)
+- name: orders
+  source: sales.orders
+  primary_key: [order_id]
+  fields:
+  - name: order_id
+    expression:
+      sql: order_id
+  - name: customer_id
+    expression:
+      sql: customer_id
+  - name: order_date
+    expression:
+      sql: order_date
+    datatype: Date
+- name: customers
+  source: customers
+  primary_key: [customer_id]
+  ai_context: clients, accounts
+  fields:
+  - name: customer_id
+    expression:
+      sql: customer_id
+- name: products
+  source: sales.products
+  primary_key: [product_id]
+  fields:
+  - name: product_id
+    expression:
+      sql: product_id
+- name: shipments
+  source: sales.shipments
+  fields:
+  - name: order_id
+    expression:
+      sql: order_id
+  - name: line_no
+    expression:
+      sql: line_no
+- name: big_orders
+  source: SELECT * FROM sales.orders WHERE total > 100
+  primary_key: [order_id]
+  fields:
+  - name: order_id
+    expression:
+      sql: order_id
+relationships:
+- name: lines_to_orders
+  from: order_lines
+  to: orders
+  from_columns: [order_id]
+  to_columns: [order_id]
+- name: customers_to_orders
+  from: customers
+  to: orders
+  from_columns: [customer_id]
+  to_columns: [customer_id]
+  cardinality: OneToMany
+- name: lines_to_products
+  from: order_lines
+  to: products
+  from_columns: [product_id]
+  to_columns: [product_id]
+- name: lines_to_customers
+  from: order_lines
+  to: customers
+  from_columns: [customer_id]
+  to_columns: [customer_id]
+- name: shipments_to_lines
+  from: shipments
+  to: order_lines
+  from_columns: [order_id, line_no]
+  to_columns: [order_id, line_no]
+- name: lines_to_big_orders
+  from: order_lines
+  to: big_orders
+  from_columns: [order_id]
+  to_columns: [order_id]
+metrics:
+- name: total_revenue
+  expression:
+    sql: SUM(order_lines.amount)
+- name: distinct_buyers
+  expression:
+    sql: COUNT(DISTINCT orders.customer_id)
+- name: revenue_per_customer
+  expression:
+    sql: SUM(order_lines.amount) / COUNT(DISTINCT orders.customer_id)
+- name: revenue_share
+  expression:
+    sql: SUM(order_lines.amount) / SUM(order_lines.amount)
+    nonportable_dialects:
+    - dialect: DAX
+      expression: "DIVIDE([revenue], CALCULATE([revenue], ALL('order_lines')))"
+- name: Orders
+  expression:
+    sql: COUNT(orders.order_id)
+nonportable_extensions:
+- vendor_name: EXAMPLE_VENDOR
+  data:
+    folder: demo

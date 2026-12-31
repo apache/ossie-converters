@@ -1,0 +1,52 @@
+# Licensed to the Apache Software Foundation (ASF) under one
+# or more contributor license agreements.  See the NOTICE file
+# distributed with this work for additional information
+# regarding copyright ownership.  The ASF licenses this file
+# to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance
+# with the License.  You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+
+# The constructs the export of orders.ossie.yaml reports, in order.
+- code: omitted
+  where: model
+- code: source_catalog_dropped
+  where: dataset 'order_lines'
+- code: omitted
+  where: dataset 'order_lines' field 'quantity'
+- code: computed_field
+  where: dataset 'order_lines' field 'net_amount'
+- code: source_schema_added
+  where: dataset 'customers'
+- code: omitted
+  where: dataset 'customers'
+- code: query_source
+  where: dataset 'big_orders'
+- code: second_filter_path
+  where: relationship 'lines_to_customers'
+- code: composite_relationship
+  where: relationship 'shipments_to_lines'
+- code: dataset_not_written
+  where: relationship 'lines_to_big_orders'
+- code: key_not_kept
+  where: dataset 'order_lines'
+- code: omitted
+  where: metric 'revenue'
+- code: no_dax
+  where: metric 'revenue_per_customer'
+- code: metric_name_clash
+  where: metric 'Orders'
+- code: fields_not_in_view
+  where: dataset 'order_lines'
+- code: fields_not_in_view
+  where: dataset 'orders'
+- code: fields_not_in_view
+  where: dataset 'shipments'

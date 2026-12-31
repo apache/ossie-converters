@@ -44,6 +44,10 @@ converter/dbt:
   - changed-files:
       - any-glob-to-any-file: 'dbt/**'
 
+converter/fabric-semantic-view:
+  - changed-files:
+      - any-glob-to-any-file: 'fabric-semantic-view/**'
+
 converter/gooddata:
   - changed-files:
       - any-glob-to-any-file: 'gooddata/**'

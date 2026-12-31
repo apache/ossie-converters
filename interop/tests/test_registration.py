@@ -38,6 +38,7 @@ ROOT = Path(__file__).resolve().parents[2]
     "name",
     [
         "atlan",
+        "fabric-semantic-view",
         "gooddata",
         "honeydew",
         "lightdash",
@@ -84,6 +85,7 @@ def test_registered_native_sources_have_real_members(name):
         "thoughtspot",
         "wisdom",
         "semantic-view",
+        "fabric-semantic-view",
     ],
 )
 def test_metadata_and_logs_do_not_establish_native_content(tmp_path, fmt):
