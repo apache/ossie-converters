@@ -52,6 +52,7 @@ body:
         - rdfs
         - relationalai
         - salesforce
+        - sap-csn-ontology
         - semantido
         - shacl
         - sigma
