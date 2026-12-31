@@ -26,8 +26,8 @@ Converts between [OWL 2](https://www.w3.org/TR/owl2-overview/) ontologies and Ap
 | `owl_to_ossie` | OWL ontology (Turtle or N-Triples) → Ossie model |
 
 Both converters work with an `OssieOntology` from
-[`apache-ossie-ontology`](../ontology/README.md), which this package depends on
-and resolves from `../ontology`.
+`ossie.ontology` in [`apache-ossie`](../ossie/python/README.md), which this package depends on
+and resolves from the `ossie` submodule.
 
 Both directions go through [LinkML](https://linkml.io/): Ossie → LinkML → OWL, and OWL → LinkML → Ossie. All steps are done by the natively-compiled [ohi LinkML](https://linkml.ohi.dev/) library, through the [`neverblink-linkml`](https://pypi.org/project/neverblink-linkml/) package. This package only provides wrappers – please file any issues [here](https://github.com/NeverBlink-OSS/ohi/issues).
 
@@ -48,7 +48,7 @@ The mapping and its limitations are documented in the ohi LinkML docs: [Ossie to
 - `owl:hasKey` becomes `identify_by`, a class defined by `owl:oneOf` becomes a value type that lists its values, and datatype restrictions become value ranges.
 - Labels fill the verbalizations and comments the descriptions.
 - A property with no `rdfs:domain` can be used on anything, but an Ossie relationship belongs to a concept, so it goes to an extra entity type, `Thing`, for `owl:Thing`. Every class without a superclass then extends `Thing`. Things the import does not read, such as individuals outside an enumeration, property chains and general class axioms, are reported once per kind with `warnings.warn`. `owl:imports` are not followed.
-- A pattern (`xsd:pattern`) becomes a `REGEXP_LIKE(...)` formula, which the `apache-ossie-ontology` parser supports when building the runtime model. Raw-formula conversion remains available through `OwlToOssieConverter(formula_factory=FormulaFactory())` (from `ossie_ontology.model`).
+- A pattern (`xsd:pattern`) becomes a `REGEXP_LIKE(...)` formula, which the `ossie.ontology` parser supports when building the runtime model. Raw-formula conversion remains available through `OwlToOssieConverter(formula_factory=FormulaFactory())` (from `ossie.ontology.model`).
 
 ## Prerequisites
 
@@ -82,7 +82,7 @@ uv sync
 The package is importable as `ossie_owl` after installation:
 
 ```python
-from ossie_ontology.converter.ossie_to_spec.converter import OssieToSpecConverter
+from ossie.ontology.converter.ossie_to_spec.converter import OssieToSpecConverter
 from ossie_owl import OssieToOwlConverter, OwlToOssieConverter
 
 ontology = OwlToOssieConverter().convert_file("ontology.ttl")

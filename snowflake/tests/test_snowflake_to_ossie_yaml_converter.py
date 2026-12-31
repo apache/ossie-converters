@@ -487,7 +487,6 @@ class TestConvertTable:
         assert dataset["unique_keys"] == [["email"]]
 
     def test_table_metrics_are_handed_back_for_the_model_to_lift(self):
-        # Ossie has model-level metrics only.
         dataset, metrics = _convert_table(
             {
                 "name": "t",
@@ -530,6 +529,136 @@ class TestConvertTable:
 # ---------------------------------------------------------------------------
 # metrics lifted from tables
 # ---------------------------------------------------------------------------
+
+class TestTableCounts:
+    @pytest.mark.parametrize("expr", [
+        "COUNT(*)", "count(1)", "COUNT(DISTINCT 1)", "COUNT(NULL)",
+        "COALESCE(COUNT(*), 0)", "SUM(col1) / NULLIF(COUNT(*), 0)",
+        "COUNT(*) FILTER (WHERE col1 IS NOT NULL)",
+    ])
+    def test_count_without_a_column_keeps_the_table_and_expression(self, expr):
+        model = _minimal_snowflake()
+        model["tables"][0]["metrics"] = [
+            {"name": "row_count", "expr": expr, "description": "All rows"}
+        ]
+        result = _silently(_convert, model)
+        assert "metrics" not in result
+        metric, = result["datasets"][0]["metrics"]
+        assert metric["name"] == "row_count"
+        assert metric["description"] == "All rows"
+        assert metric["expression"]["nonportable_dialects"][0]["expression"] == expr
+
+    @pytest.mark.parametrize("expression, expected", [
+        ("COUNT(*) FILTER (WHERE customers.col1 = 'A')", "COUNT(*) FILTER (WHERE col1 = 'A')"),
+        ('count(1) filter (where "customers"."col1" is null)', 'count(1) filter (where "col1" is null)'),
+        ("COUNT(*) FILTER (WHERE Customers.col1 = 'customers.col1' OR customers.col1 IS NULL)",
+         "COUNT(*) FILTER (WHERE col1 = 'customers.col1' OR col1 IS NULL)"),
+        ("COUNT(*) FILTER (WHERE /* customers.col1 */ customers.col1 = '雪')",
+         "COUNT(*) FILTER (WHERE /* customers.col1 */ col1 = '雪')"),
+        ("COUNT(*) FILTER (WHERE customers /* . */ .col1 = 'A')",
+         "COUNT(*) FILTER (WHERE  /* . */ col1 = 'A')"),
+        ("SUM(customers.col1) / NULLIF(COUNT(*), 0)", "SUM(col1) / NULLIF(COUNT(*), 0)"),
+    ])
+    def test_qualified_count_round_trip_removes_only_the_qualifier(self, expression, expected):
+        model = _minimal_snowflake()
+        model["tables"][0].update(name="customers", metrics=[{"name": "n", "expr": expression}])
+        for _ in range(2):
+            result = _silently(_convert, model)
+            assert "metrics" not in result
+            metric, = result["datasets"][0]["metrics"]
+            assert metric["expression"]["nonportable_dialects"][0]["expression"] == expected
+            model = yaml.safe_load(convert_ossie_to_snowflake(yaml.dump(result)))
+            assert model["tables"][0]["metrics"][0]["expr"] == expected
+
+    @pytest.mark.parametrize("expr", ["COUNT(*)", "COUNT(1)"])
+    def test_count_round_trips_with_the_same_name_on_each_table_and_the_model(self, expr):
+        count = {"name": "n", "expr": expr}
+        model = _minimal_snowflake(metrics=[{"name": "n", "expr": "COUNT(customers.col1)"}])
+        first = model["tables"][0]
+        first.update(name="customers", metrics=[count])
+        model["tables"].append({**first, "name": "orders", "base_table": _base_table("ORDERS")})
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            result = _convert(model)
+        assert [m["name"] for m in result["metrics"]] == ["n"]
+        back = yaml.safe_load(convert_ossie_to_snowflake(yaml.dump(result)))
+        for table in back["tables"]:
+            assert table["metrics"] == [count]
+        assert _convert(back) == result
+
+    @pytest.mark.parametrize("expr", [
+        "COUNT(col1)", "COUNT(DISTINCT col1)", "COUNT(CASE WHEN col1 IS NULL THEN 1 END)",
+        "COUNT(*) OVER ()", "(SELECT COUNT(*) FROM elsewhere)", "MAX('COUNT(*)')",
+    ])
+    def test_other_metrics_still_lift(self, expr):
+        model = _minimal_snowflake()
+        model["tables"][0]["metrics"] = [{"name": "n", "expr": expr}]
+        result = _silently(_convert, model)
+        assert "metrics" not in result["datasets"][0]
+        assert result["metrics"][0]["name"] == "n"
+
+    def test_only_the_column_free_count_stays_local(self):
+        model = _minimal_snowflake(metrics=[{"name": "all_rows", "expr": "COUNT(*)"}])
+        model["tables"][0]["metrics"] = [
+            {"name": "rows_here", "expr": "COUNT(*)"},
+            {"name": "non_null", "expr": "COUNT(col1)"},
+        ]
+        result = _convert(model)
+        assert [m["name"] for m in result["metrics"]] == ["all_rows", "non_null"]
+        expression = result["metrics"][1]["expression"]
+        assert expression["nonportable_dialects"][0]["expression"] == "COUNT(my_table.col1)"
+        assert [m["name"] for m in result["datasets"][0]["metrics"]] == ["rows_here"]
+
+    def test_count_named_like_a_field_warns_instead_of_creating_a_duplicate(self):
+        model = _minimal_snowflake()
+        model["tables"][0]["metrics"] = [{"name": "COL1", "expr": "COUNT(*)"}]
+        with pytest.warns(UserWarning, match="COL1.*my_table.*field"):
+            result = _convert(model)
+        assert "metrics" not in result["datasets"][0]
+        assert result["metrics"][0]["name"] == "COL1"
+
+    def test_local_qualifiers_are_removed_from_a_mixed_expression(self):
+        model = _minimal_snowflake()
+        model["tables"][0]["metrics"] = [
+            {"name": "delta", "expr": "COUNT(*) + COUNT(my_table.col1) - COUNT(DISTINCT my_table.col1)"}
+        ]
+        metric, = _convert(model)["datasets"][0]["metrics"]
+        assert metric["expression"]["nonportable_dialects"][0]["expression"] == (
+            "COUNT(*) + COUNT(col1) - COUNT(DISTINCT col1)"
+        )
+
+    @pytest.mark.parametrize("expr", [
+        "SUM(other.amount) / COUNT(*)",
+        "COUNT(*) + SUM(db.my_table.col1)",
+        "COUNT(*) + SUM(missing)",
+        "COUNT(*) + (SELECT COUNT(*) FROM other)",
+        "COUNT(*) + COUNT(*) OVER ()",
+    ])
+    def test_nonlocal_count_expression_warns_and_keeps_the_previous_scope(self, expr):
+        model = _minimal_snowflake()
+        model["tables"][0]["metrics"] = [{"name": "ratio", "expr": expr}]
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            result = _convert(model)
+        messages = [str(w.message) for w in caught]
+        assert any(
+            "ratio" in msg and "my_table" in msg and "no home dataset" in msg
+            for msg in messages
+        )
+        assert "metrics" not in result["datasets"][0]
+        assert result["metrics"][0]["name"] == "ratio"
+
+    @pytest.mark.parametrize("reverse", [True, False])
+    @pytest.mark.parametrize("reference", ["n", "my_table.n"])
+    def test_count_used_by_a_sibling_keeps_the_previous_scope(self, reverse, reference):
+        model = _minimal_snowflake()
+        metrics = [{"name": "n", "expr": "COUNT(*)"}, {"name": "twice", "expr": f"{reference} * 2"}]
+        model["tables"][0]["metrics"] = metrics[::-1] if reverse else metrics
+        with pytest.warns(UserWarning, match="n.*my_table.*twice"):
+            result = _convert(model)
+        assert "metrics" not in result["datasets"][0]
+        assert {m["name"] for m in result["metrics"]} == {"n", "twice"}
+
 
 class TestLiftedMetrics:
     def test_a_table_metric_reaches_the_model(self):
