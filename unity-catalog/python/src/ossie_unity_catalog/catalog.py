@@ -193,6 +193,10 @@ def _field_records(dataset: Mapping[str, Any]) -> list[dict[str, Any]]:
             record["description"] = field["description"]
         if isinstance(field.get("expression"), Mapping):
             record["expression"] = field["expression"]
+        if "display_name" in field and field["display_name"] is not None:
+            record["display_name"] = field["display_name"]
+        if isinstance(field.get("extended_metadata"), Mapping):
+            record["extended_metadata"] = field["extended_metadata"]
         records.append(record)
     return records
 

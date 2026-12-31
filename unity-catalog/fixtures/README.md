@@ -26,6 +26,7 @@ knowledge vocabulary used to check emitted payloads.
 
 The shared cases convert with the default settings: metric views read each
 dataset `source`, and `EXTERNAL` dataset tables are omitted unless a case
-passes `--include-dataset-tables`. Spec validation of restored Ossie
-documents uses the pinned `ossie` submodule, not a second copy of those
-schemas.
+passes `--include-dataset-tables`. `inputs/field_metadata.ossie.yaml` checks
+that field `display_name` and `extended_metadata` survive the round trip in
+both ports. Spec validation of restored Ossie documents uses the pinned
+`ossie` submodule, not a second copy of those schemas.

@@ -184,6 +184,10 @@ def _semantic_from_bundle(bundle: Mapping[str, Any], result: Result[Any]) -> dic
                 description = record.get("description") or comments.get(record["name"])
                 if description:
                     field["description"] = description
+                if "display_name" in record and record["display_name"] is not None:
+                    field["display_name"] = record["display_name"]
+                if isinstance(record.get("extended_metadata"), Mapping):
+                    field["extended_metadata"] = record["extended_metadata"]
                 fields.append(field)
         else:
             dimensions = _dataset_dimensions(bundle, dataset_name)

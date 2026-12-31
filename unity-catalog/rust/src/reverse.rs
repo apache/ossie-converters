@@ -111,6 +111,16 @@ fn semantic_from_bundle(bundle: &Value, warnings: &mut Warnings) -> Value {
                 if let Some(description) = record.get("description").and_then(Value::as_str) {
                     field["description"] = json!(description);
                 }
+                if let Some(display_name) = record.get("display_name") {
+                    if !display_name.is_null() {
+                        field["display_name"] = display_name.clone();
+                    }
+                }
+                if let Some(extended_metadata) = record.get("extended_metadata") {
+                    if extended_metadata.is_object() {
+                        field["extended_metadata"] = extended_metadata.clone();
+                    }
+                }
                 fields.push(field);
             }
         } else {

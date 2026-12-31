@@ -23,6 +23,7 @@ from __future__ import annotations
 import json
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
@@ -30,7 +31,11 @@ import pytest
 import yaml
 from rdflib import RDF, BNode, Graph
 
-from ossie_unity_catalog import ConvertOptions, convert_ossie_to_unity_catalog
+from ossie_unity_catalog import (
+    ConvertOptions,
+    convert_ossie_to_unity_catalog,
+    convert_unity_catalog_to_ossie,
+)
 from ossie_unity_catalog.client import UnityCatalogClient, deploy_bundle
 from ossie_unity_catalog.errors import UnityCatalogApiError
 from ossie_unity_catalog.knowledge import clip_utf8_bytes
@@ -412,3 +417,132 @@ def test_installed_wheel_cli_converts_outside_the_checkout(tmp_path: Path, retai
     )
     assert completed.returncode == 0, completed.stderr
     assert (tmp_path / "out" / "bundle.json").is_file()
+
+
+def _buyer_field(model: dict) -> dict:
+    buyers = next(dataset for dataset in model["datasets"] if dataset["name"] == "buyers")
+    return next(field for field in buyers["fields"] if field["name"] == "buyer")
+
+
+def _validate_ossie(path: Path) -> None:
+    validator = Path(__file__).resolve().parents[3] / "ossie" / "validation" / "validate.py"
+    if not validator.is_file():
+        pytest.skip("ossie submodule is not initialized")
+    uv = shutil.which("uv")
+    if uv:
+        command = [uv, "run", str(validator), str(path)]
+    else:
+        command = [sys.executable, str(validator), str(path)]
+    completed = subprocess.run(command, check=False, capture_output=True, text=True)
+    assert completed.returncode == 0, completed.stdout + completed.stderr
+
+
+def test_field_display_name_round_trips(tmp_path: Path):
+    model = {
+        "version": "0.3.0.dev0",
+        "name": "shop",
+        "datasets": [
+            {
+                "name": "buyers",
+                "source": "sales.public.buyers",
+                "fields": [
+                    {
+                        "name": "buyer",
+                        "datatype": "String",
+                        "description": "Buyer identifier",
+                        "display_name": "Buyer label",
+                        "expression": {"sql": "buyer"},
+                    }
+                ],
+            }
+        ],
+    }
+    source = tmp_path / "display.yaml"
+    source.write_text(yaml.safe_dump(model), encoding="utf-8")
+    _validate_ossie(source)
+    bundle = convert_ossie_to_unity_catalog(model).value
+    records = json.loads(bundle["metric_views"][0]["table"]["properties"]["ossie.fields"])
+    buyer_record = next(record for record in records if record["name"] == "buyer")
+    assert buyer_record["display_name"] == "Buyer label"
+    assert "extended_metadata" not in buyer_record
+    for member in bundle["metric_views"][0]["yaml"]["dimensions"]:
+        assert set(member) == {"name", "expr"}
+    restored = convert_unity_catalog_to_ossie(bundle).value
+    buyer = _buyer_field(restored)
+    assert buyer["display_name"] == "Buyer label"
+    assert buyer["description"] == "Buyer identifier"
+    assert "extended_metadata" not in buyer
+    output = tmp_path / "display-restored.yaml"
+    output.write_text(dump_yaml(restored), encoding="utf-8")
+    _validate_ossie(output)
+
+
+def test_field_extended_metadata_round_trips(tmp_path: Path):
+    metadata = {
+        "hidden": True,
+        "group_labels": ["Buyer", "CRM"],
+        "default_aggregation": "none",
+    }
+    model = {
+        "version": "0.3.0.dev0",
+        "name": "shop",
+        "datasets": [
+            {
+                "name": "buyers",
+                "source": "sales.public.buyers",
+                "fields": [
+                    {
+                        "name": "buyer",
+                        "datatype": "String",
+                        "description": "Buyer identifier",
+                        "expression": {"sql": "buyer"},
+                        "extended_metadata": metadata,
+                    },
+                    {
+                        "name": "region",
+                        "datatype": "String",
+                        "expression": {"sql": "region"},
+                    },
+                ],
+            }
+        ],
+    }
+    source = tmp_path / "extended.yaml"
+    source.write_text(yaml.safe_dump(model), encoding="utf-8")
+    _validate_ossie(source)
+    bundle = convert_ossie_to_unity_catalog(model).value
+    records = json.loads(bundle["metric_views"][0]["table"]["properties"]["ossie.fields"])
+    buyer_record = next(record for record in records if record["name"] == "buyer")
+    region_record = next(record for record in records if record["name"] == "region")
+    assert buyer_record["extended_metadata"] == metadata
+    assert "display_name" not in buyer_record
+    assert "display_name" not in region_record
+    assert "extended_metadata" not in region_record
+    restored = convert_unity_catalog_to_ossie(bundle).value
+    buyer = _buyer_field(restored)
+    region = next(field for field in restored["datasets"][0]["fields"] if field["name"] == "region")
+    assert buyer["extended_metadata"] == metadata
+    assert "display_name" not in buyer
+    assert "display_name" not in region
+    assert "extended_metadata" not in region
+    output = tmp_path / "extended-restored.yaml"
+    output.write_text(dump_yaml(restored), encoding="utf-8")
+    _validate_ossie(output)
+
+
+def test_field_display_name_and_extended_metadata_round_trip_together(tmp_path: Path):
+    source = FIXTURES / "field_metadata.ossie.yaml"
+    original = yaml.safe_load(source.read_text(encoding="utf-8"))
+    _validate_ossie(source)
+    bundle = convert_ossie_to_unity_catalog(source).value
+    restored = convert_unity_catalog_to_ossie(bundle).value
+    original_buyer = _buyer_field(original)
+    restored_buyer = _buyer_field(restored)
+    assert restored_buyer["display_name"] == original_buyer["display_name"]
+    assert restored_buyer["extended_metadata"] == original_buyer["extended_metadata"]
+    region = next(field for field in restored["datasets"][0]["fields"] if field["name"] == "region")
+    assert "display_name" not in region
+    assert "extended_metadata" not in region
+    output = tmp_path / "together-restored.yaml"
+    output.write_text(dump_yaml(restored), encoding="utf-8")
+    _validate_ossie(output)

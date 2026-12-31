@@ -16,6 +16,7 @@
 // under the License.
 
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 use ossie_unity_catalog::convert::{
     convert_ossie_to_unity_catalog, convert_unity_catalog_to_ossie,
@@ -214,5 +215,211 @@ fn colliding_field_names_are_rejected() {
     let message = error.to_string();
     assert!(message.contains("item id"));
     assert!(message.contains("item_id"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+fn buyer_field(model: &Value) -> &Value {
+    model["datasets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|dataset| dataset["name"] == "buyers")
+        .unwrap()["fields"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|field| field["name"] == "buyer")
+        .unwrap()
+}
+
+fn validate_ossie(path: &Path) {
+    let validator =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../ossie/validation/validate.py");
+    if !validator.is_file() {
+        return;
+    }
+    let output = Command::new("uv")
+        .args(["run", validator.to_str().unwrap(), path.to_str().unwrap()])
+        .output()
+        .or_else(|_| Command::new("python3").arg(&validator).arg(path).output())
+        .expect("run ossie validator");
+    assert!(
+        output.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+fn write_model(dir: &Path, name: &str, body: &str) -> PathBuf {
+    std::fs::create_dir_all(dir).unwrap();
+    let path = dir.join(name);
+    std::fs::write(&path, body).unwrap();
+    path
+}
+
+fn restore_bundle(bundle: &Value, dir: &Path) -> Value {
+    let out = dir.join("bundle");
+    ossie_unity_catalog::bundle::write_bundle(bundle, &out).unwrap();
+    convert_unity_catalog_to_ossie(&out).unwrap().0
+}
+
+#[test]
+fn field_display_name_round_trips() {
+    let dir = std::env::temp_dir().join("ossie-uc-field-display-name");
+    let _ = std::fs::remove_dir_all(&dir);
+    let path = write_model(
+        &dir,
+        "display.yaml",
+        "version: 0.3.0.dev0\nname: shop\ndatasets:\n  - name: buyers\n    source: sales.public.buyers\n    fields:\n      - name: buyer\n        datatype: String\n        description: Buyer identifier\n        display_name: Buyer label\n        expression:\n          sql: buyer\n",
+    );
+    validate_ossie(&path);
+    let bundle = convert(&path);
+    let records: Value = serde_json::from_str(
+        bundle["metric_views"][0]["table"]["properties"]["ossie.fields"]
+            .as_str()
+            .unwrap(),
+    )
+    .unwrap();
+    let buyer_record = records
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|record| record["name"] == "buyer")
+        .unwrap();
+    assert_eq!(buyer_record["display_name"], "Buyer label");
+    assert!(buyer_record.get("extended_metadata").is_none());
+    for member in bundle["metric_views"][0]["yaml"]["dimensions"]
+        .as_array()
+        .unwrap()
+    {
+        let keys: Vec<&str> = member
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        assert_eq!(keys, vec!["name", "expr"]);
+    }
+    let restored = restore_bundle(&bundle, &dir);
+    let buyer = buyer_field(&restored);
+    assert_eq!(buyer["display_name"], "Buyer label");
+    assert_eq!(buyer["description"], "Buyer identifier");
+    assert!(buyer.get("extended_metadata").is_none());
+    let output = dir.join("display-restored.yaml");
+    std::fs::write(
+        &output,
+        ossie_unity_catalog::yaml_emit::dump_yaml(&restored),
+    )
+    .unwrap();
+    validate_ossie(&output);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn field_extended_metadata_round_trips() {
+    let dir = std::env::temp_dir().join("ossie-uc-field-extended-metadata");
+    let _ = std::fs::remove_dir_all(&dir);
+    let path = write_model(
+        &dir,
+        "extended.yaml",
+        "version: 0.3.0.dev0\nname: shop\ndatasets:\n  - name: buyers\n    source: sales.public.buyers\n    fields:\n      - name: buyer\n        datatype: String\n        description: Buyer identifier\n        expression:\n          sql: buyer\n        extended_metadata:\n          hidden: true\n          group_labels: [Buyer, CRM]\n          default_aggregation: none\n      - name: region\n        datatype: String\n        expression:\n          sql: region\n",
+    );
+    validate_ossie(&path);
+    let bundle = convert(&path);
+    let records: Value = serde_json::from_str(
+        bundle["metric_views"][0]["table"]["properties"]["ossie.fields"]
+            .as_str()
+            .unwrap(),
+    )
+    .unwrap();
+    let buyer_record = records
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|record| record["name"] == "buyer")
+        .unwrap();
+    let region_record = records
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|record| record["name"] == "region")
+        .unwrap();
+    assert_eq!(
+        buyer_record["extended_metadata"],
+        json!({
+            "hidden": true,
+            "group_labels": ["Buyer", "CRM"],
+            "default_aggregation": "none"
+        })
+    );
+    assert!(buyer_record.get("display_name").is_none());
+    assert!(region_record.get("display_name").is_none());
+    assert!(region_record.get("extended_metadata").is_none());
+    let restored = restore_bundle(&bundle, &dir);
+    let buyer = buyer_field(&restored);
+    let region = restored["datasets"][0]["fields"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|field| field["name"] == "region")
+        .unwrap();
+    assert_eq!(
+        buyer["extended_metadata"],
+        json!({
+            "hidden": true,
+            "group_labels": ["Buyer", "CRM"],
+            "default_aggregation": "none"
+        })
+    );
+    assert!(buyer.get("display_name").is_none());
+    assert!(region.get("display_name").is_none());
+    assert!(region.get("extended_metadata").is_none());
+    let output = dir.join("extended-restored.yaml");
+    std::fs::write(
+        &output,
+        ossie_unity_catalog::yaml_emit::dump_yaml(&restored),
+    )
+    .unwrap();
+    validate_ossie(&output);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn field_display_name_and_extended_metadata_round_trip_together() {
+    let dir = std::env::temp_dir().join("ossie-uc-field-metadata-together");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = fixtures().join("field_metadata.ossie.yaml");
+    validate_ossie(&path);
+    let original: Value =
+        serde_yaml_ng::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    let bundle = convert(&path);
+    let restored = restore_bundle(&bundle, &dir);
+    let original_buyer = buyer_field(&original);
+    let restored_buyer = buyer_field(&restored);
+    assert_eq!(
+        restored_buyer["display_name"],
+        original_buyer["display_name"]
+    );
+    assert_eq!(
+        restored_buyer["extended_metadata"],
+        original_buyer["extended_metadata"]
+    );
+    let region = restored["datasets"][0]["fields"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|field| field["name"] == "region")
+        .unwrap();
+    assert!(region.get("display_name").is_none());
+    assert!(region.get("extended_metadata").is_none());
+    let output = dir.join("together-restored.yaml");
+    std::fs::write(
+        &output,
+        ossie_unity_catalog::yaml_emit::dump_yaml(&restored),
+    )
+    .unwrap();
+    validate_ossie(&output);
     let _ = std::fs::remove_dir_all(&dir);
 }

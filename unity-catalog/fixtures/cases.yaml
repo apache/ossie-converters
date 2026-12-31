@@ -84,6 +84,14 @@ cases:
     command: pull
     output_kind: file
     domain: retail_model
+  - id: field-metadata-convert
+    command: to-unity-catalog
+    input: inputs/field_metadata.ossie.yaml
+    output_kind: directory
+  - id: field-metadata-reverse
+    command: from-unity-catalog
+    input_from: field-metadata-convert
+    output_kind: file
   - id: missing-input
     command: to-unity-catalog
     input: inputs/does-not-exist.yaml

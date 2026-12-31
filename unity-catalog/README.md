@@ -55,7 +55,7 @@ Ossie semantic model / ontology / mapping
 |---|---|---|
 | Semantic model | Catalog + schema + domain | Domain ID is a slug of the model name. Domain membership is a tag whose key matches the domain `tag_key`. |
 | Dataset | Metric view source + CLASS page | The metric view reads the dataset `source` directly. An `EXTERNAL` table is created only with `--include-dataset-tables`. A SQL `source` becomes a `VIEW`. |
-| Field | Metric-view dimension + PROPERTY page | Spark `version: "0.1"` members contain only `name` and `expr`. Descriptions stay on the metric-view columns. |
+| Field | Metric-view dimension + PROPERTY page | Spark `version: "0.1"` members contain only `name` and `expr`. Descriptions stay on the metric-view columns. `display_name` and `extended_metadata` stay on the `ossie.fields` records and round-trip. |
 | Dataset metric | Metric view measure + PROPERTY page | Metric-view YAML uses Unity Catalog OSS / Spark `version: "0.1"`. |
 | Model metric | Model metric view + PROPERTY page on the model class | The view source and `view_dependencies` come from the datasets named in the metric expressions. |
 | Semantic relationship | RELATIONSHIP page | Cardinality maps `ManyToOne` → `MANY_TO_ONE`, and the same for the other Ossie values. The page body keeps a readable `Join:` line and a structured `Join-Keys:` record. |
@@ -151,8 +151,10 @@ expression, and `view_dependencies` lists those same sources.
 
 Spark 4.2.0 reads metric-view `version: "0.1"` members with only `name` and
 `expr`. The converter writes that shape. Descriptions are stored on the
-metric-view columns and restored from there. Synonyms stay on pages and
-snippets.
+metric-view columns and restored from there. Field `display_name` and
+`extended_metadata` are stored on the structured `ossie.fields` records and
+restored from those records. They are omitted from the records when the
+source field does not set them. Synonyms stay on pages and snippets.
 
 Every table column, including metric-view columns, carries a Spark
 `StructField` in `type_json`: `name`, `type`, `nullable`, and `metadata`.
