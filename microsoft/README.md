@@ -793,9 +793,10 @@ away from zero, for a literal `d` of at least 0 (the spec defines `d` as decimal
 DAX also accepts a negative `d`). `ROUNDUP(x, d)` is translated for a fixed decimal `x` (a
 `decimal` column) and a literal `d` from 0 to 4, as `CEIL` of the scaled value with a `CASE` for
 the sign: `ROUNDUP([Price], 2)` -> `(CASE WHEN price < 0 THEN -CEIL((0 - CAST(price AS DECIMAL(38, 4)))
-* 100) ELSE CEIL(CAST(price AS DECIMAL(38, 4)) * 100) END) / 100`, the operand cast to
-`DECIMAL(38, 4)` so that scaling a `DECIMAL(18, 4)` value does not overflow. A whole number or a double is refused, since the reference does
-not settle how DAX rounds a double. `SUBSTITUTE` and `EXACT` are not translated:
+* 100) ELSE CEIL(CAST(price AS DECIMAL(38, 4)) * 100) END) * CAST(0.01 AS DECIMAL(38, 2))`, the operand
+cast to `DECIMAL(38, 4)` so that scaling a `DECIMAL(18, 4)` value does not overflow, and the scaled
+value multiplied back by an exact factor rather than divided (DuckDB divides in DOUBLE). A whole
+number or a double is refused, since the reference does not settle how DAX rounds a double. `SUBSTITUTE` and `EXACT` are not translated:
 both are case-sensitive in DAX, and whether `REPLACE` or a text comparison is depends on
 the engine's collation, which the spec does not fix.
 

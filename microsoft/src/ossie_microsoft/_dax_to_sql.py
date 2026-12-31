@@ -168,15 +168,13 @@ fixed decimal ``x`` (a ``decimal`` column, or an expression typed as one) and an
 literal ``d`` from 0 to 4, since a fixed decimal has four places. The result is ``CEIL`` of the
 scaled value, mirrored for a negative ``x``; a ``CASE`` picks the branch, since the spec does
 not fix the type ``SIGN`` returns. ``ROUNDUP(x, 2)`` is ``(CASE WHEN x < 0 THEN -CEIL((0 - CAST(x
-AS DECIMAL(38, 4))) * 100) ELSE CEIL(CAST(x AS DECIMAL(38, 4)) * 100) END) / 100``: the cast
-keeps the scaling from overflowing a narrow decimal. The scaled value is exact in DECIMAL
-arithmetic; the final division gives a double, the type DAX documents for the result (a
-decimal number). On DuckDB that division converts the scaled value to a double first, so
-above 2^53 the result can be one unit in the last place off (PostgreSQL stays exact). A
-double or whole-number operand is refused: the reference does not settle
-how DAX rounds a double (``x * 100`` in binary floating point gives 110.00000000000001 for
-1.1), and a whole number is kept to one type. A negative ``d`` (rounding left of the decimal
-point) is refused, as ``ROUND`` refuses it.
+AS DECIMAL(38, 4))) * 100) ELSE CEIL(CAST(x AS DECIMAL(38, 4)) * 100) END) * CAST(0.01 AS
+DECIMAL(38, 2))``: the cast keeps the scaling from overflowing a narrow decimal, and the scaled
+value is brought back by multiplying with the exact factor ``10 ** -d`` rather than dividing by
+``10 ** d``, which DuckDB evaluates in DOUBLE. A double or whole-number operand is refused:
+the reference does not settle how DAX rounds a double (``x * 100`` in binary floating point
+gives 110.00000000000001 for 1.1), and a whole number is kept to one type. A negative ``d``
+(rounding left of the decimal point) is refused, as ``ROUND`` refuses it.
 
 and text functions, again only for arguments that can never be BLANK (a text literal,
 ``COALESCE(x, "")``, a column that is not nullable), for the same reason: ``LEFT`` /
@@ -1867,8 +1865,10 @@ def _roundup(texts, args):
     # DAX ROUNDUP rounds away from zero. For a fixed decimal x the scaled value x * 10 ** d is
     # exact, so CEIL of it is exact: a positive x rounds up by CEIL, and a negative one by the
     # mirror image, -CEIL(0 - x * 10 ** d). The sign is a CASE, not SIGN, whose result type
-    # the spec does not fix. The division by 10 ** d is the one step that may leave DECIMAL,
-    # and it gives a double, the type DAX documents for the result. The operand is cast to
+    # the spec does not fix. The scaled value is brought back by multiplying with 10 ** -d as
+    # a DECIMAL literal, not by dividing with 10 ** d: DuckDB divides a DECIMAL by an integer
+    # in DOUBLE, which loses digits above 2^53. The factor is cast, so the product does not
+    # depend on how an engine types a bare decimal literal. The operand is cast to
     # DECIMAL(38, 4) before it is scaled: DECIMAL(18, 4) times 10000 overflows in DuckDB for
     # 10000000000.0001. A fixed decimal has 19 digits, so 38 holds every scaled value. Inside
     # the cast the operand needs no parentheses; a d of 0 is not scaled.
@@ -1880,9 +1880,10 @@ def _roundup(texts, args):
                 f"ELSE CEIL({texts[0]}) END", _ATOM)
     scale = 10**digits
     wide = f"CAST({texts[0]} AS DECIMAL(38, 4))"
+    factor = f"0.{'0' * (digits - 1)}1"
     return (
         f"(CASE WHEN {condition} < 0 THEN -CEIL((0 - {wide}) * {scale}) "
-        f"ELSE CEIL({wide} * {scale}) END) / {scale}",
+        f"ELSE CEIL({wide} * {scale}) END) * CAST({factor} AS DECIMAL(38, {digits}))",
         _ATOM,
     )
 

@@ -492,14 +492,21 @@ ROUNDUP_COLUMNS = {
         (
             "ROUNDUP([Price], 2)",
             "(CASE WHEN price < 0 THEN -CEIL((0 - CAST(price AS DECIMAL(38, 4))) * 100) "
-            "ELSE CEIL(CAST(price AS DECIMAL(38, 4)) * 100) END) / 100",
+            "ELSE CEIL(CAST(price AS DECIMAL(38, 4)) * 100) END) * CAST(0.01 AS DECIMAL(38, 2))",
+        ),
+        (
+            "ROUNDUP([Price], 4)",
+            "(CASE WHEN price < 0 THEN -CEIL((0 - CAST(price AS DECIMAL(38, 4))) * 10000) "
+            "ELSE CEIL(CAST(price AS DECIMAL(38, 4)) * 10000) END) "
+            "* CAST(0.0001 AS DECIMAL(38, 4))",
         ),
         # The operand is cast whole, so a difference needs no parentheses inside the cast.
         (
             "ROUNDUP([Price] - [Cost], 1)",
             "(CASE WHEN price - cost < 0 "
             "THEN -CEIL((0 - CAST(price - cost AS DECIMAL(38, 4))) * 10) "
-            "ELSE CEIL(CAST(price - cost AS DECIMAL(38, 4)) * 10) END) / 10",
+            "ELSE CEIL(CAST(price - cost AS DECIMAL(38, 4)) * 10) END) "
+            "* CAST(0.1 AS DECIMAL(38, 1))",
         ),
         # A product binds tighter than the operators around it, so it is not parenthesised.
         ("ROUNDUP([Price] * 2, 0)", "CASE WHEN price * 2 < 0 THEN -CEIL(0 - price * 2) "
@@ -507,7 +514,8 @@ ROUNDUP_COLUMNS = {
         (
             "ROUNDUP([Price] * 2, 2)",
             "(CASE WHEN price * 2 < 0 THEN -CEIL((0 - CAST(price * 2 AS DECIMAL(38, 4))) * 100) "
-            "ELSE CEIL(CAST(price * 2 AS DECIMAL(38, 4)) * 100) END) / 100",
+            "ELSE CEIL(CAST(price * 2 AS DECIMAL(38, 4)) * 100) END) "
+            "* CAST(0.01 AS DECIMAL(38, 2))",
         ),
     ],
 )
@@ -546,10 +554,14 @@ def test_roundup_of_a_fixed_decimal_matches_dax_on_exact_values(dax, rows, expec
 
 
 # A DECIMAL(18, 4) value: 10000000000.0001 scaled by 10000 overflowed DuckDB's DECIMAL(18) before
-# the operand was cast to DECIMAL(38, 4), so the probe value is the first one here.
+# the operand was cast to DECIMAL(38, 4), so the probe value is the first one here. The values
+# from 900719925474.0993 on are above 2^53 once scaled for some d in 0 to 4 (900719925474.0993
+# for d = 4, the 14-digit ones for d = 2 to 4); the old division returned a neighbouring double.
 ROUNDUP_FIXED_VALUES = [
     "10000000000.0001", "-10000000000.0001", "99999999999999.9999", "-99999999999999.9999",
     "0.0001", "-0.0001", "2.5", "-2.5", "1.1", "-1.1", "0", "7",
+    "900719925474.0992", "900719925474.0993", "-900719925474.0993",
+    "94438549498426.8253", "-94070717424837.8645", "-36380235550547.3134", "-6878961806309.3421",
 ]
 
 
@@ -570,9 +582,7 @@ def test_roundup_of_a_fixed_decimal_executes_to_python_round_up_on_duckdb(digits
     )
     rows = connection.execute(f"SELECT {sql} FROM Orders ORDER BY id").fetchall()
     quantum = Decimal(1).scaleb(-digits)
-    expected = [
-        float(Decimal(v).quantize(quantum, rounding=ROUND_UP)) for v in ROUNDUP_FIXED_VALUES
-    ]
+    expected = [Decimal(v).quantize(quantum, rounding=ROUND_UP) for v in ROUNDUP_FIXED_VALUES]
     assert [r[0] for r in rows] == expected
 
 
