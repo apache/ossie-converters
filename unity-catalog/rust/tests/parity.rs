@@ -454,7 +454,9 @@ fn respond(
         return json_response(serde_json::json!({"run_id": "1", "state": "FINISHED"}));
     }
     if path.ends_with("/merge") {
-        return json_response(serde_json::json!({"results": []}));
+        return json_response(
+            serde_json::json!({"results": body.get("items").and_then(Value::as_array).map(|items| items.iter().map(|_| serde_json::json!({"outcome": "CREATED"})).collect::<Vec<_>>()).unwrap_or_default()}),
+        );
     }
     if body.is_null() {
         json_response(serde_json::json!({"ok": true}))

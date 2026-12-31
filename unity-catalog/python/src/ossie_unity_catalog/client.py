@@ -152,10 +152,27 @@ class UnityCatalogClient:
         )
 
     def export_turtle(self, filter: str | None = None) -> str:
-        params = {"format": "TURTLE"}
-        if filter:
-            params["filter"] = filter
-        return self.request("GET", "/knowledge/export", params=params, accept="text/turtle")
+        """Export Turtle, following uc:nextPageToken until the export is complete."""
+        pages: list[str] = []
+        token: str | None = None
+        seen: set[str] = set()
+        while True:
+            params = {"format": "TURTLE"}
+            if filter:
+                params["filter"] = filter
+            if token:
+                params["page_token"] = token
+            page = self.request("GET", "/knowledge/export", params=params, accept="text/turtle")
+            pages.append(page)
+            token = _next_page_token(page)
+            if not token:
+                break
+            if token in seen:
+                raise UnityCatalogApiError(0, "PAGINATION", "export repeated a next page token")
+            seen.add(token)
+        if len(pages) == 1:
+            return pages[0]
+        return _merge_turtle_pages(pages)
 
     def list_pages(self, filter: str | None = None) -> Any:
         params = {"page_size": 100}
@@ -211,7 +228,8 @@ def deploy_bundle(
         key=lambda page: (order.get(page.get("page_type") or "DEFAULT", 9), page["display_name"])
     )
     id_map: dict[str, str] = {}
-    for page in pages:
+
+    def create(page: Mapping[str, Any]) -> None:
         payload = dict(page)
         for field in ("applies_to", "origin", "destination"):
             if payload.get(field) in id_map:
@@ -224,7 +242,7 @@ def deploy_bundle(
             page_id = server_name.split("/", 1)[-1]
             client.update_page(page_id, {"state": "PUBLISHED"})
 
-    for link in bundle.get("page_links") or []:
+    def link_page(link: Mapping[str, Any]) -> None:
         page_name = id_map.get(link["page"], link["page"])
         page_id = page_name.split("/", 1)[-1]
         asset_id = link["asset_id"]
@@ -240,13 +258,35 @@ def deploy_bundle(
             },
         )
 
+    # A PROPERTY page's data_mapping must be one of the DATA_MAPPING links of its
+    # class, so CLASS pages and their table mappings are created first.
+    class_pages = {page["name"] for page in pages if page.get("page_type") == "CLASS"}
+    links = list(bundle.get("page_links") or [])
+    early_links = [
+        link
+        for link in links
+        if link.get("category") == "DATA_MAPPING" and link.get("page") in class_pages
+    ]
+    later_links = [link for link in links if not any(link is early for early in early_links)]
+
+    for page in pages:
+        if page.get("page_type") == "CLASS":
+            create(page)
+    for link in early_links:
+        link_page(link)
+    for page in pages:
+        if page.get("page_type") != "CLASS":
+            create(page)
+    for link in later_links:
+        link_page(link)
+
     source = client.create_source(bundle["source"])
     source_id = str(source["name"]).split("/", 1)[-1]
+    limit = _merge_limit(source)
     run = client.start_run(source_id)
     run_id = str(run["run_id"])
     items = list(bundle.get("snippets") or [])
-    if items:
-        client.merge(source_id, run_id, items)
+    _merge_snippets(client, source_id, run_id, items, limit)
     created["source"] = source
     created["run"] = client.finish_run(source_id, run_id)
     return created
@@ -261,6 +301,111 @@ def pull_knowledge(client: UnityCatalogClient, domain_id: str | None = None) -> 
     knowledge = import_turtle(turtle)
     knowledge["turtle"] = turtle
     return knowledge
+
+
+MAX_MERGE_ITEMS = 1000
+MERGE_OK_OUTCOMES = {"CREATED", "REPLACED", "UNCHANGED", "STALE"}
+MAX_MERGE_ATTEMPTS = 5
+
+
+def _merge_limit(source: Any) -> int:
+    limit = source.get("max_merge_items") if isinstance(source, Mapping) else None
+    if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1:
+        return MAX_MERGE_ITEMS
+    return min(limit, MAX_MERGE_ITEMS)
+
+
+def _merge_snippets(
+    client: UnityCatalogClient,
+    source_id: str,
+    run_id: str,
+    items: list[Mapping[str, Any]],
+    limit: int,
+) -> None:
+    """Merge snippets in batches within max_merge_items and check item outcomes."""
+    pending = list(items)
+    attempts = 0
+    while pending:
+        attempts += 1
+        retry: list[Mapping[str, Any]] = []
+        for start in range(0, len(pending), limit):
+            batch = pending[start : start + limit]
+            response = client.merge(source_id, run_id, batch)
+            retry.extend(_failed_items(batch, response))
+        if not retry:
+            return
+        if attempts >= MAX_MERGE_ATTEMPTS:
+            raise UnityCatalogApiError(
+                0,
+                "MERGE_INCOMPLETE",
+                f"{len(retry)} snippet(s) were not merged after {attempts} attempts",
+            )
+        pending = retry
+
+
+def _failed_items(batch: list[Mapping[str, Any]], response: Any) -> list[Mapping[str, Any]]:
+    if not isinstance(response, Mapping) or not isinstance(response.get("results"), list):
+        # Servers that do not report per-item results are trusted on HTTP success.
+        return []
+    results = response["results"]
+    if len(results) != len(batch):
+        raise UnityCatalogApiError(
+            0,
+            "MERGE_INCOMPLETE",
+            f"merge returned {len(results)} result(s) for {len(batch)} snippet(s)",
+        )
+    retry: list[Mapping[str, Any]] = []
+    failures: list[str] = []
+    for item, result in zip(batch, results, strict=True):
+        outcome = result.get("outcome") if isinstance(result, Mapping) else None
+        if outcome is None or outcome in MERGE_OK_OUTCOMES:
+            continue
+        if outcome == "NOT_ATTEMPTED":
+            retry.append(item)
+            continue
+        failures.append(
+            f"{item.get('external_id')}: {outcome} {result.get('error_code') or ''} "
+            f"{result.get('message') or ''}".strip()
+        )
+    if failures:
+        raise UnityCatalogApiError(0, "MERGE_FAILED", "; ".join(failures))
+    return retry
+
+
+def _next_page_token(turtle: str) -> str | None:
+    from rdflib import Graph, URIRef
+
+    graph = Graph()
+    graph.parse(data=turtle, format="turtle")
+    predicate = URIRef("https://unitycatalog.io/ns/knowledge#nextPageToken")
+    for _, obj in graph.subject_objects(predicate):
+        return str(obj)
+    return None
+
+
+def _merge_turtle_pages(pages: list[str]) -> str:
+    """Combine export pages, renaming blank nodes so pages do not share them."""
+    from rdflib import BNode, Graph
+
+    prefixes: dict[str, Any] = {}
+    triples: list[tuple[Any, Any, Any]] = []
+    for index, page in enumerate(pages):
+        graph = Graph()
+        graph.parse(data=page, format="turtle")
+        for prefix, namespace in graph.namespaces():
+            prefixes.setdefault(prefix, namespace)
+
+        def rename(term: Any, index: int = index) -> Any:
+            return BNode(f"p{index}_{term}") if isinstance(term, BNode) else term
+
+        for subject, predicate, obj in graph:
+            triples.append((rename(subject), predicate, rename(obj)))
+    merged = Graph()
+    for prefix, namespace in prefixes.items():
+        merged.bind(prefix, namespace)
+    for triple in sorted(set(triples), key=lambda item: tuple(term.n3() for term in item)):
+        merged.add(triple)
+    return merged.serialize(format="turtle")
 
 
 def _segment(value: str) -> str:

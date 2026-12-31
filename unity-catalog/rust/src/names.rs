@@ -74,16 +74,19 @@ pub fn slug_domain_id(name: &str) -> Result<String, ConversionError> {
 }
 
 pub fn uc_ident(name: &str) -> Result<String, ConversionError> {
-    let mut ident: String = name
-        .chars()
-        .map(|ch| {
-            if ch.is_ascii_alphanumeric() || ch == '_' {
-                ch
-            } else {
-                '_'
-            }
-        })
-        .collect();
+    // Match Python's re.sub(r"[^A-Za-z0-9_]+", "_", name): a run of invalid
+    // characters becomes one underscore, and original underscores are kept.
+    let mut ident = String::new();
+    let mut in_invalid_run = false;
+    for ch in name.chars() {
+        if ch.is_ascii_alphanumeric() || ch == '_' {
+            ident.push(ch);
+            in_invalid_run = false;
+        } else if !in_invalid_run {
+            ident.push('_');
+            in_invalid_run = true;
+        }
+    }
     ident = ident.trim_matches('_').to_string();
     if ident.is_empty() {
         return Err(ConversionError(format!(
@@ -158,8 +161,8 @@ pub fn synonyms_of(owner: &Value) -> Vec<String> {
             if text.is_empty() || !seen.insert(text.clone()) {
                 continue;
             }
-            if text.len() > 200 {
-                text.truncate(200);
+            if text.chars().count() > 200 {
+                text = text.chars().take(200).collect();
             }
             result.push(text);
         }

@@ -22,7 +22,7 @@ use serde_json::{json, Value};
 use crate::error::{ConversionError, Warnings};
 use crate::names::{
     cardinality_to_uc, clip, expression_sql, page_display_name, property_datatype, slug_domain_id,
-    stable_uuid, synonyms_of,
+    stable_uuid, synonyms_of, uc_ident,
 };
 use crate::options::ConvertOptions;
 
@@ -255,7 +255,7 @@ fn semantic_pages(
                 ),
                 synonyms_of(&field),
                 table.as_deref(),
-                Some(field["name"].as_str().unwrap_or("")),
+                Some(&uc_ident(field["name"].as_str().unwrap_or(""))?),
             )?;
         }
         for metric in dataset
@@ -417,6 +417,7 @@ fn ontology_pages(
     index: &mut BTreeMap<String, String>,
     warnings: &mut Warnings,
 ) -> Result<(), ConversionError> {
+    let mut rule_counts: BTreeMap<String, usize> = BTreeMap::new();
     let concept_list = ontology
         .get("concepts")
         .and_then(Value::as_array)
@@ -429,6 +430,7 @@ fn ontology_pages(
         }
     }
     let mapping_tables = mapping_tables(mapping, catalog_payload);
+    let mapping_columns = mapping_columns(mapping, catalog_payload);
     for concept in &concept_list {
         let name = concept.get("name").and_then(Value::as_str).unwrap_or("");
         if name.is_empty() {
@@ -558,6 +560,8 @@ fn ontology_pages(
                 snippets,
                 index,
                 &mapping_tables,
+                &mapping_columns,
+                &mut rule_counts,
                 warnings,
             )?;
         }
@@ -567,7 +571,7 @@ fn ontology_pages(
             .cloned()
             .unwrap_or_default()
         {
-            let text = constraint.to_string();
+            let text = constraint_text(&constraint);
             rule_page(
                 domain,
                 state,
@@ -575,7 +579,8 @@ fn ontology_pages(
                 index,
                 snippets,
                 &format!("{name} constraint"),
-                text.trim_matches('"'),
+                &text,
+                &mut rule_counts,
             )?;
         }
     }
@@ -597,6 +602,7 @@ fn ontology_pages(
             snippets,
             &format!("{} constraint", ontology["name"].as_str().unwrap_or("")),
             &text,
+            &mut rule_counts,
         )?;
     }
     Ok(())
@@ -615,6 +621,8 @@ fn ontology_relationship(
     snippets: &mut Vec<Value>,
     index: &mut BTreeMap<String, String>,
     mapping_tables: &BTreeMap<String, String>,
+    mapping_columns: &BTreeMap<(String, String), Option<String>>,
+    rule_counts: &mut BTreeMap<String, usize>,
     warnings: &mut Warnings,
 ) -> Result<(), ConversionError> {
     let roles = relationship
@@ -635,6 +643,7 @@ fn ontology_relationship(
             snippets,
             &format!("{owner}.{rel_name}"),
             &text,
+            rule_counts,
         )?;
         return Ok(());
     }
@@ -652,11 +661,7 @@ fn ontology_relationship(
         .unwrap_or("");
     if is_value_type(target, concepts) {
         let table = mapping_tables.get(owner).map(String::as_str);
-        let column = if mapping_tables.contains_key(&format!("column:{owner}")) {
-            Some(rel_name)
-        } else {
-            None
-        };
+        let column = mapping_column(mapping_tables, mapping_columns, owner, rel_name);
         property_page(
             domain,
             state,
@@ -675,7 +680,7 @@ fn ontology_relationship(
             &ontology_rel_body(owner, relationship),
             Vec::new(),
             table,
-            column,
+            column.as_deref(),
         )?;
         return Ok(());
     }
@@ -795,6 +800,7 @@ fn property_page(
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 fn rule_page(
     domain: &str,
     state: &str,
@@ -803,8 +809,18 @@ fn rule_page(
     snippets: &mut Vec<Value>,
     title: &str,
     text: &str,
+    rule_counts: &mut BTreeMap<String, usize>,
 ) -> Result<(), ConversionError> {
-    let display = page_display_name(title)?;
+    // Several rules can share an owner, so number repeats to keep page and
+    // snippet IDs distinct. The first rule keeps the plain title.
+    let occurrence = rule_counts.entry(title.to_string()).or_insert(0);
+    *occurrence += 1;
+    let key = if *occurrence == 1 {
+        title.to_string()
+    } else {
+        format!("{title} {occurrence}")
+    };
+    let display = page_display_name(&key)?;
     let id = page_id(domain, "DEFAULT", "", &display);
     let page = json!({
         "name": format!("pages/{id}"),
@@ -815,9 +831,9 @@ fn rule_page(
         "page_type": "DEFAULT",
         "state": state,
     });
-    add_page(pages, index, &format!("rule:{title}"), page);
+    add_page(pages, index, &format!("rule:{key}"), page);
     snippets.push(snippet(
-        &format!("rule:{title}"),
+        &format!("rule:{key}"),
         &display,
         text,
         Vec::new(),
@@ -838,7 +854,7 @@ fn snippet(
     tables: &[String],
 ) -> Result<Value, ConversionError> {
     let links: Vec<Value> = tables.iter().take(50).map(|table| json!({"category": "RELATED_ASSETS", "asset_type": "ASSET_TYPE_UC_TABLE", "asset_id": table})).collect();
-    let mut snippet = json!({"display_name": page_display_name(title)?, "body": body.chars().take(32768).collect::<String>()});
+    let mut snippet = json!({"display_name": page_display_name(title)?, "body": clip_utf8_bytes(body, SNIPPET_BODY_BYTES)});
     if !synonyms.is_empty() {
         snippet["synonyms"] = json!(synonyms);
     }
@@ -1073,4 +1089,279 @@ fn mapping_dataset(value: &Value) -> Option<String> {
         Value::Array(items) => items.iter().find_map(mapping_dataset),
         _ => None,
     }
+}
+
+const SNIPPET_BODY_BYTES: usize = 32768;
+
+/// Clip text to at most `limit` UTF-8 bytes without splitting a character.
+fn clip_utf8_bytes(text: &str, limit: usize) -> &str {
+    if text.len() <= limit {
+        return text;
+    }
+    let mut end = limit;
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    &text[..end]
+}
+
+/// Constraint text as written, matching Python's str() for string constraints.
+fn constraint_text(constraint: &Value) -> String {
+    match constraint.as_str() {
+        Some(text) => text.to_string(),
+        None => constraint.to_string(),
+    }
+}
+
+type MappingColumns = BTreeMap<(String, String), Option<String>>;
+type RecordFn<'a> = dyn Fn(&mut MappingColumns, &str, Option<&str>, Option<&Value>) + 'a;
+
+fn mapping_column(
+    mapping_tables: &BTreeMap<String, String>,
+    mapping_columns: &MappingColumns,
+    concept: &str,
+    relationship: &str,
+) -> Option<String> {
+    mapping_tables.get(&format!("column:{concept}"))?;
+    mapping_columns
+        .get(&(concept.to_string(), relationship.to_string()))
+        .cloned()
+        .flatten()
+}
+
+/// Map (concept, relationship) to the Unity Catalog column it is grounded to.
+///
+/// A None value marks a relationship whose mapping is not a single column of
+/// the mapped table, so the property is left without column grounding.
+fn mapping_columns(mapping: Option<&Value>, catalog_payload: Option<&Value>) -> MappingColumns {
+    let mut columns = MappingColumns::new();
+    let Some(mapping) = mapping else {
+        return columns;
+    };
+    let empty = json!({});
+    let catalog_payload = catalog_payload.unwrap_or(&empty);
+    let dataset_tables: BTreeMap<String, String> = catalog_payload
+        .get("dataset_tables")
+        .and_then(Value::as_object)
+        .map(|map| {
+            map.iter()
+                .filter_map(|(key, value)| {
+                    value.as_str().map(|value| (key.clone(), value.to_string()))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut table_columns: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for table in catalog_payload
+        .get("tables")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default()
+    {
+        if table.get("table_type").and_then(Value::as_str) == Some("METRIC_VIEW") {
+            continue;
+        }
+        let full = format!(
+            "{}.{}.{}",
+            table["catalog_name"].as_str().unwrap_or(""),
+            table["schema_name"].as_str().unwrap_or(""),
+            table["name"].as_str().unwrap_or("")
+        );
+        let names = table
+            .get("columns")
+            .and_then(Value::as_array)
+            .map(|columns| {
+                columns
+                    .iter()
+                    .filter_map(|column| column.get("name").and_then(Value::as_str))
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default();
+        table_columns.insert(full, names);
+    }
+
+    let record = |columns: &mut MappingColumns,
+                  concept: &str,
+                  relationship: Option<&str>,
+                  expression: Option<&Value>| {
+        let Some(relationship) = relationship.filter(|value| !value.is_empty()) else {
+            return;
+        };
+        let key = (concept.to_string(), relationship.to_string());
+        let resolved = resolve_column(expression, &dataset_tables, &table_columns);
+        match columns.get(&key) {
+            Some(existing) if *existing != resolved => {
+                columns.insert(key, None);
+            }
+            Some(_) => {}
+            None => {
+                columns.insert(key, resolved);
+            }
+        }
+    };
+
+    fn walk_object(
+        concept: &str,
+        node: &Value,
+        record: &RecordFn<'_>,
+        columns: &mut MappingColumns,
+    ) {
+        let Some(referents) = node.get("referent_mappings").and_then(Value::as_array) else {
+            return;
+        };
+        for referent in referents {
+            if !referent.is_object() {
+                continue;
+            }
+            if let Some(expression) = referent.get("expression") {
+                record(
+                    columns,
+                    concept,
+                    referent.get("relationship").and_then(Value::as_str),
+                    Some(expression),
+                );
+            } else if referent.get("referent_mappings").is_some() {
+                walk_object(concept, referent, record, columns);
+            }
+        }
+    }
+
+    fn walk_children(
+        concept: &str,
+        node: &Value,
+        record: &RecordFn<'_>,
+        columns: &mut MappingColumns,
+    ) {
+        let Some(links) = node.get("link_mappings").and_then(Value::as_array) else {
+            return;
+        };
+        for link in links {
+            if !link.is_object() {
+                continue;
+            }
+            if let Some(object) = link.get("object_mapping") {
+                walk_children(concept, object, record, columns);
+            }
+            for child in link
+                .get("children")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default()
+            {
+                if !child.is_object() {
+                    continue;
+                }
+                let target = child.get("object_mapping").cloned().unwrap_or(Value::Null);
+                if !target.is_object() {
+                    continue;
+                }
+                if let Some(expression) = target.get("expression") {
+                    record(
+                        columns,
+                        concept,
+                        child.get("relationship").and_then(Value::as_str),
+                        Some(expression),
+                    );
+                }
+                walk_children(concept, &target, record, columns);
+            }
+        }
+    }
+
+    for concept_mapping in mapping
+        .get("concept_mappings")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default()
+    {
+        let Some(concept) = concept_mapping.get("concept").and_then(Value::as_str) else {
+            continue;
+        };
+        if let Some(nodes) = concept_mapping
+            .get("object_mappings")
+            .and_then(Value::as_array)
+        {
+            for node in nodes {
+                walk_object(concept, node, &record, &mut columns);
+            }
+        }
+        walk_object(concept, &concept_mapping, &record, &mut columns);
+        walk_children(concept, &concept_mapping, &record, &mut columns);
+    }
+    columns
+}
+
+fn unquote_ident(text: &str) -> &str {
+    let text = text.trim();
+    let bytes = text.as_bytes();
+    if bytes.len() >= 2
+        && ((bytes[0] == b'`' && bytes[bytes.len() - 1] == b'`')
+            || (bytes[0] == b'"' && bytes[bytes.len() - 1] == b'"'))
+    {
+        &text[1..text.len() - 1]
+    } else {
+        text
+    }
+}
+
+/// Resolve a `dataset.column [WHERE ...]` mapping expression to a table column.
+fn resolve_column(
+    expression: Option<&Value>,
+    dataset_tables: &BTreeMap<String, String>,
+    table_columns: &BTreeMap<String, Vec<String>>,
+) -> Option<String> {
+    let expression = expression?.as_str()?;
+    let (dataset, rest) = split_qualified(expression)?;
+    let (column, tail) = take_ident(&rest)?;
+    let tail = tail.trim_start();
+    if !tail.is_empty() {
+        let upper = tail.to_ascii_uppercase();
+        let is_where =
+            upper.starts_with("WHERE") && tail[5..].chars().next().is_none_or(char::is_whitespace);
+        if !is_where {
+            return None;
+        }
+    }
+    let dataset = unquote_ident(&dataset).to_string();
+    let column = unquote_ident(&column).to_string();
+    let table = dataset_tables.get(&dataset)?;
+    let normalized = uc_ident(&column).ok()?;
+    if let Some(known) = table_columns.get(table) {
+        if !known.contains(&normalized) {
+            return None;
+        }
+    }
+    Some(normalized)
+}
+
+/// Split `a.b...` into the dataset part and the remainder, honoring quotes.
+fn split_qualified(expression: &str) -> Option<(String, String)> {
+    let text = expression.trim_start();
+    let (first, rest) = take_ident(text)?;
+    let rest = rest.trim_start();
+    let rest = rest.strip_prefix('.')?;
+    Some((first, rest.trim_start().to_string()))
+}
+
+fn take_ident(text: &str) -> Option<(String, &str)> {
+    let text = text.trim_start();
+    let mut chars = text.char_indices();
+    let (_, first) = chars.next()?;
+    if first == '`' || first == '"' {
+        let end = text[1..].find(first)? + 1;
+        if end == 1 {
+            return None;
+        }
+        return Some((text[..=end].to_string(), &text[end + 1..]));
+    }
+    let end = text
+        .char_indices()
+        .find(|(_, ch)| !(ch.is_alphanumeric() || *ch == '_' || *ch == '$'))
+        .map(|(index, _)| index)
+        .unwrap_or(text.len());
+    if end == 0 {
+        return None;
+    }
+    Some((text[..end].to_string(), &text[end..]))
 }

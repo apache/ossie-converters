@@ -57,7 +57,17 @@ class FakeTransport:
         if path.endswith("/knowledge/sources") and method == "POST":
             return 200, {}, json.dumps({"name": "sources/src-1"}).encode()
         if path.endswith("/merge"):
-            return 200, {}, json.dumps({"results": []}).encode()
+            return (
+                200,
+                {},
+                json.dumps(
+                    {
+                        "results": [
+                            {"outcome": "CREATED"} for _ in (payload or {}).get("items") or []
+                        ]
+                    }
+                ).encode(),
+            )
         return 200, {}, json.dumps(payload or {"ok": True}).encode()
 
 

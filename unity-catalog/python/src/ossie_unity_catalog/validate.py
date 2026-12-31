@@ -20,6 +20,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from importlib import resources
 from pathlib import Path
 from typing import Any
 
@@ -29,6 +30,9 @@ from jsonschema import Draft202012Validator
 from ossie_unity_catalog.errors import ConversionError
 
 _SPEC_CANDIDATES = (
+    # Packaged copy, present in an installed wheel.
+    Path(str(resources.files("ossie_unity_catalog").joinpath("vendor", "all.yaml"))),
+    # Repository checkout copy, shared with the Rust port and the fixtures.
     Path(__file__).resolve().parents[3] / "fixtures" / "vendor" / "unitycatalog" / "all.yaml",
 )
 

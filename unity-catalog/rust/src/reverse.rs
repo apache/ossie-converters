@@ -95,14 +95,22 @@ fn semantic_from_bundle(bundle: &Value, warnings: &mut Warnings) -> Value {
             .and_then(Value::as_str)
             .unwrap_or("");
         let mut fields = Vec::new();
+        let dimensions = dataset_dimensions(bundle, dataset_name);
         for column in table
             .get("columns")
             .and_then(Value::as_array)
             .cloned()
             .unwrap_or_default()
         {
-            let name = column["name"].as_str().unwrap_or("");
-            let mut field = json!({"name": name, "expression": {"sql": name}});
+            let column_name = column["name"].as_str().unwrap_or("");
+            let dimension = dimensions.get(column_name);
+            let name = dimension
+                .map(|(name, _)| name.as_str())
+                .unwrap_or(column_name);
+            let expression = dimension
+                .map(|(_, expr)| expr.as_str())
+                .unwrap_or(column_name);
+            let mut field = json!({"name": name, "expression": {"sql": expression}});
             if let Some(datatype) = column_to_ossie(
                 column
                     .get("type_name")
@@ -112,7 +120,7 @@ fn semantic_from_bundle(bundle: &Value, warnings: &mut Warnings) -> Value {
                 field["datatype"] = json!(datatype);
             }
             if let Some(comment) = column.get("comment").and_then(Value::as_str) {
-                if comment != name {
+                if comment != name && comment != column_name {
                     field["description"] =
                         json!(comment.split(" Expression: ").next().unwrap_or(comment));
                 }
@@ -234,6 +242,55 @@ fn semantic_from_bundle(bundle: &Value, warnings: &mut Warnings) -> Value {
         }
     }]);
     document
+}
+
+/// Field name and expression per metric-view dimension, keyed by column name.
+///
+/// Calculated fields keep their SQL in the dataset metric view; the table
+/// column only carries the field name.
+fn dataset_dimensions(bundle: &Value, dataset_name: &str) -> BTreeMap<String, (String, String)> {
+    let mut dimensions = BTreeMap::new();
+    for view in bundle
+        .get("metric_views")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default()
+    {
+        let properties = view
+            .pointer("/table/properties")
+            .cloned()
+            .unwrap_or(Value::Null);
+        if properties.get("ossie.dataset").and_then(Value::as_str) != Some(dataset_name)
+            || properties.get("ossie.metric_view").and_then(Value::as_str) != Some("dataset")
+        {
+            continue;
+        }
+        let yaml_body = match view.get("yaml") {
+            Some(Value::String(text)) => {
+                serde_yaml_ng::from_str::<Value>(text).unwrap_or(Value::Null)
+            }
+            Some(value) => value.clone(),
+            None => Value::Null,
+        };
+        for dimension in yaml_body
+            .get("dimensions")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default()
+        {
+            let Some(name) = dimension.get("name").and_then(Value::as_str) else {
+                continue;
+            };
+            let expr = dimension
+                .get("expr")
+                .and_then(Value::as_str)
+                .filter(|expr| !expr.is_empty())
+                .unwrap_or(name);
+            let column = crate::names::uc_ident(name).unwrap_or_else(|_| name.to_string());
+            dimensions.insert(column, (name.to_string(), expr.to_string()));
+        }
+    }
+    dimensions
 }
 
 fn dataset_metrics(bundle: &Value, dataset_name: &str) -> Vec<Value> {

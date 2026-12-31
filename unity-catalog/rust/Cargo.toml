@@ -30,6 +30,7 @@ path = "src/main.rs"
 [dependencies]
 clap = { version = "4.5.23", features = ["derive"] }
 oxttl = "0.2.6"
+oxrdf = "0.3.6"
 serde = { version = "1.0.217", features = ["derive"] }
 serde_json = { version = "1.0.135", features = ["preserve_order"] }
 serde_yaml_ng = "0.10.0"

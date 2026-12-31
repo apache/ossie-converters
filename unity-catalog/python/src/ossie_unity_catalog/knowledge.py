@@ -19,10 +19,11 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping
 from typing import Any
 
-from ossie_unity_catalog.errors import Result
+from ossie_unity_catalog.errors import ConversionError, Result
 from ossie_unity_catalog.names import (
     BUILTIN_VALUE_TYPES,
     CARDINALITY_TO_UC,
@@ -33,6 +34,7 @@ from ossie_unity_catalog.names import (
     slug_domain_id,
     stable_uuid,
     synonyms_of,
+    uc_ident,
 )
 from ossie_unity_catalog.options import ConvertOptions
 
@@ -203,7 +205,7 @@ def _semantic_pages(
                 body=_body(field, f"Field {dataset_name}.{field['name']}"),
                 synonyms=synonyms_of(field),
                 table=table,
-                column=str(field["name"]),
+                column=uc_ident(str(field["name"])),
             )
         for metric in dataset.get("metrics") or []:
             _property_page(
@@ -313,6 +315,8 @@ def _ontology_pages(
     } | BUILTIN_ENTITIES
 
     mapping_tables = _mapping_tables(mapping, catalog_payload)
+    mapping_columns = _mapping_columns(mapping, catalog_payload)
+    rule_counts: dict[str, int] = {}
 
     for name, concept in concepts.items():
         if concept.get("type") != "EntityType":
@@ -396,6 +400,8 @@ def _ontology_pages(
                 snippets=snippets,
                 index=index,
                 mapping_tables=mapping_tables,
+                mapping_columns=mapping_columns,
+                rule_counts=rule_counts,
                 result=result,
             )
         for constraint in concept.get("requires") or []:
@@ -407,6 +413,7 @@ def _ontology_pages(
                 snippets,
                 f"{name} constraint",
                 str(constraint),
+                rule_counts,
             )
 
     for constraint in ontology.get("requires") or []:
@@ -418,6 +425,7 @@ def _ontology_pages(
             snippets,
             f"{ontology['name']} constraint",
             str(constraint),
+            rule_counts,
         )
 
 
@@ -436,6 +444,8 @@ def _ontology_relationship(
     snippets: list[dict[str, Any]],
     index: dict[str, str],
     mapping_tables: Mapping[str, str],
+    mapping_columns: Mapping[tuple[str, str], str | None],
+    rule_counts: dict[str, int],
     result: Result[Any],
 ) -> None:
     roles = list(relationship.get("roles") or [])
@@ -450,6 +460,7 @@ def _ontology_relationship(
             snippets,
             f"{owner}.{rel_name}",
             _verbalize(relationship) or f"Unary relationship {owner}.{rel_name}",
+            rule_counts,
         )
         return
     target = str(roles[-1].get("concept"))
@@ -463,7 +474,7 @@ def _ontology_relationship(
     if target in value_types or _is_value_type(target, concepts):
         datatype = _value_datatype(target, concepts)
         table = mapping_tables.get(owner)
-        column = _mapping_column(mapping_tables, owner, rel_name)
+        column = _mapping_column(mapping_tables, mapping_columns, owner, rel_name)
         _property_page(
             domain,
             state,
@@ -584,8 +595,14 @@ def _rule_page(
     snippets: list[dict[str, Any]],
     title: str,
     text: str,
+    rule_counts: dict[str, int],
 ) -> None:
-    display = page_display_name(title)
+    # Several rules can share an owner, so number repeats to keep page and
+    # snippet IDs distinct. The first rule keeps the plain title.
+    occurrence = rule_counts.get(title, 0) + 1
+    rule_counts[title] = occurrence
+    key = title if occurrence == 1 else f"{title} {occurrence}"
+    display = page_display_name(key)
     page_id = _page_id(domain, "DEFAULT", "", display)
     page = {
         "name": f"pages/{page_id}",
@@ -596,8 +613,8 @@ def _rule_page(
         "page_type": "DEFAULT",
         "state": state,
     }
-    _add_page(pages, index, f"rule:{title}", page)
-    _snippet(snippets, f"rule:{title}", display, text, [], [])
+    _add_page(pages, index, f"rule:{key}", page)
+    _snippet(snippets, f"rule:{key}", display, text, [], [])
 
 
 def _link(page: str, category: str, asset_type: str, asset_id: str) -> dict[str, Any]:
@@ -629,7 +646,7 @@ def _snippet(
         "external_id": external_id[:512],
         "snippet": {
             "display_name": page_display_name(title),
-            "body": body[:32768],
+            "body": clip_utf8_bytes(body, SNIPPET_BODY_BYTES),
         },
     }
     if synonyms:
@@ -637,6 +654,17 @@ def _snippet(
     if links:
         item["snippet"]["asset_links"] = links
     snippets.append(item)
+
+
+SNIPPET_BODY_BYTES = 32768
+
+
+def clip_utf8_bytes(text: str, limit: int) -> str:
+    """Clip text to at most limit UTF-8 bytes without splitting a character."""
+    encoded = text.encode("utf-8")
+    if len(encoded) <= limit:
+        return text
+    return encoded[:limit].decode("utf-8", errors="ignore")
 
 
 def _body(owner: Mapping[str, Any], heading: str) -> str:
@@ -776,11 +804,120 @@ def _expression_dataset(node: Any) -> str | None:
     return None
 
 
-def _mapping_column(
-    mapping_tables: Mapping[str, str], concept: str, relationship: str
+def _mapping_columns(
+    mapping: Mapping[str, Any] | None, catalog_payload: Mapping[str, Any]
+) -> dict[tuple[str, str], str | None]:
+    """Map (concept, relationship) to the Unity Catalog column it is grounded to.
+
+    A value of None marks a relationship whose mapping is not a single column of
+    the mapped table, so the property is left without column grounding.
+    """
+    columns: dict[tuple[str, str], str | None] = {}
+    if not mapping:
+        return columns
+    dataset_tables = catalog_payload.get("dataset_tables") or {}
+    table_columns = _table_columns(catalog_payload)
+
+    def record(concept: str, relationship: Any, expression: Any) -> None:
+        if not relationship:
+            return
+        key = (concept, str(relationship))
+        resolved = _resolve_column(expression, dataset_tables, table_columns)
+        if key in columns and columns[key] != resolved:
+            # Conflicting mappings cannot be grounded to one column.
+            columns[key] = None
+        else:
+            columns[key] = resolved
+
+    def walk_object(concept: str, node: Any) -> None:
+        if not isinstance(node, Mapping):
+            return
+        for referent in node.get("referent_mappings") or []:
+            if not isinstance(referent, Mapping):
+                continue
+            if "expression" in referent:
+                record(concept, referent.get("relationship"), referent.get("expression"))
+            elif referent.get("referent_mappings") is not None:
+                walk_object(concept, referent)
+
+    def walk_children(concept: str, node: Any) -> None:
+        if not isinstance(node, Mapping):
+            return
+        for link in node.get("link_mappings") or []:
+            if not isinstance(link, Mapping):
+                continue
+            walk_children(concept, link.get("object_mapping"))
+            for child in link.get("children") or []:
+                if not isinstance(child, Mapping):
+                    continue
+                target = child.get("object_mapping") or {}
+                if not isinstance(target, Mapping):
+                    continue
+                if "expression" in target:
+                    record(concept, child.get("relationship"), target.get("expression"))
+                walk_children(concept, target)
+
+    for concept_mapping in mapping.get("concept_mappings") or []:
+        if not isinstance(concept_mapping, Mapping) or not concept_mapping.get("concept"):
+            continue
+        concept = str(concept_mapping["concept"])
+        for node in concept_mapping.get("object_mappings") or []:
+            walk_object(concept, node)
+        walk_object(concept, concept_mapping)
+        walk_children(concept, concept_mapping)
+    return columns
+
+
+def _table_columns(catalog_payload: Mapping[str, Any]) -> dict[str, set[str]]:
+    columns: dict[str, set[str]] = {}
+    for table in catalog_payload.get("tables") or []:
+        if not isinstance(table, Mapping) or table.get("table_type") == "METRIC_VIEW":
+            continue
+        full = f"{table.get('catalog_name')}.{table.get('schema_name')}.{table.get('name')}"
+        columns[full] = {
+            str(column["name"]) for column in table.get("columns") or [] if "name" in column
+        }
+    return columns
+
+
+_IDENT = r'(?:`[^`]+`|"[^"]+"|[\w$]+)'
+_SIMPLE_COLUMN = re.compile(
+    r"^\s*(?P<dataset>" + _IDENT + r")\s*\.\s*(?P<column>" + _IDENT + r")\s*(?:WHERE\b.*)?$",
+    re.IGNORECASE | re.DOTALL,
+)
+
+
+def _resolve_column(
+    expression: Any,
+    dataset_tables: Mapping[str, str],
+    table_columns: Mapping[str, set[str]],
 ) -> str | None:
-    # Column names are filled later from the semantic field of the same name when present.
-    dataset = mapping_tables.get(f"column:{concept}")
-    if dataset:
-        return relationship
-    return None
+    if not isinstance(expression, str):
+        return None
+    match = _SIMPLE_COLUMN.match(expression)
+    if not match:
+        return None
+    dataset = match.group("dataset").strip('`"')
+    column = match.group("column").strip('`"')
+    table = dataset_tables.get(dataset)
+    if table is None:
+        return None
+    try:
+        normalized = uc_ident(column)
+    except ConversionError:
+        return None
+    known = table_columns.get(table)
+    if known is not None and normalized not in known:
+        return None
+    return normalized
+
+
+def _mapping_column(
+    mapping_tables: Mapping[str, str],
+    mapping_columns: Mapping[tuple[str, str], str | None],
+    concept: str,
+    relationship: str,
+) -> str | None:
+    if not mapping_tables.get(f"column:{concept}"):
+        return None
+    return mapping_columns.get((concept, relationship))
