@@ -25,8 +25,9 @@ layout are documented in [`../README.md`](../README.md).
 
 ## Behavior shared with the Python port
 
-Metric views read each dataset `source` directly. The source tables are
-assumed to already exist in Unity Catalog. `--include-dataset-tables` is off
+Metric views read each dataset `source` directly. A string source or a
+`kind: table` source is accepted; other source kinds are rejected. The source
+tables are assumed to already exist in Unity Catalog. `--include-dataset-tables` is off
 by default and stubs `EXTERNAL` tables only when those sources do not exist
 yet, such as in a sandbox, a demo, or an offline round trip.
 

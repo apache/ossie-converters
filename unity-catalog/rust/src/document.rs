@@ -20,6 +20,7 @@ use std::path::Path;
 use serde_json::Value;
 
 use crate::error::ConversionError;
+use crate::names::source_text;
 
 #[derive(Debug, Clone)]
 pub struct OssieDocument {
@@ -99,16 +100,17 @@ fn require_semantic_model(data: &Value) -> Result<(), ConversionError> {
         if name.is_empty() {
             return Err(ConversionError("each dataset needs a name".into()));
         }
-        if dataset
-            .get("source")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .is_empty()
-        {
+        let Some(source) = dataset.get("source") else {
+            return Err(ConversionError(format!(
+                "dataset {name:?} is missing source"
+            )));
+        };
+        if source.as_str().is_some_and(|text| text.trim().is_empty()) || source.is_null() {
             return Err(ConversionError(format!(
                 "dataset {name:?} is missing source"
             )));
         }
+        source_text(source)?;
     }
     Ok(())
 }

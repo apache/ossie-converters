@@ -53,7 +53,7 @@ offline bundle  or  REST deploy
 | Ossie | Unity Catalog OSS | Notes |
 |---|---|---|
 | Semantic model | Catalog + schema | Model name and version stay on catalog properties. Relationships stay on `ossie.relationships`. |
-| Dataset | Metric view source | The metric view reads the dataset `source` directly. An `EXTERNAL` table is created only with `--include-dataset-tables`. A SQL `source` becomes a `VIEW`. |
+| Dataset | Metric view source | The metric view reads the dataset `source` directly. A string source or a `kind: table` source is accepted; other source kinds are rejected. An `EXTERNAL` table is created only with `--include-dataset-tables`. A SQL `source` becomes a `VIEW`. |
 | Field | Metric-view dimension | Spark `version: "0.1"` members contain only `name` and `expr`. Descriptions stay on the metric-view columns. `display_name` and `extended_metadata` stay on the `ossie.fields` records and round-trip. |
 | Dataset metric | Metric view measure | Metric-view YAML uses Unity Catalog OSS / Spark `version: "0.1"`. |
 | Model metric | Model metric view | The view source and `view_dependencies` come from the datasets named in the metric expressions. |

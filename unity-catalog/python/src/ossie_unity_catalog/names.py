@@ -52,6 +52,41 @@ def uc_ident(name: str) -> str:
     return ident
 
 
+def source_text(source: Any) -> str:
+    """Return a string source. A table-source object becomes a dotted name."""
+    if isinstance(source, str):
+        if not source.strip():
+            raise ConversionError("dataset source is empty")
+        return source
+    if isinstance(source, Mapping):
+        kind = source.get("kind")
+        if kind != "table":
+            raise ConversionError(
+                f"dataset source kind {kind!r} is not supported; "
+                "write the source as a string or a table source"
+            )
+        identifier = source.get("identifier")
+        if not isinstance(identifier, list) or not identifier:
+            raise ConversionError("table source needs a non-empty identifier list")
+        parts: list[str] = []
+        for part in identifier:
+            if not isinstance(part, str) or not part:
+                raise ConversionError("table source identifier parts must be non-empty strings")
+            parts.append(_quote_source_part(part))
+        return ".".join(parts)
+    raise ConversionError("dataset source must be a string or a table source object")
+
+
+def _quote_source_part(part: str) -> str:
+    if not any(char in part for char in '."`') and " " not in part:
+        return part
+    if '"' not in part:
+        return f'"{part}"'
+    if "`" not in part:
+        return f"`{part}`"
+    raise ConversionError(f"table source identifier part {part!r} cannot be quoted")
+
+
 def split_source(source: str) -> list[str]:
     """Split a dotted source name. A SQL query is returned as a single part."""
     text = source.strip()

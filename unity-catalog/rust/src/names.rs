@@ -45,6 +45,61 @@ pub fn uc_ident(name: &str) -> Result<String, ConversionError> {
     Ok(ident)
 }
 
+pub fn source_text(source: &Value) -> Result<String, ConversionError> {
+    if let Some(text) = source.as_str() {
+        if text.trim().is_empty() {
+            return Err(ConversionError("dataset source is empty".into()));
+        }
+        return Ok(text.to_string());
+    }
+    let Some(object) = source.as_object() else {
+        return Err(ConversionError(
+            "dataset source must be a string or a table source object".into(),
+        ));
+    };
+    let kind = object.get("kind").and_then(Value::as_str).unwrap_or("");
+    if kind != "table" {
+        return Err(ConversionError(format!(
+            "dataset source kind {kind:?} is not supported; write the source as a string or a table source"
+        )));
+    }
+    let Some(identifier) = object.get("identifier").and_then(Value::as_array) else {
+        return Err(ConversionError(
+            "table source needs a non-empty identifier list".into(),
+        ));
+    };
+    if identifier.is_empty() {
+        return Err(ConversionError(
+            "table source needs a non-empty identifier list".into(),
+        ));
+    }
+    let mut parts = Vec::new();
+    for part in identifier {
+        let Some(text) = part.as_str().filter(|value| !value.is_empty()) else {
+            return Err(ConversionError(
+                "table source identifier parts must be non-empty strings".into(),
+            ));
+        };
+        parts.push(quote_source_part(text)?);
+    }
+    Ok(parts.join("."))
+}
+
+fn quote_source_part(part: &str) -> Result<String, ConversionError> {
+    if !part.contains(['.', '"', '`', ' ']) {
+        return Ok(part.to_string());
+    }
+    if !part.contains('"') {
+        return Ok(format!("\"{part}\""));
+    }
+    if !part.contains('`') {
+        return Ok(format!("`{part}`"));
+    }
+    Err(ConversionError(format!(
+        "table source identifier part {part:?} cannot be quoted"
+    )))
+}
+
 fn split_source_parts(source: &str) -> Vec<String> {
     let mut parts = Vec::new();
     let mut current = String::new();
