@@ -34,7 +34,7 @@ from ossie_unity_catalog.errors import (
 )
 from ossie_unity_catalog.options import ConvertOptions
 
-SOURCE_MODES = ("governed", "unpacked")
+SOURCE_MODES = ("governed", "bypass-metric-view-governance")
 DEFAULT_SOURCE_MODE = "governed"
 
 __all__ = [

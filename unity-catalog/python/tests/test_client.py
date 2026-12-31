@@ -18,6 +18,7 @@
 """Deploy and MCP helpers against an in-memory transport."""
 
 import json
+from pathlib import Path
 from urllib.parse import urlparse
 
 import pytest
@@ -291,50 +292,44 @@ def test_include_dataset_tables_deploy_resolves_stub_dependencies(request, fixtu
     assert created["tables"]
 
 
-def _join_aliases(joins: list[dict], aliases: set[str]) -> None:
-    for join in joins:
-        aliases.add(join["name"])
-        _join_aliases(join.get("joins") or [], aliases)
-
-
-def test_retail_model_metrics_joins_cover_measure_aliases(retail_model):
-    bundle = convert_ossie_to_unity_catalog(retail_model).value
+def test_retail_cross_dataset_model_metrics_are_unsupported(retail_model):
+    result = convert_ossie_to_unity_catalog(retail_model)
+    bundle = result.value
     view = next(item for item in bundle["metric_views"] if item["name"] == "retail_model_metrics")
-    aliases = {"source", "customers"}
-    _join_aliases(view["yaml"].get("joins") or [], aliases)
-    assert {"orders", "returns"} <= aliases
-    for measure in view["yaml"]["measures"]:
-        for token in measure["expr"].replace("(", " ").replace(")", " ").replace(",", " ").split():
-            if "." in token:
-                alias = token.split(".", 1)[0]
-                if alias.isidentifier():
-                    assert alias in aliases, measure
-    restored = convert_unity_catalog_to_ossie(bundle, source_mode="unpacked").value
+    assert view["yaml"]["version"] == "0.1"
+    assert "joins" not in view["yaml"]
+    assert view["yaml"]["source"] == "retail.orders"
+    measure_names = {measure["name"] for measure in view["yaml"]["measures"]}
+    assert "revenue_per_customer" not in measure_names
+    assert "order_less_return" not in measure_names
+    assert any(warning.code == "CROSS_DATASET_METRIC" for warning in result.warnings)
+    restored = convert_unity_catalog_to_ossie(
+        bundle, source_mode="bypass-metric-view-governance"
+    ).value
     metric = next(item for item in restored["metrics"] if item["name"] == "revenue_per_customer")
     assert "orders.amount" in metric["expression"]["sql"]
-
-
-def test_retail_model_metrics_resolve_on_sqlite(retail_model):
-    import sqlite3
-
-    bundle = convert_ossie_to_unity_catalog(retail_model).value
-    view = next(item for item in bundle["metric_views"] if item["name"] == "retail_model_metrics")
-    connection = sqlite3.connect(":memory:")
-    connection.executescript(
-        """
-        CREATE TABLE customers (customer_id TEXT, region TEXT);
-        CREATE TABLE orders (order_id TEXT, customer_id TEXT, amount INTEGER);
-        CREATE TABLE returns (return_id TEXT, customer_id TEXT, amount INTEGER);
-        INSERT INTO customers VALUES ('c1', 'EAST'), ('c2', 'WEST');
-        INSERT INTO orders VALUES ('o1', 'c1', 10), ('o2', 'c1', 5);
-        INSERT INTO returns VALUES ('r1', 'c1', 2);
-        """
+    governed = convert_unity_catalog_to_ossie(bundle, source_mode="governed").value
+    assert "metrics" not in governed
+    model_view = next(
+        dataset for dataset in governed["datasets"] if dataset["name"] == "retail_model_metrics"
     )
-    joins = []
-    for join in view["yaml"].get("joins") or []:
-        on_clause = join["on"].replace("source.", "customers.")
-        joins.append(f"LEFT JOIN {join['name']} AS {join['name']} ON {on_clause}")
-    sql_from = "customers AS customers " + " ".join(joins)
-    for measure in view["yaml"]["measures"]:
-        expr = measure["expr"].replace("source.", "customers.")
-        connection.execute(f"SELECT {expr} FROM {sql_from}").fetchone()
+    assert model_view["source"] == "ossie.retail_model.retail_model_metrics"
+
+
+def test_bypass_mode_always_warns(retail_model):
+    bundle = convert_ossie_to_unity_catalog(retail_model).value
+    result = convert_unity_catalog_to_ossie(bundle, source_mode="bypass-metric-view-governance")
+    assert any(warning.code == "BYPASS_METRIC_VIEW_GOVERNANCE" for warning in result.warnings)
+
+
+def test_spark_tutorial_metric_view_imports_without_ossie_properties():
+    fixture = (
+        Path(__file__).resolve().parents[2] / "fixtures" / "inputs" / "spark_tutorial_metric_view"
+    )
+    governed = convert_unity_catalog_to_ossie(fixture).value
+    assert governed["datasets"][0]["source"] == "unity.shop.orders_metrics"
+    measure = governed["datasets"][0]["metrics"][1]
+    assert measure["expression"]["nonportable_dialects"][0]["dialect"] == "SPARK"
+    bypass = convert_unity_catalog_to_ossie(fixture, source_mode="bypass-metric-view-governance")
+    assert bypass.value["datasets"][0]["source"] == "unity.shop.orders"
+    assert any(warning.code == "BYPASS_METRIC_VIEW_GOVERNANCE" for warning in bypass.warnings)

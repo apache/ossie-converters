@@ -45,21 +45,23 @@ def test_round_trips_validate_against_the_pinned_ossie_spec(tmp_path: Path):
     failures = []
     for path in documents:
         bundle = convert_ossie_to_unity_catalog(path).value
-        for mode in ("governed", "unpacked"):
+        for mode in ("governed", "bypass-metric-view-governance"):
             restored = convert_unity_catalog_to_ossie(bundle, source_mode=mode).value
             output = tmp_path / f"{mode}-{path.name}"
             output.write_text(dump_yaml(restored), encoding="utf-8")
             problem = _validate(output)
             if problem:
                 failures.append(f"{path.relative_to(REPO)} [{mode}]: {problem}")
-            if mode == "unpacked":
-                lossless = _unpacked_lossless(path, restored)
+            if mode == "bypass-metric-view-governance":
+                lossless = _bypass_lossless(path, restored)
                 if lossless:
-                    failures.append(f"{path.relative_to(REPO)} [unpacked]: {lossless}")
+                    failures.append(
+                        f"{path.relative_to(REPO)} [bypass-metric-view-governance]: {lossless}"
+                    )
     assert not failures, "\n".join(failures)
 
 
-def _unpacked_lossless(path: Path, restored: dict) -> str | None:
+def _bypass_lossless(path: Path, restored: dict) -> str | None:
     fixtures = REPO / "unity-catalog" / "fixtures" / "inputs"
     if path.parent != fixtures:
         return None
@@ -67,11 +69,11 @@ def _unpacked_lossless(path: Path, restored: dict) -> str | None:
     original_datasets = {dataset["name"]: dataset for dataset in original.get("datasets") or []}
     restored_datasets = {dataset["name"]: dataset for dataset in restored.get("datasets") or []}
     if set(original_datasets) != set(restored_datasets):
-        return "unpacked reverse changed dataset names"
+        return "bypass reverse changed dataset names"
     for name, dataset in original_datasets.items():
         restored_dataset = restored_datasets[name]
         if restored_dataset.get("source") != dataset.get("source"):
-            return f"unpacked reverse changed source of {name}"
+            return f"bypass reverse changed source of {name}"
         original_fields = {
             field["name"]: (field.get("expression") or {}).get("sql")
             for field in dataset.get("fields") or []
@@ -81,7 +83,7 @@ def _unpacked_lossless(path: Path, restored: dict) -> str | None:
             for field in restored_dataset.get("fields") or []
         }
         if original_fields != restored_fields:
-            return f"unpacked reverse changed field expressions of {name}"
+            return f"bypass reverse changed field expressions of {name}"
         original_metrics = {
             metric["name"]: (metric.get("expression") or {}).get("sql")
             for metric in dataset.get("metrics") or []
@@ -91,7 +93,7 @@ def _unpacked_lossless(path: Path, restored: dict) -> str | None:
             for metric in restored_dataset.get("metrics") or []
         }
         if original_metrics != restored_metrics:
-            return f"unpacked reverse changed metric expressions of {name}"
+            return f"bypass reverse changed metric expressions of {name}"
     return None
 
 

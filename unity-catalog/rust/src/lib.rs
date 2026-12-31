@@ -35,5 +35,5 @@ pub use convert::{
     convert_unity_catalog_to_ossie_text, convert_unity_catalog_to_ossie_value,
 };
 pub use options::ConvertOptions;
-pub use reverse::{parse_source_mode, DEFAULT_SOURCE_MODE, SOURCE_MODES};
+pub use reverse::{parse_source_mode, BYPASS_SOURCE_MODE, DEFAULT_SOURCE_MODE, SOURCE_MODES};
 pub use validate::validate_bundle;

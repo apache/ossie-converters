@@ -79,7 +79,8 @@ fn calculated_field_sql_survives_reverse() {
     let (bundle, _) = convert_ossie_to_unity_catalog(&input, &storage()).unwrap();
     let out = dir.join("bundle");
     ossie_unity_catalog::bundle::write_bundle(&bundle, &out).unwrap();
-    let (restored, _) = convert_unity_catalog_to_ossie(&out, "unpacked").unwrap();
+    let (restored, _) =
+        convert_unity_catalog_to_ossie(&out, "bypass-metric-view-governance").unwrap();
     let fields: BTreeMap<String, String> = restored["datasets"][0]["fields"]
         .as_array()
         .unwrap()
@@ -429,22 +430,12 @@ fn assert_stub_dependencies_match(bundle: &Value) {
                 view["name"]
             );
         }
-        if let Some(joins) = view["yaml"].get("joins").and_then(Value::as_array) {
-            assert_join_sources_are_stubs(joins, &stubs);
-        }
-    }
-}
-
-fn assert_join_sources_are_stubs(joins: &[Value], stubs: &BTreeMap<String, String>) {
-    for join in joins {
-        let source = join["source"].as_str().unwrap();
         assert!(
-            stubs.values().any(|name| name == source),
-            "join source {source} is not a stub table"
+            view["yaml"].get("joins").is_none(),
+            "{} emitted joins, which Spark 4.2 rejects",
+            view["name"]
         );
-        if let Some(nested) = join.get("joins").and_then(Value::as_array) {
-            assert_join_sources_are_stubs(nested, stubs);
-        }
+        assert_eq!(view["yaml"]["version"], "0.1");
     }
 }
 
@@ -598,43 +589,9 @@ fn stub_deploy_rolls_back_created_tables_in_reverse_when_a_metric_view_fails() {
     );
 }
 
-fn join_aliases(joins: &[Value], names: &mut BTreeMap<String, ()>) {
-    for join in joins {
-        if let Some(name) = join["name"].as_str() {
-            names.insert(name.to_string(), ());
-        }
-        if let Some(nested) = join.get("joins").and_then(Value::as_array) {
-            join_aliases(nested, names);
-        }
-    }
-}
-
-fn measure_aliases(expr: &str) -> Vec<String> {
-    let mut aliases = Vec::new();
-    let chars: Vec<char> = expr.chars().collect();
-    let mut index = 0;
-    while index < chars.len() {
-        if chars[index].is_ascii_alphabetic() || chars[index] == '_' {
-            let start = index;
-            index += 1;
-            while index < chars.len()
-                && (chars[index].is_ascii_alphanumeric() || chars[index] == '_')
-            {
-                index += 1;
-            }
-            if index < chars.len() && chars[index] == '.' {
-                aliases.push(chars[start..index].iter().collect());
-            }
-        } else {
-            index += 1;
-        }
-    }
-    aliases
-}
-
 #[test]
-fn model_metric_view_joins_cover_cross_dataset_measure_aliases() {
-    let (bundle, _) = convert_ossie_to_unity_catalog(
+fn cross_dataset_model_metrics_are_reported_unsupported() {
+    let (bundle, warnings) = convert_ossie_to_unity_catalog(
         &fixtures().join("retail_model.ossie.yaml"),
         &ConvertOptions::default(),
     )
@@ -645,38 +602,26 @@ fn model_metric_view_joins_cover_cross_dataset_measure_aliases() {
         .iter()
         .find(|view| view["name"] == "retail_model_metrics")
         .unwrap();
-    assert_eq!(view["yaml"]["source"], "retail.customers");
-    let joins = view["yaml"]["joins"].as_array().expect("model joins");
-    let mut aliases = BTreeMap::new();
-    aliases.insert("source".into(), ());
-    aliases.insert("customers".into(), ());
-    join_aliases(joins, &mut aliases);
-    assert!(aliases.contains_key("orders"), "{joins:?}");
-    assert!(aliases.contains_key("returns"), "{joins:?}");
-    for measure in view["yaml"]["measures"].as_array().unwrap() {
-        let expr = measure["expr"].as_str().unwrap();
-        for alias in measure_aliases(expr) {
-            assert!(
-                aliases.contains_key(&alias),
-                "measure {} references {alias}, which is not the source or a join",
-                measure["name"]
-            );
-        }
-    }
-    let orders = joins
+    assert_eq!(view["yaml"]["version"], "0.1");
+    assert!(view["yaml"].get("joins").is_none());
+    assert_eq!(view["yaml"]["source"], "retail.orders");
+    let measures = view["yaml"]["measures"].as_array().unwrap();
+    assert!(measures
         .iter()
-        .find(|join| join["name"] == "orders")
-        .expect("orders join");
-    assert_eq!(orders["source"], "retail.orders");
-    assert_eq!(orders["on"], "source.customer_id = orders.customer_id");
-    assert_eq!(orders["cardinality"], "one_to_many");
+        .all(|measure| measure["name"] != "revenue_per_customer"));
+    assert!(measures
+        .iter()
+        .all(|measure| measure["name"] != "order_less_return"));
+    assert!(warnings.0.iter().any(|warning| {
+        warning.code == "CROSS_DATASET_METRIC" && warning.path.contains("revenue_per_customer")
+    }));
     let restored = convert_unity_catalog_to_ossie(
         &{
-            let dir = temp("model-joins");
+            let dir = temp("model-metrics");
             ossie_unity_catalog::bundle::write_bundle(&bundle, &dir).unwrap();
             dir
         },
-        "unpacked",
+        "bypass-metric-view-governance",
     )
     .unwrap()
     .0;
@@ -688,6 +633,27 @@ fn model_metric_view_joins_cover_cross_dataset_measure_aliases() {
                 .as_str()
                 .unwrap()
                 .contains("orders.amount")));
+    let governed = convert_unity_catalog_to_ossie(
+        &{
+            let dir = temp("model-metrics-governed");
+            ossie_unity_catalog::bundle::write_bundle(&bundle, &dir).unwrap();
+            dir
+        },
+        "governed",
+    )
+    .unwrap()
+    .0;
+    assert!(governed.get("metrics").is_none());
+    let model_view = governed["datasets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|dataset| dataset["name"] == "retail_model_metrics")
+        .expect("governed model metric view dataset");
+    assert_eq!(
+        model_view["source"],
+        "ossie.retail_model.retail_model_metrics"
+    );
 }
 
 #[test]

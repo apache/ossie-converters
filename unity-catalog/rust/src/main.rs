@@ -58,7 +58,11 @@ enum Command {
         input: PathBuf,
         #[arg(short = 'o', long = "output")]
         output: PathBuf,
-        #[arg(long = "source-mode", default_value = "governed")]
+        #[arg(
+            long = "source-mode",
+            default_value = "governed",
+            help = "governed (default) or bypass-metric-view-governance"
+        )]
         source_mode: String,
     },
     Deploy {

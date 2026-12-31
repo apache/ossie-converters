@@ -43,24 +43,27 @@ yet, such as in a sandbox, a demo, or an offline round trip. That flag
 requires `--storage-location`, because Unity Catalog OSS `EXTERNAL` tables
 need `storage_location`. When stubs are emitted, metric-view `source` and
 `view_dependencies` use the stub `catalog.schema.table` names. Model-scoped
-metric views emit `joins` for cross-dataset measures. Metric-view columns
-keep the Ossie field or metric datatype when it is known, and
-`view_dependencies` uses three-part `catalog.schema.table` names.
+metric views stay on Spark `version: "0.1"` and do not emit `joins`.
+Cross-dataset model metrics are omitted with `CROSS_DATASET_METRIC`.
+Metric-view columns keep the Ossie field or metric datatype when it is known,
+and `view_dependencies` uses three-part `catalog.schema.table` names.
 
 Metric-view `version: "0.1"` members contain only `name` and `expr`. Export
-uses portable SQL or a Spark-runnable dialect (`DATABRICKS`, `ANSI_SQL`) and
-warns when it omits any other dialect. Import restores those dialects under
-`nonportable_dialects`. Field names that normalize to the same Unity Catalog
-column are rejected. Composite keys are stored as structured data so names
-containing `=` or `,` round-trip. Field `display_name` and `extended_metadata`
-round-trip through the `ossie.fields` records. A field with no description
-stays without a description. `from-unity-catalog --source-mode governed` is
-the default and reads the metric view itself. `--source-mode unpacked`
-restores underlying tables and wraps a dataset metric-view `filter` as a
-`SELECT * ... WHERE` dataset source, with a warning that the SQL was
-rewritten. Conversion targets Unity Catalog OSS `v0.8.0` catalogs, schemas,
-tables, and metric views. `/knowledge` conversion will follow once Unity
-Catalog releases those APIs.
+uses portable SQL or a Spark-runnable dialect (`SPARK`, `ANSI_SQL`) and
+warns when it omits any other dialect, including `DATABRICKS`. Import restores
+those dialects under `nonportable_dialects` and writes `MEASURE()` as `SPARK`.
+Field names that normalize to the same Unity Catalog column are rejected.
+Composite keys are stored as structured data so names containing `=` or `,`
+round-trip. Field `display_name` and `extended_metadata` round-trip through
+the `ossie.fields` records. A field with no description stays without a
+description. `from-unity-catalog --source-mode governed` is the default and
+reads the metric view itself, including model-scoped views and Spark metric
+views that have no `ossie.*` properties. `--source-mode
+bypass-metric-view-governance` restores underlying tables, always warns, and
+wraps a dataset metric-view `filter` as a `SELECT * ... WHERE` dataset source.
+Conversion targets Unity Catalog OSS `v0.8.0` catalogs, schemas, tables, and
+metric views. `/knowledge` conversion will follow once Unity Catalog releases
+those APIs.
 
 Export validates `CreateCatalog`, `CreateSchema`, and `CreateTable` payloads
 against the vendored Unity Catalog OSS `v0.8.0` OpenAPI document in

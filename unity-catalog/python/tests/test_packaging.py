@@ -34,7 +34,7 @@ def test_public_api():
     assert callable(package.convert_ossie_to_unity_catalog)
     assert callable(package.convert_unity_catalog_to_ossie)
     assert callable(package.deploy_bundle)
-    assert package.SOURCE_MODES == ("governed", "unpacked")
+    assert package.SOURCE_MODES == ("governed", "bypass-metric-view-governance")
     assert package.DEFAULT_SOURCE_MODE == "governed"
 
 

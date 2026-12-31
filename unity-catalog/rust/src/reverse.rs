@@ -23,8 +23,9 @@ use crate::error::{ConversionError, Warnings};
 use crate::names::looks_like_sql;
 
 pub const DEFAULT_SOURCE_MODE: &str = "governed";
-pub const SOURCE_MODES: [&str; 2] = ["governed", "unpacked"];
-const MEASURE_DIALECT: &str = "DATABRICKS";
+pub const BYPASS_SOURCE_MODE: &str = "bypass-metric-view-governance";
+pub const SOURCE_MODES: [&str; 2] = ["governed", "bypass-metric-view-governance"];
+const MEASURE_DIALECT: &str = "SPARK";
 
 const SQL_WORDS: &[&str] = &[
     "ALL",
@@ -90,9 +91,9 @@ const SQL_WORDS: &[&str] = &[
 pub fn parse_source_mode(source_mode: &str) -> Result<&'static str, ConversionError> {
     match source_mode.trim().to_ascii_lowercase().as_str() {
         "governed" => Ok("governed"),
-        "unpacked" => Ok("unpacked"),
+        "bypass-metric-view-governance" => Ok(BYPASS_SOURCE_MODE),
         other => Err(ConversionError(format!(
-            "source_mode must be one of governed, unpacked; got {other:?}"
+            "source_mode must be one of governed, bypass-metric-view-governance; got {other:?}"
         ))),
     }
 }
@@ -102,11 +103,65 @@ pub fn bundle_to_ossie(
     warnings: &mut Warnings,
     source_mode: &str,
 ) -> Result<Value, ConversionError> {
+    let mut normalized = bundle.clone();
+    normalize_metric_views(&mut normalized);
     Ok(semantic_from_bundle(
-        bundle,
+        &normalized,
         warnings,
         parse_source_mode(source_mode)?,
     ))
+}
+
+fn normalize_metric_views(bundle: &mut Value) {
+    let mut views = bundle
+        .get("metric_views")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let mut seen: BTreeSet<String> = views
+        .iter()
+        .filter_map(|view| {
+            view.get("name")
+                .and_then(Value::as_str)
+                .or_else(|| view.pointer("/table/name").and_then(Value::as_str))
+                .map(str::to_string)
+        })
+        .collect();
+    for table in bundle
+        .get("tables")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default()
+    {
+        if table.get("table_type").and_then(Value::as_str) != Some("METRIC_VIEW") {
+            continue;
+        }
+        let name = table
+            .get("name")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        if name.is_empty() || !seen.insert(name.clone()) {
+            continue;
+        }
+        let yaml = table
+            .get("view_definition")
+            .and_then(Value::as_str)
+            .and_then(|text| serde_yaml_ng::from_str::<Value>(text).ok())
+            .unwrap_or(Value::Null);
+        views.push(json!({
+            "name": name,
+            "full_name": format!(
+                "{}.{}.{}",
+                table.get("catalog_name").and_then(Value::as_str).unwrap_or(""),
+                table.get("schema_name").and_then(Value::as_str).unwrap_or(""),
+                name
+            ),
+            "yaml": yaml,
+            "table": table,
+        }));
+    }
+    bundle["metric_views"] = json!(views);
 }
 
 fn dataset_tables(bundle: &Value) -> Vec<Value> {
@@ -129,10 +184,17 @@ fn semantic_from_bundle(bundle: &Value, warnings: &mut Warnings, source_mode: &s
         .pointer("/properties/ossie.model")
         .and_then(Value::as_str)
         .unwrap_or("unity_catalog_model");
+    if source_mode == BYPASS_SOURCE_MODE {
+        warnings.warn(
+            "BYPASS_METRIC_VIEW_GOVERNANCE",
+            "bypass-metric-view-governance queries underlying sources directly and can expose columns the metric view omitted",
+            "",
+        );
+    }
     let datasets = if source_mode == "governed" {
         governed_datasets(bundle, warnings)
     } else {
-        unpacked_datasets(bundle, warnings)
+        bypass_datasets(bundle, warnings)
     };
     if datasets.is_empty() {
         warnings.warn("NO_TABLES", "bundle has no Ossie dataset tables", "");
@@ -154,10 +216,17 @@ fn semantic_from_bundle(bundle: &Value, warnings: &mut Warnings, source_mode: &s
             dataset_names.contains(origin) && dataset_names.contains(destination)
         })
         .collect();
-    if source_mode == "unpacked" {
+    if source_mode == BYPASS_SOURCE_MODE {
         warn_model_metric_view_filters(bundle, warnings);
     }
-    let model_metrics = model_metrics(bundle);
+    // Bypass mode round-trips the original Ossie document from ossie.*
+    // properties. Governed mode imports the current metric-view definition,
+    // including model-scoped views, so filters stay on the governed source.
+    let model_metrics = if source_mode == "governed" {
+        Vec::new()
+    } else {
+        model_metrics(bundle)
+    };
     let mut document = json!({
         "version": "0.3.0.dev0",
         "name": model_name,
@@ -185,34 +254,22 @@ fn semantic_from_bundle(bundle: &Value, warnings: &mut Warnings, source_mode: &s
     document
 }
 
-fn unpacked_datasets(bundle: &Value, warnings: &mut Warnings) -> Vec<Value> {
+fn bypass_datasets(bundle: &Value, warnings: &mut Warnings) -> Vec<Value> {
     let mut datasets = Vec::new();
     for table in dataset_sources(bundle) {
-        let dataset_name = table
-            .pointer("/properties/ossie.dataset")
-            .and_then(Value::as_str)
-            .unwrap_or("");
+        let dataset_name = dataset_name_of(&table);
         let records = json_list(table.pointer("/properties/ossie.fields"));
         let mut fields = Vec::new();
         if !records.is_empty() {
             for record in records {
                 fields.push(field_from_record(&record, false));
             }
+        } else if table.get("table_type").and_then(Value::as_str) == Some("METRIC_VIEW") {
+            fields.extend(fields_from_metric_view(bundle, dataset_name));
         } else {
             fields.extend(fields_from_columns(bundle, &table, dataset_name));
         }
-        let source = table
-            .pointer("/properties/ossie.source")
-            .and_then(Value::as_str)
-            .map(str::to_string)
-            .unwrap_or_else(|| {
-                format!(
-                    "{}.{}.{}",
-                    table["catalog_name"].as_str().unwrap_or(""),
-                    table["schema_name"].as_str().unwrap_or(""),
-                    table["name"].as_str().unwrap_or("")
-                )
-            });
+        let source = bypass_source(bundle, &table, dataset_name);
         let mut dataset = json!({
             "name": dataset_name,
             "source": source,
@@ -239,6 +296,59 @@ fn unpacked_datasets(bundle: &Value, warnings: &mut Warnings) -> Vec<Value> {
     datasets
 }
 
+fn bypass_source(bundle: &Value, table: &Value, dataset_name: &str) -> String {
+    if let Some(source) = table
+        .pointer("/properties/ossie.source")
+        .and_then(Value::as_str)
+        .filter(|value| !value.is_empty())
+    {
+        return source.to_string();
+    }
+    for view in bundle
+        .get("metric_views")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default()
+    {
+        if metric_view_kind(&view) == Some("model") {
+            continue;
+        }
+        if metric_view_dataset_name(&view) != dataset_name {
+            continue;
+        }
+        if let Some(source) = metric_view_yaml(&view)
+            .get("source")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+        {
+            return source.to_string();
+        }
+    }
+    format!(
+        "{}.{}.{}",
+        table["catalog_name"].as_str().unwrap_or(""),
+        table["schema_name"].as_str().unwrap_or(""),
+        table["name"].as_str().unwrap_or("")
+    )
+}
+
+fn fields_from_metric_view(bundle: &Value, dataset_name: &str) -> Vec<Value> {
+    let mut fields = Vec::new();
+    for (name, expr) in dataset_dimensions(bundle, dataset_name).into_values() {
+        fields.push(json!({"name": name, "expression": {"sql": expr}}));
+    }
+    fields
+}
+
+fn dataset_name_of(table: &Value) -> &str {
+    table
+        .pointer("/properties/ossie.dataset")
+        .and_then(Value::as_str)
+        .or_else(|| table.get("name").and_then(Value::as_str))
+        .unwrap_or("")
+}
+
 fn governed_datasets(bundle: &Value, warnings: &mut Warnings) -> Vec<Value> {
     let mut datasets = Vec::new();
     let mut seen = BTreeSet::new();
@@ -248,17 +358,14 @@ fn governed_datasets(bundle: &Value, warnings: &mut Warnings) -> Vec<Value> {
         .cloned()
         .unwrap_or_default()
     {
-        if view
-            .pointer("/table/properties/ossie.metric_view")
-            .and_then(Value::as_str)
-            != Some("dataset")
-        {
-            continue;
-        }
+        // Dataset views, model views, and plain Spark metric views without
+        // ossie.* properties all become governed datasets sourced from the
+        // metric view itself.
         let dataset_name = view
             .pointer("/table/properties/ossie.dataset")
             .and_then(Value::as_str)
             .or_else(|| view.pointer("/table/name").and_then(Value::as_str))
+            .or_else(|| view.get("name").and_then(Value::as_str))
             .unwrap_or("")
             .to_string();
         if dataset_name.is_empty() || !seen.insert(dataset_name.clone()) {
@@ -914,6 +1021,81 @@ fn drop_source_qualifiers(expression: &str) -> String {
     out
 }
 
+fn qualify_undeclared_source_columns(expression: &str, fields: &BTreeSet<String>) -> String {
+    let chars: Vec<char> = expression.chars().collect();
+    let length = chars.len();
+    let mut out = String::new();
+    let mut index = 0;
+    while index < length {
+        let ch = chars[index];
+        if ch == '\'' {
+            let start = index;
+            index += 1;
+            while index < length {
+                if chars[index] == '\'' {
+                    if index + 1 < length && chars[index + 1] == '\'' {
+                        index += 2;
+                        continue;
+                    }
+                    index += 1;
+                    break;
+                }
+                index += 1;
+            }
+            out.extend(chars[start..index].iter());
+            continue;
+        }
+        if ch.is_ascii_alphabetic() || ch == '_' {
+            let start = index;
+            index += 1;
+            while index < length && (chars[index].is_ascii_alphanumeric() || chars[index] == '_') {
+                index += 1;
+            }
+            let ident: String = chars[start..index].iter().collect();
+            let mut look = index;
+            while look < length && chars[look].is_whitespace() {
+                look += 1;
+            }
+            if look < length && chars[look] == '(' {
+                out.push_str(&ident);
+                continue;
+            }
+            if SQL_WORDS
+                .iter()
+                .any(|word| ident.eq_ignore_ascii_case(word))
+            {
+                out.push_str(&ident);
+                continue;
+            }
+            let mut prev = start;
+            if prev > 0 {
+                prev -= 1;
+                while prev > 0 && chars[prev].is_whitespace() {
+                    prev -= 1;
+                }
+            }
+            if start > 0 && chars[prev] == '.' {
+                out.push_str(&ident);
+                continue;
+            }
+            if look < length && chars[look] == '.' {
+                out.push_str(&ident);
+                continue;
+            }
+            if fields.iter().any(|name| name.eq_ignore_ascii_case(&ident)) {
+                out.push_str(&ident);
+            } else {
+                out.push_str("source.");
+                out.push_str(&ident);
+            }
+            continue;
+        }
+        out.push(ch);
+        index += 1;
+    }
+    out
+}
+
 fn is_simple_ident(name: &str) -> bool {
     let mut chars = name.chars();
     match chars.next() {
@@ -974,15 +1156,10 @@ fn dataset_metric_view_filter(bundle: &Value, dataset_name: &str) -> String {
         .cloned()
         .unwrap_or_default()
     {
-        if view
-            .pointer("/table/properties/ossie.dataset")
-            .and_then(Value::as_str)
-            != Some(dataset_name)
-            || view
-                .pointer("/table/properties/ossie.metric_view")
-                .and_then(Value::as_str)
-                != Some("dataset")
-        {
+        if metric_view_kind(&view) == Some("model") {
+            continue;
+        }
+        if metric_view_dataset_name(&view) != dataset_name {
             continue;
         }
         let predicate = metric_view_filter(&view);
@@ -1069,13 +1246,10 @@ fn dataset_dimensions(bundle: &Value, dataset_name: &str) -> BTreeMap<String, (S
         .cloned()
         .unwrap_or_default()
     {
-        let properties = view
-            .pointer("/table/properties")
-            .cloned()
-            .unwrap_or(Value::Null);
-        if properties.get("ossie.dataset").and_then(Value::as_str) != Some(dataset_name)
-            || properties.get("ossie.metric_view").and_then(Value::as_str) != Some("dataset")
-        {
+        if metric_view_kind(&view) == Some("model") {
+            continue;
+        }
+        if metric_view_dataset_name(&view) != dataset_name {
             continue;
         }
         let yaml_body = match view.get("yaml") {
@@ -1110,12 +1284,9 @@ fn dataset_sources(bundle: &Value) -> Vec<Value> {
     let tables = dataset_tables(bundle);
     let mut seen: BTreeSet<String> = tables
         .iter()
-        .filter_map(|table| {
-            table
-                .pointer("/properties/ossie.dataset")
-                .and_then(Value::as_str)
-                .map(str::to_string)
-        })
+        .map(dataset_name_of)
+        .filter(|name| !name.is_empty())
+        .map(str::to_string)
         .collect();
     let mut views = tables;
 
@@ -1125,22 +1296,30 @@ fn dataset_sources(bundle: &Value) -> Vec<Value> {
         .cloned()
         .unwrap_or_default()
     {
+        if metric_view_kind(&view) == Some("model") {
+            continue;
+        }
         let table = view.get("table").cloned().unwrap_or(Value::Null);
-        let name = table
-            .pointer("/properties/ossie.dataset")
-            .and_then(Value::as_str)
-            .unwrap_or("");
-        if table
-            .pointer("/properties/ossie.metric_view")
-            .and_then(Value::as_str)
-            == Some("dataset")
-            && !name.is_empty()
-            && seen.insert(name.to_string())
-        {
+        let name = metric_view_dataset_name(&view);
+        if !name.is_empty() && seen.insert(name) {
             views.push(table);
         }
     }
     views
+}
+
+fn metric_view_kind(view: &Value) -> Option<&str> {
+    view.pointer("/table/properties/ossie.metric_view")
+        .and_then(Value::as_str)
+}
+
+fn metric_view_dataset_name(view: &Value) -> String {
+    view.pointer("/table/properties/ossie.dataset")
+        .and_then(Value::as_str)
+        .or_else(|| view.pointer("/table/name").and_then(Value::as_str))
+        .or_else(|| view.get("name").and_then(Value::as_str))
+        .unwrap_or("")
+        .to_string()
 }
 
 fn relationships_from_catalog(catalog: &Value) -> Vec<Value> {
@@ -1192,11 +1371,10 @@ fn dataset_metrics(bundle: &Value, dataset_name: &str) -> Vec<Value> {
         .cloned()
         .unwrap_or_default()
     {
-        if view
-            .pointer("/table/properties/ossie.dataset")
-            .and_then(Value::as_str)
-            != Some(dataset_name)
-        {
+        if metric_view_kind(&view) == Some("model") {
+            continue;
+        }
+        if metric_view_dataset_name(&view) != dataset_name {
             continue;
         }
         let records = json_list(view.pointer("/table/properties/ossie.metrics"));
@@ -1213,14 +1391,19 @@ fn dataset_metrics(bundle: &Value, dataset_name: &str) -> Vec<Value> {
             }
             return metrics;
         }
-        for measure in view
-            .pointer("/yaml/measures")
+        let field_names: BTreeSet<String> = view_dimensions(&view)
+            .into_iter()
+            .map(|(name, _)| name)
+            .collect();
+        for measure in metric_view_yaml(&view)
+            .get("measures")
             .and_then(Value::as_array)
             .cloned()
             .unwrap_or_default()
         {
-            let mut metric =
-                json!({"name": measure["name"], "expression": {"sql": measure["expr"]}});
+            let expr = measure.get("expr").and_then(Value::as_str).unwrap_or("");
+            let sql = qualify_undeclared_source_columns(expr, &field_names);
+            let mut metric = json!({"name": measure["name"], "expression": {"sql": sql}});
             if let Some(comment) = measure.get("comment").and_then(Value::as_str) {
                 metric["description"] = json!(comment);
             }
@@ -1259,8 +1442,8 @@ fn model_metrics(bundle: &Value) -> Vec<Value> {
             }
             return metrics;
         }
-        for measure in view
-            .pointer("/yaml/measures")
+        for measure in metric_view_yaml(&view)
+            .get("measures")
             .and_then(Value::as_array)
             .cloned()
             .unwrap_or_default()

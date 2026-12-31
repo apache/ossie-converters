@@ -35,8 +35,12 @@ that field `display_name` and `extended_metadata` survive the round trip.
 description, including `buyer=key` and `acct,id`, stay without a description.
 `inputs/filtered_metric_view/bundle.json` is a Unity Catalog bundle whose
 `orders_metrics` view sets `filter: amount > 100`. Default reverse
-(`--source-mode governed`) reads that metric view; `--source-mode unpacked`
-restores the predicate on the dataset source.
+(`--source-mode governed`) reads that metric view;
+`--source-mode bypass-metric-view-governance` restores the predicate on the
+dataset source and always warns.
+`inputs/spark_tutorial_metric_view/bundle.json` is the Unity Catalog OSS
+tutorial metric view with no `ossie.*` properties, so reverse import can be
+checked independently of the exporter.
 `inputs/unexposed_metric_view/bundle.json` exposes `region` and keeps
 `secret_total` over the unexposed `secret_amount` column, so governed reverse
 emits `MEASURE()` without leaking that column.

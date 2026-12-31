@@ -227,7 +227,9 @@ pub fn spark_expression(owner: &Value) -> Option<(String, Option<String>)> {
     let entries = expression
         .get("nonportable_dialects")
         .and_then(Value::as_array)?;
-    for dialect in ["DATABRICKS", "ANSI_SQL"] {
+    // Apache Spark 4.2 executes SPARK and ANSI_SQL. Do not treat DATABRICKS
+    // expressions as Spark-runnable; Databricks SQL is a different dialect.
+    for dialect in ["SPARK", "ANSI_SQL"] {
         for entry in entries {
             if entry.get("dialect").and_then(Value::as_str) != Some(dialect) {
                 continue;

@@ -62,7 +62,7 @@ script.
 | Dataset | Metric view source | The metric view reads the dataset `source` directly. A string source or a `kind: table` source is accepted; other source kinds are rejected. An `EXTERNAL` table is created only with `--include-dataset-tables`, and that flag requires `--storage-location`. When that stub is emitted, the metric view `source` and `view_dependencies` use the stub's `catalog.schema.table` name. A SQL `source` becomes a `VIEW`. |
 | Field | Metric-view dimension | Spark `version: "0.1"` members contain only `name` and `expr`. Column `type_name`, `type_text`, and `type_json` follow the Ossie field datatype when it is known. Descriptions stay on the metric-view columns. `display_name` and `extended_metadata` stay on the `ossie.fields` records and round-trip. |
 | Dataset metric | Metric view measure | Metric-view YAML uses Unity Catalog OSS / Spark `version: "0.1"`. Measure columns use the Ossie metric datatype when it is known. |
-| Model metric | Model metric view | The view source comes from the datasets named in the metric expressions. Other referenced datasets become metric-view `joins` along the Ossie relationships, named with the dataset aliases the measures use. `view_dependencies` lists those sources as three-part `catalog.schema.table` names. |
+| Model metric | Model metric view | Spark 4.2 metric views use `version: "0.1"` and reject `joins`. A model metric that reads one dataset is emitted on that dataset source. Cross-dataset metrics are omitted with `CROSS_DATASET_METRIC` and deferred to a follow-up. `view_dependencies` lists the source as a three-part `catalog.schema.table` name. |
 | Semantic relationship | Catalog property `ossie.relationships` | Join columns stay structured so names that contain `=` or `,` round-trip. |
 
 ## Open source today and Databricks managed features
@@ -125,7 +125,9 @@ ossie-unity-catalog from-unity-catalog \
 ```
 
 `from-unity-catalog` defaults to `--source-mode governed`. Pass
-`--source-mode unpacked` to restore the underlying tables and expressions.
+`--source-mode bypass-metric-view-governance` to restore the underlying tables
+and expressions. That mode always warns, because querying the sources directly
+can expose columns the metric view omitted.
 
 The output directory contains `bundle.json`, OpenAPI payloads, and metric-view
 YAML.
@@ -138,18 +140,18 @@ source, including renamed columns such as `sql: o_id` for a field named
 `order_id`. The view therefore reads the table that already holds those
 columns. With `--include-dataset-tables`, the metric view reads the stub
 table this converter emits in the target catalog and schema, and
-`view_dependencies` names that same stub. Model-scoped metrics use the source
-of the first dataset named in the expressions and emit `joins` for every other
-dataset those measures read, following the Ossie relationships. Join `name`
-values match the dataset aliases in the measures (`orders`, `returns`). A
-measure column of the source dataset is rewritten to the metric-view `source`
-alias. `view_dependencies` lists those sources as Unity Catalog
-three-part names: a 1-part or 2-part source is qualified with the target
-catalog and schema, a 3-part source is kept, a SQL source depends on the
+`view_dependencies` names that same stub. Model-scoped metrics that read one
+dataset use that dataset source. A measure column of the source dataset is
+rewritten to the metric-view `source` alias. Cross-dataset model metrics are
+omitted with `CROSS_DATASET_METRIC`. `view_dependencies` lists the source as a
+Unity Catalog three-part name: a 1-part or 2-part source is qualified with the
+target catalog and schema, a 3-part source is kept, a SQL source depends on the
 `VIEW` this converter emits, and a stubbed dataset depends on the stub.
 Conversion fails when a source cannot be resolved to a `catalog.schema.table`
 name, and deploy rejects a metric view whose dependencies are missing or not
-three-part.
+three-part. Spark 4.2 rejects metric-view `joins` and any `version` other than
+`"0.1"`, so this converter does not emit either. Cross-dataset model metrics
+are reported as unsupported and left for a follow-up.
 
 Spark 4.2.0 reads metric-view `version: "0.1"` members with only `name` and
 `expr`. The converter writes that shape. Descriptions are stored on the
@@ -199,36 +201,48 @@ identifier references to the exposed metric-view columns. A field that is not
 a metric-view dimension, such as a `SNOWFLAKE`-only expression omitted at
 export, keeps its dialect entries and does not get a fabricated portable
 `sql` that names a missing column. The converter warns `FIELD_UNEXPOSED`.
-Each metric always gets a `DATABRICKS` `MEASURE(source.<measure>)` entry,
-matching the `databricks/` converter and the Ossie dialect catalog. When the
+Each metric always gets a `SPARK` `MEASURE(source.<measure>)` entry, matching
+Apache Spark 4.2 `MEASURE()` and the Unity Catalog OSS tutorial. When the
 measure reads only exposed dimensions, the converter also writes portable
 `sql` in terms of those dimension names, including qualified inputs such as
 `SUM(source.amount)`. When a measure reads a column that is not exposed, the
 converter omits portable `sql`, keeps `MEASURE()`, and warns
 `METRIC_UNEXPOSED_INPUTS`. Measures with `window:` or `COUNT_IF(...)` stay
-non-portable the same way the `databricks/` converter treats them: portable
-`sql` is omitted, `MEASURE()` is kept, and the converter warns
-`METRIC_NOT_PORTABLE`. Governed mode does not wrap the source in
-`SELECT * ... WHERE`.
+non-portable: portable `sql` is omitted, `MEASURE()` is kept, and the
+converter warns `METRIC_NOT_PORTABLE`. Governed mode does not wrap the source
+in `SELECT * ... WHERE`. Model-scoped metric views become governed datasets
+whose `source` is the model metric view, so the current definition and
+`filter` stay in force. Bypass mode instead round-trips the original Ossie
+document from `ossie.*` properties.
 
-`from-unity-catalog --source-mode unpacked` restores the underlying table or
-SQL for migration. A dataset metric-view `filter` is applied by rewriting the
-dataset `source` to `SELECT * FROM <source> WHERE <filter>`, or
+Governed reverse also imports metric views created directly in Apache Spark
+that have no `ossie.*` properties. The restored dataset `source` is the metric
+view, dimensions become identifier fields, and measures keep `MEASURE()`.
+`inputs/spark_tutorial_metric_view` is the Unity Catalog OSS tutorial view
+used to exercise that import independently of the exporter.
+
+`from-unity-catalog --source-mode bypass-metric-view-governance` restores the
+underlying table or SQL for migration. The converter always warns
+`BYPASS_METRIC_VIEW_GOVERNANCE`, even when the metric view has no filter,
+because querying the underlying sources can expose omitted columns. A dataset
+metric-view `filter` is applied by rewriting the dataset `source` to
+`SELECT * FROM <source> WHERE <filter>`, or
 `SELECT * FROM (<source>) AS _mv WHERE <filter>` when the source is already a
 SQL query. The converter warns that the filter was applied through that
 `SELECT * ... WHERE` wrapper. Ossie `dataset.source` accepts a table name or a
 query, and the pinned validator accepts both forms. Re-export treats the
 wrapped `SELECT` as a SQL dataset source and emits a `VIEW`; it does not
 reconstruct metric-view `filter`. A model-scoped metric-view filter has no
-dataset source to wrap, so unpacked import warns and leaves the model metrics
-unchanged.
+dataset source to wrap, so bypass import warns and restores the original
+model metrics from `ossie.metrics`.
 
 The library reverse functions take the same `source_mode` argument.
 
 ## Dialects, names, and keys
 
 At export, a metric-view expression uses portable `sql`, or a Spark-runnable
-dialect (`DATABRICKS` or `ANSI_SQL`). Any other dialect, such as `DAX`,
+dialect (`SPARK` or `ANSI_SQL`). `DATABRICKS` expressions are not treated as
+Spark-runnable. Any other dialect, such as `DAX`,
 `TABLEAU`, or `HOLISTICS_SQL`, is left out of the metric view with a warning.
 The converter does not copy that vendor text into `expr` and does not invent
 an expression from the member name. The original expression and dialect stay
@@ -247,11 +261,11 @@ round-trip unchanged.
 
 `tests/test_spec_round_trip.py` converts every semantic model in this
 repository that currently passes the pinned `ossie/validation/validate.py`
-check, reverses the bundle through the Python binding in governed and unpacked
-mode, and runs `validate.py` again on each restored document. Unpacked reverse
-of the shared fixtures also checks that dataset sources and expressions
-round-trip. CI fails if the converter emits an Ossie document the pinned spec
-rejects.
+check, reverses the bundle through the Python binding in governed and
+`bypass-metric-view-governance` mode, and runs `validate.py` again on each
+restored document. Bypass reverse of the shared fixtures also checks that
+dataset sources and expressions round-trip. CI fails if the converter emits an
+Ossie document the pinned spec rejects.
 
 ```bash
 ossie-unity-catalog to-unity-catalog \
@@ -278,7 +292,9 @@ from ossie_unity_catalog import convert_ossie_to_unity_catalog, convert_unity_ca
 
 bundle = convert_ossie_to_unity_catalog("retail_model.ossie.yaml").value
 model = convert_unity_catalog_to_ossie(bundle, source_mode="governed").value
-unpacked = convert_unity_catalog_to_ossie(bundle, source_mode="unpacked").value
+bypassed = convert_unity_catalog_to_ossie(
+    bundle, source_mode="bypass-metric-view-governance"
+).value
 ```
 
 The library reverse functions take the same `source_mode` argument as the CLI.

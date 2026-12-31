@@ -22,90 +22,96 @@
             "name": "ss_sold_date_sk",
             "nullable": true,
             "position": 0,
-            "type_json": "{\"metadata\":{},\"name\":\"ss_sold_date_sk\",\"nullable\":true,\"type\":\"string\"}",
-            "type_name": "STRING",
-            "type_text": "string"
+            "type_json": "{\"metadata\":{},\"name\":\"ss_sold_date_sk\",\"nullable\":true,\"type\":\"long\"}",
+            "type_name": "LONG",
+            "type_text": "bigint"
           },
           {
             "comment": "Foreign key to item dimension",
             "name": "ss_item_sk",
             "nullable": true,
             "position": 1,
-            "type_json": "{\"metadata\":{},\"name\":\"ss_item_sk\",\"nullable\":true,\"type\":\"string\"}",
-            "type_name": "STRING",
-            "type_text": "string"
+            "type_json": "{\"metadata\":{},\"name\":\"ss_item_sk\",\"nullable\":true,\"type\":\"long\"}",
+            "type_name": "LONG",
+            "type_text": "bigint"
           },
           {
             "comment": "Ticket number identifying the sales transaction",
             "name": "ss_ticket_number",
             "nullable": true,
             "position": 2,
-            "type_json": "{\"metadata\":{},\"name\":\"ss_ticket_number\",\"nullable\":true,\"type\":\"string\"}",
-            "type_name": "STRING",
-            "type_text": "string"
+            "type_json": "{\"metadata\":{},\"name\":\"ss_ticket_number\",\"nullable\":true,\"type\":\"long\"}",
+            "type_name": "LONG",
+            "type_text": "bigint"
           },
           {
             "comment": "Foreign key to customer dimension",
             "name": "ss_customer_sk",
             "nullable": true,
             "position": 3,
-            "type_json": "{\"metadata\":{},\"name\":\"ss_customer_sk\",\"nullable\":true,\"type\":\"string\"}",
-            "type_name": "STRING",
-            "type_text": "string"
+            "type_json": "{\"metadata\":{},\"name\":\"ss_customer_sk\",\"nullable\":true,\"type\":\"long\"}",
+            "type_name": "LONG",
+            "type_text": "bigint"
           },
           {
             "comment": "Foreign key to store dimension",
             "name": "ss_store_sk",
             "nullable": true,
             "position": 4,
-            "type_json": "{\"metadata\":{},\"name\":\"ss_store_sk\",\"nullable\":true,\"type\":\"string\"}",
-            "type_name": "STRING",
-            "type_text": "string"
+            "type_json": "{\"metadata\":{},\"name\":\"ss_store_sk\",\"nullable\":true,\"type\":\"long\"}",
+            "type_name": "LONG",
+            "type_text": "bigint"
           },
           {
             "comment": "Quantity of items sold",
             "name": "ss_quantity",
             "nullable": true,
             "position": 5,
-            "type_json": "{\"metadata\":{},\"name\":\"ss_quantity\",\"nullable\":true,\"type\":\"string\"}",
-            "type_name": "STRING",
-            "type_text": "string"
+            "type_json": "{\"metadata\":{},\"name\":\"ss_quantity\",\"nullable\":true,\"type\":\"long\"}",
+            "type_name": "LONG",
+            "type_text": "bigint"
           },
           {
             "comment": "Sales price per unit",
             "name": "ss_sales_price",
             "nullable": true,
             "position": 6,
-            "type_json": "{\"metadata\":{},\"name\":\"ss_sales_price\",\"nullable\":true,\"type\":\"string\"}",
-            "type_name": "STRING",
-            "type_text": "string"
+            "type_json": "{\"metadata\":{},\"name\":\"ss_sales_price\",\"nullable\":true,\"type\":\"decimal(38,18)\"}",
+            "type_name": "DECIMAL",
+            "type_precision": 38,
+            "type_scale": 18,
+            "type_text": "decimal(38,18)"
           },
           {
             "comment": "Extended sales price (quantity * price)",
             "name": "ss_ext_sales_price",
             "nullable": true,
             "position": 7,
-            "type_json": "{\"metadata\":{},\"name\":\"ss_ext_sales_price\",\"nullable\":true,\"type\":\"string\"}",
-            "type_name": "STRING",
-            "type_text": "string"
+            "type_json": "{\"metadata\":{},\"name\":\"ss_ext_sales_price\",\"nullable\":true,\"type\":\"decimal(38,18)\"}",
+            "type_name": "DECIMAL",
+            "type_precision": 38,
+            "type_scale": 18,
+            "type_text": "decimal(38,18)"
           },
           {
             "comment": "Net profit from the sale",
             "name": "ss_net_profit",
             "nullable": true,
             "position": 8,
-            "type_json": "{\"metadata\":{},\"name\":\"ss_net_profit\",\"nullable\":true,\"type\":\"string\"}",
-            "type_name": "STRING",
-            "type_text": "string"
+            "type_json": "{\"metadata\":{},\"name\":\"ss_net_profit\",\"nullable\":true,\"type\":\"decimal(38,18)\"}",
+            "type_name": "DECIMAL",
+            "type_precision": 38,
+            "type_scale": 18,
+            "type_text": "decimal(38,18)"
           },
           {
             "comment": "Total quantity sold across all store sales",
             "name": "total_quantity",
             "nullable": true,
             "position": 9,
-            "type_json": "{\"metadata\":{},\"name\":\"total_quantity\",\"nullable\":true,\"type\":\"string\"}",
-            "type_name": "STRING",
-            "type_text": "string"
+            "type_json": "{\"metadata\":{},\"name\":\"total_quantity\",\"nullable\":true,\"type\":\"long\"}",
+            "type_name": "LONG",
+            "type_text": "bigint"
           }
         ],
         "comment": "Metric view for Ossie dataset store_sales",
@@ -122,12 +128,12 @@
         },
         "schema_name": "tpcds_retail_model",
         "table_type": "METRIC_VIEW",
-        "view_definition": "dimensions:\n  - expr: ss_sold_date_sk\n    name: ss_sold_date_sk\n  - expr: ss_item_sk\n    name: ss_item_sk\n  - expr: ss_ticket_number\n    name: ss_ticket_number\n  - expr: ss_customer_sk\n    name: ss_customer_sk\n  - expr: ss_store_sk\n    name: ss_store_sk\n  - expr: ss_quantity\n    name: ss_quantity\n  - expr: ss_sales_price\n    name: ss_sales_price\n  - expr: ss_ext_sales_price\n    name: ss_ext_sales_price\n  - expr: ss_net_profit\n    name: ss_net_profit\nmeasures:\n  - expr: SUM(ss_quantity)\n    name: total_quantity\nsource: tpcds.public.store_sales\nversion: \"0.1\"\n",
+        "view_definition": "dimensions:\n  - expr: ss_sold_date_sk\n    name: ss_sold_date_sk\n  - expr: ss_item_sk\n    name: ss_item_sk\n  - expr: ss_ticket_number\n    name: ss_ticket_number\n  - expr: ss_customer_sk\n    name: ss_customer_sk\n  - expr: ss_store_sk\n    name: ss_store_sk\n  - expr: ss_quantity\n    name: ss_quantity\n  - expr: ss_sales_price\n    name: ss_sales_price\n  - expr: ss_ext_sales_price\n    name: ss_ext_sales_price\n  - expr: ss_net_profit\n    name: ss_net_profit\nmeasures:\n  - expr: SUM(ss_quantity)\n    name: total_quantity\nsource: ossie.tpcds_retail_model.store_sales\nversion: \"0.1\"\n",
         "view_dependencies": {
           "dependencies": [
             {
               "table": {
-                "table_full_name": "tpcds.public.store_sales"
+                "table_full_name": "ossie.tpcds_retail_model.store_sales"
               }
             }
           ]
@@ -178,7 +184,7 @@
             "name": "total_quantity"
           }
         ],
-        "source": "tpcds.public.store_sales",
+        "source": "ossie.tpcds_retail_model.store_sales",
         "version": "0.1"
       }
     },
@@ -193,27 +199,27 @@
             "name": "d_date_sk",
             "nullable": true,
             "position": 0,
-            "type_json": "{\"metadata\":{},\"name\":\"d_date_sk\",\"nullable\":true,\"type\":\"string\"}",
-            "type_name": "STRING",
-            "type_text": "string"
+            "type_json": "{\"metadata\":{},\"name\":\"d_date_sk\",\"nullable\":true,\"type\":\"long\"}",
+            "type_name": "LONG",
+            "type_text": "bigint"
           },
           {
             "comment": "Actual date value",
             "name": "d_date",
             "nullable": true,
             "position": 1,
-            "type_json": "{\"metadata\":{},\"name\":\"d_date\",\"nullable\":true,\"type\":\"string\"}",
-            "type_name": "STRING",
-            "type_text": "string"
+            "type_json": "{\"metadata\":{},\"name\":\"d_date\",\"nullable\":true,\"type\":\"date\"}",
+            "type_name": "DATE",
+            "type_text": "date"
           },
           {
             "comment": "Year",
             "name": "d_year",
             "nullable": true,
             "position": 2,
-            "type_json": "{\"metadata\":{},\"name\":\"d_year\",\"nullable\":true,\"type\":\"string\"}",
-            "type_name": "STRING",
-            "type_text": "string"
+            "type_json": "{\"metadata\":{},\"name\":\"d_year\",\"nullable\":true,\"type\":\"long\"}",
+            "type_name": "LONG",
+            "type_text": "bigint"
           },
           {
             "comment": "Quarter name (e.g., 2024Q1)",
@@ -248,12 +254,12 @@
         },
         "schema_name": "tpcds_retail_model",
         "table_type": "METRIC_VIEW",
-        "view_definition": "dimensions:\n  - expr: d_date_sk\n    name: d_date_sk\n  - expr: d_date\n    name: d_date\n  - expr: d_year\n    name: d_year\n  - expr: d_quarter_name\n    name: d_quarter_name\n  - expr: d_moy\n    name: d_moy\nmeasures: []\nsource: tpcds.public.date_dim\nversion: \"0.1\"\n",
+        "view_definition": "dimensions:\n  - expr: d_date_sk\n    name: d_date_sk\n  - expr: d_date\n    name: d_date\n  - expr: d_year\n    name: d_year\n  - expr: d_quarter_name\n    name: d_quarter_name\n  - expr: d_moy\n    name: d_moy\nmeasures: []\nsource: ossie.tpcds_retail_model.date_dim\nversion: \"0.1\"\n",
         "view_dependencies": {
           "dependencies": [
             {
               "table": {
-                "table_full_name": "tpcds.public.date_dim"
+                "table_full_name": "ossie.tpcds_retail_model.date_dim"
               }
             }
           ]
@@ -283,7 +289,7 @@
           }
         ],
         "measures": [],
-        "source": "tpcds.public.date_dim",
+        "source": "ossie.tpcds_retail_model.date_dim",
         "version": "0.1"
       }
     },
@@ -298,9 +304,9 @@
             "name": "c_customer_sk",
             "nullable": true,
             "position": 0,
-            "type_json": "{\"metadata\":{},\"name\":\"c_customer_sk\",\"nullable\":true,\"type\":\"string\"}",
-            "type_name": "STRING",
-            "type_text": "string"
+            "type_json": "{\"metadata\":{},\"name\":\"c_customer_sk\",\"nullable\":true,\"type\":\"long\"}",
+            "type_name": "LONG",
+            "type_text": "bigint"
           },
           {
             "comment": "Business key for customer",
@@ -362,12 +368,12 @@
         },
         "schema_name": "tpcds_retail_model",
         "table_type": "METRIC_VIEW",
-        "view_definition": "dimensions:\n  - expr: c_customer_sk\n    name: c_customer_sk\n  - expr: c_customer_id\n    name: c_customer_id\n  - expr: c_first_name\n    name: c_first_name\n  - expr: c_last_name\n    name: c_last_name\n  - expr: c_first_name || ' ' || c_last_name\n    name: customer_full_name\n  - expr: c_email_address\n    name: c_email_address\nmeasures: []\nsource: tpcds.public.customer\nversion: \"0.1\"\n",
+        "view_definition": "dimensions:\n  - expr: c_customer_sk\n    name: c_customer_sk\n  - expr: c_customer_id\n    name: c_customer_id\n  - expr: c_first_name\n    name: c_first_name\n  - expr: c_last_name\n    name: c_last_name\n  - expr: c_first_name || ' ' || c_last_name\n    name: customer_full_name\n  - expr: c_email_address\n    name: c_email_address\nmeasures: []\nsource: ossie.tpcds_retail_model.customer\nversion: \"0.1\"\n",
         "view_dependencies": {
           "dependencies": [
             {
               "table": {
-                "table_full_name": "tpcds.public.customer"
+                "table_full_name": "ossie.tpcds_retail_model.customer"
               }
             }
           ]
@@ -401,7 +407,7 @@
           }
         ],
         "measures": [],
-        "source": "tpcds.public.customer",
+        "source": "ossie.tpcds_retail_model.customer",
         "version": "0.1"
       }
     },
@@ -416,9 +422,9 @@
             "name": "i_item_sk",
             "nullable": true,
             "position": 0,
-            "type_json": "{\"metadata\":{},\"name\":\"i_item_sk\",\"nullable\":true,\"type\":\"string\"}",
-            "type_name": "STRING",
-            "type_text": "string"
+            "type_json": "{\"metadata\":{},\"name\":\"i_item_sk\",\"nullable\":true,\"type\":\"long\"}",
+            "type_name": "LONG",
+            "type_text": "bigint"
           },
           {
             "comment": "Business key for item",
@@ -461,9 +467,11 @@
             "name": "i_current_price",
             "nullable": true,
             "position": 5,
-            "type_json": "{\"metadata\":{},\"name\":\"i_current_price\",\"nullable\":true,\"type\":\"string\"}",
-            "type_name": "STRING",
-            "type_text": "string"
+            "type_json": "{\"metadata\":{},\"name\":\"i_current_price\",\"nullable\":true,\"type\":\"decimal(38,18)\"}",
+            "type_name": "DECIMAL",
+            "type_precision": 38,
+            "type_scale": 18,
+            "type_text": "decimal(38,18)"
           }
         ],
         "comment": "Metric view for Ossie dataset item",
@@ -480,12 +488,12 @@
         },
         "schema_name": "tpcds_retail_model",
         "table_type": "METRIC_VIEW",
-        "view_definition": "dimensions:\n  - expr: i_item_sk\n    name: i_item_sk\n  - expr: i_item_id\n    name: i_item_id\n  - expr: i_item_desc\n    name: i_item_desc\n  - expr: i_brand\n    name: i_brand\n  - expr: i_category\n    name: i_category\n  - expr: i_current_price\n    name: i_current_price\nmeasures: []\nsource: tpcds.public.item\nversion: \"0.1\"\n",
+        "view_definition": "dimensions:\n  - expr: i_item_sk\n    name: i_item_sk\n  - expr: i_item_id\n    name: i_item_id\n  - expr: i_item_desc\n    name: i_item_desc\n  - expr: i_brand\n    name: i_brand\n  - expr: i_category\n    name: i_category\n  - expr: i_current_price\n    name: i_current_price\nmeasures: []\nsource: ossie.tpcds_retail_model.item\nversion: \"0.1\"\n",
         "view_dependencies": {
           "dependencies": [
             {
               "table": {
-                "table_full_name": "tpcds.public.item"
+                "table_full_name": "ossie.tpcds_retail_model.item"
               }
             }
           ]
@@ -519,7 +527,7 @@
           }
         ],
         "measures": [],
-        "source": "tpcds.public.item",
+        "source": "ossie.tpcds_retail_model.item",
         "version": "0.1"
       }
     },
@@ -534,9 +542,9 @@
             "name": "s_store_sk",
             "nullable": true,
             "position": 0,
-            "type_json": "{\"metadata\":{},\"name\":\"s_store_sk\",\"nullable\":true,\"type\":\"string\"}",
-            "type_name": "STRING",
-            "type_text": "string"
+            "type_json": "{\"metadata\":{},\"name\":\"s_store_sk\",\"nullable\":true,\"type\":\"long\"}",
+            "type_name": "LONG",
+            "type_text": "bigint"
           },
           {
             "comment": "Business key for store",
@@ -579,9 +587,9 @@
             "name": "s_number_employees",
             "nullable": true,
             "position": 5,
-            "type_json": "{\"metadata\":{},\"name\":\"s_number_employees\",\"nullable\":true,\"type\":\"string\"}",
-            "type_name": "STRING",
-            "type_text": "string"
+            "type_json": "{\"metadata\":{},\"name\":\"s_number_employees\",\"nullable\":true,\"type\":\"long\"}",
+            "type_name": "LONG",
+            "type_text": "bigint"
           }
         ],
         "comment": "Metric view for Ossie dataset store",
@@ -598,12 +606,12 @@
         },
         "schema_name": "tpcds_retail_model",
         "table_type": "METRIC_VIEW",
-        "view_definition": "dimensions:\n  - expr: s_store_sk\n    name: s_store_sk\n  - expr: s_store_id\n    name: s_store_id\n  - expr: s_store_name\n    name: s_store_name\n  - expr: s_city\n    name: s_city\n  - expr: s_state\n    name: s_state\n  - expr: s_number_employees\n    name: s_number_employees\nmeasures: []\nsource: tpcds.public.store\nversion: \"0.1\"\n",
+        "view_definition": "dimensions:\n  - expr: s_store_sk\n    name: s_store_sk\n  - expr: s_store_id\n    name: s_store_id\n  - expr: s_store_name\n    name: s_store_name\n  - expr: s_city\n    name: s_city\n  - expr: s_state\n    name: s_state\n  - expr: s_number_employees\n    name: s_number_employees\nmeasures: []\nsource: ossie.tpcds_retail_model.store\nversion: \"0.1\"\n",
         "view_dependencies": {
           "dependencies": [
             {
               "table": {
-                "table_full_name": "tpcds.public.store"
+                "table_full_name": "ossie.tpcds_retail_model.store"
               }
             }
           ]
@@ -637,7 +645,7 @@
           }
         ],
         "measures": [],
-        "source": "tpcds.public.store",
+        "source": "ossie.tpcds_retail_model.store",
         "version": "0.1"
       }
     },
@@ -652,72 +660,33 @@
             "name": "total_sales",
             "nullable": true,
             "position": 0,
-            "type_json": "{\"metadata\":{},\"name\":\"total_sales\",\"nullable\":true,\"type\":\"string\"}",
-            "type_name": "STRING",
-            "type_text": "string"
+            "type_json": "{\"metadata\":{},\"name\":\"total_sales\",\"nullable\":true,\"type\":\"decimal(38,18)\"}",
+            "type_name": "DECIMAL",
+            "type_precision": 38,
+            "type_scale": 18,
+            "type_text": "decimal(38,18)"
           },
           {
             "comment": "Total net profit from store sales",
             "name": "total_profit",
             "nullable": true,
             "position": 1,
-            "type_json": "{\"metadata\":{},\"name\":\"total_profit\",\"nullable\":true,\"type\":\"string\"}",
-            "type_name": "STRING",
-            "type_text": "string"
-          },
-          {
-            "comment": "Average lifetime sales value per customer",
-            "name": "customer_lifetime_value",
-            "nullable": true,
-            "position": 2,
-            "type_json": "{\"metadata\":{},\"name\":\"customer_lifetime_value\",\"nullable\":true,\"type\":\"string\"}",
-            "type_name": "STRING",
-            "type_text": "string"
+            "type_json": "{\"metadata\":{},\"name\":\"total_profit\",\"nullable\":true,\"type\":\"decimal(38,18)\"}",
+            "type_name": "DECIMAL",
+            "type_precision": 38,
+            "type_scale": 18,
+            "type_text": "decimal(38,18)"
           },
           {
             "comment": "Total sales by brand (requires grouping by item.i_brand)",
             "name": "sales_by_brand",
             "nullable": true,
-            "position": 3,
-            "type_json": "{\"metadata\":{},\"name\":\"sales_by_brand\",\"nullable\":true,\"type\":\"string\"}",
-            "type_name": "STRING",
-            "type_text": "string"
-          },
-          {
-            "comment": "Sales per employee across stores",
-            "name": "store_productivity",
-            "nullable": true,
-            "position": 4,
-            "type_json": "{\"metadata\":{},\"name\":\"store_productivity\",\"nullable\":true,\"type\":\"string\"}",
-            "type_name": "STRING",
-            "type_text": "string"
-          },
-          {
-            "comment": "Running total of sales revenue by date (requires grouping by date_dim.d_date)",
-            "name": "cumulative_sales",
-            "nullable": true,
-            "position": 5,
-            "type_json": "{\"metadata\":{},\"name\":\"cumulative_sales\",\"nullable\":true,\"type\":\"string\"}",
-            "type_name": "STRING",
-            "type_text": "string"
-          },
-          {
-            "comment": "Rank of each brand by sales within a store, 1 = highest (requires grouping by store.s_store_sk and item.i_brand)",
-            "name": "brand_rank_in_store",
-            "nullable": true,
-            "position": 6,
-            "type_json": "{\"metadata\":{},\"name\":\"brand_rank_in_store\",\"nullable\":true,\"type\":\"string\"}",
-            "type_name": "STRING",
-            "type_text": "string"
-          },
-          {
-            "comment": "Sales revenue change versus the previous month (requires grouping by date_dim.d_year and date_dim.d_moy)",
-            "name": "monthly_sales_change",
-            "nullable": true,
-            "position": 7,
-            "type_json": "{\"metadata\":{},\"name\":\"monthly_sales_change\",\"nullable\":true,\"type\":\"string\"}",
-            "type_name": "STRING",
-            "type_text": "string"
+            "position": 2,
+            "type_json": "{\"metadata\":{},\"name\":\"sales_by_brand\",\"nullable\":true,\"type\":\"decimal(38,18)\"}",
+            "type_name": "DECIMAL",
+            "type_precision": 38,
+            "type_scale": 18,
+            "type_text": "decimal(38,18)"
           }
         ],
         "comment": "Model-scoped metrics for Ossie model tpcds_retail_model",
@@ -728,27 +697,12 @@
         },
         "schema_name": "tpcds_retail_model",
         "table_type": "METRIC_VIEW",
-        "view_definition": "dimensions: []\nmeasures:\n  - expr: SUM(store_sales.ss_ext_sales_price)\n    name: total_sales\n  - expr: SUM(store_sales.ss_net_profit)\n    name: total_profit\n  - expr: SUM(store_sales.ss_ext_sales_price) / COUNT(DISTINCT customer.c_customer_sk)\n    name: customer_lifetime_value\n  - expr: SUM(store_sales.ss_ext_sales_price)\n    name: sales_by_brand\n  - expr: SUM(store_sales.ss_ext_sales_price) / NULLIF(SUM(store.s_number_employees), 0)\n    name: store_productivity\n  - expr: SUM(SUM(store_sales.ss_ext_sales_price)) OVER (ORDER BY date_dim.d_date ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)\n    name: cumulative_sales\n  - expr: RANK() OVER (PARTITION BY store.s_store_sk ORDER BY SUM(store_sales.ss_ext_sales_price) DESC)\n    name: brand_rank_in_store\n  - expr: SUM(store_sales.ss_ext_sales_price) - LAG(SUM(store_sales.ss_ext_sales_price), 1) OVER (ORDER BY date_dim.d_year, date_dim.d_moy)\n    name: monthly_sales_change\nsource: tpcds.public.store_sales\nversion: \"0.1\"\n",
+        "view_definition": "dimensions: []\nmeasures:\n  - expr: SUM(source.ss_ext_sales_price)\n    name: total_sales\n  - expr: SUM(source.ss_net_profit)\n    name: total_profit\n  - expr: SUM(source.ss_ext_sales_price)\n    name: sales_by_brand\nsource: ossie.tpcds_retail_model.store_sales\nversion: \"0.1\"\n",
         "view_dependencies": {
           "dependencies": [
             {
               "table": {
-                "table_full_name": "tpcds.public.store_sales"
-              }
-            },
-            {
-              "table": {
-                "table_full_name": "tpcds.public.customer"
-              }
-            },
-            {
-              "table": {
-                "table_full_name": "tpcds.public.store"
-              }
-            },
-            {
-              "table": {
-                "table_full_name": "tpcds.public.date_dim"
+                "table_full_name": "ossie.tpcds_retail_model.store_sales"
               }
             }
           ]
@@ -758,39 +712,19 @@
         "dimensions": [],
         "measures": [
           {
-            "expr": "SUM(store_sales.ss_ext_sales_price)",
+            "expr": "SUM(source.ss_ext_sales_price)",
             "name": "total_sales"
           },
           {
-            "expr": "SUM(store_sales.ss_net_profit)",
+            "expr": "SUM(source.ss_net_profit)",
             "name": "total_profit"
           },
           {
-            "expr": "SUM(store_sales.ss_ext_sales_price) / COUNT(DISTINCT customer.c_customer_sk)",
-            "name": "customer_lifetime_value"
-          },
-          {
-            "expr": "SUM(store_sales.ss_ext_sales_price)",
+            "expr": "SUM(source.ss_ext_sales_price)",
             "name": "sales_by_brand"
-          },
-          {
-            "expr": "SUM(store_sales.ss_ext_sales_price) / NULLIF(SUM(store.s_number_employees), 0)",
-            "name": "store_productivity"
-          },
-          {
-            "expr": "SUM(SUM(store_sales.ss_ext_sales_price)) OVER (ORDER BY date_dim.d_date ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)",
-            "name": "cumulative_sales"
-          },
-          {
-            "expr": "RANK() OVER (PARTITION BY store.s_store_sk ORDER BY SUM(store_sales.ss_ext_sales_price) DESC)",
-            "name": "brand_rank_in_store"
-          },
-          {
-            "expr": "SUM(store_sales.ss_ext_sales_price) - LAG(SUM(store_sales.ss_ext_sales_price), 1) OVER (ORDER BY date_dim.d_year, date_dim.d_moy)",
-            "name": "monthly_sales_change"
           }
         ],
-        "source": "tpcds.public.store_sales",
+        "source": "ossie.tpcds_retail_model.store_sales",
         "version": "0.1"
       }
     }
@@ -920,90 +854,96 @@
           "name": "ss_sold_date_sk",
           "nullable": true,
           "position": 0,
-          "type_json": "{\"metadata\":{},\"name\":\"ss_sold_date_sk\",\"nullable\":true,\"type\":\"string\"}",
-          "type_name": "STRING",
-          "type_text": "string"
+          "type_json": "{\"metadata\":{},\"name\":\"ss_sold_date_sk\",\"nullable\":true,\"type\":\"long\"}",
+          "type_name": "LONG",
+          "type_text": "bigint"
         },
         {
           "comment": "Foreign key to item dimension",
           "name": "ss_item_sk",
           "nullable": true,
           "position": 1,
-          "type_json": "{\"metadata\":{},\"name\":\"ss_item_sk\",\"nullable\":true,\"type\":\"string\"}",
-          "type_name": "STRING",
-          "type_text": "string"
+          "type_json": "{\"metadata\":{},\"name\":\"ss_item_sk\",\"nullable\":true,\"type\":\"long\"}",
+          "type_name": "LONG",
+          "type_text": "bigint"
         },
         {
           "comment": "Ticket number identifying the sales transaction",
           "name": "ss_ticket_number",
           "nullable": true,
           "position": 2,
-          "type_json": "{\"metadata\":{},\"name\":\"ss_ticket_number\",\"nullable\":true,\"type\":\"string\"}",
-          "type_name": "STRING",
-          "type_text": "string"
+          "type_json": "{\"metadata\":{},\"name\":\"ss_ticket_number\",\"nullable\":true,\"type\":\"long\"}",
+          "type_name": "LONG",
+          "type_text": "bigint"
         },
         {
           "comment": "Foreign key to customer dimension",
           "name": "ss_customer_sk",
           "nullable": true,
           "position": 3,
-          "type_json": "{\"metadata\":{},\"name\":\"ss_customer_sk\",\"nullable\":true,\"type\":\"string\"}",
-          "type_name": "STRING",
-          "type_text": "string"
+          "type_json": "{\"metadata\":{},\"name\":\"ss_customer_sk\",\"nullable\":true,\"type\":\"long\"}",
+          "type_name": "LONG",
+          "type_text": "bigint"
         },
         {
           "comment": "Foreign key to store dimension",
           "name": "ss_store_sk",
           "nullable": true,
           "position": 4,
-          "type_json": "{\"metadata\":{},\"name\":\"ss_store_sk\",\"nullable\":true,\"type\":\"string\"}",
-          "type_name": "STRING",
-          "type_text": "string"
+          "type_json": "{\"metadata\":{},\"name\":\"ss_store_sk\",\"nullable\":true,\"type\":\"long\"}",
+          "type_name": "LONG",
+          "type_text": "bigint"
         },
         {
           "comment": "Quantity of items sold",
           "name": "ss_quantity",
           "nullable": true,
           "position": 5,
-          "type_json": "{\"metadata\":{},\"name\":\"ss_quantity\",\"nullable\":true,\"type\":\"string\"}",
-          "type_name": "STRING",
-          "type_text": "string"
+          "type_json": "{\"metadata\":{},\"name\":\"ss_quantity\",\"nullable\":true,\"type\":\"long\"}",
+          "type_name": "LONG",
+          "type_text": "bigint"
         },
         {
           "comment": "Sales price per unit",
           "name": "ss_sales_price",
           "nullable": true,
           "position": 6,
-          "type_json": "{\"metadata\":{},\"name\":\"ss_sales_price\",\"nullable\":true,\"type\":\"string\"}",
-          "type_name": "STRING",
-          "type_text": "string"
+          "type_json": "{\"metadata\":{},\"name\":\"ss_sales_price\",\"nullable\":true,\"type\":\"decimal(38,18)\"}",
+          "type_name": "DECIMAL",
+          "type_precision": 38,
+          "type_scale": 18,
+          "type_text": "decimal(38,18)"
         },
         {
           "comment": "Extended sales price (quantity * price)",
           "name": "ss_ext_sales_price",
           "nullable": true,
           "position": 7,
-          "type_json": "{\"metadata\":{},\"name\":\"ss_ext_sales_price\",\"nullable\":true,\"type\":\"string\"}",
-          "type_name": "STRING",
-          "type_text": "string"
+          "type_json": "{\"metadata\":{},\"name\":\"ss_ext_sales_price\",\"nullable\":true,\"type\":\"decimal(38,18)\"}",
+          "type_name": "DECIMAL",
+          "type_precision": 38,
+          "type_scale": 18,
+          "type_text": "decimal(38,18)"
         },
         {
           "comment": "Net profit from the sale",
           "name": "ss_net_profit",
           "nullable": true,
           "position": 8,
-          "type_json": "{\"metadata\":{},\"name\":\"ss_net_profit\",\"nullable\":true,\"type\":\"string\"}",
-          "type_name": "STRING",
-          "type_text": "string"
+          "type_json": "{\"metadata\":{},\"name\":\"ss_net_profit\",\"nullable\":true,\"type\":\"decimal(38,18)\"}",
+          "type_name": "DECIMAL",
+          "type_precision": 38,
+          "type_scale": 18,
+          "type_text": "decimal(38,18)"
         },
         {
           "comment": "Total quantity sold across all store sales",
           "name": "total_quantity",
           "nullable": true,
           "position": 9,
-          "type_json": "{\"metadata\":{},\"name\":\"total_quantity\",\"nullable\":true,\"type\":\"string\"}",
-          "type_name": "STRING",
-          "type_text": "string"
+          "type_json": "{\"metadata\":{},\"name\":\"total_quantity\",\"nullable\":true,\"type\":\"long\"}",
+          "type_name": "LONG",
+          "type_text": "bigint"
         }
       ],
       "comment": "Metric view for Ossie dataset store_sales",
@@ -1020,12 +960,12 @@
       },
       "schema_name": "tpcds_retail_model",
       "table_type": "METRIC_VIEW",
-      "view_definition": "dimensions:\n  - expr: ss_sold_date_sk\n    name: ss_sold_date_sk\n  - expr: ss_item_sk\n    name: ss_item_sk\n  - expr: ss_ticket_number\n    name: ss_ticket_number\n  - expr: ss_customer_sk\n    name: ss_customer_sk\n  - expr: ss_store_sk\n    name: ss_store_sk\n  - expr: ss_quantity\n    name: ss_quantity\n  - expr: ss_sales_price\n    name: ss_sales_price\n  - expr: ss_ext_sales_price\n    name: ss_ext_sales_price\n  - expr: ss_net_profit\n    name: ss_net_profit\nmeasures:\n  - expr: SUM(ss_quantity)\n    name: total_quantity\nsource: tpcds.public.store_sales\nversion: \"0.1\"\n",
+      "view_definition": "dimensions:\n  - expr: ss_sold_date_sk\n    name: ss_sold_date_sk\n  - expr: ss_item_sk\n    name: ss_item_sk\n  - expr: ss_ticket_number\n    name: ss_ticket_number\n  - expr: ss_customer_sk\n    name: ss_customer_sk\n  - expr: ss_store_sk\n    name: ss_store_sk\n  - expr: ss_quantity\n    name: ss_quantity\n  - expr: ss_sales_price\n    name: ss_sales_price\n  - expr: ss_ext_sales_price\n    name: ss_ext_sales_price\n  - expr: ss_net_profit\n    name: ss_net_profit\nmeasures:\n  - expr: SUM(ss_quantity)\n    name: total_quantity\nsource: ossie.tpcds_retail_model.store_sales\nversion: \"0.1\"\n",
       "view_dependencies": {
         "dependencies": [
           {
             "table": {
-              "table_full_name": "tpcds.public.store_sales"
+              "table_full_name": "ossie.tpcds_retail_model.store_sales"
             }
           }
         ]
@@ -1104,27 +1044,27 @@
           "name": "d_date_sk",
           "nullable": true,
           "position": 0,
-          "type_json": "{\"metadata\":{},\"name\":\"d_date_sk\",\"nullable\":true,\"type\":\"string\"}",
-          "type_name": "STRING",
-          "type_text": "string"
+          "type_json": "{\"metadata\":{},\"name\":\"d_date_sk\",\"nullable\":true,\"type\":\"long\"}",
+          "type_name": "LONG",
+          "type_text": "bigint"
         },
         {
           "comment": "Actual date value",
           "name": "d_date",
           "nullable": true,
           "position": 1,
-          "type_json": "{\"metadata\":{},\"name\":\"d_date\",\"nullable\":true,\"type\":\"string\"}",
-          "type_name": "STRING",
-          "type_text": "string"
+          "type_json": "{\"metadata\":{},\"name\":\"d_date\",\"nullable\":true,\"type\":\"date\"}",
+          "type_name": "DATE",
+          "type_text": "date"
         },
         {
           "comment": "Year",
           "name": "d_year",
           "nullable": true,
           "position": 2,
-          "type_json": "{\"metadata\":{},\"name\":\"d_year\",\"nullable\":true,\"type\":\"string\"}",
-          "type_name": "STRING",
-          "type_text": "string"
+          "type_json": "{\"metadata\":{},\"name\":\"d_year\",\"nullable\":true,\"type\":\"long\"}",
+          "type_name": "LONG",
+          "type_text": "bigint"
         },
         {
           "comment": "Quarter name (e.g., 2024Q1)",
@@ -1159,12 +1099,12 @@
       },
       "schema_name": "tpcds_retail_model",
       "table_type": "METRIC_VIEW",
-      "view_definition": "dimensions:\n  - expr: d_date_sk\n    name: d_date_sk\n  - expr: d_date\n    name: d_date\n  - expr: d_year\n    name: d_year\n  - expr: d_quarter_name\n    name: d_quarter_name\n  - expr: d_moy\n    name: d_moy\nmeasures: []\nsource: tpcds.public.date_dim\nversion: \"0.1\"\n",
+      "view_definition": "dimensions:\n  - expr: d_date_sk\n    name: d_date_sk\n  - expr: d_date\n    name: d_date\n  - expr: d_year\n    name: d_year\n  - expr: d_quarter_name\n    name: d_quarter_name\n  - expr: d_moy\n    name: d_moy\nmeasures: []\nsource: ossie.tpcds_retail_model.date_dim\nversion: \"0.1\"\n",
       "view_dependencies": {
         "dependencies": [
           {
             "table": {
-              "table_full_name": "tpcds.public.date_dim"
+              "table_full_name": "ossie.tpcds_retail_model.date_dim"
             }
           }
         ]
@@ -1252,9 +1192,9 @@
           "name": "c_customer_sk",
           "nullable": true,
           "position": 0,
-          "type_json": "{\"metadata\":{},\"name\":\"c_customer_sk\",\"nullable\":true,\"type\":\"string\"}",
-          "type_name": "STRING",
-          "type_text": "string"
+          "type_json": "{\"metadata\":{},\"name\":\"c_customer_sk\",\"nullable\":true,\"type\":\"long\"}",
+          "type_name": "LONG",
+          "type_text": "bigint"
         },
         {
           "comment": "Business key for customer",
@@ -1316,12 +1256,12 @@
       },
       "schema_name": "tpcds_retail_model",
       "table_type": "METRIC_VIEW",
-      "view_definition": "dimensions:\n  - expr: c_customer_sk\n    name: c_customer_sk\n  - expr: c_customer_id\n    name: c_customer_id\n  - expr: c_first_name\n    name: c_first_name\n  - expr: c_last_name\n    name: c_last_name\n  - expr: c_first_name || ' ' || c_last_name\n    name: customer_full_name\n  - expr: c_email_address\n    name: c_email_address\nmeasures: []\nsource: tpcds.public.customer\nversion: \"0.1\"\n",
+      "view_definition": "dimensions:\n  - expr: c_customer_sk\n    name: c_customer_sk\n  - expr: c_customer_id\n    name: c_customer_id\n  - expr: c_first_name\n    name: c_first_name\n  - expr: c_last_name\n    name: c_last_name\n  - expr: c_first_name || ' ' || c_last_name\n    name: customer_full_name\n  - expr: c_email_address\n    name: c_email_address\nmeasures: []\nsource: ossie.tpcds_retail_model.customer\nversion: \"0.1\"\n",
       "view_dependencies": {
         "dependencies": [
           {
             "table": {
-              "table_full_name": "tpcds.public.customer"
+              "table_full_name": "ossie.tpcds_retail_model.customer"
             }
           }
         ]
@@ -1411,9 +1351,9 @@
           "name": "i_item_sk",
           "nullable": true,
           "position": 0,
-          "type_json": "{\"metadata\":{},\"name\":\"i_item_sk\",\"nullable\":true,\"type\":\"string\"}",
-          "type_name": "STRING",
-          "type_text": "string"
+          "type_json": "{\"metadata\":{},\"name\":\"i_item_sk\",\"nullable\":true,\"type\":\"long\"}",
+          "type_name": "LONG",
+          "type_text": "bigint"
         },
         {
           "comment": "Business key for item",
@@ -1456,9 +1396,11 @@
           "name": "i_current_price",
           "nullable": true,
           "position": 5,
-          "type_json": "{\"metadata\":{},\"name\":\"i_current_price\",\"nullable\":true,\"type\":\"string\"}",
-          "type_name": "STRING",
-          "type_text": "string"
+          "type_json": "{\"metadata\":{},\"name\":\"i_current_price\",\"nullable\":true,\"type\":\"decimal(38,18)\"}",
+          "type_name": "DECIMAL",
+          "type_precision": 38,
+          "type_scale": 18,
+          "type_text": "decimal(38,18)"
         }
       ],
       "comment": "Metric view for Ossie dataset item",
@@ -1475,12 +1417,12 @@
       },
       "schema_name": "tpcds_retail_model",
       "table_type": "METRIC_VIEW",
-      "view_definition": "dimensions:\n  - expr: i_item_sk\n    name: i_item_sk\n  - expr: i_item_id\n    name: i_item_id\n  - expr: i_item_desc\n    name: i_item_desc\n  - expr: i_brand\n    name: i_brand\n  - expr: i_category\n    name: i_category\n  - expr: i_current_price\n    name: i_current_price\nmeasures: []\nsource: tpcds.public.item\nversion: \"0.1\"\n",
+      "view_definition": "dimensions:\n  - expr: i_item_sk\n    name: i_item_sk\n  - expr: i_item_id\n    name: i_item_id\n  - expr: i_item_desc\n    name: i_item_desc\n  - expr: i_brand\n    name: i_brand\n  - expr: i_category\n    name: i_category\n  - expr: i_current_price\n    name: i_current_price\nmeasures: []\nsource: ossie.tpcds_retail_model.item\nversion: \"0.1\"\n",
       "view_dependencies": {
         "dependencies": [
           {
             "table": {
-              "table_full_name": "tpcds.public.item"
+              "table_full_name": "ossie.tpcds_retail_model.item"
             }
           }
         ]
@@ -1568,9 +1510,9 @@
           "name": "s_store_sk",
           "nullable": true,
           "position": 0,
-          "type_json": "{\"metadata\":{},\"name\":\"s_store_sk\",\"nullable\":true,\"type\":\"string\"}",
-          "type_name": "STRING",
-          "type_text": "string"
+          "type_json": "{\"metadata\":{},\"name\":\"s_store_sk\",\"nullable\":true,\"type\":\"long\"}",
+          "type_name": "LONG",
+          "type_text": "bigint"
         },
         {
           "comment": "Business key for store",
@@ -1613,9 +1555,9 @@
           "name": "s_number_employees",
           "nullable": true,
           "position": 5,
-          "type_json": "{\"metadata\":{},\"name\":\"s_number_employees\",\"nullable\":true,\"type\":\"string\"}",
-          "type_name": "STRING",
-          "type_text": "string"
+          "type_json": "{\"metadata\":{},\"name\":\"s_number_employees\",\"nullable\":true,\"type\":\"long\"}",
+          "type_name": "LONG",
+          "type_text": "bigint"
         }
       ],
       "comment": "Metric view for Ossie dataset store",
@@ -1632,12 +1574,12 @@
       },
       "schema_name": "tpcds_retail_model",
       "table_type": "METRIC_VIEW",
-      "view_definition": "dimensions:\n  - expr: s_store_sk\n    name: s_store_sk\n  - expr: s_store_id\n    name: s_store_id\n  - expr: s_store_name\n    name: s_store_name\n  - expr: s_city\n    name: s_city\n  - expr: s_state\n    name: s_state\n  - expr: s_number_employees\n    name: s_number_employees\nmeasures: []\nsource: tpcds.public.store\nversion: \"0.1\"\n",
+      "view_definition": "dimensions:\n  - expr: s_store_sk\n    name: s_store_sk\n  - expr: s_store_id\n    name: s_store_id\n  - expr: s_store_name\n    name: s_store_name\n  - expr: s_city\n    name: s_city\n  - expr: s_state\n    name: s_state\n  - expr: s_number_employees\n    name: s_number_employees\nmeasures: []\nsource: ossie.tpcds_retail_model.store\nversion: \"0.1\"\n",
       "view_dependencies": {
         "dependencies": [
           {
             "table": {
-              "table_full_name": "tpcds.public.store"
+              "table_full_name": "ossie.tpcds_retail_model.store"
             }
           }
         ]
@@ -1651,72 +1593,33 @@
           "name": "total_sales",
           "nullable": true,
           "position": 0,
-          "type_json": "{\"metadata\":{},\"name\":\"total_sales\",\"nullable\":true,\"type\":\"string\"}",
-          "type_name": "STRING",
-          "type_text": "string"
+          "type_json": "{\"metadata\":{},\"name\":\"total_sales\",\"nullable\":true,\"type\":\"decimal(38,18)\"}",
+          "type_name": "DECIMAL",
+          "type_precision": 38,
+          "type_scale": 18,
+          "type_text": "decimal(38,18)"
         },
         {
           "comment": "Total net profit from store sales",
           "name": "total_profit",
           "nullable": true,
           "position": 1,
-          "type_json": "{\"metadata\":{},\"name\":\"total_profit\",\"nullable\":true,\"type\":\"string\"}",
-          "type_name": "STRING",
-          "type_text": "string"
-        },
-        {
-          "comment": "Average lifetime sales value per customer",
-          "name": "customer_lifetime_value",
-          "nullable": true,
-          "position": 2,
-          "type_json": "{\"metadata\":{},\"name\":\"customer_lifetime_value\",\"nullable\":true,\"type\":\"string\"}",
-          "type_name": "STRING",
-          "type_text": "string"
+          "type_json": "{\"metadata\":{},\"name\":\"total_profit\",\"nullable\":true,\"type\":\"decimal(38,18)\"}",
+          "type_name": "DECIMAL",
+          "type_precision": 38,
+          "type_scale": 18,
+          "type_text": "decimal(38,18)"
         },
         {
           "comment": "Total sales by brand (requires grouping by item.i_brand)",
           "name": "sales_by_brand",
           "nullable": true,
-          "position": 3,
-          "type_json": "{\"metadata\":{},\"name\":\"sales_by_brand\",\"nullable\":true,\"type\":\"string\"}",
-          "type_name": "STRING",
-          "type_text": "string"
-        },
-        {
-          "comment": "Sales per employee across stores",
-          "name": "store_productivity",
-          "nullable": true,
-          "position": 4,
-          "type_json": "{\"metadata\":{},\"name\":\"store_productivity\",\"nullable\":true,\"type\":\"string\"}",
-          "type_name": "STRING",
-          "type_text": "string"
-        },
-        {
-          "comment": "Running total of sales revenue by date (requires grouping by date_dim.d_date)",
-          "name": "cumulative_sales",
-          "nullable": true,
-          "position": 5,
-          "type_json": "{\"metadata\":{},\"name\":\"cumulative_sales\",\"nullable\":true,\"type\":\"string\"}",
-          "type_name": "STRING",
-          "type_text": "string"
-        },
-        {
-          "comment": "Rank of each brand by sales within a store, 1 = highest (requires grouping by store.s_store_sk and item.i_brand)",
-          "name": "brand_rank_in_store",
-          "nullable": true,
-          "position": 6,
-          "type_json": "{\"metadata\":{},\"name\":\"brand_rank_in_store\",\"nullable\":true,\"type\":\"string\"}",
-          "type_name": "STRING",
-          "type_text": "string"
-        },
-        {
-          "comment": "Sales revenue change versus the previous month (requires grouping by date_dim.d_year and date_dim.d_moy)",
-          "name": "monthly_sales_change",
-          "nullable": true,
-          "position": 7,
-          "type_json": "{\"metadata\":{},\"name\":\"monthly_sales_change\",\"nullable\":true,\"type\":\"string\"}",
-          "type_name": "STRING",
-          "type_text": "string"
+          "position": 2,
+          "type_json": "{\"metadata\":{},\"name\":\"sales_by_brand\",\"nullable\":true,\"type\":\"decimal(38,18)\"}",
+          "type_name": "DECIMAL",
+          "type_precision": 38,
+          "type_scale": 18,
+          "type_text": "decimal(38,18)"
         }
       ],
       "comment": "Model-scoped metrics for Ossie model tpcds_retail_model",
@@ -1727,27 +1630,12 @@
       },
       "schema_name": "tpcds_retail_model",
       "table_type": "METRIC_VIEW",
-      "view_definition": "dimensions: []\nmeasures:\n  - expr: SUM(store_sales.ss_ext_sales_price)\n    name: total_sales\n  - expr: SUM(store_sales.ss_net_profit)\n    name: total_profit\n  - expr: SUM(store_sales.ss_ext_sales_price) / COUNT(DISTINCT customer.c_customer_sk)\n    name: customer_lifetime_value\n  - expr: SUM(store_sales.ss_ext_sales_price)\n    name: sales_by_brand\n  - expr: SUM(store_sales.ss_ext_sales_price) / NULLIF(SUM(store.s_number_employees), 0)\n    name: store_productivity\n  - expr: SUM(SUM(store_sales.ss_ext_sales_price)) OVER (ORDER BY date_dim.d_date ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)\n    name: cumulative_sales\n  - expr: RANK() OVER (PARTITION BY store.s_store_sk ORDER BY SUM(store_sales.ss_ext_sales_price) DESC)\n    name: brand_rank_in_store\n  - expr: SUM(store_sales.ss_ext_sales_price) - LAG(SUM(store_sales.ss_ext_sales_price), 1) OVER (ORDER BY date_dim.d_year, date_dim.d_moy)\n    name: monthly_sales_change\nsource: tpcds.public.store_sales\nversion: \"0.1\"\n",
+      "view_definition": "dimensions: []\nmeasures:\n  - expr: SUM(source.ss_ext_sales_price)\n    name: total_sales\n  - expr: SUM(source.ss_net_profit)\n    name: total_profit\n  - expr: SUM(source.ss_ext_sales_price)\n    name: sales_by_brand\nsource: ossie.tpcds_retail_model.store_sales\nversion: \"0.1\"\n",
       "view_dependencies": {
         "dependencies": [
           {
             "table": {
-              "table_full_name": "tpcds.public.store_sales"
-            }
-          },
-          {
-            "table": {
-              "table_full_name": "tpcds.public.customer"
-            }
-          },
-          {
-            "table": {
-              "table_full_name": "tpcds.public.store"
-            }
-          },
-          {
-            "table": {
-              "table_full_name": "tpcds.public.date_dim"
+              "table_full_name": "ossie.tpcds_retail_model.store_sales"
             }
           }
         ]
@@ -1756,6 +1644,13 @@
   ],
   "warnings": [
     "UNKNOWN_TYPE: datasets[date_dim].fields[d_quarter_name]: field has no datatype; column emitted as STRING",
-    "UNKNOWN_TYPE: datasets[date_dim].fields[d_moy]: field has no datatype; column emitted as STRING"
+    "UNKNOWN_TYPE: datasets[date_dim].fields[d_moy]: field has no datatype; column emitted as STRING",
+    "UNKNOWN_TYPE: metric_views[date_dim_metrics].columns[d_quarter_name]: metric view member has no datatype; column emitted as STRING",
+    "UNKNOWN_TYPE: metric_views[date_dim_metrics].columns[d_moy]: metric view member has no datatype; column emitted as STRING",
+    "CROSS_DATASET_METRIC: metrics[customer_lifetime_value]: cross-dataset metrics are unsupported in Spark 4.2 metric views and are deferred to a follow-up",
+    "CROSS_DATASET_METRIC: metrics[store_productivity]: cross-dataset metrics are unsupported in Spark 4.2 metric views and are deferred to a follow-up",
+    "CROSS_DATASET_METRIC: metrics[cumulative_sales]: cross-dataset metrics are unsupported in Spark 4.2 metric views and are deferred to a follow-up",
+    "CROSS_DATASET_METRIC: metrics[brand_rank_in_store]: cross-dataset metrics are unsupported in Spark 4.2 metric views and are deferred to a follow-up",
+    "CROSS_DATASET_METRIC: metrics[monthly_sales_change]: cross-dataset metrics are unsupported in Spark 4.2 metric views and are deferred to a follow-up"
   ]
 }
