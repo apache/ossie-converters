@@ -49,5 +49,5 @@ same documents with this binary and revalidates them with the pinned
 `ossie/validation/validate.py`.
 
 ```bash
-cargo test --workspace
+cargo test --locked
 ```

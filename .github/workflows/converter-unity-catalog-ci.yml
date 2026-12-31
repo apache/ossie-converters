@@ -24,16 +24,12 @@ on:
     branches: [ "main" ]
     paths:
       - 'unity-catalog/**'
-      - 'Cargo.toml'
-      - 'Cargo.lock'
       - 'ossie'
       - '.github/workflows/converter-unity-catalog-ci.yml'
   pull_request:
     branches: [ "main" ]
     paths:
       - 'unity-catalog/**'
-      - 'Cargo.toml'
-      - 'Cargo.lock'
       - 'ossie'
       - '.github/workflows/converter-unity-catalog-ci.yml'
 
@@ -142,24 +138,28 @@ jobs:
         run: uv sync
 
       - name: Format
-        run: cargo fmt --all --check
+        working-directory: unity-catalog/rust
+        run: cargo fmt --check
 
       - name: Clippy
-        run: cargo clippy --workspace --all-targets -- -D warnings
+        working-directory: unity-catalog/rust
+        run: cargo clippy --all-targets --locked -- -D warnings
 
       - name: Test
+        working-directory: unity-catalog/rust
         env:
           OSSIE_UNITY_CATALOG_PY: ${{ github.workspace }}/unity-catalog/python/.venv/bin/ossie-unity-catalog
-        run: cargo test --workspace
+        run: cargo test --locked
 
       - name: Build Rust converter
-        run: cargo build --workspace --locked
+        working-directory: unity-catalog/rust
+        run: cargo build --locked
 
       - name: Validate Rust round trips against the Ossie spec
         working-directory: unity-catalog/python
         env:
           REQUIRE_SPEC_ROUND_TRIP: "1"
-          OSSIE_UNITY_CATALOG_RS: ${{ github.workspace }}/target/debug/ossie-unity-catalog-rs
+          OSSIE_UNITY_CATALOG_RS: ${{ github.workspace }}/unity-catalog/rust/target/debug/ossie-unity-catalog-rs
         run: |
           uv run --with jsonschema --with pyyaml --with sqlglot pytest tests/test_spec_round_trip.py -k rust
 
@@ -187,7 +187,8 @@ jobs:
           rustup default stable
 
       - name: Build Rust converter
-        run: cargo build --workspace --locked
+        working-directory: unity-catalog/rust
+        run: cargo build --locked
 
       - name: Sync Python converter
         working-directory: unity-catalog/python
@@ -197,7 +198,7 @@ jobs:
         working-directory: unity-catalog/python
         env:
           REQUIRE_PARITY: "1"
-          OSSIE_UNITY_CATALOG_RS: ${{ github.workspace }}/target/debug/ossie-unity-catalog-rs
+          OSSIE_UNITY_CATALOG_RS: ${{ github.workspace }}/unity-catalog/rust/target/debug/ossie-unity-catalog-rs
         run: |
           uv run pytest tests/test_parity.py
           uv run --with jsonschema --with pyyaml --with sqlglot pytest tests/test_spec_round_trip.py

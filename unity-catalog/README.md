@@ -85,15 +85,15 @@ and Turtle export.
 
 ## Dual-language layout
 
-This converter is the reference proposal for a dual-language port. Python stays
-the reference implementation. Rust implements the same conversion contract.
-Both languages read one fixture suite.
+Python stays the reference implementation. Rust implements the same conversion
+contract. Both languages read one fixture suite. The Rust crate is
+self-contained in `unity-catalog/rust/`.
 
 ```text
 unity-catalog/
 ├── README.md
 ├── python/          # pyproject.toml, src/, tests/, uv.lock
-├── rust/            # Cargo.toml, src/, tests/; member of the root Cargo workspace
+├── rust/            # Cargo.toml, Cargo.lock, src/, tests/
 └── fixtures/        # shared inputs and case descriptors
 ```
 
@@ -107,7 +107,7 @@ code, the same output file tree, and canonically equal JSON, YAML, and Turtle.
 git submodule update --init
 cd unity-catalog/python
 uv sync
-cargo build --manifest-path ../../Cargo.toml
+cargo build --manifest-path ../rust/Cargo.toml --locked
 ```
 
 ## Convert offline
@@ -258,7 +258,7 @@ model = convert_unity_catalog_to_ossie(bundle).value
 uv run ruff check
 uv run ruff format --check
 uv run pytest
-cargo test --workspace
+cargo test --manifest-path ../rust/Cargo.toml --locked
 ```
 
 The suite converts the shared fixtures in `unity-catalog/fixtures/`, round-trips
