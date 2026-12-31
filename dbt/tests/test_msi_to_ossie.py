@@ -2989,6 +2989,138 @@ class TestJoinedFilterReferences:
         )
         assert rendered == f"{expected} = buyers.ordered_at AND buyers.ordered_at IS NOT NULL"
 
+    @pytest.mark.parametrize("reference", [
+        "Dimension('customer_id__channel')",
+        "Dimension('channel', entity_path=['customer_id'])",
+        "Dimension('customer_id__channel').grain('day')",
+        "TimeDimension('ordered_at', entity_path=['customer_id'])",
+        "TimeDimension('customer_id__ordered_at', 'day')",
+        "TimeDimension('customer_id__ordered_at').date_part('month')",
+    ])
+    @pytest.mark.parametrize("agg, expr", [
+        (AggregationType.COUNT_DISTINCT, "customer_id"),
+        (AggregationType.SUM, "balance"),
+        (AggregationType.SUM, "1"),
+    ])
+    def test_many_side_filter_skips_only_the_affected_metric(self, reference, agg, expr):
+        invalid = _metric_with_agg(
+            "filtered", agg, expr, "customers", filter_sql=f"{{{{ {reference} }}}} IS NOT NULL",
+        )
+        valid = _metric_with_agg(
+            "revenue", AggregationType.SUM, "amount", "orders",
+            filter_sql="{{ Dimension('customer_id__region') }} = 'EMEA'",
+        )
+        result = MSIToOssieConverter().convert(_manifest(semantic_models=self._models(), metrics=[invalid, valid]))
+        assert [m.name for m in _ossie_metrics(result.output)] == ["revenue"]
+        assert "customers.region" in _expression_text(_ossie_metrics(result.output)[0].expression)
+        assert [i.element_name for i in result.issues if i.issue_type is ConverterIssueType.ONE_TO_MANY_FILTER_METRIC_DROPPED] == [
+            "filtered"
+        ]
+
+    @pytest.mark.parametrize("reverse", [True, False])
+    @pytest.mark.parametrize("owner", ["local", "key", "unknown", "literal"])
+    def test_many_side_filter_preserves_other_references(self, reverse, owner):
+        orders, customers = self._models()
+        models = [orders, customers]
+        ref = "{{ Dimension('customer_id__channel') }}"
+        if owner == "local":
+            models[1] = customers.copy(update={"dimensions": [_dimension("channel")]})
+            expected = "customers.channel"
+        elif owner == "key":
+            models.append(customers.copy(update={"name": "profiles", "dimensions": [_dimension("channel")]}))
+            expected = "profiles.channel"
+        elif owner == "unknown":
+            ref = "{{ Dimension('customer_id__unknown') }}"
+            expected = "customer_id__unknown"
+        else:
+            ref = "'customer_id__channel'"
+            expected = ref
+        metric = _metric_with_agg(
+            "retained", AggregationType.SUM, "balance", "customers", filter_sql=f"{ref} IS NOT NULL",
+        )
+        if reverse:
+            models.reverse()
+        result = MSIToOssieConverter().convert(_manifest(semantic_models=models, metrics=[metric]))
+        assert expected in _expression_text(_ossie_metrics(result.output)[0].expression)
+        assert all(i.issue_type is not ConverterIssueType.ONE_TO_MANY_FILTER_METRIC_DROPPED for i in result.issues)
+
+    @pytest.mark.parametrize("key_type", [EntityType.PRIMARY, EntityType.UNIQUE])
+    @pytest.mark.parametrize("reverse", [True, False])
+    def test_many_side_filter_ignores_a_stored_primary_entity_on_a_third_model(self, key_type, reverse, capsys):
+        from ossie_dbt.cli import _print_issues
+
+        orders, customers = self._models()
+        customers = customers.copy(update={"entities": [_entity("customer_id", key_type)]})
+        # A stored primary_entity can qualify a local field, but cannot provide a join column.
+        profile = orders.copy(update={"name": "profile", "entities": [], "primary_entity": "customer_id"})
+        models = [orders, customers, profile]
+        if reverse:
+            models.reverse()
+        metric = _metric_with_agg(
+            "web", AggregationType.SUM, "balance", "customers",
+            filter_sql="{{ Dimension('CUSTOMER_ID__CHANNEL') }} = 'web'",
+        )
+        result = MSIToOssieConverter().convert(_manifest(semantic_models=models, metrics=[metric]))
+        assert not result.output.metrics
+        _print_issues(result.issues)
+        error = capsys.readouterr().err
+        assert "ONE_TO_MANY_FILTER_METRIC_DROPPED: web was dropped" in error
+        assert "one-to-many" in error
+
+    @pytest.mark.parametrize("secondary", ["another_key", "foreign", "stored"])
+    def test_many_side_filter_requires_a_matching_key_on_the_metric_model(self, secondary):
+        orders, customers = self._models()
+        if secondary == "another_key":
+            customers = customers.copy(update={"entities": [_entity("profile_id")]})
+        elif secondary == "foreign":
+            customers = customers.copy(update={"entities": [_entity("customer_id", EntityType.FOREIGN)]})
+        else:
+            customers = customers.copy(update={"entities": [], "primary_entity": "customer_id"})
+        metric = _metric_with_agg(
+            "balance", AggregationType.SUM, "balance", "customers",
+            filter_sql="{{ Dimension('customer_id__channel') }} = 'web'",
+        )
+        result = MSIToOssieConverter().convert(_manifest(semantic_models=[orders, customers], metrics=[metric]))
+        assert "customer_id__channel" in _expression_text(_ossie_metrics(result.output)[0].expression)
+        assert all(i.issue_type is not ConverterIssueType.ONE_TO_MANY_FILTER_METRIC_DROPPED for i in result.issues)
+
+    def test_many_side_filter_inherited_by_derived_metric(self):
+        base = _metric_with_agg("balance", AggregationType.SUM, "balance", "customers")
+        parent = PydanticMetric(
+            name="web_balance", description=None, type=MetricType.DERIVED,
+            type_params=PydanticMetricTypeParams(expr="balance * 2", metrics=[PydanticMetricInput(name="balance")]),
+            filter=_filter("{{ Dimension('customer_id__channel') }} = 'web'"),
+            metadata=default_meta(), config=None,
+        )
+        result = MSIToOssieConverter().convert(_manifest(semantic_models=self._models(), metrics=[parent, base]))
+        assert [m.name for m in _ossie_metrics(result.output)] == ["balance"]
+        assert [(i.issue_type, i.element_name) for i in result.issues] == [
+            (ConverterIssueType.ONE_TO_MANY_FILTER_METRIC_DROPPED, "web_balance"),
+        ]
+
+    @pytest.mark.parametrize("reverse", [True, False])
+    def test_many_side_filter_on_a_ratio_input(self, reverse):
+        balance = _metric_with_agg("balance", AggregationType.SUM, "balance", "customers")
+        amount = _metric_with_agg("amount", AggregationType.SUM, "amount", "orders")
+        ratio = PydanticMetric(
+            name="share", description=None, type=MetricType.RATIO,
+            type_params=PydanticMetricTypeParams(
+                numerator=PydanticMetricInput(name="amount"),
+                denominator=PydanticMetricInput(name="balance", filter=_filter(
+                    "{{ Dimension('customer_id__region') }} = 'EMEA' OR {{ Dimension('customer_id__channel') }} = 'web'"
+                )),
+            ),
+            filter=None, metadata=default_meta(), config=None,
+        )
+        metrics = [balance, amount, ratio]
+        if reverse:
+            metrics.reverse()
+        result = MSIToOssieConverter().convert(_manifest(semantic_models=self._models(), metrics=metrics))
+        assert {m.name for m in _ossie_metrics(result.output)} == {"balance", "amount"}
+        assert [(i.issue_type, i.element_name) for i in result.issues] == [
+            (ConverterIssueType.ONE_TO_MANY_FILTER_METRIC_DROPPED, "share"),
+        ]
+
     @pytest.mark.parametrize("name", ["region", "Region"])
     def test_reference_stays_unresolved_when_two_models_keyed_on_the_entity_declare_it(self, name: str) -> None:
         # MetricFlow cannot plan customer_id__region when two of the joinable models declare it.

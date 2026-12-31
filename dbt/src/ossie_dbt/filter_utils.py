@@ -28,6 +28,25 @@ from metricflow_semantic_interfaces.protocols.where_filter import WhereFilterInt
 from metricflow_semantic_interfaces.type_enums import DimensionType, EntityType
 
 
+class OneToManyFilterError(ValueError):
+    """The filter would need a join from a key to a foreign entity."""
+
+
+def _many_side_references(model: SemanticModel, models: Mapping[str, SemanticModel]) -> set[str]:
+    """Find dimensions reachable only through a one-hop fan-out."""
+    keys = {e.name for e in model.entities if e.type in (EntityType.PRIMARY, EntityType.UNIQUE)}
+    many: set[str] = set()
+    keyed: set[str] = set()
+    for other in models.values():
+        if other.name == model.name:
+            continue
+        for entity in other.entities:
+            if entity.name in keys:
+                refs = many if entity.type is EntityType.FOREIGN else keyed
+                refs.update(f"{entity.name}__{dim.name}".lower() for dim in other.dimensions)
+    return many - keyed
+
+
 class _DimensionStub:
     """Jinja sandbox stub for `{{ Dimension('entity__dim') }}`.
 
@@ -37,10 +56,12 @@ class _DimensionStub:
     """
 
     def __init__(
-        self, name: str, entity_path: Sequence[str] = (), *, local_fields: Optional[Mapping[str, str]] = None
+        self, name: str, entity_path: Sequence[str] = (), *, local_fields: Optional[Mapping[str, str]] = None,
+        many_side: Optional[set[str]] = None,
     ) -> None:
         self._col = "__".join(list(entity_path) + [name])
         self._field = local_fields.get(self._col, self._col) if local_fields else self._col
+        self._many_side = many_side
         self._suffix = ""
 
     def grain(self, time_granularity: str) -> "_DimensionStub":
@@ -55,6 +76,8 @@ class _DimensionStub:
         return self
 
     def __str__(self) -> str:
+        if self._many_side and self._col.lower() in self._many_side:
+            raise OneToManyFilterError(self._col)
         if self._suffix:
             return f"{self._col}{self._suffix}"
         return self._field
@@ -75,9 +98,11 @@ class _TimeDimensionStub:
         *,
         local_fields: Optional[Mapping[str, str]] = None,
         granularities: Optional[Mapping[str, str]] = None,
+        many_side: Optional[set[str]] = None,
         **kwargs: object,
     ) -> None:
         self._col = "__".join(list(entity_path) + [name])
+        self._many_side = many_side
         self._field = self._col
         self._resolved = False
         if local_fields and not kwargs.get("date_part_name") and self._col in local_fields:
@@ -100,6 +125,8 @@ class _TimeDimensionStub:
         return self
 
     def __str__(self) -> str:
+        if self._many_side and self._col.lower() in self._many_side:
+            raise OneToManyFilterError(self._col)
         if self._grain:
             # At the dimension's own granularity the reference is the field itself. A date part (day of
             # month, ...) is not a granularity: it stays as MetricFlow wrote it.
@@ -217,6 +244,8 @@ def _render_filter_template(
     model: Optional[SemanticModel] = None,
     models: Optional[Mapping[str, SemanticModel]] = None,
     agg_time_dimension: Optional[str] = None,
+    *,
+    resolve_joined: bool = True,
 ) -> str:
     """Render an MSI where-filter Jinja template to a plain SQL fragment.
 
@@ -237,6 +266,7 @@ def _render_filter_template(
     entities: Mapping[str, str] = {}
     ambiguous: set[str] = set()
 
+    many_side: set[str] = set()
     if model is not None:
         local_entities = {e.name for e in model.entities if e.type in (EntityType.PRIMARY, EntityType.UNIQUE)}
         if model.primary_entity:
@@ -259,7 +289,12 @@ def _render_filter_template(
             for reference, field in time_dimensions.items()
             if field == f"{model.name}.{d.name}"
         }
+        # Constant measures still need the direction check, even though
+        # qualifying their joined dimensions would change the grain.
         if models:
+            many_side = _many_side_references(model, models)
+            many_side.difference_update(ref.lower() for ref in dimensions)
+        if models and resolve_joined:
             # Dimensions of the models this one joins to through its entities (e.g. customer__region).
             joined_dimensions, joined_time_dimensions, joined_granularities, ambiguous = _joined_references(model, models)
             dimensions = {**joined_dimensions, **dimensions}
@@ -288,9 +323,10 @@ def _render_filter_template(
         SandboxedEnvironment(undefined=jinja2.StrictUndefined)
         .from_string(template)
         .render(
-            Dimension=partial(_DimensionStub, local_fields=with_lowercase_dimensions(dimensions)),
+            Dimension=partial(_DimensionStub, local_fields=with_lowercase_dimensions(dimensions), many_side=many_side),
             TimeDimension=partial(
                 _TimeDimensionStub,
+                many_side=many_side,
                 local_fields=with_lowercase_dimensions(time_dimensions),
                 granularities=with_lowercase_dimensions(granularities),
             ),
@@ -312,10 +348,12 @@ def _render_metric_filter(
     model: Optional[SemanticModel],
     models: Optional[Mapping[str, SemanticModel]] = None,
     agg_time_dimension: Optional[str] = None,
+    *,
+    resolve_joined: bool = True,
 ) -> Optional[str]:
     """Render and merge MSI where-filter templates into a single SQL fragment."""
     rendered = (
-        _render_filter_template(template, model, models, agg_time_dimension).strip()
+        _render_filter_template(template, model, models, agg_time_dimension, resolve_joined=resolve_joined).strip()
         for template in dict.fromkeys(templates)
     )
     return _merge_filter_sqls(*rendered)
