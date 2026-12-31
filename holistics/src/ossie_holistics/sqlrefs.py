@@ -44,7 +44,7 @@ from dataclasses import dataclass
 
 try:
     import sqlglot
-    from sqlglot import exp
+    from sqlglot import TokenType, exp
     from sqlglot.errors import ParseError, TokenError
 
     AVAILABLE = True
@@ -52,7 +52,7 @@ except ImportError:  # pragma: no cover - exercised by the packaging test
     AVAILABLE = False
 
 #: Ossie dialect to the sqlglot dialect that parses it. Mirrors `DIALECT_MAP` in
-#: `validation/validate.py`. None means sqlglot's default.
+#: `validation/validate.py`. The portable reader below overrides DATEDIFF.
 SQLGLOT_DIALECT: dict[str, str | None] = {
     "ANSI_SQL": None,
     "OSSIE_SQL_2026": None,
@@ -77,6 +77,78 @@ class UnparseableSQL(Exception):
     """Raised when sqlglot cannot read an expression at the dialect given."""
 
 
+_DATE_PARTS = {"YEAR", "QUARTER", "MONTH", "WEEK", "DAY", "HOUR", "MINUTE", "SECOND"}
+
+
+def _datediff(parser):
+    # The default reader takes (end, start, unit) and can discard the
+    # end-date qualifier. Read the three slots before that normalization.
+    # The generic argument list also silently skips empty slots.
+    # FUNCTION_PARSERS runs just after the name and opening parenthesis.
+    name = parser._tokens[parser._index - 2]
+    if name.token_type == TokenType.IDENTIFIER:
+        raise UnparseableSQL("a quoted DATEDIFF needs a warehouse expression")
+    part = parser._curr.text.upper()
+    if part not in _DATE_PARTS or not parser._match(TokenType.VAR):
+        raise UnparseableSQL("DATEDIFF requires an unquoted date part")
+    start = parser._parse_lambda() if parser._match(TokenType.COMMA) else None
+    end = parser._parse_lambda() if parser._match(TokenType.COMMA) else None
+    if start is None or end is None or parser._curr.token_type != TokenType.R_PAREN:
+        raise UnparseableSQL("DATEDIFF requires a part, start and end")
+    if start.is_star or end.is_star:
+        raise UnparseableSQL("DATEDIFF requires scalar operands")
+    # An unhandled DATEADD would reintroduce the same false column one
+    # level down. Keep its unit out of AML until it has a target rendering.
+    for operand in (start, end):
+        if any(
+            call.name.upper() == "DATEADD" and not isinstance(call.parent, exp.Dot)
+            for call in operand.find_all(exp.Anonymous)
+        ):
+            raise UnparseableSQL("DATEDIFF with DATEADD needs a warehouse expression")
+    diff = exp.DateDiff(this=end, expression=start, unit=exp.var(part))
+    diff.meta["ossie_datediff"] = True
+    return diff
+
+
+if AVAILABLE:
+    class _OssieSQL(sqlglot.Dialect):
+        class Parser(sqlglot.Parser):
+            FUNCTION_PARSERS = sqlglot.Parser.FUNCTION_PARSERS | {"DATEDIFF": _datediff}
+
+
+def reader(dialect: str):
+    """Use the same unit-first parser for placement, SQL rewriting and AQL."""
+    return _OssieSQL if dialect == "OSSIE_SQL_2026" else SQLGLOT_DIALECT.get(dialect)
+
+
+def _render_datediffs(tree, target: str) -> None:
+    """Lower only portable calls, inside out, before the warehouse writer runs."""
+    for diff in reversed(list(tree.find_all(exp.DateDiff))):
+        if not diff.meta.get("ossie_datediff"):
+            continue
+        part = diff.text("unit")
+        if target == "CLICKHOUSE":
+            # ClickHouse takes a string and counts boundaries directly.
+            args = [exp.Literal.string(part.lower()), diff.expression, diff.this]
+            diff.replace(exp.Anonymous(this="dateDiff", expressions=args))
+        elif target in ("POSTGRES", "TRINO", "DATABRICKS"):
+            # Align both endpoints before an elapsed-time difference. Even
+            # one second from Sunday to Monday crosses a week boundary.
+            for key in ("this", "expression"):
+                operand = diff.args[key]
+                # PostgreSQL cannot choose a DATE_TRUNC overload for an
+                # untyped literal, including a bare NULL.
+                if target == "POSTGRES" and (operand.is_string or isinstance(operand, exp.Null)):
+                    operand = exp.cast(operand, "TIMESTAMP")
+                diff.set(key, exp.TimestampTrunc(this=operand, unit=exp.var(part)))
+        elif target in ("SNOWFLAKE", "REDSHIFT") and part != "WEEK":
+            continue
+        else:
+            # Week start can depend on the session. BigQuery also needs
+            # operand types to choose the appropriate date/time operation.
+            raise UnparseableSQL(f"portable DATEDIFF({part}, ...) needs an explicit {target} expression")
+
+
 @dataclass(frozen=True)
 class ColumnReference:
     """One column in the expression, with the span it occupies in the text."""
@@ -93,7 +165,7 @@ def columns(expression: str, dialect: str) -> list[ColumnReference]:
     if not AVAILABLE:
         raise UnparseableSQL("sqlglot is not installed")
     try:
-        tree = sqlglot.parse_one(_PREFIX + expression, read=SQLGLOT_DIALECT.get(dialect))
+        tree = sqlglot.parse_one(_PREFIX + expression, read=reader(dialect))
     except (ParseError, TokenError, RecursionError) as exc:
         raise UnparseableSQL(str(exc).split("\n")[0]) from exc
 
@@ -124,9 +196,11 @@ def transpile(expression: str, read: str, write: str) -> str:
     if not AVAILABLE:
         raise UnparseableSQL("sqlglot is not installed")
     try:
-        tree = sqlglot.parse_one(_PREFIX + expression, read=SQLGLOT_DIALECT.get(read))
+        tree = sqlglot.parse_one(_PREFIX + expression, read=reader(read))
     except (ParseError, TokenError, RecursionError) as exc:
         raise UnparseableSQL(str(exc).split("\n")[0]) from exc
+    if read == "OSSIE_SQL_2026":
+        _render_datediffs(tree, write)
     rendered = tree.sql(dialect=SQLGLOT_DIALECT.get(write))
     if not rendered.upper().startswith(_PREFIX.strip()):
         raise UnparseableSQL(f"sqlglot wrote an unexpected shape: {rendered!r}")
@@ -143,8 +217,8 @@ def window_grouping(expression: str, dialect: str) -> list[str]:
     if not AVAILABLE:
         return []
     try:
-        tree = sqlglot.parse_one(_PREFIX + expression, read=SQLGLOT_DIALECT.get(dialect))
-    except (ParseError, TokenError, RecursionError):
+        tree = sqlglot.parse_one(_PREFIX + expression, read=reader(dialect))
+    except (ParseError, TokenError, RecursionError, UnparseableSQL):
         return []
     seen: list[str] = []
     for window in tree.find_all(exp.Window):
@@ -164,7 +238,12 @@ def window_grouping(expression: str, dialect: str) -> list[str]:
                     for aggregate in item.find_all(exp.AggFunc)
                     for column in aggregate.find_all(exp.Column)
                 }
-                for column in item.find_all(exp.Column):
+                # DateDiff stores the end before the start. Report the
+                # frame's dependencies in source order, as columns() does.
+                columns = list(item.find_all(exp.Column))
+                if any(d.meta.get("ossie_datediff") for d in item.find_all(exp.DateDiff)):
+                    columns.sort(key=lambda c: c.this.meta.get("start", -1))
+                for column in columns:
                     if id(column) in aggregated:
                         continue
                     name = f"{column.table}.{column.name}" if column.table else column.name
