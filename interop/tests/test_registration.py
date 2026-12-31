@@ -39,6 +39,7 @@ ROOT = Path(__file__).resolve().parents[2]
     [
         "atlan",
         "gooddata",
+        "hologres",
         "honeydew",
         "lightdash",
         "microsoft",
@@ -69,6 +70,7 @@ def test_registered_native_sources_have_real_members(name):
         "atlan",
         "gooddata",
         "hex",
+        "hologres",
         "honeydew",
         "lightdash",
         "lookml",
@@ -285,6 +287,14 @@ def test_wisdom_counts_computed_fields_and_measures_without_physical_columns(
         json.dumps({"tables": [{"zsheet_json": {key: [{"name": "amount"}]}}]})
     )
     assert native_content(output, "wisdom", "file")["members"] == 1
+
+
+def test_hologres_counts_only_table_dimensions_and_metrics(tmp_path):
+    converter = load_manifest(ROOT / "interop/manifest.yaml", ROOT).converters["hologres"]
+    assert native_content(converter.fixtures["sales"], "hologres", "file")["members"] == 5
+    output = tmp_path / "model.yaml"
+    output.write_text("metrics: [{name: ignored}]\ntables: [{name: sales}]\n")
+    assert native_content(output, "hologres", "file")["members"] == 0
 
 
 def test_snowflake_counts_top_level_metrics(tmp_path):

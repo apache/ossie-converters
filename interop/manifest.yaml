@@ -113,6 +113,16 @@ converters:
       orders: interop/fixtures/holistics/orders.dataset.aml.json
     roundtrip_skip: Export emits AML source; re-import requires Holistics compilation to compiled dataset JSON, unavailable
       in the file runner.
+  hologres:
+    cwd: hologres
+    toolchain: uv
+    prepare: [uv, sync, --locked, --no-dev]
+    import: [uv, run, --no-sync, ossie-hologres, hologres-to-ossie, -i, '{input}', -o, '{output}']
+    export: [uv, run, --no-sync, ossie-hologres, ossie-to-hologres, --format, yaml, -i, '{input}', -o, '{output}']
+    native_format: hologres
+    output: file
+    fixtures:
+      sales: hologres/tests/fixtures/sales.hg.yaml
   honeydew:
     cwd: honeydew
     toolchain: uv

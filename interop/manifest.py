@@ -126,6 +126,7 @@ NATIVE_SHAPES = {
             # trip stays in Ossie documents.
             "ossie",
             "gooddata",
+            "hologres",
             "lookml",
             "microsoft",
             "nvidia",

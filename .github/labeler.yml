@@ -56,6 +56,10 @@ converter/holistics:
   - changed-files:
       - any-glob-to-any-file: 'holistics/**'
 
+converter/hologres:
+  - changed-files:
+      - any-glob-to-any-file: 'hologres/**'
+
 converter/honeydew:
   - changed-files:
       - any-glob-to-any-file: 'honeydew/**'

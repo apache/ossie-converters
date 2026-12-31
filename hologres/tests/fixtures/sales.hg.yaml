@@ -1,0 +1,59 @@
+# Licensed to the Apache Software Foundation (ASF) under one
+# or more contributor license agreements.  See the NOTICE file
+# distributed with this work for additional information
+# regarding copyright ownership.  The ASF licenses this file
+# to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance
+# with the License.  You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+
+# Hologres 5.1.1 model_yaml with synthetic database and schema names.
+name: sales
+description: 销售分析
+tables:
+- name: o
+  base_table:
+    database: demo
+    schema: retail
+    table: orders
+  primary_key:
+    columns:
+    - order_id
+  dimensions:
+  - name: status_dim
+    expr: o.status
+  metrics:
+  - name: total
+    expr: sum(o.amount)
+    description: 订单金额
+  - name: order_count
+    expr: "count(*)"
+- name: c
+  base_table:
+    database: demo
+    schema: retail
+    table: customers
+  primary_key:
+    columns:
+    - customer_id
+  dimensions:
+  - name: city_dim
+    expr: c.city
+    description: 客户城市
+  metrics:
+  - name: credit
+    expr: sum(c.credit_limit)
+relationships:
+- name: order_customer
+  left_table: o
+  right_table: c
+  relationship_columns:
+  - left_column: customer_id
