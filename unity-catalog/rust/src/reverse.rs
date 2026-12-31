@@ -20,47 +20,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde_json::{json, Value};
 
 use crate::error::{ConversionError, Warnings};
-use crate::names::{cardinality_from_uc, looks_like_sql};
+use crate::names::looks_like_sql;
 
 pub fn bundle_to_ossie(bundle: &Value, warnings: &mut Warnings) -> Result<Value, ConversionError> {
-    let kind = bundle
-        .get("source_kind")
-        .and_then(Value::as_str)
-        .map(str::to_string)
-        .unwrap_or_else(|| infer_kind(bundle));
-    if kind == "ontology" {
-        let mut document = ontology_from_bundle(bundle, warnings)?;
-        if bundle.get("semantic_model").is_some() || !dataset_sources(bundle).is_empty() {
-            document["semantic_model"] = semantic_from_bundle(bundle, warnings);
-        }
-        Ok(document)
-    } else {
-        if kind == "mapping" {
-            warnings.warn(
-                "MAPPING_REVERSE",
-                "mapping documents reverse to the semantic model; concept mappings stay in UNITY_CATALOG extensions",
-                "",
-            );
-        }
-        Ok(semantic_from_bundle(bundle, warnings))
-    }
-}
-
-fn infer_kind(bundle: &Value) -> String {
-    let pages = bundle
-        .get("pages")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
-    let has_tables = !dataset_tables(bundle).is_empty();
-    let class_pages = pages
-        .iter()
-        .any(|page| page.get("page_type").and_then(Value::as_str) == Some("CLASS"));
-    if class_pages && !has_tables {
-        "ontology".into()
-    } else {
-        "semantic_model".into()
-    }
+    Ok(semantic_from_bundle(bundle, warnings))
 }
 
 fn dataset_tables(bundle: &Value) -> Vec<Value> {
@@ -82,11 +45,6 @@ fn semantic_from_bundle(bundle: &Value, warnings: &mut Warnings) -> Value {
     let model_name = catalog
         .pointer("/properties/ossie.model")
         .and_then(Value::as_str)
-        .or_else(|| {
-            bundle
-                .pointer("/domain/create/subtitle")
-                .and_then(Value::as_str)
-        })
         .unwrap_or("unity_catalog_model");
     let mut datasets = Vec::new();
     for table in dataset_sources(bundle) {
@@ -207,20 +165,6 @@ fn semantic_from_bundle(bundle: &Value, warnings: &mut Warnings) -> Value {
     if datasets.is_empty() {
         warnings.warn("NO_TABLES", "bundle has no Ossie dataset tables", "");
     }
-    let class_by_page: BTreeMap<String, String> = bundle
-        .get("pages")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|page| page.get("page_type").and_then(Value::as_str) == Some("CLASS"))
-        .filter_map(|page| {
-            Some((
-                page.get("name")?.as_str()?.to_string(),
-                page.get("display_name")?.as_str()?.to_string(),
-            ))
-        })
-        .collect();
     let dataset_names: BTreeSet<String> = datasets
         .iter()
         .filter_map(|dataset| {
@@ -230,46 +174,14 @@ fn semantic_from_bundle(bundle: &Value, warnings: &mut Warnings) -> Value {
                 .map(str::to_string)
         })
         .collect();
-    let mut relationships = Vec::new();
-    for page in bundle
-        .get("pages")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default()
-    {
-        if page.get("page_type").and_then(Value::as_str) != Some("RELATIONSHIP") {
-            continue;
-        }
-        let origin = class_by_page.get(page.get("origin").and_then(Value::as_str).unwrap_or(""));
-        let destination = class_by_page.get(
-            page.get("destination")
-                .and_then(Value::as_str)
-                .unwrap_or(""),
-        );
-        let (Some(origin), Some(destination)) = (origin, destination) else {
-            continue;
-        };
-        if !dataset_names.contains(origin) || !dataset_names.contains(destination) {
-            continue;
-        }
-        let mut rel = json!({
-            "name": page["display_name"],
-            "from": origin,
-            "to": destination,
-            "from_columns": join_columns(&page, true),
-            "to_columns": join_columns(&page, false),
-        });
-        if let Some(cardinality) = page
-            .get("cardinality")
-            .and_then(Value::as_str)
-            .and_then(cardinality_from_uc)
-        {
-            if cardinality != "ManyToMany" {
-                rel["cardinality"] = json!(cardinality);
-            }
-        }
-        relationships.push(rel);
-    }
+    let relationships: Vec<Value> = relationships_from_catalog(&catalog)
+        .into_iter()
+        .filter(|rel| {
+            let origin = rel.get("from").and_then(Value::as_str).unwrap_or("");
+            let destination = rel.get("to").and_then(Value::as_str).unwrap_or("");
+            dataset_names.contains(origin) && dataset_names.contains(destination)
+        })
+        .collect();
     warn_model_metric_view_filters(bundle, warnings);
     let model_metrics = model_metrics(bundle);
     let mut document = json!({
@@ -293,7 +205,6 @@ fn semantic_from_bundle(bundle: &Value, warnings: &mut Warnings) -> Value {
     document["nonportable_extensions"] = json!([{
         "vendor_name": "UNITY_CATALOG",
         "data": {
-            "domain_id": bundle.pointer("/domain/domain_id"),
             "catalog": catalog.get("name"),
         }
     }]);
@@ -468,11 +379,17 @@ fn dataset_dimensions(bundle: &Value, dataset_name: &str) -> BTreeMap<String, (S
 
 fn dataset_sources(bundle: &Value) -> Vec<Value> {
     let tables = dataset_tables(bundle);
-    if !tables.is_empty() {
-        return tables;
-    }
-    let mut views = Vec::new();
-    let mut seen = BTreeSet::new();
+    let mut seen: BTreeSet<String> = tables
+        .iter()
+        .filter_map(|table| {
+            table
+                .pointer("/properties/ossie.dataset")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        })
+        .collect();
+    let mut views = tables;
+
     for view in bundle
         .get("metric_views")
         .and_then(Value::as_array)
@@ -495,6 +412,10 @@ fn dataset_sources(bundle: &Value) -> Vec<Value> {
         }
     }
     views
+}
+
+fn relationships_from_catalog(catalog: &Value) -> Vec<Value> {
+    json_list(catalog.pointer("/properties/ossie.relationships"))
 }
 
 fn json_list(raw: Option<&Value>) -> Vec<Value> {
@@ -625,307 +546,6 @@ fn model_metrics(bundle: &Value) -> Vec<Value> {
     }
     metrics
 }
-
-fn join_columns(page: &Value, from_side: bool) -> Vec<String> {
-    let body = page.get("body").and_then(Value::as_str).unwrap_or("");
-    for line in body.lines() {
-        if let Some(rest) = line.strip_prefix("Join-Keys: ") {
-            if let Ok(value) = serde_json::from_str::<Value>(rest) {
-                let key = if from_side { "from" } else { "to" };
-                if let Some(items) = value.get(key).and_then(Value::as_array) {
-                    return items
-                        .iter()
-                        .filter_map(Value::as_str)
-                        .map(str::to_string)
-                        .collect();
-                }
-            }
-        }
-    }
-    for line in body.lines() {
-        if let Some(rest) = line.strip_prefix("Join: ") {
-            let mut columns = Vec::new();
-            for pair in rest.split(',') {
-                if let Some((left, right)) = pair.split_once('=') {
-                    columns.push(if from_side {
-                        left.trim().to_string()
-                    } else {
-                        right.trim().to_string()
-                    });
-                }
-            }
-            if !columns.is_empty() {
-                return columns;
-            }
-        }
-    }
-    vec!["id".into()]
-}
-
-fn ontology_from_bundle(bundle: &Value, warnings: &mut Warnings) -> Result<Value, ConversionError> {
-    let pages = bundle
-        .get("pages")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
-    let classes: Vec<Value> = pages
-        .iter()
-        .filter(|page| page.get("page_type").and_then(Value::as_str) == Some("CLASS"))
-        .cloned()
-        .collect();
-    if classes.is_empty() {
-        return Err(ConversionError(
-            "bundle has no CLASS pages to rebuild an ontology".into(),
-        ));
-    }
-    let by_name: BTreeMap<String, Value> = pages
-        .iter()
-        .filter_map(|page| Some((page.get("name")?.as_str()?.to_string(), page.clone())))
-        .collect();
-    let mut children: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    for link in bundle
-        .get("page_links")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default()
-    {
-        if link.get("category").and_then(Value::as_str) == Some("CHILD_OF") {
-            children
-                .entry(link["page"].as_str().unwrap_or("").to_string())
-                .or_default()
-                .push(link["asset_id"].as_str().unwrap_or("").to_string());
-        }
-    }
-    let mut concepts = Vec::new();
-    for page in classes {
-        let display = page["display_name"].as_str().unwrap_or("");
-        let mut concept = json!({"name": display, "type": "EntityType"});
-        if let Some(description) = page.get("description").and_then(Value::as_str) {
-            if description != format!("Ossie entity type {display}") {
-                concept["description"] = json!(description);
-            }
-        }
-        let identified = body_value(&page, "Identified by: ");
-        if !identified.is_empty() {
-            concept["identify_by"] = json!(identified
-                .split(',')
-                .map(str::trim)
-                .filter(|part| !part.is_empty())
-                .collect::<Vec<_>>());
-        }
-        let mut parents = Vec::new();
-        for parent_id in children
-            .get(page["name"].as_str().unwrap_or(""))
-            .cloned()
-            .unwrap_or_default()
-        {
-            if let Some(parent) = by_name.get(&parent_id) {
-                parents.push(parent["display_name"].as_str().unwrap_or("").to_string());
-            }
-        }
-        if !parents.is_empty() {
-            concept["extends"] = json!(parents);
-        }
-        let mut relationships = Vec::new();
-        for prop in &pages {
-            if prop.get("page_type").and_then(Value::as_str) == Some("PROPERTY")
-                && prop.get("applies_to") == page.get("name")
-            {
-                let prop_name = prop["display_name"].as_str().unwrap_or("");
-                let mut item = json!({
-                    "name": prop_name,
-                    "roles": [{"concept": property_to_ossie(prop.get("datatype").and_then(Value::as_str).unwrap_or("STRING"))}],
-                    "multiplicity": "ManyToOne",
-                    "verbalizes": [verbalizes(prop, &format!("{{{display}}} has {{{prop_name}}}"))],
-                });
-                let derived = body_value(prop, "Derived by: ");
-                if !derived.is_empty() {
-                    item["derived_by"] = json!([derived]);
-                }
-                relationships.push(item);
-            }
-        }
-        for rel in &pages {
-            if rel.get("page_type").and_then(Value::as_str) == Some("RELATIONSHIP")
-                && rel.get("origin") == page.get("name")
-            {
-                let Some(destination) =
-                    by_name.get(rel.get("destination").and_then(Value::as_str).unwrap_or(""))
-                else {
-                    warnings.warn(
-                        "MISSING_DESTINATION",
-                        "relationship page has no destination class",
-                        rel["name"].as_str().unwrap_or(""),
-                    );
-                    continue;
-                };
-                let destination_name = destination["display_name"].as_str().unwrap_or("");
-                let mut item = json!({
-                    "name": rel["display_name"],
-                    "roles": [{"concept": destination_name}],
-                    "verbalizes": [verbalizes(rel, &format!("{{{display}}} has {{{destination_name}}}"))],
-                });
-                if let Some(cardinality) = rel
-                    .get("cardinality")
-                    .and_then(Value::as_str)
-                    .and_then(cardinality_from_uc)
-                {
-                    if cardinality == "ManyToOne" || cardinality == "OneToOne" {
-                        item["multiplicity"] = json!(cardinality);
-                    }
-                }
-                let derived = body_value(rel, "Derived by: ");
-                if !derived.is_empty() {
-                    item["derived_by"] = json!([derived]);
-                }
-                relationships.push(item);
-            }
-        }
-        for rule in &pages {
-            if rule.get("page_type").and_then(Value::as_str) != Some("DEFAULT") {
-                continue;
-            }
-            let rule_name = rule
-                .get("display_name")
-                .and_then(Value::as_str)
-                .unwrap_or("");
-            let prefix = format!("{display}.");
-            if let Some(name) = rule_name.strip_prefix(&prefix) {
-                if !name.is_empty() {
-                    relationships.push(json!({
-                        "name": name,
-                        "verbalizes": [verbalizes(rule, &format!("{{{display}}} has {rule_name}"))],
-                    }));
-                }
-            }
-        }
-        if !relationships.is_empty() {
-            concept["relationships"] = json!(relationships);
-        }
-        concepts.push(concept);
-    }
-    for snippet in bundle
-        .get("snippets")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default()
-    {
-        let external = snippet
-            .get("external_id")
-            .and_then(Value::as_str)
-            .unwrap_or("");
-        if external.starts_with("valuetype:") {
-            warnings.warn(
-                "VALUE_TYPE",
-                "value types are not restored as ontology concepts",
-                external,
-            );
-        }
-    }
-    let domain = bundle.get("domain").cloned().unwrap_or(json!({}));
-    let name = domain
-        .pointer("/create/subtitle")
-        .and_then(Value::as_str)
-        .or_else(|| domain.get("domain_id").and_then(Value::as_str))
-        .unwrap_or("ontology");
-    let mut document = json!({"version": "0.3.0.dev0", "name": name, "concepts": concepts});
-    if let Some(description) = domain
-        .pointer("/create/description")
-        .and_then(Value::as_str)
-    {
-        document["description"] = json!(description);
-    }
-    let mut unary = BTreeSet::new();
-    for concept in document["concepts"].as_array().cloned().unwrap_or_default() {
-        let owner = concept["name"].as_str().unwrap_or("");
-        for rel in concept
-            .get("relationships")
-            .and_then(Value::as_array)
-            .cloned()
-            .unwrap_or_default()
-        {
-            if rel.get("roles").is_none() {
-                unary.insert(format!(
-                    "{owner}.{}",
-                    rel.get("name").and_then(Value::as_str).unwrap_or("")
-                ));
-            }
-        }
-    }
-    let mut rules = Vec::new();
-    for page in &pages {
-        if page.get("page_type").and_then(Value::as_str) != Some("DEFAULT") {
-            continue;
-        }
-        let display = page
-            .get("display_name")
-            .and_then(Value::as_str)
-            .unwrap_or("");
-        if unary.contains(display) {
-            continue;
-        }
-        if display.ends_with(" constraint") {
-            warnings.warn(
-                "CONCEPT_REQUIRES",
-                "concept-level constraints are restored on the ontology",
-                display,
-            );
-        }
-        if let Some(body) = page
-            .get("body")
-            .and_then(Value::as_str)
-            .or_else(|| page.get("description").and_then(Value::as_str))
-        {
-            rules.push(body.to_string());
-        }
-    }
-    if !rules.is_empty() {
-        document["requires"] = json!(rules);
-    }
-    document["annotations"] = json!({"unity_catalog": {"domain_id": domain.get("domain_id")}});
-    Ok(document)
-}
-
-fn body_value(page: &Value, prefix: &str) -> String {
-    for line in page
-        .get("body")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .lines()
-    {
-        if let Some(rest) = line.strip_prefix(prefix) {
-            return rest.trim().to_string();
-        }
-    }
-    String::new()
-}
-
-fn verbalizes(page: &Value, fallback: &str) -> String {
-    let lines: Vec<&str> = page
-        .get("body")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty())
-        .collect();
-    if lines.len() == 1 && !lines[0].starts_with("Relationship ") {
-        return lines[0].to_string();
-    }
-    for line in lines.iter().skip(1) {
-        if line.starts_with("Roles:")
-            || line.starts_with("Multiplicity:")
-            || line.starts_with("Derived by:")
-            || line.starts_with("Join:")
-            || line.starts_with("Join-Keys:")
-        {
-            continue;
-        }
-        return (*line).to_string();
-    }
-    fallback.to_string()
-}
-
 fn column_to_ossie(type_name: &str) -> Option<&'static str> {
     match type_name {
         "STRING" => Some("String"),
@@ -937,17 +557,5 @@ fn column_to_ossie(type_name: &str) -> Option<&'static str> {
         "TIMESTAMP" => Some("DateTimeTz"),
         "TIMESTAMP_NTZ" => Some("DateTime"),
         _ => None,
-    }
-}
-
-fn property_to_ossie(datatype: &str) -> &'static str {
-    match datatype {
-        "INT" => "Integer",
-        "DECIMAL" => "Decimal",
-        "FLOAT" => "Float",
-        "BOOLEAN" => "Boolean",
-        "DATE" => "Date",
-        "DATETIME" => "DateTime",
-        _ => "String",
     }
 }

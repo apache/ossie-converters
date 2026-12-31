@@ -52,7 +52,6 @@ fn python_and_rust_match_every_shared_case() {
             let work = root.join(language).join(case.id.as_str());
             fs::create_dir_all(&work).unwrap();
             server.set_language(language);
-            server.reset_pages();
             let (code, output) = run_case(binary, case, &work, &outputs[language], &server);
             let expected = case.exit_code.unwrap_or(0);
             assert_eq!(code, expected, "{language} {} exited {code}", case.id);
@@ -68,7 +67,7 @@ fn python_and_rust_match_every_shared_case() {
             outputs["python"].get(&case.id),
             outputs["rust"].get(&case.id),
         );
-        if case.command == "deploy" || case.command == "pull" {
+        if case.command == "deploy" {
             assert_eq!(server.python_log(), server.rust_log(), "{}", case.id);
             server.clear_logs();
         }
@@ -82,13 +81,8 @@ struct Case {
     input: Option<String>,
     input_from: Option<String>,
     input_file: Option<String>,
-    model: Option<String>,
-    ontology: Option<String>,
-    mapping: Option<String>,
     output_kind: Option<String>,
     storage_location: Option<String>,
-    publish: bool,
-    domain: Option<String>,
     exit_code: Option<i32>,
 }
 
@@ -114,32 +108,12 @@ fn load_cases() -> Vec<Case> {
                 .get("input_file")
                 .and_then(Value::as_str)
                 .map(str::to_string),
-            model: item
-                .get("model")
-                .and_then(Value::as_str)
-                .map(str::to_string),
-            ontology: item
-                .get("ontology")
-                .and_then(Value::as_str)
-                .map(str::to_string),
-            mapping: item
-                .get("mapping")
-                .and_then(Value::as_str)
-                .map(str::to_string),
             output_kind: item
                 .get("output_kind")
                 .and_then(Value::as_str)
                 .map(str::to_string),
             storage_location: item
                 .get("storage_location")
-                .and_then(Value::as_str)
-                .map(str::to_string),
-            publish: item
-                .get("publish")
-                .and_then(Value::as_bool)
-                .unwrap_or(false),
-            domain: item
-                .get("domain")
                 .and_then(Value::as_str)
                 .map(str::to_string),
             exit_code: item
@@ -170,26 +144,11 @@ fn run_case(
     if let Some(output) = &output {
         command.arg("-o").arg(output);
     }
-    for (flag, value) in [
-        ("--model", &case.model),
-        ("--ontology", &case.ontology),
-        ("--mapping", &case.mapping),
-    ] {
-        if let Some(value) = value {
-            command.arg(flag).arg(fixtures().join(value));
-        }
-    }
     if let Some(location) = &case.storage_location {
         command.arg("--storage-location").arg(location);
     }
-    if case.publish {
-        command.arg("--publish");
-    }
-    if case.command == "deploy" || case.command == "pull" {
+    if case.command == "deploy" {
         command.arg("--uri").arg(server.uri());
-    }
-    if let Some(domain) = &case.domain {
-        command.arg("--domain").arg(domain);
     }
     let status = command.status().unwrap();
     (status.code().unwrap_or(1), output)
@@ -302,7 +261,6 @@ struct MockServer {
     language: Arc<Mutex<String>>,
     python_log: Arc<Mutex<Vec<Value>>>,
     rust_log: Arc<Mutex<Vec<Value>>>,
-    pages: Arc<Mutex<u32>>,
 }
 
 impl MockServer {
@@ -312,11 +270,9 @@ impl MockServer {
         let language = Arc::new(Mutex::new("python".to_string()));
         let python_log = Arc::new(Mutex::new(Vec::new()));
         let rust_log = Arc::new(Mutex::new(Vec::new()));
-        let pages = Arc::new(Mutex::new(0_u32));
         let language_thread = language.clone();
         let python_thread = python_log.clone();
         let rust_thread = rust_log.clone();
-        let pages_thread = pages.clone();
         thread::spawn(move || {
             for stream in listener.incoming() {
                 let mut stream = stream.unwrap();
@@ -374,8 +330,7 @@ impl MockServer {
                 } else {
                     python_thread.lock().unwrap().push(record);
                 }
-                let (status, payload, content_type) =
-                    respond(&method, path, &parsed_body, &pages_thread);
+                let (status, payload, content_type) = respond(&method, path, &parsed_body);
                 let response = format!(
                     "HTTP/1.1 {status} OK\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
                     payload.len()
@@ -389,12 +344,7 @@ impl MockServer {
             language,
             python_log,
             rust_log,
-            pages,
         }
-    }
-
-    fn reset_pages(&self) {
-        *self.pages.lock().unwrap() = 0;
     }
 
     fn uri(&self) -> &str {
@@ -419,12 +369,7 @@ impl MockServer {
     }
 }
 
-fn respond(
-    method: &str,
-    path: &str,
-    body: &Value,
-    pages: &Mutex<u32>,
-) -> (u16, Vec<u8>, &'static str) {
+fn respond(method: &str, path: &str, body: &Value) -> (u16, Vec<u8>, &'static str) {
     if path.ends_with("/metastore_summary") {
         return json_response(serde_json::json!({"metastore_id": "meta-1"}));
     }
@@ -438,37 +383,6 @@ fn respond(
     }
     if method == "DELETE" && (path.contains("/schemas/") || path.contains("/catalogs/")) {
         return json_response(serde_json::json!({"ok": true}));
-    }
-    if path.ends_with("/knowledge/export") {
-        let turtle =
-            "@prefix uc: <https://unitycatalog.io/ns/knowledge#> .\n[] a uc:ExportPage .\n";
-        return (200, turtle.as_bytes().to_vec(), "text/turtle");
-    }
-    if path.ends_with("/knowledge/pages") && method == "POST" {
-        let mut count = pages.lock().unwrap();
-        *count += 1;
-        let mut response = body.clone();
-        if let Some(object) = response.as_object_mut() {
-            object.insert(
-                "name".into(),
-                Value::String(format!("pages/server-{count}")),
-            );
-        }
-        return json_response(response);
-    }
-    if path.ends_with("/knowledge/sources") && method == "POST" {
-        return json_response(serde_json::json!({"name": "sources/src-1"}));
-    }
-    if path.ends_with("/runs") && method == "POST" {
-        return json_response(serde_json::json!({"run_id": "1"}));
-    }
-    if path.ends_with("/finish") {
-        return json_response(serde_json::json!({"run_id": "1", "state": "FINISHED"}));
-    }
-    if path.ends_with("/merge") {
-        return json_response(
-            serde_json::json!({"results": body.get("items").and_then(Value::as_array).map(|items| items.iter().map(|_| serde_json::json!({"outcome": "CREATED"})).collect::<Vec<_>>()).unwrap_or_default()}),
-        );
     }
     if body.is_null() {
         json_response(serde_json::json!({"ok": true}))

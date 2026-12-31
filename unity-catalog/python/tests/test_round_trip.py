@@ -15,7 +15,7 @@
 # specific language governing permissions and limitations
 # under the License.
 
-"""Ossie → Unity Catalog → Ossie, and Turtle round trips."""
+"""Ossie → Unity Catalog → Ossie round trips."""
 
 import yaml
 
@@ -23,7 +23,6 @@ from ossie_unity_catalog import (
     ConvertOptions,
     convert_ossie_to_unity_catalog,
     convert_unity_catalog_to_ossie,
-    import_turtle,
 )
 
 
@@ -48,34 +47,3 @@ def test_semantic_model_round_trip_preserves_datasets_fields_and_metrics(retail_
     assert {rel["name"] for rel in restored.get("relationships") or []} == {
         rel["name"] for rel in original.get("relationships") or []
     }
-
-
-def test_turtle_round_trip_preserves_typed_pages(retail_model):
-    bundle = convert_ossie_to_unity_catalog(
-        retail_model, options=ConvertOptions(storage_location="file:///tmp/ossie")
-    ).value
-    imported = import_turtle(bundle["turtle"])
-    original_classes = {
-        page["display_name"] for page in bundle["pages"] if page["page_type"] == "CLASS"
-    }
-    imported_classes = {
-        page["display_name"] for page in imported["pages"] if page["page_type"] == "CLASS"
-    }
-    assert original_classes == imported_classes
-    original_props = {
-        page["display_name"] for page in bundle["pages"] if page["page_type"] == "PROPERTY"
-    }
-    imported_props = {
-        page["display_name"] for page in imported["pages"] if page["page_type"] == "PROPERTY"
-    }
-    assert original_props == imported_props
-
-
-def test_ontology_round_trip_preserves_entity_types(flights_ontology):
-    bundle = convert_ossie_to_unity_catalog(flights_ontology).value
-    restored = convert_unity_catalog_to_ossie(bundle).value
-    names = {concept["name"] for concept in restored["concepts"]}
-    assert {"Airport", "Flight", "City", "Runway"} <= names
-    airport = next(concept for concept in restored["concepts"] if concept["name"] == "Airport")
-    rel_names = {rel["name"] for rel in airport.get("relationships") or []}
-    assert "city" in rel_names

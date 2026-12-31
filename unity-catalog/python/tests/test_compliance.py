@@ -15,7 +15,7 @@
 # specific language governing permissions and limitations
 # under the License.
 
-"""Convert the Ossie compliance and example fixtures without error."""
+"""Convert the Ossie compliance and example semantic models without error."""
 
 from pathlib import Path
 
@@ -44,18 +44,11 @@ def test_portability_ladder_models_convert(ossie_root: Path):
         assert bundle["tables"]
 
 
-@pytest.mark.parametrize(
-    "relative",
-    [
-        "examples/flights.ontology.yaml",
-        "examples/people.ontology.yaml",
-        "examples/minimal.yaml",
-    ],
-)
+@pytest.mark.parametrize("relative", ["examples/minimal.yaml"])
 def test_example_fixtures_convert(ossie_root: Path, relative: str):
     bundle = convert_ossie_to_unity_catalog(
         ossie_root / relative,
         options=ConvertOptions(storage_location="file:///tmp/ossie"),
     ).value
     validate_bundle(bundle)
-    assert bundle["pages"]
+    assert bundle["tables"]

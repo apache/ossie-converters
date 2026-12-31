@@ -42,7 +42,7 @@ def test_cli_round_trip(retail_model, tmp_path: Path):
         == 0
     )
     assert (bundle_dir / "bundle.json").is_file()
-    assert (bundle_dir / "ontology.ttl").is_file()
+    assert (bundle_dir / "catalog.json").is_file()
     assert main(["from-unity-catalog", "-i", str(bundle_dir), "-o", str(restored)]) == 0
     document = yaml.safe_load(restored.read_text(encoding="utf-8"))
     assert document["name"] == "retail_model"

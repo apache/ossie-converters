@@ -23,5 +23,4 @@ import ossie_unity_catalog as package
 def test_public_api():
     assert callable(package.convert_ossie_to_unity_catalog)
     assert callable(package.convert_unity_catalog_to_ossie)
-    assert callable(package.export_turtle)
-    assert callable(package.import_turtle)
+    assert callable(package.deploy_bundle)

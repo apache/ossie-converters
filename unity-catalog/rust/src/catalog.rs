@@ -67,14 +67,25 @@ pub fn build_catalog(
         .and_then(Value::as_str)
         .map(str::to_string)
         .unwrap_or_else(|| format!("Ossie model {}", model["name"].as_str().unwrap_or("")));
+    let mut catalog_properties = serde_json::Map::new();
+    catalog_properties.insert("ossie.model".into(), model["name"].clone());
+    catalog_properties.insert(
+        "ossie.version".into(),
+        json!(model.get("version").and_then(Value::as_str).unwrap_or("")),
+    );
+    if let Some(relationships) = model.get("relationships").and_then(Value::as_array) {
+        if !relationships.is_empty() {
+            catalog_properties.insert(
+                "ossie.relationships".into(),
+                json!(compact_sorted(&Value::Array(relationships.clone()))),
+            );
+        }
+    }
     Ok(json!({
         "catalog": {
             "name": catalog_name,
             "comment": description,
-            "properties": {
-                "ossie.model": model["name"],
-                "ossie.version": model.get("version").and_then(Value::as_str).unwrap_or(""),
-            }
+            "properties": catalog_properties,
         },
         "schema": {
             "name": schema_name,
@@ -595,37 +606,4 @@ fn metric_view_payload(
         "yaml": yaml_body,
         "table": table,
     }))
-}
-
-pub fn domain_tags(catalog_payload: &Value, tag_key: &str, model_name: &str) -> Vec<Value> {
-    let schema = &catalog_payload["schema"];
-    let schema_full = format!(
-        "{}.{}",
-        schema["catalog_name"].as_str().unwrap_or(""),
-        schema["name"].as_str().unwrap_or("")
-    );
-    let mut tags = vec![json!({
-        "securable_type": "schema",
-        "full_name": schema_full,
-        "tag_key": tag_key,
-        "tag_value": model_name,
-    })];
-    for table in catalog_payload["tables"]
-        .as_array()
-        .cloned()
-        .unwrap_or_default()
-    {
-        tags.push(json!({
-            "securable_type": "table",
-            "full_name": format!(
-                "{}.{}.{}",
-                table["catalog_name"].as_str().unwrap_or(""),
-                table["schema_name"].as_str().unwrap_or(""),
-                table["name"].as_str().unwrap_or("")
-            ),
-            "tag_key": tag_key,
-            "tag_value": model_name,
-        }));
-    }
-    tags
 }

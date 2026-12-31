@@ -19,69 +19,54 @@
 
 # Apache Ossie converter for Unity Catalog Open Source
 
-This package converts Apache Ossie semantic models and ontologies into
+This package converts Apache Ossie semantic models into
 [Unity Catalog Open Source](https://github.com/unitycatalog/unitycatalog)
-artifacts: catalog, schema, table, and metric-view payloads, plus the Unity
-Ontology layer of domains, typed pages, snippets, and Turtle.
+`v0.8.0` artifacts: catalog, schema, table, and metric-view payloads.
 
 The existing [`databricks/`](../databricks/README.md) converter compiles Ossie
 queries and Databricks metric views. This converter targets the open-source
-Unity Catalog REST APIs and the ontology branch vocabulary. It does not reuse
-the Databricks query compiler.
+Unity Catalog REST APIs shipped in `v0.8.0`. It does not reuse the Databricks
+query compiler.
+
+Unity Catalog `/knowledge` (domains, pages, snippets, and Turtle) is not in
+OSS `v0.8.0`. Ontology and mapping conversion will follow once Unity Catalog
+releases those APIs.
 
 ## Architecture
 
 ```
-Ossie semantic model / ontology / mapping
-                 │
-                 ▼
-        ossie_unity_catalog.convert
-           │              │
-           ▼              ▼
-   catalog payloads    Unity Ontology
-   catalogs, schemas,  domains, CLASS /
-   tables, METRIC_VIEW PROPERTY /
-   YAML, domain tags   RELATIONSHIP pages,
-                       snippets, Turtle
-           │              │
-           └──────┬───────┘
-                  ▼
-     offline bundle  or  REST / MCP deploy
+Ossie semantic model
+         │
+         ▼
+ossie_unity_catalog.convert
+         │
+         ▼
+catalog payloads
+catalogs, schemas, tables, METRIC_VIEW YAML
+         │
+         ▼
+offline bundle  or  REST deploy
 ```
 
 ## Mapping
 
 | Ossie | Unity Catalog OSS | Notes |
 |---|---|---|
-| Semantic model | Catalog + schema + domain | Domain ID is a slug of the model name. Domain membership is a tag whose key matches the domain `tag_key`. |
-| Dataset | Metric view source + CLASS page | The metric view reads the dataset `source` directly. An `EXTERNAL` table is created only with `--include-dataset-tables`. A SQL `source` becomes a `VIEW`. |
-| Field | Metric-view dimension + PROPERTY page | Spark `version: "0.1"` members contain only `name` and `expr`. Descriptions stay on the metric-view columns. `display_name` and `extended_metadata` stay on the `ossie.fields` records and round-trip. |
-| Dataset metric | Metric view measure + PROPERTY page | Metric-view YAML uses Unity Catalog OSS / Spark `version: "0.1"`. |
-| Model metric | Model metric view + PROPERTY page on the model class | The view source and `view_dependencies` come from the datasets named in the metric expressions. |
-| Semantic relationship | RELATIONSHIP page | Cardinality maps `ManyToOne` → `MANY_TO_ONE`, and the same for the other Ossie values. The page body keeps a readable `Join:` line and a structured `Join-Keys:` record. |
-| Ontology entity type | CLASS page | `extends` becomes a `CHILD_OF` link. |
-| Ontology relationship to a value type | PROPERTY page | Datatype follows the built-in value type the concept extends. |
-| Ontology relationship to an entity type | RELATIONSHIP page | Ossie `ManyToOne` / `OneToOne` map to Unity Ontology cardinalities. |
-| `requires` and unary relationships | DEFAULT page | Business rules stay readable for curators and MCP search. |
-| Description, expression, synonyms, `ai_context` | Page body + snippet | Snippets are the learned layer for MCP consumption. |
+| Semantic model | Catalog + schema | Model name and version stay on catalog properties. Relationships stay on `ossie.relationships`. |
+| Dataset | Metric view source | The metric view reads the dataset `source` directly. An `EXTERNAL` table is created only with `--include-dataset-tables`. A SQL `source` becomes a `VIEW`. |
+| Field | Metric-view dimension | Spark `version: "0.1"` members contain only `name` and `expr`. Descriptions stay on the metric-view columns. `display_name` and `extended_metadata` stay on the `ossie.fields` records and round-trip. |
+| Dataset metric | Metric view measure | Metric-view YAML uses Unity Catalog OSS / Spark `version: "0.1"`. |
+| Model metric | Model metric view | The view source and `view_dependencies` come from the datasets named in the metric expressions. |
+| Semantic relationship | Catalog property `ossie.relationships` | Join columns stay structured so names that contain `=` or `,` round-trip. |
 
 ## Open source today and Databricks managed features
 
-| Capability | Unity Catalog OSS | Databricks managed |
+| Capability | Unity Catalog OSS `v0.8.0` | Databricks managed |
 |---|---|---|
-| Catalogs, schemas, tables, comments, tags | Yes, `api/all.yaml` | Yes |
-| Domains as tag-backed containers | Yes, `/domains` on the ontology branch | Yes, including subdomains |
-| Pages, typed CLASS / PROPERTY / RELATIONSHIP pages | Yes, `/knowledge/pages` | Yes, Unity Ontology pages |
-| Snippets and source sync | Yes, `/knowledge/sources` | Yes, learned snippets |
-| Turtle export / RDF import vocabulary | Yes, `GET /knowledge/export?format=TURTLE` | Export story differs by workspace |
-| Metric views | Yes, Spark `CREATE VIEW ... WITH METRICS`, table type `METRIC_VIEW` | Yes, Databricks metric-view YAML `1.1` via `databricks/` |
+| Catalogs, schemas, tables, comments | Yes, `api/all.yaml` | Yes |
+| Metric views | Yes, table type `METRIC_VIEW` | Yes, Databricks metric-view YAML `1.1` via `databricks/` |
 | Query compiler / wide-table SQL | Not in this package | `databricks/` |
-| Certification, Genie Agents, Unity Search | No | Databricks Unity Ontology |
-| MCP ontology tools | Yes, `/api/2.1/unity-catalog/mcp/ontology` | Databricks MCP endpoints |
-
-Unity Catalog `main` does not yet expose the ontology APIs. Use the
-`ontology` branch of `unitycatalog/unitycatalog` for domains, pages, snippets,
-and Turtle export.
+| Domains, pages, snippets, Turtle | Not in `v0.8.0` | Unity Ontology |
 
 ## Dual-language layout
 
@@ -98,7 +83,7 @@ unity-catalog/
 ```
 
 Parity means both CLIs, given the same fixture and flags, produce the same exit
-code, the same output file tree, and canonically equal JSON, YAML, and Turtle.
+code, the same output file tree, and canonically equal JSON and YAML.
 `unity-catalog/python/tests/test_parity.py` runs that comparison.
 
 ## Setup
@@ -121,24 +106,10 @@ uv run ossie-unity-catalog to-unity-catalog \
 uv run ossie-unity-catalog from-unity-catalog \
   -i /tmp/retail-uc \
   -o /tmp/retail.ossie.yaml
-
-uv run ossie-unity-catalog export-turtle \
-  -i ../../ossie/examples/flights.ontology.yaml \
-  -o /tmp/flights.ttl
 ```
 
-A mapping document can be converted with its companions:
-
-```bash
-uv run ossie-unity-catalog to-unity-catalog \
-  -i ../../ossie/examples/flights.mapping.yaml \
-  --model ../../ossie/examples/flights.semantic_model.yaml \
-  --ontology ../../ossie/examples/flights.ontology.yaml \
-  -o /tmp/flights-uc
-```
-
-The output directory contains `bundle.json`, OpenAPI payloads, metric-view
-YAML, and `ontology.ttl`.
+The output directory contains `bundle.json`, OpenAPI payloads, and metric-view
+YAML.
 
 ## Metric views and dataset sources
 
@@ -154,7 +125,7 @@ Spark 4.2.0 reads metric-view `version: "0.1"` members with only `name` and
 metric-view columns and restored from there. Field `display_name` and
 `extended_metadata` are stored on the structured `ossie.fields` records and
 restored from those records. They are omitted from the records when the
-source field does not set them. Synonyms stay on pages and snippets.
+source field does not set them. Synonyms stay on dataset table properties.
 
 Every table column, including metric-view columns, carries a Spark
 `StructField` in `type_json`: `name`, `type`, `nullable`, and `metadata`.
@@ -201,25 +172,13 @@ name, such as `item id` and `item_id`, stop conversion. The error names both
 original field names.
 
 Primary keys and relationship join columns are stored as ordered structured
-data. The readable `Join:` line stays in the page body for display. Keys that
-contain `=` or `,`, such as `buyer=key` or `acct,id`, round-trip unchanged.
-
-## Ontology import
-
-Reverse conversion restores `verbalizes` on every relationship, reading the
-first verbalization from the page body and using a fallback such as
-`{Airport} has {City}` when the body has none. A unary relationship exported
-as a DEFAULT page, such as `Flight.canceled`, comes back as a relationship
-without roles rather than as an ontology-level `requires` entry.
-
-Import warns when a construct cannot be restored: value types, and
-concept-level constraints that come back on the ontology. `identify_by` and
-`derived_by` are restored when the exporter recorded them on the page body.
+data. Keys that contain `=` or `,`, such as `buyer=key` or `acct,id`,
+round-trip unchanged.
 
 ## Spec validation
 
-`tests/test_spec_round_trip.py` converts every semantic model and ontology in
-this repository that currently passes the pinned `ossie/validation/validate.py`
+`tests/test_spec_round_trip.py` converts every semantic model in this
+repository that currently passes the pinned `ossie/validation/validate.py`
 check, reverses the bundle with both the Python and Rust converters, and runs
 `validate.py` again on each restored document. CI fails if either port emits
 an Ossie document the pinned spec rejects.
@@ -237,11 +196,9 @@ uv run ossie-unity-catalog to-unity-catalog \
 ```bash
 export UC_TOKEN=...   # omit when the server runs without authorization
 uv run ossie-unity-catalog deploy -i /tmp/retail-uc --uri http://localhost:8080
-uv run ossie-unity-catalog pull -o /tmp/export.ttl --uri http://localhost:8080
 ```
 
-`deploy` creates the catalog, schema, tables, tags, domain, pages, page links,
-and a snippet sync. Pages stay drafts unless `--publish` is set.
+`deploy` creates the catalog, schema, and tables.
 
 ## Python
 
@@ -262,7 +219,6 @@ cargo test --manifest-path ../rust/Cargo.toml --locked
 ```
 
 The suite converts the shared fixtures in `unity-catalog/fixtures/`, round-trips
-Ossie → Unity Catalog → Ossie, checks Turtle against the vendored knowledge
-vocabulary, and validates payloads against the vendored ontology-branch
-`api/all.yaml`. `tests/test_parity.py` and `rust/tests/parity.rs` compare both
-CLIs on every case in `fixtures/cases.yaml`.
+Ossie → Unity Catalog → Ossie, and validates payloads against the vendored
+Unity Catalog OSS `v0.8.0` `api/all.yaml`. `tests/test_parity.py` and
+`rust/tests/parity.rs` compare both CLIs on every case in `fixtures/cases.yaml`.

@@ -27,19 +27,14 @@ fn fixtures() -> PathBuf {
 }
 
 #[test]
-fn retail_model_emits_tables_metric_views_and_pages() {
+fn retail_model_emits_tables_and_metric_views() {
     let options = ConvertOptions {
         storage_location: Some("file:///tmp/ossie".into()),
         ..ConvertOptions::default()
     };
-    let (bundle, _) = convert_ossie_to_unity_catalog(
-        &fixtures().join("retail_model.ossie.yaml"),
-        &options,
-        None,
-        None,
-        None,
-    )
-    .unwrap();
+    let (bundle, _) =
+        convert_ossie_to_unity_catalog(&fixtures().join("retail_model.ossie.yaml"), &options)
+            .unwrap();
     assert_eq!(bundle["catalog"]["name"], "ossie");
     assert_eq!(bundle["schema"]["name"], "retail_model");
     assert!(bundle["metric_views"]
@@ -47,34 +42,10 @@ fn retail_model_emits_tables_metric_views_and_pages() {
         .unwrap()
         .iter()
         .any(|view| view["name"] == "orders_metrics"));
-    assert!(bundle["pages"]
-        .as_array()
+    assert!(bundle["catalog"]["properties"]["ossie.relationships"]
+        .as_str()
         .unwrap()
-        .iter()
-        .any(|page| page["page_type"] == "CLASS"));
-    assert!(bundle["turtle"].as_str().unwrap().contains("uc:Domain"));
-}
-
-#[test]
-fn flights_ontology_emits_typed_pages() {
-    let (bundle, _) = convert_ossie_to_unity_catalog(
-        &fixtures().join("flights.ontology.yaml"),
-        &ConvertOptions::default(),
-        None,
-        None,
-        None,
-    )
-    .unwrap();
-    assert_eq!(bundle["source_kind"], "ontology");
-    let classes: Vec<_> = bundle["pages"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|page| page["page_type"] == "CLASS")
-        .map(|page| page["display_name"].as_str().unwrap().to_string())
-        .collect();
-    assert!(classes.iter().any(|name| name == "Airport"));
-    assert!(classes.iter().any(|name| name == "Flight"));
+        .contains("orders"));
 }
 
 #[test]
@@ -84,7 +55,7 @@ fn retail_bundle_round_trips_dataset_names() {
         ..ConvertOptions::default()
     };
     let input = fixtures().join("retail_model.ossie.yaml");
-    let (bundle, _) = convert_ossie_to_unity_catalog(&input, &options, None, None, None).unwrap();
+    let (bundle, _) = convert_ossie_to_unity_catalog(&input, &options).unwrap();
     let dir = std::env::temp_dir().join("ossie-uc-rust-round-trip");
     let _ = std::fs::remove_dir_all(&dir);
     ossie_unity_catalog::bundle::write_bundle(&bundle, &dir).unwrap();

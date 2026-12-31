@@ -21,8 +21,9 @@
 
 `inputs/` holds the Ossie documents both language ports convert.
 `cases.yaml` lists the CLI commands the parity suites run.
-`vendor/unitycatalog/` holds the ontology-branch OpenAPI document and
-knowledge vocabulary used to check emitted payloads.
+`vendor/unitycatalog/` holds the Unity Catalog OSS `v0.8.0` OpenAPI document
+used to check emitted payloads. `/knowledge` fixtures will follow once Unity
+Catalog releases those APIs.
 
 The shared cases convert with the default settings: metric views read each
 dataset `source`, and `EXTERNAL` dataset tables are omitted unless a case

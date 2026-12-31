@@ -47,7 +47,6 @@ def test_python_and_rust_match_every_shared_case(tmp_path: Path):
             for language, binary in (("python", python), ("rust", rust)):
                 work = tmp_path / language / case["id"]
                 work.mkdir(parents=True)
-                server.pages = 0
                 code, output = _run_case(binary, case, work, outputs[language], server)
                 expected = int(case.get("exit_code", 0))
                 assert code == expected, (
@@ -56,7 +55,7 @@ def test_python_and_rust_match_every_shared_case(tmp_path: Path):
                 if output is not None:
                     outputs[language][case["id"]] = output
             _assert_same(case, outputs["python"].get(case["id"]), outputs["rust"].get(case["id"]))
-            if case["command"] in {"deploy", "pull"}:
+            if case["command"] == "deploy":
                 assert server.python_log == server.rust_log
                 server.python_log = []
                 server.rust_log = []
@@ -82,17 +81,10 @@ def _run_case(
         command.extend(["-i", str(source)])
     if output is not None:
         command.extend(["-o", str(output)])
-    for flag in ("model", "ontology", "mapping"):
-        if case.get(flag):
-            command.extend([f"--{flag}", str(FIXTURES / case[flag])])
     if case.get("storage_location"):
         command.extend(["--storage-location", case["storage_location"]])
-    if case.get("publish"):
-        command.append("--publish")
-    if case["command"] in {"deploy", "pull"}:
+    if case["command"] == "deploy":
         command.extend(["--uri", server.uri])
-    if case.get("domain"):
-        command.extend(["--domain", case["domain"]])
     server.current = "python" if "ossie-unity-catalog-rs" not in binary[0] else "rust"
     completed = subprocess.run(command, check=False, capture_output=True, text=True)
     return completed.returncode, output
@@ -159,7 +151,6 @@ class _MockServer:
         self.python_log: list[dict] = []
         self.rust_log: list[dict] = []
         self.current = "python"
-        self.pages = 0
         handler = self._handler()
         self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), handler)
         self.uri = f"http://127.0.0.1:{self.httpd.server_address[1]}"
@@ -233,26 +224,6 @@ class _MockServer:
             "/schemas/" in path or path.rstrip("/").endswith("/catalogs") or "/catalogs/" in path
         ):
             return 200, {"ok": True}, "application/json"
-        if path.endswith("/knowledge/export"):
-            turtle = "@prefix uc: <https://unitycatalog.io/ns/knowledge#> .\n[] a uc:ExportPage .\n"
-            return 200, turtle.encode("utf-8"), "text/turtle"
-        if path.endswith("/knowledge/pages") and method == "POST":
-            self.pages += 1
-            response = dict(body or {})
-            response["name"] = f"pages/server-{self.pages}"
-            return 200, response, "application/json"
-        if path.endswith("/knowledge/sources") and method == "POST":
-            return 200, {"name": "sources/src-1"}, "application/json"
-        if path.endswith("/runs") and method == "POST":
-            return 200, {"run_id": "1"}, "application/json"
-        if path.endswith("/finish"):
-            return 200, {"run_id": "1", "state": "FINISHED"}, "application/json"
-        if path.endswith("/merge"):
-            return (
-                200,
-                {"results": [{"outcome": "CREATED"} for _ in (body or {}).get("items") or []]},
-                "application/json",
-            )
         return 200, body or {"ok": True}, "application/json"
 
 

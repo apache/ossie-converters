@@ -15,7 +15,7 @@
 # specific language governing permissions and limitations
 # under the License.
 
-"""Round-trip every valid Ossie model and ontology and revalidate the result."""
+"""Round-trip every valid Ossie semantic model and revalidate the result."""
 
 from __future__ import annotations
 
@@ -33,19 +33,18 @@ from ossie_unity_catalog.yaml_emit import dump_yaml
 REPO = Path(__file__).resolve().parents[3]
 OSSIE = REPO / "ossie"
 VALIDATOR = OSSIE / "validation" / "validate.py"
-ONTOLOGY_SCHEMA = OSSIE / "ontology" / "ontology.json"
 SKIP_PARTS = {".git", ".venv", "target", "node_modules", "__pycache__"}
 
 
 def test_python_round_trips_validate_against_the_pinned_ossie_spec(tmp_path: Path):
     documents = _valid_documents()
-    assert documents, "no valid Ossie semantic models or ontologies were found"
+    assert documents, "no valid Ossie semantic models were found"
     failures = []
-    for path, kind in documents:
+    for path in documents:
         restored = convert_unity_catalog_to_ossie(convert_ossie_to_unity_catalog(path).value).value
         output = tmp_path / f"python-{path.name}"
         output.write_text(dump_yaml(restored), encoding="utf-8")
-        problem = _validate(output, kind)
+        problem = _validate(output)
         if problem:
             failures.append(f"{path.relative_to(REPO)}: {problem}")
     assert not failures, "\n".join(failures)
@@ -54,9 +53,9 @@ def test_python_round_trips_validate_against_the_pinned_ossie_spec(tmp_path: Pat
 def test_rust_round_trips_validate_against_the_pinned_ossie_spec(tmp_path: Path):
     rust = _rust_binary()
     documents = _valid_documents()
-    assert documents, "no valid Ossie semantic models or ontologies were found"
+    assert documents, "no valid Ossie semantic models were found"
     failures = []
-    for path, kind in documents:
+    for path in documents:
         bundle = tmp_path / f"rust-{path.stem}"
         converted = subprocess.run(
             [str(rust), "to-unity-catalog", "-i", str(path), "-o", str(bundle)],
@@ -77,13 +76,13 @@ def test_rust_round_trips_validate_against_the_pinned_ossie_spec(tmp_path: Path)
         if reversed_run.returncode != 0:
             failures.append(f"{path.relative_to(REPO)}: rust reverse failed: {reversed_run.stderr}")
             continue
-        problem = _validate(output, kind)
+        problem = _validate(output)
         if problem:
             failures.append(f"{path.relative_to(REPO)}: {problem}")
     assert not failures, "\n".join(failures)
 
 
-def _valid_documents() -> list[tuple[Path, str]]:
+def _valid_documents() -> list[Path]:
     if not VALIDATOR.is_file():
         pytest.skip("ossie submodule is not initialized")
     found = []
@@ -93,21 +92,13 @@ def _valid_documents() -> list[tuple[Path, str]]:
         if any(part in SKIP_PARTS for part in path.parts):
             continue
         text = path.read_text(encoding="utf-8", errors="ignore")
-        if _looks_like_ontology(text) and _validate(path, "ontology") is None:
-            found.append((path, "ontology"))
-        elif "datasets:" in text and _validate(path, "semantic_model") is None:
-            found.append((path, "semantic_model"))
+        if "datasets:" in text and _validate(path) is None:
+            found.append(path)
     return found
 
 
-def _looks_like_ontology(text: str) -> bool:
-    return "\nconcepts:" in text or text.startswith("concepts:")
-
-
-def _validate(path: Path, kind: str) -> str | None:
+def _validate(path: Path) -> str | None:
     command = [sys.executable, str(VALIDATOR), str(path)]
-    if kind == "ontology":
-        command.extend(["--schema", str(ONTOLOGY_SCHEMA)])
     completed = subprocess.run(command, check=False, capture_output=True, text=True)
     if completed.returncode == 0:
         return None

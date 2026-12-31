@@ -15,11 +15,10 @@
 # specific language governing permissions and limitations
 # under the License.
 
-"""Apache Ossie converter for Unity Catalog Open Source and Unity Ontology."""
+"""Apache Ossie converter for Unity Catalog Open Source."""
 
-from ossie_unity_catalog.client import UnityCatalogClient, deploy_bundle, pull_knowledge
+from ossie_unity_catalog.client import UnityCatalogClient, deploy_bundle
 from ossie_unity_catalog.convert import (
-    convert_ossie_to_turtle,
     convert_ossie_to_unity_catalog,
     convert_unity_catalog_to_ossie,
 )
@@ -30,7 +29,6 @@ from ossie_unity_catalog.errors import (
     UnityCatalogApiError,
 )
 from ossie_unity_catalog.options import ConvertOptions
-from ossie_unity_catalog.turtle import export_turtle, import_turtle
 
 __all__ = [
     "ConversionError",
@@ -39,11 +37,7 @@ __all__ = [
     "Result",
     "UnityCatalogApiError",
     "UnityCatalogClient",
-    "convert_ossie_to_turtle",
     "convert_ossie_to_unity_catalog",
     "convert_unity_catalog_to_ossie",
     "deploy_bundle",
-    "export_turtle",
-    "import_turtle",
-    "pull_knowledge",
 ]

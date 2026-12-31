@@ -21,11 +21,9 @@ pub mod client;
 pub mod convert;
 pub mod document;
 pub mod error;
-pub mod knowledge;
 pub mod names;
 pub mod options;
 pub mod reverse;
-pub mod turtle;
 pub mod yaml_emit;
 
 pub use convert::{convert_ossie_to_unity_catalog, convert_unity_catalog_to_ossie};

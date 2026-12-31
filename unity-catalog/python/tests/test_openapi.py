@@ -15,14 +15,10 @@
 # specific language governing permissions and limitations
 # under the License.
 
-"""Payloads match Unity Catalog OpenAPI schemas and the knowledge vocabulary."""
-
-from rdflib import RDF, Graph, Namespace
+"""Payloads match Unity Catalog OSS v0.8.0 OpenAPI schemas."""
 
 from ossie_unity_catalog import ConvertOptions, convert_ossie_to_unity_catalog
-from ossie_unity_catalog.validate import load_openapi, validate_bundle, vocabulary_terms
-
-UC = Namespace("https://unitycatalog.io/ns/knowledge#")
+from ossie_unity_catalog.validate import load_openapi, validate_bundle
 
 
 def test_retail_bundle_matches_openapi(retail_model, openapi_path):
@@ -30,30 +26,3 @@ def test_retail_bundle_matches_openapi(retail_model, openapi_path):
         retail_model, options=ConvertOptions(storage_location="file:///tmp/ossie")
     ).value
     validate_bundle(bundle, load_openapi(openapi_path))
-
-
-def test_flights_ontology_matches_openapi(flights_ontology, openapi_path):
-    bundle = convert_ossie_to_unity_catalog(flights_ontology).value
-    validate_bundle(bundle, load_openapi(openapi_path))
-
-
-def test_exported_turtle_uses_declared_vocabulary(retail_model, vocabulary_path):
-    bundle = convert_ossie_to_unity_catalog(
-        retail_model, options=ConvertOptions(storage_location="file:///tmp/ossie")
-    ).value
-    declared = vocabulary_terms(vocabulary_path)
-    graph = Graph()
-    graph.parse(data=bundle["turtle"], format="turtle")
-    used = set()
-    for predicate in graph.predicates():
-        text = str(predicate)
-        if text.startswith(str(UC)):
-            used.add(text[len(str(UC)) :])
-    for obj in graph.objects():
-        text = str(obj)
-        if text.startswith(str(UC)):
-            used.add(text[len(str(UC)) :])
-    # rdf:type objects and predicates must be declared in the vocabulary file.
-    missing = sorted(term for term in used if term not in declared)
-    assert missing == []
-    assert (None, RDF.type, UC.ExportPage) in graph or any(graph.subjects(RDF.type, UC.ExportPage))

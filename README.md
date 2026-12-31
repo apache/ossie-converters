@@ -109,7 +109,7 @@ Read an Ossie semantic model and produce the equivalent vendor-specific represen
 - Ossie → dbt `semantic_models` YAML
 - Ossie → Tableau data source / Salesforce semantic layer
 - Ossie → Databricks Unity Catalog metric views
-- Ossie → Unity Catalog Open Source catalogs, metric views, and Unity Ontology
+- Ossie → Unity Catalog Open Source catalogs, schemas, tables, and metric views
 - Ossie → LookML (Looker / BigQuery)
 
 ### Import (Vendor → Apache Ossie)

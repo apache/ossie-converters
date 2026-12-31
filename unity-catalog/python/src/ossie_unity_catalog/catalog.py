@@ -70,14 +70,20 @@ def build_catalog(
         )
         tables.append(metric_views[-1]["table"])
 
+    catalog_properties = {
+        "ossie.model": str(model["name"]),
+        "ossie.version": str(model.get("version") or ""),
+    }
+    relationships = list(model.get("relationships") or [])
+    if relationships:
+        catalog_properties["ossie.relationships"] = json.dumps(
+            relationships, separators=(",", ":"), sort_keys=True
+        )
     return {
         "catalog": {
             "name": catalog_name,
             "comment": model.get("description") or f"Ossie model {model['name']}",
-            "properties": {
-                "ossie.model": str(model["name"]),
-                "ossie.version": str(model.get("version") or ""),
-            },
+            "properties": catalog_properties,
         },
         "schema": {
             "name": schema_name,
@@ -416,29 +422,3 @@ def _metric_records(metrics: list[Any]) -> list[dict[str, Any]]:
             record["expression"] = metric["expression"]
         records.append(record)
     return records
-
-
-def domain_tags(
-    catalog_payload: Mapping[str, Any], tag_key: str, model_name: str
-) -> list[dict[str, Any]]:
-    """Tag the schema and every table so they join the domain."""
-    schema = catalog_payload["schema"]
-    schema_full = f"{schema['catalog_name']}.{schema['name']}"
-    tags = [
-        {
-            "securable_type": "schema",
-            "full_name": schema_full,
-            "tag_key": tag_key,
-            "tag_value": model_name,
-        }
-    ]
-    for table in catalog_payload["tables"]:
-        tags.append(
-            {
-                "securable_type": "table",
-                "full_name": full_name(table["catalog_name"], table["schema_name"], table["name"]),
-                "tag_key": tag_key,
-                "tag_value": model_name,
-            }
-        )
-    return tags
